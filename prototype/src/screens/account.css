@@ -1,0 +1,75 @@
+/* Plan and billing, People, Settings, Help, the two payment stand-ins, and the plan cards, size picker and out-of-calls prompt other screens borrow. */
+.view > .page.billing { max-width: 60rem; }
+
+/* the four plans: four across where there is room, then two, then one */
+.plans { container-type: inline-size; width: 100%; display: flex; flex-direction: column; gap: 0.75rem; }
+.plans-grid { display: grid; gap: 0.75rem; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@container (max-width: 46rem) { .plans-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.plan { display: flex; flex-direction: column; gap: 0.75rem; }
+.plan.is-current { border-color: var(--brand); box-shadow: 0 0 0 1px var(--brand); }
+.plan-price { display: flex; align-items: baseline; gap: 0.375rem; font-weight: 400; letter-spacing: 0; }
+.plan strong { font-weight: 600; }
+.plan-gives { display: flex; flex-direction: column; gap: 0.25rem; color: var(--muted-foreground); }
+.plan-foot { margin-top: auto; padding-top: 0.25rem; min-height: 2.5rem; display: flex; align-items: flex-end; }
+.plan-foot > .btn { width: 100%; }
+.plan-mark { color: var(--brand); font-weight: 500; white-space: nowrap; }
+@container (max-width: 24rem) {
+  .plans-grid { grid-template-columns: minmax(0, 1fr); }
+  .plan { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0.5rem 0.75rem; }
+  .plan-foot { grid-area: 1 / 2; margin: 0; padding: 0; min-height: 0; }
+  .plan-foot > .btn { width: auto; }
+  .plan > p, .plan-gives { grid-column: 1 / -1; }
+}
+
+/* the plan in use */
+.plan-now { gap: 1rem; padding: 1.25rem; }
+.plan-now .meter { height: 0.5rem; }
+.notice > .grow { flex-basis: 14rem; }
+.notice.top > .dot { margin-top: 0.4375rem; }
+.receipt-sum { min-width: 4rem; text-align: right; }
+.facts { display: flex; flex-direction: column; gap: 0.625rem; }
+.facts > li { position: relative; padding-left: 1rem; }
+.facts > li::before { content: ""; position: absolute; left: 0; top: 0.5625rem; width: 0.3125rem; height: 0.3125rem; border-radius: 50%; background: var(--input); }
+
+/* sizes: a small menu in the composer */
+.size-menu { min-width: min(18rem, calc(100vw - 16px)); }
+.size-name { font-weight: 500; }
+.size-name > svg { color: var(--brand); }
+.out-of-calls { display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem 0.75rem; padding: 0.75rem; border-radius: var(--radius); background: var(--muted); min-width: 0; }
+.out-of-calls > .grow { flex-basis: 12rem; }
+.out-of-calls strong { font-weight: 500; }
+
+/* teams */
+.team { padding: 0; }
+.team-head { padding: 0.875rem 0.5rem 0.75rem 1rem; }
+.team-head .link { font-size: inherit; }
+.team > .list { border-top: 1px solid var(--border); }
+.team > .list > li { padding-right: 0.5rem; min-height: 3.25rem; }
+.team > .list > li > .small:last-child { padding-right: 0.5rem; }
+.team-add { padding: 0.75rem 1rem; border-top: 1px solid var(--border); }
+
+/* settings: a label on the left, its control on the right */
+.setting { min-height: 3.25rem; }
+.setting > .btn, .setting > a { flex: none; }
+.list > li > .toggle { flex: 1 1 auto; }
+
+/* help */
+.faq > .disclosure + .disclosure { border-top: 1px solid var(--border); }
+.faq > .disclosure > summary { display: flex; padding: 0.75rem 1rem; color: var(--foreground); font-weight: 500; }
+.faq > .disclosure > summary:hover { background: var(--muted); }
+.faq > .disclosure > .disclosure-body { padding: 0 1rem 1rem 1.875rem; color: var(--muted-foreground); }
+
+/* the stand-ins for Stripe's pages */
+.pay { min-height: 100%; display: flex; justify-content: center; padding: clamp(1.25rem, 7vh, 4.5rem) max(16px, env(safe-area-inset-left, 0px)) 4rem; }
+.pay-box { width: min(26rem, 100%); display: flex; flex-direction: column; gap: 1.25rem; }
+.pay-box.wide { width: min(34rem, 100%); }
+.pay-back { align-self: flex-start; color: var(--muted-foreground); }
+.pay-back:hover { color: var(--foreground); text-decoration: none; }
+.pay-box > .card { padding: 1.5rem; }
+.pay-name { font-size: 1rem; }
+.pay-rows { display: flex; flex-direction: column; border-block: 1px solid var(--border); }
+.pay-rows > div { display: flex; justify-content: space-between; gap: 1rem; padding: 0.625rem 0; min-width: 0; }
+.pay-rows > div + div { border-top: 1px solid var(--border); }
+.pay-rows dt { color: var(--muted-foreground); flex: none; }
+.pay-box .btn.lg { width: 100%; }
+.pay-note { align-self: center; text-align: center; padding: 0.25rem 0.75rem; border: 1px dashed var(--input); border-radius: var(--radius); }

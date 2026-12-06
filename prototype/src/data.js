@@ -1,997 +1,1086 @@
 /*
-  Sample data for the prototype: a person in two organizations. Tidewater Studio has three projects, one of them mid-build; each project keeps its own records
-  (VC.PLACE in core.js): Harbor Booking's are at the top level of the seed, Fieldnotes' and Ledgerline's under records. Mara's own trial is in orgs.
-  Money is integer cents unless a field name ends in Rate (cents per unit, fractional).
-  Tones used everywhere: "ok" done or healthy, "run" working, "wait" needs a person, "fail" broken, "off" nothing yet.
+  The prototype's data and every change to it: VC.model. State lives in memory for the session; VC_SEED (at the end) is where it starts.
+
+  state = { signedIn, meId, me (the signed-in person), people, teams, invites, projects, outbox, reserved, reports, ui }
+    person  { id, name, email, plan: { id, quarters, day, next, receipts, card, payFailed }, prefs: { advanced }, domains, suspended: { why } | null }
+            calls are kept in quarters: 4 quarters = 1 call; domains are the bought ones no project uses
+    reserved  the app names nobody may take; reports [{ id, project, what: "design" | "preview" | "app", by, text, minutesAgo, state: "open" | "down" | "closed", down }]
+    team    { id, name, owner, members: [{ email, pending? }] }
+    project { id, name, owner, changedMin, deletedDays, doc, revisions, cursor, redo, messages, comments, draft, sends, share, app, build, domain, rules, present, notice, down }
+      down      { design, preview, app }, each null or { why }: what staff took down, and the reason the owner is told
+      doc       { theme, screens: [{ id, name, html }], stories: [{ id, title, as, want, so, stale, steps: [{ id, text, screen, els: [elementId] }] }] }
+                Every meaningful element in a screen's html carries data-el="<id>"; data-to="<screenId>" is where a click leads in Use mode.
+      revision  { id, parent, by, kind: "start" | "send" | "edit" | "story" | "delete" | "restore", text, personal, quarters, minutesAgo, doc }
+                cursor is the id of the revision the project shows; redo is the stack Redo walks.
+      message   { id, by: personId | "slop", text, minutesAgo, chips, state: "done" | "waiting" | "streaming" | "question" | "failed", quarters, rev, links: { screens, stories }, suggest }
+      comment   { id, el, screen, label, text, by, viewer, state: "queued" | "sending" | "done", rev }       the queued ones are the chips in the composer
+      share     { design, app }, each { on, mode: "invite" | "link", token, people: [{ email, role: "view" | "edit" }], teams: [{ team, role }] }
+      app       { name, n, builtRev, preview: { n, rev, minutesAgo }, published, previous }                  null before the first build
+      build     { kind: "create" | "update", state: "running" | "done" | "failed", name, steps: [{ id, stage, text, state: "waiting" | "working" | "fixing" | "done" }], helpers, secs }
+      domain    { name, how: "bought" | "connected", state: "setting-up" | "active" | "attention" | "disconnecting", record, cents, renews, autoRenew }
+      rules     { [storyId]: [{ id, text, state: "proved" | "tested" | "failing" | "unchecked", quint }] }   written by a build's planning stage
+    ui      { project, side: "chat" | "canvas", size, mode: "use" | "comment", screen, sel, hl, prompt, wantPlan, team, viewer: { name }, theme, menu, dialog, dialogArg, popover, focus, reveal, open }
+            A screen file keeps its own view state under ui.<its own key>.
+
+  Every mutator that changes the design or the stories makes exactly one revision, so one Undo takes back both sides.
+  Mutators return what happened ({ rev, text } with words for a toast, or { error }) and draw nothing: the caller toasts and the click re-renders.
 */
-const VC_MARKUP = 0.2;
-const VC_PRICED = (provider) => provider + Math.floor((provider * VC_MARKUP * 100) / 100);
+VC.model = (() => {
+  const { ui, esc } = VC;
+  const S = () => VC.state;
+  const clone = (x) => structuredClone(x);
+  const { cap } = ui;
+  const low = (t) => t.charAt(0).toLowerCase() + t.slice(1);
+  const slug = (t) => String(t).toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
+  const quote = (t) => `'${t}'`;
 
-const VC_VENDORS = {
-  claude: { name: "Claude", harness: "Claude Code", short: "Cl", maker: "Anthropic", windows: "5-hour and weekly", usageSource: "status line" },
-  codex: { name: "Codex", harness: "Codex CLI", short: "Cx", maker: "OpenAI", windows: "5-hour and weekly", usageSource: "app-server" },
-  antigravity: { name: "Antigravity", harness: "Antigravity", short: "Ag", maker: "Google", windows: "5-hour and weekly", usageSource: "status line" },
-  grok: { name: "Grok Build", harness: "Grok Build", short: "Gk", maker: "xAI", windows: "weekly", usageSource: "vendor page" },
-  muse: { name: "Muse", harness: "Muse", short: "Mu", maker: "Meta", windows: "5-hour and weekly", usageSource: "muse usage" },
-};
+  const ALL = ["tiny", "small", "medium", "large"];
+  const PLANS = [
+    { id: "free", name: "Free", price: 0, calls: 10, sizes: ["medium"], builds: false },
+    { id: "p20", name: "$20 a month", price: 20, calls: 300, sizes: ALL, builds: true },
+    { id: "p100", name: "$100 a month", price: 100, calls: 2000, sizes: ALL, builds: true },
+    { id: "p200", name: "$200 a month", price: 200, calls: 5000, sizes: ALL, builds: true },
+  ];
+  const SIZES = [
+    { id: "tiny", name: "Tiny", hint: "Fastest. Good for small fixes.", quarters: 1, model: "DeepSeek V4.1 Flash", gateway: "deepseek-v4.1-flash" },
+    { id: "small", name: "Small", hint: "Quick, for everyday changes.", quarters: 1, model: "Claude Haiku 5.5", gateway: "claude-haiku-5.5" },
+    { id: "medium", name: "Medium", hint: "Best for most things.", quarters: 4, model: "Claude Sonnet 5.5", gateway: "claude-sonnet-5.5" },
+    { id: "large", name: "Large", hint: "For big or tricky changes.", quarters: 12, model: "Claude Opus 5.5", gateway: "claude-opus-5.5" },
+  ];
+  const BUILD_CALLS = { create: 25, update: 5 };
+  const STAGES = ["Planning", "Building", "Checking", "Preview ready"];
+  const DOMAIN_WORDS = { "setting-up": "Setting up", active: "Active", attention: "Needs attention", disconnecting: "Disconnecting" };
+  const BUILD_SECS = 20;
+  const HELPERS = 4;
 
-/* The public price list. provider is list price in dollars; the page adds the markup as its own column. */
-const VC_PRICES = [
-  { group: "Build", item: "Container, 4 vCPU and 8 GB", unit: "hour", provider: 0.036, via: "boat.dev" },
-  { group: "Build", item: "Container, 8 vCPU and 16 GB", unit: "hour", provider: 0.072, via: "boat.dev" },
-  { group: "Build", item: "Mac runner", unit: "minute", provider: 0.08, via: "hosted macOS" },
-  { group: "Build", item: "Windows runner", unit: "minute", provider: 0.008, via: "hosted Windows" },
-  { group: "Build", item: "Simulator or emulator session", unit: "minute", provider: 0.1, via: "hosted devices" },
-  { group: "Build", item: "Browser session", unit: "hour", provider: 0.018, via: "boat.dev" },
-  { group: "Build", item: "Cache", unit: "GB-month", provider: 0.015, via: "Cloudflare R2" },
-  { group: "Build", item: "Repository", unit: "GB-month", provider: 0.5, via: "Cloudflare Artifacts" },
-  { group: "Build", item: "Repository operations", unit: "thousand", provider: 0.15, via: "Cloudflare Artifacts" },
-  { group: "Run", item: "Requests", unit: "million", provider: 0.3, via: "Cloudflare Workers" },
-  { group: "Run", item: "Compute", unit: "million CPU ms", provider: 0.02, via: "Cloudflare Workers" },
-  { group: "Run", item: "Database requests", unit: "million", provider: 0.15, via: "Cloudflare Durable Objects" },
-  { group: "Run", item: "Database active time", unit: "thousand GB-seconds", provider: 0.0125, via: "Cloudflare Durable Objects" },
-  { group: "Run", item: "Database reads", unit: "million rows", provider: 0.001, via: "Cloudflare Durable Objects" },
-  { group: "Run", item: "Database writes", unit: "million rows", provider: 1.0, via: "Cloudflare Durable Objects" },
-  { group: "Run", item: "Database storage", unit: "GB-month", provider: 0.2, via: "Cloudflare Durable Objects" },
-  { group: "Run", item: "Files", unit: "GB-month", provider: 0.015, via: "Cloudflare R2" },
-  { group: "Run", item: "File writes", unit: "million", provider: 4.5, via: "Cloudflare R2" },
-  { group: "Run", item: "File reads", unit: "million", provider: 0.36, via: "Cloudflare R2" },
-  { group: "Run", item: "Logs", unit: "GB ingested", provider: 0.25, via: "Cloudflare" },
-  { group: "Run", item: "Log storage", unit: "GB-month", provider: 0.1, via: "Cloudflare" },
-  { group: "Run", item: "App", unit: "month", provider: 0.02, via: "Cloudflare Workers" },
-  { group: "Run", item: "Custom domain", unit: "month", provider: 0.1, via: "Cloudflare" },
-  { group: "Service or Postgres", item: "CPU", unit: "vCPU-month", provider: 20.0, via: "Railway" },
-  { group: "Service or Postgres", item: "Memory", unit: "GB-month", provider: 10.0, via: "Railway" },
-  { group: "Service or Postgres", item: "Disk", unit: "GB-month", provider: 0.15, via: "Railway" },
-  { group: "Service or Postgres", item: "Egress", unit: "GB", provider: 0.05, via: "Railway" },
-  { group: "Think", item: "Inference, your subscription or key", unit: "", provider: 0, via: "your vendor", own: true },
-  { group: "Think", item: "Inference, metered on our key", unit: "vendor list price", provider: null, via: "Anthropic" },
-];
-/* What a container costs the user, in cents per hour: its price-list row plus the markup. */
-const VC_RATE = (item, perHour) => Math.round(VC_PRICES.find((p) => p.item === item).provider * perHour * (1 + VC_MARKUP) * 1e6) / 1e4;
-const VC_RATES = { "4 vCPU, 8 GB": VC_RATE("Container, 4 vCPU and 8 GB", 1), "8 vCPU, 16 GB": VC_RATE("Container, 8 vCPU and 16 GB", 1), "M4, 8 cores": VC_RATE("Mac runner", 60), "Windows, 4 cores": VC_RATE("Windows runner", 60) };
-/* What a check costs: its seconds on its own 8 vCPU box, as the bill meters it. */
-const VC_RUN_CENTS = (secs) => (secs * VC_RATES["8 vCPU, 16 GB"]) / 3600;
-/* What a build's runner costs a second: a Mac or Windows runner's rate, else its box's size. */
-/* A bill line's quantity in its unit, and how many seconds make one of that unit for what the clock meters. */
-const VC_UNIT_SECS = { hours: 3600, minutes: 60 };
-const VC_QTY = (unit, qty) => (unit === "hours" || unit === "GB" ? `${qty.toFixed(1)} ${unit}` : `${Math.round(qty)} ${Math.round(qty) === 1 ? unit.slice(0, -1) : unit}`);
-const VC_BUILD_RATE = (where, boxes) => VC_RATES[/^mac/.test(where) ? "M4, 8 cores" : /^win/.test(where) ? "Windows, 4 cores" : (boxes.find((c) => c.id === where) || { size: "8 vCPU, 16 GB" }).size] / 3600;
-
-const VC_SEED = {
-  ui: {
-    project: "harbor", rail: false, drawer: null, dialog: null, dialogArg: null, focus: null,
-    thread: "root", buildMode: "build", draft: "", prompt: "", menu: null, reveal: null, dealOpen: null, prdStory: null,
-    prdSection: "booking", prdEdit: null,
-    designVersion: 4, pin: 2, reviewName: "", reviewDraft: "", reviewMode: "comment",
-    keyDraft: "", joinKey: null,
-    signinStep: "choose", newProject: { name: "", prompt: "", start: "browser", from: "prompt", repo: null },
-    connect: {},
-  },
-
-  me: { name: "Mara Okafor", email: "mara@tidewater.example", signedIn: true, staff: true },
-  org: { name: "Tidewater Studio", slug: "tidewater", plan: "Builder", seats: 3 },
-
-  vendors: VC_VENDORS,
-
-  /* where: "local" = the vendor's own harness on a paired computer, signed in by its owner; "box" = the same harness in a cloud box only that person signs in to;
-     "key" = an API key the user holds, used in cloud containers; "metered" = slop.tech buys inference at list price plus markup. */
-  accounts: [
-    { id: "a1", vendor: "claude", label: "Claude Max", where: "local", device: "MacBook Pro", owner: "mara@tidewater.example",
-      windows: [{ name: "5 hours", used: 0.78, resetsMin: 128 }, { name: "Week", used: 0.46, resetsMin: 4380 }] },
-    { id: "a2", vendor: "codex", label: "ChatGPT Pro", where: "local", device: "MacBook Pro", owner: "mara@tidewater.example",
-      windows: [{ name: "Week", used: 0.31, resetsMin: 6100 }] },
-    { id: "a3", vendor: "antigravity", label: "AI Ultra", where: "local", device: "Studio Mac mini", owner: "mara@tidewater.example",
-      windows: [{ name: "5 hours", used: 0.12, resetsMin: 210 }, { name: "Week", used: 0.08, resetsMin: 6100 }] },
-    { id: "a4", vendor: "claude", label: "Studio API key", where: "key", device: "Cloud containers", owner: "mara@tidewater.example", last4: "4f2a", spentCents: 1420, capCents: 5000, windows: [] },
-    { id: "a5", vendor: "claude", label: "Claude pay as you go", where: "metered", device: "Cloud containers", owner: "mara@tidewater.example", spentCents: 0, capCents: 2500, windows: [] },
-    { id: "a6", vendor: "claude", label: "Claude work seat", where: "box", device: "Cloud box", owner: "mara@tidewater.example",
-      windows: [{ name: "5 hours", used: 0.22, resetsMin: 204 }, { name: "Week", used: 0.35, resetsMin: 7300 }] },
-    { id: "a7", vendor: "codex", label: "ChatGPT Plus", where: "box", device: "Cloud box", owner: "priya@tidewater.example",
-      windows: [{ name: "Week", used: 0.4, resetsMin: 5200 }] },
-  ],
-  /* When a limit hits, new work goes to the first account in order that still has room. The order is the person's, the same in every project. */
-  failover: { order: ["a1", "a2", "a3", "a6", "a7", "a4", "a5"], lastSwitch: { from: "a1", to: "a2", thread: "Deposit and refund rules", minutesAgo: 190 } },
-  /* Where an agent runs, who pays for its thinking (line), and which vendors permit each way (PRD, "Vendor terms"). Pay as you go is never offered on a trial. Its switch is per vendor and ships off until the vendor says yes in writing (PRD, "Vendor terms"); the seed turns it on for Claude only to show the flow. */
-  ways: [
-    { id: "local", name: "Your computer", line: "Your subscription, no extra charge", icon: "desktop", billed: "Your subscription", adds: "0%", note: "", open: Object.keys(VC_VENDORS) },
-    { id: "box", name: "Your cloud box", line: `Your subscription · $${(VC_RATES["4 vCPU, 8 GB"] / 100).toFixed(2)} an hour while awake`, rate: `$${(VC_RATES["4 vCPU, 8 GB"] / 100).toFixed(2)} an hour while awake`, icon: "cloud", billed: "Your subscription", adds: "0%", note: "", open: ["claude"] },
-    { id: "key", name: "Your API key", line: "Billed to your key by the vendor", icon: "key", billed: "Your key", adds: "0%", note: "", open: Object.keys(VC_VENDORS) },
-    { id: "metered", name: "Pay as you go", line: `Billed here at list price +${VC_MARKUP * 100}%`, icon: "meter", billed: "Our key at list price", adds: `${VC_MARKUP * 100}%`, note: "", open: ["claude"] },
-  ],
-  /* Connecting an agent from its terminal: the device code, what to type per vendor, and what to say first. */
-  connect: {
-    code: "HBRK-4471", boxCode: "KQ7M-2290", link: "slop.tech/device",
-    says: ["Build a booking page for my yoga studio with class passes", "Run the checks and give me the preview link", "What has this project cost this month?"],
-    installs: {
-      claude: { cmd: "/plugin install slop", sign: ">", or: "Claude Desktop: Settings → Connectors → add slop.tech" },
-      codex: { cmd: "npx slop connect codex", sign: "$", or: "ChatGPT: add the slop.tech app" },
-      antigravity: { cmd: "npx slop connect antigravity", sign: "$" },
-      grok: { cmd: "npx slop connect grok", sign: "$" },
-      muse: { cmd: "npx slop connect muse", sign: "$" },
-    },
-    heavy: [["pnpm install", "ok", 3], ["pnpm check", "run", 131], ["pnpm build", "off", 0]],
-  },
-  github: {
-    account: "tidewater", installed: false,
-    repos: [
-      { name: "slip-waitlist", what: "A waitlist for open slips, first come first served", files: 142, updatedMin: 2880, tree: [["spec/", "1 area, 2 stories, 4 rules"], ["apps/app/", "React, 96 files"], ["apps/api/", "Worker, 38 files"], ["alchemy.run.ts", "deploy"]], sizes: [0.02, 2.4, 0.9, 0.004] },
-      { name: "fuel-dock-log", what: "Fuel sold at the dock, by boat and by day", files: 64, updatedMin: 12900, tree: [["apps/app/", "React, 41 files"], ["apps/api/", "Worker, 19 files"], ["alchemy.run.ts", "deploy"]], sizes: [1.1, 0.5, 0.004] },
-      { name: "pier-cams", what: "Live pier cameras with the tide beside each", files: 37, updatedMin: 43000, tree: [["apps/app/", "React, 29 files"], ["apps/api/", "Worker, 6 files"], ["alchemy.run.ts", "deploy"]], sizes: [0.7, 0.2, 0.004] },
-    ],
-    pushed: { name: "ramp-permits", what: "Launch ramp permits by the day or the season", files: 88, tree: [["spec/", "1 area, 1 story, 3 rules"], ["apps/app/", "React, 58 files"], ["apps/api/", "Worker, 24 files"], ["alchemy.run.ts", "deploy"]], sizes: [0.01, 1.6, 0.6, 0.004] },
-  },
-  bridges: [
-    { id: "b1", name: "MacBook Pro", os: "macOS", owner: "mara@tidewater.example", online: true, lastSeenMin: 0 },
-    { id: "b2", name: "Studio Mac mini", os: "macOS", owner: "mara@tidewater.example", online: true, lastSeenMin: 2 },
-  ],
-
-  /* here names the project whose records are the flat collections below (goal to ship); every other project's are under records, by id.
-     A project deleted from its repository page waits in deleted, with daysLeft, until it is restored or the days run out. short prefixes its containers; spine holds the Design tab's state, and core.js derives the other tab dots. */
-  here: "harbor",
-  projects: [
-    { id: "harbor", short: "hb", name: "Harbor Booking", client: "Port of Astoria", running: 3, waiting: 2, spentCents: 0, url: "book.portofastoria.example", targets: ["web", "ios", "android"],
-      autoMerge: false, maxParallel: 5, accounts: {},
-      spine: { design: ["wait", "1 open comment"] } },
-    { id: "fieldnotes", short: "fn", name: "Fieldnotes", client: "Tidewater", running: 0, waiting: 1, spentCents: 0, capCents: 500, url: "fieldnotes.slop.tech", targets: ["ios", "android"],
-      autoMerge: false, maxParallel: 8, accounts: {},
-      spine: { design: ["ok", "approved"] } },
-    { id: "ledgerline", short: "ll", name: "Ledgerline", client: "Tidewater", running: 0, waiting: 0, spentCents: 0, url: "ledger.tidewater.example", targets: ["web"],
-      autoMerge: true, maxParallel: 8, accounts: {},
-      spine: { design: ["ok", "approved"] } },
-  ],
-  deleted: [],
-
-  /* One chat per project. "root" is the coordinator; every other thread is a chat it started and manages.
-     startedMin and endedMin are minutes ago; a thread with no endedMin is still open.
-     costCents is what the thread has been billed: below, its boxes' awake seconds at their rates and its device sessions; the clock adds to it while they run.
-     A thread whose boxes are gone keeps the cents they were billed. */
-  goal: { text: "Ship the Port of Astoria pilot by Friday", done: 2, total: 7 },
-  threads: [
-    { id: "t1", title: "Drag a stay to another berth", by: "mara@tidewater.example", state: "working", account: "a1", container: "hb-2", branch: "berth-drag", costCents: 0, startedMin: 46, summary: "Drag a stay on the calendar to a berth that fits; no stay can overlap after a move.", diff: [184, 22] },
-    { id: "t2", title: "Deposit and refund rules", by: "mara@tidewater.example", state: "waiting", account: "a2", container: "hb-3", branch: "deposits", costCents: 0, startedMin: 190, summary: "Needs your call: refund the deposit in full up to 48 hours before arrival, or prorate?", diff: [96, 8] },
-    { id: "t3", title: "Get the iOS app ready for TestFlight", by: "mara@tidewater.example", state: "working", account: "a4", container: "hb-6", branch: "ios-testflight", costCents: 0, startedMin: 9, summary: "Icons, launch screen and the privacy answers for App Store Connect.", diff: [46, 3] },
-    { id: "t4", title: "Harbormaster daily report", by: "mara@tidewater.example", state: "review", account: "a1", container: "hb-4", branch: "daily-report", costCents: 0, startedMin: 260, endedMin: 24, summary: "Arrivals, departures and unpaid deposits on one page, with a print view.", diff: [312, 40] },
-    { id: "t7", title: "Get the Android app ready for Play testing", by: "mara@tidewater.example", state: "working", account: "a4", container: "hb-5", branch: "android-play", costCents: 0, startedMin: 6, summary: "Adaptive icon, the Play listing text and an emulator smoke test.", diff: [38, 2] },
-    { id: "t8", title: "Reminder texts before arrival", by: "mara@tidewater.example", state: "review", account: "a2", container: null, branch: "reminders", costCents: 0, startedMin: 150, endedMin: 32, summary: "Texts each boater the day before arrival with the berth and the tide.", diff: [88, 6], checksFailed: true },
-    { id: "t10", title: "Berth photos on each booking", by: "priya@tidewater.example", state: "waiting", account: "a7", container: null, branch: "berth-photos", costCents: 0, startedMin: 95, summary: "Needs Priya's call: show the berth photo to boaters, or to staff only?", diff: [64, 2] },
-    { id: "t9", title: "Tide alerts by text", by: "mara@tidewater.example", state: "waiting", account: "a1", container: null, branch: "tide-alerts", costCents: 0, startedMin: 300, summary: "The agent stopped on its own twice.", diff: [42, 3], retry: true },
-    { id: "t5", title: "Import NOAA tide tables", by: "mara@tidewater.example", state: "done", account: "a3", container: null, branch: "tides", costCents: 0, startedMin: 1500, endedMin: 1440, summary: "Merged. Tide height shows on every arrival.", diff: [140, 3], deployed: "v41" },
-    { id: "t6", title: "Fix double booking on back-to-back stays", by: "mara@tidewater.example", state: "done", account: "a1", container: null, branch: "fix-overlap", costCents: 3, startedMin: 2900, endedMin: 2840, summary: "Merged. The model found it: checkout day could be booked twice.", diff: [28, 11], deployed: "v40" },
-  ],
-  /* What is running now: agents, the sub-agents they started, and commands, each on the box it runs in.
-     A command that is a check or an app build names it (run, build) and ends when that does; any other ends after `ends` seconds. */
-  activity: [
-    { id: "x1", thread: "t1", kind: "agent", label: "Claude Code", where: "MacBook Pro", state: "run", secs: 2760 },
-    { id: "x2", thread: "t1", kind: "subagent", label: "Explore: pointer and touch drag handlers", where: "MacBook Pro", state: "ok", secs: 94, parent: "x1" },
-    { id: "x4", thread: "t1", kind: "command", label: "pnpm exec playwright test berth-drag", where: "hb-2", state: "wait", secs: 0, parent: "x1", detail: "queued", ends: 90 },
-    { id: "x5", thread: "t3", kind: "agent", label: "Claude Code", where: "hb-6", state: "run", secs: 540 },
-    { id: "x6", thread: "t3", kind: "command", label: "pnpm exec cap sync ios", where: "hb-6", state: "run", secs: 42, parent: "x5", ends: 120 },
-    { id: "x7", thread: "t7", kind: "agent", label: "Claude Code", where: "hb-5", state: "run", secs: 360 },
-    { id: "x8", thread: "t7", kind: "command", label: "pnpm exec cap run android --target emulator", where: "hb-5", state: "run", secs: 58, parent: "x7", ends: 140 },
-    { id: "x9", thread: "t2", kind: "agent", label: "Codex CLI", where: "MacBook Pro", state: "wait", secs: 11400, detail: "waiting on you" },
-  ],
-  messages: {
-    root: [
-        { from: "me", text: "/goal Ship the Port of Astoria pilot by Friday. Dale needs the harbormaster report and both phone apps." },
-        { from: "agent", text: "Seven pieces of work, five at a time. Each phone app is made ready for its store; you start the store builds from Ship.", plan: ["t6", "t5", "t4", "t1", "t2", "t3", "t7"] },
-        { from: "agent", text: "Tide tables and the double-booking fix are merged. The daily report is ready for you to look at.", card: { kind: "review", thread: "t4" } },
-        { from: "agent", text: "When Claude Max's 5-hour window fills, the next thread opens on ChatGPT Pro.", card: { kind: "limit", account: "a1" } },
-        { from: "agent", needs: true },
-    ],
-    t1: [
-        { from: "agent", text: "Dragging a stay now updates the berth and keeps its dates. I added a rule: a stay may only move to a berth long enough for the boat." },
-        { from: "agent", text: "Checking · 41 of 58 proved." },
-    ],
-    t2: [
-        { from: "agent", text: "The PRD says deposits are refundable \"with reasonable notice\". I need a number to write the rule." },
-        { from: "agent", text: "Refund the deposit in full up to 48 hours before arrival, or prorate by days of notice?", card: { kind: "question", options: ["Full refund up to 48 hours", "Prorate by days of notice"] } },
-    ],
-    t10: [{ from: "agent", text: "Show the berth photo to boaters on their booking, or to harbor staff only?", card: { kind: "question", options: ["Boaters and staff", "Staff only"] } }],
-    t3: [{ from: "agent", text: "Icons and the launch screen are in. Writing the privacy answers App Store Connect asks for; build 14 is the one you started from Ship." }, { from: "system", card: { kind: "tried", device: "ios" } }],
-    t4: [
-        { from: "agent", text: "The report lists today's arrivals, departures and unpaid deposits. Preview is live." },
-        { from: "system", card: { kind: "tried", device: "browser" } },
-        { from: "agent", text: "Checks passed. New rules: 1 of 2 proved, 1 tested.", card: { kind: "review", thread: "t4" } },
-    ],
-    t8: [
-        { from: "agent", text: "Reminders go out at nine the morning before arrival, with the berth and the tide." },
-        { from: "agent", text: "Ready for review." },
-    ],
-    t9: [{ from: "agent", text: "Texting a boater when the tide at their berth drops below their boat's draft." }],
-    t7: [{ from: "agent", text: "Adaptive icon and the Play listing text are in. Running a smoke test on a Pixel 9 emulator next." }],
-    t5: [{ from: "agent", text: "Merged. Tide height at arrival shows on each booking." }],
-    t6: [{ from: "agent", text: "Merged. Checkout day is now free for the next arrival, and the rule that proves it is under Booking a stay in the PRD." }],
-  },
-  /* What waits on the person. An approval names the kind it is (approve, a key of prefs.approve); a spend approval names the one cap it sets and how much more it lets be spent (cents). */
-  inbox: [
-    { id: "i1", project: "harbor", thread: "t2", kind: "question", title: "Deposit and refund rules", detail: "Full refund up to 48 hours before arrival, or prorate?", done: false, minutesAgo: 14 },
-    { id: "i6", project: "harbor", thread: "t10", kind: "question", title: "Berth photos on each booking", detail: "Boaters and staff, or staff only?", done: false, minutesAgo: 60 },
-    { id: "i4", project: "harbor", thread: "t9", kind: "retry", title: "Tide alerts by text: stopped twice", detail: "", done: false, minutesAgo: 40,
-      actions: [{ label: "Try again", act: "thread-retry", data: { project: "harbor", id: "t9" } }] },
-    { id: "i3", project: "fieldnotes", thread: null, kind: "spend", approve: "spend", capCents: 2000, title: "Priya Raman asked to raise the Fieldnotes cap", by: "priya@tidewater.example", detail: "", done: false, minutesAgo: 205 },
-  ],
-
-  /* PRD sections and the stories they are linked to, both ways. Each link carries its own mark: "ok" in step, "prd" the PRD moved since the story, "spec" the story moved since the PRD, "both". */
-  prd: [
-    { id: "overview", title: "What this is", stories: [],
-      body: "The Port of Astoria runs 240 slips from a paper ledger and a shared inbox. Harbor Booking lets a boater reserve a berth that fits their boat, pay a deposit, and show up. The harbormaster sees the day on one screen." },
-    { id: "berths", title: "Berths", stories: [["berths", "Fit a boat to a berth"]],
-      body: "Each berth has a length, a beam and a depth. A boat fits a berth only if it is no longer, wider or deeper than the berth allows. Berths can be taken out of service for repairs." },
-    { id: "booking", title: "Booking a stay", stories: [["booking", "Book a berth"], ["booking", "Move a stay"]],
-      body: "A stay has an arrival and a departure date. No two stays may occupy the same berth on the same night. Checkout day is free for the next arrival. The harbormaster can move a stay to another berth that fits.",
-      drafts: [{ title: "A stay can be extended by a night when its berth is free", kind: "sometimes" }] },
-    { id: "deposits", title: "Deposits and refunds", stories: [["payments", "Hold a deposit", "prd"]],
-      body: "A booking is held for 15 minutes while the boater pays a deposit of one night. Deposits are refundable with reasonable notice. Refunds never exceed what was paid." },
-    { id: "report", title: "Harbormaster daily report", stories: [["reports", "Run the day", "spec"]],
-      body: "One page each morning: arrivals, departures, and bookings with an unpaid deposit." },
-    { id: "notify", title: "Reminders", stories: [],
-      body: "Boaters get a reminder the day before arrival with the berth number and tide at arrival." },
-  ],
-  /* A spec's diagram draws its states; an edge names the rule [story, rule] that guards it, and below sends it under the chain. */
-  specs: [
-    { id: "berths", path: "spec/berths/index.md", title: "Berths", prd: ["berths"],
-      diagram: { states: ["In service", "Out of service"], start: 0, edges: [
-        { from: 0, to: 0, label: "reserve", guard: "boat fits", rule: [0, 0] },
-        { from: 0, to: 1, label: "close", guard: "repairs", rule: [0, 1] },
-        { from: 1, to: 0, label: "reopen", below: true },
-      ] },
-      stories: [
-      { title: "Fit a boat to a berth", as: "As a boater, I want only berths my boat fits, so that I never arrive to a slip I can't use.", rules: [
-        { title: "A boat fits a berth no shorter, narrower or shallower than it", kind: "law", state: "ok", quint: "pure def fits(boat: Boat, berth: Berth): bool =\n  boat.length <= berth.length and boat.beam <= berth.beam and boat.draft <= berth.depth" },
-        { title: "A berth out of service takes no new stay", kind: "always", state: "ok", quint: "pure def canReserve(b: Berth): bool = b.inService" },
-      ] },
-    ] },
-    { id: "booking", path: "spec/booking/index.md", title: "Booking", prd: ["booking"],
-      diagram: { states: ["Free", "Held", "Booked", "Checked out"], start: 0, edges: [
-        { from: 0, to: 1, label: "hold", guard: "fits, no overlap", rule: [0, 0] },
-        { from: 1, to: 2, label: "pay", guard: "deposit paid" },
-        { from: 2, to: 3, label: "check out", guard: "after 1 night", rule: [0, 2] },
-        { from: 1, to: 0, label: "lapse", guard: "15 min unpaid" },
-        { from: 2, to: 2, label: "move", guard: "fits, dates kept", rule: [1, 0] },
-        { from: 3, to: 0, label: "free", guard: "checkout day", rule: [0, 1], below: true },
-      ] },
-      stories: [
-      { title: "Book a berth", as: "As a boater, I want to reserve a berth for my dates, so that a slip is waiting when I arrive.", rules: [
-        { title: "No two stays share a berth on the same night", kind: "always", state: "ok", quint: "pure def alwaysNoOverlap(m: Marina): bool =\n  m.stays.every(a => m.stays.every(b => a.id == b.id or a.berth != b.berth or not(overlaps(a, b))))" },
-        { title: "Checkout day is free for the next arrival", kind: "law", state: "ok", quint: "pure def overlaps(a: Stay, b: Stay): bool = a.arrive < b.depart and b.arrive < a.depart" },
-        { title: "A stay is at least one night", kind: "always", state: "ok", quint: "pure def alwaysAtLeastOneNight(m: Marina): bool = m.stays.every(s => s.arrive < s.depart)" },
-        { title: "A berth can be fully booked", kind: "sometimes", state: "ok", quint: "pure def sometimesFull(m: Marina): bool = m.free == 0" },
-      ] },
-      { title: "Move a stay", as: "As the harbormaster, I want to move a stay to another berth, so that I can clear a slip for repairs.", rules: [
-        { title: "A stay moves only to a berth the boat fits", kind: "transition", state: "ok", checking: true, quint: "pure def canMove(m: Marina, stay: int, to: int): bool =\n  fitsBerth(m, stay, to) and not(taken(m, to, stay))" },
-        { title: "Moving a stay never changes its dates", kind: "step", state: "off", checking: true, quint: "pure def stepMoveKeepsDates(before: Marina, after: Marina): bool = sameDates(before, after)" },
-      ] },
-    ] },
-    { id: "payments", path: "spec/payments/index.md", title: "Payments", prd: ["deposits"],
-      diagram: { states: ["Lapsed", "Held", "Paid", "Refunded"], start: 1, edges: [
-        { from: 1, to: 0, label: "lapse", guard: "15 min unpaid", rule: [0, 0] },
-        { from: 1, to: 2, label: "pay", guard: "one night" },
-        { from: 2, to: 3, label: "refund", guard: "at most paid", rule: [0, 1] },
-      ] },
-      stories: [
-      { title: "Hold a deposit", as: "As a boater, I want my berth held while I pay, so that nobody takes it mid-checkout.", rules: [
-        { title: "An unpaid hold lapses after 15 minutes", kind: "transition", state: "ok", quint: "pure def canLapse(b: Booking, minutes: int): bool = b.status == Held and minutes >= 15" },
-        { title: "A refund never exceeds what was paid", kind: "always", state: "fail", quint: "pure def alwaysRefundWithinPaid(b: Booking): bool = 0 <= b.refunded and b.refunded <= b.paid" },
-      ] },
-    ] },
-    { id: "reports", path: "spec/reports/index.md", title: "Reports", prd: ["report"],
-      diagram: { states: ["Upcoming", "Arriving", "In berth", "Departing"], start: 0, edges: [
-        { from: 0, to: 1, label: "arrival day", guard: "listed once", rule: [0, 0] },
-        { from: 1, to: 2, label: "check in", guard: "deposit paid", rule: [0, 1] },
-        { from: 2, to: 3, label: "departure day" },
-      ] },
-      stories: [
-      { title: "Run the day", as: "As the harbormaster, I want today's arrivals, departures and unpaid deposits on one page.", rules: [
-        { title: "Every stay arriving today is on the report exactly once", kind: "law", state: "sim", quint: "pure def lawArrivalsListedOnce(m: Marina, day: int): bool =\n  arrivals(m, day).length() == m.stays.select(s => s.arrive == day).length()" },
-        { title: "A paid booking is never listed as unpaid", kind: "always", state: "ok", quint: "pure def alwaysPaidNotListed(m: Marina): bool = unpaid(m).every(b => b.paid < b.deposit)" },
-      ] },
-    ] },
-  ],
-  /* The prototype a client reviews. A pin names the panel it was left on and sits in percent of that panel, so it stays on its target when the screen reflows. */
-  design: {
-    versions: [{ n: 4, minutesAgo: 95, by: "Claude Code", note: "Report page, print view" }, { n: 3, minutesAgo: 1500, by: "Antigravity", note: "Tide at arrival" }, { n: 2, minutesAgo: 4300, by: "Codex CLI", note: "Checkout with deposit" }, { n: 1, minutesAgo: 8700, by: "Claude Code", note: "Berth calendar" }],
-    share: { on: true, url: "review.slop.tech/r/astoria-7fk2", expires: "never", views: 14 },
-    reviewers: [{ name: "Dale Whitcombe", org: "Port of Astoria", lastSeenMin: 38, verdict: "changes" }, { name: "Rin Takeda", org: "Port of Astoria", lastSeenMin: 52, verdict: "approved" }],
-    comments: [
-      { n: 1, panel: "arrivals", x: 55, y: 40, by: "Dale Whitcombe", text: "Can unpaid deposits sort to the top? That's who I call first.", state: "sent", thread: "t4", minutesAgo: 38 },
-      { n: 2, panel: "calendar", x: 86, y: 14, by: "Dale Whitcombe", text: "We say \"slip\", not \"berth\", on anything a boater sees.", state: "open", thread: null, minutesAgo: 36 },
-      { n: 3, panel: "print", x: 50, y: 58, by: "Rin Takeda", text: "Print view is exactly right.", state: "resolved", noChange: true, thread: null, minutesAgo: 52 },
-    ],
-  },
-
-  /* Checks. A running one carries plan: how long each stage takes and how it ends, so it finishes by itself. */
-  runs: [
-    { id: "r-482", title: "Drag a stay to another berth", thread: "t1", trigger: "push", state: "run", secs: 131, cacheHit: 0.96, box: "hb-c482",
-      plan: [["ok", 3], ["ok", 2], ["ok", 4], ["ok", 22], ["ok", 6], ["ok", 9], ["ok", 121, "58 of 58 proved"], ["ok", 24, "12 journeys"], ["ok", 20, "no broken state"], ["ok", 6, "berth-drag.harbor.preview"]].map(([end, secs, note = ""]) => ({ end, secs, note })),
-      stages: [["restore", "ok", 3, "snapshot + 212 MB from cache"], ["gen", "ok", 2, ""], ["model", "ok", 4, "4 specs"], ["simulate", "ok", 22, "48,000 traces"], ["replay", "ok", 6, ""], ["types", "ok", 9, ""], ["proof", "run", 85, "41 of 58 proved"], ["tests", "wait", 0, ""], ["explore", "wait", 0, ""], ["preview", "wait", 0, ""]] },
-    { id: "r-481", title: "Harbormaster daily report", thread: "t4", trigger: "push", state: "ok", secs: 214, cacheHit: 0.91, box: "hb-c481",
-      stages: [["restore", "ok", 3, ""], ["gen", "ok", 2, ""], ["model", "ok", 4, ""], ["simulate", "ok", 31, ""], ["replay", "ok", 7, ""], ["types", "ok", 11, ""], ["proof", "ok", 96, "64 of 64"], ["tests", "ok", 28, "12 journeys"], ["explore", "ok", 26, "no broken state"], ["preview", "ok", 6, "daily-report.harbor.preview"]] },
-    { id: "r-478", title: "Reminder texts before arrival", thread: "t8", trigger: "push", state: "fail", secs: 74, cacheHit: 0.95, box: "hb-c478",
-      stages: [["restore", "ok", 3, ""], ["gen", "ok", 2, ""], ["model", "ok", 4, ""], ["simulate", "ok", 21, ""], ["replay", "ok", 6, ""], ["types", "ok", 9, ""], ["proof", "ok", 18, "12 of 12"], ["tests", "fail", 11, "a stay moved overnight got two reminders"], ["explore", "off", 0, ""], ["preview", "off", 0, ""]] },
-    { id: "r-479", title: "Import NOAA tide tables", thread: "t5", trigger: "merge", state: "ok", secs: 187, cacheHit: 0.88, box: "hb-c479",
-      stages: [["restore", "ok", 4, ""], ["gen", "ok", 2, ""], ["model", "ok", 4, ""], ["simulate", "ok", 24, ""], ["replay", "ok", 6, ""], ["types", "ok", 10, ""], ["proof", "ok", 71, "52 of 52"], ["tests", "ok", 30, ""], ["explore", "ok", 26, ""], ["preview", "ok", 10, "production"]] },
-  ],
-  devices: [
-    { id: "ios", name: "iPhone 17", kind: "iOS Simulator", thread: "t3", state: "ok", secs: 96, by: "Claude Code", steps: ["Open app", "Pick dates 12 to 14 Dec", "Choose slip C-14", "Pay deposit (test card)", "See confirmation"], costCents: 19 },
-    { id: "android", name: "Pixel 9", kind: "Android Emulator", state: "wait", secs: 0, by: "Claude Code", steps: ["Open app", "Pick dates", "Choose slip", "Pay deposit", "See confirmation"], costCents: 0 },
-    { id: "browser", name: "Chromium", kind: "Browser use", thread: "t4", state: "ok", secs: 41, by: "Claude Code", steps: ["Open preview", "Sign in as harbormaster", "Open daily report", "Print view"], costCents: 0 },
-    { id: "desktop", name: "macOS desktop", kind: "Computer use", state: "off", secs: 0, by: "", steps: [], costCents: 0 },
-  ],
-
-  /* Hosting: what is live, per environment. */
-  envs: [
-    { id: "production", name: "Production", url: "book.portofastoria.example", state: "ok", version: "v41", deployedMin: 1440, by: "Mara Okafor" },
-    { id: "preview-t4", name: "Preview: daily report", url: "daily-report.harbor.preview.slop.tech", state: "ok", version: "v42", deployedMin: 24, by: "Claude Code" },
-    { id: "preview-t1", name: "Preview: berth drag", url: "berth-drag.harbor.preview.slop.tech", state: "run", version: "v43", deployedMin: 0, by: "Claude Code" },
-  ],
-  resources: [
-    { kind: "Frontend", what: "Static assets", detail: "412 files, 3.1 MB", state: "ok", monthCents: 0, icon: "globe" },
-    { kind: "Backend", what: "Worker", detail: "", cpuMs: 5, state: "ok", monthCents: 0, icon: "bolt" },
-    { kind: "Database", what: "SQLite", detail: "", gb: 0.212, state: "ok", monthCents: 0, icon: "db" },
-    { kind: "Files", what: "Object storage", detail: "1.4 GB", state: "ok", monthCents: 3, icon: "box" },
-    { kind: "Domain", what: "book.portofastoria.example", detail: "certificate renews itself", state: "ok", monthCents: 12, icon: "link" },
-  ],
-  /* Production requests a day for the last 30 days, ending today. The backend's line and the bill's hosting line are priced from them. */
-  traffic: [4270, 4640, 4430, 4350, 4860, 3650, 3410, 4870, 5440, 5410, 5090, 5460, 4290, 4100, 5510, 6090, 6400, 5970, 6020, 4830, 4850, 6280, 6630, 7270, 6990, 6670, 5250, 5560, 7220, 7190],
-  /* A deploy with a migration takes a restore point of the production database first. */
-  deploys: [
-    { v: "v41", what: "Import NOAA tide tables", minutesAgo: 1440, by: "Mara Okafor", state: "live", migration: true },
-    { v: "v40", what: "Fix double booking on back-to-back stays", minutesAgo: 2840, by: "Mara Okafor", state: "ok" },
-    { v: "v39", what: "Checkout with deposit", minutesAgo: 4300, by: "Jonas Lind", state: "ok", migration: true },
-  ],
-  secrets: [{ name: "STRIPE_SECRET_KEY", env: "Production", setMin: 12000 }, { name: "STRIPE_WEBHOOK_SECRET", env: "Production", setMin: 12000 }, { name: "NOAA_TOKEN", env: "Both", setMin: 1600 }],
-  targets: [
-    { id: "web", name: "Web", icon: "globe", state: "ok", status: "Live", detail: "book.portofastoria.example", needs: [] },
-    { id: "pwa", name: "Installable web app", icon: "phone", state: "ok", status: "Live", detail: "Add to Home Screen, offline shell", needs: [] },
-    { id: "ios", name: "iOS", icon: "apple", state: "run", status: "Build 14 archiving", detail: "TestFlight, then the App Store", needs: [["Apple Developer membership", true], ["App Store Connect API key", true], ["App record created", true], ["Privacy answers", true]] },
-    { id: "android", name: "Android", icon: "android", state: "run", status: "Bundle building", detail: "Play testing, then Google Play", needs: [["Play Console account", true], ["Play API access", true], ["Play app record", true]] },
-    { id: "macos", name: "macOS", icon: "desktop", state: "off", status: "Not set up", detail: ".app in a .dmg, notarized", needs: [["Developer ID certificate", false]] },
-    { id: "windows", name: "Windows", icon: "desktop", state: "off", status: "Not set up", detail: ".exe installer", needs: [["Code signing certificate", false]] },
-  ],
-  /* App builds. A running one carries its phases ([name, seconds]), where it is in them, the target it belongs to and what it reads when done. */
-  builds: [
-    { id: "b-14", target: "ios", owner: "ios", n: 14, state: "run", secs: 242, costCents: 0, where: "mac-1", step: "Archive", phases: [["Archive", 290], ["Sign", 12], ["Upload", 30]], phase: 0, phaseSecs: 242, done: "In TestFlight" },
-    { id: "b-13", target: "ios", n: 13, state: "ok", secs: 598, costCents: 0, where: "mac-1", step: "In TestFlight" },
-    { id: "b-12", target: "ios", n: 12, state: "ok", secs: 640, costCents: 0, where: "mac-1", step: "Replaced by 13" },
-    { id: "b-11", target: "ios", n: 11, state: "ok", secs: 562, costCents: 0, where: "mac-1", step: "Replaced by 12" },
-    { id: "b-9", target: "android", owner: "android", n: 9, state: "run", secs: 118, costCents: 1, where: "hb-5", step: "Bundle", phases: [["Bundle", 150], ["Sign", 8], ["Upload", 20]], phase: 0, phaseSecs: 118, done: "In Play testing" },
-    { id: "b-8", target: "android", n: 8, state: "ok", secs: 301, costCents: 2, where: "hb-5", step: "In Play testing" },
-  ],
-
-  /* Containers. rate is what the user pays, in cents per hour: the price list plus the markup, and 0 while asleep. */
-  containers: [
-    { id: "hb-2", role: "Agent workspace", size: "4 vCPU, 8 GB", state: "busy", thread: "t1", idleSecs: 0, billedSecs: 2760, rate: VC_RATES["4 vCPU, 8 GB"], start: "snapshot", startSecs: 4 },
-    { id: "hb-3", role: "Agent workspace", size: "4 vCPU, 8 GB", state: "ready", thread: "t2", idleSecs: 410, billedSecs: 11400, rate: VC_RATES["4 vCPU, 8 GB"], start: "snapshot", startSecs: 3 },
-    { id: "hb-4", role: "Agent workspace", size: "4 vCPU, 8 GB", state: "hibernated", thread: "t4", idleSecs: 0, billedSecs: 6900, rate: 0, start: "snapshot", startSecs: 4, asleepMin: 14 },
-    { id: "hb-c482", role: "Check", size: "8 vCPU, 16 GB", state: "busy", thread: "t1", idleSecs: 0, billedSecs: 131, rate: VC_RATES["8 vCPU, 16 GB"], start: "snapshot", startSecs: 3 },
-    { id: "hb-5", role: "Android build", size: "8 vCPU, 16 GB", state: "busy", thread: "t7", idleSecs: 0, billedSecs: 360, rate: VC_RATES["8 vCPU, 16 GB"], start: "snapshot", startSecs: 5 },
-    { id: "hb-6", role: "Agent workspace", size: "4 vCPU, 8 GB", state: "busy", thread: "t3", idleSecs: 0, billedSecs: 540, rate: VC_RATES["4 vCPU, 8 GB"], start: "warm pool", startSecs: 1 },
-    { id: "mac-1", role: "Mac runner", size: "M4, 8 cores", state: "busy", thread: null, idleSecs: 0, billedSecs: 242, rate: VC_RATES["M4, 8 cores"], start: "pool", startSecs: 12 },
-    { id: "hb-7", role: "Warm spare", size: "4 vCPU, 8 GB", state: "ready", thread: null, idleSecs: 95, billedSecs: 95, rate: VC_RATES["4 vCPU, 8 GB"], start: "snapshot", startSecs: 4 },
-    { id: "hb-1", role: "Agent workspace", size: "4 vCPU, 8 GB", state: "hibernated", thread: "t5", idleSecs: 0, billedSecs: 4250, rate: 0, start: "cold", startSecs: 48, asleepMin: 1430 },
-  ],
-  rates: VC_RATES,
-  containerPolicy: { idleMin: 10, keepDays: 7, warmSpares: 1, maxParallel: 8 },
-  sweeps: [
-    { minutesAgo: 14, what: "Put an idle agent workspace to sleep", box: "hb-4" },
-    { minutesAgo: 1430, what: "Put an idle agent workspace to sleep", box: "hb-1" },
-    { minutesAgo: 2880, what: "Deleted 3 previews older than 7 days", savedCents: 0 },
-    { minutesAgo: 4320, what: "Deleted 2 machines asleep for 7 days", savedCents: 0 },
-    { minutesAgo: 4320, what: "Expired 1.8 GB of build cache unused for 14 days", savedCents: 3 },
-  ],
-
-  cache: {
-    hitRate: 0.94, savedMin: 412, sizeMb: 6840, capMb: 20000,
-    kinds: [
-      { name: "Installed packages", what: "node_modules image", sizeMb: 2210, hits: 318, keepDays: 14, restoreSecs: 3 },
-      { name: "Package store", what: "pnpm store", sizeMb: 1730, hits: 41, keepDays: 30, restoreSecs: 9 },
-      { name: "Build outputs", what: "Turborepo cache", sizeMb: 960, hits: 1204, keepDays: 14, restoreSecs: 1 },
-      { name: "Proof and model results", what: "Quint and Dafny", sizeMb: 310, hits: 877, keepDays: 30, restoreSecs: 1 },
-      { name: "Browsers", what: "Playwright Chromium, WebKit", sizeMb: 890, hits: 96, keepDays: 30, restoreSecs: 4 },
-      { name: "Mobile toolchains", what: "Gradle, CocoaPods", sizeMb: 740, hits: 22, keepDays: 30, restoreSecs: 6 },
-    ],
-    week: [0.81, 0.88, 0.9, 0.93, 0.92, 0.95, 0.94],
-  },
-
-  repo: {
-    clone: "https://git.slop.tech/tidewater/harbor-booking.git", sizeMb: 48, mirror: { on: false, target: "github.com/tidewater/harbor-booking" },
-    commits: [
-      { id: "e4b7a10", what: "Sort unpaid deposits to the top of the report", by: "Claude Code", thread: "t4", minutesAgo: 24 },
-      { id: "8d1f2c4", what: "Add the harbormaster daily report with a print view", by: "Claude Code", thread: "t4", minutesAgo: 95 },
-      { id: "c0a93be", what: "Show tide height at arrival on each booking", by: "Antigravity", thread: "t5", minutesAgo: 1440 },
-      { id: "71be0a2", what: "Free the checkout day for the next arrival", by: "Claude Code", thread: "t6", minutesAgo: 2840 },
-      { id: "3f6a7d9", what: "Hold a berth for 15 minutes while the deposit is paid", by: "Codex CLI", thread: null, minutesAgo: 4300 },
-    ],
-    files: [["spec/", "4 areas, 5 stories, 12 rules"], ["apps/app/", "React, 62 files"], ["apps/api/", "Worker, 18 files"], ["packages/ui/", "24 components"], ["prototype/", "version 4"], ["alchemy.run.ts", "deploy"]],
-    changeFiles: { t4: [["spec/reports/index.md", 96, 0], ["apps/app/src/report/DailyReport.tsx", 118, 0], ["apps/app/src/report/print.css", 41, 0], ["apps/api/src/report.vibe", 57, 12], ["apps/app/src/nav.tsx", 0, 28]] },
-  },
-
-  /* Billing. Every line is the sum of its meter readings (readings, worked out below): what the provider charged in whole cents (costCents) and the markup apart, each reading's markup rounded down.
-     spentCents, the projects' spentCents and daily's two December days all add up from the same readings. */
-  billing: {
-    month: "December", day: 2, spentCents: 0, capCents: 10000, card: "Card ending 4242", stop: null, trial: null, autoTopUp: { on: true, belowCents: 500, amountCents: 2500 },
-    planCents: 1500, planIncludedCents: 500, paidFor: 3, markup: VC_MARKUP, key: null, keyOff: { provider: 0, markup: 0 }, redeemed: [],
-    lines: [
-      { cat: "Containers", what: "Agent and build boxes", unit: "hours", icon: "box" },
-      { cat: "Mac runners", what: "iOS and macOS builds", unit: "minutes", icon: "desktop" },
-      { cat: "Windows runners", what: "Windows builds", unit: "minutes", icon: "desktop" },
-      { cat: "Devices", what: "Simulator, emulator and browser sessions", unit: "minutes", icon: "phone" },
-      { cat: "Checks", what: "Check containers", unit: "hours", icon: "runs" },
-      { cat: "Hosting", what: "Requests, compute, database", unit: "apps", icon: "globe" },
-      { cat: "Cache", what: "Build cache", unit: "GB", icon: "cache" },
-      { cat: "Inference", what: "Studio API key, your own bill", qty: "$14.20 at Anthropic", own: true, icon: "agents" },
-      { cat: "Custom domains", what: "Names you own, with certificates", unit: "domains", icon: "link" },
-    ],
-    /* What December metered that no project's records still list (their boxes and sessions are gone): [line, project, what, day, quantity in the line's unit, price-list row, cents when not priced by a row].
-       Everything else is read from the records of each project: its containers, Mac builds, device sessions, checks, hosting, cache and domain, each on the day it carries. */
-    earlier: [
-      ["Containers", "harbor", "Agent workspaces for 4 planning threads", 1, 18],
-      ["Devices", "harbor", "iPhone 17 simulator, build 12", 1, 8],
-      ["Devices", "harbor", "Pixel 9 emulator, build 8", 1, 6],
-      ["Checks", "harbor", "38 checks", 1, 2.6],
-      ["Checks", "fieldnotes", "9 checks", 1, 1.2],
-      ["Checks", "fieldnotes", "Store build check", 1, 0.139],
-      ["Inference", "harbor", "Studio API key", 2, 0, null, 0],
-    ],
-    daily: [190, 122, 264, 408, 0, 0, 88, 176, 240, 330, 140, 0, 0, 96, 210, 284, 316, 402, 0, 0, 268, 446, 512, 478, 560, 0, 0, 884, 1406, 1778],
-    invoices: [["November", 9612, "paid", 5510], ["October", 3890, "paid", 2409], ["September", 2204, "paid", 1004]],
-    /* The wallet's own history, newest first: top-ups in, and each closed month's usage past what the plan included out. November's bill was the plan on the card and this on the wallet. */
-    ledger: [
-      { minutesAgo: 2021, cents: -5112, what: "November past $15.00 included", month: "November" },
-      { minutesAgo: 20000, cents: 2500, what: "Card ending 4242" },
-      { minutesAgo: 42000, cents: 5000, what: "Card ending 4242" },
-    ],
-    fixed: [],
-  },
-  prices: VC_PRICES,
-  plans: [
-    { id: "trial", name: "Trial", price: 0, per: "30 days", gives: ["$5 of usage", "No card", "Stops at zero"] },
-    { id: "builder", name: "Builder", price: 15, includedCents: 500, per: "builder / month", gives: ["$5 of usage each month", "Unlimited projects and client reviewers"] },
-  ],
-
-  team: [
-    { name: "Mara Okafor", email: "mara@tidewater.example", role: "Owner", lastMin: 0 },
-    { name: "Jonas Lind", email: "jonas@tidewater.example", role: "Admin", lastMin: 55 },
-    { name: "Priya Raman", email: "priya@tidewater.example", role: "Developer", lastMin: 1300 },
-    { name: "Ana Souza", email: "ana@tidewater.example", role: "Billing", lastMin: 7000 },
-  ],
-  roles: [["Owner", "Everything, including closing the organization"], ["Admin", "Everything a Developer can do, plus members, secrets, domains, approving production and deleting projects. Sees billing but cannot change it."], ["Developer", "Build, preview, ask for production"], ["Billing", "Top-ups, card, invoices, caps and deal keys"], ["Reviewer", "Comment on shared prototypes, no account"]],
-  /* The record: who did what, when and from which channel (web, phone, telegram, agent, staff). Kept 12 months. */
-  audit: [
-    { icon: "key", what: "Set NOAA_TOKEN in Harbor Booking for both environments", by: "Jonas Lind", channel: "web", minutesAgo: 1600 },
-    { icon: "shield", what: "Approved: Remove STRIPE_TEST_KEY from Harbor Booking", by: "Mara Okafor", channel: "phone", minutesAgo: 2880 },
-    { icon: "key", what: "Set PUSH_KEY in Fieldnotes for both environments", by: "Jonas Lind", channel: "web", minutesAgo: 3000 },
-    { icon: "team", what: "Changed Ana Souza's role to Billing", by: "Mara Okafor", channel: "web", minutesAgo: 7100 },
-    { icon: "key", what: "Set STRIPE_WEBHOOK_SECRET in Harbor Booking for Production", by: "Mara Okafor", channel: "web", minutesAgo: 12000 },
-    { icon: "key", what: "Set STRIPE_SECRET_KEY in Harbor Booking for Production", by: "Mara Okafor", channel: "web", minutesAgo: 12000 },
-    { icon: "receipt", what: "Added $25.00 to the wallet from card 4242", by: "Mara Okafor", channel: "web", minutesAgo: 20000 },
-    { icon: "key", what: "Set STRIPE_SECRET_KEY in Harbor Booking for Production", by: "Mara Okafor", channel: "web", minutesAgo: 26000 },
-    { icon: "eye", what: "slop.tech support opened Tidewater Studio read-only", by: "slop.tech support", channel: "staff", minutesAgo: 30200 },
-  ],
-  /* What reached the builder's channels without waiting on them: a reviewer's comment, reply or verdict. */
-  notices: [],
-
-  prefs: {
-    theme: "system",
-    channels: [{ id: "push", name: "Phone", on: true }, { id: "telegram", name: "Telegram", on: true }, { id: "email", name: "Email", on: false }],
-    phones: [{ name: "iPhone", pairedDays: 38 }], telegram: "@mara_okafor",
-    quiet: { on: true, from: "22:00", to: "07:00" },
-    approve: { production: "always", stores: "always", desktop: "ask", deletes: "ask", restores: "always", secrets: "ask", spendCents: 500 },
-    passkeys: [{ name: "MacBook Pro Touch ID", addedDays: 40 }, { name: "iPhone Face ID", addedDays: 38 }],
-  },
-
-  /* Staff console. */
-  keys: [
-    { code: "VC-FRIENDS-9Q2M", kind: "unlimited", label: "Design partners", capCents: 20000, uses: 8, limit: 12, expires: "2027-06-30", state: "active" },
-    { code: "VC-LAUNCH-50", kind: "percent", percent: 50, label: "Launch week", capCents: 0, uses: 214, limit: 500, expires: "2027-01-15", state: "active" },
-    { code: "VC-EDU-30", kind: "percent", percent: 30, label: "Students", capCents: 0, uses: 61, limit: 1000, expires: "2027-08-31", state: "active" },
-    { code: "VC-PILOT-ASTORIA", kind: "unlimited", label: "Port of Astoria pilot", capCents: 10000, uses: 1, limit: 1, expires: "2027-03-01", state: "revoked" },
-  ],
-  /* Each organization's month: what its providers charged (costCents) and its deal key. Its revenue is its bill, worked out as #usage works out this one's; a trial pays nothing. */
-  tenants: [
-    { name: "Tidewater Studio", plan: "Builder", builders: 3, costCents: 0, flag: "" },
-    { name: "Northlight Labs", plan: "Builder", builders: 7, costCents: 15350, containers: 14, flag: "" },
-    { name: "kite.dev", plan: "Trial", builders: 1, costCents: 417, containers: 0, flag: "stopped at zero" },
-    { name: "Brightwater Co-op", plan: "Key: Design partners", key: "VC-FRIENDS-9Q2M", builders: 2, costCents: 6120, containers: 3, flag: "" },
-  ],
-  platform: { tenants: 412, activeContainers: 287, monthRevenueCents: 2184000, monthCostCents: 1702000, sweptToday: 96 },
-};
-
-/* A service or Postgres is charged a monthly fee quoted from the price-list rows and accepted before it starts, with the markup apart. */
-const VC_ESTIMATE = (use) => {
-  const provider = Math.round(use.reduce((n, [item, used]) => n + VC_PRICES.find((p) => p.item === item).provider * used, 0) * 100);
-  return { provider, markup: VC_PRICED(provider) - provider, total: VC_PRICED(provider) };
-};
-const VC_STAGES = (note, secs = [3, 2, 4, 22, 6, 9, 70, 26, 24, 6]) => ["restore", "gen", "model", "simulate", "replay", "types", "proof", "tests", "explore", "preview"].map((name, i) => [name, "ok", secs[i], i === 9 ? note : ""]);
-const VC_IDLE_DEVICES = () => [["ios", "iPhone 17", "iOS Simulator"], ["android", "Pixel 9", "Android Emulator"], ["browser", "Chromium", "Browser use"], ["desktop", "macOS desktop", "Computer use"]]
-  .map(([id, name, kind]) => ({ id, name, kind, state: "off", secs: 0, by: "", steps: [], costCents: 0, step: 0, idleSecs: 0 }));
-
-/* Harbor Booking's records, completed: what each place shows beyond the lists above. day is the December day a box, build, session or check was metered on. */
-(() => {
-  const s = VC_SEED;
-  s.storyDrafts = {
-    notify: {
-      title: "Remind a boater before arrival", as: "As a boater, I want a reminder the day before I arrive, so that I know my slip and the tide.",
-      rules: [
-        { title: "Every stay arriving tomorrow has exactly one reminder", kind: "always", state: "ok", quint: "pure def alwaysRemindedOnce(m: Marina): bool =\n  m.stays.select(s => s.arrive == m.today + 1).every(s => reminders(m, s.id) == 1)" },
-        { title: "A reminder names the berth and the tide at arrival", kind: "law", state: "ok", quint: "pure def lawReminderComplete(r: Reminder, s: Stay): bool =\n  r.berth == s.berth and r.tide == tideAt(s.arrive)" },
-      ],
-      diagram: { states: ["Booked", "Reminded", "Arrived"], start: 0, edges: [{ from: 0, to: 1, label: "remind", guard: "day before", rule: [0, 0] }, { from: 1, to: 2, label: "arrive" }] },
-    },
+  /* People, plans and calls. */
+  const me = () => S().people.find((x) => x.id === S().meId);
+  const person = (id) => S().people.find((x) => x.id === id) || { id, name: "Someone", email: "" };
+  const byEmail = (email) => S().people.find((x) => x.email === email);
+  const planOf = (who = me()) => PLANS.find((x) => x.id === who.plan.id);
+  const paid = (who = me()) => planOf(who).price > 0;
+  const size = (id) => SIZES.find((x) => x.id === id) || SIZES[2];
+  const sizeAllowed = (id) => planOf().sizes.includes(id);
+  const sizeNow = () => size(sizeAllowed(S().ui.size) ? S().ui.size : "medium");
+  const blocked = () => (me().suspended ? "Your account is paused, so nothing new starts for now." : "");
+  const held = () => S().projects.reduce((n, p) => n + p.sends.filter((x) => x.by === S().meId).reduce((m, x) => m + x.quarters, 0) + (p.build && p.build.state === "running" && p.build.by === S().meId ? p.build.quarters : 0), 0);
+  const free = () => Math.max(0, me().plan.quarters - held());
+  const callsLeft = () => Math.floor(me().plan.quarters / 4);
+  const messagesLeft = (id = sizeNow().id) => Math.floor(free() / size(id).quarters);
+  const canAfford = (quarters) => free() >= quarters;
+  const costWords = (quarters) => (quarters >= 4 ? ui.calls(Math.floor(quarters / 4)) : "less than 1 call");
+  const spendCalls = (quarters, who = me()) => {
+    const { plan } = who;
+    if (plan.quarters < quarters) return false;
+    plan.quarters -= quarters;
+    return true;
   };
-  /* A comment belongs to one version (v), carries replies, and names the version that fixed it (fixedIn). A version lists the comments it fixed and, once a newer one exists, keeps its outcome.
-     canvas names the hand-drawn screen of this app; any other project's is sketched from design.screen. */
-  s.design.canvas = "harbor";
-  s.design.versions.forEach((v) => { v.fixes = []; if (v.n < 4) v.outcome = "approved"; });
-  s.design.comments.forEach((c) => { c.v = 4; c.replies = []; });
-  s.design.comments[2].replies.push({ by: "Dale Whitcombe", text: "Agreed. I print it at six every morning." });
-  const CACHED = { "r-482": ["gen", "model", "replay"], "r-481": ["gen", "model"], "r-479": ["gen", "model", "replay"] };
-  s.runs.forEach((r) => {
-    Object.assign(r, { cached: CACHED[r.id] || [], day: 2 });
-    r.env = r.trigger === "merge" ? "production" : (s.envs.find((e) => e.id === `preview-${r.thread}`) || {}).id;
-  });
-  s.runTraces = {
+  const renewsOn = () => {
+    const now = new Date();
+    const { day } = me().plan;
+    return new Date(now.getFullYear(), now.getMonth() + (now.getDate() >= day ? 1 : 0), day).toLocaleDateString("en-GB", { day: "numeric", month: "long" });
   };
-  s.devices.forEach((d) => Object.assign(d, { step: d.state === "ok" ? d.steps.length : 0, idleSecs: 0, day: d.secs ? 2 : 0 }));
-  s.devices.find((d) => d.id === "desktop").script = ["Open Harbor Booking", "Sign in as harbormaster", "Open daily report", "Print the report"];
-  s.containers.forEach((c) => { c.day = c.thread === "t5" ? 1 : 2; });
-  s.builds.forEach((b) => { b.day = b.state === "run" ? 2 : 1; });
-  s.builds.push({ id: "b-41", target: "web", n: 41, state: "ok", secs: 38, costCents: 1, where: "hb-1", step: "Deployed" });
-  s.containersDeleted = 2;
-  Object.assign(s.cache, {
-    readers: [["Containers", 1310], ["Checks", 1105], ["Your machine", 143]],
-    start: { cached: [["Snapshot", 2], ["212 MB restored", 1]], cold: [["Install", 26], ["Browsers", 12], ["Toolchains", 10]] },
-  });
-  /* sizes: megabytes per entry of files, in the same order, summing to sizeMb. shapes: the files a thread touched, as weights of its added and removed lines; "*" for any other.
-     rules: a thread that added a rule, its spec and the rule's title. lines: a thread that changed code only, the lines. fixes: what a client's comment changed in the prototype. */
-  Object.assign(s.repo, {
-    sizes: [2, 22, 6, 9, 9, 0.004],
-    shapes: {
-      t1: [["spec/booking/index.md", 3, 0], ["apps/app/src/calendar/BerthCalendar.tsx", 5, 6], ["apps/app/src/calendar/drag.ts", 4, 0], ["apps/api/src/stays.vibe", 2, 4]],
-      t2: [["spec/payments/index.md", 5, 1], ["apps/api/src/deposits.vibe", 4, 3]],
-      t3: [["apps/mobile/ios/App/Assets.xcassets/AppIcon.appiconset/Contents.json", 2, 0], ["apps/mobile/ios/App/LaunchScreen.storyboard", 3, 1], ["apps/mobile/store/privacy.json", 2, 0]],
-      t7: [["apps/mobile/android/app/src/main/res/mipmap-anydpi/ic_launcher.xml", 2, 0], ["apps/mobile/store/play-listing.md", 3, 1]],
-      t5: [["apps/api/src/noaa.vibe", 4, 0], ["apps/api/src/tides.vibe", 4, 1], ["apps/app/src/booking/Arrival.tsx", 2, 2]],
-      t6: [["spec/booking/index.md", 2, 1], ["apps/api/src/stays.vibe", 1, 3]],
-      "*": [["prototype/report.html", 3, 2], ["apps/app/src/report/DailyReport.tsx", 2, 1]],
-    },
-    rules: { t1: ["booking", "A stay moves only to a berth the boat fits"], t2: ["payments", "A refund never exceeds what was paid"], t4: ["reports", "Every stay arriving today is on the report exactly once"], t6: ["booking", "Checkout day is free for the next arrival"] },
-    lines: { t5: { path: "apps/app/src/booking/Arrival.tsx", kept: ["export const Arrival = ({ stay }: { stay: Stay }) => (", "  <li>", "    <b>{stay.boat}</b>"], removed: ["    <span>{stay.berth}</span>"], added: ['    <span className="num">{stay.berth}</span>', "    <Tide at={stay.arrive} />"] } },
-    fixes: {
-      1: { kept: ["  const arrivals = stays.filter((s) => s.arrive === today);"], removed: [], added: ["  arrivals.sort((a, b) => a.paid - b.paid);"] },
-      2: { kept: ['<section class="calendar">'], removed: ["  <h2>Berth calendar</h2>"], added: ["  <h2>Slip calendar</h2>"] },
-    },
-  });
-  s.ship = {
-    domains: [{ name: "book.portofastoria.example", state: "ok" }],
-    errors: [0, 0, 1, 0, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 2, 0, 0, 0, 1, 0, 0, 3, 0, 0, 1, 0],
-    /* [table, rows now, rows added a day, minutes since the migration that made it] */
-    db: { tables: [["Stays", 1284, 18], ["Berths", 240, 0], ["Deposits", 61, 20, 4300], ["Tides", 8760, 0, 1440]], taken: [], copy: null },
-    /* A long-running process the booking spec asks for: off until started, then awake, and asleep after it idles. */
-    service: { kind: "Service", what: "Tide feed worker", spec: "spec/booking", state: "off", idleSecs: 0, icon: "cloud", use: [["CPU", 0.05], ["Memory", 0.25], ["Disk", 0.5], ["Egress", 1]] },
-    logs: [["09:41:07", "GET", "/api/slips?from=2026-12-12", 200, 4], ["09:41:09", "POST", "/api/stays", 201, 11], ["09:41:12", "POST", "/api/deposits", 402, 9], ["09:41:30", "GET", "/report/today", 200, 6], ["09:41:31", "GET", "/api/tides/astoria", 200, 3]],
+  const choosePlan = (id) => {
+    const plan = me().plan;
+    const to = PLANS.find((x) => x.id === id);
+    if (to.price < planOf().price) { plan.next = id; return plan; }
+    Object.assign(plan, { id, quarters: to.calls * 4, next: null, day: plan.id === "free" ? new Date().getDate() : plan.day });
+    plan.receipts.unshift({ when: "Today", cents: to.price * 100, what: to.name });
+    return plan;
   };
-  s.ship.service.monthCents = VC_ESTIMATE(s.ship.service.use).total;
-})();
-
-/* Fieldnotes: a phone app for the dock crews, merged and checked, whose first store builds wait on its cap. */
-VC_SEED.records = {};
-VC_SEED.records.fieldnotes = {
-  goal: null, activity: [],
-  threads: [
-    { id: "f2", title: "Photos on a note", by: "mara@tidewater.example", state: "done", account: "a1", container: null, branch: "photos", costCents: 0, startedMin: 1620, endedMin: 1500, summary: "Merged. Photos queue offline with their note.", diff: [212, 14] },
-    { id: "f1", title: "Queue notes offline and sync", by: "mara@tidewater.example", state: "done", account: "a2", container: null, branch: "offline-queue", costCents: 0, startedMin: 3100, endedMin: 2950, summary: "Merged. Notes written off the dock sync when signal returns.", diff: [348, 31] },
-  ],
-  messages: {
-    root: [
-      { from: "me", text: "Crews lose signal on the outer docks. Queue notes offline and sync them when it returns, photos included." },
-      { from: "agent", text: "Both pieces are merged. The iOS and Android builds you started wait on the spend cap." },
-      { from: "agent", needs: true },
-    ],
-    f1: [{ from: "agent", text: "Merged. A note written with no signal is queued and sent in order when the phone is back online." }],
-    f2: [{ from: "agent", text: "Merged. Photos wait in the same queue as their note." }],
-  },
-  prd: [
-    { id: "overview", title: "What this is", stories: [],
-      body: "Dock crews at Tidewater write inspection notes on their phones, often where there is no signal. Fieldnotes keeps each note and its photos on the phone until it can send them." },
-    { id: "offline", title: "Writing without signal", stories: [["notes", "Write a note offline"]],
-      body: "A note written with no signal is saved on the phone and sent, in the order it was written, when the signal returns. Nothing is lost if the app is closed." },
-    { id: "photos", title: "Photos", stories: [["notes", "Attach photos"]],
-      body: "A note carries up to 10 photos. Photos wait in the same queue as their note and are never sent without it." },
-    { id: "stores", title: "On the crews' phones", stories: [],
-      body: "The app ships to the App Store and Google Play, for the crews' own phones." },
-  ],
-  specs: [
-    { id: "notes", path: "spec/notes/index.md", title: "Notes", prd: ["offline", "photos"],
-      diagram: { states: ["Draft", "Queued", "Sent"], start: 0, edges: [
-        { from: 0, to: 1, label: "save", guard: "no signal", rule: [0, 0] },
-        { from: 1, to: 2, label: "send", guard: "in order", rule: [0, 1] },
-        { from: 0, to: 2, label: "send", guard: "signal", rule: [1, 0], below: true },
-      ] },
-      stories: [
-        { title: "Write a note offline", as: "As a dock hand, I want to write a note with no signal, so that no inspection is lost.", rules: [
-          { title: "A saved note is never lost", kind: "always", state: "ok", quint: "pure def alwaysKept(q: Queue): bool =\n  q.saved.every(n => q.queued.contains(n) or q.sent.contains(n))" },
-          { title: "Queued notes are sent in the order they were written", kind: "step", state: "ok", quint: "pure def stepInOrder(before: Queue, after: Queue): bool =\n  sentOrder(after).isPrefixOf(writtenOrder(before))" },
-        ] },
-        { title: "Attach photos", as: "As a dock hand, I want photos on a note, so that the office sees the damage.", rules: [
-          { title: "A photo is never sent before its note", kind: "always", state: "ok", quint: "pure def alwaysNoteFirst(q: Queue): bool = q.sentPhotos.every(p => q.sent.contains(p.note))" },
-          { title: "A note carries at most 10 photos", kind: "always", state: "ok", quint: "pure def alwaysTenAtMost(n: Note): bool = n.photos.length() <= 10" },
-        ] },
-      ] },
-  ],
-  storyDrafts: {},
-  design: {
-    versions: [{ n: 2, minutesAgo: 1500, by: "Claude Code", note: "Photos on a note", fixes: [1] }, { n: 1, minutesAgo: 2950, by: "Codex CLI", note: "Offline queue", fixes: [], outcome: "approved" }],
-    share: { on: true, url: "review.slop.tech/r/fieldnotes-3pk8", expires: "never", views: 6 },
-    reviewers: [{ name: "Kai Moreno", org: "Tidewater docks", lastSeenMin: 1440, verdict: "approved" }],
-    comments: [{ n: 1, panel: "waiting to send", x: 50, y: 18, by: "Kai Moreno", text: "Show how many notes are still waiting to send.", state: "resolved", thread: null, minutesAgo: 2700, v: 2, fixedIn: 2, replies: [] }],
-    screen: { phone: true, nav: ["Notes", "Queue"], panels: [
-      { title: "Today", rows: [["Pier 3, cleat loose", "3 photos"], ["Fuel dock hose", "1 photo"], ["Gate B latch", ""]] },
-      { title: "Waiting to send", rows: [["Pier 7 piling", "queued"], ["Ramp lights", "queued"]], badge: 2 },
-      { title: "New note", rows: [["Where", "Pier 5"], ["Photos", "2 of 10"], ["Save", ""]] },
-    ] },
-  },
-  runs: [
-    { id: "r-32", title: "main · Photos on a note", thread: "root", trigger: "merge", state: "ok", secs: 201, cacheHit: 0.94, box: "fn-c32", cached: ["gen", "model"], env: "preview-root", stages: VC_STAGES("main.fieldnotes.preview", [3, 2, 4, 22, 6, 9, 76, 33, 40, 6]) },
-    { id: "r-31", title: "Photos on a note", thread: "f2", trigger: "merge", state: "ok", secs: 196, cacheHit: 0.93, box: "fn-c31", cached: ["gen", "model"], env: "preview-f2", day: 1, stages: VC_STAGES("photos.fieldnotes.preview", [3, 2, 4, 21, 6, 9, 74, 33, 38, 6]) },
-    { id: "r-30", title: "Photos on a note", thread: "f2", trigger: "push", state: "ok", secs: 204, cacheHit: 0.9, box: "fn-c30", cached: ["gen"], env: "preview-f2", day: 1, stages: VC_STAGES("photos.fieldnotes.preview", [3, 2, 4, 23, 6, 10, 79, 33, 38, 6]) },
-    { id: "r-29", title: "Queue notes offline and sync", thread: "f1", trigger: "merge", state: "ok", secs: 188, cacheHit: 0.87, box: "fn-c29", cached: [], day: 1, stages: VC_STAGES("", [4, 2, 4, 20, 6, 9, 70, 31, 36, 6]) },
-  ],
-  runTraces: {},
-  devices: VC_IDLE_DEVICES().map((d) => (d.id === "ios" || d.id === "android"
-    ? Object.assign(d, { thread: "f2", state: "ok", secs: d.id === "ios" ? 1320 : 1080, by: "Claude Code", steps: ["Open Fieldnotes", "Turn off the signal", "Write a note with 3 photos", "Turn the signal on", "See it sent"], step: 5, costCents: d.id === "ios" ? 264 : 216, day: 1 })
-    : d)),
-  envs: [{ id: "preview-root", name: "Preview", url: "main.fieldnotes.preview.slop.tech", state: "ok", version: "v4", deployedMin: 1490, by: "Claude Code", holds: "Photos on a note" },
-    { id: "preview-f2", name: "Preview: photos on a note", url: "photos.fieldnotes.preview.slop.tech", state: "ok", version: "v3", deployedMin: 1500, by: "Claude Code" }],
-  resources: [
-    { kind: "Frontend", what: "Static assets", detail: "", state: "ok", monthCents: 0, icon: "globe" },
-    { kind: "Backend", what: "Worker", detail: "", cpuMs: 4, state: "ok", monthCents: 0, icon: "bolt" },
-    { kind: "Database", what: "SQLite", detail: "", state: "ok", monthCents: 0, icon: "db" },
-    { kind: "Files", what: "Object storage", detail: "photos", state: "ok", monthCents: 0, icon: "box" },
-    { kind: "Domain", what: "fieldnotes.slop.tech", detail: "", state: "ok", monthCents: 0, icon: "link" },
-  ],
-  traffic: Array(30).fill(0),
-  deploys: [],
-  secrets: [{ name: "PUSH_KEY", env: "Both", setMin: 3000 }],
-  targets: [
-    { id: "ios", name: "iOS", icon: "apple", state: "wait", status: "Build 1 paused at the cap", detail: "TestFlight, then the App Store", needs: [["Apple Developer membership", true], ["App Store Connect API key", true], ["App record created", true], ["Privacy answers", true]] },
-    { id: "android", name: "Android", icon: "android", state: "wait", status: "Build 1 paused at the cap", detail: "Play testing, then Google Play", needs: [["Play Console account", true], ["Play API access", true], ["Play app record", true]] },
-  ],
-  /* Builds asked for while the project is paused wait on their target with the pause word, and start together when builds resume. */
-  builds: [
-    { id: "b-ios-1", target: "ios", owner: "ios", n: 1, state: "wait", secs: 0, costCents: 0, where: "mac-2", step: "Paused at the cap", phases: [["Archive", 290], ["Sign", 12], ["Upload", 30]], phase: 0, phaseSecs: 0, done: "In TestFlight" },
-    { id: "b-android-1", target: "android", owner: "android", n: 1, state: "wait", secs: 0, costCents: 0, where: "fn-2", step: "Paused at the cap", phases: [["Bundle", 150], ["Sign", 8], ["Upload", 20]], phase: 0, phaseSecs: 0, done: "In Play testing" },
-  ],
-  containers: [
-    { id: "fn-1", role: "Agent workspace", size: "4 vCPU, 8 GB", state: "hibernated", thread: "f2", idleSecs: 0, billedSecs: 7800, rate: 0, start: "snapshot", startSecs: 4, asleepMin: 1490, day: 1 },
-    { id: "fn-2", role: "Android build", size: "8 vCPU, 16 GB", state: "hibernated", thread: null, idleSecs: 0, billedSecs: 0, rate: 0, start: "snapshot", startSecs: 5, asleepMin: 1490 },
-  ],
-  containersDeleted: 1,
-  sweeps: [{ minutesAgo: 1490, what: "Put an idle agent workspace to sleep", box: "fn-1" }],
-  cache: {
-    hitRate: 0.89, savedMin: 96, sizeMb: 2950, capMb: 20000,
-    kinds: [
-      { name: "Installed packages", what: "node_modules image", sizeMb: 1180, hits: 61, keepDays: 14, restoreSecs: 3 },
-      { name: "Package store", what: "pnpm store", sizeMb: 640, hits: 12, keepDays: 30, restoreSecs: 7 },
-      { name: "Build outputs", what: "Turborepo cache", sizeMb: 210, hits: 188, keepDays: 14, restoreSecs: 1 },
-      { name: "Proof and model results", what: "Quint and Dafny", sizeMb: 80, hits: 140, keepDays: 30, restoreSecs: 1 },
-      { name: "Mobile toolchains", what: "Gradle, CocoaPods", sizeMb: 840, hits: 9, keepDays: 30, restoreSecs: 6 },
-    ],
-    week: [0.82, 0.85, 0.86, 0.9, 0.88, 0.9, 0.89],
-    readers: [["Containers", 214], ["Checks", 186], ["Your machine", 10]],
-    start: { cached: [["Snapshot", 2], ["180 MB restored", 2]], cold: [["Install", 24], ["Browsers", 0], ["Toolchains", 31]] },
-  },
-  repo: {
-    clone: "https://git.slop.tech/tidewater/fieldnotes.git", sizeMb: 21, mirror: { on: false, target: "github.com/tidewater/fieldnotes" },
-    commits: [
-      { id: "b81e3f0", what: "Queue a note's photos with it", by: "Claude Code", thread: "f2", minutesAgo: 1500 },
-      { id: "4c2a9d1", what: "Show how many notes wait to send", by: "Claude Code", thread: "f2", minutesAgo: 1560 },
-      { id: "e07b5aa", what: "Queue notes offline and send them in order", by: "Codex CLI", thread: "f1", minutesAgo: 2950 },
-    ],
-    files: [["spec/", "1 area, 2 stories, 4 rules"], ["apps/app/", "React and Capacitor, 31 files"], ["apps/api/", "Worker, 7 files"], ["alchemy.run.ts", "deploy"]],
-    sizes: [1, 15, 5, 0.004],
-    changeFiles: {},
-    shapes: {
-      f1: [["spec/notes/index.md", 4, 0], ["apps/app/src/queue.ts", 6, 1], ["apps/api/src/notes.vibe", 3, 1]],
-      f2: [["spec/notes/index.md", 2, 0], ["apps/app/src/NoteEditor.tsx", 5, 2], ["apps/app/src/queue.ts", 2, 1]],
-      "*": [["apps/app/src/App.tsx", 2, 1]],
-    },
-    rules: { f1: ["notes", "Queued notes are sent in the order they were written"], f2: ["notes", "A photo is never sent before its note"] },
-    lines: {}, fixes: {},
-  },
-  ship: { domains: [], errors: Array(30).fill(0), db: { tables: [["Notes", 0, 0], ["Photos", 0, 0]], taken: [], copy: null }, service: null, logs: [] },
-};
-
-/* Ledgerline: a small web app in production on its own domain. */
-VC_SEED.records.ledgerline = {
-  goal: null, activity: [],
-  threads: [
-    { id: "l1", title: "Moorage statements as PDF", by: "mara@tidewater.example", state: "done", account: "a1", container: null, branch: "statements", costCents: 0, startedMin: 4500, endedMin: 4380, summary: "Merged. Each invoice has a statement to download.", diff: [176, 9], deployed: "v12" },
-  ],
-  messages: {
-    root: [
-      { from: "me", text: "Boaters ask for a statement of what they have paid. Add one to each invoice." },
-      { from: "agent", text: "Merged and live on ledger.tidewater.example." },
-    ],
-    l1: [{ from: "agent", text: "Merged. The statement lists every payment and refund on the invoice." }],
-  },
-  prd: [
-    { id: "overview", title: "What this is", stories: [],
-      body: "Tidewater bills boaters for moorage each month. Ledgerline sends the invoices, takes the payments and keeps the record a boater can ask for." },
-    { id: "invoices", title: "Invoices", stories: [["invoices", "Bill a boater"]],
-      body: "Each boater gets one invoice a month for their berth. An invoice is paid once; a refund never exceeds what was paid." },
-    { id: "statements", title: "Statements", stories: [["invoices", "Download a statement"]],
-      body: "Any invoice has a statement as a PDF, listing every payment and refund on it." },
-  ],
-  specs: [
-    { id: "invoices", path: "spec/invoices/index.md", title: "Invoices", prd: ["invoices", "statements"],
-      diagram: { states: ["Sent", "Paid", "Refunded"], start: 0, edges: [
-        { from: 0, to: 1, label: "pay", guard: "once", rule: [0, 0] },
-        { from: 1, to: 2, label: "refund", guard: "at most paid", rule: [0, 1] },
-        { from: 1, to: 1, label: "statement", guard: "every payment", rule: [1, 0] },
-      ] },
-      stories: [
-        { title: "Bill a boater", as: "As the moorage office, I want one invoice a month per berth, so that every boater pays once.", rules: [
-          { title: "An invoice is paid at most once", kind: "always", state: "ok", quint: "pure def alwaysPaidOnce(l: Ledger): bool = l.invoices.every(i => payments(l, i.id).length() <= 1)" },
-          { title: "A refund never exceeds what was paid", kind: "always", state: "ok", quint: "pure def alwaysRefundWithinPaid(i: Invoice): bool = 0 <= i.refunded and i.refunded <= i.paid" },
-        ] },
-        { title: "Download a statement", as: "As a boater, I want a statement of what I paid, so that I can show it to my accountant.", rules: [
-          { title: "A statement lists every payment and refund on its invoice", kind: "law", state: "ok", quint: "pure def lawStatementComplete(s: Statement, l: Ledger): bool =\n  s.lines == payments(l, s.invoice).concat(refunds(l, s.invoice))" },
-        ] },
-      ] },
-  ],
-  storyDrafts: {},
-  design: {
-    versions: [{ n: 3, minutesAgo: 4380, by: "Claude Code", note: "Statement as PDF", fixes: [] }, { n: 2, minutesAgo: 26000, by: "Claude Code", note: "Refunds", fixes: [], outcome: "approved" }, { n: 1, minutesAgo: 41000, by: "Codex CLI", note: "Invoice list", fixes: [], outcome: "approved" }],
-    share: { on: false, url: "review.slop.tech/r/ledgerline-9qd1", expires: "never", views: 3 },
-    reviewers: [{ name: "Ruth Calloway", org: "Moorage office", lastSeenMin: 4300, verdict: "approved" }],
-    comments: [],
-    canvas: "ledgerline",
-    screen: { phone: false, nav: ["Invoices", "Statements"], panels: [
-      { title: "Invoices", rows: [["Sea Otter, December", "$40.00 refunded"], ["Nordlys, December", "paid"], ["Kittiwake, December", "paid"]] },
-      { title: "Statement", rows: [["Sea Otter", "PDF"], ["Payments", "1"], ["Refunds", "1"]] },
-      { title: "Statement lines", rows: [["1 Dec, card", "$412.00"], ["2 Dec, refund", "$40.00"]] },
-    ] },
-  },
-  runs: [
-    { id: "r-58", title: "Moorage statements as PDF", thread: "l1", trigger: "merge", state: "ok", secs: 141, cacheHit: 0.95, box: "ll-c58", cached: ["gen", "model"], env: "production", stages: VC_STAGES("production", [3, 2, 3, 14, 5, 8, 52, 25, 23, 6]) },
-    { id: "r-57", title: "Moorage statements as PDF", thread: "l1", trigger: "push", state: "ok", secs: 150, cacheHit: 0.92, box: "ll-c57", cached: ["gen"], stages: VC_STAGES("statements.ledgerline.preview", [3, 2, 3, 15, 5, 8, 57, 26, 25, 6]) },
-  ],
-  runTraces: {},
-  devices: VC_IDLE_DEVICES().map((d) => (d.id === "browser"
-    ? Object.assign(d, { thread: "l1", state: "ok", secs: 52, by: "Claude Code", steps: ["Open an invoice", "Download the statement", "Check each line"], step: 3, costCents: 2 })
-    : d)),
-  envs: [{ id: "production", name: "Production", url: "ledger.tidewater.example", state: "ok", version: "v12", deployedMin: 4380, by: "Mara Okafor" }],
-  resources: [
-    { kind: "Frontend", what: "Static assets", detail: "96 files, 0.8 MB", state: "ok", monthCents: 0, icon: "globe" },
-    { kind: "Backend", what: "Worker", detail: "", cpuMs: 6, state: "ok", monthCents: 0, icon: "bolt" },
-    { kind: "Database", what: "SQLite", detail: "", gb: 0.018, state: "ok", monthCents: 0, icon: "db" },
-    { kind: "Files", what: "Object storage", detail: "220 MB of statements", state: "ok", monthCents: 1, icon: "box" },
-    { kind: "Domain", what: "ledger.tidewater.example", detail: "certificate renews itself", state: "ok", monthCents: 12, icon: "link" },
-  ],
-  traffic: [410, 388, 402, 395, 120, 96, 430, 445, 418, 409, 391, 102, 88, 452, 470, 433, 421, 407, 110, 94, 468, 480, 455, 437, 902, 1210, 640, 470, 452, 461],
-  deploys: [
-    { v: "v12", what: "Moorage statements as PDF", minutesAgo: 4380, by: "Mara Okafor", state: "live", migration: true },
-    { v: "v11", what: "Invoice reminders", minutesAgo: 12000, by: "Jonas Lind", state: "ok" },
-    { v: "v10", what: "Refunds", minutesAgo: 26000, by: "Mara Okafor", state: "ok", migration: true },
-  ],
-  secrets: [{ name: "STRIPE_SECRET_KEY", env: "Production", setMin: 26000 }],
-  targets: [{ id: "web", name: "Web", icon: "globe", state: "ok", status: "Live", detail: "ledger.tidewater.example", needs: [] }],
-  builds: [{ id: "b-12", target: "web", n: 12, state: "ok", secs: 31, costCents: 1, where: "ll-1", step: "Deployed" }],
-  containers: [{ id: "ll-1", role: "Agent workspace", size: "4 vCPU, 8 GB", state: "hibernated", thread: "l1", idleSecs: 0, billedSecs: 7200, rate: 0, start: "snapshot", startSecs: 4, asleepMin: 4370 }],
-  containersDeleted: 0,
-  sweeps: [{ minutesAgo: 4370, what: "Put an idle agent workspace to sleep", box: "ll-1" }],
-  cache: {
-    hitRate: 0.95, savedMin: 58, sizeMb: 1240, capMb: 20000,
-    kinds: [
-      { name: "Installed packages", what: "node_modules image", sizeMb: 640, hits: 24, keepDays: 14, restoreSecs: 2 },
-      { name: "Package store", what: "pnpm store", sizeMb: 310, hits: 6, keepDays: 30, restoreSecs: 5 },
-      { name: "Build outputs", what: "Turborepo cache", sizeMb: 190, hits: 77, keepDays: 14, restoreSecs: 1 },
-      { name: "Proof and model results", what: "Quint and Dafny", sizeMb: 100, hits: 51, keepDays: 30, restoreSecs: 1 },
-    ],
-    week: [0.93, 0.94, 0.95, 0.95, 0.96, 0.95, 0.95],
-    readers: [["Containers", 92], ["Checks", 58], ["Your machine", 4]],
-    start: { cached: [["Snapshot", 2], ["96 MB restored", 1]], cold: [["Install", 18], ["Browsers", 12], ["Toolchains", 0]] },
-  },
-  repo: {
-    clone: "https://git.slop.tech/tidewater/ledgerline.git", sizeMb: 14, mirror: { on: true, target: "github.com/tidewater/ledgerline" },
-    commits: [
-      { id: "9a4c1e2", what: "Add a statement PDF to each invoice", by: "Claude Code", thread: "l1", minutesAgo: 4380 },
-      { id: "51d0b7c", what: "Send a reminder three days before an invoice is due", by: "Codex CLI", thread: null, minutesAgo: 12000 },
-      { id: "07f6e3a", what: "Refund up to what was paid", by: "Claude Code", thread: null, minutesAgo: 26000 },
-    ],
-    files: [["spec/", "1 area, 2 stories, 3 rules"], ["apps/app/", "React, 24 files"], ["apps/api/", "Worker, 11 files"], ["alchemy.run.ts", "deploy"]],
-    sizes: [1, 8, 5, 0.004],
-    changeFiles: {},
-    shapes: { l1: [["spec/invoices/index.md", 2, 0], ["apps/api/src/statement.vibe", 5, 1], ["apps/app/src/Statement.tsx", 4, 0]], "*": [["apps/app/src/App.tsx", 2, 1]] },
-    rules: { l1: ["invoices", "A statement lists every payment and refund on its invoice"] },
-    lines: {}, fixes: {},
-  },
-  ship: {
-    domains: [{ name: "ledger.tidewater.example", state: "ok" }],
-    errors: [0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 1, 0, 0, 0, 0],
-    db: { tables: [["Invoices", 3120, 9], ["Payments", 2870, 8], ["Statements", 410, 6, 4380]], taken: [], copy: null },
-    service: null,
-    logs: [["09:38:52", "GET", "/invoices?month=2026-12", 200, 5], ["09:39:40", "POST", "/api/payments", 201, 12], ["09:40:15", "GET", "/statements/1182.pdf", 200, 38]],
-  },
-};
-
-/* The first story and its two rules, linked to the PRD section that holds the prompt, as a project's first thread writes them when it starts; drawn on that thread until it merges. */
-const VC_FIRST = (r, p, thread = null) => {
-  r.prd[0].stories.push(["app", "Open the app"]);
-  r.specs.push({ id: "app", path: "spec/index.md", title: p.name, prd: [r.prd[0].id], ...(thread ? { thread } : {}),
-    diagram: { states: ["Closed", "First screen"], start: 0, edges: [{ from: 0, to: 1, label: "open", guard: "anyone", rule: [0, 0] }, { from: 1, to: 1, label: "start", guard: "one way", rule: [0, 1] }] },
-    stories: [{ title: "Open the app", as: `As a visitor, I want to open ${p.name}, so that I can start.`, rules: [
-      { title: "Anyone can reach the first screen", kind: "sometimes", state: thread ? "off" : "ok", quint: "pure def sometimesOpen(a: App): bool = a.screen == FirstScreen" },
-      { title: "The first screen offers exactly one way to start", kind: "always", state: thread ? "off" : "ok", quint: "pure def alwaysOneStart(a: App): bool = a.screen != FirstScreen or a.starts.length() == 1" },
-    ] }] });
-  r.repo.files[0] = ["spec/", "1 area, 1 story, 2 rules"];
-};
-
-/* A new project's records: what creating it provisions without a question. A passing check, a preview, a cache and a repository;
-   a PRD section holding the prompt when there is one, with the first story once its first thread writes it. */
-const VC_FRESH = (p, prompt, owner, drafted = true) => {
-  const slug = p.url.split(".")[0];
-  const what = prompt || `${p.name}.`;
-  const r = {
-    goal: null, threads: [], activity: [], messages: { root: [] },
-    prd: prompt ? [{ id: "overview", title: "What this is", stories: [], body: prompt }] : [],
-    specs: [],
-    storyDrafts: {},
-    design: { versions: [], share: { on: false, url: `review.slop.tech/r/${slug}`, expires: "never", views: 0 }, reviewers: [], comments: [],
-      screen: { phone: false, nav: [p.name, "Home"], panels: [{ title: p.name, rows: [[what.split(/[.,]/)[0].slice(0, 40), ""], ["Start", ""]] }] } },
-    runs: [{ id: "r-1", title: "First version", thread: "root", trigger: "push", state: "ok", secs: 96, costCents: VC_RUN_CENTS(96), cacheHit: 0, box: `${p.short}-c1`, cached: [], env: "preview-root", day: VC_SEED.billing.day, stages: VC_STAGES(`${slug}.preview`, [9, 2, 2, 8, 3, 6, 21, 18, 21, 6]) }],
-    runTraces: {},
-    devices: VC_IDLE_DEVICES(),
-    envs: [{ id: "preview-root", name: "Preview", url: `${slug}.preview.slop.tech`, state: "ok", version: "v1", deployedMin: 0, by: owner }],
-    resources: [
-      { kind: "Frontend", what: "Static assets", detail: "6 files", state: "ok", monthCents: 0, icon: "globe" },
-      { kind: "Backend", what: "Worker", detail: "0k requests", cpuMs: 3, state: "ok", monthCents: 0, icon: "bolt" },
-      { kind: "Database", what: "SQLite", detail: "empty", state: "ok", monthCents: 0, icon: "db" },
-      { kind: "Domain", what: p.url, detail: "", state: "ok", monthCents: 0, icon: "link" },
-    ],
-    traffic: Array(30).fill(0),
-    deploys: [], secrets: [], builds: [],
-    targets: [
-      { id: "web", name: "Web", icon: "globe", state: "ok", status: "Preview live", detail: p.url, needs: [] },
-      { id: "pwa", name: "Installable web app", icon: "phone", state: "off", status: "Not set up", detail: "Add to Home Screen", needs: [] },
-      { id: "ios", name: "iOS", icon: "apple", state: "off", status: "Not set up", detail: "TestFlight, then the App Store", needs: [["Apple Developer membership", false], ["App Store Connect API key", false], ["App record created", false], ["Privacy answers", false]] },
-      { id: "android", name: "Android", icon: "android", state: "off", status: "Not set up", detail: "Play testing, then Google Play", needs: [["Play Console account", false], ["Play API access", false], ["Play app record", false]] },
-      { id: "macos", name: "macOS", icon: "desktop", state: "off", status: "Not set up", detail: ".app in a .dmg, notarized", needs: [["Developer ID certificate", false]] },
-      { id: "windows", name: "Windows", icon: "desktop", state: "off", status: "Not set up", detail: ".exe installer", needs: [["Code signing certificate", false]] },
-    ],
-    containers: [],
-    containersDeleted: 0, sweeps: [],
-    cache: { hitRate: 0, savedMin: 0, sizeMb: 180, capMb: 20000, kinds: [{ name: "Installed packages", what: "node_modules image", sizeMb: 180, hits: 1, keepDays: 14, restoreSecs: 3 }],
-      week: [0, 0, 0, 0, 0, 0, 0], readers: [["Containers", 1], ["Checks", 1], ["Your machine", 0]], start: { cached: [["Snapshot", 2], ["180 MB restored", 1]], cold: [["Install", 24], ["Browsers", 12], ["Toolchains", 0]] } },
-    repo: { clone: `https://git.slop.tech/${p.org}/${slug}.git`, sizeMb: 1, mirror: { on: false, target: `github.com/${p.org}/${slug}` },
-      commits: [{ id: "a1c0d3e", what: prompt ? "Start from a prompt" : "Start the project", by: "slop.tech", thread: null, minutesAgo: 0 }],
-      files: [["spec/", "the PRD"], ["apps/app/", "React, 6 files"], ["alchemy.run.ts", "deploy"]], sizes: [0.01, 0.9, 0.004],
-      changeFiles: {}, shapes: { "PRD and first spec": [["spec/prd.md", 3, 0], ["spec/index.md", 2, 0]], "First screen": [["apps/app/src/App.tsx", 3, 1], ["apps/app/src/screens/First.tsx", 4, 0]], "*": [["apps/app/src/App.tsx", 3, 1], ["spec/index.md", 1, 0]] }, rules: {}, lines: {}, fixes: {} },
-    ship: { domains: [{ name: p.url, state: "ok" }], errors: Array(30).fill(0), db: { tables: [["Visits", 0, 0]], taken: [], copy: null }, service: null, logs: [] },
+  const planRoute = (id) => (paid() ? `portal?plan=${id}` : `checkout?for=plan&plan=${id}`);
+  const cancelPlan = () => { me().plan.next = "free"; };
+  const keepPlan = () => { me().plan.next = null; };
+  const advanced = () => !!(S().signedIn && me().prefs.advanced);
+  const setAdvanced = (on) => { me().prefs.advanced = !!on; };
+  const CARDS = ["Visa ending 4242", "Mastercard ending 4444"];
+  const freePlan = () => ({ id: "free", quarters: PLANS[0].calls * 4, day: new Date().getDate(), next: null, receipts: [], card: CARDS[0], payFailed: false });
+  const newPerson = (name, email) => ({ id: `u-${slug(email)}`, name, email, plan: freePlan(), prefs: { advanced: false }, domains: [], suspended: null });
+  const swapCard = () => { const plan = me().plan; Object.assign(plan, { card: CARDS[(CARDS.indexOf(plan.card) + 1) % CARDS.length], payFailed: false }); return plan.card; };
+  const suspend = (id, why) => { person(id).suspended = { why }; };
+  const reinstate = (id) => { person(id).suspended = null; };
+  const signIn = (email) => {
+    const s = S();
+    Object.assign(s, { signedIn: true, meId: (byEmail(email) || person("u-mara")).id });
+    Object.assign(s.ui, { team: null, size: sizeAllowed(s.ui.size) ? s.ui.size : "medium" });
+    return me();
   };
-  if (drafted && prompt) VC_FIRST(r, p);
-  return r;
-};
-
-const VC_FILLER = new Set(["a", "an", "the", "my", "our", "for", "with", "and", "of", "to", "build", "make", "me", "app", "page", "site"]);
-const VC_NAME = (prompt) => {
-  const words = prompt.toLowerCase().replace(/[^a-z0-9\s-]/g, " ").split(/\s+/).filter(Boolean);
-  const own = words.findIndex((w) => w === "my" || w === "our");
-  const content = (own >= 0 ? words.slice(own + 1) : words).filter((w) => !VC_FILLER.has(w));
-  return content.length ? content.slice(0, 2).map((w) => w[0].toUpperCase() + w.slice(1)).join(" ") : "New project";
-};
-
-/* What creating a project made, as its agent reports it. */
-const VC_MADE = (r) => {
-  const sp = r.specs[0];
-  const rules = sp ? sp.stories[0].rules : [];
-  const t = sp && sp.thread && r.threads.find((x) => x.id === sp.thread);
-  return [`PRD, ${VC.ui.plural(r.prd.length, "section")}`, !sp ? "First story, not written yet" : t ? `First story, being written on ${t.title}` : `First story, ${rules.filter((x) => x.state === "ok").length} of ${rules.length} proved`];
-};
-
-/* An organization's month, worked out from the records of every one of its projects, so every screen that shows a number shows the same one:
-   each project's hosting from its traffic, and each line, project and day of the bill from the meter readings. */
-const VC_DERIVE = (o) => {
-  const price = (item) => VC_PRICES.find((p) => p.item === item).provider * 100;
-  const sum = (list) => list.reduce((n, x) => n + x, 0);
-  const b = o.billing;
-  const DEFAULT = { Containers: "Container, 4 vCPU and 8 GB", "Mac runners": "Mac runner", "Windows runners": "Windows runner", Devices: "Simulator or emulator session", Checks: "Container, 8 vCPU and 16 GB", Cache: "Cache", "Custom domains": "Custom domain", Hosting: "App" };
-  const TARGET = { ios: "iOS", macos: "macOS", windows: "Windows" };
-  const PER = { hours: 1, minutes: 1, GB: b.day / 30, domains: 1, apps: 1 };
-  const reading = (line, project, what, day, qty, item = DEFAULT[line], cents) => {
-    const unit = b.lines.find((l) => l.cat === line).unit;
-    const per = item === "Browser session" ? 1 / 60 : PER[unit];
-    const costCents = Math.round(cents ?? qty * price(item) * per);
-    return { line, project, what, day, qty, costCents, markupCents: VC_PRICED(costCents) - costCents };
+  const signUp = ({ name, email }) => {
+    const s = S();
+    if (!byEmail(email)) s.people.push(newPerson(name || email.split("@")[0], email));
+    signIn(email);
+    const prompt = s.ui.prompt.trim();
+    s.ui.prompt = "";
+    return prompt ? createProject({ prompt }) : null;
   };
-  const sizeOf = (box) => (box.size === "8 vCPU, 16 GB" ? "Container, 8 vCPU and 16 GB" : "Container, 4 vCPU and 8 GB");
-  const all = [[o.here, o], ...Object.entries(o.records)].filter(([id]) => id);
-  const readings = all.flatMap(([id, r]) => {
-    const requests = sum(r.traffic);
-    const backend = r.resources.find((x) => x.kind === "Backend");
-    const live = r.envs.find((e) => e.id === "production");
-    if (backend && live) {
-      backend.detail = `${Math.round(requests / 1000)}k requests, ${backend.cpuMs} ms median`;
-      backend.providerCents = Math.round((requests / 1e6) * price("Requests") + ((requests * backend.cpuMs) / 1e6) * price("Compute"));
-      backend.monthCents = VC_PRICED(backend.providerCents);
-      const db = r.resources.find((x) => x.kind === "Database" && x.gb != null);
-      if (db) {
-        db.detail = `${Math.round(db.gb * 1000)} MB, ${Math.round(requests / 1000)}k rows written`;
-        db.providerCents = Math.round((requests / 1e6) * (price("Database writes") + price("Database requests") + 20 * price("Database reads")) + db.gb * price("Database storage"));
-        db.monthCents = VC_PRICED(db.providerCents);
-      }
-    }
-    const hosting = sum(r.resources.filter((x) => x.kind !== "Domain").map((x) => x.providerCents ?? x.monthCents));
-    const domain = r.resources.find((x) => x.kind === "Domain" && x.monthCents);
-    r.runs.forEach((x) => { x.costCents = VC_RUN_CENTS(x.secs); });
-    r.builds.filter((x) => !/^(mac|win)-/.test(x.where)).forEach((x) => { x.costCents = x.secs * VC_BUILD_RATE(x.where, r.containers); });
-    const runners = r.builds.filter((x) => /^(mac|win)-/.test(x.where)).map((x) => [x, reading(/^win-/.test(x.where) ? "Windows runners" : "Mac runners", id, `${TARGET[x.target]} build ${x.n}`, x.day, x.secs / 60)]);
-    runners.forEach(([x, y]) => { x.costCents = y.costCents + y.markupCents; });
-    const checks = r.runs.filter((x) => x.day);
-    const sessions = r.devices.filter((d) => d.secs).map((d) => [d, reading("Devices", id, `${d.name} ${d.kind === "Browser use" ? "browser" : d.kind.replace(/^iOS |^Android /, "").toLowerCase()}`, d.day, d.secs / 60, d.kind === "Browser use" ? "Browser session" : undefined)]);
-    sessions.forEach(([d, x]) => { d.costCents = x.costCents + x.markupCents; });
-    r.sweeps.forEach((w) => {
-      const box = r.containers.find((c) => c.id === w.box && c.state === "hibernated");
-      if (box) w.savedCents = Math.round((box.asleepMin / 60) * VC_RATES[box.size]);
+  const signOut = () => { S().signedIn = false; };
+  /* Deleting an account takes its projects, its teams and its place in other people's; signing in again starts empty. */
+  const deleteAccount = () => {
+    const s = S();
+    const who = me();
+    s.teams.filter((t) => t.owner === who.id).forEach((t) => deleteTeam(t.id));
+    s.teams.forEach((t) => { t.members = t.members.filter((x) => x.email !== who.email); });
+    s.projects = s.projects.filter((p) => p.owner !== who.id);
+    s.projects.forEach((p) => ["design", "app"].forEach((k) => { p.share[k].people = p.share[k].people.filter((x) => x.email !== who.email); }));
+    Object.assign(who, { plan: freePlan(), prefs: { advanced: false }, domains: [], suspended: null });
+    Object.assign(s.ui, { project: null, team: null, size: "medium" });
+    signOut();
+  };
+
+  /* Teams: a named list of people, with no seats and no bill. */
+  const mine = (t) => t.owner === S().meId || t.members.some((m) => m.email === me().email && !m.pending);
+  const teams = () => S().teams.filter(mine);
+  const team = (id) => S().teams.find((t) => t.id === id);
+  const teamPeople = (t) => [{ ...person(t.owner), owner: true }, ...t.members.map((m) => ({ ...(byEmail(m.email) || { name: m.email.split("@")[0], email: m.email }), pending: !!m.pending }))];
+  const createTeam = (name) => {
+    let id = `t-${slug(name) || "team"}`;
+    for (let n = 2; team(id); n += 1) id = `t-${slug(name) || "team"}-${n}`;
+    const t = { id, name, owner: S().meId, members: [] };
+    S().teams.push(t);
+    return t;
+  };
+  const renameTeam = (id, name) => { team(id).name = name; };
+  const deleteTeam = (id) => {
+    const s = S();
+    s.teams = s.teams.filter((t) => t.id !== id);
+    s.projects.forEach((p) => ["design", "app"].forEach((k) => { p.share[k].teams = p.share[k].teams.filter((x) => x.team !== id); }));
+    if (s.ui.team === id) s.ui.team = null;
+  };
+  const addMember = (id, email) => { const t = team(id); if (!t.members.some((m) => m.email === email) && person(t.owner).email !== email) t.members.push({ email, pending: !byEmail(email) }); return t; };
+  const removeMember = (id, email) => { const t = team(id); t.members = t.members.filter((m) => m.email !== email); return t; };
+  const leaveTeam = (id) => removeMember(id, me().email);
+  const transferTeam = (id, email) => {
+    const t = team(id);
+    const to = byEmail(email);
+    if (!t || !to) return null;
+    t.members = [...t.members.filter((x) => x.email !== email), { email: person(t.owner).email }];
+    t.owner = to.id;
+    return to;
+  };
+
+  /* The design: screens of html whose elements carry ids, read through an index. */
+  const tpl = (html) => { const t = document.createElement("template"); t.innerHTML = html; return t; };
+  const kindOf = (n) => n.dataset.kind || (n.matches("button, .a-btn") ? "button" : n.matches("h1, h2, h3") ? "heading" : n.matches(".a-field") ? "field" : n.matches("a") ? "link" : "text");
+  const wordsIn = (n) => (n.matches(".a-field") ? n.querySelector("span") : n.childElementCount ? [...n.querySelectorAll("*")].find((x) => !x.childElementCount && x.textContent.trim()) || n : n);
+  const describe = (n) => {
+    const kind = kindOf(n);
+    const full = (n.dataset.label || (n.matches(".a-field") ? n.querySelector("span").textContent : n.textContent)).replace(/\s+/g, " ").trim();
+    const label = full.length > 44 ? `${full.slice(0, 40).trim()}…` : full;
+    return { id: n.dataset.el, kind, label, name: kind === "heading" || kind === "text" ? `the ${kind} "${label}"` : `the ${label} ${kind}`, words: wordsIn(n).textContent.replace(/\s+/g, " ").trim(), to: n.dataset.to || null };
+  };
+  const indexed = new Map();
+  const indexOf = (screen) => {
+    if (!indexed.has(screen.html)) indexed.set(screen.html, [...tpl(screen.html).content.querySelectorAll("[data-el]")].map(describe));
+    return indexed.get(screen.html).map((e) => ({ ...e, screen: screen.id }));
+  };
+  const elementsIn = (doc) => doc.screens.flatMap(indexOf);
+  const withEl = (doc, id, fn) => {
+    const screen = doc.screens.find((sc) => sc.html.includes(`data-el="${id}"`));
+    if (!screen) return false;
+    const t = tpl(screen.html);
+    const node = t.content.querySelector(`[data-el="${id}"]`);
+    if (!node) return false;
+    fn(node, screen, t.content);
+    screen.html = t.innerHTML;
+    return true;
+  };
+  /* Linking rule 3: a removed element takes its links; a step that lost its last element goes; a story that lost its last step goes. */
+  const unlink = (doc, ids) => {
+    const gone = { steps: [], stories: [] };
+    doc.stories = doc.stories.filter((st) => {
+      const before = st.steps.length;
+      st.steps = st.steps.filter((sp) => {
+        const had = sp.els.length;
+        sp.els = sp.els.filter((e) => !ids.includes(e));
+        if (!had || sp.els.length) return true;
+        gone.steps.push({ story: st.title, text: sp.text });
+        return false;
+      });
+      if (st.steps.length || !before) return true;
+      gone.stories.push(st.title);
+      return false;
     });
-    return [
-      ...r.containers.filter((c) => c.role !== "Mac runner" && c.role !== "Check" && c.day).map((c) => reading("Containers", id, c.id, c.day, c.billedSecs / 3600, sizeOf(c))),
-      ...runners.filter(([x]) => x.day).map(([, y]) => y),
-      ...sessions.filter(([d]) => d.day).map(([, x]) => x),
-      ...(checks.length ? [{ ...reading("Checks", id, `${checks.length} check${checks.length === 1 ? "" : "s"}`, Math.max(...checks.map((x) => x.day)), sum(checks.map((x) => x.secs)) / 3600), ids: checks.map((x) => x.id).reverse().join(", ") }] : []),
-      ...(live ? [reading("Hosting", id, `Requests and data, ${b.day} days`, 2, 0, null, (hosting * b.day) / 30)] : []),
-      ...(r.cache.sizeMb ? [reading("Cache", id, `Build cache, ${b.day} days`, 2, r.cache.sizeMb / 1000)] : []),
-      ...(live ? [reading("Hosting", id, `App, ${live.url}`, 1, 1)] : []),
-      ...(domain ? [reading("Custom domains", id, domain.what, 1, 1)] : []),
-    ];
-  });
-  b.readings = [...readings, ...b.earlier.map((r) => reading(...r))];
-  b.lines.forEach((l) => {
-    const mine = b.readings.filter((r) => r.line === l.cat);
-    const qty = sum(mine.map((r) => r.qty));
-    Object.assign(l, { costCents: sum(mine.map((r) => r.costCents)), markupCents: l.own ? 0 : sum(mine.map((r) => r.markupCents)) });
-    if (!l.own) Object.assign(l, { amount: qty, qty: VC_QTY(l.unit, qty) });
-  });
-  const spentOf = (list) => sum(list.map((r) => r.costCents + r.markupCents));
-  b.spentCents = spentOf(b.readings);
-  o.projects.forEach((p) => { p.spentCents = spentOf(b.readings.filter((r) => r.project === p.id)); });
-  b.daily[b.daily.length - 2] = spentOf(b.readings.filter((r) => r.day === 1));
-  all.forEach(([, r]) => r.threads.forEach((t) => {
-    const boxes = r.containers.filter((c) => c.thread === t.id).map((c) => (VC_RATES[c.size] * c.billedSecs) / 3600);
-    const devices = r.devices.filter((d) => d.thread === t.id).map((d) => d.costCents);
-    t.costCents += sum(boxes) + sum(devices);
-  }));
-};
-
-(() => {
-  const s = VC_SEED;
-  VC_DERIVE(s);
-  const fieldnotes = s.projects.find((p) => p.id === "fieldnotes");
-  const raise = s.inbox.find((i) => i.id === "i3");
-  Object.assign(raise, { cents: raise.capCents - fieldnotes.capCents, spentCents: fieldnotes.spentCents, atCents: fieldnotes.capCents, detail: "The iOS and Android builds start when builds resume" });
-  Object.assign(fieldnotes, { capPaused: {}, capAsked: true });
-
-  /* Mara's own trial, the other organization she belongs to. */
-  const tide = { id: "tideclock", short: "tc", name: "Tide clock", client: "Mara Okafor", org: "mara-okafor", running: 0, waiting: 0, spentCents: 0, url: "tide-clock.slop.tech", targets: ["web"], autoMerge: false, maxParallel: 8, accounts: {},
-    spine: { design: ["off", "no prototype"] } };
-  const own = {
-    org: { name: "Mara Okafor", slug: "mara-okafor", plan: "Trial", seats: 1 },
-    projects: [tide], deleted: [], here: tide.id, records: {}, inbox: [], notices: [], ...VC.personal(s),
-    team: [{ name: s.me.name, email: s.me.email, role: "Owner", lastMin: 0 }],
-    audit: [{ icon: "receipt", what: "Started the trial", by: s.me.name, channel: "web", minutesAgo: 9 * 1440 }],
-    billing: { ...s.billing, spentCents: 0, capCents: 5000, card: null, trial: { daysLeft: 21, creditCents: 500 }, autoTopUp: { ...s.billing.autoTopUp, on: false }, stop: null,
-      planCents: 0, planIncludedCents: 0, key: null, keyOff: { provider: 0, markup: 0 }, redeemed: [],
-      lines: s.billing.lines.map((l) => ({ ...l, costCents: 0, markupCents: 0, qty: l.own ? "" : `0 ${l.unit}` })),
-      earlier: [["Containers", tide.id, "tc-1", 1, 696 / 3600], ["Checks", tide.id, "r-1", 1, 96 / 3600]], daily: s.billing.daily.map(() => 0), invoices: [], ledger: [], fixed: [] },
-    ...VC_FRESH(tide, "A tide clock for the Astoria waterfront that shows the next high and low water", s.me.name),
+    return gone;
   };
-  own.messages.root.push({ from: "me", text: "A tide clock for the Astoria waterfront that shows the next high and low water" }, { from: "agent", text: "Started from your prompt. The first check passed and the preview is live." });
-  own.containers.push({ id: "tc-1", role: "Agent workspace", size: "4 vCPU, 8 GB", state: "hibernated", thread: null, idleSecs: 0, billedSecs: own.runs[0].secs + 600, rate: 0, start: "warm pool", startSecs: 1, asleepMin: 1490 });
-  delete own.runs[0].day;
-  Object.assign(own.envs[0], { deployedMin: 1500 });
-  own.repo.commits[0].minutesAgo = 1500;
-  VC_DERIVE(own);
-  s.orgs = [own];
+  const dropEl = (doc, id) => {
+    let ids = [];
+    return withEl(doc, id, (n) => { ids = [n, ...n.querySelectorAll("[data-el]")].map((x) => x.dataset.el); n.remove(); }) ? unlink(doc, ids) : null;
+  };
+  const dropScreen = (doc, id) => {
+    const screen = doc.screens.find((sc) => sc.id === id);
+    const ids = indexOf(screen).map((e) => e.id);
+    doc.screens = doc.screens.filter((sc) => sc.id !== id);
+    return unlink(doc, ids);
+  };
+  const goneWords = (gone) => [...gone.steps.filter((s) => !gone.stories.includes(s.story)).map((s) => `the step ${quote(s.text)}`), ...gone.stories.map((t) => `the story ${quote(t)}`)];
+
+  /* The designed app's building blocks. */
+  const bar = (id, brandId, name, to, extra = "") => `<header class="a-bar" data-el="${id}" data-kind="bar" data-label="Top"><a class="a-brand" data-el="${brandId}" data-kind="name"${to ? ` data-to="${to}"` : ""}>${esc(name)}</a>${extra ? `<nav>${extra}</nav>` : ""}</header>`;
+  const field = (id, label, value, hint = "") => `<label class="a-field" data-el="${id}"><span>${esc(label)}</span><input value="${esc(value)}" placeholder="${esc(hint)}"></label>`;
+  const pills = (id, label, options, on = 1) => `<div class="a-field" data-el="${id}" data-kind="choice" data-label="${esc(label)}"><span>${esc(label)}</span><div class="a-pills">${options.map((o, i) => `<span${i === on ? ' class="on"' : ""}>${esc(o)}</span>`).join("")}</div></div>`;
+  const photo = (id, label) => `<div class="a-photo" data-el="${id}" data-kind="picture" data-label="${esc(label)}" role="img" aria-label="${esc(label)}"></div>`;
+  const card = (id, name, sub) => `<article class="a-card" data-el="${id}" data-kind="card" data-label="${esc(name)}"><div class="a-photo sm"></div><strong>${esc(name)}</strong><span>${esc(sub)}</span></article>`;
+
+  const FLAVOURS = [
+    { id: "table", match: /restaurant|table|caf[eé]|bistro|dinner|food|kitchen/i, theme: "olive", form: "Booking", hero: "A table with your name on it", lede: "Pick a day, tell us how many, and we'll keep your place.", verb: "Book a table", pick: "Date", value: "Friday 12 December", choice: "How many people", options: ["2", "4", "6"], done: "You're booked", sum: "We'll hold your table for 15 minutes.", items: ["Tasting menu", "Chef's table", "Sunday lunch"], who: "diner", want: "book a table", so: "I know there is a place for me" },
+    { id: "salon", match: /salon|hair|barber|nail|spa|beauty|massage/i, theme: "rose", form: "Booking", hero: "Fresh cut, no waiting", lede: "Choose a stylist and a time that suits you.", verb: "Book an appointment", pick: "Day", value: "Saturday 13 December", choice: "Stylist", options: ["Ana", "Jo", "Anyone"], done: "You're booked", sum: "We'll send a reminder the day before.", items: ["Cut and finish", "Colour", "Blow-dry"], who: "client", want: "book an appointment", so: "I don't have to phone" },
+    { id: "class", match: /yoga|class|studio|gym|lesson|course|workshop|pilates/i, theme: "sky", form: "Booking", hero: "Find your class", lede: "See the week, pick a class and keep your place.", verb: "Book a class", pick: "Day", value: "Monday 15 December", choice: "Pass", options: ["Single", "5 classes", "Monthly"], done: "You're in", sum: "Bring a mat. Doors open ten minutes before.", items: ["Morning flow", "Lunch stretch", "Evening calm"], who: "member", want: "book a class", so: "my place is kept" },
+    { id: "shop", match: /shop|store|sell|plant|product|order|buy/i, theme: "plum", form: "Order", hero: "Small things, sent with care", lede: "Choose what you like and we'll bring it to your door.", verb: "Place an order", pick: "Deliver on", value: "Tuesday 16 December", choice: "Size", options: ["Small", "Medium", "Large"], done: "Order placed", sum: "It leaves tomorrow morning.", items: ["Monstera", "Fern", "String of pearls"], who: "customer", want: "order something", so: "it arrives at my door" },
+    { id: "plain", match: /./, theme: "ink", form: "Request", hero: "Tell us what you need", lede: "Leave a few details and we'll come back to you.", verb: "Send a request", pick: "When", value: "This week", choice: "About", options: ["A question", "A quote", "Something else"], done: "Thanks, we got it", sum: "We'll reply within a day.", items: ["What we do", "Who we are", "Recent work"], who: "visitor", want: "ask for what I need", so: "someone gets back to me" },
+  ];
+  const flavourOf = (text) => FLAVOURS.find((f) => f.match.test(text));
+  const titleOf = (prompt) => {
+    const named = /\bfor (?:my |our |a |an |the )?([a-z0-9' &-]+?)(?: with| that| where| so|[,.]|$)/i.exec(prompt);
+    return (named ? named[1] : prompt).trim().split(/\s+/).slice(0, 3).map(cap).join(" ") || "Untitled";
+  };
+  const starter = (name, fl, ids) => {
+    const next = (k) => `${k}${ids.nextId++}`;
+    const [home, form, done] = [next("sc"), next("sc"), next("sc")];
+    const e = Object.fromEntries(["bar", "brand", "title", "lede", "go", "photo", "items", "i0", "i1", "i2", "fbar", "fbrand", "ftitle", "pick", "choice", "who", "send", "dtitle", "dsum", "dhome"].map((k) => [k, next("e")]));
+    return {
+      theme: fl.theme,
+      screens: [
+        { id: home, name: "Home", html: `${bar(e.bar, e.brand, name, null)}<section class="a-hero"><div class="a-col"><h1 data-el="${e.title}">${esc(fl.hero)}</h1><p data-el="${e.lede}">${esc(fl.lede)}</p><div class="a-row"><button class="a-btn" data-el="${e.go}" data-to="${form}">${esc(fl.verb)}</button></div></div>${photo(e.photo, name)}</section><section class="a-grid" data-el="${e.items}" data-kind="list" data-label="On offer">${fl.items.map((x, i) => card(e[`i${i}`], x, "Find out more")).join("")}</section>` },
+        { id: form, name: fl.form, html: `${bar(e.fbar, e.fbrand, name, home)}<section class="a-page narrow"><h1 data-el="${e.ftitle}">${esc(fl.verb)}</h1>${field(e.pick, fl.pick, fl.value)}${pills(e.choice, fl.choice, fl.options)}${field(e.who, "Your name", "", "Name")}<button class="a-btn" data-el="${e.send}" data-to="${done}">${esc(fl.verb)}</button></section>` },
+        { id: done, name: "Done", html: `<section class="a-page narrow center"><div class="a-tick" role="img" aria-label="Done"></div><h1 data-el="${e.dtitle}">${esc(fl.done)}</h1><p data-el="${e.dsum}">${esc(fl.sum)}</p><button class="a-btn ghost" data-el="${e.dhome}" data-to="${home}">Back to the start</button></section>` },
+      ],
+      stories: [
+        { id: next("st"), title: fl.verb, as: fl.who, want: fl.want, so: fl.so, stale: false, steps: [
+          { id: next("sp"), text: `Choose to ${low(fl.verb)}`, screen: home, els: [e.go] },
+          { id: next("sp"), text: `Pick ${low(fl.pick)}`, screen: form, els: [e.pick] },
+          { id: next("sp"), text: `Choose ${low(fl.choice)}`, screen: form, els: [e.choice] },
+          { id: next("sp"), text: "Give my name", screen: form, els: [e.who] },
+          { id: next("sp"), text: "Send it", screen: form, els: [e.send] },
+          { id: next("sp"), text: "See that it worked", screen: done, els: [e.dtitle, e.dsum] },
+        ] },
+        { id: next("st"), title: "See what's on offer", as: fl.who, want: "look at what is on offer", so: "I can decide", stale: false, steps: [{ id: next("sp"), text: "Look through what's on offer", screen: home, els: [e.items] }] },
+      ],
+    };
+  };
+
+  /* Projects. */
+  const project = (id = S().ui.project) => S().projects.find((p) => p.id === id) || null;
+  const rev = (p, id = p.cursor) => p.revisions.find((r) => r.id === id) || null;
+  const commit = (p, o) => {
+    const r = { id: `r${p.nextRev++}`, parent: p.cursor, by: o.by || S().meId, kind: o.kind, text: o.text, personal: !!o.personal, quarters: o.quarters || 0, minutesAgo: o.minutesAgo || 0, doc: clone(p.doc) };
+    p.revisions.push(r);
+    Object.assign(p, { cursor: r.id, redo: [], changedMin: r.minutesAgo });
+    return r;
+  };
+  const sharePart = (token) => ({ on: false, mode: "invite", token, people: [], teams: [] });
+  const blank = (id, name, owner, doc, nextId = 1) => ({
+    id, name, owner, changedMin: 0, deletedDays: null, doc, nextId, nextRev: 1, revisions: [], cursor: null, redo: [],
+    messages: [], comments: [], draft: "", sends: [], share: { design: sharePart(`d-${slug(id)}`), app: sharePart(`a-${slug(id)}`) },
+    app: null, build: null, domain: null, rules: {}, present: [], notice: null, down: { design: null, preview: null, app: null },
+  });
+  const invitedAs = (p, which, who = me()) => {
+    const part = p.share[which];
+    if (!part.on) return [];
+    return [...part.people.filter((x) => x.email === who.email).map((x) => x.role),
+      ...part.teams.filter((x) => { const t = team(x.team); return t && (t.owner === who.id || t.members.some((m) => m.email === who.email && !m.pending)); }).map((x) => x.role)];
+  };
+  const access = (p) => {
+    if (!S().signedIn) return null;
+    if (p.owner === S().meId) return "owner";
+    const roles = invitedAs(p, "design");
+    return roles.includes("edit") ? "edit" : roles.length ? "view" : null;
+  };
+  const canEdit = (p) => access(p) === "owner" || (access(p) === "edit" && paid());
+  const mayView = (p, which) => {
+    if (!p || p.deletedDays != null) return false;
+    if (S().signedIn && p.owner === S().meId) return true;
+    if (p.down[which === "app" ? "preview" : "design"]) return false;
+    if (S().signedIn && invitedAs(p, which).length) return true;
+    return p.share[which].on && p.share[which].mode === "link";
+  };
+  const projects = (scope = "mine") => {
+    const s = S();
+    const live = s.projects.filter((p) => p.deletedDays == null);
+    const list = scope === "deleted" ? s.projects.filter((p) => p.deletedDays != null && p.owner === s.meId)
+      : scope === "mine" ? live.filter((p) => p.owner === s.meId)
+      : scope === "shared" ? live.filter((p) => p.owner !== s.meId && access(p))
+      : live.filter((p) => p.share.design.on && p.share.design.teams.some((x) => x.team === scope));
+    return [...list].sort((a, b) => a.changedMin - b.changedMin);
+  };
+  const openProject = (id) => {
+    const p = project(id);
+    if (!p || p.deletedDays != null) return null;
+    Object.assign(S().ui, { project: id, screen: null, sel: null, hl: [], mode: "use", side: "canvas" });
+    if (p.notice && p.owner === S().meId) p.notice.seen = true;
+    return p;
+  };
+  const uniqueId = (name) => { let id = `pr-${slug(name) || "project"}`; for (let n = 2; S().projects.some((p) => p.id === id); n += 1) id = `pr-${slug(name)}-${n}`; return id; };
+  const createProject = ({ name, prompt } = {}) => {
+    if (blocked()) return null;
+    const called = (name || "").trim() || (prompt ? titleOf(prompt) : "Untitled");
+    const p = blank(uniqueId(called), called, S().meId, { theme: "olive", screens: [], stories: [] });
+    commit(p, { kind: "start", text: "started the project", personal: true });
+    S().projects.unshift(p);
+    openProject(p.id);
+    if (prompt && prompt.trim()) send(p.id, { text: prompt.trim(), size: sizeAllowed(S().ui.size) ? S().ui.size : "medium" });
+    return p;
+  };
+  const renameProject = (id, name) => { const p = project(id); if (name.trim()) p.name = name.trim(); return p; };
+  const duplicateProject = (id) => {
+    const from = project(id);
+    if (blocked()) return null;
+    const p = blank(uniqueId(`Copy of ${from.name}`), `Copy of ${from.name}`, S().meId, clone(from.doc), from.nextId);
+    commit(p, { kind: "start", text: `copied ${from.name}`, personal: true });
+    S().projects.unshift(p);
+    return p;
+  };
+  const deleteProject = (id) => { const p = project(id); p.deletedDays = 0; return p; };
+  const restoreProject = (id) => { const p = project(id); p.deletedDays = null; return p; };
+
+  /* Reading a project. */
+  const screens = (p) => p.doc.screens;
+  const screenNow = (p) => p.doc.screens.find((sc) => sc.id === S().ui.screen) || p.doc.screens[0] || null;
+  const elements = (p) => elementsIn(p.doc);
+  const element = (p, id) => elements(p).find((e) => e.id === id) || null;
+  const stories = (p) => p.doc.stories;
+  const story = (p, id) => p.doc.stories.find((st) => st.id === id) || null;
+  const storiesOf = (p, elId) => p.doc.stories.flatMap((st) => st.steps.filter((sp) => sp.els.includes(elId)).map((sp) => ({ story: st, step: sp })));
+  const rules = (p, storyId) => p.rules[storyId] || [];
+  const newId = (p, k) => `${k}${p.nextId++}`;
+
+  /* Revisions: one per change, covering design and stories; Undo and Redo move the cursor and cost nothing. */
+  const undoable = (p) => { const r = rev(p); return r && r.parent ? r : null; };
+  const redoable = (p) => (p.redo.length ? rev(p, p.redo[p.redo.length - 1]) : null);
+  const show = (p, id) => { Object.assign(p, { cursor: id, doc: clone(rev(p, id).doc), changedMin: 0 }); };
+  const undo = (pid) => {
+    const p = project(pid);
+    const r = undoable(p);
+    if (!r) return null;
+    p.redo.push(r.id);
+    show(p, r.parent);
+    return r;
+  };
+  const redo = (pid) => {
+    const p = project(pid);
+    const r = redoable(p);
+    if (!r) return null;
+    p.redo.pop();
+    show(p, r.id);
+    return r;
+  };
+  const revText = (r) => (r.personal ? `${r.by === S().meId ? "You" : person(r.by).name.split(" ")[0]} ${r.text}` : r.text);
+  const revisions = (p) => [...p.revisions].reverse();
+  const restore = (pid, revId) => {
+    const p = project(pid);
+    const from = rev(p, revId);
+    if (!from) return null;
+    p.doc = clone(from.doc);
+    const r = commit(p, { kind: "restore", text: `restored "${revText(from)}"`, personal: true });
+    return { rev: r, text: `Restored "${revText(from)}"` };
+  };
+
+  /* Direct edits: instant, free, no model call. */
+  const editText = (pid, elId, text) => {
+    const p = project(pid);
+    const was = element(p, elId);
+    const words = String(text).trim();
+    if (!was || !words || words === was.words) return null;
+    withEl(p.doc, elId, (n) => { wordsIn(n).textContent = words; });
+    return { rev: commit(p, { kind: "edit", personal: true, text: `changed "${was.words}" to "${words}"` }), text: `Changed "${was.words}" to "${words}"` };
+  };
+  const deleteElement = (pid, elId) => {
+    const p = project(pid);
+    const was = element(p, elId);
+    if (!was) return null;
+    const gone = dropEl(p.doc, elId);
+    const r = commit(p, { kind: "delete", personal: true, text: `deleted ${was.name}` });
+    if (S().ui.sel === elId) S().ui.sel = null;
+    return { rev: r, gone, text: `Removed ${ui.list([was.name, ...goneWords(gone)])}` };
+  };
+  const renameScreen = (pid, id, name) => {
+    const p = project(pid);
+    const sc = p.doc.screens.find((x) => x.id === id);
+    if (!sc || !name.trim() || name.trim() === sc.name) return null;
+    const was = sc.name;
+    sc.name = name.trim();
+    return { rev: commit(p, { kind: "edit", personal: true, text: `renamed the ${was} screen to ${sc.name}` }), text: `Renamed the ${was} screen to ${sc.name}` };
+  };
+  const shift = (list, id, dir) => {
+    const at = list.findIndex((x) => x.id === id);
+    const to = at + Number(dir);
+    if (at < 0 || to < 0 || to >= list.length) return false;
+    list.splice(to, 0, list.splice(at, 1)[0]);
+    return true;
+  };
+  const moveScreen = (pid, id, dir) => {
+    const p = project(pid);
+    if (!shift(p.doc.screens, id, dir)) return null;
+    const sc = p.doc.screens.find((x) => x.id === id);
+    return { rev: commit(p, { kind: "edit", personal: true, text: `moved the ${sc.name} screen` }), text: `Moved the ${sc.name} screen` };
+  };
+  const deleteScreen = (pid, id) => {
+    const p = project(pid);
+    const sc = p.doc.screens.find((x) => x.id === id);
+    if (!sc || p.doc.screens.length < 2) return null;
+    const gone = dropScreen(p.doc, id);
+    if (S().ui.screen === id) S().ui.screen = null;
+    return { rev: commit(p, { kind: "delete", personal: true, text: `deleted the ${sc.name} screen` }), gone, text: `Removed ${ui.list([`the ${sc.name} screen`, ...goneWords(gone)])}` };
+  };
+
+  /* Stories by hand. A draft is { id?, title, as, want, so, steps: [{ id?, text }] }: the whole story as the person left it. */
+  const shaped = (p, draft) => {
+    const old = draft.id ? story(p, draft.id) : null;
+    const steps = draft.steps.filter((sp) => sp.text.trim()).map((sp) => {
+      const was = old && old.steps.find((x) => x.id === sp.id);
+      return was ? { ...was, text: sp.text.trim() } : { id: newId(p, "sp"), text: sp.text.trim(), screen: null, els: [] };
+    });
+    return { id: old ? old.id : newId(p, "st"), title: draft.title.trim() || "Untitled story", as: draft.as.trim(), want: draft.want.trim(), so: draft.so.trim(), stale: false, steps };
+  };
+  const place = (doc, st) => {
+    const at = doc.stories.findIndex((x) => x.id === st.id);
+    if (at < 0) doc.stories.push(st); else doc.stories[at] = st;
+  };
+  const behind = (st) => st.steps.some((sp) => !sp.els.length);
+  const sentence = (st) => {
+    const [as, want, so] = [st.as, st.want, st.so].map((t) => t.trim());
+    const parts = [as && `as ${/^[aeiou]/i.test(as) ? "an" : "a"} ${as}`, want && `I want ${/^(to|an?|the|my|some|every|all)\b/i.test(want) ? "" : "to "}${want}`, so && `so that ${so}`].filter(Boolean);
+    return parts.length ? `${cap(parts.join(", "))}.` : "";
+  };
+  const saveStory = (pid, draft, opts = {}) => {
+    const p = project(pid);
+    const st = shaped(p, draft);
+    if (opts.update) return send(pid, { kind: "story", story: st, text: `Save the story ${quote(st.title)} and update the design` });
+    st.stale = behind(st);
+    const isNew = !story(p, st.id);
+    place(p.doc, st);
+    return { rev: commit(p, { kind: "story", personal: true, text: `${isNew ? "added" : "edited"} the story ${quote(st.title)}` }), story: st, text: `Saved ${quote(st.title)}` };
+  };
+  const updateDesign = (pid, storyId) => { const st = story(project(pid), storyId); return st ? send(pid, { kind: "story", story: clone(st), text: `Update the design for ${quote(st.title)}` }) : { error: "gone" }; };
+  const deleteStory = (pid, id) => {
+    const p = project(pid);
+    const st = story(p, id);
+    if (!st) return null;
+    p.doc.stories = p.doc.stories.filter((x) => x.id !== id);
+    return { rev: commit(p, { kind: "story", personal: true, text: `deleted the story ${quote(st.title)}` }), text: `Removed the story ${quote(st.title)}` };
+  };
+  const moveStory = (pid, id, dir) => {
+    const p = project(pid);
+    if (!shift(p.doc.stories, id, dir)) return null;
+    const st = story(p, id);
+    return { rev: commit(p, { kind: "story", personal: true, text: `moved the story ${quote(st.title)}` }), text: `Moved ${quote(st.title)}` };
+  };
+
+  /* Comments: a comment on an element is a chip in the composer until it is sent or removed. */
+  const queue = (p) => p.comments.filter((c) => c.state === "queued");
+  const commentsOn = (p, elId) => p.comments.filter((c) => c.el === elId && c.state !== "done");
+  const commentGone = (p, c) => !element(p, c.el);
+  const addComment = (pid, o) => {
+    const p = project(pid);
+    const e = element(p, o.el);
+    if (!e || !o.text.trim()) return null;
+    const c = { id: `c${p.nextId++}`, el: e.id, screen: e.screen, label: e.name.replace(/^the /, ""), text: o.text.trim(), by: o.by || me().name, viewer: !!o.viewer, state: "queued", rev: null };
+    p.comments.push(c);
+    return c;
+  };
+  const updateComment = (pid, id, text) => { const c = project(pid).comments.find((x) => x.id === id); if (c && text.trim()) c.text = text.trim(); return c; };
+  const removeComment = (pid, id) => { const p = project(pid); const c = p.comments.find((x) => x.id === id) || null; p.comments = p.comments.filter((x) => x.id !== id); return c; };
+  const restoreComment = (pid, c) => { const p = project(pid); if (!p || !element(p, c.el) || p.comments.some((x) => x.id === c.id)) return null; p.comments.push(c); p.comments.sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1))); return c; };
+
+  /* The scripted assistant. A turn becomes effects, each { say, rev, screens, stories, run(doc) }; say and rev are known before it lands. */
+  const screenWords = (sc) => `the ${sc.name.toLowerCase()} screen`;
+  const TIME = (id) => pills(id, "Time", ["18:00", "19:30", "21:00"]);
+  const stepFor = (doc, elId) => doc.stories.flatMap((st) => st.steps.map((sp) => ({ st, sp }))).find((x) => x.sp.els.includes(elId));
+  const timeFx = (p) => {
+    const all = elements(p);
+    const date = all.find((e) => e.kind === "field" && /date|day|when/i.test(e.label));
+    if (!date) return null;
+    const sc = p.doc.screens.find((x) => x.id === date.screen);
+    if (all.some((e) => e.screen === sc.id && /^time$/i.test(e.label))) return { ask: `${cap(screenWords(sc))} already has a time picker.` };
+    const owner = stepFor(p.doc, date.id);
+    const id = newId(p, "e");
+    const sp = newId(p, "sp");
+    return {
+      say: `Added a time picker to ${screenWords(sc)}${owner ? ` and the step 'Pick a time' to ${quote(owner.st.title)}` : ""}`, rev: `Changed ${screenWords(sc)}`, screens: [sc.id], stories: owner ? [owner.st.id] : [],
+      run: (doc) => {
+        if (!withEl(doc, date.id, (n) => n.insertAdjacentHTML("afterend", TIME(id)))) return;
+        const hit = stepFor(doc, date.id);
+        if (!hit) return;
+        const waiting = hit.st.steps.find((x) => !x.els.length && /time/i.test(x.text));
+        if (waiting) Object.assign(waiting, { screen: sc.id, els: [id] });
+        else hit.st.steps.splice(hit.st.steps.indexOf(hit.sp) + 1, 0, { id: sp, text: "Pick a time", screen: sc.id, els: [id] });
+        hit.st.stale = behind(hit.st);
+      },
+    };
+  };
+  const THEMES = [["ink", /\b(dark|night|black)\b/i, "dark"], ["rose", /\b(pink|rose|red|warm)\b/i, "rose"], ["sky", /\b(blue|sky|calm|fresh)\b/i, "blue"], ["plum", /\b(purple|plum|violet)\b/i, "plum"], ["olive", /\b(green|olive|natural)\b/i, "green"]];
+  const themeFx = (p, text) => {
+    const hit = THEMES.find(([, re]) => re.test(text));
+    if (!hit) return null;
+    if (p.doc.theme === hit[0]) return { ask: `It is already ${hit[2]}.` };
+    return { say: `Changed the colours to ${hit[2]} on every screen`, rev: "Changed the colours", screens: p.doc.screens.map((sc) => sc.id), stories: [], run: (doc) => { doc.theme = hit[0]; } };
+  };
+  const quotesFx = (p) => {
+    const home = p.doc.screens[0];
+    if (elements(p).some((e) => e.label === "What people say")) return { ask: "What people say is already on the first screen." };
+    const [id, st, sp] = [newId(p, "e"), newId(p, "st"), newId(p, "sp")];
+    return {
+      say: `Added what people say to ${screenWords(home)} and the story 'Trust the place'`, rev: `Changed ${screenWords(home)}`, screens: [home.id], stories: [st],
+      run: (doc) => {
+        const sc = doc.screens.find((x) => x.id === home.id);
+        if (!sc) return;
+        sc.html += `<section class="a-quotes" data-el="${id}" data-kind="section" data-label="What people say"><blockquote>"The best evening we have had all year."<cite>Noor</cite></blockquote><blockquote>"Booked in a minute, and they remembered us."<cite>Felix</cite></blockquote></section>`;
+        doc.stories.push({ id: st, title: "Trust the place", as: "new visitor", want: "read what other people say", so: "I can trust it", stale: false, steps: [{ id: sp, text: "Read what other people say", screen: sc.id, els: [id] }] });
+      },
+    };
+  };
+  const pageFx = (p, name) => {
+    const called = name.trim().split(/\s+/).slice(0, 3).map(cap).join(" ");
+    if (p.doc.screens.some((sc) => sc.name.toLowerCase() === called.toLowerCase())) return { ask: `There is already a ${called} screen.` };
+    const first = p.doc.screens[0];
+    const brand = elements(p).find((e) => e.kind === "name");
+    const [sc, linkId, titleId, textId, backId, st, s1, s2, barId, brandId] = [newId(p, "sc"), ...["e", "e", "e", "e"].map((k) => newId(p, k)), newId(p, "st"), newId(p, "sp"), newId(p, "sp"), newId(p, "e"), newId(p, "e")];
+    return {
+      say: `Added the ${called} screen, a way to it from ${screenWords(first)}, and the story ${quote(`Open ${called}`)}`, rev: `Added the ${called} screen`, screens: [sc, first.id], stories: [st],
+      run: (doc) => {
+        const home = doc.screens.find((x) => x.id === first.id) || doc.screens[0];
+        const t = tpl(home.html);
+        const link = `<button class="a-btn ghost" data-el="${linkId}" data-to="${sc}">${esc(called)}</button>`;
+        const row = t.content.querySelector(".a-row");
+        if (row) row.insertAdjacentHTML("beforeend", link); else t.content.append(tpl(`<div class="a-row a-pad">${link}</div>`).content);
+        home.html = t.innerHTML;
+        doc.screens.push({ id: sc, name: called, html: `${bar(barId, brandId, brand ? brand.label : p.name, home.id)}<section class="a-page narrow"><h1 data-el="${titleId}">${esc(called)}</h1><p data-el="${textId}">Say what belongs here and it will be filled in.</p><button class="a-btn ghost" data-el="${backId}" data-to="${home.id}">Back to the start</button></section>` });
+        doc.stories.push({ id: st, title: `Open ${called}`, as: "visitor", want: `see ${low(called)}`, so: "I find what I came for", stale: false, steps: [{ id: s1, text: `Go to ${called}`, screen: home.id, els: [linkId] }, { id: s2, text: `Read ${called}`, screen: sc, els: [titleId, textId] }] });
+      },
+    };
+  };
+  const removeFx = (p, e) => {
+    const gone = dropEl(clone(p.doc), e.id);
+    return { say: `Removed ${ui.list([e.name, ...goneWords(gone)])}`, rev: `Removed ${e.name}`, screens: [e.screen], stories: [], run: (doc) => { dropEl(doc, e.id); } };
+  };
+  const wordFx = (p, e, words) => ({ say: `Changed ${e.name} to say "${words}"`, rev: `Changed ${e.name}`, screens: [e.screen], stories: [], run: (doc) => { withEl(doc, e.id, (n) => { wordsIn(n).textContent = words; }); } });
+  const RESTYLES = { "a-loud": (e) => `Made ${e.name} stand out`, "a-quiet": (e) => `Made ${e.name} quieter`, "a-alt": (e) => `Reworked ${e.name}` };
+  const classFx = (p, e, cls) => ({
+    say: RESTYLES[cls](e), rev: `Changed ${e.name}`, screens: [e.screen], stories: [],
+    run: (doc) => { withEl(doc, e.id, (n) => { const on = cls !== "a-alt" || !n.classList.contains("a-alt"); n.classList.remove("a-loud", "a-quiet"); n.classList.toggle(cls, on); }); },
+  });
+  const found = (p, words) => {
+    const want = words.toLowerCase().replace(/\b(button|link|field|heading|picture|section|the)\b/g, "").trim();
+    const all = elements(p);
+    return want ? all.find((e) => e.label.toLowerCase() === want) || all.find((e) => e.label.toLowerCase().includes(want)) : null;
+  };
+  const SAYS = /(?:say|read|rename (?:it|this) to|change (?:it|this|the text|the words) to|call (?:it|this))\s+["'“]?(.+?)["'”]?\s*$/i;
+  const chipFx = (p, c) => {
+    const e = element(p, c.el);
+    if (!e) return { note: `${cap(c.label)} was removed, so its comment changed nothing` };
+    const said = SAYS.exec(c.text);
+    if (/\b(remove|delete|get rid|drop|don'?t need)\b/i.test(c.text)) return removeFx(p, e);
+    if (said) return wordFx(p, e, said[1]);
+    if (/stand out|bigger|bolder|prominent|louder|highlight|pop\b|more visible|larger/i.test(c.text)) return classFx(p, e, "a-loud");
+    if (/smaller|quieter|subtle|less|tone down|lighter/i.test(c.text)) return classFx(p, e, "a-quiet");
+    return classFx(p, e, "a-alt");
+  };
+  const textFx = (p, text) => {
+    const page = /\badd (?:an? |the )?(.+?) (?:page|screen)\b/i.exec(text);
+    const drop = /^\s*(?:please )?(?:remove|delete|get rid of|drop) (?:the )?(.+?)\.?\s*$/i.exec(text);
+    const name = /\b(?:rename|call) (?:it|this|the app|my app)(?: to)? ["'“]?(.+?)["'”]?\.?\s*$/i.exec(text);
+    if (/\btime\b/i.test(text) && /\b(pick|picker|choose|slot|add|let)\b/i.test(text)) return timeFx(p);
+    if (/review|testimonial|what (?:people|others|diners|customers|clients) say/i.test(text)) return quotesFx(p);
+    if (page) return pageFx(p, page[1]);
+    if (drop) { const e = found(p, drop[1]); return e ? removeFx(p, e) : { ask: `I couldn't find "${drop[1]}" in the design.` }; }
+    if (name) return { say: `Renamed the app to ${name[1]} on every screen`, rev: `Renamed the app to ${name[1]}`, screens: p.doc.screens.map((sc) => sc.id), stories: [], run: (doc) => { doc.screens.forEach((sc) => { const t = tpl(sc.html); t.content.querySelectorAll(".a-brand").forEach((n) => { n.textContent = name[1]; }); sc.html = t.innerHTML; }); } };
+    return themeFx(p, text);
+  };
+  const firstFx = (p, text) => {
+    const fl = flavourOf(text);
+    const doc = starter(p.name, fl, p);
+    return { say: `Made ${ui.list(doc.screens.map((sc) => `the ${sc.name.toLowerCase()} screen`))}, with the stories ${ui.list(doc.stories.map((st) => quote(st.title)))}`, rev: "Made the first screens and stories", screens: doc.screens.map((sc) => sc.id), stories: doc.stories.map((st) => st.id), run: (live) => { Object.assign(live, doc); } };
+  };
+  /* A step that is not in the design yet gets the plainest element that carries it out, after the element of the step before it. */
+  const madeFor = (text, id) => {
+    const pick = /^(?:pick|choose|select)\s+(?:an? |the |my )?(.+)/i.exec(text);
+    const give = /^(?:enter|type|give|add|write|say)\s+(?:an? |the |my )?(.+)/i.exec(text);
+    const see = /^(?:see|read|view|check|look at)\s+(.+)/i.exec(text);
+    if (/\btime\b/i.test(text)) return [TIME(id), "a time picker"];
+    if (pick) return /date|day/i.test(pick[1]) ? [field(id, cap(pick[1]), "Friday 12 December"), `a ${low(pick[1])} field`] : [pills(id, cap(pick[1]), ["First", "Second", "Third"]), `a choice of ${low(pick[1])}`];
+    if (give) return [field(id, cap(give[1]), "", cap(give[1])), `a field for ${low(give[1])}`];
+    if (see) return [`<p class="a-note" data-el="${id}" data-kind="section" data-label="${esc(cap(see[1]))}">${esc(cap(see[1]))}</p>`, `a place to see ${low(see[1])}`];
+    return [`<button class="a-btn ghost" data-el="${id}">${esc(text)}</button>`, `a button for ${quote(text)}`];
+  };
+  const storyFx = (p, st) => {
+    const isNew = !story(p, st.id);
+    const missing = st.steps.filter((sp) => !sp.els.length);
+    const fallback = (st.steps.find((sp) => sp.screen) || {}).screen || (p.doc.screens[0] || {}).id;
+    const plan = missing.map((sp) => {
+      const at = st.steps.indexOf(sp);
+      const before = st.steps.slice(0, at).reverse().find((x) => x.els.length);
+      const id = newId(p, "e");
+      const [html, what] = madeFor(sp.text, id);
+      const date = /\btime\b/i.test(sp.text) ? elements(p).find((e) => e.kind === "field" && /date|day/i.test(e.label)) : null;
+      const screen = p.doc.screens.find((x) => x.id === (date ? date.screen : before ? before.screen : fallback));
+      return { sp, id, html, what, screen, after: date ? date.id : before ? before.els[before.els.length - 1] : null };
+    }).filter((x) => x.screen);
+    const where = [...new Set(plan.map((x) => x.screen))];
+    return {
+      say: `${isNew ? "Added" : "Saved"} the story ${quote(st.title)}${plan.length ? ` and added ${ui.list(plan.map((x) => `${x.what} to ${screenWords(x.screen)}`))}` : ""}`,
+      rev: where.length ? `Changed ${ui.list(where.map(screenWords))}` : `${isNew ? "Added" : "Edited"} the story ${quote(st.title)}`, screens: where.map((sc) => sc.id), stories: [st.id],
+      run: (doc) => {
+        const live = clone(st);
+        plan.forEach((x) => {
+          const sc = doc.screens.find((s) => s.id === x.screen.id);
+          if (!sc) return;
+          if (!x.after || !withEl(doc, x.after, (n) => n.insertAdjacentHTML("afterend", x.html))) {
+            const t = tpl(sc.html);
+            const host = t.content.querySelector(".a-page, .a-col") || t.content;
+            const last = [...host.children].reverse().find((n) => n.matches(".a-btn"));
+            if (last) last.insertAdjacentHTML("beforebegin", x.html); else host.append(tpl(x.html).content);
+            sc.html = t.innerHTML;
+          }
+          Object.assign(live.steps.find((sp) => sp.id === x.sp.id), { screen: sc.id, els: [x.id] });
+        });
+        live.stale = behind(live);
+        place(doc, live);
+      },
+    };
+  };
+  const SUGGESTIONS = ["Let people pick a time", "Add a gift cards page", "Show what people say about us", "Make it dark", "Remove the opening hours"];
+  const script = (p, turn) => {
+    const made = turn.kind === "story" ? [storyFx(p, turn.story)]
+      : !p.doc.screens.length ? [firstFx(p, turn.text)]
+      : [...turn.chips.map((id) => chipFx(p, p.comments.find((c) => c.id === id))), turn.text ? textFx(p, turn.text) : null].filter(Boolean);
+    const fx = made.filter((f) => f.run);
+    const notes = made.filter((f) => f.note).map((f) => f.note);
+    const ask = made.find((f) => f.ask);
+    if (!fx.length) return { question: true, reply: ask ? ask.ask : notes.length ? `${notes.join(". ")}.` : "This prototype knows only a few changes. Try one of these, or comment on a part of the design.", suggest: ask || notes.length ? [] : SUGGESTIONS };
+    return {
+      reply: `${[...fx.map((f) => f.say), ...notes].join(". ")}.`, rev: fx[0].rev + (fx.length > 1 ? ` and ${fx.length - 1} more` : ""),
+      links: { screens: [...new Set(fx.flatMap((f) => f.screens))], stories: [...new Set(fx.flatMap((f) => f.stories))] },
+      run: (doc) => fx.forEach((f) => f.run(doc)),
+    };
+  };
+
+  /* Sending. One send runs in a project at a time; the rest wait. Calls are held while a send runs and spent only when its change lands. */
+  const note = (p, o) => { const m = { id: `m${p.nextId++}`, minutesAgo: 0, chips: [], state: "done", quarters: 0, rev: null, links: null, suggest: [], ...o }; p.messages.push(m); return m; };
+  const begin = (p) => {
+    const item = p.sends[0];
+    if (!item || item.plan) return;
+    item.plan = script(p, item);
+    p.messages.find((m) => m.id === item.ask).state = "done";
+    item.reply = note(p, { by: "slop", text: item.plan.reply, state: "streaming" }).id;
+  };
+  const send = (pid, opts = {}) => {
+    const p = project(pid);
+    const s = S();
+    const kind = opts.kind || "chat";
+    const text = (opts.text ?? p.draft).trim();
+    const chips = kind === "chat" ? queue(p) : [];
+    const sizeId = opts.size || s.ui.size;
+    const quarters = size(sizeId).quarters;
+    if (!canEdit(p)) return { error: "view" };
+    if (blocked()) return { error: "paused" };
+    if (!text && !chips.length) return { error: "empty" };
+    if (!canAfford(quarters)) return { error: "calls", needs: costWords(quarters), has: callsLeft() };
+    chips.forEach((c) => { c.state = "sending"; });
+    const ask = note(p, { by: s.meId, text, chips: chips.map((c) => ({ label: c.label, text: c.text, by: c.by })), state: p.sends.length ? "waiting" : "done" });
+    const item = { id: `s${p.nextId++}`, by: s.meId, kind, text, story: opts.story || null, chips: chips.map((c) => c.id), size: sizeId, quarters, secs: 0, of: 3 + Math.min(3, chips.length), draft: opts.text == null, ask: ask.id, reply: null, plan: null };
+    if (opts.text == null) p.draft = "";
+    p.sends.push(item);
+    begin(p);
+    return { send: item };
+  };
+  const sending = (p) => p.sends[0] || null;
+  const streamed = (p, m) => {
+    const item = p.sends[0];
+    if (m.state !== "streaming" || !item) return m.text;
+    const words = m.text.split(" ");
+    return words.slice(0, Math.max(1, Math.ceil((words.length * item.secs) / item.of))).join(" ");
+  };
+  const back = (p, item) => {
+    p.comments.forEach((c) => { if (item.chips.includes(c.id)) c.state = "queued"; });
+    p.messages = p.messages.filter((m) => m.id !== item.ask && m.id !== item.reply);
+    if (item.draft && !p.draft) p.draft = item.text;
+  };
+  const stopSend = (pid, askId) => {
+    const p = project(pid);
+    const at = askId ? p.sends.findIndex((x) => x.ask === askId) : 0;
+    const [item] = at < 0 ? [] : p.sends.splice(at, 1);
+    if (!item) return null;
+    back(p, item);
+    begin(p);
+    return item;
+  };
+  const land = (p) => {
+    const item = p.sends.shift();
+    const reply = p.messages.find((m) => m.id === item.reply);
+    if (S().ui.failSend) {
+      S().ui.failSend = false;
+      back(p, item);
+      note(p, { by: "slop", text: "That didn't work. Nothing was used. Try again.", state: "failed", kind: item.kind });
+    } else if (item.plan.question) {
+      Object.assign(reply, { state: "question", suggest: item.plan.suggest });
+      p.comments.forEach((c) => { if (item.chips.includes(c.id)) c.state = "queued"; });
+    } else {
+      item.plan.run(p.doc);
+      const r = commit(p, { kind: item.kind === "story" ? "story" : "send", text: item.plan.rev, by: item.by, quarters: item.quarters });
+      spendCalls(item.quarters, person(item.by));
+      Object.assign(reply, { state: "done", quarters: item.quarters, rev: r.id, links: item.plan.links });
+      p.comments.forEach((c) => { if (item.chips.includes(c.id)) Object.assign(c, { state: "done", rev: r.id }); });
+    }
+    begin(p);
+  };
+
+  /* Sharing: two parts, the design and the app preview, each set on its own. */
+  const setShare = (pid, which, patch) => Object.assign(project(pid).share[which], patch);
+  const shareLink = (p, which) => `https://slop.tech/s/${p.share[which].token}`;
+  const invite = (pid, which, email, role = "view") => {
+    const p = project(pid);
+    const part = p.share[which];
+    const as = which === "app" ? "view" : role;
+    const was = part.people.find((x) => x.email === email);
+    if (was) was.role = as; else part.people.push({ email, role: as });
+    part.on = true;
+    const inv = { id: `inv-${S().invites.length + 1}`, from: S().meId, project: pid, part: which, role: as, email };
+    S().invites.push(inv);
+    S().outbox.unshift({ to: email, subject: `${me().name} shared ${p.name} with you`, go: `signin?invite=${inv.id}` });
+    return inv;
+  };
+  const shareTeam = (pid, which, teamId, role = "view") => {
+    const part = project(pid).share[which];
+    const was = part.teams.find((x) => x.team === teamId);
+    if (was) was.role = which === "app" ? "view" : role; else part.teams.push({ team: teamId, role: which === "app" ? "view" : role });
+    part.on = true;
+  };
+  const setRole = (pid, which, key, role) => { const part = project(pid).share[which]; const row = part.people.find((x) => x.email === key) || part.teams.find((x) => x.team === key); if (row) row.role = role; };
+  const unshare = (pid, which, key) => { const part = project(pid).share[which]; part.people = part.people.filter((x) => x.email !== key); part.teams = part.teams.filter((x) => x.team !== key); };
+  const sharedWith = (p, which) => [
+    ...p.share[which].teams.map((x) => ({ key: x.team, kind: "team", name: (team(x.team) || { name: "A team" }).name, role: x.role, count: team(x.team) ? teamPeople(team(x.team)).length : 0 })),
+    ...p.share[which].people.map((x) => { const who = byEmail(x.email); return { key: x.email, kind: "person", name: who ? who.name : x.email, email: x.email, role: x.role, pending: !who, needsPlan: x.role === "edit" && !!who && !paid(who) }; }),
+  ];
+  const invitation = (id) => { const inv = S().invites.find((x) => x.id === id); return inv ? { ...inv, from: person(inv.from), project: project(inv.project) } : null; };
+
+  /* The app: one build at a time, a preview, a published version and the one before it. */
+  const appState = (p) => {
+    const building = p.build && p.build.state === "running";
+    if (building) return { key: "building", label: "Building" };
+    if (!p.app) return { key: "create", label: "Create app", calls: BUILD_CALLS.create, locked: !planOf().builds };
+    if (p.cursor !== p.app.builtRev) return { key: "update", label: "Update app", calls: BUILD_CALLS.update, dot: "The design has changed since the app was built" };
+    if (!p.app.published || p.app.published.n < p.app.preview.n) return { key: "publish", label: "Publish", dot: p.app.published ? "The preview is newer than the published app" : "Not published yet" };
+    return { key: "open", label: "Open app" };
+  };
+  const nameProblem = (name, pid) => {
+    const n = slug(name);
+    const RESERVED = S().reserved;
+    const other = S().projects.some((p) => p.id !== pid && p.app && p.app.name === n);
+    const why = n.length < 3 ? "An app's name needs at least three letters." : RESERVED.includes(n) ? `"${n}" is kept back and can't be used.` : other || ["booking", "bakery", "salon"].includes(n) ? `"${n}" is already taken.` : null;
+    return why ? { why, suggestion: n.length < 3 || RESERVED.includes(n) ? "my-app" : `${n}-app` } : null;
+  };
+  const addresses = (p) => {
+    const name = p.app ? p.app.name : slug(p.name);
+    const domain = p.domain && p.domain.state === "active" ? p.domain.name : null;
+    return { preview: `${name}--preview.slop.tech`, published: `${name}.slop.tech`, domain, live: domain || `${name}.slop.tech` };
+  };
+  const QUINT = (st) => `module ${st.title.replace(/[^A-Za-z0-9]+(.)?/g, (_, c) => (c ? c.toUpperCase() : ""))} {\n  var step: int\n\n  action init = step' = 0\n  action next = all {\n    step < ${st.steps.length},\n    step' = step + 1,\n  }\n\n  val inOrder = step >= 0 and step <= ${st.steps.length}\n  temporal finishes = eventually(step == ${st.steps.length})\n}`;
+  const writeRules = (p, state = "unchecked") => {
+    p.doc.stories.forEach((st) => {
+      if (p.rules[st.id]) return;
+      const texts = [`Every step of ${quote(st.title)} can be reached in order`, st.steps.length > 1 ? `${quote(st.steps[st.steps.length - 1].text)} happens only after ${quote(st.steps[0].text)}` : null, /book/i.test(st.title) ? "A booking cannot overlap another" : null].filter(Boolean);
+      p.rules[st.id] = texts.map((text, i) => ({ id: `${st.id}-r${i + 1}`, text, state, quint: QUINT(st) }));
+    });
+  };
+  const checkRules = (p) => Object.values(p.rules).flat().forEach((r, i) => { r.state = i % 3 === 1 ? "tested" : "proved"; });
+  const startBuild = (pid, opts = {}) => {
+    const p = project(pid);
+    const kind = p.app ? "update" : "create";
+    const quarters = BUILD_CALLS[kind] * 4;
+    if (p.build && p.build.state === "running") return { error: "building" };
+    if (!planOf().builds) return { error: "plan" };
+    if (blocked()) return { error: "paused" };
+    if (!canAfford(quarters)) return { error: "calls", needs: BUILD_CALLS[kind], has: callsLeft() };
+    const name = p.app ? p.app.name : slug(opts.name || p.name);
+    const bad = !p.app && nameProblem(name, pid);
+    if (bad) return { error: "name", ...bad };
+    const from = p.app && rev(p, p.app.builtRev) ? rev(p, p.app.builtRev).doc : null;
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    const changed = { screens: p.doc.screens.filter((sc) => !from || !from.screens.some((x) => same(x, sc))), stories: p.doc.stories.filter((st) => !from || !from.stories.some((x) => same(x, st))) };
+    const scope = changed.screens.length || changed.stories.length ? changed : { screens: p.doc.screens, stories: [] };
+    const plan = ["Reading your stories", ...scope.stories.map((st) => `Writing the rules for ${quote(st.title)}`)];
+    const make = [...scope.screens.map((sc) => `Building ${screenWords(sc)}`), ...(kind === "create" ? ["Setting up sign-in for your app's users", "Setting up where your app keeps things"] : [])];
+    const touched = p.doc.stories.filter((st) => scope.stories.includes(st) || st.steps.some((sp) => scope.screens.some((sc) => sc.id === sp.screen)));
+    const stale = touched.length ? touched : p.doc.stories;
+    const check = stale.flatMap((st) => [`Checking that every step of ${quote(st.title)} works`, ...(/book/i.test(st.title) ? ["Checking that a booking cannot overlap"] : [])]);
+    const steps = [plan, make.length ? make : ["Building what changed"], check].flatMap((list, stage) => list.map((text, i) => ({ id: `b${stage}-${i}`, stage, text, state: "waiting", left: 2 + stage + (i % 3), fix: stage === 1 && i === 1 ? 2 : 0 })));
+    p.build = { kind, state: "running", name, by: S().meId, fromRev: p.cursor, quarters, steps, helpers: 0, secs: 0, trace: `tr_${slug(p.id)}_${p.nextId++}` };
+    return { build: p.build };
+  };
+  const stageOf = (b) => { const open = b.steps.find((s) => s.state !== "done"); return open ? open.stage : 3; };
+  const buildView = (p) => {
+    const b = p.build;
+    if (!b) return null;
+    const stage = b.state === "done" ? 3 : stageOf(b);
+    const left = b.steps.filter((s) => s.state !== "done").reduce((n, s) => n + s.left + s.fix, 0);
+    return {
+      kind: b.kind, state: b.state, stage, helpers: b.helpers, secs: b.secs, etaMin: Math.max(1, Math.ceil((left / HELPERS) * BUILD_SECS / 60)), trace: b.trace,
+      stages: STAGES.map((name, i) => ({ name, state: i < stage || b.state === "done" ? "done" : i === stage ? (b.state === "failed" ? "failed" : "working") : "waiting" })),
+      lines: b.steps.filter((s) => s.stage === Math.min(stage, 2)).map((s) => ({ id: s.id, text: s.state === "fixing" ? "Fixing a problem" : s.text, state: s.state })),
+    };
+  };
+  const finish = (p) => {
+    const b = p.build;
+    b.steps.forEach((s) => { Object.assign(s, { state: "done", left: 0, fix: 0 }); });
+    Object.assign(b, { state: "done", helpers: 0 });
+    spendCalls(b.quarters, person(b.by));
+    writeRules(p);
+    checkRules(p);
+    const n = p.app ? p.app.n + 1 : 1;
+    p.app = { name: b.name, published: null, previous: null, ...p.app, n, builtRev: b.fromRev, preview: { n, rev: b.fromRev, minutesAgo: 0 } };
+    p.notice = { kind: "preview-ready", seen: false };
+    S().outbox.unshift({ to: person(b.by).email, subject: `${p.name}: your preview is ready`, go: "project/app", project: p.id });
+  };
+  const advance = (p) => {
+    const b = p.build;
+    if (!b || b.state !== "running") return false;
+    const before = b.steps.map((s) => s.state).join();
+    const stage = stageOf(b);
+    b.secs += BUILD_SECS;
+    if (stage === 2 && S().ui.failBuild) { S().ui.failBuild = false; Object.assign(b, { state: "failed", helpers: 0 }); return true; }
+    const live = b.steps.filter((s) => s.stage === stage);
+    live.filter((s) => s.state === "working" || s.state === "fixing").forEach((s) => {
+      s.left -= 1;
+      if (s.left > 0) return;
+      if (s.fix) Object.assign(s, { state: "fixing", left: s.fix, fix: 0 });
+      else s.state = "done";
+    });
+    live.filter((s) => s.state === "waiting").slice(0, Math.max(0, HELPERS - live.filter((s) => s.state === "working" || s.state === "fixing").length)).forEach((s) => { s.state = "working"; });
+    b.helpers = live.filter((s) => s.state === "working" || s.state === "fixing").length;
+    if (stage === 0 && live.every((s) => s.state === "done")) writeRules(p);
+    if (stageOf(b) === 3) finish(p);
+    return before !== b.steps.map((s) => s.state).join() || b.state !== "running";
+  };
+  const finishBuild = (pid) => { const p = project(pid); for (let i = 0; i < 500 && p.build && p.build.state === "running"; i += 1) advance(p); return p.build; };
+  const stopBuild = (pid) => { const p = project(pid); if (p.build && p.build.state === "running") p.build = null; };
+  const dismissBuild = (pid) => { const p = project(pid); if (p.build && p.build.state !== "running") p.build = null; };
+  const publish = (pid) => {
+    const p = project(pid);
+    if (!p.app || p.down.app || blocked()) return null;
+    Object.assign(p.app, { previous: p.app.published, published: { ...p.app.preview, minutesAgo: 0 } });
+    return { address: addresses(p).live, text: `Published at ${addresses(p).live}` };
+  };
+  const goBack = (pid) => {
+    const p = project(pid);
+    if (!p.app || !p.app.previous) return null;
+    Object.assign(p.app, { published: { ...p.app.previous, minutesAgo: 0 }, previous: p.app.published });
+    return { address: addresses(p).live, text: "The previous version is live again" };
+  };
+  const renameApp = (pid, name) => {
+    const p = project(pid);
+    const bad = nameProblem(name, pid);
+    if (bad) return { error: "name", ...bad };
+    p.app.name = slug(name);
+    return { address: addresses(p).published };
+  };
+
+  /* What staff do to a project or a person: take a shared design, a preview or a published app down with the reason, and put it back; and reports that ask them to. */
+  const takeDown = (pid, what, why) => { project(pid).down[what] = { why }; };
+  const putBack = (pid, what) => { project(pid).down[what] = null; };
+  const downWords = (p, what) => (p.down[what] ? `slop.tech took this down because it ${p.down[what].why}. Reply to the email we sent if we got it wrong.` : "");
+  const report = (o) => { const s = S(); const rp = { id: `rp-${s.reports.length + 1}`, minutesAgo: 0, state: "open", down: null, ...o }; s.reports.unshift(rp); return rp; };
+
+  /* Domains: connect one you own, or search and buy one. Prices are per year, in cents. A bought domain is the person's: taken off a project, it waits with them. */
+  const ENDINGS = [[".com", 1200], [".app", 1600], [".studio", 2400], [".co", 2800]];
+  const searchDomains = (query) => {
+    const base = slug(String(query).replace(/\.[a-z.]+$/i, "")).replace(/-/g, "");
+    return base ? ENDINGS.map(([end, cents], i) => ({ name: `${base}${end}`, cents, free: !(i === 0 && base.length < 9) })) : [];
+  };
+  const nextYear = () => { const d = new Date(); return new Date(d.getFullYear() + 1, d.getMonth(), d.getDate()).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" }); };
+  const buyDomain = (pid, name) => {
+    const p = project(pid);
+    const hit = searchDomains(name).find((x) => x.name === name) || { cents: 1200 };
+    p.domain = { name, how: "bought", state: "setting-up", record: null, cents: hit.cents, renews: nextYear(), autoRenew: true, left: 4 };
+    me().plan.receipts.unshift({ when: "Today", cents: hit.cents, what: name });
+    return p.domain;
+  };
+  const connectDomain = (pid, name) => {
+    const p = project(pid);
+    const host = name.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+    p.domain = { name: host, how: "connected", state: "setting-up", record: { type: "CNAME", name: host.split(".").length > 2 ? host.split(".")[0] : "www", value: addresses(p).published }, cents: 0, renews: null, autoRenew: false, left: 8 };
+    return p.domain;
+  };
+  const removeDomain = (pid) => { const p = project(pid); if (p.domain) Object.assign(p.domain, { state: "disconnecting", left: 3 }); };
+  const checkDomain = (pid) => { const d = project(pid).domain; if (d) Object.assign(d, { state: "setting-up", left: d.how === "bought" ? 3 : 8 }); };
+  const flagDomain = (pid) => { const d = project(pid).domain; if (d) Object.assign(d, { state: "attention", left: null }); };
+  const useDomain = (pid, name) => {
+    const p = project(pid);
+    const who = person(p.owner);
+    const kept = who.domains.find((x) => x.name === name);
+    if (!kept) return null;
+    who.domains = who.domains.filter((x) => x !== kept);
+    p.domain = { ...kept, how: "bought", state: "setting-up", record: null, left: 3 };
+    return p.domain;
+  };
+  const setAutoRenew = (pid, on) => { const p = project(pid); if (p.domain) p.domain.autoRenew = !!on; };
+  const settleDomain = (p) => {
+    const d = p.domain;
+    if (!d || d.left == null) return false;
+    d.left -= 1;
+    if (d.left > 0) return false;
+    if (d.state === "disconnecting") {
+      if (d.how === "bought") person(p.owner).domains.push({ name: d.name, cents: d.cents, renews: d.renews, autoRenew: d.autoRenew });
+      p.domain = null;
+    }
+    else Object.assign(d, { state: "active", left: null });
+    return true;
+  };
+
+  /* One second: sends stream and land, builds move, domains settle. True when the page should be drawn again. */
+  const tick = (s) => {
+    let changed = false;
+    s.projects.forEach((p) => {
+      const item = p.sends[0];
+      if (item) { item.secs += 1; if (item.secs >= item.of) land(p); changed = changed || p.id === s.ui.project; }
+      const open = p.id === s.ui.project;
+      if (advance(p)) changed = true;
+      if (open && p.build && p.build.state === "running") {
+        const v = buildView(p);
+        VC.setText("build-secs", ui.dur(v.secs));
+        VC.setText("build-eta", `about ${ui.plural(v.etaMin, "minute")}`);
+        VC.setText("build-helpers", String(v.helpers));
+      }
+      if (settleDomain(p)) changed = true;
+    });
+    return changed;
+  };
+
+  ui.proto = (p, screenId, doc = p.doc) => {
+    const sc = doc.screens.find((x) => x.id === screenId) || doc.screens[0];
+    return sc ? `<div class="proto t-${doc.theme}" data-proto="${sc.id}">${sc.html}</div>` : "";
+  };
+  const still = (html) => html.replace(/<(\/?)(?:button|a|label)\b/g, "<$1span").replace(/ data-(?:el|to)="[^"]*"/g, "");
+  ui.thumb = (p, screenId, doc) => `<span class="thumb" aria-hidden="true" inert>${still(ui.proto(p, screenId, doc))}</span>`;
+
+  /* Where the session starts: Mara, a designer on the $20 plan, with a restaurant booking app that has no app built yet. */
+  const seed = () => {
+    const paidPlan = (id, quarters, day) => ({ ...freePlan(), id, quarters, day, receipts: [{ when: "18 November", cents: PLANS.find((x) => x.id === id).price * 100, what: PLANS.find((x) => x.id === id).name }] });
+    const people = [
+      { ...newPerson("Mara Lind", "mara@harbourtable.example"), id: "u-mara", plan: paidPlan("p20", 848, 18) },
+      { ...newPerson("Jonas Weber", "jonas@studiofriday.example"), id: "u-jonas", plan: paidPlan("p100", 5200, 3) },
+      { ...newPerson("Priya Raman", "priya@studiofriday.example"), id: "u-priya" },
+      { ...newPerson("Tom Okafor", "tom@harbourtable.example"), id: "u-tom" },
+    ];
+    const mail = (id) => people.find((x) => x.id === id).email;
+
+    const brandBar = (k) => bar(`${k}-bar`, `${k}-brand`, "Harbour Table", "home");
+    const now = {
+      theme: "olive",
+      screens: [
+        { id: "home", name: "Home", html: `${bar("h-bar", "h-brand", "Harbour Table", null, `<a data-el="h-menu" data-to="menu">Menu</a><button class="a-btn ghost" data-el="signup" data-to="signup">Sign up</button>`)}<section class="a-hero"><div class="a-col"><h1 data-el="h-title">Dinner by the harbour</h1><p data-el="h-lede">Fresh fish, a wood fire, and a table with your name on it.</p><div class="a-row"><button class="a-btn" data-el="book" data-to="booking">Book a table</button><button class="a-btn ghost" data-el="see-menu" data-to="menu">See the menu</button></div></div>${photo("h-photo", "Harbour at dusk")}</section><section class="a-note" data-el="hours" data-kind="section" data-label="Opening hours"><strong>Open Tuesday to Sunday, 17:00 to 23:00</strong><span>Quay 4, Old Harbour</span></section>` },
+        { id: "menu", name: "Menu", html: `${brandBar("m")}<section class="a-page"><h1 data-el="m-title">Tonight's menu</h1><div class="a-grid" data-el="m-list" data-kind="list" data-label="Dishes">${card("m-1", "Grilled sea bream", "Lemon, capers, charred leek")}${card("m-2", "Mussels in cider", "Shallots, thyme, sourdough")}${card("m-3", "Fire-roasted squash", "Whipped feta, hazelnut")}</div><div class="a-row"><button class="a-btn" data-el="m-book" data-to="booking">Book a table</button></div></section>` },
+        { id: "booking", name: "Booking", html: `${brandBar("b")}<section class="a-page narrow"><h1 data-el="b-title">Book a table</h1>${field("b-date", "Date", "Friday 12 December")}${pills("b-people", "How many people", ["2", "4", "6", "8"])}${field("b-name", "Your name", "", "Name")}<button class="a-btn" data-el="b-confirm" data-to="done">Confirm booking</button></section>` },
+        { id: "done", name: "Confirmation", html: `<section class="a-page narrow center"><div class="a-tick" role="img" aria-label="Booked"></div><h1 data-el="d-title">You're booked</h1><p data-el="d-summary">Friday 12 December, a table for 4. We'll hold it for 15 minutes.</p><button class="a-btn ghost" data-el="d-home" data-to="home">Back to the start</button></section>` },
+        { id: "signup", name: "Sign up", html: `${brandBar("s")}<section class="a-page narrow"><h1 data-el="s-title">Become a regular</h1><p data-el="s-lede">Regulars hear about new menus first.</p>${field("s-email", "Email", "", "you@example.com")}<button class="a-btn" data-el="s-send" data-to="home">Send me a link</button></section>` },
+      ],
+      stories: [
+        { id: "st-book", title: "Book a table", as: "diner", want: "book a table for tonight", so: "I know there is a place for me", stale: false, steps: [
+          { id: "sp-open", text: "Open the booking page", screen: "home", els: ["book"] },
+          { id: "sp-date", text: "Pick a date", screen: "booking", els: ["b-date"] },
+          { id: "sp-people", text: "Say how many people", screen: "booking", els: ["b-people"] },
+          { id: "sp-name", text: "Give my name", screen: "booking", els: ["b-name"] },
+          { id: "sp-confirm", text: "Confirm the booking", screen: "booking", els: ["b-confirm"] },
+          { id: "sp-done", text: "See that I'm booked", screen: "done", els: ["d-title", "d-summary"] },
+        ] },
+        { id: "st-menu", title: "See the menu", as: "diner", want: "see what is on tonight", so: "I can decide to come", stale: false, steps: [
+          { id: "sp-menu", text: "Open the menu", screen: "home", els: ["see-menu", "h-menu"] },
+          { id: "sp-dishes", text: "Read the dishes", screen: "menu", els: ["m-list"] },
+        ] },
+        { id: "st-regular", title: "Become a regular", as: "regular", want: "sign up with my email", so: "I hear about new menus first", stale: false, steps: [
+          { id: "sp-account", text: "Create an account", screen: "home", els: ["signup"] },
+          { id: "sp-email", text: "Give my email", screen: "signup", els: ["s-email"] },
+          { id: "sp-link", text: "Get a link to sign in", screen: "signup", els: ["s-send"] },
+        ] },
+        { id: "st-find", title: "Find the restaurant", as: "visitor", want: "find the address and the opening hours", so: "I can turn up", stale: false, steps: [
+          { id: "sp-hours", text: "See the address and opening hours", screen: "home", els: ["hours"] },
+        ] },
+      ],
+    };
+    const earlier = (doc, fn) => { const d = clone(doc); fn(d); return d; };
+    const say = (doc, id, words) => withEl(doc, id, (n) => { wordsIn(n).textContent = words; });
+    const d4 = earlier(now, (d) => say(d, "h-title", "Welcome to Harbour Table"));
+    const d3 = earlier(d4, (d) => say(d, "book", "Reserve"));
+    const d2 = earlier(d3, (d) => dropEl(d, "b-people"));
+    const d1 = earlier(d2, (d) => { dropScreen(d, "menu"); dropEl(d, "see-menu"); dropEl(d, "h-menu"); });
+    const harbour = blank("pr-harbour", "Harbour Table", "u-mara", { theme: "olive", screens: [], stories: [] }, 100);
+    const at = (doc, o) => { harbour.doc = doc; return commit(harbour, o); };
+    commit(harbour, { kind: "start", by: "u-mara", personal: true, text: "started the project", minutesAgo: 4330 });
+    const r1 = at(d1, { kind: "send", by: "u-mara", text: "Made the first screens and stories", quarters: 4, minutesAgo: 4320 });
+    const r2 = at(d2, { kind: "send", by: "u-mara", text: "Added the Menu screen", quarters: 4, minutesAgo: 2900 });
+    const r3 = at(d3, { kind: "send", by: "u-jonas", text: "Changed the booking screen", quarters: 4, minutesAgo: 1460 });
+    at(d4, { kind: "edit", by: "u-jonas", personal: true, text: 'changed "Reserve" to "Book a table"', minutesAgo: 1450 });
+    at(now, { kind: "edit", by: "u-mara", personal: true, text: 'changed "Welcome to Harbour Table" to "Dinner by the harbour"', minutesAgo: 35 });
+    [
+      { by: "u-mara", text: "A booking app for my restaurant, Harbour Table. People pick a date and book a table, and regulars can sign up.", minutesAgo: 4321 },
+      { by: "slop", text: "Made the home screen, the booking screen, the confirmation screen and the sign up screen, with the stories 'Book a table', 'Become a regular' and 'Find the restaurant'.", minutesAgo: 4320, quarters: 4, rev: r1.id, links: { screens: ["home", "booking", "done", "signup"], stories: ["st-book", "st-regular", "st-find"] } },
+      { by: "u-mara", text: "Add a menu page people can open from the first screen.", minutesAgo: 2901 },
+      { by: "slop", text: "Added the Menu screen, two ways to it from the home screen, and the story 'See the menu'.", minutesAgo: 2900, quarters: 4, rev: r2.id, links: { screens: ["menu", "home"], stories: ["st-menu"] } },
+      { by: "u-jonas", text: "Ask how many people are coming when they book.", minutesAgo: 1461 },
+      { by: "slop", text: "Added a choice of how many people to the booking screen and the step 'Say how many people' to 'Book a table'.", minutesAgo: 1460, quarters: 4, rev: r3.id, links: { screens: ["booking"], stories: ["st-book"] } },
+    ].forEach((m) => note(harbour, m));
+    Object.assign(harbour.share.design, { on: true, people: [{ email: mail("u-jonas"), role: "edit" }, { email: mail("u-tom"), role: "view" }] });
+    Object.assign(harbour, { changedMin: 35, present: ["u-mara", "u-jonas"] });
+
+    const made = (id, name, owner, flavour, minutes, text) => {
+      const ids = { nextId: 1 };
+      const p = blank(id, name, owner, starter(name, FLAVOURS.find((f) => f.id === flavour), ids), ids.nextId);
+      commit(p, { kind: "send", by: owner, text: "Made the first screens and stories", quarters: 4, minutesAgo: minutes });
+      note(p, { by: owner, text, minutesAgo: minutes + 1 });
+      note(p, { by: "slop", text: "Made the home screen, the next screen and the done screen, with two stories.", minutesAgo: minutes, quarters: 4, rev: p.cursor, links: { screens: p.doc.screens.map((sc) => sc.id), stories: p.doc.stories.map((st) => st.id) } });
+      p.changedMin = minutes;
+      return p;
+    };
+    const built = (p, name, n, published) => {
+      writeRules(p);
+      checkRules(p);
+      p.app = { name, n, builtRev: p.cursor, preview: { n, rev: p.cursor, minutesAgo: p.changedMin }, published: published ? { n, rev: p.cursor, minutesAgo: p.changedMin } : null, previous: published && n > 1 ? { n: n - 1, rev: p.cursor, minutesAgo: 7200 } : null };
+      return p;
+    };
+    const linden = built(made("pr-linden", "Linden Hair", "u-mara", "salon", 190, "A booking page for my hair salon, Linden Hair."), "linden-hair", 1, false);
+    linden.notice = { kind: "preview-ready", seen: false };
+    const plants = built(made("pr-plants", "Pocket Plants", "u-mara", "shop", 2880, "A small shop that sells house plants."), "pocket-plants", 3, true);
+    plants.domain = { name: "pocketplants.example", how: "bought", state: "active", record: null, cents: 1600, renews: "9 October 2027", autoRenew: true, left: null };
+    Object.assign(plants.share.app, { on: true, mode: "link" });
+    const old = made("pr-portfolio", "Old Portfolio", "u-mara", "plain", 30240, "A page that shows my work.");
+    old.deletedDays = 12;
+    const trail = made("pr-trail", "Trail Notes", "u-jonas", "class", 600, "A booking page for guided walks.");
+    Object.assign(trail.share.design, { on: true, people: [{ email: mail("u-mara"), role: "edit" }] });
+    const rota = made("pr-rota", "Studio Rota", "u-priya", "plain", 9000, "A page where the studio asks for time off.");
+    Object.assign(rota.share.design, { on: true, teams: [{ team: "t-friday", role: "view" }] });
+
+    return {
+      signedIn: true,
+      meId: "u-mara",
+      get me() { return this.people.find((x) => x.id === this.meId); },
+      people,
+      teams: [
+        { id: "t-harbour", name: "Harbour crew", owner: "u-mara", members: [{ email: mail("u-jonas") }, { email: mail("u-tom") }, { email: "sam@harbourtable.example", pending: true }] },
+        { id: "t-friday", name: "Studio Friday", owner: "u-jonas", members: [{ email: mail("u-mara") }, { email: mail("u-priya") }] },
+      ],
+      invites: [{ id: "inv-tom", from: "u-mara", project: "pr-harbour", part: "design", role: "view", email: mail("u-tom") }],
+      projects: [harbour, linden, plants, trail, rota, old],
+      outbox: [],
+      reserved: ["www", "app", "api", "admin", "staff", "slop", "preview", "help", "billing", "stripe", "google", "apple", "paypal"],
+      reports: [
+        { id: "rp-2", project: "pr-plants", what: "app", by: "A visitor", text: "This uses our shop's name and photos. We are Pocket Plants Ltd and we did not make it.", minutesAgo: 95, state: "open", down: null },
+        { id: "rp-1", project: "pr-plants", what: "preview", by: "A visitor", text: "I think this link was sent to me by mistake.", minutesAgo: 1500, state: "open", down: null },
+      ],
+      ui: { project: "pr-harbour", side: "canvas", size: "medium", mode: "use", screen: null, sel: null, hl: [], prompt: "", wantPlan: null, team: null, viewer: { name: "" }, theme: "system", menu: null, dialog: null, dialogArg: null, popover: null, focus: null, reveal: null, open: {}, offline: false, loading: null, failed: null, failNext: false, failSend: false, failBuild: false },
+    };
+  };
+
+  return {
+    PLANS, SIZES, BUILD_CALLS, STAGES, DOMAIN_WORDS, SUGGESTIONS, slug, seed, tick,
+    me, person, planOf, paid, sizeAllowed, sizeNow, blocked, callsLeft, messagesLeft, canAfford, costWords, renewsOn, choosePlan, planRoute, cancelPlan, keepPlan, swapCard, advanced, setAdvanced, signIn, signUp, signOut, deleteAccount,
+    suspend, reinstate, takeDown, putBack, downWords, report,
+    teams, team, teamPeople, createTeam, renameTeam, deleteTeam, addMember, removeMember, leaveTeam, transferTeam,
+    project, projects, access, canEdit, mayView, openProject, createProject, renameProject, duplicateProject, deleteProject, restoreProject,
+    tpl, wordsIn, screens, screenNow, elements, element, stories, story, storiesOf, sentence, rules,
+    rev, undoable, redoable, undo, redo, revText, revisions, restore,
+    editText, deleteElement, renameScreen, moveScreen, deleteScreen, saveStory, updateDesign, deleteStory, moveStory,
+    queue, commentsOn, commentGone, addComment, updateComment, removeComment, restoreComment, send, sending, streamed, stopSend, applyTurn: (pid, turn = {}) => { const out = send(pid, turn); if (out.send) { const p = project(pid); while (p.sends.length) land(p); } return out; },
+    setShare, shareLink, invite, shareTeam, setRole, unshare, sharedWith, invitation,
+    appState, nameProblem, addresses, startBuild, buildView, finishBuild, stopBuild, dismissBuild, publish, goBack, renameApp,
+    searchDomains, buyDomain, connectDomain, removeDomain, checkDomain, flagDomain, useDomain, setAutoRenew,
+  };
 })();
+const VC_SEED = VC.model.seed();

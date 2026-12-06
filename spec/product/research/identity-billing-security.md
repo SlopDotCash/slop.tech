@@ -1,19 +1,41 @@
-# VibeCloud research: identity, billing, notifications, security
+# slop.tech research: identity, billing, notifications, security
 
-Researched 2026-12-02. Every price below was read from the linked page on that date unless the row says UNVERIFIED (not confirmed on an official page today: either from a third-party source, a search summary, or prior knowledge). Prices are USD, US list prices.
+Researched 2026-12-02 as VibeCloud; domain selling and Stripe plans re-researched 2026-12-06 for slop.tech (section 7). Every price below was read from the linked page on its date unless the row says UNVERIFIED (not confirmed on an official page: from a third-party source, a search summary, or prior knowledge). Prices are USD, US list prices.
+
+The product was renamed slop.tech and refocused on 2026-12-06. It now sells four plans (free, $20, $100, $200 a month) that include model calls, where VibeCloud sold a prepaid dollar wallet with pass-through infrastructure and a markup, and let users bring their own coding-agent subscription. Sections 1 to 6 are kept as evidence; what in them is historical is marked in the decisions below. Where section 7 and an earlier section disagree, section 7 is current.
+
+## Decisions for slop.tech (2026-12-06)
+
+Evidence is in [section 7](#7-domains-and-stripe-plans-for-sloptech-2026-12-06).
+
+1. **Two domain features, in this order:** "Connect a domain you own" through Cloudflare for SaaS custom hostnames first (documented, 100 hostnames free then $0.10 a month each, automatic TLS, no registrar relationship), then "Buy a domain" through a registrar API. The Cloudflare side is in [cloudflare](./cloudflare.md#8-domains-and-payments-on-workers-2026-12-06).
+2. **Registrar:** Name.com's CORE API until Cloudflare's registrar-as-a-service ships: plain REST with Basic auth, callable from a Worker by `fetch` with no documented IP allowlist, a real sandbox, search, availability, pricing and create endpoints, and a reseller track. Reseller terms, wholesale pricing and funding are UNVERIFIED and must be confirmed with Name.com first. Vercel's Registrar API is the fallback, if its terms allow resale (UNVERIFIED).
+3. **Not Cloudflare Registrar's API as the reseller backbone yet:** it bills the platform's own Cloudflare account, caps domains per account, covers a subset of TLDs, registers no premium names, and has no API for renewals, transfers or contact updates. Recheck for the reseller product before committing; if it has launched it is the obvious choice.
+4. **Not OpenSRS or Namecheap** on a Workers-only backend: both require a fixed caller IP in production, and OpenSRS is XML with MD5 signing.
+5. **Buying a domain:** search and price from the Worker, show the exact price, take payment with a Stripe Checkout Session in payment mode (`price_data` with the quoted amount, the domain in metadata), then register on `checkout.session.completed`. Re-run the registrar's real-time availability check just before registering, make registration idempotent on the domain name, and refund through Stripe automatically if registration fails. Never register before payment clears: registrations are non-refundable.
+6. **Renewal** is a yearly Stripe subscription item or yearly invoice per domain. Registrar auto-renew is turned on only after the customer's renewal payment succeeds, and an email goes out well before expiry.
+7. **Stripe catalog:** three Products (the $20, $100 and $200 plans), each with one monthly Price. Free has no Stripe object: it is "no active subscription" in slop.tech's own data, with the 10 calls counted in the app, so Stripe is not in the sign-up path.
+8. **Checkout and Portal:** Stripe-hosted Checkout in subscription mode for the first purchase; the Stripe Customer Portal for everything after (switch plan, cancel, card, invoices), its catalog configured with the three plans.
+9. **Plan changes:** an upgrade charges the prorated difference now (`proration_behavior=always_invoice` with pending updates, so the plan changes only if the charge succeeds) and unlocks the bigger models at once. A downgrade takes effect at period end with no refund arithmetic shown. The portal's proration setting matches.
+10. **Entitlements:** Stripe Features on each plan for the boolean gates (model sizes, can-edit, custom-domain), mirrored into a per-account Durable Object from `entitlements.active_entitlement_summary.updated`. Numeric limits (calls per period) live in slop.tech's own plan table under the same lookup keys and are enforced in the Durable Object that meters model calls; Stripe Entitlements carry no quantities.
+11. **Webhooks:** one Worker route reads `request.text()`, verifies with `constructEventAsync` and the SubtleCrypto provider, stores the event id in the account's Durable Object to drop duplicates, enqueues the work and returns 200. Each event is a trigger to re-fetch the subscription and entitlements, never trusted for order. Subscribed events: `checkout.session.completed`, `customer.subscription.created`, `.updated`, `.deleted`, `invoice.paid`, `invoice.payment_failed`, `entitlements.active_entitlement_summary.updated`, `charge.refunded`, `charge.dispute.created`.
+12. **Teams:** the Stripe Customer is the team or workspace, not the person. One subscription makes that workspace editable while invited stakeholders preview free. No per-seat quantity.
+13. **Secrets and tests:** registrar and Stripe keys are Worker secrets. Preview and offline environments use Stripe sandboxes and the registrar sandbox (`api.dev.name.com`); tests fake only the registrar and Stripe, at their network boundary, since both cost money and cannot be undone.
 
 ## Decisions
 
-1. **Auth:** self-host Better Auth on Workers (organization, passkey, device-authorization, MCP/OAuth 2.1 provider with CIMD, API-key plugins). Licence cost $0 at 1k, 10k and 100k MAU. Fallback and enterprise SSO: WorkOS AuthKit (free to 1M MAU, $125 per SSO connection per month).
-2. **Payments:** Stripe direct (not a merchant of record) with Checkout for top-ups, off-session PaymentIntents for auto top-up, Stripe Billing only for the optional monthly platform fee, Stripe Tax, Customer Portal, Radar.
-3. **Metering and ledger:** our own append-only ledger (per-org wallet Durable Object + D1 journal, Queues for usage events). Do not use Stripe Meters or Stripe billing credits for the wallet: they settle at invoice finalization, cannot enforce a real-time hard cap, and Stripe forbids using them as stored value.
-4. **Pricing:** infra cost passed through at list price plus a 20% markup, payment processing included. Minimum top-up $10, suggested $25, auto top-up $25 when the balance drops below $5.
-5. **Free trial:** $5 one-time credit, 30-day expiry, no card, gated by Turnstile, verified non-disposable email and a social-account check; trial sandboxes get an egress allowlist and CPU caps. Card on file lifts the limits.
-6. **Deal keys:** first-class objects in our ledger (not Stripe coupons). "Unlimited-free" keys are 100%-off entitlements that still carry a hard monthly infra cap; "N%-off" keys discount the rated price. Stripe Coupons and Promotion Codes are used only to mirror the discount onto the monthly-fee subscription.
-7. **Messaging v1:** installed-PWA web push, Telegram bot, and email reply-to-agent (Cloudflare Email Routing in, Cloudflare Email Service out). Defer WhatsApp, SMS, native apps and iMessage. Integrate with Claude and Codex mobile surfaces by exposing a remote MCP server instead of rebuilding them.
-8. **Risky actions from mobile** need a passkey step-up on an approval page; a plain text reply never approves a production deploy, deletion, secret change, domain purchase or spend increase.
-9. **Secrets:** platform secrets in Workers Secrets (and Secrets Store for shared ones); tenant secrets envelope-encrypted with per-tenant data keys; containers receive short-lived scoped tokens and reach third parties through an outbound proxy that injects credentials.
-10. **Compliance order:** ToS, Privacy, AUP, DPA, subprocessor list, refund policy and DMCA agent before launch; SOC 2 Type I when the first business customer asks (budget roughly $15k to $35k for year one, UNVERIFIED estimate).
+From the 2026-12-02 research, for VibeCloud. Each line carries its standing on 2026-12-06.
+
+1. *Holds for login, organizations and passkeys. The device-authorization, MCP/OAuth provider and API-key plugins served the removed bring-your-own-agent direction and are historical.* **Auth:** self-host Better Auth on Workers (organization, passkey, device-authorization, MCP/OAuth 2.1 provider with CIMD, API-key plugins). Licence cost $0 at 1k, 10k and 100k MAU. Fallback and enterprise SSO: WorkOS AuthKit (free to 1M MAU, $125 per SSO connection per month).
+2. *Superseded: Stripe direct holds, but Checkout runs in subscription mode for the plans and in payment mode only for a domain; wallet top-ups and auto top-up are historical.* **Payments:** Stripe direct (not a merchant of record) with Checkout for top-ups, off-session PaymentIntents for auto top-up, Stripe Billing only for the optional monthly platform fee, Stripe Tax, Customer Portal, Radar.
+3. *Historical as a dollar wallet. What survives: usage limits are counted in our own data, because Stripe objects cannot enforce a limit in real time (decision 10 above).* **Metering and ledger:** our own append-only ledger (per-org wallet Durable Object + D1 journal, Queues for usage events). Do not use Stripe Meters or Stripe billing credits for the wallet: they settle at invoice finalization, cannot enforce a real-time hard cap, and Stripe forbids using them as stored value.
+4. *Historical: slop.tech sells flat plans, with no pass-through line, markup or top-up.* **Pricing:** infra cost passed through at list price plus a 20% markup, payment processing included. Minimum top-up $10, suggested $25, auto top-up $25 when the balance drops below $5.
+5. *Superseded: the free plan is 10 calls with Sonnet, no card and no expiry. The abuse controls still apply.* **Free trial:** $5 one-time credit, 30-day expiry, no card, gated by Turnstile, verified non-disposable email and a social-account check; trial sandboxes get an egress allowlist and CPU caps. Card on file lifts the limits.
+6. *Historical as designed: deal keys discounted a wallet that no longer exists. They are not in the slop.tech plans.* **Deal keys:** first-class objects in our ledger (not Stripe coupons). "Unlimited-free" keys are 100%-off entitlements that still carry a hard monthly infra cap; "N%-off" keys discount the rated price. Stripe Coupons and Promotion Codes are used only to mirror the discount onto the monthly-fee subscription.
+7. *Historical in part: the remote MCP server for Claude and Codex mobile served the removed bring-your-own-agent direction. Messaging channels are outside the slop.tech goal as stated.* **Messaging v1:** installed-PWA web push, Telegram bot, and email reply-to-agent (Cloudflare Email Routing in, Cloudflare Email Service out). Defer WhatsApp, SMS, native apps and iMessage. Integrate with Claude and Codex mobile surfaces by exposing a remote MCP server instead of rebuilding them.
+8. *Stands as a principle for a domain purchase or a plan change; the mobile-reply channel it guarded is outside the slop.tech goal.* **Risky actions from mobile** need a passkey step-up on an approval page; a plain text reply never approves a production deploy, deletion, secret change, domain purchase or spend increase.
+9. *Holds. The platform secrets now include the model gateway key ([model-gateway](./model-gateway.md)) and the registrar key.* **Secrets:** platform secrets in Workers Secrets (and Secrets Store for shared ones); tenant secrets envelope-encrypted with per-tenant data keys; containers receive short-lived scoped tokens and reach third parties through an outbound proxy that injects credentials.
+10. *Holds.* **Compliance order:** ToS, Privacy, AUP, DPA, subprocessor list, refund policy and DMCA agent before launch; SOC 2 Type I when the first business customer asks (budget roughly $15k to $35k for year one, UNVERIFIED estimate).
 
 ---
 
@@ -189,7 +211,7 @@ Vendor mobile surfaces:
 | Cloudflare Registrar API | n/a | beta since 2026-04-15: search, availability and price check, register; subset of TLDs; premium domains need explicit price acknowledgement; docs tell agents to ask the user before registering | n/a | https://blog.cloudflare.com/registrar-api-beta, https://developers.cloudflare.com/registrar/registrar-api/ (via search summary) | 2026-12-02 |
 | Transactional email for user apps | 1,000 emails | Cloudflare Email Service $0.35; Resend $0.90 overage; Postmark $1.20 to $1.80 overage | see table D | see table D | 2026-12-02 |
 
-UNVERIFIED: whether the Registrar API lets a platform register a domain on behalf of a third-party registrant (reseller model) or only into the platform's own Cloudflare account, and whether Cloudflare's terms allow resale. Alternatives with reseller programs (OpenSRS, Name.com, Namecheap) were not researched.
+UNVERIFIED: whether Cloudflare's terms allow a platform to register domains in its own account for paying end customers. The 2026-12-06 read ([section 7](#7-domains-and-stripe-plans-for-sloptech-2026-12-06)) found that the Registrar API registers only into the platform's own account and is not a reseller product, that the register endpoint does not support premium domains (correcting the row above), and it covers the registrars with reseller programs.
 
 ### G. Platform tooling (cheapest sensible stack)
 
@@ -492,14 +514,103 @@ PCI scope: taking cards only through Stripe-hosted Checkout and the Customer Por
 8. Cloudflare Observability moved to GB-based pricing on 2026-12-01 (search-summary figures). Re-read the pricing page before sizing log volume.
 9. Secrets Store is beta with 100 secrets per account; do not design tenant secrets around it. Cloudflare-native KMS options are UNVERIFIED; the root key in a Worker secret is a single point of compromise until an external KMS is added.
 10. Sandbox egress control only covers HTTP and HTTPS in outbound handlers; confirm how to block or meter other protocols on Cloudflare Containers and what Railway offers for the same.
-11. Registrar API is beta with a subset of TLDs; resale and registrant-of-record terms are UNVERIFIED. Launch with bring-your-own-domain (custom hostnames) and add purchase later.
+11. Registrar API is beta with a subset of TLDs; resale and registrant-of-record terms are UNVERIFIED. Launch with bring-your-own-domain (custom hostnames) and add purchase later. The registrar choice for purchase is in section 7.
 12. Cloudflare for SaaS on non-Enterprise plans has no wildcard hostnames or apex proxying. Apex domains need the customer to use CNAME flattening at their DNS host or move DNS to us.
 13. iOS web push requires Add to Home Screen and offers no silent push; onboarding must walk users through installation. EU behaviour is reported as working since Apple reversed its 2024 plan (UNVERIFIED against Apple/WebKit pages).
 14. WhatsApp's October 2026 change makes agent-style chat on WhatsApp a per-message cost after 1,000 replies per number per month; North America rates are UNVERIFIED. Recheck before adding the channel.
-15. Holding users' vendor agent credentials (Claude or ChatGPT subscription tokens) to run their agent in our containers may violate those vendors' terms. Claude Remote Control explicitly does not support API keys and offers no third-party API. Prefer user-supplied API keys or the vendors' own cloud/mobile surfaces talking to our MCP server.
-16. Deal keys of kind `free_unlimited` are an uncapped liability without the mandatory infra cap. Decide the default cap, who can raise it, and how the cost is reported monthly.
-17. Trial abuse economics: a $5 no-card credit will attract farming. Track cost per trial, conversion, and fraud rate weekly; be ready to drop to $2 or require a card.
+15. *Historical: removed bring-your-own-agent direction; slop.tech holds no user's vendor login.* Holding users' vendor agent credentials (Claude or ChatGPT subscription tokens) to run their agent in our containers may violate those vendors' terms. Claude Remote Control explicitly does not support API keys and offers no third-party API. Prefer user-supplied API keys or the vendors' own cloud/mobile surfaces talking to our MCP server.
+16. *Historical with the wallet.* Deal keys of kind `free_unlimited` are an uncapped liability without the mandatory infra cap. Decide the default cap, who can raise it, and how the cost is reported monthly.
+17. *Superseded: the free plan is 10 calls; the same watch applies to cost per free account.* Trial abuse economics: a $5 no-card credit will attract farming. Track cost per trial, conversion, and fraud rate weekly; be ready to drop to $2 or require a card.
 18. SOC 2 costs are third-party estimates; get three quotes (platform plus auditor) against the same scope. Hosting user code widens the scope (tenant isolation, change management for a multi-tenant control plane).
 19. EU Digital Services Act, DMCA and CSAM reporting duties for a hosting provider need counsel review before public launch; the designated-agent fee and DSA exemptions are UNVERIFIED here.
 20. Lemon Squeezy shuts down on 2027-03-31; do not consider it. Metronome is now part of Stripe and OpenMeter part of Kong, so their roadmaps and pricing may change.
 21. Not covered here (other research topics): Cloudflare and Railway infrastructure unit costs and the "average price for an app" calculation. The worksheet above takes infra cost as an input.
+
+---
+
+## 7. Domains and Stripe plans for slop.tech (2026-12-06)
+
+Read 2026-12-06 from the URL on each row. The Cloudflare half of the domain
+work (custom hostnames, a Worker as origin, Workers Custom Domains, the
+Registrar API's endpoints) is in
+[cloudflare](./cloudflare.md#8-domains-and-payments-on-workers-2026-12-06).
+
+### Registrars with an API
+
+| Registrar | What the API offers | What stands in the way | Source |
+|---|---|---|---|
+| Cloudflare Registrar | Beta since 2026-04-15: search, real-time check with price, register; usually done in seconds, otherwise a 202 with a workflow URL to poll. Priced at registry cost with no markup | Not a reseller product: a "registrar-as-a-service" for website builders and hosts was "in development" for "later this year" (2026), with no launch announcement found. Charges go to the account's own default payment method and are non-refundable; subset of TLDs; no premium names; no API for renewals, transfers or contact updates; `auto_renew` defaults to false; one account is capped at 500 domains (a search summary said 100: UNVERIFIED); Cloudflare nameservers are mandatory; no IDNs | https://blog.cloudflare.com/registrar-api-beta , https://domainnamewire.com/2026/04/15/cloudflare-launches-domain-registration-api/ , https://developers.cloudflare.com/registrar/registrar-api/index.md , https://developers.cloudflare.com/api/resources/registrar/subresources/registrations/methods/create/index.md , https://developers.cloudflare.com/registrar/get-started/register-domain/index.md |
+| Name.com CORE API | REST, OpenAPI 3.1, official TypeScript SDK. HTTP Basic auth (username and API token). Production `https://api.name.com`; sandbox `https://api.dev.name.com` (username with a `-test` suffix). `POST /core/v1/domains:search`, `POST /core/v1/domains:checkAvailability`, `POST /core/v1/domains` (create), and Get Pricing. 20 requests a second and 3,000 an hour. A "Reseller MVP Quickstart" (search, register, manage); reseller contact reseller@name.com. A premium name needs the exact `purchasePrice` | Funding model, wholesale pricing, approval requirements and any IP restriction are UNVERIFIED | https://docs.name.com/docs/api-overview , https://docs.name.com/ , https://docs.name.com/guides/domain-pricing |
+| Vercel Domains Registrar API | Public search with price for 1 to 200 names, no token, at `POST https://api.vercel.com/v1/registrar/domains/search`; TLD list; per-TLD and per-domain pricing; availability, single and bulk; TLD contact-info schemas. Authenticated: buy (`POST /v1/registrar/domains/{domain}/buy`, bulk `/v1/registrar/domains/buy`), order status, transfer in, renew, auto-renew toggle, nameserver update. Docs last updated 2026-09-22 | The docs do not say whether buying for third-party end customers is permitted (UNVERIFIED) | https://vercel.com/docs/domains/registrar-api |
+| OpenSRS (Tucows) | Reseller API: XML over HTTPS POST with a double-MD5 signature. Test environment "Horizon" (`horizon.opensrs.net:55443`) needs no allowlist | The live environment requires the caller's IP on an allowlist | https://domains.opensrs.guide/docs/overview |
+| Namecheap | 50 a minute, 700 an hour, 8,000 a day | Production access needs 20 domains, or a $50 balance, or $50 spent in the last two years; at least one IPv4 address must be allowlisted. Read from its knowledge-base FAQ through a search summary; the API intro page returned 403 (UNVERIFIED) | https://www.namecheap.com/support/knowledgebase/article.aspx/9739/63/api-faq/ |
+| Dynadot REST API v2 | Docs marked Beta. Bearer key plus an HMAC-SHA256 `X-Signature` on transactional requests; search at `/restful/v2/domains/{domain}/search`; sandbox at `https://api-sandbox.dynadot.com` pre-funded with test credit; webhooks for registration, renewal and expiry | 60 requests a minute and 1 thread on regular accounts; resale terms UNVERIFIED | https://www.dynadot.com/domain/api-document |
+| Porkbun API v3 | Availability and pricing (1 or 25 names a call), register, renew, transfer in. `GET /domain/getRegistrationRequirements/{tld}` says whether a TLD is API-registrable and gives the create payload schema | Purchases draw on prepaid account credit with a default $100 a month credit-add limit; the page does not address reselling (UNVERIFIED) | https://porkbun.com/api/json/v3/documentation |
+
+A Worker has no documented static outbound IP for `fetch()` to a third party:
+Cloudflare documents dedicated egress IPs only for Zero Trust Gateway
+(Enterprise) and Aegis (requests to your own origin). That makes the
+IP-allowlisted registrars (OpenSRS live, Namecheap) awkward without a separate
+fixed-IP proxy. Source:
+https://developers.cloudflare.com/cloudflare-one/traffic-controls/egress-policies/dedicated-egress-ips/
+
+### Stripe Billing for four plans and a one-off domain
+
+| Topic | Finding | Source |
+|---|---|---|
+| Checkout | One subscription-mode Checkout Session can mix recurring and one-time prices (up to 20 of each); one-time items land on the first invoice only | https://docs.stripe.com/payments/checkout/migrating-prices , https://docs.stripe.com/api/checkout/sessions/create |
+| Customer Portal | A Stripe-hosted page for plan switching, cancellation, payment methods and invoices. Configure a catalog of the prices customers may switch between, create a session with `POST /v1/billing_portal/sessions` (`customer`, `return_url`) and redirect. Deep links to specific actions exist | https://docs.stripe.com/customer-management/integrate-customer-portal |
+| Entitlements | Create Features with a `lookup_key` and attach them to Products. Stripe keeps each customer's active entitlements, fires `entitlements.active_entitlement_summary.updated` on any change (at most 10 entitlements inline) and exposes `GET /v1/entitlements/active_entitlements?customer=`. Stripe recommends persisting them locally. They are boolean flags: the page shows no numeric quota or usage limit. A feature change on a product reaches existing subscriptions at the next billing period | https://docs.stripe.com/billing/entitlements.md?dashboard-or-api=api |
+| Proration | The default `proration_behavior` is `create_prorations`, which adds proration items to the next invoice and bills nothing now. To charge an upgrade now use `always_invoice`, ideally with pending updates so the plan changes only if payment succeeds; `none` disables it. Preview the amount with the create-preview invoice API and pass the same `proration_date` to the update. A same-interval switch keeps the billing date. A downgrade at period end uses subscription schedules | https://docs.stripe.com/billing/subscriptions/prorations , https://docs.stripe.com/billing/subscriptions/change-price |
+| Subscription webhooks | `customer.subscription.created`, `.updated`, `.deleted`, `invoice.paid`, `invoice.payment_failed`, `invoice.payment_action_required`, `entitlements.active_entitlement_summary.updated`, plus `charge.dispute.created` and `charge.refunded`. Revoke access on status `canceled` or `unpaid`; `past_due` means retries are in progress | https://docs.stripe.com/billing/subscriptions/webhooks |
+| Webhook rules | Verify `Stripe-Signature` against the raw body (5-minute default tolerance), dedupe by event id, do not rely on event order, return 2xx quickly and process asynchronously. Live-mode retries run up to 3 days with exponential backoff | https://docs.stripe.com/webhooks |
+| Stripe on Workers | `stripe-node` works with `httpClient: Stripe.createFetchHttpClient()`. Verify webhooks with `await stripe.webhooks.constructEventAsync(rawBody, signature, secret, undefined, Stripe.createSubtleCryptoProvider())`, taking the body from `request.text()`. Cloudflare's announcement dates from 2021-11-19 (page modified 2026-07-15) | https://blog.cloudflare.com/announcing-stripe-support-in-workers |
+
+### Unverified
+
+Every item below is UNVERIFIED as of 2026-12-06.
+
+- Whether Cloudflare's registrar-as-a-service (reseller) product has launched since the April 2026 post. No announcement was found, which is not proof it has not shipped.
+- Whether Cloudflare's Registrar terms allow a platform to register domains in its own account on behalf of paying end customers. The API docs do not address it and the Domain Registration Agreement was not read.
+- The per-account domain cap for the Cloudflare Registrar API: the API reference page fetched said 500, a search summary of the same docs said 100.
+- Whether a domain registered through the Cloudflare Registrar API is automatically created as a DNS zone in the same account. The docs say only that it must use Cloudflare nameservers; it is assumed, not stated.
+- A search summary claimed later updates added transfers to the Cloudflare Registrar API; the docs page fetched still says transfers are not available. Treat as not available.
+- Name.com: how reseller purchases are funded (prepaid credit or card on file), wholesale pricing, reseller approval requirements, and whether any IP restriction applies. The docs pages read do not say.
+- Vercel, Porkbun and Dynadot: whether their terms permit reselling registrations to third-party end customers, and whether Vercel-purchased domains can be freely pointed away from Vercel (a nameserver-update endpoint exists, which suggests yes).
+- OpenSRS's live billing model (prepaid reseller balance) and exact command names (`lookup`, `get_price`, `sw_register`): from memory only, not confirmed on the page fetched.
+- Namecheap's requirements came from its knowledge-base FAQ through a search summary; the official API intro page returned 403.
+- Whether Workers has any newer static-egress option. None was found documented, and no explicit statement that none exists was found either.
+- Whether a customer whose DNS provider supports CNAME flattening or ALIAS at the apex can bring an apex domain to Cloudflare for SaaS without Enterprise apex proxying. The Cloudflare page does not say. Risk 12 in section 6 assumed yes.
+- Current `stripe-node` README wording on Cloudflare Workers support, and whether the `nodejs_compat` flag is needed with the current SDK version. The primary source read is Cloudflare's 2021 post (updated 2026); verify against the installed SDK.
+- The Stripe Customer Portal's exact proration options and any limit on scheduling a downgrade at period end from the portal. The integration page was read, not the portal configuration reference.
+- Stripe's hosted Checkout details (embedded or hosted, `client_reference_id`, `checkout.session.async_payment_succeeded`) were not fetched in full; the mixed one-time and recurring cart claim comes from a search summary of Stripe's docs.
+- Tax handling (Stripe Tax on subscriptions and on domain resale), ICANN registrant-verification emails reaching end users, and WHOIS privacy defaults per reseller were not researched.
+- Workers for Platforms (dispatch namespaces) as the hosting layer was not re-researched on 2026-12-06; the custom-hostname recommendation assumes a single router Worker in front of tenant apps.
+
+### Sources
+
+All read 2026-12-06.
+
+- https://blog.cloudflare.com/registrar-api-beta
+- https://domainnamewire.com/2026/04/15/cloudflare-launches-domain-registration-api/
+- https://developers.cloudflare.com/registrar/registrar-api/index.md
+- https://developers.cloudflare.com/api/resources/registrar/subresources/registrations/methods/create/index.md
+- https://developers.cloudflare.com/registrar/get-started/register-domain/index.md
+- https://vercel.com/docs/domains/registrar-api
+- https://docs.name.com/docs/api-overview
+- https://docs.name.com/
+- https://docs.name.com/guides/domain-pricing
+- https://domains.opensrs.guide/docs/overview
+- https://www.namecheap.com/support/knowledgebase/article.aspx/9739/63/api-faq/
+- https://www.dynadot.com/domain/api-document
+- https://porkbun.com/api/json/v3/documentation
+- https://developers.cloudflare.com/cloudflare-one/traffic-controls/egress-policies/dedicated-egress-ips/
+- https://docs.stripe.com/payments/checkout/migrating-prices
+- https://docs.stripe.com/api/checkout/sessions/create
+- https://docs.stripe.com/customer-management/integrate-customer-portal
+- https://docs.stripe.com/billing/entitlements.md?dashboard-or-api=api
+- https://docs.stripe.com/billing/subscriptions/prorations
+- https://docs.stripe.com/billing/subscriptions/change-price
+- https://docs.stripe.com/billing/subscriptions/webhooks
+- https://docs.stripe.com/webhooks
+- https://blog.cloudflare.com/announcing-stripe-support-in-workers

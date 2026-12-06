@@ -1,21 +1,58 @@
 # Track 6: Competitors, UX patterns and pricing patterns
 
-Read on 2026-12-02 from the pages listed under [Sources](#sources). A figure
-no official page confirmed is marked UNVERIFIED and must not reach the pricing
-page. "Secondary" means a blog, review or news site rather than the vendor.
+Read on 2026-12-02 from the pages listed under [Sources](#sources), and again
+on 2026-12-06 for slop.tech (section 7). A figure no official page confirmed
+is marked UNVERIFIED and must not reach the pricing page. "Secondary" means a
+blog, review or news site rather than the vendor.
+
+The product was renamed slop.tech and refocused on 2026-12-06: design,
+prototype and user stories for non-programmers, built into a hosted app, on
+plans of free, $20, $100 and $200 with models served by slop.tech. Sections 1
+to 6 were written for VibeCloud, which let a user bring their own coding-agent
+subscription and billed pass-through infrastructure plus a markup. They are
+kept as market evidence. Anything in them that assumes a brought subscription,
+a dollar wallet or a printed markup is historical; the decisions below say
+which.
+
+## Decisions for slop.tech (2026-12-06)
+
+Evidence is in [section 7](#7-bolt-lovable-and-v0-re-read-for-sloptech-2026-12-06).
+
+1. Prompt before sign-up: the visitor types what they want on the landing page, the account is asked for on submit, and the prompt is kept (Lovable). The first of the 10 free calls already produces a visible design and its stories.
+2. One comment-to-chat mechanism, Bolt and Lovable combined: pin a comment on any design element, comments queue as chips above the chat box, several go out together as one call, sent comments resolve themselves, and the reply lands in chat. A queued item is labeled the way Lovable does ("Runs after the current task").
+3. Direct edits are free: inline text edits and simple visual tweaks apply at once and are not a call. Only a message to the model counts.
+4. Three plainly named states: Design (the prototype), Preview (a preview subdomain), Published. A dot on Publish says the live app is behind. The Publish or Update button itself is free.
+5. The default subdomain is readable, derived from the project name and editable in the publish dialog (Lovable), not a random name to rename (Bolt).
+6. Domains are bought in the app with automatic DNS and SSL and four human status labels (Setting up, Active, Needs attention, Disconnecting). The yearly price and renewal date show before purchase, a reminder precedes any renewal charge, and a connected domain keeps working after a downgrade. The registrar evidence is in [identity-billing-security](./identity-billing-security.md).
+7. Audience is chosen in the publish and share dialog, on every plan: Public, or Only people I choose (emails, optionally an email domain). A restricted link shows "Request access". Anyone added views and comments free; only sending to the model needs a subscription.
+8. One shared pool per workspace and no per-seat price (Lovable: unlimited members on all plans). Not Bolt Teams' or v0's per-member price, and not Bolt's rule that a collaborator's prompt drains the collaborator's own balance.
+9. Version history a non-programmer can use: restore from any point in the chat, name and bookmark versions (Bolt), with undo and redo on top. A restore says plainly what it does and does not roll back.
+10. Cost is shown before and after: each reply says how many calls it used, and a long build pauses for a check-in before it runs away (Lovable pauses at 20 credits).
+11. The unit is one call, one message sent. The remaining count is always visible, and model size (tiny, small, medium, large) is the only thing that changes a call's weight, stated up front.
+12. The product's own failures are free: a build or design update that fails, is stopped before changing anything, or is an automatic repair of the system's own error uses no call.
+13. No daily caps and no expiring daily grants on the free plan. Free is 10 calls in total, shown as "7 of 10 left"; at zero the project stays viewable, shareable and exportable.
+14. Running out stops new edits only. A published app is never paused or broken by an empty balance.
+15. No short rollover windows, no forfeiture on cancel, no top-ups reserved for the highest tier, no blanket "non-refundable" terms. Simple proration on upgrade, cancel any time, and a stated refund path for a mistaken charge.
+16. No product badge on a free user's published work.
+17. Code is never the default surface and nothing sends the user to a second dashboard. Viewers see the design, stories and preview; domains, hosting and builds stay in the app; code, rules and models sit behind advanced mode.
+18. No manual style panel as the main editing surface: select the element and say what you want, plus direct text editing (Lovable, not v0 Design Mode).
+19. Build progress is an open gap, not a pattern to copy: a plain-language step list for the current swarm (what is being worked on, what is done, rough time left) with thinking hidden.
+20. Stories are slop.tech's own ground: no competitor keeps user stories as a first-class artifact linked to design elements. Plan mode in Lovable and Bolt is a chat mode, not a kept document.
 
 ## Decisions
 
-1. Price in dollars, never in credits: every app builder read today meters in a private unit (Lovable credits worth $0.25 or $0.50 by plan, Bolt tokens, Emergent and Rork credits) and that opacity is the top complaint about all of them.
-2. Charge one flat markup of 15% (defensible range 10 to 20%) on provider list price, printed on every line; Zed publishes "API list price + 10%", OpenRouter 5.5% on top-ups, and Vercel AI Gateway 0%, so 15% on compute we operate is explainable and anything above 20% is not.
-3. Take 0% on inference the user's own subscription pays for, and say so; no builder lets a user bring a Claude, ChatGPT or Grok subscription, and the orchestration clouds that do (Tembo, boxes.dev, Cloudroom, Warp) charge only for compute.
-4. Lead with a prompt box plus a Plan / Build switch and keep the prompt through sign-up; Lovable and Bolt both do this and neither asks for a card.
-5. Ship the client review link in v1: anonymous preview, comments pinned to elements, "send thread to the agent"; Lovable has it (links expire after 7 days below Business), Bolt needs an invited account, the coding agents have nothing for clients.
-6. Copy the coordinator shape from Claude Code Projects and Replit's task board: one project conversation, threads grouped by state (Working, Waiting on you, Ready for review, Done), each thread openable and steerable.
-7. Make the editable PRD the plan artifact: Lovable's plan is an editable versioned Markdown file and Replit's tasks carry a "done looks like" plan, but neither links back to specs or is checked; that link is VibeCloud's own ground.
-8. Trial is a no-card dollar grant with a time limit ($10 or 14 days, whichever ends first) and a hard stop; a card doubles it. BYO inference removes the main abuse target (free tokens); container abuse is handled by caps, not by a card wall.
-9. Publish one honest "what an app costs" table with a build line and a run line, quoting competitors only from their own pages and labelled third-party tests; the best public numbers put a small MVP at roughly $20 to $65 in the first month on a $20 to $25 plan, with outliers far above.
-10. Do not sell orchestration alone: Terragon (closed 2026-02-09) and Vibe Kanban (sunset announced 2026-04-10) both failed as agent-orchestration businesses once vendors shipped their own; hosting, builds and the spec pipeline are what VibeCloud bills for.
+From the 2026-12-02 read, for VibeCloud. Each line carries its standing on 2026-12-06.
+
+1. **Superseded.** slop.tech meters in calls, one per message sent (decision 11 above); the complaint about opaque units still stands as evidence. Price in dollars, never in credits: every app builder read today meters in a private unit (Lovable credits worth $0.25 or $0.50 by plan, Bolt tokens, Emergent and Rork credits) and that opacity is the top complaint about all of them.
+2. **Historical.** slop.tech sells flat plans, with no pass-through line or printed markup. Charge one flat markup of 15% (defensible range 10 to 20%) on provider list price, printed on every line; Zed publishes "API list price + 10%", OpenRouter 5.5% on top-ups, and Vercel AI Gateway 0%, so 15% on compute we operate is explainable and anything above 20% is not.
+3. **Historical: removed bring-your-own-agent direction.** slop.tech serves the models itself. Take 0% on inference the user's own subscription pays for, and say so; no builder lets a user bring a Claude, ChatGPT or Grok subscription, and the orchestration clouds that do (Tembo, boxes.dev, Cloudroom, Warp) charge only for compute.
+4. **Holds**, without the Plan / Build switch. Lead with a prompt box plus a Plan / Build switch and keep the prompt through sign-up; Lovable and Bolt both do this and neither asks for a card.
+5. **Holds**, and the link does not expire. Ship the client review link in v1: anonymous preview, comments pinned to elements, "send thread to the agent"; Lovable has it (links expire after 7 days below Business), Bolt needs an invited account, the coding agents have nothing for clients.
+6. **Holds** as the shape of build progress (decision 19 above). Copy the coordinator shape from Claude Code Projects and Replit's task board: one project conversation, threads grouped by state (Working, Waiting on you, Ready for review, Done), each thread openable and steerable.
+7. **Holds**, restated: user stories are the kept artifact (decision 20 above). Make the editable PRD the plan artifact: Lovable's plan is an editable versioned Markdown file and Replit's tasks carry a "done looks like" plan, but neither links back to specs or is checked; that link is VibeCloud's own ground.
+8. **Superseded.** The free plan is 10 calls with Sonnet, no card and no time limit; the reasoning about bring-your-own inference is historical. Trial is a no-card dollar grant with a time limit ($10 or 14 days, whichever ends first) and a hard stop; a card doubles it. BYO inference removes the main abuse target (free tokens); container abuse is handled by caps, not by a card wall.
+9. **Historical.** No dollar build line is published; the cost figures remain as evidence. Publish one honest "what an app costs" table with a build line and a run line, quoting competitors only from their own pages and labelled third-party tests; the best public numbers put a small MVP at roughly $20 to $65 in the first month on a $20 to $25 plan, with outliers far above.
+10. **Holds.** Do not sell orchestration alone: Terragon (closed 2026-02-09) and Vibe Kanban (sunset announced 2026-04-10) both failed as agent-orchestration businesses once vendors shipped their own; hosting, builds and the spec pipeline are what VibeCloud bills for.
 
 ## Market state on 2026-12-02
 
@@ -331,6 +368,64 @@ dollar meter and a default cap should remove.
 - Publish is one button with checks inside it.
 - Show the cost of the first build in dollars as soon as it finishes; it will be small, and it sets the expectation.
 
+## 7. Bolt, Lovable and v0 re-read for slop.tech (2026-12-06)
+
+Every item was fetched on 2026-12-06 from the URL given. Pages were read
+through a summarizing fetcher: recheck exact wording and numbers against the
+live page before quoting them in the PRD. The products were not used.
+
+### Lovable
+
+| Topic | Finding | Source |
+|---|---|---|
+| First run | A prompt can be typed on the homepage before signing up; sign-up is asked on submit and the prompt is kept. The first version "takes a few minutes" and the user watches it take shape. Chat on the left, live preview on the right. Publishing is one button, top right, free on every plan. The guide advises ending the first prompt by ruling out logins and databases | https://docs.lovable.dev/introduction/getting-started |
+| Publish model | The editor preview is a working copy; the live site is a snapshot of the last publish and does not update itself. A dot on Publish signals unpublished changes; "Publish changes" pushes them. Audiences: Public, Workspace (Business and Enterprise), Organization (Enterprise), and Custom or "Invite only" (Free and Pro). Default address your-app.lovable.app, editable. Unpublish keeps the project | https://docs.lovable.dev/features/publish |
+| Domains | The default your-app.lovable.app cannot be removed (it redirects to a primary custom domain). Custom domains are paid only, by three paths: buy through Lovable (it registers and sets up DNS and SSL), connect one from another provider, or transfer in. Entry points: project toolbar, Publish dialog, workspace settings, or the chat. Status labels: Setting up domain, Active, Needs attention, Disconnecting. On downgrade to Free, connected domains keep working | https://docs.lovable.dev/features/custom-domain |
+| Element editing | A preview toolbar with four modes. Select elements (click, multi-select, or drag a box; the selection attaches to the next chat message). Edit text inline (type on the page, batch, Send). Draw annotation (sketch on the preview, sent as an annotated screenshot). Comments (pin a thread to an element, teammates reply, then "send the thread to Lovable"). No manual style controls: styling is described in plain language | https://docs.lovable.dev/features/preview-toolbar |
+| Editing costs and queueing | Adding comments is free; sending a thread to the agent uses credits; select-element and annotation requests use credits; inline text edits are free up to 100 per 24 hours, then credits. Selection requests are folded in at the "next natural stopping point"; inline edits and comment threads run as their own request, marked "Runs after the current task". Viewers can use Comments only | https://docs.lovable.dev/features/preview-toolbar |
+| Pricing | Free $0 (5 build credits a day, capped at 30 a month; 5 lovable.app domains; invite-only publishing for up to 10 people per project). Pro $25 a month with 100 credits. Business $50 a month with 100 credits plus team workspace, SSO and workspace publishing. Enterprise custom. Not per seat: "Workspaces support unlimited members on all plans". Custom domains and badge removal start at Pro. The page's own rollover statements conflict (one month, or expiry two months after issue) | https://lovable.dev/pricing |
+| Credit mechanics | Build mode cost varies with the work (the doc's examples: make a button gray 0.50, remove a footer 0.90, add authentication 1.20, a landing page with images 2.00). Plan mode is a flat 1 credit plus research. Each reply's exact cost is under More options > Credits used. A build pauses for a check-in when it crosses 20 credits by default. A request stopped before any change is not charged. At zero: building stops, AI features in deployed apps stop, and apps using Cloud pause. Top-ups only on paid plans, valid 12 months; daily grants expire each day | https://docs.lovable.dev/introduction/plans-and-credits |
+| Fixes and refunds | 10 free "Try to fix" uses per account, each returning 24 hours after use; after that fixes are billed as normal build usage. "Subscription fees and credits are non-refundable, except where the law requires a refund." On cancel, unused plan and rollover credits are frozen | https://docs.lovable.dev/introduction/faq |
+| Collaboration | Roles Viewer, Editor, Admin, Owner at project and workspace level; invite by email through Share. All projects in a workspace share one credit pool, and admins can cap each member's monthly usage. Each collaborator can work in their own draft (separate chat and preview) that merges only when accepted | https://docs.lovable.dev/features/collaboration |
+| Code exposure | Code is behind a Code tab; on Free it is read-only with an Upgrade prompt; "project viewers see the app preview only, not the code" | https://docs.lovable.dev/features/code-mode |
+
+### Bolt
+
+| Topic | Finding | Source |
+|---|---|---|
+| First run | Type the idea and click "Build now"; nothing to install; a database is created if needed. Can also start from a Figma design, a GitHub repository or a Lovable project. Code view is desktop only | https://support.bolt.new/building/intro-bolt.md |
+| Publish model | Publish, top right; about a minute to deploy; the link appears in chat. The first publish creates a random bolt.host name, renamed with a pencil icon. The live site does not update itself; the user clicks Update. Clicking Publish or Update is free, but asking the chat to publish spends tokens. Public sites on all plans; Private sites (team plus invited emails or trusted email domains) on paid plans only; a site with a custom domain can only be public | https://support.bolt.new/cloud/hosting/publish.md |
+| Domains | Bought inside project settings > Domains & Hosting (search, Buy, Purchase domain) and linked to the project at once. Paid plan and card required; prices appear only in search results; auto-renew is on by default and the card is charged "1 month and 5 days before" renewal; "Domain purchases through Bolt are final and non-refundable". Connecting an owned domain needs a published site and CNAME or ALIAS records to site-dns.bolt.host. On downgrade to Free the user can no longer publish to the custom domain | https://support.bolt.new/cloud/domains/purchase.md , https://support.bolt.new/cloud/domains |
+| Visual edits | A Select tool; double-click text to edit it in the preview; a small toolbar offers font size, alignment, colors, opacity, links, image alt and fit. Edits show at once and are free; they collect in a batch above the chat box, and tokens are spent only on "Save changes", which sends the batch as one prompt, optionally with a note | https://support.bolt.new/building/visual-edits.md |
+| Comments | Pins on the preview with avatar, reply count and unread dot. Anyone with access can comment; only Editors and Co-owners see "Send to Bolt". Several comments can be selected and sent as one prompt; if the agent is busy they join the queue; sent comments are marked resolved and the reply appears in chat. Sending costs tokens from the sender's own account | https://support.bolt.new/collaboration/comments.md |
+| Sharing | Projects are private by default. Share > Copy link works only for invited people; others get a "Request access" page. Bolt removed "Anyone with the link" for projects: to show the public something it must be published. Roles: Viewer (view, duplicate, comment; sees preview and code), Editor, Co-owner. Collaborators can be on Free; Free-owned projects are limited to 3 collaborators; a collaborator's prompt spends the collaborator's tokens | https://support.bolt.new/collaboration/sharing.md |
+| Pricing | Free: 1M tokens a month with a 300K a day cap, Bolt branding on sites, at most 3 collaborators. Pro from $25 a month for 10M tokens, rollover up to two months, custom domains, branding removed. Teams $30 per member a month, tokens not shared between members, free members view-only. Enterprise custom. The Pro ladder includes $50 and $100 a month (55M tokens) and a Pro 200 tier | https://bolt.new/pricing , https://support.bolt.new/account/billing.md |
+| Token mechanics | Most usage is the agent reading and syncing project files, so "larger projects use more tokens per message". Token reloads only on the top monthly Pro tier or annual plans. On cancel, remaining tokens including rollover are lost at cycle end. "Bolt subscriptions are non-refundable". Annual downgrades take effect only at the next annual renewal | https://support.bolt.new/account/tokens.md , https://support.bolt.new/account/billing.md |
+| History | Version history with preview, rename, bookmark and "Restore this version", plus restore from points in the chat. Restoring does not roll back the database | https://support.bolt.new/managing-projects/rollback-backup.md |
+
+### v0 and Figma Make
+
+| Topic | Finding | Source |
+|---|---|---|
+| v0 pricing | Free $0 with a "7 message/day limit" (includes Design Mode, deploy to Vercel, GitHub sync) and $5 of one-time credits for new users. Plus $30 per user a month with $30 of monthly credits plus $2 of daily credits on login. Business $100 per user a month with the same credits plus training opt-out by default. Enterprise custom. Credits are in dollars and per user | https://v0.app/pricing |
+| v0 Design Mode | Click an element in the live preview for a design panel (typography, colors, margin and padding, borders, radius, shadows, text). Pending edits persist until "Apply", which bundles the edits, typed instructions and an automatic screenshot of the selected element into one chat message and produces a new version. Not available on mobile viewports | https://v0.app/docs/design-mode |
+| v0 publish | The first publish uses a vercel.app domain. Previews have unique URLs per working branch and never change the production URL. "Publish Changes" promotes to production. Custom domains and DNS are handled in the Vercel dashboard, a separate surface the user must leave for | https://v0.app/docs/deployments |
+| Figma Make | AI credits are tied to seat type (3,000 a month on a Professional Full seat, 500 for lower seats); only Full seats publish; published apps are public and cannot be access-restricted; custom domains are capped by plan. From search summaries of Figma pages, not fetched individually (UNVERIFIED) | https://www.figma.com/pricing-faq/ , https://help.figma.com/hc/en-us/articles/33459875669015 |
+
+### What users call extractive
+
+All of these are individual, unverified opinions; they say nothing about how
+common a problem is.
+
+- **Lovable.** Trustpilot shows 4.2 of 5 from 2,057 reviews, 16% one-star; the visible recent negatives are about credits running out fast and being unable to predict how many a project needs (https://www.trustpilot.com/review/lovable.dev). Third-party round-ups, which are vendor blogs with their own interest, name unpredictable credit burn and paying to fix bugs the AI introduced as the top complaint (https://www.zite.com/blog/lovable-reviews).
+- **Bolt.** Trustpilot reviewers repeatedly describe the agent retrying the same failed fix and draining tokens, balances dropping with no alert or breakdown, and unanswered refund or cancellation requests; read as a search-result summary (https://www.trustpilot.com/review/bolt.new).
+- **v0.** The move to credit pricing produced a 158-reply thread and others. Themes: credits gone in hours or days, being billed for the model's own errors and loops, a disputed "median message costs $0.08" claim, and no notice or opt-in for the change; mostly mid-2025 posts (https://community.vercel.com/t/updated-v0-pricing/10612 , https://community.vercel.com/t/v0s-new-pricing-is-horrible-30-recharge-vanished-within-2-days/11943).
+
+Across all three: a manual publish step with a "you have unpublished changes"
+signal; custom domains and badge removal behind the first paid tier; and
+variable, hard-to-predict units (credits, tokens, dollars), which draw the
+loudest complaints, together with charging to repair the tool's own mistakes.
+
 ## Not verified
 
 - Lovable landing-page copy and controls (HTTP 403); Lovable top-up price; per-unit Cloud rates.
@@ -344,6 +439,20 @@ dollar meter and a default cap should remove.
 - v0 version history, guest comments and security scanning; the meaning of the $90 figure beside Plus.
 - Every third-party build-cost figure; the Vercel-over-AWS multiples.
 - Absence claims ("no" in the matrix) rest on the vendor docs read today, not on exhaustive testing.
+
+From the 2026-12-06 read (section 7), all UNVERIFIED:
+
+- How each product shows progress during a build (step lists, "thinking" indicators, file lists). The official docs fetched for Lovable and Bolt do not describe it and the products were not used, so no description is given.
+- Whether code view is hidden or shown by default in Bolt and Lovable. Docs say only that it is a tab (Lovable) and desktop-only (Bolt).
+- Whether undo or restore costs credits or tokens in Lovable or Bolt. Neither docs page says; the Lovable versioning page returned 404.
+- Whether v0 Design Mode edits use credits, how v0 chat sharing works, and v0 credit rollover and expiry (the pricing FAQ answers were not in the fetched page). The Plus price appeared as "$30$90" and could not be disambiguated.
+- Lovable Business showing the same 100 credits as Pro at $50, and the exact rollover rule: from one fetch of the pricing page, which itself held two conflicting rollover statements.
+- Bolt's full Pro ladder: $25, $50 and $100 were confirmed in the billing doc; the $200 tier is mentioned there without a price or token amount.
+- Domain prices at Bolt and Lovable: neither docs page lists them.
+- The Reddit complaints: no Reddit thread was fetched. Complaint evidence is from Trustpilot pages, the Vercel community forum and third-party review blogs, several of them competitor marketing.
+- A blog claim that Lovable's 10 free fixes began on a specific date in August 2026. The allowance is confirmed in Lovable's FAQ; the start date is not.
+- Figma Make details come from search-result summaries of Figma's pages, and Figma's own FAQ says its custom-domain limits were subject to change after 2025.
+- Replit, Base44 and other builders were not re-read on 2026-12-06; their rows above date from 2026-12-02.
 
 ## Sources
 
@@ -422,3 +531,32 @@ Secondary (costs, complaints, news)
 - https://thenextweb.com/news/spacex-cursor-acquisition-official-60-billion
 - https://thenewstack.io/x-subscription-cursor-pricing/ (HTTP 403; known through search summary only)
 - https://github.com/terragon-labs/terragon-oss (through search summary)
+
+Read 2026-12-06 (section 7)
+- https://docs.lovable.dev/introduction/getting-started
+- https://docs.lovable.dev/features/publish
+- https://docs.lovable.dev/features/custom-domain
+- https://docs.lovable.dev/features/preview-toolbar
+- https://lovable.dev/pricing
+- https://docs.lovable.dev/introduction/plans-and-credits
+- https://docs.lovable.dev/introduction/faq
+- https://docs.lovable.dev/features/collaboration
+- https://docs.lovable.dev/features/code-mode
+- https://support.bolt.new/building/intro-bolt.md
+- https://support.bolt.new/cloud/hosting/publish.md
+- https://support.bolt.new/cloud/domains/purchase.md and https://support.bolt.new/cloud/domains
+- https://support.bolt.new/building/visual-edits.md
+- https://support.bolt.new/collaboration/comments.md
+- https://support.bolt.new/collaboration/sharing.md
+- https://bolt.new/pricing and https://support.bolt.new/account/billing.md
+- https://support.bolt.new/account/tokens.md
+- https://support.bolt.new/managing-projects/rollback-backup.md
+- https://v0.app/pricing
+- https://v0.app/docs/design-mode
+- https://v0.app/docs/deployments
+- https://www.figma.com/pricing-faq/ and https://help.figma.com/hc/en-us/articles/33459875669015 (through search summaries)
+- https://www.trustpilot.com/review/lovable.dev
+- https://www.zite.com/blog/lovable-reviews (third-party)
+- https://www.trustpilot.com/review/bolt.new (through a search summary)
+- https://community.vercel.com/t/updated-v0-pricing/10612
+- https://community.vercel.com/t/v0s-new-pricing-is-horrible-30-recharge-vanished-within-2-days/11943

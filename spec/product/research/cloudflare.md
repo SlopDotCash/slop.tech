@@ -1,4 +1,12 @@
-# Cloudflare platform research for VibeCloud
+# Cloudflare platform research for slop.tech
+
+Researched 2026-12-02 as VibeCloud. The product was renamed slop.tech and
+refocused on 2026-12-06; the hosting, storage and container findings are
+unchanged by that. Domains, the Registrar API and payments on Workers were
+re-read on 2026-12-06 and are in
+[section 8](#8-domains-and-payments-on-workers-2026-12-06), which is current
+where it differs from earlier sections. Where this file says VibeCloud, read
+slop.tech.
 
 ## Decisions
 
@@ -10,7 +18,7 @@
 6. Use Cloudflare Artifacts (open beta, Workers Paid) as the Git store agents push to; build PRD, review and merge UI ourselves. Keep a GitHub mirror/export path until Artifacts is GA.
 7. Run CI as Workflows + Sandbox using `@cloudflare/ci`, triggered by Artifacts push events. Workers Builds (6 concurrent builds per account, 20-minute timeout) is too small to be the tenant CI.
 8. Postgres, Redis-protocol caches, macOS/iOS builds, GPU jobs, KVM-dependent Android emulators and long-lived processes with persistent disks go to Railway or elsewhere. Cloudflare has no first-party Postgres; PlanetScale is resold on the Cloudflare invoice.
-9. Custom domains via Cloudflare for SaaS custom hostnames (100 free, then $0.10 each per month) with a `*/*` route to the dispatch Worker.
+9. Custom domains via Cloudflare for SaaS custom hostnames (100 free, then $0.10 each per month) with a `*/*` route to the dispatch Worker. Refined 2026-12-06 (section 8): an originless fallback origin, a CNAME target such as `customers.slop.tech`, no bring-your-own apex at launch, and Workers Custom Domains for a domain bought through slop.tech.
 10. Meter per tenant ourselves (Analytics Engine events from the dispatch Worker plus GraphQL `workersInvocationsAdaptive`); Cloudflare enforces only per-invocation CPU and subrequest limits, not monthly budgets.
 
 ## How to read this document
@@ -359,3 +367,46 @@ API tokens (account-owned, one per duty; permission group names as listed at htt
 | 2026-11-19 | Artifacts billing start per pricing page; inbound TCP and gRPC public beta | https://developers.cloudflare.com/artifacts/platform/pricing/ |
 | 2026-11-24 | Email Sending on Workers Free for verified addresses | https://developers.cloudflare.com/changelog/product/email-service/ |
 | 2026-12-01 | Workers and Containers logs move to Cloudflare Observability pricing | https://developers.cloudflare.com/observability/pricing/ |
+
+## 8. Domains and payments on Workers (2026-12-06)
+
+Read 2026-12-06 from the URL on each row. The registrar comparison, the Stripe
+plan design and their decisions are in
+[identity-billing-security](./identity-billing-security.md#7-domains-and-stripe-plans-for-sloptech-2026-12-06);
+the model gateway a Worker calls is in [model-gateway](./model-gateway.md).
+
+Decisions:
+
+1. Ship "Connect a domain you own" first, on Cloudflare for SaaS custom hostnames: one SaaS zone, an originless fallback origin (`AAAA 100::`), a `*/*` Workers route to a single router Worker that maps the Host header to the tenant app, and a CNAME target such as `customers.slop.tech`.
+2. Keep each hostname's status in a Durable Object and show the user one plain instruction ("add this one record") with a live waiting or connected state driven by `result.status` and `result.ssl.status`.
+3. Do not promise a bring-your-own apex (`example.com` without `www`) at launch: apex proxying is an Enterprise add-on. The user connects `www.example.com` and redirects the apex, or buys the domain through slop.tech, where the apex works because slop.tech controls the DNS.
+4. Do not build domain selling on the Cloudflare Registrar API yet (reasons in the table). If Cloudflare's registrar-as-a-service has launched it becomes the obvious choice, because DNS and Workers Custom Domains, apex included, sit in the same account.
+
+| Topic | Finding | Source |
+|---|---|---|
+| Custom hostnames: price | 100 hostnames included on Free, Pro and Business; $0.10 per additional hostname a month; at most 50,000 (Enterprise unlimited). Wildcard custom hostnames, apex proxying and BYOIP, custom certificates and custom metadata are Enterprise only or paid add-ons | https://developers.cloudflare.com/cloudflare-for-platforms/cloudflare-for-saas/plans/index.md |
+| Custom hostnames: setup | One SaaS zone with a fallback origin and a proxied CNAME target (for example `customers.<your-domain>`). Per tenant, call the Create Custom Hostname API; the customer adds a CNAME to the target; Cloudflare issues and renews the certificate (HTTP validation is automatic once the CNAME exists; TXT and delegated DCV allow pre-validation). A hostname is ready when `result.status` and `result.ssl.status` are both `active` | https://developers.cloudflare.com/cloudflare-for-platforms/cloudflare-for-saas/start/getting-started/index.md |
+| Apex domains | An apex pointing by A record is not supported without apex proxying, so a bring-your-own apex needs a subdomain such as `www` | https://developers.cloudflare.com/cloudflare-for-platforms/cloudflare-for-saas/start/advanced-settings/apex-proxying/index.md |
+| A Worker as origin | Set the fallback origin to an originless record (`AAAA 100::`) and add a Workers route `*/*` on the SaaS zone; the Worker routes per tenant by Host header. The Worker route overrides a per-hostname `custom_origin_server` | https://developers.cloudflare.com/cloudflare-for-platforms/cloudflare-for-saas/start/advanced-settings/worker-as-origin/index.md |
+| Workers Custom Domains | Attach a hostname in a zone you own directly to a Worker; the DNS record and certificate are created for you; attachable through the Workers domains API. `www` and apex are separate hostnames; no wildcards. This is the path for a domain bought through Cloudflare Registrar into the platform's own account, where the apex works | https://developers.cloudflare.com/workers/configuration/routing/custom-domains/index.md |
+| Registrar API: status | Programmatic registration, in beta, announced 2026-04-15: search, real-time check (availability and price) and register. Registration usually completes in seconds; otherwise a 202 with a workflow URL to poll | https://blog.cloudflare.com/registrar-api-beta |
+| Registrar API: endpoints | Base `https://api.cloudflare.com/client/v4`. `GET /accounts/{id}/registrar/domain-search` (cached, not authoritative); `POST /accounts/{id}/registrar/domain-check` (real-time price and availability, up to 20 domains a call); `POST /accounts/{id}/registrar/registrations` (optional `Prefer: respond-async`); `GET .../registrations/{domain}/registration-status`; `GET .../registrations/{domain}`. Needs an API token with Registrar write permission and a billing profile with a default payment method | https://developers.cloudflare.com/registrar/registrar-api/index.md |
+| Registrar API: limits | A subset of TLDs (examples `.com`, `.dev`, `.app`; `.uk` returns `extension_not_supported_via_api`). Renewals, transfers and contact updates are "not yet available through the API". `auto_renew` defaults to false. Charges go to the account's default payment method and are non-refundable. `domain_name` acts as an idempotency key. A registrant contact can be passed per request (`contacts.registrant`) or defaults to the account's | https://developers.cloudflare.com/registrar/registrar-api/index.md , https://developers.cloudflare.com/api/resources/registrar/subresources/registrations/methods/create/index.md |
+| Registrar API: premium names and cap | The register endpoint does not support premium domains: do not call it when `domain-check` returns `tier: premium`. One account is capped at 500 domains across dashboard and API (a search summary of the same docs said 100: UNVERIFIED which is right) | https://developers.cloudflare.com/api/resources/registrar/subresources/registrations/methods/create/index.md |
+| Registrar API: not a reseller product | A "registrar-as-a-service" offering for website builders and hosting providers was "in development", aimed at "later this year" (2026). No launch announcement was found. Pricing is at registry cost with no markup | https://blog.cloudflare.com/registrar-api-beta , https://domainnamewire.com/2026/04/15/cloudflare-launches-domain-registration-api/ |
+| Registrar: nameservers | Every Cloudflare Registrar domain must use Cloudflare nameservers and cannot move to another DNS provider while it stays there. IDNs are not supported. An unverified registrant email causes an ICANN hold with parking nameservers | https://developers.cloudflare.com/registrar/get-started/register-domain/index.md |
+| Outbound IP | Dedicated egress IPs are documented only for Zero Trust Gateway (Enterprise) and Aegis (requests to your own origin). No static outbound IP was found for a Worker's `fetch()` to a third-party API, which rules out IP-allowlisted APIs without a separate fixed-IP proxy | https://developers.cloudflare.com/cloudflare-one/traffic-controls/egress-policies/dedicated-egress-ips/ |
+| Stripe from a Worker | `stripe-node` with `Stripe.createFetchHttpClient()`; webhooks verified with `constructEventAsync` and `Stripe.createSubtleCryptoProvider()` over `request.text()`. The announcement dates from 2021-11-19 (page modified 2026-07-15) | https://blog.cloudflare.com/announcing-stripe-support-in-workers |
+| The model gateway from a Worker | Plain HTTPS, a Bearer key and SSE, so `fetch()` fits; nothing Workers-specific is documented by the provider (UNVERIFIED, inferred) | https://www.surplusintelligence.ai/llms-full.txt |
+
+UNVERIFIED as of 2026-12-06:
+
+- Whether Cloudflare's registrar-as-a-service has launched since the April 2026 post; no announcement was found, which is not proof it has not shipped.
+- Whether Cloudflare's Registrar terms allow a platform to register domains in its own account for paying end customers; the Domain Registration Agreement was not read.
+- The per-account domain cap: 500 on the API reference page fetched, 100 in a search summary of the same docs.
+- Whether a domain registered through the Registrar API is created as a DNS zone in the same account automatically. Assumed, not stated.
+- A search summary's claim that later updates added transfers to the Registrar API; the docs page fetched says they are not available. Treat as not available.
+- Whether Workers has any newer static-egress option. None was found documented, and no explicit statement that none exists.
+- Whether a customer whose DNS provider supports CNAME flattening or ALIAS at the apex can bring an apex to Cloudflare for SaaS without Enterprise apex proxying. The Cloudflare page does not say.
+- Whether `nodejs_compat` is needed for the current `stripe-node` on Workers; verify against the installed SDK.
+- Workers for Platforms dispatch namespaces were not re-researched on 2026-12-06. Section 2.1 routes custom hostnames to the dispatch Worker; the 2026-12-06 read assumed a single router Worker in front of tenant apps, which the dispatch Worker is.

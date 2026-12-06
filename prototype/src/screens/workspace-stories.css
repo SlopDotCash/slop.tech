@@ -1,0 +1,66 @@
+/* The Stories tab: stories, steps, links, and the rules shown in Advanced mode. */
+.st-wrap { container: stories / inline-size; flex: 1 0 auto; width: 100%; min-width: 0; }
+.st { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.5rem; align-items: start; max-width: 44rem; margin-inline: auto; padding: 1.25rem 1rem 5rem; }
+.st > .empty { padding-block: 5rem; }
+.st-list { display: flex; flex-direction: column; gap: 0.75rem; min-width: 0; }
+
+.st-card { display: flex; flex-direction: column; gap: 0.75rem; padding: 1rem 1.25rem; scroll-margin: 1rem; }
+.st-card > header p { text-wrap: pretty; }
+.st-card.pending { border-style: dashed; }
+.st-tools { flex: none; margin: -0.25rem -0.5rem 0 0; }
+
+.st-steps { display: flex; flex-direction: column; margin-inline: -0.5rem; }
+.st-step { display: flex; align-items: baseline; gap: 0.625rem; width: 100%; padding: 0.375rem 0.5rem; border-radius: calc(var(--radius) - 2px); }
+button.st-step { cursor: pointer; transition: background var(--fast); }
+button.st-step:hover { background: var(--muted); }
+.st-n { flex: none; width: 1.125rem; text-align: right; font-size: 0.8125rem; color: var(--muted-foreground); }
+.st-where { flex: none; display: inline-flex; align-items: center; gap: 0.25rem; align-self: center; max-width: 45%; font-size: 0.8125rem; white-space: nowrap; }
+.st-where > svg { opacity: 0.55; }
+button.st-step:hover .st-where, button.st-step:focus-visible .st-where { color: var(--foreground); }
+button.st-step:hover .st-where > svg, button.st-step:focus-visible .st-where > svg { opacity: 1; }
+
+.st-flag { display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem; padding: 0.5rem 0.75rem; border-radius: calc(var(--radius) - 2px); background: var(--muted); font-size: 0.8125rem; }
+
+.st-rules { display: flex; flex-direction: column; gap: 0.25rem; padding-top: 0.75rem; border-top: 1px solid var(--border); }
+.st-rules h3 { font-weight: 400; }
+.st-rules .disclosure > summary { display: flex; align-items: baseline; color: var(--foreground); }
+.st-rules .disclosure > summary::before { align-self: center; color: var(--muted-foreground); }
+.st-rules .disclosure-body { padding: 0.25rem 0 0.5rem 0.875rem; }
+.st-mark { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 0.875rem; align-self: center; }
+
+.st-editor { border-color: var(--input); box-shadow: var(--shadow); gap: 1rem; }
+.st-title { font-size: 1rem; font-weight: 600; }
+.st-sentence { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.75rem; }
+.st-steps.editing { margin-inline: 0; gap: 0.375rem; }
+.st-edit-step { display: flex; align-items: center; gap: 0.5rem; }
+.st-edit-step > .input { flex: 1 1 0; }
+.st-edit-tools { flex: none; }
+.st-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem; padding-top: 1rem; border-top: 1px solid var(--border); }
+.st-foot-end { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.5rem; margin-left: auto; }
+
+.st-new { display: flex; align-items: center; justify-content: center; gap: 0.375rem; padding: 0.75rem; border: 1px dashed var(--input); border-radius: var(--radius); color: var(--muted-foreground); font-weight: 500; cursor: pointer; transition: color var(--fast), border-color var(--fast), background var(--fast); }
+.st-new:hover { color: var(--foreground); border-color: var(--foreground); background: var(--card); }
+
+/* beside the list: the screen of the step last pointed at, with its elements outlined */
+.st-peek { display: none; }
+.st-peek-shot { display: block; width: 100%; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; cursor: pointer; transition: border-color var(--fast); }
+.st-peek-shot:hover { border-color: var(--input); }
+.st-peek-shot > .thumb { aspect-ratio: auto; border-radius: 0; max-height: calc(100vh - 12rem); }
+.st-peek-shot > .thumb > .proto { position: static; transform: none; zoom: var(--k, 0.35); }
+.st-peek [data-lit] { outline: 8px solid var(--brand); outline-offset: 6px; border-radius: 10px; box-shadow: 0 0 0 14px color-mix(in oklch, var(--brand) 22%, transparent); }
+
+@container stories (min-width: 36rem) {
+  .st-sentence { grid-template-columns: minmax(0, 0.7fr) minmax(0, 1.15fr) minmax(0, 1.15fr); }
+}
+@container stories (min-width: 54rem) {
+  .st { padding: 1.5rem 1.5rem 5rem; }
+  .st.has-peek { grid-template-columns: minmax(0, 1.6fr) minmax(18rem, 1fr); max-width: 76rem; }
+  .st-peek { display: flex; flex-direction: column; gap: 0.5rem; position: sticky; top: 1.5rem; min-width: 0; }
+  .st.has-peek button.st-step[aria-current="true"] { background: var(--accent); }
+  .st.has-peek button.st-step[aria-current="true"] .st-where { color: var(--foreground); }
+}
+@container stories (max-width: 26rem) {
+  .st-foot-end { width: 100%; }
+  .st-foot-end > .btn { flex: 1 1 auto; }
+  .st-tools .btn:not(.icon) > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}

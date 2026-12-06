@@ -14,13 +14,14 @@ mkdirSync(out, { recursive: true });
 const screens = readdirSync(join(src, "screens"))
   .filter((name) => name.endsWith(".js") && (!only || only.includes(name.slice(0, -3))))
   .sort();
+const css = readdirSync(join(src, "screens")).filter((name) => name.endsWith(".css") && (!only || only.includes(name.slice(0, -4)))).sort();
 const script = [read("core.js"), read("data.js"), ...screens.map((name) => read(join("screens", name))), read("demo.js"), read("boot.js")]
   .join("\n")
   .replaceAll("</script", "<\\/script");
 
 const head = `${read("head.html").trim()}
 <style>
-${read("styles.css").trim()}
+${[read("styles.css"), ...css.map((name) => read(join("screens", name)))].map((text) => text.trim()).join("\n")}
 </style>`;
 const body = `<div id="app"></div>
 <script>

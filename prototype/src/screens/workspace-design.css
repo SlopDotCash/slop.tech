@@ -1,0 +1,78 @@
+/* The Design tab: a bar (the screen's name, the mode switch), the screen on a stage, and the strip of screens. */
+.canvas { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--muted); }
+.canvas > .empty { margin: auto; max-width: 24rem; }
+.canvas-bar { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 0.375rem 0.75rem; min-height: 2.75rem; padding: 0.375rem 1rem 0.375rem 0.625rem; background: var(--card); border-bottom: 1px solid var(--border); }
+.canvas-bar > .menu-wrap { flex: 0 1 auto; min-width: 3rem; }
+.canvas-name { max-width: 100%; font-weight: 600; }
+strong.canvas-name { padding-left: 0.375rem; }
+.canvas-hint { flex: 1 1 12rem; min-width: 0; text-align: center; text-wrap: balance; }
+.canvas-mode { margin-left: auto; display: inline-flex; min-width: 0; }
+.canvas-stage { flex: 1 1 0; min-height: 14rem; overflow: auto; padding: 1.5rem; }
+.canvas-frame { max-width: 64rem; margin-inline: auto; border-radius: calc(var(--radius) + 4px); box-shadow: 0 0 0 1px var(--border), var(--shadow); background: var(--card); }
+.canvas-frame > .proto { min-height: 34rem; border-radius: inherit; }
+.only-phone { display: none; }
+
+/* the first screens are on their way: the layout in placeholder shapes */
+.canvas-wait { min-height: 34rem; display: flex; flex-direction: column; animation: pulse 1.4s ease-in-out infinite; }
+.canvas-wait .placeholder { width: 60%; margin: 0; }
+.canvas-wait .placeholder.tall { height: 2rem; width: 90%; }
+.canvas-wait .placeholder.short { width: 55%; }
+.canvas-wait .placeholder.pill { height: 2.75rem; width: 9rem; border-radius: 2rem; margin-top: 0.5rem; }
+.wait-bar { padding: 1.25rem 2rem; border-bottom: 1px solid var(--border); }
+.wait-bar > .placeholder { width: 8rem; height: 1rem; }
+.wait-hero { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr)); gap: 2rem; align-items: center; padding: 3rem 2rem; }
+.wait-photo { min-height: 14rem; border-radius: 1rem; background: var(--muted); }
+@media (prefers-reduced-motion: reduce) { .canvas-wait { animation: none; } }
+
+/* the strip of screens */
+.strip { flex: none; display: flex; gap: 0.75rem; padding: 0.625rem 1rem; overflow-x: auto; background: var(--card); border-top: 1px solid var(--border); }
+.strip-item { flex: none; width: 7.5rem; display: flex; flex-direction: column; gap: 0.25rem; cursor: pointer; border-radius: calc(var(--radius) - 2px); }
+.strip-item > .thumb { box-shadow: 0 0 0 1px var(--border); transition: box-shadow var(--fast); }
+.strip-item:hover > .thumb { box-shadow: 0 0 0 1px var(--input); }
+.strip-item[aria-current="true"] > .thumb { box-shadow: 0 0 0 2px var(--foreground); }
+.strip-item.lit > .thumb { box-shadow: 0 0 0 2px var(--brand); }
+.strip-name { display: flex; align-items: center; gap: 0.375rem; min-width: 0; font-size: 0.75rem; color: var(--muted-foreground); }
+.strip-item[aria-current="true"] > .strip-name { color: var(--foreground); font-weight: 500; }
+.strip-dot { background: var(--brand); }
+
+/* the popover beside the selected element */
+.el-pick { display: flex; flex-direction: column; gap: 0.25rem; width: min(17rem, calc(100vw - 2.125rem)); }
+.pick-head { display: flex; align-items: baseline; gap: 0.375rem; padding: 0.25rem 0.625rem 0; font-size: 0.75rem; min-width: 0; }
+.pick-head > strong { font-weight: 500; }
+.pick-menu { display: flex; flex-direction: column; }
+.pick-menu [role="menuitem"] { align-items: flex-start; cursor: pointer; }
+.pick-menu [role="menuitem"] > svg { margin-top: 0.125rem; }
+.pick-story { display: flex; align-items: flex-start; gap: 0.5rem; margin-top: 0.25rem; padding: 0.5rem 0.625rem 0.25rem; border-top: 1px solid var(--border); font-size: 0.8125rem; }
+.pick-story > svg { margin-top: 0.1875rem; color: var(--muted-foreground); }
+.pick-story:only-child { margin: 0; border: 0; padding-block: 0.25rem; }
+.pick-notes { display: flex; flex-direction: column; gap: 0.25rem; padding: 0.25rem 0.25rem 0; }
+.pick-notes > li { display: flex; align-items: flex-start; gap: 0.5rem; padding: 0.375rem 0.375rem 0.375rem 0.5rem; border-radius: calc(var(--radius) - 2px); background: var(--accent); font-size: 0.8125rem; line-height: 1.35; }
+.pick-notes > li > svg { margin-top: 0.125rem; }
+.pick-form { display: flex; flex-direction: column; gap: 0.5rem; padding: 0.25rem; }
+.pick-edit { padding: 0.125rem 0 0.125rem 0.5rem; }
+
+/* The designed app while it is worked on. The marks keep to the design's own palette, so they read on every theme of it. */
+.proto [data-el]:focus-visible, .proto [data-to]:focus-visible { outline: 2px solid var(--a-pick); outline-offset: 2px; }
+.canvas[data-mode="comment"] .proto [data-el] { cursor: pointer; }
+.canvas[data-mode="comment"] .proto input { pointer-events: none; }
+.canvas[data-mode="comment"] .proto [data-el]:hover:not(:has([data-el]:hover)) { outline: 2px solid color-mix(in oklch, var(--a-pick) 55%, transparent); outline-offset: 2px; }
+.proto .x-hl { outline: 2px solid var(--a-pick); outline-offset: 2px; box-shadow: 0 0 0 6px color-mix(in oklch, var(--a-pick) 22%, transparent); }
+.proto .x-sel, .canvas[data-mode="comment"] .proto .x-sel:hover { outline: 2px solid var(--a-pick); outline-offset: 2px; }
+.proto .x-note { position: relative; }
+.proto .x-note::after {
+  content: var(--x-count); position: absolute; top: -0.625rem; right: -0.5rem; min-width: 1.375rem; height: 1.375rem; padding: 0 0.3125rem;
+  border-radius: 1rem 1rem 1rem 0.1875rem; background: var(--a-pick); color: var(--a-on-pick); box-shadow: 0 0 0 2px var(--a-bg);
+  font: 600 0.6875rem/1.375rem var(--sans); letter-spacing: 0; text-align: center; opacity: 1;
+}
+.proto [data-editing], .canvas[data-mode="comment"] .proto [data-editing]:hover { outline: 2px solid var(--a-pick); outline-offset: 4px; cursor: text; caret-color: var(--a-pick); min-width: 1ch; }
+.proto [data-editing]:empty::before { content: "\200b"; }
+
+@media (max-width: 767px) {
+  .canvas-bar { padding-inline: 0.25rem 0.5rem; }
+  .canvas-hint { order: 3; flex-basis: 100%; padding-bottom: 0.125rem; }
+  .canvas-stage { padding: 0.75rem; }
+  .canvas-frame > .proto, .canvas-wait { min-height: 26rem; }
+  .strip { gap: 0.5rem; padding: 0.5rem; }
+  .strip-item { width: 5.5rem; }
+  .only-phone { display: inline-flex; }
+}
