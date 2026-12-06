@@ -3,7 +3,8 @@
 One cache entry's life: something a container, a check or the builder's own
 machine produced once (installed packages, a build output, a proof result)
 and that every later run restores instead of producing again. Times are
-whole days and sizes whole gigabytes.
+whole days. An entry counts by the bytes it stores; the model counts them in
+whole gigabytes, its unit.
 Why: [PRD, Cache](../product/prd.md#cache).
 
 ## Story: Never install twice
@@ -12,29 +13,34 @@ Why: [PRD, Cache](../product/prd.md#cache).
 > restored in every container, every check and on my own machine, so that
 > nothing is installed or built twice.
 
-### An entry is absent, cached, expired or evicted
+### An entry is absent, cached, expired, evicted or purged
 
-`hits` counts restores by the project that owns the entry, `relied` those of
-them by a check on a merged change, and `lent` restores by another project.
-`others` is the gigabytes the organization's other entries hold. Five actors
-reach it: `Run`, a run of the owning project; `TrustedRun`, that project's
-check on a merged change, the run of the
+`hits` counts restores by the project that owns the entry (its runs and its
+builders' own machines), `relied` those of them by a check on a merged
+change, and `lent` restores by another project. `others` is the gigabytes
+the organization's other entries hold. `isPublic` says the content is a
+public package or toolchain that anyone may download, and `deleted` that the
+project owning the entry is deleted. Six actors reach it: `Run`, a run of
+the owning project; `TrustedRun`, that project's check on a merged change,
+the run of the
 [checks](../checks/index.md#a-run-takes-a-push-or-a-merge-through-ten-stages-in-order-and-is-running-passed-failed-or-cancelled)
-on main that every merge starts; `Outsider`, a run of any other project, in this
-organization or another; `Platform`, VibeCloud itself; and the `Sweeper`.
+on main that every merge starts; `LocalMachine`, the builder's own computer,
+signed in to the project from a terminal; `Outsider`, a run of any other
+project, in this organization or another; `Platform`, VibeCloud itself; and
+the `Sweeper`.
 
 ```quint
-type Phase = Absent | Cached | Expired | Evicted
+type Phase = Absent | Cached | Expired | Evicted | Purged
 type Kind = BuildOutput | InstalledPackages | PackageStore | ProofResults | Browsers | Toolchains
-type Actor = Run | TrustedRun | Outsider | Platform | Sweeper
+type Actor = Run | TrustedRun | LocalMachine | Outsider | Platform | Sweeper
 type Entry = {
-  phase: Phase, kind: Kind, writer: Actor, recorded: int, digest: int, gb: int,
-  unused: int, writes: int, hits: int, relied: int, lent: int, others: int
+  phase: Phase, kind: Kind, writer: Actor, isPublic: bool, recorded: int, digest: int, gb: int,
+  unused: int, writes: int, hits: int, relied: int, lent: int, others: int, deleted: bool
 }
 
 pure val initial: Entry = {
-  phase: Absent, kind: BuildOutput, writer: Run, recorded: 0, digest: 0, gb: 0,
-  unused: 0, writes: 0, hits: 0, relied: 0, lent: 0, others: 0
+  phase: Absent, kind: BuildOutput, writer: Run, isPublic: false, recorded: 0, digest: 0, gb: 0,
+  unused: 0, writes: 0, hits: 0, relied: 0, lent: 0, others: 0, deleted: false
 }
 ```
 
@@ -86,21 +92,59 @@ pure def sometimesRestoredNotRebuilt(e: Entry): bool = e.writes == 1 and e.hits 
 > project's own runs, so that no other project's run sees its outputs or
 > plants results among them.
 
-### VibeCloud itself writes only public packages and toolchains, and the project's own runs write every kind
+### VibeCloud fetches every public package and toolchain, the project's runs write every kind of their own content, and the builder's own machine only build outputs and installed packages
 
-The package store holds public packages. Any run of the project caches
-what it produced, proof results too (the Quint and Dafny results of a
+A public package or toolchain that a run or the builder's own machine needs
+is always fetched by VibeCloud into the shared store, never by the run, so
+it is shared, free and counted against no quota; VibeCloud writes nothing
+else. A run of the project writes a package store or toolchain entry only
+for content that is not public, such as a private package, and caches every
+other kind it produced, proof results too (the Quint and Dafny results of a
 check's Model and Proofs stages), so a push whose inputs have not changed
 does not prove again; but a proof result is trusted only when a trusted run,
-a check on a merged change, wrote it. Another project's run and the sweeper
-write nothing.
+a check on a merged change, wrote it. The builder's own machine writes only
+build outputs and installed packages: never proof results, the package
+store or toolchains. Another project's run and the sweeper write nothing.
 
 ```quint
 pure def shareable(kind: Kind): bool = kind == PackageStore or kind == Toolchains
-pure def mayWrite(kind: Kind, who: Actor): bool =
-  if (who == Platform) shareable(kind) else who == Run or who == TrustedRun
+pure def localKind(kind: Kind): bool = kind == BuildOutput or kind == InstalledPackages
+pure def mayWrite(kind: Kind, isPublic: bool, who: Actor): bool =
+  if (isPublic) shareable(kind) and who == Platform
+  else if (who == LocalMachine) localKind(kind)
+  else who == Run or who == TrustedRun
 pure def trusted(kind: Kind, writer: Actor): bool = kind != ProofResults or writer == TrustedRun
-pure def alwaysWriterIsAllowed(e: Entry): bool = e.phase == Cached implies mayWrite(e.kind, e.writer)
+pure def alwaysWriterIsAllowed(e: Entry): bool = e.phase == Cached implies mayWrite(e.kind, e.isPublic, e.writer)
+```
+
+### A public package or toolchain that is cached was fetched by VibeCloud
+
+```quint
+pure def alwaysPublicIsFetchedByVibeCloud(e: Entry): bool =
+  (e.phase == Cached and e.isPublic) implies e.writer == Platform
+```
+
+### The builder's own machine never writes a proof result
+
+So no check, on a push or on a merged change, ever restores a proof result
+that a person's computer produced.
+
+```quint
+pure def alwaysNoProofFromTheBuildersMachine(e: Entry): bool =
+  not(e.kind == ProofResults and e.writer == LocalMachine)
+```
+
+### The builder's own machine restores and writes the project's cache only while a person who may build there is signed in on it
+
+The machine holds the credential that signing in from a terminal paired
+with the person
+([Handoff](../handoff/index.md#sign-in-from-a-terminal-shows-a-device-code-and-only-the-person-confirms-it)).
+`paired` says that it still does and that the person may still build in the
+project; once they may not, or forget the computer, it restores and writes
+nothing.
+
+```quint
+pure def signedIn(who: Actor, paired: bool): bool = who != LocalMachine or paired
 ```
 
 ### A writer stores an entry that is not cached, when its content matches its hash and it fits in the quota
@@ -110,14 +154,15 @@ quota and is billed to no organization; everything else is its project's alone a
 organization's quota, and storing it evicts just enough of that
 organization's other entries to make room. An entry larger than the whole
 quota is refused. A new write starts the entry's restore counts and its
-unused days again.
+unused days again. Nothing is written for a deleted or purged project.
 
 ```quint
-pure def canStore(e: Entry, kind: Kind, recorded: int, digest: int, gb: int, by: Actor): bool =
-  e.phase != Cached and intact(recorded, digest) and mayWrite(kind, by) and
+pure def canStore(e: Entry, kind: Kind, recorded: int, digest: int, gb: int, isPublic: bool, by: Actor, paired: bool): bool =
+  e.phase != Cached and e.phase != Purged and not(e.deleted) and intact(recorded, digest) and
+  mayWrite(kind, isPublic, by) and signedIn(by, paired) and
   0 < gb and (by == Platform or gb <= quotaGb)
-pure def store(e: Entry, kind: Kind, recorded: int, digest: int, gb: int, by: Actor): Entry = {
-  phase: Cached, kind: kind, writer: by,
+pure def store(e: Entry, kind: Kind, recorded: int, digest: int, gb: int, isPublic: bool, by: Actor, paired: bool): Entry = {
+  ...e, phase: Cached, kind: kind, writer: by, isPublic: isPublic,
   recorded: recorded, digest: digest, gb: gb, unused: 0, writes: e.writes + 1, hits: 0, relied: 0, lent: 0,
   others: if (by == Platform) e.others else e.others - evicted(e.others, gb)
 }
@@ -125,18 +170,23 @@ pure def store(e: Entry, kind: Kind, recorded: int, digest: int, gb: int, by: Ac
 
 ### The project restores its own entries, a check on a merged change only trusted ones, and any other project only shared ones
 
-An ordinary run cannot plant a pass that a merged change is then judged by:
-whatever proof result such a check relied on, a trusted run wrote. A check
-on a merged change that finds no trusted result for its inputs runs its
-Model and Proofs stages again
+The project's own runs and the builder's own machine, while a person who
+may build is signed in on it, restore every entry of the project and every
+shared one. An ordinary run cannot plant a pass that a merged change is then
+judged by: whatever proof result such a check relied on, a trusted run
+wrote. A check on a merged change that finds no trusted result for its
+inputs runs its Model and Proofs stages again
 ([Checks](../checks/index.md#a-run-on-main-reuses-its-model-and-proof-results-only-when-a-trusted-run-wrote-them)).
+Nothing restores an entry of a deleted project.
 
 ```quint
-pure def mayRead(e: Entry, who: Actor): bool =
-  who == Run or who == TrustedRun or (who == Outsider and shared(e))
-pure def canHit(e: Entry, by: Actor): bool =
-  e.phase == Cached and mayRead(e, by) and (by == TrustedRun implies trusted(e.kind, e.writer))
-pure def hit(e: Entry, by: Actor): Entry =
+pure def mayRead(e: Entry, who: Actor, paired: bool): bool =
+  signedIn(who, paired) and
+    (who == Run or who == TrustedRun or who == LocalMachine or (who == Outsider and shared(e)))
+pure def canHit(e: Entry, by: Actor, paired: bool): bool =
+  e.phase == Cached and not(e.deleted) and mayRead(e, by, paired) and
+  (by == TrustedRun implies trusted(e.kind, e.writer))
+pure def hit(e: Entry, by: Actor, paired: bool): Entry =
   if (by == Outsider) { ...e, unused: 0, lent: e.lent + 1 }
   else { ...e, unused: 0, hits: e.hits + 1, relied: if (by == TrustedRun) e.relied + 1 else e.relied }
 pure def alwaysReliedOnIsTrusted(e: Entry): bool = e.relied > 0 implies trusted(e.kind, e.writer)
@@ -146,7 +196,7 @@ pure def alwaysReliedOnIsTrusted(e: Entry): bool = e.relied > 0 implies trusted(
 
 ```quint
 pure def shared(e: Entry): bool = e.writer == Platform
-pure def alwaysSharedIsPublic(e: Entry): bool = shared(e) implies shareable(e.kind)
+pure def alwaysSharedIsPublic(e: Entry): bool = shared(e) implies (shareable(e.kind) and e.isPublic)
 ```
 
 ### An entry another project restored is shared
@@ -174,6 +224,20 @@ pure def sometimesOwnProofReused(e: Entry): bool = e.kind == ProofResults and e.
 pure def sometimesToolchainLent(e: Entry): bool = e.kind == Toolchains and e.lent >= 1
 ```
 
+### A project's run caches a toolchain that is not public, for that project alone
+
+```quint
+pure def sometimesPrivateToolchainCached(e: Entry): bool =
+  e.phase == Cached and e.kind == Toolchains and not(e.isPublic) and e.writer == Run
+```
+
+### The builder's own machine caches a build output that the project restores
+
+```quint
+pure def sometimesBuiltOnTheBuildersMachine(e: Entry): bool =
+  e.phase == Cached and e.kind == BuildOutput and e.writer == LocalMachine and e.hits >= 1
+```
+
 ## Story: Forget what nobody uses
 
 > As the person paying, I want cache entries nobody restores to expire on a
@@ -194,35 +258,37 @@ pure def limitOf(kind: Kind): int =
 
 ```quint
 pure def atMost(a: int, b: int): int = if (a < b) a else b
-pure def canElapse(e: Entry, days: int): bool = days > 0 and e.phase == Cached
+pure def canElapse(e: Entry, days: int): bool = days > 0 and e.phase == Cached and not(e.deleted)
 pure def elapse(e: Entry, days: int): Entry = { ...e, unused: atMost(e.unused + days, limitOf(e.kind)) }
 pure def alwaysUnusedWithinLimit(e: Entry): bool = 0 <= e.unused and e.unused <= limitOf(e.kind)
 ```
 
-### Only the sweeper expires an entry, and only one unused to its limit
+### Only the sweeper expires an entry, and only one unused to its limit whose project is not deleted
 
 ```quint
 pure def canExpire(e: Entry, by: Actor): bool =
-  by == Sweeper and e.phase == Cached and e.unused >= limitOf(e.kind)
+  by == Sweeper and e.phase == Cached and not(e.deleted) and e.unused >= limitOf(e.kind)
 pure def expire(e: Entry, by: Actor): Entry = { ...e, phase: Expired }
 ```
 
-### An entry unused to its limit is expired, unless it is restored or evicted first
+### An entry unused to its limit is expired, unless it is restored or evicted or its project deleted first
 
 The sweeper does not leave it: it does not stay cached and unused for ever.
 
 ```quint
 pure def leadsToForgotten(e: Entry, later: Entry): bool =
-  (e.phase == Cached and e.unused >= limitOf(e.kind)) implies
-    (later.phase != Cached or later.unused < limitOf(later.kind))
+  (e.phase == Cached and not(e.deleted) and e.unused >= limitOf(e.kind)) implies
+    (later.phase != Cached or later.unused < limitOf(later.kind) or later.deleted)
 pure val fair_expire = "weak"
 ```
 
 ### An organization holds at most 20 GB: making room for an entry evicts just enough
 
-Only the organization's own entries count, and a cached one takes at least
-a gigabyte. Making room evicts nothing while the incoming entry fits, and otherwise
-exactly what brings the organization back to its quota.
+Only the organization's own entries of projects that are not deleted
+count, each by the bytes it stores, and the quota compares their sum with
+20 GB; the model counts that sum in whole gigabytes, and a cached entry in
+it is never empty. Making room evicts nothing while the incoming entry fits,
+and otherwise exactly what brings the organization back to its quota.
 
 ```quint
 pure val quotaGb = 20
@@ -236,21 +302,34 @@ pure def lawEvictionKeepsTheQuota(used: int, incoming: int): bool =
   (0 <= used and used <= quotaGb and 0 <= incoming and incoming <= quotaGb) implies
     (0 <= gone and gone <= used and
       (if (used + incoming <= quotaGb) gone == 0 else used + incoming - gone == quotaGb))
-pure def mine(e: Entry): int = if (e.phase == Cached and not(shared(e))) e.gb else 0
+pure def mine(e: Entry): int = if (e.phase == Cached and not(shared(e)) and not(e.deleted)) e.gb else 0
 pure def held(e: Entry): int = e.others + mine(e)
 pure def alwaysWithinQuota(e: Entry): bool =
   0 <= e.others and (e.phase == Cached implies e.gb > 0) and held(e) <= quotaGb
 ```
 
+### An entry of the project is never larger than the whole quota
+
+Discovered by the proof: without it, restoring a deleted project could count
+back an entry too large for any room to be made for it.
+
+```quint
+pure def alwaysOwnEntryFitsTheQuota(e: Entry): bool =
+  (e.phase == Cached and not(shared(e))) implies e.gb <= quotaGb
+```
+
 ### The organization is billed for the gigabytes its quota counts, and a shared entry for nothing
 
-Once an hour each project's Cache meter reads the gigabytes of its own
-entries that count against its organization's quota, and accrues 1/720 of
-the GB-month price for each of them, in thousandths of a cent, as
-[prices](../billing/prices.md) says; its day lines close like any meter's.
-An entry VibeCloud fetched and shares counts against no quota and is billed
-to no organization, so the organization's readings together are never more
-than its 20 GB.
+Once an hour each project's Cache meter reads the bytes its own entries
+that count against its organization's quota hold, and accrues those
+gigabytes, counted to the byte, × 1/720 of the GB-month price, in
+thousandths of a cent; the part of a reading below a thousandth of a cent
+carries to the meter's next reading and is never charged when the meter
+ends, as [prices](../billing/prices.md) says for every GB-month meter. Its
+day lines close like any meter's. An entry VibeCloud fetched and shares, and
+an entry of a deleted project, count against no quota and are billed to no
+organization, so the organization's readings together are never more than
+its 20 GB.
 
 ```quint
 pure def billedGb(e: Entry): int = held(e)
@@ -264,12 +343,13 @@ pure def alwaysBilledAsCounted(e: Entry): bool =
 The least recently used goes first, so this end can come before the limit:
 an entry restored yesterday goes when an incoming one does not fit and
 everything else was restored since. `oldestOther` is the most days any other
-entry of the organization has gone unused. A shared entry is never evicted.
+entry of the organization has gone unused. A shared entry, and an entry of
+a deleted project, is never evicted.
 
 ```quint
 pure val oldestOtherValues = Set(0, 14, 30)
 pure def canEvict(e: Entry, incoming: int, oldestOther: int, by: Actor): bool =
-  by == Sweeper and e.phase == Cached and not(shared(e)) and 0 < incoming and incoming <= quotaGb and
+  by == Sweeper and e.phase == Cached and not(shared(e)) and not(e.deleted) and 0 < incoming and incoming <= quotaGb and
   evicted(held(e), incoming) > 0 and e.unused >= oldestOther
 pure def evict(e: Entry, incoming: int, oldestOther: int, by: Actor): Entry = { ...e, phase: Evicted }
 ```
@@ -292,13 +372,56 @@ pure def canExpireAnother(e: Entry, gone: int, by: Actor): bool = by == Sweeper 
 pure def expireAnother(e: Entry, gone: int, by: Actor): Entry = { ...e, others: e.others - gone }
 ```
 
-### A cached entry ends only by expiry at its limit or by an eviction that frees room
+### A cached entry ends only by expiry at its limit, by an eviction that frees room, or by the purge of its deleted project
 
 ```quint
 pure def stepEndsByExpiryOrEviction(before: Entry, via: str, after: Entry): bool =
   (before.phase == Cached and after.phase != Cached) implies
     ((via == "expire" and after.phase == Expired and before.unused >= limitOf(before.kind)) or
-     (via == "evict" and after.phase == Evicted and not(shared(before)) and held(after) < held(before)))
+     (via == "evict" and after.phase == Evicted and not(shared(before)) and held(after) < held(before)) or
+     (via == "purge" and after.phase == Purged and before.deleted))
+```
+
+### A deleted project's entries are kept as they are, bill nothing and count against no quota, until it is restored or purged
+
+While the project is deleted
+([Projects](../projects/index.md#a-deleted-projects-repository-data-and-mirror-setting-are-kept-for-30-days-unchanged-until-the-purge)),
+its entries stay as they were: nothing restores or writes them, their unused
+days stop, and the sweeper neither expires nor evicts them. They count
+against no quota, so they bill nothing and push out none of the
+organization's other entries. Restoring the project counts them again,
+making room among the organization's other entries as a store does; its
+purge removes what it still has. VibeCloud does each as the project is
+deleted, restored and purged. A shared entry belongs to no project.
+
+```quint
+pure def canDeleteProject(e: Entry, by: Actor): bool =
+  by == Platform and not(e.deleted) and e.phase != Purged and not(shared(e))
+pure def deleteProject(e: Entry, by: Actor): Entry = { ...e, deleted: true }
+pure def canRestoreProject(e: Entry, by: Actor): bool = by == Platform and e.deleted and e.phase != Purged
+pure def restoreProject(e: Entry, by: Actor): Entry =
+  { ...e, deleted: false, others: if (e.phase == Cached) e.others - evicted(e.others, e.gb) else e.others }
+pure def canPurge(e: Entry, by: Actor): bool =
+  by == Platform and e.deleted and e.phase != Absent and e.phase != Purged
+pure def purge(e: Entry, by: Actor): Entry = { ...e, phase: Purged }
+pure def alwaysDeletedCountsForNothing(e: Entry): bool = e.deleted implies (mine(e) == 0 and not(shared(e)))
+pure def stepDeletedIsKept(before: Entry, after: Entry): bool =
+  (before.deleted and after.deleted and after.phase != Purged) implies
+    (after.phase == before.phase and after.unused == before.unused and after.writes == before.writes and
+     after.hits == before.hits and after.lent == before.lent and after.gb == before.gb and
+     after.digest == before.digest)
+```
+
+### A deleted project's cached entry is kept, uncounted, while it can still be restored
+
+```quint
+pure def sometimesKeptWhileDeleted(e: Entry): bool = e.deleted and e.phase == Cached and e.others > 0
+```
+
+### The purge removes a deleted project's entry
+
+```quint
+pure def sometimesPurged(e: Entry): bool = e.phase == Purged and e.writes >= 1
 ```
 
 ### The sweeper can forget an entry nobody restored
@@ -324,5 +447,6 @@ pure def sometimesAtQuota(e: Entry): bool = e.phase == Cached and e.others > 0 a
 ```quint
 pure def sometimesCachedAgain(e: Entry): bool = e.phase == Cached and e.writes >= 2
 pure val eval_witness_sometimesCachedAgain =
-  (("store", BuildOutput, 1, 1, 1, Run), ("elapse", 14, Sweeper), ("expire", Sweeper), ("store", BuildOutput, 2, 2, 1, Run))
+  (("store", BuildOutput, 1, 1, 1, false, Run, false), ("elapse", 14, Sweeper), ("expire", Sweeper),
+   ("store", BuildOutput, 2, 2, 1, false, Run, false))
 ```

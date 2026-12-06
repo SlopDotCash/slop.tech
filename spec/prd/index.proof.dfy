@@ -3,7 +3,31 @@ lemma WriteStoryIs(s: Section, id: int)
   ensures writeStory(s, id).stories == s.stories + ProofLib.Filter((set_x: int) => !((set_x in s.stories)), [id])
   ensures writeStory(s, id).toStories == s.toStories + ProofLib.Filter((set_x: int) => !((set_x in s.toStories)), [id])
   ensures writeStory(s, id).toSection == s.toSection + ProofLib.Filter((set_x: int) => !((set_x in s.toSection)), [id])
+  ensures writeStory(s, id).writing == ProofLib.Filter((set_x: int) => !((set_x in [id])), s.writing)
 {
+}
+
+lemma WriteStoryEndsItsThread(s: Section, id: int)
+  ensures forall x :: x in writeStory(s, id).writing <==> (x in s.writing && x != id)
+{
+  WriteStoryIs(s, id);
+  forall x ensures x in writeStory(s, id).writing <==> (x in s.writing && x != id) {
+    ProofLib.FilterMember((set_x: int) => !((set_x in [id])), s.writing, x);
+  }
+}
+
+lemma StartStoryIs(s: Section, id: int)
+  ensures startStory(s, id).writing == s.writing + ProofLib.Filter((set_x: int) => !((set_x in s.writing)), [id])
+{
+}
+
+lemma StartStoryAddsOne(s: Section, id: int)
+  ensures forall x :: x in startStory(s, id).writing <==> (x in s.writing || x == id)
+{
+  StartStoryIs(s, id);
+  forall x ensures x in startStory(s, id).writing <==> (x in s.writing || x == id) {
+    ProofLib.FilterMember((set_x: int) => !((set_x in s.writing)), [id], x);
+  }
 }
 
 lemma WriteStoryAddsOne(s: Section, id: int)
@@ -72,6 +96,35 @@ lemma writeStory_ensures(s: Section, id: int)
   if inv(s) && canWriteStory(s, id) {
     var after := writeStory(s, id);
     WriteStoryAddsOne(s, id);
+    WriteStoryEndsItsThread(s, id);
+  }
+}
+
+lemma startStory_ensures(s: Section, id: int)
+  ensures (inv(s) ==> canStartStory(s, id) ==> alwaysPrdHasAVersion(startStory(s, id)))
+  ensures (inv(s) ==> canStartStory(s, id) ==> alwaysReconciledVersionsWereReached(startStory(s, id)))
+  ensures (inv(s) ==> canStartStory(s, id) ==> alwaysThreadsReadAReachedVersion(startStory(s, id)))
+  ensures (inv(s) ==> canStartStory(s, id) ==> alwaysLinkGoesBothWays(startStory(s, id)))
+  ensures (inv(s) ==> canStartStory(s, id) ==> alwaysLinkHasBothEnds(startStory(s, id)))
+  ensures (inv(s) ==> canStartStory(s, id) ==> alwaysWrittenSectionLinksItsStories(startStory(s, id)))
+  ensures (inv(s) ==> canStartStory(s, id) ==> stepVersionsOnlyGrow(s, startStory(s, id)))
+  ensures (inv(s) ==> canStartStory(s, id) ==> stepPrdEditMarksPrdAhead(s, startStory(s, id)))
+  ensures (inv(s) ==> canStartStory(s, id) ==> stepSpecChangeMarksSpecAhead(s, startStory(s, id)))
+  ensures (inv(s) ==> canStartStory(s, id) ==> stepPrdAheadWaitsForARewrite(s, startStory(s, id)))
+  ensures (inv(s) ==> canStartStory(s, id) ==> stepSpecAheadWaitsForARewrite(s, startStory(s, id)))
+  ensures (inv(s) ==> canStartStory(s, id) ==> stepReconciledTogether(s, startStory(s, id)))
+  ensures (inv(s) ==> canStartStory(s, id) ==> stepNewPrdVersionReachesEveryStory(s, startStory(s, id)))
+  ensures (inv(s) ==> canStartStory(s, id) ==> stepOneLinkIsReconciledAtATime(s, startStory(s, id)))
+  ensures (inv(s) ==> canStartStory(s, id) ==> stepMergeReconcilesTheVersionItRead(s, startStory(s, id)))
+  ensures (inv(s) ==> canStartStory(s, id) ==> stepWrittenStoryStartsInStep(s, startStory(s, id)))
+  ensures (inv(s) ==> canStartStory(s, id) ==> stepRemovedStoryTakesOnlyItsLink(s, startStory(s, id)))
+  ensures (inv(s) ==> canStartStory(s, id) ==> stepRemovedSectionLeavesItsStories(s, startStory(s, id)))
+  ensures (inv(s) ==> canStartStory(s, id) ==> stepWrittenSectionLinksTheWaitingStories(s, startStory(s, id)))
+  ensures (inv(s) ==> canStartStory(s, id) ==> stepNoReasonWaitsForTheSection(s, startStory(s, id)))
+{
+  if inv(s) && canStartStory(s, id) {
+    var after := startStory(s, id);
+    StartStoryAddsOne(s, id);
   }
 }
 

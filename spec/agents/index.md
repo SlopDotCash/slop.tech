@@ -13,7 +13,9 @@ the person's own. Two vendors stand for all of them, and the person may hold a
 second account with the first; one key stands for their keys. Usage is a
 percent of a window; key spend is in cents. A cloud box is one person's in one
 organization and billed there, and its logins are that person's agent logins
-there. When they stop building in an
+there; it lasts from their first sign-in in it until its last login ends
+([below](#my-cloud-box-is-made-when-i-first-sign-in-in-it-and-goes-with-its-last-login)).
+When they stop building in an
 organization (moved to Billing, removed, leaving, or deleting their account),
 VibeCloud deletes their agent logins and their keys there, after the running
 turn ends. A login on their computer stays theirs: VibeCloud never removes it,
@@ -35,16 +37,20 @@ does signed in
 > twice and my logins stay mine.
 
 On screen the ways are named your computer (the vendor's harness on a computer
-I paired), your cloud box, and, for the key, your API key or pay as you go; a
-key's cap is shown as its monthly limit. Each key, my own API key or pay as you
-go, has a monthly limit of its own, and pay as you go is offered only for a
+I paired), your cloud box, and, for the key, your API key or pay as you go.
+Each key, my own API key or pay as you go, has a monthly limit of its own,
+which is not one of the organization's caps, and pay as you go is offered only for a
 vendor that confirmed it in writing. On Agents I see each of my keys' spend
 this month and its monthly limit, pay as you go included, and set that limit,
 whether or not I hold SeeUsage: my own keys are the one place beside a fee
 quoted before I accept it where a builder sees money figures without it. The
 Meter and the organization's other figures still need SeeUsage. A key, my own or pay as you go, is added
 in one organization and is used only for my work there; pay as you go draws on
-that organization's wallet under its caps. Pairing a computer is the your-computer
+that organization's wallet under its caps. A key that goes, which I remove or
+VibeCloud deletes when I stop building there, takes only new work off it: a
+thread already open on it goes on as
+[Handoff](../handoff/index.md#story-connect-the-agent-i-already-use) says.
+Pairing a computer is the your-computer
 path: the computer shows a device code, good for 15 minutes, and I confirm it
 on the same VibeCloud page that confirms an agent's sign-in.
 
@@ -73,7 +79,10 @@ pure val initial: Work = { way: ByKey, account: FirstA, reason: Started, loginA:
 ### Only I sign in, on my computer or in my cloud box, and only I add a second account of the same vendor
 
 I sign in with each vendor separately, and in a cloud box only where VibeCloud
-offers it for that vendor and only while I build in the organization. If the
+offers it for that vendor and only while I build in the organization. An
+account is signed in in one place at a time, on my computer or in my cloud
+box: to have one vendor in both, I sign in my second account of it in the
+other place. If the
 account new work uses is signed out, new work moves to the vendor I just signed
 in with. My second account of a vendor has a login of its own, added only while
 my first is signed in, and it may be on my computer or in my cloud box whichever
@@ -127,14 +136,22 @@ pure def alwaysHarnessRunsWhereTheLoginIs(w: Work): bool =
 
 ### The login goes when I sign out or when its box is deleted, and new work moves to my other vendor or the key
 
-VibeCloud deletes a box's login with the box, or when I stop building in the
-organization (below): I am moved to Billing, leave, am removed or
-delete my account; a login on my computer is mine alone to remove. A teammate
-cannot remove either, and nobody removes one under a running turn. Each account's login ends on its
+VibeCloud deletes a login in my cloud box, and the box with the last of them,
+only when I stop building in the organization (below: I am moved to Billing,
+leave, am removed or delete my account), when it withdraws that vendor's box,
+or when the organization is purged, and never under a running turn; a login on
+my computer is mine alone to remove. A teammate cannot remove either. I may
+sign out of either myself at any time: on Agents, Remove is offered only while
+no turn runs, but signing out in the harness under a running turn cuts it
+short. That turn ends, sending nothing, if its work moves; a turn by the key
+whose work stays by the key goes on. Removing a login moves new work only: a
+thread already open on it goes on as
+[Handoff](../handoff/index.md#story-connect-the-agent-i-already-use) says.
+Each account's login ends on its
 own, my second account's too, and any question about my second account goes
 when either of that vendor's logins ends. Work on another account is not
 touched; work on this one moves to the next entry in my order that has room, or
-waits. With the key above my other vendor and room under its cap, it goes by
+waits. With the key above my other vendor and room under its monthly limit, it goes by
 the key on the same account. Otherwise it moves to my other vendor if I am
 signed in with it, and if that vendor's window is full, it goes on from there
 as my order sends work at a limit: to the key, or waiting for that window's
@@ -143,9 +160,9 @@ which starts no turn while the key has no room.
 
 ```quint
 pure def canRemoveLogin(w: Work, by: Actor, account: Account): bool =
-  (by == Me or (by == VibeCloud and loginOn(account, w) == InBoxVolume)) and
-  loginOn(account, w) != SignedOut and not(w.turn)
-pure def removeLogin(w: Work, by: Actor, account: Account): Work =
+  loginOn(account, w) != SignedOut and
+  (by == Me or (by == VibeCloud and loginOn(account, w) == InBoxVolume and not(w.turn)))
+pure def movedOff(account: Account, w: Work, by: Actor): Work =
   val gone = if (account == OnlyB) { ...w, loginB: SignedOut }
     else if (account == SecondA) { ...w, loginSecond: SignedOut, consent: NotAsked }
     else { ...w, loginA: SignedOut, consent: NotAsked }
@@ -156,12 +173,16 @@ pure def removeLogin(w: Work, by: Actor, account: Account): Work =
     ...gone, way: ByKey, reason: LoginGone }
   else if (usedOf(elsewhere, gone) < windowFull) there
   else { ...reroute(there, by), reason: LoginGone }
+pure def removeLogin(w: Work, by: Actor, account: Account): Work =
+  val shifted = movedOff(account, w, by)
+  { ...shifted, turn: w.turn and shifted.account == w.account and shifted.way == w.way }
 ```
 
 ### When I forget my computer, its logins end here as when I sign out, never under a running turn
 
-Only I forget a computer I paired, and not under a running turn; forgetting
-the pairing is all VibeCloud does to it
+Only I forget a computer I paired, and VibeCloud forgets it when my account is
+deleted; neither under a running turn. Forgetting the pairing is all VibeCloud
+does to it
 ([Identity](../identity/index.md#story-sign-in-and-stay-signed-in)).
 Each thread its harness drove waits, with its branch, its changes as of its last
 turn and its history, until I put a harness that can drive in charge, which may
@@ -174,7 +195,8 @@ again. Logins in my cloud box are not touched.
 ```quint
 pure def onComputer(account: Account, w: Work): bool = loginOn(account, w) == OnDevice
 pure def canForgetComputer(w: Work, by: Actor): bool =
-  by == Me and not(w.turn) and (onComputer(FirstA, w) or onComputer(SecondA, w) or onComputer(OnlyB, w))
+  (by == Me or by == VibeCloud) and not(w.turn) and
+  (onComputer(FirstA, w) or onComputer(SecondA, w) or onComputer(OnlyB, w))
 pure def forgetComputer(w: Work, by: Actor): Work =
   val second = if (onComputer(SecondA, w)) removeLogin(w, by, SecondA) else w
   val first = if (onComputer(FirstA, second)) removeLogin(second, by, FirstA) else second
@@ -203,6 +225,25 @@ pure def offerBox(w: Work, by: Actor, vendor: Vendor, offered: bool): Work =
 pure def alwaysCloudBoxOnlyWhereOffered(w: Work): bool =
   (w.loginA == InBoxVolume implies w.boxA) and (w.loginB == InBoxVolume implies w.boxB) and
   (w.loginSecond == InBoxVolume implies w.boxA)
+```
+
+### My cloud box is made when I first sign in in it, and goes with its last login
+
+The box is a container that only I sign in to. VibeCloud makes my box in an
+organization when I sign in in it there and have none, and deletes it, with
+its volume, when its last login ends: when I sign out of it, VibeCloud
+withdraws that vendor's box, I stop building there or the organization is
+purged. It holds no login of anyone else and is never swept while it holds
+one of mine: it sleeps after the idle limit and wakes for my work like any
+container ([Containers](../containers/index.md)), and its awake seconds are
+billed to the organization and count toward its cap. Agents lists it with its
+logins.
+
+```quint
+pure def hasBox(w: Work): bool = boxHoldsLogin(VendorA, w) or boxHoldsLogin(VendorB, w)
+pure def stepABoxIsMadeOnlyWhenISignInInIt(before: Work, via: str, after: Work): bool =
+  (hasBox(after) and not(hasBox(before))) implies (via == "signIn" or via == "addSecondAccount")
+pure def alwaysABoxOnlyWhileIBuild(w: Work): bool = hasBox(w) implies w.builds
 ```
 
 ### Pay as you go is offered for a vendor only while VibeCloud's switch for it is on
@@ -245,12 +286,12 @@ pure val eval_witness_sometimesWorkingPayAsYouGo = (
   ("startKeyTurn", Me, 50))
 ```
 
-### Work by a key spends up to a cap that only I set, and never past it
+### Work by a key spends up to a monthly limit that only I set, and never past it
 
-I set a cap, and work by the key starts, only while I build in the organization.
-I set it myself, signed in; an agent of mine never does: raising a limit is a
-cap raise, never an agent's own step
-([Approvals](../approvals/index.md#story-step-up-for-anything-risky)).
+I set a key's monthly limit, and work by the key starts, only while I build in
+the organization. A key's monthly limit is not a cap: only I set it, signed
+in. No agent sets it or asks anyone to raise it, and no approval exists for
+it.
 
 ```quint
 pure val centsValues = Set(0, 50, 500, 2000)
@@ -280,7 +321,9 @@ deletion](../identity/index.md#story-delete-my-account)). Only VibeCloud records
 it, once the running turn has ended and after it has deleted the logins in my
 cloud box there, as above. It deletes my keys there with it, my own API key and
 pay as you go, so their limits and this month's spend on them go, and any
-question about my second account is withdrawn. From then on I hold no key and
+question about my second account is withdrawn. That moves new work only: a
+thread already open on one of them goes on as
+[Handoff](../handoff/index.md#story-connect-the-agent-i-already-use) says. From then on I hold no key and
 no cloud-box login there, add none, choose no account there and start no turn
 there. My logins on my computer and my order stay mine, for my other
 organizations. Someone can stop building here.
@@ -404,7 +447,14 @@ says only whether a key sits above my other vendor (KeyFirst) or below it
 (VendorFirst); moving entries changes it only when a key passes that vendor.
 Each new thread starts on the first entry in my order that has room, using the
 account I chose in that project for each vendor; a thread already moved stays where it
-moved.
+moved. A thread I hand to the cloud myself goes to the vendor's own handoff
+where there is one, and otherwise to the first entry in my order for the
+thread's vendor that runs in the cloud (my cloud box, my API key or pay as
+you go), counting the account I chose in that project, and has room
+([Handoff](../handoff/index.md#story-start-on-my-computer-continue-in-the-browser)).
+The confirm names that account, and confirming it is my own choice for that
+thread: it asks no question about my second account, does not change the
+account new work uses, and the thread then follows that account's window.
 
 ### I choose, for each project, which of my accounts of one vendor new work uses, among those I am signed in to that have room
 
@@ -425,12 +475,12 @@ pure def chooseAccount(w: Work, by: Actor, account: Account): Work =
   { ...w, account: account, way: wayOn(account, w), consent: NotAsked, reason: Chosen }
 ```
 
-### At a limit new work goes to the first entry in my order with room: another vendor or the key up to its cap, then the reset
+### At a limit new work goes to the first entry in my order with room: another vendor or the key up to its monthly limit, then the reset
 
 Another vendor comes first unless I put a key above it, and only I set the
 order. Another vendor has room only if I am
 signed in with it and its window is not full, and its account is never my
-second with the same vendor. The key has room only below its cap, and pay as you
+second with the same vendor. The key has room only below its monthly limit, and pay as you
 go only while the vendor of the account new work uses offers it. Only VibeCloud sends work on, it never passes an
 entry with room for a later one, and work at a limit never stays anywhere but
 where my order puts it: last of all, waiting.
@@ -463,7 +513,10 @@ pure val fair_reroute = "strong"
 ### Work waits only when no other vendor and no key has room
 
 Waiting work has no turn running, and shows the countdown to its window's
-reset. It stops waiting once another vendor or the key has room again.
+reset. It stops waiting once another vendor or the key has room again, unless
+that room goes first. Discovered by simulation: when I signed in with my other
+vendor and then signed out of it before VibeCloud moved the work, the room the
+waiting work was owed was gone, and nothing could still move it.
 
 ```quint
 pure def stepWaitsOnlyWhenNothingHasRoom(before: Work, after: Work): bool =
@@ -472,7 +525,8 @@ pure def stepWaitsOnlyWhenNothingHasRoom(before: Work, after: Work): bool =
 pure def alwaysWaitingWorkIsIdle(w: Work): bool = w.way == Waiting implies not(w.turn)
 pure def sometimesWaitingWithACountdown(w: Work): bool = w.way == Waiting and resetOf(w.account, w) > 0
 pure def leadsToWaitingEndsWhenAnythingHasRoom(w: Work, later: Work): bool =
-  (w.way == Waiting and (otherHasRoom(w) or keyHasRoom(w))) implies later.way != Waiting
+  (w.way == Waiting and (otherHasRoom(w) or keyHasRoom(w))) implies
+    (later.way != Waiting or not(otherHasRoom(later) or keyHasRoom(later)))
 ```
 
 ### Whenever new work moves, it says to which account and why
@@ -492,14 +546,18 @@ pure def stepEachMoveSaysWhy(before: Work, via: str, after: Work): bool =
 
 ### A running turn is never moved
 
-Its account, its way and my logins stay as they are until it ends. A handoff
-asked for during it waits for it to end and carries what it changed
+Its account, its way and my logins stay as they are until it ends, except
+when I sign out myself under it (above): then the login goes, and a turn whose
+work moves ends first. A handoff asked for during it waits for it to end and
+carries what it changed
 ([Handoff](../handoff/index.md#story-start-on-my-computer-continue-in-the-browser)).
 
 ```quint
-pure def stepRunningTurnIsNotMoved(before: Work, after: Work): bool =
-  before.turn implies (after.way == before.way and after.account == before.account and
-    after.loginA == before.loginA and after.loginB == before.loginB and after.loginSecond == before.loginSecond)
+pure def stepRunningTurnIsNotMoved(before: Work, via: str, after: Work): bool =
+  before.turn implies (
+    (after.way == before.way and after.account == before.account and after.loginA == before.loginA and
+      after.loginB == before.loginB and after.loginSecond == before.loginSecond) or
+    (via == "removeLogin" and (after.turn implies (after.way == before.way and after.account == before.account))))
 ```
 
 ### Moving to my second account of the same vendor asks first, and each move uses up one yes

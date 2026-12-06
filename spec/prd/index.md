@@ -19,7 +19,7 @@ a Billing member only reads; a Reviewer reaches only the share link
 ([Review](../review/)).
 
 On screen, a section whose text is ahead of a story says "Story out of date"
-("Stories out of date" for several), and "Send to an agent" starts the work
+("2 stories out of date", with the count, for several), and "Send to an agent" starts the work
 that rewrites the story; a section a story has moved ahead of says "PRD out
 of date", and "Add to the PRD" brings the incoming rules into its text. A
 section where both moved shows both notes with both actions, and either one
@@ -33,14 +33,15 @@ The section is written or not, and has a version that counts its edits; so
 has each story. The section keeps the stories it links to, the stories that
 link back, and for each story the two versions, its own and the story's, at
 which they last agreed, and the version of the section that the story's
-latest agent thread read (0 before any). A PRD starts with a section that has
+latest agent thread read (0 before any), and the stories an agent thread is
+writing from it that are not yet merged. A PRD starts with a section that has
 no story yet.
 
 ```quint
 type Story = { specVersion: int, prdAt: int, specAt: int, readAt: int }
-type Section = { written: bool, prdVersion: int, stories: Set[int], toStories: Set[int], toSection: Set[int], versions: int -> Story }
+type Section = { written: bool, prdVersion: int, stories: Set[int], toStories: Set[int], toSection: Set[int], writing: Set[int], versions: int -> Story }
 
-pure val initial: Section = { written: true, prdVersion: 1, stories: Set(), toStories: Set(), toSection: Set(), versions: Map() }
+pure val initial: Section = { written: true, prdVersion: 1, stories: Set(), toStories: Set(), toSection: Set(), writing: Set(), versions: Map() }
 pure val unwritten: Story = { specVersion: 0, prdAt: 0, specAt: 0, readAt: 0 }
 pure val idValues = Set(1, 2)
 
@@ -163,7 +164,8 @@ pure def alwaysReconciledVersionsWereReached(s: Section): bool =
     0 <= storyOf(id, s).specAt and storyOf(id, s).specAt <= storyOf(id, s).specVersion)
 
 pure def alwaysThreadsReadAReachedVersion(s: Section): bool =
-  s.stories.forall(id => 0 <= storyOf(id, s).readAt and storyOf(id, s).readAt <= s.prdVersion)
+  s.stories.forall(id => 0 <= storyOf(id, s).readAt and storyOf(id, s).readAt <= s.prdVersion) and
+    s.writing.forall(id => 0 <= storyOf(id, s).readAt and storyOf(id, s).readAt <= s.prdVersion)
 
 pure def stepReconciledTogether(before: Section, after: Section): bool =
   after.stories.forall(id => reconciledIn(before, after, id) implies
@@ -229,25 +231,44 @@ pure def alwaysLinkHasBothEnds(s: Section): bool = s.toStories.forall(id => s.wr
 ### A section with no story says so and offers to write one
 
 A section says it has no story when it links to none. While a section is
-written every story of it is linked. Any story not yet written can be written
-from its section, at its first version, which links the two. On screen the
-section says "No story yet" and offers "Write the story".
+written every story of it is linked. On screen the section says "No story
+yet" and offers "Write the story". Write the story starts an agent thread that
+reads the section, as Send to an agent does, and records the version it read;
+writing again starts a thread on the text as it then stands. Merging that
+thread writes the story at its first version, linked to its section and
+reconciled at the version of the section the thread read. Until then the
+section still has no story, and its note shows the thread.
 
 ```quint
 pure def hasNoStory(s: Section): bool = s.written and s.toStories.size() == 0
-pure def canWriteStory(s: Section, id: int): bool = s.written and not(s.stories.contains(id))
+pure def canStartStory(s: Section, id: int): bool = s.written and not(s.stories.contains(id))
+pure def startStory(s: Section, id: int): Section =
+  { ...s, writing: s.writing.union(Set(id)), versions: s.versions.put(id, { ...storyOf(id, s), readAt: s.prdVersion }) }
+
+pure def canWriteStory(s: Section, id: int): bool = s.written and not(s.stories.contains(id)) and s.writing.contains(id)
 pure def writeStory(s: Section, id: int): Section =
   { ...s, stories: s.stories.union(Set(id)), toStories: s.toStories.union(Set(id)), toSection: s.toSection.union(Set(id)),
-    versions: s.versions.put(id, { specVersion: 1, prdAt: s.prdVersion, specAt: 1, readAt: 0 }) }
+    writing: s.writing.exclude(Set(id)),
+    versions: s.versions.put(id, { specVersion: 1, prdAt: storyOf(id, s).readAt, specAt: 1, readAt: storyOf(id, s).readAt }) }
 
 pure def alwaysWrittenSectionLinksItsStories(s: Section): bool = s.written implies s.stories.subseteq(s.toStories)
 ```
 
-### A story written from its section starts linked and in step
+### A story written from its section starts linked and in step with the version of the section its thread read
+
+It is in step when the section was not edited while the thread ran; an edit
+saved after the thread read the section leaves the new story PRD ahead, as for
+any merged agent thread, and it says "Story out of date" until a thread that
+read that edit is merged.
 
 ```quint
 pure def stepWrittenStoryStartsInStep(before: Section, after: Section): bool =
-  after.stories.forall(id => not(before.stories.contains(id)) implies (linked(after, id) and standing(after, id) == InStep))
+  after.stories.forall(id => not(before.stories.contains(id)) implies
+    (linked(after, id) and not(specMoved(after, id)) and storyOf(id, after).prdAt == storyOf(id, before).readAt and
+      (storyOf(id, before).readAt == after.prdVersion implies standing(after, id) == InStep)))
+
+pure def sometimesStoryWrittenWhileTheSectionChanged(s: Section): bool =
+  s.stories.exists(id => linked(s, id) and standing(s, id) == PrdAhead and storyOf(id, s).specVersion == 1)
 ```
 
 ### Removing a story removes its link and no other, and leaves its section as it was
@@ -320,6 +341,11 @@ pure def sometimesOneStoryGoneAnotherKept(s: Section): bool = linked(s, 2) and n
 > rule without reading the log of a check.
 
 Rules are checked on every push; there is no action to check them by hand.
+The PRD shows each section's stories and rules as they stand on main, each
+with the state from main's latest check
+([Checks](../checks/)). A thread's unwritten or unmerged story or rule, and
+its branch check, show only in that thread (Changes and Checks) until it is
+merged.
 
 ### Each rule shows one state: proved, tested, failing or not checked
 
@@ -329,10 +355,27 @@ proof. A new rule is at its first edit, unchecked, so it is not checked.
 Tested means held on simulated runs, not proved; the model names that state
 Simulated, and the state of a rule not checked NotYetChecked.
 
+A run finds a rule broken when model, simulate or replay found a trace
+breaking it; held by proof when proofs proved it; held on traces when it held
+on traces but was not proved, including the rule a proofs failure names. A
+rule the run did not reach, because it stopped earlier, keeps its last
+finished state.
+
 ```quint
 type RuleState = Proved | Simulated | Failing | NotYetChecked
 type Found = Broken | HeldOnTraces | HeldByProof
 type Rule = { edits: int, checkedAt: int, found: Found }
+type RunFinding = BrokenOnATrace | HeldNotProved | ProvedByProofs | NotReached
+
+pure def afterRun(rule: Rule, finding: RunFinding): Rule =
+  if (finding == NotReached) rule
+  else { ...rule, checkedAt: rule.edits,
+    found: if (finding == BrokenOnATrace) Broken else if (finding == ProvedByProofs) HeldByProof else HeldOnTraces }
+
+pure def lawARuleTheRunDidNotReachKeepsItsState(rule: Rule): bool = afterRun(rule, NotReached) == rule
+pure def lawARunShowsWhatItFoundOfTheRule(rule: Rule, finding: RunFinding): bool =
+  finding != NotReached implies
+    ruleState(afterRun(rule, finding)) == (if (finding == BrokenOnATrace) Failing else if (finding == ProvedByProofs) Proved else Simulated)
 
 pure val ruleValues = Set({ edits: 1, checkedAt: 0, found: HeldByProof }, { edits: 1, checkedAt: 1, found: HeldByProof },
   { edits: 2, checkedAt: 2, found: Broken }, { edits: 3, checkedAt: 3, found: HeldOnTraces })

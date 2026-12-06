@@ -27,29 +27,32 @@ never makes an account: it signs in only to an account that holds one, and a
 passkey no account holds is refused with "No account uses this passkey. Use
 GitHub, Google, Apple or email". Every later sign-in, by any door, opens that
 same account on one more device and changes nothing else: no second account,
-no passkey, no entry in the record. A deleted account is never signed in to
-again: a sign-in by GitHub, Google, Apple or an emailed link whose identity
+no passkey, no entry in the record. Either way the sign-in goes on to the
+address the person was going to, if any (below). A deleted account is never
+signed in to again: a sign-in by GitHub, Google, Apple or an emailed link whose identity
 belonged to a deleted account makes a new, empty account, which the model
 counts as another person. Nothing of the deleted one carries over to it, no
-seat, passkey, paired computer or signed-in device, and its first
+seat, passkey, paired computer or channel or signed-in device, and its first
 organization gets no trial, because [Billing](../billing/) grants the trial
 once per verified email. Only a person whose account is made holds a seat, a passkey, a paired
-computer or a signed-in device.
+computer, a paired channel or a signed-in device.
 
 ```quint
 pure def signedIn(o: Org): bool = o.hasAccount and not(o.accountDeleted) and o.devices > 0
 
 pure def canSignIn(o: Org, door: Door): bool = not(o.accountDeleted) and (door == Passkey implies o.passkeys > 0)
-pure def signIn(o: Org, door: Door): Org = { ...o, hasAccount: true, devices: o.devices + 1 }
+pure def signIn(o: Org, door: Door): Org = { ...o, hasAccount: true, devices: o.devices + 1, heldAddress: false }
 
 pure def stepSigningInOpensTheOneAccount(before: Org, via: str, after: Org): bool =
-  (via == "signIn" implies after == { ...before, hasAccount: true, devices: before.devices + 1 }) and
+  (via == "signIn" implies after == { ...before, hasAccount: true, devices: before.devices + 1, heldAddress: false }) and
   (via == "signInByLink" implies
-    after == { ...before, hasAccount: true, devices: before.devices + 1, linkSent: false, linkMinutes: 0 })
+    after == { ...before, hasAccount: true, devices: before.devices + 1, linkSent: false, linkMinutes: 0,
+               heldAddress: false })
 
 pure def alwaysOnlyAnAccountHoldsAnything(o: Org): bool =
-  o.devices >= 0 and
-  ((seated(o.watched) or o.passkeys > 0 or o.pairedComputers > 0 or o.devices > 0) implies o.hasAccount)
+  o.devices >= 0 and o.channels >= 0 and
+  ((seated(o.watched) or o.passkeys > 0 or o.pairedComputers > 0 or o.channels > 0 or o.devices > 0) implies
+    o.hasAccount)
 
 pure def alwaysAPasskeyNeverMakesTheAccount(o: Org): bool = canSignIn(o, Passkey) implies o.hasAccount
 ```
@@ -59,7 +62,13 @@ pure def alwaysAPasskeyNeverMakesTheAccount(o: Org): bool = canSignIn(o, Passkey
 Email me a link sends a link to the address typed. It signs in once, on the
 device that opens it, and then stops working; a link not opened within 15
 minutes has expired and signs nobody in. Asking again sends a new link, and
-the earlier one stops working. A deleted account is sent none.
+the earlier one stops working. A deleted account is sent none. Where the
+person was going is stored with the request and carried by the link: an
+address in the app, or the prompt they typed on the home page before
+signing up ([Projects](../projects/)). So the device that opens the link,
+which need not be the one that asked for it, goes on there; a prompt lands
+on `#start` with it, and the tab that asked shows that sign-in finished on
+another device.
 
 ```quint
 pure val linkLifeMinutes = 15
@@ -73,7 +82,7 @@ pure def ageLink(o: Org, minutes: int): Org = { ...o, linkMinutes: o.linkMinutes
 
 pure def canSignInByLink(o: Org): bool = not(o.accountDeleted) and o.linkSent and o.linkMinutes < linkLifeMinutes
 pure def signInByLink(o: Org): Org =
-  { ...o, hasAccount: true, devices: o.devices + 1, linkSent: false, linkMinutes: 0 }
+  { ...o, hasAccount: true, devices: o.devices + 1, linkSent: false, linkMinutes: 0, heldAddress: false }
 
 pure def alwaysOnlyAWaitingLinkAges(o: Org): bool = o.linkMinutes >= 0 and (not(o.linkSent) implies o.linkMinutes == 0)
 
@@ -83,6 +92,34 @@ pure def stepAnEmailedLinkSignsInOnce(before: Org, via: str, after: Org): bool =
 pure def sometimesLinkExpired(o: Org): bool = o.linkSent and o.linkMinutes >= linkLifeMinutes
 
 pure val eval_witness_sometimesLinkExpired = (("sendLink", Owner), ("ageLink", 15, Owner))
+```
+
+### An address in the app opened while signed out goes to Sign in, and signing in goes on to that address
+
+Every address of the app but a client link needs a signed-in person. Opened
+on a device that is signed out, it goes to Sign in, which holds it, and the
+sign-in, by any door, goes on to it; a prompt typed on the home page before
+signing up is held the same way and lands on `#start` with it. For GitHub,
+Google and Apple, the provider's sign-in state carries it there and back,
+and an emailed link carries it as above. Only then is the address opened as
+for any signed-in person: one for something deleted, purged or unknown goes
+to Projects with a toast naming what was not found, and one the person's
+role may not open goes to Projects ([PRD, Product map](../product/prd.md#product-map)).
+A client link (`#review`) asks for no sign-in: it stays open to anyone who
+holds it while [Review](../review/) lets it open. Holding an address changes
+nothing else and adds no entry to the record.
+
+```quint
+pure def canHoldAddress(o: Org): bool = true
+pure def holdAddress(o: Org): Org = { ...o, heldAddress: true }
+
+pure def stepSigningInGoesOnToTheHeldAddress(before: Org, via: str, after: Org): bool =
+  (via == "holdAddress" implies after == { ...before, heldAddress: true }) and
+  ((via == "signIn" or via == "signInByLink") implies not(after.heldAddress))
+
+pure def sometimesAddressHeldThroughAnEmailedLink(o: Org): bool = o.heldAddress and o.linkSent
+
+pure val eval_witness_sometimesAddressHeldThroughAnEmailedLink = (("holdAddress", Owner), ("sendLink", Owner))
 ```
 
 ### Each device holds its own sign-in, and only the person signs a device out
@@ -135,13 +172,34 @@ pure def stepPairingChangesNothingElse(before: Org, via: str, after: Org): bool 
   via == "pairComputer" implies after == { ...before, pairedComputers: before.pairedComputers + 1 }
 ```
 
+### A signed-in person pairs each of their message channels, and that changes nothing else here
+
+Push, Telegram and email are each paired on their own, from a signed-in
+session, as
+[Approvals](../approvals/index.md#a-channel-is-paired-once-by-the-person-from-a-signed-in-session)
+says, so a person holds at most three. Pairing one changes nothing else here
+and adds no entry to the record.
+
+```quint
+pure val channelKinds = 3
+
+pure def canPairChannel(o: Org): bool = signedIn(o) and o.channels < channelKinds
+pure def pairChannel(o: Org): Org = { ...o, channels: o.channels + 1 }
+
+pure def alwaysAtMostOneOfEachChannel(o: Org): bool = o.channels <= channelKinds
+
+pure def stepPairingAChannelChangesNothingElse(before: Org, via: str, after: Org): bool =
+  via == "pairChannel" implies after == { ...before, channels: before.channels + 1 }
+```
+
 ### A signed-in person forgets one of their paired computers, and that changes nothing else here
 
 On screen this is Forget this computer under Agents › Computers. Only the
 person forgets their own computer, signed in, and [Handoff](../handoff/)
 refuses it while a turn runs on that computer and says what becomes of the
-threads it drove. Forgetting unpairs it, so it signs in again only by a new
-device code. It changes nothing else here and adds no entry to the record:
+threads it drove. Besides the person, only VibeCloud forgets it: when their
+account is deleted, once no turn runs there (Delete my account). Forgetting
+unpairs it, so it signs in again only by a new device code. It changes nothing else here and adds no entry to the record:
 the vendor logins on that computer stay the person's, and VibeCloud only
 forgets the pairing.
 
@@ -220,12 +278,16 @@ by their role; VibeCloud's staff act as Staff and hold no seat.
 The organization is open (active), closed (Deleted) or purged, may be
 suspended, and counts the entries in its record. What runs for the watched person is their
 sessions (an agent's or a browser's work, not their sign-in), containers and
-cloud boxes. Their account, once their first sign-in makes it, holds their
-passkeys, their computers paired with VibeCloud, and their cloud-box logins:
-the subscription logins VibeCloud holds inside their cloud boxes. A vendor
-login on their own computer is theirs and not VibeCloud's. They are signed
-in on some number of devices, may have an emailed sign-in link waiting, and
-the account may be deleted.
+cloud boxes. A cloud box is a container of theirs that holds their agent
+logins, made, put to sleep, woken and deleted as [Agents](../agents/) and
+[Containers](../containers/) say. Their account, once their first sign-in
+makes it, holds their passkeys, their computers paired with VibeCloud, their
+paired message channels (push, Telegram and email,
+[Approvals](../approvals/)) and their cloud-box logins: the subscription
+logins VibeCloud holds inside their cloud boxes. A vendor login on their own
+computer is theirs and not VibeCloud's. They are signed in on some number of
+devices, may have an emailed sign-in link waiting and an address held for
+after sign-in, and the account may be deleted.
 
 ```quint
 type Role = Owner | Admin | Developer | Billing | Reviewer | Invited | Outsider | Removed | Staff
@@ -239,16 +301,16 @@ type Org = {
   owners: int, admins: int, developers: int, billers: int,
   watched: Role, invitedAs: Role, inviteDays: int, inviteForMe: bool, sessions: int, containers: int, boxes: int,
   phase: Phase, daysDeleted: int, finalInvoice: bool, balanceRefunded: bool, suspended: bool, recorded: int,
-  hasAccount: bool, devices: int, linkSent: bool, linkMinutes: int,
-  passkeys: int, pairedComputers: int, boxLogins: int, accountDeleted: bool
+  hasAccount: bool, devices: int, linkSent: bool, linkMinutes: int, heldAddress: bool,
+  passkeys: int, pairedComputers: int, channels: int, boxLogins: int, accountDeleted: bool
 }
 
 pure val initial: Org = {
   owners: 1, admins: 0, developers: 0, billers: 0,
   watched: Outsider, invitedAs: Outsider, inviteDays: 0, inviteForMe: false, sessions: 0, containers: 0, boxes: 0,
   phase: Active, daysDeleted: 0, finalInvoice: false, balanceRefunded: false, suspended: false, recorded: 0,
-  hasAccount: false, devices: 0, linkSent: false, linkMinutes: 0,
-  passkeys: 0, pairedComputers: 0, boxLogins: 0, accountDeleted: false
+  hasAccount: false, devices: 0, linkSent: false, linkMinutes: 0, heldAddress: false,
+  passkeys: 0, pairedComputers: 0, channels: 0, boxLogins: 0, accountDeleted: false
 }
 
 pure def seated(role: Role): bool =
@@ -276,9 +338,10 @@ is its rows. An Owner may do everything, and only an Owner closes or renames
 the organization. A Reviewer only comments. Someone who is not in the table, an invited person
 who has not accepted, a removed member or staff included, holds none of
 these permissions; staff act only as "Suspend an organization", "Answer a
-support question" and [Keys](../keys/index.md#story-issue-and-revoke-keys)'
-"Issue and revoke keys" say. A Developer builds, opens previews and asks for
-production. An Admin may do everything a Developer may, runs the
+support question", [Keys](../keys/index.md#story-issue-and-revoke-keys)'
+"Issue and revoke keys" and [Containers](../containers/)' Cleanup say, where
+only staff delete, at its provider, a listed resource that no record owns.
+A Developer builds, opens previews and asks for production. An Admin may do everything a Developer may, runs the
 team (members, secrets, domains, production approvals and deleting a
 project), reads the organization's Activity and sees usage and invoices. A
 Billing member sees usage and
@@ -331,10 +394,11 @@ pure def lawReviewerOnlyComments(permission: Permission): bool =
 Members, secrets, domains, production approvals and deleting a project need
 an Owner or an Admin. A Developer asks for production and cannot approve it.
 Moving money and limits, a card or a cap, needs an Owner or a Billing
-member; an Admin cannot. A cap here is the organization's or a project's; the
-monthly limit a builder sets on their own key is theirs to set
-([Agents](../agents/)). Nothing a Developer may do can a Billing member do,
-but clone a project's repository, which every member may.
+member; an Admin cannot. A cap here is the organization's or a project's. A
+key's monthly limit is not a cap: only the builder whose key it is sets it,
+signed in ([Agents](../agents/)); no agent sets it or asks anyone to raise
+it, and no approval exists for it. Nothing a Developer may do can a Billing
+member do, but clone a project's repository, which every member may.
 
 ```quint
 pure def runsTheTeam(role: Role): bool = role == Owner or role == Admin
@@ -510,10 +574,16 @@ pure val eval_witness_canExpireInvite =
 
 ### A member's role can be changed by someone who may give the new role and take the old one
 
-Not in an organization that is not open or is suspended. A member moved to a role that does
-not build loses what was running for them and the logins in their cloud
-boxes, and [Agents](../agents/) deletes their keys there, their own API key
-and pay as you go.
+Not in an organization that is not open or is suspended. A member moved to a
+role that does not build stops building, as a removed member does (Removing
+a member ends their sessions, containers, cloud boxes and cloud-box logins
+at once): their running turns stop first, and then what was running for
+them ends. The container of each thread they started is put to sleep as soon
+as its run ends ([Containers](../containers/)), their cloud boxes are deleted
+with the logins in them, and [Agents](../agents/) deletes their keys there,
+their own API key and pay as you go. VibeCloud withdraws the requests they
+raised ([Approvals](../approvals/)): an approval they asked for, such as Ask
+for production, is recorded as expired.
 
 ```quint
 pure def soleOwner(o: Org): bool = o.phase == Active and o.watched == Owner and o.owners == 1
@@ -686,14 +756,19 @@ pure def dismiss(o: Org, role: Role, by: Role): Org =
 ### Removing a member ends their sessions, containers, cloud boxes and cloud-box logins at once
 
 Removal first stops the member's running turns, so no login is deleted
-under a running turn. Each of their threads keeps its branch, with its
+under a running turn. The container of each thread they started is then put
+to sleep as soon as its run ends, never mid-run and not as the sweeper does
+it, so nothing of it shows under Cleanup ([Containers](../containers/)), and
+their cloud boxes are deleted with the logins in them
+([Agents](../agents/)). Each of their threads keeps its branch, with its
 uncommitted work as a commit, and waits for the remaining builders, who can
 continue it on their own account. A question on such a thread shows to every
 builder until one continues the thread; that builder then answers it and
 becomes the person the thread waits on
-([Chat](../chat/index.md#story-decide-what-waits-on-me)). The requests the
-member raised themselves, such as Ask for production, expire and are
-recorded as expired ([Approvals](../approvals/)). Removal also deletes their
+([Chat](../chat/index.md#story-decide-what-waits-on-me)). VibeCloud withdraws
+the requests the member raised themselves ([Approvals](../approvals/)): an
+approval they asked for, such as Ask for production, is recorded as expired,
+once. Removal also deletes their
 API key and pay as you go there ([Agents](../agents/)), and their git
 credential no longer clones this organization's repositories.
 
@@ -737,7 +812,11 @@ back, whole, every project that closing it deleted, and no other
 ([Projects](../projects/index.md#closing-the-organization-deletes-each-of-its-projects-at-once-and-each-is-kept-30-days-as-any-deleted-project-is)).
 Restoring undoes a change, so it is not on the approval list and asks for no
 passkey. Closing ends a pending invite, as expiry does and with no entry in
-the record, and restoring brings none back.
+the record, and restoring brings none back. While it is closed the
+organization is charged no plan, fee or automatic top-up; restoring makes
+the plan due again, charged to the card on file ([Billing](../billing/)).
+Its client links let nobody in while it is closed and open again once it is
+restored ([Review](../review/)).
 
 ```quint
 pure def canCloseOrganization(o: Org, by: Role): bool =
@@ -768,10 +847,11 @@ pure def alwaysAClosedOrganizationRunsNothing(o: Org): bool =
 ### A closed organization is purged after 30 days, with a final invoice and its paid balance refunded
 
 Its data is kept 30 days and can be restored in that time. Only then is it
-purged, with the logins in its cloud boxes. When it is purged, a final invoice
-is sent and its paid balance, if any, goes back to its card with that invoice
-([Billing](../billing/)); never before, so a restored organization keeps its
-balance. A purged organization stays purged.
+purged, with its cloud boxes and the logins in them, which until then sleep
+([Containers](../containers/)). When it is purged, a final invoice is sent,
+listing its usage up to its closing, and its paid balance, if any, goes back
+to its card with that invoice ([Billing](../billing/)); never before, so a
+restored organization keeps its balance. A purged organization stays purged.
 
 ```quint
 pure val retentionDays = 30
@@ -807,18 +887,24 @@ pure val eval_witness_sometimesPurged =
 
 > As a person, I want to delete my account, so that nothing of mine stays.
 
-### Deleting my account leaves every organization, deletes my passkeys and cloud-box logins, and unpairs my computers
+### Deleting my account leaves every organization, deletes my passkeys and cloud-box logins, and unpairs my computers and message channels
 
 In an organization where I hold a seat I leave it, as if I had left, so my
-sessions, containers and cloud boxes end, [Agents](../agents/) deletes my API
-key and pay as you go there, and my git credential no longer clones its
-repositories; a pending invite of mine lapses;
-where I hold neither there is nothing to leave. Every device I am signed in
-on is signed out, and an emailed link I asked for stops working. The vendor
+running turns stop, my sessions, containers and cloud boxes end, my cloud
+boxes are deleted with the logins in them, [Agents](../agents/) deletes my
+API key and pay as you go there, VibeCloud withdraws the requests I raised
+there ([Approvals](../approvals/)) and my git credential no longer clones
+its repositories; a pending invite of mine lapses; where I hold neither
+there is nothing to leave. VibeCloud then forgets each of my paired
+computers and unpairs each of my message channels, push, Telegram and
+email, as
+[Approvals](../approvals/index.md#the-person-unpairs-a-channel-from-a-signed-in-session-and-a-pending-request-is-no-longer-sent-to-it-or-settled-from-it)
+unpairs one, so nothing more is sent to me. Every device I am signed in on
+is signed out, and an emailed link I asked for stops working. The vendor
 login on my own computer stays mine to remove. A deleted account stays
-deleted: it holds no seat, invite, passkey, paired computer, signed-in
-device or cloud-box login again. I delete it while signed in. On screen
-this is Your account › Delete my account, confirmed by typing my email, and
+deleted: it holds no seat, invite, passkey, paired computer or channel,
+signed-in device or cloud-box login again. I delete it while signed in. On
+screen this is Your account › Delete my account, confirmed by typing my email, and
 with my passkey while Deletions is on my approval list (the default,
 [Approvals](../approvals/)).
 
@@ -827,21 +913,22 @@ pure def deleteAccount(o: Org): Org =
   val left = if (seated(o.watched)) cleared(o.watched, o)
     else if (o.watched == Invited) { ...o, watched: Outsider, invitedAs: Outsider, inviteDays: 0, inviteForMe: false }
     else o
-  { ...left, accountDeleted: true, passkeys: 0, pairedComputers: 0, boxLogins: 0,
+  { ...left, accountDeleted: true, passkeys: 0, pairedComputers: 0, channels: 0, boxLogins: 0,
     devices: 0, linkSent: false, linkMinutes: 0 }
 
 pure def alwaysADeletedAccountHoldsNothing(o: Org): bool =
   o.passkeys >= 0 and o.pairedComputers >= 0 and
   (o.accountDeleted implies
     (not(seated(o.watched)) and o.watched != Invited and o.passkeys == 0 and o.pairedComputers == 0 and
-     o.boxLogins == 0 and o.devices == 0 and not(o.linkSent)))
+     o.channels == 0 and o.boxLogins == 0 and o.devices == 0 and not(o.linkSent)))
 
 pure def stepDeletingMyAccountEndsEverything(before: Org, via: str, after: Org): bool =
   (before.accountDeleted implies after.accountDeleted) and
   (via == "deleteAccount" implies
     (after.accountDeleted and not(seated(after.watched)) and after.watched != Invited and after.sessions == 0 and
      after.containers == 0 and after.boxes == 0 and after.passkeys == 0 and after.pairedComputers == 0 and
-     after.boxLogins == 0 and after.devices == 0 and not(after.linkSent) and not(clonesWithGit(after))))
+     after.channels == 0 and after.boxLogins == 0 and after.devices == 0 and not(after.linkSent) and
+     not(clonesWithGit(after))))
 ```
 
 ### Deleting my account is refused while I am the last owner of an open organization
@@ -908,13 +995,20 @@ Its production keeps serving its users and its data is kept. Its members can
 still sign in, read, clone and pay (While suspended, members only read and pay),
 and every screen of the organization says
 "Suspended by VibeCloud. Contact support", which writes to
-support@vibecloud.example. Suspension closes each working thread as Close
-without merging does, keeping its branch; it shows "Stopped: suspended" in
-Done, and its open questions and approvals end unanswered. Its machines are
-asleep. Suspension also drops what was waiting to start: a thread whose
+support@vibecloud.example. Suspension closes each working or waiting thread
+as Close without merging does, keeping its branch; it shows "Stopped:
+suspended" in Done. VibeCloud withdraws every pending request
+([Approvals](../approvals/)): an approval is recorded as expired, once, and
+a question ends unanswered. Its machines are asleep
+([Containers](../containers/)). A live device session ends, recorded, and
+stops being billed, and a build waiting for builds to resume is dropped as
+"Stopped: suspended" ([Builds](../builds/)); a top-up while suspended starts
+none of them. Suspension also drops what was waiting to start: a thread whose
 checks failed stays ready for review with Try again, and a queued thread
-waits for a member to start it ([Chat](../chat/)). Reinstating it restarts
-nothing; its members start what they need again.
+waits for a member to start it ([Chat](../chat/)). Its client links let
+nobody in, reading "This link has ended", until it is reinstated
+([Review](../review/)). Reinstating it restarts nothing; its members start
+what they need again.
 
 ```quint
 pure def alwaysSuspendedRunsNothing(o: Org): bool =

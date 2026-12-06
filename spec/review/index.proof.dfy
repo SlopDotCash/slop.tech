@@ -209,3 +209,35 @@ lemma changeVerdict_ensures(r: Review, who: int, onVersion: int, by_: Actor)
     assert alwaysOneVerdictEach(after);
   }
 }
+
+lemma StopEmailRemovesOnlyTheReviewer(r: Review, who: int, by_: Actor)
+  ensures forall x :: x in stopEmail(r, who, by_).subscribers <==> (x in r.subscribers && x != who)
+{
+  forall x ensures x in ProofLib.Filter((set_x: int) => !((set_x in [who])), r.subscribers) <==> (x in r.subscribers && !((x in [who]))) {
+    ProofLib.FilterMember((set_x: int) => !((set_x in [who])), r.subscribers, x);
+  }
+  assert stopEmail(r, who, by_).subscribers == ProofLib.Filter((set_x: int) => !((set_x in [who])), r.subscribers);
+}
+
+lemma stopEmail_ensures(r: Review, who: int, by_: Actor)
+  ensures (inv(r) ==> canStopEmail(r, who, by_) ==> alwaysSubscribersAreReviewers(stopEmail(r, who, by_)))
+  ensures (inv(r) ==> canStopEmail(r, who, by_) ==> alwaysCountsMakeSense(stopEmail(r, who, by_)))
+  ensures (inv(r) ==> canStopEmail(r, who, by_) ==> alwaysRepliesAnswerComments(stopEmail(r, who, by_)))
+  ensures (inv(r) ==> canStopEmail(r, who, by_) ==> alwaysOneVerdictEach(stopEmail(r, who, by_)))
+  ensures (inv(r) ==> canStopEmail(r, who, by_) ==> alwaysSeenIsNotAhead(stopEmail(r, who, by_)))
+  ensures (inv(r) ==> canStopEmail(r, who, by_) ==> stepVersionsAreKept(r, stopEmail(r, who, by_)))
+  ensures (inv(r) ==> canStopEmail(r, who, by_) ==> stepNoExpiryNeverExpires(r, stopEmail(r, who, by_)))
+  ensures (inv(r) ==> canStopEmail(r, who, by_) ==> stepViewsCountOutsideOpenings(r, stopEmail(r, who, by_)))
+  ensures (inv(r) ==> canStopEmail(r, who, by_) ==> stepClosedLinkLetsNothingIn(r, stopEmail(r, who, by_)))
+  ensures (inv(r) ==> canStopEmail(r, who, by_) ==> stepNewVersionHasNoVerdicts(r, stopEmail(r, who, by_)))
+  ensures (inv(r) ==> canStopEmail(r, who, by_) ==> stepVerdictsStandUntilNewVersion(r, stopEmail(r, who, by_)))
+  ensures (inv(r) ==> canStopEmail(r, who, by_) ==> stepResolvedByVersionOrNoChange(r, stopEmail(r, who, by_)))
+  ensures (inv(r) ==> canStopEmail(r, who, by_) ==> stepCommentsAreKept(r, stopEmail(r, who, by_)))
+  ensures (inv(r) ==> canStopEmail(r, who, by_) ==> stepNoticesAreExactly(r, stopEmail(r, who, by_), []))
+{
+  if inv(r) && canStopEmail(r, who, by_) {
+    var after := stopEmail(r, who, by_);
+    StopEmailRemovesOnlyTheReviewer(r, who, by_);
+    assert forall x :: x in after.subscribers ==> x in r.subscribers;
+  }
+}

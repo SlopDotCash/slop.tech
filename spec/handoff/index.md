@@ -15,12 +15,14 @@ counted, not kept. Why:
 
 ### The person's terminal is signed out, showing a code or signed in, and a thread is driven by nobody, my computer or the cloud
 
-It also knows whether the person has ever paired a computer, where the
-person has signed a harness in to its vendor, whether VibeCloud offers a
-cloud box for that vendor, whether the person has a key for work in the
-cloud, whether that vendor has its own handoff to its own cloud, whether the
-cloud that drives is the vendor's, whether the computer that drives has gone
-quiet, whether a turn is running, where a handoff asked for during that turn
+It also knows whether the person has ever signed in to VibeCloud, by any
+door, where the person has signed a harness in to its vendor, whether
+VibeCloud offers a cloud box for that vendor, whether the person has a key
+for work in the cloud, which of that key and the box's login comes first in
+the person's order and whether each has room, whether a thread in the cloud
+runs on the key, whether that vendor has its own handoff to its own cloud,
+whether the cloud that drives is the vendor's, whether the paired computer
+has gone quiet, whether a turn is running, where a handoff asked for during that turn
 will go, and whether the project is paused. It counts its commits, its
 uncommitted changes and how many of those the driver was handed, its
 history's entries, its ended turns, the turn whose note VibeCloud keeps and
@@ -42,8 +44,9 @@ type Access = SignedOut | CodeShown | SignedIn
 type Driver = Nobody | Local | Cloud
 type Actor = Person | LocalHarness | CloudHarness | VibeCloud
 type Work = {
-  access: Access, everPaired: bool, driver: Driver, localLogin: bool, cloudLogin: bool,
-  boxOffered: bool, cloudKey: bool, vendorHandsOff: bool, vendorCloud: bool, machineAway: bool,
+  access: Access, signedUp: bool, driver: Driver, localLogin: bool, cloudLogin: bool,
+  boxOffered: bool, cloudKey: bool, keyFirst: bool, boxFull: bool, keyFull: bool, onKey: bool,
+  vendorHandsOff: bool, vendorCloud: bool, machineAway: bool,
   turn: bool, pending: Driver, paused: bool,
   commits: int, uncommitted: int, carried: int,
   entries: int, turns: int, note: int, handedNote: int,
@@ -52,8 +55,9 @@ type Work = {
 }
 
 pure val initial: Work = {
-  access: SignedOut, everPaired: false, driver: Nobody, localLogin: false, cloudLogin: false,
-  boxOffered: false, cloudKey: false, vendorHandsOff: false, vendorCloud: false, machineAway: false,
+  access: SignedOut, signedUp: false, driver: Nobody, localLogin: false, cloudLogin: false,
+  boxOffered: false, cloudKey: false, keyFirst: false, boxFull: false, keyFull: false, onKey: false,
+  vendorHandsOff: false, vendorCloud: false, machineAway: false,
   turn: false, pending: Nobody, paused: false,
   commits: 0, uncommitted: 0, carried: 0,
   entries: 0, turns: 0, note: 0, handedNote: 0,
@@ -66,14 +70,15 @@ pure val initial: Work = {
 
 The person confirms the code on a VibeCloud page, after signing in there;
 the page names the agent, the computer and the person. Confirming it pairs
-that computer with the person.
+that computer with the person, and signs the person in to VibeCloud if they
+had not signed in before.
 
 ```quint
 pure def canRequestCode(w: Work): bool = w.access == SignedOut
 pure def requestCode(w: Work): Work = { ...w, access: CodeShown }
 
 pure def canConfirmCode(w: Work, by: Actor): bool = w.access == CodeShown and by == Person
-pure def confirmCode(w: Work, by: Actor): Work = { ...w, access: SignedIn, everPaired: true }
+pure def confirmCode(w: Work, by: Actor): Work = { ...w, access: SignedIn, signedUp: true }
 ```
 
 ### A code that is not confirmed expires and signs nobody in
@@ -86,16 +91,45 @@ pure def canExpireCode(w: Work): bool = w.access == CodeShown
 pure def expireCode(w: Work): Work = { ...w, access: SignedOut }
 ```
 
+### The person may cancel a code on the confirm page, and it signs nobody in
+
+Cancel on the confirm page ends the code: it pairs nothing, it cannot be
+confirmed after, and the terminal says "Sign-in cancelled. Run the command
+again."
+
+```quint
+pure def canDeclineCode(w: Work, by: Actor): bool = w.access == CodeShown and by == Person
+pure def declineCode(w: Work, by: Actor): Work = { ...w, access: SignedOut }
+```
+
+### The person may sign in to VibeCloud in the browser, with no terminal at all
+
+Signing up or signing in on the web is a door of its own: it pairs no
+computer, and from then on the person may sign a harness in in their cloud
+box, add a key and put a harness in the cloud in charge of a thread.
+
+```quint
+pure def canSignUp(w: Work, by: Actor): bool = by == Person and not(w.signedUp)
+pure def signUp(w: Work, by: Actor): Work = { ...w, signedUp: true }
+
+pure def sometimesInTheCloudWithNoComputer(w: Work): bool =
+  w.driver == Cloud and w.access == SignedOut and w.handoffs == 0
+
+pure val eval_witness_sometimesInTheCloudWithNoComputer =
+  (("signUp", Person), ("offerBox", VibeCloud), ("signInVendor", Cloud, Person),
+   ("startDriving", Cloud, Person))
+```
+
 ### Nothing happens to a thread before sign-in
 
 No harness is signed in to its vendor and no key is added before the person
-first signs in from a terminal, and a terminal that is signed in has paired
-its computer.
+first signs in to VibeCloud, in the browser or by confirming a terminal's
+code, and a terminal that is signed in has signed the person in.
 
 ```quint
 pure def alwaysNothingBeforeSignIn(w: Work): bool =
-  (w.access == SignedIn implies w.everPaired) and
-  (not(w.everPaired) implies
+  (w.access == SignedIn implies w.signedUp) and
+  (not(w.signedUp) implies
     (w.driver == Nobody and not(w.localLogin) and not(w.cloudLogin) and not(w.cloudKey) and
      not(w.turn) and w.commits == 0 and w.uncommitted == 0 and w.entries == 0 and
      w.turns == 0 and w.handoffs == 0 and w.containerRuns == 0))
@@ -105,8 +139,8 @@ pure def alwaysNothingBeforeSignIn(w: Work): bool =
 
 VibeCloud holds no login: it only knows where one is. A harness on the
 person's computer is signed in there only while that computer is paired. A
-login in the cloud box needs the person to have signed in once; it does not
-need a paired computer. VibeCloud offers a cloud box for the vendor where
+login in the cloud box needs the person to have signed in to VibeCloud once,
+by any door; it does not need a paired computer. VibeCloud offers a cloud box for the vendor where
 the vendor's terms allow it, so a login in the cloud box is always in one
 VibeCloud offers; taking the offer back is the agents spec's.
 
@@ -118,7 +152,7 @@ pure def canOfferBox(w: Work, by: Actor): bool = by == VibeCloud and not(w.boxOf
 pure def offerBox(w: Work, by: Actor): Work = { ...w, boxOffered: true }
 
 pure def canSignInVendor(w: Work, place: Driver, by: Actor): bool =
-  w.everPaired and by == Person and place != Nobody and
+  w.signedUp and by == Person and place != Nobody and
   (place == Local implies w.access == SignedIn) and (place == Cloud implies w.boxOffered)
 pure def signInVendor(w: Work, place: Driver, by: Actor): Work =
   if (place == Local) { ...w, localLogin: true } else { ...w, cloudLogin: true }
@@ -128,16 +162,69 @@ pure def alwaysCloudLoginOnlyWhereOffered(w: Work): bool = w.cloudLogin implies 
 
 ### Only the person adds a key, on which a harness in the cloud can drive their threads
 
-A harness on a key runs in the project's container; the key's cap is the
-agents spec's. A harness can drive where the person signed it in, and in the
-cloud also on their key.
+A key is the person's own API key or pay as you go, and adding one needs the
+person to have signed in to VibeCloud once, not a paired computer. A harness
+on a key runs in the project's container; the key's cap is the agents
+spec's. A harness can drive where the person signed it in, and in the cloud
+also on their key.
 
 ```quint
 pure def canAddCloudKey(w: Work, by: Actor): bool =
-  w.everPaired and by == Person and not(w.cloudKey)
+  w.signedUp and by == Person and not(w.cloudKey)
 pure def addCloudKey(w: Work, by: Actor): Work = { ...w, cloudKey: true }
 
 pure def mayDriveAt(place: Driver, w: Work): bool = signedInAt(place, w) or (place == Cloud and w.cloudKey)
+```
+
+### In the cloud a thread runs on the first of the person's box login and key, in their order, that has room
+
+The order is the person's one list for the thread's vendor, with the account
+they chose in the project counting where they chose one; only the person
+rearranges it, and whether a login's window or a key's monthly limit has
+room is the agents spec's
+([Agents](../agents/index.md#story-keep-working-when-a-limit-hits)). A
+thread the person puts in charge in the cloud, or hands to it, runs on the
+first of the two in that order that has room, or on the first in the order
+that is there when neither has room. The confirm of a handoff names that
+account. Confirming it is the person's own choice for that thread, so no
+question about a second account is asked and the project's new-work account
+does not change; the thread then follows that account's windows. A thread in
+the cloud stays on what it runs on until that goes.
+
+```quint
+pure def canSetOrder(w: Work, keyFirst: bool, by: Actor): bool = by == Person and keyFirst != w.keyFirst
+pure def setOrder(w: Work, keyFirst: bool, by: Actor): Work = { ...w, keyFirst: keyFirst }
+
+pure def canSetFull(w: Work, key: bool, full: bool, by: Actor): bool =
+  by == VibeCloud and full != (if (key) w.keyFull else w.boxFull)
+pure def setFull(w: Work, key: bool, full: bool, by: Actor): Work =
+  if (key) { ...w, keyFull: full } else { ...w, boxFull: full }
+
+pure def boxHasRoom(w: Work): bool = w.cloudLogin and not(w.boxFull)
+pure def keyHasRoom(w: Work): bool = w.cloudKey and not(w.keyFull)
+pure def cloudHasRoom(w: Work): bool = boxHasRoom(w) or keyHasRoom(w)
+
+pure def cloudOnKey(w: Work): bool =
+  if (boxHasRoom(w) and keyHasRoom(w)) w.keyFirst
+  else if (keyHasRoom(w)) true
+  else if (boxHasRoom(w)) false
+  else w.cloudKey and (w.keyFirst or not(w.cloudLogin))
+
+pure def alwaysOnTheKeyOnlyInTheCloud(w: Work): bool =
+  w.onKey implies (w.driver == Cloud and not(w.vendorCloud) and w.cloudKey)
+
+pure def stepACloudThreadKeepsWhatItRunsOn(before: Work, after: Work): bool =
+  (before.driver == Cloud and after.driver == Cloud and after.onKey != before.onKey) implies
+    ((before.onKey and not(after.cloudKey)) or (not(before.onKey) and not(after.cloudLogin)))
+
+pure def sometimesOnTheKeyWhileTheBoxIsFull(w: Work): bool =
+  w.driver == Cloud and w.onKey and w.cloudLogin and w.carried > 0
+
+pure val eval_witness_sometimesOnTheKeyWhileTheBoxIsFull =
+  (("requestCode", Person), ("confirmCode", Person), ("signInVendor", Local, Person),
+   ("offerBox", VibeCloud), ("signInVendor", Cloud, Person), ("addCloudKey", Person),
+   ("startDriving", Local, Person), ("startTurn", LocalHarness), ("endTurn", 2, LocalHarness),
+   ("setFull", false, true, VibeCloud), ("handOff", Cloud, Person))
 ```
 
 ### VibeCloud pauses the project and resumes it as billing says, and while it is paused nothing new starts for a thread
@@ -160,49 +247,89 @@ pure def setPaused(w: Work, paused: bool, by: Actor): Work = { ...w, paused: pau
 ### The person puts a harness that can drive in charge of a thread that nobody drives
 
 It takes up the work the thread has; nothing was handed to it. Not while the
-project is paused.
+project is paused, and not on my computer while it has gone quiet. In the
+cloud it runs on the first of the person's box login and key in their order
+that has room (above).
 
 ```quint
 pure def canStartDriving(w: Work, place: Driver, by: Actor): bool =
-  w.everPaired and by == Person and w.driver == Nobody and mayDriveAt(place, w) and
-  not(w.paused)
+  w.signedUp and by == Person and w.driver == Nobody and mayDriveAt(place, w) and
+  not(w.paused) and not(place == Local and w.machineAway)
 pure def startDriving(w: Work, place: Driver, by: Actor): Work =
-  { ...w, driver: place, carried: 0, machineAway: false, turn: false, pending: Nobody }
+  { ...w, driver: place, onKey: place == Cloud and cloudOnKey(w), carried: 0, turn: false,
+    pending: Nobody }
 ```
 
 ### A login goes when the person signs out or VibeCloud deletes the cloud box, and a thread it was driving waits for a driver unless the person's key carries it in the cloud
 
-The person removes either login. VibeCloud removes only the cloud box's,
-with the box, or when the person stops building in the organization (moved
-to Billing, leaves, is removed or deletes their account), after the running
-turn ends, never during one; neither harness removes one. A login on the
-person's computer is theirs: VibeCloud only forgets the computer's pairing
+The person removes either login at any time, also while a turn runs on it.
+VibeCloud removes only the cloud box's, and only with the box or its offer:
+when the person stops building in the organization (moved to Billing,
+leaves, is removed or deletes their account), when VibeCloud withdraws the
+box for that vendor, or when the organization is purged; always after the
+running turn ends, never during one. A cloud box that sleeps keeps its
+logins, and the sweeper never deletes a box that holds one
+([Containers](../containers/index.md),
+[Agents](../agents/index.md#story-bring-my-own-subscriptions)). Neither
+harness removes a login. A login on the person's computer is theirs:
+VibeCloud only forgets the computer's pairing
 ([below](#the-person-forgets-their-own-computer-only-when-no-turn-runs-on-it-and-its-harness-stops-driving-there)).
 What the harness on my computer said of its vendor goes with its login. A
-thread in the vendor's own cloud runs on neither login and stays there, and a
-thread in the cloud whose box login goes falls back to the person's key when
-they have one. A thread that waits has no computer to go quiet, no turn
-running and no handoff waiting; a turn the person's own sign-out cuts short
-sends nothing, so the thread keeps its changes as of its last turn.
+thread in the vendor's own cloud runs on neither login and stays there, a
+thread in the cloud on the person's key is not touched, and a thread in the
+cloud whose box login goes falls back to the person's key when they have one.
+A turn the person's own sign-out cuts short ends there and sends nothing, so
+the thread keeps its changes as of its last turn. A thread that waits has no
+turn running and no handoff waiting.
 
 ```quint
 pure def canRemoveVendorLogin(w: Work, place: Driver, by: Actor): bool =
   signedInAt(place, w) and (by == Person or (by == VibeCloud and place == Cloud and not(w.turn)))
 pure def leftWith(left: Driver, w: Work): Work =
-  { ...w, driver: left, machineAway: w.machineAway and left == Local,
+  { ...w, driver: left, onKey: w.onKey and left == Cloud,
     turn: w.turn and left != Nobody, pending: if (left == Nobody) Nobody else w.pending }
+pure def ranOn(place: Driver, w: Work): bool =
+  w.driver == place and not(w.vendorCloud) and not(place == Cloud and w.onKey)
 pure def removeVendorLogin(w: Work, place: Driver, by: Actor): Work =
   val removed = if (place == Local) { ...w, localLogin: false, vendorHandsOff: false }
                 else { ...w, cloudLogin: false }
-  val left = if (w.driver == place and not(w.vendorCloud) and not(mayDriveAt(place, removed))) Nobody
-             else w.driver
-  leftWith(left, removed)
+  val onIt = ranOn(place, w)
+  val left = if (onIt and not(place == Cloud and w.cloudKey)) Nobody else w.driver
+  val cut = if (onIt) { ...removed, turn: false, onKey: place == Cloud and w.cloudKey } else removed
+  leftWith(left, cut)
+```
+
+### A key goes when the person removes it or stops building, never under a running turn, and a thread in the cloud on it falls back to the box's login or waits for a driver
+
+Only the person removes their key, and VibeCloud removes it when they stop
+building in the organization (moved to Billing, leave, are removed or delete
+their account); neither does it while a turn runs. A thread in the cloud on
+the key goes on with the harness in the person's cloud box where they are
+signed in there; otherwise it waits for a driver with its branch, its
+uncommitted changes as of its last turn and its history. A thread on a login
+or in the vendor's own cloud is not touched.
+
+```quint
+pure def canRemoveCloudKey(w: Work, by: Actor): bool =
+  w.cloudKey and (by == Person or by == VibeCloud) and not(w.turn)
+pure def removeCloudKey(w: Work, by: Actor): Work =
+  val removed = { ...w, cloudKey: false, onKey: false }
+  leftWith(if (w.driver == Cloud and w.onKey and not(w.cloudLogin)) Nobody else w.driver, removed)
+
+pure def sometimesWaitingAfterTheKeyWent(w: Work): bool =
+  w.driver == Nobody and not(w.cloudKey) and w.handoffs > 0 and w.uncommitted > 0
+
+pure val eval_witness_sometimesWaitingAfterTheKeyWent =
+  (("requestCode", Person), ("confirmCode", Person), ("signInVendor", Local, Person),
+   ("addCloudKey", Person), ("startDriving", Local, Person), ("startTurn", LocalHarness),
+   ("endTurn", 2, LocalHarness), ("handOff", Cloud, Person), ("removeCloudKey", Person))
 ```
 
 ### The person forgets their own computer only when no turn runs on it, and its harness stops driving there
 
 Only the person forgets a computer they paired, and VibeCloud forgets it when
-their account goes; never while a turn runs on it. Forgetting the pairing is
+their account is deleted, once no turn runs on it; never while a turn runs on
+it. Forgetting the pairing is
 all VibeCloud does to the computer: its vendor logins stay on it, but here
 they end as when the person signs out, so its terminal is signed out and its
 harness drives nothing. A thread it drove waits with its branch, its
@@ -216,13 +343,13 @@ no limit sends work to it until the person pairs it and signs in on it again
 pure def canForgetComputer(w: Work, by: Actor): bool =
   (by == Person or by == VibeCloud) and w.access == SignedIn and not(w.turn and w.driver == Local)
 pure def forgetComputer(w: Work, by: Actor): Work =
-  val forgotten = { ...w, access: SignedOut, localLogin: false, vendorHandsOff: false }
+  val forgotten = { ...w, access: SignedOut, localLogin: false, vendorHandsOff: false, machineAway: false }
   leftWith(if (w.driver == Local) Nobody else w.driver, forgotten)
 
 pure def alwaysLocalLoginOnlyOnAPairedComputer(w: Work): bool = w.localLogin implies w.access == SignedIn
 
 pure def sometimesForgottenWithWorkWaiting(w: Work): bool =
-  w.everPaired and w.access == SignedOut and w.driver == Nobody and w.uncommitted > 0
+  w.signedUp and w.access == SignedOut and w.driver == Nobody and w.uncommitted > 0
 
 pure val eval_witness_sometimesForgottenWithWorkWaiting =
   (("requestCode", Person), ("confirmCode", Person), ("signInVendor", Local, Person),
@@ -252,8 +379,10 @@ laptop is never the limit.
 pure def seatOf(who: Actor): Driver =
   if (who == LocalHarness) Local else if (who == CloudHarness) Cloud else Nobody
 
+pure def driverQuiet(w: Work): bool = w.driver == Local and w.machineAway
+
 pure def canRunHeavyCommand(w: Work, by: Actor): bool =
-  w.driver != Nobody and seatOf(by) == w.driver and not(w.machineAway) and not(w.paused)
+  w.driver != Nobody and seatOf(by) == w.driver and not(driverQuiet(w)) and not(w.paused)
 pure def runHeavyCommand(w: Work, by: Actor): Work =
   { ...w, containerRuns: w.containerRuns + 1,
     machineRuns: if (w.driver == Local) w.machineRuns + 1 else w.machineRuns }
@@ -312,7 +441,7 @@ pure def ownerDoes(w: Work, ask: Ask, answer: Answer): bool =
   answer == Done and not(w.paused and startsSpending(ask))
 
 pure def canAskFromAgent(w: Work, ask: Ask, role: I::Role, answer: Answer, by: Actor): bool =
-  (by == LocalHarness and w.access == SignedIn) or (by == CloudHarness and w.everPaired)
+  (by == LocalHarness and w.access == SignedIn) or (by == CloudHarness and w.signedUp)
 pure def askFromAgent(w: Work, ask: Ask, role: I::Role, answer: Answer, by: Actor): Work =
   if (not(fromTheAgent(ask))) { ...w, browserOpens: w.browserOpens + 1 }
   else if (not(roleAllows(role, ask))) { ...w, roleRefusals: w.roleRefusals + 1 }
@@ -357,8 +486,11 @@ Each ask the role allows is done exactly as the same ask made in the web app
 would be: the spec that owns it may refuse it or leave it waiting, as chat
 does a thread while the project is paused or every place under its parallel
 limit is taken, or billing does work while the wallet is empty
-([Chat](../chat/index.md#the-project-chat-or-the-person-starts-a-thread-never-an-agent-and-it-starts-working-with-one-agent)).
-While the project is paused no thread or preview starts from the agent. The
+([Chat](../chat/index.md#the-project-chat-or-the-person-starts-a-thread-never-an-agent-and-it-starts-working-with-one-agent)),
+or as projects refuses a new project while the organization's builds are
+paused, its wallet is empty or it is suspended
+([Projects](../projects/index.md)). While the project is paused no thread or
+preview starts from the agent. The
 agent is told the same reason the web app shows, such as "Builds are paused:
 …" or "Waiting for a free place", and nothing else changes.
 
@@ -416,7 +548,7 @@ the last turn, and that turn's note of where it stopped, and never a login.
 A handoff asked for while a turn runs says it goes when the turn ends. While the project is paused the
 strip is the pause strip instead, with Billing's one action, unless the
 vendor's own handoff takes the thread. The thread's ⋯ menu offers the
-move back to my computer.
+move back to my computer only while that computer is awake.
 
 ### Only the thread's one driver takes a turn or commits
 
@@ -433,12 +565,12 @@ went quiet ends there and sends nothing.
 
 ```quint
 pure def canStartTurn(w: Work, by: Actor): bool =
-  w.driver != Nobody and seatOf(by) == w.driver and not(w.machineAway) and not(w.turn) and
+  w.driver != Nobody and seatOf(by) == w.driver and not(driverQuiet(w)) and not(w.turn) and
   w.pending == Nobody
 pure def startTurn(w: Work, by: Actor): Work = { ...w, turn: true }
 
 pure def canEndTurn(w: Work, edits: int, by: Actor): bool =
-  w.turn and seatOf(by) == w.driver and edits >= 0 and not(w.machineAway)
+  w.turn and seatOf(by) == w.driver and edits >= 0 and not(driverQuiet(w))
 pure def endTurn(w: Work, edits: int, by: Actor): Work =
   { ...w, turn: false, uncommitted: w.uncommitted + edits, entries: w.entries + 1,
     turns: w.turns + 1, note: w.turns + 1 }
@@ -449,7 +581,7 @@ pure def alwaysVibeCloudKeepsTheLatestNote(w: Work): bool =
 pure def alwaysATurnRunsOnlyUnderADriver(w: Work): bool = w.turn implies w.driver != Nobody
 
 pure def canCommitChanges(w: Work, by: Actor): bool =
-  w.driver != Nobody and seatOf(by) == w.driver and w.uncommitted > 0 and not(w.machineAway)
+  w.driver != Nobody and seatOf(by) == w.driver and w.uncommitted > 0 and not(driverQuiet(w))
 pure def commitChanges(w: Work, by: Actor): Work =
   { ...w, commits: w.commits + 1, uncommitted: 0, carried: 0 }
 ```
@@ -469,7 +601,10 @@ pure def alwaysOfferNeedsMachineLogin(w: Work): bool = w.vendorHandsOff implies 
 The handoff is one more entry in the history, and the new driver is handed
 every uncommitted change and the latest turn's note of where it stopped. A
 vendor's own handoff goes from my computer to its cloud and needs no login in
-my cloud box. While the project is paused only a vendor's own handoff goes
+my cloud box. Any other handoff to the cloud goes only while the box's login
+or the key has room, onto the one the person's order picks
+([above](#in-the-cloud-a-thread-runs-on-the-first-of-the-persons-box-login-and-key-in-their-order-that-has-room)),
+and one back to my computer only while it is awake. While the project is paused only a vendor's own handoff goes
 ([below](#while-the-project-is-paused-no-handoff-starts-but-a-vendors-own-handoff-to-its-own-cloud)).
 Asked for while a turn runs, it waits for that turn to end
 ([below](#a-handoff-asked-for-while-a-turn-runs-goes-when-that-turn-ends-with-the-changes-it-sent)).
@@ -480,13 +615,14 @@ pure def vendorTakes(target: Driver, w: Work): bool =
 
 pure def mayHandTo(w: Work, target: Driver): bool =
   w.driver != Nobody and target != Nobody and target != w.driver and
-  (mayDriveAt(target, w) or vendorTakes(target, w)) and
+  (vendorTakes(target, w) or (target == Local and w.localLogin and not(w.machineAway)) or
+   (target == Cloud and cloudHasRoom(w))) and
   (not(w.paused) or vendorTakes(target, w))
 
 pure def moveTo(target: Driver, w: Work): Work =
-  { ...w, driver: target, vendorCloud: vendorTakes(target, w), carried: w.uncommitted,
-    handedNote: w.note, entries: w.entries + 1, handoffs: w.handoffs + 1, machineAway: false,
-    pending: Nobody }
+  { ...w, driver: target, vendorCloud: vendorTakes(target, w),
+    onKey: target == Cloud and not(vendorTakes(target, w)) and cloudOnKey(w), carried: w.uncommitted,
+    handedNote: w.note, entries: w.entries + 1, handoffs: w.handoffs + 1, pending: Nobody }
 
 pure def canHandOff(w: Work, target: Driver, by: Actor): bool =
   by == Person and w.pending == Nobody and mayHandTo(w, target)
@@ -500,8 +636,9 @@ The running turn's driver stays in charge until the turn ends; then the
 handoff goes with the changes and the note that turn sent. A computer that
 has gone quiet runs no turn, so a handoff from it goes at once with its last
 turn's changes and note. If by the time the turn ends the handoff may no
-longer go, because the project paused or the login it was going to went, it
-does not go and the thread stays where it is.
+longer go, because the project paused, the login or key it was going to went
+or has no room, or the computer it was going back to went quiet, it does not
+go and the thread stays where it is.
 
 ```quint
 pure def canFinishHandOff(w: Work, by: Actor): bool =
@@ -548,19 +685,19 @@ pure val eval_witness_sometimesHandedToTheVendorWhilePaused =
 
 ### When the computer that drives a thread goes quiet, the thread offers to continue in the cloud wherever a handoff to the cloud is allowed
 
-VibeCloud notices when the computer that drives a thread goes quiet: 2 minutes
-pass without a heartbeat from its harness, as when its laptop closes. A turn
-running on it ends there and sends nothing. The harness on it clears that
-when it is back. Only a thread my computer drives
-can have its computer go quiet. On screen a computer that has gone quiet
-shows as asleep. While the project is paused the thread offers the cloud only
-where the vendor's own handoff takes it; otherwise its strip is the pause
-strip instead, even when the person has a cloud box or a key.
+VibeCloud notices when the paired computer goes quiet, whether or not it
+drives a thread: 2 minutes pass without a heartbeat from its harness, as when
+its laptop closes. A turn running on it ends there and sends nothing. The
+harness on it clears that when it is back. On screen a computer that has gone
+quiet shows as asleep. While the project is paused the thread offers the
+cloud only where the vendor's own handoff takes it; otherwise its strip is
+the pause strip instead, even when the person has a cloud box or a key.
 
 ```quint
 pure def canLeaveMachine(w: Work, by: Actor): bool =
-  by == VibeCloud and w.driver == Local and not(w.machineAway)
-pure def leaveMachine(w: Work, by: Actor): Work = { ...w, machineAway: true, turn: false }
+  by == VibeCloud and w.access == SignedIn and not(w.machineAway)
+pure def leaveMachine(w: Work, by: Actor): Work =
+  { ...w, machineAway: true, turn: w.turn and w.driver != Local }
 
 pure def canMachineBack(w: Work, by: Actor): bool = by == LocalHarness and w.machineAway
 pure def machineBack(w: Work, by: Actor): Work = { ...w, machineAway: false }
@@ -568,8 +705,8 @@ pure def machineBack(w: Work, by: Actor): Work = { ...w, machineAway: false }
 pure def offersTheCloud(w: Work): bool =
   w.driver == Local and w.machineAway and canHandOff(w, Cloud, Person)
 
-pure def alwaysAwayOnlyWhileMyMachineDrives(w: Work): bool =
-  w.machineAway implies (w.driver == Local and not(w.turn))
+pure def alwaysQuietOnlyWhilePairedAndIdle(w: Work): bool =
+  (w.machineAway implies w.access == SignedIn) and (driverQuiet(w) implies not(w.turn))
 
 pure def sometimesOffersTheCloudWhenTheLaptopCloses(w: Work): bool = offersTheCloud(w)
 
@@ -584,6 +721,23 @@ pure val eval_witness_sometimesQuietWhilePausedWithNoOffer =
 pure val eval_witness_sometimesOffersTheCloudWhenTheLaptopCloses =
   (("requestCode", Person), ("confirmCode", Person), ("signInVendor", Local, Person),
    ("offerVendorHandoff", LocalHarness), ("startDriving", Local, Person), ("leaveMachine", VibeCloud))
+```
+
+### The move back to my computer is offered only while that computer is awake
+
+A handoff back that waits for a turn in the cloud does not go if the
+computer has gone quiet by then.
+
+```quint
+pure def alwaysNoMoveBackToASleepingComputer(w: Work): bool = w.machineAway implies not(mayHandTo(w, Local))
+
+pure def sometimesInTheCloudWhileMyComputerSleeps(w: Work): bool =
+  w.driver == Cloud and w.machineAway and w.localLogin
+
+pure val eval_witness_sometimesInTheCloudWhileMyComputerSleeps =
+  (("requestCode", Person), ("confirmCode", Person), ("signInVendor", Local, Person),
+   ("addCloudKey", Person), ("startDriving", Local, Person), ("leaveMachine", VibeCloud),
+   ("handOff", Cloud, Person))
 ```
 
 ### Where the vendor has its own handoff to its own cloud, a handoff from my computer to the cloud is the vendor's, and no other is
@@ -639,23 +793,28 @@ pure def alwaysCountsAreNotNegative(w: Work): bool =
 
 ### The driver is a harness the person signed in where it runs, one on their key in the cloud, or one in the vendor's own cloud
 
+In the cloud it runs on the box's login or the key it went there on.
+
 ```quint
 pure def alwaysDriverIsSignedIn(w: Work): bool =
-  w.driver == Nobody or mayDriveAt(w.driver, w) or w.vendorCloud
+  w.driver == Nobody or w.vendorCloud or (w.driver == Local and w.localLogin) or
+  (w.driver == Cloud and (if (w.onKey) w.cloudKey else w.cloudLogin))
 ```
 
-### A thread that has a driver is left without one only when the login it runs on goes
+### A thread that has a driver is left without one only when the login or key it runs on goes
 
-No turn, commit, command or handoff leaves it without one, and a thread in
-the cloud keeps its driver while the person's key carries it. Forgetting the
-computer ends the login on it here. When the login goes, the thread keeps
-its branch, its uncommitted changes and its history until the person puts a
-harness that can drive in charge again.
+No turn, commit, command or handoff leaves it without one, a thread in the
+vendor's own cloud never is, and a thread in the cloud keeps its driver while
+the person's box login or key carries it. Forgetting the computer ends the
+login on it here. When the login or key goes, the thread keeps its branch,
+its uncommitted changes and its history until the person puts a harness
+that can drive in charge again.
 
 ```quint
 pure def stepDriverGoesOnlyWithItsLogin(before: Work, after: Work): bool =
   (before.driver != Nobody and after.driver == Nobody) implies
-    (signedInAt(before.driver, before) and not(mayDriveAt(before.driver, after)) and
+    (not(before.vendorCloud) and mayDriveAt(before.driver, before) and
+     not(mayDriveAt(before.driver, after)) and
      after.commits == before.commits and after.uncommitted == before.uncommitted and
      after.entries == before.entries)
 

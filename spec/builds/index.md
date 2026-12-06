@@ -7,7 +7,8 @@ desktop target, the public download, and the device session the app is tried
 in. The person is a member who may build, as identity sets the roles: an
 Owner, an Admin or a Developer. Each step here that a person takes is such a
 person's own step from Ship, never an agent's: adding a target, completing
-the checklist, adding the signing key, choosing to ship Windows unsigned,
+the checklist, whose key item adds the signing key, choosing to ship Windows
+unsigned or later adding a signing identity,
 starting and stopping a build, submitting a build, always after their own
 passkey, releasing a download, after their own passkey when their approval
 setting lists desktop releases, and opening a device session. None of these
@@ -15,9 +16,11 @@ is among the asks handoff gives an agent. The store accounts, the API keys and
 the signing keys belong to the organization: uploaded once and reused by
 every project. A store or desktop build builds the latest checked version of
 main and writes no branch. Each submission to a store, the store's answer and
-each desktop release are recorded once in the organization's Activity. While
-billing pauses the project's builds, no build or device session starts here.
-Times are whole seconds. Why: [PRD, App
+each desktop release are recorded once in the organization's Activity. Builds
+and device sessions are metered as billing prices them: neither has a quoted
+cost, and neither asks an approval for what it spends. While billing pauses the project's builds, or while staff suspend
+its organization, no build or device session starts here. Times are whole
+seconds. Why: [PRD, App
 builds and stores](../product/prd.md#app-builds-and-stores).
 
 ## Story: Build for every screen
@@ -97,7 +100,7 @@ type StoreTarget = {
   submission: Submission, submissions: int, sent: int, released: int,
   rejections: int, download: int, releases: int, listed: bool, approvals: int, recorded: int,
   device: Device, idle: int, billed: int, opened: int, recordings: int,
-  paused: bool, waiting: bool, charged: int
+  paused: bool, waiting: bool, charged: int, suspended: bool, turns: int, posted: int
 }
 
 pure val initial: StoreTarget = {
@@ -106,11 +109,13 @@ pure val initial: StoreTarget = {
   submission: NotSubmitted, submissions: 0, sent: 0, released: 0,
   rejections: 0, download: 0, releases: 0, listed: false, approvals: 0, recorded: 0,
   device: NoDevice, idle: 0, billed: 0, opened: 0, recordings: 0,
-  paused: false, waiting: false, charged: 0
+  paused: false, waiting: false, charged: 0, suspended: false, turns: 0, posted: 0
 }
 
+pure def memberMay(t: StoreTarget, by: Actor): bool = by == Person and not(t.suspended)
+
 pure def canAddTarget(t: StoreTarget, target: Platform, held: bool, by: Actor): bool =
-  by == Person and not(t.added) and itemsFor(target) > 0
+  memberMay(t, by) and not(t.added) and itemsFor(target) > 0
 pure def addTarget(t: StoreTarget, target: Platform, held: bool, by: Actor): StoreTarget =
   { ...t, platform: target, added: true, hasKey: held,
     todo: if (held) itemsFor(target) - orgItemsFor(target) else itemsFor(target) }
@@ -134,39 +139,63 @@ pure val eval_witness_sometimesALaterAppStartsWithWhatTheOrganizationHolds = ("a
 ### Only a person, never the agent, ticks off a checklist item or adds the signing key
 
 The person is a member who may build. On screen the checklist is "Your
-part", and the key has no step of its own: for iOS and Android the person
-adds it by uploading the store's API key in Your part (the App Store
-Connect API key, Play API access), from which VibeCloud generates the
-signing key once; for macOS and Windows it is the certificate or signing
-identity the person uploads in Your part. Either way it is kept encrypted
-for the organization, and no key is added while a build is underway. Once
-the target is added its checklist only counts down, and never below zero.
+part", and the key has no step of its own: it comes with one item of Your
+part, and completing that item adds it. For iOS and Android that item is
+uploading the store's API key (the App Store Connect API key, Play API
+access), from which VibeCloud generates the signing key once; for macOS and
+Windows it is uploading the certificate or signing identity. Either way it
+is kept encrypted for the organization. So while a target lacks its key, its
+key item is still open: the other items can all be done, never that one, and
+a target whose checklist is complete has its key, unless it is a Windows
+target that ships unsigned. The only key added outside Your part is a
+signing identity for such a target, as the next rule says, and no key is
+added while a build is underway. Once the target is added its checklist
+only counts down, and never below zero.
 
 ```quint
-pure def canCompleteItem(t: StoreTarget, by: Actor): bool = by == Person and t.todo > 0
+pure def keyItemOpen(t: StoreTarget): bool = not(t.hasKey) and not(t.unsigned)
+
+pure def canCompleteItem(t: StoreTarget, by: Actor): bool =
+  memberMay(t, by) and t.todo > (if (keyItemOpen(t)) 1 else 0)
 pure def completeItem(t: StoreTarget, by: Actor): StoreTarget = { ...t, todo: t.todo - 1 }
 
-pure def canAddKey(t: StoreTarget, by: Actor): bool =
-  by == Person and t.added and not(t.hasKey) and not(underway(t))
-pure def addKey(t: StoreTarget, by: Actor): StoreTarget = { ...t, hasKey: true, unsigned: false }
+pure def canCompleteKeyItem(t: StoreTarget, by: Actor): bool =
+  memberMay(t, by) and t.added and keyItemOpen(t) and t.todo > 0 and not(underway(t))
+pure def completeKeyItem(t: StoreTarget, by: Actor): StoreTarget = { ...t, todo: t.todo - 1, hasKey: true }
 
 pure def alwaysChecklistIsNotNegative(t: StoreTarget): bool = t.todo >= 0
+pure def alwaysACompleteChecklistHasItsKey(t: StoreTarget): bool =
+  (t.added and t.todo == 0 and not(t.unsigned)) implies t.hasKey
 pure def stepChecklistOnlyCountsDown(before: StoreTarget, after: StoreTarget): bool =
   before.added implies after.todo <= before.todo
+
+pure def sometimesAKeyCameWithItsItem(t: StoreTarget): bool =
+  t.added and t.hasKey and t.todo > itemsFor(t.platform) - orgItemsFor(t.platform)
+
+pure val eval_witness_sometimesAKeyCameWithItsItem = (
+  ("addTarget", Ios, false, Person), ("completeKeyItem", Person))
 ```
 
 ### A Windows target may ship unsigned: choosing it completes its checklist and adds no key
 
 Only a member who may build chooses it, in Your part, after a warning that
-Windows will tell people the app is from an unknown publisher. Its builds
-then skip the signing step, and the installer and the update feed carry no
-signature. Adding a signing identity later signs every build that starts
-after it.
+Windows will tell people the app is from an unknown publisher; it takes the
+place of the signing identity item. Its builds then skip the signing step,
+and the installer and the update feed carry no signature. Only such a
+target has a key added outside Your part: a member who may build adds a
+signing identity to it later, while no build is underway, and that signs
+every build that starts after it.
 
 ```quint
 pure def canShipUnsigned(t: StoreTarget, by: Actor): bool =
-  by == Person and t.added and t.platform == Windows and t.todo > 0 and not(t.hasKey) and not(t.unsigned)
+  memberMay(t, by) and t.added and t.platform == Windows and t.todo > 0 and not(t.hasKey) and not(t.unsigned)
 pure def shipUnsigned(t: StoreTarget, by: Actor): StoreTarget = { ...t, todo: t.todo - 1, unsigned: true }
+
+pure def canAddKey(t: StoreTarget, by: Actor): bool =
+  memberMay(t, by) and t.added and t.unsigned and not(t.hasKey) and not(underway(t))
+pure def addKey(t: StoreTarget, by: Actor): StoreTarget = { ...t, hasKey: true, unsigned: false }
+
+pure val eval_witness_canAddKey = (("addTarget", Windows, false, Person), ("shipUnsigned", Person), ("addKey", Person))
 
 pure def alwaysOnlyAWindowsTargetShipsUnsigned(t: StoreTarget): bool =
   t.unsigned implies (t.platform == Windows and not(t.hasKey) and t.todo == 0)
@@ -183,14 +212,14 @@ So a target that has ever built has both. A desktop build needs the same,
 except that a Windows target that ships unsigned needs no key. A member who
 may build starts it from Ship with Build; no agent does. One build runs at a
 time, and builds are numbered from 1 as they start. No build starts while
-builds are paused, as the rules below say.
+builds are paused or the organization is suspended, as the rules below say.
 
 ```quint
 pure def underway(t: StoreTarget): bool = t.build == Building or t.build == Signing
 pure def hasWhatABuildNeeds(t: StoreTarget): bool = t.added and t.todo == 0 and (t.hasKey or t.unsigned)
 
 pure def canStartBuild(t: StoreTarget, by: Actor): bool =
-  by == Person and hasWhatABuildNeeds(t) and not(underway(t)) and not(t.paused)
+  memberMay(t, by) and hasWhatABuildNeeds(t) and not(underway(t)) and not(t.paused)
 pure def startBuild(t: StoreTarget, by: Actor): StoreTarget =
   { ...t, build: Building, started: t.started + 1, waiting: false }
 
@@ -213,7 +242,8 @@ plan charge was declined. Pausing and resuming are billing's step, never a
 member's here, as
 [nothing starts for a stopped project](../containers/index.md#nothing-starts-for-a-stopped-project).
 While they stay paused no build starts and no device session opens: in place
-of Try on iPhone, Try on Android, Try on Mac, Try on PC and Try again, the
+of Try on iPhone, Try on Android, Try on Mac, Try on PC, Try in browser and
+Try again, the
 target offers billing's one action for the pause, raise the cap (Ask to
 raise the cap to a member who may not), top up or Use another card; Build
 asks for a build that waits, as the next rule says. A build or a session
@@ -225,7 +255,7 @@ nothing, as
 ```quint
 pure def canSetPaused(t: StoreTarget, paused: bool): bool = paused != t.paused
 pure def setPaused(t: StoreTarget, paused: bool): StoreTarget =
-  if (not(paused) and t.waiting)
+  if (not(paused) and t.waiting and not(t.suspended))
     { ...t, paused: false, waiting: false, build: Building, started: t.started + 1 }
   else { ...t, paused: paused }
 
@@ -248,18 +278,19 @@ underway. The build waits on the target as "Build N paused" with why, in
 billing's words (the cap reached, the wallet empty, the trial credit used up
 or the plan charge declined), beside billing's one action for it. One build
 waits at a time, and only while builds are paused: the step that resumes
-them starts it.
+them starts it. Suspending the organization drops it, as the next rule
+says.
 
 ```quint
 pure def canAskToBuild(t: StoreTarget, by: Actor): bool =
-  by == Person and t.paused and not(t.waiting) and hasWhatABuildNeeds(t) and not(underway(t))
+  memberMay(t, by) and t.paused and not(t.waiting) and hasWhatABuildNeeds(t) and not(underway(t))
 pure def askToBuild(t: StoreTarget, by: Actor): StoreTarget = { ...t, waiting: true }
 
 pure def alwaysABuildWaitsOnlyWhilePaused(t: StoreTarget): bool =
   t.waiting implies (t.paused and hasWhatABuildNeeds(t) and not(underway(t)))
 
 pure def stepAWaitingBuildStartsWhenBuildsResume(before: StoreTarget, after: StoreTarget): bool =
-  (before.waiting and not(after.waiting)) implies
+  (before.waiting and not(after.waiting) and not(after.suspended)) implies
     (not(after.paused) and after.build == Building and after.started == before.started + 1)
 
 pure def sometimesABuildWaitsOnThePause(t: StoreTarget): bool = t.waiting
@@ -267,6 +298,61 @@ pure def sometimesABuildWaitsOnThePause(t: StoreTarget): bool = t.waiting
 pure val eval_witness_sometimesABuildWaitsOnThePause = (
   ("addTarget", Ios, true, Person), ("completeItem", Person), ("completeItem", Person),
   ("setPaused", true, Person), ("askToBuild", Person))
+```
+
+### Suspending the organization stops a build underway, ends a live session and drops a waiting build, and nothing here starts until it is reinstated
+
+Staff suspend and reinstate the organization, as
+[identity](../identity/index.md) says. Suspending stops a build underway,
+which reads "Stopped" and gives its key back; ends a live device session,
+which leaves its recording and is billed no more; and drops a build waiting
+on the pause, which reads "Stopped: suspended". The test track, a build with
+the store and the download stay as they were. While suspended, members only
+read and pay: no target is added, nothing on Your part changes, no build
+starts or is asked for, no session opens, nothing is submitted and no
+download is released, and billing resuming builds starts nothing. A build
+already with the store stays there and the store still answers. Reinstating
+restarts nothing: a member builds or opens a session again.
+
+```quint
+pure def canSuspend(t: StoreTarget, by: Actor): bool = by == Staff and not(t.suspended)
+pure def suspend(t: StoreTarget, by: Actor): StoreTarget =
+  val ending = t.device == Live
+  { ...t, suspended: true, waiting: false, keyOut: false,
+    build: if (underway(t)) Stopped else t.build,
+    device: if (ending) Ended else t.device,
+    recordings: if (ending) t.recordings + 1 else t.recordings,
+    posted: if (ending) t.posted + 1 else t.posted }
+
+pure def canReinstate(t: StoreTarget, by: Actor): bool = by == Staff and t.suspended
+pure def reinstate(t: StoreTarget, by: Actor): StoreTarget = { ...t, suspended: false }
+
+pure def alwaysASuspendedTargetRunsNothing(t: StoreTarget): bool =
+  t.suspended implies (not(underway(t)) and not(t.waiting) and t.device != Live)
+
+pure def stepNothingStartsWhileSuspended(before: StoreTarget, after: StoreTarget): bool =
+  (before.suspended or after.suspended) implies
+    (after.started == before.started and after.opened == before.opened and
+      after.tracked == before.tracked and after.sent == before.sent and after.download == before.download)
+
+pure def stepWhileSuspendedMembersOnlyRead(before: StoreTarget, after: StoreTarget): bool =
+  (before.suspended and after.suspended) implies
+    (after.added == before.added and after.todo == before.todo and after.hasKey == before.hasKey and
+      after.unsigned == before.unsigned and after.submissions == before.submissions and
+      after.releases == before.releases and after.waiting == before.waiting)
+
+pure def sometimesASessionEndedBySuspension(t: StoreTarget): bool =
+  t.suspended and t.device == Ended and t.recordings > 0
+
+pure val eval_witness_sometimesASessionEndedBySuspension = (("openDevice", Person), ("suspend", Staff))
+
+pure def sometimesABuildStoppedBySuspension(t: StoreTarget): bool = t.suspended and t.build == Stopped
+
+pure val eval_witness_sometimesABuildStoppedBySuspension = (
+  ("addTarget", Ios, true, Person), ("completeItem", Person), ("completeItem", Person),
+  ("startBuild", Person), ("suspend", Staff))
+
+pure val eval_witness_canReinstate = (("suspend", Staff), ("reinstate", Staff))
 ```
 
 ## Story: Reach the store
@@ -293,8 +379,9 @@ pure def alwaysKeyIsOutOnlyWhileSigning(t: StoreTarget): bool = t.keyOut iff (t.
 
 ### A member who may build can stop a build underway, and the key comes back
 
-Stop is on the build in Ship and in N running. Suspending the organization,
-which staff do, stops it too, as closing the organization does. The build
+Stop is on the build in Ship and in N running. Closing the organization,
+which staff do, stops it too, and so does suspending it, as the rule on
+suspension says. The build
 reads "Stopped" on screen, and the seconds it ran up to the stop are billed
 as any build's are. As when a build fails, the test track, a build with the
 store and the download stay as they were. No agent stops a build.
@@ -374,7 +461,7 @@ pure def isStore(target: Platform): bool = target == Ios or target == Android
 pure def isDesktop(target: Platform): bool = target == MacOs or target == Windows
 
 pure def canSubmitForReview(t: StoreTarget, by: Actor): bool =
-  by == Person and isStore(t.platform) and t.tracked > 0 and
+  memberMay(t, by) and isStore(t.platform) and t.tracked > 0 and
   (t.submission == NotSubmitted or t.submission == Rejected or
     (t.submission == Released and t.tracked > t.sent))
 pure def submitForReview(t: StoreTarget, by: Actor): StoreTarget =
@@ -485,7 +572,7 @@ target that ships unsigned offers an installer and a feed with no signature.
 
 ```quint
 pure def canPublishDownload(t: StoreTarget, listed: bool, by: Actor): bool =
-  by == Person and isDesktop(t.platform) and t.tracked > t.download
+  memberMay(t, by) and isDesktop(t.platform) and t.tracked > t.download
 pure def publishDownload(t: StoreTarget, listed: bool, by: Actor): StoreTarget =
   { ...t, download: t.tracked, releases: t.releases + 1, listed: listed,
     approvals: if (listed) t.approvals + 1 else t.approvals, recorded: t.recorded + 1 }
@@ -551,8 +638,8 @@ Each adds one entry to Team › Activity, saying who, when and from which
 channel: a submission with the build and the store, the store's approval or
 rejection with the build and, for a rejection, the store's reason, and a
 desktop release with the build. The store taking a build into its review is
-not recorded. The approval that let a submission or a release through is in
-the same entry, written by Approvals as approved by self.
+not recorded. The approval that let a submission or a release through is its
+own entry, written by Approvals as approved by self, and not counted here.
 
 ```quint
 pure def recordedHere(via: str): bool =
@@ -576,10 +663,26 @@ pure def stepOnlySubmissionsAnswersAndReleasesAddAnEntry(before: StoreTarget, vi
 > open, so that I see it work on a phone I never bought.
 
 A member who may build opens a session from its target in Ship, with "Try
-on iPhone", "Try on Android", "Try on Mac" or "Try on PC", and it is shown
-on that target. An agent then drives the device through the app; the person
-can only stop the session, or try again, which opens a new one. No agent
-opens a session.
+on iPhone", "Try on Android", "Try on Mac" or "Try on PC", or, for the web
+app, from Ship › Web with "Try in browser", and it is shown where it was
+opened. The web app needs no target: its browser session is kept for the
+project, not on a store or desktop target, and follows the same rules as a
+device session, which the rules below state of one session. An agent then
+drives the session, as the next rule says; the person can only stop it, or
+try again, which opens a new one. No agent opens a session.
+
+### A session is driven by one new agent turn on the project chat, which gets its result and recording
+
+Opening a session starts a new turn on the project chat, the root thread
+Ship reports to, on the opener's new-work account as
+[agents](../agents/index.md) routes it. Its brief is fixed: open the build
+and walk its first screens. When the session ends, however it ends, its
+result and its recording are posted on the project chat.
+
+```quint
+pure def alwaysEachSessionIsOneTurnReportedOnTheProjectChat(t: StoreTarget): bool =
+  t.turns == t.opened and t.posted == t.recordings
+```
 
 ### Each target is tried on its own kind of device
 
@@ -604,17 +707,19 @@ pure def lawADeviceRunsWhereItsTargetIsBuilt(target: Platform): bool =
 ### A run opens a session, using it starts its idle time again, and it ends when the run ends
 
 Only a member who may build opens one. No session opens while builds are
-paused.
+paused or the organization is suspended.
 
 ```quint
-pure def canOpenDevice(t: StoreTarget, by: Actor): bool = by == Person and t.device != Live and not(t.paused)
-pure def openDevice(t: StoreTarget, by: Actor): StoreTarget = { ...t, device: Live, idle: 0, opened: t.opened + 1 }
+pure def canOpenDevice(t: StoreTarget, by: Actor): bool = memberMay(t, by) and t.device != Live and not(t.paused)
+pure def openDevice(t: StoreTarget, by: Actor): StoreTarget =
+  { ...t, device: Live, idle: 0, opened: t.opened + 1, turns: t.turns + 1 }
 
 pure def canUseDevice(t: StoreTarget): bool = t.device == Live
 pure def useDevice(t: StoreTarget): StoreTarget = { ...t, idle: 0 }
 
 pure def canEndRun(t: StoreTarget): bool = t.device == Live
-pure def endRun(t: StoreTarget): StoreTarget = { ...t, device: Ended, recordings: t.recordings + 1 }
+pure def endRun(t: StoreTarget): StoreTarget =
+  { ...t, device: Ended, recordings: t.recordings + 1, posted: t.posted + 1 }
 ```
 
 ### Time passing bills a live session by the second, and closes it after 10 idle minutes
@@ -634,7 +739,8 @@ pure def elapse(t: StoreTarget, seconds: int): StoreTarget =
   val total = t.idle + billable
   val owed = if (t.paused) t.charged else t.charged + billable
   if (total >= idleLimit)
-    { ...t, device: Ended, idle: total, billed: t.billed + billable, charged: owed, recordings: t.recordings + 1 }
+    { ...t, device: Ended, idle: total, billed: t.billed + billable, charged: owed,
+      recordings: t.recordings + 1, posted: t.posted + 1 }
   else { ...t, idle: total, billed: t.billed + billable, charged: owed }
 ```
 
@@ -681,18 +787,20 @@ pure def sometimesEndedWithItsRun(t: StoreTarget): bool = t.device == Ended and 
 pure def sometimesClosedAtTheIdleLimit(t: StoreTarget): bool = t.device == Ended and t.idle >= idleLimit
 ```
 
-### Every session that ends leaves a recording
+### Every session that ends leaves a recording, kept 30 days
 
 The agent drives the device, so the recording is how the builder sees the
-app work: the target shows it as "Watch recording". A recording is never
-lost.
+app work: the target, or Ship › Web for the browser, shows it as "Watch
+recording". It is kept 30 days; deleting it then is Later in the PRD, so
+here a recording is made and never taken away. A session that ends makes
+exactly one, and nothing else makes one.
 
 ```quint
 pure def alwaysEveryEndedSessionIsRecorded(t: StoreTarget): bool =
   t.recordings >= 0 and t.recordings == (if (t.device == Live) t.opened - 1 else t.opened)
 
-pure def stepARecordingIsNeverLost(before: StoreTarget, after: StoreTarget): bool =
-  after.recordings >= before.recordings
+pure def stepEveryEndedSessionAddsARecording(before: StoreTarget, after: StoreTarget): bool =
+  after.recordings == before.recordings + (if (before.device == Live and after.device != Live) 1 else 0)
 
 pure def sometimesBothEndingsWereRecorded(t: StoreTarget): bool =
   t.device == Ended and t.idle >= idleLimit and t.recordings >= 2

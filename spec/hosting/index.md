@@ -1,8 +1,8 @@
 # Hosting
 
-One app's environments: a preview for each of its threads, production and
-its database, a long-running service, the secrets each environment
-receives, and a custom domain. Versions are numbered in the order they were
+One app's environments: a preview for each of its threads and for main,
+production and its database, a long-running service, the secrets each
+environment receives, and a custom domain. Versions are numbered in the order they were
 pushed, and 0 means none. Threads are numbered from 1, and main is branch 0.
 Times are whole days.
 Why: [PRD, Hosting](../product/prd.md#hosting).
@@ -15,18 +15,21 @@ Why: [PRD, Hosting](../product/prd.md#hosting).
 
 ### An app has a newest pushed version, each thread's and main's newest pushed and checked versions, a production version and every version production has run
 
-It also knows which threads have pushed and every version that passed its
-checks; which threads were merged to main; whether the project is mirrored
+It also knows which threads have pushed, which version of main each pushed
+version was built on, and every version that passed its checks; which
+threads were merged to main; whether the project is mirrored
 to GitHub, which threads are marked Can't merge and which threads Chat
 reports ready for review; the open requests for production, each for one
 thread's or main's checked version, whether it was given and which role
 gave it; how many requests were declined and how many deploys failed;
-today; which threads have a preview, whether each is live and on which day
-it was last deployed, and how many times a preview was opened; which
-database it has, how many changes that has taken, the restore points taken
+today; which threads have a preview, whether each thread's preview and
+main's is live and on which day it was last deployed, and how many times a
+preview was opened; which database it has, how many changes that has taken,
+the newest version whose migrations it has taken, the restore points taken
 and a restored copy waiting to be swapped in; how often production was
 rolled back; which fixed fees were accepted and where its long-running
-service stands; the names of the secrets each environment receives; its
+service stands; the names of the secrets each environment's running version
+receives, and the name and environment of the last secret change; its
 custom domain's name and where it stands; whether its builds are paused and
 whether production is stopped for an empty wallet; and how many entries it
 added to the organization's record. A new app's database is SQLite.
@@ -38,31 +41,34 @@ type Request = { branch: int, version: int, given: bool, approver: Role }
 type PreviewState = NoPreview | Live | Lapsed
 type ThreadPreview = { state: PreviewState, deployed: int }
 type Engine = Sqlite | Postgres
+type Place = InPreview | InProduction | InBoth
+type SecretChange = { name: str, place: Place }
 type RestorePoint = { taken: int, changes: int }
 type FixedFee = PostgresFee | DomainFee | ServiceFee
 type Service = NoService | Running | Asleep
 type Domain = NoDomain | AwaitingRecord | Serving | RenewalDue
 type App = {
-  pushed: int, started: List[int], newest: int -> int, checked: int -> int, passed: List[int],
-  production: int, shipped: List[int],
+  pushed: int, started: List[int], newest: int -> int, checked: int -> int, based: int -> int,
+  passed: List[int], production: int, shipped: List[int],
   merged: List[int], mirrored: bool, cantMerge: List[int], ready: int -> bool,
   requests: List[Request], refusals: int, failedDeploys: int,
   day: int, threads: List[int], previews: int -> ThreadPreview, previewOpens: int,
-  engine: Engine, database: int, points: List[RestorePoint], copy: int, rollbacks: int,
+  engine: Engine, database: int, schema: int, points: List[RestorePoint], copy: int, rollbacks: int,
   fees: Set[FixedFee], service: Service,
-  previewSecrets: Set[str], productionSecrets: Set[str], domain: Domain, hostname: str,
+  previewSecrets: Set[str], productionSecrets: Set[str], lastSecret: SecretChange, domain: Domain, hostname: str,
   paused: bool, stopped: bool, recorded: int
 }
 
 pure val initial: App = {
-  pushed: 0, started: List(), newest: Map(), checked: Map(), passed: List(),
-  production: 0, shipped: List(),
+  pushed: 0, started: List(), newest: Map(), checked: Map(), based: Map(),
+  passed: List(), production: 0, shipped: List(),
   merged: List(), mirrored: false, cantMerge: List(), ready: Map(),
   requests: List(), refusals: 0, failedDeploys: 0,
   day: 0, threads: List(), previews: Map(), previewOpens: 0,
-  engine: Sqlite, database: 0, points: List(), copy: -1, rollbacks: 0,
+  engine: Sqlite, database: 0, schema: 0, points: List(), copy: -1, rollbacks: 0,
   fees: Set(), service: NoService,
-  previewSecrets: Set(), productionSecrets: Set(), domain: NoDomain, hostname: "",
+  previewSecrets: Set(), productionSecrets: Set(), lastSecret: { name: "", place: InBoth },
+  domain: NoDomain, hostname: "",
   paused: false, stopped: false, recorded: 0
 }
 
@@ -70,12 +76,15 @@ pure val noPreview: ThreadPreview = { state: NoPreview, deployed: 0 }
 pure def previewOf(thread: int, a: App): ThreadPreview = a.previews.getOr(thread, noPreview)
 pure def newestOf(branch: int, a: App): int = a.newest.getOr(branch, 0)
 pure def checkedOf(branch: int, a: App): int = a.checked.getOr(branch, 0)
+pure def baseOf(version: int, a: App): int = a.based.getOr(version, 0)
 pure def isReady(thread: int, a: App): bool = a.ready.getOr(thread, false)
 ```
 
 ### Every push is a new version from its thread, and the newest push is deployed to that thread's preview when its checks pass
 
-It becomes that thread's checked version. A request asked for the thread's
+A thread's first push is built on main's newest version, and each later
+push on what the push before it was built on. It becomes that thread's
+checked version. A request asked for the thread's
 older version is closed: a newly checked version needs its own. A request
 for another thread's version or for main's stays as it was, so one thread's
 pass never cancels another's way to production. A push leaves its thread's
@@ -88,6 +97,7 @@ pure val eval_refuse_canPush = { thread: 0 }
 pure def canPush(a: App, thread: int): bool = thread > 0
 pure def push(a: App, thread: int): App = {
   ...a, pushed: a.pushed + 1, newest: a.newest.put(thread, a.pushed + 1),
+  based: a.based.put(a.pushed + 1, if (a.started.includes(thread)) baseOf(newestOf(thread, a), a) else newestOf(0, a)),
   started: if (a.started.includes(thread)) a.started else a.started.append(thread),
   checked: if (a.started.includes(thread)) a.checked else a.checked.put(thread, 0)
 }
@@ -119,13 +129,14 @@ pure def stepAPassClosesOnlyItsOwnRequest(before: App, via: str, after: App): bo
 
 Its agent rebases a thread marked Can't merge on main when the person asks
 ([Chat](../chat/index.md#a-thread-whose-merge-conflicts-with-main-stays-ready-for-review-marked-cant-merge-until-its-agent-rebases-it-on-request)):
-the result is a new version from that thread, and its mark is cleared.
+the result is a new version from that thread, built on main's newest
+version, and its mark is cleared.
 Steering a marked thread pushes too, and leaves the mark.
 
 ```quint
 pure def canRebase(a: App, thread: int): bool = thread > 0 and a.cantMerge.includes(thread)
 pure def rebase(a: App, thread: int): App =
-  { ...push(a, thread), cantMerge: a.cantMerge.select(t => t != thread) }
+  { ...push(a, thread), cantMerge: a.cantMerge.select(t => t != thread), based: a.based.put(a.pushed + 1, newestOf(0, a)) }
 
 pure def stepOnlyARebaseClearsCantMerge(before: App, via: str, after: App): bool =
   before.cantMerge.every(t => after.cantMerge.includes(t) or via == "rebase") and
@@ -136,7 +147,8 @@ pure def stepOnlyARebaseClearsCantMerge(before: App, via: str, after: App): bool
 
 ### Days pass, and a preview was last deployed on a day that has come
 
-A day ends every open request: see "An approval lasts one day".
+A request closes 24 hours after it was raised: see "An approval lasts one
+day".
 
 ```quint
 pure val previewDays = 7
@@ -147,7 +159,7 @@ pure def canElapse(a: App, days: int): bool = days > 0
 pure def elapse(a: App, days: int): App = { ...a, day: a.day + days, requests: List() }
 
 pure def alwaysDeploysAreInThePast(a: App): bool =
-  a.day >= 0 and a.threads.every(t => 0 <= previewOf(t, a).deployed and previewOf(t, a).deployed <= a.day)
+  a.day >= 0 and a.threads.append(0).every(t => 0 <= previewOf(t, a).deployed and previewOf(t, a).deployed <= a.day)
 ```
 
 ### A preview expires seven days after its last deploy, and never sooner
@@ -156,43 +168,46 @@ pure def alwaysDeploysAreInThePast(a: App): bool =
 pure def isLive(a: App, thread: int): bool = previewOf(thread, a).state == Live
 pure def isStale(a: App, thread: int): bool = a.day - previewOf(thread, a).deployed >= previewDays
 
-pure def canExpirePreview(a: App, thread: int): bool = isLive(a, thread) and isStale(a, thread)
-pure def expirePreview(a: App, thread: int): App =
-  { ...a, previews: a.previews.put(thread, { ...previewOf(thread, a), state: Lapsed }) }
+pure def canExpirePreview(a: App, branch: int): bool = isLive(a, branch) and isStale(a, branch)
+pure def expirePreview(a: App, branch: int): App =
+  { ...a, previews: a.previews.put(branch, { ...previewOf(branch, a), state: Lapsed }) }
 
 pure def stepPreviewExpiresOnlyWhenStale(before: App, after: App): bool =
-  before.threads.every(t => (isLive(before, t) and previewOf(t, after).state == Lapsed) implies isStale(before, t))
+  before.threads.append(0).every(t => (isLive(before, t) and previewOf(t, after).state == Lapsed) implies isStale(before, t))
 ```
 
 ### Deploying again revives the preview and starts its seven days again
 
 ```quint
 pure def stepDeployRevives(before: App, after: App): bool =
-  after.threads.every(t =>
+  after.threads.append(0).every(t =>
     checkedOf(t, after) > checkedOf(t, before) implies previewOf(t, after) == { state: Live, deployed: after.day })
 ```
 
-### Each thread has its own preview at its own address, and a deploy from one thread never changes another thread's preview
+### Each thread and main has its own preview at its own address, and a deploy from one branch never changes another branch's preview
 
-A thread has a preview once one of its pushes passed its checks, and an app
-has one exactly when one of its versions has: main's first version is a
-merge of a thread that has one. The preview is live, or was deleted when it
-expired; the next deploy from its thread creates it again at the same
-address. Main has no preview of its own: production runs it.
+A thread has a preview once one of its pushes passed its checks, and main
+once a run on main passed: main's checked version is deployed to main's
+preview, beside production, which runs only what was approved for it. An
+app has a preview exactly when one of its versions passed its checks. A
+preview is live, or was deleted when it expired seven days after its last
+deploy; the next deploy from its branch creates it again at the same
+address.
 
 ```quint
+pure def hasPreview(branch: int, a: App): bool = previewOf(branch, a).state != NoPreview
+
 pure def alwaysEachThreadKeepsItsPreview(a: App): bool =
-  ((a.passed.length() > 0) iff (a.threads.length() > 0)) and
-  (newestOf(0, a) > 0 implies a.threads.length() > 0) and
+  ((a.passed.length() > 0) iff (a.threads.length() > 0 or hasPreview(0, a))) and
+  (hasPreview(0, a) iff checkedOf(0, a) > 0) and
   a.threads.every(t =>
-    a.started.includes(t) and checkedOf(t, a) > 0 and a.passed.includes(checkedOf(t, a)) and
-    previewOf(t, a).state != NoPreview)
+    a.started.includes(t) and checkedOf(t, a) > 0 and a.passed.includes(checkedOf(t, a)) and hasPreview(t, a))
 
 pure def stepPreviewsStay(before: App, after: App): bool = before.threads.every(t => after.threads.includes(t))
 
 pure def stepADeployLeavesOtherThreadsAlone(before: App, via: str, after: App): bool =
-  via == "passChecks" implies
-    before.threads.every(t => checkedOf(t, after) == checkedOf(t, before) implies previewOf(t, after) == previewOf(t, before))
+  (via == "passChecks" or via == "passMainChecks") implies
+    before.threads.append(0).every(t => checkedOf(t, after) == checkedOf(t, before) implies previewOf(t, after) == previewOf(t, before))
 ```
 
 ### A live preview opens only for a signed-in member whose role holds Preview
@@ -209,9 +224,8 @@ again. Opening one only counts it.
 ```quint
 pure def mayOpenPreview(viewer: I::Role): bool = I::may(viewer, I::Preview)
 
-pure def canOpenPreview(a: App, thread: int, viewer: I::Role): bool =
-  a.threads.includes(thread) and isLive(a, thread) and mayOpenPreview(viewer)
-pure def openPreview(a: App, thread: int, viewer: I::Role): App = { ...a, previewOpens: a.previewOpens + 1 }
+pure def canOpenPreview(a: App, branch: int, viewer: I::Role): bool = isLive(a, branch) and mayOpenPreview(viewer)
+pure def openPreview(a: App, branch: int, viewer: I::Role): App = { ...a, previewOpens: a.previewOpens + 1 }
 ```
 
 ### A member opens a live preview
@@ -230,7 +244,7 @@ new deploy or its end.
 
 ```quint
 pure def leadsToPreviewExpired(a: App, later: App): bool =
-  a.threads.every(t => (isLive(a, t) and isStale(a, t)) implies
+  a.threads.append(0).every(t => (isLive(a, t) and isStale(a, t)) implies
     (not(isLive(later, t)) or previewOf(t, later).deployed > previewOf(t, a).deployed))
 
 pure val fair_expirePreview = "weak"
@@ -240,6 +254,14 @@ pure val fair_expirePreview = "weak"
 
 ```quint
 pure def sometimesPreviewLapsed(a: App): bool = a.threads.some(t => previewOf(t, a).state == Lapsed)
+```
+
+### Main's first version is live at main's preview before any thread has one
+
+```quint
+pure def sometimesMainPreviewFirst(a: App): bool = isLive(a, 0) and a.threads.length() == 0
+
+pure val eval_witness_sometimesMainPreviewFirst = (("pushFirstVersion", Developer), ("passMainChecks", Developer))
 ```
 
 ### Two threads have live previews at once
@@ -273,16 +295,19 @@ A thread's own version is offered only while the person could merge it
 now: Chat reports it ready for review
 ([Chat](../chat/index.md#the-person-merges-a-thread-that-is-ready-for-review-the-project-chat-only-with-auto-merge-on-and-checks-passed)),
 it is not marked Can't merge and the project is not mirrored to GitHub. It
-must also be newer than every version merged to main, so that the deploy
-moves main forward and never back; an older one is merged first, or its
-agent pushes again. A merged or closed thread's own version is no longer
-offered: production then takes main's checked version. Every merge to main
-is checked as a push to a thread's branch is
+must also be built on main's newest version, so that it holds every change
+merged before and the deploy moves main straight to it, forward and never
+back. A thread behind main is merged first, and production then takes
+main's checked version once that merge's run on main passes. A merged or
+closed thread's own version is no longer offered: production then takes
+main's checked version. Every merge to main, a Merge and deploy's included,
+starts a run on main, checked as a push to a thread's branch is
 ([Checks](../checks/index.md#a-run-takes-a-push-or-a-merge-through-ten-stages-in-order-and-is-running-passed-failed-or-cancelled)),
 reusing model and proof results only that a trusted run wrote
-([Checks](../checks/index.md#a-run-on-main-reuses-its-model-and-proof-results-only-when-a-trusted-run-wrote-them)),
-and main's checked version is the newest merge whose run on main passed,
-which holds every merged change. In a project mirrored to GitHub the person
+([Checks](../checks/index.md#a-run-on-main-reuses-its-model-and-proof-results-only-when-a-trusted-run-wrote-them)).
+Main's checked version is the newest version on main whose run on main
+passed, which holds every merged change; a Merge and deploy moves it only
+once its own run on main passes. In a project mirrored to GitHub the person
 merges on the thread's pull request there
 ([Chat](../chat/index.md#in-a-project-mirrored-to-github-the-person-merges-on-the-threads-pull-request-there-and-auto-merge-and-merge-all-ready-are-off-while-the-mirror-is-on)),
 so production takes main's checked version once that pull request has
@@ -296,8 +321,8 @@ Can't merge and the approval is spent.
 Main's checked version is offered once main has one. A thread's own
 checked version is offered while Chat reports the thread ready for review,
 it is not merged, not marked Can't merge, the project is not mirrored to
-GitHub, and the version is newer than main's newest version. A request
-closes by itself once its version is no longer the branch's checked
+GitHub, and the version was built on main's newest version and is newer
+than it. A request closes by itself once its version is no longer the branch's checked
 version, is no longer newer than production, or is no longer offered.
 
 ```quint
@@ -307,7 +332,8 @@ pure def offered(a: App, branch: int): bool =
   if (branch == 0) checkedOf(0, a) > 0
   else
     a.threads.includes(branch) and isReady(branch, a) and not(a.merged.includes(branch)) and
-    not(a.cantMerge.includes(branch)) and not(a.mirrored) and checkedOf(branch, a) > newestOf(0, a)
+    not(a.cantMerge.includes(branch)) and not(a.mirrored) and
+    baseOf(checkedOf(branch, a), a) == newestOf(0, a) and checkedOf(branch, a) > newestOf(0, a)
 
 pure def stillAsked(a: App, r: Request): bool =
   r.version == checkedOf(r.branch, a) and r.version > a.production and offered(a, r.branch)
@@ -377,8 +403,11 @@ pure val eval_witness_sometimesAskedAgain = (("push", 1, Developer), ("passCheck
 
 ### An approval lasts one day
 
-A request nobody answered and an approval nobody used are both closed when a
-day passes. Production then needs a new request.
+A request nobody answered and an approval nobody used both close 24 hours
+after the request was raised
+([Approvals](../approvals/index.md#an-approval-expires-after-24-hours-and-a-question-waits-as-long-as-it-takes)).
+Production then needs a new request. The model counts time in whole days,
+so a day passing stands in for that clock and closes every open request.
 
 ```quint
 pure def stepApprovalLastsADay(before: App, via: str, after: App): bool =
@@ -388,21 +417,30 @@ pure def stepApprovalLastsADay(before: App, via: str, after: App): bool =
 ### Production takes the checked version once its approval is given
 
 Unless production is stopped for an empty wallet. The version joins the
-ones production has run, and the approval is used up. When it is a
-thread's version, in the same step the thread is merged to main, and main
-then holds the version production runs: main's newest and checked version
-both become it. A request for a version that is now no newer than
-production, or no longer offered, closes.
+ones production has run, and the approval is used up. Its migrations run
+first, and production's database then has the tables and columns of the
+newest version it has run
+([below](#every-migration-only-adds-so-every-version-production-has-run-still-runs-on-its-database)).
+When it is a thread's version, in the same step the thread is merged to
+main and main's newest version becomes the version production runs, which
+was built on main's newest. That merge starts a run on main as any merge
+does, and main's checked version stays as it was until that run passes
+([below](#every-new-version-on-main-is-checked-as-a-push-is-and-its-checked-version-is-the-newest-whose-run-on-main-passed-deployed-to-mains-preview)).
+A request for a version that is now no newer than production, or no longer
+offered, closes.
 
 ```quint
 pure def isGiven(a: App, branch: int): bool = a.requests.some(r => r.branch == branch and r.given)
 
 pure def released(branch: int, a: App): App =
   val v = checkedOf(branch, a)
-  val live = { ...a, production: v, shipped: a.shipped.append(v), recorded: a.recorded + 1 }
+  val live = {
+    ...a, production: v, shipped: a.shipped.append(v), recorded: a.recorded + 1,
+    schema: if (v > a.schema) v else a.schema
+  }
   if (branch == 0) live
   else {
-    ...live, newest: a.newest.put(0, v), checked: a.checked.put(0, v),
+    ...live, newest: a.newest.put(0, v),
     merged: if (a.merged.includes(branch)) a.merged else a.merged.append(branch)
   }
 
@@ -421,7 +459,8 @@ pure val weight_promote = 4
 A version can fail to start, or its migration can fail. Production keeps
 serving the version it ran, and nothing joins the versions it has run. A
 migration the deploy began is undone from the restore point taken before
-it, so the database holds every change it held before the deploy. The
+it, so the database holds every change it held before the deploy, and its
+tables and columns are as they were. The
 deploy is all or nothing: its thread is not merged and main stays as it
 was. The approval is used up, so a retry needs a new request and a new
 approval; other requests stay as they were. The failure and its reason are
@@ -445,6 +484,7 @@ pure def stepAFailedDeployChangesNothingButSpendsItsApproval(before: App, via: s
     (after.production == before.production and after.shipped == before.shipped and
      newestOf(0, after) == newestOf(0, before) and checkedOf(0, after) == checkedOf(0, before) and
      after.merged == before.merged and after.database == before.database and after.points == before.points and
+     after.schema == before.schema and
      after.requests.every(r => before.requests.includes(r)) and
      before.requests.some(r => r.given and not(after.requests.includes(r))) and
      after.failedDeploys == before.failedDeploys + 1)) and
@@ -513,8 +553,8 @@ outside GitHub, only one Chat reports ready for review, where the person
 merges it or the project chat does with auto-merge on
 ([Chat](../chat/index.md#the-person-merges-a-thread-that-is-ready-for-review-the-project-chat-only-with-auto-merge-on-and-checks-passed)).
 The merge is a new version on main, checked as a push is; until its run
-passes, main's checked version stays as it was. A request for a version no
-longer newer than main's newest closes.
+passes, main's checked version stays as it was. A request for a thread's
+version no longer built on main's newest closes.
 
 ```quint
 pure def canMerge(a: App, thread: int): bool =
@@ -534,42 +574,72 @@ pure val eval_witness_sometimesShippedFromAPullRequest = (
 )
 ```
 
-### A merge to main is checked as a push is, and main's checked version is its newest merge whose run passed
+### Every new version on main is checked as a push is, and its checked version is the newest whose run on main passed, deployed to main's preview
 
-([Checks](../checks/index.md#a-run-takes-a-push-or-a-merge-through-ten-stages-in-order-and-is-running-passed-failed-or-cancelled))
+A merge in VibeCloud or on a pull request, a Merge and deploy and a
+project's first version each start a run on main
+([Checks](../checks/index.md#a-run-takes-a-push-or-a-merge-through-ten-stages-in-order-and-is-running-passed-failed-or-cancelled)).
 A failed run on main leaves main's checked version as it was, and Checks
 opens it in the project chat
 ([Checks](../checks/index.md#a-failed-run-on-main-can-be-opened-in-the-project-chat)).
-A pass closes a request for main's older checked version.
+A pass makes main's newest version its checked version, deploys it to
+main's preview, which starts its seven days again, and closes a request for
+main's older checked version.
 
 ```quint
 pure def canPassMainChecks(a: App): bool = checkedOf(0, a) < newestOf(0, a)
 pure def passMainChecks(a: App): App = {
   ...a, checked: a.checked.put(0, newestOf(0, a)), passed: a.passed.append(newestOf(0, a)),
-  requests: a.requests.select(r => r.branch != 0)
+  requests: a.requests.select(r => r.branch != 0),
+  previews: a.previews.put(0, { state: Live, deployed: a.day })
 }
+```
+
+### A project's first version, from a prompt, an import or vibecloud push, is a version on main
+
+It comes before any other push
+([PRD, Projects](../product/prd.md#projects-and-repositories)), is checked
+with the same stages as any push, and, being on main, becomes main's
+checked version and is deployed to main's preview once its run on main
+passes.
+
+```quint
+pure def canPushFirstVersion(a: App): bool = a.pushed == 0
+pure def pushFirstVersion(a: App): App = { ...a, pushed: 1, newest: a.newest.put(0, 1) }
 ```
 
 ### A deploy to production merges its thread to main first, and production then runs main
 
-A deploy of main's checked version merges nothing. In a project mirrored to
-GitHub a deploy never merges: its thread was merged on its pull request.
-Nothing else in hosting merges a thread or moves main's newest version but
-a merge on a pull request or in VibeCloud, and main's checked version moves
-otherwise only when a run on main passes: a rollback leaves main as it is,
-and so does a deploy that fails.
+A deploy of main's checked version merges nothing. A deploy of a thread's
+version merges it, and main's newest version becomes the version production
+runs. In a project mirrored to GitHub a deploy never merges: its thread was
+merged on its pull request. Nothing else in hosting merges a thread or
+moves main's newest version but a merge on a pull request or in VibeCloud
+and a project's first version. Main's checked version moves only when a run
+on main passes, a Merge and deploy's included: a rollback leaves main as it
+is, and so does a deploy that fails.
 
 ```quint
 pure def stepDeployMergesItsThread(before: App, via: str, after: App): bool =
   (via == "promote" implies
-    (after.production == checkedOf(0, after) and
-     before.requests.some(r =>
-       r.given and r.version == after.production and (r.branch == 0 or after.merged.includes(r.branch))))) and
+    before.requests.some(r =>
+      r.given and r.version == after.production and
+      (if (r.branch == 0) after.production == checkedOf(0, after)
+       else (after.merged.includes(r.branch) and newestOf(0, after) == after.production)))) and
   ((via == "promote" and before.mirrored) implies after.merged == before.merged) and
   (via == "merge" implies (after.merged.length() == before.merged.length() + 1 and newestOf(0, after) == after.pushed)) and
-  ((via != "promote" and via != "merge") implies
-    (after.merged == before.merged and newestOf(0, after) == newestOf(0, before) and
-     (via == "passMainChecks" or checkedOf(0, after) == checkedOf(0, before))))
+  (via == "pushFirstVersion" implies (after.merged == before.merged and newestOf(0, after) == after.pushed)) and
+  ((via != "promote" and via != "merge" and via != "pushFirstVersion") implies
+    (after.merged == before.merged and newestOf(0, after) == newestOf(0, before))) and
+  (via != "passMainChecks" implies checkedOf(0, after) == checkedOf(0, before))
+```
+
+### A deploy from a thread runs a version built on main's newest, so production and main keep every change merged before
+
+```quint
+pure def stepADeployKeepsEveryMergedChange(before: App, via: str, after: App): bool =
+  (via == "promote" and after.merged != before.merged) implies
+    (baseOf(after.production, before) == newestOf(0, before) and before.merged.every(t => after.merged.includes(t)))
 ```
 
 ### Nothing reaches production that has not passed checks and been approved by an Owner or Admin
@@ -640,16 +710,17 @@ pure def stepVersionsOnlyGrow(before: App, after: App): bool =
 Each adds one entry to Team › Activity under Shipping, saying who, when and
 from which channel: a deploy with the version, a deploy that failed or
 whose merge conflicted with the version and why, a rollback with the
-version it restored, and a secret change (set, or removed from one
-environment or both) with its name and environment, never its value
+version it restored, and a secret change (set for one environment or both,
+or removed from one or both) with its name and environment, never its value
 ([Identity](../identity/index.md#every-membership-change-rename-and-staff-action-is-recorded-once-and-only-an-owner-or-an-admin-reads-the-record)).
+A secret set for both environments at once is one change and one entry.
 The approval that let a deploy or a secret change through is its own entry,
-written by Approvals.
+written by Approvals; a person's own passkey approval is recorded there as
+approved by self.
 
 ```quint
 pure def deployOrSecretChange(via: str): bool =
-  via == "promote" or failedDeploy(via) or via == "rollBack" or via == "setPreviewSecret" or
-  via == "setProductionSecret" or via == "removeSecret"
+  via == "promote" or failedDeploy(via) or via == "rollBack" or via == "setSecret" or via == "removeSecret"
 
 pure def stepDeploysRollbacksAndSecretsAreRecorded(before: App, via: str, after: App): bool =
   deployOrSecretChange(via) implies after.recorded == before.recorded + 1
@@ -660,9 +731,10 @@ pure def stepDeploysRollbacksAndSecretsAreRecorded(before: App, via: str, after:
 Each adds one entry to Team › Activity under Shipping, saying who, when and
 from which channel: a restore when the copy replaces production's database,
 with the point it went back to, and a domain when it is added or removed,
-with its name. Making
-a copy changes nothing in production and is not recorded. The approval that
-let a restore through is its own entry, written by Approvals.
+with its name. Making a copy changes nothing in production and is not
+recorded. The approval that let a restore through is its own entry, written
+by Approvals; a person's own passkey approval is recorded there as approved
+by self.
 
 ```quint
 pure def restoreOrDomain(via: str): bool = via == "swapIn" or via == "addDomain" or via == "removeDomain"
@@ -800,9 +872,11 @@ pure val eval_witness_sometimesRolledBackWhilePaused = (
 
 However many releases ago, and whether its number is lower or higher: a
 rollback can itself be undone. Not while production is stopped for an empty
-wallet. Every checked version stays as it is, and main too. A request
-for a version no newer than the one restored closes, because production
-would not move forward by it.
+wallet. Every checked version stays as it is, and main too, and so does
+the database: migrations only add, so the version restored still runs on
+it ([below](#every-migration-only-adds-so-every-version-production-has-run-still-runs-on-its-database)).
+A request for a version no newer than the one restored closes, because
+production would not move forward by it.
 
 ```quint
 pure val versionValues = Set(1, 2, 3)
@@ -826,8 +900,30 @@ pure def sometimesRollbackUndone(a: App): bool =
 pure val eval_witness_sometimesRollbackUndone = (
   ("push", 1, Developer), ("passChecks", 1, Developer), ("setReady", 1, true, Developer), ("requestApproval", 1, Developer), ("approve", 1, Owner), ("promote", 1, Owner),
   ("push", 2, Developer), ("passChecks", 2, Developer), ("setReady", 2, true, Developer), ("requestApproval", 2, Developer), ("approve", 2, Admin), ("promote", 2, Admin),
-  ("rollBack", 1, Owner), ("rollBack", 2, Admin)
+  ("passMainChecks", Developer), ("rollBack", 1, Owner), ("rollBack", 2, Admin)
 )
+```
+
+### Every migration only adds, so every version production has run still runs on its database
+
+A migration may add a table or a column. The checks refuse a version whose
+migration drops or renames a table or a column
+([Checks](../checks/index.md#story-check-every-change)), so no version
+reaches production with one. A release runs its version's migrations, and
+production's database then has the tables and columns of the newest
+version it has run, which hold those of every version it ran before. So a
+rollback, to any version production has run, needs no change to the
+database. A deploy that fails undoes its migration
+([above](#a-deploy-to-production-that-fails-leaves-production-on-the-version-it-ran-and-its-database-as-it-was-and-spends-its-approval)),
+and a restored copy is brought to production's tables and columns before
+it is swapped in
+([below](#the-production-database-is-restored-into-a-copy-to-a-point-taken-in-the-last-30-days-and-replaces-productions-database-only-with-an-owners-or-an-admins-approval)).
+
+```quint
+pure def alwaysEveryVersionRunFitsTheDatabase(a: App): bool =
+  a.shipped.every(v => v <= a.schema) and 0 <= a.schema and a.schema <= a.pushed
+
+pure def stepMigrationsOnlyAdd(before: App, after: App): bool = after.schema >= before.schema
 ```
 
 ### No version production has run is forgotten
@@ -870,7 +966,10 @@ Owner and Admin as an approval
 An Owner or an Admin restores the copy, and an Owner or an Admin swaps it in;
 a Developer, a Billing member or a Reviewer can do neither, nor ask for it.
 Neither runs while production is stopped for an empty wallet. Nothing else
-takes the database back. The swap is recorded
+takes the database back. The copy holds the data of the point chosen; before
+it is swapped in, the migrations production's database has taken since that
+point run on it, and they only add, so the version production runs still
+runs on it. The swap is recorded
 ([below](#every-database-restore-and-every-custom-domain-added-or-removed-is-recorded-once)).
 
 ```quint
@@ -949,7 +1048,7 @@ pure def sometimesRolledBack(a: App): bool =
 pure val eval_witness_sometimesRolledBack = (
   ("push", 1, Developer), ("passChecks", 1, Developer), ("setReady", 1, true, Developer), ("requestApproval", 1, Developer), ("approve", 1, Owner), ("promote", 1, Owner),
   ("push", 2, Developer), ("passChecks", 2, Developer), ("setReady", 2, true, Developer), ("requestApproval", 2, Developer), ("approve", 2, Admin), ("promote", 2, Admin),
-  ("writeDatabase", Developer), ("rollBack", 1, Owner)
+  ("passMainChecks", Developer), ("writeDatabase", Developer), ("rollBack", 1, Owner)
 )
 ```
 
@@ -967,7 +1066,7 @@ pure val eval_witness_sometimesSkippedBack = (
   ("push", 1, Developer), ("passChecks", 1, Developer), ("setReady", 1, true, Developer), ("requestApproval", 1, Developer), ("approve", 1, Owner), ("promote", 1, Owner),
   ("push", 2, Developer), ("passChecks", 2, Developer), ("setReady", 2, true, Developer), ("requestApproval", 2, Developer), ("approve", 2, Admin), ("promote", 2, Admin),
   ("push", 3, Developer), ("passChecks", 3, Developer), ("setReady", 3, true, Developer), ("requestApproval", 3, Developer), ("approve", 3, Owner), ("promote", 3, Owner),
-  ("rollBack", 1, Owner)
+  ("passMainChecks", Developer), ("rollBack", 1, Owner)
 )
 ```
 
@@ -1038,9 +1137,12 @@ pure def sometimesServiceAsleep(a: App): bool = a.service == Asleep
 > production, never shown again and never handed to the other environment,
 > so that a preview cannot read what production runs on.
 
-### An Owner or an Admin sets a secret by name for the preview or for production, and its value is never shown again
+### An Owner or an Admin sets a secret by name for the preview, for production or for both, as one secret change, and its value is never shown again
 
-The app keeps the name only. The value has a secret type: the check refuses
+The change reaches the running versions at once: production restarts with
+the new set, and so does each live preview when it is set for the preview.
+It is refused while production is stopped for an empty wallet. The app
+keeps the name only. The value has a secret type: the check refuses
 a spec that puts it anywhere it could be read, and nothing here lets it out.
 An export carries each secret by name only, in `.env.example`, never its
 value, and the exported deploy file stops until the person sets it in their
@@ -1049,69 +1151,74 @@ own account
 
 ```quint
 type SecretValue = str
-type Place = InPreview | InProduction | InBoth
 
-pure def canSetPreviewSecret(a: App, by: Role): bool = mayApprove(by)
-pure def setPreviewSecret(a: App, name: str, value: SecretValue, by: Role): App =
-  { ...a, previewSecrets: a.previewSecrets.union(Set(name)), recorded: a.recorded + 1 }
+pure def forPreview(place: Place): bool = place == InPreview or place == InBoth
+pure def forProduction(place: Place): bool = place == InProduction or place == InBoth
 
-pure def canSetProductionSecret(a: App, by: Role): bool = mayApprove(by)
-pure def setProductionSecret(a: App, name: str, value: SecretValue, by: Role): App =
-  { ...a, productionSecrets: a.productionSecrets.union(Set(name)), recorded: a.recorded + 1 }
+pure def canSetSecret(a: App, place: Place, by: Role): bool = mayApprove(by) and not(a.stopped)
+pure def setSecret(a: App, name: str, value: SecretValue, place: Place, by: Role): App = {
+  ...a, recorded: a.recorded + 1, lastSecret: { name: name, place: place },
+  previewSecrets: if (forPreview(place)) a.previewSecrets.union(Set(name)) else a.previewSecrets,
+  productionSecrets: if (forProduction(place)) a.productionSecrets.union(Set(name)) else a.productionSecrets
+}
 ```
 
 ### An Owner or an Admin removes a secret by name from the preview, from production or from both, as one secret change
 
-The next deploy to that environment runs without it.
+The running versions lose it at once: production restarts without it, and
+so does each live preview when it is removed from the preview. It is
+refused while production is stopped for an empty wallet.
 
 ```quint
-pure def fromPreview(place: Place): bool = place == InPreview or place == InBoth
-pure def fromProduction(place: Place): bool = place == InProduction or place == InBoth
-
 pure def canRemoveSecret(a: App, name: str, place: Place, by: Role): bool =
-  mayApprove(by) and
-  (fromPreview(place) implies a.previewSecrets.contains(name)) and
-  (fromProduction(place) implies a.productionSecrets.contains(name))
+  mayApprove(by) and not(a.stopped) and
+  (forPreview(place) implies a.previewSecrets.contains(name)) and
+  (forProduction(place) implies a.productionSecrets.contains(name))
 pure def removeSecret(a: App, name: str, place: Place, by: Role): App = {
-  ...a, recorded: a.recorded + 1,
-  previewSecrets: if (fromPreview(place)) a.previewSecrets.exclude(Set(name)) else a.previewSecrets,
-  productionSecrets: if (fromProduction(place)) a.productionSecrets.exclude(Set(name)) else a.productionSecrets
+  ...a, recorded: a.recorded + 1, lastSecret: { name: name, place: place },
+  previewSecrets: if (forPreview(place)) a.previewSecrets.exclude(Set(name)) else a.previewSecrets,
+  productionSecrets: if (forProduction(place)) a.productionSecrets.exclude(Set(name)) else a.productionSecrets
 }
 
 pure def sometimesSecretRemovedFromOneEnvironment(a: App): bool =
   a.productionSecrets.exists(n => not(a.previewSecrets.contains(n))) and a.recorded >= 3
 
 pure val eval_witness_sometimesSecretRemovedFromOneEnvironment = (
-  ("setPreviewSecret", "API_URL", "a", Owner), ("setProductionSecret", "API_URL", "b", Admin),
+  ("setSecret", "API_URL", "a", InPreview, Owner), ("setSecret", "API_URL", "b", InProduction, Admin),
   ("removeSecret", "API_URL", InPreview, Owner)
 )
 ```
 
 ### A secret reaches only the environment it was set for
 
-What the preview receives grows only when a secret is set for the preview,
-and what production receives only when one is set for production; either
-shrinks only when a secret is removed from it. A deploy, a release or a
-rollback never carries a secret across.
+What the preview receives grows only when a secret is set for the preview
+or for both, and only by that secret's name, and what production receives
+only when one is set for production or for both; either shrinks only when
+a secret is removed from it. A deploy, a release or a rollback never
+carries a secret across.
 
 ```quint
 pure def stepSecretsStayInTheirEnvironment(before: App, via: str, after: App): bool =
-  (via == "setPreviewSecret" or after.previewSecrets.subseteq(before.previewSecrets)) and
-  (via == "setProductionSecret" or after.productionSecrets.subseteq(before.productionSecrets)) and
-  (via == "removeSecret" or before.previewSecrets.subseteq(after.previewSecrets)) and
-  (via == "removeSecret" or before.productionSecrets.subseteq(after.productionSecrets))
+  (after.previewSecrets.subseteq(before.previewSecrets) or (via == "setSecret" and forPreview(after.lastSecret.place))) and
+  (after.productionSecrets.subseteq(before.productionSecrets) or
+   (via == "setSecret" and forProduction(after.lastSecret.place))) and
+  (via == "setSecret" implies
+    (after.previewSecrets.forall(n => before.previewSecrets.contains(n) or n == after.lastSecret.name) and
+     after.productionSecrets.forall(n => before.productionSecrets.contains(n) or n == after.lastSecret.name))) and
+  (before.previewSecrets.subseteq(after.previewSecrets) or (via == "removeSecret" and forPreview(after.lastSecret.place))) and
+  (before.productionSecrets.subseteq(after.productionSecrets) or
+   (via == "removeSecret" and forProduction(after.lastSecret.place)))
 ```
 
-### One name can be set in both environments while another is production's alone
+### One name can be set for both environments in one change while another is production's alone
 
 ```quint
 pure def sometimesSecretsDiffer(a: App): bool =
   a.previewSecrets.exists(n => a.productionSecrets.contains(n)) and
-  a.productionSecrets.exists(n => not(a.previewSecrets.contains(n)))
+  a.productionSecrets.exists(n => not(a.previewSecrets.contains(n))) and a.recorded == 2
 
 pure val eval_witness_sometimesSecretsDiffer = (
-  ("setPreviewSecret", "API_URL", "a", Owner), ("setProductionSecret", "API_URL", "b", Admin),
-  ("setProductionSecret", "LIVE_KEY", "c", Owner)
+  ("setSecret", "API_URL", "a", InBoth, Owner), ("setSecret", "LIVE_KEY", "c", InProduction, Owner)
 )
 ```
 
@@ -1153,8 +1260,12 @@ pure def alwaysDomainHasItsName(a: App): bool = (a.domain != NoDomain) iff (a.ho
 The app stops answering at that name, and billing drops the fee from the
 next month
 ([Billing](../billing/index.md#a-fixed-fee-is-charged-only-after-its-price-was-shown-and-accepted)):
-adding a domain again needs its fee accepted again. Nothing else ends a
-domain's monthly fee. The removal is recorded
+adding a domain again needs its fee accepted again. Nothing else in hosting
+ends a domain's monthly fee. Deleting the project stops its domain serving
+at once, and billing charges none of the project's monthly fees while it is
+deleted; the name stays the project's until the purge, so restoring the
+project serves it again, and the purge releases it
+([Projects](../projects/index.md#story-keep-my-work-mine)). The removal is recorded
 with the domain's name
 ([above](#every-database-restore-and-every-custom-domain-added-or-removed-is-recorded-once)).
 

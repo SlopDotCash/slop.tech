@@ -85,7 +85,9 @@ pure def alwaysUnplannedIsEmpty(g: Goal): bool =
 A task fails when its agent ends without handing it in. The retry keeps the
 task's place among those running. After its second failure it waits on me,
 shown as Stopped twice · Try again. Sending it back needs a free place under
-the parallel limit and a project that is not paused.
+the parallel limit, a project that is not paused and a goal that still runs;
+once the goal is stopped I try it again as any thread
+([below](#i-stop-a-goal-and-its-running-tasks-stop-and-keep-their-branches)).
 
 ```quint
 pure def attempting(attempt: Attempt, g: Goal): int =
@@ -241,7 +243,10 @@ When I ask, its agent rebases it on main: the task takes a place under the
 parallel limit again, as a running task on its first attempt, the mark is
 cleared, and it is handed in and checked again like any other. The rebase
 puts an agent to work, so it needs a free place, a project that is not
-paused and a goal that still runs.
+paused and a goal that still runs; once the goal is stopped I have it rebased
+as any thread
+([below](#i-stop-a-goal-and-its-running-tasks-stop-and-keep-their-branches)).
+Only the rebase clears the mark.
 
 ```quint
 pure def canConflictWithMain(g: Goal, which: Mine, by: Actor): bool = mayMerge(g, which, by)
@@ -333,18 +338,22 @@ pure val eval_witness_sometimesDroppedWhileRunning =
 
 A task is a thread, and I steer it as any thread
 ([Chat](../chat/index.md#the-person-can-steer-a-thread-that-is-working-or-ready-for-review-and-it-goes-back-to-work)).
-Steering a task that is ready for review, whatever its checks said and also
-when it is marked Can't merge, puts an agent on it again: it takes a place
-under the parallel limit, as a running task on its first attempt, and what
-its checks or its merge said no longer counts. It needs a free place, a
-project that is not paused and a goal that still runs. Steering a task that
-is already running changes none of the counts, and a task that waits on me
-is steered by sending it back for another try.
+Steering a task that is ready for review, whatever its checks said, puts an
+agent on it again: it takes a place under the parallel limit, as a running
+task on its first attempt, and what its checks said no longer counts. It
+needs a free place, a project that is not paused and a goal that still runs.
+A task marked Can't merge keeps the mark until its agent rebases it, as any
+thread does, so while the goal runs I steer it only by asking for that rebase
+([above](#a-task-whose-merge-conflicts-with-main-stays-ready-for-review-marked-cant-merge-until-i-have-it-rebased)),
+with what I tell its agent. Steering a task that is already running changes
+none of the counts, and a task that waits on me is steered by sending it back
+for another try. Once the goal is stopped I steer its tasks as any thread
+([below](#i-stop-a-goal-and-its-running-tasks-stop-and-keep-their-branches)).
 
 ```quint
 pure def canSteerTask(g: Goal, which: Mine, by: Actor): bool =
-  g.phase == Running and by == Person and readyForReview(which) and mineOf(which, g) > 0 and
-    room(g) > 0 and not(g.paused)
+  g.phase == Running and by == Person and readyForReview(which) and which != Conflicted and
+    mineOf(which, g) > 0 and room(g) > 0 and not(g.paused)
 pure def steerTask(g: Goal, which: Mine, by: Actor): Goal =
   { ...takeOne(which, g), running: g.running + 1 }
 
@@ -558,9 +567,18 @@ pure val eval_witness_sometimesMergedWhilePaused =
 
 Only I press Stop the goal; a suspension of the organization stops it too
 ([below](#suspending-the-organization-stops-its-running-goal-and-reinstating-it-restarts-nothing)).
-A stopped goal runs nothing again, and only a stopped goal has stopped
-tasks. Its other tasks stay where they stood: none is sent back, and I can
-still merge or drop those ready for review or waiting on me.
+Its running and retrying tasks stop as Close without merging stops a thread
+([Chat](../chat/index.md#the-person-can-close-a-thread-without-merging-it-and-everything-under-it-stops)),
+and keep their branches; a task that asks me a question or waits for an
+approval is running here, so it stops too. A stopped goal starts, retries or
+sends back nothing again, and only a stopped goal has stopped
+tasks. Its other tasks, ready for review or waiting on me, stay where they
+stood and are ordinary threads of the project from then on: I steer,
+try again, rebase, merge or close each as any thread
+([Chat](../chat/index.md#a-project-has-one-goal-open-at-most)). The rules
+here on steering, trying again and rebasing a task hold only while its goal
+runs; of what I do to those threads, only merging or dropping one still
+counts in the goal.
 
 ```quint
 pure def canStopGoal(g: Goal, by: Actor): bool = g.phase == Running and by == Person

@@ -19,7 +19,8 @@ change nothing. A project has one goal open at a time
 ([below](#a-project-has-one-goal-open-at-most)). While it runs, its header
 shows its text, how many of its own tasks are done, and Stop the goal; the
 count and Stop cover only that goal's tasks, never threads started outside it
-or by an earlier goal.
+or by an earlier goal
+([below](#stop-the-goal-closes-its-working-threads-and-its-other-threads-stay-as-ordinary-threads-of-the-project)).
 
 On screen the threads are grouped as Needs you (Waiting on you and Ready for
 review), Working, Waiting on others and Done. Waiting on others holds the open
@@ -37,7 +38,9 @@ after its agent stopped twice), how many agents, sub-agents and commands run
 under it, how often it was steered and how often its checks failed, whether
 the person stopped its agent, whether its agent was already put back once,
 whether its checks passed, whether its checks failed while it waits for a
-place (on screen, Checks failed), whether the project's composer is in Plan
+place (on screen, Checks failed), whether its approval was given, declined
+or expired while it could not go back to work, whether it is a task of the
+open goal, whether the project's composer is in Plan
 or Build (Build at first), whether the project allows auto-merge, whether
 the project is paused, whether the project has a free place under
 its parallel limit (it has at first), whether the project is mirrored to
@@ -47,7 +50,8 @@ the person who started it has left the organization or no longer builds
 there, whether a suspension or a deletion set it aside so that it no longer
 starts or goes back to work by itself
 ([below](#suspending-the-organization-or-deleting-the-project-closes-its-working-and-waiting-threads-and-reinstating-or-restoring-it-starts-nothing)),
-and how many goals the project has open (none at first).
+whether the organization is suspended, and how many goals the project has
+open (none at first).
 
 The person, the project chat, the thread's agent, the platform's checks and
 VibeCloud act on it. The person is a member who may build in the project (an Owner, an
@@ -65,14 +69,14 @@ type Thread = {
   stage: Stage, need: Need, agents: int, subagents: int, commands: int, steers: int, failures: int,
   stopped: bool, restarted: bool, checksPassed: bool, checksFailed: bool, mode: Mode, autoMerge: bool,
   merged: bool, unattended: bool, paused: bool, room: bool, cantMerge: bool, mirrored: bool,
-  starterLeft: bool, setAside: bool, goals: int
+  starterLeft: bool, setAside: bool, goals: int, settled: bool, inGoal: bool, suspended: bool
 }
 
 pure val initial: Thread = {
   stage: Unstarted, need: NoNeed, agents: 0, subagents: 0, commands: 0, steers: 0, failures: 0,
   stopped: false, restarted: false, checksPassed: false, checksFailed: false, mode: Build, autoMerge: false,
   merged: false, unattended: false, paused: false, room: true, cantMerge: false, mirrored: false,
-  starterLeft: false, setAside: false, goals: 0
+  starterLeft: false, setAside: false, goals: 0, settled: false, inGoal: false, suspended: false
 }
 ```
 
@@ -97,17 +101,50 @@ pure def projectChatMayStart(t: Thread): bool = t.mode == Build
 
 A goal is open from the moment the project chat plans it until it is done or
 the person stops it
-([Goals and swarm](../swarm/index.md#only-i-stop-a-goal-and-its-running-tasks-stop-and-keep-their-branches)).
+([Goals and swarm](../swarm/index.md#i-stop-a-goal-and-its-running-tasks-stop-and-keep-their-branches)),
+or a suspension of the organization or the project's deletion stops it
+([below](#suspending-the-organization-or-deleting-the-project-closes-its-working-and-waiting-threads-and-reinstating-or-restoring-it-starts-nothing)).
 Only the project chat ends a goal as done, and only the person stops one.
+The threads the project chat starts while a goal is open are that goal's
+tasks; a thread the person starts is not, and once the goal ends none is.
 
 ```quint
-pure def alwaysOneGoalAtMost(t: Thread): bool = t.goals >= 0 and t.goals <= 1
+pure def alwaysOneGoalAtMost(t: Thread): bool =
+  t.goals >= 0 and t.goals <= 1 and (t.inGoal implies t.goals == 1)
 
 pure def canFinishGoal(t: Thread, by: Actor): bool = by == ProjectChat and t.goals > 0
-pure def finishGoal(t: Thread, by: Actor): Thread = { ...t, goals: t.goals - 1 }
+pure def finishGoal(t: Thread, by: Actor): Thread = { ...t, goals: t.goals - 1, inGoal: false }
+```
 
-pure def canStopGoal(t: Thread, by: Actor): bool = by == Person and t.goals > 0
-pure def stopGoal(t: Thread, by: Actor): Thread = { ...t, goals: t.goals - 1 }
+### Stop the goal closes its working threads, and its other threads stay as ordinary threads of the project
+
+Only the person stops the open goal, and not while the organization is
+suspended. Stop the goal closes each of its working threads, retrying ones
+included, as Close without merging does: it shows Stopped in Done, keeps its
+branch, and everything under it stops
+([Goals and swarm](../swarm/index.md#i-stop-a-goal-and-its-running-tasks-stop-and-keep-their-branches)).
+Its threads that wait on a question or an approval, are ready for review or
+wait to try again keep their stage and become ordinary threads of the
+project, which the person may answer, steer, try again, rebase, merge or
+close as any thread under the rules here.
+
+```quint
+pure def canStopGoal(t: Thread, by: Actor): bool = by == Person and t.goals > 0 and not(t.suspended)
+pure def stopGoal(t: Thread, by: Actor): Thread =
+  val left = { ...t, goals: t.goals - 1, inGoal: false }
+  if (t.inGoal and t.stage == Working)
+    { ...left, stage: Done, need: NoNeed, agents: 0, subagents: 0, commands: 0, checksFailed: false,
+      setAside: false, settled: false }
+  else left
+
+pure def stepStoppingTheGoalClosesItsWorkingThreads(before: Thread, via: str, after: Thread): bool =
+  via == "stopGoal" implies
+    (not(after.inGoal) and after.merged == before.merged and
+      (if (before.inGoal and before.stage == Working) (after.stage == Done and after.agents == 0)
+       else after.stage == before.stage))
+
+pure val eval_witness_canStopGoal =
+  (("startGoal", ProjectChat), ("startThread", ProjectChat), ("stopGoal", Person))
 ```
 
 ### In Build the project chat plans a message as a new goal only while no goal is open
@@ -162,23 +199,34 @@ limit is taken. A start or a goal asked for through the connector is
 refused, or waits for a free place, exactly when one asked for in the web
 app is, and the person's agent is told the reason the web app shows (why
 builds are paused, or that it waits for a free place); nothing else
-changes. A thread
+changes. Send to an agent on an open review comment
+([Review](../review/)) is the person's start, under this same rule: if it is
+refused (the project is paused, as when no money is left, or the person has
+no agent connected) no thread exists, the comment stays open and the reason the
+web app shows is given; if the thread waits for a free place, the comment is
+with an agent from then on. A thread
 runs only on an account of the person who starts it, never on a teammate's;
 a person with no account of their own sees "Connect your agent to start" in
-place of the composer, and nothing starts until they connect one.
+place of the composer, and nothing starts until they connect one. Which of
+their accounts it runs on follows their own order for the thread's vendor
+([Agents](../agents/)); a handoff to the cloud moves it to the account
+[Handoff](../handoff/) names, which is the person's own choice for that
+thread, so no second-account question is asked and the project's account for
+new work does not change.
 
 ```quint
 pure def canStartThread(t: Thread, by: Actor): bool =
   t.stage == Unstarted and mayStartWork(t) and t.room and
     (by == Person or (by == ProjectChat and projectChatMayStart(t) and not(t.setAside)))
 pure def startThread(t: Thread, by: Actor): Thread =
-  { ...t, stage: Working, agents: 1, stopped: false, starterLeft: false, setAside: false }
+  { ...t, stage: Working, agents: 1, stopped: false, starterLeft: false, setAside: false,
+    inGoal: by == ProjectChat and t.goals > 0 }
 ```
 
 ### A thread goes to work only while its project has a free place under its parallel limit
 
 Every working thread holds a place, as the tasks of a goal do
-([Goals and swarm](../swarm/index.md#a-project-never-runs-more-tasks-at-once-than-its-parallel-limit-8-unless-the-project-sets-another)),
+([Goals and swarm](../swarm/index.md#a-project-starts-a-task-only-while-it-runs-fewer-than-its-parallel-limit-8-unless-the-project-sets-another)),
 and VibeCloud tells the thread whether one is free. A thread takes a place
 when it starts, and when it goes back to work from ready for review (steered,
 rebased, or after its checks failed) or from waiting for a try again. A
@@ -199,7 +247,10 @@ pure def stepGoesToWorkOnlyWithAPlace(before: Thread, after: Thread): bool =
 Steering puts an agent on the thread when none is running, and the checks of
 what was handed in no longer count, nor does the agent already put back. A
 thread that waits on the person is steered by answering it, and a done
-thread is not steered. Nobody steers while the project is paused,
+thread is not steered. A thread marked Can't merge keeps the mark when it is
+steered, until its agent rebases it
+([below](#a-thread-whose-merge-conflicts-with-main-stays-ready-for-review-marked-cant-merge-until-its-agent-rebases-it-on-request)).
+Nobody steers while the project is paused or the organization suspended,
 or while the person who started the thread has left and no builder has
 continued it, and a thread ready for review is steered only when its project
 has a free place.
@@ -227,25 +278,36 @@ pure def handIn(t: Thread, by: Actor): Thread = { ...t, stage: Review, agents: 0
 ### The person can close a thread without merging it, and everything under it stops
 
 Any thread that was started and is not yet done can be closed, whatever it
-waits for. A thread that is a task of a goal is closed the same way, and
+waits for, except while the organization is suspended. Closing it withdraws
+its pending question or approval as
+[Messaging and approvals](../approvals/) says: an approval ends as expired,
+recorded once, and a question ends unanswered. A thread that is a task of a
+goal is closed the same way, and
 [Goals and swarm](../swarm/index.md#story-give-a-goal-and-let-it-run)
 counts it as dropped: it frees its place and releases the tasks that
 depended on it.
 
 ```quint
-pure def canDiscard(t: Thread, by: Actor): bool = by == Person and t.stage != Unstarted and t.stage != Done
+pure def canDiscard(t: Thread, by: Actor): bool =
+  by == Person and t.stage != Unstarted and t.stage != Done and not(t.suspended)
 pure def discard(t: Thread, by: Actor): Thread =
   { ...t, stage: Done, need: NoNeed, agents: 0, subagents: 0, commands: 0, checksFailed: false,
-    setAside: false }
+    setAside: false, settled: false }
 ```
 
 ### Suspending the organization or deleting the project closes its working and waiting threads, and reinstating or restoring it starts nothing
 
 VibeCloud closes each working or waiting thread as Close without merging
 does, keeping its branch: it shows "Stopped: suspended" or "Stopped: project
-deleted" in Done, its open questions and approvals end unanswered for
-everyone they were sent to, and its machines are asleep. Deleting the
-project also stops its goal. Both drop what would otherwise start by itself
+deleted" in Done, its open questions and approvals are withdrawn for
+everyone they were sent to (an approval ends as expired, recorded once, and
+a question ends unanswered,
+[Messaging and approvals](../approvals/)), and its machines are asleep.
+Suspending the organization and deleting the project both also stop the
+project's open goal, as Stop the goal does, and reinstating or restoring does
+not reopen it
+([Goals and swarm](../swarm/index.md#suspending-the-organization-stops-its-running-goal-and-reinstating-it-restarts-nothing)).
+Both drop what would otherwise start by itself
 later: a thread marked Checks failed stays ready for review with Try again,
 which sends it back to work as steering does, and the checks no longer send
 it back; a thread that waited for a free place waits for a member to start
@@ -259,14 +321,14 @@ threads back as they were left, the closed ones in Done with their branches
 ```quint
 type Halt = Suspended | Deleted
 
-pure def canHalt(t: Thread, why: Halt, by: Actor): bool = by == VibeCloud
+pure def canHalt(t: Thread, why: Halt, by: Actor): bool = by == VibeCloud and not(t.suspended)
 pure def halt(t: Thread, why: Halt, by: Actor): Thread =
   val closed =
     if (t.stage == Working or t.stage == Waiting)
-      { ...t, stage: Done, need: NoNeed, agents: 0, subagents: 0, commands: 0 }
+      { ...t, stage: Done, need: NoNeed, agents: 0, subagents: 0, commands: 0, settled: false }
     else t
   { ...closed, setAside: closed.setAside or closed.checksFailed or closed.stage == Unstarted,
-    goals: if (why == Deleted) 0 else closed.goals }
+    goals: 0, inGoal: false, suspended: why == Suspended }
 
 pure def alwaysSetAsideWaitsForThePerson(t: Thread): bool =
   t.setAside implies (t.stage == Unstarted or t.checksFailed)
@@ -276,6 +338,35 @@ pure def sometimesChecksFailedSetAside(t: Thread): bool = t.setAside and t.check
 pure val eval_witness_sometimesChecksFailedSetAside =
   (("startThread", Person), ("handIn", Agent), ("setRoom", false, ProjectChat), ("recordChecks", false, Checks),
    ("halt", Suspended, VibeCloud))
+```
+
+### While the organization is suspended nothing here is started, steered, answered, rebased, merged, closed or changed
+
+From the suspension until staff reinstate the organization
+([Identity](../identity/index.md#while-suspended-members-only-read-and-pay)),
+everything a pause holds back is held back too: no thread or goal starts, no
+agent, sub-agent or command starts, no checks report, and nobody steers,
+answers, tries again, rebases or continues a thread. Nobody merges or
+closes a thread, stops the goal, deletes the project, or changes auto-merge
+or the mirror to GitHub. Reinstating changes nothing else: what the suspension closed stays
+closed, and what it set aside waits for a member.
+
+```quint
+pure def mayStartWork(t: Thread): bool = not(t.paused) and not(t.suspended)
+
+pure def canReinstate(t: Thread, by: Actor): bool = by == VibeCloud and t.suspended
+pure def reinstate(t: Thread, by: Actor): Thread = { ...t, suspended: false }
+
+pure def alwaysNothingRunsWhileSuspended(t: Thread): bool =
+  t.suspended implies
+    (t.stage != Working and t.stage != Waiting and t.goals == 0 and
+      t.agents == 0 and t.subagents == 0 and t.commands == 0)
+
+pure def sometimesReinstated(t: Thread): bool = not(t.suspended) and t.setAside and t.stage == Review
+
+pure val eval_witness_sometimesReinstated =
+  (("startThread", Person), ("handIn", Agent), ("setRoom", false, ProjectChat), ("recordChecks", false, Checks),
+   ("halt", Suspended, VibeCloud), ("reinstate", VibeCloud))
 ```
 
 ### A thread that is done stays done, and a started thread is never unstarted
@@ -446,13 +537,15 @@ a waiting thread shows Billing's one action for what holds it: raise the
 cap, top up or, after a declined plan charge, Use another card
 ([Billing](../billing/index.md#a-declined-plan-charge-pauses-builds-and-previews-until-the-plan-is-paid-and-alerts-the-owners-and-billing-members)).
 
-### A thread stops only for a question, an approval or a try again, and only the person's answer sends it back to work
+### A thread stops only for a question, an approval or a try again, and only an answer sends it back to work
 
 Only its agent asks, for a question or an approval; a thread waits to try
-again only when its agent stopped twice. Answering puts an agent on the
-thread when none is left running, so the person answers only once the
-project is no longer paused and the thread has a starter, and
-tries again only when the project has a free place.
+again only when its agent stopped twice. The person answers a question or
+tries again; an approval is answered by being given, declined or expiring
+([below](#a-thread-whose-approval-is-given-declined-or-expired-goes-back-to-work-at-once-or-as-soon-as-nothing-holds-it)).
+Answering puts an agent on the thread when none is left running, so the
+person answers only once the project is no longer paused and the thread has
+a starter, and tries again only when the project has a free place.
 
 ```quint
 pure def canAsk(t: Thread, what: Need, by: Actor): bool =
@@ -460,23 +553,72 @@ pure def canAsk(t: Thread, what: Need, by: Actor): bool =
 pure def ask(t: Thread, what: Need, by: Actor): Thread = { ...t, stage: Waiting, need: what }
 
 pure def canAnswer(t: Thread, by: Actor): bool =
-  t.stage == Waiting and by == Person and mayStartWork(t) and hasAStarter(t) and (t.need != Retry or t.room)
+  t.stage == Waiting and t.need != Approval and by == Person and mayStartWork(t) and hasAStarter(t) and
+    (t.need != Retry or t.room)
 pure def answer(t: Thread, by: Actor): Thread = { ...t, stage: Working, need: NoNeed, agents: 1, stopped: false }
 
 pure val eval_witness_canAnswer =
   (("startThread", ProjectChat), ("ask", Question, Agent), ("answer", Person))
 ```
 
-### A waiting thread leaves waiting only by the person's answer or by being closed
+### A waiting thread leaves waiting only by an answer or by being closed
 
+The answer is the person's to a question or a try again, or the settling of
+its approval, given, declined or expired, which sends it back to work at once
+or as soon as nothing holds it
+([below](#a-thread-whose-approval-is-given-declined-or-expired-goes-back-to-work-at-once-or-as-soon-as-nothing-holds-it)).
 The person closes it, or VibeCloud does when the organization is suspended
 or the project deleted
 ([above](#suspending-the-organization-or-deleting-the-project-closes-its-working-and-waiting-threads-and-reinstating-or-restoring-it-starts-nothing)).
 
 ```quint
-pure def stepOnlyThePersonEndsWaiting(before: Thread, via: str, after: Thread): bool =
+pure def stepOnlyAnAnswerOrClosingEndsWaiting(before: Thread, via: str, after: Thread): bool =
   (before.stage == Waiting and after.stage != Waiting) implies
-    (via == "answer" or via == "discard" or via == "halt")
+    (via == "answer" or via == "settleApproval" or via == "resume" or via == "discard" or via == "halt")
+```
+
+### A thread whose approval is given, declined or expired goes back to work at once, or as soon as nothing holds it
+
+Anyone who may give the approval gives or declines it, at any time, and the
+first answer settles it for all
+([Messaging and approvals](../approvals/index.md#the-first-answer-settles-a-request-for-everyone-it-was-sent-to-and-nothing-settles-it-again));
+an approval nobody answers expires after 24 hours
+([Messaging and approvals](../approvals/index.md#an-approval-expires-after-24-hours-and-a-question-waits-as-long-as-it-takes)),
+which counts as declined, and its agent may ask again. Given or declined,
+settling it is the thread's answer and sends it back to work with an agent,
+told the outcome. While the project is paused, or the thread's starter has
+left and no builder has continued it, the thread keeps the outcome and still
+waits; VibeCloud sends it back to work as soon as builds resume or a builder
+continues it, and nobody has to answer it again.
+
+```quint
+pure def canSettleApproval(t: Thread, by: Actor): bool =
+  t.stage == Waiting and t.need == Approval and not(t.settled) and (by == Person or by == VibeCloud)
+pure def settleApproval(t: Thread, by: Actor): Thread =
+  if (mayStartWork(t) and hasAStarter(t))
+    { ...t, stage: Working, need: NoNeed, agents: 1, stopped: false, settled: false }
+  else { ...t, settled: true }
+
+pure def canResume(t: Thread, by: Actor): bool =
+  by == VibeCloud and t.stage == Waiting and t.settled and mayStartWork(t) and hasAStarter(t)
+pure def resume(t: Thread, by: Actor): Thread =
+  { ...t, stage: Working, need: NoNeed, agents: 1, stopped: false, settled: false }
+pure val fair_resume = "weak"
+
+pure def alwaysOnlyAWaitingApprovalIsSettled(t: Thread): bool =
+  t.settled implies (t.stage == Waiting and t.need == Approval)
+
+pure def leadsToASettledApprovalGoesBackToWork(t: Thread, later: Thread): bool =
+  (t.stage == Waiting and t.settled) implies
+    (not(later.settled) or later.paused or later.suspended or later.starterLeft)
+
+pure def sometimesSettledWhilePaused(t: Thread): bool = t.settled and t.paused
+
+pure val eval_witness_sometimesSettledWhilePaused =
+  (("startThread", Person), ("ask", Approval, Agent), ("setPaused", true, Person), ("settleApproval", VibeCloud))
+pure val eval_witness_canResume =
+  (("startThread", Person), ("ask", Approval, Agent), ("setPaused", true, Person), ("settleApproval", Person),
+   ("setPaused", false, Person), ("resume", VibeCloud))
 ```
 
 ### A thread waits on the person exactly when it has a question, needs an approval or waits to try again
@@ -487,12 +629,15 @@ pure def alwaysWaitsOnlyForANeed(t: Thread): bool = (t.stage == Waiting) iff (t.
 
 ### A thread whose starter left waits for a builder to continue it on their own account
 
-When the person who started a thread is removed, leaves the organization, or
-is moved to Billing, the one seated role that does not build, their running
-turns stop as when the person stops the agent
+When the person who started a thread is removed, leaves the organization, is
+moved to Billing, the one seated role that does not build, or deletes their
+account, their running turns stop as when the person stops the agent
 ([Identity](../identity/index.md#removing-a-member-ends-their-sessions-containers-cloud-boxes-and-cloud-box-logins-at-once),
-[Identity](../identity/index.md#a-members-role-can-be-changed-by-someone-who-may-give-the-new-role-and-take-the-old-one)),
-and the thread keeps its branch and its stage. On screen it reads "<name>
+[Identity](../identity/index.md#a-members-role-can-be-changed-by-someone-who-may-give-the-new-role-and-take-the-old-one),
+[Identity](../identity/index.md#deleting-my-account-leaves-every-organization-deletes-my-passkeys-and-cloud-box-logins-and-unpairs-my-computers)),
+the thread's container is put to sleep as soon as the run under way ends,
+never in the middle of it ([Containers](../containers/)), and the thread
+keeps its branch and its stage. On screen it reads "<name>
 left the team", or "<name> no longer builds here" after a role change, with a
 Continue on my account action. Moving that person back to a role that builds
 does not give the thread back to them; they may continue it like any builder. Its question or
@@ -502,8 +647,11 @@ it: until then nobody answers, steers or rebases it, the project chat puts
 no agent back and its checks report nothing. The first builder to choose
 Continue on my account, with an account of their own, becomes the thread's
 starter, the thread runs on that account from then on, and its questions go
-to them. Any builder may still close it, and merge it when it is ready for
-review.
+to them; nobody continues a thread while the organization is suspended. An
+approval given, declined or expired in the meantime is kept, and the thread
+goes back to work with it once a builder continues it
+([below](#a-thread-whose-approval-is-given-declined-or-expired-goes-back-to-work-at-once-or-as-soon-as-nothing-holds-it)).
+Any builder may still close it, and merge it when it is ready for review.
 
 ```quint
 pure def hasAStarter(t: Thread): bool = not(t.starterLeft)
@@ -513,7 +661,7 @@ pure def canLoseStarter(t: Thread, by: Actor): bool =
 pure def loseStarter(t: Thread, by: Actor): Thread =
   { ...t, starterLeft: true, agents: 0, subagents: 0, commands: 0, stopped: t.stopped or t.agents > 0 }
 
-pure def canContinueThread(t: Thread, by: Actor): bool = by == Person and t.starterLeft
+pure def canContinueThread(t: Thread, by: Actor): bool = by == Person and t.starterLeft and not(t.suspended)
 pure def continueThread(t: Thread, by: Actor): Thread = { ...t, starterLeft: false }
 
 pure def alwaysNothingRunsForAStarterWhoLeft(t: Thread): bool =
@@ -537,13 +685,19 @@ pure val eval_witness_canContinueThread =
 Only the platform's checks record a result, while the thread is ready for
 review and not already marked Checks failed: the agent that wrote the
 change, the project chat and the person cannot say they passed. Steering the
-thread discards the result. Checks are builds, so none reports while the
-project is paused, or while the thread's starter has left and no
-builder has continued it.
+thread discards the result. A thread marked Can't merge is set aside from its
+checks until its agent rebases it, since the rebase discards what they said
+([below](#a-thread-whose-merge-conflicts-with-main-stays-ready-for-review-marked-cant-merge-until-its-agent-rebases-it-on-request)).
+Checks are builds, so none reports while the project is paused, or while the
+thread's starter has left and no builder has continued it. A run under way
+when the project pauses holds before its next stage and goes on from there
+when builds resume, and one asked for during the pause holds before its
+first stage ([Checks](../checks/)).
 
 ```quint
 pure def canRecordChecks(t: Thread, by: Actor): bool =
-  t.stage == Review and not(t.checksFailed) and by == Checks and mayStartWork(t) and hasAStarter(t)
+  t.stage == Review and not(t.checksFailed) and not(t.cantMerge) and by == Checks and mayStartWork(t) and
+    hasAStarter(t)
 pure def recordChecks(t: Thread, passed: bool, by: Actor): Thread =
   if (passed) { ...t, checksPassed: true }
   else if (t.room)
@@ -576,15 +730,16 @@ pure def stepFailingChecksPutAnAgentToWork(before: Thread, after: Thread): bool 
 The platform's checks send it back once a place is free, the project is
 not paused and the thread has a starter, unless a suspension or a deletion
 set it aside
-([above](#suspending-the-organization-or-deleting-the-project-closes-its-working-and-waiting-threads-and-reinstating-or-restoring-it-starts-nothing)):
-then only the person sends it back. Until then its checks report nothing new, and the
+([above](#suspending-the-organization-or-deleting-the-project-closes-its-working-and-waiting-threads-and-reinstating-or-restoring-it-starts-nothing)),
+or it is marked Can't merge: then only the person sends it back, by Try
+again or by the rebase. Until then its checks report nothing new, and the
 person may still merge it, after confirming "Merge with a failing check" ›
 "Merge anyway", or close it, and may steer it once a place is free.
 
 ```quint
 pure def canReopen(t: Thread, by: Actor): bool =
-  by == Checks and t.stage == Review and t.checksFailed and not(t.setAside) and t.room and mayStartWork(t) and
-    hasAStarter(t)
+  by == Checks and t.stage == Review and t.checksFailed and not(t.setAside) and not(t.cantMerge) and t.room and
+    mayStartWork(t) and hasAStarter(t)
 pure def reopen(t: Thread, by: Actor): Thread =
   { ...t, stage: Working, checksFailed: false, agents: 1, stopped: false, restarted: false }
 
@@ -612,8 +767,10 @@ pure val eval_witness_sometimesPassedAfterFailing =
 
 ### Only the person turns auto-merge on or off
 
+Not while the organization is suspended.
+
 ```quint
-pure def canSetAutoMerge(t: Thread, by: Actor): bool = by == Person
+pure def canSetAutoMerge(t: Thread, by: Actor): bool = by == Person and not(t.suspended)
 pure def setAutoMerge(t: Thread, allowed: bool, by: Actor): Thread = { ...t, autoMerge: allowed }
 ```
 
@@ -637,7 +794,6 @@ own handoff to its own cloud, which spends nothing at VibeCloud, may still go
 ([Handoff](../handoff/index.md#story-start-on-my-computer-continue-in-the-browser)).
 
 ```quint
-pure def mayStartWork(t: Thread): bool = not(t.paused)
 pure def canSetPaused(t: Thread, paused: bool): bool = paused != t.paused
 pure def setPaused(t: Thread, paused: bool): Thread = { ...t, paused: paused }
 ```
@@ -675,10 +831,11 @@ the project is paused
 A thread marked Can't merge is not
 merged until its agent has rebased it
 ([below](#a-thread-whose-merge-conflicts-with-main-stays-ready-for-review-marked-cant-merge-until-its-agent-rebases-it-on-request)).
+Nothing is merged while the organization is suspended.
 
 ```quint
 pure def canMergeThread(t: Thread, by: Actor): bool =
-  t.stage == Review and not(t.cantMerge) and
+  t.stage == Review and not(t.cantMerge) and not(t.suspended) and
     (by == Person or
       (by == ProjectChat and t.autoMerge and t.checksPassed and mayStartWork(t) and not(t.mirrored)))
 pure def mergeThread(t: Thread, by: Actor): Thread =
@@ -706,9 +863,11 @@ pure val eval_witness_sometimesMergedWithChecksFailed =
 
 On screen it is "Sync to GitHub" in the project's settings
 ([Projects](../projects/index.md#a-builder-turns-the-mirror-to-their-own-github-on-and-off-and-a-mirrored-project-is-reviewed-there)).
+Not while the organization is suspended.
 
 ```quint
-pure def canSetMirrored(t: Thread, on: bool, by: Actor): bool = by == Person and on != t.mirrored
+pure def canSetMirrored(t: Thread, on: bool, by: Actor): bool =
+  by == Person and on != t.mirrored and not(t.suspended)
 pure def setMirrored(t: Thread, on: bool, by: Actor): Thread = { ...t, mirrored: on }
 ```
 
@@ -742,7 +901,8 @@ count, and it is handed in and checked again like any other change. The
 rebase puts an agent to work, so the person can ask for it only while the
 project has a free place and is not paused, and while the thread has a
 starter or a builder has continued it. Steering or closing a marked thread works as for
-any other; only the rebase clears the mark.
+any other; only the rebase clears the mark, and until then its checks report
+nothing of it and do not send it back.
 
 ```quint
 pure def canConflictWithMain(t: Thread, by: Actor): bool = canMergeThread(t, by)
@@ -809,8 +969,9 @@ action. A thread that is
 not ready for review, whose checks have not passed, or that is already
 marked Can't merge, is left as it is. A thread cannot merge when its merge
 conflicts with main: it stays ready for review, marked Can't merge, and
-every thread after it is left as it was. While the project is paused, or
-mirrored to GitHub, Merge all ready leaves every thread as it is.
+every thread after it is left as it was. While the project is paused or
+mirrored to GitHub, or the organization is suspended, Merge all ready leaves
+every thread as it is.
 
 ```quint
 type Queued = { thread: Thread, mergesCleanly: bool }

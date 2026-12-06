@@ -1,4 +1,4 @@
-// spec/agents/index.md, "At a limit new work goes to the first entry in my order with room: another vendor or the key up to its cap, then the reset"
+// spec/agents/index.md, "At a limit new work goes to the first entry in my order with room: another vendor or the key up to its monthly limit, then the reset"
 lemma RerouteMovesOnlyTheWork(x: Work, by_: Actor)
   ensures reroute(x, by_) == x.(account := reroute(x, by_).account, way := reroute(x, by_).way, reason := Reason.AtLimit)
   ensures reroute(x, by_).way.Waiting? ==> reroute(x, by_).account == x.account && !otherHasRoom(x) && !keyHasRoom(x)
@@ -10,37 +10,37 @@ lemma RerouteMovesOnlyTheWork(x: Work, by_: Actor)
 }
 
 // spec/agents/index.md, "The login goes when I sign out or when its box is deleted, and new work moves to my other vendor or the key"
-lemma RemoveLoginMovesOnlyTheWork(w: Work, by_: Actor, account: Account)
-  ensures var r := removeLogin(w, by_, account);
+lemma MovedOffMovesOnlyTheWork(w: Work, by_: Actor, account: Account)
+  ensures var r := movedOff(account, w, by_);
     r == w.(loginA := r.loginA, loginB := r.loginB, loginSecond := r.loginSecond, consent := r.consent,
       account := r.account, way := r.way, reason := r.reason)
-  ensures removeLogin(w, by_, account).loginA == w.loginA || removeLogin(w, by_, account).loginA.SignedOut?
-  ensures removeLogin(w, by_, account).loginB == w.loginB || removeLogin(w, by_, account).loginB.SignedOut?
-  ensures removeLogin(w, by_, account).loginSecond == w.loginSecond || removeLogin(w, by_, account).loginSecond.SignedOut?
-  ensures loginOn(account, removeLogin(w, by_, account)).SignedOut?
-  ensures removeLogin(w, by_, account).account != w.account ==> w.account == account
-  ensures removeLogin(w, by_, account).reason == w.reason || removeLogin(w, by_, account).reason.LoginGone?
+  ensures movedOff(account, w, by_).loginA == w.loginA || movedOff(account, w, by_).loginA.SignedOut?
+  ensures movedOff(account, w, by_).loginB == w.loginB || movedOff(account, w, by_).loginB.SignedOut?
+  ensures movedOff(account, w, by_).loginSecond == w.loginSecond || movedOff(account, w, by_).loginSecond.SignedOut?
+  ensures loginOn(account, movedOff(account, w, by_)).SignedOut?
+  ensures movedOff(account, w, by_).account != w.account ==> w.account == account
+  ensures movedOff(account, w, by_).reason == w.reason || movedOff(account, w, by_).reason.LoginGone?
 {
   if account.OnlyB? {
-    RemoveLoginMovesOnlyTheWorkForB(w, by_, account);
+    MovedOffMovesOnlyTheWorkForB(w, by_, account);
   } else if account.SecondA? {
-    RemoveLoginMovesOnlyTheWorkForSecond(w, by_, account);
+    MovedOffMovesOnlyTheWorkForSecond(w, by_, account);
   } else {
-    RemoveLoginMovesOnlyTheWorkForFirst(w, by_, account);
+    MovedOffMovesOnlyTheWorkForFirst(w, by_, account);
   }
 }
 
-lemma RemoveLoginMovesOnlyTheWorkForB(w: Work, by_: Actor, account: Account)
+lemma MovedOffMovesOnlyTheWorkForB(w: Work, by_: Actor, account: Account)
   requires account.OnlyB?
-  ensures var r := removeLogin(w, by_, account);
+  ensures var r := movedOff(account, w, by_);
     r == w.(loginA := r.loginA, loginB := r.loginB, loginSecond := r.loginSecond, consent := r.consent,
       account := r.account, way := r.way, reason := r.reason)
-  ensures removeLogin(w, by_, account).loginA == w.loginA || removeLogin(w, by_, account).loginA.SignedOut?
-  ensures removeLogin(w, by_, account).loginB == w.loginB || removeLogin(w, by_, account).loginB.SignedOut?
-  ensures removeLogin(w, by_, account).loginSecond == w.loginSecond || removeLogin(w, by_, account).loginSecond.SignedOut?
-  ensures loginOn(account, removeLogin(w, by_, account)).SignedOut?
-  ensures removeLogin(w, by_, account).account != w.account ==> w.account == account
-  ensures removeLogin(w, by_, account).reason == w.reason || removeLogin(w, by_, account).reason.LoginGone?
+  ensures movedOff(account, w, by_).loginA == w.loginA || movedOff(account, w, by_).loginA.SignedOut?
+  ensures movedOff(account, w, by_).loginB == w.loginB || movedOff(account, w, by_).loginB.SignedOut?
+  ensures movedOff(account, w, by_).loginSecond == w.loginSecond || movedOff(account, w, by_).loginSecond.SignedOut?
+  ensures loginOn(account, movedOff(account, w, by_)).SignedOut?
+  ensures movedOff(account, w, by_).account != w.account ==> w.account == account
+  ensures movedOff(account, w, by_).reason == w.reason || movedOff(account, w, by_).reason.LoginGone?
 {
   var gone := if account.OnlyB? then w.(loginB := Login.SignedOut)
     else if account.SecondA? then w.(loginSecond := Login.SignedOut, consent := Consent.NotAsked)
@@ -48,28 +48,28 @@ lemma RemoveLoginMovesOnlyTheWorkForB(w: Work, by_: Actor, account: Account)
   var elsewhere := other(w.account);
   var there := gone.(account := elsewhere, way := wayOn(elsewhere, gone), reason := Reason.LoginGone);
   if w.account != account {
-    assert removeLogin(w, by_, account) == gone;
+    assert movedOff(account, w, by_) == gone;
   } else if !signedIn(elsewhere, gone) || (w.order.KeyFirst? && keyHasRoom(gone)) {
-    assert removeLogin(w, by_, account) == gone.(way := Way.ByKey, reason := Reason.LoginGone);
+    assert movedOff(account, w, by_) == gone.(way := Way.ByKey, reason := Reason.LoginGone);
   } else if usedOf(elsewhere, gone) < windowFull {
-    assert removeLogin(w, by_, account) == there;
+    assert movedOff(account, w, by_) == there;
   } else {
     RerouteMovesOnlyTheWork(there, by_);
-    assert removeLogin(w, by_, account) == reroute(there, by_).(reason := Reason.LoginGone);
+    assert movedOff(account, w, by_) == reroute(there, by_).(reason := Reason.LoginGone);
   }
 }
 
-lemma RemoveLoginMovesOnlyTheWorkForSecond(w: Work, by_: Actor, account: Account)
+lemma MovedOffMovesOnlyTheWorkForSecond(w: Work, by_: Actor, account: Account)
   requires account.SecondA?
-  ensures var r := removeLogin(w, by_, account);
+  ensures var r := movedOff(account, w, by_);
     r == w.(loginA := r.loginA, loginB := r.loginB, loginSecond := r.loginSecond, consent := r.consent,
       account := r.account, way := r.way, reason := r.reason)
-  ensures removeLogin(w, by_, account).loginA == w.loginA || removeLogin(w, by_, account).loginA.SignedOut?
-  ensures removeLogin(w, by_, account).loginB == w.loginB || removeLogin(w, by_, account).loginB.SignedOut?
-  ensures removeLogin(w, by_, account).loginSecond == w.loginSecond || removeLogin(w, by_, account).loginSecond.SignedOut?
-  ensures loginOn(account, removeLogin(w, by_, account)).SignedOut?
-  ensures removeLogin(w, by_, account).account != w.account ==> w.account == account
-  ensures removeLogin(w, by_, account).reason == w.reason || removeLogin(w, by_, account).reason.LoginGone?
+  ensures movedOff(account, w, by_).loginA == w.loginA || movedOff(account, w, by_).loginA.SignedOut?
+  ensures movedOff(account, w, by_).loginB == w.loginB || movedOff(account, w, by_).loginB.SignedOut?
+  ensures movedOff(account, w, by_).loginSecond == w.loginSecond || movedOff(account, w, by_).loginSecond.SignedOut?
+  ensures loginOn(account, movedOff(account, w, by_)).SignedOut?
+  ensures movedOff(account, w, by_).account != w.account ==> w.account == account
+  ensures movedOff(account, w, by_).reason == w.reason || movedOff(account, w, by_).reason.LoginGone?
 {
   var gone := if account.OnlyB? then w.(loginB := Login.SignedOut)
     else if account.SecondA? then w.(loginSecond := Login.SignedOut, consent := Consent.NotAsked)
@@ -77,28 +77,28 @@ lemma RemoveLoginMovesOnlyTheWorkForSecond(w: Work, by_: Actor, account: Account
   var elsewhere := other(w.account);
   var there := gone.(account := elsewhere, way := wayOn(elsewhere, gone), reason := Reason.LoginGone);
   if w.account != account {
-    assert removeLogin(w, by_, account) == gone;
+    assert movedOff(account, w, by_) == gone;
   } else if !signedIn(elsewhere, gone) || (w.order.KeyFirst? && keyHasRoom(gone)) {
-    assert removeLogin(w, by_, account) == gone.(way := Way.ByKey, reason := Reason.LoginGone);
+    assert movedOff(account, w, by_) == gone.(way := Way.ByKey, reason := Reason.LoginGone);
   } else if usedOf(elsewhere, gone) < windowFull {
-    assert removeLogin(w, by_, account) == there;
+    assert movedOff(account, w, by_) == there;
   } else {
     RerouteMovesOnlyTheWork(there, by_);
-    assert removeLogin(w, by_, account) == reroute(there, by_).(reason := Reason.LoginGone);
+    assert movedOff(account, w, by_) == reroute(there, by_).(reason := Reason.LoginGone);
   }
 }
 
-lemma RemoveLoginMovesOnlyTheWorkForFirst(w: Work, by_: Actor, account: Account)
+lemma MovedOffMovesOnlyTheWorkForFirst(w: Work, by_: Actor, account: Account)
   requires account.FirstA?
-  ensures var r := removeLogin(w, by_, account);
+  ensures var r := movedOff(account, w, by_);
     r == w.(loginA := r.loginA, loginB := r.loginB, loginSecond := r.loginSecond, consent := r.consent,
       account := r.account, way := r.way, reason := r.reason)
-  ensures removeLogin(w, by_, account).loginA == w.loginA || removeLogin(w, by_, account).loginA.SignedOut?
-  ensures removeLogin(w, by_, account).loginB == w.loginB || removeLogin(w, by_, account).loginB.SignedOut?
-  ensures removeLogin(w, by_, account).loginSecond == w.loginSecond || removeLogin(w, by_, account).loginSecond.SignedOut?
-  ensures loginOn(account, removeLogin(w, by_, account)).SignedOut?
-  ensures removeLogin(w, by_, account).account != w.account ==> w.account == account
-  ensures removeLogin(w, by_, account).reason == w.reason || removeLogin(w, by_, account).reason.LoginGone?
+  ensures movedOff(account, w, by_).loginA == w.loginA || movedOff(account, w, by_).loginA.SignedOut?
+  ensures movedOff(account, w, by_).loginB == w.loginB || movedOff(account, w, by_).loginB.SignedOut?
+  ensures movedOff(account, w, by_).loginSecond == w.loginSecond || movedOff(account, w, by_).loginSecond.SignedOut?
+  ensures loginOn(account, movedOff(account, w, by_)).SignedOut?
+  ensures movedOff(account, w, by_).account != w.account ==> w.account == account
+  ensures movedOff(account, w, by_).reason == w.reason || movedOff(account, w, by_).reason.LoginGone?
 {
   var gone := if account.OnlyB? then w.(loginB := Login.SignedOut)
     else if account.SecondA? then w.(loginSecond := Login.SignedOut, consent := Consent.NotAsked)
@@ -106,36 +106,36 @@ lemma RemoveLoginMovesOnlyTheWorkForFirst(w: Work, by_: Actor, account: Account)
   var elsewhere := other(w.account);
   var there := gone.(account := elsewhere, way := wayOn(elsewhere, gone), reason := Reason.LoginGone);
   if w.account != account {
-    assert removeLogin(w, by_, account) == gone;
+    assert movedOff(account, w, by_) == gone;
   } else if !signedIn(elsewhere, gone) || (w.order.KeyFirst? && keyHasRoom(gone)) {
-    assert removeLogin(w, by_, account) == gone.(way := Way.ByKey, reason := Reason.LoginGone);
+    assert movedOff(account, w, by_) == gone.(way := Way.ByKey, reason := Reason.LoginGone);
   } else if usedOf(elsewhere, gone) < windowFull {
-    assert removeLogin(w, by_, account) == there;
+    assert movedOff(account, w, by_) == there;
   } else {
     RerouteMovesOnlyTheWork(there, by_);
-    assert removeLogin(w, by_, account) == reroute(there, by_).(reason := Reason.LoginGone);
+    assert movedOff(account, w, by_) == reroute(there, by_).(reason := Reason.LoginGone);
   }
 }
 
-lemma RemoveLoginSaysWhy(w: Work, by_: Actor, account: Account)
-  ensures removeLogin(w, by_, account).account.SecondA? ==> w.account.SecondA?
-  ensures stepEachMoveSaysWhy(w, "removeLogin", removeLogin(w, by_, account))
-  ensures stepSecondAccountOnlyAfterAYes(w, "removeLogin", removeLogin(w, by_, account))
+lemma MovedOffSaysWhy(w: Work, by_: Actor, account: Account)
+  ensures movedOff(account, w, by_).account.SecondA? ==> w.account.SecondA?
+  ensures stepEachMoveSaysWhy(w, "removeLogin", movedOff(account, w, by_))
+  ensures stepSecondAccountOnlyAfterAYes(w, "removeLogin", movedOff(account, w, by_))
 {
   if account.OnlyB? {
-    RemoveLoginSaysWhyForB(w, by_, account);
+    MovedOffSaysWhyForB(w, by_, account);
   } else if account.SecondA? {
-    RemoveLoginSaysWhyForSecond(w, by_, account);
+    MovedOffSaysWhyForSecond(w, by_, account);
   } else {
-    RemoveLoginSaysWhyForFirst(w, by_, account);
+    MovedOffSaysWhyForFirst(w, by_, account);
   }
 }
 
-lemma RemoveLoginSaysWhyForB(w: Work, by_: Actor, account: Account)
+lemma MovedOffSaysWhyForB(w: Work, by_: Actor, account: Account)
   requires account.OnlyB?
-  ensures removeLogin(w, by_, account).account.SecondA? ==> w.account.SecondA?
-  ensures stepEachMoveSaysWhy(w, "removeLogin", removeLogin(w, by_, account))
-  ensures stepSecondAccountOnlyAfterAYes(w, "removeLogin", removeLogin(w, by_, account))
+  ensures movedOff(account, w, by_).account.SecondA? ==> w.account.SecondA?
+  ensures stepEachMoveSaysWhy(w, "removeLogin", movedOff(account, w, by_))
+  ensures stepSecondAccountOnlyAfterAYes(w, "removeLogin", movedOff(account, w, by_))
 {
   var gone := if account.OnlyB? then w.(loginB := Login.SignedOut)
     else if account.SecondA? then w.(loginSecond := Login.SignedOut, consent := Consent.NotAsked)
@@ -143,22 +143,22 @@ lemma RemoveLoginSaysWhyForB(w: Work, by_: Actor, account: Account)
   var elsewhere := other(w.account);
   var there := gone.(account := elsewhere, way := wayOn(elsewhere, gone), reason := Reason.LoginGone);
   if w.account != account {
-    assert removeLogin(w, by_, account) == gone;
+    assert movedOff(account, w, by_) == gone;
   } else if !signedIn(elsewhere, gone) || (w.order.KeyFirst? && keyHasRoom(gone)) {
-    assert removeLogin(w, by_, account) == gone.(way := Way.ByKey, reason := Reason.LoginGone);
+    assert movedOff(account, w, by_) == gone.(way := Way.ByKey, reason := Reason.LoginGone);
   } else if usedOf(elsewhere, gone) < windowFull {
-    assert removeLogin(w, by_, account) == there;
+    assert movedOff(account, w, by_) == there;
   } else {
     RerouteMovesOnlyTheWork(there, by_);
-    assert removeLogin(w, by_, account) == reroute(there, by_).(reason := Reason.LoginGone);
+    assert movedOff(account, w, by_) == reroute(there, by_).(reason := Reason.LoginGone);
   }
 }
 
-lemma RemoveLoginSaysWhyForSecond(w: Work, by_: Actor, account: Account)
+lemma MovedOffSaysWhyForSecond(w: Work, by_: Actor, account: Account)
   requires account.SecondA?
-  ensures removeLogin(w, by_, account).account.SecondA? ==> w.account.SecondA?
-  ensures stepEachMoveSaysWhy(w, "removeLogin", removeLogin(w, by_, account))
-  ensures stepSecondAccountOnlyAfterAYes(w, "removeLogin", removeLogin(w, by_, account))
+  ensures movedOff(account, w, by_).account.SecondA? ==> w.account.SecondA?
+  ensures stepEachMoveSaysWhy(w, "removeLogin", movedOff(account, w, by_))
+  ensures stepSecondAccountOnlyAfterAYes(w, "removeLogin", movedOff(account, w, by_))
 {
   var gone := if account.OnlyB? then w.(loginB := Login.SignedOut)
     else if account.SecondA? then w.(loginSecond := Login.SignedOut, consent := Consent.NotAsked)
@@ -166,22 +166,22 @@ lemma RemoveLoginSaysWhyForSecond(w: Work, by_: Actor, account: Account)
   var elsewhere := other(w.account);
   var there := gone.(account := elsewhere, way := wayOn(elsewhere, gone), reason := Reason.LoginGone);
   if w.account != account {
-    assert removeLogin(w, by_, account) == gone;
+    assert movedOff(account, w, by_) == gone;
   } else if !signedIn(elsewhere, gone) || (w.order.KeyFirst? && keyHasRoom(gone)) {
-    assert removeLogin(w, by_, account) == gone.(way := Way.ByKey, reason := Reason.LoginGone);
+    assert movedOff(account, w, by_) == gone.(way := Way.ByKey, reason := Reason.LoginGone);
   } else if usedOf(elsewhere, gone) < windowFull {
-    assert removeLogin(w, by_, account) == there;
+    assert movedOff(account, w, by_) == there;
   } else {
     RerouteMovesOnlyTheWork(there, by_);
-    assert removeLogin(w, by_, account) == reroute(there, by_).(reason := Reason.LoginGone);
+    assert movedOff(account, w, by_) == reroute(there, by_).(reason := Reason.LoginGone);
   }
 }
 
-lemma RemoveLoginSaysWhyForFirst(w: Work, by_: Actor, account: Account)
+lemma MovedOffSaysWhyForFirst(w: Work, by_: Actor, account: Account)
   requires account.FirstA?
-  ensures removeLogin(w, by_, account).account.SecondA? ==> w.account.SecondA?
-  ensures stepEachMoveSaysWhy(w, "removeLogin", removeLogin(w, by_, account))
-  ensures stepSecondAccountOnlyAfterAYes(w, "removeLogin", removeLogin(w, by_, account))
+  ensures movedOff(account, w, by_).account.SecondA? ==> w.account.SecondA?
+  ensures stepEachMoveSaysWhy(w, "removeLogin", movedOff(account, w, by_))
+  ensures stepSecondAccountOnlyAfterAYes(w, "removeLogin", movedOff(account, w, by_))
 {
   var gone := if account.OnlyB? then w.(loginB := Login.SignedOut)
     else if account.SecondA? then w.(loginSecond := Login.SignedOut, consent := Consent.NotAsked)
@@ -189,32 +189,32 @@ lemma RemoveLoginSaysWhyForFirst(w: Work, by_: Actor, account: Account)
   var elsewhere := other(w.account);
   var there := gone.(account := elsewhere, way := wayOn(elsewhere, gone), reason := Reason.LoginGone);
   if w.account != account {
-    assert removeLogin(w, by_, account) == gone;
+    assert movedOff(account, w, by_) == gone;
   } else if !signedIn(elsewhere, gone) || (w.order.KeyFirst? && keyHasRoom(gone)) {
-    assert removeLogin(w, by_, account) == gone.(way := Way.ByKey, reason := Reason.LoginGone);
+    assert movedOff(account, w, by_) == gone.(way := Way.ByKey, reason := Reason.LoginGone);
   } else if usedOf(elsewhere, gone) < windowFull {
-    assert removeLogin(w, by_, account) == there;
+    assert movedOff(account, w, by_) == there;
   } else {
     RerouteMovesOnlyTheWork(there, by_);
-    assert removeLogin(w, by_, account) == reroute(there, by_).(reason := Reason.LoginGone);
+    assert movedOff(account, w, by_) == reroute(there, by_).(reason := Reason.LoginGone);
   }
 }
 
-lemma RemoveLoginKeepsTheHarnessWhereTheLoginIs(w: Work, by_: Actor, account: Account)
-  ensures alwaysHarnessRunsWhereTheLoginIs(w) ==> alwaysHarnessRunsWhereTheLoginIs(removeLogin(w, by_, account))
+lemma MovedOffKeepsTheHarnessWhereTheLoginIs(w: Work, by_: Actor, account: Account)
+  ensures alwaysHarnessRunsWhereTheLoginIs(w) ==> alwaysHarnessRunsWhereTheLoginIs(movedOff(account, w, by_))
 {
   if account.OnlyB? {
-    RemoveLoginKeepsTheHarnessWhereTheLoginIsForB(w, by_, account);
+    MovedOffKeepsTheHarnessWhereTheLoginIsForB(w, by_, account);
   } else if account.SecondA? {
-    RemoveLoginKeepsTheHarnessWhereTheLoginIsForSecond(w, by_, account);
+    MovedOffKeepsTheHarnessWhereTheLoginIsForSecond(w, by_, account);
   } else {
-    RemoveLoginKeepsTheHarnessWhereTheLoginIsForFirst(w, by_, account);
+    MovedOffKeepsTheHarnessWhereTheLoginIsForFirst(w, by_, account);
   }
 }
 
-lemma RemoveLoginKeepsTheHarnessWhereTheLoginIsForB(w: Work, by_: Actor, account: Account)
+lemma MovedOffKeepsTheHarnessWhereTheLoginIsForB(w: Work, by_: Actor, account: Account)
   requires account.OnlyB?
-  ensures alwaysHarnessRunsWhereTheLoginIs(w) ==> alwaysHarnessRunsWhereTheLoginIs(removeLogin(w, by_, account))
+  ensures alwaysHarnessRunsWhereTheLoginIs(w) ==> alwaysHarnessRunsWhereTheLoginIs(movedOff(account, w, by_))
 {
   var gone := if account.OnlyB? then w.(loginB := Login.SignedOut)
     else if account.SecondA? then w.(loginSecond := Login.SignedOut, consent := Consent.NotAsked)
@@ -222,20 +222,20 @@ lemma RemoveLoginKeepsTheHarnessWhereTheLoginIsForB(w: Work, by_: Actor, account
   var elsewhere := other(w.account);
   var there := gone.(account := elsewhere, way := wayOn(elsewhere, gone), reason := Reason.LoginGone);
   if w.account != account {
-    assert removeLogin(w, by_, account) == gone;
+    assert movedOff(account, w, by_) == gone;
   } else if !signedIn(elsewhere, gone) || (w.order.KeyFirst? && keyHasRoom(gone)) {
-    assert removeLogin(w, by_, account) == gone.(way := Way.ByKey, reason := Reason.LoginGone);
+    assert movedOff(account, w, by_) == gone.(way := Way.ByKey, reason := Reason.LoginGone);
   } else if usedOf(elsewhere, gone) < windowFull {
-    assert removeLogin(w, by_, account) == there;
+    assert movedOff(account, w, by_) == there;
   } else {
     RerouteMovesOnlyTheWork(there, by_);
-    assert removeLogin(w, by_, account) == reroute(there, by_).(reason := Reason.LoginGone);
+    assert movedOff(account, w, by_) == reroute(there, by_).(reason := Reason.LoginGone);
   }
 }
 
-lemma RemoveLoginKeepsTheHarnessWhereTheLoginIsForSecond(w: Work, by_: Actor, account: Account)
+lemma MovedOffKeepsTheHarnessWhereTheLoginIsForSecond(w: Work, by_: Actor, account: Account)
   requires account.SecondA?
-  ensures alwaysHarnessRunsWhereTheLoginIs(w) ==> alwaysHarnessRunsWhereTheLoginIs(removeLogin(w, by_, account))
+  ensures alwaysHarnessRunsWhereTheLoginIs(w) ==> alwaysHarnessRunsWhereTheLoginIs(movedOff(account, w, by_))
 {
   var gone := if account.OnlyB? then w.(loginB := Login.SignedOut)
     else if account.SecondA? then w.(loginSecond := Login.SignedOut, consent := Consent.NotAsked)
@@ -243,20 +243,20 @@ lemma RemoveLoginKeepsTheHarnessWhereTheLoginIsForSecond(w: Work, by_: Actor, ac
   var elsewhere := other(w.account);
   var there := gone.(account := elsewhere, way := wayOn(elsewhere, gone), reason := Reason.LoginGone);
   if w.account != account {
-    assert removeLogin(w, by_, account) == gone;
+    assert movedOff(account, w, by_) == gone;
   } else if !signedIn(elsewhere, gone) || (w.order.KeyFirst? && keyHasRoom(gone)) {
-    assert removeLogin(w, by_, account) == gone.(way := Way.ByKey, reason := Reason.LoginGone);
+    assert movedOff(account, w, by_) == gone.(way := Way.ByKey, reason := Reason.LoginGone);
   } else if usedOf(elsewhere, gone) < windowFull {
-    assert removeLogin(w, by_, account) == there;
+    assert movedOff(account, w, by_) == there;
   } else {
     RerouteMovesOnlyTheWork(there, by_);
-    assert removeLogin(w, by_, account) == reroute(there, by_).(reason := Reason.LoginGone);
+    assert movedOff(account, w, by_) == reroute(there, by_).(reason := Reason.LoginGone);
   }
 }
 
-lemma RemoveLoginKeepsTheHarnessWhereTheLoginIsForFirst(w: Work, by_: Actor, account: Account)
+lemma MovedOffKeepsTheHarnessWhereTheLoginIsForFirst(w: Work, by_: Actor, account: Account)
   requires account.FirstA?
-  ensures alwaysHarnessRunsWhereTheLoginIs(w) ==> alwaysHarnessRunsWhereTheLoginIs(removeLogin(w, by_, account))
+  ensures alwaysHarnessRunsWhereTheLoginIs(w) ==> alwaysHarnessRunsWhereTheLoginIs(movedOff(account, w, by_))
 {
   var gone := if account.OnlyB? then w.(loginB := Login.SignedOut)
     else if account.SecondA? then w.(loginSecond := Login.SignedOut, consent := Consent.NotAsked)
@@ -264,32 +264,32 @@ lemma RemoveLoginKeepsTheHarnessWhereTheLoginIsForFirst(w: Work, by_: Actor, acc
   var elsewhere := other(w.account);
   var there := gone.(account := elsewhere, way := wayOn(elsewhere, gone), reason := Reason.LoginGone);
   if w.account != account {
-    assert removeLogin(w, by_, account) == gone;
+    assert movedOff(account, w, by_) == gone;
   } else if !signedIn(elsewhere, gone) || (w.order.KeyFirst? && keyHasRoom(gone)) {
-    assert removeLogin(w, by_, account) == gone.(way := Way.ByKey, reason := Reason.LoginGone);
+    assert movedOff(account, w, by_) == gone.(way := Way.ByKey, reason := Reason.LoginGone);
   } else if usedOf(elsewhere, gone) < windowFull {
-    assert removeLogin(w, by_, account) == there;
+    assert movedOff(account, w, by_) == there;
   } else {
     RerouteMovesOnlyTheWork(there, by_);
-    assert removeLogin(w, by_, account) == reroute(there, by_).(reason := Reason.LoginGone);
+    assert movedOff(account, w, by_) == reroute(there, by_).(reason := Reason.LoginGone);
   }
 }
 
-lemma RemoveLoginKeepsWorkOnASignedInAccount(w: Work, by_: Actor, account: Account)
-  ensures alwaysWorkIsOnASignedInAccount(w) ==> alwaysWorkIsOnASignedInAccount(removeLogin(w, by_, account))
+lemma MovedOffKeepsWorkOnASignedInAccount(w: Work, by_: Actor, account: Account)
+  ensures alwaysWorkIsOnASignedInAccount(w) ==> alwaysWorkIsOnASignedInAccount(movedOff(account, w, by_))
 {
   if account.OnlyB? {
-    RemoveLoginKeepsWorkOnASignedInAccountForB(w, by_, account);
+    MovedOffKeepsWorkOnASignedInAccountForB(w, by_, account);
   } else if account.SecondA? {
-    RemoveLoginKeepsWorkOnASignedInAccountForSecond(w, by_, account);
+    MovedOffKeepsWorkOnASignedInAccountForSecond(w, by_, account);
   } else {
-    RemoveLoginKeepsWorkOnASignedInAccountForFirst(w, by_, account);
+    MovedOffKeepsWorkOnASignedInAccountForFirst(w, by_, account);
   }
 }
 
-lemma RemoveLoginKeepsWorkOnASignedInAccountForB(w: Work, by_: Actor, account: Account)
+lemma MovedOffKeepsWorkOnASignedInAccountForB(w: Work, by_: Actor, account: Account)
   requires account.OnlyB?
-  ensures alwaysWorkIsOnASignedInAccount(w) ==> alwaysWorkIsOnASignedInAccount(removeLogin(w, by_, account))
+  ensures alwaysWorkIsOnASignedInAccount(w) ==> alwaysWorkIsOnASignedInAccount(movedOff(account, w, by_))
 {
   var gone := if account.OnlyB? then w.(loginB := Login.SignedOut)
     else if account.SecondA? then w.(loginSecond := Login.SignedOut, consent := Consent.NotAsked)
@@ -297,20 +297,20 @@ lemma RemoveLoginKeepsWorkOnASignedInAccountForB(w: Work, by_: Actor, account: A
   var elsewhere := other(w.account);
   var there := gone.(account := elsewhere, way := wayOn(elsewhere, gone), reason := Reason.LoginGone);
   if w.account != account {
-    assert removeLogin(w, by_, account) == gone;
+    assert movedOff(account, w, by_) == gone;
   } else if !signedIn(elsewhere, gone) || (w.order.KeyFirst? && keyHasRoom(gone)) {
-    assert removeLogin(w, by_, account) == gone.(way := Way.ByKey, reason := Reason.LoginGone);
+    assert movedOff(account, w, by_) == gone.(way := Way.ByKey, reason := Reason.LoginGone);
   } else if usedOf(elsewhere, gone) < windowFull {
-    assert removeLogin(w, by_, account) == there;
+    assert movedOff(account, w, by_) == there;
   } else {
     RerouteMovesOnlyTheWork(there, by_);
-    assert removeLogin(w, by_, account) == reroute(there, by_).(reason := Reason.LoginGone);
+    assert movedOff(account, w, by_) == reroute(there, by_).(reason := Reason.LoginGone);
   }
 }
 
-lemma RemoveLoginKeepsWorkOnASignedInAccountForSecond(w: Work, by_: Actor, account: Account)
+lemma MovedOffKeepsWorkOnASignedInAccountForSecond(w: Work, by_: Actor, account: Account)
   requires account.SecondA?
-  ensures alwaysWorkIsOnASignedInAccount(w) ==> alwaysWorkIsOnASignedInAccount(removeLogin(w, by_, account))
+  ensures alwaysWorkIsOnASignedInAccount(w) ==> alwaysWorkIsOnASignedInAccount(movedOff(account, w, by_))
 {
   var gone := if account.OnlyB? then w.(loginB := Login.SignedOut)
     else if account.SecondA? then w.(loginSecond := Login.SignedOut, consent := Consent.NotAsked)
@@ -318,20 +318,20 @@ lemma RemoveLoginKeepsWorkOnASignedInAccountForSecond(w: Work, by_: Actor, accou
   var elsewhere := other(w.account);
   var there := gone.(account := elsewhere, way := wayOn(elsewhere, gone), reason := Reason.LoginGone);
   if w.account != account {
-    assert removeLogin(w, by_, account) == gone;
+    assert movedOff(account, w, by_) == gone;
   } else if !signedIn(elsewhere, gone) || (w.order.KeyFirst? && keyHasRoom(gone)) {
-    assert removeLogin(w, by_, account) == gone.(way := Way.ByKey, reason := Reason.LoginGone);
+    assert movedOff(account, w, by_) == gone.(way := Way.ByKey, reason := Reason.LoginGone);
   } else if usedOf(elsewhere, gone) < windowFull {
-    assert removeLogin(w, by_, account) == there;
+    assert movedOff(account, w, by_) == there;
   } else {
     RerouteMovesOnlyTheWork(there, by_);
-    assert removeLogin(w, by_, account) == reroute(there, by_).(reason := Reason.LoginGone);
+    assert movedOff(account, w, by_) == reroute(there, by_).(reason := Reason.LoginGone);
   }
 }
 
-lemma RemoveLoginKeepsWorkOnASignedInAccountForFirst(w: Work, by_: Actor, account: Account)
+lemma MovedOffKeepsWorkOnASignedInAccountForFirst(w: Work, by_: Actor, account: Account)
   requires account.FirstA?
-  ensures alwaysWorkIsOnASignedInAccount(w) ==> alwaysWorkIsOnASignedInAccount(removeLogin(w, by_, account))
+  ensures alwaysWorkIsOnASignedInAccount(w) ==> alwaysWorkIsOnASignedInAccount(movedOff(account, w, by_))
 {
   var gone := if account.OnlyB? then w.(loginB := Login.SignedOut)
     else if account.SecondA? then w.(loginSecond := Login.SignedOut, consent := Consent.NotAsked)
@@ -339,19 +339,19 @@ lemma RemoveLoginKeepsWorkOnASignedInAccountForFirst(w: Work, by_: Actor, accoun
   var elsewhere := other(w.account);
   var there := gone.(account := elsewhere, way := wayOn(elsewhere, gone), reason := Reason.LoginGone);
   if w.account != account {
-    assert removeLogin(w, by_, account) == gone;
+    assert movedOff(account, w, by_) == gone;
   } else if !signedIn(elsewhere, gone) || (w.order.KeyFirst? && keyHasRoom(gone)) {
-    assert removeLogin(w, by_, account) == gone.(way := Way.ByKey, reason := Reason.LoginGone);
+    assert movedOff(account, w, by_) == gone.(way := Way.ByKey, reason := Reason.LoginGone);
   } else if usedOf(elsewhere, gone) < windowFull {
-    assert removeLogin(w, by_, account) == there;
+    assert movedOff(account, w, by_) == there;
   } else {
     RerouteMovesOnlyTheWork(there, by_);
-    assert removeLogin(w, by_, account) == reroute(there, by_).(reason := Reason.LoginGone);
+    assert movedOff(account, w, by_) == reroute(there, by_).(reason := Reason.LoginGone);
   }
 }
 
-lemma RemoveLoginKeepsTheQuestionAtTheLimit(w: Work, by_: Actor, account: Account)
-  ensures alwaysQuestionIsOpenOnlyAtTheLimit(w) ==> alwaysQuestionIsOpenOnlyAtTheLimit(removeLogin(w, by_, account))
+lemma MovedOffKeepsTheQuestionAtTheLimit(w: Work, by_: Actor, account: Account)
+  ensures alwaysQuestionIsOpenOnlyAtTheLimit(w) ==> alwaysQuestionIsOpenOnlyAtTheLimit(movedOff(account, w, by_))
 {
   var gone := if account.OnlyB? then w.(loginB := Login.SignedOut)
     else if account.SecondA? then w.(loginSecond := Login.SignedOut, consent := Consent.NotAsked)
@@ -359,34 +359,34 @@ lemma RemoveLoginKeepsTheQuestionAtTheLimit(w: Work, by_: Actor, account: Accoun
   var elsewhere := other(w.account);
   var there := gone.(account := elsewhere, way := wayOn(elsewhere, gone), reason := Reason.LoginGone);
   if w.account != account {
-    assert removeLogin(w, by_, account) == gone;
+    assert movedOff(account, w, by_) == gone;
   } else if !signedIn(elsewhere, gone) || (w.order.KeyFirst? && keyHasRoom(gone)) {
-    assert removeLogin(w, by_, account) == gone.(way := Way.ByKey, reason := Reason.LoginGone);
+    assert movedOff(account, w, by_) == gone.(way := Way.ByKey, reason := Reason.LoginGone);
   } else if usedOf(elsewhere, gone) < windowFull {
-    assert removeLogin(w, by_, account) == there;
+    assert movedOff(account, w, by_) == there;
   } else {
     RerouteMovesOnlyTheWork(there, by_);
-    assert removeLogin(w, by_, account) == reroute(there, by_).(reason := Reason.LoginGone);
+    assert movedOff(account, w, by_) == reroute(there, by_).(reason := Reason.LoginGone);
   }
 }
 
-lemma RemoveLoginWaitsOnlyWithoutRoom(w: Work, by_: Actor, account: Account)
-  ensures removeLogin(w, by_, account).way.Waiting? && (w.way.Waiting? ==> atLimit(w) && !otherHasRoom(w) && !keyHasRoom(w)) ==>
-    atLimit(removeLogin(w, by_, account)) && !otherHasRoom(removeLogin(w, by_, account)) && !keyHasRoom(removeLogin(w, by_, account))
+lemma MovedOffWaitsOnlyWithoutRoom(w: Work, by_: Actor, account: Account)
+  ensures movedOff(account, w, by_).way.Waiting? && (w.way.Waiting? ==> atLimit(w) && !otherHasRoom(w) && !keyHasRoom(w)) ==>
+    atLimit(movedOff(account, w, by_)) && !otherHasRoom(movedOff(account, w, by_)) && !keyHasRoom(movedOff(account, w, by_))
 {
   if account.OnlyB? {
-    RemoveLoginWaitsOnlyWithoutRoomForB(w, by_, account);
+    MovedOffWaitsOnlyWithoutRoomForB(w, by_, account);
   } else if account.SecondA? {
-    RemoveLoginWaitsOnlyWithoutRoomForSecond(w, by_, account);
+    MovedOffWaitsOnlyWithoutRoomForSecond(w, by_, account);
   } else {
-    RemoveLoginWaitsOnlyWithoutRoomForFirst(w, by_, account);
+    MovedOffWaitsOnlyWithoutRoomForFirst(w, by_, account);
   }
 }
 
-lemma RemoveLoginWaitsOnlyWithoutRoomForB(w: Work, by_: Actor, account: Account)
+lemma MovedOffWaitsOnlyWithoutRoomForB(w: Work, by_: Actor, account: Account)
   requires account.OnlyB?
-  ensures removeLogin(w, by_, account).way.Waiting? && (w.way.Waiting? ==> atLimit(w) && !otherHasRoom(w) && !keyHasRoom(w)) ==>
-    atLimit(removeLogin(w, by_, account)) && !otherHasRoom(removeLogin(w, by_, account)) && !keyHasRoom(removeLogin(w, by_, account))
+  ensures movedOff(account, w, by_).way.Waiting? && (w.way.Waiting? ==> atLimit(w) && !otherHasRoom(w) && !keyHasRoom(w)) ==>
+    atLimit(movedOff(account, w, by_)) && !otherHasRoom(movedOff(account, w, by_)) && !keyHasRoom(movedOff(account, w, by_))
 {
   var gone := if account.OnlyB? then w.(loginB := Login.SignedOut)
     else if account.SecondA? then w.(loginSecond := Login.SignedOut, consent := Consent.NotAsked)
@@ -394,21 +394,21 @@ lemma RemoveLoginWaitsOnlyWithoutRoomForB(w: Work, by_: Actor, account: Account)
   var elsewhere := other(w.account);
   var there := gone.(account := elsewhere, way := wayOn(elsewhere, gone), reason := Reason.LoginGone);
   if w.account != account {
-    assert removeLogin(w, by_, account) == gone;
+    assert movedOff(account, w, by_) == gone;
   } else if !signedIn(elsewhere, gone) || (w.order.KeyFirst? && keyHasRoom(gone)) {
-    assert removeLogin(w, by_, account) == gone.(way := Way.ByKey, reason := Reason.LoginGone);
+    assert movedOff(account, w, by_) == gone.(way := Way.ByKey, reason := Reason.LoginGone);
   } else if usedOf(elsewhere, gone) < windowFull {
-    assert removeLogin(w, by_, account) == there;
+    assert movedOff(account, w, by_) == there;
   } else {
     RerouteMovesOnlyTheWork(there, by_);
-    assert removeLogin(w, by_, account) == reroute(there, by_).(reason := Reason.LoginGone);
+    assert movedOff(account, w, by_) == reroute(there, by_).(reason := Reason.LoginGone);
   }
 }
 
-lemma RemoveLoginWaitsOnlyWithoutRoomForSecond(w: Work, by_: Actor, account: Account)
+lemma MovedOffWaitsOnlyWithoutRoomForSecond(w: Work, by_: Actor, account: Account)
   requires account.SecondA?
-  ensures removeLogin(w, by_, account).way.Waiting? && (w.way.Waiting? ==> atLimit(w) && !otherHasRoom(w) && !keyHasRoom(w)) ==>
-    atLimit(removeLogin(w, by_, account)) && !otherHasRoom(removeLogin(w, by_, account)) && !keyHasRoom(removeLogin(w, by_, account))
+  ensures movedOff(account, w, by_).way.Waiting? && (w.way.Waiting? ==> atLimit(w) && !otherHasRoom(w) && !keyHasRoom(w)) ==>
+    atLimit(movedOff(account, w, by_)) && !otherHasRoom(movedOff(account, w, by_)) && !keyHasRoom(movedOff(account, w, by_))
 {
   var gone := if account.OnlyB? then w.(loginB := Login.SignedOut)
     else if account.SecondA? then w.(loginSecond := Login.SignedOut, consent := Consent.NotAsked)
@@ -416,21 +416,21 @@ lemma RemoveLoginWaitsOnlyWithoutRoomForSecond(w: Work, by_: Actor, account: Acc
   var elsewhere := other(w.account);
   var there := gone.(account := elsewhere, way := wayOn(elsewhere, gone), reason := Reason.LoginGone);
   if w.account != account {
-    assert removeLogin(w, by_, account) == gone;
+    assert movedOff(account, w, by_) == gone;
   } else if !signedIn(elsewhere, gone) || (w.order.KeyFirst? && keyHasRoom(gone)) {
-    assert removeLogin(w, by_, account) == gone.(way := Way.ByKey, reason := Reason.LoginGone);
+    assert movedOff(account, w, by_) == gone.(way := Way.ByKey, reason := Reason.LoginGone);
   } else if usedOf(elsewhere, gone) < windowFull {
-    assert removeLogin(w, by_, account) == there;
+    assert movedOff(account, w, by_) == there;
   } else {
     RerouteMovesOnlyTheWork(there, by_);
-    assert removeLogin(w, by_, account) == reroute(there, by_).(reason := Reason.LoginGone);
+    assert movedOff(account, w, by_) == reroute(there, by_).(reason := Reason.LoginGone);
   }
 }
 
-lemma RemoveLoginWaitsOnlyWithoutRoomForFirst(w: Work, by_: Actor, account: Account)
+lemma MovedOffWaitsOnlyWithoutRoomForFirst(w: Work, by_: Actor, account: Account)
   requires account.FirstA?
-  ensures removeLogin(w, by_, account).way.Waiting? && (w.way.Waiting? ==> atLimit(w) && !otherHasRoom(w) && !keyHasRoom(w)) ==>
-    atLimit(removeLogin(w, by_, account)) && !otherHasRoom(removeLogin(w, by_, account)) && !keyHasRoom(removeLogin(w, by_, account))
+  ensures movedOff(account, w, by_).way.Waiting? && (w.way.Waiting? ==> atLimit(w) && !otherHasRoom(w) && !keyHasRoom(w)) ==>
+    atLimit(movedOff(account, w, by_)) && !otherHasRoom(movedOff(account, w, by_)) && !keyHasRoom(movedOff(account, w, by_))
 {
   var gone := if account.OnlyB? then w.(loginB := Login.SignedOut)
     else if account.SecondA? then w.(loginSecond := Login.SignedOut, consent := Consent.NotAsked)
@@ -438,19 +438,19 @@ lemma RemoveLoginWaitsOnlyWithoutRoomForFirst(w: Work, by_: Actor, account: Acco
   var elsewhere := other(w.account);
   var there := gone.(account := elsewhere, way := wayOn(elsewhere, gone), reason := Reason.LoginGone);
   if w.account != account {
-    assert removeLogin(w, by_, account) == gone;
+    assert movedOff(account, w, by_) == gone;
   } else if !signedIn(elsewhere, gone) || (w.order.KeyFirst? && keyHasRoom(gone)) {
-    assert removeLogin(w, by_, account) == gone.(way := Way.ByKey, reason := Reason.LoginGone);
+    assert movedOff(account, w, by_) == gone.(way := Way.ByKey, reason := Reason.LoginGone);
   } else if usedOf(elsewhere, gone) < windowFull {
-    assert removeLogin(w, by_, account) == there;
+    assert movedOff(account, w, by_) == there;
   } else {
     RerouteMovesOnlyTheWork(there, by_);
-    assert removeLogin(w, by_, account) == reroute(there, by_).(reason := Reason.LoginGone);
+    assert movedOff(account, w, by_) == reroute(there, by_).(reason := Reason.LoginGone);
   }
 }
 
-lemma RemoveLoginResumesOnlyWithRoom(w: Work, by_: Actor, account: Account)
-  ensures onSubscription(removeLogin(w, by_, account)) && !(onSubscription(w) && atLimit(w)) ==> !atLimit(removeLogin(w, by_, account))
+lemma MovedOffResumesOnlyWithRoom(w: Work, by_: Actor, account: Account)
+  ensures onSubscription(movedOff(account, w, by_)) && !(onSubscription(w) && atLimit(w)) ==> !atLimit(movedOff(account, w, by_))
 {
   var gone := if account.OnlyB? then w.(loginB := Login.SignedOut)
     else if account.SecondA? then w.(loginSecond := Login.SignedOut, consent := Consent.NotAsked)
@@ -458,21 +458,52 @@ lemma RemoveLoginResumesOnlyWithRoom(w: Work, by_: Actor, account: Account)
   var elsewhere := other(w.account);
   var there := gone.(account := elsewhere, way := wayOn(elsewhere, gone), reason := Reason.LoginGone);
   if w.account != account {
-    assert removeLogin(w, by_, account) == gone;
+    assert movedOff(account, w, by_) == gone;
   } else if !signedIn(elsewhere, gone) || (w.order.KeyFirst? && keyHasRoom(gone)) {
-    assert removeLogin(w, by_, account) == gone.(way := Way.ByKey, reason := Reason.LoginGone);
+    assert movedOff(account, w, by_) == gone.(way := Way.ByKey, reason := Reason.LoginGone);
   } else if usedOf(elsewhere, gone) < windowFull {
-    assert removeLogin(w, by_, account) == there;
+    assert movedOff(account, w, by_) == there;
   } else {
     RerouteMovesOnlyTheWork(there, by_);
-    assert removeLogin(w, by_, account) == reroute(there, by_).(reason := Reason.LoginGone);
+    assert movedOff(account, w, by_) == reroute(there, by_).(reason := Reason.LoginGone);
   }
+}
+
+lemma MovedOffFacts(w: Work, by_: Actor, account: Account)
+  ensures var r := movedOff(account, w, by_);
+    r == w.(loginA := r.loginA, loginB := r.loginB, loginSecond := r.loginSecond, consent := r.consent,
+      account := r.account, way := r.way, reason := r.reason)
+  ensures movedOff(account, w, by_).loginA == w.loginA || movedOff(account, w, by_).loginA.SignedOut?
+  ensures movedOff(account, w, by_).loginB == w.loginB || movedOff(account, w, by_).loginB.SignedOut?
+  ensures movedOff(account, w, by_).loginSecond == w.loginSecond || movedOff(account, w, by_).loginSecond.SignedOut?
+  ensures loginOn(account, movedOff(account, w, by_)).SignedOut?
+  ensures movedOff(account, w, by_).account != w.account ==> w.account == account
+  ensures movedOff(account, w, by_).reason == w.reason || movedOff(account, w, by_).reason.LoginGone?
+  ensures movedOff(account, w, by_).account.SecondA? ==> w.account.SecondA?
+  ensures stepEachMoveSaysWhy(w, "removeLogin", movedOff(account, w, by_))
+  ensures stepSecondAccountOnlyAfterAYes(w, "removeLogin", movedOff(account, w, by_))
+  ensures alwaysHarnessRunsWhereTheLoginIs(w) ==> alwaysHarnessRunsWhereTheLoginIs(movedOff(account, w, by_))
+  ensures alwaysWorkIsOnASignedInAccount(w) ==> alwaysWorkIsOnASignedInAccount(movedOff(account, w, by_))
+  ensures alwaysQuestionIsOpenOnlyAtTheLimit(w) ==> alwaysQuestionIsOpenOnlyAtTheLimit(movedOff(account, w, by_))
+  ensures movedOff(account, w, by_).way.Waiting? && (w.way.Waiting? ==> atLimit(w) && !otherHasRoom(w) && !keyHasRoom(w)) ==>
+    atLimit(movedOff(account, w, by_)) && !otherHasRoom(movedOff(account, w, by_)) && !keyHasRoom(movedOff(account, w, by_))
+  ensures onSubscription(movedOff(account, w, by_)) && !(onSubscription(w) && atLimit(w)) ==> !atLimit(movedOff(account, w, by_))
+{
+  MovedOffMovesOnlyTheWork(w, by_, account);
+  MovedOffSaysWhy(w, by_, account);
+  MovedOffKeepsTheHarnessWhereTheLoginIs(w, by_, account);
+  MovedOffKeepsWorkOnASignedInAccount(w, by_, account);
+  MovedOffKeepsTheQuestionAtTheLimit(w, by_, account);
+  MovedOffWaitsOnlyWithoutRoom(w, by_, account);
+  MovedOffResumesOnlyWithRoom(w, by_, account);
 }
 
 lemma RemoveLoginFacts(w: Work, by_: Actor, account: Account)
   ensures var r := removeLogin(w, by_, account);
     r == w.(loginA := r.loginA, loginB := r.loginB, loginSecond := r.loginSecond, consent := r.consent,
-      account := r.account, way := r.way, reason := r.reason)
+      account := r.account, way := r.way, reason := r.reason, turn := r.turn)
+  ensures removeLogin(w, by_, account).turn ==>
+    (w.turn && removeLogin(w, by_, account).account == w.account && removeLogin(w, by_, account).way == w.way)
   ensures removeLogin(w, by_, account).loginA == w.loginA || removeLogin(w, by_, account).loginA.SignedOut?
   ensures removeLogin(w, by_, account).loginB == w.loginB || removeLogin(w, by_, account).loginB.SignedOut?
   ensures removeLogin(w, by_, account).loginSecond == w.loginSecond || removeLogin(w, by_, account).loginSecond.SignedOut?
@@ -489,19 +520,16 @@ lemma RemoveLoginFacts(w: Work, by_: Actor, account: Account)
     atLimit(removeLogin(w, by_, account)) && !otherHasRoom(removeLogin(w, by_, account)) && !keyHasRoom(removeLogin(w, by_, account))
   ensures onSubscription(removeLogin(w, by_, account)) && !(onSubscription(w) && atLimit(w)) ==> !atLimit(removeLogin(w, by_, account))
 {
-  RemoveLoginMovesOnlyTheWork(w, by_, account);
-  RemoveLoginSaysWhy(w, by_, account);
-  RemoveLoginKeepsTheHarnessWhereTheLoginIs(w, by_, account);
-  RemoveLoginKeepsWorkOnASignedInAccount(w, by_, account);
-  RemoveLoginKeepsTheQuestionAtTheLimit(w, by_, account);
-  RemoveLoginWaitsOnlyWithoutRoom(w, by_, account);
-  RemoveLoginResumesOnlyWithRoom(w, by_, account);
+  MovedOffFacts(w, by_, account);
+  var m := movedOff(account, w, by_);
+  assert removeLogin(w, by_, account) == m.(turn := w.turn && m.account == w.account && m.way == w.way);
 }
 
 lemma removeLogin_ensures(w: Work, by_: Actor, account: Account)
   ensures (inv(w) ==> canRemoveLogin(w, by_, account) ==> alwaysWorkIsOnASignedInAccount(removeLogin(w, by_, account)))
   ensures (inv(w) ==> canRemoveLogin(w, by_, account) ==> alwaysHarnessRunsWhereTheLoginIs(removeLogin(w, by_, account)))
   ensures (inv(w) ==> canRemoveLogin(w, by_, account) ==> alwaysCloudBoxOnlyWhereOffered(removeLogin(w, by_, account)))
+  ensures (inv(w) ==> canRemoveLogin(w, by_, account) ==> alwaysABoxOnlyWhileIBuild(removeLogin(w, by_, account)))
   ensures (inv(w) ==> canRemoveLogin(w, by_, account) ==> alwaysPayAsYouGoOnlyWhereOffered(removeLogin(w, by_, account)))
   ensures (inv(w) ==> canRemoveLogin(w, by_, account) ==> alwaysKeySpendIsWithinItsCap(removeLogin(w, by_, account)))
   ensures (inv(w) ==> canRemoveLogin(w, by_, account) ==> alwaysNoKeyOrCloudBoxLoginOnceIStopBuilding(removeLogin(w, by_, account)))
@@ -509,15 +537,21 @@ lemma removeLogin_ensures(w: Work, by_: Actor, account: Account)
   ensures (inv(w) ==> canRemoveLogin(w, by_, account) ==> alwaysWaitingWorkIsIdle(removeLogin(w, by_, account)))
   ensures (inv(w) ==> canRemoveLogin(w, by_, account) ==> alwaysQuestionIsOpenOnlyAtTheLimit(removeLogin(w, by_, account)))
   ensures (inv(w) ==> canRemoveLogin(w, by_, account) ==> stepALoginIsNeverMoved(w, "removeLogin", removeLogin(w, by_, account)))
+  ensures (inv(w) ==> canRemoveLogin(w, by_, account) ==> stepABoxIsMadeOnlyWhenISignInInIt(w, "removeLogin", removeLogin(w, by_, account)))
   ensures (inv(w) ==> canRemoveLogin(w, by_, account) ==> stepOnlyTheHarnessMovesTheReset(w, "removeLogin", removeLogin(w, by_, account)))
   ensures (inv(w) ==> canRemoveLogin(w, by_, account) ==> stepOnlyMyTurnsAddUsage(w, "removeLogin", removeLogin(w, by_, account)))
   ensures (inv(w) ==> canRemoveLogin(w, by_, account) ==> stepWaitsOnlyWhenNothingHasRoom(w, removeLogin(w, by_, account)))
   ensures (inv(w) ==> canRemoveLogin(w, by_, account) ==> stepEachMoveSaysWhy(w, "removeLogin", removeLogin(w, by_, account)))
-  ensures (inv(w) ==> canRemoveLogin(w, by_, account) ==> stepRunningTurnIsNotMoved(w, removeLogin(w, by_, account)))
+  ensures (inv(w) ==> canRemoveLogin(w, by_, account) ==> stepRunningTurnIsNotMoved(w, "removeLogin", removeLogin(w, by_, account)))
   ensures (inv(w) ==> canRemoveLogin(w, by_, account) ==> stepSecondAccountOnlyAfterAYes(w, "removeLogin", removeLogin(w, by_, account)))
   ensures (inv(w) ==> canRemoveLogin(w, by_, account) ==> stepWaitingEndsOnlyWithRoom(w, removeLogin(w, by_, account)))
 {
-  RemoveLoginFacts(w, by_, account);
+  if inv(w) && canRemoveLogin(w, by_, account) {
+    RemoveLoginFacts(w, by_, account);
+    var after := removeLogin(w, by_, account);
+    assert after.turn ==> w.turn && after.way == w.way;
+    assert hasBox(after) ==> hasBox(w);
+  }
 }
 
 // spec/agents/index.md, "A cloud box holds a vendor's login only while VibeCloud offers it under that vendor's terms"
@@ -525,6 +559,7 @@ lemma offerBox_ensures(w: Work, by_: Actor, vendor: Vendor, offered: bool)
   ensures (inv(w) ==> canOfferBox(w, by_, vendor, offered) ==> alwaysWorkIsOnASignedInAccount(offerBox(w, by_, vendor, offered)))
   ensures (inv(w) ==> canOfferBox(w, by_, vendor, offered) ==> alwaysHarnessRunsWhereTheLoginIs(offerBox(w, by_, vendor, offered)))
   ensures (inv(w) ==> canOfferBox(w, by_, vendor, offered) ==> alwaysCloudBoxOnlyWhereOffered(offerBox(w, by_, vendor, offered)))
+  ensures (inv(w) ==> canOfferBox(w, by_, vendor, offered) ==> alwaysABoxOnlyWhileIBuild(offerBox(w, by_, vendor, offered)))
   ensures (inv(w) ==> canOfferBox(w, by_, vendor, offered) ==> alwaysPayAsYouGoOnlyWhereOffered(offerBox(w, by_, vendor, offered)))
   ensures (inv(w) ==> canOfferBox(w, by_, vendor, offered) ==> alwaysKeySpendIsWithinItsCap(offerBox(w, by_, vendor, offered)))
   ensures (inv(w) ==> canOfferBox(w, by_, vendor, offered) ==> alwaysNoKeyOrCloudBoxLoginOnceIStopBuilding(offerBox(w, by_, vendor, offered)))
@@ -532,11 +567,12 @@ lemma offerBox_ensures(w: Work, by_: Actor, vendor: Vendor, offered: bool)
   ensures (inv(w) ==> canOfferBox(w, by_, vendor, offered) ==> alwaysWaitingWorkIsIdle(offerBox(w, by_, vendor, offered)))
   ensures (inv(w) ==> canOfferBox(w, by_, vendor, offered) ==> alwaysQuestionIsOpenOnlyAtTheLimit(offerBox(w, by_, vendor, offered)))
   ensures (inv(w) ==> canOfferBox(w, by_, vendor, offered) ==> stepALoginIsNeverMoved(w, "offerBox", offerBox(w, by_, vendor, offered)))
+  ensures (inv(w) ==> canOfferBox(w, by_, vendor, offered) ==> stepABoxIsMadeOnlyWhenISignInInIt(w, "offerBox", offerBox(w, by_, vendor, offered)))
   ensures (inv(w) ==> canOfferBox(w, by_, vendor, offered) ==> stepOnlyTheHarnessMovesTheReset(w, "offerBox", offerBox(w, by_, vendor, offered)))
   ensures (inv(w) ==> canOfferBox(w, by_, vendor, offered) ==> stepOnlyMyTurnsAddUsage(w, "offerBox", offerBox(w, by_, vendor, offered)))
   ensures (inv(w) ==> canOfferBox(w, by_, vendor, offered) ==> stepWaitsOnlyWhenNothingHasRoom(w, offerBox(w, by_, vendor, offered)))
   ensures (inv(w) ==> canOfferBox(w, by_, vendor, offered) ==> stepEachMoveSaysWhy(w, "offerBox", offerBox(w, by_, vendor, offered)))
-  ensures (inv(w) ==> canOfferBox(w, by_, vendor, offered) ==> stepRunningTurnIsNotMoved(w, offerBox(w, by_, vendor, offered)))
+  ensures (inv(w) ==> canOfferBox(w, by_, vendor, offered) ==> stepRunningTurnIsNotMoved(w, "offerBox", offerBox(w, by_, vendor, offered)))
   ensures (inv(w) ==> canOfferBox(w, by_, vendor, offered) ==> stepSecondAccountOnlyAfterAYes(w, "offerBox", offerBox(w, by_, vendor, offered)))
   ensures (inv(w) ==> canOfferBox(w, by_, vendor, offered) ==> stepWaitingEndsOnlyWithRoom(w, offerBox(w, by_, vendor, offered)))
 {
@@ -563,6 +599,7 @@ lemma offerMetered_ensures(w: Work, by_: Actor, vendor: Vendor, offered: bool)
   ensures (inv(w) ==> canOfferMetered(w, by_, vendor, offered) ==> alwaysWorkIsOnASignedInAccount(offerMetered(w, by_, vendor, offered)))
   ensures (inv(w) ==> canOfferMetered(w, by_, vendor, offered) ==> alwaysHarnessRunsWhereTheLoginIs(offerMetered(w, by_, vendor, offered)))
   ensures (inv(w) ==> canOfferMetered(w, by_, vendor, offered) ==> alwaysCloudBoxOnlyWhereOffered(offerMetered(w, by_, vendor, offered)))
+  ensures (inv(w) ==> canOfferMetered(w, by_, vendor, offered) ==> alwaysABoxOnlyWhileIBuild(offerMetered(w, by_, vendor, offered)))
   ensures (inv(w) ==> canOfferMetered(w, by_, vendor, offered) ==> alwaysPayAsYouGoOnlyWhereOffered(offerMetered(w, by_, vendor, offered)))
   ensures (inv(w) ==> canOfferMetered(w, by_, vendor, offered) ==> alwaysKeySpendIsWithinItsCap(offerMetered(w, by_, vendor, offered)))
   ensures (inv(w) ==> canOfferMetered(w, by_, vendor, offered) ==> alwaysNoKeyOrCloudBoxLoginOnceIStopBuilding(offerMetered(w, by_, vendor, offered)))
@@ -570,11 +607,12 @@ lemma offerMetered_ensures(w: Work, by_: Actor, vendor: Vendor, offered: bool)
   ensures (inv(w) ==> canOfferMetered(w, by_, vendor, offered) ==> alwaysWaitingWorkIsIdle(offerMetered(w, by_, vendor, offered)))
   ensures (inv(w) ==> canOfferMetered(w, by_, vendor, offered) ==> alwaysQuestionIsOpenOnlyAtTheLimit(offerMetered(w, by_, vendor, offered)))
   ensures (inv(w) ==> canOfferMetered(w, by_, vendor, offered) ==> stepALoginIsNeverMoved(w, "offerMetered", offerMetered(w, by_, vendor, offered)))
+  ensures (inv(w) ==> canOfferMetered(w, by_, vendor, offered) ==> stepABoxIsMadeOnlyWhenISignInInIt(w, "offerMetered", offerMetered(w, by_, vendor, offered)))
   ensures (inv(w) ==> canOfferMetered(w, by_, vendor, offered) ==> stepOnlyTheHarnessMovesTheReset(w, "offerMetered", offerMetered(w, by_, vendor, offered)))
   ensures (inv(w) ==> canOfferMetered(w, by_, vendor, offered) ==> stepOnlyMyTurnsAddUsage(w, "offerMetered", offerMetered(w, by_, vendor, offered)))
   ensures (inv(w) ==> canOfferMetered(w, by_, vendor, offered) ==> stepWaitsOnlyWhenNothingHasRoom(w, offerMetered(w, by_, vendor, offered)))
   ensures (inv(w) ==> canOfferMetered(w, by_, vendor, offered) ==> stepEachMoveSaysWhy(w, "offerMetered", offerMetered(w, by_, vendor, offered)))
-  ensures (inv(w) ==> canOfferMetered(w, by_, vendor, offered) ==> stepRunningTurnIsNotMoved(w, offerMetered(w, by_, vendor, offered)))
+  ensures (inv(w) ==> canOfferMetered(w, by_, vendor, offered) ==> stepRunningTurnIsNotMoved(w, "offerMetered", offerMetered(w, by_, vendor, offered)))
   ensures (inv(w) ==> canOfferMetered(w, by_, vendor, offered) ==> stepSecondAccountOnlyAfterAYes(w, "offerMetered", offerMetered(w, by_, vendor, offered)))
   ensures (inv(w) ==> canOfferMetered(w, by_, vendor, offered) ==> stepWaitingEndsOnlyWithRoom(w, offerMetered(w, by_, vendor, offered)))
 {
@@ -598,6 +636,7 @@ lemma forgetComputer_ensures(w: Work, by_: Actor)
   ensures (inv(w) ==> canForgetComputer(w, by_) ==> alwaysWorkIsOnASignedInAccount(forgetComputer(w, by_)))
   ensures (inv(w) ==> canForgetComputer(w, by_) ==> alwaysHarnessRunsWhereTheLoginIs(forgetComputer(w, by_)))
   ensures (inv(w) ==> canForgetComputer(w, by_) ==> alwaysCloudBoxOnlyWhereOffered(forgetComputer(w, by_)))
+  ensures (inv(w) ==> canForgetComputer(w, by_) ==> alwaysABoxOnlyWhileIBuild(forgetComputer(w, by_)))
   ensures (inv(w) ==> canForgetComputer(w, by_) ==> alwaysPayAsYouGoOnlyWhereOffered(forgetComputer(w, by_)))
   ensures (inv(w) ==> canForgetComputer(w, by_) ==> alwaysKeySpendIsWithinItsCap(forgetComputer(w, by_)))
   ensures (inv(w) ==> canForgetComputer(w, by_) ==> alwaysNoKeyOrCloudBoxLoginOnceIStopBuilding(forgetComputer(w, by_)))
@@ -605,11 +644,12 @@ lemma forgetComputer_ensures(w: Work, by_: Actor)
   ensures (inv(w) ==> canForgetComputer(w, by_) ==> alwaysWaitingWorkIsIdle(forgetComputer(w, by_)))
   ensures (inv(w) ==> canForgetComputer(w, by_) ==> alwaysQuestionIsOpenOnlyAtTheLimit(forgetComputer(w, by_)))
   ensures (inv(w) ==> canForgetComputer(w, by_) ==> stepALoginIsNeverMoved(w, "forgetComputer", forgetComputer(w, by_)))
+  ensures (inv(w) ==> canForgetComputer(w, by_) ==> stepABoxIsMadeOnlyWhenISignInInIt(w, "forgetComputer", forgetComputer(w, by_)))
   ensures (inv(w) ==> canForgetComputer(w, by_) ==> stepOnlyTheHarnessMovesTheReset(w, "forgetComputer", forgetComputer(w, by_)))
   ensures (inv(w) ==> canForgetComputer(w, by_) ==> stepOnlyMyTurnsAddUsage(w, "forgetComputer", forgetComputer(w, by_)))
   ensures (inv(w) ==> canForgetComputer(w, by_) ==> stepWaitsOnlyWhenNothingHasRoom(w, forgetComputer(w, by_)))
   ensures (inv(w) ==> canForgetComputer(w, by_) ==> stepEachMoveSaysWhy(w, "forgetComputer", forgetComputer(w, by_)))
-  ensures (inv(w) ==> canForgetComputer(w, by_) ==> stepRunningTurnIsNotMoved(w, forgetComputer(w, by_)))
+  ensures (inv(w) ==> canForgetComputer(w, by_) ==> stepRunningTurnIsNotMoved(w, "forgetComputer", forgetComputer(w, by_)))
   ensures (inv(w) ==> canForgetComputer(w, by_) ==> stepSecondAccountOnlyAfterAYes(w, "forgetComputer", forgetComputer(w, by_)))
   ensures (inv(w) ==> canForgetComputer(w, by_) ==> stepWaitingEndsOnlyWithRoom(w, forgetComputer(w, by_)))
 {
@@ -627,9 +667,9 @@ lemma forgetComputer_ensures(w: Work, by_: Actor)
       RemoveLoginFacts(first, by_, Account.OnlyB);
     }
     assert forgetComputer(w, by_) == after;
+    assert !w.turn && !after.turn;
     assert after == w.(loginA := after.loginA, loginB := after.loginB, loginSecond := after.loginSecond,
       consent := after.consent, account := after.account, way := after.way, reason := after.reason);
-    assert !w.turn && !after.turn;
     assert after.loginA == w.loginA || after.loginA.SignedOut?;
     assert after.loginB == w.loginB || after.loginB.SignedOut?;
     assert after.loginSecond == w.loginSecond || after.loginSecond.SignedOut?;

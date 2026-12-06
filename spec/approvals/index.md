@@ -25,24 +25,25 @@ Times are whole hours, and a pairing code's life is whole minutes. Why: [PRD, Me
 It also knows the change an approval is for and its spend in cents, the
 channel it was settled on, the channels paired and those it was sent to,
 whether a passkey was presented, the hours waited, whether quiet hours are
-on, whether its action was done, who raised it, whether it was the person's
-own action approved by themselves, the entries it added to the record, the
-channel a pairing code was last sent to and how many minutes old that code
-is, and the user's settings: the kinds marked urgent, the changes that need
-approval and the spend limit.
+under way, whether its action was done, who raised it, whether it was the
+person's own action approved by themselves, whether VibeCloud withdrew it,
+the entries it added to the record, the channel a pairing code was last sent
+to and how many minutes old that code is, and the user's settings: the kinds
+marked urgent, the changes that need approval, the spend limit, and the
+quiet-hours window and whether it is on.
 
 ```quint
 import identity as I from "../identity"
 type Actor = Person | Agent | VibeCloud
 type Kind = Question | Approval
-type Status = Unasked | Pending | Answered | Approved | Refused | Expired
+type Status = Unasked | Pending | Answered | Approved | Refused | Expired | Withdrawn
 type Channel = NoChannel | Push | Telegram | Email | Session
 type Change = ProductionDeploy | StoreSubmission | DesktopRelease | Deletion | DatabaseRestore | EditSecrets | CapRaise | Routine
 type Ask = {
   kind: Kind, change: Change, cents: int, status: Status, answeredOn: Channel, paired: Set[Channel],
   delivered: Set[Channel], passkey: bool, waited: int, quiet: bool, spent: bool,
-  raisedBy: Actor, bySelf: bool, recorded: int, pairing: Channel, codeMinutes: int,
-  urgentKinds: Set[Kind], needing: Set[Change], limit: int
+  raisedBy: Actor, bySelf: bool, withdrawn: bool, recorded: int, pairing: Channel, codeMinutes: int,
+  urgentKinds: Set[Kind], needing: Set[Change], limit: int, quietOn: bool, quietStart: int, quietEnd: int
 }
 
 pure val spendLimit = 500
@@ -50,18 +51,23 @@ pure val spendLimit = 500
 pure val initial: Ask = {
   kind: Question, change: Routine, cents: 0, status: Unasked, answeredOn: NoChannel, paired: Set(),
   delivered: Set(), passkey: false, waited: 0, quiet: false, spent: false,
-  raisedBy: Agent, bySelf: false, recorded: 0, pairing: NoChannel, codeMinutes: 0,
-  urgentKinds: Set(), limit: spendLimit,
+  raisedBy: Agent, bySelf: false, withdrawn: false, recorded: 0, pairing: NoChannel, codeMinutes: 0,
+  urgentKinds: Set(), limit: spendLimit, quietOn: false, quietStart: 22, quietEnd: 7,
   needing: Set(ProductionDeploy, StoreSubmission, DesktopRelease, Deletion, DatabaseRestore, EditSecrets)
 }
 ```
 
 ### A channel is paired once, by the person, from a signed-in session
 
-Push, Telegram and email are each paired on their own, so a request can
-reach two of them. The person pairs a channel by entering, in the session,
+Telegram, email and each installed device that takes push are paired on
+their own, so a request can reach several of them. A device takes push once
+the person signs in on its installed web app and allows notifications there,
+which registers it with VibeCloud; until then nothing can be pushed to it, so
+it cannot be paired. The person pairs a channel by entering, in the session,
 the code VibeCloud sent to it (below). A request already pending is sent to
-the new channel, unless quiet hours hold it back.
+the new channel, unless quiet hours hold it back. In the model, Push stands
+for any one such device: every other device is paired, sent to and unpaired
+the same way, each on its own.
 
 ```quint
 pure def remote(channel: Channel): bool = channel == Push or channel == Telegram or channel == Email
@@ -87,8 +93,9 @@ pure val eval_witness_sometimesSentToTwoChannels = (
 ### A pairing code works once, for 10 minutes, and only for the channel it was sent to
 
 The person asks for a code in a signed-in session, and VibeCloud sends one
-to the channel: by email to the address, as a push to the installed web app,
-or as a message from the Telegram bot, which the session links to. The
+to the channel: by email to the address, as a push to the device's
+installed web app, registered as above, or as a message from the Telegram
+bot, which the session links to. The
 person enters it in the session. There is one code per pairing: asking again
 replaces the earlier code, and pairing uses the code up. A code that is
 older than 10 minutes, already used, replaced or sent for another channel
@@ -237,22 +244,42 @@ pure def alwaysSentAsSoonAsItMayBe(a: Ask): bool =
 
 ### During quiet hours only an urgent request is sent, and the rest arrive when they end
 
-Urgent is the user's mark on a kind of request, never the request's own
-claim, and a request held back is sent the moment its kind is marked. Only
-the person, from a signed-in session, marks what is urgent and starts or ends
-quiet hours.
+Quiet hours are a daily window of whole hours in the person's time zone,
+such as 22:00 to 07:00. Only the person, from a signed-in session, sets the
+window, turns it on or off and marks what is urgent; it starts off, set to
+22:00 to 07:00. While the window is on, VibeCloud starts quiet hours when it
+opens and ends them when it closes, by the clock, and sends what was held
+the moment they end; turning the window off ends any quiet hours under way
+the same way. Urgent is the user's mark on a kind of request, never the
+request's own claim, and a request held back is sent the moment its kind is
+marked.
 
 ```quint
 pure def canMarkUrgent(a: Ask, by: Actor, origin: Channel): bool = by == Person and origin == Session
 pure def markUrgent(a: Ask, by: Actor, origin: Channel, kind: Kind, urgent: bool): Ask =
   val marked = { ...a, urgentKinds: if (urgent) a.urgentKinds.union(Set(kind)) else a.urgentKinds.exclude(Set(kind)) }
   { ...marked, delivered: sent(marked) }
-pure def canStartQuietHours(a: Ask, by: Actor, origin: Channel): bool = by == Person and origin == Session and not(a.quiet)
-pure def startQuietHours(a: Ask, by: Actor, origin: Channel): Ask = { ...a, quiet: true }
-pure def canEndQuietHours(a: Ask, by: Actor, origin: Channel): bool = by == Person and origin == Session and a.quiet
-pure def endQuietHours(a: Ask, by: Actor, origin: Channel): Ask =
+
+pure val startHourValues = Set(-1, 0, 7, 22, 24)
+pure val endHourValues = Set(-1, 0, 7, 22, 24)
+pure def wholeHour(h: int): bool = 0 <= h and h < 24
+pure def canSetQuietHours(a: Ask, by: Actor, origin: Channel, startHour: int, endHour: int, on: bool): bool =
+  by == Person and origin == Session and wholeHour(startHour) and wholeHour(endHour) and startHour != endHour
+pure def setQuietHours(a: Ask, by: Actor, origin: Channel, startHour: int, endHour: int, on: bool): Ask =
+  val windowed = { ...a, quietOn: on, quietStart: startHour, quietEnd: endHour, quiet: a.quiet and on }
+  { ...windowed, delivered: sent(windowed) }
+pure def canStartQuietHours(a: Ask, by: Actor): bool = by == VibeCloud and a.quietOn and not(a.quiet)
+pure def startQuietHours(a: Ask, by: Actor): Ask = { ...a, quiet: true }
+pure def canEndQuietHours(a: Ask, by: Actor): bool = by == VibeCloud and a.quiet
+pure def endQuietHours(a: Ask, by: Actor): Ask =
   val woken = { ...a, quiet: false }
   { ...woken, delivered: sent(woken) }
+
+pure def alwaysQuietHoursAreAWindowOfWholeHoursThatIsOn(a: Ask): bool =
+  wholeHour(a.quietStart) and wholeHour(a.quietEnd) and a.quietStart != a.quietEnd and (a.quiet implies a.quietOn)
+pure def stepOnlyThePersonSetsTheQuietHoursWindow(before: Ask, via: str, after: Ask): bool =
+  via == "setQuietHours" or
+  (after.quietOn == before.quietOn and after.quietStart == before.quietStart and after.quietEnd == before.quietEnd)
 
 pure def stepQuietHoursHoldBackWhatIsNotUrgent(before: Ask, after: Ask): bool =
   (after.quiet and not(after.delivered.subseteq(before.delivered))) implies after.urgentKinds.contains(after.kind)
@@ -290,6 +317,9 @@ pure def sometimesHeldBackByQuietHours(a: Ask): bool =
 pure val eval_witness_sometimesAnsweredByAReply = (
   ("sendPairingCode", Person, Session, Telegram), ("pairChannel", Person, Session, Telegram),
   ("raiseQuestion", Agent), ("answer", Person, Telegram))
+pure val eval_witness_sometimesHeldBackByQuietHours = (
+  ("setQuietHours", Person, Session, 22, 7, true), ("startQuietHours", VibeCloud),
+  ("sendPairingCode", Person, Session, Push), ("pairChannel", Person, Session, Push), ("raiseQuestion", Agent))
 ```
 
 ## Story: Step up for anything risky
@@ -313,7 +343,11 @@ pure def alwaysProductionDeploysRestoresAndStoreSubmissionsNeedApproval(a: Ask):
 ### The rest is the user's setting, by default desktop releases, deletions, secret changes and any spend above $5
 
 Routine work under the spend limit needs none; a cap raise and a deletion
-are never an agent's own step. An agent asks for them whatever the setting
+are never an agent's own step. A cap raise is a raise of a project's or the
+organization's cap ([Billing](../billing/)). A key's monthly limit is not a
+cap: only the person whose key it is sets it, signed in
+([Agents](../agents/)); no agent sets it or asks anyone to raise it, and no
+approval exists for it. An agent asks for them whatever the setting
 says: a cap raise of the Owners and Billing members, a deletion of the Owners
 and Admins. It changes secrets without asking only when the person who
 started its thread is an Owner or an Admin, who may change them, and that
@@ -328,10 +362,10 @@ handing the thread in for review
 ([Chat](../chat/index.md#only-the-agent-on-a-working-thread-starts-sub-agents-and-commands)).
 When the person puts it on the list, each such step waits for an approval
 sent to the Owners and Admins, which a reply can give unless it spends more
-than the limit.
+than $5.
 
-What an action spends is its quoted price: a new monthly fee's monthly amount,
-or a store or desktop build's quoted cost; metered work (checks, machine time,
+What an action spends is its quoted price, such as a new monthly fee's
+monthly amount; metered work (checks, machine time,
 inference) never counts against the limit, which the caps govern. A deletion
 is deleting a project, closing the organization or deleting one's own account.
 Removing a member, leaving a team, deleting a machine, removing an agent account,
@@ -391,8 +425,9 @@ pure val eval_witness_sometimesRoutineWorkNeedsApprovalAndDeletionsDoNot = (("se
 ### Only the person presents a passkey, on the approval page of a pending risky approval
 
 The page is opened in a session; a reply cannot present a passkey. For the
-person's own risky action, the passkey is presented in that action's dialog,
-also in a session (below).
+person's own action that needs approval, the passkey is presented in that
+action's dialog, and for a cap set to settle a raise of more than $5, in the
+cap's dialog, each also in a session (below).
 
 ```quint
 pure def canPresentPasskey(a: Ask, by: Actor, origin: Channel): bool =
@@ -434,15 +469,18 @@ pure def refuse(a: Ask, by: Actor, channel: Channel): Ask =
 
 ### A person's own risky action on the approval list goes ahead only after their passkey, in a session
 
-When it is on the approval list, a person's own risky change is one
-approval, raised by the person and given by their passkey in the same step,
-and its action is done at once. Such changes are an Owner's or Admin's
-production deploy, database restore, secret change or deletion of a project,
-an Owner's closing of the organization, deleting one's own account, a
-builder's store submission or desktop release, a builder's acceptance of a
-monthly fee of more than $5, and an Owner's or Billing member's top-up, cap
-raise or refund of more than $5. A builder is an Owner, Admin or Developer.
-Its approval is recorded once in Team › Activity as approved by self. A
+A person's own change that their approval list names, or that spends more
+than their spend limit, is one approval, raised by the person and given by
+their passkey in the same step, and its action is done at once. Such changes
+are an Owner's or Admin's production deploy, database restore, secret change
+or deletion of a project, an Owner's closing of the organization, deleting
+one's own account, a builder's store submission or desktop release, a
+builder's acceptance of a monthly fee, and an Owner's or Billing member's
+top-up, cap raise or refund, each of these last three spending more than the
+limit, which is $5 unless the person changed it. This holds whether or not
+the change is risky: a person who lowered their limit to $2 gives a $3
+top-up with their passkey too. A builder is an Owner, Admin or Developer.
+Its approval is its own entry in Team › Activity, approved by self. A
 Developer asks for production instead, and deletes no project. The passkey
 dialog offers Cancel: cancelling raises nothing, declines nothing and
 leaves no record. A person's own action that their list does not name and
@@ -453,30 +491,34 @@ passkey and adds no approval to the record ([Builds](../builds/)).
 ```quint
 pure def canActOwn(a: Ask, by: Actor, origin: Channel, change: Change, cents: int): bool =
   by == Person and origin == Session and a.status == Unasked and cents >= 0 and
-  risky(change, cents) and needsApproval(a.needing, a.limit, change, cents)
+  needsApproval(a.needing, a.limit, change, cents)
 pure def actOwn(a: Ask, by: Actor, origin: Channel, change: Change, cents: int): Ask =
   { ...a, kind: Approval, change: change, cents: cents, status: Approved, answeredOn: Session, passkey: true,
     waited: 0, spent: true, raisedBy: Person, bySelf: true, recorded: a.recorded + 1 }
 
 pure def alwaysApprovedBySelfIsTheOwnActionDoneWithAPasskey(a: Ask): bool =
   a.bySelf implies (a.raisedBy == Person and a.kind == Approval and a.status == Approved and a.passkey and
-    a.answeredOn == Session and a.spent and isRisky(a))
+    a.answeredOn == Session and a.spent)
 pure def sometimesOwnDeployApprovedBySelf(a: Ask): bool = a.bySelf and a.change == ProductionDeploy and a.recorded == 1
 pure val eval_witness_sometimesOwnDeployApprovedBySelf = (
   ("sendPairingCode", Person, Session, Push), ("pairChannel", Person, Session, Push),
   ("actOwn", Person, Session, ProductionDeploy, 0))
+pure def sometimesOwnSpendOverALoweredLimitApprovedBySelf(a: Ask): bool = a.bySelf and not(isRisky(a))
+pure val eval_witness_sometimesOwnSpendOverALoweredLimitApprovedBySelf =
+  (("setSpendLimit", Person, Session, 200), ("actOwn", Person, Session, Routine, 300))
 ```
 
-### Every approval given or declined is recorded once, and a person's own action in the same entry
+### Every approval given, declined or expired is recorded once, a person's own as approved by self
 
 The entry says who, when and from which channel, and Owners and Admins read
 it in Team › Activity, under Approvals
 ([Identity](../identity/index.md#every-membership-change-rename-and-staff-action-is-recorded-once-and-only-an-owner-or-an-admin-reads-the-record)).
-An approval that expires unanswered is recorded once too, as expired. A
+An approval that expires unanswered or is withdrawn is recorded once too, as
+expired. A person's own approval is its own entry, approved by self. A
 question, a request still pending and a cancelled passkey dialog add none,
 and neither doing the approved action nor a given approval expiring unused
-adds a second approval entry. The action itself is recorded by the spec that does
-it: a deploy or a secret change by
+adds a second approval entry. The action itself is its own entry, written
+by the spec that does it: a deploy or a secret change by
 [Hosting](../hosting/index.md#every-production-deploy-rollback-and-secret-change-is-recorded-once),
 an account deletion by Identity.
 
@@ -487,8 +529,11 @@ pure def alwaysEachSettledApprovalIsRecordedOnce(a: Ask): bool =
 
 ### The person unpairs a channel from a signed-in session, and a pending request is no longer sent to it or settled from it
 
-A lost phone is unpaired from a session, so a reply from it can no longer
-answer or decline.
+Each device is unpaired on its own: a lost phone is unpaired from a session
+while the person's other devices stay paired, and a reply from it can no
+longer answer or decline. Deleting the person's account unpairs every
+channel and device of theirs at once and drops any pairing code waiting
+([Identity](../identity/)), so nothing is sent to them again.
 
 ```quint
 pure def canUnpairChannel(a: Ask, by: Actor, origin: Channel, channel: Channel): bool =
@@ -496,6 +541,10 @@ pure def canUnpairChannel(a: Ask, by: Actor, origin: Channel, channel: Channel):
 pure def unpairChannel(a: Ask, by: Actor, origin: Channel, channel: Channel): Ask =
   { ...a, paired: a.paired.exclude(Set(channel)),
     delivered: if (a.status == Pending) a.delivered.exclude(Set(channel)) else a.delivered }
+
+pure def canUnpairEveryChannel(a: Ask, by: Actor): bool = by == VibeCloud
+pure def unpairEveryChannel(a: Ask, by: Actor): Ask =
+  { ...a, paired: Set(), delivered: if (a.status == Pending) Set() else a.delivered, pairing: NoChannel, codeMinutes: 0 }
 
 pure def sometimesUnpairedWhilePending(a: Ask): bool =
   a.status == Pending and not(a.paired.contains(Telegram)) and a.answeredOn == NoChannel
@@ -508,7 +557,8 @@ pure val eval_witness_sometimesUnpairedWhilePending = (
 
 What is risky is what needs approval by default, whatever the user's
 setting says now. Only an approval is given, declined or expired; only a
-question is answered; and a passkey is presented only for a risky approval.
+question is answered or ends unanswered when withdrawn; and a passkey is
+presented only for a risky approval or a person's own action.
 
 ```quint
 pure def lawRiskyIsWhatNeedsApprovalByDefault(change: Change, cents: int): bool =
@@ -516,9 +566,9 @@ pure def lawRiskyIsWhatNeedsApprovalByDefault(change: Change, cents: int): bool 
 
 pure def alwaysRiskyIsGivenOnlyWithAPasskey(a: Ask): bool =
   ((a.status == Approved and isRisky(a)) implies (a.passkey and a.answeredOn == Session)) and
-  (a.passkey implies (isRisky(a) and a.status != Unasked))
+  (a.passkey implies ((isRisky(a) or a.bySelf) and a.status != Unasked))
 pure def alwaysEachKindIsSettledItsOwnWay(a: Ask): bool =
-  (a.status == Answered implies a.kind == Question) and
+  ((a.status == Answered or a.status == Withdrawn) implies a.kind == Question) and
   ((a.status == Approved or a.status == Refused or a.status == Expired) implies a.kind == Approval)
 ```
 
@@ -526,7 +576,15 @@ pure def alwaysEachKindIsSettledItsOwnWay(a: Ask): bool =
 
 The day runs from the moment the approval is raised and does not stop when
 it is given: a given approval that is not used within the day expires too.
-An approval that expires unanswered adds one entry to the record.
+A question waits until it is answered; a pending approval or question that
+VibeCloud withdraws ends sooner
+([below](#vibecloud-withdraws-a-pending-request-when-its-raiser-or-its-place-is-gone)).
+Each approval keeps its own clock, 24 hours from when it was raised; none is
+closed with the others when a calendar day ends
+([Hosting](../hosting/)). An approval that expires unanswered adds one entry
+to the record. For the thread an agent's approval came from, an approval
+that expires unanswered counts as declined, and the agent may ask again
+([Chat](../chat/)).
 
 ```quint
 pure val expiry = 24
@@ -542,12 +600,45 @@ pure def elapse(a: Ask, hours: int): Ask =
   else { ...a, waited: total, status: Expired }
 
 pure def alwaysALiveApprovalIsUnderADayOld(a: Ask): bool =
-  0 <= a.waited and a.waited <= expiry and (a.status == Expired implies a.waited >= expiry) and
+  0 <= a.waited and a.waited <= expiry and (a.status == Expired implies (a.waited >= expiry or a.withdrawn)) and
   ((a.status == Pending or a.status == Approved) implies a.waited < expiry)
 
 pure def sometimesGivenButExpiredUnused(a: Ask): bool = a.status == Expired and a.answeredOn == Session
 pure val eval_witness_sometimesGivenButExpiredUnused = (("raiseApproval", Agent, Deletion, 0),
   ("presentPasskey", Person, Session), ("approve", Person, Session), ("elapse", 24, Person))
+```
+
+### VibeCloud withdraws a pending request when its raiser or its place is gone
+
+VibeCloud withdraws a pending request a member raised when that member stops
+being a member (removed, leaving or deleting their account) or moves to a
+role that does not build ([Identity](../identity/)), and any pending request
+when the organization is suspended, its project is deleted or the thread it
+came from is closed ([Chat](../chat/)). A withdrawn approval expires at once, is
+recorded once, as expired, and shows as expired to all; a withdrawn question
+ends unanswered and adds nothing to the record. Only a pending request is
+withdrawn, and only VibeCloud withdraws one.
+
+```quint
+pure def canWithdraw(a: Ask, by: Actor): bool = by == VibeCloud and a.status == Pending
+pure def withdraw(a: Ask, by: Actor): Ask =
+  if (a.kind == Approval) { ...a, status: Expired, withdrawn: true, recorded: a.recorded + 1 }
+  else { ...a, status: Withdrawn, withdrawn: true }
+
+pure def alwaysAWithdrawnRequestWasNeverAnswered(a: Ask): bool =
+  (a.withdrawn implies (a.answeredOn == NoChannel and not(a.spent) and
+    ((a.kind == Approval and a.status == Expired) or (a.kind == Question and a.status == Withdrawn)))) and
+  (a.status == Withdrawn implies a.withdrawn)
+pure def stepOnlyVibeCloudWithdrawsAPendingRequest(before: Ask, via: str, after: Ask): bool =
+  (after.withdrawn and not(before.withdrawn)) implies (via == "withdraw" and before.status == Pending)
+pure def stepAWithdrawnRequestStaysWithdrawn(before: Ask, after: Ask): bool = before.withdrawn implies after.withdrawn
+
+pure def sometimesAnApprovalWithdrawnWithinTheDay(a: Ask): bool =
+  a.status == Expired and a.withdrawn and a.waited < expiry
+pure val eval_witness_sometimesAnApprovalWithdrawnWithinTheDay =
+  (("raiseApproval", Person, ProductionDeploy, 0), ("withdraw", VibeCloud))
+pure def sometimesAQuestionWithdrawn(a: Ask): bool = a.status == Withdrawn
+pure val eval_witness_sometimesAQuestionWithdrawn = (("raiseQuestion", Agent), ("withdraw", VibeCloud))
 ```
 
 ### The first answer settles a request for everyone it was sent to, and nothing settles it again
@@ -557,13 +648,43 @@ channels and within their own quiet hours. Once one of them answers, gives or
 declines it, the others see it as "Settled by" and the name of who
 answered, and a later reply from any of them settles nothing; an expired
 request shows as expired to all. The one move left is that a given approval
-not yet used can expire.
+not yet used can expire. When the request came from an agent's thread,
+settling it is the thread's answer: given or declined, it sends the thread
+back to work, or, while builds are paused or the person who started the
+thread has left, the thread keeps the answer and goes back to work when
+builds resume or a builder continues it ([Chat](../chat/)).
 
 ```quint
 pure def stepSettledStaysSettled(before: Ask, after: Ask): bool =
   (before.status != Unasked and before.status != Pending) implies
     (after.answeredOn == before.answeredOn and (after.status == before.status or
       (before.status == Approved and not(before.spent) and after.status == Expired)))
+```
+
+### Setting a cap at least as high as a pending raise asks settles that ask as approved
+
+While an ask to raise a cap is pending, from a member or an agent, an Owner
+or a Billing member, who may set caps, may set that cap directly, in a
+session. If they raise it
+by at least what the ask asked, the ask is settled as approved by them from
+the session, its action is done, and it is recorded once as approved; a raise
+of more than $5 is made with their passkey, as giving the ask would be. The
+others it was sent to see "Settled by" their name and "Approved". The cap
+change itself is recorded by [Billing](../billing/). Setting the cap lower
+than asked, or a new month, leaves the ask pending until it is answered or
+expires.
+
+```quint
+pure def canRaiseCapDirectly(a: Ask, by: Actor, origin: Channel, role: I::Role, cents: int): bool =
+  by == Person and origin == Session and I::may(role, I::SetCaps) and
+  a.status == Pending and a.kind == Approval and a.change == CapRaise and cents >= a.cents
+pure def raiseCapDirectly(a: Ask, by: Actor, origin: Channel, role: I::Role, cents: int): Ask =
+  { ...a, status: Approved, answeredOn: Session, passkey: isRisky(a), spent: true, recorded: a.recorded + 1 }
+
+pure def sometimesAnAskSettledBySettingTheCap(a: Ask): bool =
+  a.status == Approved and a.change == CapRaise and a.raisedBy == Person and not(a.bySelf) and a.spent
+pure val eval_witness_sometimesAnAskSettledBySettingTheCap =
+  (("raiseApproval", Person, CapRaise, 1000), ("raiseCapDirectly", Person, Session, I::Billing, 1000))
 ```
 
 ### An approval is for one action

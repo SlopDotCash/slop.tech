@@ -23,30 +23,40 @@ a Developer, [Identity](../identity/index.md#each-role-may-do-what-its-row-of-th
 a Billing member only reads; a Reviewer reaches only the share link. The
 reviewer here is the client who opens the share link, who needs no account
 and is no member. Anyone with the link opens it, a signed-in member too; only
-an opening tells the two apart.
+an opening tells the two apart. VibeCloud tells the prototype whether its
+project is live, and how a thread sent from a comment started.
 
 ```quint
-type Actor = Builder | Agent | Reviewer | Platform
+type Actor = Builder | Reviewer | Platform
 type Expiry = NoExpiry | ExpiresLater | Expired
+type ThreadStart = Starts | WaitsForAPlace | Refused
 type Feedback = Commented | Replied | Approved | ChangesWanted
-type Review = { version: int, linkOn: bool, expiry: Expiry, reviewers: Set[int], subscribers: Set[int], seen: int -> int, openComments: int, sentComments: int, resolvedComments: int, replies: int, approvedBy: Set[int], changesBy: Set[int], views: int }
+type Review = { version: int, linkOn: bool, expiry: Expiry, projectLive: bool, reviewers: Set[int], subscribers: Set[int], seen: int -> int, openComments: int, sentComments: int, resolvedComments: int, replies: int, approvedBy: Set[int], changesBy: Set[int], views: int }
 type Notice = TellReviewers({ resolved: int, version: int }) | TellBuilder({ what: Feedback, version: int })
 type Outcome = { state: Review, out: List[Notice] }
 
-pure val initial: Review = { version: 1, linkOn: false, expiry: NoExpiry, reviewers: Set(), subscribers: Set(), seen: Map(), openComments: 0, sentComments: 0, resolvedComments: 0, replies: 0, approvedBy: Set(), changesBy: Set(), views: 0 }
+pure val initial: Review = { version: 1, linkOn: false, expiry: NoExpiry, projectLive: true, reviewers: Set(), subscribers: Set(), seen: Map(), openComments: 0, sentComments: 0, resolvedComments: 0, replies: 0, approvedBy: Set(), changesBy: Set(), views: 0 }
 
 pure val whoValues = Set(1, 2)
 pure val onVersionValues = Set(1, 2, 3)
 ```
 
-### An agent publishes a new version, which resolves the comments whose threads merged into it
+### VibeCloud publishes a new version each time a thread that changed the prototype merges, which resolves exactly the comment sent to that thread
+
+Nobody publishes a version by hand, and an agent does not publish one by
+itself: its change is published when its thread merges. Each comment sent to
+an agent is its own thread, so a merged thread that started from a comment
+resolves that one comment, and one that did not resolves none. A thread that
+did not change the prototype publishes nothing.
 
 ```quint
-pure def canPublish(r: Review, merged: int, by: Actor): bool =
-  by == Agent and 0 <= merged and merged <= r.sentComments
-pure def publish(r: Review, merged: int, by: Actor): Outcome = {
-  state: { ...r, version: r.version + 1, sentComments: r.sentComments - merged, resolvedComments: r.resolvedComments + merged, approvedBy: Set(), changesBy: Set() },
-  out: if (r.subscribers.size() > 0) List(TellReviewers({ resolved: merged, version: r.version + 1 })) else List()
+pure def resolvedBy(fromComment: bool): int = if (fromComment) 1 else 0
+
+pure def canPublish(r: Review, fromComment: bool, by: Actor): bool =
+  by == Platform and (fromComment implies r.sentComments > 0)
+pure def publish(r: Review, fromComment: bool, by: Actor): Outcome = {
+  state: { ...r, version: r.version + 1, sentComments: r.sentComments - resolvedBy(fromComment), resolvedComments: r.resolvedComments + resolvedBy(fromComment), approvedBy: Set(), changesBy: Set() },
+  out: if (r.subscribers.size() > 0) List(TellReviewers({ resolved: resolvedBy(fromComment), version: r.version + 1 })) else List()
 }
 ```
 
@@ -67,10 +77,20 @@ pure def canStopSharing(r: Review, by: Actor): bool = by == Builder and r.linkOn
 pure def stopSharing(r: Review, by: Actor): Review = { ...r, linkOn: false }
 ```
 
-### The link has no expiry unless the builder sets one, and opens only while it is on and has not expired
+### The link has no expiry unless the builder sets one, and opens only while it is on, has not expired and its project is live
 
 Setting an expiry again replaces the old one, and renews a link that has
 expired. Clearing it means the link no longer expires.
+
+Its project is live while the project is active and its organization is open
+and not suspended. Deleting the project
+([Projects](../projects/index.md#an-owner-or-admin-deletes-an-active-project-which-stops-everything-it-runs-at-once-and-keeps-its-repository-its-data-and-its-mirror-setting)),
+closing the organization or suspending it
+([Identity](../identity/index.md#only-an-owner-closes-or-restores-the-organization))
+ends the link at once: it reads "This link has ended" and lets nobody in, as
+an expired link does. Restoring the project or the organization, or
+reinstating the organization, makes the project live again, and the link
+opens again if it is still on and has not expired.
 
 ```quint
 pure def canSetExpiry(r: Review, by: Actor): bool = by == Builder
@@ -82,7 +102,13 @@ pure def clearExpiry(r: Review, by: Actor): Review = { ...r, expiry: NoExpiry }
 pure def canExpire(r: Review): bool = r.expiry == ExpiresLater
 pure def expire(r: Review): Review = { ...r, expiry: Expired }
 
-pure def linkOpens(r: Review): bool = r.linkOn and r.expiry != Expired
+pure def canEndProject(r: Review, by: Actor): bool = by == Platform and r.projectLive
+pure def endProject(r: Review, by: Actor): Review = { ...r, projectLive: false }
+
+pure def canResumeProject(r: Review, by: Actor): bool = by == Platform and not(r.projectLive)
+pure def resumeProject(r: Review, by: Actor): Review = { ...r, projectLive: true }
+
+pure def linkOpens(r: Review): bool = r.linkOn and r.expiry != Expired and r.projectLive
 
 pure def stepNoExpiryNeverExpires(before: Review, after: Review): bool =
   before.expiry == NoExpiry implies after.expiry != Expired
@@ -106,8 +132,8 @@ pure def sometimesLinkViewed(r: Review): bool = r.views > 0
 
 ### A reviewer comments, replies or gives a verdict only after giving a name, with no account
 
-The link opens to anyone while it is on and has not expired, and asks for
-nothing. A name is asked before a reviewer's first comment, reply or
+The link opens to anyone while it is on, has not expired and its project is
+live, and asks for nothing. A name is asked before a reviewer's first comment, reply or
 verdict, and is all that is asked; an email is optional. From then on the
 prototype knows that reviewer by their number, and only a reviewer it knows
 comments, replies or gives a verdict. A reviewer is known by the browser that
@@ -115,6 +141,11 @@ gave the name; the same name typed in another browser is a new reviewer, and
 Change name starts a new reviewer, so a reviewer gives a name once. A named
 reviewer without an email may add one at any time while the link opens;
 adding it is not a visit. Only a reviewer who gave a name has given an email.
+A reviewer who gave one stops the emails at any time: with "Stop these emails"
+in any version email, which needs no account and works whether or not the
+link opens, or with "Stop emailing me" on the review page. They stay a named
+reviewer, are told of no further version, and may add an email again while
+the link opens.
 
 ```quint
 pure def canJoinReview(r: Review, who: int, withName: bool, by: Actor): bool =
@@ -131,6 +162,11 @@ pure def canAddEmail(r: Review, who: int, by: Actor): bool =
 pure def addEmail(r: Review, who: int, by: Actor): Review =
   { ...r, subscribers: r.subscribers.union(Set(who)) }
 
+pure def canStopEmail(r: Review, who: int, by: Actor): bool =
+  by == Reviewer and r.subscribers.contains(who)
+pure def stopEmail(r: Review, who: int, by: Actor): Review =
+  { ...r, subscribers: r.subscribers.exclude(Set(who)) }
+
 pure def alwaysSubscribersAreReviewers(r: Review): bool = r.subscribers.subseteq(r.reviewers)
 ```
 
@@ -142,12 +178,14 @@ pure def alwaysCountsMakeSense(r: Review): bool =
   r.resolvedComments >= 0 and r.replies >= 0 and r.views >= 0
 ```
 
-### A client can be in through the link, and a link a client used can expire
+### A client can be in through the link, and a link a client used can expire or end with its project
 
 ```quint
 pure def sometimesClientIsIn(r: Review): bool = linkOpens(r) and r.reviewers.size() > 0
 pure def sometimesLinkExpired(r: Review): bool =
   r.linkOn and r.expiry == Expired and r.reviewers.size() > 0
+pure def sometimesLinkEnded(r: Review): bool =
+  r.linkOn and r.expiry != Expired and not(r.projectLive) and r.reviewers.size() > 0
 ```
 
 ## Story: Comment and approve as a client
@@ -183,11 +221,25 @@ pure def reply(r: Review, who: int, by: Actor): Outcome =
 pure def alwaysRepliesAnswerComments(r: Review): bool = r.replies > 0 implies commentsMade(r) > 0
 ```
 
-### The builder sends an open comment to an agent as a thread
+### The builder sends an open comment to an agent as a thread, which starts exactly as any thread the person starts
+
+Send to an agent starts a thread on the builder's own account under chat's
+rules for starting one
+([Chat](../chat/index.md#the-project-chat-or-the-person-starts-a-thread-never-an-agent-and-it-starts-working-with-one-agent)).
+When chat refuses the start, because the project is paused at its cap or
+for an empty wallet
+([Chat](../chat/index.md#while-the-project-is-paused-nothing-new-starts-under-its-threads))
+or the builder has no agent connected, no thread exists, the comment stays
+open and the builder is shown the reason chat gives. When
+chat starts it, or it waits for a free place under the project's parallel
+limit
+([Chat](../chat/index.md#a-thread-goes-to-work-only-while-its-project-has-a-free-place-under-its-parallel-limit)),
+the comment is with an agent from then on.
 
 ```quint
-pure def canSendToAgent(r: Review, by: Actor): bool = by == Builder and r.openComments > 0
-pure def sendToAgent(r: Review, by: Actor): Review =
+pure def canSendToAgent(r: Review, start: ThreadStart, by: Actor): bool =
+  by == Builder and r.openComments > 0 and start != Refused
+pure def sendToAgent(r: Review, start: ThreadStart, by: Actor): Review =
   { ...r, openComments: r.openComments - 1, sentComments: r.sentComments + 1 }
 ```
 
@@ -208,7 +260,7 @@ pure def returnToOpen(r: Review, by: Actor): Review =
   { ...r, sentComments: r.sentComments - 1, openComments: r.openComments + 1 }
 
 pure val eval_witness_canApprove =
-  (("share", Builder), ("joinReview", 1, true, false, Reviewer), ("comment", 1, Reviewer), ("sendToAgent", Builder), ("returnToOpen", Platform), ("markNoChangeNeeded", Builder), ("approve", 1, 1, Reviewer))
+  (("share", Builder), ("joinReview", 1, true, false, Reviewer), ("comment", 1, Reviewer), ("sendToAgent", Starts, Builder), ("returnToOpen", Platform), ("markNoChangeNeeded", Builder), ("approve", 1, 1, Reviewer))
 ```
 
 ### Each named reviewer holds at most one verdict on the newest version, approved or changes wanted, and may change it
@@ -252,7 +304,9 @@ pure def alwaysOneVerdictEach(r: Review): bool =
   r.approvedBy.forall(w => not(r.changesBy.contains(w)))
 ```
 
-### Nobody opens, comes back, adds an email, comments, replies or gives a verdict through a link that is off or expired
+### Nobody opens, comes back, adds an email, comments, replies or gives a verdict through a link that is off, expired or ended
+
+A reviewer may still stop their emails, which lets nobody in.
 
 ```quint
 pure def stepClosedLinkLetsNothingIn(before: Review, after: Review): bool =
@@ -308,7 +362,7 @@ pure def stepCommentsAreKept(before: Review, after: Review): bool =
   commentsMade(after) >= commentsMade(before) and after.resolvedComments >= before.resolvedComments
 ```
 
-### A reviewer who gave an email is told of every new version and how many comments it resolved, and nobody else is told
+### A reviewer who gave an email and has not stopped the emails is told of every new version and how many comments it resolved, and nobody else is told
 
 One notice goes to all of them; when nobody gave an email there is none.
 
@@ -360,7 +414,7 @@ pure def alwaysSeenIsNotAhead(r: Review): bool = r.reviewers.forall(w => seenBy(
 ### A version is approved when a verdict was given, none wants changes and no comment is unresolved
 
 A comment marked as needing no change counts as resolved. A comment sent to
-an agent stays unresolved until a version with its change is published, and
+an agent stays unresolved until its thread merges and the version with its change is published, and
 that version waits for verdicts of its own; if its thread closes without
 merging, it is open again. A reviewer who asked for changes approves the same
 version by changing their verdict, so a builder who answers every comment with
@@ -380,7 +434,7 @@ pure def sometimesApprovedAfterChanges(r: Review): bool =
   approved(r) and r.version >= 2 and r.resolvedComments > 0
 
 pure val eval_witness_sometimesApprovedAfterChanges =
-  (("share", Builder), ("joinReview", 1, true, true, Reviewer), ("comment", 1, Reviewer), ("sendToAgent", Builder), ("publish", 1, Agent), ("approve", 1, 2, Reviewer))
+  (("share", Builder), ("joinReview", 1, true, true, Reviewer), ("comment", 1, Reviewer), ("sendToAgent", Starts, Builder), ("publish", true, Platform), ("approve", 1, 2, Reviewer))
 ```
 
 ### A version can be approved once the builder marks the client's comment as needing no change
