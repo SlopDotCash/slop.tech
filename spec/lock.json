@@ -2036,6 +2036,11 @@
         "7a01f4f18f86"
       ]
     },
+    "spec/design/index.md": {
+      "@document": [
+        "00fd8564ba5e"
+      ]
+    },
     "spec/handoff/index.md": {
       "@document": [
         "6254e5380e96"
@@ -2569,7 +2574,7 @@
     },
     "spec/index.md": {
       "@document": [
-        "c1ae9bf8584b"
+        "4e8637abb466"
       ]
     },
     "spec/keys/index.md": {
@@ -2704,6 +2709,11 @@
         "e3b0c44298fc",
         "c01f2f1ccb6c",
         "678a048cc563"
+      ]
+    },
+    "spec/models/index.md": {
+      "@document": [
+        "a58ed4695e03"
       ]
     },
     "spec/prd/index.md": {

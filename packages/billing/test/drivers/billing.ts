@@ -8,8 +8,8 @@ import {
   cellsOf,
   ids,
   serveCell,
+  unwiredEndpoints,
   type CellRuntime,
-  type Endpoints,
   type Instant,
   type InstanceKey,
   type Policies,
@@ -19,12 +19,6 @@ import type { Driver, Options } from "../../gen/billing.conformance.ts";
 import type { Event, Role, Wallet } from "../../gen/billing.ts";
 import { billing, billingHost, initial } from "../../src/billing.vibe";
 import { senderOf } from "../../src/sender.auth.ts";
-
-const unwired: Endpoints = {
-  stripe: "", boat: "", artifacts: "", github: "", cloudflare: "", railway: "", telegram: "", webpush: "",
-  appstore: "", play: "", runners: "", devices: "", harness: "", oauth: "", clock: "",
-  email: "", llm: "", turnstile: "", r2: "",
-};
 
 const policy: Policies = {
   lease: { quantumMs: 60_000, renewAtFraction: 0.5, mayWork: () => Effect.succeed(true) },
@@ -70,7 +64,7 @@ async function boot() {
       Effect.provideService(CellStore, sql.store),
       Effect.provideService(Courier, { deliver: () => Effect.succeed({ kind: "ack" as const }) }),
       Effect.provideService(Clock, { now: Effect.succeed(1_765_000_000_000 as Instant) }),
-      Effect.provideService(ProviderInputs, { secrets: {}, endpoints: unwired }),
+      Effect.provideService(ProviderInputs, { secrets: {}, endpoints: unwiredEndpoints }),
     ),
   );
 }

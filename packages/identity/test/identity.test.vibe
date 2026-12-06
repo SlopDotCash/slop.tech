@@ -145,7 +145,8 @@ it.live(`Sign in, work as a team, remove/close/suspend/support: magic link email
     }, twins.endpoints)))
 
     const signedJwt = try promise(() => fetchTwinAppleS2sJwt(twins.endpoints.oauth, "consent-revoked"))
-    const tamperedJwt = `${signedJwt.slice(0, -1)}${signedJwt.endsWith("A") ? "B" : "A"}`
+    const signatureAt = signedJwt.lastIndexOf(".") + 1
+    const tamperedJwt = `${signedJwt.slice(0, signatureAt)}${signedJwt[signatureAt] === "A" ? "B" : "A"}${signedJwt.slice(signatureAt + 1)}`
     const s2sOk = try (
       env.receiveWebhook("apple-s2s", makeHeaders({ "content-type": "application/json" }), JSON.stringify({ org, payload: signedJwt }))
         |> Effect.provideService(%, ProviderInputs, { secrets: {}, endpoints: twins.endpoints })

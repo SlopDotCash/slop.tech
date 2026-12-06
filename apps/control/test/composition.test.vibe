@@ -9,26 +9,8 @@ import { serveLocal } from "../src/local.vibe"
 import { policiesFor } from "../src/policies.vibe"
 import { edge } from "../src/worker.vibe"
 import { sendTo } from "./http.ts"
+import { generated, listedNames } from "./registry.ts"
 import { outsider, owner, stubCredentials } from "./stub.vibe"
-
-const expectedAreas = [
-  "identity",
-  "billing",
-  "keys",
-  "projects",
-  "hosting",
-  "containers",
-  "cache",
-  "checks",
-  "chat",
-  "handoff",
-  "agents",
-  "approvals",
-  "swarm",
-  "prd",
-  "review",
-  "builds",
-] as const
 
 const domainCellKinds: ReadonlyArray<CellKind> = ["org", "project", "thread", "container", "person", "cache"]
 const allCellKinds: ReadonlyArray<CellKind> = [...domainCellKinds, "platform"]
@@ -47,13 +29,13 @@ effect function ask(handler: Handler, path: string, init: { readonly method?: st
   return { status: received.status, body, headers: received.headers }
 }
 
-it.live(`Work runs only while the organization may pay for it: all 16 real domain areas compose cleanly with zero duplicate tools, zero duplicate webhook vendors, zero duplicate outside listeners, matched emit/accept wire pairs, valid provider layers, and all 7 cell kinds live in Control API and MCP (spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/identity/index.md, "Story: Work as a team"; spec/handoff/index.md, "Story: Connect the agent I already use")`, () => effect {
+it.live(`Work runs only while the organization may pay for it: every area with a spec composes cleanly, binding and serving exactly its generated tools, wires and machines, with zero duplicate tools, zero duplicate webhook vendors, zero duplicate outside listeners, matched emit/accept wire pairs, valid provider layers, and every cell kind live in Control API and MCP (spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/identity/index.md, "Story: Work as a team"; spec/handoff/index.md, "Story: Connect the agent I already use")`, () => effect {
   provide startTwins(["clock", "stripe", "email", "turnstile", "oauth"]) {
     const { endpoints } = try Twins
     const defs = try Effect.try(() => cellsOf(areas))
+    const gen = try promise(() => generated())
     const edgeApp = try edge(areas)
 
-    const toolNames = areas.flatMap((a) => a.tools.map((t) => `${a.name}:${t.instance.fullName}`))
     const fullNames = areas.flatMap((a) => a.tools.map((t) => t.instance.fullName))
     const seenTools = new Set<string>()
     const duplicateTools: Array<string> = []
@@ -196,25 +178,25 @@ it.live(`Work runs only while the organization may pay for it: all 16 real domai
 
     try Effect.try(() => {
       assert.ok(edgeApp !== undefined)
-      assert.deepStrictEqual(areas.map((a) => a.name).sort(), [...expectedAreas].sort())
+      assert.deepStrictEqual(areas.map((a) => a.name).sort(), gen.areas)
       assert.strictEqual(duplicateTools.length, 0, `duplicate tools: ${duplicateTools.join(", ")}`)
-      assert.strictEqual(fullNames.length, 187, `expected 187 tools across 16 areas, got ${fullNames.length} (${toolNames.length})`)
+      assert.deepStrictEqual([...fullNames].sort(), gen.tools.map((t) => t.fullName).sort())
       assert.strictEqual(duplicateEmits.length, 0, `duplicate emits: ${duplicateEmits.join(", ")}`)
       assert.strictEqual(duplicateAccepts.length, 0, `duplicate accepts: ${duplicateAccepts.join(", ")}`)
       assert.strictEqual(unmatchedEmits.length, 0, `unmatched emits: ${unmatchedEmits.join(", ")}`)
       assert.strictEqual(unmatchedAccepts.length, 0, `unmatched accepts: ${unmatchedAccepts.join(", ")}`)
       assert.strictEqual(mismatchedEndpoints.length, 0, `mismatched wire endpoints: ${mismatchedEndpoints.join(", ")}`)
-      assert.strictEqual(emitMap.size, 82, `expected 82 matched wire pairs, got ${emitMap.size}`)
+      assert.deepStrictEqual([...emitMap.keys()].sort(), gen.wires.filter((w) => w.side === "Emit").map((w) => w.name).sort())
+      assert.deepStrictEqual([...acceptMap.keys()].sort(), gen.wires.filter((w) => w.side === "Accept").map((w) => w.name).sort())
       assert.strictEqual(duplicateVendors.length, 0, `duplicate webhook vendors: ${JSON.stringify(duplicateVendors)}`)
-      assert.strictEqual(providerLayers.length, 16)
+      assert.strictEqual(providerLayers.length, areas.length)
       for (const kind of domainCellKinds) {
         assert.ok(defs[kind].hosts.length > 0, `domain cell kind ${kind} has no hosts`)
       }
-      const totalHosts = allCellKinds.reduce((sum, kind) => sum + defs[kind].hosts.length, 0)
-      assert.strictEqual(totalHosts, 17, `expected 17 hosts across 16 areas, got ${totalHosts}`)
+      assert.deepStrictEqual(allCellKinds.flatMap((kind) => defs[kind].hosts.map((h) => h.module)).sort(), gen.machines)
       assert.deepStrictEqual(health.body, { ok: true })
       assert.strictEqual(listedTools.status, 200)
-      assert.ok(manifestTools.length > 0, "expected non-empty listed tool manifest")
+      assert.deepStrictEqual(manifestTools.map((t) => t.name).sort(), listedNames(gen.tools))
       assert.ok(manifestTools.every((t) => t.inputSchema?.type === "object"), "every tool inputSchema must be object")
       assert.strictEqual(init.status, 200)
       assert.strictEqual(mcpList.status, 200)

@@ -31,6 +31,8 @@
     "@vc/prd": "workspace:*",
     "@vc/review": "workspace:*",
     "@vc/builds": "workspace:*",
+    "@vc/design": "workspace:*",
+    "@vc/models": "workspace:*",
     "better-auth": "catalog:",
     "@better-auth/mcp": "catalog:",
     "@better-auth/oauth-provider": "catalog:",

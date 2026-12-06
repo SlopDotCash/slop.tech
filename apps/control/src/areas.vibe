@@ -7,10 +7,12 @@ import { cache } from "@vc/cache"
 import { chat } from "@vc/chat"
 import { checks } from "@vc/checks"
 import { containers } from "@vc/containers"
+import { design } from "@vc/design"
 import { handoff } from "@vc/handoff"
 import { hosting } from "@vc/hosting"
 import { identity } from "@vc/identity"
 import { keys } from "@vc/keys"
+import { models } from "@vc/models"
 import { prd } from "@vc/prd"
 import { projects } from "@vc/projects"
 import { review } from "@vc/review"
@@ -18,5 +20,5 @@ import { swarm } from "@vc/swarm"
 
 export const areas: ReadonlyArray<AreaModule<string>> = [
   identity, billing, keys, projects, hosting, containers, cache, checks,
-  chat, handoff, agents, approvals, swarm, prd, review, builds,
+  chat, handoff, agents, approvals, swarm, prd, review, builds, design, models,
 ]

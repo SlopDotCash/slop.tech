@@ -248,6 +248,8 @@
         "@vc/prd#typecheck",
         "@vc/review#typecheck",
         "@vc/builds#typecheck",
+        "@vc/design#typecheck",
+        "@vc/models#typecheck",
         "@vc/kit#typecheck",
         "@vc/control#typecheck",
         "@vc/harness#typecheck",

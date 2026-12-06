@@ -1,3 +1,4 @@
+import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import js from "@eslint/js";
 import react from "@eslint-react/eslint-plugin";
@@ -10,10 +11,7 @@ import vibelang from "vibelang/eslint";
 import { STACK_IMPORT_PATTERNS, vibestackConfig } from "vibestack/eslint";
 
 const root = import.meta.dirname;
-const areas = [
-  "identity", "billing", "keys", "projects", "hosting", "containers", "cache", "checks",
-  "chat", "handoff", "agents", "approvals", "swarm", "prd", "review", "builds",
-];
+const areas = readdirSync(path.join(root, "packages")).filter((name) => existsSync(path.join(root, "spec", name)));
 
 const relativeOf = (context) => path.relative(root, context.filename).split(path.sep).join("/");
 
@@ -123,7 +121,7 @@ export default vibestackConfig({
 
 if (import.meta.main) {
   const { spawnSync } = await import("node:child_process");
-  const { existsSync, mkdirSync, readdirSync, rmSync, statSync } = await import("node:fs");
+  const { mkdirSync, rmSync, statSync } = await import("node:fs");
   const { constants } = await import("node:os");
   const { default: process } = await import("node:process");
   const eslintBin = path.join(root, "node_modules", ".bin", process.platform === "win32" ? "eslint.cmd" : "eslint");
