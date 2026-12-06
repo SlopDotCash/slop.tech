@@ -193,6 +193,9 @@ pure def applyTurn(d: Design, turn: int, change: Change, by: Sender): Design =
 pure def canRejectTurn(d: Design, turn: int, by: Sender): bool = by == Chat and not(d.turns.includes(turn))
 pure def rejectTurn(d: Design, turn: int, by: Sender): Design = { ...d, turns: d.turns.append(turn) }
 
+pure def sometimesTwoTurnsLanded(d: Design): bool = d.revisions.length() >= 3 and d.revisions.every(r => r.why == Started or r.why == Sent)
+pure def sometimesATurnWasRefused(d: Design): bool = d.turns.length() > 0 and d.revisions.length() == 1
+
 pure val turnValues = Set(1, 2)
 pure val changeValues = Set(
   { doc: { screens: List({ id: -1, name: "Home", page: "p1" }),
@@ -212,12 +215,14 @@ pure val changeValues = Set(
 )
 ```
 
-### A landed turn marks every comment it carried done, with the turn that sent it
+### A comment can ride a turn and be marked done when it lands
+
+When a turn lands, each open comment its change names is marked done with
+that turn; [A comment leaves the queue only when the turn that lands carries it or someone dismissed it](#a-comment-leaves-the-queue-only-when-the-turn-that-lands-carries-it-or-someone-dismissed-it)
+says no other step does.
 
 ```quint
 pure def sometimesACommentWasSentAndDone(d: Design): bool = d.comments.some(c => c.state == Done and c.turn > 0)
-pure def sometimesTwoTurnsLanded(d: Design): bool = d.revisions.length() >= 3 and d.revisions.every(r => r.why == Started or r.why == Sent)
-pure def sometimesATurnWasRefused(d: Design): bool = d.turns.length() > 0 and d.revisions.length() == 1
 
 pure val eval_witness_sometimesACommentWasSentAndDone = (
   ("applyTurn", 1, { doc: { screens: List({ id: -1, name: "Home", page: "p1" }),
@@ -352,13 +357,14 @@ pure val eval_witness_sometimesADeleteTookAStoryWithIt = (
 > stories and their steps myself, and save a story without updating the
 > design, so that I can say what the app is for even with no calls left.
 
-Save only keeps the story's steps' links as the person left them, gives a new
-story or step its id from the counter, and marks the story "Design not
-updated yet"; a step with no element shows "Not in the design yet". "Save and
-update design" is a send ([Change the design and its stories together](#story-change-the-design-and-its-stories-together)),
+Saving by hand keeps the story's steps' links as the person left them and
+gives a new story or step its id from the counter. A story whose every step is
+in the design is saved with a plain Save; when a step is new or not in the
+design yet, Save only marks the story "Design not updated yet", and that step
+shows "Not in the design yet". "Save and update design" is a send ([Change the design and its stories together](#story-change-the-design-and-its-stories-together)),
 and a send's change says which stories it brought up to date.
 
-### Save only saves the story as one version and marks it as ahead of the design
+### Saving a story by hand is one version, and marks it as ahead of the design while a step is not in the design yet
 
 ```quint
 type StoryEdit = { story: Story, fresh: int }
@@ -373,7 +379,7 @@ pure def validStoryEdit(cur: Doc, edit: StoryEdit): bool =
   distinct(List(st.id).concat(st.steps.listMap(p => p.id)))
 
 pure def landedStory(st: Story, start: int): Story =
-  { ...st, id: idOf(st.id, start), behind: true, steps: st.steps.listMap(p => { ...p, id: idOf(p.id, start) }) }
+  { ...st, id: idOf(st.id, start), behind: st.steps.some(p => p.links.length() == 0), steps: st.steps.listMap(p => { ...p, id: idOf(p.id, start) }) }
 
 pure def canSaveStory(d: Design, edit: StoryEdit, by: Sender): bool =
   by == Person and validStoryEdit(shownDoc(d), edit)
@@ -457,15 +463,18 @@ pure val idValues = Set(1, 2)
 pure def sometimesACommentWasDismissed(d: Design): bool = d.comments.some(c => c.state == Dismissed)
 ```
 
-### A comment leaves the queue only when a landed turn sent it or someone dismissed it
+### A comment leaves the queue only when the turn that lands carries it or someone dismissed it
 
-No comment is ever removed, a deleted element leaves its comments waiting,
-and a done or dismissed comment never changes again.
+A comment marked done records the turn that landed with it. No comment is
+ever removed, a deleted element leaves its comments waiting, and a done or
+dismissed comment never changes again.
 
 ```quint
+pure def lastTurn(d: Design): int = d.turns.nthOr(d.turns.length() - 1, 0)
+
 pure def leftFairly(c: Comment, after: Design, via: str): bool =
   after.comments.some(a => a.id == c.id and
-    (a.state == Open or (via == "applyTurn" and a.state == Done) or (via == "dismissComment" and a.state == Dismissed)))
+    (a.state == Open or (via == "applyTurn" and a.state == Done and a.turn == lastTurn(after)) or (via == "dismissComment" and a.state == Dismissed)))
 
 pure def stepACommentLeavesTheQueueOnlyWhenSentOrDismissed(before: Design, via: str, after: Design): bool =
   before.comments.every(c => if (c.state == Open) leftFairly(c, after, via) else after.comments.some(a => a == c))

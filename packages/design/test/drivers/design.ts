@@ -69,6 +69,16 @@ function actingOf(run: Run, event: Event, by: unknown): Acting | undefined {
 function toolFor(run: Run, event: Event): { readonly tool: string; readonly input: unknown } | undefined {
   const base = { org: run.org, project: run.project };
   switch (event.type) {
+    case "editText": return { tool: "design_editText", input: { ...base, element: event.element, words: `Words ${run.seq + 1}` } };
+    case "deleteElement": return { tool: "design_deleteElement", input: { ...base, element: event.element } };
+    case "saveStory": {
+      const { story, fresh } = event.edit;
+      const placed = (id: number) => (id < 0 && -id <= fresh ? {} : { id });
+      return {
+        tool: "design_saveStory",
+        input: { ...base, story: { ...placed(story.id), title: story.title, purpose: story.purpose, steps: story.steps.map((p) => ({ ...placed(p.id), text: p.text, links: p.links })) } },
+      };
+    }
     case "renameScreen": return { tool: "design_renameScreen", input: { ...base, screen: event.screen, name: event.name } };
     case "moveScreen": return { tool: "design_moveScreen", input: { ...base, at: event.at, to: event.target } };
     case "deleteScreen": return { tool: "design_deleteScreen", input: { ...base, screen: event.screen } };
@@ -82,9 +92,6 @@ function toolFor(run: Run, event: Event): { readonly tool: string; readonly inpu
     case "restore": return { tool: "design_restore", input: { ...base, version: event.revision } };
     case "applyTurn":
     case "rejectTurn":
-    case "editText":
-    case "deleteElement":
-    case "saveStory":
     case "seedFrom":
       return undefined;
   }
@@ -96,6 +103,13 @@ function inStore<A>(run: Run, effect: Effect.Effect<A, unknown, CellStore>): Pro
 
 async function readState(run: Run, key: string): Promise<Design> {
   return (await inStore(run, designHost.lens.load(key as InstanceKey))) as Design;
+}
+
+function unpaged(state: Design): Design {
+  return {
+    ...state,
+    revisions: state.revisions.map((r) => ({ ...r, doc: { ...r.doc, screens: r.doc.screens.map((s) => ({ ...s, page: "" })) } })),
+  };
 }
 
 async function dispatchEvent(run: Run, key: string, event: Event, by: unknown): Promise<"accepted" | "refused"> {
@@ -142,11 +156,12 @@ export const driver: Driver<Design> = {
     return dispatchEvent(activeRun(), key, decoded.success as Event, by);
   },
   async observe(key) {
-    return readState(activeRun(), key);
+    return unpaged(await readState(activeRun(), key));
   },
 };
 
 export const options: Options<Design> = {
   keys: ["design"],
   walks: 40,
+  view: unpaged,
 };

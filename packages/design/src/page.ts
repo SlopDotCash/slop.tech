@@ -9,7 +9,7 @@ export type Part =
 
 export interface Found {
   readonly token: string
-  readonly inside: ReadonlyArray<string>
+  readonly inside: ReadonlyArray<number>
 }
 
 export interface Described {
@@ -22,8 +22,11 @@ export interface Described {
 
 const voids = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"])
 const rawText = new Set(["script", "style", "textarea", "title"])
-const unsafeTags = new Set(["script", "iframe", "object", "embed", "base", "meta", "link", "frame", "frameset", "applet", "noscript", "template"])
-const urlAttrs = new Set(["href", "src", "action", "formaction", "xlink:href", "poster", "background", "srcset"])
+const unsafeTags = new Set([
+  "script", "iframe", "object", "embed", "base", "meta", "link", "frame", "frameset", "applet", "noscript", "template",
+  "animate", "set", "animatemotion", "animatetransform", "discard",
+])
+const urlAttrs = new Set(["href", "src", "action", "formaction", "xlink:href", "poster", "background", "srcset", "values", "to", "from", "by"])
 const tagName = /^[a-zA-Z][a-zA-Z0-9-]*/
 const attrPattern = /\s*([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/y
 
@@ -125,7 +128,7 @@ export function serialise(parts: ReadonlyArray<Part>): string {
 
 function safeUrl(value: string): boolean {
   const plain = Array.from(decodeEntities(value)).filter((c) => c.charCodeAt(0) > 32).join("").toLowerCase()
-  return !plain.startsWith("javascript:") && !plain.startsWith("vbscript:") && !plain.startsWith("data:text/html")
+  return !plain.startsWith("javascript:") && !plain.startsWith("vbscript:") && (!plain.startsWith("data:") || plain.startsWith("data:image/"))
 }
 
 function safeAttr([name, value]: Attr): boolean {
@@ -136,9 +139,31 @@ function safeAttr([name, value]: Attr): boolean {
   return true
 }
 
+const paragraphEnders = new Set([
+  "address", "article", "aside", "blockquote", "details", "div", "dl", "fieldset", "figcaption", "figure", "footer", "form",
+  "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "main", "menu", "nav", "ol", "p", "pre", "section", "table", "ul",
+])
+const scopes = ["button", "table", "td", "th", "caption", "foreignobject"]
+const listItems: Readonly<Record<string, { readonly items: ReadonlyArray<string>; readonly lists: ReadonlyArray<string> }>> = {
+  li: { items: ["li"], lists: ["ul", "ol", "menu"] },
+  dt: { items: ["dt", "dd"], lists: ["dl"] },
+  dd: { items: ["dt", "dd"], lists: ["dl"] },
+}
+
+function impliedEnd(open: ReadonlyArray<string>, name: string): number {
+  const inScope = (at: number, bounds: ReadonlyArray<string>) => at >= 0 && !open.slice(at + 1).some((o) => bounds.includes(o))
+  const paragraph = open.lastIndexOf("p")
+  if (paragraphEnders.has(name) && inScope(paragraph, scopes)) return paragraph
+  const list = listItems[name]
+  if (list === undefined) return -1
+  const item = Math.max(...list.items.map((i) => open.lastIndexOf(i)))
+  return inScope(item, [...list.lists, ...scopes]) ? item : -1
+}
+
 /** @throws {never} */
 export function sanitise(html: string): string {
   const kept: Array<Part> = []
+  const open: Array<string> = []
   let skipping: string | undefined
   let depth = 0
   for (const part of parse(html)) {
@@ -157,10 +182,33 @@ export function sanitise(html: string): string {
       }
       continue
     }
-    if (part.kind === "open") kept.push({ ...part, attrs: part.attrs.filter(safeAttr) })
-    else if (part.kind === "raw") kept.push({ ...part, attrs: part.attrs.filter(safeAttr), body: part.name === "style" ? part.body.replace(/<\/?style/gi, "") : escapeText(decodeEntities(part.body)) })
-    else kept.push(part)
+    switch (part.kind) {
+      case "text":
+        kept.push(part)
+        break
+      case "raw":
+        kept.push({ ...part, attrs: part.attrs.filter(safeAttr), body: part.name === "style" ? part.body.replaceAll("<", "") : escapeText(decodeEntities(part.body)) })
+        break
+      case "open": {
+        const ended = impliedEnd(open, part.name)
+        if (ended >= 0) kept.push(...open.splice(ended).reverse().map((name): Part => ({ kind: "close", name })))
+        const clean: Part = { ...part, attrs: part.attrs.filter(safeAttr), selfClosing: false }
+        if (voids.has(part.name)) kept.push(clean)
+        else if (part.selfClosing) kept.push(clean, { kind: "close", name: part.name })
+        else {
+          kept.push(clean)
+          open.push(part.name)
+        }
+        break
+      }
+      case "close": {
+        const at = open.lastIndexOf(part.name)
+        if (at >= 0) kept.push(...open.splice(at).reverse().map((name): Part => ({ kind: "close", name })))
+        break
+      }
+    }
   }
+  kept.push(...open.reverse().map((name): Part => ({ kind: "close", name })))
   return serialise(kept)
 }
 
@@ -175,32 +223,33 @@ function attrOf(attrs: ReadonlyArray<Attr>, wanted: string): string | undefined 
 
 interface Open {
   readonly name: string
-  readonly el: string | undefined
+  readonly at: number
+  readonly found: number | undefined
 }
 
 function leaves(part: Part): boolean {
   return part.kind === "open" && (part.selfClosing || voids.has(part.name))
 }
 
-function closeTo(stack: Array<Open>, name: string) {
-  const at = stack.map((o) => o.name).lastIndexOf(name)
-  if (at >= 0) stack.length = at
+function closing(stack: ReadonlyArray<Open>, name: string): number {
+  return stack.map((o) => o.name).lastIndexOf(name)
 }
 
 /** @throws {never} */
 export function scan(html: string): ReadonlyArray<Found> {
   const found: Array<Found> = []
   const stack: Array<Open> = []
-  for (const part of parse(html)) {
+  parse(html).forEach((part, at) => {
     if (part.kind === "close") {
-      closeTo(stack, part.name)
-      continue
+      const top = closing(stack, part.name)
+      if (top >= 0) stack.length = top
+      return
     }
-    if (part.kind === "text") continue
+    if (part.kind === "text") return
     const el = elOf(part.attrs)
-    if (el !== undefined) found.push({ token: el, inside: stack.flatMap((o) => (o.el === undefined ? [] : [o.el])) })
-    if (part.kind === "open" && !leaves(part)) stack.push({ name: part.name, el })
-  }
+    if (el !== undefined) found.push({ token: el, inside: stack.flatMap((o) => (o.found === undefined ? [] : [o.found])) })
+    if (part.kind === "open" && !leaves(part)) stack.push({ name: part.name, at, found: el === undefined ? undefined : found.length - 1 })
+  })
   return found
 }
 
@@ -216,20 +265,22 @@ export function stamp(html: string, ids: ReadonlyArray<number>): string {
 }
 
 function spanOf(parts: ReadonlyArray<Part>, token: string): { readonly from: number; readonly to: number } | undefined {
-  const from = parts.findIndex((part) => (part.kind === "open" || part.kind === "raw") && elOf(part.attrs) === token)
-  if (from < 0) return undefined
-  const start = parts[from]
-  if (start.kind !== "open" || leaves(start)) return { from, to: from + 1 }
-  let depth = 0
-  for (let i = from; i < parts.length; i += 1) {
-    const part = parts[i]
-    if (part.kind === "open" && !leaves(part) && part.name === start.name) depth += 1
-    if (part.kind === "close" && part.name === start.name) {
-      depth -= 1
-      if (depth === 0) return { from, to: i + 1 }
+  const stack: Array<Open> = []
+  let from = -1
+  for (const [at, part] of parts.entries()) {
+    if (from < 0 && (part.kind === "open" || part.kind === "raw") && elOf(part.attrs) === token) {
+      if (part.kind === "raw" || leaves(part)) return { from: at, to: at + 1 }
+      from = at
     }
+    if (part.kind === "open" && !leaves(part)) stack.push({ name: part.name, at, found: undefined })
+    if (part.kind !== "close") continue
+    const top = closing(stack, part.name)
+    if (top < 0) continue
+    const mine = from < 0 ? -1 : stack.findIndex((o) => o.at === from)
+    if (mine >= 0 && mine >= top) return { from, to: mine === top ? at + 1 : at }
+    stack.length = top
   }
-  return { from, to: parts.length }
+  return from < 0 ? undefined : { from, to: parts.length }
 }
 
 function wordsAt(parts: ReadonlyArray<Part>, span: { readonly from: number; readonly to: number }): number {
@@ -255,9 +306,12 @@ export function withWords(html: string, token: string, words: string): string | 
   const parts = parse(html)
   const span = spanOf(parts, token)
   if (span === undefined) return undefined
+  const text: Part = { kind: "text", text: escapeText(words) }
   const at = wordsAt(parts, span)
-  if (at < 0) return undefined
-  return serialise(parts.map((part, i) => (i === at ? { kind: "text", text: escapeText(words) } : part)))
+  if (at >= 0) return serialise(parts.map((part, i) => (i === at ? text : part)))
+  const start = parts[span.from]
+  if (start.kind !== "open" || leaves(start)) return undefined
+  return serialise([...parts.slice(0, span.from + 1), text, ...parts.slice(span.from + 1)])
 }
 
 /** @throws {never} */

@@ -2075,12 +2075,12 @@
       ],
       "Story: Change the design and its stories together / A turn lands only once, keeps every id it does not name as removed, and invents no id": [
         "9c9bc15b8a35",
-        "b657c7c1f413",
+        "90f08172cb3e",
         "b2ce8c218b03"
       ],
-      "Story: Change the design and its stories together / A landed turn marks every comment it carried done, with the turn that sent it": [
-        "e3b0c44298fc",
-        "000f9cbc3ea5",
+      "Story: Change the design and its stories together / A comment can ride a turn and be marked done when it lands": [
+        "16e7835e33a0",
+        "0afdfe42a92d",
         "e3f15d3be7c5"
       ],
       "## Story: Edit the design by hand": [
@@ -2115,11 +2115,11 @@
         "ede0a4254bb4"
       ],
       "## Story: Write a story by hand": [
-        "bc85493319fa"
+        "6c26fe802bb0"
       ],
-      "Story: Write a story by hand / Save only saves the story as one version and marks it as ahead of the design": [
+      "Story: Write a story by hand / Saving a story by hand is one version, and marks it as ahead of the design while a step is not in the design yet": [
         "e3b0c44298fc",
-        "ac46fc1e573f",
+        "a6d51a7b76aa",
         "e3f15d3be7c5"
       ],
       "Story: Write a story by hand / A story can be deleted, and moved one place in the list": [
@@ -2140,9 +2140,9 @@
         "1c91b545b9d7",
         "90cae7bb2c24"
       ],
-      "Story: Comment on an element / A comment leaves the queue only when a landed turn sent it or someone dismissed it": [
-        "ab1212e92cc4",
-        "8e5ebcb991b9",
+      "Story: Comment on an element / A comment leaves the queue only when the turn that lands carries it or someone dismissed it": [
+        "1b1f6d06d2da",
+        "0861bf01dce2",
         "90cae7bb2c24"
       ],
       "## Story: Undo, redo and restore": [

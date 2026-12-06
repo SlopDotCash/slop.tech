@@ -3,8 +3,9 @@ import { CellStore, accept, bindTools, defineArea, host } from "@vc/kit"
 import type { AcceptRule, Acting, GenMachine, InstanceKey, Lens, OrgId, ProjectId, SendIn, SqlDriver, ToolError, WireInstance } from "@vc/kit"
 import * as Design from "../gen/design.effect.vibe"
 import type { Comment, Design as DesignState, Doc, Event, Screen, Sender, Why } from "../gen/design.effect.vibe"
-import { RejectionMessage, SeedMessage, TurnMessage, pageOf, rejectionEvent, seedEvent, turnEvent } from "./change.vibe"
+import { Id, RejectionMessage, SeedMessage, TurnMessage, pageOf, rejectionEvent, seedEvent, turnEvent } from "./change.vibe"
 import type { DesignDetail } from "./change.vibe"
+import { sha256 } from "./digest.ts"
 import { describe, stamp, withWords, without, wordsOf } from "./page.ts"
 
 const area = "design"
@@ -67,46 +68,94 @@ function pageBody(store: SqlDriver, page: string): string | undefined {
   return row?.body
 }
 
-schema Words {
+schema StoredRevision {
+  readonly index: number
+  readonly why: string
+  readonly parent: number
+  readonly doc: string
   readonly who: string
   readonly note: string
 }
 
-function wordsOfVersion(store: SqlDriver, version: number): Words {
-  const [row] = store.rows<{ readonly body: string }>("select body from row where area = ? and kind = 'version' and id = ?", area, String(version))
-  if (row === undefined) return { who: "", note: "" }
-  const parsed = Schema.decodeUnknownOption(Schema.fromJsonString(Words))(row.body)
-  return Option.getOrElse(parsed, () => ({ who: "", note: "" }))
+const KeptComment = Design.Schemas.Comment
+
+schema Head {
+  readonly cursor: number
+  readonly redo: ReadonlyArray<number>
+  readonly comments: ReadonlyArray<KeptComment>
+  readonly nextId: number
+  readonly turns: ReadonlyArray<number>
 }
 
-effect function loaded(store: SqlDriver, key: InstanceKey) {
+interface Stored {
+  readonly state: DesignState
+  readonly revisions: ReadonlyArray<StoredRevision>
+}
+
+effect function json(value: unknown) {
+  return try orDie(Effect.try(() => JSON.stringify(value)))
+}
+
+effect function parsed(text: string) {
+  return try orDie(Effect.try(() => JSON.parse(text) as unknown))
+}
+
+function revisionsOf(key: InstanceKey): string {
+  return `${key}/`
+}
+
+effect function revisionsIn(store: SqlDriver, key: InstanceKey): ReadonlyArray<StoredRevision>!never {
+  const prefix = revisionsOf(key)
+  const revisions: Array<StoredRevision> = []
+  for (const each of store.rows<{ readonly body: string }>("select body from row where area = ? and kind = 'revision' and substr(id, 1, ?) = ?", area, prefix.length, prefix)) {
+    revisions.push(try orDie(Schema.decodeUnknownEffect(Schema.fromJsonString(StoredRevision))(each.body)))
+  }
+  return revisions.sort((a, b) => a.index - b.index)
+}
+
+effect function stored(store: SqlDriver, key: InstanceKey): Stored!never {
   const [row] = store.rows<{ readonly state: string }>("select state from machine where area = ? and key = ?", area, key)
-  if (row === undefined) return Design.initial
-  const raw = try orDie(Effect.try(() => JSON.parse(row.state) as unknown))
-  return try orDie(Design.decodeState(raw))
+  if (row === undefined) return { state: Design.initial, revisions: [] }
+  const head = try orDie(Schema.decodeUnknownEffect(Schema.fromJsonString(Head))(row.state))
+  const revisions = try revisionsIn(store, key)
+  const docs = new Map<string, unknown>()
+  for (const each of store.rows<{ readonly id: string; readonly body: string }>("select id, body from row where area = ? and kind = 'doc'", area)) {
+    docs.set(each.id, try parsed(each.body))
+  }
+  const state = try orDie(Design.decodeState({ ...head, revisions: revisions.map((r) => ({ why: r.why, parent: r.parent, doc: docs.get(r.doc) })) }))
+  return { state, revisions }
 }
 
 const designLens: Lens<DesignState, DesignState, DesignDetail | undefined> = {
   load: (key) => effect {
-    return try loaded(try CellStore, key)
+    return (try stored(try CellStore, key)).state
   },
   write: (key, accepted, detail) => effect {
     const store = try CellStore
     for (const [page, html] of Object.entries(detail?.pages ?? {})) {
-      if (pageOf(html).page === page) store.run("insert into row (area, kind, id, body) values (?, 'page', ?, ?) on conflict (area, kind, id) do nothing", area, page, html)
+      store.run("insert into row (area, kind, id, body) values (?, 'page', ?, ?) on conflict (area, kind, id) do nothing", area, page, html)
     }
     const missing = Design.shownDoc(accepted).screens.filter((s) => pageBody(store, s.page) === undefined)
     if (missing.length > 0) return try die(new Error(`the design shows pages it does not hold: ${missing.map((s) => s.page).join(", ")}`))
-    const words = { who: detail?.who ?? "", note: detail?.note ?? "" }
-    if (words.who !== "" || words.note !== "") {
+    const prefix = revisionsOf(key)
+    const [kept] = store.rows<{ readonly count: number }>("select count(*) as count from row where area = ? and kind = 'revision' and substr(id, 1, ?) = ?", area, prefix.length, prefix)
+    const last = accepted.revisions.length - 1
+    for (let index = kept?.count ?? 0; index <= last; index += 1) {
+      const revision = accepted.revisions[index]
+      const body = try json(revision.doc)
+      const doc = sha256(body)
+      store.run("insert into row (area, kind, id, body) values (?, 'doc', ?, ?) on conflict (area, kind, id) do nothing", area, doc, body)
+      const words = index === last ? { who: detail?.who ?? "", note: detail?.note ?? "" } : { who: "", note: "" }
+      const entry: StoredRevision = { index, why: revision.why, parent: revision.parent, doc, ...words }
       store.run(
-        "insert into row (area, kind, id, body) values (?, 'version', ?, ?) on conflict (area, kind, id) do update set body = excluded.body",
-        area, String(accepted.revisions.length - 1), try orDie(Effect.try(() => JSON.stringify(words))),
+        "insert into row (area, kind, id, body) values (?, 'revision', ?, ?) on conflict (area, kind, id) do update set body = excluded.body",
+        area, `${prefix}${index}`, try json(entry),
       )
     }
+    const head = { cursor: accepted.cursor, redo: accepted.redo, comments: accepted.comments, nextId: accepted.nextId, turns: accepted.turns }
     store.run(
       "insert into machine (area, key, state, seq) values (?, ?, ?, 1) on conflict (area, key) do update set state = excluded.state, seq = machine.seq + 1",
-      area, key, try orDie(Effect.try(() => JSON.stringify(accepted))),
+      area, key, try json(head),
     )
   },
 }
@@ -131,20 +180,20 @@ const designHost = host<DesignState, Event, Sender, DesignState, DesignDetail | 
 
 effect function now() {
   const store = try Effect.serviceOption(CellStore)
-  if (Option.isNone(store)) return { store: undefined, state: Design.initial }
-  return { store: store.value, state: try loaded(store.value, designKey) }
+  if (Option.isNone(store)) return { store: undefined, state: Design.initial, revisions: [] as ReadonlyArray<StoredRevision> }
+  return { store: store.value, ...(try stored(store.value, designKey)) }
 }
 
-function versionOf(store: SqlDriver | undefined, state: DesignState, version: number): Version | undefined {
+function versionOf(revisions: ReadonlyArray<StoredRevision>, state: DesignState, version: number): Version | undefined {
   const revision = state.revisions[version]
   if (revision === undefined) return undefined
-  const words = store === undefined ? { who: "", note: "" } : wordsOfVersion(store, version)
-  return { version, why: revision.why, ...words }
+  const kept = revisions[version]
+  return { version, why: revision.why, who: kept?.who ?? "", note: kept?.note ?? "" }
 }
 
-function viewOf(store: SqlDriver | undefined, state: DesignState): DocumentView {
-  const undo = Design.canUndo(state, "Person") ? versionOf(store, state, state.cursor) : undefined
-  const redo = Design.canRedo(state, "Person") ? versionOf(store, state, Design.topOfRedo(state)) : undefined
+function viewOf(revisions: ReadonlyArray<StoredRevision>, state: DesignState): DocumentView {
+  const undo = Design.canUndo(state, "Person") ? versionOf(revisions, state, state.cursor) : undefined
+  const redo = Design.canRedo(state, "Person") ? versionOf(revisions, state, Design.topOfRedo(state)) : undefined
   return {
     version: state.cursor,
     versions: state.revisions.length,
@@ -249,14 +298,16 @@ schema MoveInput {
   readonly to: number
 }
 
+const StoryId = Id
+
 schema StoryStepInput {
-  readonly id?: number
+  readonly id?: StoryId
   readonly text: string
   readonly links: ReadonlyArray<number>
 }
 
 schema StoryInput {
-  readonly id?: number
+  readonly id?: StoryId
   readonly title: string
   readonly purpose: string
   readonly steps: ReadonlyArray<StoryStepInput>
@@ -306,20 +357,20 @@ function designAt(input: { readonly org: string; readonly project: string }) {
 
 effect function change(send: SendIn, event: Event, by: Sender, detail: DesignDetail) {
   const stepped = try send(designKey, event, by, detail)
-  const { store } = try now()
-  return viewOf(store, stepped.after as DesignState)
+  const store = try Effect.serviceOption(CellStore)
+  const revisions = Option.isNone(store) ? [] : try revisionsIn(store.value, designKey)
+  return viewOf(revisions, stepped.after as DesignState)
 }
 
 effect function history() {
-  const { store, state } = try now()
+  const { store, state, revisions } = try now()
   const changing = new Set<string>(Design.changes)
   const times = store === undefined ? [] : store.rows<{ readonly event: string; readonly at: number }>(
     "select event, at from log where area = ? and key = ? order by seq", area, designKey,
   ).filter((row) => changing.has(Option.getOrElse(Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ type: Schema.String })))(row.event), () => ({ type: "" })).type)).map((row) => row.at)
   const entries: Array<HistoryEntry> = state.revisions.map((revision, version) => {
-    const words = store === undefined ? { who: "", note: "" } : wordsOfVersion(store, version)
     const at = version === 0 ? undefined : times[version - 1]
-    return { version, why: revision.why, ...words, ...(at === undefined ? {} : { at }), shown: version === state.cursor }
+    return { version, why: revision.why, who: revisions[version]?.who ?? "", note: revisions[version]?.note ?? "", ...(at === undefined ? {} : { at }), shown: version === state.cursor }
   })
   return entries.reverse()
 }
@@ -369,8 +420,8 @@ const designTools = bindTools(
     readDocument: {
       at: designAt,
       run: () => effect {
-        const { store, state } = try now()
-        return viewOf(store, state)
+        const { state, revisions } = try now()
+        return viewOf(revisions, state)
       },
     },
     readScreen: {
@@ -516,8 +567,8 @@ const designTools = bindTools(
     restore: {
       at: designAt,
       run: (acting, input, send) => effect {
-        const { store, state } = try now()
-        const from = versionOf(store, state, input.version)
+        const { state, revisions } = try now()
+        const from = versionOf(revisions, state, input.version)
         const said = from === undefined || from.note === "" ? `version ${input.version + 1}` : quoted(from.note)
         return try change(send, { type: "restore", revision: input.version }, senderOf(acting), { who: whoOf(acting), note: `restored ${said}` })
       },
