@@ -65,7 +65,8 @@ VC.model = (() => {
   const blocked = () => (me().suspended ? "Your account is paused, so nothing new starts for now." : "");
   const held = () => S().projects.reduce((n, p) => n + p.sends.filter((x) => x.by === S().meId).reduce((m, x) => m + x.quarters, 0) + (p.build && p.build.state === "running" && p.build.by === S().meId ? p.build.quarters : 0), 0);
   const free = () => Math.max(0, me().plan.quarters - held());
-  const callsLeft = () => Math.floor(me().plan.quarters / 4);
+  const callsLeft = () => Math.floor(free() / 4);
+  const callsHeld = () => Math.ceil(held() / 4);
   const messagesLeft = (id = sizeNow().id) => Math.floor(free() / size(id).quarters);
   const canAfford = (quarters) => free() >= quarters;
   const costWords = (quarters) => (quarters >= 4 ? ui.calls(Math.floor(quarters / 4)) : "less than 1 call");
@@ -174,6 +175,8 @@ VC.model = (() => {
     return indexed.get(screen.html).map((e) => ({ ...e, screen: screen.id }));
   };
   const elementsIn = (doc) => doc.screens.flatMap(indexOf);
+  const NOUNS = { bar: "Top bar", picture: "Photo" };
+  const shortName = (e) => NOUNS[e.kind] || e.label;
   const withEl = (doc, id, fn) => {
     const screen = doc.screens.find((sc) => sc.html.includes(`data-el="${id}"`));
     if (!screen) return false;
@@ -212,7 +215,18 @@ VC.model = (() => {
     doc.screens = doc.screens.filter((sc) => sc.id !== id);
     return unlink(doc, ids);
   };
-  const goneWords = (gone) => [...gone.steps.filter((s) => !gone.stories.includes(s.story)).map((s) => `the step ${quote(s.text)}`), ...gone.stories.map((t) => `the story ${quote(t)}`)];
+  /* The screens a person can reach by clicking from the first one. */
+  const reached = (doc) => {
+    const seen = new Set(doc.screens.length ? [doc.screens[0].id] : []);
+    const todo = [...seen];
+    while (todo.length) {
+      const sc = doc.screens.find((x) => x.id === todo.pop());
+      [...(sc ? sc.html.matchAll(/data-to="([^"]+)"/g) : [])].map((m) => m[1]).filter((id) => !seen.has(id)).forEach((id) => { seen.add(id); todo.push(id); });
+    }
+    return seen;
+  };
+  const cutOff = (before, after) => after.screens.filter((sc) => reached(before).has(sc.id) && !reached(after).has(sc.id));
+  const goneWords = (gone) =>[...gone.steps.filter((s) => !gone.stories.includes(s.story)).map((s) => `the step ${quote(s.text)}`), ...gone.stories.map((t) => `the story ${quote(t)}`)];
 
   /* The designed app's building blocks. */
   const bar = (id, brandId, name, to, extra = "") => `<header class="a-bar" data-el="${id}" data-kind="bar" data-label="Top"><a class="a-brand" data-el="${brandId}" data-kind="name"${to ? ` data-to="${to}"` : ""}>${esc(name)}</a>${extra ? `<nav>${extra}</nav>` : ""}</header>`;
@@ -222,16 +236,40 @@ VC.model = (() => {
   const card = (id, name, sub) => `<article class="a-card" data-el="${id}" data-kind="card" data-label="${esc(name)}"><div class="a-photo sm"></div><strong>${esc(name)}</strong><span>${esc(sub)}</span></article>`;
 
   const FLAVOURS = [
-    { id: "table", match: /restaurant|table|caf[eé]|bistro|dinner|food|kitchen/i, theme: "olive", form: "Booking", hero: "A table with your name on it", lede: "Pick a day, tell us how many, and we'll keep your place.", verb: "Book a table", pick: "Date", value: "Friday 12 December", choice: "How many people", options: ["2", "4", "6"], done: "You're booked", sum: "We'll hold your table for 15 minutes.", items: ["Tasting menu", "Chef's table", "Sunday lunch"], who: "diner", want: "book a table", so: "I know there is a place for me" },
-    { id: "salon", match: /salon|hair|barber|nail|spa|beauty|massage/i, theme: "rose", form: "Booking", hero: "Fresh cut, no waiting", lede: "Choose a stylist and a time that suits you.", verb: "Book an appointment", pick: "Day", value: "Saturday 13 December", choice: "Stylist", options: ["Ana", "Jo", "Anyone"], done: "You're booked", sum: "We'll send a reminder the day before.", items: ["Cut and finish", "Colour", "Blow-dry"], who: "client", want: "book an appointment", so: "I don't have to phone" },
-    { id: "class", match: /yoga|class|studio|gym|lesson|course|workshop|pilates/i, theme: "sky", form: "Booking", hero: "Find your class", lede: "See the week, pick a class and keep your place.", verb: "Book a class", pick: "Day", value: "Monday 15 December", choice: "Pass", options: ["Single", "5 classes", "Monthly"], done: "You're in", sum: "Bring a mat. Doors open ten minutes before.", items: ["Morning flow", "Lunch stretch", "Evening calm"], who: "member", want: "book a class", so: "my place is kept" },
-    { id: "shop", match: /shop|store|sell|plant|product|order|buy/i, theme: "plum", form: "Order", hero: "Small things, sent with care", lede: "Choose what you like and we'll bring it to your door.", verb: "Place an order", pick: "Deliver on", value: "Tuesday 16 December", choice: "Size", options: ["Small", "Medium", "Large"], done: "Order placed", sum: "It leaves tomorrow morning.", items: ["Monstera", "Fern", "String of pearls"], who: "customer", want: "order something", so: "it arrives at my door" },
-    { id: "plain", match: /./, theme: "ink", form: "Request", hero: "Tell us what you need", lede: "Leave a few details and we'll come back to you.", verb: "Send a request", pick: "When", value: "This week", choice: "About", options: ["A question", "A quote", "Something else"], done: "Thanks, we got it", sum: "We'll reply within a day.", items: ["What we do", "Who we are", "Recent work"], who: "visitor", want: "ask for what I need", so: "someone gets back to me" },
+    { id: "table", match: /restaurant|table|caf[eé]|bistro|dinner|food|kitchen/i, theme: "olive", form: "Booking", hero: "A table with your name on it", lede: "Pick a day, tell us how many, and we'll keep your place.", verb: "Book a table", pick: "Date", value: "Friday 12 December", choice: "How many people", options: ["2", "4", "6"], done: "You're booked", sum: "We'll hold your table for 15 minutes.", items: ["Tasting menu", "Chef's table", "Sunday lunch"], steps: ["Open the booking page", "Pick a date", "Say how many people"], who: "diner", want: "book a table", so: "I know there is a place for me" },
+    { id: "salon", match: /salon|hair|barber|nail|spa|beauty|massage/i, theme: "rose", form: "Booking", hero: "Fresh cut, no waiting", lede: "Choose a stylist and a time that suits you.", verb: "Book an appointment", pick: "Day", value: "Saturday 13 December", choice: "Stylist", options: ["Ana", "Jo", "Anyone"], done: "You're booked", sum: "We'll send a reminder the day before.", items: ["Cut and finish", "Colour", "Blow-dry"], steps: ["Open the booking page", "Pick a day", "Choose a stylist"], who: "client", want: "book an appointment", so: "I don't have to phone" },
+    { id: "class", match: /yoga|class|studio|gym|lesson|course|workshop|pilates/i, theme: "sky", form: "Booking", hero: "Find your class", lede: "See the week, pick a class and keep your place.", verb: "Book a class", pick: "Day", value: "Monday 15 December", choice: "Pass", options: ["Single", "5 classes", "Monthly"], done: "You're in", sum: "Bring a mat. Doors open ten minutes before.", items: ["Morning flow", "Lunch stretch", "Evening calm"], steps: ["Open the class list", "Pick a day", "Choose a pass"], who: "member", want: "book a class", so: "my place is kept" },
+    { id: "shop", match: /shop|store|sell|plant|product|order|buy/i, theme: "plum", form: "Order", hero: "Small things, sent with care", lede: "Choose what you like and we'll bring it to your door.", verb: "Place an order", pick: "Delivery day", value: "Tuesday 16 December", choice: "Size", options: ["Small", "Medium", "Large"], done: "Order placed", sum: "It leaves tomorrow morning.", items: ["Monstera", "Fern", "String of pearls"], steps: ["Open the order page", "Pick a delivery day", "Choose a size"], who: "customer", want: "order something", so: "it arrives at my door" },
+    { id: "plain", match: /./, theme: "ink", form: "Request", hero: "Tell us what you need", lede: "Leave a few details and we'll come back to you.", verb: "Send a request", pick: "When", value: "This week", choice: "About", options: ["A question", "A quote", "Something else"], done: "Thanks, we got it", sum: "We'll reply within a day.", items: ["How it works", "Who it's for", "Get in touch"], steps: ["Open the request form", "Say when", "Say what it's about"], who: "visitor", want: "ask for what I need", so: "someone gets back to me" },
   ];
-  const flavourOf = (text) => FLAVOURS.find((f) => f.match.test(text));
+  const FILLER = /^(?:a|an|the|my|our|page|app|site|website|place|simple|small|little|where|that|to|for|with|and|of|help|me|us|i|we|people|lets?|can)$/i;
+  const VERBS = /^(?:picks?|swaps?|shares?|sells?|finds?|meets?|plans?|keeps?|tracks?|asks?|shows?|lends?|trades?|borrows?|votes?|chooses?|gets?|makes?)$/i;
+  const words = (t) => t.replace(/[^A-Za-z0-9' &-]+/g, " ").trim().split(/\s+/).filter(Boolean);
+  const titled = (list) => list.slice(0, 3).map(cap).join(" ");
   const titleOf = (prompt) => {
-    const named = /\bfor (?:my |our |a |an |the )?([a-z0-9' &-]+?)(?: with| that| where| so|[,.]|$)/i.exec(prompt);
-    return (named ? named[1] : prompt).trim().split(/\s+/).slice(0, 3).map(cap).join(" ") || "Untitled";
+    const proper = /,\s*(?:called\s+)?((?:[A-Z][\w']*)(?:\s+[A-Z][\w']*)*)\s*\.?\s*$/.exec(prompt) || /\bcalled\s+((?:[A-Z][\w']*)(?:\s+[A-Z][\w']*)*)/.exec(prompt);
+    if (proper) return proper[1];
+    const forWhom = /\bfor (?:my |our |a |an |the )?([a-z0-9' &-]+?)(?: with| that| where| so|[,.]|$)/i.exec(prompt);
+    if (forWhom) return titled(words(forWhom[1]));
+    const swap = /\b(swap|share|lend|trade|borrow)\w*\s+(?:their |our |my )?(?:[a-z]+\s+)?([a-z]+?)s?\b(?:\s|[,.]|$)/i.exec(prompt);
+    if (swap) return titled([swap[2], swap[1]]);
+    const sells = /\b(?:sells?|selling)\s+([a-z ]+?)(?:\s+and\b|[,.]|$)/i.exec(prompt);
+    if (sells) return titled(words(sells[1]).slice(0, 2));
+    const owned = /\b(?:my|our)\s+(.+)$/i.exec(prompt);
+    if (owned) {
+      const head = [];
+      for (const w of words(owned[1])) { if (VERBS.test(w) || FILLER.test(w) || head.length === 2) break; head.push(w); }
+      if (head.length) return titled(head);
+    }
+    return titled(words(prompt).filter((w) => !FILLER.test(w))) || "Untitled";
+  };
+  const echo = (prompt) => {
+    const core = prompt.trim().replace(/[.!?]+$/, "").replace(/^(?:(?:a|an|the)\s+)?(?:(?:simple|small|little)\s+)?(?:page|app|site|website|place)\s+(?:where|that|to|for)\s+/i, "").replace(/^help\s+(?:me\s+)?/i, "").replace(/^(?:my|our)\s+/i, "our ");
+    return cap(core.split(/\s+/).slice(0, 8).join(" "));
+  };
+  const flavourOf = (text) => {
+    const fl = FLAVOURS.find((f) => f.match.test(text));
+    return fl.id === "plain" ? { ...fl, hero: echo(text) || fl.hero } : fl;
   };
   const starter = (name, fl, ids) => {
     const next = (k) => `${k}${ids.nextId++}`;
@@ -246,9 +284,9 @@ VC.model = (() => {
       ],
       stories: [
         { id: next("st"), title: fl.verb, as: fl.who, want: fl.want, so: fl.so, stale: false, steps: [
-          { id: next("sp"), text: `Choose to ${low(fl.verb)}`, screen: home, els: [e.go] },
-          { id: next("sp"), text: `Pick ${low(fl.pick)}`, screen: form, els: [e.pick] },
-          { id: next("sp"), text: `Choose ${low(fl.choice)}`, screen: form, els: [e.choice] },
+          { id: next("sp"), text: fl.steps[0], screen: home, els: [e.go] },
+          { id: next("sp"), text: fl.steps[1], screen: form, els: [e.pick] },
+          { id: next("sp"), text: fl.steps[2], screen: form, els: [e.choice] },
           { id: next("sp"), text: "Give my name", screen: form, els: [e.who] },
           { id: next("sp"), text: "Send it", screen: form, els: [e.send] },
           { id: next("sp"), text: "See that it worked", screen: done, els: [e.dtitle, e.dsum] },
@@ -364,6 +402,19 @@ VC.model = (() => {
     return r;
   };
   const revText = (r) => (r.personal ? `${r.by === S().meId ? "You" : person(r.by).name.split(" ")[0]} ${r.text}` : r.text);
+  /* What Undo and Redo did, as the person would say it. */
+  const AGAIN = [
+    [/^deleted (.+)$/, (x) => [`Brought back ${x[1]}`, `Removed ${x[1]} again`]],
+    [/^changed "(.+)" to "(.+)"$/, (x) => [`Changed "${x[2]}" back to "${x[1]}"`, `Changed "${x[1]}" to "${x[2]}" again`]],
+    [/^added (.+)$/, (x) => [`Took away ${x[1]}`, `Added ${x[1]} again`]],
+    [/^restored (.+)$/, (x) => [`Took back the restore of ${x[1]}`, `Restored ${x[1]} again`]],
+  ];
+  const undoWords = (r, redoing) => {
+    const whose = r.by === S().meId ? "" : ` ${person(r.by).name.split(" ")[0]}'s change:`;
+    const hit = r.personal && AGAIN.map(([re, fn]) => [re.exec(r.text), fn]).find(([x]) => x);
+    if (hit) return `${hit[1](hit[0])[redoing ? 1 : 0]}${whose ? ` (${whose.trim().replace(/:$/, "")})` : ""}`;
+    return `${redoing ? "Put back" : "Took back"}${whose} "${r.personal ? revText(r) : r.text}"`;
+  };
   const revisions = (p) => [...p.revisions].reverse();
   const restore = (pid, revId) => {
     const p = project(pid);
@@ -387,11 +438,15 @@ VC.model = (() => {
     const p = project(pid);
     const was = element(p, elId);
     if (!was) return null;
+    const before = clone(p.doc);
     const gone = dropEl(p.doc, elId);
     const r = commit(p, { kind: "delete", personal: true, text: `deleted ${was.name}` });
     if (S().ui.sel === elId) S().ui.sel = null;
-    return { rev: r, gone, text: `Removed ${ui.list([was.name, ...goneWords(gone)])}` };
+    return { rev: r, gone, text: `Removed ${ui.list([was.name, ...goneWords(gone)])}${strandedWords(cutOff(before, p.doc))}` };
   };
+  const strandedWords = (list) => (list.length ? `. Nothing leads to ${ui.list(list.map((sc) => `the ${sc.name} screen`))} now` : "");
+  const strandedBy = (p, elId) => { const after = clone(p.doc); dropEl(after, elId); return strandedWords(cutOff(p.doc, after)).replace(/^\. /, ""); };
+  const unreached = (p) => { const ok = reached(p.doc); return p.doc.screens.filter((sc) => !ok.has(sc.id)).map((sc) => sc.id); };
   const renameScreen = (pid, id, name) => {
     const p = project(pid);
     const sc = p.doc.screens.find((x) => x.id === id);
@@ -467,13 +522,13 @@ VC.model = (() => {
 
   /* Comments: a comment on an element is a chip in the composer until it is sent or removed. */
   const queue = (p) => p.comments.filter((c) => c.state === "queued");
-  const commentsOn = (p, elId) => p.comments.filter((c) => c.el === elId && c.state !== "done");
+  const commentsOn = (p, elId) => p.comments.filter((c) => (elId == null || c.el === elId) && c.state !== "done");
   const commentGone = (p, c) => !element(p, c.el);
   const addComment = (pid, o) => {
     const p = project(pid);
     const e = element(p, o.el);
     if (!e || !o.text.trim()) return null;
-    const c = { id: `c${p.nextId++}`, el: e.id, screen: e.screen, label: e.name.replace(/^the /, ""), text: o.text.trim(), by: o.by || me().name, viewer: !!o.viewer, state: "queued", rev: null };
+    const c = { id: `c${p.nextId++}`, el: e.id, screen: e.screen, label: shortName(e), text: o.text.trim(), by: o.by || me().name, viewer: !!o.viewer, state: "queued", rev: null };
     p.comments.push(c);
     return c;
   };
@@ -495,7 +550,7 @@ VC.model = (() => {
     const id = newId(p, "e");
     const sp = newId(p, "sp");
     return {
-      say: `Added a time picker to ${screenWords(sc)}${owner ? ` and the step 'Pick a time' to ${quote(owner.st.title)}` : ""}`, rev: `Changed ${screenWords(sc)}`, screens: [sc.id], stories: owner ? [owner.st.id] : [],
+      say: `Added a time picker to ${screenWords(sc)}${owner ? ` and the step 'Pick a time' to ${quote(owner.st.title)}` : ""}`, screens: [sc.id], stories: owner ? [owner.st.id] : [],
       run: (doc) => {
         if (!withEl(doc, date.id, (n) => n.insertAdjacentHTML("afterend", TIME(id)))) return;
         const hit = stepFor(doc, date.id);
@@ -512,18 +567,18 @@ VC.model = (() => {
     const hit = THEMES.find(([, re]) => re.test(text));
     if (!hit) return null;
     if (p.doc.theme === hit[0]) return { ask: `It is already ${hit[2]}.` };
-    return { say: `Changed the colours to ${hit[2]} on every screen`, rev: "Changed the colours", screens: p.doc.screens.map((sc) => sc.id), stories: [], run: (doc) => { doc.theme = hit[0]; } };
+    return { say: `Changed the colours to ${hit[2]} on every screen`, screens: p.doc.screens.map((sc) => sc.id), stories: [], run: (doc) => { doc.theme = hit[0]; } };
   };
   const quotesFx = (p) => {
     const home = p.doc.screens[0];
     if (elements(p).some((e) => e.label === "What people say")) return { ask: "What people say is already on the first screen." };
     const [id, st, sp] = [newId(p, "e"), newId(p, "st"), newId(p, "sp")];
     return {
-      say: `Added what people say to ${screenWords(home)} and the story 'Trust the place'`, rev: `Changed ${screenWords(home)}`, screens: [home.id], stories: [st],
+      say: `Added what people say to ${screenWords(home)} and the story 'Trust the place'`, screens: [home.id], stories: [st],
       run: (doc) => {
         const sc = doc.screens.find((x) => x.id === home.id);
         if (!sc) return;
-        sc.html += `<section class="a-quotes" data-el="${id}" data-kind="section" data-label="What people say"><blockquote>"The best evening we have had all year."<cite>Noor</cite></blockquote><blockquote>"Booked in a minute, and they remembered us."<cite>Felix</cite></blockquote></section>`;
+        sc.html += `<section class="a-quotes" data-el="${id}" data-kind="section" data-label="What people say"><blockquote>"So easy, and so kind. We'll be back."<cite>Noor</cite></blockquote><blockquote>"Done in a minute, and they remembered us next time."<cite>Felix</cite></blockquote></section>`;
         doc.stories.push({ id: st, title: "Trust the place", as: "new visitor", want: "read what other people say", so: "I can trust it", stale: false, steps: [{ id: sp, text: "Read what other people say", screen: sc.id, els: [id] }] });
       },
     };
@@ -535,7 +590,7 @@ VC.model = (() => {
     const brand = elements(p).find((e) => e.kind === "name");
     const [sc, linkId, titleId, textId, backId, st, s1, s2, barId, brandId] = [newId(p, "sc"), ...["e", "e", "e", "e"].map((k) => newId(p, k)), newId(p, "st"), newId(p, "sp"), newId(p, "sp"), newId(p, "e"), newId(p, "e")];
     return {
-      say: `Added the ${called} screen, a way to it from ${screenWords(first)}, and the story ${quote(`Open ${called}`)}`, rev: `Added the ${called} screen`, screens: [sc, first.id], stories: [st],
+      say: `Added the ${called} screen, a way to it from ${screenWords(first)}, and the story ${quote(`Open ${called}`)}`, screens: [sc, first.id], stories: [st],
       run: (doc) => {
         const home = doc.screens.find((x) => x.id === first.id) || doc.screens[0];
         const t = tpl(home.html);
@@ -550,12 +605,12 @@ VC.model = (() => {
   };
   const removeFx = (p, e) => {
     const gone = dropEl(clone(p.doc), e.id);
-    return { say: `Removed ${ui.list([e.name, ...goneWords(gone)])}`, rev: `Removed ${e.name}`, screens: [e.screen], stories: [], run: (doc) => { dropEl(doc, e.id); } };
+    return { say: `Removed ${ui.list([e.name, ...goneWords(gone)])}`, screens: [e.screen], stories: [], run: (doc) => { dropEl(doc, e.id); } };
   };
-  const wordFx = (p, e, words) => ({ say: `Changed ${e.name} to say "${words}"`, rev: `Changed ${e.name}`, screens: [e.screen], stories: [], run: (doc) => { withEl(doc, e.id, (n) => { wordsIn(n).textContent = words; }); } });
+  const wordFx = (p, e, words) => ({ say: `Changed ${e.name} to say "${words}"`, screens: [e.screen], stories: [], run: (doc) => { withEl(doc, e.id, (n) => { wordsIn(n).textContent = words; }); } });
   const RESTYLES = { "a-loud": (e) => `Made ${e.name} stand out`, "a-quiet": (e) => `Made ${e.name} quieter`, "a-alt": (e) => `Reworked ${e.name}` };
   const classFx = (p, e, cls) => ({
-    say: RESTYLES[cls](e), rev: `Changed ${e.name}`, screens: [e.screen], stories: [],
+    say: RESTYLES[cls](e), screens: [e.screen], stories: [],
     run: (doc) => { withEl(doc, e.id, (n) => { const on = cls !== "a-alt" || !n.classList.contains("a-alt"); n.classList.remove("a-loud", "a-quiet"); n.classList.toggle(cls, on); }); },
   });
   const found = (p, words) => {
@@ -569,7 +624,7 @@ VC.model = (() => {
     if (!e) return { note: `${cap(c.label)} was removed, so its comment changed nothing` };
     const said = SAYS.exec(c.text);
     if (/\b(remove|delete|get rid|drop|don'?t need)\b/i.test(c.text)) return removeFx(p, e);
-    if (said) return wordFx(p, e, said[1]);
+    if (said) return wordFx(p, e, said[1].replace(/[\s,]+(?:instead|please)\W*$/i, ""));
     if (/stand out|bigger|bolder|prominent|louder|highlight|pop\b|more visible|larger/i.test(c.text)) return classFx(p, e, "a-loud");
     if (/smaller|quieter|subtle|less|tone down|lighter/i.test(c.text)) return classFx(p, e, "a-quiet");
     return classFx(p, e, "a-alt");
@@ -582,13 +637,14 @@ VC.model = (() => {
     if (/review|testimonial|what (?:people|others|diners|customers|clients) say/i.test(text)) return quotesFx(p);
     if (page) return pageFx(p, page[1]);
     if (drop) { const e = found(p, drop[1]); return e ? removeFx(p, e) : { ask: `I couldn't find "${drop[1]}" in the design.` }; }
-    if (name) return { say: `Renamed the app to ${name[1]} on every screen`, rev: `Renamed the app to ${name[1]}`, screens: p.doc.screens.map((sc) => sc.id), stories: [], run: (doc) => { doc.screens.forEach((sc) => { const t = tpl(sc.html); t.content.querySelectorAll(".a-brand").forEach((n) => { n.textContent = name[1]; }); sc.html = t.innerHTML; }); } };
+    if (name) return { say: `Renamed the app to ${name[1]} on every screen`, screens: p.doc.screens.map((sc) => sc.id), stories: [], run: (doc) => { doc.screens.forEach((sc) => { const t = tpl(sc.html); t.content.querySelectorAll(".a-brand").forEach((n) => { n.textContent = name[1]; }); sc.html = t.innerHTML; }); } };
     return themeFx(p, text);
   };
+  const madeWords = (doc) => `Made ${ui.list(doc.screens.map((sc) => `the ${sc.name.toLowerCase()} screen`))}, with the stories ${ui.list(doc.stories.map((st) => quote(st.title)))}`;
   const firstFx = (p, text) => {
     const fl = flavourOf(text);
     const doc = starter(p.name, fl, p);
-    return { say: `Made ${ui.list(doc.screens.map((sc) => `the ${sc.name.toLowerCase()} screen`))}, with the stories ${ui.list(doc.stories.map((st) => quote(st.title)))}`, rev: "Made the first screens and stories", screens: doc.screens.map((sc) => sc.id), stories: doc.stories.map((st) => st.id), run: (live) => { Object.assign(live, doc); } };
+    return { say: madeWords(doc), screens: doc.screens.map((sc) => sc.id), stories: doc.stories.map((st) => st.id), run: (live) => { Object.assign(live, doc); } };
   };
   /* A step that is not in the design yet gets the plainest element that carries it out, after the element of the step before it. */
   const madeFor = (text, id) => {
@@ -617,7 +673,7 @@ VC.model = (() => {
     const where = [...new Set(plan.map((x) => x.screen))];
     return {
       say: `${isNew ? "Added" : "Saved"} the story ${quote(st.title)}${plan.length ? ` and added ${ui.list(plan.map((x) => `${x.what} to ${screenWords(x.screen)}`))}` : ""}`,
-      rev: where.length ? `Changed ${ui.list(where.map(screenWords))}` : `${isNew ? "Added" : "Edited"} the story ${quote(st.title)}`, screens: where.map((sc) => sc.id), stories: [st.id],
+      screens: where.map((sc) => sc.id), stories: [st.id],
       run: (doc) => {
         const live = clone(st);
         plan.forEach((x) => {
@@ -637,6 +693,10 @@ VC.model = (() => {
       },
     };
   };
+  const unsure = (text) => {
+    const thing = /\badd(?:ing)? (?:an? |the |some )?([a-z' ]+?)[.?!]*\s*$/i.exec(text || "");
+    return thing ? `What should the ${thing[1].trim()} hold? Tell me a little more, or pick one of these.` : "Which part should change, and how? Tell me a little more, comment on a part of the design, or pick one of these.";
+  };
   const SUGGESTIONS = ["Let people pick a time", "Add a gift cards page", "Show what people say about us", "Make it dark", "Remove the opening hours"];
   const script = (p, turn) => {
     const made = turn.kind === "story" ? [storyFx(p, turn.story)]
@@ -645,9 +705,9 @@ VC.model = (() => {
     const fx = made.filter((f) => f.run);
     const notes = made.filter((f) => f.note).map((f) => f.note);
     const ask = made.find((f) => f.ask);
-    if (!fx.length) return { question: true, reply: ask ? ask.ask : notes.length ? `${notes.join(". ")}.` : "This prototype knows only a few changes. Try one of these, or comment on a part of the design.", suggest: ask || notes.length ? [] : SUGGESTIONS };
+    if (!fx.length) return { question: true, reply: ask ? ask.ask : notes.length ? `${notes.join(". ")}.` : unsure(turn.text), suggest: ask || notes.length ? [] : SUGGESTIONS };
     return {
-      reply: `${[...fx.map((f) => f.say), ...notes].join(". ")}.`, rev: fx[0].rev + (fx.length > 1 ? ` and ${fx.length - 1} more` : ""),
+      reply: `${[...fx.map((f) => f.say), ...notes].join(". ")}.`, rev: fx[0].say + (fx.length > 1 ? ` and ${ui.plural(fx.length - 1, "more change")}` : ""),
       links: { screens: [...new Set(fx.flatMap((f) => f.screens))], stories: [...new Set(fx.flatMap((f) => f.stories))] },
       run: (doc) => fx.forEach((f) => f.run(doc)),
     };
@@ -682,6 +742,12 @@ VC.model = (() => {
     begin(p);
     return { send: item };
   };
+  /* What a send changed: each element that is new or whose markup moved, innermost first, so the canvas can show it. */
+  const parts = (doc) => new Map(doc.screens.flatMap((sc) => [...tpl(sc.html).content.querySelectorAll("[data-el]")].map((n) => [n.dataset.el, { html: n.outerHTML, inside: [...n.querySelectorAll("[data-el]")].map((x) => x.dataset.el) }])));
+  const changedIn = (before, after) => {
+    const moved = [...after].filter(([id, x]) => !before.has(id) || before.get(id).html !== x.html).map(([id]) => id);
+    return moved.filter((id) => !after.get(id).inside.some((x) => moved.includes(x)));
+  };
   const sending = (p) => p.sends[0] || null;
   const streamed = (p, m) => {
     const item = p.sends[0];
@@ -712,12 +778,15 @@ VC.model = (() => {
       note(p, { by: "slop", text: "That didn't work. Nothing was used. Try again.", state: "failed", kind: item.kind });
     } else if (item.plan.question) {
       Object.assign(reply, { state: "question", suggest: item.plan.suggest });
-      p.comments.forEach((c) => { if (item.chips.includes(c.id)) c.state = "queued"; });
+      p.comments.forEach((c) => { if (item.chips.includes(c.id)) c.state = commentGone(p, c) ? "done" : "queued"; });
     } else {
+      const before = parts(p.doc);
       item.plan.run(p.doc);
       const r = commit(p, { kind: item.kind === "story" ? "story" : "send", text: item.plan.rev, by: item.by, quarters: item.quarters });
       spendCalls(item.quarters, person(item.by));
-      Object.assign(reply, { state: "done", quarters: item.quarters, rev: r.id, links: item.plan.links });
+      const changed = before.size ? changedIn(before, parts(p.doc)) : [];
+      Object.assign(reply, { state: "done", quarters: item.quarters, rev: r.id, links: item.plan.links, changed });
+      if (p.id === S().ui.project && changed.length) Object.assign(S().ui, { screen: element(p, changed[0]).screen, flash: { ids: changed, secs: 4 } });
       p.comments.forEach((c) => { if (item.chips.includes(c.id)) Object.assign(c, { state: "done", rev: r.id }); });
     }
     begin(p);
@@ -725,6 +794,9 @@ VC.model = (() => {
 
   /* Sharing: two parts, the design and the app preview, each set on its own. */
   const setShare = (pid, which, patch) => Object.assign(project(pid).share[which], patch);
+  const ACCESS_WORDS = { off: ["lock", "Only you"], invite: ["people", "Only people you invite"], link: ["globe", "Anyone with the link"] };
+  const accessOf = (p, which) => (p.share[which].on ? p.share[which].mode : "off");
+  const shareWords = (p, which) => { const [icon, text] = ACCESS_WORDS[accessOf(p, which)]; return { icon, text }; };
   const shareLink = (p, which) => `https://slop.tech/s/${p.share[which].token}`;
   const invite = (pid, which, email, role = "view") => {
     const p = project(pid);
@@ -761,12 +833,26 @@ VC.model = (() => {
     if (!p.app.published || p.app.published.n < p.app.preview.n) return { key: "publish", label: "Publish", dot: p.app.published ? "The preview is newer than the published app" : "Not published yet" };
     return { key: "open", label: "Open app" };
   };
+  const BRANDS = ["google", "apple", "paypal", "stripe", "amazon", "microsoft", "facebook", "instagram", "netflix"];
+  const LOOKS = { 0: "o", 1: "l", 3: "e", 4: "a", 5: "s", 7: "t" };
+  const lookalike = (n) => {
+    const reads = [n.replace(/-/g, ""), ...n.split("-")].flatMap((w) => [w.replace(/\d/g, (d) => LOOKS[d] || d), w.replace(/\d/g, (d) => (d === "1" ? "i" : LOOKS[d] || d))]);
+    return BRANDS.find((b) => reads.some((r) => r.startsWith(b))) || null;
+  };
+  const nameTrouble = (n, pid) => {
+    const brand = lookalike(n);
+    return n.length < 3 ? "An app's name needs at least three letters."
+      : S().reserved.includes(n) ? `"${n}" is kept back and can't be used.`
+      : brand ? `"${n}" looks like ${cap(brand)}'s name, so it can't be used.`
+      : S().projects.some((p) => p.id !== pid && p.app && p.app.name === n) || ["booking", "bakery", "salon"].includes(n) ? `"${n}" is already taken.` : null;
+  };
   const nameProblem = (name, pid) => {
     const n = slug(name);
-    const RESERVED = S().reserved;
-    const other = S().projects.some((p) => p.id !== pid && p.app && p.app.name === n);
-    const why = n.length < 3 ? "An app's name needs at least three letters." : RESERVED.includes(n) ? `"${n}" is kept back and can't be used.` : other || ["booking", "bakery", "salon"].includes(n) ? `"${n}" is already taken.` : null;
-    return why ? { why, suggestion: n.length < 3 || RESERVED.includes(n) ? "my-app" : `${n}-app` } : null;
+    const why = nameTrouble(n, pid);
+    if (!why) return null;
+    const own = slug((project(pid) || { name: "" }).name);
+    const suggestion = [`${n}-app`, own, `${own}-app`, "my-app"].find((x) => x && x !== n && !nameTrouble(x, pid)) || "my-app";
+    return { why, suggestion };
   };
   const addresses = (p) => {
     const name = p.app ? p.app.name : slug(p.name);
@@ -797,12 +883,12 @@ VC.model = (() => {
     const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
     const changed = { screens: p.doc.screens.filter((sc) => !from || !from.screens.some((x) => same(x, sc))), stories: p.doc.stories.filter((st) => !from || !from.stories.some((x) => same(x, st))) };
     const scope = changed.screens.length || changed.stories.length ? changed : { screens: p.doc.screens, stories: [] };
-    const plan = ["Reading your stories", ...scope.stories.map((st) => `Writing the rules for ${quote(st.title)}`)];
+    const plan = [["Reading your stories"], ...scope.stories.map((st) => [`Planning ${quote(st.title)}`, `Writing the rules for ${quote(st.title)}`])];
     const make = [...scope.screens.map((sc) => `Building ${screenWords(sc)}`), ...(kind === "create" ? ["Setting up sign-in for your app's users", "Setting up where your app keeps things"] : [])];
     const touched = p.doc.stories.filter((st) => scope.stories.includes(st) || st.steps.some((sp) => scope.screens.some((sc) => sc.id === sp.screen)));
     const stale = touched.length ? touched : p.doc.stories;
     const check = stale.flatMap((st) => [`Checking that every step of ${quote(st.title)} works`, ...(/book/i.test(st.title) ? ["Checking that a booking cannot overlap"] : [])]);
-    const steps = [plan, make.length ? make : ["Building what changed"], check].flatMap((list, stage) => list.map((text, i) => ({ id: `b${stage}-${i}`, stage, text, state: "waiting", left: 2 + stage + (i % 3), fix: stage === 1 && i === 1 ? 2 : 0 })));
+    const steps = [plan, make.length ? make : ["Building what changed"], check].flatMap((list, stage) => list.map((words, i) => ({ id: `b${stage}-${i}`, stage, text: [].concat(words)[0], rules: [].concat(words)[1] || null, state: "waiting", left: 2 + stage + (i % 3), fix: stage === 1 && i === 1 ? 2 : 0 })));
     p.build = { kind, state: "running", name, by: S().meId, fromRev: p.cursor, quarters, steps, helpers: 0, secs: 0, trace: `tr_${slug(p.id)}_${p.nextId++}` };
     return { build: p.build };
   };
@@ -815,7 +901,7 @@ VC.model = (() => {
     return {
       kind: b.kind, state: b.state, stage, helpers: b.helpers, secs: b.secs, etaMin: Math.max(1, Math.ceil((left / HELPERS) * BUILD_SECS / 60)), trace: b.trace,
       stages: STAGES.map((name, i) => ({ name, state: i < stage || b.state === "done" ? "done" : i === stage ? (b.state === "failed" ? "failed" : "working") : "waiting" })),
-      lines: b.steps.filter((s) => s.stage === Math.min(stage, 2)).map((s) => ({ id: s.id, text: s.state === "fixing" ? "Fixing a problem" : s.text, state: s.state })),
+      lines: b.steps.filter((s) => s.stage === Math.min(stage, 2)).map((s) => ({ id: s.id, text: s.state === "fixing" ? "Fixing a problem" : (advanced() && s.rules) || s.text, state: s.state })),
     };
   };
   const finish = (p) => {
@@ -928,6 +1014,7 @@ VC.model = (() => {
   /* One second: sends stream and land, builds move, domains settle. True when the page should be drawn again. */
   const tick = (s) => {
     let changed = false;
+    if (s.ui.flash && (s.ui.flash.secs -= 1) <= 0) { s.ui.flash = null; changed = true; }
     s.projects.forEach((p) => {
       const item = p.sends[0];
       if (item) { item.secs += 1; if (item.secs >= item.of) land(p); changed = changed || p.id === s.ui.project; }
@@ -942,6 +1029,18 @@ VC.model = (() => {
       if (settleDomain(p)) changed = true;
     });
     return changed;
+  };
+
+  /* A reload keeps the session: the state is put away when the page goes and taken back when it loads. */
+  const KEPT = "slop-prototype";
+  const keep = (s) => { try { sessionStorage.setItem(KEPT, JSON.stringify({ ...s, ui: { ...s.ui, menu: null, popover: null, flash: null } })); } catch (e) { return; } };
+  const revive = () => {
+    let s = null;
+    try { s = JSON.parse(sessionStorage.getItem(KEPT) || "null"); } catch (e) { s = null; }
+    if (!s) return null;
+    Object.defineProperty(s, "me", { get() { return this.people.find((x) => x.id === this.meId); }, enumerable: true, configurable: true });
+    s.projects.forEach((p) => p.sends.forEach((item) => { if (item.plan) item.plan = script(p, item); }));
+    return s;
   };
 
   ui.proto = (p, screenId, doc = p.doc) => {
@@ -1004,9 +1103,9 @@ VC.model = (() => {
     const harbour = blank("pr-harbour", "Harbour Table", "u-mara", { theme: "olive", screens: [], stories: [] }, 100);
     const at = (doc, o) => { harbour.doc = doc; return commit(harbour, o); };
     commit(harbour, { kind: "start", by: "u-mara", personal: true, text: "started the project", minutesAgo: 4330 });
-    const r1 = at(d1, { kind: "send", by: "u-mara", text: "Made the first screens and stories", quarters: 4, minutesAgo: 4320 });
-    const r2 = at(d2, { kind: "send", by: "u-mara", text: "Added the Menu screen", quarters: 4, minutesAgo: 2900 });
-    const r3 = at(d3, { kind: "send", by: "u-jonas", text: "Changed the booking screen", quarters: 4, minutesAgo: 1460 });
+    const r1 = at(d1, { kind: "send", by: "u-mara", text: "Made the home screen, the booking screen, the confirmation screen and the sign up screen, with the stories 'Book a table', 'Become a regular' and 'Find the restaurant'", quarters: 4, minutesAgo: 4320 });
+    const r2 = at(d2, { kind: "send", by: "u-mara", text: "Added the Menu screen, two ways to it from the home screen, and the story 'See the menu'", quarters: 4, minutesAgo: 2900 });
+    const r3 = at(d3, { kind: "send", by: "u-jonas", text: "Added a choice of how many people to the booking screen and the step 'Say how many people' to 'Book a table'", quarters: 4, minutesAgo: 1460 });
     at(d4, { kind: "edit", by: "u-jonas", personal: true, text: 'changed "Reserve" to "Book a table"', minutesAgo: 1450 });
     at(now, { kind: "edit", by: "u-mara", personal: true, text: 'changed "Welcome to Harbour Table" to "Dinner by the harbour"', minutesAgo: 35 });
     [
@@ -1020,12 +1119,12 @@ VC.model = (() => {
     Object.assign(harbour.share.design, { on: true, people: [{ email: mail("u-jonas"), role: "edit" }, { email: mail("u-tom"), role: "view" }] });
     Object.assign(harbour, { changedMin: 35, present: ["u-mara", "u-jonas"] });
 
-    const made = (id, name, owner, flavour, minutes, text) => {
+    const made = (id, name, owner, flavour, minutes, text, own = {}) => {
       const ids = { nextId: 1 };
-      const p = blank(id, name, owner, starter(name, FLAVOURS.find((f) => f.id === flavour), ids), ids.nextId);
-      commit(p, { kind: "send", by: owner, text: "Made the first screens and stories", quarters: 4, minutesAgo: minutes });
+      const p = blank(id, name, owner, starter(name, { ...FLAVOURS.find((f) => f.id === flavour), ...own }, ids), ids.nextId);
+      commit(p, { kind: "send", by: owner, text: madeWords(p.doc), quarters: 4, minutesAgo: minutes });
       note(p, { by: owner, text, minutesAgo: minutes + 1 });
-      note(p, { by: "slop", text: "Made the home screen, the next screen and the done screen, with two stories.", minutesAgo: minutes, quarters: 4, rev: p.cursor, links: { screens: p.doc.screens.map((sc) => sc.id), stories: p.doc.stories.map((st) => st.id) } });
+      note(p, { by: "slop", text: `${madeWords(p.doc)}.`, minutesAgo: minutes, quarters: 4, rev: p.cursor, links: { screens: p.doc.screens.map((sc) => sc.id), stories: p.doc.stories.map((st) => st.id) } });
       p.changedMin = minutes;
       return p;
     };
@@ -1040,11 +1139,11 @@ VC.model = (() => {
     const plants = built(made("pr-plants", "Pocket Plants", "u-mara", "shop", 2880, "A small shop that sells house plants."), "pocket-plants", 3, true);
     plants.domain = { name: "pocketplants.example", how: "bought", state: "active", record: null, cents: 1600, renews: "9 October 2027", autoRenew: true, left: null };
     Object.assign(plants.share.app, { on: true, mode: "link" });
-    const old = made("pr-portfolio", "Old Portfolio", "u-mara", "plain", 30240, "A page that shows my work.");
+    const old = made("pr-portfolio", "Old Portfolio", "u-mara", "plain", 30240, "A page that shows my work.", { hero: "Things I have made", lede: "Posters, books and the odd website.", items: ["Posters", "Books", "Websites"], verb: "Ask about a project", steps: ["Open the project form", "Say when", "Say what it's about"] });
     old.deletedDays = 12;
-    const trail = made("pr-trail", "Trail Notes", "u-jonas", "class", 600, "A booking page for guided walks.");
+    const trail = made("pr-trail", "Trail Notes", "u-jonas", "class", 600, "A booking page for guided walks.", { theme: "olive", hero: "Walks worth getting up for", lede: "Small groups, good boots, a guide who knows the way.", verb: "Book a walk", choice: "Walk", options: ["Coast path", "Forest loop", "Night walk"], items: ["Coast path", "Forest loop", "Night walk"], want: "book a walk", steps: ["Open the walks", "Pick a day", "Choose a walk"] });
     Object.assign(trail.share.design, { on: true, people: [{ email: mail("u-mara"), role: "edit" }] });
-    const rota = made("pr-rota", "Studio Rota", "u-priya", "plain", 9000, "A page where the studio asks for time off.");
+    const rota = made("pr-rota", "Studio Rota", "u-priya", "plain", 9000, "A page where the studio asks for time off.", { theme: "sky", hero: "Ask for time off", lede: "Pick the days, and the rota shows who is in.", verb: "Ask for days off", pick: "Days", value: "22 to 24 December", items: ["This week", "Next week", "Holidays"], steps: ["Open the request form", "Pick the days", "Say what it's about"] });
     Object.assign(rota.share.design, { on: true, teams: [{ team: "t-friday", role: "view" }] });
 
     return {
@@ -1069,16 +1168,16 @@ VC.model = (() => {
   };
 
   return {
-    PLANS, SIZES, BUILD_CALLS, STAGES, DOMAIN_WORDS, SUGGESTIONS, slug, seed, tick,
-    me, person, planOf, paid, sizeAllowed, sizeNow, blocked, callsLeft, messagesLeft, canAfford, costWords, renewsOn, choosePlan, planRoute, cancelPlan, keepPlan, swapCard, advanced, setAdvanced, signIn, signUp, signOut, deleteAccount,
+    PLANS, SIZES, BUILD_CALLS, STAGES, DOMAIN_WORDS, SUGGESTIONS, slug, seed, tick, keep, revive,
+    me, person, planOf, paid, sizeAllowed, sizeNow, blocked, callsLeft, callsHeld, messagesLeft, canAfford, costWords, renewsOn, choosePlan, planRoute, cancelPlan, keepPlan, swapCard, advanced, setAdvanced, signIn, signUp, signOut, deleteAccount,
     suspend, reinstate, takeDown, putBack, downWords, report,
     teams, team, teamPeople, createTeam, renameTeam, deleteTeam, addMember, removeMember, leaveTeam, transferTeam,
     project, projects, access, canEdit, mayView, openProject, createProject, renameProject, duplicateProject, deleteProject, restoreProject,
-    tpl, wordsIn, screens, screenNow, elements, element, stories, story, storiesOf, sentence, rules,
-    rev, undoable, redoable, undo, redo, revText, revisions, restore,
+    tpl, wordsIn, screens, screenNow, elements, element, shortName, stories, story, storiesOf, sentence, rules, unreached, strandedBy,
+    rev, undoable, redoable, undo, redo, revText, undoWords, revisions, restore,
     editText, deleteElement, renameScreen, moveScreen, deleteScreen, saveStory, updateDesign, deleteStory, moveStory,
     queue, commentsOn, commentGone, addComment, updateComment, removeComment, restoreComment, send, sending, streamed, stopSend, applyTurn: (pid, turn = {}) => { const out = send(pid, turn); if (out.send) { const p = project(pid); while (p.sends.length) land(p); } return out; },
-    setShare, shareLink, invite, shareTeam, setRole, unshare, sharedWith, invitation,
+    setShare, shareWords, shareLink, invite, shareTeam, setRole, unshare, sharedWith, invitation,
     appState, nameProblem, addresses, startBuild, buildView, finishBuild, stopBuild, dismissBuild, publish, goBack, renameApp,
     searchDomains, buyDomain, connectDomain, removeDomain, checkDomain, flagDomain, useDomain, setAutoRenew,
   };

@@ -309,7 +309,7 @@
         ${tile("Cost", small(costOf(t)), t.state === "running" ? `${ui.calls(t.quarters / 4)} held` : t.quarters ? `${ui.calls(t.quarters / 4)} used` : "no calls used")}
       </div>
       ${t.state === "failed" ? `<div class="well row top staff-step" role="status">${ui.dot("fail", "Failed")}<span class="grow">${esc(t.why)}</span></div>` : ""}
-      <section class="stack">${label("Work")}<div class="staff-stages">${m.STAGES.slice(0, 3).map((name, stage) => `<div class="card stack"><h3>${name}</h3><ul class="stack tight">${t.steps.filter((x) => x.stage === stage).map((x) => `<li class="row top staff-step">${mark(x)}<span class="small">${esc(x.state === "fixing" ? "Fixing a problem" : x.text)}</span></li>`).join("")}</ul></div>`).join("")}</div></section>
+      <section class="stack">${label("Work")}<div class="staff-stages">${m.STAGES.slice(0, 3).map((name, stage) => `<div class="card stack"><h3>${name}</h3><ul class="stack tight">${t.steps.filter((x) => x.stage === stage).map((x) => `<li class="row top staff-step">${mark(x)}<span class="small">${esc(x.state === "fixing" ? "Fixing a problem" : x.rules || x.text)}</span></li>`).join("")}</ul></div>`).join("")}</div></section>
       <section class="stack">${label("Log")}${logTable([
         [0, "builds", `${BUILD[t.build]} accepted for ${m.addresses(p).preview}`],
         [secs * 0.02, "swarm", `Planning started, ${ui.plural(count(0), "task")}`],

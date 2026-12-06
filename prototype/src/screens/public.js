@@ -30,7 +30,7 @@
     render: (s) => `<div class="page home">
         <section class="home-hero">
           <h1 class="display">What do you want to make?</h1>
-          ${ui.composer({ id: "home-prompt", model: "ui.prompt", label: "What do you want to make?", placeholder: "Describe it in a sentence or two", verb: "Start", submit: "home-start", left: s.signedIn ? "" : '<span class="small quiet">10 free messages a month. No card.</span>' })}
+          ${ui.composer({ id: "home-prompt", model: "ui.prompt", label: "What do you want to make?", placeholder: "Describe it in a sentence or two", verb: "Start", submit: "home-start", left: s.signedIn ? "" : '<span class="small quiet">10 free calls a month. No card.</span>' })}
         </section>
         <ul class="home-examples" aria-label="Examples to start from">
           ${EXAMPLES.map((x, i) => `<li><button type="button" class="plain home-example" data-act="home-example" data-n="${i}">${ui.thumb(null, null, x.doc)}<span>${esc(x.prompt)}</span></button></li>`).join("")}

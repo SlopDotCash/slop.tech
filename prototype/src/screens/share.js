@@ -23,15 +23,13 @@
 
   /* The Share dialog. */
   const ACCESS = [
-    ["off", "lock", "Only me", "Not shared", "The link is kept for later."],
-    ["invite", "people", "Only people I invite", "Only invited people", "They sign in with a free account."],
-    ["link", "globe", "Anyone with the link", "Anyone with the link", "No account needed."],
+    ["invite", "people", "Only people I invite", "They sign in with a free account."],
+    ["link", "globe", "Anyone with the link", "No account needed."],
   ];
-  const accessOf = (part) => (part.on ? part.mode : "off");
-  const accessPick = (part, which, mine) => {
-    const now = accessOf(part);
-    if (!mine) { const [, icon, , label] = ACCESS.find(([value]) => value === now); return `<p class="row">${ui.icon(icon)}<span>${label}</span></p>`; }
-    return `<div class="share-access" role="group" aria-label="Who can open ${WHAT[which]}">${ACCESS.map(([value, icon, label, , hint]) => `<button type="button" class="card pick" data-act="share-access" data-value="${value}" aria-pressed="${now === value}" aria-label="${label}" aria-describedby="share-hint-${value}">${ui.icon(icon)}<span class="stack tight"><strong>${label}</strong><span class="tiny quiet" id="share-hint-${value}">${hint}</span></span></button>`).join("")}</div>`;
+  const accessPick = (p, part, which, mine) => {
+    if (!mine) { const w = m.shareWords(p, which); return `<p class="row">${ui.icon(w.icon)}<span>${w.text}</span></p>`; }
+    const sw = ui.toggle({ id: "share-on", label: which === "app" ? "Share the app preview" : "Share the design", note: part.on ? "" : "Only you can open it. Switch it on to choose who else can.", act: "share-on", on: part.on });
+    return `${sw}${part.on ? `<div class="share-access" role="group" aria-label="Who can open ${WHAT[which]}">${ACCESS.map(([value, icon, label, hint]) => `<button type="button" class="card pick" data-act="share-access" data-value="${value}" aria-pressed="${part.mode === value}" aria-label="${label}" aria-describedby="share-hint-${value}">${ui.icon(icon)}<span class="stack tight"><strong>${label}</strong><span class="tiny quiet" id="share-hint-${value}">${hint}</span></span></button>`).join("")}</div>` : ""}`;
   };
   const inviteForm = (v, which, mine) => `<form class="share-invite" data-submit="share-invite" novalidate>
       <label class="sr" for="share-email">Email address</label>
@@ -65,10 +63,11 @@
     const mine = m.access(p) === "owner";
     if (which === "app" && !p.app) return `<div class="empty"><p class="quiet">There is no app yet. Once it is created, its preview is shared here.</p>${ui.btn("Open the App tab", null, { go: "project/app" })}</div>`;
     const down = m.downWords(p, which === "app" ? "preview" : "design");
-    return `${down ? `<p class="well row top" role="status">${ui.dot("fail", "Taken down")}<span class="grow">${esc(down)}</span></p>` : accessPick(part, which, mine)}
-      ${part.on && !down ? ui.copy(which === "app" ? `https://${m.addresses(p).preview}` : m.shareLink(p, which)) : ""}
+    const open = part.on && !down;
+    return `${down ? `<p class="well row top" role="status">${ui.dot("fail", "Taken down")}<span class="grow">${esc(down)}</span></p>` : accessPick(p, part, which, mine)}
+      ${open ? `${ui.copy(which === "app" ? `https://${m.addresses(p).preview}` : m.shareLink(p, which))}
       <div class="stack tight">${inviteForm(v, which, mine)}</div>
-      ${accessList(s, p, which, mine)}
+      ${accessList(s, p, which, mine)}` : ""}
       <div class="row wrap between"><span class="row wrap tight">${ui.btn("Download a copy", "share-download", { kind: "ghost", size: "sm", icon: "download" })}${part.on ? ui.btn("See what they see", "share-peek", { kind: "ghost", size: "sm", icon: "eye" }) : ""}</span>${ui.btn("Done", "close-dialog")}</div>`;
   };
   VC.dialog("share", {
@@ -86,12 +85,17 @@
   });
 
   const named = (p, which, key) => { const row = m.sharedWith(p, which).find((x) => x.key === key); return row ? row.name : key; };
-  const quiet = (p, which) => { if (!p.share[which].on) m.setShare(p.id, which, { mode: "invite" }); };
   VC.on("share-part", (el) => { Object.assign(view(), { part: el.dataset.value, error: "" }); });
   VC.on("share-access", (el) => {
     const p = VC.project();
     const value = el.dataset.value;
-    m.setShare(p.id, view().part, value === "off" ? { on: false } : { on: true, mode: value });
+    m.setShare(p.id, view().part, { on: true, mode: value });
+  });
+  VC.on("share-on", () => {
+    const p = VC.project();
+    const which = view().part;
+    m.setShare(p.id, which, { on: !p.share[which].on });
+    VC.toast(p.share[which].on ? `${cap(WHAT[which])} is shared` : `Only you can open ${WHAT[which]} now`);
   });
   VC.on("share-invite", () => {
     const s = VC.state;
@@ -104,7 +108,6 @@
     if (!ui.isEmail(email)) return fail("Enter an email address, like sam@example.com.");
     if (email === m.person(p.owner).email) return fail(p.owner === s.meId ? "That is your own address." : `${m.person(p.owner).name} owns this project.`);
     if (was && p.share[v.part].on && (was.role === role || role === "view")) return fail(`${named(p, v.part, email)} is already invited.`);
-    quiet(p, v.part);
     m.invite(p.id, v.part, email, role);
     Object.assign(v, { email: "", error: "", role: "view" });
     s.ui.focus = "share-email";
@@ -112,7 +115,6 @@
   });
   VC.on("share-team", (el) => {
     const p = VC.project();
-    quiet(p, view().part);
     m.shareTeam(p.id, view().part, el.dataset.id, "view");
     VC.toast(`Shared with ${m.team(el.dataset.id).name}`);
   });
@@ -146,7 +148,7 @@
   /* The shared view. */
   const who = (s) => (s.signedIn ? s.me.name : s.ui.viewer.name.trim());
   const mineOf = (s, p) => s.signedIn && p.owner === s.meId;
-  const foot = () => `<footer class="shared-foot small quiet"><a href="#home" data-go="home">Made with slop.tech</a><button type="button" class="plain" data-act="open-dialog" data-name="report-shared">Report this page</button></footer>`;
+  const foot = (s, p) => `<footer class="shared-foot small quiet"><a href="#home" data-go="home">Made with slop.tech</a>${m.canEdit(p) ? "" : '<button type="button" class="plain" data-act="open-dialog" data-name="report-shared">Report this page</button>'}</footer>`;
   const bar = (s, p, which, middle = "") => {
     const peek = mineOf(s, p);
     const v = view();
@@ -156,12 +158,12 @@
     const name = who(s);
     const me = name ? `<span class="row tight small shared-me">${ui.avatar(name)}${s.signedIn ? "" : `<span class="clip">${esc(name)}</span>`}</span>` : ui.btn("Sign in", null, { go: "signin", size: "sm", kind: "ghost" });
     return `<header class="topbar shared-bar">${lead}
-      <div class="shared-title"><h1 class="clip">${esc(p.name)}</h1><span class="tiny quiet clip">${peek ? "This is what people you share with see" : `${which === "app" ? "App preview" : "Design"} shared by ${esc(m.person(p.owner).name)}`}</span></div>
+      <div class="shared-title"><h1 class="clip">${esc(p.name)}</h1><span class="tiny quiet clip">${peek ? "This is what people you share with see" : which === "live" ? `Made by ${esc(m.person(p.owner).name)}` : `${which === "app" ? "App preview" : "Design"} shared by ${esc(m.person(p.owner).name)}`}</span></div>
       ${middle}${me}</header>`;
   };
-  const closed = (s, which) => `<main class="shared-closed"><div class="stack">
+  const closed = (s, which) => `${VC.publicNav("shared")}<main class="shared-closed"><div class="stack">
       <span class="quiet">${ui.icon("lock", 28)}</span>
-      <h1>This ${which === "app" ? "app preview" : "design"} is private</h1>
+      <h1>${which === "live" ? "This app is not here" : `This ${which === "app" ? "app preview" : "design"} is private`}</h1>
       <p class="quiet">${s.signedIn ? `It is not shared with ${esc(s.me.email)} right now. If you were invited at another address, sign in with that one.` : "The person who shared it may have switched the link off. If you were invited by email, sign in with that address."}</p>
       <div class="row wrap">${s.signedIn ? `${ui.btn("Sign out", "shared-sign-out")}${ui.btn("Projects", null, { go: "projects", kind: "ghost" })}` : ui.btn("Sign in", null, { go: "signin", kind: "primary" })}</div>
     </div></main>`;
@@ -188,28 +190,28 @@
         <aside class="shared-side" aria-label="Stories and your comments" data-scroll="shared-side">
           ${commentList(s, p)}
           <section class="stack tight"><h2>Stories</h2>${VC.parts.storyList(s, p, { readOnly: true })}</section>
-          ${foot()}
+          ${foot(s, p)}
         </aside>
       </div>
       <nav class="ws-switch" aria-label="Design or stories">${ui.seg("ui.share.side", [["design", "Design", "design"], ["stories", n ? `Stories and ${ui.plural(n, "comment")}` : "Stories", "story"]])}</nav>
     </div>`;
   };
-  const appView = (s, p) => {
+  const appView = (s, p, live) => {
     const v = view();
-    const at = m.rev(p, p.app.preview.rev);
+    const at = m.rev(p, (live ? p.app.published : p.app.preview).rev);
     const doc = at ? at.doc : p.doc;
     const sc = doc.screens.find((x) => x.id === v.appScreen) || doc.screens[0];
-    const open = p.share.app.on && p.share.app.mode === "link";
-    const words = open ? "Anyone with the link can open it" : "Only invited people can open it";
-    const address = `<span class="shared-address small" title="${words}">${ui.icon(open ? "globe" : "lock", 14)}<span class="sr">${words}.</span><span class="clip">${esc(m.addresses(p).preview)}</span></span>`;
-    return `<div class="shared">${bar(s, p, "app", address)}
+    const w = live ? { icon: "globe", text: "Open to anyone" } : m.shareWords(p, "app");
+    const address = `<span class="shared-address small" title="${esc(w.text)}">${ui.icon(w.icon, 14)}<span class="sr">${esc(w.text)}.</span><span class="clip">${esc(live ? m.addresses(p).live : m.addresses(p).preview)}</span></span>`;
+    return `<div class="shared">${bar(s, p, live ? "live" : "app", address)}
       <div class="shared-app" data-scroll="shared-app">${sc ? ui.proto(p, sc.id, doc) : ""}</div>
-      ${foot()}</div>`;
+      ${foot(s, p)}</div>`;
   };
 
+  const published = (p) => !!p && p.deletedDays == null && !!p.app && !!p.app.published && !p.down.app;
   VC.screen("shared", {
-    shell: "bare", segs: ["design", "app"],
-    title: (s, r) => { const p = VC.project(); return p && m.mayView(p, r.seg === "app" ? "app" : "design") ? p.name : "Private"; },
+    shell: "bare", segs: ["design", "app"], ownPrimary: true,
+    title: (s, r) => { const p = VC.project(); return p && (r.params.live ? published(p) : m.mayView(p, r.seg === "app" ? "app" : "design")) ? p.name : "Private"; },
     enter: (s) => {
       Object.assign(view(), { side: "design", appScreen: null });
       Object.assign(s.ui, { mode: "use", sel: null, hl: [] });
@@ -217,7 +219,8 @@
     render: (s, r) => {
       const p = VC.project();
       const which = r.seg === "app" ? "app" : "design";
-      if (!p || !m.mayView(p, which)) return closed(s, which);
+      if (r.seg === "app" && r.params.live) return published(p) ? appView(s, p, true) : closed(s, "live");
+      if (!["design", "app"].includes(r.seg) || !p || !m.mayView(p, which)) return closed(s, which);
       if (which === "design") return designView(s, p);
       if (p.app) return appView(s, p);
       return mineOf(s, p) ? `<main class="shared-closed"><div class="stack"><h1>No app preview yet</h1><p class="quiet">Create the app, and its preview opens here.</p><div class="row">${ui.btn("Open the App tab", null, { go: "project/app", kind: "primary" })}</div></div></main>` : closed(s, which);
@@ -248,7 +251,7 @@
     const v = view();
     const p = VC.project();
     if (!v.report.trim()) { s.ui.focus = "shared-report"; return; }
-    if (p) m.report({ project: p.id, what: VC.route().seg === "app" ? "preview" : "design", by: who(s) || "A visitor", text: v.report.trim() });
+    if (p) m.report({ project: p.id, what: VC.route().params.live ? "app" : VC.route().seg === "app" ? "preview" : "design", by: who(s) || "A visitor", text: v.report.trim() });
     v.report = "";
     VC.closeDialog();
     VC.toast("Thank you. Our staff will look at it.");
@@ -284,6 +287,7 @@
   const asStranger = (s, which) => { m.signOut(); s.ui.viewer.name = ""; VC.go(`shared/${which}`); };
   const invitee = (s, p) => (p ? [...p.share.design.people].reverse().map((x) => s.people.find((y) => y.email === x.email)).find((x) => x && x.id !== s.meId) : null);
   VC.demo("open-link", () => "Open the design link as a stakeholder", (s, screen) => s.signedIn && linked(at(s, screen), "design"), (s) => asStranger(s, "design"));
+  VC.demo("open-published", () => "Open the published app as a visitor", (s, screen) => s.signedIn && published(at(s, screen)), (s) => { m.signOut(); s.ui.viewer.name = ""; VC.go("shared/app?live=1"); });
   VC.demo("open-preview-link", () => "Open the app preview link as a stakeholder", (s, screen) => s.signedIn && linked(at(s, screen), "app"), (s) => asStranger(s, "app"));
   VC.demo("open-invited", (s) => { const x = invitee(s, VC.project()); return x ? `Open it as ${first(x.name)}, who was invited` : ""; }, (s, screen) => screen === "project" && s.signedIn && !!invitee(s, VC.project()) && VC.project().share.design.on, (s) => {
     const p = VC.project();

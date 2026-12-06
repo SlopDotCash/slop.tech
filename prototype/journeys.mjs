@@ -80,6 +80,9 @@ const walker = (page) => {
   const popover = () => page.locator(".popover");
   const side = async (name) => { if (await has(`.ws-switch [data-value="${name}"]`)) await tap(`.ws-switch [data-value="${name}"]`); };
   const tab = async (name) => { await tap(`.pbar-tabs [data-tab="${name}"]`); await route(`project/${name}`); };
+  const wide = async () => (await page.viewportSize()).width > 800;
+  const reload = async () => { await page.reload(); await settle(); };
+  const goto = async (hash) => { await page.evaluate((h) => { location.hash = h; }, hash); await settle(); };
   const account = async (name) => { await tap('[data-act="menu"][data-id="account"]'); await tap(`.menu-pop button:has-text("${name}")`); };
   const demo = async (name) => {
     await page.locator("[data-demo-toggle]").click();
@@ -88,7 +91,7 @@ const walker = (page) => {
     await item.click();
     await settle();
   };
-  return { at, see, gone, toast, press, tap, route, fill, value, text, count, wait, until, settle, dialog, popover, side, tab, account, visible, expect, demo, page, step: () => step };
+  return { at, see, gone, toast, press, tap, route, fill, value, text, count, wait, until, settle, dialog, popover, side, tab, account, visible, expect, demo, page, wide, reload, goto, step: () => step };
 };
 
 const el = (id) => `.canvas .proto [data-el="${id}"]`;
@@ -111,7 +114,7 @@ const JOURNEYS = [
     w.at("signed out on Home");
     await w.account("Sign out");
     await w.route("home");
-    await w.see("What do you want to make?", "10 free messages a month. No card.");
+    await w.see("What do you want to make?", "10 free calls a month. No card.");
     await w.press("Start");
     await w.route("home");
     await w.fill("#home-prompt", "A booking page for my hair salon, Linden Lane");
@@ -124,23 +127,25 @@ const JOURNEYS = [
     await w.tap('[data-act="signin-as"][data-email="ada@example.com"]');
     w.at("the project opens on Design");
     await w.route("project/design");
-    await w.see("Hair Salon");
+    await w.see("Linden Lane");
     await w.expect('.canvas-wait[aria-busy="true"]', "no placeholder shapes while the first screens are made");
     await w.wait(4);
     await w.text(".canvas .proto h1", "Fresh cut, no waiting");
     await w.count(".strip-item", 3);
     await w.see("9 calls left");
+    await w.count('.pbar [data-act="app-create"]', 0);
+    await w.expect('.pbar [data-go="pricing"]', "on Free the project bar does not offer See plans");
     w.at("the prompt is in the chat and is not asked for again");
     await w.side("chat");
     await w.see("A booking page for my hair salon, Linden Lane", "Made the home screen, the booking screen and the done screen, with the stories 'Book an appointment' and 'See what's on offer'.", "1 call");
     await w.value("#chat-input", "");
     w.at("the stories came with the screens, as one version");
     await w.tab("stories");
-    await w.see("Book an appointment", "As a client, I want to book an appointment, so that I don't have to phone.", "See what's on offer");
+    await w.see("Book an appointment", "As a client, I want to book an appointment, so that I don't have to phone.", "Pick a day", "Choose a stylist", "See what's on offer");
     await projectMenu(w, "Version history");
     await w.route("project/history");
     await w.count(".hist-row", 2);
-    await w.see("Made the first screens and stories", "You started the project");
+    await w.see("Made the home screen, the booking screen and the done screen, with the stories 'Book an appointment' and 'See what's on offer'", "You started the project");
   }],
 
   ["Comment on elements and send", "project/design", async (w) => {
@@ -156,26 +161,36 @@ const JOURNEYS = [
     await w.expect(`${el("book")}.x-note`, "the Book button carries no comment marker");
     await w.side("chat");
     await w.count(".chat-chips > li", 1);
-    await w.see("Book a table button", "Make this stand out");
+    await w.see("Book a table", "Make this stand out");
+    await w.gone("Book a table button");
+    w.at("the chip survives a reload");
+    await w.reload();
+    await w.route("project/design");
+    await w.side("chat");
+    await w.count(".chat-chips > li", 1);
     w.at("comment on a second element");
-    await comment(w, "h-title", "Say Dinner on the quay");
+    await comment(w, "h-title", "Say Dinner on the quay instead");
+    await w.expect(`${el("h-title")}.x-note[style*='"2"']`, "the second pin is not numbered 2");
     await w.side("chat");
     await w.count(".chat-chips > li", 2);
+    await w.text(".chat-chips > li:nth-child(2) .chip-n", "2");
     await w.see("212 calls left");
     w.at("one Send carries both");
     await w.press("Send");
     await w.count(".chat-chips > li", 0);
     await w.count(".msg.ask:last-of-type .chip, .msg-chips .chip", 2);
     await w.wait(6);
-    await w.see("Made the Book a table button stand out. Changed the heading \"Dinner by the harbour\" to say \"Dinner on the quay\".", "211 calls left");
-    w.at("both comments are done, in one version");
+    await w.see("Made the Book a table button stand out. Changed the heading \"Dinner by the harbour\" to say \"Dinner on the quay\".", "211 calls left", "Show changes");
+    w.at("both comments are done, in one version, and the changes are lit");
     await w.side("canvas");
     await w.count(".canvas .proto .x-note", 0);
+    await w.count(".canvas .proto .x-flash", 2);
     await w.expect(`${el("book")}.a-loud`, "the Book button does not stand out");
     await w.text(el("h-title"), "Dinner on the quay");
     await projectMenu(w, "Version history");
     await w.count(".hist-row", 7);
-    await w.text(".hist-row >> nth=0", "Changed the Book a table button and 1 more");
+    await w.text(".hist-row >> nth=0", "Made the Book a table button stand out and 1 more change");
+    await w.expect('.pbar-tabs [data-tab="design"][aria-current="page"]', "Design is not marked while history is open");
   }],
 
   ["Direct edit and delete, and the story follows", "project/design", async (w) => {
@@ -191,14 +206,14 @@ const JOURNEYS = [
     await w.see("212 calls left");
     w.at("delete the Sign up button");
     await w.tap(el("signup"));
-    await w.see("Become a regular", "Step 1: Create an account", "Also removes the step 'Create an account'");
+    await w.see("Become a regular", "Step 1: Create an account", "Also removes the step 'Create an account'", "Nothing leads to the Sign up screen now");
     await w.tap('.popover [data-act="design-delete"]');
-    await w.toast("Removed the Sign up button and the step 'Create an account'");
+    await w.toast("Removed the Sign up button and the step 'Create an account'. Nothing leads to the Sign up screen now");
     await w.toast("Undo");
     await w.count(el("signup"), 0);
     w.at("Stories shows the step gone");
     await w.tab("stories");
-    await w.see("Become a regular", "Give my email");
+    await w.see("Become a regular", "Give my email", "Nothing in the design leads to this story yet");
     await w.gone("Create an account");
     w.at("Undo brings back the button and the step");
     await w.tap("#toasts .toast-act");
@@ -206,6 +221,21 @@ const JOURNEYS = [
     await w.tab("design");
     await w.count(el("signup"), 1);
     await w.see("212 calls left");
+    w.at("the top bar holds the Sign up button's step");
+    await w.tap(el("h-bar"), [0.45, 0.5]);
+    await w.see("Holds step 1: Create an account");
+    await w.gone("Not part of a story yet");
+    await w.page.keyboard.press("Escape");
+    w.at("a comment on a removed part leaves the composer on Send");
+    await comment(w, "signup", "Make this green");
+    await w.tap(el("signup"));
+    await w.tap('.popover [data-act="design-delete"]');
+    await w.side("chat");
+    await w.see("This part was removed", "Make this green");
+    await w.press("Send");
+    await w.wait(4);
+    await w.count(".chat-chips > li", 0);
+    await w.see("Sign up was removed, so its comment changed nothing.", "No call used", "212 calls left");
   }],
 
   ["Edit a story and the design follows", "project/stories", async (w) => {
@@ -225,6 +255,11 @@ const JOURNEYS = [
     await w.route("project/design");
     await w.expect('.strip-item[data-id="booking"][aria-current="true"]', "the Booking screen is not showing");
     await w.expect('.canvas .proto [data-label="Time"].x-sel', "the time picker is not selected on the booking screen");
+    await w.text(".canvas-step", "Book a table · step 3 of 7: Pick a time");
+    await w.press("Next step");
+    await w.text(".canvas-step", "step 4 of 7: Say how many people");
+    await w.expect(`${el("b-people")}.x-sel`, "Next step did not light How many people");
+    await w.press("Previous step");
     await w.tap('.canvas .proto [data-label="Time"]');
     await w.see("Book a table", "Step 3: Pick a time");
     await w.page.keyboard.press("Escape");
@@ -241,6 +276,7 @@ const JOURNEYS = [
     await w.wait(4);
     await w.gone("Design not updated yet", "Not in the design yet");
     await w.see("Read about the chef", "210 calls left");
+    if (await w.wide()) await w.text(".st-peek p", "About the chef");
   }],
 
   ["Undo, redo and version history", "project/design", async (w) => {
@@ -251,85 +287,94 @@ const JOURNEYS = [
     await w.count(el("signup"), 0);
     w.at("Undo takes back both");
     await w.press("Undo");
-    await w.toast("Undid: You deleted the Sign up button");
+    await w.toast("Brought back the Sign up button");
     await w.count(el("signup"), 1);
     await w.tab("stories");
     await w.see("Create an account");
     w.at("Redo returns both");
     await w.press("Redo");
-    await w.toast("Redid: You deleted the Sign up button");
+    await w.toast("Removed the Sign up button again");
     await w.gone("Create an account");
     await w.tab("design");
     await w.count(el("signup"), 0);
     w.at("Version history in plain words");
     await projectMenu(w, "Version history");
     await w.route("project/history");
-    await w.see("Version history", "You deleted the Sign up button", "Changed the booking screen", "Added the Menu screen", "Made the first screens and stories");
+    await w.expect('.pbar-tabs [data-tab="design"][aria-current="page"]', "the tab history was opened from is not marked");
+    await w.see("Version history", "You deleted the Sign up button", "Added a choice of how many people to the booking screen", "Added the Menu screen, two ways to it from the home screen", "Made the home screen, the booking screen");
     await w.count(".hist-row", 7);
     w.at("restore an earlier version");
-    await w.tap('.hist-row:has-text("Changed the booking screen")');
+    await w.tap('.hist-row:has-text("Added a choice of how many people")');
     await w.press("Restore this version");
-    await w.toast('Restored "Changed the booking screen"');
+    await w.toast('Restored "Added a choice of how many people');
     await w.count(".hist-row", 8);
-    await w.text(".hist-row >> nth=0", 'You restored "Changed the booking screen"');
+    await w.text(".hist-row >> nth=0", 'You restored "Added a choice of how many people');
     await w.press("Done");
     await w.route("project/design");
     await w.text(el("book"), "Reserve");
     await w.count(el("signup"), 1);
     w.at("Undo takes the restore back");
     await w.press("Undo");
-    await w.toast('Undid: You restored "Changed the booking screen"');
+    await w.toast('Took back the restore of "Added a choice of how many people');
     await w.text(el("book"), "Book a table");
     await w.count(el("signup"), 0);
     await w.see("212 calls left");
   }],
 
   ["Keep my projects in order", "projects", async (w) => {
-    const id = "pr-corner-bakery";
-    w.at("New project");
+    const id = "pr-book-club";
+    w.at("New project asks only what to make, and names it from that");
     await w.press("New project");
-    await w.fill("#new-name", "Corner Bakery");
+    await w.count("#new-name", 0);
+    await w.fill("#new-prompt", "A page where my book club picks the next book");
     await w.press("Create project");
     await w.route("project/design");
-    await w.see("Corner Bakery");
+    await w.see("Book Club");
+    await w.wait(4);
+    await w.side("canvas");
+    await w.text(".canvas .proto h1", "Our book club picks the next book");
     await w.tap('[aria-label="Back to Projects"]');
     await w.route("projects");
-    await w.text(".pcard >> nth=0", "Corner Bakery");
+    await w.text(".pcard >> nth=0", "Book Club");
     w.at("Rename");
     await cardMenu(w, id, "Rename");
-    await w.fill("#rename-name", "Corner Bakery Orders");
+    await w.fill("#rename-name", "Book Club Picks");
     await w.press("Rename", w.dialog());
-    await w.toast("Renamed to Corner Bakery Orders");
-    await w.see("Corner Bakery Orders");
+    await w.toast("Renamed to Book Club Picks");
+    await w.see("Book Club Picks");
     w.at("Duplicate");
     await cardMenu(w, id, "Duplicate");
-    await w.toast("Copy of Corner Bakery Orders is in My projects");
-    await w.text(".pcard >> nth=0", "Copy of Corner Bakery Orders");
+    await w.toast("Copy of Book Club Picks is in My projects");
+    await w.text(".pcard >> nth=0", "Copy of Book Club Picks");
     w.at("Delete");
     await cardMenu(w, id, "Delete");
-    await w.see("Delete Corner Bakery Orders?", "You can bring it back from Deleted for 30 days.");
+    await w.see("Delete Book Club Picks?", "You can bring it back from Deleted for 30 days.");
     await w.press("Delete", w.dialog());
-    await w.toast("Deleted Corner Bakery Orders");
+    await w.toast("Deleted Book Club Picks");
     await w.count(`[data-act="open-project"][data-id="${id}"]`, 0);
     w.at("Restore from Deleted");
     await w.tap('.ptabs a[href="#projects/deleted"]');
     await w.route("projects/deleted");
-    await w.see("Corner Bakery Orders", "Gone for good in 30 days");
+    await w.see("Book Club Picks", "Gone for good in 30 days");
     await w.tap(`[data-act="project-restore"][data-id="${id}"]`);
-    await w.toast("Restored Corner Bakery Orders");
+    await w.toast("Restored Book Club Picks");
     await w.count(`[data-act="project-restore"][data-id="${id}"]`, 0);
     await w.tap("#toasts .toast-act");
     await w.route("project/design");
-    await w.see("Corner Bakery Orders");
+    await w.see("Book Club Picks");
     await projectMenu(w, "Version history");
     await w.see("You started the project");
+    w.at("an address that is not there goes to Projects and says so");
+    await w.goto("#project/nothing");
+    await w.route("projects");
+    await w.toast("There is no page at project/nothing");
   }],
 
   ["Share the design with a stakeholder who comments", "project/design", async (w) => {
     w.at("Share: anyone with the link");
     await w.press("Share");
     await w.route("project/design?dialog=share");
-    await w.see("Share Harbour Table", "Only people I invite", "Anyone with the link", "Viewing and commenting are free.");
+    await w.see("Share Harbour Table", "Share the design", "Only people I invite", "Anyone with the link", "Viewing and commenting are free.");
     await w.tap('.share-access [data-value="link"]');
     await w.expect('.share-access [data-value="link"][aria-pressed="true"]', "Anyone with the link is not chosen");
     await w.see("https://slop.tech/s/d-pr-harbour");
@@ -353,13 +398,13 @@ const JOURNEYS = [
     await w.press("Add comment", w.popover());
     await w.toast("Comment sent to Mara");
     await w.side("stories");
-    await w.see("Your comments", "Confirm booking button", "Make this say Reserve", "Sent to Mara");
+    await w.see("Your comments", "Confirm booking", "Make this say Reserve", "Sent to Mara", "Report this page");
     w.at("the owner finds it as a chip and sends");
     await w.demo("back-as-owner");
     await w.route("project/design");
     await w.side("chat");
     await w.count(".chat-chips > li", 1);
-    await w.see("Tom on Confirm booking button", "Make this say Reserve");
+    await w.see("Tom on Confirm booking", "Make this say Reserve");
     await w.press("Send");
     await w.wait(5);
     await w.count(".chat-chips > li", 0);
@@ -394,10 +439,15 @@ const JOURNEYS = [
     await w.see("You have used your 10 free calls this month", "Everything you made stays open and shareable, and editing text is still free.", "See plans");
     await w.count(".out-of-calls", 1);
     await w.expect('.chat-compose button[type="submit"][disabled]', "Send is still on with no calls left");
+    await w.gone("messages left at this size");
     await w.tab("stories");
     await w.see("Book a class");
+    await w.press("Edit Book a class");
+    await w.expect('.st-editor [data-update][disabled]', "Save and update design is not switched off with no calls");
+    await w.see("Needs 1 call. You have 0.");
+    await w.press("Cancel");
     await w.press("Share");
-    await w.see("Download a copy", "Only people I invite");
+    await w.see("Download a copy", "Share the design");
     await w.press("Done");
     w.at("choose the $20 plan and pay");
     await w.side("chat");
@@ -408,12 +458,10 @@ const JOURNEYS = [
     await w.route("checkout?for=plan&plan=p20");
     await w.see("$20", "a month", "300 calls each month, all four sizes, app builds, publishing and your own domain.", "This page stands in for Stripe's.");
     await w.press("Pay $20");
-    w.at("back with 300 calls and all four sizes");
-    await w.route("billing");
+    w.at("back in the project with 300 calls and all four sizes");
+    await w.route("project/stories");
     await w.toast("You're on the $20 plan, with 300 calls");
-    await w.see("$20 a month", "calls left of 300", "300 calls left");
-    await w.tap(".topbar .brand");
-    await w.tap(card("Yoga Studio"));
+    await w.see("Yoga Studio", "300 calls left");
     await w.side("chat");
     await w.gone("You have used your 10 free calls this month");
     await w.tap('[data-act="menu"][data-id="size-chat"]');
@@ -426,19 +474,31 @@ const JOURNEYS = [
   ["Create the app and watch it build", "project/app", async (w) => {
     w.at("what Create app does");
     await w.side("canvas");
-    await w.see("Make it a real app", "Helpers build a working app from your design and stories, then check that every story works.", "You have 212 calls.", "harbour-table--preview.slop.tech");
+    await w.see("Make it a real app", "Your design becomes a working app at its own address", "harbour-table--preview.slop.tech");
+    await w.gone("You have 212 calls.");
+    await w.count('.pbar [data-act="app-create"]', 0);
     await w.press("Create app · 25 calls");
-    w.at("confirm the name");
-    await w.see("Its address: harbour-table.slop.tech");
+    w.at("confirm the address");
+    await w.value("#app-name", "harbour-table");
+    await w.see("Address", ".slop.tech");
     await w.fill("#app-name", "booking");
     await w.see('"booking" is already taken.', "Use booking-app");
+    for (const fake of ["paypa1-login", "g00gle", "apple-store"]) {
+      await w.fill("#app-name", fake);
+      await w.see("so it can't be used.");
+      await w.expect('.dialog button[type="submit"][disabled]', `${fake} was not refused`);
+    }
     await w.fill("#app-name", "harbour-table");
     await w.press("Create app · 25 calls", w.dialog());
     w.at("the build in plain words");
     await w.route("project/app");
-    await w.see("Creating your app", "Planning", "Building", "Checking", "Preview ready", "Helpers working", "Time so far", "Time left", "212 calls left");
+    await w.see("Creating your app", "Planning", "Building", "Checking", "Preview ready", "Helpers working", "Time so far", "Time left", "187 calls left");
+    await w.side("chat");
+    await w.see("About 187 messages left at this size");
+    await w.side("canvas");
     await w.wait(1);
-    await w.see("Reading your stories", "Writing the rules for 'Book a table'");
+    await w.see("Reading your stories", "Planning 'Book a table'");
+    await w.gone("rules");
     await w.text('[data-tick="build-helpers"]', "4");
     await w.text('[data-tick="build-secs"]', "20s");
     await w.text('[data-tick="build-eta"]', /^about \d+ minutes?$/);
@@ -450,13 +510,14 @@ const JOURNEYS = [
     w.at("leave; it keeps building");
     await w.tap('[aria-label="Back to Projects"]');
     await w.route("projects");
-    await w.text(card("Harbour Table"), "Building");
+    await w.text(card("Harbour Table"), /Building · about \d+ minutes? left/);
     await w.until("Preview ready", card("Harbour Table"));
     w.at("the email leads back to the preview");
     await w.demo("email");
     await w.route("project/app");
     await w.see("harbour-table--preview.slop.tech", "Version 1 · built", "Not published yet", "187 calls left");
     await w.gone("Creating your app");
+    await w.tab("design");
     await w.expect('.pbar [data-act="app-publish"]', "the primary button is not Publish");
   }],
 
@@ -464,7 +525,7 @@ const JOURNEYS = [
     w.at("open the preview at its address");
     await openProject(w, "Linden Hair");
     await w.tab("app");
-    await w.see("linden-hair--preview.slop.tech", "Only people you invite", "Not published yet");
+    await w.see("linden-hair--preview.slop.tech", "Only you", "Not published yet");
     await w.press("Open the preview");
     await w.see("linden-hair--preview.slop.tech", "Fresh cut, no waiting");
     await w.tap(".ap-win .proto [data-to]");
@@ -474,11 +535,14 @@ const JOURNEYS = [
     await w.press("Share the preview");
     await w.route("project/app?dialog=share");
     await w.expect('[data-act="share-part"][data-value="app"][aria-pressed="true"]', "Share did not open on App preview");
-    await w.expect('.share-access [data-value="off"][aria-pressed="true"]', "the preview is not private to start with");
+    await w.expect("#share-on:not(:checked)", "the preview is not private to start with");
+    await w.count("#share-email", 0);
+    await w.tap("#share-on");
+    await w.toast("The app preview is shared");
+    await w.expect('.share-access [data-value="invite"][aria-pressed="true"]', "sharing did not start with invited people only");
     await w.fill("#share-email", "tom@harbourtable.example");
     await w.press("Invite");
     await w.toast("Invited Tom Okafor");
-    await w.expect('.share-access [data-value="invite"][aria-pressed="true"]', "inviting did not open the preview to invited people only");
     await w.see("Tom Okafor", "tom@harbourtable.example", "https://linden-hair--preview.slop.tech");
     await w.press("Done");
     w.at("the stakeholder opens it");
@@ -519,9 +583,15 @@ const JOURNEYS = [
     await w.see("Going back changes the app, not what its users have saved.");
     await w.press("Go back to the previous version");
     await w.toast("The previous version is live again");
+    await w.toast("Put version 2 back");
     await w.see("Version 1 · published", "The preview is newer.");
     await w.press("Open the published app");
     await w.see("linden-hair.slop.tech", "Fresh cut, no waiting");
+    await w.press("Close");
+    w.at("a visitor sees the published app, with a way to report it");
+    await w.demo("open-published");
+    await w.route("shared/app?live=1");
+    await w.see("Linden Hair", "linden-hair.slop.tech", "Fresh cut, no waiting", "Report this page");
   }],
 
   ["Update the app after a design change", "project/design", async (w) => {
@@ -531,6 +601,10 @@ const JOURNEYS = [
     await say(w, "Show what people say about us");
     await w.wait(4);
     await w.see("Added what people say to the home screen and the story 'Trust the place'.", "211 calls left");
+    await w.side("canvas");
+    await w.expect('.strip-item:first-child[aria-current="true"]', "the canvas did not show the changed screen");
+    await w.count(".canvas .proto .x-flash", 1);
+    await w.see("Done in a minute, and they remembered us next time.");
     w.at("Update app, with a dot");
     await w.expect('.pbar [data-act="app-update"] .dot', "the primary button is not Update app with a dot");
     await w.tab("app");
@@ -540,18 +614,21 @@ const JOURNEYS = [
     w.at("the build names only what changed");
     await w.see("Updating your app");
     await w.wait(1);
-    await w.see("Reading your stories", "Writing the rules for 'Trust the place'");
+    await w.see("Reading your stories", "Planning 'Trust the place'");
     await w.until("Building the home screen");
     await w.gone("Building the order screen", "Building the done screen", "Setting up sign-in for your app's users");
     await w.until("Checking that every step of 'Trust the place' works");
     await w.until("The preview is newer.");
     w.at("the preview is new and Publish shows a dot");
     await w.see("Version 4 · built", "Version 3 · published", "206 calls left");
+    await w.tab("design");
     await w.expect('.pbar [data-act="app-publish"] .dot', "the primary button is not Publish with a dot");
     await w.tap('.pbar [data-act="app-publish"]');
     await w.toast("Published at pocketplants.example");
+    await w.tab("app");
     await w.see("Version 4 · published");
     await w.gone("The preview is newer.");
+    await w.tab("design");
     await w.expect('.pbar [data-act="app-open"]', "the primary button did not return to Open app");
   }],
 
@@ -592,7 +669,7 @@ const JOURNEYS = [
     await w.see("That doesn't look like a domain.");
     await w.fill("#app-domain-own", "www.lindenhair.example");
     await w.press("Connect");
-    await w.see("Setting up", "Add this one record where you bought www.lindenhair.example.", "CNAME", "www", "linden-hair.slop.tech", "Copy value");
+    await w.see("Setting up", "Add this one record where you bought www.lindenhair.example.", "CNAME", "www", "linden-hair.slop.tech", "Copy value", "Copy the steps to send someone", "Where do I add it?");
     await w.wait(9);
     await w.see("Active", "Your app answers here");
   }],
@@ -613,9 +690,14 @@ const JOURNEYS = [
     await w.press("Add to Regulars");
     await w.toast("Invited new@friend.example to Regulars");
     await w.text('section[aria-label="Regulars"]', /3 people/);
+    w.at("the account menu says what the team switch does");
+    await w.tap('[data-act="menu"][data-id="account"]');
+    await w.see("Mara Lind", "Show the projects of", "Just me", "Regulars");
+    await w.page.keyboard.press("Escape");
     w.at("share a project with the team");
     await openProject(w, "Linden Hair");
     await w.press("Share");
+    await w.tap("#share-on");
     await w.press("Add Regulars");
     await w.toast("Shared with Regulars");
     await w.expect('select[aria-label="What Regulars can do"]', "the team has no role in the Share dialog");

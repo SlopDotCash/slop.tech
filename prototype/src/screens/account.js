@@ -1,14 +1,14 @@
 /*
   The account menu's pages and the pieces other screens borrow. PRD: Plans and payments, Plans, Sharing and teams 14 to 18, Identity, Advanced mode.
     #billing    the plan, the calls left and when they return, a change that is waiting (cancelled, or moving to a smaller plan) with Keep my plan,
-                the four plans, receipts, Download a copy, and Cancel plan: one press here and one in the dialog.
+                Change plan (to #pricing), receipts, Download a copy, and Cancel plan: one press here and one in the dialog.
     #people     the person's teams and their members: make, rename, delete, add by email, remove, make owner, leave.
     #settings   theme, Advanced mode, the passkey, signed-in devices, who has opened the person's records, Download a copy, Sign out, Delete account.
     #help       short answers in plain words, and a message to a person.
-    #checkout   bare: the stand-in for Stripe's payment page. ?for=plan&plan=<id> ends in VC.model.choosePlan and returns to #billing;
+    #checkout   bare: the stand-in for Stripe's payment page. ?for=plan&plan=<id> ends in VC.model.choosePlan and returns to the project the person came from (state.ui.back), else #billing;
                 ?for=domain&name=<name> ends in VC.model.buyDomain for the open project and returns to #project/app/domain.
     #portal     bare: the stand-in for Stripe's billing page: the card, receipts to download, and a move between paid plans (#portal?plan=<id>).
-    part "planCards" (state, { current })   the four plans. It marks the signed-in person's plan; passing current also fills the button of the next plan up.
+    part "planCards" (state, { current })   the four plans. It marks the signed-in person's plan; every other plan has the same plain button, Free's opening Cancel plan.
                 Signed out, a card's button goes to #signin and a paid choice is kept (state.ui.wantPlan) for the payment page after sign-in.
     part "sizePicker" (state, { id })       Tiny, Small, Medium, Large as a small menu: the size and its hint first, then about how many messages are left
                 at it and the model's name. Sets state.ui.size. On Free the other sizes read "On paid plans". Two pickers on one page get menus of their own.
@@ -70,13 +70,12 @@
     const at = s.signedIn ? model.planOf() : null;
     const current = opts.current || (at && at.id);
     const next = s.signedIn ? s.me.plan.next : null;
-    const promote = opts.current && !next ? PLANS.find((x) => x.price > planBy(current).price) : null;
     const foot = (p) => {
       if (!s.signedIn) return ui.btn(p.price ? `Choose ${price(p)}` : "Start free", "plan-want", { data: { plan: p.id } });
       if (p.id === current) return mark("check", next ? `Yours until ${model.renewsOn()}` : "Your plan");
       if (p.id === next) return `<span class="small quiet">Starts ${model.renewsOn()}</span>`;
-      if (!p.price) return "";
-      return ui.btn(`${at.price ? "Move to" : "Choose"} ${price(p)}`, null, { go: model.planRoute(p.id), kind: promote && promote.id === p.id ? "primary" : "" });
+      if (!p.price) return ui.btn("Move to Free", "open-dialog", { data: { name: "cancel-plan" } });
+      return ui.btn(`${at.price ? "Move to" : "Choose"} ${price(p)}`, null, { go: model.planRoute(p.id) });
     };
     return `<div class="plans"><ul class="plans-grid">${PLANS.map((p) => `<li class="card plan${p.id === current ? " is-current" : ""}"${p.id === current ? ' aria-current="true"' : ""}>
         <h2 class="plan-price"><span class="big">${price(p)}</span>${p.price ? '<span class="small quiet">a month</span>' : ""}</h2>
@@ -140,7 +139,7 @@
           ${next && !next.price ? "" : `<p class="small quiet">Back to ${count(plan.calls)} on ${on}.</p>`}
           ${notices}
         </section>
-        ${VC.parts.planCards(s, { current: plan.id })}
+        <div class="row wrap">${ui.btn("Change plan", null, { go: "pricing", icon: "card" })}</div>
         ${sub.receipts.length ? `<section class="stack" aria-label="Receipts"><div class="row between"><h2>Receipts</h2>${plan.price ? ui.btn("Card and receipts", null, { go: "portal", size: "sm", icon: "card" }) : ""}</div>
           <ul class="card flush list">${sub.receipts.map((r) => `<li><span class="grow clip">${esc(r.what)}</span><span class="small quiet nowrap">${esc(r.when)}</span><span class="num receipt-sum">${ui.usd(r.cents)}</span></li>`).join("")}</ul></section>` : ""}
         <div class="row wrap">${ui.btn("Download a copy", "copy-download", { icon: "download" })}${plan.price && sub.next !== "free" ? ui.btn("Cancel plan", "open-dialog", { kind: "ghost", data: { name: "cancel-plan" } }) : ""}</div>
@@ -163,7 +162,7 @@
   VC.on("plan-cancel", () => {
     model.cancelPlan();
     VC.closeDialog();
-    VC.toast(`Cancelled. Your plan ends on ${model.renewsOn()}`, { act: "plan-keep" });
+    VC.toast(`Cancelled. Your plan ends on ${model.renewsOn()}`, { act: "plan-keep", label: "Keep my plan" });
   });
   VC.on("plan-keep", () => {
     model.keepPlan();
@@ -448,7 +447,7 @@
       return p && hit ? { kind: "domain", back: "project/app/domain", name: hit.name, cents: hit.cents, per: "a year", what: `A domain for ${p.name}. It is yours, and you can move it to another company at any time.`, after: `Renews at cost price on this day each year. We remind you 30 days and 7 days before, and you can switch renewal off.`, data: { for: "domain", name: hit.name } } : null;
     }
     const plan = planBy(r.params.plan);
-    return plan && plan.price ? { kind: "plan", back: "billing", plan, name: plan.name, cents: plan.price * 100, per: "a month", what: `${count(plan.calls)} calls each month, all four sizes, app builds, publishing and your own domain.`, after: `Next payment on ${inAMonth()}, then each month until you cancel. Cancelling takes two clicks in Plan and billing.`, data: { for: "plan", plan: plan.id } } : null;
+    return plan && plan.price ? { kind: "plan", back: s.ui.back || "billing", plan, name: plan.name, cents: plan.price * 100, per: "a month", what: `${count(plan.calls)} calls each month, all four sizes, app builds, publishing and your own domain.`, after: `Next payment on ${inAMonth()}, then each month until you cancel. Cancelling takes two clicks in Plan and billing.`, data: { for: "plan", plan: plan.id } } : null;
   };
   VC.screen("checkout", {
     shell: "bare", title: "Payment",
@@ -457,7 +456,7 @@
       const a = view();
       const o = order(s, r);
       if (!s.signedIn) return payPage("home", "Back to slop.tech", nothing("Sign in first", "Sign in, then choose your plan.", ui.btn("Sign in", null, { go: "signin", kind: "primary" })));
-      if (!o) return payPage(r.params.for === "domain" ? "project/app/domain" : "billing", "Back", nothing("Nothing to pay for", r.params.for === "domain" ? "That domain is not free to buy. Search for another." : "Choose a plan first.", ui.btn(r.params.for === "domain" ? "Back to Domain" : "See plans", null, { go: r.params.for === "domain" ? "project/app/domain" : "billing", kind: "primary" })));
+      if (!o) return payPage(r.params.for === "domain" ? "project/app/domain" : "billing", "Back", nothing("Nothing to pay for", r.params.for === "domain" ? "That domain can't be bought. Search for another." : "Choose a plan first.", ui.btn(r.params.for === "domain" ? "Back to Domain" : "See plans", null, { go: r.params.for === "domain" ? "project/app/domain" : "billing", kind: "primary" })));
       if (o.kind === "plan" && model.paid()) return payPage("billing", "Back", nothing("You already have a plan", `You're on ${called(model.planOf())}. A move to another plan happens on the billing page.`, ui.btn("Open the billing page", null, { go: `portal?plan=${o.plan.id}`, kind: "primary" })));
       return payPage(o.back, "Back", `<div class="card stack loose">
           <div class="stack tight"><span class="row tight small quiet">${ui.icon("cloud", 16)}<span>Pay slop.tech</span></span>
@@ -524,7 +523,7 @@
     const up = to.price > model.planOf().price;
     model.choosePlan(to.id);
     if (up) VC.toast(`You're on ${called(to)}, with ${count(to.calls)} calls`);
-    else VC.toast(`You move to ${called(to)} on ${model.renewsOn()}`, { act: "plan-keep" });
+    else VC.toast(`You move to ${called(to)} on ${model.renewsOn()}`, { act: "plan-keep", label: "Keep my plan" });
     VC.go("billing");
   });
   VC.on("portal-card", () => {

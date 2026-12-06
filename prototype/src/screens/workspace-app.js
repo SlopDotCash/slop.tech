@@ -63,10 +63,10 @@
     const building = st.key === "building";
     const ahead = p.cursor !== a.builtRev;
     const behind = !a.published || a.published.n < a.preview.n;
-    const anyone = p.share.app.on && p.share.app.mode === "link";
+    const who = m.shareWords(p, "app");
     const preview = node("Preview", shot(p, "preview", a.preview, "Open the preview"),
       `${address("preview", adr.preview)}<span class="small quiet">${stamp(a.preview, "built")}</span>
-        <span class="row tight small quiet">${ui.icon(anyone && !p.down.preview ? "globe" : "lock", 14)}<span>${p.down.preview ? "Taken down. Only you can open it" : anyone ? "Anyone with the link" : "Only people you invite"}</span></span>
+        <span class="row tight small quiet">${ui.icon(p.down.preview ? "lock" : who.icon, 14)}<span>${p.down.preview ? "Taken down. Only you can open it" : who.text}</span></span>
         ${building ? `<span class="small">A newer one is being built.</span>` : ahead ? `<span class="small">The design has changed since.</span>` : ""}`,
       `${ahead && !building ? ui.btn(cost("update"), "app-update", { size: "sm", kind: st.key === "update" ? "primary" : "", data: { now: 1 }, disabled: !canPay("update"), dot: st.key === "update" ? st.dot : "" }) : ""}
         ${ui.btn("Open", "app-open", { size: "sm", data: { which: "preview" }, label: "Open the preview" })}${ui.btn("Share", null, { size: "sm", go: "project/app?dialog=share", label: "Share the preview" })}`,
@@ -89,17 +89,16 @@
     const ok = canPay("create");
     const action = st.locked
       ? `<div class="stack"><p>App builds come with the paid plans. Your design and stories stay yours to keep working on.</p><div class="row">${ui.btn("See plans", null, { go: "pricing", kind: "primary", size: "lg" })}</div></div>`
-      : `<div class="stack"><div class="row wrap loose">${ui.btn(cost("create"), "app-create", { kind: "primary", size: "lg", disabled: !ok })}${ok ? `<span class="small quiet">You have ${ui.calls(m.callsLeft())}.</span>` : ""}</div>${ok ? "" : shortNote("create")}</div>`;
+      : `<div class="stack"><div class="row">${ui.btn(cost("create"), "app-create", { kind: "primary", size: "lg", disabled: !ok })}</div>${ok ? "" : shortNote("create")}</div>`;
     return `<div class="stack ap-lede"><h2>Make it a real app</h2>
-        <p class="quiet">Helpers build a working app from your design and stories, then check that every story works. It tends to take 5 to 15 minutes. Keep designing or close the tab: an email tells you when the preview is ready.</p></div>
-      ${track(s, p, st)}${action}
-      <p class="small quiet">Sign-in for your app's users and a place to keep what they save come with it. Nothing to set up.</p>`;
+        <p class="quiet">Your design becomes a working app at its own address, in about 5 to 15 minutes. We email you when it is ready.</p></div>
+      ${track(s, p, st)}${action}`;
   };
 
   /* A build: the four stages, what the helpers are doing under the current one, and never a log. */
   const stages = (p, v) => `<ol class="ap-stages">${v.stages.map((x, i) => {
     const steps = p.build.steps.filter((sp) => sp.stage === i);
-    const done = x.state === "done" ? 1 : steps.length ? steps.filter((sp) => sp.state === "done").length / steps.length : 0;
+    const done = x.state === "done" ? 1 : steps.length ? steps.reduce((n, sp) => n + (sp.state === "done" ? 1 : sp.state === "waiting" ? 0 : 0.4), 0) / steps.length : 0;
     return `<li data-state="${x.state}"${x.state === "working" || x.state === "failed" ? ' aria-current="step"' : ""}>${ui.meter(done, 1, x.state === "failed" ? "fail" : x.state === "working" ? "brand" : "", x.name, x.state === "done" ? "Done" : x.state === "failed" ? "Stopped here" : x.state === "working" ? "Working" : "Waiting")}<span>${x.name}</span></li>`;
   }).join("")}</ol>`;
   const progress = (s, p, v) => `<section class="card stack loose ap-build" aria-label="${v.kind === "create" ? "Creating your app" : "Updating your app"}">
@@ -124,11 +123,10 @@
     const mine = owns(p);
     const row = (key, value, action = "") => `<li class="ap-row"><span class="ap-key small quiet">${key}</span><span class="grow stack tight">${value}</span>${action}</li>`;
     return `<ul class="card flush list">
-      ${row("Name", `<strong>${esc(a.name)}</strong><span class="small quiet ap-wrap">${esc(adr.published)}</span>`, mine ? ui.btn("Change", "app-rename-open", { size: "sm", label: "Change the app's name" }) : "")}
+      ${row("Address", `<strong class="ap-wrap">${esc(adr.published)}</strong>`, mine ? ui.btn("Change", "app-rename-open", { size: "sm", label: "Change the app's address" }) : "")}
       ${row("Domain", d ? `<span class="row tight">${ui.dot(TONE[d.state], m.DOMAIN_WORDS[d.state])}<strong class="ap-wrap">${esc(d.name)}</strong></span><span class="small quiet">${m.DOMAIN_WORDS[d.state]}</span>` : `<span class="quiet">An address of your own, like yourname.com</span>`,
         mine ? ui.btn(d ? "Manage" : "Add a domain", null, { size: "sm", go: "project/app/domain", label: d ? "Manage the domain" : "" }) : "")}
       ${a.previous && a.published && a.previous.n < a.published.n ? row("Previous", `<span>${stamp(a.previous, "published")}</span><span class="small quiet">Going back changes the app, not what its users have saved.</span>`, ui.btn("Go back to the previous version", "app-goback", { size: "sm" })) : ""}
-      ${row("Included", `<span class="quiet">Sign-in for your app's users, and a place to keep what they save. Nothing to set up.</span>`)}
     </ul>`;
   };
 
@@ -165,7 +163,10 @@
 
   /* Domain: buy one here, or connect one the person owns; then its state in four plain words. */
   const transferCode = (d) => `SLOP-${m.slug(d.name).replace(/-/g, "").toUpperCase().slice(0, 8)}-7K2M`;
-  const record = (d) => `<div class="ap-record"><dl><div><dt class="small quiet">Type</dt><dd>${esc(d.record.type)}</dd></div><div><dt class="small quiet">Name</dt><dd>${esc(d.record.name)}</dd></div><div><dt class="small quiet">Value</dt><dd class="ap-wrap">${esc(d.record.value)}</dd></div></dl><button type="button" class="btn sm" data-act="copy" data-text="${esc(d.record.value)}">${ui.icon("copy", 14)}<span>Copy value</span></button></div>`;
+  const COMPANIES = [["GoDaddy", "My Products, then DNS beside the domain, then Add New Record"], ["Namecheap", "Domain List, then Manage, then Advanced DNS, then Add New Record"], ["Squarespace Domains", "the domain, then DNS, then Add record"], ["Cloudflare", "the domain, then DNS, then Records, then Add record"]];
+  const steps = (d) => `To connect ${d.name} to my app, please add this record where the domain is managed:\nType: ${d.record.type}\nName (or Host): ${d.record.name}\nValue (or Points to): ${d.record.value}`;
+  const record = (d) => `<div class="ap-record"><dl><div><dt class="small quiet">Type</dt><dd>${esc(d.record.type)}</dd></div><div><dt class="small quiet">Name, or Host</dt><dd>${esc(d.record.name)}</dd></div><div><dt class="small quiet">Value, or Points to</dt><dd class="ap-wrap">${esc(d.record.value)}</dd></div></dl><div class="row wrap"><button type="button" class="btn sm" data-act="copy" data-text="${esc(d.record.value)}">${ui.icon("copy", 14)}<span>Copy value</span></button><button type="button" class="btn ghost sm" data-act="copy" data-text="${esc(steps(d))}">${ui.icon("mail", 14)}<span>Copy the steps to send someone</span></button></div></div>
+    ${ui.disclosure("app-domain-where", "Where do I add it?", `<ul class="stack tight small">${COMPANIES.map(([who, where]) => `<li><strong>${who}:</strong> ${esc(where)}.</li>`).join("")}<li>Somewhere else: look for the domain's settings and a list of records.</li></ul>`)}`;
   const domainState = (s, p) => {
     const d = p.domain;
     const adr = m.addresses(p);
@@ -237,8 +238,8 @@
   });
 
   /* The app's name is its address: asked once before the first build, changeable afterwards. */
-  const nameField = (v, bad) => `<div class="stack tight"><label class="field"><span>Name</span>${ui.input({ id: "app-name", model: "ui.app.name", live: true, invalid: !!bad })}</label>
-      <p class="small ap-wrap"><span class="quiet">Its address: </span><strong>${esc(m.slug(v.name) || "name")}</strong>.slop.tech</p>
+  const nameField = (v, bad) => `<div class="stack tight"><label class="field"><span>Address</span><span class="ap-address">${ui.input({ id: "app-name", model: "ui.app.name", live: true, invalid: !!bad })}<span class="quiet">.slop.tech</span></span></label>
+      ${m.slug(v.name) === v.name.trim() ? "" : `<p class="small ap-wrap"><span class="quiet">It will be </span><strong>${esc(m.slug(v.name) || "name")}.slop.tech</strong></p>`}
       ${bad ? `<p class="small tone-fail" role="alert">${esc(bad.why)} <button type="button" class="plain link" data-act="app-name-use" data-name="${esc(bad.suggestion)}">Use ${esc(bad.suggestion)}</button></p>` : ""}</div>`;
   const closeRow = (button) => `<div class="row end">${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}${button}</div>`;
   VC.dialog("create-app", {
@@ -255,7 +256,7 @@
       const ok = canPay("create");
       return `<form class="stack loose" data-submit="app-start">
         ${nameField(v, bad)}
-        <p class="small quiet">It is built from your design and stories as they are right now, and tends to take 5 to 15 minutes. The calls are used only when the preview is ready.</p>
+        <p class="small quiet">It is built from your design and stories as they are now. The calls are set aside while it builds and used only when the preview is ready.</p>
         ${ok ? "" : shortNote("create")}
         ${closeRow(ui.btn(cost("create"), null, { kind: "primary", submit: true, disabled: !!bad || !ok }))}
       </form>`;
@@ -285,7 +286,7 @@
     },
   });
   VC.dialog("rename-app", {
-    title: "Change the app's name",
+    title: "Change the app's address",
     render: (s) => {
       const p = VC.project();
       if (!p || !p.app) return "";
@@ -296,7 +297,7 @@
       return `<form class="stack loose" data-submit="app-rename">
         ${nameField(v, bad)}
         <p class="small ap-wrap">${esc(adr.published)} and ${esc(adr.preview)} will stop working. Anyone who kept the old address will need the new one.</p>
-        ${closeRow(ui.btn("Change name", null, { kind: "primary", submit: true, disabled: same || !!bad }))}
+        ${closeRow(ui.btn("Change address", null, { kind: "primary", submit: true, disabled: same || !!bad }))}
       </form>`;
     },
   });
@@ -380,7 +381,7 @@
     const out = p && m.goBack(p.id);
     if (!out) return;
     if (el.dataset.undo) VC.toast(`Version ${p.app.published.n} is live again`);
-    else VC.toast(out.text, { act: "app-goback", data: { undo: 1 } });
+    else VC.toast(out.text, { act: "app-goback", data: { undo: 1 }, label: `Put version ${p.app.previous.n} back` });
   });
   VC.on("app-open", (el) => {
     const s = VC.state;

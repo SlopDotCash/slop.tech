@@ -16,6 +16,7 @@ const SETUPS = {
   free: () => { VC.demos.find((d) => d.name === "new-person").run(VC.state); },
   preview: () => { VC.model.openProject("pr-linden"); },
   live: () => { VC.model.openProject("pr-plants"); },
+  visitor: () => { VC.model.openProject("pr-plants"); VC.model.signOut(); },
   building: () => { VC.model.startBuild("pr-harbour", { name: "harbour-table" }); },
   freeapp: () => { VC.demos.find((d) => d.name === "new-person").run(VC.state); VC.model.applyTurn(VC.model.createProject({ name: "Still Water Yoga" }).id, { text: "A page to book yoga classes" }); },
   paused: () => { VC.model.suspend("u-mara", "a payment was reversed"); },
@@ -26,7 +27,7 @@ const ROUTES = [
   "projects", "projects/shared", "projects/deleted", "free:projects", "projects?dialog=new-project", "paused:projects",
   "project/design", "project/stories", "project/app", "project/app/domain", "project/history", "project/design?dialog=share", "freeapp:project/design",
   "advanced:project/stories", "advanced:project/app", "building:project/app", "preview:project/app", "live:project/app", "live:project/app/domain", "freeapp:project/app",
-  "preview:project/app/domain", "down:project/app", "down:project/app?dialog=share", "live:shared/app",
+  "preview:project/app/domain", "down:project/app", "down:project/app?dialog=share", "live:shared/app", "visitor:shared/app?live=1", "out:shared/zzz", "building:projects",
   "billing", "people", "settings", "help", "checkout?for=plan&plan=p20", "preview:checkout?for=domain&name=lindenhair.app", "portal", "portal?plan=p100",
   "staff", "staff/person?id=u-mara", "staff/project?id=pr-plants", "staff/record?id=tr_pr-harbour_r3", "staff/cost", "staff/builds", "staff/reports", "staff/names", "staff/log",
 ];

@@ -24,6 +24,7 @@
   const view = (s) => (s.ui.stories ||= { draft: null, peek: null, sent: [], bad: false });
   const cost = () => m.costWords(m.sizeNow().quarters);
   const affordable = () => m.canAfford(m.sizeNow().quarters);
+  const short = () => `<span class="small quiet">Needs ${cost()}. You have ${m.callsLeft()}. <a href="#pricing" data-go="pricing">See plans</a></span>`;
   const linked = (p, sp) => sp.els.map((id) => m.element(p, id)).filter(Boolean);
   const screenOf = (p, id) => p.doc.screens.find((sc) => sc.id === id);
   const waiting = (p) => p.sends.filter((x) => x.kind === "story" && x.story);
@@ -39,6 +40,8 @@
       const here = p && p.id === s.ui.project && VC.route().name === "project";
       if (reply && reply.state === "done") {
         if (here && ui.phone() && p.cursor === reply.rev) VC.toast(reply.text, { act: "undo" });
+        const hit = p && p.doc.stories.flatMap((st) => st.steps.map((sp) => ({ st, sp }))).find((x) => x.sp.els.some((id) => (reply.changed || []).includes(id)));
+        if (hit) { v.peek = { story: hit.st.id, step: hit.sp.id }; pointed = null; }
         return false;
       }
       if (x.draft && !v.draft) v.draft = x.draft;
@@ -88,7 +91,8 @@
       ],
     })}</div>` : "";
     const flag = o.pending ? `<p class="st-flag" role="status">${ui.dot("run", "Working")}<span>${p.sends[0] === o.pending ? "Updating the design" : "Runs after the current change"}</span></p>`
-      : st.stale ? `<p class="st-flag">${ui.dot("wait", "Waiting")}<span class="grow">Design not updated yet</span>${!edit ? "" : affordable(s) ? ui.btn(`Update design · ${cost(s)}`, "story-update", { size: "sm", data: { id: st.id } }) : `<a class="small" href="#pricing" data-go="pricing">No calls left. See plans</a>`}</p>` : "";
+      : st.stale ? `<p class="st-flag wrap">${ui.dot("wait", "Waiting")}<span class="grow">Design not updated yet</span>${edit ? ui.btn(`Update design · ${cost(s)}`, "story-update", { size: "sm", data: { id: st.id }, disabled: !affordable(s) }) : ""}${edit && !affordable(s) ? short() : ""}</p>`
+      : o.lost ? `<p class="st-flag">${ui.dot("wait", "Can't be reached")}<span class="grow">Nothing in the design leads to this story yet</span></p>` : "";
     return `<article class="card st-card${o.pending ? " pending" : ""}" id="story-${esc(st.id)}"${o.pending ? ' aria-busy="true"' : ""}>
       <header class="row top between"><div class="stack tight grow"><h2>${esc(st.title)}</h2>${line ? `<p class="quiet">${esc(line)}</p>` : ""}</div>${tools}</header>
       ${st.steps.length ? `<ol class="st-steps">${st.steps.map((sp, i) => stepRow(p, st, sp, i, o)).join("")}</ol>` : `<p class="small quiet">No steps yet</p>`}
@@ -116,8 +120,7 @@
         ${d.steps.map((sp, i) => `<li class="st-edit-step"><span class="st-n num" aria-hidden="true">${i + 1}</span>${ui.input({ id: `st-step-${sp.key}`, model: `${base}.steps.${i}.text`, placeholder: "What happens next?", label: `Step ${i + 1}` })}<span class="row tight st-edit-tools">${tool("up", "story-step-move", sp, `Move step ${i + 1} up`, { dir: -1 }, i === 0)}${tool("down", "story-step-move", sp, `Move step ${i + 1} down`, { dir: 1 }, i === last)}${tool("x", "story-step-del", sp, `Remove step ${i + 1}`)}</span></li>`).join("")}
         <li>${ui.btn("Add a step", "story-step-add", { kind: "ghost", size: "sm", icon: "plus", id: "st-add" })}</li>
       </ol>
-      ${can ? "" : `<p class="small quiet" role="status">You have no calls left, so the design will catch up later. <a href="#pricing" data-go="pricing">See plans</a></p>`}
-      <footer class="st-foot">${can ? VC.parts.sizePicker(s, { id: "story" }) : ""}<span class="st-foot-end">${ui.btn("Cancel", "story-cancel", { kind: "ghost" })}${ui.btn("Save only", "story-save", { kind: can && toDesign ? "" : "primary" })}${can ? ui.btn(`Save and update design · ${cost(s)}`, "story-save", { kind: toDesign ? "primary" : "", data: { update: 1 } }) : ""}</span></footer>
+      <footer class="st-foot">${can ? VC.parts.sizePicker(s, { id: "story" }) : short()}<span class="st-foot-end">${ui.btn("Cancel", "story-cancel", { kind: "ghost" })}${ui.btn("Save only", "story-save", { kind: can && toDesign ? "" : "primary" })}${ui.btn(`Save and update design · ${cost(s)}`, "story-save", { kind: can && toDesign ? "primary" : "", data: { update: 1 }, disabled: !can })}</span></footer>
     </article>`;
   };
 
@@ -142,10 +145,11 @@
     const d = edit ? draftNow(s, p) : null;
     const runs = edit ? waiting(p) : [];
     const stories = m.stories(p);
+    const lost = m.unreached(p);
     const cards = stories.map((st, at) => {
       if (d && d.id === st.id) return editor(s, p, d);
       const pending = runs.find((x) => x.story.id === st.id);
-      return card(s, p, pending ? pending.story : st, { edit, pending, at, of: stories.length, peek: opts.peek && opts.peek.st.id === st.id ? opts.peek : null });
+      return card(s, p, pending ? pending.story : st, { edit, pending, at, of: stories.length, peek: opts.peek && opts.peek.st.id === st.id ? opts.peek : null, lost: st.steps.some((sp) => lost.includes(sp.screen) && linked(p, sp).length) });
     });
     runs.filter((x) => !m.story(p, x.story.id)).forEach((x) => cards.push(card(s, p, x.story, { edit, pending: x })));
     if (d && !m.story(p, d.id)) cards.push(editor(s, p, d));
@@ -224,9 +228,8 @@
     if (!els.length) return;
     pointed = null;
     view(s).peek = { story: st.id, step: sp.id };
-    Object.assign(s.ui, { screen: els[0].screen, hl: els.map((e) => e.id) });
-    if (VC.route().name !== "project") return;
-    Object.assign(s.ui, { sel: els[0].id, mode: "comment", side: "canvas" });
+    if (VC.route().name !== "project") { Object.assign(s.ui, { screen: els[0].screen, hl: els.map((e) => e.id) }); return; }
+    VC.parts.showStep(p, st, sp);
     VC.go("project/design");
   });
 

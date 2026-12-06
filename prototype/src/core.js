@@ -6,7 +6,7 @@
     VC.screen(name, { shell, title, render(state, route) -> html, enter?(state, route), segs?, ownPrimary? })
       shell: "public" (Home, Pricing, Sign in, Privacy), "app" (the slim top bar), "bare" (no chrome: the shared view, the payment pages).
       title: text, or (state) -> text, for the browser tab. A page draws its own h1.
-      segs: the first segments the address may carry (#projects/shared); any other goes to the bare name with "Page not found".
+      segs: the segments the address may carry (#projects/shared); any other goes to Projects with a notice naming the address (a bare screen draws its own).
     The workspace is one screen, "project", owned by this file. Its body is the chat beside one canvas:
       VC.pane(name, { title, render(state, project, route) -> html, enter?(state, route, project) })
       names: "chat" (always on the left), and the canvases "design", "stories", "app", "history" (#project/<name>).
@@ -155,7 +155,7 @@ const VC = (() => {
         <div class="row between">${o.left || "<span></span>"}<button type="submit" class="btn primary">${ui.icon(o.icon || "arrow", 14)}<span>${esc(o.verb || "Send")}</span></button></div></form>`,
     menu: (id, opts) => {
       const open = state.ui.menu === id;
-      const item = (x) => (x === "sep" ? "<hr>" : x.head ? `<span class="menu-head">${esc(x.head)}</span>`
+      const item = (x) => (x === "sep" ? "<hr>" : x.head ? `<span class="menu-head stack tight">${x.sub ? `<strong>${esc(x.head)}</strong><span class="tiny quiet">${esc(x.sub)}</span>` : esc(x.head)}</span>`
         : `<button type="button" role="${x.current == null ? "menuitem" : "menuitemradio"}"${x.go ? ` data-go="${esc(x.go)}"` : ` data-act="${x.act}"`}${attrs(x.data)}${x.danger ? ' class="danger"' : ""}${x.disabled ? " disabled" : ""}${x.current == null ? "" : ` aria-checked="${!!x.current}"`}>${x.icon ? ui.icon(x.icon) : ""}<span class="stack tight grow"><span>${esc(x.label)}</span>${x.sub ? `<span class="tiny quiet">${esc(x.sub)}</span>` : ""}</span>${x.current ? ui.icon("check", 14) : ""}</button>`);
       return `<div class="menu-wrap"><button type="button" class="${opts.kind ?? "btn ghost"}" data-act="menu" data-id="${esc(id)}" aria-haspopup="menu" aria-expanded="${open}"${opts.label ? ` aria-label="${esc(opts.label)}"` : ""}>${opts.button}</button>
         ${open ? `<div class="menu-pop${opts.align === "left" ? " left" : ""}" role="menu">${opts.items.filter(Boolean).map(item).join("")}</div>` : ""}</div>`;
@@ -176,20 +176,29 @@ const VC = (() => {
   const route = () => parse(location.hash);
   const current = () => { const { name } = route(); return screens[name] ? name : "home"; };
   const TABS = [["design", "Design"], ["stories", "Stories"], ["app", "App"]];
+  const ICON_OF = { design: "design", stories: "story", app: "app" };
   const tab = () => { const r = route(); return r.name === "project" && panes[r.seg] && r.seg !== "chat" ? r.seg : "design"; };
 
   /* The slim top bar of every signed-in page: the logo to Projects, the calls left, the account menu. */
   const reconnecting = () => (state.ui.offline ? `<span class="row tight small tone-warn nowrap" role="status">${ui.dot("wait", "Reconnecting")}<span>Reconnecting</span></span>` : "");
-  const callsLeft = () => `<a class="calls" href="#billing" data-go="billing"><span class="num" data-tick="calls">${model().callsLeft().toLocaleString("en-US")}</span> ${model().callsLeft() === 1 ? "call" : "calls"} left</a>`;
+  const callsLeft = () => {
+    const n = model().callsLeft();
+    const held = model().callsHeld();
+    return `<a class="calls" href="#billing" data-go="billing"${held ? ` title="${esc(`${ui.calls(held)} set aside for what is running now`)}"` : ""}><span class="num" data-tick="calls">${n.toLocaleString("en-US")}</span> ${n === 1 ? "call" : "calls"} left</a>`;
+  };
   const accountMenu = () => {
     const me = state.me;
     return ui.menu("account", {
       kind: "plain avatar-btn", button: ui.avatar(me.name), label: `${me.name}, account`,
       items: [
-        { head: me.email },
-        { label: "My projects", act: "set-team", data: { id: "" }, current: !state.ui.team },
-        ...model().teams().map((t) => ({ label: t.name, act: "set-team", data: { id: t.id }, current: state.ui.team === t.id })),
+        { head: me.name, sub: me.email },
         "sep",
+        ...(model().teams().length ? [
+          { head: "Show the projects of" },
+          { label: "Just me", icon: "person", act: "set-team", data: { id: "" }, current: !state.ui.team },
+          ...model().teams().map((t) => ({ label: t.name, icon: "people", act: "set-team", data: { id: t.id }, current: state.ui.team === t.id })),
+          "sep",
+        ] : []),
         { label: "Plan and billing", go: "billing", icon: "card" },
         { label: "People", go: "people", icon: "people" },
         { label: "Settings", go: "settings", icon: "gear" },
@@ -212,6 +221,8 @@ const VC = (() => {
     const redo = m.redoable(p);
     const st = m.appState(p);
     const here = tab();
+    const lit = route().seg === "history" ? state.ui.lastTab || "design" : route().seg;
+    const made = p.doc.screens.length > 0;
     const name = ui.menu("project-name", {
       kind: "plain pbar-name", align: "left", label: `${p.name}, project menu`,
       button: `<span class="clip">${esc(p.name)}</span>${ui.icon("down", 14)}`,
@@ -224,14 +235,16 @@ const VC = (() => {
       ],
     });
     const step = (act, r, word) => `<button type="button" class="btn ghost icon" data-act="${act}" aria-label="${word}" title="${esc(r ? `${word}: ${m.revText(r)}` : word)}"${r ? "" : " disabled"}>${ui.icon(act)}</button>`;
-    const primary = st.key === "building"
-      ? ui.btn(st.label, null, { go: "project/app", size: "sm", kind: "primary" })
-      : ui.btn(st.label, PRIMARY[st.key], { size: "sm", kind: "primary", dot: st.dot, title: st.calls ? `${st.label} · ${ui.calls(st.calls)}` : "" });
+    const short = st.calls && !m.canAfford(st.calls * 4);
+    const primary = !made || here === "app" ? ""
+      : st.locked ? ui.btn("See plans", null, { go: "pricing", size: "sm", title: "Creating the app comes with the paid plans" })
+      : st.key === "building" ? ui.btn(st.label, null, { go: "project/app", size: "sm", kind: "primary" })
+      : ui.btn(st.label, PRIMARY[st.key], { size: "sm", kind: short ? "" : "primary", dot: st.dot, title: st.calls ? `${st.label} · ${ui.calls(st.calls)}` : "" });
     return `<header class="topbar pbar"><h1 class="sr">${esc(p.name)}</h1>
       <div class="pbar-left"><a class="btn ghost icon" href="#projects" data-go="projects" aria-label="Back to Projects">${ui.icon("back")}</a>${name}<span class="row tight">${step("undo", undo, "Undo")}${step("redo", redo, "Redo")}</span></div>
-      <nav class="pbar-tabs" aria-label="Project">${TABS.map(([id, label]) => `<a href="#project/${id}" data-act="open-tab" data-tab="${id}"${route().seg === id ? ' aria-current="page"' : ""}>${label}</a>`).join("")}</nav>
+      <nav class="pbar-tabs" aria-label="Project">${TABS.map(([id, label]) => `<a href="#project/${id}" data-act="open-tab" data-tab="${id}"${lit === id ? ' aria-current="page"' : ""}>${label}</a>`).join("")}</nav>
       <div class="pbar-end">
-        <div class="pbar-right"><span class="presence" aria-label="Here now">${p.present.filter((id) => id !== state.meId).slice(0, 3).map((id) => ui.avatar(m.person(id).name)).join("")}</span>${ui.btn("Share", null, { go: `project/${route().seg === "history" ? "design" : here}?dialog=share`, size: "sm" })}${primary}</div>
+        <div class="pbar-right"><span class="presence" aria-label="Here now">${p.present.filter((id) => id !== state.meId).slice(0, 3).map((id) => ui.avatar(m.person(id).name)).join("")}</span>${made ? ui.btn("Share", null, { go: `project/${lit}?dialog=share`, size: "sm" }) : ""}${primary}</div>
         <div class="pbar-meta">${reconnecting()}${callsLeft()}${accountMenu()}</div>
       </div>
     </header>`;
@@ -241,7 +254,7 @@ const VC = (() => {
   const ownPrimary = (name) => { const own = screens[name].ownPrimary; return typeof own === "function" ? own(state) : !!own; };
   const publicNav = (name) => `<header class="public-nav">${brand("home", "slop.tech")}
       <nav class="links" aria-label="Site"><a href="#pricing" data-go="pricing"${name === "pricing" ? ' aria-current="page"' : ""}>Pricing</a>
-        ${state.signedIn ? ui.btn("Projects", null, { go: "projects", kind: ownPrimary(name) ? "" : "primary", size: "sm" }) : ui.btn("Sign in", null, { go: "signin", kind: ownPrimary(name) ? "" : "primary", size: "sm" })}
+        ${state.signedIn ? ui.btn("Projects", null, { go: "projects", kind: ownPrimary(name) ? "" : "primary", size: "sm" }) : name === "signin" ? "" : ui.btn("Sign in", null, { go: "signin", kind: ownPrimary(name) ? "" : "primary", size: "sm" })}
       </nav></header>`;
 
   const chrome = (name, screen, body) => {
@@ -355,18 +368,20 @@ const VC = (() => {
   };
 
   /* Where an address that cannot be shown goes instead, and what the person is told. */
+  const DEEPER = { app: ["domain"] };
   const redirect = (r) => {
     const screen = screens[r.name];
-    if (!screen) return state.signedIn ? ["projects", r.name ? "Page not found" : null] : ["home", null];
+    const lost = ["projects", `There is no page at ${[r.name, ...r.segs].join("/")}`];
+    if (!screen) return state.signedIn ? (r.name ? lost : ["projects", null]) : ["home", null];
     if ((screen.shell === "app" || screen.shell === "project") && !state.signedIn) return ["signin", null];
     if (r.name === "project") {
       const p = project();
-      if (!p || p.deletedDays != null) return ["projects", `${p ? p.name : "Project"} not found`];
+      if (!p || p.deletedDays != null) return ["projects", p ? `${p.name} is not there any more` : "That project is not there any more"];
       if (!model().canEdit(p)) return ["shared/design", null];
       if (!r.seg) return ["project/design", null];
-      if (!panes[r.seg] || r.seg === "chat") return ["project/design", "Page not found"];
+      if (!panes[r.seg] || r.seg === "chat" || r.segs.slice(1).some((x, i) => (DEEPER[r.seg] || [])[i] !== x)) return lost;
     }
-    if (screen.segs && r.seg && !screen.segs.includes(r.seg)) return [r.name, "Page not found"];
+    if (screen.segs && (r.segs.length > 1 || (r.seg && !screen.segs.includes(r.seg)))) return screen.shell === "bare" ? null : lost;
     return null;
   };
   const enter = () => {
@@ -378,6 +393,9 @@ const VC = (() => {
     }
     const r = route();
     const screen = screens[r.name];
+    if (r.name === "project" && r.seg !== "history") state.ui.lastTab = r.seg;
+    if (r.name === "project") state.ui.back = r.hash.replace(/\?.*$/, "");
+    else if (screen.shell === "app") state.ui.back = null;
     if (state.ui.failed !== r.name) state.ui.failed = null;
     if (state.ui.failNext && screen.shell !== "public") Object.assign(state.ui, { failNext: false, failed: r.name });
     if (r.params.dialog && dialogs[r.params.dialog]) Object.assign(state.ui, { dialog: r.params.dialog, dialogArg: r.params.arg || null });
@@ -432,18 +450,21 @@ const VC = (() => {
     if (p) go(model().canEdit(p) ? "project/design" : "shared/design");
   });
   on("open-tab", (el) => { state.ui.side = "canvas"; go(`project/${el.dataset.tab}`); });
+  on("ws-side", (el) => {
+    state.ui.side = el.dataset.value;
+    if (state.ui.side === "chat" && document.querySelector('#toasts [data-act="design-chat"]')) clearToast();
+  });
   on("set-team", (el) => { state.ui.team = el.dataset.id || null; go("projects"); });
   on("sign-out", () => { model().signOut(); toast("Signed out"); go("home"); });
-  const took = (word, r) => `${word}${r.by === state.meId || r.personal ? "" : ` ${model().person(r.by).name.split(" ")[0]}'s change`}: ${model().revText(r)}`;
   on("undo", () => {
     const p = project();
     const r = p && model().undo(p.id);
-    if (r) toast(took("Undid", r), { act: "redo", label: "Redo" });
+    if (r) toast(model().undoWords(r, false), { act: "redo", label: "Redo" });
   });
   on("redo", () => {
     const p = project();
     const r = p && model().redo(p.id);
-    if (r) toast(took("Redid", r), { act: "undo", label: "Undo" });
+    if (r) toast(model().undoWords(r, true), { act: "undo", label: "Undo" });
   });
 
   /* The workspace: the chat on the left, the chosen canvas on the right; on a phone the two are a switch. */
@@ -461,7 +482,7 @@ const VC = (() => {
       return `<div class="ws" data-side="${s.ui.side}">
         <section class="ws-chat" aria-label="Chat">${panes.chat ? panes.chat.render(s, p, r) : ""}</section>
         <section class="ws-canvas" aria-label="${esc(here ? here.title : "")}" data-scroll="canvas-${tab()}">${parts.buildNotice(s, p)}${here ? here.render(s, p, r) : ""}</section>
-        <nav class="ws-switch" aria-label="Chat or canvas">${ui.seg("ui.side", [["chat", "Chat", "chat"], ["canvas", "Canvas", "design"]])}</nav>
+        <nav class="ws-switch" aria-label="Chat or ${esc(here ? here.title : "")}">${ui.seg("ui.side", [["chat", "Chat", "chat"], ["canvas", here ? here.title : "", ICON_OF[tab()] || "history"]], { act: "ws-side" })}</nav>
       </div>`;
     },
   };
@@ -567,7 +588,7 @@ const VC = (() => {
 
   Object.defineProperty(api, "state", { get: () => state });
   return Object.assign(api, {
-    ui, esc, on, act, go, toast, render, boot, route, current, tab, project, setText,
+    ui, esc, on, act, go, toast, render, boot, route, current, tab, project, setText, publicNav,
     openDialog, closeDialog, openPopover, closePopover, parts, demos,
     afterRender: (fn) => painters.push(fn),
     screen: (name, def) => { screens[name] = def; },

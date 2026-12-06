@@ -3,15 +3,15 @@
     #projects           the person's own projects, most recent first; or, when the account menu chose a team, what is shared with that team
     #projects/shared    what others shared with the person: each card names its owner and says "Can view" or "Can edit"
     #projects/deleted   deleted projects, kept 30 days, each with Restore
-    dialogs  "new-project" (a prompt or a name), "rename-project" and "delete-project" (arg: project id); the project bar's name menu opens the last two
+    dialogs  "new-project" (what to make; the name comes from it), "rename-project" and "delete-project" (arg: project id); the project bar's name menu opens the last two
     actions  "project-create", "project-rename", "project-delete", "project-restore", "project-duplicate" (data-id)
-    View state: state.ui.projects = { prompt, name, rename, renaming, problem, select }
+    View state: state.ui.projects = { prompt, rename, renaming, problem, select }
 */
 (() => {
   const { ui, esc, model } = VC;
-  const EXAMPLE = "A booking page for my yoga studio with class passes";
+  const EXAMPLE = "For example, a booking page for my yoga studio";
   const KEEP_DAYS = 30;
-  const view = () => (VC.state.ui.projects ||= { prompt: "", name: "", rename: "", renaming: null, problem: false, select: false });
+  const view = () => (VC.state.ui.projects ||= { prompt: "", rename: "", renaming: null, problem: false, select: false });
   const live = (id) => { const p = model.project(id || null); return p && p.deletedDays == null ? p : null; };
   const mine = (p) => p.owner === VC.state.meId;
 
@@ -20,11 +20,13 @@
     return access === "view" ? "Can view" : access === "edit" ? (model.canEdit(p) ? "Can edit" : "Can edit on a paid plan") : "";
   };
   const mark = (p) => {
-    if (p.build && p.build.state === "running") return `<span class="pcard-mark"><span class="dot run" aria-hidden="true"></span>Building</span>`;
+    if (p.build && p.build.state === "running") return `<span class="pcard-mark"><span class="dot run" aria-hidden="true"></span>Building</span> · about ${ui.plural(model.buildView(p).etaMin, "minute")} left`;
     if (p.notice && !p.notice.seen && mine(p)) return `<span class="pcard-mark"><span class="dot ok" aria-hidden="true"></span>Preview ready</span>`;
+    if (p.app && p.app.published && !p.down.app) return `<span class="pcard-mark"><span class="dot ok" aria-hidden="true"></span>Live</span> · ${esc(model.addresses(p).live)}`;
     return "";
   };
-  const meta = (p) => [mark(p), ...[mine(p) ? "" : model.person(p.owner).name, role(p), ui.ago(p.changedMin)].filter(Boolean).map(esc)].filter(Boolean).join(" · ");
+  const building = (p) => !!p.build && p.build.state === "running";
+  const meta = (p) => [mark(p), ...[mine(p) ? "" : model.person(p.owner).name, role(p), building(p) ? "" : ui.ago(p.changedMin)].filter(Boolean).map(esc)].filter(Boolean).join(" · ");
 
   const thumb = (p) => (p.doc.screens.length ? ui.thumb(p) : `<span class="thumb pcard-blank" aria-hidden="true">${ui.icon("design", 28)}</span>`);
   const cardMenu = (p) => ui.menu(`card-${p.id}`, {
@@ -107,8 +109,7 @@
       return `<form class="stack loose" data-submit="project-create" data-from="dialog">
         <div class="stack">
           ${ui.field("What do you want to make?", `<textarea class="textarea" id="new-prompt" data-model="ui.projects.prompt" placeholder="${esc(EXAMPLE)}">${esc(v.prompt)}</textarea>`)}
-          ${ui.field("Name", ui.input({ id: "new-name", model: "ui.projects.name" }))}
-          ${v.problem ? `<p class="small tone-fail" role="alert">Say what you want to make, or give it a name.</p>` : ""}
+          ${v.problem ? `<p class="small tone-fail" role="alert">Say what you want to make. A few words are enough.</p>` : ""}
         </div>
         ${buttons("Create project")}
       </form>`;
@@ -119,17 +120,16 @@
     const v = view();
     const inDialog = el.dataset.from === "dialog";
     const prompt = v.prompt.trim();
-    const name = inDialog ? v.name.trim() : "";
-    if (!prompt && !name) {
+    if (!prompt) {
       v.problem = inDialog;
       s.ui.focus = inDialog ? "new-prompt" : "start-prompt";
       return;
     }
-    const p = model.createProject({ name, prompt });
+    const p = model.createProject({ prompt });
     if (!p) { VC.toast(model.blocked()); return; }
     const kept = !!prompt && !model.sending(p);
     if (kept) p.draft = prompt;
-    Object.assign(v, { prompt: "", name: "", problem: false });
+    Object.assign(v, { prompt: "", problem: false });
     VC.go("project/design");
     if (kept) VC.toast("You have no calls left, so nothing was sent. Your words are kept in the chat.");
   });

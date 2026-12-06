@@ -16,7 +16,6 @@
 */
 (() => {
   const { ui, model, esc } = VC;
-  const KIND = { bar: "top bar", name: "app name" };
   const WORDLESS = ["bar", "list", "picture"];
   let caret = null;
   let live = false;
@@ -67,16 +66,19 @@
     const t = tpl(ui.proto(p, sc.id));
     const edit = o.viewer ? null : editingId(s);
     const sel = [].concat(s.ui.sel || []).filter((id) => id !== edit);
-    const hl = s.ui.hl || [];
+    const hl = (s.ui.hl || []).filter((id) => !sel.includes(id));
+    const flash = s.ui.flash && !o.viewer ? s.ui.flash.ids : [];
+    const order = model.commentsOn(p, null).filter((c) => !o.viewer || (c.viewer && c.by === who(s)));
     t.content.querySelectorAll("[data-el]").forEach((n) => {
       const id = n.dataset.el;
-      const notes = waiting(s, p, id, o.viewer).length;
+      const notes = waiting(s, p, id, o.viewer);
       if (sel.includes(id)) n.classList.add("x-sel");
       if (hl.includes(id)) n.classList.add("x-hl");
-      if (notes) {
+      if (flash.includes(id)) n.classList.add("x-flash");
+      if (notes.length) {
         n.classList.add("x-note");
-        n.style.setProperty("--x-count", `"${notes}"`);
-        n.setAttribute("title", `${ui.plural(notes, "comment")} waiting to be sent`);
+        n.style.setProperty("--x-count", `"${notes.map((c) => order.indexOf(c) + 1).join(",")}"`);
+        n.setAttribute("title", `${ui.plural(notes.length, "comment")} waiting to be sent`);
       }
       if (o.mode === "comment") n.setAttribute("tabindex", "0");
       else if (n.dataset.to && !n.matches("button")) { n.setAttribute("tabindex", "0"); n.setAttribute("role", "link"); }
@@ -142,12 +144,43 @@
       </div></div></div>`
     : `<div class="canvas">${ui.empty(viewer ? "Nothing here yet" : "Say what you want to make in the chat. Your design appears here.", viewer ? "" : `<span class="only-phone">${ui.btn("Open chat", "design-chat", { icon: "chat" })}</span>`)}</div>`);
 
+  /* A step opened from Stories: which story and step is lit, the way back to it, and the steps either side. */
+  const linkedSteps = (st) => st.steps.filter((sp) => sp.els.some((id) => model.element(VC.project(), id)));
+  const stepNow = (s, p) => {
+    const at = s.ui.step;
+    const st = at && model.story(p, at.story);
+    const sp = st && st.steps.find((x) => x.id === at.step);
+    return sp ? { st, sp } : null;
+  };
+  const stepBar = (p, { st, sp }) => {
+    const list = linkedSteps(st);
+    const at = list.indexOf(sp);
+    const near = (dir, icon, word) => ui.btn("", "design-step", { kind: "ghost icon", size: "sm", icon, label: `${word} step`, disabled: !list[at + dir], data: { dir } });
+    return `<p class="canvas-step canvas-hint"><a class="btn ghost icon sm" href="#project/stories" data-act="design-story" data-id="${esc(st.id)}" aria-label="Back to ${esc(st.title)}">${ui.icon("back", 14)}</a>
+      <span class="clip"><strong>${esc(st.title)}</strong> · step ${st.steps.indexOf(sp) + 1} of ${st.steps.length}: ${esc(sp.text)}</span>${near(-1, "up", "Previous")}${near(1, "down", "Next")}</p>`;
+  };
+  const showStep = (p, st, sp) => {
+    const els = sp.els.map((id) => model.element(p, id)).filter(Boolean);
+    if (!els.length) return;
+    Object.assign(VC.state.ui, { step: { story: st.id, step: sp.id }, screen: els[0].screen, sel: els[0].id, hl: els.map((e) => e.id), mode: "comment", side: "canvas" });
+  };
+  VC.on("design-step", (el) => {
+    const p = VC.project();
+    const now = stepNow(VC.state, p);
+    if (!now) return;
+    const list = linkedSteps(now.st);
+    const to = list[list.indexOf(now.sp) + Number(el.dataset.dir)];
+    if (to) showStep(p, now.st, to);
+  });
+  VC.part("showStep", showStep);
+
   VC.part("canvas", (s, p, o = {}) => {
     const viewer = !!o.viewer || !model.canEdit(p);
     const mode = o.mode || s.ui.mode || "use";
     const sc = model.screenNow(p);
     if (!sc) return blank(s, p, viewer);
-    const hint = mode === "comment" ? `<p class="canvas-hint small quiet">${viewer ? "Pick any part of the design to comment on it" : "Pick any part of the design to comment on it or change it"}</p>` : "";
+    const step = !viewer && stepNow(s, p);
+    const hint = step ? stepBar(p, step) : mode === "comment" ? `<p class="canvas-hint small quiet">${viewer ? "Pick any part of the design to comment on it" : "Pick any part of the design to comment on it or change it"}</p>` : "";
     const busy = !viewer && model.sending(p) ? `<span class="row tight small quiet nowrap" role="status"><span class="dot run" aria-hidden="true"></span>Changing the design</span>` : "";
     return `<div class="canvas" data-mode="${mode}">
       <div class="canvas-bar">${viewer ? `<strong class="clip canvas-name">${esc(sc.name)}</strong>` : screenMenu(p, sc)}${busy}${hint}
@@ -164,9 +197,11 @@
     return list.length ? `<ul class="pick-notes">${list.map((c) => `<li>${ui.icon("comment", 14)}<span class="grow">${c.by === who(s) ? "" : `<span class="quiet">${esc(c.by)}</span> `}${esc(c.text)}</span>${c.state === "queued" ? `<button type="button" class="plain chip-x" data-act="design-uncomment" data-id="${esc(c.id)}" aria-label="Remove the comment ${esc(c.text)}">${ui.icon("x", 12)}</button>` : ""}</li>`).join("")}</ul>` : "";
   };
   const storyOf = (p, id, d) => {
-    const links = belongs(p, id);
-    if (!links.length) return `<p class="pick-story quiet">Not part of a story yet</p>`;
-    return links.map(({ story, step }) => `<p class="pick-story">${ui.icon("story", 14)}<span class="stack tight">${d.viewer ? `<span>${esc(story.title)}</span>` : `<a href="#project/stories" data-act="design-story" data-id="${esc(story.id)}">${esc(story.title)}</a>`}<span class="quiet">Step ${story.steps.indexOf(step) + 1}: ${esc(step.text)}</span></span></p>`).join("");
+    const own = belongs(p, id);
+    const held = own.length ? [] : family(p, id).down.slice(1).flatMap((x) => model.storiesOf(p, x)).filter((x, i, all) => all.findIndex((y) => y.step === x.step) === i);
+    if (!own.length && !held.length) return `<p class="pick-story quiet">Not part of a story yet</p>`;
+    const title = (story) => (d.viewer ? `<span>${esc(story.title)}</span>` : `<a href="#project/stories" data-act="design-story" data-id="${esc(story.id)}">${esc(story.title)}</a>`);
+    return [...own, ...held].map(({ story, step }) => `<p class="pick-story">${ui.icon("story", 14)}<span class="stack tight">${title(story)}<span class="quiet">${own.length ? "" : "Holds "}${own.length ? "Step" : "step"} ${story.steps.indexOf(step) + 1}: ${esc(step.text)}</span></span></p>`).join("");
   };
   const item = (label, icon, act, o = {}) => `<button type="button" role="menuitem"${o.id ? ` id="${o.id}"` : ""} data-act="${act}"${o.view ? ` data-view="${o.view}"` : ""}${o.danger ? ' class="danger"' : ""}>${ui.icon(icon)}<span class="stack tight grow"><span>${label}</span>${o.sub ? `<span class="tiny quiet">${esc(o.sub)}</span>` : ""}</span></button>`;
   VC.popover("element", {
@@ -176,7 +211,7 @@
       const p = model.project(d.pid);
       const e = p && model.element(p, id);
       if (!e) return `<p class="pick-story quiet">This part was removed</p>`;
-      const head = `<p class="pick-head"><strong class="clip">${esc(e.label)}</strong><span class="quiet nowrap">${esc(KIND[e.kind] || e.kind)}</span></p>`;
+      const head = `<p class="pick-head"><strong class="clip">${esc(model.shortName(e))}</strong></p>`;
       if (d.view === "text") return `<div class="el-pick"><div class="row between pick-edit"><span class="small quiet">Type on the design</span><span class="row tight">${ui.btn("Cancel", "design-cancel", { kind: "ghost", size: "sm" })}${ui.btn("Save", "design-save", { kind: "primary", size: "sm" })}</span></div></div>`;
       if (d.view === "note") {
         return `<div class="el-pick">${head}${notesOf(s, p, id, d)}<form class="pick-form" data-submit="design-comment">
@@ -184,7 +219,7 @@
           ${ui.input({ id: "design-note", model: "ui.design.note", placeholder: "What should change?", label: `Comment on ${e.name}` })}
           <div class="row between">${d.viewer ? "<span></span>" : ui.btn("Back", "design-view", { kind: "ghost", size: "sm", data: { view: "menu" } })}${ui.btn("Add comment", null, { kind: "primary", size: "sm", submit: true })}</div></form>${d.viewer ? storyOf(p, id, d) : ""}</div>`;
       }
-      return `<div class="el-pick">${head}${notesOf(s, p, id, d)}<div class="pick-menu" role="menu">${item("Comment", "comment", "design-view", { view: "note", id: "design-first" })}${hasWords(e) ? item("Edit text", "pencil", "design-edit") : ""}${item("Delete", "trash", "design-delete", { danger: true, sub: fallout(p, family(p, id).down) })}</div>${storyOf(p, id, d)}</div>`;
+      return `<div class="el-pick">${head}${notesOf(s, p, id, d)}<div class="pick-menu" role="menu">${item("Comment", "comment", "design-view", { view: "note", id: "design-first" })}${hasWords(e) ? item("Edit text", "pencil", "design-edit") : ""}${item("Delete", "trash", "design-delete", { danger: true, sub: [fallout(p, family(p, id).down), model.strandedBy(p, id)].filter(Boolean).join(". ") })}</div>${storyOf(p, id, d)}</div>`;
     },
   });
 
@@ -197,7 +232,7 @@
   const show = (p, id) => {
     const s = VC.state;
     if (!model.screens(p).some((sc) => sc.id === id)) { VC.toast("That screen was removed"); return; }
-    Object.assign(s.ui, { screen: id, sel: null, reveal: `strip-${id}` });
+    Object.assign(s.ui, { screen: id, sel: null, step: null, reveal: `strip-${id}` });
     VC.closePopover();
   };
   const edit = (id) => {
@@ -223,14 +258,14 @@
     else done(model.editText(d.pid, id, words));
   };
 
-  VC.on("design-mode", (el) => { Object.assign(VC.state.ui, { mode: el.dataset.value, sel: null }); VC.closePopover(); });
+  VC.on("design-mode", (el) => { Object.assign(VC.state.ui, { mode: el.dataset.value, sel: null, step: null, hl: [] }); VC.closePopover(); });
   VC.on("design-chat", () => { VC.state.ui.side = "chat"; });
   VC.on("design-screen", (el) => { const p = model.project(el.dataset.pid); if (p) show(p, el.dataset.id); });
   VC.on("design-pick", (stage, ev) => {
     const s = VC.state;
     const p = model.project(stage.dataset.pid);
     if (!p || !ev) return;
-    s.ui.hl = [];
+    Object.assign(s.ui, { hl: [], step: null, flash: null });
     if (stage.closest(".canvas").dataset.mode !== "comment") {
       const to = ev.target.closest("[data-to]");
       if (to) show(p, to.dataset.to);
@@ -299,7 +334,14 @@
   VC.on("design-screen-move", (el) => { if (done(model.moveScreen(el.dataset.pid, el.dataset.id, el.dataset.dir))) VC.state.ui.reveal = `strip-${el.dataset.id}`; });
   VC.on("design-screen-delete", (el) => { done(model.deleteScreen(el.dataset.pid, el.dataset.id)); });
 
-  VC.afterRender(() => {
+  VC.afterRender((s) => {
+    const lit = s.ui.flash && !s.ui.flash.shown && document.querySelector(".canvas .proto .x-flash");
+    if (lit) {
+      s.ui.flash.shown = true;
+      const stage = lit.closest(".canvas-stage");
+      const [r, box] = [lit.getBoundingClientRect(), stage.getBoundingClientRect()];
+      stage.scrollTop += r.top - box.top - (stage.clientHeight - r.height) / 2;
+    }
     const node = document.getElementById("design-editing");
     fresh = false;
     if (!node || !live) return;

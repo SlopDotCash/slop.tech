@@ -21,10 +21,17 @@
   };
 
   const ideas = (list) => `<div class="chat-ideas">${list.map((t) => `<button type="button" class="btn sm" data-act="chat-suggest" data-text="${esc(t)}">${esc(t)}</button>`).join("")}</div>`;
-  const touched = (p, msg) => (msg.links ? [
-    ...msg.links.screens.map((id) => p.doc.screens.find((sc) => sc.id === id)).filter(Boolean).map((sc) => `<a class="msg-link" href="#project/design" data-act="chat-open-screen" data-id="${esc(sc.id)}">${ui.icon("design", 14)}<span class="clip">${esc(sc.name)}</span></a>`),
-    ...msg.links.stories.map((id) => m.story(p, id)).filter(Boolean).map((st) => `<a class="msg-link" href="#project/stories" data-act="chat-open-story" data-id="${esc(st.id)}">${ui.icon("story", 14)}<span class="clip">${esc(st.title)}</span></a>`),
-  ].join("") : "");
+  const touched = (p, msg) => {
+    if (!msg.links) return "";
+    const lit = (msg.changed || []).filter((id) => m.element(p, id));
+    const screen = lit.length ? m.element(p, lit[0]).screen : msg.links.screens.find((id) => p.doc.screens.some((sc) => sc.id === id));
+    const stories = msg.links.stories.map((id) => m.story(p, id)).filter(Boolean);
+    return [
+      screen ? `<a class="msg-link" href="#project/design" data-act="chat-open-screen" data-id="${esc(screen)}" data-msg="${esc(msg.id)}">${ui.icon("eye", 14)}<span>Show changes</span></a>` : "",
+      ...stories.slice(0, 2).map((st) => `<a class="msg-link" href="#project/stories" data-act="chat-open-story" data-id="${esc(st.id)}">${ui.icon("story", 14)}<span class="clip">${esc(st.title)}</span></a>`),
+      stories.length > 2 ? `<span class="tiny quiet">and ${ui.plural(stories.length - 2, "more story")}</span>` : "",
+    ].join("");
+  };
 
   const asked = (s, msg) => `<li class="msg ask">
       <span class="tiny quiet">${esc(who(s, msg.by))} · ${ui.ago(msg.minutesAgo)}</span>
@@ -55,7 +62,7 @@
       const label = chipLabel(s, c);
       if (v.edit === c.id) return `<li><form class="chip chat-reword" data-submit="chat-chip-save">${ui.icon("comment", 14)}${ui.input({ id: "chat-chip-input", model: "ui.chat.text", label: `Reword the comment on ${label}` })}<button type="submit" class="btn sm">Save</button><button type="button" class="plain chip-x" data-act="chat-chip-cancel" aria-label="Keep the comment as it was">${ui.icon("x", 12)}</button></form></li>`;
       const gone = m.commentGone(p, c);
-      return `<li class="chip${gone ? " gone" : ""}" data-chip="${esc(c.id)}">${ui.icon("comment", 14)}
+      return `<li class="chip${gone ? " gone" : ""}" data-chip="${esc(c.id)}"><span class="chip-n num" aria-hidden="true">${list.indexOf(c) + 1}</span>
         <button type="button" class="plain chip-text grow" data-act="chat-chip-edit" data-id="${esc(c.id)}" title="Reword this comment">
           <span class="row"><strong class="clip">${esc(label)}</strong>${gone ? '<span class="tiny nowrap">This part was removed</span>' : ""}</span><span class="clip">${esc(c.text)}</span>
         </button>
@@ -76,7 +83,7 @@
           <div class="row between wrap">${VC.parts.sizePicker(s, { id: "chat" }) || "<span></span>"}<span class="row right">${busy ? ui.btn("Stop", "chat-stop", { kind: "ghost", icon: "stop" }) : ""}${ui.btn(size.quarters === 4 ? "Send" : `Send · ${m.costWords(size.quarters)}`, null, { submit: true, kind: "primary", icon: "arrow", disabled: !can })}</span></div>
         </form>
       </div>
-      <p class="tiny quiet chat-note">${held ? "Your remaining calls are in use right now" : `About ${ui.plural(m.messagesLeft(size.id), "message")} left at this size`}</p>
+      ${can || held ? `<p class="tiny quiet chat-note">${held ? "Your remaining calls are in use right now" : `About ${ui.plural(m.messagesLeft(size.id), "message")} left at this size`}</p>` : ""}
     </div>`;
   };
 
@@ -92,7 +99,13 @@
   VC.on("chat-stop", () => { if (m.stopSend(VC.project().id)) VC.toast("Stopped. Nothing was used."); });
   VC.on("chat-cancel", (el) => { if (m.stopSend(VC.project().id, el.dataset.id)) VC.toast("Taken back. Nothing was used."); });
   VC.on("chat-suggest", (el) => { VC.project().draft = el.dataset.text; VC.state.ui.focus = "chat-input"; });
-  VC.on("chat-open-screen", (el) => { VC.state.ui.screen = el.dataset.id; show("design"); });
+  VC.on("chat-open-screen", (el) => {
+    const s = VC.state;
+    const msg = VC.project().messages.find((x) => x.id === el.dataset.msg);
+    const ids = ((msg && msg.changed) || []).filter((id) => m.element(VC.project(), id));
+    Object.assign(s.ui, { screen: el.dataset.id, sel: null, flash: ids.length ? { ids, secs: 4 } : null });
+    show("design");
+  });
   VC.on("chat-open-story", (el) => { VC.state.ui.reveal = `story-${el.dataset.id}`; show("stories"); });
   VC.on("chat-chip-edit", (el) => {
     const c = VC.project().comments.find((x) => x.id === el.dataset.id);
@@ -136,7 +149,7 @@
         <span class="stack tight grow"><span class="hist-text">${esc(m.revText(x))}</span><span class="tiny quiet">${when(x)}${chain.has(x.id) ? "" : " · undone"}</span></span>
         ${x.id === p.cursor ? ui.dot("ok", "Showing now") : ""}</button></li>`;
     return `<div class="hist">
-      <div class="row between hist-head"><h2>Version history</h2>${ui.btn("Done", null, { go: "project/design", size: "sm" })}</div>
+      <div class="row between hist-head"><h2>Version history</h2>${ui.btn("Done", null, { go: `project/${s.ui.lastTab || "design"}`, size: "sm" })}</div>
       <section class="hist-look" aria-label="The version picked" data-scroll="hist-look">
         <div class="row between wrap">
           <p class="stack tight grow"><strong class="hist-text">${esc(m.revText(r))}</strong><span class="small quiet">${when(r)}</span></p>

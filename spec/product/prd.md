@@ -164,18 +164,24 @@ flowchart LR
 In the prototype `#project/…` is the project last opened from Projects; a
 seeded one is open on first load. `node prototype/check.mjs` opens every
 route above, in each of its states, at desktop and phone widths in light and
-dark. The prototype's Demo tab on the left edge plays the people and events
+dark. The prototype's Demo tab in the bottom-left corner plays the people and events
 a single browser cannot: a stakeholder opening a link, an email arriving, a
 payment declined.
 
 **The top bar** is on every signed-in page: the logo, which goes to Projects,
 and on the right "N calls left" and the account menu. The account menu holds
-the team switcher, Plan and billing, People, Settings, Help and Sign out.
+the person's name and email, "Show the projects of" with Just me and each of
+their teams (only when they have a team), Plan and billing, People, Settings,
+Help and Sign out.
 
 **Inside a project** the top bar is, from the left: back to Projects; the
 project name with a small menu (Rename, Duplicate, Version history, Delete);
 Undo and Redo; in the centre the tabs Design, Stories and App; then the
 avatars of the people in the project now, Share, and one primary button.
+Share and the primary button wait until the project has a design. The App
+tab holds its own action, so the primary button is hidden there. On Free the
+primary button is an outlined See plans, and it is outlined, not filled,
+whenever the person has too few calls for it.
 
 | The project's state | Primary button | Dot |
 |---|---|---|
@@ -215,10 +221,10 @@ the prototype by `node prototype/journeys.mjs`, at desktop and phone widths.
 | 3 | **Direct edit and delete, and the story follows** | Click a heading, choose Edit text and retype it: instant, no call → click the Sign up button and choose Delete → a toast says "Removed the Sign up button and the step 'Create an account'", with Undo → Stories shows the step gone | `#project/design`, `#project/stories` | [Design canvas and comments](#design-canvas-and-comments), [Stories and links](#stories-and-links) |
 | 4 | **Edit a story and the design follows** | In Stories, add the step "Pick a time" to "Book a table" → press "Save and update design · 1 call" → the booking screen gains a time picker linked to the new step; or press "Save only", see "Design not updated yet" on the story, and press "Update design · 1 call" later | `#project/stories`, `#project/design` | [Stories and links](#stories-and-links) |
 | 5 | **Undo, redo and version history** | Press Undo: the last change leaves the design and the stories together → press Redo: it returns → open Version history from the project name → read the changes in plain words → restore "Changed the booking screen" → the restore is itself a version, and Undo takes it back | `#project/design`, `#project/history` | [Revisions and undo](#revisions-and-undo) |
-| 6 | **Keep my projects in order** | On Projects press New project and name it → from a card's menu Rename it, Duplicate it, Delete it → open Deleted, press Restore, and it is back with its versions | `#projects`, `#projects/deleted` | [Projects](#projects) |
+| 6 | **Keep my projects in order** | On Projects press New project and say what to make; the name comes from it → from a card's menu Rename it, Duplicate it, Delete it → open Deleted, press Restore, and it is back with its versions | `#projects`, `#projects/deleted` | [Projects](#projects) |
 | 7 | **Share the design with a stakeholder who comments** | Press Share → under Design choose "Anyone with the link" and copy the link → the stakeholder opens it with no account, clicks through, gives a name and comments on an element → the owner finds the comment as a chip in the composer and presses Send | `#project/design?dialog=share`, `#shared/design`, `#project/design` | [Sharing and teams](#sharing-and-teams), [Design canvas and comments](#design-canvas-and-comments) |
-| 8 | **Run out of free calls and choose a plan** | Send the tenth message on Free → the composer shows one prompt, "You have used your 10 free calls this month", with See plans; everything stays open, shareable and downloadable → choose the $20 plan → pay on Stripe's page → return with 300 calls and all four sizes | `#project/design`, `#pricing`, `#checkout`, `#billing` | [Plans and payments](#plans-and-payments) |
-| 9 | **Create the app and watch it build** | Open App and read what Create app does → press "Create app · 25 calls" and confirm the app's name → Planning, Building and Checking pass, with lines such as "Building the booking screen", how many helpers are working, the time so far and a rough time left → leave the project: its card on Projects reads Building, then Preview ready → an email says the preview is ready and opens App, which shows the preview at its address | `#project/app`, `#projects` | [App builds and progress](#app-builds-and-progress) |
+| 8 | **Run out of free calls and choose a plan** | Send the tenth message on Free → the composer shows one prompt, "You have used your 10 free calls this month", with See plans; everything stays open, shareable and downloadable → choose the $20 plan → pay on Stripe's page → return to the project with 300 calls and all four sizes | `#project/design`, `#pricing`, `#checkout`, `#billing` | [Plans and payments](#plans-and-payments) |
+| 9 | **Create the app and watch it build** | Open App and read what Create app does → press "Create app · 25 calls" and confirm the app's address → Planning, Building and Checking pass, with lines such as "Building the booking screen", how many helpers are working, the time so far and a rough time left → leave the project: its card on Projects reads Building, then Preview ready → an email says the preview is ready and opens App, which shows the preview at its address | `#project/app`, `#projects` | [App builds and progress](#app-builds-and-progress) |
 | 10 | **Preview, publish and go back** | Open the preview at its address → in Share, under App preview, invite a stakeholder, who opens it → press Publish: the app is live at its own address → later press "Go back to the previous version", and the earlier version is live again | `#project/app`, `#project/app?dialog=share`, `#shared/app` | [Preview, publish and domains](#preview-publish-and-domains), [Sharing and teams](#sharing-and-teams) |
 | 11 | **Update the app after a design change** | Change the design by chat → the primary button turns to Update app, with a dot → press "Update app · 5 calls" → the build names only what changed → the preview is new and Publish shows a dot → press Publish | `#project/design`, `#project/app` | [App builds and progress](#app-builds-and-progress), [Preview, publish and domains](#preview-publish-and-domains) |
 | 12 | **Connect or buy a domain** | On App open Domain → search a name, see its price per year, pay on Stripe's page → the domain reads Setting up, then Active, and the published app answers on it; or choose "Use one I own", add the one record shown, and wait for Active | `#project/app/domain`, `#checkout` | [Preview, publish and domains](#preview-publish-and-domains), [Plans and payments](#plans-and-payments) |
@@ -239,7 +245,8 @@ Spec area: `projects`; the grid is `web` (new). Prototype: `#projects`,
 1. Projects is the first page after sign-in: a grid of cards, each with a
    live thumbnail of the project's first screen as it is now, its name, and
    when it last changed, most recent first.
-2. New project needs a name or a prompt and nothing else.
+2. New project asks only what to make. The name comes from the prompt ("A
+   page for my book club" makes Book Club) and can be renamed later.
 3. A prompt typed on Home before sign-up is kept through sign-up, makes the
    person's first project, and is never asked for again.
 4. A card's menu offers Rename, Duplicate and Delete. The project name menu
@@ -268,8 +275,8 @@ Spec areas: `chat`, `web` (new). Prototype: `#project/design`,
 `#project/stories`, `#project/app`.
 
 1. A project is one screen: the chat on the left and, on the right, the
-   canvas of the tab chosen. On a phone the two are a two-way switch, Chat and
-   Canvas.
+   canvas of the tab chosen. On a phone the two are a two-way switch: Chat and
+   the tab's name (Design, Stories or App).
 2. A project has one conversation, shared by everyone who can edit it and
    kept for the life of the project. Each message shows who sent it.
 3. The composer holds the text, any comment chips, the size picker and Send.
@@ -278,7 +285,8 @@ Spec areas: `chat`, `web` (new). Prototype: `#project/design`,
    lands as one version.
 5. The reply says in plain words what changed ("Added a booking screen and two
    steps to 'Book a table'") and links to the screens and stories it touched.
-   It never shows code or the model's thinking.
+   It never shows code or the model's thinking. "Show changes" opens the
+   changed screen with what changed briefly highlighted.
 6. While a send runs the reply streams, and the composer shows Stop. Stopping
    before the change lands leaves the project as it was and uses no call.
 7. One send runs in a project at a time. A send made meanwhile waits, labelled
@@ -294,8 +302,10 @@ Spec areas: `chat`, `web` (new). Prototype: `#project/design`,
     and no other vendor wording appears.
 12. On Free the picker shows Medium, with the other sizes marked "On paid
     plans".
-13. The top bar shows the calls left as a whole number. Beside the picker the
-    composer shows "about N messages left at this size".
+13. The top bar shows the calls left as a whole number, less the calls a
+    running send or build has set aside, so it agrees with the composer.
+    Beside the picker the composer shows "about N messages left at this
+    size".
 14. Send shows its cost whenever that is not one call.
 15. Another editor's change appears without a reload, and the top bar shows
     the avatars of the people in the project now.
@@ -315,7 +325,8 @@ Prototype: `#project/design`, `#shared/design`.
    Delete, and the story and step the element belongs to, or "Not part of a
    story yet". Clicking the story's name opens it in Stories.
 5. Comment takes a line of text and makes a chip in the composer that names
-   the element. The element carries a small marker while its comment waits.
+   the element. The element carries a small marker while its comment waits,
+   numbered as its chip is.
 6. A chip can be reworded or removed before it is sent, and survives a reload
    and a closed tab. Chips leave the composer only on Send or when removed.
 7. Any number of chips ride one send, with or without typed text, and cost
@@ -351,7 +362,8 @@ Spec area: `design` (new). Prototype: `#project/stories`.
    form "As a … I want … so that …", and an ordered list of steps.
 2. Each step is linked to the screen and the elements that carry it out.
    Hovering a step highlights its elements; clicking it opens its screen in
-   Design with them selected.
+   Design with them selected, under a label naming the story and the step
+   ("step 2 of 6") with Previous and Next step.
 3. A person can add, edit, reorder and delete stories and steps by hand.
 4. A changed or new story is saved with one of two buttons. "Save and update
    design · 1 call" runs as a send: the story edit and the design change it
@@ -366,7 +378,8 @@ Spec area: `design` (new). Prototype: `#project/stories`.
    is removed. A story with no steps left is removed. All of it is the same
    version as the delete.
 9. A delete that changes a story says so in a toast that names what went and
-   offers Undo.
+   offers Undo. When it leaves a screen that nothing leads to, the toast says
+   so, and Stories flags each story on that screen.
 10. A link exists only while both its ends exist.
 11. A step with no element yet, after "Save only", is marked "Not in the
     design yet". An element with no story is allowed.
@@ -391,7 +404,8 @@ route, `#project/history`.
 6. Undoing a send does not return its call, and redoing it costs nothing.
 7. Version history lists every version, newest first, in plain words, with
    who and when: "You deleted the Sign up button", "Changed the booking
-   screen".
+   screen". A send's version reads as its reply's first sentence, with "and
+   N more changes" when it made more.
 8. Any version can be looked at and restored. A restore is a new version, so
    it loses nothing and Undo takes it back.
 9. Versions are kept for the life of the project on every plan.
@@ -401,6 +415,8 @@ route, `#project/history`.
     unpublishes or changes the app; the app has its own "Go back to the
     previous version".
 12. Cmd or Ctrl with Z is Undo, and with Shift it is Redo.
+13. Undo and Redo say what they did in the same words: "Brought back the Sign
+    up button", "Removed the Sign up button again".
 
 ### Sharing and teams
 
@@ -410,7 +426,9 @@ Spec areas: `review` (sharing), `identity`. Prototype: `?dialog=share`,
 1. A project is private until its owner shares it.
 2. One Share dialog has two parts, "Design" and "App preview", each set on its
    own.
-3. Each part is either "Only people I invite" or "Anyone with the link".
+3. Each part has a switch, off at first. Switched on, it is either "Only
+   people I invite" or "Anyone with the link". Off, it says only its owner
+   can open it.
 4. A person is invited by email as "Can view" or, under Design, "Can edit".
 5. "Can view" is free forever and includes commenting.
 6. "Can edit" needs the invited person's own paid plan. Without one they view
@@ -447,7 +465,8 @@ Spec areas: `review` (sharing), `identity`. Prototype: `?dialog=share`,
 19. The Share dialog offers "Download a copy" of the design and the stories
     to the owner and to anyone who can edit.
 20. A link, a preview address and a published app each carry a way to report
-    it to staff.
+    it to staff. A visitor of a published app sees a slim bar naming the app
+    and its maker, with "Report this page" at the foot.
 
 ### Plans and payments
 
@@ -551,8 +570,9 @@ under it), `checks`, `containers`, `cache`. Prototype: `#project/app`.
    and builds from the design and stories as they are at that moment.
 3. A build shows four stages: Planning, Building, Checking, Preview ready.
 4. Under the current stage is a short live list of what the helpers are
-   doing, in plain words named after the stories: "Building the booking
-   screen", "Checking that a booking cannot overlap". Each line is waiting,
+   doing, in plain words named after the stories: "Planning 'Book a
+   table'", "Building the booking screen", "Checking that a booking cannot
+   overlap". Each line is waiting,
    working or done.
 5. The build shows how many helpers are working, the time so far and a rough
    time left ("about 12 minutes").
@@ -605,7 +625,9 @@ Spec area: `hosting`. Prototype: `#project/app`, `#project/app/domain`,
    again in one press. It changes the app, not what the app's users have
    saved, and says so.
 7. An app's name is unique across slop.tech. A name that is taken, reserved
-   or imitates a known brand is refused with the reason and a suggestion.
+   or imitates a known brand, digits for letters included ("paypa1",
+   "g00gle"), is refused with the reason and a suggestion that is itself
+   free. The field is labelled Address and shows ".slop.tech" after it.
 8. The name can be changed from the App tab. The change says, before it is
    made, that the old address will stop working.
 9. A built app has storage, and sign-in for its own users, without the person
@@ -613,7 +635,10 @@ Spec area: `hosting`. Prototype: `#project/app`, `#project/app/domain`,
 10. Domain offers two ways: connect a domain the person owns, or search for
     one and buy it.
 11. Connecting shows the one record to add at the person's domain company and
-    waits. No certificate, zone or DNS vocabulary beyond that record appears.
+    waits. Its fields carry the names domain companies use ("Name, or Host",
+    "Value, or Points to"), with where to add it at the common companies and
+    a way to copy the steps to send someone. No certificate, zone or DNS
+    vocabulary beyond that record appears.
 12. Buying shows each name's price per year before anything is paid. After
     payment the domain is set up with no record for the person to add.
 13. A domain is in one of four states, in these words: Setting up, Active,
