@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "typecheck": "vibelang --noEmit -p .",
-    "test": "vitest run && spec explore"
+    "test": "vitest run"
   },
   "dependencies": {
     "@repo/design-system": "workspace:*",

@@ -1,175 +1,68 @@
-// spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/projects/index.md, "Story: Start a project from a prompt"
-import type { Frame } from "@vc/kit"
-import { type ListRef, Lists } from "./frames.vibe"
+// spec/web/index.md, "Story: Find and manage my projects"; spec/projects/index.md, "Story: Keep my work mine"
+import type { PersonId } from "@vc/kit"
+import { type Card, Schemas } from "../gen/web.effect.vibe"
 import { defaultFetch } from "./shell/browser.ts"
-import { subscribeInvalidation } from "./transport.vibe"
+import { type Forbidden, type HttpOptions, setConnectionState, sseEvents, subscribeInvalidation } from "./transport.vibe"
 
-export interface HttpListsOptions {
-  readonly baseUrl?: string
-  readonly fetch?: typeof globalThis.fetch
+export service Lists {
+  readonly mine: (person: PersonId) => Stream.Stream<ReadonlyArray<Card>, Forbidden>
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null
+export const mine = (person: PersonId) => Stream.unwrap(Lists.use((lists) => succeed(lists.mine(person))))
 
-const str = (value: unknown, fallback = ""): string => (typeof value === "string" ? value : fallback)
-const num = (value: unknown, fallback = 0): number => (typeof value === "number" && Number.isFinite(value) ? value : fallback)
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null
 
-const flattenItem = (raw: unknown): Record<string, unknown> => {
-  if (!isRecord(raw)) return {}
-  return isRecord(raw.data) ? { ...raw, ...raw.data } : raw
+const decodeCard = Schema.decodeUnknownOption(Schemas.Card)
+
+const cardsOf = (payload: unknown): ReadonlyArray<Card> => {
+  const items = isRecord(payload) && Array.isArray(payload.items) ? payload.items : []
+  return items.flatMap((row: unknown) =>
+    isRecord(row) ? Option.toArray(decodeCard({ org: row.org, project: row.project, name: row.name, changedAt: row.changedAt, phase: row.state })) : [])
 }
 
-const mapListItems = (kind: ListRef["kind"], items: ReadonlyArray<unknown>): Record<string, unknown> => {
-  if (kind === "projects") {
-    return {
-      projects: items.map((entry) => {
-        const row = flattenItem(entry)
-        return {
-          id: str(row.id ?? row.project_id ?? row.slug),
-          name: str(row.name ?? row.slug ?? row.project_id),
-          running: num(row.running),
-          waiting: num(row.waiting),
-        }
-      }),
-    }
-  }
-  if (kind === "running") {
-    return {
-      running: items.map((entry) => {
-        const row = flattenItem(entry)
-        return {
-          thread: str(row.thread ?? row.container_id ?? row.id),
-          title: str(row.title ?? row.status ?? row.container_id),
-          harness: str(row.harness, "Agent"),
-          where: str(row.where, "Cloud box"),
-          minutes: num(row.minutes),
-        }
-      }),
-    }
-  }
-  if (kind === "waiting") {
-    return {
-      waiting: items.map((entry) => {
-        const row = flattenItem(entry)
-        const project = typeof row.project === "string" ? row.project : typeof row.project_id === "string" ? row.project_id : undefined
-        return {
-          id: str(row.id ?? row.ask_id),
-          title: str(row.title ?? row.ask_kind ?? "Approval requested"),
-          ...(project !== undefined ? { project } : {}),
-          minutesAgo: num(row.minutesAgo),
-        }
-      }),
-    }
-  }
-  return {
-    sections: items.map((entry) => {
-      const row = flattenItem(entry)
-      const rawLinks = Array.isArray(row.links) ? row.links : []
-      return {
-        id: str(row.id ?? row.section_id),
-        title: str(row.title ?? row.section_id),
-        links: rawLinks.filter(isRecord).map((link) => ({
-          spec: str(link.spec),
-          story: str(link.story),
-        })),
-      }
-    }),
-  }
-}
-
-export function listUrl(baseUrl: string, list: ListRef): string {
-  const root = baseUrl.replace(/\/+$/, "")
-  const params = new URLSearchParams()
-  switch (list.kind) {
-    case "projects":
-      params.set("org", list.org)
-      break
-    case "running":
-      params.set("org", list.org)
-      params.set("project", list.project)
-      break
-    case "sections":
-      params.set("org", list.org)
-      params.set("project", list.project)
-      break
-    case "waiting":
-      params.set("org", list.org)
-      params.set("person", list.person)
-      break
-  }
-  return `${root}/api/v1/lists/${encodeURIComponent(list.kind)}?${params.toString()}`
-}
-
-export function normalizeListEnvelope(kind: ListRef["kind"], raw: unknown, seq: number): Frame {
-  if (isRecord(raw) && typeof raw.seq === "number" && "state" in raw) {
-    const inner = raw.state
-    if (isRecord(inner) && Array.isArray(inner.items) && !Array.isArray(inner[kind])) {
-      return { seq: raw.seq, state: mapListItems(kind, inner.items) }
-    }
-    return { seq: raw.seq, state: inner, ...(Array.isArray(raw.rows) ? { rows: raw.rows } : {}) }
-  }
-  if (isRecord(raw) && Array.isArray(raw.items)) {
-    return { seq, state: mapListItems(kind, raw.items) }
-  }
-  return { seq, state: raw }
-}
-
-export function makeHttpLists(options: HttpListsOptions = {}) {
-  const baseUrl = options.baseUrl ?? ""
+export function makeHttpLists(options: HttpOptions = {}) {
+  const baseUrl = (options.baseUrl ?? "").replace(/\/+$/, "")
   const fetcher = options.fetch ?? defaultFetch
 
   return Layer.succeed(Lists, {
-    watch: (list: ListRef) =>
-      Stream.callback<Frame, { readonly kind: "Forbidden" }>((queue) => effect {
-        let closed = false
-        let seq = 0
-        const url = listUrl(baseUrl, list)
+    mine: (person: PersonId) =>
+      Stream.callback<ReadonlyArray<Card>, Forbidden>((queue) => effect {
         const trigger = try Queue.unbounded<void>()
-
         const load = effect {
           const response = Effect.tryPromise({
-            try: () => fetcher(url, { method: "GET", credentials: "include", headers: { accept: "application/json" } }),
+            try: () => fetcher(`${baseUrl}/api/v1/lists/mine?limit=200`, { method: "GET", credentials: "include", headers: { accept: "application/json" } }),
             catch: () => "network" as const,
           }) catch () => "network" as const
-          if (closed || response === "network") return
+          if (response === "network") {
+            setConnectionState("reconnecting")
+            try Effect.sleep(Duration.seconds(2))
+            try Queue.offer(trigger, undefined)
+            return
+          }
           if (response.status === 401 || response.status === 403) {
             try Queue.fail(queue, { kind: "Forbidden" as const })
             return
           }
+          const payload = Effect.tryPromise({ try: () => response.json(), catch: () => undefined }) catch () => undefined
           if (!response.ok) return
-          const payload = Effect.tryPromise({
-            try: () => response.json(),
-            catch: () => undefined,
-          }) catch () => undefined
-          if (closed || payload === undefined) return
-          seq += 1
-          try Queue.offer(queue, normalizeListEnvelope(list.kind, payload, seq))
+          setConnectionState("connected")
+          try Queue.offer(queue, cardsOf(payload))
         }
-
-        const unsub = subscribeInvalidation(() => {
-          if (!closed) Queue.offerUnsafe(trigger, undefined)
-        })
-
-        const fiber = try Effect.forkDetach(effect {
+        const unsubscribe = subscribeInvalidation(() => Queue.offerUnsafe(trigger, undefined))
+        const changes = sseEvents(`${baseUrl}/api/v1/watch?sub=${encodeURIComponent(`list:${person}:mine`)}`, options)
+        const watcher = try Effect.forkDetach(Effect.ignore(Stream.runForEach(changes, (item) => item.event === "list_invalidated" ? Queue.offer(trigger, undefined) : Effect.void)))
+        const loader = try Effect.forkDetach(effect {
           try load
-          while (!closed) {
+          while (true) {
             try Queue.take(trigger)
-            if (closed) break
             try load
           }
         })
-
-        try Effect.addFinalizer(() =>
-          effect {
-            closed = true
-            unsub()
-            try Queue.shutdown(trigger)
-            try Fiber.interrupt(fiber)
-          },
-        )
+        try Effect.addFinalizer(() => effect {
+          unsubscribe()
+          try Fiber.interrupt(loader)
+          try Fiber.interrupt(watcher)
+        })
       }),
   })
 }
-
-export const httpLists = makeHttpLists()

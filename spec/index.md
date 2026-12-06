@@ -7,6 +7,7 @@ the design into a published app. Why each area exists is in the
 
 A project, from prompt to product:
 
+- [Web](./web/): what a person sees: Home, Sign in, Projects and a project's tabs
 - [Projects](./projects/): a project and its repository
 - [Design](./design/): one design document per project: screens, stories, comments and versions
 - [Chat](./chat/): one chat per project, its threads, and what is running

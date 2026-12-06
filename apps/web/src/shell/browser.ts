@@ -15,6 +15,7 @@ export const readCsrfCookie = (): string | undefined => {
   }
 }
 
+/** @throws {never} */
 export const isBrowserOffline = (): boolean =>
   typeof navigator !== "undefined" && navigator.onLine === false
 
@@ -25,3 +26,11 @@ export const requestPasskeyAssertion = (options: CredentialRequestOptions): Prom
 
 export const openBodyReader = (response: Response): ReadableStreamDefaultReader<Uint8Array> | undefined =>
   response.body?.getReader()
+
+export const parseJson = (text: string): unknown => {
+  try {
+    return JSON.parse(text) as unknown
+  } catch {
+    return undefined
+  }
+}

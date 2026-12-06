@@ -1,0 +1,57 @@
+// spec/web/index.md, "Story: Find and manage my projects"; spec/projects/index.md, "Story: Start a project from a prompt"
+import { type IdemKey, ids, type OrgId, type ProjectId, type ToolError, Transport } from "@vc/kit"
+import { toolCreateProject, toolRemoveProject, toolRenameProject, toolRestoreProject } from "../gen/projects.ts"
+import { Machine, originOf } from "../gen/web.effect.vibe"
+
+export error Refused { reason: string }
+
+const reasonOf = (why: ToolError): string => {
+  if (why.kind === "NotPermitted") return why.needs === "a session" ? "Sign in again to do that." : "You don't have permission to do that."
+  if (why.kind === "NotAnInput") return "That was not accepted. Check it and try again."
+  if (why.kind === "NoLease") return "That is busy right now. Try again in a moment."
+  return "That can't be done to this project right now."
+}
+
+effect function call(fullName: string, input: unknown, idem: IdemKey) {
+  const transport = try Transport
+  const reply = try Effect.mapError(transport.tool(fullName, input, idem), (why) => new Refused({ reason: reasonOf(why) }))
+  if (reply.kind === "refused") throw new Refused({ reason: reasonOf(reply.why) })
+}
+
+const idemFor = (project: ProjectId): IdemKey => ids.parse("IdemKey", `idemkey_${project.slice(-26)}`) ?? ids.make("IdemKey")
+
+export const titleOf = (prompt: string): string => {
+  const words = prompt.replace(/[^\p{L}\p{N}\s'-]/gu, " ").trim().split(/\s+/).filter(Boolean).slice(0, 6).join(" ")
+  const title = words.length > 40 ? words.slice(0, 40).trimEnd() : words
+  return title.charAt(0).toUpperCase() + title.slice(1)
+}
+
+export effect function createProject(org: OrgId, project: ProjectId, name: string, prompt: string) {
+  const named = name.trim() !== "" ? name.trim() : titleOf(prompt)
+  const input = { org, project, origin: originOf(prompt), name: named, ...(prompt !== "" ? { prompt } : {}) }
+  try call(toolCreateProject.fullName, input, idemFor(project))
+  return project
+}
+
+export effect function renameProject(org: OrgId, project: ProjectId, newName: string) {
+  try call(toolRenameProject.fullName, { org, project, newName }, ids.make("IdemKey"))
+}
+
+export effect function deleteProject(org: OrgId, project: ProjectId) {
+  try call(toolRemoveProject.fullName, { org, project }, ids.make("IdemKey"))
+}
+
+export effect function restoreProject(org: OrgId, project: ProjectId) {
+  try call(toolRestoreProject.fullName, { org, project }, ids.make("IdemKey"))
+}
+
+export effect function startKept(org: OrgId) {
+  const machine = try Machine
+  const now = try machine.get()
+  const chosen = ids.parse("ProjectId", now.making)
+  const project = chosen ?? ids.make("ProjectId")
+  if (chosen === undefined) try Effect.orDie(machine.send({ type: "makeFromKept", project }))
+  try createProject(org, project, "", now.kept)
+  try Effect.orDie(machine.send({ type: "madeFromKept" }))
+  return project
+}

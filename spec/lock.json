@@ -2713,7 +2713,7 @@
     },
     "spec/index.md": {
       "@document": [
-        "4e8637abb466"
+        "4c5c8be28a7b"
       ]
     },
     "spec/keys/index.md": {
@@ -3595,6 +3595,49 @@
         "e3b0c44298fc",
         "5ce8a996daff",
         "c52fb04d32b8"
+      ]
+    },
+    "spec/web/index.md": {
+      "@document": [
+        "51a9962c6720"
+      ],
+      "## Story: Find and manage my projects": [
+        "58ec095d084a"
+      ],
+      "Story: Find and manage my projects / A card shows its project's name, when it last changed and where it is in its life": [
+        "1cabe5db4462",
+        "767ea89c7d6f",
+        "8b9daeea433d"
+      ],
+      "Story: Find and manage my projects / My projects lists the live projects and Deleted the deleted ones, each most recently changed first": [
+        "0d53d36e8cfe",
+        "3a55d0a4ab31",
+        "6cfd47fef5ac"
+      ],
+      "Story: Find and manage my projects / The owner may rename or delete a live project and restore a deleted one, someone who can edit may rename it, and someone who can view has no card menu": [
+        "41eeb74796b4",
+        "9d89f7e7e426",
+        "6cfd47fef5ac"
+      ],
+      "Story: Find and manage my projects / A deleted project says how many of its 30 days are left, from 30 down to 1": [
+        "e3b0c44298fc",
+        "d1e7f34ce2a8",
+        "0441a0d5e420"
+      ],
+      "Story: Find and manage my projects / New project needs a name or a prompt, and a project made from a prompt says so": [
+        "e3b0c44298fc",
+        "dccfebba2c42",
+        "8b9daeea433d"
+      ],
+      "Story: Find and manage my projects / A prompt typed on Home is kept until it makes a project or the person lets it go": [
+        "5c095bb28d54",
+        "2571f3c5a6cc",
+        "6cfd47fef5ac"
+      ],
+      "Story: Find and manage my projects / A kept prompt makes one project, under the address chosen for it before it is asked for": [
+        "77a051d52cdd",
+        "6cb2e04af930",
+        "6cfd47fef5ac"
       ]
     }
   },

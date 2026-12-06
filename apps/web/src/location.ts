@@ -1,28 +1,19 @@
 import { useSyncExternalStore } from "react"
-import { type AliasFacts, canonical, match, type Route } from "./routes.ts"
-
-export interface Kept {
-  readonly prompt?: string
-}
+import { canonical, match, type Route } from "./routes.ts"
 
 export interface Here {
   readonly href: string
-  readonly hash: string
-  readonly route: Route | undefined
-  readonly kept: Kept
+  readonly route: Route
 }
 
 const listeners = new Set<() => void>()
 let here: Here | undefined
 
-const keptOf = (state: unknown): Kept =>
-  typeof state === "object" && state !== null && "prompt" in state && typeof state.prompt === "string" ? { prompt: state.prompt } : {}
-
 function read(): Here {
-  const to = canonical(window.location)
-  if (to !== undefined) window.history.replaceState(window.history.state, "", to)
-  const { pathname, search, hash } = window.location
-  return { href: `${pathname}${search}${hash}`, hash, route: match(pathname, search), kept: keptOf(window.history.state) }
+  const to = canonical(window.location.pathname)
+  if (to !== undefined) window.history.replaceState(null, "", to)
+  const { pathname, search } = window.location
+  return { href: `${pathname}${search}`, route: match(pathname) }
 }
 
 function changed() {
@@ -30,15 +21,9 @@ function changed() {
   for (const listener of [...listeners]) listener()
 }
 
-export function settle(facts: AliasFacts) {
-  const to = canonical(window.location, facts)
-  if (to !== undefined) navigate(to, { replace: true, kept: keptOf(window.history.state) })
-}
-
-export function navigate(to: string, options: { readonly replace?: boolean; readonly kept?: Kept } = {}) {
-  const state = options.kept ?? {}
-  if (options.replace) window.history.replaceState(state, "", to)
-  else window.history.pushState(state, "", to)
+export function navigate(to: string, options: { readonly replace?: boolean } = {}) {
+  if (options.replace) window.history.replaceState(null, "", to)
+  else window.history.pushState(null, "", to)
   changed()
 }
 

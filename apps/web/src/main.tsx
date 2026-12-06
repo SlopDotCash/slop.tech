@@ -1,19 +1,11 @@
-// spec/identity/index.md, "Story: Sign in and stay signed in"; spec/approvals/index.md, "Story: Answer from anywhere"
-import { Layer, ManagedRuntime } from "effect"
+// spec/web/index.md, "Story: Find and manage my projects"
 import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
 import { App } from "./App.tsx"
-import { httpLists } from "./lists.vibe"
-import { httpSession } from "./session.vibe"
-import { httpTransport } from "./transport.vibe"
+import { appRuntime } from "./runtime.vibe"
 import "./main.css"
 
-const production = Layer.mergeAll(httpSession, httpTransport, httpLists)
-const layer = import.meta.env.DEV ? (await import("./dev/stub.vibe")).stub : production
-const runtime = ManagedRuntime.make(layer)
-
-if (typeof navigator !== "undefined" && "serviceWorker" in navigator && !import.meta.env.DEV) {
-  void navigator.serviceWorker.register("/sw.js").catch(() => undefined)
-}
+const twin = import.meta.env.DEV ? (await import("./dev/control.ts")).makeControlTwin({ storage: localStorage }) : undefined
+const runtime = appRuntime({ ...(twin ? { fetch: twin.fetch } : {}), storage: () => localStorage })
 
 createRoot(document.getElementById("root")!).render(<StrictMode><App runtime={runtime} /></StrictMode>)

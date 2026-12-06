@@ -1,4 +1,4 @@
-// spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/handoff/index.md, "Story: Connect the agent I already use"; spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it"
+// spec/identity/index.md, "Story: Sign in and stay signed in"
 import type { OrgId, PersonId } from "@vc/kit"
 import { browserRedirect, defaultFetch, requestPasskeyAssertion } from "./shell/browser.ts"
 
@@ -11,11 +11,10 @@ export interface Viewer {
   readonly id: PersonId
   readonly name: string
   readonly email: string
-  readonly staff: boolean
   readonly orgs: ReadonlyArray<OrgLink>
 }
 
-export type Provider = "GitHub" | "Google" | "Apple"
+export type Provider = "Google" | "Apple"
 
 export type Door =
   | { readonly kind: "passkey" }
@@ -26,45 +25,20 @@ export type Entry = { readonly kind: "signedIn"; readonly viewer: Viewer } | { r
 
 export error SignInRefused { reason: string }
 
-export type CodeAsk =
-  | { readonly kind: "signIn"; readonly harness: string; readonly computer: string }
-  | { readonly kind: "pair"; readonly computer: string; readonly harness: string }
-  | { readonly kind: "unknown" }
-
-export interface InviteAccepted {
-  readonly orgId: OrgId
-  readonly orgName: string
-}
-
 export service Session {
   readonly viewer: Stream.Stream<Viewer | undefined>
-  signIn(door: Door, mode: "in" | "join"): Entry!SignInRefused
+  signIn(door: Door): Entry!SignInRefused
   signOut(): void!!
-  askOf(code: string): CodeAsk!!
-  readonly acceptInvite?: (inviteId: string) => InviteAccepted!SignInRefused
 }
 
-export effect function signIn(door: Door, mode: "in" | "join") {
+export effect function signIn(door: Door) {
   const session = try Session
-  return try session.signIn(door, mode)
+  return try session.signIn(door)
 }
 
 export effect function signOut() {
   const session = try Session
   try session.signOut()
-}
-
-export effect function askOf(code: string) {
-  const session = try Session
-  return try session.askOf(code)
-}
-
-export effect function acceptInvite(inviteId: string) {
-  const session = try Session
-  if (session.acceptInvite === undefined) {
-    throw new SignInRefused({ reason: "Invite acceptance requires an active session." })
-  }
-  return try session.acceptInvite(inviteId)
 }
 
 export const viewer = Stream.unwrap(Session.use((session) => succeed(session.viewer)))
@@ -111,14 +85,7 @@ const decodeViewer = (sessionPayload: unknown, orgsPayload: unknown): Viewer | u
   const user = isRecord(sessionPayload.user) ? sessionPayload.user : undefined
   if (user === undefined || typeof user.id !== "string" || typeof user.email !== "string") return undefined
   const name = typeof user.name === "string" && user.name.length > 0 ? user.name : user.email
-  const staff = user.staff === true || user.role === "staff" || user.role === "admin"
-  return {
-    id: user.id as PersonId,
-    name,
-    email: user.email,
-    staff,
-    orgs: decodeOrgs(orgsPayload),
-  }
+  return { id: user.id as PersonId, name, email: user.email, orgs: decodeOrgs(orgsPayload) }
 }
 
 const errorReason = (raw: unknown, fallback: string): string => {
@@ -192,8 +159,8 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
 
     return {
       viewer: viewerStream,
-      effect signIn(door: Door, mode: "in" | "join") {
-        const callbackURL = mode === "join" ? "/start" : "/"
+      effect signIn(door: Door) {
+        const callbackURL = "/projects"
         if (door.kind === "email") {
           const res = try jsonReq("/auth/sign-in/magic-link", {
             method: "POST",
@@ -264,35 +231,6 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
         loaded = true
         try SubscriptionRef.set(ref, undefined)
       },
-      effect askOf(code: string) {
-        const res = jsonReq(`/auth/device?user_code=${encodeURIComponent(code)}`) catch () => ({ ok: false, status: 0, body: undefined })
-        if (!res.ok || !isRecord(res.body)) return { kind: "unknown" } satisfies CodeAsk
-        const kind = res.body.kind
-        const harness = typeof res.body.harness === "string" ? res.body.harness : "CLI"
-        const computer = typeof res.body.computer === "string" ? res.body.computer : "your computer"
-        if (kind === "signIn") return { kind: "signIn", harness, computer } satisfies CodeAsk
-        if (kind === "pair") return { kind: "pair", harness, computer } satisfies CodeAsk
-        return { kind: "unknown" } satisfies CodeAsk
-      },
-      effect acceptInvite(inviteId: string) {
-        const res = try jsonReq("/auth/organization/accept-invitation", {
-          method: "POST",
-          body: JSON.stringify({ invitationId: inviteId }),
-        })
-        if (!res.ok) throw new SignInRefused({ reason: errorReason(res.body, "This invite is invalid or has expired.") })
-        const who = try fetchViewer
-        if (who !== undefined) {
-          loaded = true
-          try SubscriptionRef.set(ref, who)
-        }
-        const body = isRecord(res.body) ? res.body : {}
-        const org = isRecord(body.organization) ? body.organization : {}
-        const orgId = (typeof org.slug === "string" ? org.slug : typeof org.id === "string" ? org.id : who?.orgs[0]?.id ?? "") as OrgId
-        const orgName = typeof org.name === "string" ? org.name : who?.orgs.find((o) => o.id === orgId)?.name ?? "Organization"
-        return { orgId, orgName }
-      },
     }
   })
 }
-
-export const httpSession = makeHttpSession()
