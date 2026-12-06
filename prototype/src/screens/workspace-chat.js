@@ -39,7 +39,7 @@
       ${msg.state === "waiting" ? `<span class="row tight tiny quiet">${ui.dot("wait", "Waiting")}<span>Runs after the current change</span><button type="button" class="plain link" data-act="chat-cancel" data-id="${esc(msg.id)}">Cancel</button></span>` : ""}
     </li>`;
   const replied = (s, p, msg, last, chain) => {
-    if (msg.state === "failed") return last ? `<li class="msg failed" role="alert"><p class="row top">${ui.dot("fail", "Failed")}<span>${esc(msg.text)}</span></p>${msg.kind === "story" ? ui.btn("Open Stories", "open-tab", { size: "sm", data: { tab: "stories" } }) : ui.btn("Send again", "chat-send", { size: "sm" })}</li>` : "";
+    if (msg.state === "failed") return last ? `<li class="msg failed" role="alert"><p class="row top">${ui.dot("fail", "Failed")}<span>${esc(msg.text)} ${msg.kind === "story" ? "Your story is kept in Stories." : "Your message is back in the box below, ready to send again."}</span></p>${msg.kind === "story" ? ui.btn("Open Stories", "open-tab", { size: "sm", data: { tab: "stories" } }) : ""}</li>` : "";
     if (msg.state === "streaming") return `<li class="msg" aria-busy="true"><p class="msg-text">${esc(m.streamed(p, msg))} ${ui.dot("run", "Writing")}</p></li>`;
     const used = msg.state === "question" ? "No call used" : msg.quarters ? `${cap(m.costWords(msg.quarters))}${msg.rev && !chain.has(msg.rev) ? " · undone" : ""}` : "";
     return `<li class="msg"><p class="msg-text">${esc(msg.text)}</p>
@@ -83,7 +83,7 @@
           <div class="row between wrap">${VC.parts.sizePicker(s, { id: "chat" }) || "<span></span>"}<span class="row right">${busy ? ui.btn("Stop", "chat-stop", { kind: "ghost", icon: "stop" }) : ""}${ui.btn(size.quarters === 4 ? "Send" : `Send · ${m.costWords(size.quarters)}`, null, { submit: true, kind: "primary", icon: "arrow", disabled: !can })}</span></div>
         </form>
       </div>
-      ${can || held ? `<p class="tiny quiet chat-note">${held ? "Your remaining calls are in use right now" : `About ${ui.plural(m.messagesLeft(size.id), "message")} left at this size`}</p>` : ""}
+      ${held ? `<p class="tiny quiet chat-note">Your remaining calls are in use right now</p>` : ""}
     </div>`;
   };
 

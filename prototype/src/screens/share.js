@@ -1,12 +1,13 @@
 /*
   Sharing. PRD: Sharing and teams; Preview, publish and domains 2 and 3.
     dialog "share"   ?dialog=share on any #project/... address (arg "design" or "app" picks the part; the App tab opens on "App preview").
-                     Per part: who can open it (Only me | Only people I invite | Anyone with the link), the link, invite by email,
-                     the people and teams with their role, the person's other teams to add, Download a copy, See what they see.
+                     Per part: who can open it, one choice of Only me | People I invite | Anyone with the link; the link to copy (only for
+                     Anyone with the link), invite by email, the people and teams with their role, the person's other teams to add, See what they see.
     #shared/design   bare. The design to click through and comment on (VC.parts.canvas with viewer: it asks a signed-out viewer's name and
                      adds the comment), beside the stories to read (VC.parts.storyList, read-only) and the viewer's own comments, each
                      "Sent to <owner>" until the change it asked for lands, then "Done". On a phone the two sides are a switch.
     #shared/app      bare. The app preview at its address for whoever may open it; otherwise the same plain "private" page.
+                     ?live=1 is the published app as a visitor sees it: a slim bar with its name, its maker and its address, and no slop.tech sign-in.
     Both carry "Report this page" (VC.model.report: the staff console reads it). Something staff took down says why and stays closed to others.
     View state is state.ui.share. Demo tray: open-link, open-preview-link, open-invited, back-as-owner.
 */
@@ -23,13 +24,14 @@
 
   /* The Share dialog. */
   const ACCESS = [
-    ["invite", "people", "Only people I invite", "They sign in with a free account."],
+    ["me", "lock", "Only me", "Nobody else can open it."],
+    ["invite", "people", "People I invite", "They sign in with a free account."],
     ["link", "globe", "Anyone with the link", "No account needed."],
   ];
+  const accessOf = (part) => (part.on ? part.mode : "me");
   const accessPick = (p, part, which, mine) => {
     if (!mine) { const w = m.shareWords(p, which); return `<p class="row">${ui.icon(w.icon)}<span>${w.text}</span></p>`; }
-    const sw = ui.toggle({ id: "share-on", label: which === "app" ? "Share the app preview" : "Share the design", note: part.on ? "" : "Only you can open it. Switch it on to choose who else can.", act: "share-on", on: part.on });
-    return `${sw}${part.on ? `<div class="share-access" role="group" aria-label="Who can open ${WHAT[which]}">${ACCESS.map(([value, icon, label, hint]) => `<button type="button" class="card pick" data-act="share-access" data-value="${value}" aria-pressed="${part.mode === value}" aria-label="${label}" aria-describedby="share-hint-${value}">${ui.icon(icon)}<span class="stack tight"><strong>${label}</strong><span class="tiny quiet" id="share-hint-${value}">${hint}</span></span></button>`).join("")}</div>` : ""}`;
+    return `<div class="share-access" role="group" aria-label="Who can open ${WHAT[which]}">${ACCESS.map(([value, icon, label, hint]) => `<button type="button" class="card pick" data-act="share-access" data-value="${value}" aria-pressed="${accessOf(part) === value}" aria-label="${label}" aria-describedby="share-hint-${value}">${ui.icon(icon)}<span class="stack tight"><strong>${label}</strong><span class="tiny quiet" id="share-hint-${value}">${hint}</span></span></button>`).join("")}</div>`;
   };
   const inviteForm = (v, which, mine) => `<form class="share-invite" data-submit="share-invite" novalidate>
       <label class="sr" for="share-email">Email address</label>
@@ -65,10 +67,10 @@
     const down = m.downWords(p, which === "app" ? "preview" : "design");
     const open = part.on && !down;
     return `${down ? `<p class="well row top" role="status">${ui.dot("fail", "Taken down")}<span class="grow">${esc(down)}</span></p>` : accessPick(p, part, which, mine)}
-      ${open ? `${ui.copy(which === "app" ? `https://${m.addresses(p).preview}` : m.shareLink(p, which))}
-      <div class="stack tight">${inviteForm(v, which, mine)}</div>
+      ${open && part.mode === "link" ? ui.copy(which === "app" ? `https://${m.addresses(p).preview}` : m.shareLink(p, which)) : ""}
+      ${open ? `<div class="stack tight">${inviteForm(v, which, mine)}</div>
       ${accessList(s, p, which, mine)}` : ""}
-      <div class="row wrap between"><span class="row wrap tight">${ui.btn("Download a copy", "share-download", { kind: "ghost", size: "sm", icon: "download" })}${part.on ? ui.btn("See what they see", "share-peek", { kind: "ghost", size: "sm", icon: "eye" }) : ""}</span>${ui.btn("Done", "close-dialog")}</div>`;
+      <div class="row wrap between"><span>${open ? ui.btn("See what they see", "share-peek", { kind: "ghost", size: "sm", icon: "eye" }) : ""}</span>${ui.btn("Done", "close-dialog")}</div>`;
   };
   VC.dialog("share", {
     title: () => { const p = VC.project(); return p ? `Share ${p.name}` : "Share"; },
@@ -86,16 +88,14 @@
 
   const named = (p, which, key) => { const row = m.sharedWith(p, which).find((x) => x.key === key); return row ? row.name : key; };
   VC.on("share-part", (el) => { Object.assign(view(), { part: el.dataset.value, error: "" }); });
+  const SAYS = { me: "Only you can open", invite: "Only people you invite can open", link: "Anyone with the link can open" };
   VC.on("share-access", (el) => {
     const p = VC.project();
-    const value = el.dataset.value;
-    m.setShare(p.id, view().part, { on: true, mode: value });
-  });
-  VC.on("share-on", () => {
-    const p = VC.project();
     const which = view().part;
-    m.setShare(p.id, which, { on: !p.share[which].on });
-    VC.toast(p.share[which].on ? `${cap(WHAT[which])} is shared` : `Only you can open ${WHAT[which]} now`);
+    const value = el.dataset.value;
+    if (accessOf(p.share[which]) === value) return;
+    m.setShare(p.id, which, value === "me" ? { on: false } : { on: true, mode: value });
+    VC.toast(`${SAYS[value]} ${WHAT[which]}`);
   });
   VC.on("share-invite", () => {
     const s = VC.state;
@@ -136,15 +136,6 @@
     VC.go(`shared/${v.part}`);
   });
 
-  VC.on("share-download", () => {
-    const p = VC.project();
-    const css = [...document.querySelectorAll("style")].map((x) => x.textContent).join("\n");
-    const page = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(p.name)}</title><style>${css}\nbody{overflow:auto}</style></head>
-<body><main class="share-copy"><h1>${esc(p.name)}</h1>${m.screens(p).map((sc) => `<section><h2>${esc(sc.name)}</h2>${ui.proto(p, sc.id)}</section>`).join("")}<section><h2>Stories</h2>${VC.parts.storyList(VC.state, p, { readOnly: true })}</section></main></body></html>`;
-    ui.save(`${m.slug(p.name) || "project"}.html`, page, "text/html");
-    VC.toast(`Downloaded a copy of ${p.name}`);
-  });
-
   /* The shared view. */
   const who = (s) => (s.signedIn ? s.me.name : s.ui.viewer.name.trim());
   const mineOf = (s, p) => s.signedIn && p.owner === s.meId;
@@ -156,7 +147,7 @@
       : s.signedIn ? `<a class="btn ghost icon" href="#projects" data-go="projects" aria-label="Back to Projects">${ui.icon("back")}</a>`
       : `<a class="brand" href="#home" data-go="home" aria-label="slop.tech">${ui.icon("cloud", 22)}</a>`;
     const name = who(s);
-    const me = name ? `<span class="row tight small shared-me">${ui.avatar(name)}${s.signedIn ? "" : `<span class="clip">${esc(name)}</span>`}</span>` : ui.btn("Sign in", null, { go: "signin", size: "sm", kind: "ghost" });
+    const me = which === "live" ? "" : name ? `<span class="row tight small shared-me">${ui.avatar(name)}${s.signedIn ? "" : `<span class="clip">${esc(name)}</span>`}</span>` : ui.btn("Sign in", null, { go: "signin", size: "sm", kind: "ghost" });
     return `<header class="topbar shared-bar">${lead}
       <div class="shared-title"><h1 class="clip">${esc(p.name)}</h1><span class="tiny quiet clip">${peek ? "This is what people you share with see" : which === "live" ? `Made by ${esc(m.person(p.owner).name)}` : `${which === "app" ? "App preview" : "Design"} shared by ${esc(m.person(p.owner).name)}`}</span></div>
       ${middle}${me}</header>`;

@@ -142,6 +142,7 @@ const JOURNEYS = [
     w.at("the stories came with the screens, as one version");
     await w.tab("stories");
     await w.see("Book an appointment", "As a client, I want to book an appointment, so that I don't have to phone.", "Pick a day", "Choose a stylist", "See what's on offer");
+    await w.gone("Nothing in the design leads to this story yet");
     await projectMenu(w, "Version history");
     await w.route("project/history");
     await w.count(".hist-row", 2);
@@ -150,7 +151,7 @@ const JOURNEYS = [
 
   ["Comment on elements and send", "project/design", async (w) => {
     w.at("comment on the Book button");
-    await w.see("212 calls left");
+    await w.see("212 calls left", "To comment on a part or change it, switch to Comment");
     await commentMode(w);
     await w.see("Pick any part of the design to comment on it or change it");
     await w.tap(el("book"));
@@ -159,6 +160,9 @@ const JOURNEYS = [
     await w.fill("#design-note", "Make this stand out");
     await w.press("Add comment", w.popover());
     await w.expect(`${el("book")}.x-note`, "the Book button carries no comment marker");
+    await w.tap('.canvas-mode [data-value="use"]');
+    await w.gone("switch to Comment");
+    await w.tap('.canvas-mode [data-value="comment"]');
     await w.side("chat");
     await w.count(".chat-chips > li", 1);
     await w.see("Book a table", "Make this stand out");
@@ -242,9 +246,13 @@ const JOURNEYS = [
     w.at("add a step to Book a table");
     await w.side("canvas");
     await w.press("Edit Book a table");
+    await w.count(".st-editor [data-update]", 0);
+    await w.count(".st-editor .size-pick", 0);
+    await w.expect('.st-editor .btn.primary:has-text("Save")', "Save is not the primary while the story matches the design");
     await w.visible("#st-step-sp-date").press("Enter");
     await w.settle();
     await w.fill("#st-step-n1", "Pick a time");
+    await w.expect(".st-editor .btn.primary[data-update]", "Save and update design is not the primary for a new step");
     await w.press("Save and update design · 1 call");
     await w.see("Updating the design", "Pick a time");
     await w.wait(4);
@@ -374,8 +382,11 @@ const JOURNEYS = [
     w.at("Share: anyone with the link");
     await w.press("Share");
     await w.route("project/design?dialog=share");
-    await w.see("Share Harbour Table", "Share the design", "Only people I invite", "Anyone with the link", "Viewing and commenting are free.");
+    await w.see("Share Harbour Table", "Only me", "People I invite", "Anyone with the link", "Viewing and commenting are free.");
+    await w.gone("Download a copy");
+    await w.count(".share .copyrow", 0);
     await w.tap('.share-access [data-value="link"]');
+    await w.toast("Anyone with the link can open the design");
     await w.expect('.share-access [data-value="link"][aria-pressed="true"]', "Anyone with the link is not chosen");
     await w.see("https://slop.tech/s/d-pr-harbour");
     await w.press("Copy link");
@@ -399,6 +410,7 @@ const JOURNEYS = [
     await w.toast("Comment sent to Mara");
     await w.side("stories");
     await w.see("Your comments", "Confirm booking", "Make this say Reserve", "Sent to Mara", "Report this page");
+    await w.gone("Nothing in the design leads to this story yet");
     w.at("the owner finds it as a chip and sends");
     await w.demo("back-as-owner");
     await w.route("project/design");
@@ -443,17 +455,18 @@ const JOURNEYS = [
     await w.tab("stories");
     await w.see("Book a class");
     await w.press("Edit Book a class");
+    await w.press("Add a step");
     await w.expect('.st-editor [data-update][disabled]', "Save and update design is not switched off with no calls");
     await w.see("Needs 1 call. You have 0.");
     await w.press("Cancel");
-    await w.press("Share");
-    await w.see("Download a copy", "Share the design");
-    await w.press("Done");
+    await projectMenu(w, "Download a copy");
+    await w.toast("Downloaded a copy of Yoga Studio");
     w.at("choose the $20 plan and pay");
     await w.side("chat");
     await w.press("See plans");
     await w.route("pricing");
-    await w.see("300 calls a month", "Your plan");
+    await w.see("300 calls a month", "Your plan", "0 calls left", "Back to Yoga Studio", "What each message uses");
+    await w.gone("messages a month");
     await w.press("Choose $20");
     await w.route("checkout?for=plan&plan=p20");
     await w.see("$20", "a month", "300 calls each month, all four sizes, app builds, publishing and your own domain.", "This page stands in for Stripe's.");
@@ -467,14 +480,22 @@ const JOURNEYS = [
     await w.tap('[data-act="menu"][data-id="size-chat"]');
     await w.gone("On paid plans");
     await w.count(".size-menu [data-value]:not([disabled])", 4);
+    await w.see("Less than 1 call", "3 calls");
+    await w.gone("messages left");
     await w.tap('.size-menu [data-value="large"]');
-    await w.see("Send · 3 calls", "About 100 messages left at this size");
+    await w.see("Send · 3 calls");
+    w.at("Plan and billing: the receipt is its date, what it was for and the amount");
+    await w.account("Plan and billing");
+    await w.route("billing");
+    await w.see("Today", "Monthly plan", "$20");
+    await w.gone("Download a copy");
   }],
 
   ["Create the app and watch it build", "project/app", async (w) => {
     w.at("what Create app does");
     await w.side("canvas");
     await w.see("Make it a real app", "Your design becomes a working app at its own address", "harbour-table--preview.slop.tech");
+    const promised = /in about (\d+ minutes?)/.exec(await w.page.locator(".ap-lede").innerText())[1];
     await w.gone("You have 212 calls.");
     await w.count('.pbar [data-act="app-create"]', 0);
     await w.press("Create app · 25 calls");
@@ -492,16 +513,18 @@ const JOURNEYS = [
     await w.press("Create app · 25 calls", w.dialog());
     w.at("the build in plain words");
     await w.route("project/app");
-    await w.see("Creating your app", "Planning", "Building", "Checking", "Preview ready", "Helpers working", "Time so far", "Time left", "187 calls left");
+    await w.see("Creating your app", "Planning", "Building", "Checking", "Preview ready", "187 calls left");
+    await w.text('[data-tick="build-eta"]', `About ${promised} left`);
+    await w.gone("Helpers working", "Time so far");
     await w.side("chat");
-    await w.see("About 187 messages left at this size");
+    await w.gone("messages left");
     await w.side("canvas");
     await w.wait(1);
     await w.see("Reading your stories", "Planning 'Book a table'");
     await w.gone("rules");
-    await w.text('[data-tick="build-helpers"]', "4");
-    await w.text('[data-tick="build-secs"]', "20s");
-    await w.text('[data-tick="build-eta"]', /^about \d+ minutes?$/);
+    await w.text('[data-tick="build-eta"]', /^About \d+ minutes? left$/);
+    await w.until("Nothing for you to do");
+    await w.gone("Fixing a problem");
     await w.until("Building the booking screen");
     await w.see("Building the home screen", "Setting up sign-in for your app's users");
     await w.until("Checking that a booking cannot overlap");
@@ -535,15 +558,16 @@ const JOURNEYS = [
     await w.press("Share the preview");
     await w.route("project/app?dialog=share");
     await w.expect('[data-act="share-part"][data-value="app"][aria-pressed="true"]', "Share did not open on App preview");
-    await w.expect("#share-on:not(:checked)", "the preview is not private to start with");
+    await w.expect('.share-access [data-value="me"][aria-pressed="true"]', "the preview is not private to start with");
     await w.count("#share-email", 0);
-    await w.tap("#share-on");
-    await w.toast("The app preview is shared");
-    await w.expect('.share-access [data-value="invite"][aria-pressed="true"]', "sharing did not start with invited people only");
+    await w.tap('.share-access [data-value="invite"]');
+    await w.toast("Only people you invite can open the app preview");
+    await w.expect('.share-access [data-value="invite"][aria-pressed="true"]', "People I invite is not chosen");
+    await w.count(".share .copyrow", 0);
     await w.fill("#share-email", "tom@harbourtable.example");
     await w.press("Invite");
     await w.toast("Invited Tom Okafor");
-    await w.see("Tom Okafor", "tom@harbourtable.example", "https://linden-hair--preview.slop.tech");
+    await w.see("Tom Okafor", "tom@harbourtable.example");
     await w.press("Done");
     w.at("the stakeholder opens it");
     await w.demo("email");
@@ -563,6 +587,12 @@ const JOURNEYS = [
     await w.toast("Published at linden-hair.slop.tech");
     await w.see("linden-hair.slop.tech", "Version 1 · published", "Open to anyone");
     await w.gone("Go back to the previous version");
+    w.at("stop publishing, and Undo");
+    await w.press("Stop publishing");
+    await w.toast("linden-hair.slop.tech is offline. The preview stays");
+    await w.see("Not published", "Publishing opens it to anyone at linden-hair.slop.tech");
+    await w.tap("#toasts .toast-act");
+    await w.see("Version 1 · published", "Open to anyone");
     w.at("a second version goes live");
     await w.tab("design");
     await commentMode(w);
@@ -592,13 +622,21 @@ const JOURNEYS = [
     await w.demo("open-published");
     await w.route("shared/app?live=1");
     await w.see("Linden Hair", "linden-hair.slop.tech", "Fresh cut, no waiting", "Report this page");
+    await w.gone("Sign in");
   }],
 
   ["Update the app after a design change", "project/design", async (w) => {
     w.at("change the design by chat");
     await openProject(w, "Pocket Plants");
     await w.expect('.pbar [data-act="app-open"]', "the primary button is not Open app while everything is in step");
+    w.at("a send that fails says why, and the message waits in the box");
+    await w.demo("fail-send");
     await say(w, "Show what people say about us");
+    await w.wait(4);
+    await w.see("couldn't reach the design helper", "ready to send again", "212 calls left");
+    await w.count(".msg.failed .btn", 0);
+    await w.value("#chat-input", "Show what people say about us");
+    await w.press("Send");
     await w.wait(4);
     await w.see("Added what people say to the home screen and the story 'Trust the place'.", "211 calls left");
     await w.side("canvas");
@@ -630,6 +668,11 @@ const JOURNEYS = [
     await w.gone("The preview is newer.");
     await w.tab("design");
     await w.expect('.pbar [data-act="app-open"]', "the primary button did not return to Open app");
+    w.at("taken down, the takedown is the one status");
+    await w.page.evaluate(() => { VC.model.takeDown("pr-plants", "app", "pretends to be another person or business"); VC.render(); });
+    await w.tab("app");
+    await w.see("Taken down", "Paused while the app is taken down");
+    await w.gone("Go back to the previous version", "Stop publishing");
   }],
 
   ["Connect or buy a domain", "project/design", async (w) => {
@@ -655,6 +698,9 @@ const JOURNEYS = [
     await w.tap(".ap-back");
     await w.route("project/app");
     await w.text('.ap-track [data-act="app-open"][data-which="live"].link', "lindenhair.com");
+    await w.press("Stop publishing");
+    await w.see("Publishing opens it to anyone at lindenhair.com");
+    await w.tap("#toasts .toast-act");
     w.at("or connect one I own");
     await w.press("Manage the domain");
     await w.press("Stop using this domain");
@@ -662,7 +708,9 @@ const JOURNEYS = [
     await w.press("Stop using it");
     await w.see("Disconnecting");
     await w.wait(4);
-    await w.see("Yours already", "lindenhair.com", "Find a new one", "Use one I own");
+    await w.see("Yours already", "lindenhair.com", "Find a new one", "Use one I own", "Renew every year · $12", "Move it to another company");
+    await w.tap("#app-domain-renew-lindenhair-com");
+    await w.toast("lindenhair.com won't renew");
     await w.tap('[data-path="ui.app.way"][data-value="own"]');
     await w.fill("#app-domain-own", "not a domain");
     await w.press("Connect");
@@ -697,7 +745,7 @@ const JOURNEYS = [
     w.at("share a project with the team");
     await openProject(w, "Linden Hair");
     await w.press("Share");
-    await w.tap("#share-on");
+    await w.tap('.share-access [data-value="invite"]');
     await w.press("Add Regulars");
     await w.toast("Shared with Regulars");
     await w.expect('select[aria-label="What Regulars can do"]', "the team has no role in the Share dialog");
@@ -767,6 +815,15 @@ const JOURNEYS = [
     await w.gone("Rules", "Proved", "module PlaceAnOrder");
     await w.tab("app");
     await w.gone("Technical detail", "Download app code");
+    w.at("a passkey added in Settings signs in");
+    await w.account("Settings");
+    await w.press("Add a passkey");
+    await w.account("Sign out");
+    await w.route("home");
+    await w.tap('.public-nav [data-go="signin"]');
+    await w.press("Sign in with a passkey");
+    await w.route("projects");
+    await w.toast("Signed in as mara@harbourtable.example");
   }],
 ];
 

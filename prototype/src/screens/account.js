@@ -1,7 +1,7 @@
 /*
   The account menu's pages and the pieces other screens borrow. PRD: Plans and payments, Plans, Sharing and teams 14 to 18, Identity, Advanced mode.
     #billing    the plan, the calls left and when they return, a change that is waiting (cancelled, or moving to a smaller plan) with Keep my plan,
-                Change plan (to #pricing), receipts, Download a copy, and Cancel plan: one press here and one in the dialog.
+                Change plan (to #pricing), receipts (date, what, amount, download), and Cancel plan: one press here and one in the dialog.
     #people     the person's teams and their members: make, rename, delete, add by email, remove, make owner, leave.
     #settings   theme, Advanced mode, the passkey, signed-in devices, who has opened the person's records, Download a copy, Sign out, Delete account.
     #help       short answers in plain words, and a message to a person.
@@ -10,8 +10,8 @@
     #portal     bare: the stand-in for Stripe's billing page: the card, receipts to download, and a move between paid plans (#portal?plan=<id>).
     part "planCards" (state, { current })   the four plans. It marks the signed-in person's plan; every other plan has the same plain button, Free's opening Cancel plan.
                 Signed out, a card's button goes to #signin and a paid choice is kept (state.ui.wantPlan) for the payment page after sign-in.
-    part "sizePicker" (state, { id })       Tiny, Small, Medium, Large as a small menu: the size and its hint first, then about how many messages are left
-                at it and the model's name. Sets state.ui.size. On Free the other sizes read "On paid plans". Two pickers on one page get menus of their own.
+    part "sizePicker" (state, { id })       Tiny, Small, Medium, Large as a small menu: the size and its hint first, then what one message at it uses
+                in calls, and the model's name. Sets state.ui.size. On Free the other sizes read "On paid plans". Two pickers on one page get menus of their own.
     part "outOfCalls" (state)               the one calm prompt for the composer: when the calls return, and See plans.
   View state is state.ui.account. The card and a failed payment are the person's (person.plan); who on staff opened their records is VC.parts.staffReads.
 */
@@ -22,7 +22,7 @@
 
   const view = () => {
     const u = VC.state.ui;
-    if (!u.account) u.account = { teamName: "", teamError: "", add: {}, addError: {}, help: "", helpError: false, helpSent: false, decline: false, declined: false, devices: {}, passkey: {} };
+    if (!u.account) u.account = { teamName: "", teamError: "", add: {}, addError: {}, help: "", helpError: false, helpSent: false, decline: false, declined: false, devices: {} };
     return u.account;
   };
   const devices = (s) => { const a = view(); if (!a.devices[s.meId]) a.devices[s.meId] = s.meId === "u-mara" ? structuredClone(DEVICES) : [DEVICES[0]]; return a.devices[s.meId]; };
@@ -56,8 +56,11 @@
     const r = s.me.plan.receipts[Number(el.dataset.i)];
     if (!r) return;
     save(`slop-tech-receipt-${r.when.toLowerCase().replace(/\s+/g, "-")}.txt`, `slop.tech\nReceipt for ${s.me.name} <${s.me.email}>\n\n${r.when}\n${r.what}\n${ui.usd(r.cents)} paid with ${s.me.plan.card}\n`, "text/plain");
-    VC.toast(`Downloaded the receipt for ${r.what}`);
+    VC.toast(`Downloaded the receipt of ${r.when}`);
   });
+
+  /* A receipt is its date, what it was for, the amount, and its download. */
+  const receipts = (sub) => `<ul class="card flush list receipts">${sub.receipts.map((x, i) => `<li><span class="stack tight grow"><span>${esc(x.when)}</span><span class="small quiet clip">${esc(x.what)}</span></span><span class="num">${ui.usd(x.cents)}</span>${ui.btn("", "receipt-download", { kind: "ghost icon", icon: "download", label: `Download the receipt of ${x.when}, ${x.what}`, data: { i } })}</li>`).join("")}</ul>`;
 
   /* The four plans. Their names are their prices. */
   const GIVES = {
@@ -100,7 +103,7 @@
     const item = (z) => {
       const ok = model.sizeAllowed(z.id);
       return `<button type="button" role="menuitemradio" aria-checked="${z.id === now.id}" data-act="set" data-path="ui.size" data-value="${z.id}"${ok ? "" : " disabled"}>
-        <span class="stack tight grow"><span class="row between"><span class="row tight size-name">${z.name}${z.id === now.id ? ui.icon("check", 14) : ""}</span><span class="tiny quiet nowrap">${ok ? `About ${ui.plural(model.messagesLeft(z.id), "message")} left` : "On paid plans"}</span></span>
+        <span class="stack tight grow"><span class="row between"><span class="row tight size-name">${z.name}${z.id === now.id ? ui.icon("check", 14) : ""}</span><span class="tiny quiet nowrap">${ok ? ui.cap(model.costWords(z.quarters)) : "On paid plans"}</span></span>
           <span class="small">${esc(z.hint)}</span><span class="tiny quiet">${esc(z.model)}</span></span></button>`;
     };
     return `<div class="menu-wrap size-pick"><button type="button" class="btn ghost sm" data-act="menu" data-id="${id}" aria-haspopup="menu" aria-expanded="${open}" aria-label="Size: ${now.name}. ${esc(now.hint)}"><span>${now.name}</span>${ui.icon("down", 14)}</button>
@@ -131,7 +134,7 @@
         sub.payFailed && plan.price ? notice("fail", "Payment failed", `Your last payment of ${price(plan)} didn't go through. Your plan stays as it is while we try again over the next few days.`, ui.btn("Update card", null, { go: "portal", size: "sm" })) : "",
         next ? notice("wait", "Changing", next.price ? `You move to ${called(next)} on ${on}. Until then nothing changes.` : `Your plan ends on ${on}. After that you're on Free, with ${count(planBy("free").calls)} calls a month.`, ui.btn("Keep my plan", "plan-keep", { size: "sm" })) : "",
       ].join("");
-      return `<div class="page billing"><h1>Plan and billing</h1>
+      return `<div class="page narrow billing"><h1>Plan and billing</h1>
         <section class="card stack plan-now" aria-label="Your plan">
           <div class="stack tight"><span class="quiet">${esc(plan.name)}</span>
             <p class="row base"><span class="huge">${count(left)}</span><span class="quiet">${left === 1 ? "call" : "calls"} left of ${count(plan.calls)}</span></p></div>
@@ -141,8 +144,8 @@
         </section>
         <div class="row wrap">${ui.btn("Change plan", null, { go: "pricing", icon: "card" })}</div>
         ${sub.receipts.length ? `<section class="stack" aria-label="Receipts"><div class="row between"><h2>Receipts</h2>${plan.price ? ui.btn("Card and receipts", null, { go: "portal", size: "sm", icon: "card" }) : ""}</div>
-          <ul class="card flush list">${sub.receipts.map((r) => `<li><span class="grow clip">${esc(r.what)}</span><span class="small quiet nowrap">${esc(r.when)}</span><span class="num receipt-sum">${ui.usd(r.cents)}</span></li>`).join("")}</ul></section>` : ""}
-        <div class="row wrap">${ui.btn("Download a copy", "copy-download", { icon: "download" })}${plan.price && sub.next !== "free" ? ui.btn("Cancel plan", "open-dialog", { kind: "ghost", data: { name: "cancel-plan" } }) : ""}</div>
+          ${receipts(sub)}</section>` : ""}
+        ${plan.price && sub.next !== "free" ? `<div class="row wrap">${ui.btn("Cancel plan", "open-dialog", { kind: "ghost", data: { name: "cancel-plan" } })}</div>` : ""}
       </div>`;
     },
   });
@@ -326,7 +329,7 @@
       const here = devices(s);
       const others = here.filter((d) => !d.here);
       const reads = VC.parts.staffReads(s);
-      const key = !!a.passkey[s.meId];
+      const key = s.me.passkey;
       return `<div class="page narrow"><h1>Settings</h1>
         <ul class="card flush list">
           ${setting("Theme", "", ui.seg("ui.theme", [["system", "System"], ["light", "Light"], ["dark", "Dark"]], { act: "set-theme", label: "Theme" }))}
@@ -344,7 +347,7 @@
             ${setting("Download a copy", "The design and stories of every project you own.", ui.btn("Download", "copy-download", { size: "sm", icon: "download", label: "Download a copy" }))}
             ${setting("Who has opened your records", reads ? "Each time, with who, when and why." : "Nobody at slop.tech has.", `<a class="small" href="#privacy" data-go="privacy">What we keep</a>`)}
           </ul>${reads}</section>
-        <div class="row wrap">${ui.btn("Sign out", "sign-out", { icon: "out" })}${ui.btn("Delete account", "open-dialog", { kind: "ghost danger", data: { name: "delete-account" } })}</div>
+        <div class="row wrap">${ui.btn("Sign out", "sign-out", { icon: "signout" })}${ui.btn("Delete account", "open-dialog", { kind: "ghost danger", data: { name: "delete-account" } })}</div>
       </div>`;
     },
   });
@@ -352,8 +355,8 @@
     model.setAdvanced(el.checked);
     VC.toast(el.checked ? "Advanced mode is on. Stories and App now show more" : "Advanced mode is off");
   });
-  VC.on("passkey-add", () => { view().passkey[VC.state.meId] = true; VC.toast("Passkey added"); });
-  VC.on("passkey-remove", () => { view().passkey[VC.state.meId] = false; VC.toast("Passkey removed"); });
+  VC.on("passkey-add", () => { model.setPasskey(true); VC.toast("Passkey added. You can sign in with it on this device"); });
+  VC.on("passkey-remove", () => { model.setPasskey(false); VC.toast("Passkey removed"); });
   VC.on("device-out", (el) => {
     const s = VC.state;
     const d = devices(s).find((x) => x.id === el.dataset.id);
@@ -391,7 +394,6 @@
     const s = VC.state;
     const a = view();
     a.devices[s.meId] = [DEVICES[0]];
-    a.passkey[s.meId] = false;
     s.ui.wantPlan = null;
     model.deleteAccount();
     VC.toast("Your account is deleted");
@@ -514,7 +516,7 @@
           <li><span class="stack tight grow"><span>${esc(sub.card)}</span>${sub.payFailed ? `<span class="small tone-fail">The last payment didn't go through.</span>` : ""}</span>${ui.btn("Use another card", "portal-card", { size: "sm" })}</li>
         </ul></section>
         <section class="stack" aria-label="Receipts"><h2>Receipts</h2>
-          ${sub.receipts.length ? `<ul class="card flush list">${sub.receipts.map((x, i) => `<li><span class="stack tight grow"><span class="clip">${esc(x.what)}</span><span class="small quiet">${esc(x.when)}</span></span><span class="num">${ui.usd(x.cents)}</span>${ui.btn("", "receipt-download", { kind: "ghost icon", icon: "download", label: `Download the receipt for ${x.what}, ${x.when}`, data: { i } })}</li>`).join("")}</ul>` : `<p class="quiet">No payments yet.</p>`}
+          ${sub.receipts.length ? receipts(sub) : `<p class="quiet">No payments yet.</p>`}
         </section>`, true);
     },
   });

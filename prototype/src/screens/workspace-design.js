@@ -1,8 +1,8 @@
 /*
   The Design tab. PRD: Design canvas and comments.
     part "canvas" (state, project, { mode, viewer })   the whole design surface: the screen's name (with its menu: Rename, Move left, Move right,
-        Delete), the Use | Comment/Edit switch (state.ui.mode), the live screen (VC.model.screenNow) and the strip of screens.
-        Use: a click on [data-to] shows that screen. Comment/Edit: hover outlines the nearest [data-el]; a click selects it (state.ui.sel)
+        Delete), the Use | Comment switch (state.ui.mode), the live screen (VC.model.screenNow) and the strip of screens.
+        Use: a click on [data-to] shows that screen, and until the person first switches (state.ui.commented) a hint says how to pick a part. Comment: hover outlines the nearest [data-el]; a click selects it (state.ui.sel)
         and opens the popover "element" beside it. Elements in state.ui.hl are lit until the next click on the design; one with a waiting comment carries a marker.
         viewer (or a person who cannot edit): no screen menu, and the popover is the comment line alone, asking a name first when signed out.
     pane "design"       the canvas part.
@@ -180,11 +180,13 @@
     const sc = model.screenNow(p);
     if (!sc) return blank(s, p, viewer);
     const step = !viewer && stepNow(s, p);
-    const hint = step ? stepBar(p, step) : mode === "comment" ? `<p class="canvas-hint small quiet">${viewer ? "Pick any part of the design to comment on it" : "Pick any part of the design to comment on it or change it"}</p>` : "";
+    const hint = step ? stepBar(p, step)
+      : mode === "comment" ? `<p class="canvas-hint small quiet">${viewer ? "Pick any part of the design to comment on it" : "Pick any part of the design to comment on it or change it"}</p>`
+      : s.ui.commented ? "" : `<p class="canvas-hint small quiet">To comment on a part${viewer ? "" : " or change it"}, switch to Comment</p>`;
     const busy = !viewer && model.sending(p) ? `<span class="row tight small quiet nowrap" role="status"><span class="dot run" aria-hidden="true"></span>Changing the design</span>` : "";
     return `<div class="canvas" data-mode="${mode}">
       <div class="canvas-bar">${viewer ? `<strong class="clip canvas-name">${esc(sc.name)}</strong>` : screenMenu(p, sc)}${busy}${hint}
-        <span class="canvas-mode">${ui.seg("ui.mode", [["use", "Use"], ["comment", viewer ? "Comment" : "Comment/Edit"]], { label: "What a click does", act: "design-mode" })}</span></div>
+        <span class="canvas-mode">${ui.seg("ui.mode", [["use", "Use"], ["comment", "Comment"]], { label: "What a click does", act: "design-mode" })}</span></div>
       <div class="canvas-stage" data-scroll="stage-${esc(sc.id)}" data-act="design-pick" data-pid="${esc(p.id)}"${viewer ? ' data-viewer="1"' : ""}><div class="canvas-frame">${draw(s, p, sc, { mode, viewer })}</div></div>
       ${strip(s, p, sc, viewer)}
     </div>`;
@@ -258,7 +260,7 @@
     else done(model.editText(d.pid, id, words));
   };
 
-  VC.on("design-mode", (el) => { Object.assign(VC.state.ui, { mode: el.dataset.value, sel: null, step: null, hl: [] }); VC.closePopover(); });
+  VC.on("design-mode", (el) => { Object.assign(VC.state.ui, { mode: el.dataset.value, sel: null, step: null, hl: [], commented: VC.state.ui.commented || el.dataset.value === "comment" }); VC.closePopover(); });
   VC.on("design-chat", () => { VC.state.ui.side = "chat"; });
   VC.on("design-screen", (el) => { const p = model.project(el.dataset.pid); if (p) show(p, el.dataset.id); });
   VC.on("design-pick", (stage, ev) => {

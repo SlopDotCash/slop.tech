@@ -1,19 +1,20 @@
 /*
   Public pages, signed out or in: Home, Pricing, Sign in, Privacy. The public shell (core.js) draws the Privacy link under each. PRD: Product map, Identity, Sharing and teams 8 and 9, Plans, Privacy and records.
     #home     one prompt box. Start keeps the prompt in state.ui.prompt through sign-in; an example fills the box.
-    #pricing  the plans (VC.parts.planCards from account.js), what a call buys on each plan, what is never charged.
-    #signin   Google, Apple, or a link by email; no password. ?with=google|apple stands in for the provider's own account page;
+    #pricing  the plans (VC.parts.planCards from account.js), what one message at each size and each build uses, what is never charged.
+              Signed in it has the slim top bar, and a way back to the project the person came from (state.ui.back).
+    #signin   Google, Apple, or a link by email; no password. Once a passkey was added in Settings on this device, "Sign in with a passkey" comes first. ?with=google|apple stands in for the provider's own account page;
               ?step=sent is "Check your email" (the email is in state.outbox, opened from the Demo tray); ?link=<id> is that link, good once for 15 minutes;
               ?invite=<id> says who invited the person and to what, and opens it once they are signed in with the invited address.
               After sign-in: a kept prompt opens its new project; else a paid plan chosen while signed out (state.ui.wantPlan) opens its payment page; else Projects.
     #privacy  what is recorded, where it travels, who can read it, how to delete it.
-  View state: state.ui.public = { email, problem, plan, sent, links: [{ id, email, invite, state: "sent" | "used" | "expired", at }], bad }.
+  View state: state.ui.public = { email, problem, sent, links: [{ id, email, invite, state: "sent" | "used" | "expired", at }], bad }.
 */
 (() => {
   const { ui, esc } = VC;
   const m = VC.model;
   const LINK_MINUTES = 15;
-  const view = () => (VC.state.ui.public ||= { email: "", problem: "", plan: "", sent: null, links: [], bad: null, filled: null });
+  const view = () => (VC.state.ui.public ||= { email: "", problem: "", sent: null, links: [], bad: null, filled: null });
 
   const sample = (theme, name, title, lede, verb, items) => ({
     theme, stories: [],
@@ -47,7 +48,7 @@
     VC.go("project/design");
   });
 
-  /* Pricing: the plans, then what one call buys at each size on the plan picked, then what never uses a call. */
+  /* Pricing: the plans, then what one message at each size and each build uses, then what never uses a call. */
   const NEVER = ["Retyping or deleting something yourself", "Undo and Redo", "Looking and commenting", "Sharing", "Publishing", "A message that fails or that you stop", "A build that fails", "Repairs slop.tech makes to its own work", "A reply that only asks you a question"];
   const ANSWERS = [
     ["What happens when my calls run out?", "Sending stops until they return, on the same day each month. Everything you made stays open, shareable and downloadable, and published apps keep running."],
@@ -55,32 +56,32 @@
     ["Do unused calls carry over?", "No. Each month starts again at your plan's full number."],
     ["How do I cancel?", "Two clicks in Plan and billing, with nobody to talk to. Your plan runs to the end of the month you paid for, and published apps keep running for 30 days after that. Then they are paused, not deleted."],
     ["Can I take my work with me?", "Always. Your design and stories download on every plan, and a domain you buy is registered to you and can be moved away at any time."],
-    ["What do the sizes mean?", "A bigger size thinks harder. One call is one message at Medium, or four at Small or Tiny, and a Large message uses three calls. Medium suits most things, and it is the size the Free plan uses."],
+    ["What do the sizes mean?", "A bigger size thinks harder and uses more calls. Tiny is the fastest and Small a little more careful; one call covers four messages at either. Medium suits most things, and it is the size the Free plan uses."],
   ];
-  const buys = (plan) => {
-    const off = '<span class="small quiet nowrap">On paid plans</span>';
-    const row = (name, hint, sub, right) => `<li><span class="stack tight grow"><strong>${esc(name)}</strong><span class="small quiet">${esc(hint)}</span>${sub ? `<span class="tiny quiet">${esc(sub)}</span>` : ""}</span>${right}</li>`;
-    const count = (n, word) => `<span class="price-n"><span class="big">${n.toLocaleString("en-US")}</span><span class="tiny quiet">${word}</span></span>`;
+  const uses = () => {
+    const free = m.PLANS[0];
+    const row = (name, hint, sub, right) => `<li><span class="stack tight grow"><strong>${esc(name)}</strong><span class="small quiet">${esc(hint)}</span><span class="tiny quiet">${esc(sub)}</span></span>${right}</li>`;
+    const count = (n, word) => `<span class="price-n"><span class="big">${n.toLocaleString("en-US")}</span><span class="tiny quiet nowrap">${word}</span></span>`;
+    const per = (z) => (z.quarters >= 4 ? count(z.quarters / 4, z.quarters === 4 ? "call a message" : "calls a message") : count(4 / z.quarters, "messages a call"));
     return `<ul class="list price-list">
-        ${m.SIZES.map((z) => row(z.name, z.hint, z.model, plan.sizes.includes(z.id) ? count(Math.floor((plan.calls * 4) / z.quarters), "messages a month") : off)).join("")}
-        ${row("Create app", "Turns your design into a real app.", "", plan.builds ? count(m.BUILD_CALLS.create, "calls each time") : off)}
-        ${row("Update app", "Brings the app up to date with the design.", "", plan.builds ? count(m.BUILD_CALLS.update, "calls each time") : off)}
+        ${m.SIZES.map((z) => row(z.name, z.hint, free.sizes.includes(z.id) ? "On every plan" : "On paid plans", per(z))).join("")}
+        ${row("Create app", "Turns your design into a real app.", "On paid plans", count(m.BUILD_CALLS.create, "calls each time"))}
+        ${row("Update app", "Brings the app up to date with the design.", "On paid plans", count(m.BUILD_CALLS.update, "calls each time"))}
       </ul>`;
   };
+  const backTo = (s) => {
+    const p = s.signedIn && s.ui.back && VC.project();
+    return p ? `<a class="row tight small price-back" href="#${esc(s.ui.back)}" data-go="${esc(s.ui.back)}">${ui.icon("back", 14)}<span>Back to ${esc(p.name)}</span></a>` : "";
+  };
   VC.screen("pricing", {
-    shell: "public", title: "Pricing", ownPrimary: (s) => s.signedIn,
-    enter: (s) => { const v = view(); if (!v.plan) v.plan = s.signedIn && m.paid() ? m.planOf().id : "p20"; },
-    render: (s) => {
-      const v = view();
-      const plan = m.PLANS.find((x) => x.id === v.plan) || m.PLANS[1];
-      return `<div class="page pricing">
-        <h1 class="display">Pricing</h1>
+    shell: "public", signedIn: "app", title: "Pricing", ownPrimary: (s) => s.signedIn,
+    render: (s) => `<div class="page pricing">
+        <div class="stack tight">${backTo(s)}<h1 class="display">Pricing</h1></div>
         ${VC.parts.planCards(s, { current: s.signedIn ? m.planOf().id : null })}
         <div class="price-cols">
           <section class="card stack loose" aria-labelledby="price-call">
-            <div class="row between wrap"><h2 id="price-call">What your calls buy</h2>${ui.seg("ui.public.plan", m.PLANS.map((x) => [x.id, x.price ? `$${x.price}` : "Free"]), { label: "Plan" })}</div>
-            <p class="row base wrap"><span class="huge">${plan.calls.toLocaleString("en-US")}</span><span class="quiet">calls a month</span></p>
-            ${buys(plan)}
+            <h2 id="price-call">What each message uses</h2>
+            ${uses()}
           </section>
           <section class="stack" aria-labelledby="price-free">
             <h2 id="price-free">Never uses a call</h2>
@@ -88,8 +89,7 @@
           </section>
         </div>
         <dl class="price-answers">${ANSWERS.map(([q, a]) => `<div class="stack tight"><dt>${esc(q)}</dt><dd class="quiet">${esc(a)}</dd></div>`).join("")}</dl>
-      </div>`;
-    },
+      </div>`,
   });
 
   /* Privacy, in the PRD's words. */
@@ -168,9 +168,11 @@
       : kept ? `<div class="stack signin-head"><h1>Sign in to make it</h1><blockquote class="well signin-kept">${esc(kept)}</blockquote></div>`
       : want ? `<h1>Sign in to choose ${esc(want.name)}</h1>`
       : "<h1>Sign in</h1>";
+    const keys = m.passkeys();
     return card(`${head}
       <div class="stack">
-        <a class="btn lg primary" href="#${esc(here(r, { with: "google" }))}" data-go="${esc(here(r, { with: "google" }))}">${mark("google")}<span>Continue with Google</span></a>
+        ${keys.map((x) => `<button type="button" class="btn lg primary" data-act="signin-passkey" data-email="${esc(x.email)}">${ui.icon("key", 18)}<span>${keys.length > 1 ? `Sign in as ${esc(x.name)} with a passkey` : "Sign in with a passkey"}</span></button>`).join("")}
+        <a class="btn lg${keys.length ? "" : " primary"}" href="#${esc(here(r, { with: "google" }))}" data-go="${esc(here(r, { with: "google" }))}">${mark("google")}<span>Continue with Google</span></a>
         <a class="btn lg" href="#${esc(here(r, { with: "apple" }))}" data-go="${esc(here(r, { with: "apple" }))}">${mark("apple")}<span>Continue with Apple</span></a>
       </div>
       <form class="stack" data-submit="signin-email" novalidate>
@@ -232,6 +234,7 @@
       return doors(s, r, inv);
     },
   });
+  VC.on("signin-passkey", (el) => { const who = m.passkeys().find((x) => x.email === el.dataset.email); if (who) arrive(who.email, who.name, VC.route().params.invite); });
   VC.on("signin-as", (el) => arrive(el.dataset.email, el.dataset.name, VC.route().params.invite));
   VC.on("signin-email", () => {
     const v = view();

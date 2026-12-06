@@ -430,7 +430,6 @@ h1.a-loud, p.a-loud { padding: 0; box-shadow: none; color: var(--a-accent); }
 .demo-items > button { border: 0; background: none; text-align: left; padding: 0.4375rem 0.625rem; border-radius: calc(var(--radius) - 2px); color: var(--foreground); }
 .demo-items > button:hover { background: var(--muted); }
 /* Plan and billing, People, Settings, Help, the two payment stand-ins, and the plan cards, size picker and out-of-calls prompt other screens borrow. */
-.view > .page.billing { max-width: 60rem; }
 
 /* the four plans: four across where there is room, then two, then one */
 .plans { container-type: inline-size; width: 100%; display: flex; flex-direction: column; gap: 0.75rem; }
@@ -457,7 +456,6 @@ h1.a-loud, p.a-loud { padding: 0; box-shadow: none; color: var(--a-accent); }
 .plan-now .meter { height: 0.5rem; }
 .notice > .grow { flex-basis: 14rem; }
 .notice.top > .dot { margin-top: 0.4375rem; }
-.receipt-sum { min-width: 4rem; text-align: right; }
 .facts { display: flex; flex-direction: column; gap: 0.625rem; }
 .facts > li { position: relative; padding-left: 1rem; }
 .facts > li::before { content: ""; position: absolute; left: 0; top: 0.5625rem; width: 0.3125rem; height: 0.3125rem; border-radius: 50%; background: var(--input); }
@@ -719,7 +717,7 @@ a.ap-shot:hover, button.ap-shot:hover { border-color: var(--input); }
   .ap-link > svg { transform: rotate(90deg); }
 }
 
-/* a build: four stages, three figures, and the work under the current stage */
+/* a build: four stages, the time left, and the work under the current stage */
 .ap-build { padding: 1.25rem; }
 .ap-stages { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.5rem; }
 .ap-stages > li { display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; font-size: 0.8125rem; line-height: 1.3; color: var(--muted-foreground); }
@@ -728,10 +726,7 @@ a.ap-shot:hover, button.ap-shot:hover { border-color: var(--input); }
 .ap-stages > li[data-state="failed"] { color: var(--destructive); }
 .ap-stages .meter { min-width: 0; }
 .ap-stages > li[data-state="failed"] .meter { background: var(--destructive); }
-.ap-figures { display: flex; flex-wrap: wrap; gap: 0.75rem 2.5rem; margin: 0; }
-.ap-figures > div { display: flex; flex-direction: column; min-width: 0; }
-.ap-figures dt { font-size: 0.8125rem; color: var(--muted-foreground); }
-.ap-figures dd { margin: 0; font-size: 1.25rem; font-weight: 500; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
+.ap-eta { font-size: 1.25rem; font-weight: 500; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
 .ap-lines { display: flex; flex-direction: column; gap: 0.5rem; }
 .ap-lines > li { display: flex; align-items: center; gap: 0.625rem; min-width: 0; }
 .ap-lines > li[data-state="done"], .ap-lines > li[data-state="waiting"] { color: var(--muted-foreground); }
@@ -760,6 +755,8 @@ a.ap-shot:hover, button.ap-shot:hover { border-color: var(--input); }
 .ap-record > dl > div { display: flex; flex-direction: column; min-width: 0; }
 .ap-record dd { margin: 0; font-family: var(--mono); font-size: 0.8125rem; }
 .ap-yearly { padding-top: 1.25rem; border-top: 1px solid var(--border); }
+.list > .ap-kept { align-items: stretch; padding-block: 0.875rem; }
+.ap-kept > .ap-yearly { padding-top: 0.875rem; }
 .list > .ap-row:has(> strong) { align-items: center; }
 
 /* the app, opened */
@@ -968,9 +965,6 @@ button.st-step:hover .st-where > svg, button.st-step:focus-visible .st-where > s
 .st-peek-shot > .thumb > .proto { position: static; transform: none; zoom: var(--k, 0.35); }
 .st-peek [data-lit] { outline: 8px solid var(--brand); outline-offset: 6px; border-radius: 10px; box-shadow: 0 0 0 14px color-mix(in oklch, var(--brand) 22%, transparent); }
 
-@container stories (min-width: 36rem) {
-  .st-sentence { grid-template-columns: minmax(0, 0.7fr) minmax(0, 1.15fr) minmax(0, 1.15fr); }
-}
 @container stories (min-width: 54rem) {
   .st { padding: 1.5rem 1.5rem 5rem; }
   .st.has-peek { grid-template-columns: minmax(0, 1.6fr) minmax(18rem, 1fr); max-width: 76rem; }
@@ -991,8 +985,9 @@ button.st-step:hover .st-where > svg, button.st-step:focus-visible .st-where > s
   There is no sidebar. The data and every change to it are in data.js (VC.model).
 
   Screens
-    VC.screen(name, { shell, title, render(state, route) -> html, enter?(state, route), segs?, ownPrimary? })
+    VC.screen(name, { shell, title, render(state, route) -> html, enter?(state, route), segs?, ownPrimary?, signedIn? })
       shell: "public" (Home, Pricing, Sign in, Privacy), "app" (the slim top bar), "bare" (no chrome: the shared view, the payment pages).
+      signedIn: the shell drawn instead while signed in (Pricing draws the slim top bar); addresses and the way back still follow shell.
       title: text, or (state) -> text, for the browser tab. A page draws its own h1.
       segs: the segments the address may carry (#projects/shared); any other goes to Projects with a notice naming the address (a bare screen draws its own).
     The workspace is one screen, "project", owned by this file. Its body is the chat beside one canvas:
@@ -1076,6 +1071,8 @@ const VC = (() => {
     history: "M4 12a8 8 0 108-8 8 8 0 00-6 2.7M4 4v4h4M12 8v4l3 2",
     link: "M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1",
     out: "M14 4h6v6M20 4l-9 9M18 14v6H4V6h6",
+    signout: "M10 4H5v16h5M15 8l4 4-4 4M19 12H9",
+    key: "M7.5 15.5a3.5 3.5 0 110-7 3.5 3.5 0 010 7zM11 12h10M18 12v3M15 12v2",
     copy: "M9 9h11v11H9zM5 15H4V4h11v1",
     more: "M4 12a2 2 0 104 0 2 2 0 00-4 0zM10 12a2 2 0 104 0 2 2 0 00-4 0zM16 12a2 2 0 104 0 2 2 0 00-4 0z",
     stop: "M6.5 6.5h11v11h-11z",
@@ -1192,7 +1189,7 @@ const VC = (() => {
         { label: "Settings", go: "settings", icon: "gear" },
         { label: "Help", go: "help", icon: "help" },
         "sep",
-        { label: "Sign out", act: "sign-out", icon: "out" },
+        { label: "Sign out", act: "sign-out", icon: "signout" },
       ],
     });
   };
@@ -1218,6 +1215,7 @@ const VC = (() => {
         { label: "Rename", act: "open-dialog", data: { name: "rename-project", arg: p.id } },
         { label: "Duplicate", act: "project-duplicate", data: { id: p.id } },
         { label: "Version history", go: "project/history" },
+        { label: "Download a copy", act: "project-download" },
         owner && "sep",
         owner && { label: "Delete", act: "open-dialog", data: { name: "delete-project", arg: p.id }, danger: true },
       ],
@@ -1246,9 +1244,10 @@ const VC = (() => {
       </nav></header>`;
 
   const chrome = (name, screen, body) => {
-    if (screen.shell === "bare") return body;
-    if (screen.shell === "public") return `<div class="public">${publicNav(name)}<main class="public-body">${body}</main><footer class="public-foot small"><a href="#privacy" data-go="privacy"${name === "privacy" ? ' aria-current="page"' : ""}>Privacy</a></footer></div>`;
-    const flush = screen.shell === "project";
+    const shell = (state.signedIn && screen.signedIn) || screen.shell;
+    if (shell === "bare") return body;
+    if (shell === "public") return `<div class="public">${publicNav(name)}<main class="public-body">${body}</main><footer class="public-foot small"><a href="#privacy" data-go="privacy"${name === "privacy" ? ' aria-current="page"' : ""}>Privacy</a></footer></div>`;
+    const flush = shell === "project";
     return `<div class="shell">${flush ? projectBar() : appBar()}${paused()}<main class="view${flush ? " flush" : ""}" id="view">${body}</main></div>`;
   };
 
@@ -1593,8 +1592,9 @@ const VC = (() => {
   The prototype's data and every change to it: VC.model. State lives in memory for the session; VC_SEED (at the end) is where it starts.
 
   state = { signedIn, meId, me (the signed-in person), people, teams, invites, projects, outbox, reserved, reports, ui }
-    person  { id, name, email, plan: { id, quarters, day, next, receipts, card, payFailed }, prefs: { advanced }, domains, suspended: { why } | null }
-            calls are kept in quarters: 4 quarters = 1 call; domains are the bought ones no project uses
+    person  { id, name, email, plan: { id, quarters, day, next, receipts, card, payFailed }, prefs: { advanced }, passkey, domains, suspended: { why } | null }
+            calls are kept in quarters: 4 quarters = 1 call; passkey is true once one is added on this device; domains are the bought ones no project uses,
+            each { name, cents, renews, autoRenew }; receipts [{ when, cents, what }], what is "Monthly plan" or the domain's name
     reserved  the app names nobody may take; reports [{ id, project, what: "design" | "preview" | "app", by, text, minutesAgo, state: "open" | "down" | "closed", down }]
     team    { id, name, owner, members: [{ email, pending? }] }
     project { id, name, owner, changedMin, deletedDays, doc, revisions, cursor, redo, messages, comments, draft, sends, share, app, build, domain, rules, present, notice, down }
@@ -1606,11 +1606,11 @@ const VC = (() => {
       message   { id, by: personId | "slop", text, minutesAgo, chips, state: "done" | "waiting" | "streaming" | "question" | "failed", quarters, rev, links: { screens, stories }, suggest }
       comment   { id, el, screen, label, text, by, viewer, state: "queued" | "sending" | "done", rev }       the queued ones are the chips in the composer
       share     { design, app }, each { on, mode: "invite" | "link", token, people: [{ email, role: "view" | "edit" }], teams: [{ team, role }] }
-      app       { name, n, builtRev, preview: { n, rev, minutesAgo }, published, previous }                  null before the first build
+      app       { name, n, builtRev, preview: { n, rev, minutesAgo }, published, previous, stopped }         null before the first build; stopped is what was live before Stop publishing
       build     { kind: "create" | "update", state: "running" | "done" | "failed", name, steps: [{ id, stage, text, state: "waiting" | "working" | "fixing" | "done" }], helpers, secs }
       domain    { name, how: "bought" | "connected", state: "setting-up" | "active" | "attention" | "disconnecting", record, cents, renews, autoRenew }
       rules     { [storyId]: [{ id, text, state: "proved" | "tested" | "failing" | "unchecked", quint }] }   written by a build's planning stage
-    ui      { project, side: "chat" | "canvas", size, mode: "use" | "comment", screen, sel, hl, prompt, wantPlan, team, viewer: { name }, theme, menu, dialog, dialogArg, popover, focus, reveal, open }
+    ui      { project, side: "chat" | "canvas", size, mode: "use" | "comment", commented (switched to Comment at least once), screen, sel, hl, prompt, wantPlan, team, viewer: { name }, theme, menu, dialog, dialogArg, popover, focus, reveal, open }
             A screen file keeps its own view state under ui.<its own key>.
 
   Every mutator that changes the design or the stories makes exactly one revision, so one Undo takes back both sides.
@@ -1658,7 +1658,6 @@ VC.model = (() => {
   const free = () => Math.max(0, me().plan.quarters - held());
   const callsLeft = () => Math.floor(free() / 4);
   const callsHeld = () => Math.ceil(held() / 4);
-  const messagesLeft = (id = sizeNow().id) => Math.floor(free() / size(id).quarters);
   const canAfford = (quarters) => free() >= quarters;
   const costWords = (quarters) => (quarters >= 4 ? ui.calls(Math.floor(quarters / 4)) : "less than 1 call");
   const spendCalls = (quarters, who = me()) => {
@@ -1677,7 +1676,7 @@ VC.model = (() => {
     const to = PLANS.find((x) => x.id === id);
     if (to.price < planOf().price) { plan.next = id; return plan; }
     Object.assign(plan, { id, quarters: to.calls * 4, next: null, day: plan.id === "free" ? new Date().getDate() : plan.day });
-    plan.receipts.unshift({ when: "Today", cents: to.price * 100, what: to.name });
+    plan.receipts.unshift({ when: "Today", cents: to.price * 100, what: "Monthly plan" });
     return plan;
   };
   const planRoute = (id) => (paid() ? `portal?plan=${id}` : `checkout?for=plan&plan=${id}`);
@@ -1685,9 +1684,11 @@ VC.model = (() => {
   const keepPlan = () => { me().plan.next = null; };
   const advanced = () => !!(S().signedIn && me().prefs.advanced);
   const setAdvanced = (on) => { me().prefs.advanced = !!on; };
+  const setPasskey = (on) => { me().passkey = !!on; };
+  const passkeys = () => S().people.filter((x) => x.passkey);
   const CARDS = ["Visa ending 4242", "Mastercard ending 4444"];
   const freePlan = () => ({ id: "free", quarters: PLANS[0].calls * 4, day: new Date().getDate(), next: null, receipts: [], card: CARDS[0], payFailed: false });
-  const newPerson = (name, email) => ({ id: `u-${slug(email)}`, name, email, plan: freePlan(), prefs: { advanced: false }, domains: [], suspended: null });
+  const newPerson = (name, email) => ({ id: `u-${slug(email)}`, name, email, plan: freePlan(), prefs: { advanced: false }, passkey: false, domains: [], suspended: null });
   const swapCard = () => { const plan = me().plan; Object.assign(plan, { card: CARDS[(CARDS.indexOf(plan.card) + 1) % CARDS.length], payFailed: false }); return plan.card; };
   const suspend = (id, why) => { person(id).suspended = { why }; };
   const reinstate = (id) => { person(id).suspended = null; };
@@ -1714,7 +1715,7 @@ VC.model = (() => {
     s.teams.forEach((t) => { t.members = t.members.filter((x) => x.email !== who.email); });
     s.projects = s.projects.filter((p) => p.owner !== who.id);
     s.projects.forEach((p) => ["design", "app"].forEach((k) => { p.share[k].people = p.share[k].people.filter((x) => x.email !== who.email); }));
-    Object.assign(who, { plan: freePlan(), prefs: { advanced: false }, domains: [], suspended: null });
+    Object.assign(who, { plan: freePlan(), prefs: { advanced: false }, passkey: false, domains: [], suspended: null });
     Object.assign(s.ui, { project: null, team: null, size: "medium" });
     signOut();
   };
@@ -1811,7 +1812,8 @@ VC.model = (() => {
     const seen = new Set(doc.screens.length ? [doc.screens[0].id] : []);
     const todo = [...seen];
     while (todo.length) {
-      const sc = doc.screens.find((x) => x.id === todo.pop());
+      const id = todo.pop();
+      const sc = doc.screens.find((x) => x.id === id);
       [...(sc ? sc.html.matchAll(/data-to="([^"]+)"/g) : [])].map((m) => m[1]).filter((id) => !seen.has(id)).forEach((id) => { seen.add(id); todo.push(id); });
     }
     return seen;
@@ -2288,6 +2290,7 @@ VC.model = (() => {
     const thing = /\badd(?:ing)? (?:an? |the |some )?([a-z' ]+?)[.?!]*\s*$/i.exec(text || "");
     return thing ? `What should the ${thing[1].trim()} hold? Tell me a little more, or pick one of these.` : "Which part should change, and how? Tell me a little more, comment on a part of the design, or pick one of these.";
   };
+  const FAILED = "slop.tech couldn't reach the design helper, so nothing changed and nothing was used.";
   const SUGGESTIONS = ["Let people pick a time", "Add a gift cards page", "Show what people say about us", "Make it dark", "Remove the opening hours"];
   const script = (p, turn) => {
     const made = turn.kind === "story" ? [storyFx(p, turn.story)]
@@ -2366,7 +2369,7 @@ VC.model = (() => {
     if (S().ui.failSend) {
       S().ui.failSend = false;
       back(p, item);
-      note(p, { by: "slop", text: "That didn't work. Nothing was used. Try again.", state: "failed", kind: item.kind });
+      note(p, { by: "slop", text: FAILED, state: "failed", kind: item.kind });
     } else if (item.plan.question) {
       Object.assign(reply, { state: "question", suggest: item.plan.suggest });
       p.comments.forEach((c) => { if (item.chips.includes(c.id)) c.state = commentGone(p, c) ? "done" : "queued"; });
@@ -2459,6 +2462,22 @@ VC.model = (() => {
     });
   };
   const checkRules = (p) => Object.values(p.rules).flat().forEach((r, i) => { r.state = i % 3 === 1 ? "tested" : "proved"; });
+  /* What a build of the project as it is now would do, step by step; and about how long that takes, the same before and during the build. */
+  const buildSteps = (p) => {
+    const kind = p.app ? "update" : "create";
+    const from = p.app && rev(p, p.app.builtRev) ? rev(p, p.app.builtRev).doc : null;
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    const changed = { screens: p.doc.screens.filter((sc) => !from || !from.screens.some((x) => same(x, sc))), stories: p.doc.stories.filter((st) => !from || !from.stories.some((x) => same(x, st))) };
+    const scope = changed.screens.length || changed.stories.length ? changed : { screens: p.doc.screens, stories: [] };
+    const plan = [["Reading your stories"], ...scope.stories.map((st) => [`Planning ${quote(st.title)}`, `Writing the rules for ${quote(st.title)}`])];
+    const make = [...scope.screens.map((sc) => `Building ${screenWords(sc)}`), ...(kind === "create" ? ["Setting up sign-in for your app's users", "Setting up where your app keeps things"] : [])];
+    const touched = p.doc.stories.filter((st) => scope.stories.includes(st) || st.steps.some((sp) => scope.screens.some((sc) => sc.id === sp.screen)));
+    const stale = touched.length ? touched : p.doc.stories;
+    const check = stale.flatMap((st) => [`Checking that every step of ${quote(st.title)} works`, ...(/book/i.test(st.title) ? ["Checking that a booking cannot overlap"] : [])]);
+    return [plan, make.length ? make : ["Building what changed"], check].flatMap((list, stage) => list.map((words, i) => ({ id: `b${stage}-${i}`, stage, text: [].concat(words)[0], rules: [].concat(words)[1] || null, state: "waiting", left: 2 + stage + (i % 3), fix: stage === 1 && i === 1 ? 2 : 0 })));
+  };
+  const minutesFor = (steps) => Math.max(1, Math.ceil((steps.filter((x) => x.state !== "done").reduce((n, x) => n + x.left + x.fix, 0) / HELPERS) * BUILD_SECS / 60));
+  const buildMinutes = (p) => minutesFor(buildSteps(p));
   const startBuild = (pid, opts = {}) => {
     const p = project(pid);
     const kind = p.app ? "update" : "create";
@@ -2470,17 +2489,7 @@ VC.model = (() => {
     const name = p.app ? p.app.name : slug(opts.name || p.name);
     const bad = !p.app && nameProblem(name, pid);
     if (bad) return { error: "name", ...bad };
-    const from = p.app && rev(p, p.app.builtRev) ? rev(p, p.app.builtRev).doc : null;
-    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-    const changed = { screens: p.doc.screens.filter((sc) => !from || !from.screens.some((x) => same(x, sc))), stories: p.doc.stories.filter((st) => !from || !from.stories.some((x) => same(x, st))) };
-    const scope = changed.screens.length || changed.stories.length ? changed : { screens: p.doc.screens, stories: [] };
-    const plan = [["Reading your stories"], ...scope.stories.map((st) => [`Planning ${quote(st.title)}`, `Writing the rules for ${quote(st.title)}`])];
-    const make = [...scope.screens.map((sc) => `Building ${screenWords(sc)}`), ...(kind === "create" ? ["Setting up sign-in for your app's users", "Setting up where your app keeps things"] : [])];
-    const touched = p.doc.stories.filter((st) => scope.stories.includes(st) || st.steps.some((sp) => scope.screens.some((sc) => sc.id === sp.screen)));
-    const stale = touched.length ? touched : p.doc.stories;
-    const check = stale.flatMap((st) => [`Checking that every step of ${quote(st.title)} works`, ...(/book/i.test(st.title) ? ["Checking that a booking cannot overlap"] : [])]);
-    const steps = [plan, make.length ? make : ["Building what changed"], check].flatMap((list, stage) => list.map((words, i) => ({ id: `b${stage}-${i}`, stage, text: [].concat(words)[0], rules: [].concat(words)[1] || null, state: "waiting", left: 2 + stage + (i % 3), fix: stage === 1 && i === 1 ? 2 : 0 })));
-    p.build = { kind, state: "running", name, by: S().meId, fromRev: p.cursor, quarters, steps, helpers: 0, secs: 0, trace: `tr_${slug(p.id)}_${p.nextId++}` };
+    p.build = { kind, state: "running", name, by: S().meId, fromRev: p.cursor, quarters, steps: buildSteps(p), helpers: 0, secs: 0, trace: `tr_${slug(p.id)}_${p.nextId++}` };
     return { build: p.build };
   };
   const stageOf = (b) => { const open = b.steps.find((s) => s.state !== "done"); return open ? open.stage : 3; };
@@ -2488,11 +2497,10 @@ VC.model = (() => {
     const b = p.build;
     if (!b) return null;
     const stage = b.state === "done" ? 3 : stageOf(b);
-    const left = b.steps.filter((s) => s.state !== "done").reduce((n, s) => n + s.left + s.fix, 0);
     return {
-      kind: b.kind, state: b.state, stage, helpers: b.helpers, secs: b.secs, etaMin: Math.max(1, Math.ceil((left / HELPERS) * BUILD_SECS / 60)), trace: b.trace,
+      kind: b.kind, state: b.state, stage, etaMin: minutesFor(b.steps), trace: b.trace,
       stages: STAGES.map((name, i) => ({ name, state: i < stage || b.state === "done" ? "done" : i === stage ? (b.state === "failed" ? "failed" : "working") : "waiting" })),
-      lines: b.steps.filter((s) => s.stage === Math.min(stage, 2)).map((s) => ({ id: s.id, text: s.state === "fixing" ? "Fixing a problem" : (advanced() && s.rules) || s.text, state: s.state })),
+      lines: b.steps.filter((s) => s.stage === Math.min(stage, 2)).map((s) => ({ id: s.id, text: s.state === "fixing" ? `Tidying up ${s.text.replace(/^(?:Building|Setting up|Checking that) /, "")}. Nothing for you to do` : (advanced() && s.rules) || s.text, state: s.state })),
     };
   };
   const finish = (p) => {
@@ -2533,8 +2541,21 @@ VC.model = (() => {
   const publish = (pid) => {
     const p = project(pid);
     if (!p.app || p.down.app || blocked()) return null;
-    Object.assign(p.app, { previous: p.app.published, published: { ...p.app.preview, minutesAgo: 0 } });
+    Object.assign(p.app, { previous: p.app.published || p.app.previous, published: { ...p.app.preview, minutesAgo: 0 }, stopped: null });
     return { address: addresses(p).live, text: `Published at ${addresses(p).live}` };
+  };
+  /* Stop publishing: the app is private again and the preview stays; publishing again brings back the same version. */
+  const unpublish = (pid) => {
+    const p = project(pid);
+    if (!p.app || !p.app.published) return null;
+    Object.assign(p.app, { stopped: p.app.published, published: null });
+    return { text: `${addresses(p).live} is offline. The preview stays` };
+  };
+  const republish = (pid) => {
+    const p = project(pid);
+    if (!p.app || !p.app.stopped || p.app.published || p.down.app || blocked()) return null;
+    Object.assign(p.app, { published: { ...p.app.stopped, minutesAgo: 0 }, stopped: null });
+    return { text: `Published at ${addresses(p).live} again` };
   };
   const goBack = (pid) => {
     const p = project(pid);
@@ -2560,7 +2581,8 @@ VC.model = (() => {
   const ENDINGS = [[".com", 1200], [".app", 1600], [".studio", 2400], [".co", 2800]];
   const searchDomains = (query) => {
     const base = slug(String(query).replace(/\.[a-z.]+$/i, "")).replace(/-/g, "");
-    return base ? ENDINGS.map(([end, cents], i) => ({ name: `${base}${end}`, cents, free: !(i === 0 && base.length < 9) })) : [];
+    const held = new Set([...S().projects.map((p) => p.domain && p.domain.name), ...S().people.flatMap((x) => x.domains.map((d) => d.name))]);
+    return base ? ENDINGS.map(([end, cents], i) => ({ name: `${base}${end}`, cents, free: !(i === 0 && base.length < 9) && !held.has(`${base}${end}`) })) : [];
   };
   const nextYear = () => { const d = new Date(); return new Date(d.getFullYear() + 1, d.getMonth(), d.getDate()).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" }); };
   const buyDomain = (pid, name) => {
@@ -2588,7 +2610,9 @@ VC.model = (() => {
     p.domain = { ...kept, how: "bought", state: "setting-up", record: null, left: 3 };
     return p.domain;
   };
-  const setAutoRenew = (pid, on) => { const p = project(pid); if (p.domain) p.domain.autoRenew = !!on; };
+  /* A bought domain by name: the one on the project, or one its owner keeps for later. */
+  const domainOf = (pid, name) => { const p = project(pid); return p.domain && p.domain.name === name ? p.domain : person(p.owner).domains.find((x) => x.name === name) || null; };
+  const setAutoRenew = (pid, name, on) => { const d = domainOf(pid, name); if (d) d.autoRenew = !!on; return d; };
   const settleDomain = (p) => {
     const d = p.domain;
     if (!d || d.left == null) return false;
@@ -2613,9 +2637,7 @@ VC.model = (() => {
       if (advance(p)) changed = true;
       if (open && p.build && p.build.state === "running") {
         const v = buildView(p);
-        VC.setText("build-secs", ui.dur(v.secs));
-        VC.setText("build-eta", `about ${ui.plural(v.etaMin, "minute")}`);
-        VC.setText("build-helpers", String(v.helpers));
+        VC.setText("build-eta", `About ${ui.plural(v.etaMin, "minute")} left`);
       }
       if (settleDomain(p)) changed = true;
     });
@@ -2643,7 +2665,7 @@ VC.model = (() => {
 
   /* Where the session starts: Mara, a designer on the $20 plan, with a restaurant booking app that has no app built yet. */
   const seed = () => {
-    const paidPlan = (id, quarters, day) => ({ ...freePlan(), id, quarters, day, receipts: [{ when: "18 November", cents: PLANS.find((x) => x.id === id).price * 100, what: PLANS.find((x) => x.id === id).name }] });
+    const paidPlan = (id, quarters, day) => ({ ...freePlan(), id, quarters, day, receipts: [{ when: "18 November", cents: PLANS.find((x) => x.id === id).price * 100, what: "Monthly plan" }] });
     const people = [
       { ...newPerson("Mara Lind", "mara@harbourtable.example"), id: "u-mara", plan: paidPlan("p20", 848, 18) },
       { ...newPerson("Jonas Weber", "jonas@studiofriday.example"), id: "u-jonas", plan: paidPlan("p100", 5200, 3) },
@@ -2759,8 +2781,8 @@ VC.model = (() => {
   };
 
   return {
-    PLANS, SIZES, BUILD_CALLS, STAGES, DOMAIN_WORDS, SUGGESTIONS, slug, seed, tick, keep, revive,
-    me, person, planOf, paid, sizeAllowed, sizeNow, blocked, callsLeft, callsHeld, messagesLeft, canAfford, costWords, renewsOn, choosePlan, planRoute, cancelPlan, keepPlan, swapCard, advanced, setAdvanced, signIn, signUp, signOut, deleteAccount,
+    PLANS, SIZES, BUILD_CALLS, STAGES, DOMAIN_WORDS, SUGGESTIONS, FAILED, slug, seed, tick, keep, revive,
+    me, person, planOf, paid, sizeAllowed, sizeNow, blocked, callsLeft, callsHeld, canAfford, costWords, renewsOn, choosePlan, planRoute, cancelPlan, keepPlan, swapCard, advanced, setAdvanced, setPasskey, passkeys, signIn, signUp, signOut, deleteAccount,
     suspend, reinstate, takeDown, putBack, downWords, report,
     teams, team, teamPeople, createTeam, renameTeam, deleteTeam, addMember, removeMember, leaveTeam, transferTeam,
     project, projects, access, canEdit, mayView, openProject, createProject, renameProject, duplicateProject, deleteProject, restoreProject,
@@ -2769,7 +2791,7 @@ VC.model = (() => {
     editText, deleteElement, renameScreen, moveScreen, deleteScreen, saveStory, updateDesign, deleteStory, moveStory,
     queue, commentsOn, commentGone, addComment, updateComment, removeComment, restoreComment, send, sending, streamed, stopSend, applyTurn: (pid, turn = {}) => { const out = send(pid, turn); if (out.send) { const p = project(pid); while (p.sends.length) land(p); } return out; },
     setShare, shareWords, shareLink, invite, shareTeam, setRole, unshare, sharedWith, invitation,
-    appState, nameProblem, addresses, startBuild, buildView, finishBuild, stopBuild, dismissBuild, publish, goBack, renameApp,
+    appState, nameProblem, addresses, startBuild, buildView, finishBuild, stopBuild, dismissBuild, buildMinutes, publish, unpublish, republish, goBack, renameApp,
     searchDomains, buyDomain, connectDomain, removeDomain, checkDomain, flagDomain, useDomain, setAutoRenew,
   };
 })();
@@ -2778,7 +2800,7 @@ const VC_SEED = VC.model.seed();
 /*
   The account menu's pages and the pieces other screens borrow. PRD: Plans and payments, Plans, Sharing and teams 14 to 18, Identity, Advanced mode.
     #billing    the plan, the calls left and when they return, a change that is waiting (cancelled, or moving to a smaller plan) with Keep my plan,
-                Change plan (to #pricing), receipts, Download a copy, and Cancel plan: one press here and one in the dialog.
+                Change plan (to #pricing), receipts (date, what, amount, download), and Cancel plan: one press here and one in the dialog.
     #people     the person's teams and their members: make, rename, delete, add by email, remove, make owner, leave.
     #settings   theme, Advanced mode, the passkey, signed-in devices, who has opened the person's records, Download a copy, Sign out, Delete account.
     #help       short answers in plain words, and a message to a person.
@@ -2787,8 +2809,8 @@ const VC_SEED = VC.model.seed();
     #portal     bare: the stand-in for Stripe's billing page: the card, receipts to download, and a move between paid plans (#portal?plan=<id>).
     part "planCards" (state, { current })   the four plans. It marks the signed-in person's plan; every other plan has the same plain button, Free's opening Cancel plan.
                 Signed out, a card's button goes to #signin and a paid choice is kept (state.ui.wantPlan) for the payment page after sign-in.
-    part "sizePicker" (state, { id })       Tiny, Small, Medium, Large as a small menu: the size and its hint first, then about how many messages are left
-                at it and the model's name. Sets state.ui.size. On Free the other sizes read "On paid plans". Two pickers on one page get menus of their own.
+    part "sizePicker" (state, { id })       Tiny, Small, Medium, Large as a small menu: the size and its hint first, then what one message at it uses
+                in calls, and the model's name. Sets state.ui.size. On Free the other sizes read "On paid plans". Two pickers on one page get menus of their own.
     part "outOfCalls" (state)               the one calm prompt for the composer: when the calls return, and See plans.
   View state is state.ui.account. The card and a failed payment are the person's (person.plan); who on staff opened their records is VC.parts.staffReads.
 */
@@ -2799,7 +2821,7 @@ const VC_SEED = VC.model.seed();
 
   const view = () => {
     const u = VC.state.ui;
-    if (!u.account) u.account = { teamName: "", teamError: "", add: {}, addError: {}, help: "", helpError: false, helpSent: false, decline: false, declined: false, devices: {}, passkey: {} };
+    if (!u.account) u.account = { teamName: "", teamError: "", add: {}, addError: {}, help: "", helpError: false, helpSent: false, decline: false, declined: false, devices: {} };
     return u.account;
   };
   const devices = (s) => { const a = view(); if (!a.devices[s.meId]) a.devices[s.meId] = s.meId === "u-mara" ? structuredClone(DEVICES) : [DEVICES[0]]; return a.devices[s.meId]; };
@@ -2833,8 +2855,11 @@ const VC_SEED = VC.model.seed();
     const r = s.me.plan.receipts[Number(el.dataset.i)];
     if (!r) return;
     save(`slop-tech-receipt-${r.when.toLowerCase().replace(/\s+/g, "-")}.txt`, `slop.tech\nReceipt for ${s.me.name} <${s.me.email}>\n\n${r.when}\n${r.what}\n${ui.usd(r.cents)} paid with ${s.me.plan.card}\n`, "text/plain");
-    VC.toast(`Downloaded the receipt for ${r.what}`);
+    VC.toast(`Downloaded the receipt of ${r.when}`);
   });
+
+  /* A receipt is its date, what it was for, the amount, and its download. */
+  const receipts = (sub) => `<ul class="card flush list receipts">${sub.receipts.map((x, i) => `<li><span class="stack tight grow"><span>${esc(x.when)}</span><span class="small quiet clip">${esc(x.what)}</span></span><span class="num">${ui.usd(x.cents)}</span>${ui.btn("", "receipt-download", { kind: "ghost icon", icon: "download", label: `Download the receipt of ${x.when}, ${x.what}`, data: { i } })}</li>`).join("")}</ul>`;
 
   /* The four plans. Their names are their prices. */
   const GIVES = {
@@ -2877,7 +2902,7 @@ const VC_SEED = VC.model.seed();
     const item = (z) => {
       const ok = model.sizeAllowed(z.id);
       return `<button type="button" role="menuitemradio" aria-checked="${z.id === now.id}" data-act="set" data-path="ui.size" data-value="${z.id}"${ok ? "" : " disabled"}>
-        <span class="stack tight grow"><span class="row between"><span class="row tight size-name">${z.name}${z.id === now.id ? ui.icon("check", 14) : ""}</span><span class="tiny quiet nowrap">${ok ? `About ${ui.plural(model.messagesLeft(z.id), "message")} left` : "On paid plans"}</span></span>
+        <span class="stack tight grow"><span class="row between"><span class="row tight size-name">${z.name}${z.id === now.id ? ui.icon("check", 14) : ""}</span><span class="tiny quiet nowrap">${ok ? ui.cap(model.costWords(z.quarters)) : "On paid plans"}</span></span>
           <span class="small">${esc(z.hint)}</span><span class="tiny quiet">${esc(z.model)}</span></span></button>`;
     };
     return `<div class="menu-wrap size-pick"><button type="button" class="btn ghost sm" data-act="menu" data-id="${id}" aria-haspopup="menu" aria-expanded="${open}" aria-label="Size: ${now.name}. ${esc(now.hint)}"><span>${now.name}</span>${ui.icon("down", 14)}</button>
@@ -2908,7 +2933,7 @@ const VC_SEED = VC.model.seed();
         sub.payFailed && plan.price ? notice("fail", "Payment failed", `Your last payment of ${price(plan)} didn't go through. Your plan stays as it is while we try again over the next few days.`, ui.btn("Update card", null, { go: "portal", size: "sm" })) : "",
         next ? notice("wait", "Changing", next.price ? `You move to ${called(next)} on ${on}. Until then nothing changes.` : `Your plan ends on ${on}. After that you're on Free, with ${count(planBy("free").calls)} calls a month.`, ui.btn("Keep my plan", "plan-keep", { size: "sm" })) : "",
       ].join("");
-      return `<div class="page billing"><h1>Plan and billing</h1>
+      return `<div class="page narrow billing"><h1>Plan and billing</h1>
         <section class="card stack plan-now" aria-label="Your plan">
           <div class="stack tight"><span class="quiet">${esc(plan.name)}</span>
             <p class="row base"><span class="huge">${count(left)}</span><span class="quiet">${left === 1 ? "call" : "calls"} left of ${count(plan.calls)}</span></p></div>
@@ -2918,8 +2943,8 @@ const VC_SEED = VC.model.seed();
         </section>
         <div class="row wrap">${ui.btn("Change plan", null, { go: "pricing", icon: "card" })}</div>
         ${sub.receipts.length ? `<section class="stack" aria-label="Receipts"><div class="row between"><h2>Receipts</h2>${plan.price ? ui.btn("Card and receipts", null, { go: "portal", size: "sm", icon: "card" }) : ""}</div>
-          <ul class="card flush list">${sub.receipts.map((r) => `<li><span class="grow clip">${esc(r.what)}</span><span class="small quiet nowrap">${esc(r.when)}</span><span class="num receipt-sum">${ui.usd(r.cents)}</span></li>`).join("")}</ul></section>` : ""}
-        <div class="row wrap">${ui.btn("Download a copy", "copy-download", { icon: "download" })}${plan.price && sub.next !== "free" ? ui.btn("Cancel plan", "open-dialog", { kind: "ghost", data: { name: "cancel-plan" } }) : ""}</div>
+          ${receipts(sub)}</section>` : ""}
+        ${plan.price && sub.next !== "free" ? `<div class="row wrap">${ui.btn("Cancel plan", "open-dialog", { kind: "ghost", data: { name: "cancel-plan" } })}</div>` : ""}
       </div>`;
     },
   });
@@ -3103,7 +3128,7 @@ const VC_SEED = VC.model.seed();
       const here = devices(s);
       const others = here.filter((d) => !d.here);
       const reads = VC.parts.staffReads(s);
-      const key = !!a.passkey[s.meId];
+      const key = s.me.passkey;
       return `<div class="page narrow"><h1>Settings</h1>
         <ul class="card flush list">
           ${setting("Theme", "", ui.seg("ui.theme", [["system", "System"], ["light", "Light"], ["dark", "Dark"]], { act: "set-theme", label: "Theme" }))}
@@ -3121,7 +3146,7 @@ const VC_SEED = VC.model.seed();
             ${setting("Download a copy", "The design and stories of every project you own.", ui.btn("Download", "copy-download", { size: "sm", icon: "download", label: "Download a copy" }))}
             ${setting("Who has opened your records", reads ? "Each time, with who, when and why." : "Nobody at slop.tech has.", `<a class="small" href="#privacy" data-go="privacy">What we keep</a>`)}
           </ul>${reads}</section>
-        <div class="row wrap">${ui.btn("Sign out", "sign-out", { icon: "out" })}${ui.btn("Delete account", "open-dialog", { kind: "ghost danger", data: { name: "delete-account" } })}</div>
+        <div class="row wrap">${ui.btn("Sign out", "sign-out", { icon: "signout" })}${ui.btn("Delete account", "open-dialog", { kind: "ghost danger", data: { name: "delete-account" } })}</div>
       </div>`;
     },
   });
@@ -3129,8 +3154,8 @@ const VC_SEED = VC.model.seed();
     model.setAdvanced(el.checked);
     VC.toast(el.checked ? "Advanced mode is on. Stories and App now show more" : "Advanced mode is off");
   });
-  VC.on("passkey-add", () => { view().passkey[VC.state.meId] = true; VC.toast("Passkey added"); });
-  VC.on("passkey-remove", () => { view().passkey[VC.state.meId] = false; VC.toast("Passkey removed"); });
+  VC.on("passkey-add", () => { model.setPasskey(true); VC.toast("Passkey added. You can sign in with it on this device"); });
+  VC.on("passkey-remove", () => { model.setPasskey(false); VC.toast("Passkey removed"); });
   VC.on("device-out", (el) => {
     const s = VC.state;
     const d = devices(s).find((x) => x.id === el.dataset.id);
@@ -3168,7 +3193,6 @@ const VC_SEED = VC.model.seed();
     const s = VC.state;
     const a = view();
     a.devices[s.meId] = [DEVICES[0]];
-    a.passkey[s.meId] = false;
     s.ui.wantPlan = null;
     model.deleteAccount();
     VC.toast("Your account is deleted");
@@ -3291,7 +3315,7 @@ const VC_SEED = VC.model.seed();
           <li><span class="stack tight grow"><span>${esc(sub.card)}</span>${sub.payFailed ? `<span class="small tone-fail">The last payment didn't go through.</span>` : ""}</span>${ui.btn("Use another card", "portal-card", { size: "sm" })}</li>
         </ul></section>
         <section class="stack" aria-label="Receipts"><h2>Receipts</h2>
-          ${sub.receipts.length ? `<ul class="card flush list">${sub.receipts.map((x, i) => `<li><span class="stack tight grow"><span class="clip">${esc(x.what)}</span><span class="small quiet">${esc(x.when)}</span></span><span class="num">${ui.usd(x.cents)}</span>${ui.btn("", "receipt-download", { kind: "ghost icon", icon: "download", label: `Download the receipt for ${x.what}, ${x.when}`, data: { i } })}</li>`).join("")}</ul>` : `<p class="quiet">No payments yet.</p>`}
+          ${sub.receipts.length ? receipts(sub) : `<p class="quiet">No payments yet.</p>`}
         </section>`, true);
     },
   });
@@ -3322,7 +3346,7 @@ const VC_SEED = VC.model.seed();
     #projects/shared    what others shared with the person: each card names its owner and says "Can view" or "Can edit"
     #projects/deleted   deleted projects, kept 30 days, each with Restore
     dialogs  "new-project" (what to make; the name comes from it), "rename-project" and "delete-project" (arg: project id); the project bar's name menu opens the last two
-    actions  "project-create", "project-rename", "project-delete", "project-restore", "project-duplicate" (data-id)
+    actions  "project-create", "project-rename", "project-delete", "project-restore", "project-duplicate" (data-id), and "project-download" (the open project's design and stories as one page)
     View state: state.ui.projects = { prompt, rename, renaming, problem, select }
 */
 (() => {
@@ -3521,6 +3545,15 @@ const VC_SEED = VC.model.seed();
     model.restoreProject(p.id);
     VC.toast(`Restored ${p.name}`, { act: "open-project", data: { id: p.id }, label: "Open" });
   });
+  VC.on("project-download", () => {
+    const p = VC.project();
+    if (!p) return;
+    const css = [...document.querySelectorAll("style")].map((x) => x.textContent).join("\n");
+    const page = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(p.name)}</title><style>${css}\nbody{overflow:auto}</style></head>
+<body><main class="share-copy"><h1>${esc(p.name)}</h1>${model.screens(p).map((sc) => `<section><h2>${esc(sc.name)}</h2>${ui.proto(p, sc.id)}</section>`).join("")}<section><h2>Stories</h2>${VC.parts.storyList(VC.state, p, { readOnly: true })}</section></main></body></html>`;
+    ui.save(`${model.slug(p.name) || "project"}.html`, page, "text/html");
+    VC.toast(`Downloaded a copy of ${p.name}`);
+  });
   VC.on("project-duplicate", (el) => {
     const from = live(el.dataset.id);
     if (!from || !model.canEdit(from)) return;
@@ -3533,19 +3566,20 @@ const VC_SEED = VC.model.seed();
 /*
   Public pages, signed out or in: Home, Pricing, Sign in, Privacy. The public shell (core.js) draws the Privacy link under each. PRD: Product map, Identity, Sharing and teams 8 and 9, Plans, Privacy and records.
     #home     one prompt box. Start keeps the prompt in state.ui.prompt through sign-in; an example fills the box.
-    #pricing  the plans (VC.parts.planCards from account.js), what a call buys on each plan, what is never charged.
-    #signin   Google, Apple, or a link by email; no password. ?with=google|apple stands in for the provider's own account page;
+    #pricing  the plans (VC.parts.planCards from account.js), what one message at each size and each build uses, what is never charged.
+              Signed in it has the slim top bar, and a way back to the project the person came from (state.ui.back).
+    #signin   Google, Apple, or a link by email; no password. Once a passkey was added in Settings on this device, "Sign in with a passkey" comes first. ?with=google|apple stands in for the provider's own account page;
               ?step=sent is "Check your email" (the email is in state.outbox, opened from the Demo tray); ?link=<id> is that link, good once for 15 minutes;
               ?invite=<id> says who invited the person and to what, and opens it once they are signed in with the invited address.
               After sign-in: a kept prompt opens its new project; else a paid plan chosen while signed out (state.ui.wantPlan) opens its payment page; else Projects.
     #privacy  what is recorded, where it travels, who can read it, how to delete it.
-  View state: state.ui.public = { email, problem, plan, sent, links: [{ id, email, invite, state: "sent" | "used" | "expired", at }], bad }.
+  View state: state.ui.public = { email, problem, sent, links: [{ id, email, invite, state: "sent" | "used" | "expired", at }], bad }.
 */
 (() => {
   const { ui, esc } = VC;
   const m = VC.model;
   const LINK_MINUTES = 15;
-  const view = () => (VC.state.ui.public ||= { email: "", problem: "", plan: "", sent: null, links: [], bad: null, filled: null });
+  const view = () => (VC.state.ui.public ||= { email: "", problem: "", sent: null, links: [], bad: null, filled: null });
 
   const sample = (theme, name, title, lede, verb, items) => ({
     theme, stories: [],
@@ -3579,7 +3613,7 @@ const VC_SEED = VC.model.seed();
     VC.go("project/design");
   });
 
-  /* Pricing: the plans, then what one call buys at each size on the plan picked, then what never uses a call. */
+  /* Pricing: the plans, then what one message at each size and each build uses, then what never uses a call. */
   const NEVER = ["Retyping or deleting something yourself", "Undo and Redo", "Looking and commenting", "Sharing", "Publishing", "A message that fails or that you stop", "A build that fails", "Repairs slop.tech makes to its own work", "A reply that only asks you a question"];
   const ANSWERS = [
     ["What happens when my calls run out?", "Sending stops until they return, on the same day each month. Everything you made stays open, shareable and downloadable, and published apps keep running."],
@@ -3587,32 +3621,32 @@ const VC_SEED = VC.model.seed();
     ["Do unused calls carry over?", "No. Each month starts again at your plan's full number."],
     ["How do I cancel?", "Two clicks in Plan and billing, with nobody to talk to. Your plan runs to the end of the month you paid for, and published apps keep running for 30 days after that. Then they are paused, not deleted."],
     ["Can I take my work with me?", "Always. Your design and stories download on every plan, and a domain you buy is registered to you and can be moved away at any time."],
-    ["What do the sizes mean?", "A bigger size thinks harder. One call is one message at Medium, or four at Small or Tiny, and a Large message uses three calls. Medium suits most things, and it is the size the Free plan uses."],
+    ["What do the sizes mean?", "A bigger size thinks harder and uses more calls. Tiny is the fastest and Small a little more careful; one call covers four messages at either. Medium suits most things, and it is the size the Free plan uses."],
   ];
-  const buys = (plan) => {
-    const off = '<span class="small quiet nowrap">On paid plans</span>';
-    const row = (name, hint, sub, right) => `<li><span class="stack tight grow"><strong>${esc(name)}</strong><span class="small quiet">${esc(hint)}</span>${sub ? `<span class="tiny quiet">${esc(sub)}</span>` : ""}</span>${right}</li>`;
-    const count = (n, word) => `<span class="price-n"><span class="big">${n.toLocaleString("en-US")}</span><span class="tiny quiet">${word}</span></span>`;
+  const uses = () => {
+    const free = m.PLANS[0];
+    const row = (name, hint, sub, right) => `<li><span class="stack tight grow"><strong>${esc(name)}</strong><span class="small quiet">${esc(hint)}</span><span class="tiny quiet">${esc(sub)}</span></span>${right}</li>`;
+    const count = (n, word) => `<span class="price-n"><span class="big">${n.toLocaleString("en-US")}</span><span class="tiny quiet nowrap">${word}</span></span>`;
+    const per = (z) => (z.quarters >= 4 ? count(z.quarters / 4, z.quarters === 4 ? "call a message" : "calls a message") : count(4 / z.quarters, "messages a call"));
     return `<ul class="list price-list">
-        ${m.SIZES.map((z) => row(z.name, z.hint, z.model, plan.sizes.includes(z.id) ? count(Math.floor((plan.calls * 4) / z.quarters), "messages a month") : off)).join("")}
-        ${row("Create app", "Turns your design into a real app.", "", plan.builds ? count(m.BUILD_CALLS.create, "calls each time") : off)}
-        ${row("Update app", "Brings the app up to date with the design.", "", plan.builds ? count(m.BUILD_CALLS.update, "calls each time") : off)}
+        ${m.SIZES.map((z) => row(z.name, z.hint, free.sizes.includes(z.id) ? "On every plan" : "On paid plans", per(z))).join("")}
+        ${row("Create app", "Turns your design into a real app.", "On paid plans", count(m.BUILD_CALLS.create, "calls each time"))}
+        ${row("Update app", "Brings the app up to date with the design.", "On paid plans", count(m.BUILD_CALLS.update, "calls each time"))}
       </ul>`;
   };
+  const backTo = (s) => {
+    const p = s.signedIn && s.ui.back && VC.project();
+    return p ? `<a class="row tight small price-back" href="#${esc(s.ui.back)}" data-go="${esc(s.ui.back)}">${ui.icon("back", 14)}<span>Back to ${esc(p.name)}</span></a>` : "";
+  };
   VC.screen("pricing", {
-    shell: "public", title: "Pricing", ownPrimary: (s) => s.signedIn,
-    enter: (s) => { const v = view(); if (!v.plan) v.plan = s.signedIn && m.paid() ? m.planOf().id : "p20"; },
-    render: (s) => {
-      const v = view();
-      const plan = m.PLANS.find((x) => x.id === v.plan) || m.PLANS[1];
-      return `<div class="page pricing">
-        <h1 class="display">Pricing</h1>
+    shell: "public", signedIn: "app", title: "Pricing", ownPrimary: (s) => s.signedIn,
+    render: (s) => `<div class="page pricing">
+        <div class="stack tight">${backTo(s)}<h1 class="display">Pricing</h1></div>
         ${VC.parts.planCards(s, { current: s.signedIn ? m.planOf().id : null })}
         <div class="price-cols">
           <section class="card stack loose" aria-labelledby="price-call">
-            <div class="row between wrap"><h2 id="price-call">What your calls buy</h2>${ui.seg("ui.public.plan", m.PLANS.map((x) => [x.id, x.price ? `$${x.price}` : "Free"]), { label: "Plan" })}</div>
-            <p class="row base wrap"><span class="huge">${plan.calls.toLocaleString("en-US")}</span><span class="quiet">calls a month</span></p>
-            ${buys(plan)}
+            <h2 id="price-call">What each message uses</h2>
+            ${uses()}
           </section>
           <section class="stack" aria-labelledby="price-free">
             <h2 id="price-free">Never uses a call</h2>
@@ -3620,8 +3654,7 @@ const VC_SEED = VC.model.seed();
           </section>
         </div>
         <dl class="price-answers">${ANSWERS.map(([q, a]) => `<div class="stack tight"><dt>${esc(q)}</dt><dd class="quiet">${esc(a)}</dd></div>`).join("")}</dl>
-      </div>`;
-    },
+      </div>`,
   });
 
   /* Privacy, in the PRD's words. */
@@ -3700,9 +3733,11 @@ const VC_SEED = VC.model.seed();
       : kept ? `<div class="stack signin-head"><h1>Sign in to make it</h1><blockquote class="well signin-kept">${esc(kept)}</blockquote></div>`
       : want ? `<h1>Sign in to choose ${esc(want.name)}</h1>`
       : "<h1>Sign in</h1>";
+    const keys = m.passkeys();
     return card(`${head}
       <div class="stack">
-        <a class="btn lg primary" href="#${esc(here(r, { with: "google" }))}" data-go="${esc(here(r, { with: "google" }))}">${mark("google")}<span>Continue with Google</span></a>
+        ${keys.map((x) => `<button type="button" class="btn lg primary" data-act="signin-passkey" data-email="${esc(x.email)}">${ui.icon("key", 18)}<span>${keys.length > 1 ? `Sign in as ${esc(x.name)} with a passkey` : "Sign in with a passkey"}</span></button>`).join("")}
+        <a class="btn lg${keys.length ? "" : " primary"}" href="#${esc(here(r, { with: "google" }))}" data-go="${esc(here(r, { with: "google" }))}">${mark("google")}<span>Continue with Google</span></a>
         <a class="btn lg" href="#${esc(here(r, { with: "apple" }))}" data-go="${esc(here(r, { with: "apple" }))}">${mark("apple")}<span>Continue with Apple</span></a>
       </div>
       <form class="stack" data-submit="signin-email" novalidate>
@@ -3764,6 +3799,7 @@ const VC_SEED = VC.model.seed();
       return doors(s, r, inv);
     },
   });
+  VC.on("signin-passkey", (el) => { const who = m.passkeys().find((x) => x.email === el.dataset.email); if (who) arrive(who.email, who.name, VC.route().params.invite); });
   VC.on("signin-as", (el) => arrive(el.dataset.email, el.dataset.name, VC.route().params.invite));
   VC.on("signin-email", () => {
     const v = view();
@@ -3802,12 +3838,13 @@ const VC_SEED = VC.model.seed();
 /*
   Sharing. PRD: Sharing and teams; Preview, publish and domains 2 and 3.
     dialog "share"   ?dialog=share on any #project/... address (arg "design" or "app" picks the part; the App tab opens on "App preview").
-                     Per part: who can open it (Only me | Only people I invite | Anyone with the link), the link, invite by email,
-                     the people and teams with their role, the person's other teams to add, Download a copy, See what they see.
+                     Per part: who can open it, one choice of Only me | People I invite | Anyone with the link; the link to copy (only for
+                     Anyone with the link), invite by email, the people and teams with their role, the person's other teams to add, See what they see.
     #shared/design   bare. The design to click through and comment on (VC.parts.canvas with viewer: it asks a signed-out viewer's name and
                      adds the comment), beside the stories to read (VC.parts.storyList, read-only) and the viewer's own comments, each
                      "Sent to <owner>" until the change it asked for lands, then "Done". On a phone the two sides are a switch.
     #shared/app      bare. The app preview at its address for whoever may open it; otherwise the same plain "private" page.
+                     ?live=1 is the published app as a visitor sees it: a slim bar with its name, its maker and its address, and no slop.tech sign-in.
     Both carry "Report this page" (VC.model.report: the staff console reads it). Something staff took down says why and stays closed to others.
     View state is state.ui.share. Demo tray: open-link, open-preview-link, open-invited, back-as-owner.
 */
@@ -3824,13 +3861,14 @@ const VC_SEED = VC.model.seed();
 
   /* The Share dialog. */
   const ACCESS = [
-    ["invite", "people", "Only people I invite", "They sign in with a free account."],
+    ["me", "lock", "Only me", "Nobody else can open it."],
+    ["invite", "people", "People I invite", "They sign in with a free account."],
     ["link", "globe", "Anyone with the link", "No account needed."],
   ];
+  const accessOf = (part) => (part.on ? part.mode : "me");
   const accessPick = (p, part, which, mine) => {
     if (!mine) { const w = m.shareWords(p, which); return `<p class="row">${ui.icon(w.icon)}<span>${w.text}</span></p>`; }
-    const sw = ui.toggle({ id: "share-on", label: which === "app" ? "Share the app preview" : "Share the design", note: part.on ? "" : "Only you can open it. Switch it on to choose who else can.", act: "share-on", on: part.on });
-    return `${sw}${part.on ? `<div class="share-access" role="group" aria-label="Who can open ${WHAT[which]}">${ACCESS.map(([value, icon, label, hint]) => `<button type="button" class="card pick" data-act="share-access" data-value="${value}" aria-pressed="${part.mode === value}" aria-label="${label}" aria-describedby="share-hint-${value}">${ui.icon(icon)}<span class="stack tight"><strong>${label}</strong><span class="tiny quiet" id="share-hint-${value}">${hint}</span></span></button>`).join("")}</div>` : ""}`;
+    return `<div class="share-access" role="group" aria-label="Who can open ${WHAT[which]}">${ACCESS.map(([value, icon, label, hint]) => `<button type="button" class="card pick" data-act="share-access" data-value="${value}" aria-pressed="${accessOf(part) === value}" aria-label="${label}" aria-describedby="share-hint-${value}">${ui.icon(icon)}<span class="stack tight"><strong>${label}</strong><span class="tiny quiet" id="share-hint-${value}">${hint}</span></span></button>`).join("")}</div>`;
   };
   const inviteForm = (v, which, mine) => `<form class="share-invite" data-submit="share-invite" novalidate>
       <label class="sr" for="share-email">Email address</label>
@@ -3866,10 +3904,10 @@ const VC_SEED = VC.model.seed();
     const down = m.downWords(p, which === "app" ? "preview" : "design");
     const open = part.on && !down;
     return `${down ? `<p class="well row top" role="status">${ui.dot("fail", "Taken down")}<span class="grow">${esc(down)}</span></p>` : accessPick(p, part, which, mine)}
-      ${open ? `${ui.copy(which === "app" ? `https://${m.addresses(p).preview}` : m.shareLink(p, which))}
-      <div class="stack tight">${inviteForm(v, which, mine)}</div>
+      ${open && part.mode === "link" ? ui.copy(which === "app" ? `https://${m.addresses(p).preview}` : m.shareLink(p, which)) : ""}
+      ${open ? `<div class="stack tight">${inviteForm(v, which, mine)}</div>
       ${accessList(s, p, which, mine)}` : ""}
-      <div class="row wrap between"><span class="row wrap tight">${ui.btn("Download a copy", "share-download", { kind: "ghost", size: "sm", icon: "download" })}${part.on ? ui.btn("See what they see", "share-peek", { kind: "ghost", size: "sm", icon: "eye" }) : ""}</span>${ui.btn("Done", "close-dialog")}</div>`;
+      <div class="row wrap between"><span>${open ? ui.btn("See what they see", "share-peek", { kind: "ghost", size: "sm", icon: "eye" }) : ""}</span>${ui.btn("Done", "close-dialog")}</div>`;
   };
   VC.dialog("share", {
     title: () => { const p = VC.project(); return p ? `Share ${p.name}` : "Share"; },
@@ -3887,16 +3925,14 @@ const VC_SEED = VC.model.seed();
 
   const named = (p, which, key) => { const row = m.sharedWith(p, which).find((x) => x.key === key); return row ? row.name : key; };
   VC.on("share-part", (el) => { Object.assign(view(), { part: el.dataset.value, error: "" }); });
+  const SAYS = { me: "Only you can open", invite: "Only people you invite can open", link: "Anyone with the link can open" };
   VC.on("share-access", (el) => {
     const p = VC.project();
-    const value = el.dataset.value;
-    m.setShare(p.id, view().part, { on: true, mode: value });
-  });
-  VC.on("share-on", () => {
-    const p = VC.project();
     const which = view().part;
-    m.setShare(p.id, which, { on: !p.share[which].on });
-    VC.toast(p.share[which].on ? `${cap(WHAT[which])} is shared` : `Only you can open ${WHAT[which]} now`);
+    const value = el.dataset.value;
+    if (accessOf(p.share[which]) === value) return;
+    m.setShare(p.id, which, value === "me" ? { on: false } : { on: true, mode: value });
+    VC.toast(`${SAYS[value]} ${WHAT[which]}`);
   });
   VC.on("share-invite", () => {
     const s = VC.state;
@@ -3937,15 +3973,6 @@ const VC_SEED = VC.model.seed();
     VC.go(`shared/${v.part}`);
   });
 
-  VC.on("share-download", () => {
-    const p = VC.project();
-    const css = [...document.querySelectorAll("style")].map((x) => x.textContent).join("\n");
-    const page = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(p.name)}</title><style>${css}\nbody{overflow:auto}</style></head>
-<body><main class="share-copy"><h1>${esc(p.name)}</h1>${m.screens(p).map((sc) => `<section><h2>${esc(sc.name)}</h2>${ui.proto(p, sc.id)}</section>`).join("")}<section><h2>Stories</h2>${VC.parts.storyList(VC.state, p, { readOnly: true })}</section></main></body></html>`;
-    ui.save(`${m.slug(p.name) || "project"}.html`, page, "text/html");
-    VC.toast(`Downloaded a copy of ${p.name}`);
-  });
-
   /* The shared view. */
   const who = (s) => (s.signedIn ? s.me.name : s.ui.viewer.name.trim());
   const mineOf = (s, p) => s.signedIn && p.owner === s.meId;
@@ -3957,7 +3984,7 @@ const VC_SEED = VC.model.seed();
       : s.signedIn ? `<a class="btn ghost icon" href="#projects" data-go="projects" aria-label="Back to Projects">${ui.icon("back")}</a>`
       : `<a class="brand" href="#home" data-go="home" aria-label="slop.tech">${ui.icon("cloud", 22)}</a>`;
     const name = who(s);
-    const me = name ? `<span class="row tight small shared-me">${ui.avatar(name)}${s.signedIn ? "" : `<span class="clip">${esc(name)}</span>`}</span>` : ui.btn("Sign in", null, { go: "signin", size: "sm", kind: "ghost" });
+    const me = which === "live" ? "" : name ? `<span class="row tight small shared-me">${ui.avatar(name)}${s.signedIn ? "" : `<span class="clip">${esc(name)}</span>`}</span>` : ui.btn("Sign in", null, { go: "signin", size: "sm", kind: "ghost" });
     return `<header class="topbar shared-bar">${lead}
       <div class="shared-title"><h1 class="clip">${esc(p.name)}</h1><span class="tiny quiet clip">${peek ? "This is what people you share with see" : which === "live" ? `Made by ${esc(m.person(p.owner).name)}` : `${which === "app" ? "App preview" : "Design"} shared by ${esc(m.person(p.owner).name)}`}</span></div>
       ${middle}${me}</header>`;
@@ -4633,6 +4660,7 @@ const VC_SEED = VC.model.seed();
     part "buildNotice"   the banner over the other tabs when a preview is ready or a build could not be finished.
     dialogs "create-app", "update-app", "rename-app", "stop-build", "remove-domain", and "app-window", the prototype's stand-in for the app opening in a new tab.
     actions the project bar's primary button runs: "app-create", "app-update", "app-publish", "app-open".
+    "app-unpublish" (Stop publishing; its toast's Undo runs "app-republish"). A bought domain's renewal and transfer show on the project's domain and on each one kept for later.
   This file's own view state is state.ui.app.
 */
 (() => {
@@ -4670,7 +4698,7 @@ const VC_SEED = VC.model.seed();
   };
 
   /* Design, preview and published, left to right: where each one is, and the one press that brings the next in step. */
-  const mark = (state) => `<span class="ap-mark">${state === "done" ? `<span class="tone-ok" role="img" aria-label="Done">${ui.icon("check", 14)}</span>` : state === "working" ? ui.dot("run", "Working") : state === "fixing" ? ui.dot("wait", "Fixing") : state === "failed" ? ui.dot("fail", "Stopped here") : ui.dot("off", "Waiting")}</span>`;
+  const mark = (state) => `<span class="ap-mark">${state === "done" ? `<span class="tone-ok" role="img" aria-label="Done">${ui.icon("check", 14)}</span>` : state === "working" ? ui.dot("run", "Working") : state === "fixing" ? ui.dot("run", "Tidying up") : state === "failed" ? ui.dot("fail", "Stopped here") : ui.dot("off", "Waiting")}</span>`;
   const node = (name, shot, lines, acts = "", after = "") => `<li class="ap-node">${shot}<div class="stack ap-text"><div class="stack tight"><span class="small quiet">${name}</span>${lines}</div>${acts ? `<div class="row wrap">${acts}</div>` : ""}${after}</div></li>`;
   const arrow = (ahead) => `<li class="ap-link${ahead ? " ahead" : ""}" aria-hidden="true">${ui.icon("arrow", 18)}</li>`;
   const hole = (icon) => `<span class="ap-shot none" aria-hidden="true">${ui.icon(icon, 20)}</span>`;
@@ -4706,8 +4734,8 @@ const VC_SEED = VC.model.seed();
       ? node("Published", shot(p, "live", a.published, "Open the published app"),
         `${address("live", adr.live)}<span class="small quiet">${stamp(a.published, "published")}</span>
           <span class="row tight small quiet">${ui.icon("globe", 14)}<span>Open to anyone</span></span>${behind ? `<span class="small">The preview is newer.</span>` : ""}`,
-        `${behind ? publish(st.key === "publish" ? "primary" : "") : ""}${ui.btn("Open", "app-open", { size: "sm", kind: st.key === "open" ? "primary" : "", data: { which: "live" }, label: "Open the published app" })}`)
-      : node("Published", hole("globe"), `<strong>Not published yet</strong><span class="small quiet ap-wrap">Publishing opens it to anyone at ${esc(adr.published)}. It uses no calls.</span>`, publish(st.key === "publish" ? "primary" : ""));
+        `${behind ? publish(st.key === "publish" ? "primary" : "") : ""}${ui.btn("Open", "app-open", { size: "sm", kind: st.key === "open" ? "primary" : "", data: { which: "live" }, label: "Open the published app" })}${owns(p) ? ui.btn("Stop publishing", "app-unpublish", { size: "sm", kind: "ghost" }) : ""}`)
+      : node("Published", hole("globe"), `<strong>${a.stopped ? "Not published" : "Not published yet"}</strong><span class="small quiet ap-wrap">Publishing opens it to anyone at ${esc(adr.live)}. It uses no calls.</span>`, publish(st.key === "publish" ? "primary" : ""));
     return `<ol class="ap-track">${designNode(p)}${arrow(ahead)}${preview}${arrow(behind)}${published}</ol>`;
   };
 
@@ -4719,7 +4747,7 @@ const VC_SEED = VC.model.seed();
       ? `<div class="stack"><p>App builds come with the paid plans. Your design and stories stay yours to keep working on.</p><div class="row">${ui.btn("See plans", null, { go: "pricing", kind: "primary", size: "lg" })}</div></div>`
       : `<div class="stack"><div class="row">${ui.btn(cost("create"), "app-create", { kind: "primary", size: "lg", disabled: !ok })}</div>${ok ? "" : shortNote("create")}</div>`;
     return `<div class="stack ap-lede"><h2>Make it a real app</h2>
-        <p class="quiet">Your design becomes a working app at its own address, in about 5 to 15 minutes. We email you when it is ready.</p></div>
+        <p class="quiet">Your design becomes a working app at its own address, in about ${ui.plural(m.buildMinutes(p), "minute")}. We email you when it is ready.</p></div>
       ${track(s, p, st)}${action}`;
   };
 
@@ -4732,7 +4760,7 @@ const VC_SEED = VC.model.seed();
   const progress = (s, p, v) => `<section class="card stack loose ap-build" aria-label="${v.kind === "create" ? "Creating your app" : "Updating your app"}">
       <div class="row between"><h2>${v.kind === "create" ? "Creating your app" : "Updating your app"}</h2>${ui.btn("Stop", "open-dialog", { kind: "ghost", size: "sm", icon: "stop", data: { name: "stop-build" } })}</div>
       ${stages(p, v)}
-      <dl class="ap-figures"><div><dt>Helpers working</dt><dd data-tick="build-helpers">${v.helpers}</dd></div><div><dt>Time so far</dt><dd data-tick="build-secs">${ui.dur(v.secs)}</dd></div><div><dt>Time left</dt><dd data-tick="build-eta">about ${ui.plural(v.etaMin, "minute")}</dd></div></dl>
+      <p class="ap-eta" data-tick="build-eta">About ${ui.plural(v.etaMin, "minute")} left</p>
       <ul class="ap-lines">${v.lines.map((l) => `<li data-state="${l.state}">${mark(l.state)}<span>${esc(l.text)}</span></li>`).join("")}</ul>
       <p class="small quiet">Keep designing, or close the tab. An email tells you when the preview is ready.</p>
     </section>`;
@@ -4749,12 +4777,14 @@ const VC_SEED = VC.model.seed();
     const d = p.domain;
     const adr = m.addresses(p);
     const mine = owns(p);
+    const down = !!p.down.app;
+    const word = d && (down ? "Paused while the app is taken down" : m.DOMAIN_WORDS[d.state]);
     const row = (key, value, action = "") => `<li class="ap-row"><span class="ap-key small quiet">${key}</span><span class="grow stack tight">${value}</span>${action}</li>`;
     return `<ul class="card flush list">
       ${row("Address", `<strong class="ap-wrap">${esc(adr.published)}</strong>`, mine ? ui.btn("Change", "app-rename-open", { size: "sm", label: "Change the app's address" }) : "")}
-      ${row("Domain", d ? `<span class="row tight">${ui.dot(TONE[d.state], m.DOMAIN_WORDS[d.state])}<strong class="ap-wrap">${esc(d.name)}</strong></span><span class="small quiet">${m.DOMAIN_WORDS[d.state]}</span>` : `<span class="quiet">An address of your own, like yourname.com</span>`,
+      ${row("Domain", d ? `<span class="row tight">${ui.dot(down ? "off" : TONE[d.state], word)}<strong class="ap-wrap">${esc(d.name)}</strong></span><span class="small quiet">${word}</span>` : `<span class="quiet">An address of your own, like yourname.com</span>`,
         mine ? ui.btn(d ? "Manage" : "Add a domain", null, { size: "sm", go: "project/app/domain", label: d ? "Manage the domain" : "" }) : "")}
-      ${a.previous && a.published && a.previous.n < a.published.n ? row("Previous", `<span>${stamp(a.previous, "published")}</span><span class="small quiet">Going back changes the app, not what its users have saved.</span>`, ui.btn("Go back to the previous version", "app-goback", { size: "sm" })) : ""}
+      ${!down && a.previous && a.published && a.previous.n < a.published.n ? row("Previous", `<span>${stamp(a.previous, "published")}</span><span class="small quiet">Going back changes the app, not what its users have saved.</span>`, ui.btn("Go back to the previous version", "app-goback", { size: "sm" })) : ""}
     </ul>`;
   };
 
@@ -4795,6 +4825,11 @@ const VC_SEED = VC.model.seed();
   const steps = (d) => `To connect ${d.name} to my app, please add this record where the domain is managed:\nType: ${d.record.type}\nName (or Host): ${d.record.name}\nValue (or Points to): ${d.record.value}`;
   const record = (d) => `<div class="ap-record"><dl><div><dt class="small quiet">Type</dt><dd>${esc(d.record.type)}</dd></div><div><dt class="small quiet">Name, or Host</dt><dd>${esc(d.record.name)}</dd></div><div><dt class="small quiet">Value, or Points to</dt><dd class="ap-wrap">${esc(d.record.value)}</dd></div></dl><div class="row wrap"><button type="button" class="btn sm" data-act="copy" data-text="${esc(d.record.value)}">${ui.icon("copy", 14)}<span>Copy value</span></button><button type="button" class="btn ghost sm" data-act="copy" data-text="${esc(steps(d))}">${ui.icon("mail", 14)}<span>Copy the steps to send someone</span></button></div></div>
     ${ui.disclosure("app-domain-where", "Where do I add it?", `<ul class="stack tight small">${COMPANIES.map(([who, where]) => `<li><strong>${who}:</strong> ${esc(where)}.</li>`).join("")}<li>Somewhere else: look for the domain's settings and a list of records.</li></ul>`)}`;
+  /* A bought domain stays the person's: its renewal and the way to move it out show wherever it is listed. */
+  const yearly = (d) => `<div class="stack ap-yearly">
+      ${ui.toggle({ id: `app-domain-renew-${m.slug(d.name)}`, label: `Renew every year · ${ui.usd(d.cents)}`, note: d.autoRenew ? `Next on ${d.renews}, at the price it costs us. A reminder comes 30 days and 7 days before.` : `It stops working after ${d.renews} unless you switch this back on.`, act: "app-domain-renew", data: { name: d.name }, on: d.autoRenew })}
+      ${ui.disclosure(`app-domain-move-${m.slug(d.name)}`, "Move it to another company", `<p class="small">It is registered in your name, so you can take it elsewhere at any time, with or without a plan. Give the company you're moving to this code.</p>${ui.copy(transferCode(d), "Copy code")}`)}
+    </div>`;
   const domainState = (s, p) => {
     const d = p.domain;
     const adr = m.addresses(p);
@@ -4809,26 +4844,24 @@ const VC_SEED = VC.model.seed();
     const fix = d.state !== "attention" ? "" : bought
       ? `<div class="row wrap">${ui.btn("Update card", null, { go: "portal", size: "sm" })}${ui.btn("Try again", "app-domain-check", { size: "sm" })}</div>`
       : `<div class="row">${ui.btn("Check again", "app-domain-check", { size: "sm" })}</div>`;
-    const yearly = bought && d.state !== "disconnecting" ? `<div class="stack ap-yearly">
-        ${ui.toggle({ id: "app-domain-renew", label: `Renew every year · ${ui.usd(d.cents)}`, note: d.autoRenew ? `Next on ${d.renews}, at the price it costs us. A reminder comes 30 days and 7 days before.` : `It stops working after ${d.renews} unless you switch this back on.`, act: "app-domain-renew", on: d.autoRenew })}
-        ${ui.disclosure("app-domain-move", "Move it to another company", `<p class="small">It is registered in your name, so you can take it elsewhere at any time, with or without a plan. Give the company you're moving to this code.</p>${ui.copy(transferCode(d), "Copy code")}`)}
-      </div>` : "";
+    const kept = bought && d.state !== "disconnecting" ? yearly(d) : "";
     return `<section class="card stack loose">
         <div class="stack tight"><span class="row tight small">${ui.dot(TONE[d.state], m.DOMAIN_WORDS[d.state])}<span>${m.DOMAIN_WORDS[d.state]}</span></span><p class="ap-domain ap-wrap">${esc(d.name)}</p></div>
         <p>${esc(say)}</p>${showRecord ? record(d) : ""}${fix}
         ${d.state === "active" && p.app.published ? `<div class="row">${ui.btn("Open", "app-open", { size: "sm", data: { which: "live" }, label: `Open ${d.name}` })}</div>` : ""}
-        ${yearly}
+        ${kept}
       </section>
       ${d.state === "disconnecting" ? "" : `<div class="row">${ui.btn("Stop using this domain", "open-dialog", { kind: "ghost danger", size: "sm", data: { name: "remove-domain" } })}</div>`}`;
   };
   const finder = (s, p) => {
     const v = draft(s, p);
     const found = m.searchDomains(v.q);
+    const kept = m.person(p.owner).domains;
     const buy = `<div class="stack">
         ${ui.input({ id: "app-domain-q", model: "ui.app.q", live: true, placeholder: "yourname", label: "Search for a domain" })}
         ${found.length ? `<ul class="card flush list">${found.map((x) => `<li class="ap-row"><strong class="grow ap-wrap">${esc(x.name)}</strong>${x.free
           ? `<span class="num nowrap">${ui.usd(x.cents)} a year</span>${ui.btn("Buy", null, { size: "sm", go: `checkout?for=domain&name=${encodeURIComponent(x.name)}`, label: `Buy ${x.name} for ${ui.usd(x.cents)} a year` })}`
-          : `<span class="quiet">Taken</span>`}</li>`).join("")}</ul>` : `<p class="small quiet">Type a name to see what is free.</p>`}
+          : `<span class="quiet">${kept.some((k) => k.name === x.name) ? "Yours already" : "Taken"}</span>`}</li>`).join("")}</ul>` : `<p class="small quiet">Type a name to see what is free.</p>`}
         <p class="small quiet">The price is for a year and is what the domain costs us; it renews at the same price, with a reminder first. It is registered in your name, and you can move it elsewhere at any time.</p>
       </div>`;
     const own = `<form class="stack" data-submit="app-domain-connect">
@@ -4836,8 +4869,7 @@ const VC_SEED = VC.model.seed();
         ${v.ownWhy ? `<p class="small tone-fail" role="alert">${esc(v.ownWhy)}</p>` : ""}
         <p class="small quiet">Next you get one record to add where you bought it. That is all there is to do.</p>
       </form>`;
-    const kept = m.person(p.owner).domains;
-    const yours = kept.length ? `<section class="stack tight" aria-label="Domains you bought"><h3 class="small quiet">Yours already</h3><ul class="card flush list">${kept.map((x) => `<li class="ap-row"><strong class="grow ap-wrap">${esc(x.name)}</strong>${ui.btn("Use it here", "app-domain-use", { size: "sm", data: { name: x.name }, label: `Use ${x.name} here` })}</li>`).join("")}</ul></section>` : "";
+    const yours = kept.length ? `<section class="stack tight" aria-label="Domains you bought"><h3 class="small quiet">Yours already</h3><ul class="card flush list">${kept.map((x) => `<li class="stack ap-kept"><span class="row"><strong class="grow ap-wrap">${esc(x.name)}</strong>${ui.btn("Use it here", "app-domain-use", { size: "sm", data: { name: x.name }, label: `Use ${x.name} here` })}</span>${yearly(x)}</li>`).join("")}</ul></section>` : "";
     return `${yours}${ui.seg("ui.app.way", [["buy", "Find a new one"], ["own", "Use one I own"]], { label: "How to add a domain" })}${v.way === "own" ? own : buy}`;
   };
   const domainPage = (s, p) => {
@@ -5004,6 +5036,16 @@ const VC_SEED = VC.model.seed();
     if (!out) { if (p && (m.blocked() || p.down.app)) VC.toast(m.blocked() || m.downWords(p, "app")); toApp(VC.state); return; }
     VC.toast(out.text, { act: "app-open", data: { which: "live" }, label: "Open" });
   });
+  VC.on("app-unpublish", () => {
+    const p = VC.project();
+    const out = p && m.unpublish(p.id);
+    if (out) VC.toast(out.text, { act: "app-republish" });
+  });
+  VC.on("app-republish", () => {
+    const p = VC.project();
+    const out = p && m.republish(p.id);
+    if (out) VC.toast(out.text);
+  });
   VC.on("app-goback", (el) => {
     const p = VC.project();
     const out = p && m.goBack(p.id);
@@ -5054,9 +5096,8 @@ const VC_SEED = VC.model.seed();
   });
   VC.on("app-domain-renew", (el) => {
     const p = VC.project();
-    if (!p || !p.domain) return;
-    m.setAutoRenew(p.id, !p.domain.autoRenew);
-    VC.toast(p.domain.autoRenew ? `It renews on ${p.domain.renews}` : "It won't renew");
+    const d = p && m.setAutoRenew(p.id, el.dataset.name, el.checked);
+    if (d) VC.toast(d.autoRenew ? `${d.name} renews on ${d.renews}` : `${d.name} won't renew`);
   });
   VC.on("app-domain-use", (el) => { const p = VC.project(); if (p && m.useDomain(p.id, el.dataset.name)) VC.toast(`Setting up ${el.dataset.name}`); });
   VC.on("app-domain-remove", () => {
@@ -5112,7 +5153,7 @@ const VC_SEED = VC.model.seed();
       ${msg.state === "waiting" ? `<span class="row tight tiny quiet">${ui.dot("wait", "Waiting")}<span>Runs after the current change</span><button type="button" class="plain link" data-act="chat-cancel" data-id="${esc(msg.id)}">Cancel</button></span>` : ""}
     </li>`;
   const replied = (s, p, msg, last, chain) => {
-    if (msg.state === "failed") return last ? `<li class="msg failed" role="alert"><p class="row top">${ui.dot("fail", "Failed")}<span>${esc(msg.text)}</span></p>${msg.kind === "story" ? ui.btn("Open Stories", "open-tab", { size: "sm", data: { tab: "stories" } }) : ui.btn("Send again", "chat-send", { size: "sm" })}</li>` : "";
+    if (msg.state === "failed") return last ? `<li class="msg failed" role="alert"><p class="row top">${ui.dot("fail", "Failed")}<span>${esc(msg.text)} ${msg.kind === "story" ? "Your story is kept in Stories." : "Your message is back in the box below, ready to send again."}</span></p>${msg.kind === "story" ? ui.btn("Open Stories", "open-tab", { size: "sm", data: { tab: "stories" } }) : ""}</li>` : "";
     if (msg.state === "streaming") return `<li class="msg" aria-busy="true"><p class="msg-text">${esc(m.streamed(p, msg))} ${ui.dot("run", "Writing")}</p></li>`;
     const used = msg.state === "question" ? "No call used" : msg.quarters ? `${cap(m.costWords(msg.quarters))}${msg.rev && !chain.has(msg.rev) ? " · undone" : ""}` : "";
     return `<li class="msg"><p class="msg-text">${esc(msg.text)}</p>
@@ -5156,7 +5197,7 @@ const VC_SEED = VC.model.seed();
           <div class="row between wrap">${VC.parts.sizePicker(s, { id: "chat" }) || "<span></span>"}<span class="row right">${busy ? ui.btn("Stop", "chat-stop", { kind: "ghost", icon: "stop" }) : ""}${ui.btn(size.quarters === 4 ? "Send" : `Send · ${m.costWords(size.quarters)}`, null, { submit: true, kind: "primary", icon: "arrow", disabled: !can })}</span></div>
         </form>
       </div>
-      ${can || held ? `<p class="tiny quiet chat-note">${held ? "Your remaining calls are in use right now" : `About ${ui.plural(m.messagesLeft(size.id), "message")} left at this size`}</p>` : ""}
+      ${held ? `<p class="tiny quiet chat-note">Your remaining calls are in use right now</p>` : ""}
     </div>`;
   };
 
@@ -5255,8 +5296,8 @@ const VC_SEED = VC.model.seed();
 /*
   The Design tab. PRD: Design canvas and comments.
     part "canvas" (state, project, { mode, viewer })   the whole design surface: the screen's name (with its menu: Rename, Move left, Move right,
-        Delete), the Use | Comment/Edit switch (state.ui.mode), the live screen (VC.model.screenNow) and the strip of screens.
-        Use: a click on [data-to] shows that screen. Comment/Edit: hover outlines the nearest [data-el]; a click selects it (state.ui.sel)
+        Delete), the Use | Comment switch (state.ui.mode), the live screen (VC.model.screenNow) and the strip of screens.
+        Use: a click on [data-to] shows that screen, and until the person first switches (state.ui.commented) a hint says how to pick a part. Comment: hover outlines the nearest [data-el]; a click selects it (state.ui.sel)
         and opens the popover "element" beside it. Elements in state.ui.hl are lit until the next click on the design; one with a waiting comment carries a marker.
         viewer (or a person who cannot edit): no screen menu, and the popover is the comment line alone, asking a name first when signed out.
     pane "design"       the canvas part.
@@ -5434,11 +5475,13 @@ const VC_SEED = VC.model.seed();
     const sc = model.screenNow(p);
     if (!sc) return blank(s, p, viewer);
     const step = !viewer && stepNow(s, p);
-    const hint = step ? stepBar(p, step) : mode === "comment" ? `<p class="canvas-hint small quiet">${viewer ? "Pick any part of the design to comment on it" : "Pick any part of the design to comment on it or change it"}</p>` : "";
+    const hint = step ? stepBar(p, step)
+      : mode === "comment" ? `<p class="canvas-hint small quiet">${viewer ? "Pick any part of the design to comment on it" : "Pick any part of the design to comment on it or change it"}</p>`
+      : s.ui.commented ? "" : `<p class="canvas-hint small quiet">To comment on a part${viewer ? "" : " or change it"}, switch to Comment</p>`;
     const busy = !viewer && model.sending(p) ? `<span class="row tight small quiet nowrap" role="status"><span class="dot run" aria-hidden="true"></span>Changing the design</span>` : "";
     return `<div class="canvas" data-mode="${mode}">
       <div class="canvas-bar">${viewer ? `<strong class="clip canvas-name">${esc(sc.name)}</strong>` : screenMenu(p, sc)}${busy}${hint}
-        <span class="canvas-mode">${ui.seg("ui.mode", [["use", "Use"], ["comment", viewer ? "Comment" : "Comment/Edit"]], { label: "What a click does", act: "design-mode" })}</span></div>
+        <span class="canvas-mode">${ui.seg("ui.mode", [["use", "Use"], ["comment", "Comment"]], { label: "What a click does", act: "design-mode" })}</span></div>
       <div class="canvas-stage" data-scroll="stage-${esc(sc.id)}" data-act="design-pick" data-pid="${esc(p.id)}"${viewer ? ' data-viewer="1"' : ""}><div class="canvas-frame">${draw(s, p, sc, { mode, viewer })}</div></div>
       ${strip(s, p, sc, viewer)}
     </div>`;
@@ -5512,7 +5555,7 @@ const VC_SEED = VC.model.seed();
     else done(model.editText(d.pid, id, words));
   };
 
-  VC.on("design-mode", (el) => { Object.assign(VC.state.ui, { mode: el.dataset.value, sel: null, step: null, hl: [] }); VC.closePopover(); });
+  VC.on("design-mode", (el) => { Object.assign(VC.state.ui, { mode: el.dataset.value, sel: null, step: null, hl: [], commented: VC.state.ui.commented || el.dataset.value === "comment" }); VC.closePopover(); });
   VC.on("design-chat", () => { VC.state.ui.side = "chat"; });
   VC.on("design-screen", (el) => { const p = model.project(el.dataset.pid); if (p) show(p, el.dataset.id); });
   VC.on("design-pick", (stage, ev) => {
@@ -5646,15 +5689,15 @@ const VC_SEED = VC.model.seed();
   The Stories tab. PRD: Stories and links, Advanced mode.
     part "storyList" (state, project, { readOnly })   every story: its title, "As a ... I want ... so that ...", and its ordered steps.
         A step is a button: pointing at it (or focusing it) sets state.ui.hl to its elements; pressing it sets state.ui.screen and state.ui.hl,
-        and inside a project also state.ui.sel (its first element), Comment/Edit mode, and opens #project/design. Elsewhere (#shared/design)
+        and inside a project also state.ui.sel (its first element), Comment mode, and opens #project/design. Elsewhere (#shared/design)
         it stays on the page, so the canvas beside it shows the screen. A step with no element reads "Not in the design yet"; a story
-        with story.stale reads "Design not updated yet". Without readOnly a story also has Edit, a menu (Move up, Move down, Delete),
+        with story.stale reads "Design not updated yet"; one whose step's screen nothing leads to says so, except read-only. Without readOnly a story also has Edit, a menu (Move up, Move down, Delete),
         "Update design · 1 call", and the list ends in "New story".
     pane "stories"    the list, and beside it, when there is room, the screen of the step last pointed at with that step's elements outlined.
         #project/stories?story=<id> scrolls to that story.
     Editing is in place: the story's card becomes a form, and the screen beside the list follows the step being typed.
-        "Save and update design · 1 call" runs as a send (the cost follows the size chosen, VC.parts.sizePicker);
-        "Save only" is free and one version. While the send runs the card shows what was saved and "Updating the design"; a send that
+        When a step is new or not in the design, "Save and update design · 1 call" is the primary and runs as a send (the cost follows the
+        size chosen in the composer, VC.parts.sizePicker), and "Save only" is the quiet choice, free and one version; otherwise the one button is Save. While the send runs the card shows what was saved and "Updating the design"; a send that
         fails or is stopped opens the form again with what was typed. With no calls left only "Save only" is offered.
     With VC.model.advanced(): each story's rules, each rule's state and, on request, its formal model.
   View state: state.ui.stories = { draft: { pid, id, title, as, want, so, steps: [{ id?, key, text }], n }, peek: { story, step }, sent: [{ pid, send, draft }], bad }.
@@ -5690,7 +5733,7 @@ const VC_SEED = VC.model.seed();
       }
       if (x.draft && !v.draft) v.draft = x.draft;
       const last = p && p.messages[p.messages.length - 1];
-      if (here && ui.phone() && last && last.state === "failed") VC.toast("That didn't work. Nothing was used. Try again.");
+      if (here && ui.phone() && last && last.state === "failed") VC.toast(m.FAILED);
       return false;
     });
     return v.sent.length !== before;
@@ -5753,6 +5796,9 @@ const VC_SEED = VC.model.seed();
     const old = d.id && m.story(p, d.id);
     const toDesign = d.steps.some((sp) => { const was = old && old.steps.find((x) => x.id === sp.id); return !was || !linked(p, was).length; });
     const can = affordable(s);
+    const saves = toDesign
+      ? `${ui.btn("Save only", "story-save", { kind: can ? "ghost" : "primary" })}${ui.btn(`Save and update design · ${cost(s)}`, "story-save", { kind: can ? "primary" : "", data: { update: 1 }, disabled: !can })}`
+      : ui.btn("Save", "story-save", { kind: "primary" });
     return `<article class="card st-card st-editor" id="st-editor" aria-label="${d.id ? "Edit story" : "New story"}">
       <div class="stack tight">${ui.input({ id: "st-title", model: `${base}.title`, placeholder: "What does someone come to do?", label: "Story name", cls: "st-title", invalid: bad })}${bad ? `<span class="small tone-fail" role="alert">Give the story a name first</span>` : ""}</div>
       <div class="st-sentence">
@@ -5764,7 +5810,7 @@ const VC_SEED = VC.model.seed();
         ${d.steps.map((sp, i) => `<li class="st-edit-step"><span class="st-n num" aria-hidden="true">${i + 1}</span>${ui.input({ id: `st-step-${sp.key}`, model: `${base}.steps.${i}.text`, placeholder: "What happens next?", label: `Step ${i + 1}` })}<span class="row tight st-edit-tools">${tool("up", "story-step-move", sp, `Move step ${i + 1} up`, { dir: -1 }, i === 0)}${tool("down", "story-step-move", sp, `Move step ${i + 1} down`, { dir: 1 }, i === last)}${tool("x", "story-step-del", sp, `Remove step ${i + 1}`)}</span></li>`).join("")}
         <li>${ui.btn("Add a step", "story-step-add", { kind: "ghost", size: "sm", icon: "plus", id: "st-add" })}</li>
       </ol>
-      <footer class="st-foot">${can ? VC.parts.sizePicker(s, { id: "story" }) : short()}<span class="st-foot-end">${ui.btn("Cancel", "story-cancel", { kind: "ghost" })}${ui.btn("Save only", "story-save", { kind: can && toDesign ? "" : "primary" })}${ui.btn(`Save and update design · ${cost(s)}`, "story-save", { kind: can && toDesign ? "primary" : "", data: { update: 1 }, disabled: !can })}</span></footer>
+      <footer class="st-foot">${can || !toDesign ? "" : short()}<span class="st-foot-end">${ui.btn("Cancel", "story-cancel", { kind: "ghost" })}${saves}</span></footer>
     </article>`;
   };
 
@@ -5793,7 +5839,7 @@ const VC_SEED = VC.model.seed();
     const cards = stories.map((st, at) => {
       if (d && d.id === st.id) return editor(s, p, d);
       const pending = runs.find((x) => x.story.id === st.id);
-      return card(s, p, pending ? pending.story : st, { edit, pending, at, of: stories.length, peek: opts.peek && opts.peek.st.id === st.id ? opts.peek : null, lost: st.steps.some((sp) => lost.includes(sp.screen) && linked(p, sp).length) });
+      return card(s, p, pending ? pending.story : st, { edit, pending, at, of: stories.length, peek: opts.peek && opts.peek.st.id === st.id ? opts.peek : null, lost: edit && st.steps.some((sp) => lost.includes(sp.screen) && linked(p, sp).length) });
     });
     runs.filter((x) => !m.story(p, x.story.id)).forEach((x) => cards.push(card(s, p, x.story, { edit, pending: x })));
     if (d && !m.story(p, d.id)) cards.push(editor(s, p, d));
@@ -5921,7 +5967,7 @@ const VC_SEED = VC.model.seed();
     if (to === d.steps.length - 1) s.ui.focus = `st-up-${el.dataset.key}`;
   });
 
-  const refused = (out) => VC.toast(out && out.error === "calls" ? "You have no calls left. Saving the story alone is free." : out && out.error === "paused" ? m.blocked() : "That didn't work. Nothing was used. Try again.");
+  const refused = (out) => VC.toast(out && out.error === "calls" ? "You have no calls left. Saving the story alone is free." : out && out.error === "paused" ? m.blocked() : m.FAILED);
   VC.on("story-save", (el) => {
     const s = VC.state;
     const p = VC.project();

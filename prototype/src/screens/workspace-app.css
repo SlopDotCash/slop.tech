@@ -32,7 +32,7 @@ a.ap-shot:hover, button.ap-shot:hover { border-color: var(--input); }
   .ap-link > svg { transform: rotate(90deg); }
 }
 
-/* a build: four stages, three figures, and the work under the current stage */
+/* a build: four stages, the time left, and the work under the current stage */
 .ap-build { padding: 1.25rem; }
 .ap-stages { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.5rem; }
 .ap-stages > li { display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; font-size: 0.8125rem; line-height: 1.3; color: var(--muted-foreground); }
@@ -41,10 +41,7 @@ a.ap-shot:hover, button.ap-shot:hover { border-color: var(--input); }
 .ap-stages > li[data-state="failed"] { color: var(--destructive); }
 .ap-stages .meter { min-width: 0; }
 .ap-stages > li[data-state="failed"] .meter { background: var(--destructive); }
-.ap-figures { display: flex; flex-wrap: wrap; gap: 0.75rem 2.5rem; margin: 0; }
-.ap-figures > div { display: flex; flex-direction: column; min-width: 0; }
-.ap-figures dt { font-size: 0.8125rem; color: var(--muted-foreground); }
-.ap-figures dd { margin: 0; font-size: 1.25rem; font-weight: 500; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
+.ap-eta { font-size: 1.25rem; font-weight: 500; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
 .ap-lines { display: flex; flex-direction: column; gap: 0.5rem; }
 .ap-lines > li { display: flex; align-items: center; gap: 0.625rem; min-width: 0; }
 .ap-lines > li[data-state="done"], .ap-lines > li[data-state="waiting"] { color: var(--muted-foreground); }
@@ -73,6 +70,8 @@ a.ap-shot:hover, button.ap-shot:hover { border-color: var(--input); }
 .ap-record > dl > div { display: flex; flex-direction: column; min-width: 0; }
 .ap-record dd { margin: 0; font-family: var(--mono); font-size: 0.8125rem; }
 .ap-yearly { padding-top: 1.25rem; border-top: 1px solid var(--border); }
+.list > .ap-kept { align-items: stretch; padding-block: 0.875rem; }
+.ap-kept > .ap-yearly { padding-top: 0.875rem; }
 .list > .ap-row:has(> strong) { align-items: center; }
 
 /* the app, opened */

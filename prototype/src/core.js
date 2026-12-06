@@ -3,8 +3,9 @@
   There is no sidebar. The data and every change to it are in data.js (VC.model).
 
   Screens
-    VC.screen(name, { shell, title, render(state, route) -> html, enter?(state, route), segs?, ownPrimary? })
+    VC.screen(name, { shell, title, render(state, route) -> html, enter?(state, route), segs?, ownPrimary?, signedIn? })
       shell: "public" (Home, Pricing, Sign in, Privacy), "app" (the slim top bar), "bare" (no chrome: the shared view, the payment pages).
+      signedIn: the shell drawn instead while signed in (Pricing draws the slim top bar); addresses and the way back still follow shell.
       title: text, or (state) -> text, for the browser tab. A page draws its own h1.
       segs: the segments the address may carry (#projects/shared); any other goes to Projects with a notice naming the address (a bare screen draws its own).
     The workspace is one screen, "project", owned by this file. Its body is the chat beside one canvas:
@@ -88,6 +89,8 @@ const VC = (() => {
     history: "M4 12a8 8 0 108-8 8 8 0 00-6 2.7M4 4v4h4M12 8v4l3 2",
     link: "M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1",
     out: "M14 4h6v6M20 4l-9 9M18 14v6H4V6h6",
+    signout: "M10 4H5v16h5M15 8l4 4-4 4M19 12H9",
+    key: "M7.5 15.5a3.5 3.5 0 110-7 3.5 3.5 0 010 7zM11 12h10M18 12v3M15 12v2",
     copy: "M9 9h11v11H9zM5 15H4V4h11v1",
     more: "M4 12a2 2 0 104 0 2 2 0 00-4 0zM10 12a2 2 0 104 0 2 2 0 00-4 0zM16 12a2 2 0 104 0 2 2 0 00-4 0z",
     stop: "M6.5 6.5h11v11h-11z",
@@ -204,7 +207,7 @@ const VC = (() => {
         { label: "Settings", go: "settings", icon: "gear" },
         { label: "Help", go: "help", icon: "help" },
         "sep",
-        { label: "Sign out", act: "sign-out", icon: "out" },
+        { label: "Sign out", act: "sign-out", icon: "signout" },
       ],
     });
   };
@@ -230,6 +233,7 @@ const VC = (() => {
         { label: "Rename", act: "open-dialog", data: { name: "rename-project", arg: p.id } },
         { label: "Duplicate", act: "project-duplicate", data: { id: p.id } },
         { label: "Version history", go: "project/history" },
+        { label: "Download a copy", act: "project-download" },
         owner && "sep",
         owner && { label: "Delete", act: "open-dialog", data: { name: "delete-project", arg: p.id }, danger: true },
       ],
@@ -258,9 +262,10 @@ const VC = (() => {
       </nav></header>`;
 
   const chrome = (name, screen, body) => {
-    if (screen.shell === "bare") return body;
-    if (screen.shell === "public") return `<div class="public">${publicNav(name)}<main class="public-body">${body}</main><footer class="public-foot small"><a href="#privacy" data-go="privacy"${name === "privacy" ? ' aria-current="page"' : ""}>Privacy</a></footer></div>`;
-    const flush = screen.shell === "project";
+    const shell = (state.signedIn && screen.signedIn) || screen.shell;
+    if (shell === "bare") return body;
+    if (shell === "public") return `<div class="public">${publicNav(name)}<main class="public-body">${body}</main><footer class="public-foot small"><a href="#privacy" data-go="privacy"${name === "privacy" ? ' aria-current="page"' : ""}>Privacy</a></footer></div>`;
+    const flush = shell === "project";
     return `<div class="shell">${flush ? projectBar() : appBar()}${paused()}<main class="view${flush ? " flush" : ""}" id="view">${body}</main></div>`;
   };
 

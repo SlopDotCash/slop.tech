@@ -4,7 +4,7 @@
     #projects/shared    what others shared with the person: each card names its owner and says "Can view" or "Can edit"
     #projects/deleted   deleted projects, kept 30 days, each with Restore
     dialogs  "new-project" (what to make; the name comes from it), "rename-project" and "delete-project" (arg: project id); the project bar's name menu opens the last two
-    actions  "project-create", "project-rename", "project-delete", "project-restore", "project-duplicate" (data-id)
+    actions  "project-create", "project-rename", "project-delete", "project-restore", "project-duplicate" (data-id), and "project-download" (the open project's design and stories as one page)
     View state: state.ui.projects = { prompt, rename, renaming, problem, select }
 */
 (() => {
@@ -202,6 +202,15 @@
     if (!p || p.deletedDays == null || !mine(p)) return;
     model.restoreProject(p.id);
     VC.toast(`Restored ${p.name}`, { act: "open-project", data: { id: p.id }, label: "Open" });
+  });
+  VC.on("project-download", () => {
+    const p = VC.project();
+    if (!p) return;
+    const css = [...document.querySelectorAll("style")].map((x) => x.textContent).join("\n");
+    const page = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(p.name)}</title><style>${css}\nbody{overflow:auto}</style></head>
+<body><main class="share-copy"><h1>${esc(p.name)}</h1>${model.screens(p).map((sc) => `<section><h2>${esc(sc.name)}</h2>${ui.proto(p, sc.id)}</section>`).join("")}<section><h2>Stories</h2>${VC.parts.storyList(VC.state, p, { readOnly: true })}</section></main></body></html>`;
+    ui.save(`${model.slug(p.name) || "project"}.html`, page, "text/html");
+    VC.toast(`Downloaded a copy of ${p.name}`);
   });
   VC.on("project-duplicate", (el) => {
     const from = live(el.dataset.id);

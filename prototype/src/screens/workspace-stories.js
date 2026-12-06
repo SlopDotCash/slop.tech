@@ -2,15 +2,15 @@
   The Stories tab. PRD: Stories and links, Advanced mode.
     part "storyList" (state, project, { readOnly })   every story: its title, "As a ... I want ... so that ...", and its ordered steps.
         A step is a button: pointing at it (or focusing it) sets state.ui.hl to its elements; pressing it sets state.ui.screen and state.ui.hl,
-        and inside a project also state.ui.sel (its first element), Comment/Edit mode, and opens #project/design. Elsewhere (#shared/design)
+        and inside a project also state.ui.sel (its first element), Comment mode, and opens #project/design. Elsewhere (#shared/design)
         it stays on the page, so the canvas beside it shows the screen. A step with no element reads "Not in the design yet"; a story
-        with story.stale reads "Design not updated yet". Without readOnly a story also has Edit, a menu (Move up, Move down, Delete),
+        with story.stale reads "Design not updated yet"; one whose step's screen nothing leads to says so, except read-only. Without readOnly a story also has Edit, a menu (Move up, Move down, Delete),
         "Update design · 1 call", and the list ends in "New story".
     pane "stories"    the list, and beside it, when there is room, the screen of the step last pointed at with that step's elements outlined.
         #project/stories?story=<id> scrolls to that story.
     Editing is in place: the story's card becomes a form, and the screen beside the list follows the step being typed.
-        "Save and update design · 1 call" runs as a send (the cost follows the size chosen, VC.parts.sizePicker);
-        "Save only" is free and one version. While the send runs the card shows what was saved and "Updating the design"; a send that
+        When a step is new or not in the design, "Save and update design · 1 call" is the primary and runs as a send (the cost follows the
+        size chosen in the composer, VC.parts.sizePicker), and "Save only" is the quiet choice, free and one version; otherwise the one button is Save. While the send runs the card shows what was saved and "Updating the design"; a send that
         fails or is stopped opens the form again with what was typed. With no calls left only "Save only" is offered.
     With VC.model.advanced(): each story's rules, each rule's state and, on request, its formal model.
   View state: state.ui.stories = { draft: { pid, id, title, as, want, so, steps: [{ id?, key, text }], n }, peek: { story, step }, sent: [{ pid, send, draft }], bad }.
@@ -46,7 +46,7 @@
       }
       if (x.draft && !v.draft) v.draft = x.draft;
       const last = p && p.messages[p.messages.length - 1];
-      if (here && ui.phone() && last && last.state === "failed") VC.toast("That didn't work. Nothing was used. Try again.");
+      if (here && ui.phone() && last && last.state === "failed") VC.toast(m.FAILED);
       return false;
     });
     return v.sent.length !== before;
@@ -109,6 +109,9 @@
     const old = d.id && m.story(p, d.id);
     const toDesign = d.steps.some((sp) => { const was = old && old.steps.find((x) => x.id === sp.id); return !was || !linked(p, was).length; });
     const can = affordable(s);
+    const saves = toDesign
+      ? `${ui.btn("Save only", "story-save", { kind: can ? "ghost" : "primary" })}${ui.btn(`Save and update design · ${cost(s)}`, "story-save", { kind: can ? "primary" : "", data: { update: 1 }, disabled: !can })}`
+      : ui.btn("Save", "story-save", { kind: "primary" });
     return `<article class="card st-card st-editor" id="st-editor" aria-label="${d.id ? "Edit story" : "New story"}">
       <div class="stack tight">${ui.input({ id: "st-title", model: `${base}.title`, placeholder: "What does someone come to do?", label: "Story name", cls: "st-title", invalid: bad })}${bad ? `<span class="small tone-fail" role="alert">Give the story a name first</span>` : ""}</div>
       <div class="st-sentence">
@@ -120,7 +123,7 @@
         ${d.steps.map((sp, i) => `<li class="st-edit-step"><span class="st-n num" aria-hidden="true">${i + 1}</span>${ui.input({ id: `st-step-${sp.key}`, model: `${base}.steps.${i}.text`, placeholder: "What happens next?", label: `Step ${i + 1}` })}<span class="row tight st-edit-tools">${tool("up", "story-step-move", sp, `Move step ${i + 1} up`, { dir: -1 }, i === 0)}${tool("down", "story-step-move", sp, `Move step ${i + 1} down`, { dir: 1 }, i === last)}${tool("x", "story-step-del", sp, `Remove step ${i + 1}`)}</span></li>`).join("")}
         <li>${ui.btn("Add a step", "story-step-add", { kind: "ghost", size: "sm", icon: "plus", id: "st-add" })}</li>
       </ol>
-      <footer class="st-foot">${can ? VC.parts.sizePicker(s, { id: "story" }) : short()}<span class="st-foot-end">${ui.btn("Cancel", "story-cancel", { kind: "ghost" })}${ui.btn("Save only", "story-save", { kind: can && toDesign ? "" : "primary" })}${ui.btn(`Save and update design · ${cost(s)}`, "story-save", { kind: can && toDesign ? "primary" : "", data: { update: 1 }, disabled: !can })}</span></footer>
+      <footer class="st-foot">${can || !toDesign ? "" : short()}<span class="st-foot-end">${ui.btn("Cancel", "story-cancel", { kind: "ghost" })}${saves}</span></footer>
     </article>`;
   };
 
@@ -149,7 +152,7 @@
     const cards = stories.map((st, at) => {
       if (d && d.id === st.id) return editor(s, p, d);
       const pending = runs.find((x) => x.story.id === st.id);
-      return card(s, p, pending ? pending.story : st, { edit, pending, at, of: stories.length, peek: opts.peek && opts.peek.st.id === st.id ? opts.peek : null, lost: st.steps.some((sp) => lost.includes(sp.screen) && linked(p, sp).length) });
+      return card(s, p, pending ? pending.story : st, { edit, pending, at, of: stories.length, peek: opts.peek && opts.peek.st.id === st.id ? opts.peek : null, lost: edit && st.steps.some((sp) => lost.includes(sp.screen) && linked(p, sp).length) });
     });
     runs.filter((x) => !m.story(p, x.story.id)).forEach((x) => cards.push(card(s, p, x.story, { edit, pending: x })));
     if (d && !m.story(p, d.id)) cards.push(editor(s, p, d));
@@ -277,7 +280,7 @@
     if (to === d.steps.length - 1) s.ui.focus = `st-up-${el.dataset.key}`;
   });
 
-  const refused = (out) => VC.toast(out && out.error === "calls" ? "You have no calls left. Saving the story alone is free." : out && out.error === "paused" ? m.blocked() : "That didn't work. Nothing was used. Try again.");
+  const refused = (out) => VC.toast(out && out.error === "calls" ? "You have no calls left. Saving the story alone is free." : out && out.error === "paused" ? m.blocked() : m.FAILED);
   VC.on("story-save", (el) => {
     const s = VC.state;
     const p = VC.project();

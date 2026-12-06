@@ -5,6 +5,7 @@
     part "buildNotice"   the banner over the other tabs when a preview is ready or a build could not be finished.
     dialogs "create-app", "update-app", "rename-app", "stop-build", "remove-domain", and "app-window", the prototype's stand-in for the app opening in a new tab.
     actions the project bar's primary button runs: "app-create", "app-update", "app-publish", "app-open".
+    "app-unpublish" (Stop publishing; its toast's Undo runs "app-republish"). A bought domain's renewal and transfer show on the project's domain and on each one kept for later.
   This file's own view state is state.ui.app.
 */
 (() => {
@@ -42,7 +43,7 @@
   };
 
   /* Design, preview and published, left to right: where each one is, and the one press that brings the next in step. */
-  const mark = (state) => `<span class="ap-mark">${state === "done" ? `<span class="tone-ok" role="img" aria-label="Done">${ui.icon("check", 14)}</span>` : state === "working" ? ui.dot("run", "Working") : state === "fixing" ? ui.dot("wait", "Fixing") : state === "failed" ? ui.dot("fail", "Stopped here") : ui.dot("off", "Waiting")}</span>`;
+  const mark = (state) => `<span class="ap-mark">${state === "done" ? `<span class="tone-ok" role="img" aria-label="Done">${ui.icon("check", 14)}</span>` : state === "working" ? ui.dot("run", "Working") : state === "fixing" ? ui.dot("run", "Tidying up") : state === "failed" ? ui.dot("fail", "Stopped here") : ui.dot("off", "Waiting")}</span>`;
   const node = (name, shot, lines, acts = "", after = "") => `<li class="ap-node">${shot}<div class="stack ap-text"><div class="stack tight"><span class="small quiet">${name}</span>${lines}</div>${acts ? `<div class="row wrap">${acts}</div>` : ""}${after}</div></li>`;
   const arrow = (ahead) => `<li class="ap-link${ahead ? " ahead" : ""}" aria-hidden="true">${ui.icon("arrow", 18)}</li>`;
   const hole = (icon) => `<span class="ap-shot none" aria-hidden="true">${ui.icon(icon, 20)}</span>`;
@@ -78,8 +79,8 @@
       ? node("Published", shot(p, "live", a.published, "Open the published app"),
         `${address("live", adr.live)}<span class="small quiet">${stamp(a.published, "published")}</span>
           <span class="row tight small quiet">${ui.icon("globe", 14)}<span>Open to anyone</span></span>${behind ? `<span class="small">The preview is newer.</span>` : ""}`,
-        `${behind ? publish(st.key === "publish" ? "primary" : "") : ""}${ui.btn("Open", "app-open", { size: "sm", kind: st.key === "open" ? "primary" : "", data: { which: "live" }, label: "Open the published app" })}`)
-      : node("Published", hole("globe"), `<strong>Not published yet</strong><span class="small quiet ap-wrap">Publishing opens it to anyone at ${esc(adr.published)}. It uses no calls.</span>`, publish(st.key === "publish" ? "primary" : ""));
+        `${behind ? publish(st.key === "publish" ? "primary" : "") : ""}${ui.btn("Open", "app-open", { size: "sm", kind: st.key === "open" ? "primary" : "", data: { which: "live" }, label: "Open the published app" })}${owns(p) ? ui.btn("Stop publishing", "app-unpublish", { size: "sm", kind: "ghost" }) : ""}`)
+      : node("Published", hole("globe"), `<strong>${a.stopped ? "Not published" : "Not published yet"}</strong><span class="small quiet ap-wrap">Publishing opens it to anyone at ${esc(adr.live)}. It uses no calls.</span>`, publish(st.key === "publish" ? "primary" : ""));
     return `<ol class="ap-track">${designNode(p)}${arrow(ahead)}${preview}${arrow(behind)}${published}</ol>`;
   };
 
@@ -91,7 +92,7 @@
       ? `<div class="stack"><p>App builds come with the paid plans. Your design and stories stay yours to keep working on.</p><div class="row">${ui.btn("See plans", null, { go: "pricing", kind: "primary", size: "lg" })}</div></div>`
       : `<div class="stack"><div class="row">${ui.btn(cost("create"), "app-create", { kind: "primary", size: "lg", disabled: !ok })}</div>${ok ? "" : shortNote("create")}</div>`;
     return `<div class="stack ap-lede"><h2>Make it a real app</h2>
-        <p class="quiet">Your design becomes a working app at its own address, in about 5 to 15 minutes. We email you when it is ready.</p></div>
+        <p class="quiet">Your design becomes a working app at its own address, in about ${ui.plural(m.buildMinutes(p), "minute")}. We email you when it is ready.</p></div>
       ${track(s, p, st)}${action}`;
   };
 
@@ -104,7 +105,7 @@
   const progress = (s, p, v) => `<section class="card stack loose ap-build" aria-label="${v.kind === "create" ? "Creating your app" : "Updating your app"}">
       <div class="row between"><h2>${v.kind === "create" ? "Creating your app" : "Updating your app"}</h2>${ui.btn("Stop", "open-dialog", { kind: "ghost", size: "sm", icon: "stop", data: { name: "stop-build" } })}</div>
       ${stages(p, v)}
-      <dl class="ap-figures"><div><dt>Helpers working</dt><dd data-tick="build-helpers">${v.helpers}</dd></div><div><dt>Time so far</dt><dd data-tick="build-secs">${ui.dur(v.secs)}</dd></div><div><dt>Time left</dt><dd data-tick="build-eta">about ${ui.plural(v.etaMin, "minute")}</dd></div></dl>
+      <p class="ap-eta" data-tick="build-eta">About ${ui.plural(v.etaMin, "minute")} left</p>
       <ul class="ap-lines">${v.lines.map((l) => `<li data-state="${l.state}">${mark(l.state)}<span>${esc(l.text)}</span></li>`).join("")}</ul>
       <p class="small quiet">Keep designing, or close the tab. An email tells you when the preview is ready.</p>
     </section>`;
@@ -121,12 +122,14 @@
     const d = p.domain;
     const adr = m.addresses(p);
     const mine = owns(p);
+    const down = !!p.down.app;
+    const word = d && (down ? "Paused while the app is taken down" : m.DOMAIN_WORDS[d.state]);
     const row = (key, value, action = "") => `<li class="ap-row"><span class="ap-key small quiet">${key}</span><span class="grow stack tight">${value}</span>${action}</li>`;
     return `<ul class="card flush list">
       ${row("Address", `<strong class="ap-wrap">${esc(adr.published)}</strong>`, mine ? ui.btn("Change", "app-rename-open", { size: "sm", label: "Change the app's address" }) : "")}
-      ${row("Domain", d ? `<span class="row tight">${ui.dot(TONE[d.state], m.DOMAIN_WORDS[d.state])}<strong class="ap-wrap">${esc(d.name)}</strong></span><span class="small quiet">${m.DOMAIN_WORDS[d.state]}</span>` : `<span class="quiet">An address of your own, like yourname.com</span>`,
+      ${row("Domain", d ? `<span class="row tight">${ui.dot(down ? "off" : TONE[d.state], word)}<strong class="ap-wrap">${esc(d.name)}</strong></span><span class="small quiet">${word}</span>` : `<span class="quiet">An address of your own, like yourname.com</span>`,
         mine ? ui.btn(d ? "Manage" : "Add a domain", null, { size: "sm", go: "project/app/domain", label: d ? "Manage the domain" : "" }) : "")}
-      ${a.previous && a.published && a.previous.n < a.published.n ? row("Previous", `<span>${stamp(a.previous, "published")}</span><span class="small quiet">Going back changes the app, not what its users have saved.</span>`, ui.btn("Go back to the previous version", "app-goback", { size: "sm" })) : ""}
+      ${!down && a.previous && a.published && a.previous.n < a.published.n ? row("Previous", `<span>${stamp(a.previous, "published")}</span><span class="small quiet">Going back changes the app, not what its users have saved.</span>`, ui.btn("Go back to the previous version", "app-goback", { size: "sm" })) : ""}
     </ul>`;
   };
 
@@ -167,6 +170,11 @@
   const steps = (d) => `To connect ${d.name} to my app, please add this record where the domain is managed:\nType: ${d.record.type}\nName (or Host): ${d.record.name}\nValue (or Points to): ${d.record.value}`;
   const record = (d) => `<div class="ap-record"><dl><div><dt class="small quiet">Type</dt><dd>${esc(d.record.type)}</dd></div><div><dt class="small quiet">Name, or Host</dt><dd>${esc(d.record.name)}</dd></div><div><dt class="small quiet">Value, or Points to</dt><dd class="ap-wrap">${esc(d.record.value)}</dd></div></dl><div class="row wrap"><button type="button" class="btn sm" data-act="copy" data-text="${esc(d.record.value)}">${ui.icon("copy", 14)}<span>Copy value</span></button><button type="button" class="btn ghost sm" data-act="copy" data-text="${esc(steps(d))}">${ui.icon("mail", 14)}<span>Copy the steps to send someone</span></button></div></div>
     ${ui.disclosure("app-domain-where", "Where do I add it?", `<ul class="stack tight small">${COMPANIES.map(([who, where]) => `<li><strong>${who}:</strong> ${esc(where)}.</li>`).join("")}<li>Somewhere else: look for the domain's settings and a list of records.</li></ul>`)}`;
+  /* A bought domain stays the person's: its renewal and the way to move it out show wherever it is listed. */
+  const yearly = (d) => `<div class="stack ap-yearly">
+      ${ui.toggle({ id: `app-domain-renew-${m.slug(d.name)}`, label: `Renew every year · ${ui.usd(d.cents)}`, note: d.autoRenew ? `Next on ${d.renews}, at the price it costs us. A reminder comes 30 days and 7 days before.` : `It stops working after ${d.renews} unless you switch this back on.`, act: "app-domain-renew", data: { name: d.name }, on: d.autoRenew })}
+      ${ui.disclosure(`app-domain-move-${m.slug(d.name)}`, "Move it to another company", `<p class="small">It is registered in your name, so you can take it elsewhere at any time, with or without a plan. Give the company you're moving to this code.</p>${ui.copy(transferCode(d), "Copy code")}`)}
+    </div>`;
   const domainState = (s, p) => {
     const d = p.domain;
     const adr = m.addresses(p);
@@ -181,26 +189,24 @@
     const fix = d.state !== "attention" ? "" : bought
       ? `<div class="row wrap">${ui.btn("Update card", null, { go: "portal", size: "sm" })}${ui.btn("Try again", "app-domain-check", { size: "sm" })}</div>`
       : `<div class="row">${ui.btn("Check again", "app-domain-check", { size: "sm" })}</div>`;
-    const yearly = bought && d.state !== "disconnecting" ? `<div class="stack ap-yearly">
-        ${ui.toggle({ id: "app-domain-renew", label: `Renew every year · ${ui.usd(d.cents)}`, note: d.autoRenew ? `Next on ${d.renews}, at the price it costs us. A reminder comes 30 days and 7 days before.` : `It stops working after ${d.renews} unless you switch this back on.`, act: "app-domain-renew", on: d.autoRenew })}
-        ${ui.disclosure("app-domain-move", "Move it to another company", `<p class="small">It is registered in your name, so you can take it elsewhere at any time, with or without a plan. Give the company you're moving to this code.</p>${ui.copy(transferCode(d), "Copy code")}`)}
-      </div>` : "";
+    const kept = bought && d.state !== "disconnecting" ? yearly(d) : "";
     return `<section class="card stack loose">
         <div class="stack tight"><span class="row tight small">${ui.dot(TONE[d.state], m.DOMAIN_WORDS[d.state])}<span>${m.DOMAIN_WORDS[d.state]}</span></span><p class="ap-domain ap-wrap">${esc(d.name)}</p></div>
         <p>${esc(say)}</p>${showRecord ? record(d) : ""}${fix}
         ${d.state === "active" && p.app.published ? `<div class="row">${ui.btn("Open", "app-open", { size: "sm", data: { which: "live" }, label: `Open ${d.name}` })}</div>` : ""}
-        ${yearly}
+        ${kept}
       </section>
       ${d.state === "disconnecting" ? "" : `<div class="row">${ui.btn("Stop using this domain", "open-dialog", { kind: "ghost danger", size: "sm", data: { name: "remove-domain" } })}</div>`}`;
   };
   const finder = (s, p) => {
     const v = draft(s, p);
     const found = m.searchDomains(v.q);
+    const kept = m.person(p.owner).domains;
     const buy = `<div class="stack">
         ${ui.input({ id: "app-domain-q", model: "ui.app.q", live: true, placeholder: "yourname", label: "Search for a domain" })}
         ${found.length ? `<ul class="card flush list">${found.map((x) => `<li class="ap-row"><strong class="grow ap-wrap">${esc(x.name)}</strong>${x.free
           ? `<span class="num nowrap">${ui.usd(x.cents)} a year</span>${ui.btn("Buy", null, { size: "sm", go: `checkout?for=domain&name=${encodeURIComponent(x.name)}`, label: `Buy ${x.name} for ${ui.usd(x.cents)} a year` })}`
-          : `<span class="quiet">Taken</span>`}</li>`).join("")}</ul>` : `<p class="small quiet">Type a name to see what is free.</p>`}
+          : `<span class="quiet">${kept.some((k) => k.name === x.name) ? "Yours already" : "Taken"}</span>`}</li>`).join("")}</ul>` : `<p class="small quiet">Type a name to see what is free.</p>`}
         <p class="small quiet">The price is for a year and is what the domain costs us; it renews at the same price, with a reminder first. It is registered in your name, and you can move it elsewhere at any time.</p>
       </div>`;
     const own = `<form class="stack" data-submit="app-domain-connect">
@@ -208,8 +214,7 @@
         ${v.ownWhy ? `<p class="small tone-fail" role="alert">${esc(v.ownWhy)}</p>` : ""}
         <p class="small quiet">Next you get one record to add where you bought it. That is all there is to do.</p>
       </form>`;
-    const kept = m.person(p.owner).domains;
-    const yours = kept.length ? `<section class="stack tight" aria-label="Domains you bought"><h3 class="small quiet">Yours already</h3><ul class="card flush list">${kept.map((x) => `<li class="ap-row"><strong class="grow ap-wrap">${esc(x.name)}</strong>${ui.btn("Use it here", "app-domain-use", { size: "sm", data: { name: x.name }, label: `Use ${x.name} here` })}</li>`).join("")}</ul></section>` : "";
+    const yours = kept.length ? `<section class="stack tight" aria-label="Domains you bought"><h3 class="small quiet">Yours already</h3><ul class="card flush list">${kept.map((x) => `<li class="stack ap-kept"><span class="row"><strong class="grow ap-wrap">${esc(x.name)}</strong>${ui.btn("Use it here", "app-domain-use", { size: "sm", data: { name: x.name }, label: `Use ${x.name} here` })}</span>${yearly(x)}</li>`).join("")}</ul></section>` : "";
     return `${yours}${ui.seg("ui.app.way", [["buy", "Find a new one"], ["own", "Use one I own"]], { label: "How to add a domain" })}${v.way === "own" ? own : buy}`;
   };
   const domainPage = (s, p) => {
@@ -376,6 +381,16 @@
     if (!out) { if (p && (m.blocked() || p.down.app)) VC.toast(m.blocked() || m.downWords(p, "app")); toApp(VC.state); return; }
     VC.toast(out.text, { act: "app-open", data: { which: "live" }, label: "Open" });
   });
+  VC.on("app-unpublish", () => {
+    const p = VC.project();
+    const out = p && m.unpublish(p.id);
+    if (out) VC.toast(out.text, { act: "app-republish" });
+  });
+  VC.on("app-republish", () => {
+    const p = VC.project();
+    const out = p && m.republish(p.id);
+    if (out) VC.toast(out.text);
+  });
   VC.on("app-goback", (el) => {
     const p = VC.project();
     const out = p && m.goBack(p.id);
@@ -426,9 +441,8 @@
   });
   VC.on("app-domain-renew", (el) => {
     const p = VC.project();
-    if (!p || !p.domain) return;
-    m.setAutoRenew(p.id, !p.domain.autoRenew);
-    VC.toast(p.domain.autoRenew ? `It renews on ${p.domain.renews}` : "It won't renew");
+    const d = p && m.setAutoRenew(p.id, el.dataset.name, el.checked);
+    if (d) VC.toast(d.autoRenew ? `${d.name} renews on ${d.renews}` : `${d.name} won't renew`);
   });
   VC.on("app-domain-use", (el) => { const p = VC.project(); if (p && m.useDomain(p.id, el.dataset.name)) VC.toast(`Setting up ${el.dataset.name}`); });
   VC.on("app-domain-remove", () => {

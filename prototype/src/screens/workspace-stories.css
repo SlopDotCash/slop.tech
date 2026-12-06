@@ -49,9 +49,6 @@ button.st-step:hover .st-where > svg, button.st-step:focus-visible .st-where > s
 .st-peek-shot > .thumb > .proto { position: static; transform: none; zoom: var(--k, 0.35); }
 .st-peek [data-lit] { outline: 8px solid var(--brand); outline-offset: 6px; border-radius: 10px; box-shadow: 0 0 0 14px color-mix(in oklch, var(--brand) 22%, transparent); }
 
-@container stories (min-width: 36rem) {
-  .st-sentence { grid-template-columns: minmax(0, 0.7fr) minmax(0, 1.15fr) minmax(0, 1.15fr); }
-}
 @container stories (min-width: 54rem) {
   .st { padding: 1.5rem 1.5rem 5rem; }
   .st.has-peek { grid-template-columns: minmax(0, 1.6fr) minmax(18rem, 1fr); max-width: 76rem; }

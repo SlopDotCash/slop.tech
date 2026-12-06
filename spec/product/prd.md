@@ -143,7 +143,7 @@ flowchart LR
 | Place | Shows | Prototype |
 |---|---|---|
 | Home | One prompt box: "What do you want to make?" The prompt survives sign-up. | `#home` |
-| Pricing | The four plans and what a call is | `#pricing` |
+| Pricing | The four plans and what one message at each size uses; signed in, the slim top bar and a way back to the project the person came from | `#pricing` |
 | Sign in | The sign-in doors; with an invitation, who invited the person and to what | `#signin`, `#signin?invite=<id>`; the provider's account page `#signin?with=google` or `apple`; "Check your email" `#signin?step=sent`; the emailed link `#signin?link=<id>` |
 | Privacy | What is recorded, who can read it and how to delete it | `#privacy` |
 | Shared view | A shared design, to click through and comment on; or the way in to a shared app preview | `#shared/design`, `#shared/app` |
@@ -154,7 +154,7 @@ flowchart LR
 | Project: Domain | Connect a domain or buy one, inside the App tab | `#project/app/domain` |
 | Project: Version history | Every change in plain words, each restorable | `#project/history` |
 | Share dialog | Who can see the design and the app preview; opens over any project tab | `?dialog=share` on a `#project/…` route; it opens on App preview from the App tab |
-| Plan and billing | The plan, calls used and left, receipts, change or cancel | `#billing` |
+| Plan and billing | The plan, calls used and left, receipts (date, what it was for, amount, download), change or cancel; one column as wide as Settings, People and Help | `#billing` |
 | People | Teams and the people in them | `#people` |
 | Settings | Theme, Advanced mode, signed-in devices, download, delete account | `#settings` |
 | Help | Short answers in plain words, and a way to reach a person | `#help` |
@@ -217,14 +217,14 @@ the prototype by `node prototype/journeys.mjs`, at desktop and phone widths.
 | # | Journey | Steps | Prototype | Requirements |
 |---|---|---|---|---|
 | 1 | **First design from the home prompt** | On Home, type what the app is for and press Start → sign up; the prompt is kept and never asked for again → the project opens on Design with its first screens and their stories, made as one version → the top bar reads "9 calls left" | `#home`, `#signin`, `#project/design` | [Projects](#projects), [Workspace and chat](#workspace-and-chat), [Identity](#identity) |
-| 2 | **Comment on elements and send** | In Design, switch to Comment/Edit → click the Book button, choose Comment and type "Make this stand out" → it becomes a chip in the composer → comment on a second element → press Send once: both chips go as one call and come back as one version, and both comments are marked done | `#project/design` | [Design canvas and comments](#design-canvas-and-comments) |
+| 2 | **Comment on elements and send** | In Design, switch to Comment → click the Book button, choose Comment and type "Make this stand out" → it becomes a chip in the composer → comment on a second element → press Send once: both chips go as one call and come back as one version, and both comments are marked done | `#project/design` | [Design canvas and comments](#design-canvas-and-comments) |
 | 3 | **Direct edit and delete, and the story follows** | Click a heading, choose Edit text and retype it: instant, no call → click the Sign up button and choose Delete → a toast says "Removed the Sign up button and the step 'Create an account'", with Undo → Stories shows the step gone | `#project/design`, `#project/stories` | [Design canvas and comments](#design-canvas-and-comments), [Stories and links](#stories-and-links) |
 | 4 | **Edit a story and the design follows** | In Stories, add the step "Pick a time" to "Book a table" → press "Save and update design · 1 call" → the booking screen gains a time picker linked to the new step; or press "Save only", see "Design not updated yet" on the story, and press "Update design · 1 call" later | `#project/stories`, `#project/design` | [Stories and links](#stories-and-links) |
 | 5 | **Undo, redo and version history** | Press Undo: the last change leaves the design and the stories together → press Redo: it returns → open Version history from the project name → read the changes in plain words → restore "Changed the booking screen" → the restore is itself a version, and Undo takes it back | `#project/design`, `#project/history` | [Revisions and undo](#revisions-and-undo) |
 | 6 | **Keep my projects in order** | On Projects press New project and say what to make; the name comes from it → from a card's menu Rename it, Duplicate it, Delete it → open Deleted, press Restore, and it is back with its versions | `#projects`, `#projects/deleted` | [Projects](#projects) |
-| 7 | **Share the design with a stakeholder who comments** | Press Share → under Design choose "Anyone with the link" and copy the link → the stakeholder opens it with no account, clicks through, gives a name and comments on an element → the owner finds the comment as a chip in the composer and presses Send | `#project/design?dialog=share`, `#shared/design`, `#project/design` | [Sharing and teams](#sharing-and-teams), [Design canvas and comments](#design-canvas-and-comments) |
+| 7 | **Share the design with a stakeholder who comments** | Press Share → under Design choose "Anyone with the link" and copy the link that appears → the stakeholder opens it with no account, clicks through, gives a name and comments on an element → the owner finds the comment as a chip in the composer and presses Send | `#project/design?dialog=share`, `#shared/design`, `#project/design` | [Sharing and teams](#sharing-and-teams), [Design canvas and comments](#design-canvas-and-comments) |
 | 8 | **Run out of free calls and choose a plan** | Send the tenth message on Free → the composer shows one prompt, "You have used your 10 free calls this month", with See plans; everything stays open, shareable and downloadable → choose the $20 plan → pay on Stripe's page → return to the project with 300 calls and all four sizes | `#project/design`, `#pricing`, `#checkout`, `#billing` | [Plans and payments](#plans-and-payments) |
-| 9 | **Create the app and watch it build** | Open App and read what Create app does → press "Create app · 25 calls" and confirm the app's address → Planning, Building and Checking pass, with lines such as "Building the booking screen", how many helpers are working, the time so far and a rough time left → leave the project: its card on Projects reads Building, then Preview ready → an email says the preview is ready and opens App, which shows the preview at its address | `#project/app`, `#projects` | [App builds and progress](#app-builds-and-progress) |
+| 9 | **Create the app and watch it build** | Open App and read what Create app does → press "Create app · 25 calls" and confirm the app's address → Planning, Building and Checking pass, with lines such as "Building the booking screen" and the same rough time left the App tab gave before → leave the project: its card on Projects reads Building, then Preview ready → an email says the preview is ready and opens App, which shows the preview at its address | `#project/app`, `#projects` | [App builds and progress](#app-builds-and-progress) |
 | 10 | **Preview, publish and go back** | Open the preview at its address → in Share, under App preview, invite a stakeholder, who opens it → press Publish: the app is live at its own address → later press "Go back to the previous version", and the earlier version is live again | `#project/app`, `#project/app?dialog=share`, `#shared/app` | [Preview, publish and domains](#preview-publish-and-domains), [Sharing and teams](#sharing-and-teams) |
 | 11 | **Update the app after a design change** | Change the design by chat → the primary button turns to Update app, with a dot → press "Update app · 5 calls" → the build names only what changed → the preview is new and Publish shows a dot → press Publish | `#project/design`, `#project/app` | [App builds and progress](#app-builds-and-progress), [Preview, publish and domains](#preview-publish-and-domains) |
 | 12 | **Connect or buy a domain** | On App open Domain → search a name, see its price per year, pay on Stripe's page → the domain reads Setting up, then Active, and the published app answers on it; or choose "Use one I own", add the one record shown, and wait for Active | `#project/app/domain`, `#checkout` | [Preview, publish and domains](#preview-publish-and-domains), [Plans and payments](#plans-and-payments) |
@@ -292,8 +292,10 @@ Spec areas: `chat`, `web` (new). Prototype: `#project/design`,
 7. One send runs in a project at a time. A send made meanwhile waits, labelled
    "Runs after the current change", and can be cancelled until it starts.
 8. A send that fails leaves the project as it was, uses no call, keeps the
-   message and its chips in the composer, and says "That didn't work. Nothing
-   was used. Try again."
+   message and its chips in the composer, and says why in plain words ("slop.tech
+   couldn't reach the design helper, so nothing changed and nothing was
+   used"). The way to try again is the composer's own Send; the failure adds
+   no second button.
 9. A reply that changes nothing and only asks the person a question uses no
    call.
 10. Each reply shows what it used: "1 call", or "3 calls" at Large.
@@ -303,9 +305,10 @@ Spec areas: `chat`, `web` (new). Prototype: `#project/design`,
 12. On Free the picker shows Medium, with the other sizes marked "On paid
     plans".
 13. The top bar shows the calls left as a whole number, less the calls a
-    running send or build has set aside, so it agrees with the composer.
-    Beside the picker the composer shows "about N messages left at this
-    size".
+    running send or build has set aside. The product counts in calls only:
+    the size picker shows what one message at each size uses ("1 call", "3
+    calls", "Less than 1 call"), and nothing converts calls into messages
+    left.
 14. Send shows its cost whenever that is not one call.
 15. Another editor's change appears without a reload, and the top bar shows
     the avatars of the people in the project now.
@@ -318,8 +321,11 @@ Prototype: `#project/design`, `#shared/design`.
 
 1. The Design tab shows the live clickable prototype of the person's app. Its
    screens are a strip of thumbnails; clicking one shows that screen.
-2. The canvas has two modes. In Use, clicks work as they would in the app. In
-   Comment/Edit, hovering outlines an element and clicking selects it.
+2. The canvas has two modes, "Use" and "Comment". In Use, clicks work as they
+   would in the app, and until the person first switches, one line says to
+   switch to Comment to comment on a part or change it. In Comment, hovering
+   outlines an element and clicking selects it; its popover holds Comment,
+   Edit text and Delete.
 3. Switching mode, screen or tab never sends anything.
 4. Selecting an element opens a small popover with Comment, Edit text and
    Delete, and the story and step the element belongs to, or "Not part of a
@@ -365,12 +371,14 @@ Spec area: `design` (new). Prototype: `#project/stories`.
    Design with them selected, under a label naming the story and the step
    ("step 2 of 6") with Previous and Next step.
 3. A person can add, edit, reorder and delete stories and steps by hand.
-4. A changed or new story is saved with one of two buttons. "Save and update
-   design · 1 call" runs as a send: the story edit and the design change it
-   causes are one version, and the button shows the cost at the size chosen.
-5. "Save only" saves the story for free as one version, marks it "Design not
-   updated yet", and leaves "Update design · 1 call" on the story until the
-   design has caught up.
+4. A story whose steps are all in the design is saved with one free Save. When
+   a step is new or not in the design yet, "Save and update design · 1 call"
+   is the primary button and runs as a send: the story edit and the design
+   change it causes are one version, and the button shows the cost at the
+   size chosen in the composer. The editor has no size picker of its own.
+5. Beside it, the quiet "Save only" saves the story for free as one version,
+   marks it "Design not updated yet", and leaves "Update design · 1 call" on
+   the story until the design has caught up.
 6. With no calls left, "Save only" still works.
 7. A chat send may add, change or remove stories and steps along with the
    design, as one version.
@@ -379,7 +387,10 @@ Spec area: `design` (new). Prototype: `#project/stories`.
    version as the delete.
 9. A delete that changes a story says so in a toast that names what went and
    offers Undo. When it leaves a screen that nothing leads to, the toast says
-   so, and Stories flags each story on that screen.
+   so, and Stories flags each story on that screen. A screen counts as reached
+   when any chain of clicks from the first screen leads to it, through other
+   screens included. The flag is the owner's to act on and never shows in the
+   shared view.
 10. A link exists only while both its ends exist.
 11. A step with no element yet, after "Save only", is marked "Not in the
     design yet". An element with no story is allowed.
@@ -426,16 +437,16 @@ Spec areas: `review` (sharing), `identity`. Prototype: `?dialog=share`,
 1. A project is private until its owner shares it.
 2. One Share dialog has two parts, "Design" and "App preview", each set on its
    own.
-3. Each part has a switch, off at first. Switched on, it is either "Only
-   people I invite" or "Anyone with the link". Off, it says only its owner
-   can open it.
+3. Each part asks one question, who can open it: "Only me" (at first),
+   "People I invite" or "Anyone with the link".
 4. A person is invited by email as "Can view" or, under Design, "Can edit".
 5. "Can view" is free forever and includes commenting.
 6. "Can edit" needs the invited person's own paid plan. Without one they view
    and comment, and see one line saying what a plan adds. Nobody is charged
    for inviting anyone, or for anything an invited person does.
-7. Each part has a link to copy. Switching a part off stops the link; turning
-   it on again makes the same link work.
+7. "Anyone with the link" shows the link to copy; the other two show none.
+   Choosing "Only me" stops the link, and choosing "Anyone with the link"
+   again makes the same link work.
 8. A viewer of "Anyone with the link" needs no account and gives a name before
    their first comment. A person invited by email needs a free account with
    that address.
@@ -462,11 +473,13 @@ Spec areas: `review` (sharing), `identity`. Prototype: `?dialog=share`,
 18. The team switcher in the account menu chooses whose projects the Projects
     page lists: the person's own view, or the projects shared with one of
     their teams. A new project is private wherever it is made.
-19. The Share dialog offers "Download a copy" of the design and the stories
-    to the owner and to anyone who can edit.
+19. The project's menu offers "Download a copy" of the design and the stories
+    to the owner and to anyone who can edit; Settings downloads every project
+    the person owns.
 20. A link, a preview address and a published app each carry a way to report
-    it to staff. A visitor of a published app sees a slim bar naming the app
-    and its maker, with "Report this page" at the foot.
+    it to staff. A visitor of a published app sees a slim bar naming the app,
+    its maker and its address, with "Report this page" at the foot, and
+    nothing that asks them to sign in to slop.tech.
 
 ### Plans and payments
 
@@ -564,8 +577,9 @@ Spec areas: `builds` (the build a person sees), `swarm` (the parallel work
 under it), `checks`, `containers`, `cache`. Prototype: `#project/app`.
 
 1. Before the first build the App tab explains in plain words what Create app
-   does, how long it tends to take and what it uses, and offers "Create app
-   · 25 calls". On Free it offers See plans instead.
+   does, about how long it will take ("about 6 minutes", worked out from
+   what this project's build will do) and what it uses, and offers "Create
+   app · 25 calls". On Free it offers See plans instead.
 2. Create app asks for one thing, the app's name, which becomes its address,
    and builds from the design and stories as they are at that moment.
 3. A build shows four stages: Planning, Building, Checking, Preview ready.
@@ -574,8 +588,9 @@ under it), `checks`, `containers`, `cache`. Prototype: `#project/app`.
    table'", "Building the booking screen", "Checking that a booking cannot
    overlap". Each line is waiting,
    working or done.
-5. The build shows how many helpers are working, the time so far and a rough
-   time left ("about 12 minutes").
+5. The build shows a rough time left ("About 6 minutes left"), worked out the
+   same way as the estimate before it started, and no counters of helpers or
+   time so far.
 6. A build never shows thinking text, logs or code. Progress is read from the
    state of the work, never from what a model wrote.
 7. A build keeps going when the tab or the browser closes. Opening the
@@ -583,7 +598,8 @@ under it), `checks`, `containers`, `cache`. Prototype: `#project/app`.
 8. When a build finishes, the person gets an email and a notice in the app: a
    banner in the project and a dot on its card in Projects.
 9. A step that fails is repaired by the system with no action from the
-   person and no extra calls. The list says "Fixing a problem".
+   person and no extra calls. The list says so calmly, as work in progress:
+   "Tidying up the booking screen. Nothing for you to do".
 10. When repair does not succeed, the build ends with "Something went wrong.
     Try again", uses no calls, leaves the preview and the published app as
     they were, and tells staff. It never shows a stack trace.
@@ -645,16 +661,25 @@ Spec area: `hosting`. Prototype: `#project/app`, `#project/app/domain`,
     Needs attention, Disconnecting. Needs attention says what to do.
 14. The person is the registrant of a domain they buy and can transfer it out
     at any time, plan or no plan. Taken off an app, it stays theirs and is
-    offered again under Domain on any of their apps.
+    offered again under Domain on any of their apps, with its renewal switch
+    and the way to move it out beside it. A search never offers to sell a
+    domain someone already holds.
 15. A bought domain renews at cost price. A reminder with the amount is sent
     30 days and 7 days before, and renewal can be switched off.
 16. A payment that succeeds for a domain that then cannot be registered is
     refunded in full without being asked.
 17. With a domain Active, the published app answers on it, and
-    `<name>.slop.tech` sends visitors there.
+    `<name>.slop.tech` sends visitors there. Every place that names where the
+    app answers, published or not yet, names the domain.
 18. A published app keeps running when calls run out, and after a
     cancellation for as long as [Plans and payments](#plans-and-payments)
     says.
+19. "Stop publishing" takes the published app offline in one press: the app
+    is private again, the preview stays, and the toast offers Undo. Publishing
+    again later brings back the same version.
+20. A published app staff took down shows the takedown as its one status: its
+    domain reads "Paused while the app is taken down" and "Go back to the
+    previous version" is not offered.
 
 ### Identity
 
@@ -664,7 +689,8 @@ Spec area: `identity`. Prototype: `#signin`, `#settings`.
    is no password.
 2. The first sign-in makes the account. An emailed link works once and
    expires after 15 minutes.
-3. A passkey can be added in Settings and then signs in to that account.
+3. A passkey can be added in Settings. On that device Sign in then offers
+   "Sign in with a passkey" first, and it signs in to that account.
 4. Each device holds its own sign-in. Settings lists them and signs out one,
    or all the others.
 5. A person has one account and one Free allowance, however many addresses
@@ -739,9 +765,6 @@ size and the cost of a build are defaults until real cost is measured
 |---|---|---|---|---|
 | Calls each month | 10 | 300 | 2,000 | 5,000 |
 | Sizes | Medium | Tiny, Small, Medium, Large | Tiny, Small, Medium, Large | Tiny, Small, Medium, Large |
-| About how many messages at Medium | 10 | 300 | 2,000 | 5,000 |
-| About how many at Large | none | 100 | 666 | 1,666 |
-| About how many at Small or Tiny | none | 1,200 | 8,000 | 20,000 |
 | Design, stories, direct edits, Undo, Version history | yes | yes | yes | yes |
 | Share the design; viewers comment | yes | yes | yes | yes |
 | Edit a project someone else shared | no | yes | yes | yes |
@@ -758,8 +781,10 @@ size and the cost of a build are defaults until real cost is measured
 | Medium | "Best for most things." | 1 call | Claude Sonnet 5.5 | `claude-sonnet-5.5` |
 | Large | "For big or tricky changes." | 3 calls | Claude Opus 5.5 | `claude-opus-5.5` |
 
-The interface never shows a fraction. It shows the calls left as a whole
-number and, beside the picker, "about N messages left at this size".
+The interface counts in calls only and never shows a fraction: the calls
+left as a whole number, and what one message at each size uses ("1 call",
+"3 calls", "Less than 1 call"; on Pricing, "4 messages a call" at Small and
+Tiny). Tiny and Small weigh the same; they differ in speed and care.
 
 Never charged, on any plan: a direct edit, Undo, Redo, viewing, commenting,
 sharing, publishing, a failed or stopped send, a failed or stopped build, a

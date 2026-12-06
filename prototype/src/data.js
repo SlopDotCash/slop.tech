@@ -2,8 +2,9 @@
   The prototype's data and every change to it: VC.model. State lives in memory for the session; VC_SEED (at the end) is where it starts.
 
   state = { signedIn, meId, me (the signed-in person), people, teams, invites, projects, outbox, reserved, reports, ui }
-    person  { id, name, email, plan: { id, quarters, day, next, receipts, card, payFailed }, prefs: { advanced }, domains, suspended: { why } | null }
-            calls are kept in quarters: 4 quarters = 1 call; domains are the bought ones no project uses
+    person  { id, name, email, plan: { id, quarters, day, next, receipts, card, payFailed }, prefs: { advanced }, passkey, domains, suspended: { why } | null }
+            calls are kept in quarters: 4 quarters = 1 call; passkey is true once one is added on this device; domains are the bought ones no project uses,
+            each { name, cents, renews, autoRenew }; receipts [{ when, cents, what }], what is "Monthly plan" or the domain's name
     reserved  the app names nobody may take; reports [{ id, project, what: "design" | "preview" | "app", by, text, minutesAgo, state: "open" | "down" | "closed", down }]
     team    { id, name, owner, members: [{ email, pending? }] }
     project { id, name, owner, changedMin, deletedDays, doc, revisions, cursor, redo, messages, comments, draft, sends, share, app, build, domain, rules, present, notice, down }
@@ -15,11 +16,11 @@
       message   { id, by: personId | "slop", text, minutesAgo, chips, state: "done" | "waiting" | "streaming" | "question" | "failed", quarters, rev, links: { screens, stories }, suggest }
       comment   { id, el, screen, label, text, by, viewer, state: "queued" | "sending" | "done", rev }       the queued ones are the chips in the composer
       share     { design, app }, each { on, mode: "invite" | "link", token, people: [{ email, role: "view" | "edit" }], teams: [{ team, role }] }
-      app       { name, n, builtRev, preview: { n, rev, minutesAgo }, published, previous }                  null before the first build
+      app       { name, n, builtRev, preview: { n, rev, minutesAgo }, published, previous, stopped }         null before the first build; stopped is what was live before Stop publishing
       build     { kind: "create" | "update", state: "running" | "done" | "failed", name, steps: [{ id, stage, text, state: "waiting" | "working" | "fixing" | "done" }], helpers, secs }
       domain    { name, how: "bought" | "connected", state: "setting-up" | "active" | "attention" | "disconnecting", record, cents, renews, autoRenew }
       rules     { [storyId]: [{ id, text, state: "proved" | "tested" | "failing" | "unchecked", quint }] }   written by a build's planning stage
-    ui      { project, side: "chat" | "canvas", size, mode: "use" | "comment", screen, sel, hl, prompt, wantPlan, team, viewer: { name }, theme, menu, dialog, dialogArg, popover, focus, reveal, open }
+    ui      { project, side: "chat" | "canvas", size, mode: "use" | "comment", commented (switched to Comment at least once), screen, sel, hl, prompt, wantPlan, team, viewer: { name }, theme, menu, dialog, dialogArg, popover, focus, reveal, open }
             A screen file keeps its own view state under ui.<its own key>.
 
   Every mutator that changes the design or the stories makes exactly one revision, so one Undo takes back both sides.
@@ -67,7 +68,6 @@ VC.model = (() => {
   const free = () => Math.max(0, me().plan.quarters - held());
   const callsLeft = () => Math.floor(free() / 4);
   const callsHeld = () => Math.ceil(held() / 4);
-  const messagesLeft = (id = sizeNow().id) => Math.floor(free() / size(id).quarters);
   const canAfford = (quarters) => free() >= quarters;
   const costWords = (quarters) => (quarters >= 4 ? ui.calls(Math.floor(quarters / 4)) : "less than 1 call");
   const spendCalls = (quarters, who = me()) => {
@@ -86,7 +86,7 @@ VC.model = (() => {
     const to = PLANS.find((x) => x.id === id);
     if (to.price < planOf().price) { plan.next = id; return plan; }
     Object.assign(plan, { id, quarters: to.calls * 4, next: null, day: plan.id === "free" ? new Date().getDate() : plan.day });
-    plan.receipts.unshift({ when: "Today", cents: to.price * 100, what: to.name });
+    plan.receipts.unshift({ when: "Today", cents: to.price * 100, what: "Monthly plan" });
     return plan;
   };
   const planRoute = (id) => (paid() ? `portal?plan=${id}` : `checkout?for=plan&plan=${id}`);
@@ -94,9 +94,11 @@ VC.model = (() => {
   const keepPlan = () => { me().plan.next = null; };
   const advanced = () => !!(S().signedIn && me().prefs.advanced);
   const setAdvanced = (on) => { me().prefs.advanced = !!on; };
+  const setPasskey = (on) => { me().passkey = !!on; };
+  const passkeys = () => S().people.filter((x) => x.passkey);
   const CARDS = ["Visa ending 4242", "Mastercard ending 4444"];
   const freePlan = () => ({ id: "free", quarters: PLANS[0].calls * 4, day: new Date().getDate(), next: null, receipts: [], card: CARDS[0], payFailed: false });
-  const newPerson = (name, email) => ({ id: `u-${slug(email)}`, name, email, plan: freePlan(), prefs: { advanced: false }, domains: [], suspended: null });
+  const newPerson = (name, email) => ({ id: `u-${slug(email)}`, name, email, plan: freePlan(), prefs: { advanced: false }, passkey: false, domains: [], suspended: null });
   const swapCard = () => { const plan = me().plan; Object.assign(plan, { card: CARDS[(CARDS.indexOf(plan.card) + 1) % CARDS.length], payFailed: false }); return plan.card; };
   const suspend = (id, why) => { person(id).suspended = { why }; };
   const reinstate = (id) => { person(id).suspended = null; };
@@ -123,7 +125,7 @@ VC.model = (() => {
     s.teams.forEach((t) => { t.members = t.members.filter((x) => x.email !== who.email); });
     s.projects = s.projects.filter((p) => p.owner !== who.id);
     s.projects.forEach((p) => ["design", "app"].forEach((k) => { p.share[k].people = p.share[k].people.filter((x) => x.email !== who.email); }));
-    Object.assign(who, { plan: freePlan(), prefs: { advanced: false }, domains: [], suspended: null });
+    Object.assign(who, { plan: freePlan(), prefs: { advanced: false }, passkey: false, domains: [], suspended: null });
     Object.assign(s.ui, { project: null, team: null, size: "medium" });
     signOut();
   };
@@ -220,7 +222,8 @@ VC.model = (() => {
     const seen = new Set(doc.screens.length ? [doc.screens[0].id] : []);
     const todo = [...seen];
     while (todo.length) {
-      const sc = doc.screens.find((x) => x.id === todo.pop());
+      const id = todo.pop();
+      const sc = doc.screens.find((x) => x.id === id);
       [...(sc ? sc.html.matchAll(/data-to="([^"]+)"/g) : [])].map((m) => m[1]).filter((id) => !seen.has(id)).forEach((id) => { seen.add(id); todo.push(id); });
     }
     return seen;
@@ -697,6 +700,7 @@ VC.model = (() => {
     const thing = /\badd(?:ing)? (?:an? |the |some )?([a-z' ]+?)[.?!]*\s*$/i.exec(text || "");
     return thing ? `What should the ${thing[1].trim()} hold? Tell me a little more, or pick one of these.` : "Which part should change, and how? Tell me a little more, comment on a part of the design, or pick one of these.";
   };
+  const FAILED = "slop.tech couldn't reach the design helper, so nothing changed and nothing was used.";
   const SUGGESTIONS = ["Let people pick a time", "Add a gift cards page", "Show what people say about us", "Make it dark", "Remove the opening hours"];
   const script = (p, turn) => {
     const made = turn.kind === "story" ? [storyFx(p, turn.story)]
@@ -775,7 +779,7 @@ VC.model = (() => {
     if (S().ui.failSend) {
       S().ui.failSend = false;
       back(p, item);
-      note(p, { by: "slop", text: "That didn't work. Nothing was used. Try again.", state: "failed", kind: item.kind });
+      note(p, { by: "slop", text: FAILED, state: "failed", kind: item.kind });
     } else if (item.plan.question) {
       Object.assign(reply, { state: "question", suggest: item.plan.suggest });
       p.comments.forEach((c) => { if (item.chips.includes(c.id)) c.state = commentGone(p, c) ? "done" : "queued"; });
@@ -868,6 +872,22 @@ VC.model = (() => {
     });
   };
   const checkRules = (p) => Object.values(p.rules).flat().forEach((r, i) => { r.state = i % 3 === 1 ? "tested" : "proved"; });
+  /* What a build of the project as it is now would do, step by step; and about how long that takes, the same before and during the build. */
+  const buildSteps = (p) => {
+    const kind = p.app ? "update" : "create";
+    const from = p.app && rev(p, p.app.builtRev) ? rev(p, p.app.builtRev).doc : null;
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    const changed = { screens: p.doc.screens.filter((sc) => !from || !from.screens.some((x) => same(x, sc))), stories: p.doc.stories.filter((st) => !from || !from.stories.some((x) => same(x, st))) };
+    const scope = changed.screens.length || changed.stories.length ? changed : { screens: p.doc.screens, stories: [] };
+    const plan = [["Reading your stories"], ...scope.stories.map((st) => [`Planning ${quote(st.title)}`, `Writing the rules for ${quote(st.title)}`])];
+    const make = [...scope.screens.map((sc) => `Building ${screenWords(sc)}`), ...(kind === "create" ? ["Setting up sign-in for your app's users", "Setting up where your app keeps things"] : [])];
+    const touched = p.doc.stories.filter((st) => scope.stories.includes(st) || st.steps.some((sp) => scope.screens.some((sc) => sc.id === sp.screen)));
+    const stale = touched.length ? touched : p.doc.stories;
+    const check = stale.flatMap((st) => [`Checking that every step of ${quote(st.title)} works`, ...(/book/i.test(st.title) ? ["Checking that a booking cannot overlap"] : [])]);
+    return [plan, make.length ? make : ["Building what changed"], check].flatMap((list, stage) => list.map((words, i) => ({ id: `b${stage}-${i}`, stage, text: [].concat(words)[0], rules: [].concat(words)[1] || null, state: "waiting", left: 2 + stage + (i % 3), fix: stage === 1 && i === 1 ? 2 : 0 })));
+  };
+  const minutesFor = (steps) => Math.max(1, Math.ceil((steps.filter((x) => x.state !== "done").reduce((n, x) => n + x.left + x.fix, 0) / HELPERS) * BUILD_SECS / 60));
+  const buildMinutes = (p) => minutesFor(buildSteps(p));
   const startBuild = (pid, opts = {}) => {
     const p = project(pid);
     const kind = p.app ? "update" : "create";
@@ -879,17 +899,7 @@ VC.model = (() => {
     const name = p.app ? p.app.name : slug(opts.name || p.name);
     const bad = !p.app && nameProblem(name, pid);
     if (bad) return { error: "name", ...bad };
-    const from = p.app && rev(p, p.app.builtRev) ? rev(p, p.app.builtRev).doc : null;
-    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-    const changed = { screens: p.doc.screens.filter((sc) => !from || !from.screens.some((x) => same(x, sc))), stories: p.doc.stories.filter((st) => !from || !from.stories.some((x) => same(x, st))) };
-    const scope = changed.screens.length || changed.stories.length ? changed : { screens: p.doc.screens, stories: [] };
-    const plan = [["Reading your stories"], ...scope.stories.map((st) => [`Planning ${quote(st.title)}`, `Writing the rules for ${quote(st.title)}`])];
-    const make = [...scope.screens.map((sc) => `Building ${screenWords(sc)}`), ...(kind === "create" ? ["Setting up sign-in for your app's users", "Setting up where your app keeps things"] : [])];
-    const touched = p.doc.stories.filter((st) => scope.stories.includes(st) || st.steps.some((sp) => scope.screens.some((sc) => sc.id === sp.screen)));
-    const stale = touched.length ? touched : p.doc.stories;
-    const check = stale.flatMap((st) => [`Checking that every step of ${quote(st.title)} works`, ...(/book/i.test(st.title) ? ["Checking that a booking cannot overlap"] : [])]);
-    const steps = [plan, make.length ? make : ["Building what changed"], check].flatMap((list, stage) => list.map((words, i) => ({ id: `b${stage}-${i}`, stage, text: [].concat(words)[0], rules: [].concat(words)[1] || null, state: "waiting", left: 2 + stage + (i % 3), fix: stage === 1 && i === 1 ? 2 : 0 })));
-    p.build = { kind, state: "running", name, by: S().meId, fromRev: p.cursor, quarters, steps, helpers: 0, secs: 0, trace: `tr_${slug(p.id)}_${p.nextId++}` };
+    p.build = { kind, state: "running", name, by: S().meId, fromRev: p.cursor, quarters, steps: buildSteps(p), helpers: 0, secs: 0, trace: `tr_${slug(p.id)}_${p.nextId++}` };
     return { build: p.build };
   };
   const stageOf = (b) => { const open = b.steps.find((s) => s.state !== "done"); return open ? open.stage : 3; };
@@ -897,11 +907,10 @@ VC.model = (() => {
     const b = p.build;
     if (!b) return null;
     const stage = b.state === "done" ? 3 : stageOf(b);
-    const left = b.steps.filter((s) => s.state !== "done").reduce((n, s) => n + s.left + s.fix, 0);
     return {
-      kind: b.kind, state: b.state, stage, helpers: b.helpers, secs: b.secs, etaMin: Math.max(1, Math.ceil((left / HELPERS) * BUILD_SECS / 60)), trace: b.trace,
+      kind: b.kind, state: b.state, stage, etaMin: minutesFor(b.steps), trace: b.trace,
       stages: STAGES.map((name, i) => ({ name, state: i < stage || b.state === "done" ? "done" : i === stage ? (b.state === "failed" ? "failed" : "working") : "waiting" })),
-      lines: b.steps.filter((s) => s.stage === Math.min(stage, 2)).map((s) => ({ id: s.id, text: s.state === "fixing" ? "Fixing a problem" : (advanced() && s.rules) || s.text, state: s.state })),
+      lines: b.steps.filter((s) => s.stage === Math.min(stage, 2)).map((s) => ({ id: s.id, text: s.state === "fixing" ? `Tidying up ${s.text.replace(/^(?:Building|Setting up|Checking that) /, "")}. Nothing for you to do` : (advanced() && s.rules) || s.text, state: s.state })),
     };
   };
   const finish = (p) => {
@@ -942,8 +951,21 @@ VC.model = (() => {
   const publish = (pid) => {
     const p = project(pid);
     if (!p.app || p.down.app || blocked()) return null;
-    Object.assign(p.app, { previous: p.app.published, published: { ...p.app.preview, minutesAgo: 0 } });
+    Object.assign(p.app, { previous: p.app.published || p.app.previous, published: { ...p.app.preview, minutesAgo: 0 }, stopped: null });
     return { address: addresses(p).live, text: `Published at ${addresses(p).live}` };
+  };
+  /* Stop publishing: the app is private again and the preview stays; publishing again brings back the same version. */
+  const unpublish = (pid) => {
+    const p = project(pid);
+    if (!p.app || !p.app.published) return null;
+    Object.assign(p.app, { stopped: p.app.published, published: null });
+    return { text: `${addresses(p).live} is offline. The preview stays` };
+  };
+  const republish = (pid) => {
+    const p = project(pid);
+    if (!p.app || !p.app.stopped || p.app.published || p.down.app || blocked()) return null;
+    Object.assign(p.app, { published: { ...p.app.stopped, minutesAgo: 0 }, stopped: null });
+    return { text: `Published at ${addresses(p).live} again` };
   };
   const goBack = (pid) => {
     const p = project(pid);
@@ -969,7 +991,8 @@ VC.model = (() => {
   const ENDINGS = [[".com", 1200], [".app", 1600], [".studio", 2400], [".co", 2800]];
   const searchDomains = (query) => {
     const base = slug(String(query).replace(/\.[a-z.]+$/i, "")).replace(/-/g, "");
-    return base ? ENDINGS.map(([end, cents], i) => ({ name: `${base}${end}`, cents, free: !(i === 0 && base.length < 9) })) : [];
+    const held = new Set([...S().projects.map((p) => p.domain && p.domain.name), ...S().people.flatMap((x) => x.domains.map((d) => d.name))]);
+    return base ? ENDINGS.map(([end, cents], i) => ({ name: `${base}${end}`, cents, free: !(i === 0 && base.length < 9) && !held.has(`${base}${end}`) })) : [];
   };
   const nextYear = () => { const d = new Date(); return new Date(d.getFullYear() + 1, d.getMonth(), d.getDate()).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" }); };
   const buyDomain = (pid, name) => {
@@ -997,7 +1020,9 @@ VC.model = (() => {
     p.domain = { ...kept, how: "bought", state: "setting-up", record: null, left: 3 };
     return p.domain;
   };
-  const setAutoRenew = (pid, on) => { const p = project(pid); if (p.domain) p.domain.autoRenew = !!on; };
+  /* A bought domain by name: the one on the project, or one its owner keeps for later. */
+  const domainOf = (pid, name) => { const p = project(pid); return p.domain && p.domain.name === name ? p.domain : person(p.owner).domains.find((x) => x.name === name) || null; };
+  const setAutoRenew = (pid, name, on) => { const d = domainOf(pid, name); if (d) d.autoRenew = !!on; return d; };
   const settleDomain = (p) => {
     const d = p.domain;
     if (!d || d.left == null) return false;
@@ -1022,9 +1047,7 @@ VC.model = (() => {
       if (advance(p)) changed = true;
       if (open && p.build && p.build.state === "running") {
         const v = buildView(p);
-        VC.setText("build-secs", ui.dur(v.secs));
-        VC.setText("build-eta", `about ${ui.plural(v.etaMin, "minute")}`);
-        VC.setText("build-helpers", String(v.helpers));
+        VC.setText("build-eta", `About ${ui.plural(v.etaMin, "minute")} left`);
       }
       if (settleDomain(p)) changed = true;
     });
@@ -1052,7 +1075,7 @@ VC.model = (() => {
 
   /* Where the session starts: Mara, a designer on the $20 plan, with a restaurant booking app that has no app built yet. */
   const seed = () => {
-    const paidPlan = (id, quarters, day) => ({ ...freePlan(), id, quarters, day, receipts: [{ when: "18 November", cents: PLANS.find((x) => x.id === id).price * 100, what: PLANS.find((x) => x.id === id).name }] });
+    const paidPlan = (id, quarters, day) => ({ ...freePlan(), id, quarters, day, receipts: [{ when: "18 November", cents: PLANS.find((x) => x.id === id).price * 100, what: "Monthly plan" }] });
     const people = [
       { ...newPerson("Mara Lind", "mara@harbourtable.example"), id: "u-mara", plan: paidPlan("p20", 848, 18) },
       { ...newPerson("Jonas Weber", "jonas@studiofriday.example"), id: "u-jonas", plan: paidPlan("p100", 5200, 3) },
@@ -1168,8 +1191,8 @@ VC.model = (() => {
   };
 
   return {
-    PLANS, SIZES, BUILD_CALLS, STAGES, DOMAIN_WORDS, SUGGESTIONS, slug, seed, tick, keep, revive,
-    me, person, planOf, paid, sizeAllowed, sizeNow, blocked, callsLeft, callsHeld, messagesLeft, canAfford, costWords, renewsOn, choosePlan, planRoute, cancelPlan, keepPlan, swapCard, advanced, setAdvanced, signIn, signUp, signOut, deleteAccount,
+    PLANS, SIZES, BUILD_CALLS, STAGES, DOMAIN_WORDS, SUGGESTIONS, FAILED, slug, seed, tick, keep, revive,
+    me, person, planOf, paid, sizeAllowed, sizeNow, blocked, callsLeft, callsHeld, canAfford, costWords, renewsOn, choosePlan, planRoute, cancelPlan, keepPlan, swapCard, advanced, setAdvanced, setPasskey, passkeys, signIn, signUp, signOut, deleteAccount,
     suspend, reinstate, takeDown, putBack, downWords, report,
     teams, team, teamPeople, createTeam, renameTeam, deleteTeam, addMember, removeMember, leaveTeam, transferTeam,
     project, projects, access, canEdit, mayView, openProject, createProject, renameProject, duplicateProject, deleteProject, restoreProject,
@@ -1178,7 +1201,7 @@ VC.model = (() => {
     editText, deleteElement, renameScreen, moveScreen, deleteScreen, saveStory, updateDesign, deleteStory, moveStory,
     queue, commentsOn, commentGone, addComment, updateComment, removeComment, restoreComment, send, sending, streamed, stopSend, applyTurn: (pid, turn = {}) => { const out = send(pid, turn); if (out.send) { const p = project(pid); while (p.sends.length) land(p); } return out; },
     setShare, shareWords, shareLink, invite, shareTeam, setRole, unshare, sharedWith, invitation,
-    appState, nameProblem, addresses, startBuild, buildView, finishBuild, stopBuild, dismissBuild, publish, goBack, renameApp,
+    appState, nameProblem, addresses, startBuild, buildView, finishBuild, stopBuild, dismissBuild, buildMinutes, publish, unpublish, republish, goBack, renameApp,
     searchDomains, buyDomain, connectDomain, removeDomain, checkDomain, flagDomain, useDomain, setAutoRenew,
   };
 })();
