@@ -1,14 +1,5 @@
-import { defineArea } from "@vc/kit";
-import { Layer } from "effect";
-
-export const design = defineArea({
-  name: "design",
-  hosts: [],
-  tools: [],
-  emits: [],
-  accepts: [],
-  listens: [],
-  webhooks: [],
-  secrets: [],
-  providers: () => Layer.empty,
-});
+// spec/design/index.md, "Story: Change the design and its stories together"
+export { acceptRejection, acceptSeed, acceptTurn, design, designKey } from "./design.vibe"
+export type { DocumentView, Download, HistoryEntry, ScreenView, ShownElement, Version } from "./design.vibe"
+export { ChangeScreen, ChangeStep, ChangeStory, DesignChange, RejectionMessage, SeedMessage, TurnMessage, changeOf, turnEvent } from "./change.vibe"
+export type { DesignDetail } from "./change.vibe"

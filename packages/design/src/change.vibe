@@ -1,0 +1,136 @@
+// spec/design/index.md, "A change names what it keeps by id and gives what is new a placeholder, which the design turns into the next ids"; spec/design/index.md, "Story: Start a copy of a design"
+import type { Change, Doc, Element, Event, Screen, Step, Story } from "../gen/design.effect.vibe"
+import { Schemas } from "../gen/design.effect.vibe"
+import { sha256 } from "./digest.ts"
+import { sanitise, scan } from "./page.ts"
+
+export schema ChangeStep {
+  readonly id?: number
+  readonly text: string
+  readonly elements: ReadonlyArray<string>
+}
+
+export schema ChangeStory {
+  readonly id?: number
+  readonly title: string
+  readonly purpose: string
+  readonly behind?: boolean
+  readonly steps: ReadonlyArray<ChangeStep>
+}
+
+export schema ChangeScreen {
+  readonly id?: number
+  readonly name: string
+  readonly html: string
+}
+
+export schema DesignChange {
+  readonly screens: ReadonlyArray<ChangeScreen>
+  readonly stories: ReadonlyArray<ChangeStory>
+  readonly removed: ReadonlyArray<number>
+  readonly comments: ReadonlyArray<number>
+  readonly summary: string
+}
+
+export schema TurnMessage {
+  readonly turn: number
+  readonly who: string
+  readonly change: DesignChange
+}
+
+export schema RejectionMessage {
+  readonly turn: number
+}
+
+export const SeedMessage = Schema.Struct({
+  who: Schema.String,
+  note: Schema.String,
+  doc: Schemas.Doc,
+  next: Schema.Number,
+  pages: Schema.Record(Schema.String, Schema.String),
+})
+
+export interface DesignDetail {
+  readonly pages?: Readonly<Record<string, string>>
+  readonly who?: string
+  readonly note?: string
+}
+
+export interface Pages {
+  readonly pages: Readonly<Record<string, string>>
+  readonly page: string
+}
+
+export function pageOf(html: string): Pages {
+  const clean = sanitise(html)
+  const page = sha256(clean)
+  return { page, pages: { [page]: clean } }
+}
+
+function known(token: string): number | undefined {
+  return /^[1-9][0-9]*$/.test(token) ? Number(token) : undefined
+}
+
+function distinctIds(ids: ReadonlyArray<number>): Array<number> {
+  return [...new Set(ids)]
+}
+
+export function changeOf(change: DesignChange): { readonly change: Change; readonly pages: Readonly<Record<string, string>> } {
+  let fresh = 0
+  const next = () => {
+    fresh += 1
+    return -fresh
+  }
+  const placeholders = new Map<string, number>()
+  const idOfToken = (token: string) => {
+    const id = known(token)
+    if (id !== undefined) return id
+    const held = placeholders.get(token)
+    if (held !== undefined) return held
+    const made = next()
+    placeholders.set(token, made)
+    return made
+  }
+  const pages: Record<string, string> = {}
+  const screens: Array<Screen> = []
+  const elements: Array<Element> = []
+  for (const each of change.screens) {
+    const id = each.id ?? next()
+    const { page, pages: stored } = pageOf(each.html)
+    Object.assign(pages, stored)
+    screens.push({ id, name: each.name, page })
+    for (const found of scan(stored[page] ?? "")) {
+      elements.push({ id: idOfToken(found.token), screen: id, inside: distinctIds(found.inside.map(idOfToken)) })
+    }
+  }
+  const stories: Array<Story> = change.stories.map((story) => {
+    const id = story.id ?? next()
+    const steps: Array<Step> = story.steps.map((step) => ({
+      id: step.id ?? next(),
+      text: step.text,
+      links: distinctIds(step.elements.map(idOfToken)),
+    }))
+    return { id, title: story.title, purpose: story.purpose, behind: story.behind ?? false, steps }
+  })
+  const doc: Doc = { screens, elements, stories }
+  return { change: { doc, removed: distinctIds(change.removed), fresh, comments: distinctIds(change.comments) }, pages }
+}
+
+export function turnEvent(message: TurnMessage): { readonly event: Event; readonly detail: DesignDetail } {
+  const { change, pages } = changeOf(message.change)
+  return {
+    event: { type: "applyTurn", turn: message.turn, change },
+    detail: { pages, who: message.who, note: message.change.summary },
+  }
+}
+
+export function rejectionEvent(message: RejectionMessage): { readonly event: Event; readonly detail: DesignDetail } {
+  return { event: { type: "rejectTurn", turn: message.turn }, detail: {} }
+}
+
+export function seedEvent(message: typeof SeedMessage.Type): { readonly event: Event; readonly detail: DesignDetail } {
+  return {
+    event: { type: "seedFrom", copy: message.doc, counter: message.next },
+    detail: { pages: message.pages, who: message.who, note: message.note },
+  }
+}

@@ -2039,6 +2039,145 @@
     "spec/design/index.md": {
       "@document": [
         "00fd8564ba5e"
+      ],
+      "## Story: Change the design and its stories together": [
+        "533e6ebfdad7"
+      ],
+      "Story: Change the design and its stories together / The design is its versions, the version it shows, what Redo would bring back, its comments and an id counter": [
+        "7502c13250e2",
+        "c3023790132d",
+        "75eeb5483b63"
+      ],
+      "Story: Change the design and its stories together / The cursor always points at a version, and the id counter starts at 1": [
+        "e3b0c44298fc",
+        "99de1a4c4921",
+        "90cae7bb2c24"
+      ],
+      "Story: Change the design and its stories together / Every change is exactly one version, and no version is ever lost": [
+        "28151ffdbf14",
+        "3b9a55c72883",
+        "90cae7bb2c24"
+      ],
+      "Story: Change the design and its stories together / A link has both its ends, and every element is on a screen of its document": [
+        "eb188b036bfc",
+        "4b2623d8359a",
+        "90cae7bb2c24"
+      ],
+      "Story: Change the design and its stories together / Ids come only from the counter, which never goes back, so an id never changes and is never used again": [
+        "57f4f36b27d9",
+        "2a6bfacc0ede",
+        "90cae7bb2c24"
+      ],
+      "Story: Change the design and its stories together / A change names what it keeps by id and gives what is new a placeholder, which the design turns into the next ids": [
+        "d1e71546f9b4",
+        "7159088ffa88",
+        "90cae7bb2c24"
+      ],
+      "Story: Change the design and its stories together / A turn lands only once, keeps every id it does not name as removed, and invents no id": [
+        "9c9bc15b8a35",
+        "b657c7c1f413",
+        "b2ce8c218b03"
+      ],
+      "Story: Change the design and its stories together / A landed turn marks every comment it carried done, with the turn that sent it": [
+        "e3b0c44298fc",
+        "000f9cbc3ea5",
+        "e3f15d3be7c5"
+      ],
+      "## Story: Edit the design by hand": [
+        "7275d3a077db"
+      ],
+      "Story: Edit the design by hand / Edit text gives an element's screen its new page, keeping every element and link": [
+        "e3b0c44298fc",
+        "4ed6251aa116",
+        "90cae7bb2c24"
+      ],
+      "Story: Edit the design by hand / A screen can be renamed, and moved one place along the strip": [
+        "e3b0c44298fc",
+        "29519da57f8a",
+        "90cae7bb2c24"
+      ],
+      "## Story: Delete an element and its story follows": [
+        "2b424f20febc"
+      ],
+      "Story: Delete an element and its story follows / What a delete empties goes in the same version: its links, a step whose every element is gone, and a story with no step left": [
+        "e39b105ab4f9",
+        "ac7aa509f0c8",
+        "90cae7bb2c24"
+      ],
+      "Story: Delete an element and its story follows / Deleting an element removes it and every element inside it, and its screen gets the page without them": [
+        "e3b0c44298fc",
+        "5a05c63b9623",
+        "9584262bfe82"
+      ],
+      "Story: Delete an element and its story follows / Deleting a screen removes it and every element on it": [
+        "e3b0c44298fc",
+        "c76879e15ab5",
+        "ede0a4254bb4"
+      ],
+      "## Story: Write a story by hand": [
+        "bc85493319fa"
+      ],
+      "Story: Write a story by hand / Save only saves the story as one version and marks it as ahead of the design": [
+        "e3b0c44298fc",
+        "ac46fc1e573f",
+        "e3f15d3be7c5"
+      ],
+      "Story: Write a story by hand / A story can be deleted, and moved one place in the list": [
+        "e3b0c44298fc",
+        "577f95a8235d",
+        "fba11d0359c1"
+      ],
+      "## Story: Comment on an element": [
+        "9810accabe5d"
+      ],
+      "Story: Comment on an element / A comment is made on an element the document shows, with words": [
+        "e3b0c44298fc",
+        "5d88e808ae5e",
+        "90cae7bb2c24"
+      ],
+      "Story: Comment on an element / An open comment can be reworded or dismissed": [
+        "e3b0c44298fc",
+        "1c91b545b9d7",
+        "90cae7bb2c24"
+      ],
+      "Story: Comment on an element / A comment leaves the queue only when a landed turn sent it or someone dismissed it": [
+        "ab1212e92cc4",
+        "8e5ebcb991b9",
+        "90cae7bb2c24"
+      ],
+      "## Story: Undo, redo and restore": [
+        "05fa5eb84fcd"
+      ],
+      "Story: Undo, redo and restore / Undo shows the version the shown one was made from, and Redo brings back the one undone last": [
+        "e3b0c44298fc",
+        "47d7b4951903",
+        "3cc744762a66"
+      ],
+      "Story: Undo, redo and restore / Undoing and then redoing a version gives back exactly the design there was": [
+        "e3b0c44298fc",
+        "0e2f4d081dcc",
+        "90cae7bb2c24"
+      ],
+      "Story: Undo, redo and restore / A restore is a new version holding an earlier version's document, so it loses nothing and Undo takes it back": [
+        "e3b0c44298fc",
+        "e6d6d6b1cc87",
+        "90cae7bb2c24"
+      ],
+      "## Story: Start a copy of a design": [
+        "45ea8b2bafb5"
+      ],
+      "Story: Start a copy of a design / A copy is seeded once, into a design nobody has changed, as a version Undo cannot take back": [
+        "699bd51d30aa",
+        "d1eaccae12ee",
+        "b01908917ab9"
+      ],
+      "## Story: Reach the design from the web": [
+        "5315c1d1bde3"
+      ],
+      "Story: Reach the design from the web / The design offers its reads and direct edits as tools": [
+        "ffb5a0cf6862",
+        "b72e72b4b10e",
+        "b78454a836bb"
       ]
     },
     "spec/handoff/index.md": {
