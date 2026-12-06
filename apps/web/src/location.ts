@@ -4,6 +4,7 @@ import { canonical, match, type Route } from "./routes.ts"
 export interface Here {
   readonly href: string
   readonly route: Route
+  readonly notice: string | undefined
 }
 
 const listeners = new Set<() => void>()
@@ -13,7 +14,9 @@ function read(): Here {
   const to = canonical(window.location.pathname)
   if (to !== undefined) window.history.replaceState(null, "", to)
   const { pathname, search } = window.location
-  return { href: `${pathname}${search}`, route: match(pathname) }
+  const state: unknown = window.history.state
+  const notice = typeof state === "object" && state !== null && "notice" in state && typeof state.notice === "string" ? state.notice : undefined
+  return { href: `${pathname}${search}`, route: match(pathname), notice }
 }
 
 function changed() {
@@ -21,9 +24,10 @@ function changed() {
   for (const listener of [...listeners]) listener()
 }
 
-export function navigate(to: string, options: { readonly replace?: boolean } = {}) {
-  if (options.replace) window.history.replaceState(null, "", to)
-  else window.history.pushState(null, "", to)
+export function navigate(to: string, options: { readonly replace?: boolean; readonly notice?: string | undefined } = {}) {
+  const state = options.notice === undefined ? null : { notice: options.notice }
+  if (options.replace) window.history.replaceState(state, "", to)
+  else window.history.pushState(state, "", to)
   changed()
 }
 

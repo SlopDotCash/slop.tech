@@ -84,6 +84,12 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
 
   const person = () => (kept.signedIn ? kept.person : undefined)
 
+  const setUp = () => {
+    if (!kept.projects.some((p) => p.phase === "Provisioning")) return
+    kept.projects = kept.projects.map((p) => (p.phase === "Provisioning" ? { ...p, phase: "Active", changedAt: now() } : p))
+    changed()
+  }
+
   const update = (project: string, from: TwinPhase, change: (p: TwinProject) => TwinProject) => {
     const at = kept.projects.findIndex((p) => p.project === project && p.phase === from)
     if (at < 0) return false
@@ -97,7 +103,7 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     if (tool === "projects_create") {
       if (kept.projects.some((p) => p.project === project) || ids.parse("ProjectId", project) === undefined) return false
       const prompt = text(input.prompt)
-      kept.projects.push({ org: who.org, project, name: text(input.name) || "Untitled", phase: "Active", changedAt: now(), ...(prompt ? { prompt } : {}) })
+      kept.projects.push({ org: who.org, project, name: text(input.name) || "Untitled", phase: "Provisioning", changedAt: now(), ...(prompt ? { prompt } : {}) })
       return true
     }
     if (tool === "projects_rename") return text(input.newName) !== "" && update(project, "Active", (p) => ({ ...p, name: text(input.newName), changedAt: now() }))
@@ -160,8 +166,11 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     if (path === "/api/v1/lists/mine") {
       const status = failing.shift()
       if (status !== undefined) return json({ error: "unavailable" }, status)
-      const items = kept.projects.filter((p) => p.org === who.org).toSorted((a, b) => b.changedAt - a.changedAt)
-      return json({ kind: "mine", person: who.id, items: items.map((p) => ({ org: p.org, project: p.project, name: p.name, changedAt: p.changedAt, state: p.phase, access: "Owner" })), limit: 200, offset: 0 })
+      const one = url.searchParams.get("project")
+      const items = kept.projects.filter((p) => p.org === who.org && (one === null || p.project === one)).toSorted((a, b) => b.changedAt - a.changedAt)
+      const listed = json({ kind: "mine", person: who.id, items: items.map((p) => ({ org: p.org, project: p.project, name: p.name, changedAt: p.changedAt, state: p.phase, access: "Owner" })), limit: 200, offset: 0 })
+      setUp()
+      return listed
     }
     if (path === "/api/v1/watch" && url.searchParams.get("sub") === `list:${who.id}:mine`) return watch(signal)
     return json({ error: "not found" }, 404)

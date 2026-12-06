@@ -6,7 +6,7 @@ import { fullTwinLayer, inStack, openDatabase, scratchDir, sendHttp } from "@vc/
 import { Twins } from "@vc/twins"
 import { areas } from "../src/areas.vibe"
 import type { ReviewLinkBinding, ReviewLinks, StaffAccessRecord, StaffAudit } from "../src/edge.auth.vibe"
-import { d1ListsStore } from "../src/lists.vibe"
+import { d1ListsStore, listingMine } from "../src/lists.vibe"
 import { serveLocal } from "../src/local.vibe"
 import { policiesFor } from "../src/policies.vibe"
 import { generated, listedNames } from "./registry.ts"
@@ -187,7 +187,8 @@ effect function openFullStack(tag: string) {
   const reviewMap = new Map<string, ReviewLinkBinding>()
   const staffLog: Array<StaffAccessRecord> = []
   const strippedHeaders: Array<{ readonly cookie: string | null; readonly auth: string | null }> = []
-  const flags = { suspended: false, deployedAt: Date.now() }
+  const flags = { suspended: false, deployedAt: Date.now(), settling: true }
+  const lists = d1ListsStore(memoryD1().db)
 
   try Effect.tryPromise(() =>
     sendHttp("POST", `${endpoints.cloudflare}/__control/zones`, {
@@ -255,6 +256,7 @@ effect function openFullStack(tag: string) {
     dispatch: dispatchWorker,
     cache: cacheWorker,
     secrets,
+    around: (ref, runtime, clock) => listingMine(ref, runtime, lists, clock),
   })
   clockNowFn = stack.clockNow
   flags.deployedAt = stack.clockNow()
@@ -262,12 +264,14 @@ effect function openFullStack(tag: string) {
   const clock = { now: sync(() => stack.clockNow() as Instant) }
   localHandler = try serveLocal(areas, {
     at: stack.cells.at,
-    settle: stack.cells.settle(),
+    settle: effect {
+      if (flags.settling) try stack.cells.settle()
+    },
     clock,
     credentials: stubCredentials,
     reviewLinks,
     staffAudit,
-    lists: d1ListsStore(memoryD1().db),
+    lists,
     providerInputs: { secrets, endpoints },
   })
 
@@ -456,13 +460,21 @@ it.live(`Journey 2: First app in the browser — prompt project, thread preview,
       try env.seatMember(org, owner, "Owner")
       try env.seatMember(org, dev, "Developer")
 
+      const mine = effect {
+        const listed = try env.stack.fetchControl<{ readonly items: ReadonlyArray<Record<string, unknown>> }>("/api/v1/lists/mine", { headers: { authorization: `Bearer session:${owner}` } })
+        return listed.json.items.map(({ project: at, name, state, access }) => ({ at, name, state, access }))
+      }
+      env.flags.settling = false
       const created = try env.apiTool("projects_create", `session:${owner}`, {
         org, project, origin: "Prompted", name: "Kayak Rental", prompt: "Kayak rental with deposits",
       })
       try same(created.status, 200)
+      try same((try mine).map(({ at, state, access }) => ({ at, state, access })), [{ at: project, state: "Provisioning", access: "Owner" }])
+      env.flags.settling = true
+      try env.stack.cells.settle()
+      try same((try mine).map(({ at, state, access }) => ({ at, state, access })), [{ at: project, state: "Active", access: "Owner" }])
       try same((try env.apiTool("projects_rename", `session:${owner}`, { org, project, newName: "Kayak Hire" })).status, 200)
-      const mine = try env.stack.fetchControl<{ readonly items: ReadonlyArray<Record<string, unknown>> }>("/api/v1/lists/mine", { headers: { authorization: `Bearer session:${owner}` } })
-      try same(mine.json.items.map(({ project: at, name, state, access }) => ({ at, name, state, access })), [{ at: project, name: "Kayak Hire", state: "Active", access: "Owner" }])
+      try same(try mine, [{ at: project, name: "Kayak Hire", state: "Active", access: "Owner" }])
 
       const projRef: CellRef = { kind: "project", org, project }
       const key = "kayak" as InstanceKey

@@ -18,14 +18,14 @@ import {
   Textarea,
   useToast,
 } from "@repo/ui"
-import { ids, type OrgId, type ProjectId } from "@vc/kit"
+import { ids, type OrgId } from "@vc/kit"
 import { Effect, Stream } from "effect"
 import { type FormEvent, type ReactNode, useState } from "react"
 import { useMachine } from "../../../gen/web.react.ts"
-import { actionsOn, type Card, daysLeft, enoughToStart, type Shelf, shelved } from "../../../gen/web.effect.vibe"
+import { actionsOn, daysLeft, enoughToStart, type Shelf } from "../../../gen/web.effect.vibe"
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
-import { mine } from "../../lists.vibe"
+import { mine, onShelf, type ProjectCard } from "../../lists.vibe"
 import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
 import { createProject, deleteProject, renameProject, restoreProject, startKept } from "../../projects.vibe"
@@ -33,7 +33,7 @@ import { to } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import type { AppRuntime } from "../../runtime.vibe"
 import type { Viewer } from "../../session.vibe"
-import { LoadFailed } from "../../shell/Notices.tsx"
+import { LoadFailed, Notice } from "../../shell/Notices.tsx"
 import { Said } from "../public/Said.tsx"
 
 const minute = 60_000
@@ -49,7 +49,7 @@ const agoText = (at: number, now: number): string => {
 
 const daysText = (days: number) => (days === 1 ? "1 day" : `${days} days`)
 
-type Open = { readonly kind: "none" } | { readonly kind: "new" } | { readonly kind: "rename"; readonly card: Card } | { readonly kind: "delete"; readonly card: Card }
+type Open = { readonly kind: "none" } | { readonly kind: "new" } | { readonly kind: "rename"; readonly card: ProjectCard } | { readonly kind: "delete"; readonly card: ProjectCard }
 
 const closed: Open = { kind: "none" }
 
@@ -97,7 +97,7 @@ interface ActProps {
 
 interface CardProps {
   readonly runtime: AppRuntime
-  readonly card: Card
+  readonly card: ProjectCard
   readonly onClose: () => void
 }
 
@@ -139,7 +139,7 @@ function RenameProject({ runtime, card, onClose }: CardProps) {
     if (newName === "") return setProblem("Give it a name.")
     if (newName === card.name) return onClose()
     setBusy(true)
-    const outcome = await attempt(runtime, renameProject(card.org as OrgId, card.project as ProjectId, newName))
+    const outcome = await attempt(runtime, renameProject(card.org, card.project, newName))
     setBusy(false)
     if (outcome.kind === "failed") return setProblem(outcome.error?.reason ?? "The name did not change. Try again.")
     onClose()
@@ -161,7 +161,7 @@ function DeleteProject({ runtime, card, onClose }: CardProps) {
   const [problem, setProblem] = useState<string | undefined>(undefined)
   const submit = async () => {
     setBusy(true)
-    const outcome = await attempt(runtime, deleteProject(card.org as OrgId, card.project as ProjectId))
+    const outcome = await attempt(runtime, deleteProject(card.org, card.project))
     setBusy(false)
     if (outcome.kind === "failed") return setProblem(outcome.error?.reason ?? "The project was not deleted. Try again.")
     onClose()
@@ -175,12 +175,12 @@ function DeleteProject({ runtime, card, onClose }: CardProps) {
   )
 }
 
-function RestoreButton({ runtime, card }: { readonly runtime: AppRuntime; readonly card: Card }) {
+function RestoreButton({ runtime, card }: { readonly runtime: AppRuntime; readonly card: ProjectCard }) {
   const { toast } = useToast()
   const [busy, setBusy] = useState(false)
   const restore = async () => {
     setBusy(true)
-    const outcome = await attempt(runtime, restoreProject(card.org as OrgId, card.project as ProjectId))
+    const outcome = await attempt(runtime, restoreProject(card.org, card.project))
     setBusy(false)
     toast(outcome.kind === "failed"
       ? { title: outcome.error?.reason ?? `${card.name} was not restored. Try again.`, variant: "danger" }
@@ -189,7 +189,7 @@ function RestoreButton({ runtime, card }: { readonly runtime: AppRuntime; readon
   return <Button size="sm" variant="outline" loading={busy} disabled={busy} onClick={() => void restore()} aria-label={`Restore ${card.name}`}>Restore</Button>
 }
 
-function ProjectCard({ runtime, card, now, onOpen }: { readonly runtime: AppRuntime; readonly card: Card; readonly now: number; readonly onOpen: (open: Open) => void }) {
+function Tile({ runtime, card, now, onOpen }: { readonly runtime: AppRuntime; readonly card: ProjectCard; readonly now: number; readonly onOpen: (open: Open) => void }) {
   const actions = actionsOn(card.access, card.phase)
   const menu = actions.filter((action) => action !== "Restore")
   const where = card.phase === "Deleted" ? `Gone for good in ${daysText(daysLeft(card.changedAt, now))}` : card.phase === "Provisioning" ? "Setting up" : `Changed ${agoText(card.changedAt, now)}`
@@ -264,13 +264,14 @@ export function Projects({ runtime, viewer, shelf }: { readonly runtime: AppRunt
   const [open, setOpen] = useState<Open>(closed)
   const close = () => setOpen(closed)
   const [now] = useState(() => Date.now())
-  const cards = live.kind === "value" ? shelved([...live.value], shelf) : undefined
+  const cards = live.kind === "value" ? onShelf(live.value, shelf) : undefined
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
       <div className="flex items-center gap-3">
         <h1 className="text-2xl font-semibold tracking-tight">Projects</h1>
         {org ? <Button className="ml-auto" onClick={() => setOpen({ kind: "new" })}><Icon name="plus" />New project</Button> : null}
       </div>
+      <Notice />
       {org === undefined ? <Alert variant="warn">Your account has no workspace yet, so there is nowhere to make a project.</Alert> : null}
       {org !== undefined && kept !== "" ? <KeptStart runtime={runtime} org={org} kept={kept} /> : null}
       <nav aria-label="Shelves" className="flex gap-1 border-b border-border">
@@ -292,7 +293,7 @@ export function Projects({ runtime, viewer, shelf }: { readonly runtime: AppRunt
         </EmptyState>
       ) : (
         <ul aria-label={shelf === "DeletedProjects" ? "Deleted" : "My projects"} className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {cards.map((card) => <ProjectCard key={card.project} runtime={runtime} card={card} now={now} onOpen={setOpen} />)}
+          {cards.map((card) => <Tile key={card.project} runtime={runtime} card={card} now={now} onOpen={setOpen} />)}
         </ul>
       )}
       {org && open.kind === "new" ? <NewProject runtime={runtime} org={org} onClose={close} /> : null}

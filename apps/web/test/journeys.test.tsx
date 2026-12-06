@@ -91,6 +91,7 @@ it('Keep my projects in order (spec/web/index.md, "Story: Find and manage my pro
   twin.openLink("mara@example.com")
   const signedIn = open(twin, "/projects")
   await lands(/^\/p\/prj_[0-9A-Z]{26}\/design$/)
+  await vi.waitFor(() => assert.strictEqual(twin.projects()[0]?.phase, "Active"), wait)
   const first = twin.projects()[0] ?? assert.fail("the kept prompt made no project")
   assert.deepStrictEqual({ count: twin.projects().length, prompt: first.prompt, phase: first.phase, at: window.location.pathname }, { count: 1, prompt, phase: "Active", at: `/p/${first.project}/design` })
   await shows(first.name)

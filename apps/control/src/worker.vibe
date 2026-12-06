@@ -6,7 +6,7 @@ import { Cells, sure } from "./cells.vibe"
 import { Credentials, MisnamedNeeds, acting, mayStepUp, misnamedNeeds, needsNothing, offers, permits, scoped } from "./edge.auth.vibe"
 import { absoluteUrl, digest, sessionTag, webHeaders } from "./edge.web.ts"
 import { handleGitDirectPushed, handleGitRepoToken, handleGitSmartHttp } from "./git.vibe"
-import { ListsService, authorizeListRead, handleGetList, parseListSubscription, projectMine, type ListSubscription } from "./lists.vibe"
+import { ListsService, authorizeListRead, handleGetList, parseListSubscription, type ListSubscription } from "./lists.vibe"
 
 export service AuthService {
   readonly handle: (request: globalThis.Request) => Promise<globalThis.Response>
@@ -126,7 +126,6 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
   if (Option.isNone(who) || !permits(who.value, needs, mode)) return { status: 403, reply: refused({ kind: "NotPermitted", needs }) }
   if (tool.instance.stepUp === "Passkey" && !mayStepUp(who.value)) return { status: 403, reply: refused({ kind: "NotPermitted", needs: "Passkey" }) }
   const reply = try (try Cells).command(at.cell, { kind: "tool", tool: name, acting: who.value, input: raw, idem })
-  if (reply.kind === "done" && mode === "write") try projectMine(name, at.cell, at.key, who.value)
   return { status: reply.kind === "refused" ? statusOf(reply.why) : 200, reply }
 }
 
@@ -193,7 +192,7 @@ effect function answerRpc(edge: Edge, evidence: Evidence, session: string, rpc: 
   return rpcMessage(rpc.id, -32601, `no method ${rpc.method}`)
 }
 
-effect function mcpBatch(edge: Edge, evidence: Evidence, batch: ReadonlyArray<unknown>): HttpServerResponse.HttpServerResponse!!(Cells | Credentials | Clock) {
+effect function mcpBatch(edge: Edge, evidence: Evidence, batch: ReadonlyArray<unknown>): HttpServerResponse.HttpServerResponse!!(Cells | Credentials) {
   if (batch.length === 0) return rpcError(null, -32600, "a batch holds at least one request", 400)
   if (batch.some((rpc) => isRpc(rpc) && rpc.method === "initialize")) return rpcError(null, -32600, "initialize is never part of a batch", 400)
   const session = try mcpSession(edge, subjectOf(evidence), null)
@@ -209,7 +208,7 @@ effect function mcpBatch(edge: Edge, evidence: Evidence, batch: ReadonlyArray<un
   return replies.length === 0 ? HttpServerResponse.empty({ status: 202 }) : json(replies)
 }
 
-effect function mcp(edge: Edge): HttpServerResponse.HttpServerResponse!!(Cells | Credentials | Clock) {
+effect function mcp(edge: Edge): HttpServerResponse.HttpServerResponse!!(Cells | Credentials) {
   const evidence = try signedIn(edge)
   if (evidence === undefined) return unauthorized(edge.url)
   const rpc = try body(edge)

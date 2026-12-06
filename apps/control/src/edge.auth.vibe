@@ -50,7 +50,7 @@ const cliClient = "vibecloud-cli"
 
 const identityArea = "identity"
 
-const edgeViewer: Acting = {
+export const edgeViewer: Acting = {
   principal: verifiedFrom({
     kind: "delivered",
     service: "platform",

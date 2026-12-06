@@ -46,6 +46,7 @@ export interface CellsOptions {
   readonly secrets?: Readonly<Record<string, string>>
   readonly webhooks?: boolean
   readonly maxSettleRounds?: number
+  readonly around?: (ref: CellRef, runtime: CellRuntime, clock: ClockShape) => CellRuntime
 }
 
 const minute = 60_000
@@ -163,7 +164,8 @@ export effect function inCells(areas: ReadonlyArray<AreaModule<string>>, options
       |> Effect.provideService(%, Courier, courier)
       |> Effect.provideService(%, Clock, clock)
       |> Effect.provideService(%, ProviderInputs, { secrets, endpoints })
-    const runtime = try serving
+    const served = try serving
+    const runtime = options.around?.(ref, served, clock) ?? served
     const opened: Live = { ref, db, runtime, pumps: new Set() }
     live.set(cellName(ref), opened)
     return opened

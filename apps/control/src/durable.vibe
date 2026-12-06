@@ -12,7 +12,7 @@ import type { Watching } from "./durable.platform.ts"
 import { hangUp, messages, remember, say, socketOf, sqlDriver, watchRequest, watching } from "./durable.platform.ts"
 import { Credentials, ReviewLinks, StaffAudit, viewerFromJson, viewerJson } from "./edge.auth.vibe"
 import { GitEdge, d1PermitStore, defaultPushBodyLimit, type GitEdgeConfig } from "./git.vibe"
-import { ListsService, d1ListsStore } from "./lists.vibe"
+import { ListsService, d1ListsStore, listingMine, type ListsStore } from "./lists.vibe"
 import { boatPlans, policiesFor } from "./policies.vibe"
 import { dispatchQueue, dispatchScheduled, type QueueMessageLike } from "./scheduled.vibe"
 import { AuthService, edge } from "./worker.vibe"
@@ -102,7 +102,7 @@ effect function cellNamespaces() {
 
 type Namespaces = Effect.Success<ReturnType<typeof cellNamespaces>>
 
-interface Reach { namespaces: Namespaces | undefined }
+interface Reach { namespaces: Namespaces | undefined; lists: ListsStore | undefined }
 
 effect function wiring(areas: ReadonlyArray<AreaModule<string>>) {
   const configured = try Effect.orDie(Config.option(Config.String("VC_ENDPOINTS")))
@@ -179,7 +179,7 @@ export function lower(def: CellDef<CellKind>, wired: Wiring, reach: Reach) {
         const ref = try cellRef(name)
         try sure(() => store.run("create table if not exists cell (name text primary key)"))
         try sure(() => store.run("insert or ignore into cell (name) values (?)", name))
-        const runtime = try served(ref, store)
+        const runtime = listingMine(ref, try served(ref, store), reach.lists, time.clock)
         running = runtime
         for (const { socket, watch } of watching(state.raw)) try follow(runtime, socket, watch)
         return runtime
@@ -299,7 +299,7 @@ export function controlWorker(
   credentials: Credentials.Shape,
   makeAuthBundle?: AuthWorkerFactory,
 ) {
-  const reach: Reach = { namespaces: undefined }
+  const reach: Reach = { namespaces: undefined, lists: undefined }
   return Effect.flatMap(Effect.orDie(Effect.mapError(edge(areas), (refused) => new Error(refused._tag === "MisnamedNeeds" ? refused.tools : refused.vendors))), (app) => Effect.provide(effect {
     const namespaces = try cellNamespaces()
     reach.namespaces = namespaces
@@ -307,6 +307,7 @@ export function controlWorker(
     const workerEnv = Option.getOrUndefined(try Effect.serviceOption(Cloudflare.Workers.WorkerEnvironment)) as Record<string, unknown> | undefined
     const db = resolveDatabase(workerEnv, namespaces)
     const listsStore = d1ListsStore(db)
+    reach.lists = listsStore
     const gitConfig = buildGitConfig(wired, db)
     const authBundle = makeAuthBundle === undefined
       ? undefined

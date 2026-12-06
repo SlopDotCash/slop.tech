@@ -1,6 +1,6 @@
 // spec/web/index.md, "Story: Find and manage my projects"; spec/projects/index.md, "Story: Keep my work mine"
-import type { PersonId } from "@vc/kit"
-import { type Card, Schemas } from "../gen/web.effect.vibe"
+import { ids, type OrgId, type PersonId, type ProjectId } from "@vc/kit"
+import { type Card, Schemas, type Shelf, shelved } from "../gen/web.effect.vibe"
 import { defaultFetch } from "./shell/browser.ts"
 import { type Forbidden, type HttpOptions, setConnectionState, sseEvents, subscribeInvalidation } from "./transport.vibe"
 
@@ -11,33 +11,45 @@ export interface Unavailable {
 
 export type NotLoaded = Forbidden | Unavailable
 
+export type ProjectCard = Omit<Card, "org" | "project"> & { readonly org: OrgId; readonly project: ProjectId }
+
 export service Lists {
-  readonly mine: (person: PersonId) => Stream.Stream<ReadonlyArray<Card>, NotLoaded>
+  readonly mine: (person: PersonId, project?: ProjectId) => Stream.Stream<ReadonlyArray<ProjectCard>, NotLoaded>
 }
 
-export const mine = (person: PersonId) => Stream.unwrap(Lists.use((lists) => succeed(lists.mine(person))))
+export const mine = (person: PersonId, project?: ProjectId) => Stream.unwrap(Lists.use((lists) => succeed(lists.mine(person, project))))
+
+export const onShelf = (cards: ReadonlyArray<ProjectCard>, shelf: Shelf): ReadonlyArray<ProjectCard> => {
+  const byProject = new Map<string, ProjectCard>(cards.map((card) => [card.project, card]))
+  return shelved([...cards], shelf).flatMap((card) => byProject.get(card.project) ?? [])
+}
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null
 
 const decodeCard = Schema.decodeUnknownOption(Schemas.Card)
 
-const cardsOf = (payload: unknown): ReadonlyArray<Card> => {
-  const items = isRecord(payload) && Array.isArray(payload.items) ? payload.items : []
-  return items.flatMap((row: unknown) =>
-    isRecord(row) ? Option.toArray(decodeCard({ org: row.org, project: row.project, name: row.name, changedAt: row.changedAt, phase: row.state, access: row.access })) : [])
+const cardOf = (row: unknown): ReadonlyArray<ProjectCard> => {
+  if (!isRecord(row)) return []
+  const org = ids.parse("OrgId", row.org)
+  const project = ids.parse("ProjectId", row.project)
+  const card = decodeCard({ org: row.org, project: row.project, name: row.name, changedAt: row.changedAt, phase: row.state, access: row.access })
+  return org !== undefined && project !== undefined && Option.isSome(card) ? [{ ...card.value, org, project }] : []
 }
+
+const cardsOf = (payload: unknown): ReadonlyArray<ProjectCard> =>
+  isRecord(payload) && Array.isArray(payload.items) ? payload.items.flatMap(cardOf) : []
 
 export function makeHttpLists(options: HttpOptions = {}) {
   const baseUrl = (options.baseUrl ?? "").replace(/\/+$/, "")
   const fetcher = options.fetch ?? defaultFetch
 
   return Layer.succeed(Lists, {
-    mine: (person: PersonId) =>
-      Stream.callback<ReadonlyArray<Card>, NotLoaded>((queue) => effect {
+    mine: (person: PersonId, project?: ProjectId) =>
+      Stream.callback<ReadonlyArray<ProjectCard>, NotLoaded>((queue) => effect {
         const trigger = try Queue.unbounded<void>()
         const load = effect {
           const response = Effect.tryPromise({
-            try: () => fetcher(`${baseUrl}/api/v1/lists/mine?limit=200`, { method: "GET", credentials: "include", headers: { accept: "application/json" } }),
+            try: () => fetcher(`${baseUrl}/api/v1/lists/mine?${project === undefined ? "limit=200" : `project=${project}`}`, { method: "GET", credentials: "include", headers: { accept: "application/json" } }),
             catch: () => "network" as const,
           }) catch () => "network" as const
           if (response === "network") {
