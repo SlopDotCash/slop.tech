@@ -33,6 +33,7 @@ import { to } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import type { AppRuntime } from "../../runtime.vibe"
 import type { Viewer } from "../../session.vibe"
+import { LoadFailed } from "../../shell/Notices.tsx"
 import { Said } from "../public/Said.tsx"
 
 const minute = 60_000
@@ -168,6 +169,7 @@ function DeleteProject({ runtime, card, onClose }: CardProps) {
   }
   return (
     <FormDialog title={`Delete ${card.name}?`} open busy={busy} problem={problem} submit="Delete" destructive onClose={onClose} onSubmit={() => void submit()}>
+      <p className="text-sm">Its links, its preview and its published app stop working straight away.</p>
       <p className="text-sm text-muted-foreground">You can bring it back from Deleted for 30 days.</p>
     </FormDialog>
   )
@@ -188,7 +190,7 @@ function RestoreButton({ runtime, card }: { readonly runtime: AppRuntime; readon
 }
 
 function ProjectCard({ runtime, card, now, onOpen }: { readonly runtime: AppRuntime; readonly card: Card; readonly now: number; readonly onOpen: (open: Open) => void }) {
-  const actions = actionsOn("Owner", card.phase)
+  const actions = actionsOn(card.access, card.phase)
   const menu = actions.filter((action) => action !== "Restore")
   const where = card.phase === "Deleted" ? `Gone for good in ${daysText(daysLeft(card.changedAt, now))}` : card.phase === "Provisioning" ? "Setting up" : `Changed ${agoText(card.changedAt, now)}`
   return (
@@ -226,8 +228,7 @@ function ProjectCard({ runtime, card, now, onOpen }: { readonly runtime: AppRunt
 
 function KeptStart({ runtime, org, kept }: { readonly runtime: AppRuntime; readonly org: OrgId; readonly kept: string }) {
   const { send } = useMachine(runtime)
-  const [tries, setTries] = useState(0)
-  const started = useLive(runtime, `kept/${org}/${tries}`, () =>
+  const started = useLive(runtime, `kept/${org}`, () =>
     Stream.tap(Stream.fromEffect(startKept(org)), (project) => Effect.sync(() => navigate(to.tab(project, "design"), { replace: true }))))
   if (started.kind !== "failed") {
     return (
@@ -243,7 +244,7 @@ function KeptStart({ runtime, org, kept }: { readonly runtime: AppRuntime; reado
         <span>{started.error?.reason ?? "Your project was not started."}</span>
         <Said text={kept} />
         <div className="flex gap-2">
-          <Button size="sm" onClick={() => setTries(tries + 1)}>Try again</Button>
+          <Button size="sm" onClick={started.retry}>Try again</Button>
           <Button size="sm" variant="ghost" onClick={() => void send({ type: "dropKept" })}>Let it go</Button>
         </div>
       </div>
@@ -280,7 +281,7 @@ export function Projects({ runtime, viewer, shelf }: { readonly runtime: AppRunt
         ))}
       </nav>
       {live.kind === "failed" ? (
-        <Alert variant="destructive">Your projects could not load. Sign in again to see them.</Alert>
+        <LoadFailed why={live.error} retry={live.retry} />
       ) : cards === undefined ? (
         <ul aria-label="Loading projects" className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {[0, 1, 2].map((n) => <li key={n}><Skeleton className="h-28 rounded-xl" /></li>)}

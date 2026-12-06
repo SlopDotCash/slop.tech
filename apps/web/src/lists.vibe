@@ -4,8 +4,15 @@ import { type Card, Schemas } from "../gen/web.effect.vibe"
 import { defaultFetch } from "./shell/browser.ts"
 import { type Forbidden, type HttpOptions, setConnectionState, sseEvents, subscribeInvalidation } from "./transport.vibe"
 
+export interface Unavailable {
+  readonly kind: "Unavailable"
+  readonly status: number
+}
+
+export type NotLoaded = Forbidden | Unavailable
+
 export service Lists {
-  readonly mine: (person: PersonId) => Stream.Stream<ReadonlyArray<Card>, Forbidden>
+  readonly mine: (person: PersonId) => Stream.Stream<ReadonlyArray<Card>, NotLoaded>
 }
 
 export const mine = (person: PersonId) => Stream.unwrap(Lists.use((lists) => succeed(lists.mine(person))))
@@ -17,7 +24,7 @@ const decodeCard = Schema.decodeUnknownOption(Schemas.Card)
 const cardsOf = (payload: unknown): ReadonlyArray<Card> => {
   const items = isRecord(payload) && Array.isArray(payload.items) ? payload.items : []
   return items.flatMap((row: unknown) =>
-    isRecord(row) ? Option.toArray(decodeCard({ org: row.org, project: row.project, name: row.name, changedAt: row.changedAt, phase: row.state })) : [])
+    isRecord(row) ? Option.toArray(decodeCard({ org: row.org, project: row.project, name: row.name, changedAt: row.changedAt, phase: row.state, access: row.access })) : [])
 }
 
 export function makeHttpLists(options: HttpOptions = {}) {
@@ -26,7 +33,7 @@ export function makeHttpLists(options: HttpOptions = {}) {
 
   return Layer.succeed(Lists, {
     mine: (person: PersonId) =>
-      Stream.callback<ReadonlyArray<Card>, Forbidden>((queue) => effect {
+      Stream.callback<ReadonlyArray<Card>, NotLoaded>((queue) => effect {
         const trigger = try Queue.unbounded<void>()
         const load = effect {
           const response = Effect.tryPromise({
@@ -44,7 +51,10 @@ export function makeHttpLists(options: HttpOptions = {}) {
             return
           }
           const payload = Effect.tryPromise({ try: () => response.json(), catch: () => undefined }) catch () => undefined
-          if (!response.ok) return
+          if (!response.ok || payload === undefined) {
+            try Queue.fail(queue, { kind: "Unavailable" as const, status: response.status })
+            return
+          }
           setConnectionState("connected")
           try Queue.offer(queue, cardsOf(payload))
         }

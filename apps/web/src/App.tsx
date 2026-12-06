@@ -1,6 +1,5 @@
 // spec/web/index.md, "Story: Find and manage my projects"; spec/identity/index.md, "Story: Sign in and stay signed in"
 import { EmptyState, Skeleton, Toaster, ToastProvider } from "@repo/ui"
-import { Effect, Stream } from "effect"
 import { Link } from "./Link.tsx"
 import { useLive } from "./live.ts"
 import { navigate, useHere } from "./location.ts"
@@ -12,12 +11,8 @@ import { Home } from "./screens/public/Home.tsx"
 import { PublicLayout } from "./screens/public/PublicLayout.tsx"
 import { SignIn } from "./screens/public/SignIn.tsx"
 import { type Viewer, viewer as viewerStream } from "./session.vibe"
+import { Redirect } from "./shell/Notices.tsx"
 import { Shell } from "./shell/Shell.tsx"
-
-function Redirect({ runtime, to: target }: { readonly runtime: AppRuntime; readonly to: string }) {
-  useLive(runtime, `redirect${target}`, () => Stream.fromEffect(Effect.sync(() => navigate(target, { replace: true }))))
-  return null
-}
 
 function Loading() {
   return (
@@ -45,11 +40,11 @@ function Page({ runtime, viewer, route }: { readonly runtime: AppRuntime; readon
     case "project":
       return viewer ? <ProjectFrame key={route.project} runtime={runtime} viewer={viewer} project={route.project} tab={route.tab} /> : signIn
     case "notFound":
-      return (
+      return viewer ? <Redirect runtime={runtime} to={to.projects} notice="Page not found" /> : (
         <PublicLayout viewer={viewer}>
           <h1 className="sr-only">Not found</h1>
           <EmptyState title="There is nothing at this address">
-            <Link to={viewer ? to.projects : to.home}>{viewer ? "Your projects" : "Home"}</Link>
+            <Link to={to.home}>Home</Link>
           </EmptyState>
         </PublicLayout>
       )

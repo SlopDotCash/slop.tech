@@ -1,5 +1,6 @@
 // spec/web/index.md, "Story: Find and manage my projects"; spec/web/index.md, "A prompt typed on Home is kept until it makes a project or the person lets it go"; spec/projects/index.md, "Story: Start a project from a prompt"
-import { Button, Textarea } from "@repo/ui"
+import { Alert, Button, Textarea } from "@repo/ui"
+import { Exit } from "effect"
 import { useRef, useState } from "react"
 import { useMachine } from "../../../gen/web.react.ts"
 import { Icon } from "../../Icon.tsx"
@@ -7,17 +8,26 @@ import { navigate } from "../../location.ts"
 import { to } from "../../routes.ts"
 import type { AppRuntime } from "../../runtime.vibe"
 import type { Viewer } from "../../session.vibe"
+import { Said } from "./Said.tsx"
 
 export function Home({ runtime, viewer }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined }) {
   const { state, send } = useMachine(runtime)
   const [typed, setTyped] = useState<string | undefined>(undefined)
   const prompt = typed ?? state?.kept ?? ""
+  const [held, setHeld] = useState(false)
   const fieldRef = useRef<HTMLTextAreaElement>(null)
+  const onward = viewer ? to.projects : to.signin
   const start = async () => {
     const text = prompt.trim()
     if (!text) return fieldRef.current?.focus()
-    await send({ type: "keepPrompt", prompt: text })
-    navigate(viewer ? to.projects : to.signin)
+    const kept = await send({ type: "keepPrompt", prompt: text })
+    if (Exit.isFailure(kept)) return setHeld(true)
+    navigate(onward)
+  }
+  const replace = async () => {
+    await send({ type: "dropKept" })
+    setHeld(false)
+    await start()
   }
   return (
     <section className="mx-auto flex w-full max-w-3xl flex-col gap-7 pt-10 sm:pt-20">
@@ -50,6 +60,18 @@ export function Home({ runtime, viewer }: { readonly runtime: AppRuntime; readon
           <Button type="submit" className="ml-auto"><Icon name="arrow" className="size-3.5" />Start</Button>
         </div>
       </form>
+      {held ? (
+        <Alert variant="warn" className="mx-auto w-full max-w-2xl">
+          <div className="flex flex-col gap-3">
+            <span>Your earlier prompt is still starting a project. Wait for it, or let it go and start this one.</span>
+            <Said text={state?.kept ?? ""} />
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" variant="outline" onClick={() => navigate(onward)}>Wait for it</Button>
+              <Button size="sm" variant="ghost" onClick={() => void replace()}>Let it go and start this one</Button>
+            </div>
+          </div>
+        </Alert>
+      ) : null}
     </section>
   )
 }

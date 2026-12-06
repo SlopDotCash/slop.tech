@@ -32,6 +32,7 @@ export interface ControlTwin {
   readonly openLink: (email: string) => void
   readonly projects: () => ReadonlyArray<TwinProject>
   readonly tools: () => ReadonlyArray<string>
+  readonly failNextList: (status: number) => void
 }
 
 export interface ControlTwinOptions {
@@ -64,6 +65,7 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
   const links = new Set<string>()
   const watchers = new Set<ReadableStreamDefaultController<Uint8Array>>()
   const called: Array<string> = []
+  const failing: Array<number> = []
   const encoder = new TextEncoder()
 
   const save = () => options.storage?.setItem(storageKey, JSON.stringify(kept))
@@ -156,8 +158,10 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     if (path.startsWith("/api/v1/tools/") && method === "POST") return tool(decodeURIComponent(path.slice("/api/v1/tools/".length)), body, headers.get("idempotency-key") ?? "")
     if (who === undefined) return json({ error: "unauthorized" }, 401)
     if (path === "/api/v1/lists/mine") {
+      const status = failing.shift()
+      if (status !== undefined) return json({ error: "unavailable" }, status)
       const items = kept.projects.filter((p) => p.org === who.org).toSorted((a, b) => b.changedAt - a.changedAt)
-      return json({ kind: "mine", person: who.id, items: items.map((p) => ({ org: p.org, project: p.project, name: p.name, changedAt: p.changedAt, state: p.phase })), limit: 200, offset: 0 })
+      return json({ kind: "mine", person: who.id, items: items.map((p) => ({ org: p.org, project: p.project, name: p.name, changedAt: p.changedAt, state: p.phase, access: "Owner" })), limit: 200, offset: 0 })
     }
     if (path === "/api/v1/watch" && url.searchParams.get("sub") === `list:${who.id}:mine`) return watch(signal)
     return json({ error: "not found" }, 404)
@@ -177,5 +181,8 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     },
     projects: () => kept.projects,
     tools: () => called,
+    failNextList: (status) => {
+      failing.push(status)
+    },
   }
 }

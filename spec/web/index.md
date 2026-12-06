@@ -32,7 +32,7 @@ import projects as P from "../projects"
 type Access = Owner | Editor | Viewer
 type CardAction = Rename | Delete | Restore
 type Shelf = MyProjects | DeletedProjects
-type Card = { org: str, project: str, name: str, changedAt: int, phase: P::Phase }
+type Card = { org: str, project: str, name: str, changedAt: int, phase: P::Phase, access: Access }
 type Web = { kept: str, making: str }
 
 pure val initial: Web = { kept: "", making: "" }
@@ -64,10 +64,10 @@ pure def orderedNewestFirst(cards: List[Card]): bool =
 
 pure def lawShelvedNewestFirst(cards: List[Card], shelf: Shelf): bool = orderedNewestFirst(shelved(cards, shelf))
 
-pure val yoga: Card = { org: "org_1", project: "prj_1", name: "Yoga", changedAt: 3, phase: P::Active }
-pure val shop: Card = { org: "org_1", project: "prj_2", name: "Shop", changedAt: 5, phase: P::Deleted }
-pure val cafe: Card = { org: "org_1", project: "prj_3", name: "Cafe", changedAt: 3, phase: P::Provisioning }
-pure val menu: Card = { org: "org_1", project: "prj_4", name: "Menu", changedAt: 9, phase: P::Active }
+pure val yoga: Card = { org: "org_1", project: "prj_1", name: "Yoga", changedAt: 3, phase: P::Active, access: Owner }
+pure val shop: Card = { org: "org_1", project: "prj_2", name: "Shop", changedAt: 5, phase: P::Deleted, access: Owner }
+pure val cafe: Card = { org: "org_1", project: "prj_3", name: "Cafe", changedAt: 3, phase: P::Provisioning, access: Viewer }
+pure val menu: Card = { org: "org_1", project: "prj_4", name: "Menu", changedAt: 9, phase: P::Active, access: Editor }
 pure val cardsValues = Set(List(), List(yoga), List(yoga, menu), List(menu, shop, yoga, cafe), List(cafe, yoga, shop, menu))
 ```
 

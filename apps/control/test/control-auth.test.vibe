@@ -666,10 +666,10 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
     const staffWaiting = try promise(() => httpCall(handler, `${base}/api/v1/lists/waiting?person=${owner}`, { headers: { authorization: `Bearer staff:${owner}` } }))
 
     const shared = ids.make("ProjectId")
-    try promise(() => lists.project({ kind: "mine", op: "upsert", personId: owner, orgId: org, projectId: project, name: "Alpha v2", state: "active", changedAt: now, seq: 2 }))
-    try promise(() => lists.project({ kind: "mine", op: "upsert", personId: owner, orgId: org, projectId: project, name: "Stale v1", state: "draft", changedAt: now - 1000, seq: 1 }))
-    try promise(() => lists.project({ kind: "mine", op: "upsert", personId: owner, orgId: org, projectId: shared, name: "Beta", state: "active", changedAt: now - 500, seq: 1 }))
-    try promise(() => lists.project({ kind: "mine", op: "upsert", personId: developer, orgId: org, projectId: shared, name: "Beta", state: "active", changedAt: now - 500, seq: 1 }))
+    try promise(() => lists.project({ kind: "mine", op: "upsert", personId: owner, orgId: org, projectId: project, name: "Alpha v2", state: "active", access: "Owner", changedAt: now, seq: 2 }))
+    try promise(() => lists.project({ kind: "mine", op: "upsert", personId: owner, orgId: org, projectId: project, name: "Stale v1", state: "draft", access: "Owner", changedAt: now - 1000, seq: 1 }))
+    try promise(() => lists.project({ kind: "mine", op: "upsert", personId: owner, orgId: org, projectId: shared, name: "Beta", state: "active", access: "Owner", changedAt: now - 500, seq: 1 }))
+    try promise(() => lists.project({ kind: "mine", op: "upsert", personId: developer, orgId: org, projectId: shared, name: "Beta", state: "active", access: "Editor", changedAt: now - 500, seq: 1 }))
     const ownerMine = try promise(() => httpCall(handler, `${base}/api/v1/lists/mine`, { headers: { authorization: `Bearer session:${owner}` } }))
     const developerMine = try promise(() => httpCall(handler, `${base}/api/v1/lists/mine?person=${owner}`, { headers: { authorization: `Bearer session:${developer}` } }))
     const otherMineWatch = try promise(() => httpCall(handler, `${base}/api/v1/watch?sub=${encodeURIComponent(`list:${owner}:mine`)}`, { headers: { authorization: `Bearer session:${developer}` } }))
@@ -699,11 +699,11 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
       assert.strictEqual((staffKeys.body as { readonly items: ReadonlyArray<{ readonly code: string }> }).items[0]?.code, "VC-HARBOR-1")
       assert.deepStrictEqual([ownWaiting.status, otherWaitingDenied.status, staffWaiting.status], [200, 403, 200])
       assert.strictEqual((ownWaiting.body as { readonly items: ReadonlyArray<unknown> }).items.length, 1)
-      const alpha = { org, project, name: "Alpha v2", changedAt: now, state: "active" }
-      const beta = { org, project: shared, name: "Beta", changedAt: now - 500, state: "active" }
+      const alpha = { org, project, name: "Alpha v2", changedAt: now, state: "active", access: "Owner" }
+      const beta = { org, project: shared, name: "Beta", changedAt: now - 500, state: "active", access: "Owner" }
       assert.deepStrictEqual(
         [ownerMine.status, (ownerMine.body as { readonly items: unknown }).items, developerMine.status, (developerMine.body as { readonly items: unknown }).items, otherMineWatch.status, mineSse.status, mineInvalidation?.[0], mineInvalidation?.[1]?.kind, (ownerMineAfter.body as { readonly items: unknown }).items],
-        [200, [alpha, beta], 200, [beta], 403, 200, "list_invalidated", "mine", [alpha]],
+        [200, [alpha, beta], 200, [{ ...beta, access: "Editor" }], 403, 200, "list_invalidated", "mine", [alpha]],
       )
       assert.strictEqual(sse.status, 200)
       assert.strictEqual(invalidation?.[0], "list_invalidated")
