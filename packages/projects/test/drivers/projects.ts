@@ -1,6 +1,6 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"
 import { Effect, Stream } from "effect";
-import { CellStore, Clock, Courier, ProviderInputs, cellsOf, ids, serveCell } from "@vc/kit";
+import { CellStore, Clock, Courier, ProviderInputs, cellsOf, ids, serveCell, unwiredEndpoints } from "@vc/kit";
 import type { Acting, CellRef, CellRuntime, Endpoints, IdemKey, Instant, InstanceKey, OrgId, Policies, ProjectId } from "@vc/kit";
 import { openDatabase, scratchDir, type Database } from "@vc/harness";
 import type { Driver, Options } from "../../gen/projects.conformance.ts";
@@ -23,11 +23,7 @@ const driverPolicy: Policies = {
 };
 
 const dummyEndpoints = Object.fromEntries(
-  [
-    "stripe", "boat", "artifacts", "github", "cloudflare", "railway", "telegram",
-    "webpush", "appstore", "play", "runners", "devices", "harness", "oauth",
-    "clock", "email", "llm", "turnstile", "r2",
-  ].map((name) => [name, `http://127.0.0.1:0/${name}`]),
+  Object.keys(unwiredEndpoints).map((name) => [name, `http://127.0.0.1:0/${name}`]),
 ) as unknown as Endpoints;
 
 let current: DriverState | undefined;

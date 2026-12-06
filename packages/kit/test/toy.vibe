@@ -1,6 +1,6 @@
 // spec/delivery/index.md, "Story: A message between cells is applied once"
 import {
-  CellStore, Clock, Courier, ProviderInputs, accept, bindTools, cellName, cellsOf, defineArea, emit, host, ids, lifted, Permits, serveCell, shown, verifiedFrom,
+  CellStore, Clock, Courier, ProviderInputs, accept, bindTools, cellName, cellsOf, defineArea, emit, host, ids, lifted, Permits, serveCell, shown, unwiredEndpoints, verifiedFrom,
 } from "../src/index.ts"
 import type {
   Acting, AreaModule, CellRef, CellRuntime, ContainerId, CourierShape, Endpoints, GenMachine, Instant, InstanceKey, Job, OrgId, PersonId, Policies, ProjectId, Signal, ToolInstance, WireInstance,
@@ -485,11 +485,7 @@ export function routeTo(world: World) {
   }
 }
 
-const endpointNames = [
-  "stripe", "boat", "artifacts", "github", "cloudflare", "railway", "telegram", "webpush", "appstore", "play", "runners", "devices", "harness", "oauth", "clock",
-  "email", "llm", "turnstile", "r2",
-] as const
-const endpoints = Object.fromEntries(endpointNames.map((name) => [name, `https://${name}.invalid`])) as unknown as Endpoints
+const endpoints = Object.fromEntries(Object.keys(unwiredEndpoints).map((name) => [name, `https://${name}.invalid`])) as unknown as Endpoints
 
 export const toySecrets = { TOY_BELL: "bell-of-the-toy", OTHER_AREA_KEY: "never-the-toy's" }
 

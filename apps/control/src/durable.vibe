@@ -4,7 +4,7 @@ import type { RawWebSocket } from "@alchemy.run/cloudflare"
 import type { FunctionContext } from "alchemy/Runtime/Function"
 import { RuntimeContext } from "alchemy/RuntimeContext"
 import type { AreaModule, CellDef, CellKind, CellRef, CellRuntime, ClockShape, Command, CourierShape, Endpoints, Frame, InstanceKey, Acting, Policies, ProviderInputsShape, Reply, Signal, SqlDriver } from "@vc/kit"
-import { CellStore, Clock, Courier, ProviderInputs, cellName, cellsOf, parseCellName, serveCell } from "@vc/kit"
+import { CellStore, Clock, Courier, ProviderInputs, cellName, cellsOf, parseCellName, serveCell, unwiredEndpoints } from "@vc/kit"
 import { Cells, firstFrame, sure } from "./cells.vibe"
 import { followed, systemClock, twinClock, twinPollMs } from "./clock.vibe"
 import { d1FromBridge, isD1Like, type D1DatabaseLike, type SqlOp } from "./db.vibe"
@@ -63,12 +63,6 @@ schema Wired {
   readonly email?: string; readonly llm?: string; readonly turnstile?: string; readonly r2?: string
 }
 
-const unwired: Endpoints = {
-  stripe: "", boat: "", artifacts: "", github: "", cloudflare: "", railway: "", telegram: "", webpush: "",
-  appstore: "", play: "", runners: "", devices: "", harness: "", oauth: "", clock: "",
-  email: "", llm: "", turnstile: "", r2: "",
-}
-
 const controlSecretNames: ReadonlyArray<string> = [
   "AUTH_SECRET",
   "STAFF_SECRET",
@@ -113,8 +107,8 @@ interface Reach { namespaces: Namespaces | undefined }
 effect function wiring(areas: ReadonlyArray<AreaModule<string>>) {
   const configured = try Effect.orDie(Config.option(Config.String("VC_ENDPOINTS")))
   const endpoints: Endpoints = Option.isNone(configured)
-    ? unwired
-    : { ...unwired, ...(try Effect.orDie(Schema.decodeUnknownEffect(Schema.fromJsonString(Wired))(configured.value))) }
+    ? unwiredEndpoints
+    : { ...unwiredEndpoints, ...(try Effect.orDie(Schema.decodeUnknownEffect(Schema.fromJsonString(Wired))(configured.value))) }
   const secrets: Record<string, string> = {}
   for (const name of new Set([...areas.flatMap((area) => area.secrets), ...controlSecretNames])) {
     const secret = try Effect.orDie(Config.option(Config.String(name)))

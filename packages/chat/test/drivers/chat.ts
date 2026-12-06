@@ -9,6 +9,7 @@ import {
   cellsOf,
   ids,
   serveCell,
+  unwiredEndpoints,
   type CellRef,
   type CellRuntime,
   type Endpoints,
@@ -38,27 +39,7 @@ interface Run {
   seq: number;
 }
 
-const dummyEndpoints: Endpoints = {
-  stripe: "http://127.0.0.1:1",
-  boat: "http://127.0.0.1:1",
-  artifacts: "http://127.0.0.1:1",
-  github: "http://127.0.0.1:1",
-  cloudflare: "http://127.0.0.1:1",
-  railway: "http://127.0.0.1:1",
-  telegram: "http://127.0.0.1:1",
-  webpush: "http://127.0.0.1:1",
-  appstore: "http://127.0.0.1:1",
-  play: "http://127.0.0.1:1",
-  runners: "http://127.0.0.1:1",
-  devices: "http://127.0.0.1:1",
-  harness: "http://127.0.0.1:1",
-  oauth: "http://127.0.0.1:1",
-  clock: "http://127.0.0.1:1",
-  email: "http://127.0.0.1:1",
-  llm: "http://127.0.0.1:1",
-  turnstile: "http://127.0.0.1:1",
-  r2: "http://127.0.0.1:1",
-};
+const dummyEndpoints = Object.fromEntries(Object.keys(unwiredEndpoints).map((name) => [name, "http://127.0.0.1:1"])) as unknown as Endpoints;
 
 const driverPolicy: Policies = {
   lease: { quantumMs: 600_000, renewAtFraction: 0.5, mayWork: () => Effect.succeed(true) },

@@ -1,5 +1,6 @@
 // spec/containers/index.md, "Story: Pay only for seconds that work"; spec/containers/index.md, "Story: Start working in seconds"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/hosting/index.md, "Story: Preview every change"; spec/identity/index.md, "Story: Work as a team"; spec/handoff/index.md, "Story: Connect the agent I already use"; spec/agents/index.md, "Story: Keep working when a limit hits"
 import { assert, it } from "@effect/vitest"
+import { unwiredEndpoints } from "@vc/kit"
 import { NAMESPACE_COOKIE, NAMESPACE_HEADER, Twins, startTwins, twinNames, type Twin } from "../src/index.ts"
 import { serveTwins } from "../src/server.vibe"
 import { boatWebhookSecret } from "../src/boat.vibe"
@@ -1155,7 +1156,7 @@ it.live(`Pay only for seconds that work: namespaces isolate clock, state, reques
     const beta = try Effect.try(() => createEmulatorControlClient(origin, "ns-beta"))
     const stripeAuth = { authorization: "Bearer sk_test_ns_isolation" }
 
-    try same(twinNames.length, 19)
+    try same([...twinNames].sort(), Object.keys(unwiredEndpoints).sort())
 
     const movedAlpha = try promise(() => http("POST", `${origin}/__control/clock`, {
       headers: { [NAMESPACE_HEADER]: "ns-alpha" },

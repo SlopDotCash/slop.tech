@@ -1,4 +1,5 @@
-// spec/identity/index.md, "Story: Suspend an organization"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/billing/index.md, "Story: Know what everything costs"; spec/containers/index.md, "Story: Clean up after me"
+// spec/identity/index.md, "Story: Suspend an organization"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/billing/index.md, "Story: Know what everything costs"; spec/containers/index.md, "Story: Clean up after me"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import os from "node:os";
@@ -83,10 +84,11 @@ function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(payload));
 }
 
-async function execCli(argv: readonly string[]): Promise<{ readonly code: number; readonly out: string; readonly err: string; readonly json: unknown }> {
+const repoRoot = path.resolve(import.meta.dirname, "../../..");
+
+async function execCli(argv: readonly string[], rootDir = repoRoot): Promise<{ readonly code: number; readonly out: string; readonly err: string; readonly json: unknown }> {
   let out = "";
   let err = "";
-  const rootDir = path.resolve(import.meta.dirname, "../../..");
   const code = await runCli({
     argv,
     commands,
@@ -542,8 +544,84 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
     expect(delCall?.json).toEqual({ org: "org_01", project: "prj_01", container: "sb_orphan_9", id: "sb_orphan_9" });
   });
 
+  it('ledger diff: lists what was added, removed, renamed and changed between two commits of spec/lock.json, and against the working tree (spec/system/index.md, "Story: Work runs only while the organization may pay for it")', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vc-ledger-"));
+    tempDirs.push(dir);
+    const git = (...args: readonly string[]) => execFileSync("git", ["-C", dir, "-c", "user.name=ledger", "-c", "user.email=ledger@example.test", "-c", "commit.gpgsign=false", ...args], { stdio: "ignore" });
+    const record = (specs: Record<string, Record<string, readonly string[]>>, unproved: Record<string, { readonly text: string; readonly unproved: readonly string[] }>, contracts: Record<string, string>) => {
+      fs.mkdirSync(path.join(dir, "spec"), { recursive: true });
+      fs.writeFileSync(path.join(dir, "spec/lock.json"), JSON.stringify({ version: 1, specs, contracts, unproved }, null, 2));
+    };
+    const commit = (message: string) => {
+      git("add", "spec/lock.json");
+      git("commit", "-q", "-m", message);
+    };
+    const orders = "spec/orders/index.md";
+    git("init", "-q");
+    record(
+      {
+        [orders]: {
+          "@document": ["d1"],
+          "## Story: Check out": ["s1"],
+          "Story: Check out / A draft can be submitted": ["p1", "m1", "r1"],
+          "Story: Check out / A paid order is kept": ["p2", "m2"],
+          "Story: Check out / An order has a total": ["p3", "m3", "r3"],
+          "Story: Check out / A refund is recorded": ["p4", "m4"],
+        },
+      },
+      { orders: { text: "accepted", unproved: ["submit_preserves_inv"] } },
+      { "src/money.ts": "c1" },
+    );
+    commit("base");
+    record(
+      {
+        [orders]: {
+          "@document": ["d1"],
+          "## Story: Check out": ["s2"],
+          "Story: Check out / Only a non-empty draft can be submitted": ["p1", "m1", "r1"],
+          "Story: Check out / An order has a total": ["p3b", "m3", "r3b"],
+          "Story: Check out / A refund is recorded": ["p4", "m4b"],
+        },
+        "spec/design/index.md": { "@document": ["d2"] },
+      },
+      {},
+      { "src/money.ts": "c2", "src/tax.ts": "c3" },
+    );
+    commit("head");
+
+    const diffed = await execCli(["ledger", "diff", "HEAD~1", "HEAD", "--json"], dir);
+    record({}, {}, {});
+    const againstTree = await execCli(["ledger", "diff", "HEAD", "--json"], dir);
+    const listed = await execCli(["ledger", "diff", "HEAD~1", "HEAD"], dir);
+    const unknownCommit = await execCli(["ledger", "diff", "no-such-commit", "--json"], dir);
+    const noBase = await execCli(["ledger", "diff", "--json"], dir);
+
+    const rule = (heading: string) => ({ subject: "rule", spec: orders, story: "Story: Check out", heading });
+    expect([diffed.code, diffed.json]).toEqual([0, {
+      ok: true,
+      command: "ledger",
+      data: {
+        base: "HEAD~1",
+        head: "HEAD",
+        changes: [
+          { change: "renamed", item: rule("Only a non-empty draft can be submitted"), was: rule("A draft can be submitted") },
+          { change: "removed", item: rule("A paid order is kept") },
+          { change: "added", item: { subject: "document", spec: "spec/design/index.md" } },
+          { change: "changed", item: { subject: "story", spec: orders, heading: "Story: Check out" }, moved: ["prose"] },
+          { change: "changed", item: rule("An order has a total"), moved: ["prose", "relied"] },
+          { change: "changed", item: rule("A refund is recorded"), moved: ["model"] },
+        ],
+        contracts: { added: ["src/tax.ts"], removed: [], changed: ["src/money.ts"] },
+        unproved: { added: [], removed: ["orders: submit_preserves_inv"] },
+      },
+    }]);
+    const tree = (againstTree.json as { readonly data: { readonly head: string; readonly changes: ReadonlyArray<{ readonly change: string }> } }).data;
+    expect([tree.head, tree.changes.map((entry) => entry.change)]).toEqual(["working tree", ["removed", "removed", "removed", "removed", "removed", "removed"]]);
+    expect(listed.out).toContain("renamed rule     spec/orders/index.md  Story: Check out / Only a non-empty draft can be submitted  (was spec/orders/index.md  Story: Check out / A draft can be submitted)");
+    expect([unknownCommit.code, noBase.code]).toEqual([1, 2]);
+  });
+
   it('contract parity: every Control tool called by packages/cli exists in generated domain specs (spec/identity/index.md, "Story: Suspend an organization")', () => {
-    const repoRoot = path.resolve(import.meta.dirname, "../../..");
     const packagesDir = path.join(repoRoot, "packages");
     const registered = new Set<string>();
     for (const pkg of fs.readdirSync(packagesDir)) {

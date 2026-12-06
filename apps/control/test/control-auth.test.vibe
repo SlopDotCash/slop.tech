@@ -606,7 +606,7 @@ it.live(`Keep my work mine: production git edge enforces org roles, pkt-line rul
   }
 })
 
-it.live(`Start a project from a prompt & Know what everything costs: D1 Lists read models project all seven tables idempotently, enforce tenancy and roles on GET /api/v1/lists/:kind, and stream list invalidations on /api/v1/watch (spec/projects/index.md, "Story: Start a project from a prompt"; spec/billing/index.md, "Story: Know what everything costs"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
+it.live(`Start a project from a prompt & Know what everything costs: D1 Lists read models project every table idempotently, enforce tenancy and roles on GET /api/v1/lists/:kind, give each person only their own projects on /api/v1/lists/mine, and stream list invalidations on /api/v1/watch (spec/projects/index.md, "Story: Start a project from a prompt"; spec/billing/index.md, "Story: Know what everything costs"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
   provide startTwins(["clock"]) {
     const { endpoints } = try Twins
     const clock = twinClock(endpoints.clock)
@@ -665,6 +665,20 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
     const otherWaitingDenied = try promise(() => httpCall(handler, `${base}/api/v1/lists/waiting?person=${owner}`, { headers: { authorization: `Bearer session:${developer}` } }))
     const staffWaiting = try promise(() => httpCall(handler, `${base}/api/v1/lists/waiting?person=${owner}`, { headers: { authorization: `Bearer staff:${owner}` } }))
 
+    const shared = ids.make("ProjectId")
+    try promise(() => lists.project({ kind: "mine", op: "upsert", personId: owner, orgId: org, projectId: project, name: "Alpha v2", state: "active", changedAt: now, seq: 2 }))
+    try promise(() => lists.project({ kind: "mine", op: "upsert", personId: owner, orgId: org, projectId: project, name: "Stale v1", state: "draft", changedAt: now - 1000, seq: 1 }))
+    try promise(() => lists.project({ kind: "mine", op: "upsert", personId: owner, orgId: org, projectId: shared, name: "Beta", state: "active", changedAt: now - 500, seq: 1 }))
+    try promise(() => lists.project({ kind: "mine", op: "upsert", personId: developer, orgId: org, projectId: shared, name: "Beta", state: "active", changedAt: now - 500, seq: 1 }))
+    const ownerMine = try promise(() => httpCall(handler, `${base}/api/v1/lists/mine`, { headers: { authorization: `Bearer session:${owner}` } }))
+    const developerMine = try promise(() => httpCall(handler, `${base}/api/v1/lists/mine?person=${owner}`, { headers: { authorization: `Bearer session:${developer}` } }))
+    const otherMineWatch = try promise(() => httpCall(handler, `${base}/api/v1/watch?sub=${encodeURIComponent(`list:${owner}:mine`)}`, { headers: { authorization: `Bearer session:${developer}` } }))
+    const mineSse = try promise(() => openSse(handler, `${base}/api/v1/watch?sub=${encodeURIComponent(`list:${owner}:mine`)}`, { authorization: `Bearer session:${owner}` }))
+    try promise(() => lists.project({ kind: "mine", op: "delete", personId: owner, projectId: shared, changedAt: now + 250 }))
+    const mineInvalidation = try promise(() => mineSse.next())
+    try promise(() => mineSse.close())
+    const ownerMineAfter = try promise(() => httpCall(handler, `${base}/api/v1/lists/mine`, { headers: { authorization: `Bearer session:${owner}` } }))
+
     const sse = try promise(() => openSse(handler, `${base}/api/v1/watch?sub=${encodeURIComponent(`list:${org}:projects`)}`, { authorization: `Bearer session:${owner}` }))
     try promise(() => lists.project({ kind: "projects", op: "upsert", orgId: org, projectId: project, name: "Alpha v3", slug: "alpha", status: "active", seq: 3, updatedAt: now + 500 }))
     const invalidation = try promise(() => sse.next())
@@ -685,6 +699,12 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
       assert.strictEqual((staffKeys.body as { readonly items: ReadonlyArray<{ readonly code: string }> }).items[0]?.code, "VC-HARBOR-1")
       assert.deepStrictEqual([ownWaiting.status, otherWaitingDenied.status, staffWaiting.status], [200, 403, 200])
       assert.strictEqual((ownWaiting.body as { readonly items: ReadonlyArray<unknown> }).items.length, 1)
+      const alpha = { org, project, name: "Alpha v2", changedAt: now, state: "active" }
+      const beta = { org, project: shared, name: "Beta", changedAt: now - 500, state: "active" }
+      assert.deepStrictEqual(
+        [ownerMine.status, (ownerMine.body as { readonly items: unknown }).items, developerMine.status, (developerMine.body as { readonly items: unknown }).items, otherMineWatch.status, mineSse.status, mineInvalidation?.[0], mineInvalidation?.[1]?.kind, (ownerMineAfter.body as { readonly items: unknown }).items],
+        [200, [alpha, beta], 200, [beta], 403, 200, "list_invalidated", "mine", [alpha]],
+      )
       assert.strictEqual(sse.status, 200)
       assert.strictEqual(invalidation?.[0], "list_invalidated")
       assert.strictEqual(invalidation?.[1]?.kind, "projects")

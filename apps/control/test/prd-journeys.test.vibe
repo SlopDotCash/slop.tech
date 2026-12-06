@@ -8,6 +8,7 @@ import { areas } from "../src/areas.vibe"
 import type { ReviewLinkBinding, ReviewLinks, StaffAccessRecord, StaffAudit } from "../src/edge.auth.vibe"
 import { serveLocal } from "../src/local.vibe"
 import { policiesFor } from "../src/policies.vibe"
+import { generated, listedNames } from "./registry.ts"
 import { stubCredentials } from "./stub.vibe"
 
 module node {
@@ -368,7 +369,8 @@ it.live(`Journey 1: First app from my agent — MCP connect, project create, PRD
       const claude = `agent:claude-code:mcp:${owner}`
 
       const manifest = try env.stack.fetchControl<{ readonly tools: ReadonlyArray<{ readonly name: string }> }>("/api/v1/tools")
-      try check(manifest.status === 200 && manifest.json.tools.length >= 150, `expected full 16-area tool manifest, got ${manifest.json.tools.length}`)
+      try same(manifest.status, 200)
+      try same(manifest.json.tools.map((t) => t.name).sort(), listedNames((try promise(() => generated())).tools))
 
       const init = try env.mcpCall(claude, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } })
       try same(init.status, 200)

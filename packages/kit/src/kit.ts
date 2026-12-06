@@ -260,6 +260,11 @@ export interface Endpoints {
   readonly harness: string; readonly oauth: string; readonly clock: string
   readonly email: string; readonly llm: string; readonly turnstile: string; readonly r2: string
 }
+export const unwiredEndpoints: Endpoints = {
+  stripe: "", boat: "", artifacts: "", github: "", cloudflare: "", railway: "", telegram: "", webpush: "",
+  appstore: "", play: "", runners: "", devices: "", harness: "", oauth: "", clock: "",
+  email: "", llm: "", turnstile: "", r2: "",
+}
 
 export interface CellDef<K extends CellKind> {
   readonly kind: K

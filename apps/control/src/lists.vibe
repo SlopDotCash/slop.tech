@@ -16,6 +16,7 @@ export const listKinds = [
   "cells",
   "orgs",
   "keys",
+  "mine",
 ] as const
 export type ListKind = (typeof listKinds)[number]
 
@@ -163,6 +164,18 @@ export type ListProjectionUpdate =
       readonly data?: Record<string, unknown>
     }
   | { readonly kind: "keys"; readonly op: "delete"; readonly code: string; readonly updatedAt: number }
+  | {
+      readonly kind: "mine"
+      readonly op: "upsert"
+      readonly personId: PersonId
+      readonly orgId: OrgId
+      readonly projectId: ProjectId
+      readonly name: string
+      readonly state: string
+      readonly changedAt: number
+      readonly seq: number
+    }
+  | { readonly kind: "mine"; readonly op: "delete"; readonly personId: PersonId; readonly projectId: ProjectId; readonly changedAt: number }
 
 export interface ListInvalidation {
   readonly kind: ListKind
@@ -199,6 +212,7 @@ const schemaStatements: ReadonlyArray<string> = [
   "CREATE TABLE IF NOT EXISTS lists_orphans (orphan_id TEXT PRIMARY KEY, resource_kind TEXT NOT NULL, resource_ref TEXT NOT NULL, org_id TEXT, status TEXT NOT NULL, detected_at INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL)",
   "CREATE TABLE IF NOT EXISTS lists_cells (cell_name TEXT PRIMARY KEY, cell_kind TEXT NOT NULL, org_id TEXT, status TEXT NOT NULL, machines INTEGER NOT NULL DEFAULT 0, outbox_pending INTEGER NOT NULL DEFAULT 0, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL)",
   "CREATE TABLE IF NOT EXISTS lists_orgs (org_id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT NOT NULL, status TEXT NOT NULL, suspended INTEGER NOT NULL DEFAULT 0, balance_cents INTEGER NOT NULL DEFAULT 0, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL)",
+  "CREATE TABLE IF NOT EXISTS lists_mine (person_id TEXT NOT NULL, org_id TEXT NOT NULL, project_id TEXT NOT NULL, name TEXT NOT NULL, state TEXT NOT NULL, changed_at INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (person_id, project_id))",
   "CREATE TABLE IF NOT EXISTS lists_keys (code TEXT PRIMARY KEY, key_kind TEXT NOT NULL, percent INTEGER NOT NULL DEFAULT 0, allowance INTEGER NOT NULL DEFAULT 0, uses_left INTEGER NOT NULL DEFAULT 0, days_left INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, label TEXT NOT NULL DEFAULT '', org_id TEXT, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL)",
 ]
 
@@ -216,6 +230,7 @@ function scopeOfUpdate(update: ListProjectionUpdate): string {
   ) {
     return "platform"
   }
+  if (update.kind === "mine") return update.personId
   return update.orgId
 }
 
@@ -316,6 +331,16 @@ async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate)
     ).bind(update.code, update.keyKind, update.percent, update.allowance, update.usesLeft, update.daysLeft, update.status, update.label ?? "", update.orgId ?? null, update.seq, update.updatedAt, jsonOf(update.data)).run()
     return
   }
+  if (update.kind === "mine") {
+    if (update.op === "delete") {
+      await db.prepare("DELETE FROM lists_mine WHERE person_id = ? AND project_id = ?").bind(update.personId, update.projectId).run()
+      return
+    }
+    await db.prepare(
+      "INSERT INTO lists_mine (person_id, org_id, project_id, name, state, changed_at, seq) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (person_id, project_id) DO UPDATE SET org_id = excluded.org_id, name = excluded.name, state = excluded.state, changed_at = excluded.changed_at, seq = excluded.seq WHERE excluded.seq >= lists_mine.seq",
+    ).bind(update.personId, update.orgId, update.projectId, update.name, update.state, update.changedAt, update.seq).run()
+    return
+  }
   if (update.op === "delete") {
     await db.prepare("DELETE FROM lists_orphans WHERE orphan_id = ?").bind(update.orphanId).run()
     return
@@ -335,6 +360,11 @@ async function queryListRows(
   limit: number,
   offset: number,
 ): Promise<ReadonlyArray<Record<string, unknown>>> {
+  if (kind === "mine") {
+    if (personId === undefined) return []
+    const mine = await db.prepare("SELECT org_id AS org, project_id AS project, name, changed_at AS changedAt, state FROM lists_mine WHERE person_id = ? ORDER BY changed_at DESC LIMIT ? OFFSET ?").bind(personId, limit, offset).all()
+    return mine.results
+  }
   if (kind === "orphans") {
     const stmt = orgId !== undefined
       ? db.prepare("SELECT * FROM lists_orphans WHERE org_id = ? ORDER BY detected_at DESC LIMIT ? OFFSET ?").bind(orgId, limit, offset)
@@ -428,7 +458,7 @@ export function d1ListsStore(db: D1DatabaseLike): ListsStore {
     project: async (update) => {
       await ensureSchema()
       await applyProjection(db, update)
-      const updatedAt = update.kind === "activity" ? update.occurredAt : update.updatedAt
+      const updatedAt = update.kind === "activity" ? update.occurredAt : update.kind === "mine" ? update.changedAt : update.updatedAt
       notify({ kind: update.kind, scope: scopeOfUpdate(update), updatedAt })
       if (update.kind === "waiting" && update.op === "upsert") {
         notify({ kind: "waiting", scope: update.requestedBy, updatedAt })
@@ -480,7 +510,7 @@ export function parseListSubscription(sub: string): ListSubscription | undefined
   const [rawScope = "", rawKind = ""] = parts
   if (!isListKind(rawKind)) return undefined
   if (rawScope === "platform") return staffOnlyKinds.has(rawKind) ? { sub, scope: "platform", kind: rawKind } : undefined
-  if (rawKind === "waiting") {
+  if (rawKind === "waiting" || rawKind === "mine") {
     const person = ids.parse("PersonId", rawScope)
     if (person !== undefined) return { sub, scope: person, kind: rawKind }
   }
@@ -503,6 +533,7 @@ export effect function authorizeListRead(evidence: Evidence, kind: ListKind, org
     }
     return true
   }
+  if (kind === "mine") return person !== undefined && personOfEvidence(evidence) === person
   if (kind === "waiting" && org === undefined && person !== undefined) {
     const caller = personOfEvidence(evidence)
     if (caller !== undefined && caller === person) return true
@@ -530,7 +561,7 @@ export effect function handleGetList(
   const rawCell = url.searchParams.get("cell") ?? undefined
   const org = rawOrg !== null && rawOrg !== "" ? ids.parse("OrgId", rawOrg) : undefined
   const project = rawProject !== null && rawProject !== "" ? ids.parse("ProjectId", rawProject) : undefined
-  const person = rawPerson !== null && rawPerson !== "" ? ids.parse("PersonId", rawPerson) : undefined
+  const person = rawKind === "mine" ? personOfEvidence(evidence) : rawPerson !== null && rawPerson !== "" ? ids.parse("PersonId", rawPerson) : undefined
   if (rawOrg !== null && rawOrg !== "" && org === undefined) {
     return HttpServerResponse.jsonUnsafe({ error: "invalid org query parameter" }, { status: 400 })
   }
@@ -542,7 +573,7 @@ export effect function handleGetList(
   }
   const allowsPlatform = staffOnlyKinds.has(rawKind)
   const allowsPersonWaiting = rawKind === "waiting" && person !== undefined
-  if (!allowsPlatform && !allowsPersonWaiting && org === undefined) {
+  if (!allowsPlatform && !allowsPersonWaiting && rawKind !== "mine" && org === undefined) {
     return HttpServerResponse.jsonUnsafe({ error: "org query parameter is required" }, { status: 400 })
   }
   const allowed = try authorizeListRead(evidence, rawKind, org, person)

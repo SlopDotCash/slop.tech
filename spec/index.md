@@ -1,11 +1,14 @@
-# VibeCloud
+# slop.tech
 
-What VibeCloud must do, area by area. Why each area exists is in the
-[PRD](./product/prd.md), which links back to every story here.
+What slop.tech must do, area by area. A person who cannot program designs an
+app by talking, sees the design and its stories change together, and turns
+the design into a published app. Why each area exists is in the
+[PRD](./product/prd.md), which names the area that holds each requirement.
 
 A project, from prompt to product:
 
 - [Projects](./projects/): a project and its repository
+- [Design](./design/): one design document per project: screens, stories, comments and versions
 - [Chat](./chat/): one chat per project, its threads, and what is running
 - [Swarm](./swarm/): a goal split into parallel work
 - [PRD](./prd/): requirements linked to stories, both ways
@@ -13,6 +16,7 @@ A project, from prompt to product:
 
 What runs it:
 
+- [Models](./models/): every model call, through one gateway and recorded
 - [Containers](./containers/): the box work happens in
 - [Cache](./cache/): everything generated, stored once
 - [Checks](./checks/): every change simulated, proved and tested
