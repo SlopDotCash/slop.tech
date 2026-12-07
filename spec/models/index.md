@@ -70,8 +70,10 @@ holds, wherever it is kept. A card number is found among other digits too,
 whatever comes before or after it. An output is kept as the reply put back
 together from the pieces it streamed in, so a card number split across
 pieces is masked too. The whole input and the whole output, masked and never
-cut, are stored beside the record by the part that asked the gateway, as the
-call ends. The record on the project holds each body only up to 256 KiB:
+cut, are handed to the project by the part that asked the gateway, the input
+as the call opens and the output as it ends; the project holds them until
+they are stored beside the record, then lets them go. The record on the
+project holds each body only up to 256 KiB:
 past that its longest texts are cut, each saying how much. `clean` says a
 text has nothing left to mask; how a text is masked is the shell's, and it
 is never kept unmasked.
@@ -97,27 +99,38 @@ pure def originOf(by: Party): Origin =
 
 ### Opening a call starts its record, and opening it again is a retry of the same record
 
-A new id starts a record. The same id opened again with the same size,
-whose and trace after it failed, was stopped or was lost is a retry: the
-same record, one more attempt, its outcome and usage cleared for the attempt
-that follows. A call that is still open, or was answered, is not opened
-again, so two attempts never run at once.
+The proxy opens a build helper's call (`open`), the chat its turns and the
+builds their plans (`openAsked`). A new id starts a record. The same id
+opened again by the same part, with the same size, whose and trace, after it
+failed, was stopped or was lost is a retry: the same record, one more
+attempt, its outcome and usage cleared for the attempt that follows. A call
+that is still open, or was answered, is not opened again, so two attempts
+never run at once.
 
 ```quint
 pure def sameCall(c: Call, asked: Size, whose: str, trace: str): bool =
   c.size == asked and c.whose == whose and c.trace == trace
-pure def canOpen(c: Call, asked: Size, whose: str, trace: str, request: str, at: int, by: Party): bool = and {
-  by == Chat or by == Builds or by == Box,
+pure def opens(c: Call, asked: Size, whose: str, trace: str, request: str, at: int, origin: Origin): bool = and {
   whose != "", trace != "", at >= 0, keepable(request),
-  c.phase == Unopened or (isRetryable(c.phase) and sameCall(c, asked, whose, trace) and at >= c.began),
+  c.phase == Unopened or (isRetryable(c.phase) and c.origin == origin and sameCall(c, asked, whose, trace) and at >= c.began),
 }
-pure def open(c: Call, asked: Size, whose: str, trace: str, request: str, at: int, by: Party): Call =
+pure def openedAs(asked: Size, whose: str, trace: str, request: str, at: int, origin: Origin, c: Call): Call =
   if (c.phase == Unopened)
-    { ...initial, phase: Open, origin: originOf(by), size: asked, whose: whose, trace: trace,
+    { ...initial, phase: Open, origin: origin, size: asked, whose: whose, trace: trace,
       request: request, opened: at, began: at, attempts: 1 }
   else
     { ...c, phase: Open, request: request, response: "", input: 0, output: 0, cached: 0,
       began: at, ended: 0, attempts: c.attempts + 1, kept: false }
+pure def canOpen(c: Call, asked: Size, whose: str, trace: str, request: str, at: int, by: Party): bool =
+  by == Box and opens(c, asked, whose, trace, request, at, Run)
+pure def open(c: Call, asked: Size, whose: str, trace: str, request: str, at: int, by: Party): Call =
+  openedAs(asked, whose, trace, request, at, Run, c)
+pure def canOpenAsked(c: Call, asked: Size, whose: str, trace: str, request: str, at: int, by: Party): bool = and {
+  by == Chat or by == Builds,
+  opens(c, asked, whose, trace, request, at, originOf(by)),
+}
+pure def openAsked(c: Call, asked: Size, whose: str, trace: str, request: str, at: int, by: Party): Call =
+  openedAs(asked, whose, trace, request, at, originOf(by), c)
 ```
 
 ### A call is settled answered, failed or stopped, with the usage the gateway reported
@@ -170,15 +183,19 @@ pure val fair_lose = "weak"
 
 ### A record is stored after its call ended, so the reply never waits for it
 
-The reply goes to the caller as it arrives; storing the record is a step
-of its own once the call has ended, so the caller never waits on the store.
+The reply goes to the caller as it arrives; storing the record, with the
+whole input and output beside it, is a step of its own once the call has
+ended, so the caller never waits on the store. The record counts as stored
+only once all three are, and only for the attempt they were stored from: a
+store of an earlier attempt that lands after a retry stores nothing of it.
 A record whose project forgot its calls while it was being stored changes
 nothing on the call when it lands, and is deleted again.
 
 ```quint
-pure def canKeep(c: Call, by: Party): bool =
-  by == Gateway and ((isEnded(c.phase) and not(c.kept)) or c.phase == Forgotten)
-pure def keep(c: Call, by: Party): Call = if (c.phase == Forgotten) c else { ...c, kept: true }
+pure val attemptValues = Set(1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
+pure def canKeep(c: Call, attempt: int, by: Party): bool =
+  by == Gateway and ((isEnded(c.phase) and not(c.kept) and attempt == c.attempts) or c.phase == Forgotten)
+pure def keep(c: Call, attempt: int, by: Party): Call = if (c.phase == Forgotten) c else { ...c, kept: true }
 pure def alwaysKeptOnlyOnceEnded(c: Call): bool = c.kept implies isEnded(c.phase)
 ```
 
@@ -230,7 +247,7 @@ An answered call stays answered.
 pure def stepEndedCallsKeepTheirRecord(before: Call, via: str, after: Call): bool = and {
   before.phase == Answered implies (after.phase == Answered or after.phase == Forgotten),
   (before.phase == Failed or before.phase == Stopped or before.phase == Lost) implies
-    (after.phase == before.phase or after.phase == Forgotten or (via == "open" and after.attempts == before.attempts + 1)),
+    (after.phase == before.phase or after.phase == Forgotten or ((via == "open" or via == "openAsked") and after.attempts == before.attempts + 1)),
 }
 ```
 
@@ -255,7 +272,7 @@ pure val eval_witness_sometimesRetriedThenAnswered = (
   ("finish", Failed, "", 0, 0, 0, 1000, Box),
   ("open", Small, "run_1", "trace_1", "hi", 1000, Box),
   ("finish", Answered, "hello", 120, 40, 100, 1000, Box),
-  ("keep", Gateway),
+  ("keep", 2, Gateway),
 )
 ```
 
@@ -282,10 +299,10 @@ pure def sometimesLost(c: Call): bool = c.phase == Lost
 ```quint
 pure def sometimesStoredOnALaterTry(c: Call): bool = c.kept and c.triedAt > c.ended
 pure val eval_witness_sometimesStoredOnALaterTry = (
-  ("open", Large, "person_1", "trace_1", "hi", 0, Chat),
+  ("openAsked", Large, "person_1", "trace_1", "hi", 0, Chat),
   ("finishAsked", Answered, "hello", 120, 40, 0, 1000, Chat),
   ("remind", 700000, Gateway),
-  ("keep", Gateway),
+  ("keep", 1, Gateway),
 )
 ```
 

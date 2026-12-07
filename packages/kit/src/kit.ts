@@ -191,7 +191,7 @@ export type ToolError =
   | { readonly kind: "NoLease" }
   | { readonly kind: "NeedsBrowser"; readonly url: string }
 
-export interface Host<S, Ev extends { readonly type: string }, By, Proof, Detail, R = Permits | ProviderInputs | Projector> {
+export interface Host<S, Ev extends { readonly type: string }, By, Proof, Detail, R = Permits | ProviderInputs | Projector | CellStore> {
   readonly module: string
   readonly cell: CellKind
   readonly lens: Lens<S, Proof, Detail>
@@ -240,7 +240,7 @@ export interface AreaModule<Name extends string> {
   readonly providers: (secrets: Readonly<Record<string, string>>, endpoints: Endpoints) => Layer.Any
 }
 export interface AreaDraft<Name extends string, R> extends Omit<AreaModule<Name>, "hosts" | "providers"> {
-  readonly hosts: ReadonlyArray<Host<any, any, any, any, any, NoInfer<R> | Permits | Projector>>
+  readonly hosts: ReadonlyArray<Host<any, any, any, any, any, NoInfer<R> | Permits | Projector | CellStore>>
   readonly providers: (secrets: Readonly<Record<string, string>>, endpoints: Endpoints) => Layer.Layer<R, unknown, Permits>
 }
 /** @throws {never} */

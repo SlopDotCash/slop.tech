@@ -76,7 +76,12 @@ interface JobPermits {
 
 const noPermits: JobPermits = { granted: {}, asked: {}, asks: 0 }
 
-const unprojected: ProjectorShape = { project: () => Effect.fail({ retryable: false }) }
+const unprojected: ProjectorShape = {
+  project: () => effect {
+    try Effect.logWarning("a job projected a row where no Projector is provided")
+    throw { retryable: true }
+  },
+}
 
 function typeOf(event: unknown) {
   return typeof event === "object" && event !== null && "type" in event && typeof event.type === "string" ? event.type : undefined
@@ -909,6 +914,7 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
     const performed = job.perform(target.key, fromJson(row.body), row.id as IdemKey, ref)
       |> Effect.provideService(%, Permits, permitted.permits)
       |> Effect.provideService(%, Projector, projector)
+      |> Effect.provideService(%, CellStore, store)
       |> Effect.provideService(%, ProviderInputs, definedByArea(job) ? inputs : { secrets: {}, endpoints: inputs.endpoints })
     const outcome = try Effect.promise((signal) => Effect.runPromiseExit(performed, { signal }))
     if (Exit.isSuccess(outcome)) return try command({ kind: "jobDone", job: row.id, events: outcome.value })

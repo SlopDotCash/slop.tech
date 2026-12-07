@@ -154,9 +154,15 @@ function count(value: unknown): number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : 0
 }
 
+const forwarded: ReadonlyArray<string> = [
+  "messages", "tools", "tool_choice", "parallel_tool_calls", "temperature", "top_p", "max_tokens", "max_completion_tokens",
+  "stop", "seed", "response_format", "presence_penalty", "frequency_penalty", "logit_bias", "logprobs", "top_logprobs",
+  "n", "user", "reasoning_effort",
+]
+
 export function gatewayBody(size: Size, body: Readonly<Record<string, unknown>>): Record<string, unknown> {
-  const { allow_untrusted: _untrusted, stream_options: options, ...rest } = body
-  return { ...rest, model: modelOf(size), stream: true, stream_options: { ...record(options), include_usage: true } }
+  const asked = Object.fromEntries(forwarded.flatMap((field) => Object.hasOwn(body, field) ? [[field, body[field]]] : []))
+  return { ...asked, model: modelOf(size), stream: true, stream_options: { include_usage: true }, allow_untrusted: false }
 }
 
 export function gatewayRequest(base: string, key: string, attempt: string, body: Readonly<Record<string, unknown>>) {
@@ -282,7 +288,6 @@ export effect function ask(base: string, key: string, attempt: string, size: Siz
   provide FetchHttpClient.layer {
     const response = HttpClient.execute(gatewayRequest(base, key, attempt, gatewayBody(size, body))) catch effect () => { throw { retryable: true } }
     const text = response.text catch effect () => { throw { retryable: true } }
-    if (response.status === 429 || response.status >= 500) throw { retryable: true }
     return { status: response.status, tally: tallyEnd(tallyFeed(tallyStart, text)) }
   }
 }

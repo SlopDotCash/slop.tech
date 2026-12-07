@@ -2850,9 +2850,149 @@
         "678a048cc563"
       ]
     },
+    "spec/models/sizes.md": {
+      "@document": [
+        "60e3a2482bfb"
+      ],
+      "## Story: Ask for a size, not a model": [
+        "bbd07e956169"
+      ],
+      "Story: Ask for a size, not a model / A call asks for one of four sizes": [
+        "e3b0c44298fc",
+        "a3881bbb9d84"
+      ],
+      "Story: Ask for a size, not a model / Each size is one model of the gateway": [
+        "f06b4232181a",
+        "3553da24d1b7",
+        "c3e11f8f1215"
+      ],
+      "Story: Ask for a size, not a model / No two sizes are the same model": [
+        "e3b0c44298fc",
+        "fa752f459a82",
+        "f7fab932b193"
+      ],
+      "Story: Ask for a size, not a model / Every size is listed": [
+        "e3b0c44298fc",
+        "931d6c24a413",
+        "c3e11f8f1215"
+      ]
+    },
     "spec/models/index.md": {
       "@document": [
-        "a58ed4695e03"
+        "fc3c41d14fb5"
+      ],
+      "## Story: Record every model call": [
+        "8919807ebabf"
+      ],
+      "Story: Record every model call / A call is one record on its project, opened by the part that makes it": [
+        "0fd971f2a891",
+        "8b681da5b5f8",
+        "c3e11f8f1215"
+      ],
+      "Story: Record every model call / Only what masking leaves alone is kept": [
+        "7e71e2a0bc67",
+        "94938e092835",
+        "5d83d1937427"
+      ],
+      "Story: Record every model call / Each origin's calls are opened by the part that makes them": [
+        "caef12082bbf",
+        "d0bf733c442a",
+        "5d83d1937427"
+      ],
+      "Story: Record every model call / Opening a call starts its record, and opening it again is a retry of the same record": [
+        "3234cd165b62",
+        "ecae0579d80b",
+        "01ac3f0becc6"
+      ],
+      "Story: Record every model call / A call is settled answered, failed or stopped, with the usage the gateway reported": [
+        "8a7b35f5a0da",
+        "e2d613428c06",
+        "01ac3f0becc6"
+      ],
+      "Story: Record every model call / A call nobody settles in ten minutes is lost": [
+        "e3b0c44298fc",
+        "7eba052f39cc",
+        "5d83d1937427"
+      ],
+      "Story: Record every model call / Every opened call ends answered, failed, stopped or lost": [
+        "e3b0c44298fc",
+        "4d99cfde2fed",
+        "5d83d1937427"
+      ],
+      "Story: Record every model call / A record is stored after its call ended, so the reply never waits for it": [
+        "c1ee8dcf7dc7",
+        "49d51ed3212f",
+        "5d83d1937427"
+      ],
+      "Story: Record every model call / A record that could not be stored is tried again until it is": [
+        "16d24bf2ac85",
+        "550e1ae59ca0",
+        "5d83d1937427"
+      ],
+      "Story: Record every model call / A deleted project's calls are forgotten": [
+        "9afb8d3e7e6c",
+        "fd357edbe699",
+        "5d83d1937427"
+      ],
+      "Story: Record every model call / One record per call: what a call is never changes once it is opened": [
+        "0cd790fd1362",
+        "7830e82f54d5",
+        "5d83d1937427"
+      ],
+      "Story: Record every model call / A failed, stopped or lost call keeps its record until it is retried or forgotten": [
+        "62f1239678b7",
+        "afa566948931",
+        "5d83d1937427"
+      ],
+      "Story: Record every model call / Usage is never negative and times run forward": [
+        "bf41a5003cfc",
+        "73b3c6ba07cf",
+        "5d83d1937427"
+      ],
+      "Story: Record every model call / Sometimes a retried call is answered and stored as one record": [
+        "e3b0c44298fc",
+        "50d9f5b6f773",
+        "5d83d1937427"
+      ],
+      "Story: Record every model call / Sometimes a failed call is stored": [
+        "e3b0c44298fc",
+        "c012311abd8c",
+        "5d83d1937427"
+      ],
+      "Story: Record every model call / Sometimes a stopped call is stored": [
+        "e3b0c44298fc",
+        "ecaf74abc3a2",
+        "5d83d1937427"
+      ],
+      "Story: Record every model call / Sometimes a call is lost": [
+        "e3b0c44298fc",
+        "508269e42b45",
+        "5d83d1937427"
+      ],
+      "Story: Record every model call / Sometimes a record is stored only on a later try": [
+        "e3b0c44298fc",
+        "99458735472d",
+        "5d83d1937427"
+      ],
+      "Story: Record every model call / Sometimes a project's calls are forgotten": [
+        "e3b0c44298fc",
+        "4cd66cf917e8",
+        "5d83d1937427"
+      ],
+      "## Story: Read a call's record": [
+        "9af469fbb3a4"
+      ],
+      "Story: Read a call's record / Only staff read a record, and each reading is recorded": [
+        "230a4b77e6ad",
+        "32c2174cfdd4"
+      ],
+      "## Story: Tools for models": [
+        "709262dcbccb"
+      ],
+      "Story: Tools for models / Models declares its tools": [
+        "89e6679c48da",
+        "6baebaed44de",
+        "b78454a836bb"
       ]
     },
     "spec/prd/index.md": {

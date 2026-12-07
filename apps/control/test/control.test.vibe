@@ -353,12 +353,13 @@ effect function cli(argv: ReadonlyArray<string>) {
   return { code, json: Effect.try(() => JSON.parse(text) as { readonly data?: Record<string, any> }) catch () => ({ data: undefined }) }
 }
 
-it.live(`Record every model call: a build helper's call goes through the proxy by size, streams back its tool call, and leaves one masked record with its usage, trace and size and its whole masked bodies beside it, an error inside a 200 stream and a failure and its retry are one Failed then Answered record, and only staff read a record or the list of calls, each reading audited with its reason (spec/models/index.md, "Story: Record every model call"; spec/models/index.md, "Story: Read a call's record"; spec/models/index.md, "Only what masking leaves alone is kept"; spec/models/sizes.md, "Story: Ask for a size, not a model")`, () => effect {
+it.live(`Record every model call: a build helper's call goes through the proxy by size, streams back its tool call, and leaves one masked record with its usage, trace and size and its whole masked bodies beside it, a call that names no trace carries its box's lease, a reply never waits on a store that is down and the record with its whole bodies is stored once it is back, an error inside a 200 stream and a failure and its retry are one Failed then Answered record, and only staff read a record or the list of calls, each reading audited with its reason (spec/models/index.md, "Story: Record every model call"; spec/models/index.md, "Story: Read a call's record"; spec/models/index.md, "Only what masking leaves alone is kept"; spec/models/index.md, "A record is stored after its call ended, so the reply never waits for it"; spec/models/index.md, "A record that could not be stored is tried again until it is"; spec/models/sizes.md, "Story: Ask for a size, not a model")`, () => effect {
   provide startTwins(["clock", "llm", "r2"]) {
     const { endpoints } = try Twins
     const secrets = { GATEWAY_BUILD_KEY: "inf_twin_build", GATEWAY_CHAT_KEY: "inf_twin_chat", CALLS_BUCKET: "vc-calls", R2_API_TOKEN: "" }
     try promise(() => sendHttp("POST", `${endpoints.r2}/__twin/buckets`, { body: { name: "vc-calls" } }))
     const script = (reply: unknown) => promise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, { body: { reset: true, replies: [reply] } }))
+    const faults = `${new URL(endpoints.r2).origin}/__control/fault`
     const lists = d1ListsStore(memoryD1().db)
     const staffLog: Array<StaffAccessRecord> = []
     const cells = try inCells([models], { policy: policiesFor("20"), secrets, projector: projectedNow(lists) })
@@ -378,11 +379,13 @@ it.live(`Record every model call: a build helper's call goes through the proxy b
     const failing = ids.make("Call")
     const split = ids.make("Call")
     const whole = ids.make("Call")
+    const leased = ids.make("Call")
+    const late = ids.make("Call")
     const completion = (call: string, model: string, content: string, stream = true, trace = "trace_send_1") => ({
       as: box,
       events: 100,
       headers: { "x-slop-call": call, "x-slop-trace": trace },
-      body: { model, stream, seed: 4242424242424242, messages: [{ role: "user", content }], tools: [{ type: "function", function: { name: "lookup", parameters: { type: "object", properties: {} } } }], allow_untrusted: true },
+      body: { model, stream, seed: 4242424242424242, messages: [{ role: "user", content }], tools: [{ type: "function", function: { name: "lookup", parameters: { type: "object", properties: {} } } }], allow_untrusted: true, provider: { allow_fallbacks: true } },
     })
     const cards = ["Card 4242 4242 4242 4242 12/28", "card 4242 4242 4242 4242 123", "4242424242424242 1", "order 1 4242 4242 4242 4242", "card4242424242424242", "key sk-live-abcdefghijklmnop"].join(", ")
     const long = ids.make("Call")
@@ -393,7 +396,8 @@ it.live(`Record every model call: a build helper's call goes through the proxy b
     try script({ kind: "tool_use", name: "lookup", input: { order: 7 }, usage: { input_tokens: 120, output_tokens: 40, cached_tokens: 100 } })
     const streamed = try ask(handler, gateway, completion(toolCall, "Small", cards))
     const repeated = try ask(handler, gateway, completion(toolCall, "Small", "again"))
-    const untraced = try ask(handler, gateway, { ...completion(ids.make("Call"), "Small", "hi"), headers: { "x-slop-call": ids.make("Call") } })
+    try script({ kind: "text", text: "traced by the lease" })
+    const untraced = try ask(handler, gateway, { ...completion(leased, "Small", "hi"), headers: { "x-slop-call": leased } })
     const named = try ask(handler, gateway, completion(ids.make("Call"), "claude-haiku-5.5", "hi"))
     const unsigned = try ask(handler, gateway, { ...completion(ids.make("Call"), "Small", "hi"), as: `session:${owner}` })
     const shown = try show(toolCall)
@@ -420,6 +424,14 @@ it.live(`Record every model call: a build helper's call goes through the proxy b
     try script({ kind: "text", text: "planned" })
     const retried = try ask(handler, gateway, completion(failing, "Large", "plan it"))
     const answered = try show(failing)
+
+    try promise(() => sendHttp("POST", faults, { body: { path: "/r2/vc-calls/**", status: 500, times: 1000 } }))
+    try script({ kind: "text", text: "stored once the store is back" })
+    const lateReply = try ask(handler, gateway, completion(late, "Small", "keep it for later", false, "trace_send_4"))
+    const lateBefore = try show(late)
+    try promise(() => sendHttp("DELETE", faults))
+    try cells.advance(61_000)
+    const lateAfter = try show(late)
     const unreasonedList = try ask(handler, "/api/v1/lists/calls", { as: staff })
     const listed = try cli(["calls", "list", "--reason", "explain a result", "--url", loopback.url, "--token", staff, "--json"])
     const traced = try cli(["calls", "list", "--trace", "trace_send_2", "--reason", "explain a result", "--url", loopback.url, "--token", staff, "--json"])
@@ -435,16 +447,16 @@ it.live(`Record every model call: a build helper's call goes through the proxy b
     try Effect.try(() => {
       assert.deepStrictEqual([streamed.status, String(streamed.body).includes("\"tool_calls\""), String(streamed.body).includes("\"lookup\"")], [200, true, true])
       assert.deepStrictEqual(
-        [repeated.status, kindOfError(repeated), mismatched.status, kindOfError(mismatched), untraced.status, kindOfError(untraced), named.status, unsigned.status, boxReads.status, unreasoned.status],
-        [409, "call_answered", 409, "call_mismatch", 400, "trace_required", 400, 401, 403, 400],
+        [repeated.status, kindOfError(repeated), mismatched.status, kindOfError(mismatched), untraced.status, named.status, unsigned.status, boxReads.status, unreasoned.status],
+        [409, "call_answered", 409, "call_mismatch", 200, 400, 401, 403, 400],
       )
       assert.deepStrictEqual(
         [shown.code, record?.size, record?.model, record?.phase, record?.trace, record?.usage, record?.attempts, shown.json.data?.state?.kept],
         [0, "Small", "claude-haiku-5.5", "Answered", "trace_send_1", { input: 120, output: 40, cached: 100 }, 1, true],
       )
       assert.deepStrictEqual(
-        [request.includes("[card]"), request.includes("[secret]"), request.includes("4242"), request.includes("sk-live"), request.includes("allow_untrusted"), request.includes("\"model\":\"claude-haiku-5.5\"")],
-        [true, true, false, false, false, true],
+        [request.includes("[card]"), request.includes("[secret]"), request.includes("4242"), request.includes("sk-live"), JSON.parse(request).allow_untrusted, "provider" in JSON.parse(request), request.includes("\"model\":\"claude-haiku-5.5\"")],
+        [true, true, false, false, false, false, true],
       )
       assert.deepStrictEqual(JSON.parse(request), JSON.parse(wholeRequest))
       assert.deepStrictEqual(
@@ -466,11 +478,20 @@ it.live(`Record every model call: a build helper's call goes through the proxy b
         [plain.status, (plain.body as { readonly object?: string }).object, (plain.body as { readonly choices?: ReadonlyArray<{ readonly message: { readonly content: string } }> }).choices?.[0]?.message.content],
         [200, "chat.completion", "planned in one piece"],
       )
-      assert.deepStrictEqual(staffLog.map((entry) => [entry.org, entry.area, entry.summary.endsWith(": explain a result")]), Array.from({ length: 8 }, () => [org, "models", true]))
+      assert.deepStrictEqual(
+        [lateReply.status, (lateReply.body as { readonly choices?: ReadonlyArray<{ readonly message: { readonly content: string } }> }).choices?.[0]?.message.content, lateBefore.json.data?.state?.kept, lateBefore.json.data?.record, lateBefore.json.data?.whole?.request],
+        [200, "stored once the store is back", false, undefined, undefined],
+      )
+      assert.deepStrictEqual(
+        [lateAfter.json.data?.state?.kept, lateAfter.json.data?.record?.phase, String(lateAfter.json.data?.whole?.request ?? "").includes("keep it for later"), String(lateAfter.json.data?.whole?.response ?? "").includes("stored once the store is back")],
+        [true, "Answered", true, true],
+      )
+      assert.deepStrictEqual(staffLog.map((entry) => [entry.org, entry.area, entry.summary.endsWith(": explain a result")]), Array.from({ length: 10 }, () => [org, "models", true]))
       assert.deepStrictEqual(unreasonedList.status, 400)
       assert.deepStrictEqual([broke.status, failed.json.data?.record?.phase, failed.json.data?.record?.attempts], [500, "Failed", 1])
       assert.deepStrictEqual([retried.status, answered.json.data?.record?.phase, answered.json.data?.record?.attempts, answered.json.data?.record?.model], [200, "Answered", 2, "claude-opus-5.5"])
-      assert.deepStrictEqual((listed.json.data?.calls ?? []).map((row: { readonly call: string }) => row.call).sort(), [toolCall, failing, split, whole, long, refused].sort())
+      assert.deepStrictEqual((listed.json.data?.calls ?? []).map((row: { readonly call: string }) => row.call).sort(), [toolCall, leased, failing, split, whole, long, refused, late].sort())
+      assert.match(String((listed.json.data?.calls ?? []).find((row: { readonly call: string }) => row.call === leased)?.trace), /^lse_/)
       assert.deepStrictEqual((traced.json.data?.calls ?? []).map((row: { readonly call: string; readonly phase: string }) => [row.call, row.phase]).sort(), [[split, "Answered"], [whole, "Answered"]].sort())
       assert.deepStrictEqual([probed.code, probed.json.data?.missing, probed.json.data?.streamed, probed.json.data?.toolUse], [0, [], true, true])
     })

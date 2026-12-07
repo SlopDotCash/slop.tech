@@ -2,7 +2,7 @@
 import type { Acting, CellRef, Endpoints, Evidence, IdemKey, InstanceKey, OrgId, ProjectId } from "@vc/kit"
 import { Clock, ProviderInputs, ids } from "@vc/kit"
 import type { Call, CallPlace, Size, Tally } from "@vc/models"
-import { CallRecords, attemptOf, gatewayBase, gatewayBody, gatewayRequest, keepWhole, kept, makeCallRecords, mayReadRecord, modelsMachine, parts, replyOf, sizeNamed, tallyEnd, tallyFeed, tallyStart } from "@vc/models"
+import { CallRecords, attemptOf, gatewayBase, gatewayBody, gatewayRequest, makeCallRecords, mayReadRecord, modelsMachine, parts, replyOf, sizeNamed, tallyEnd, tallyFeed, tallyStart } from "@vc/models"
 import { Cells } from "./cells.vibe"
 import { Credentials, acting, platformActing } from "./edge.auth.vibe"
 import { ListsService } from "./lists.vibe"
@@ -18,8 +18,6 @@ interface Proxied {
   readonly call: string
   readonly trace: string
   readonly whose: string
-  readonly place: CallPlace
-  readonly records: ReturnType<typeof makeCallRecords>
 }
 
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) => HttpServerResponse.jsonUnsafe(body, { status, headers })
@@ -33,15 +31,13 @@ function bodyOf(raw: unknown): Readonly<Record<string, unknown>> | undefined {
   return typeof raw === "object" && raw !== null && !Array.isArray(raw) ? raw as Readonly<Record<string, unknown>> : undefined
 }
 
-function proxiedFor(evidence: RunEvidence, call: string, trace: string, records: ReturnType<typeof makeCallRecords>): Proxied {
+function proxiedFor(evidence: RunEvidence, call: string, trace: string): Proxied {
   const cell: CellRef = { kind: "project", org: evidence.org, project: evidence.project }
   return {
     evidence,
     cell,
     call,
     trace,
-    records,
-    place: { org: evidence.org, project: evidence.project, call },
     whose: `run:${evidence.org}/${evidence.project}/${evidence.container}`,
     proxy: platformActing(cell, "models", call as InstanceKey, evidence.org),
   }
@@ -53,15 +49,8 @@ effect function command(proxied: Proxied, tool: string, input: Record<string, un
   return reply.kind === "done" ? reply.value as Call : undefined
 }
 
-effect function settle(proxied: Proxied, sent: Readonly<Record<string, unknown>>, ending: Ending, tally: Tally) {
-  const at = try (try Clock).now
-  const reply = replyOf(tally)
-  provide proxied.records {
-    try keepWhole(proxied.place, sent, reply)
-    const settled = try command(proxied, "models_settle", { ending, response: kept(reply), ...tally.usage }, at)
-    if (settled !== undefined || (try current(proxied)).phase !== "Forgotten") return
-    (try CallRecords).remove(proxied.place) catch () => undefined
-  }
+effect function settle(proxied: Proxied, ending: Ending, tally: Tally) {
+  try command(proxied, "models_settle", { ending, response: replyOf(tally), ...tally.usage }, try (try Clock).now)
 }
 
 effect function current(proxied: Proxied) {
@@ -108,33 +97,32 @@ export effect function proxyCompletion(request: Request) {
   const size = sizeNamed(body.model)
   if (size === undefined) return gatewayError(400, "size_required", "Name a size as the model: Tiny, Small, Medium or Large.")
   const asked = request.headers["x-slop-call"]
-  const named = request.headers["x-slop-trace"]
-  if (asked !== undefined && named === undefined) return gatewayError(400, "trace_required", "A request that names its x-slop-call names its x-slop-trace too.")
+  const named = request.headers["x-slop-trace"] ?? evidence.lease
   const call = asked === undefined ? ids.make("Call") : ids.parse("Call", asked)
-  const trace = named === undefined ? ids.make("Trace") : tracePattern.test(named) ? named : undefined
+  const trace = tracePattern.test(named) ? named : undefined
   if (call === undefined || trace === undefined) return gatewayError(400, "invalid_request", "x-slop-call is a call id and x-slop-trace a trace id.")
   const inputs = try Effect.serviceOption(ProviderInputs)
   const key = Option.isNone(inputs) ? "" : inputs.value.secrets.GATEWAY_BUILD_KEY ?? ""
   if (Option.isNone(inputs) || key === "") return gatewayError(503, "gateway_unconfigured", "The gateway is not configured.")
-  const proxied = proxiedFor(evidence, call, trace, makeCallRecords(inputs.value.secrets, inputs.value.endpoints))
+  const proxied = proxiedFor(evidence, call, trace)
   const sent = gatewayBody(size, body)
-  const opened = try command(proxied, "models_open", { size, whose: proxied.whose, trace, request: kept(sent) }, try (try Clock).now)
+  const opened = try command(proxied, "models_open", { size, whose: proxied.whose, trace, request: sent }, try (try Clock).now)
   if (opened === undefined) return try refusal(proxied, size)
   const headers = { "x-slop-call": call, "x-slop-trace": trace }
   const upstream = try fetched(gatewayRequest(gatewayBase(inputs.value.endpoints), key, attemptOf(call, opened.attempts), sent))
   if (upstream === undefined) {
-    try settle(proxied, sent, "Failed", tallyStart)
+    try settle(proxied, "Failed", tallyStart)
     return gatewayError(502, "gateway_unreachable", "The gateway could not be reached.")
   }
   if (upstream.status >= 300) {
     const text = upstream.text catch () => ""
-    try settle(proxied, sent, "Failed", tallyEnd(tallyFeed(tallyStart, text)))
+    try settle(proxied, "Failed", tallyEnd(tallyFeed(tallyStart, text)))
     return HttpServerResponse.text(text, { status: upstream.status, contentType: upstream.headers["content-type"] ?? "application/json", headers })
   }
   if (body.stream !== true) {
     const text = upstream.text catch () => undefined
     const whole = tallyEnd(tallyFeed(tallyStart, text ?? ""))
-    try settle(proxied, sent, text === undefined || whole.failed ? "Failed" : "Answered", whole)
+    try settle(proxied, text === undefined || whole.failed ? "Failed" : "Answered", whole)
     if (text === undefined) return gatewayError(502, "gateway_unreachable", "The gateway stopped answering.")
     return whole.failed ? json({ error: whole.error }, 502, headers) : json(replyOf(whole), 200, headers)
   }
@@ -145,7 +133,7 @@ export effect function proxyCompletion(request: Request) {
     Stream.tap((bytes) => Ref.update(tally, (seen) => tallyFeed(seen, decoder.decode(bytes, { stream: true })))),
     Stream.onExit((exit) => effect {
       const ended = tallyEnd(try Ref.get(tally))
-      try Effect.provideContext(settle(proxied, sent, endingOf(exit, ended), ended), context)
+      try Effect.provideContext(settle(proxied, endingOf(exit, ended), ended), context)
     }),
   )
   return HttpServerResponse.stream(stream, { contentType: "text/event-stream", headers: { ...headers, "cache-control": "no-cache" } })

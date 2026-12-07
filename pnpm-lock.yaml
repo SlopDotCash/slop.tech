@@ -432,6 +432,9 @@ importers:
       '@effect/vitest':
         specifier: 'catalog:'
         version: 4.1.1(effect@4.1.1)(vitest@5.1.0)
+      '@repo/cli':
+        specifier: workspace:*
+        version: link:../../packages/cli
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11

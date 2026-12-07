@@ -644,12 +644,12 @@ function personOfEvidence(evidence: Evidence): PersonId | undefined {
   return undefined
 }
 
-export effect function authorizeListRead(evidence: Evidence, kind: ListKind, org?: OrgId, person?: PersonId): boolean!!(Cells) {
+export effect function authorizeListRead(evidence: Evidence, kind: ListKind, org?: OrgId, person?: PersonId, why?: string): boolean!!(Cells) {
   if (staffOnlyKinds.has(kind)) {
     const who = try Effect.option(acting(evidence, { kind: "platform" }, "read", `lists:${kind}`))
     if (Option.isNone(who) || who.value.role !== "Staff") return false
     if (org !== undefined) {
-      const audited = try Effect.option(acting(evidence, { kind: "org", org }, "read", `lists:${kind}`))
+      const audited = try Effect.option(acting(evidence, { kind: "org", org }, "read", kind === "calls" ? "models" : `lists:${kind}`, false, why))
       return Option.isSome(audited) && audited.value.role === "Staff"
     }
     return true
@@ -703,7 +703,7 @@ export effect function handleGetList(
   if (rawKind === "calls" && (!mayReadRecord("Staff", reason) || reason.length > 500)) {
     return HttpServerResponse.jsonUnsafe({ error: "name the reason for reading these records (reason, up to 500 characters)" }, { status: 400 })
   }
-  const allowed = try authorizeListRead(evidence, rawKind, org, person)
+  const allowed = try authorizeListRead(evidence, rawKind, org, person, rawKind === "calls" ? reason : undefined)
   if (!allowed) return HttpServerResponse.jsonUnsafe({ error: "forbidden" }, { status: 403 })
   const rawLimit = Number(url.searchParams.get("limit") ?? "50")
   const rawOffset = Number(url.searchParams.get("offset") ?? "0")
@@ -713,7 +713,7 @@ export effect function handleGetList(
   if (rawKind === "calls") {
     const orgs = new Set(items.flatMap((row) => {
       const read = ids.parse("OrgId", row.org_id)
-      return read === undefined ? [] : [read]
+      return read === undefined || read === org ? [] : [read]
     }))
     for (const each of orgs) try Effect.option(acting(evidence, { kind: "org", org: each }, "read", "models", false, reason))
   }

@@ -1,20 +1,22 @@
 // spec/models/index.md, "Story: Record every model call"; spec/models/index.md, "Story: Tools for models"
-import { Projector, bindTools, defineArea, host } from "@vc/kit"
-import type { CellRef, GenMachine, InstanceKey, Instant, Job, OrgId, ProjectId, ToolError } from "@vc/kit"
+import { CellStore, Projector, bindTools, defineArea, host, wholeState } from "@vc/kit"
+import type { CellRef, GenMachine, InstanceKey, Instant, Job, Lens, OrgId, ProjectId, SqlDriver, ToolError } from "@vc/kit"
 import type { Sender } from "../gen/_machine.ts"
 import type { Call, Event, Party } from "../gen/models.effect.vibe"
 import { apply, decodeEvent, decodeState, initial, lostAfter, opaque, retryAfter, toolOpenModels, toolSettleModels } from "../gen/models.effect.vibe"
 import { Schemas as SizeSchemas } from "../gen/models__sizes.effect.vibe"
-import { masked } from "./gateway.vibe"
-import { CallRecords, makeCallRecords, storedOf, type CallPlace } from "./records.vibe"
+import { kept, masked, whole } from "./gateway.vibe"
+import { CallRecords, makeCallRecords, parts, storedOf, type CallPlace, type Part } from "./records.vibe"
 import { asBox, asGateway, isProxy } from "./sender.auth.vibe"
 
 opaque.clean = masked
 
 export const staffOnly = "StaffOnly"
 
+const area = "models"
+
 export const modelsMachine: GenMachine<Call, Event, Sender<Party>, Call> = {
-  module: "models",
+  module: area,
   initial,
   apply: (current, event, by) =>
     Effect.mapError(apply(current, event as never, by as never) as Call!unknown, () => ({ kind: "Rejected" as const })),
@@ -29,21 +31,21 @@ const OpenInput = Schema.Struct({
   size: SizeSchemas.Size,
   whose: Schema.String,
   trace: Schema.String,
-  request: Schema.String,
+  request: Schema.Unknown,
   at: Schema.Int,
 })
 
-schema SettleInput {
-  org: string
-  project: string
-  call: string
-  ending: "Answered" | "Failed" | "Stopped"
-  response: string
-  input: number
-  output: number
-  cached: number
-  at: number
-}
+const SettleInput = Schema.Struct({
+  org: Schema.String,
+  project: Schema.String,
+  call: Schema.String,
+  ending: Schema.Literals(["Answered", "Failed", "Stopped"]),
+  response: Schema.Unknown,
+  input: Schema.Number,
+  output: Schema.Number,
+  cached: Schema.Number,
+  at: Schema.Number,
+})
 
 const proxyOnly: ToolError = { kind: "NotPermitted", needs: "Nothing" }
 
@@ -60,8 +62,8 @@ const modelsTools = bindTools(
       at: onProject,
       run: (acting, input, send) => effect {
         if (!isProxy(acting)) throw proxyOnly
-        const event: Event = { type: "open", asked: input.size, whose: input.whose, trace: input.trace, request: input.request, at: input.at }
-        const stepped = try send(input.call as InstanceKey, event, asBox())
+        const event: Event = { type: "open", asked: input.size, whose: input.whose, trace: input.trace, request: kept(input.request), at: input.at }
+        const stepped = try send(input.call as InstanceKey, event, asBox(), { request: whole(input.request) } satisfies Held)
         return stepped.after
       },
     },
@@ -69,8 +71,8 @@ const modelsTools = bindTools(
       at: onProject,
       run: (acting, input, send) => effect {
         if (!isProxy(acting)) throw proxyOnly
-        const event: Event = { type: "finish", ending: input.ending, response: input.response, input: input.input, output: input.output, cached: input.cached, at: input.at }
-        const stepped = try send(input.call as InstanceKey, event, asBox())
+        const event: Event = { type: "finish", ending: input.ending, response: kept(input.response), input: input.input, output: input.output, cached: input.cached, at: input.at }
+        const stepped = try send(input.call as InstanceKey, event, asBox(), { response: whole(input.response) } satisfies Held)
         return stepped.after
       },
     },
@@ -136,13 +138,75 @@ export function indexRow(place: CallPlace, state: Call): CallIndexRow {
   }
 }
 
-const modelsJobs: ReadonlyArray<Job<Event, Call, CallRecords | Projector>> = [
+export type Held = Readonly<Partial<Record<Part, string>>>
+
+const pieceLength = 262144
+
+const isHighSurrogate = (code: number) => code >= 0xd800 && code <= 0xdbff
+
+const heldPrefix = (key: InstanceKey, attempt?: number, part?: Part) =>
+  [key, attempt, part].filter((piece) => piece !== undefined).map((piece) => `${piece}/`).join("")
+
+function letGo(store: SqlDriver, prefix: string, except?: string) {
+  if (except === undefined) store.run("delete from row where area = ? and kind = 'whole' and substr(id, 1, ?) = ?", area, prefix.length, prefix)
+  else store.run("delete from row where area = ? and kind = 'whole' and substr(id, 1, ?) = ? and substr(id, 1, ?) != ?", area, prefix.length, prefix, except.length, except)
+}
+
+function hold(store: SqlDriver, prefix: string, text: string) {
+  letGo(store, prefix)
+  let start = 0
+  let piece = 0
+  do {
+    const cut = Math.min(text.length, start + pieceLength)
+    const end = cut < text.length && isHighSurrogate(text.charCodeAt(cut - 1)) ? cut - 1 : cut
+    store.run("insert into row (area, kind, id, body) values (?, 'whole', ?, ?)", area, `${prefix}${String(piece).padStart(8, "0")}`, text.slice(start, end))
+    start = end
+    piece += 1
+  } while (start < text.length)
+}
+
+function heldWhole(store: SqlDriver, key: InstanceKey, attempt: number, part: Part): string | undefined {
+  const prefix = heldPrefix(key, attempt, part)
+  const pieces = store.rows<{ readonly body: string }>("select body from row where area = ? and kind = 'whole' and substr(id, 1, ?) = ? order by id", area, prefix.length, prefix)
+  return pieces.length === 0 ? undefined : pieces.map((piece) => piece.body).join("")
+}
+
+function isHeld(store: SqlDriver, prefix: string): boolean {
+  return store.rows("select 1 from row where area = ? and kind = 'whole' and substr(id, 1, ?) = ? limit 1", area, prefix.length, prefix).length > 0
+}
+
+const keptState = wholeState<Call, Call>(decodeState, initial)
+
+const callLens: Lens<Call, Call, Held | undefined> = {
+  load: keptState.load,
+  write: (key, accepted, held) => effect {
+    try keptState.write(key, accepted, undefined)
+    const store = try CellStore
+    if (accepted.kept || accepted.phase === "Unopened" || accepted.phase === "Forgotten") return letGo(store, heldPrefix(key))
+    letGo(store, heldPrefix(key), heldPrefix(key, accepted.attempts))
+    for (const part of parts) {
+      const text = held?.[part]
+      if (text !== undefined) hold(store, heldPrefix(key, accepted.attempts, part), text)
+    }
+    const request = heldPrefix(key, accepted.attempts, "request")
+    if (!isHeld(store, request)) hold(store, request, accepted.request)
+  },
+}
+
+const modelsJobs: ReadonlyArray<Job<Event, Call, CallRecords | Projector | CellStore>> = [
   {
     name: "record",
     when: (accepted, event) => ended(event) && !accepted.kept,
     perform: (key, accepted, _idem, cell) => effect {
-      try (try CallRecords).put(storedOf(try placeOf(cell, key), accepted))
-      return [{ type: "keep" } satisfies Event]
+      const place = try placeOf(cell, key)
+      const store = try CellStore
+      const request = heldWhole(store, key, accepted.attempts, "request")
+      if (request === undefined) return []
+      const bodies: Record<Part, string> = { request, response: heldWhole(store, key, accepted.attempts, "response") ?? accepted.response }
+      const records = try CallRecords
+      try records.put(storedOf(place, accepted))
+      for concurrent (const part of parts) try records.putWhole(place, part, bodies[part])
+      return [{ type: "keep", attempt: accepted.attempts } satisfies Event]
     },
   },
   {
@@ -178,6 +242,7 @@ export const models = defineArea({
   hosts: [
     host(modelsMachine, {
       cell: "project",
+      lens: callLens,
       self: succeed(asGateway()),
       reads: () => staffOnly,
       clock: modelsClock,

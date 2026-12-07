@@ -1,7 +1,8 @@
 export { CallIndexRow, indexRow, models, modelsMachine, staffOnly } from "./models.vibe";
-export { attemptOf, gatewayBase, gatewayBody, gatewayRequest, kept, keptLimit, listed, missingModels, probe, replyOf, sizeNamed, tallyEnd, tallyFeed, tallyStart } from "./gateway.vibe";
+export type { Held } from "./models.vibe";
+export { ask, attemptOf, gatewayBase, gatewayBody, gatewayRequest, kept, keptLimit, listed, missingModels, probe, replyOf, sizeNamed, tallyEnd, tallyFeed, tallyStart, whole } from "./gateway.vibe";
 export type { Asked, Choice, Probe, Tally, ToolCall, Usage } from "./gateway.vibe";
-export { CallRecords, callsBucket, keepWhole, makeCallRecords, parts } from "./records.vibe";
+export { CallRecords, callsBucket, makeCallRecords, parts } from "./records.vibe";
 export type { CallPlace, Failure, Part, StoredCall } from "./records.vibe";
 export { mayReadRecord } from "../gen/models.ts";
 export type { Call, Event, Origin, Party, Phase } from "../gen/models.ts";

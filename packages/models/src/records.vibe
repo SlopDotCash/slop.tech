@@ -3,7 +3,6 @@ import type { Endpoints } from "@vc/kit"
 import type { Call } from "../gen/models.effect.vibe"
 import { Schemas } from "../gen/models.effect.vibe"
 import { Schemas as SizeSchemas, modelOf } from "../gen/models__sizes.effect.vibe"
-import { whole } from "./gateway.vibe"
 
 const storedCall = Schema.Struct({
   org: Schema.String,
@@ -46,20 +45,9 @@ export service CallRecords {
   remove(place: CallPlace): void!Failure
 }
 
-const wholeTries = { times: 4, schedule: Schedule.exponential("200 millis"), while: (failure: Failure) => failure.retryable }
-
-export effect function keepWhole(place: CallPlace, request: unknown, response: unknown): void!never!CallRecords {
-  const records = try CallRecords
-  const bodies = { request: whole(request), response: whole(response) }
-  for concurrent (const part of parts) {
-    const stored = Effect.retry(records.putWhole(place, part, bodies[part]), wholeTries)
-    stored catch effect () => {
-      try Effect.logWarning("a call's whole body could not be stored", { ...place, part })
-    }
-  }
-}
-
 export const callsBucket = "vc-calls"
+
+const storeWithin = "30 seconds"
 
 export function storedOf(place: CallPlace, state: Call): StoredCall {
   return {
@@ -91,7 +79,9 @@ export function makeCallRecords(secrets: Readonly<Record<string, string>>, endpo
     token === "" ? request : HttpClientRequest.setHeader(request, "authorization", `Bearer ${token}`)
   effect function sent(request: HttpClientRequest.HttpClientRequest): HttpClientResponse.HttpClientResponse!Failure {
     provide FetchHttpClient.layer {
-      return HttpClient.execute(signed(request)) catch effect () => { throw { retryable: true } }
+      const answered = Effect.timeoutOption(HttpClient.execute(signed(request)), storeWithin) catch effect () => { throw { retryable: true } }
+      if (Option.isNone(answered)) throw { retryable: true }
+      return answered.value
     }
   }
   const folder = (place: CallPlace) => `${base}/${[place.org, place.project, place.call].map(encodeURIComponent).join("/")}`
