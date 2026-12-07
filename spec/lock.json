@@ -1696,42 +1696,42 @@
       "Story: Change the design and its stories together / The design is its versions, the version it shows, what Redo would bring back, its comments and an id counter": [
         "9bd744fbf263",
         "21f4450825fd",
-        "f02f4a7bf77a"
+        "e71b7552a187"
       ],
       "Story: Change the design and its stories together / The cursor always points at a version, and the id counter starts at 1": [
         "e3b0c44298fc",
         "99de1a4c4921",
-        "48fcb1a19ca9"
+        "2e6838b6b572"
       ],
       "Story: Change the design and its stories together / Every change is exactly one version, and no version is ever lost": [
         "28151ffdbf14",
         "3b9a55c72883",
-        "48fcb1a19ca9"
+        "2e6838b6b572"
       ],
       "Story: Change the design and its stories together / A link has both its ends, and every element is on a screen of its document": [
         "03953efecd16",
         "48912d5c865b",
-        "7fc26e4928d3"
+        "4f7e238b52ca"
       ],
       "Story: Change the design and its stories together / Ids come only from the counter, which never goes back, so an id never changes and is never used again": [
-        "c0f75ca5d4d2",
-        "561b846e2f0f",
+        "a782c42b2d68",
+        "466b2e552308",
         "873707974f0b"
       ],
       "Story: Change the design and its stories together / A change names what it keeps by id and gives what is new a placeholder, which the design turns into the next ids": [
         "d1e71546f9b4",
         "7159088ffa88",
-        "94cddc3259c9"
+        "ef9221e7ee13"
       ],
       "Story: Change the design and its stories together / A turn lands only once, keeps every id it does not name as removed, and invents no id": [
         "9c9bc15b8a35",
         "e43d66774eff",
-        "48fcb1a19ca9"
+        "2e6838b6b572"
       ],
       "Story: Change the design and its stories together / A comment can ride a turn and be marked done when it lands": [
         "16e7835e33a0",
         "0afdfe42a92d",
-        "48fcb1a19ca9"
+        "2e6838b6b572"
       ],
       "## Story: Edit the design by hand": [
         "7275d3a077db"
@@ -1739,12 +1739,12 @@
       "Story: Edit the design by hand / Edit text gives an element's screen its new page, keeping every element and link": [
         "e3b0c44298fc",
         "9fa4564998b3",
-        "48fcb1a19ca9"
+        "2e6838b6b572"
       ],
       "Story: Edit the design by hand / A screen can be renamed to a new name, and moved one place along the strip": [
         "9a3bdb42b438",
         "a66ccb5de8af",
-        "48fcb1a19ca9"
+        "2e6838b6b572"
       ],
       "## Story: Delete an element and its story follows": [
         "2b424f20febc"
@@ -1752,17 +1752,17 @@
       "Story: Delete an element and its story follows / What a delete empties goes in the same version: its links, a step whose every element is gone, and a story with no step left": [
         "e39b105ab4f9",
         "ac7aa509f0c8",
-        "48fcb1a19ca9"
+        "2e6838b6b572"
       ],
       "Story: Delete an element and its story follows / Deleting an element removes it and every element inside it, and its screen gets the page without them": [
         "e3b0c44298fc",
         "f2f8504a893a",
-        "ecde3fc1985d"
+        "1847cbd37cde"
       ],
       "Story: Delete an element and its story follows / Deleting a screen removes it and every element on it": [
         "e3b0c44298fc",
         "c1057179349f",
-        "f2c5ca8a1fc9"
+        "38cc3773e44d"
       ],
       "## Story: Write a story by hand": [
         "578a56bfd6a9"
@@ -1770,12 +1770,12 @@
       "Story: Write a story by hand / Saving a story by hand is one version, and marks it as ahead of the design while a step is new or not in the design yet": [
         "e3b0c44298fc",
         "b8ccb033522f",
-        "48fcb1a19ca9"
+        "2e6838b6b572"
       ],
       "Story: Write a story by hand / A story can be deleted, and moved one place in the list": [
         "e3b0c44298fc",
         "f813af9ea7e6",
-        "ddf7760a5625"
+        "6ed0f6fa545d"
       ],
       "## Story: Comment on an element": [
         "9810accabe5d"
@@ -1783,17 +1783,17 @@
       "Story: Comment on an element / A comment is made on an element the document shows, with words": [
         "e3b0c44298fc",
         "5d88e808ae5e",
-        "48fcb1a19ca9"
+        "2e6838b6b572"
       ],
       "Story: Comment on an element / An open comment can be reworded or dismissed": [
         "e3b0c44298fc",
         "1c91b545b9d7",
-        "48fcb1a19ca9"
+        "2e6838b6b572"
       ],
       "Story: Comment on an element / A comment leaves the queue only when the turn that lands carries it or someone dismissed it": [
         "1b1f6d06d2da",
         "0861bf01dce2",
-        "48fcb1a19ca9"
+        "2e6838b6b572"
       ],
       "## Story: Undo, redo and restore": [
         "6f2efdee2a88"
@@ -1801,17 +1801,17 @@
       "Story: Undo, redo and restore / Undo shows the version the shown one was made from, and Redo brings back the one undone last": [
         "e3b0c44298fc",
         "9f74c34a6fab",
-        "16ed425713e1"
+        "7a4c3585b97a"
       ],
       "Story: Undo, redo and restore / Undoing and then redoing a version gives back exactly the design there was": [
         "bffd3b60f764",
         "8f6870b59c8d",
-        "48fcb1a19ca9"
+        "2e6838b6b572"
       ],
       "Story: Undo, redo and restore / A restore is a new version holding an earlier version's document, so it loses nothing and Undo takes it back": [
         "bc02755a2469",
         "f561ae2a1898",
-        "48fcb1a19ca9"
+        "2e6838b6b572"
       ],
       "## Story: Start a copy of a design": [
         "45ea8b2bafb5"
@@ -1819,7 +1819,7 @@
       "Story: Start a copy of a design / A copy is seeded once, into a design nobody has changed, as a version Undo cannot take back": [
         "699bd51d30aa",
         "77ef0faa020a",
-        "48fcb1a19ca9"
+        "2e6838b6b572"
       ],
       "## Story: Reach the design from the web": [
         "5315c1d1bde3"
@@ -2957,45 +2957,92 @@
     },
     "spec/web/index.md": {
       "@document": [
-        "51a9962c6720"
+        "f3d97ff15143"
       ],
       "## Story: Find and manage my projects": [
-        "58ec095d084a"
+        "0fb87e80de24"
       ],
       "Story: Find and manage my projects / A card shows its project's name, when it last changed and where it is in its life": [
         "1cabe5db4462",
-        "3130320ad9c1",
+        "784e9bfc7794",
         "824f415c6ec0"
       ],
       "Story: Find and manage my projects / My projects lists the live projects and Deleted the deleted ones, each most recently changed first": [
         "0d53d36e8cfe",
         "0e6f21f033ec",
-        "f1e124a35749"
+        "9b2c0b8f3304"
       ],
       "Story: Find and manage my projects / The owner may rename or delete a live project and restore a deleted one, someone who can edit may rename it, and someone who can view has no card menu": [
         "41eeb74796b4",
         "9d89f7e7e426",
-        "f1e124a35749"
+        "9b2c0b8f3304"
       ],
       "Story: Find and manage my projects / A deleted project says how many of its 30 days are left, from 30 down to 1": [
         "e3b0c44298fc",
         "d1e7f34ce2a8",
         "636e5e940be4"
       ],
-      "Story: Find and manage my projects / New project needs a name or a prompt, and a project made from a prompt says so": [
-        "e3b0c44298fc",
-        "dccfebba2c42",
+      "Story: Find and manage my projects / New project asks only what to make, so every new project is made from a prompt": [
+        "224c62c84923",
+        "67ce87218c3f",
         "824f415c6ec0"
       ],
       "Story: Find and manage my projects / A prompt typed on Home is kept until it makes a project or the person lets it go": [
         "5c095bb28d54",
-        "2571f3c5a6cc",
-        "f1e124a35749"
+        "ceb6d0675c14",
+        "afb251d6d61d"
       ],
       "Story: Find and manage my projects / A kept prompt makes one project, under the address chosen for it before it is asked for": [
         "77a051d52cdd",
-        "6cb2e04af930",
-        "f1e124a35749"
+        "b079e1fa18e0",
+        "afb251d6d61d"
+      ],
+      "## Story: Work on the design on its canvas": [
+        "8352befdded5"
+      ],
+      "Story: Work on the design on its canvas / The page keeps the prompt it is making into a project and, for the project open, the mode, the screen and part picked, the last position of the design's log it shows, and whether a change waits for the server": [
+        "e4c5b23574f5",
+        "7a5cbcda6ff5"
+      ],
+      "Story: Work on the design on its canvas / The page never shows a project's design at an earlier position of its log than the one it shows, so the design never goes back": [
+        "598d737a5c73",
+        "a9a8568183d3",
+        "afb251d6d61d"
+      ],
+      "Story: Work on the design on its canvas / Switching mode or screen, or picking a part, starts no change": [
+        "e3b0c44298fc",
+        "a2fa1ff653df",
+        "afb251d6d61d"
+      ],
+      "Story: Work on the design on its canvas / Only Comment picks a part": [
+        "6da6a54bafb3",
+        "ee7e720a671d",
+        "afb251d6d61d"
+      ],
+      "Story: Work on the design on its canvas / One change at a time: a change starts only on the project shown, while no other waits, and its answer ends the wait": [
+        "b5144b13b6ec",
+        "cc2f8052f3e2",
+        "afb251d6d61d"
+      ],
+      "Story: Work on the design on its canvas / The canvas shows the screen picked, or the first screen when that one is gone, and a picked part only while that screen has it": [
+        "e3b0c44298fc",
+        "0f2484c12c68",
+        "f1db723a757b"
+      ],
+      "Story: Work on the design on its canvas / A part belongs to each story step linked to it or to a part it is inside": [
+        "cb4473355efb",
+        "72961891f7aa",
+        "2e6838b6b572"
+      ],
+      "Story: Work on the design on its canvas / The composer's chips are the open comments in the order they were made, and a chip whose part was deleted says so": [
+        "aea99ec8e064",
+        "39e2bbbdbe64",
+        "2e6838b6b572"
+      ],
+      "Story: Work on the design on its canvas / A delete says which steps and stories went with it": [
+        "81221125be77",
+        "348ebe3fa6c7",
+        "2e6838b6b572"
       ]
     }
   },
