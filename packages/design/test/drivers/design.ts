@@ -87,9 +87,9 @@ function toolFor(run: Run, event: Event): { readonly tool: string; readonly inpu
     case "comment": return { tool: "design_comment", input: { ...base, element: event.element, text: event.text } };
     case "rewordComment": return { tool: "design_rewordComment", input: { ...base, comment: event.id, text: event.text } };
     case "dismissComment": return { tool: "design_dismissComment", input: { ...base, comment: event.id } };
-    case "undo": return { tool: "design_undo", input: base };
-    case "redo": return { tool: "design_redo", input: base };
-    case "restore": return { tool: "design_restore", input: { ...base, version: event.revision } };
+    case "undo":
+    case "redo":
+    case "restore":
     case "applyTurn":
     case "rejectTurn":
     case "seedFrom":
@@ -106,10 +106,7 @@ async function readState(run: Run, key: string): Promise<Design> {
 }
 
 function unpaged(state: Design): Design {
-  return {
-    ...state,
-    revisions: state.revisions.map((r) => ({ ...r, doc: { ...r.doc, screens: r.doc.screens.map((s) => ({ ...s, page: "" })) } })),
-  };
+  return { ...state, doc: { ...state.doc, screens: state.doc.screens.map((s) => ({ ...s, page: "" })) } };
 }
 
 async function dispatchEvent(run: Run, key: string, event: Event, by: unknown): Promise<"accepted" | "refused"> {

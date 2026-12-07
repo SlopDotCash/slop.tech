@@ -56,6 +56,39 @@
       "design",
       {
         "type": "undo",
+        "doc": {
+          "screens": [
+            {
+              "id": 1,
+              "name": "Home",
+              "page": "p1"
+            }
+          ],
+          "elements": [
+            {
+              "id": 2,
+              "screen": 1,
+              "inside": []
+            }
+          ],
+          "stories": [
+            {
+              "id": 3,
+              "title": "Look around",
+              "purpose": "",
+              "behind": false,
+              "steps": [
+                {
+                  "id": 4,
+                  "text": "See the start",
+                  "links": [
+                    2
+                  ]
+                }
+              ]
+            }
+          ]
+        },
         "by": "Visitor"
       }
     ]

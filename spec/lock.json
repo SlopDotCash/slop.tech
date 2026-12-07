@@ -2044,57 +2044,57 @@
         "533e6ebfdad7"
       ],
       "Story: Change the design and its stories together / The design is its versions, the version it shows, what Redo would bring back, its comments and an id counter": [
-        "7502c13250e2",
-        "c3023790132d",
-        "75eeb5483b63"
+        "9bd744fbf263",
+        "21f4450825fd",
+        "f02f4a7bf77a"
       ],
       "Story: Change the design and its stories together / The cursor always points at a version, and the id counter starts at 1": [
         "e3b0c44298fc",
         "99de1a4c4921",
-        "90cae7bb2c24"
+        "48fcb1a19ca9"
       ],
       "Story: Change the design and its stories together / Every change is exactly one version, and no version is ever lost": [
         "28151ffdbf14",
         "3b9a55c72883",
-        "90cae7bb2c24"
+        "48fcb1a19ca9"
       ],
       "Story: Change the design and its stories together / A link has both its ends, and every element is on a screen of its document": [
-        "eb188b036bfc",
-        "4b2623d8359a",
-        "90cae7bb2c24"
+        "03953efecd16",
+        "48912d5c865b",
+        "7fc26e4928d3"
       ],
       "Story: Change the design and its stories together / Ids come only from the counter, which never goes back, so an id never changes and is never used again": [
-        "57f4f36b27d9",
-        "2a6bfacc0ede",
-        "90cae7bb2c24"
+        "c0f75ca5d4d2",
+        "561b846e2f0f",
+        "873707974f0b"
       ],
       "Story: Change the design and its stories together / A change names what it keeps by id and gives what is new a placeholder, which the design turns into the next ids": [
         "d1e71546f9b4",
         "7159088ffa88",
-        "90cae7bb2c24"
+        "94cddc3259c9"
       ],
       "Story: Change the design and its stories together / A turn lands only once, keeps every id it does not name as removed, and invents no id": [
         "9c9bc15b8a35",
-        "90f08172cb3e",
-        "b2ce8c218b03"
+        "e43d66774eff",
+        "48fcb1a19ca9"
       ],
       "Story: Change the design and its stories together / A comment can ride a turn and be marked done when it lands": [
         "16e7835e33a0",
         "0afdfe42a92d",
-        "e3f15d3be7c5"
+        "48fcb1a19ca9"
       ],
       "## Story: Edit the design by hand": [
         "7275d3a077db"
       ],
       "Story: Edit the design by hand / Edit text gives an element's screen its new page, keeping every element and link": [
         "e3b0c44298fc",
-        "4ed6251aa116",
-        "90cae7bb2c24"
+        "9fa4564998b3",
+        "48fcb1a19ca9"
       ],
-      "Story: Edit the design by hand / A screen can be renamed, and moved one place along the strip": [
-        "e3b0c44298fc",
-        "29519da57f8a",
-        "90cae7bb2c24"
+      "Story: Edit the design by hand / A screen can be renamed to a new name, and moved one place along the strip": [
+        "9a3bdb42b438",
+        "a66ccb5de8af",
+        "48fcb1a19ca9"
       ],
       "## Story: Delete an element and its story follows": [
         "2b424f20febc"
@@ -2102,30 +2102,30 @@
       "Story: Delete an element and its story follows / What a delete empties goes in the same version: its links, a step whose every element is gone, and a story with no step left": [
         "e39b105ab4f9",
         "ac7aa509f0c8",
-        "90cae7bb2c24"
+        "48fcb1a19ca9"
       ],
       "Story: Delete an element and its story follows / Deleting an element removes it and every element inside it, and its screen gets the page without them": [
         "e3b0c44298fc",
-        "5a05c63b9623",
-        "9584262bfe82"
+        "f2f8504a893a",
+        "ecde3fc1985d"
       ],
       "Story: Delete an element and its story follows / Deleting a screen removes it and every element on it": [
         "e3b0c44298fc",
-        "c76879e15ab5",
-        "ede0a4254bb4"
+        "c1057179349f",
+        "f2c5ca8a1fc9"
       ],
       "## Story: Write a story by hand": [
-        "6c26fe802bb0"
+        "578a56bfd6a9"
       ],
-      "Story: Write a story by hand / Saving a story by hand is one version, and marks it as ahead of the design while a step is not in the design yet": [
+      "Story: Write a story by hand / Saving a story by hand is one version, and marks it as ahead of the design while a step is new or not in the design yet": [
         "e3b0c44298fc",
-        "a6d51a7b76aa",
-        "e3f15d3be7c5"
+        "b8ccb033522f",
+        "48fcb1a19ca9"
       ],
       "Story: Write a story by hand / A story can be deleted, and moved one place in the list": [
         "e3b0c44298fc",
-        "577f95a8235d",
-        "fba11d0359c1"
+        "f813af9ea7e6",
+        "ddf7760a5625"
       ],
       "## Story: Comment on an element": [
         "9810accabe5d"
@@ -2133,50 +2133,50 @@
       "Story: Comment on an element / A comment is made on an element the document shows, with words": [
         "e3b0c44298fc",
         "5d88e808ae5e",
-        "90cae7bb2c24"
+        "48fcb1a19ca9"
       ],
       "Story: Comment on an element / An open comment can be reworded or dismissed": [
         "e3b0c44298fc",
         "1c91b545b9d7",
-        "90cae7bb2c24"
+        "48fcb1a19ca9"
       ],
       "Story: Comment on an element / A comment leaves the queue only when the turn that lands carries it or someone dismissed it": [
         "1b1f6d06d2da",
         "0861bf01dce2",
-        "90cae7bb2c24"
+        "48fcb1a19ca9"
       ],
       "## Story: Undo, redo and restore": [
-        "05fa5eb84fcd"
+        "6f2efdee2a88"
       ],
       "Story: Undo, redo and restore / Undo shows the version the shown one was made from, and Redo brings back the one undone last": [
         "e3b0c44298fc",
-        "47d7b4951903",
-        "3cc744762a66"
+        "9f74c34a6fab",
+        "16ed425713e1"
       ],
       "Story: Undo, redo and restore / Undoing and then redoing a version gives back exactly the design there was": [
-        "e3b0c44298fc",
-        "0e2f4d081dcc",
-        "90cae7bb2c24"
+        "bffd3b60f764",
+        "8f6870b59c8d",
+        "48fcb1a19ca9"
       ],
       "Story: Undo, redo and restore / A restore is a new version holding an earlier version's document, so it loses nothing and Undo takes it back": [
-        "e3b0c44298fc",
-        "e6d6d6b1cc87",
-        "90cae7bb2c24"
+        "bc02755a2469",
+        "f561ae2a1898",
+        "48fcb1a19ca9"
       ],
       "## Story: Start a copy of a design": [
         "45ea8b2bafb5"
       ],
       "Story: Start a copy of a design / A copy is seeded once, into a design nobody has changed, as a version Undo cannot take back": [
         "699bd51d30aa",
-        "d1eaccae12ee",
-        "b01908917ab9"
+        "77ef0faa020a",
+        "48fcb1a19ca9"
       ],
       "## Story: Reach the design from the web": [
         "5315c1d1bde3"
       ],
       "Story: Reach the design from the web / The design offers its reads and direct edits as tools": [
-        "ffb5a0cf6862",
-        "b72e72b4b10e",
+        "305a509c5cda",
+        "030befd8dee1",
         "b78454a836bb"
       ]
     },

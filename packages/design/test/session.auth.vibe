@@ -1,6 +1,6 @@
 // spec/design/index.md, "Story: Reach the design from the web"
 import { ids, verifiedFrom } from "@vc/kit"
-import type { Acting, OrgId, PersonId } from "@vc/kit"
+import type { Acting, OrgId, PersonId, ProjectId } from "@vc/kit"
 
 const person = ids.make("PersonId")
 
@@ -10,4 +10,12 @@ export function memberOf(org: OrgId, role: Acting["role"] = "Developer", who: Pe
 
 export function visitorOf(org: OrgId, name: string): Acting {
   return { principal: verifiedFrom({ kind: "review", link: "lnk_design", name }), org, role: "Reviewer" }
+}
+
+export function runOf(org: OrgId, project: ProjectId): Acting {
+  return {
+    principal: verifiedFrom({ kind: "runToken", org, project, container: ids.make("ContainerId"), lease: ids.make("LeaseId"), trusted: true }),
+    org,
+    role: "Developer",
+  }
 }

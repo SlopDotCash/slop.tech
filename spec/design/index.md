@@ -24,15 +24,18 @@ or refuses all of it.
 ### The design is its versions, the version it shows, what Redo would bring back, its comments and an id counter
 
 A version records why it was made (a send, a direct edit, a story edit, a
-delete, a restore, a copy, or the start), the version it was made from, and
-the whole document as it then was: the screens in strip order, every element
-with the screen it is on and the elements it is inside, and the stories in
-order, each step with the elements it is linked to. Who made a version, when,
-and the line of plain words Version history shows for it are kept beside it,
-written in the same transaction. A screen's page is the address of its
-stored content, so two versions that share a page share its bytes. The
-document shown is the version the cursor points at. A new project starts
-with one version, an empty document nobody can undo.
+delete, a restore, a copy, or the start) and the version it was made from.
+The design holds one document, the one shown: the screens in strip order,
+every element with the screen it is on and the elements it is inside, and
+the stories in order, each step with the elements it is linked to. Each
+version's document is kept beside it, as it was when the version was made,
+with who made it, when, and the line of plain words Version history shows
+for it, all written in the same transaction; the design never holds the
+documents of the other versions, so a step reads one document however many
+versions there are. Undo, Redo and Restore are given the
+kept document of the version they bring back. A screen's page is the address
+of its stored content, so two versions that share a page share its bytes. A
+new project starts with one version, an empty document nobody can undo.
 
 ```quint
 type Sender = Person | Visitor | Chat | Projects
@@ -42,25 +45,25 @@ type Screen = { id: int, name: str, page: str }
 type Step = { id: int, text: str, links: List[int] }
 type Story = { id: int, title: str, purpose: str, behind: bool, steps: List[Step] }
 type Doc = { screens: List[Screen], elements: List[Element], stories: List[Story] }
-type Revision = { why: Why, parent: int, doc: Doc }
+type Revision = { why: Why, parent: int }
 type CommentState = Open | Done | Dismissed
 type Comment = { id: int, element: int, text: str, author: str, visitor: bool, state: CommentState, turn: int }
-type Design = { revisions: List[Revision], cursor: int, redo: List[int], comments: List[Comment], nextId: int, turns: List[int] }
+type Design = { revisions: List[Revision], cursor: int, doc: Doc, redo: List[int], comments: List[Comment], nextId: int, turns: List[int] }
 
 pure val emptyDoc: Doc = { screens: List(), elements: List(), stories: List() }
-pure val started: Revision = { why: Started, parent: -1, doc: emptyDoc }
-pure val initial: Design = { revisions: List(started), cursor: 0, redo: List(), comments: List(), nextId: 1, turns: List() }
+pure val started: Revision = { why: Started, parent: -1 }
+pure val initial: Design = { revisions: List(started), cursor: 0, doc: emptyDoc, redo: List(), comments: List(), nextId: 1, turns: List() }
 
 pure def shown(d: Design): Revision = d.revisions.nthOr(d.cursor, started)
-pure def shownDoc(d: Design): Doc = shown(d).doc
+pure def shownDoc(d: Design): Doc = d.doc
 
 pure def hasScreen(doc: Doc, id: int): bool = doc.screens.some(s => s.id == id)
 pure def hasElement(doc: Doc, id: int): bool = doc.elements.some(e => e.id == id)
 pure def hasStory(doc: Doc, id: int): bool = doc.stories.some(s => s.id == id)
 pure def hasStep(doc: Doc, id: int): bool = doc.stories.some(s => s.steps.some(p => p.id == id))
 
-pure def withVersion(v: Revision, d: Design): Design =
-  { ...d, revisions: d.revisions.append(v), cursor: d.revisions.length(), redo: List() }
+pure def withVersion(why: Why, doc: Doc, d: Design): Design =
+  { ...d, revisions: d.revisions.append({ why: why, parent: d.cursor }), cursor: d.revisions.length(), doc: doc, redo: List() }
 
 pure val pageValues = Set("p1", "p2")
 ```
@@ -99,33 +102,40 @@ pure def stepEveryChangeIsExactlyOneVersion(before: Design, via: str, after: Des
 
 A link joins a step to an element; a step exists only inside its story, so
 a link has both ends when its element is in the same document. This holds of
-every version, so Undo, Redo and Restore never show a broken link.
+the document shown, so it held of every version's document when it was kept,
+and Undo, Redo and Restore check it again of the document they bring back, so
+they never show a broken link.
 
 ```quint
 pure def whole(doc: Doc): bool =
   doc.elements.every(e => hasScreen(doc, e.screen)) and
   doc.stories.every(s => s.steps.every(p => p.links.every(e => hasElement(doc, e))))
 
-pure def alwaysALinkHasBothEnds(d: Design): bool = d.revisions.every(r => whole(r.doc))
+pure def alwaysALinkHasBothEnds(d: Design): bool = whole(d.doc)
 ```
 
 ### Ids come only from the counter, which never goes back, so an id never changes and is never used again
 
 Every screen, element, story and step has an id the design made, above 0 and
-below the counter, in every version. Only a change that adds something moves
-the counter on, and nothing moves it back, not Undo either. So an element in
-the document shown is one that was in some version before, or new.
+below the counter, in the document shown, and so in every version's document
+when it was kept. Only a change that adds something moves the counter on, and
+nothing moves it back, not Undo either. So an element in the document shown
+is one that was shown just before, or new, or, after Undo, Redo or Restore,
+one whose id the counter had already given.
 
 ```quint
 pure def idsBelow(doc: Doc, n: int): bool =
   doc.screens.every(s => 0 < s.id and s.id < n) and doc.elements.every(e => 0 < e.id and e.id < n) and
   doc.stories.every(s => 0 < s.id and s.id < n and s.steps.every(p => 0 < p.id and p.id < n))
 
-pure def alwaysIdsComeFromTheCounter(d: Design): bool = d.revisions.every(r => idsBelow(r.doc, d.nextId))
+pure def alwaysIdsComeFromTheCounter(d: Design): bool = idsBelow(d.doc, d.nextId)
 
-pure def stepIdsAreNeverUsedAgain(before: Design, after: Design): bool =
+pure val bringsBack: Set[str] = Set("undo", "redo", "restore")
+
+pure def stepIdsAreNeverUsedAgain(before: Design, via: str, after: Design): bool =
   after.nextId >= before.nextId and
-  shownDoc(after).elements.every(e => e.id >= before.nextId or before.revisions.some(r => hasElement(r.doc, e.id)))
+  (if (bringsBack.contains(via)) idsBelow(after.doc, before.nextId)
+   else after.doc.elements.every(e => e.id >= before.nextId or hasElement(before.doc, e.id)))
 ```
 
 ### A change names what it keeps by id and gives what is new a placeholder, which the design turns into the next ids
@@ -186,7 +196,7 @@ pure def canApplyTurn(d: Design, turn: int, change: Change, by: Sender): bool =
   by == Chat and not(d.turns.includes(turn)) and validChange(shownDoc(d), change)
 
 pure def applyTurn(d: Design, turn: int, change: Change, by: Sender): Design =
-  { ...withVersion({ why: Sent, parent: d.cursor, doc: landed(change.doc, d.nextId) }, d),
+  { ...withVersion(Sent, landed(change.doc, d.nextId), d),
     nextId: d.nextId + change.fresh, turns: d.turns.append(turn),
     comments: d.comments.listMap(c => if (c.state == Open and change.comments.contains(c.id)) { ...c, state: Done, turn: turn } else c) }
 
@@ -258,21 +268,22 @@ pure def canEditText(d: Design, element: int, page: str, by: Sender): bool =
   by == Person and hasElement(shownDoc(d), element) and page != ""
 pure def editText(d: Design, element: int, page: str, by: Sender): Design =
   val doc = shownDoc(d)
-  withVersion({ why: Edited, parent: d.cursor,
-    doc: { ...doc, screens: doc.screens.listMap(s => if (onScreenOf(doc, element, s)) { ...s, page: page } else s) } }, d)
+  withVersion(Edited, { ...doc, screens: doc.screens.listMap(s => if (onScreenOf(doc, element, s)) { ...s, page: page } else s) }, d)
 
 pure val elementValues = Set(2, 3, 7)
 ```
 
-### A screen can be renamed, and moved one place along the strip
+### A screen can be renamed to a new name, and moved one place along the strip
+
+A rename to the name the screen already has changes nothing and makes no
+version.
 
 ```quint
 pure def canRenameScreen(d: Design, screen: int, name: str, by: Sender): bool =
-  by == Person and hasScreen(shownDoc(d), screen) and name != ""
+  by == Person and shownDoc(d).screens.some(s => s.id == screen and s.name != name) and name != ""
 pure def renameScreen(d: Design, screen: int, name: str, by: Sender): Design =
   val doc = shownDoc(d)
-  withVersion({ why: Edited, parent: d.cursor,
-    doc: { ...doc, screens: doc.screens.listMap(s => if (s.id == screen) { ...s, name: name } else s) } }, d)
+  withVersion(Edited, { ...doc, screens: doc.screens.listMap(s => if (s.id == screen) { ...s, name: name } else s) }, d)
 
 pure def neighbours(at: int, target: int, count: int): bool =
   0 <= at and at < count and 0 <= target and target < count and (target == at + 1 or target == at - 1)
@@ -285,11 +296,10 @@ pure def moveScreen(d: Design, at: int, target: int, by: Sender): Design =
   val doc = shownDoc(d)
   val a = doc.screens.nthOr(at, noScreen)
   val b = doc.screens.nthOr(target, noScreen)
-  withVersion({ why: Edited, parent: d.cursor,
-    doc: { ...doc, screens: doc.screens.listMap(s => if (s == a) b else if (s == b) a else s) } }, d)
+  withVersion(Edited, { ...doc, screens: doc.screens.listMap(s => if (s == a) b else if (s == b) a else s) }, d)
 
 pure val screenValues = Set(1, 6)
-pure val nameValues = Set("Start")
+pure val nameValues = Set("Start", "Home")
 pure val atValues = Set(0, 1)
 pure val targetValues = Set(0, 1)
 ```
@@ -325,7 +335,7 @@ pure def deleteElement(d: Design, element: int, page: str, by: Sender): Design =
   val doc = shownDoc(d)
   val left = { screens: doc.screens.listMap(s => if (onScreenOf(doc, element, s)) { ...s, page: page } else s),
     elements: doc.elements.select(e => not(gone(e, element))), stories: doc.stories }
-  withVersion({ why: Deleted, parent: d.cursor, doc: tidied(left) }, d)
+  withVersion(Deleted, tidied(left), d)
 ```
 
 ### Deleting a screen removes it and every element on it
@@ -336,10 +346,10 @@ pure def canDeleteScreen(d: Design, screen: int, by: Sender): bool =
 pure def deleteScreen(d: Design, screen: int, by: Sender): Design =
   val doc = shownDoc(d)
   val left = { screens: doc.screens.select(s => s.id != screen), elements: doc.elements.select(e => e.screen != screen), stories: doc.stories }
-  withVersion({ why: Deleted, parent: d.cursor, doc: tidied(left) }, d)
+  withVersion(Deleted, tidied(left), d)
 
 pure def sometimesADeleteTookAStoryWithIt(d: Design): bool =
-  shown(d).why == Deleted and shownDoc(d).stories.length() == 0 and d.revisions.some(r => r.doc.stories.length() > 0)
+  shown(d).why == Deleted and shownDoc(d).stories.length() == 0 and d.revisions.nthOr(shown(d).parent, started).why == Sent
 
 pure val eval_witness_sometimesADeleteTookAStoryWithIt = (
   ("applyTurn", 1, { doc: { screens: List({ id: -1, name: "Home", page: "p1" }),
@@ -359,12 +369,15 @@ pure val eval_witness_sometimesADeleteTookAStoryWithIt = (
 
 Saving by hand keeps the story's steps' links as the person left them and
 gives a new story or step its id from the counter. A story whose every step is
-in the design is saved with a plain Save; when a step is new or not in the
-design yet, Save only marks the story "Design not updated yet", and that step
-shows "Not in the design yet". "Save and update design" is a send ([Change the design and its stories together](#story-change-the-design-and-its-stories-together)),
+in the design is saved with a plain Save. A step is new until a send has put
+it in the design, whatever elements the person linked it to, and a step with
+no element is not in the design yet; when a step is either, Save only marks
+the story "Design not updated yet", and a step with no element shows "Not in
+the design yet". The mark stays through later saves by hand until a send
+brings the story up to date: "Save and update design" is a send ([Change the design and its stories together](#story-change-the-design-and-its-stories-together)),
 and a send's change says which stories it brought up to date.
 
-### Saving a story by hand is one version, and marks it as ahead of the design while a step is not in the design yet
+### Saving a story by hand is one version, and marks it as ahead of the design while a step is new or not in the design yet
 
 ```quint
 type StoryEdit = { story: Story, fresh: int }
@@ -378,27 +391,46 @@ pure def validStoryEdit(cur: Doc, edit: StoryEdit): bool =
   st.steps.every(p => (placeholder(p.id, edit.fresh) or ownStep(cur, st.id, p.id)) and p.links.every(e => hasElement(cur, e))) and
   distinct(List(st.id).concat(st.steps.listMap(p => p.id)))
 
-pure def landedStory(st: Story, start: int): Story =
-  { ...st, id: idOf(st.id, start), behind: st.steps.some(p => p.links.length() == 0), steps: st.steps.listMap(p => { ...p, id: idOf(p.id, start) }) }
+pure def aheadOfTheDesign(cur: Doc, edit: StoryEdit): bool =
+  cur.stories.some(s => s.id == edit.story.id and s.behind) or
+  edit.story.steps.some(p => placeholder(p.id, edit.fresh) or p.links.length() == 0)
+
+pure def landedStory(cur: Doc, edit: StoryEdit, start: int): Story =
+  val st = edit.story
+  { ...st, id: idOf(st.id, start), behind: aheadOfTheDesign(cur, edit), steps: st.steps.listMap(p => { ...p, id: idOf(p.id, start) }) }
 
 pure def canSaveStory(d: Design, edit: StoryEdit, by: Sender): bool =
   by == Person and validStoryEdit(shownDoc(d), edit)
 pure def saveStory(d: Design, edit: StoryEdit, by: Sender): Design =
   val doc = shownDoc(d)
-  val st = landedStory(edit.story, d.nextId)
+  val st = landedStory(doc, edit, d.nextId)
   val stories = if (hasStory(doc, st.id)) doc.stories.listMap(s => if (s.id == st.id) st else s) else doc.stories.append(st)
-  { ...withVersion({ why: StoryEdited, parent: d.cursor, doc: { ...doc, stories: stories } }, d),
-    nextId: d.nextId + edit.fresh }
+  { ...withVersion(StoryEdited, { ...doc, stories: stories }, d), nextId: d.nextId + edit.fresh }
 
 pure val editValues = Set(
   { story: { id: -1, title: "Pay", purpose: "As a diner I want to pay so that I can leave", behind: false,
       steps: List({ id: -2, text: "Pay", links: List(2) }) }, fresh: 2 },
+  { story: { id: 4, title: "Book a table", purpose: "As a diner I want a table so that I can eat", behind: false,
+      steps: List({ id: 5, text: "Pick a time", links: List(3) }) }, fresh: 0 },
   { story: { id: 4, title: "Book a table", purpose: "As a diner I want a table so that I can eat", behind: false,
       steps: List({ id: 5, text: "Pick a time", links: List(3) }, { id: -1, text: "Confirm", links: noIds }) }, fresh: 1 }
 )
 
 pure def sometimesAStoryIsAheadOfTheDesign(d: Design): bool =
   shownDoc(d).stories.some(s => s.behind and s.steps.some(p => p.links.length() == 0))
+
+pure def sometimesALinkedNewStepIsAheadOfTheDesign(d: Design): bool =
+  shown(d).why == StoryEdited and shownDoc(d).stories.some(s => s.behind and s.steps.length() > 0 and s.steps.every(p => p.links.length() > 0))
+
+pure val eval_witness_sometimesALinkedNewStepIsAheadOfTheDesign = (
+  ("applyTurn", 1, { doc: { screens: List({ id: -1, name: "Home", page: "p1" }),
+      elements: List({ id: -2, screen: -1, inside: noIds }, { id: -3, screen: -1, inside: List(-2) }),
+      stories: List({ id: -4, title: "Book a table", purpose: "As a diner I want a table so that I can eat", behind: false,
+        steps: List({ id: -5, text: "Choose a time", links: List(-3) }) }) },
+    removed: Set(), fresh: 5, comments: Set(1) }, Chat),
+  ("saveStory", { story: { id: -1, title: "Pay", purpose: "As a diner I want to pay so that I can leave", behind: false,
+      steps: List({ id: -2, text: "Pay", links: List(2) }) }, fresh: 2 }, Person)
+)
 ```
 
 ### A story can be deleted, and moved one place in the list
@@ -409,7 +441,7 @@ pure val noStory: Story = { id: 0, title: "", purpose: "", behind: false, steps:
 pure def canDeleteStory(d: Design, story: int, by: Sender): bool = by == Person and hasStory(shownDoc(d), story)
 pure def deleteStory(d: Design, story: int, by: Sender): Design =
   val doc = shownDoc(d)
-  withVersion({ why: StoryEdited, parent: d.cursor, doc: { ...doc, stories: doc.stories.select(s => s.id != story) } }, d)
+  withVersion(StoryEdited, { ...doc, stories: doc.stories.select(s => s.id != story) }, d)
 
 pure def canMoveStory(d: Design, at: int, target: int, by: Sender): bool =
   by == Person and neighbours(at, target, shownDoc(d).stories.length())
@@ -417,8 +449,7 @@ pure def moveStory(d: Design, at: int, target: int, by: Sender): Design =
   val doc = shownDoc(d)
   val a = doc.stories.nthOr(at, noStory)
   val b = doc.stories.nthOr(target, noStory)
-  withVersion({ why: StoryEdited, parent: d.cursor,
-    doc: { ...doc, stories: doc.stories.listMap(s => if (s == a) b else if (s == b) a else s) } }, d)
+  withVersion(StoryEdited, { ...doc, stories: doc.stories.listMap(s => if (s == a) b else if (s == b) a else s) }, d)
 
 pure val storyValues = Set(4, 9)
 ```
@@ -488,7 +519,9 @@ pure def stepACommentLeavesTheQueueOnlyWhenSentOrDismissed(before: Design, via: 
 
 Undo is the project's, shared by its editors: it takes back the version
 shown whoever made it, and Version history names who that was. Undo, Redo and
-Restore never call a model and never cost a call.
+Restore never call a model and never cost a call. Each is given the document
+kept for the version it brings back, and shows it only when its links have
+both ends and its ids came from the counter.
 
 ### Undo shows the version the shown one was made from, and Redo brings back the one undone last
 
@@ -496,30 +529,51 @@ Restore never call a model and never cost a call.
 pure def parentOf(d: Design): int = shown(d).parent
 pure def topOfRedo(d: Design): int = d.redo.nthOr(d.redo.length() - 1, -1)
 
-pure def canUndo(d: Design, by: Sender): bool = by == Person and 0 <= parentOf(d) and parentOf(d) < d.revisions.length()
-pure def undo(d: Design, by: Sender): Design = { ...d, cursor: parentOf(d), redo: d.redo.append(d.cursor) }
+pure def showable(d: Design, doc: Doc): bool = whole(doc) and idsBelow(doc, d.nextId)
 
-pure def canRedo(d: Design, by: Sender): bool =
-  by == Person and d.redo.length() > 0 and 0 <= topOfRedo(d) and topOfRedo(d) < d.revisions.length()
-pure def redo(d: Design, by: Sender): Design = { ...d, cursor: topOfRedo(d), redo: d.redo.removeAt(d.redo.length() - 1) }
+pure def canUndo(d: Design, doc: Doc, by: Sender): bool =
+  by == Person and 0 <= parentOf(d) and parentOf(d) < d.revisions.length() and showable(d, doc)
+pure def undo(d: Design, doc: Doc, by: Sender): Design = { ...d, cursor: parentOf(d), doc: doc, redo: d.redo.append(d.cursor) }
+
+pure def canRedo(d: Design, doc: Doc, by: Sender): bool =
+  by == Person and d.redo.length() > 0 and 0 <= topOfRedo(d) and topOfRedo(d) < d.revisions.length() and showable(d, doc)
+pure def redo(d: Design, doc: Doc, by: Sender): Design = { ...d, cursor: topOfRedo(d), doc: doc, redo: d.redo.removeAt(d.redo.length() - 1) }
+
+pure val docValues = Set(
+  emptyDoc,
+  { screens: List({ id: 1, name: "Home", page: "p1" }),
+    elements: List({ id: 2, screen: 1, inside: noIds }, { id: 3, screen: 1, inside: List(2) }),
+    stories: List({ id: 4, title: "Book a table", purpose: "As a diner I want a table so that I can eat", behind: false,
+      steps: List({ id: 5, text: "Choose a time", links: List(3) }) }) },
+  { screens: List(), elements: List(),
+    stories: List({ id: 4, title: "Book a table", purpose: "As a diner I want a table so that I can eat", behind: false,
+      steps: List({ id: 5, text: "Choose a time", links: List(3) }) }) }
+)
 
 pure def sometimesUndoneAndRedoable(d: Design): bool = d.redo.length() > 0 and d.revisions.length() >= 3
 ```
 
 ### Undoing and then redoing a version gives back exactly the design there was
 
+Given the document it showed, Redo after Undo gives back the design as it was
+before the Undo.
+
 ```quint
-pure def lawUndoThenRedoGivesBackTheSameDesign(d: Design): bool =
-  canUndo(d, Person) implies (canRedo(undo(d, Person), Person) and redo(undo(d, Person), Person) == d)
+pure def lawUndoThenRedoGivesBackTheSameDesign(d: Design, doc: Doc): bool =
+  (canUndo(d, doc, Person) and showable(d, d.doc)) implies
+    (canRedo(undo(d, doc, Person), d.doc, Person) and redo(undo(d, doc, Person), d.doc, Person) == d)
 ```
 
 ### A restore is a new version holding an earlier version's document, so it loses nothing and Undo takes it back
 
+A restore of a version whose document is the one shown changes nothing and
+makes no version.
+
 ```quint
-pure def canRestore(d: Design, revision: int, by: Sender): bool =
-  by == Person and 0 <= revision and revision < d.revisions.length() and revision != d.cursor
-pure def restore(d: Design, revision: int, by: Sender): Design =
-  withVersion({ why: Restored, parent: d.cursor, doc: d.revisions.nthOr(revision, started).doc }, d)
+pure def canRestore(d: Design, revision: int, doc: Doc, by: Sender): bool =
+  by == Person and 0 <= revision and revision < d.revisions.length() and revision != d.cursor and
+  doc != d.doc and showable(d, doc)
+pure def restore(d: Design, revision: int, doc: Doc, by: Sender): Design = withVersion(Restored, doc, d)
 
 pure val revisionValues = Set(0, 1)
 
@@ -539,13 +593,16 @@ them, so the copy's own new ids are never ones it already has.
 
 ```quint
 pure def canSeedFrom(d: Design, copy: Doc, counter: int, by: Sender): bool =
-  by == Projects and d.revisions.length() == 1 and d.nextId == 1 and counter >= 1 and idsBelow(copy, counter) and whole(copy)
+  by == Projects and d.revisions.length() == 1 and d.nextId == 1 and counter >= 1 and idsBelow(copy, counter) and whole(copy) and
+  distinct(idList(copy))
 pure def seedFrom(d: Design, copy: Doc, counter: int, by: Sender): Design =
-  { ...withVersion({ why: Copied, parent: -1, doc: copy }, d), nextId: counter }
+  { ...d, revisions: d.revisions.append({ why: Copied, parent: -1 }), cursor: d.revisions.length(), doc: copy, redo: List(), nextId: counter }
 
 pure val copyValues = Set(
   { screens: List({ id: 1, name: "Home", page: "p1" }), elements: List({ id: 2, screen: 1, inside: noIds }),
-    stories: List({ id: 3, title: "Look around", purpose: "", behind: false, steps: List({ id: 4, text: "See the start", links: List(2) }) }) }
+    stories: List({ id: 3, title: "Look around", purpose: "", behind: false, steps: List({ id: 4, text: "See the start", links: List(2) }) }) },
+  { screens: List({ id: 1, name: "Home", page: "p1" }), elements: List({ id: 2, screen: 1, inside: noIds }, { id: 2, screen: 1, inside: noIds }),
+    stories: List() }
 )
 pure val counterValues = Set(5)
 
@@ -560,8 +617,11 @@ pure def sometimesCopied(d: Design): bool = shown(d).why == Copied
 
 ### The design offers its reads and direct edits as tools
 
-Reading needs only access to the project; comments are open to anyone who
-can see it; every change to the document needs Build.
+Reading the document shown and its screens needs only access to the
+project, and comments are open to anyone who can see it, a visitor with the
+link included; a visitor sees only visitors' comments and no one's account.
+Version history, an earlier version's screens and a download of the design
+need Build, as every change to the document does.
 
 ```quint
 import tool as T from "../kinds/tool"
@@ -574,13 +634,17 @@ pure val toolReadScreen: T::Tool = {
   name: "readScreen", fullName: "design_readScreen", does: T::Reads, as: Set(),
   needs: "Nothing", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
 }
+pure val toolReadVersion: T::Tool = {
+  name: "readVersion", fullName: "design_readVersion", does: T::Reads, as: Set(),
+  needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+}
 pure val toolReadHistory: T::Tool = {
   name: "readHistory", fullName: "design_readHistory", does: T::Reads, as: Set(),
-  needs: "Nothing", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
 }
 pure val toolDownload: T::Tool = {
   name: "download", fullName: "design_download", does: T::Reads, as: Set(),
-  needs: "Nothing", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
 }
 pure val toolEditText: T::Tool = {
   name: "editText", fullName: "design_editText", does: T::Sends("editText"), as: Set("Person"),

@@ -1,12 +1,4 @@
-// spec/design/index.md, "A link has both its ends, and every element is on a screen of its document"; spec/design/index.md, "Ids come only from the counter, which never goes back, so an id never changes and is never used again"; spec/design/index.md, "A comment leaves the queue only when a landed turn sent it or someone dismissed it"
-lemma ShownFacts(d: Design)
-  requires inv(d)
-  ensures shown(d) == d.revisions[d.cursor] && shown(d) in d.revisions
-  ensures whole(shownDoc(d)) && idsBelow(shownDoc(d), d.nextId)
-{
-  assert d.revisions[d.cursor] in d.revisions;
-}
-
+// spec/design/index.md, "A link has both its ends, and every element is on a screen of its document"; spec/design/index.md, "Ids come only from the counter, which never goes back, so an id never changes and is never used again"; spec/design/index.md, "A comment leaves the queue only when the turn that lands carries it or someone dismissed it"
 lemma WholeLike(doc: Doc, nd: Doc)
   requires whole(doc)
   requires nd.elements == doc.elements && nd.stories == doc.stories
@@ -64,41 +56,14 @@ lemma IdsSub(doc: Doc, nd: Doc, n: int)
   }
 }
 
-lemma LinksAppend(d: Design, v: Revision)
-  requires alwaysALinkHasBothEnds(d) && whole(v.doc)
-  ensures alwaysALinkHasBothEnds(withVersion(v, d))
-{
-  forall r | r in withVersion(v, d).revisions ensures whole(r.doc) {
-    if r != v {
-      assert r in d.revisions;
-    }
-  }
-}
-
-lemma IdsAppend(d: Design, v: Revision)
-  requires alwaysIdsComeFromTheCounter(d) && idsBelow(v.doc, d.nextId)
-  ensures alwaysIdsComeFromTheCounter(withVersion(v, d))
-{
-  forall r | r in withVersion(v, d).revisions ensures idsBelow(r.doc, d.nextId) {
-    if r != v {
-      assert r in d.revisions;
-    }
-  }
-}
-
 lemma SameIdsCover(xs: seq<Screen>, ys: seq<Screen>)
   requires |ys| == |xs|
   requires forall i :: 0 <= i < |xs| ==> ys[i].id == xs[i].id
   ensures forall s :: s in xs ==> exists t :: t in ys && t.id == s.id
-  ensures forall s :: s in ys ==> exists t :: t in xs && t.id == s.id
 {
   forall s | s in xs ensures exists t :: t in ys && t.id == s.id {
     var i :| 0 <= i < |xs| && xs[i] == s;
     assert ys[i] in ys;
-  }
-  forall s | s in ys ensures exists t :: t in xs && t.id == s.id {
-    var i :| 0 <= i < |ys| && ys[i] == s;
-    assert xs[i] in xs;
   }
 }
 
@@ -106,7 +71,6 @@ lemma SwapCovers(xs: seq<Screen>, ys: seq<Screen>, a: Screen, b: Screen)
   requires a in xs && b in xs && |ys| == |xs|
   requires forall i :: 0 <= i < |xs| ==> ys[i] == (if xs[i] == a then b else if xs[i] == b then a else xs[i])
   ensures forall s :: s in xs ==> exists t :: t in ys && t.id == s.id
-  ensures forall s :: s in ys ==> exists t :: t in xs && t.id == s.id
 {
   var ia :| 0 <= ia < |xs| && xs[ia] == a;
   var ib :| 0 <= ib < |xs| && xs[ib] == b;
@@ -123,96 +87,67 @@ lemma SwapCovers(xs: seq<Screen>, ys: seq<Screen>, a: Screen, b: Screen)
       assert ys[i] in ys;
     }
   }
+}
+
+lemma SwapCoversBack(xs: seq<Screen>, ys: seq<Screen>, a: Screen, b: Screen)
+  requires a in xs && b in xs && |ys| == |xs|
+  requires forall i :: 0 <= i < |xs| ==> ys[i] == (if xs[i] == a then b else if xs[i] == b then a else xs[i])
+  ensures forall s :: s in ys ==> exists t :: t in xs && t.id == s.id
+{
   forall s | s in ys ensures exists t :: t in xs && t.id == s.id {
     var i :| 0 <= i < |ys| && ys[i] == s;
     assert s == a || s == b || s == xs[i];
   }
 }
 
-lemma ScreensLinks(d: Design, why: Why, nd: Doc)
-  requires alwaysALinkHasBothEnds(d) && whole(shownDoc(d))
-  requires nd.elements == shownDoc(d).elements && nd.stories == shownDoc(d).stories
-  requires forall s :: s in shownDoc(d).screens ==> exists t :: t in nd.screens && t.id == s.id
-  ensures alwaysALinkHasBothEnds(withVersion(Revision(why, d.cursor, nd), d))
+lemma EditedFacts(d: Design, after: Design, via: string)
+  requires inv(d) && via in changes
+  requires after.revisions == d.revisions + [Revision(Edited, d.cursor)] && after.cursor == |d.revisions| && after.redo == [] &&
+    after.comments == d.comments && after.nextId == d.nextId &&
+    after.doc.elements == d.doc.elements && after.doc.stories == d.doc.stories && |after.doc.screens| == |d.doc.screens|
+  requires whole(after.doc) && idsBelow(after.doc, d.nextId)
+  ensures alwaysTheCursorIsAVersion(after) && alwaysALinkHasBothEnds(after) && alwaysIdsComeFromTheCounter(after)
+  ensures stepEveryChangeIsExactlyOneVersion(d, via, after)
+  ensures stepIdsAreNeverUsedAgain(d, via, after)
+  ensures stepACommentLeavesTheQueueOnlyWhenSentOrDismissed(d, via, after)
 {
-  WholeLike(shownDoc(d), nd);
-  LinksAppend(d, Revision(why, d.cursor, nd));
+  assert nthOr0_design(after.revisions, |d.revisions|, started) == Revision(Edited, d.cursor);
+  forall el | el in after.doc.elements ensures hasElement(d.doc, el.id) {
+    assert el in d.doc.elements;
+  }
+  forall c | c in d.comments ensures (if c.state.Open? then leftFairly(c, after, via) else (exists a :: a in after.comments && (a == c))) {
+    assert c in after.comments;
+  }
 }
 
-lemma ScreensIds(d: Design, why: Why, nd: Doc)
-  requires alwaysIdsComeFromTheCounter(d) && idsBelow(shownDoc(d), d.nextId)
-  requires nd.elements == shownDoc(d).elements && nd.stories == shownDoc(d).stories
-  requires forall s :: s in nd.screens ==> exists t :: t in shownDoc(d).screens && t.id == s.id
-  ensures alwaysIdsComeFromTheCounter(withVersion(Revision(why, d.cursor, nd), d))
+lemma EditTextShape(d: Design, element: int, page: string, by_: Sender)
+  ensures var after := editText(d, element, page, by_);
+    after.revisions == d.revisions + [Revision(Edited, d.cursor)] && after.cursor == |d.revisions| && after.redo == [] &&
+    after.comments == d.comments && after.nextId == d.nextId &&
+    after.doc.elements == d.doc.elements && after.doc.stories == d.doc.stories && |after.doc.screens| == |d.doc.screens|
+  ensures forall i :: 0 <= i < |d.doc.screens| ==> editText(d, element, page, by_).doc.screens[i].id == d.doc.screens[i].id
 {
-  IdsSub(shownDoc(d), nd, d.nextId);
-  IdsAppend(d, Revision(why, d.cursor, nd));
 }
 
-lemma EditTextLinks(d: Design, element: int, page: string, by_: Sender)
-  requires inv(d) && canEditText(d, element, page, by_)
-  ensures alwaysALinkHasBothEnds(editText(d, element, page, by_))
+lemma RenameScreenShape(d: Design, screen: int, name: string, by_: Sender)
+  ensures var after := renameScreen(d, screen, name, by_);
+    after.revisions == d.revisions + [Revision(Edited, d.cursor)] && after.cursor == |d.revisions| && after.redo == [] &&
+    after.comments == d.comments && after.nextId == d.nextId &&
+    after.doc.elements == d.doc.elements && after.doc.stories == d.doc.stories && |after.doc.screens| == |d.doc.screens|
+  ensures forall i :: 0 <= i < |d.doc.screens| ==> renameScreen(d, screen, name, by_).doc.screens[i].id == d.doc.screens[i].id
 {
-  var nd := shownDoc(d).(screens := (var s_map := shownDoc(d).screens; seq(|s_map|, i_map requires 0 <= i_map < |s_map| => var s := s_map[i_map]; (if onScreenOf(shownDoc(d), element, s) then s.(page := page) else s))));
-  SameIdsCover(shownDoc(d).screens, nd.screens);
-  ShownFacts(d);
-  ScreensLinks(d, Edited, nd);
 }
 
-lemma EditTextIds(d: Design, element: int, page: string, by_: Sender)
-  requires inv(d) && canEditText(d, element, page, by_)
-  ensures alwaysIdsComeFromTheCounter(editText(d, element, page, by_))
+lemma MoveScreenShape(d: Design, at: int, target: int, by_: Sender)
+  requires 0 <= at < |d.doc.screens| && 0 <= target < |d.doc.screens|
+  ensures var after := moveScreen(d, at, target, by_);
+    after.revisions == d.revisions + [Revision(Edited, d.cursor)] && after.cursor == |d.revisions| && after.redo == [] &&
+    after.comments == d.comments && after.nextId == d.nextId &&
+    after.doc.elements == d.doc.elements && after.doc.stories == d.doc.stories && |after.doc.screens| == |d.doc.screens|
+  ensures forall i :: 0 <= i < |d.doc.screens| ==> moveScreen(d, at, target, by_).doc.screens[i] == (var xs := d.doc.screens; if xs[i] == xs[at] then xs[target] else if xs[i] == xs[target] then xs[at] else xs[i])
 {
-  var nd := shownDoc(d).(screens := (var s_map := shownDoc(d).screens; seq(|s_map|, i_map requires 0 <= i_map < |s_map| => var s := s_map[i_map]; (if onScreenOf(shownDoc(d), element, s) then s.(page := page) else s))));
-  SameIdsCover(shownDoc(d).screens, nd.screens);
-  ShownFacts(d);
-  ScreensIds(d, Edited, nd);
-}
-
-lemma RenameScreenLinks(d: Design, screen: int, name: string, by_: Sender)
-  requires inv(d) && canRenameScreen(d, screen, name, by_)
-  ensures alwaysALinkHasBothEnds(renameScreen(d, screen, name, by_))
-{
-  var nd := shownDoc(d).(screens := (var s_map := shownDoc(d).screens; seq(|s_map|, i_map requires 0 <= i_map < |s_map| => var s := s_map[i_map]; (if (s.id == screen) then s.(name := name) else s))));
-  SameIdsCover(shownDoc(d).screens, nd.screens);
-  ShownFacts(d);
-  ScreensLinks(d, Edited, nd);
-}
-
-lemma RenameScreenIds(d: Design, screen: int, name: string, by_: Sender)
-  requires inv(d) && canRenameScreen(d, screen, name, by_)
-  ensures alwaysIdsComeFromTheCounter(renameScreen(d, screen, name, by_))
-{
-  var nd := shownDoc(d).(screens := (var s_map := shownDoc(d).screens; seq(|s_map|, i_map requires 0 <= i_map < |s_map| => var s := s_map[i_map]; (if (s.id == screen) then s.(name := name) else s))));
-  SameIdsCover(shownDoc(d).screens, nd.screens);
-  ShownFacts(d);
-  ScreensIds(d, Edited, nd);
-}
-
-lemma MoveScreenLinks(d: Design, at: int, target: int, by_: Sender)
-  requires inv(d) && canMoveScreen(d, at, target, by_)
-  ensures alwaysALinkHasBothEnds(moveScreen(d, at, target, by_))
-{
-  var nd := shownDoc(d).(screens := (var s_map := shownDoc(d).screens; seq(|s_map|, i_map requires 0 <= i_map < |s_map| => var s := s_map[i_map]; (if (s == nthOr1_design(shownDoc(d).screens, at, noScreen)) then nthOr1_design(shownDoc(d).screens, target, noScreen) else (if (s == nthOr1_design(shownDoc(d).screens, target, noScreen)) then nthOr1_design(shownDoc(d).screens, at, noScreen) else s)))));
-  var xs := shownDoc(d).screens;
+  var xs := d.doc.screens;
   assert nthOr1_design(xs, at, noScreen) == xs[at] && nthOr1_design(xs, target, noScreen) == xs[target];
-  assert xs[at] in xs && xs[target] in xs;
-  SwapCovers(xs, nd.screens, xs[at], xs[target]);
-  ShownFacts(d);
-  ScreensLinks(d, Edited, nd);
-}
-
-lemma MoveScreenIds(d: Design, at: int, target: int, by_: Sender)
-  requires inv(d) && canMoveScreen(d, at, target, by_)
-  ensures alwaysIdsComeFromTheCounter(moveScreen(d, at, target, by_))
-{
-  var nd := shownDoc(d).(screens := (var s_map := shownDoc(d).screens; seq(|s_map|, i_map requires 0 <= i_map < |s_map| => var s := s_map[i_map]; (if (s == nthOr1_design(shownDoc(d).screens, at, noScreen)) then nthOr1_design(shownDoc(d).screens, target, noScreen) else (if (s == nthOr1_design(shownDoc(d).screens, target, noScreen)) then nthOr1_design(shownDoc(d).screens, at, noScreen) else s)))));
-  var xs := shownDoc(d).screens;
-  assert nthOr1_design(xs, at, noScreen) == xs[at] && nthOr1_design(xs, target, noScreen) == xs[target];
-  assert xs[at] in xs && xs[target] in xs;
-  SwapCovers(xs, nd.screens, xs[at], xs[target]);
-  ShownFacts(d);
-  ScreensIds(d, Edited, nd);
 }
 
 lemma TidiedIs(doc: Doc)
@@ -341,32 +276,18 @@ lemma WholeLanded(c: Doc, start: int)
 }
 
 lemma DeleteElementIs(d: Design, element: int, page: string, by_: Sender)
-  ensures deleteElement(d, element, page, by_) == withVersion(Revision(Deleted, d.cursor, tidied(Doc((var s_map := shownDoc(d).screens; seq(|s_map|, i_map requires 0 <= i_map < |s_map| => var s := s_map[i_map]; (if onScreenOf(shownDoc(d), element, s) then s.(page := page) else s))), ProofLib.Filter((e: Element) => !(gone(e, element)), shownDoc(d).elements), shownDoc(d).stories))), d)
+  ensures deleteElement(d, element, page, by_) == withVersion(Deleted, tidied(Doc((var s_map := shownDoc(d).screens; seq(|s_map|, i_map requires 0 <= i_map < |s_map| => var s := s_map[i_map]; (if onScreenOf(shownDoc(d), element, s) then s.(page := page) else s))), ProofLib.Filter((e: Element) => !(gone(e, element)), shownDoc(d).elements), shownDoc(d).stories)), d)
 {
 }
 
 lemma DeleteScreenIs(d: Design, screen: int, by_: Sender)
-  ensures deleteScreen(d, screen, by_) == withVersion(Revision(Deleted, d.cursor, tidied(Doc(ProofLib.Filter((s: Screen) => (s.id != screen), shownDoc(d).screens), ProofLib.Filter((e: Element) => (e.screen != screen), shownDoc(d).elements), shownDoc(d).stories))), d)
+  ensures deleteScreen(d, screen, by_) == withVersion(Deleted, tidied(Doc(ProofLib.Filter((s: Screen) => (s.id != screen), shownDoc(d).screens), ProofLib.Filter((e: Element) => (e.screen != screen), shownDoc(d).elements), shownDoc(d).stories)), d)
 {
 }
 
 lemma DeleteStoryIs(d: Design, story: int, by_: Sender)
-  ensures deleteStory(d, story, by_) == withVersion(Revision(StoryEdited, d.cursor, shownDoc(d).(stories := ProofLib.Filter((s: Story) => (s.id != story), shownDoc(d).stories))), d)
+  ensures deleteStory(d, story, by_) == withVersion(StoryEdited, shownDoc(d).(stories := ProofLib.Filter((s: Story) => (s.id != story), shownDoc(d).stories)), d)
 {
-}
-
-lemma ElementsKept(d: Design, after: Design)
-  requires inv(d)
-  requires after.cursor == |d.revisions| && |after.revisions| == |d.revisions| + 1 && after.nextId == d.nextId
-  requires shownDoc(after) == after.revisions[|d.revisions|].doc
-  requires forall el :: el in shownDoc(after).elements ==> el in shownDoc(d).elements
-  ensures stepIdsAreNeverUsedAgain(d, after)
-{
-  ShownFacts(d);
-  forall el | el in shownDoc(after).elements ensures el.id >= d.nextId || exists r :: r in d.revisions && hasElement(r.doc, el.id) {
-    assert el in shown(d).doc.elements;
-    assert hasElement(shown(d).doc, el.id);
-  }
 }
 
 lemma applyTurn_ensures(d: Design, turn: int, change: Change, by_: Sender)
@@ -374,13 +295,12 @@ lemma applyTurn_ensures(d: Design, turn: int, change: Change, by_: Sender)
   ensures (inv(d) ==> canApplyTurn(d, turn, change, by_) ==> alwaysALinkHasBothEnds(applyTurn(d, turn, change, by_)))
   ensures (inv(d) ==> canApplyTurn(d, turn, change, by_) ==> alwaysIdsComeFromTheCounter(applyTurn(d, turn, change, by_)))
   ensures (inv(d) ==> canApplyTurn(d, turn, change, by_) ==> stepEveryChangeIsExactlyOneVersion(d, "applyTurn", applyTurn(d, turn, change, by_)))
-  ensures (inv(d) ==> canApplyTurn(d, turn, change, by_) ==> stepIdsAreNeverUsedAgain(d, applyTurn(d, turn, change, by_)))
+  ensures (inv(d) ==> canApplyTurn(d, turn, change, by_) ==> stepIdsAreNeverUsedAgain(d, "applyTurn", applyTurn(d, turn, change, by_)))
   ensures (inv(d) ==> canApplyTurn(d, turn, change, by_) ==> stepACommentLeavesTheQueueOnlyWhenSentOrDismissed(d, "applyTurn", applyTurn(d, turn, change, by_)))
 {
   if inv(d) && canApplyTurn(d, turn, change, by_) {
     var after := applyTurn(d, turn, change, by_);
     WholeLanded(change.doc, d.nextId);
-    LinksAppend(d, Revision(Sent, d.cursor, landed(change.doc, d.nextId)));
     forall c | c in d.comments ensures (if c.state.Open? then leftFairly(c, after, "applyTurn") else (exists a :: a in after.comments && (a == c))) {
       var i :| 0 <= i < |d.comments| && d.comments[i] == c;
       assert after.comments[i] in after.comments;
@@ -393,12 +313,21 @@ lemma editText_ensures(d: Design, element: int, page: string, by_: Sender)
   ensures (inv(d) ==> canEditText(d, element, page, by_) ==> alwaysALinkHasBothEnds(editText(d, element, page, by_)))
   ensures (inv(d) ==> canEditText(d, element, page, by_) ==> alwaysIdsComeFromTheCounter(editText(d, element, page, by_)))
   ensures (inv(d) ==> canEditText(d, element, page, by_) ==> stepEveryChangeIsExactlyOneVersion(d, "editText", editText(d, element, page, by_)))
-  ensures (inv(d) ==> canEditText(d, element, page, by_) ==> stepIdsAreNeverUsedAgain(d, editText(d, element, page, by_)))
+  ensures (inv(d) ==> canEditText(d, element, page, by_) ==> stepIdsAreNeverUsedAgain(d, "editText", editText(d, element, page, by_)))
   ensures (inv(d) ==> canEditText(d, element, page, by_) ==> stepACommentLeavesTheQueueOnlyWhenSentOrDismissed(d, "editText", editText(d, element, page, by_)))
 {
   if inv(d) && canEditText(d, element, page, by_) {
-    EditTextLinks(d, element, page, by_);
-    EditTextIds(d, element, page, by_);
+    var after := editText(d, element, page, by_);
+    EditTextShape(d, element, page, by_);
+    assert whole(after.doc) by {
+      SameIdsCover(d.doc.screens, after.doc.screens);
+      WholeLike(d.doc, after.doc);
+    }
+    assert idsBelow(after.doc, d.nextId) by {
+      SameIdsCover(after.doc.screens, d.doc.screens);
+      IdsSub(d.doc, after.doc, d.nextId);
+    }
+    EditedFacts(d, after, "editText");
   }
 }
 
@@ -407,12 +336,21 @@ lemma renameScreen_ensures(d: Design, screen: int, name: string, by_: Sender)
   ensures (inv(d) ==> canRenameScreen(d, screen, name, by_) ==> alwaysALinkHasBothEnds(renameScreen(d, screen, name, by_)))
   ensures (inv(d) ==> canRenameScreen(d, screen, name, by_) ==> alwaysIdsComeFromTheCounter(renameScreen(d, screen, name, by_)))
   ensures (inv(d) ==> canRenameScreen(d, screen, name, by_) ==> stepEveryChangeIsExactlyOneVersion(d, "renameScreen", renameScreen(d, screen, name, by_)))
-  ensures (inv(d) ==> canRenameScreen(d, screen, name, by_) ==> stepIdsAreNeverUsedAgain(d, renameScreen(d, screen, name, by_)))
+  ensures (inv(d) ==> canRenameScreen(d, screen, name, by_) ==> stepIdsAreNeverUsedAgain(d, "renameScreen", renameScreen(d, screen, name, by_)))
   ensures (inv(d) ==> canRenameScreen(d, screen, name, by_) ==> stepACommentLeavesTheQueueOnlyWhenSentOrDismissed(d, "renameScreen", renameScreen(d, screen, name, by_)))
 {
   if inv(d) && canRenameScreen(d, screen, name, by_) {
-    RenameScreenLinks(d, screen, name, by_);
-    RenameScreenIds(d, screen, name, by_);
+    var after := renameScreen(d, screen, name, by_);
+    RenameScreenShape(d, screen, name, by_);
+    assert whole(after.doc) by {
+      SameIdsCover(d.doc.screens, after.doc.screens);
+      WholeLike(d.doc, after.doc);
+    }
+    assert idsBelow(after.doc, d.nextId) by {
+      SameIdsCover(after.doc.screens, d.doc.screens);
+      IdsSub(d.doc, after.doc, d.nextId);
+    }
+    EditedFacts(d, after, "renameScreen");
   }
 }
 
@@ -421,12 +359,23 @@ lemma moveScreen_ensures(d: Design, at: int, target: int, by_: Sender)
   ensures (inv(d) ==> canMoveScreen(d, at, target, by_) ==> alwaysALinkHasBothEnds(moveScreen(d, at, target, by_)))
   ensures (inv(d) ==> canMoveScreen(d, at, target, by_) ==> alwaysIdsComeFromTheCounter(moveScreen(d, at, target, by_)))
   ensures (inv(d) ==> canMoveScreen(d, at, target, by_) ==> stepEveryChangeIsExactlyOneVersion(d, "moveScreen", moveScreen(d, at, target, by_)))
-  ensures (inv(d) ==> canMoveScreen(d, at, target, by_) ==> stepIdsAreNeverUsedAgain(d, moveScreen(d, at, target, by_)))
+  ensures (inv(d) ==> canMoveScreen(d, at, target, by_) ==> stepIdsAreNeverUsedAgain(d, "moveScreen", moveScreen(d, at, target, by_)))
   ensures (inv(d) ==> canMoveScreen(d, at, target, by_) ==> stepACommentLeavesTheQueueOnlyWhenSentOrDismissed(d, "moveScreen", moveScreen(d, at, target, by_)))
 {
   if inv(d) && canMoveScreen(d, at, target, by_) {
-    MoveScreenLinks(d, at, target, by_);
-    MoveScreenIds(d, at, target, by_);
+    var after := moveScreen(d, at, target, by_);
+    var xs := d.doc.screens;
+    MoveScreenShape(d, at, target, by_);
+    assert xs[at] in xs && xs[target] in xs;
+    assert whole(after.doc) by {
+      SwapCovers(xs, after.doc.screens, xs[at], xs[target]);
+      WholeLike(d.doc, after.doc);
+    }
+    assert idsBelow(after.doc, d.nextId) by {
+      SwapCoversBack(xs, after.doc.screens, xs[at], xs[target]);
+      IdsSub(d.doc, after.doc, d.nextId);
+    }
+    EditedFacts(d, after, "moveScreen");
   }
 }
 
@@ -435,16 +384,13 @@ lemma deleteElement_ensures(d: Design, element: int, page: string, by_: Sender)
   ensures (inv(d) ==> canDeleteElement(d, element, page, by_) ==> alwaysALinkHasBothEnds(deleteElement(d, element, page, by_)))
   ensures (inv(d) ==> canDeleteElement(d, element, page, by_) ==> alwaysIdsComeFromTheCounter(deleteElement(d, element, page, by_)))
   ensures (inv(d) ==> canDeleteElement(d, element, page, by_) ==> stepEveryChangeIsExactlyOneVersion(d, "deleteElement", deleteElement(d, element, page, by_)))
-  ensures (inv(d) ==> canDeleteElement(d, element, page, by_) ==> stepIdsAreNeverUsedAgain(d, deleteElement(d, element, page, by_)))
+  ensures (inv(d) ==> canDeleteElement(d, element, page, by_) ==> stepIdsAreNeverUsedAgain(d, "deleteElement", deleteElement(d, element, page, by_)))
   ensures (inv(d) ==> canDeleteElement(d, element, page, by_) ==> stepACommentLeavesTheQueueOnlyWhenSentOrDismissed(d, "deleteElement", deleteElement(d, element, page, by_)))
 {
   if inv(d) && canDeleteElement(d, element, page, by_) {
-    var after := deleteElement(d, element, page, by_);
     var doc := shownDoc(d);
-    ShownFacts(d);
     DeleteElementIs(d, element, page, by_);
     var x := Doc((var s_map := shownDoc(d).screens; seq(|s_map|, i_map requires 0 <= i_map < |s_map| => var s := s_map[i_map]; (if onScreenOf(shownDoc(d), element, s) then s.(page := page) else s))), ProofLib.Filter((e: Element) => !(gone(e, element)), shownDoc(d).elements), shownDoc(d).stories);
-    assert after == withVersion(Revision(Deleted, d.cursor, tidied(x)), d);
     assert |x.screens| == |doc.screens|;
     forall el | el in x.elements ensures el in doc.elements && hasScreen(x, el.screen) {
       ProofLib.FilterMember((e: Element) => !(gone(e, element)), shownDoc(d).elements, el);
@@ -462,9 +408,9 @@ lemma deleteElement_ensures(d: Design, element: int, page: string, by_: Sender)
     WholeTidied(x);
     IdsTidied(x, d.nextId);
     TidiedFacts(x);
-    LinksAppend(d, Revision(Deleted, d.cursor, tidied(x)));
-    IdsAppend(d, Revision(Deleted, d.cursor, tidied(x)));
-    ElementsKept(d, after);
+    forall el | el in tidied(x).elements ensures hasElement(doc, el.id) {
+      assert el in doc.elements;
+    }
   }
 }
 
@@ -473,16 +419,13 @@ lemma deleteScreen_ensures(d: Design, screen: int, by_: Sender)
   ensures (inv(d) ==> canDeleteScreen(d, screen, by_) ==> alwaysALinkHasBothEnds(deleteScreen(d, screen, by_)))
   ensures (inv(d) ==> canDeleteScreen(d, screen, by_) ==> alwaysIdsComeFromTheCounter(deleteScreen(d, screen, by_)))
   ensures (inv(d) ==> canDeleteScreen(d, screen, by_) ==> stepEveryChangeIsExactlyOneVersion(d, "deleteScreen", deleteScreen(d, screen, by_)))
-  ensures (inv(d) ==> canDeleteScreen(d, screen, by_) ==> stepIdsAreNeverUsedAgain(d, deleteScreen(d, screen, by_)))
+  ensures (inv(d) ==> canDeleteScreen(d, screen, by_) ==> stepIdsAreNeverUsedAgain(d, "deleteScreen", deleteScreen(d, screen, by_)))
   ensures (inv(d) ==> canDeleteScreen(d, screen, by_) ==> stepACommentLeavesTheQueueOnlyWhenSentOrDismissed(d, "deleteScreen", deleteScreen(d, screen, by_)))
 {
   if inv(d) && canDeleteScreen(d, screen, by_) {
-    var after := deleteScreen(d, screen, by_);
     var doc := shownDoc(d);
-    ShownFacts(d);
     DeleteScreenIs(d, screen, by_);
     var x := Doc(ProofLib.Filter((s: Screen) => (s.id != screen), shownDoc(d).screens), ProofLib.Filter((e: Element) => (e.screen != screen), shownDoc(d).elements), shownDoc(d).stories);
-    assert after == withVersion(Revision(Deleted, d.cursor, tidied(x)), d);
     forall el | el in x.elements ensures el in doc.elements && hasScreen(x, el.screen) {
       ProofLib.FilterMember((e: Element) => (e.screen != screen), shownDoc(d).elements, el);
       assert hasScreen(doc, el.screen);
@@ -497,9 +440,9 @@ lemma deleteScreen_ensures(d: Design, screen: int, by_: Sender)
     WholeTidied(x);
     IdsTidied(x, d.nextId);
     TidiedFacts(x);
-    LinksAppend(d, Revision(Deleted, d.cursor, tidied(x)));
-    IdsAppend(d, Revision(Deleted, d.cursor, tidied(x)));
-    ElementsKept(d, after);
+    forall el | el in tidied(x).elements ensures hasElement(doc, el.id) {
+      assert el in doc.elements;
+    }
   }
 }
 
@@ -508,16 +451,13 @@ lemma deleteStory_ensures(d: Design, story: int, by_: Sender)
   ensures (inv(d) ==> canDeleteStory(d, story, by_) ==> alwaysALinkHasBothEnds(deleteStory(d, story, by_)))
   ensures (inv(d) ==> canDeleteStory(d, story, by_) ==> alwaysIdsComeFromTheCounter(deleteStory(d, story, by_)))
   ensures (inv(d) ==> canDeleteStory(d, story, by_) ==> stepEveryChangeIsExactlyOneVersion(d, "deleteStory", deleteStory(d, story, by_)))
-  ensures (inv(d) ==> canDeleteStory(d, story, by_) ==> stepIdsAreNeverUsedAgain(d, deleteStory(d, story, by_)))
+  ensures (inv(d) ==> canDeleteStory(d, story, by_) ==> stepIdsAreNeverUsedAgain(d, "deleteStory", deleteStory(d, story, by_)))
   ensures (inv(d) ==> canDeleteStory(d, story, by_) ==> stepACommentLeavesTheQueueOnlyWhenSentOrDismissed(d, "deleteStory", deleteStory(d, story, by_)))
 {
   if inv(d) && canDeleteStory(d, story, by_) {
-    var after := deleteStory(d, story, by_);
     var doc := shownDoc(d);
-    ShownFacts(d);
     DeleteStoryIs(d, story, by_);
     var x := shownDoc(d).(stories := ProofLib.Filter((s: Story) => (s.id != story), shownDoc(d).stories));
-    assert after == withVersion(Revision(StoryEdited, d.cursor, x), d);
     forall st | st in x.stories ensures st in doc.stories {
       ProofLib.FilterMember((s: Story) => (s.id != story), shownDoc(d).stories, st);
     }
@@ -526,8 +466,9 @@ lemma deleteStory_ensures(d: Design, story: int, by_: Sender)
     }
     WholeFewerStories(doc, x);
     IdsSub(doc, x, d.nextId);
-    LinksAppend(d, Revision(StoryEdited, d.cursor, x));
-    IdsAppend(d, Revision(StoryEdited, d.cursor, x));
+    forall el | el in x.elements ensures hasElement(doc, el.id) {
+      assert el in doc.elements;
+    }
   }
 }
 
@@ -536,11 +477,14 @@ lemma comment_ensures(d: Design, element: int, text: string, author: string, by_
   ensures (inv(d) ==> canComment(d, element, text, author, by_) ==> alwaysALinkHasBothEnds(comment(d, element, text, author, by_)))
   ensures (inv(d) ==> canComment(d, element, text, author, by_) ==> alwaysIdsComeFromTheCounter(comment(d, element, text, author, by_)))
   ensures (inv(d) ==> canComment(d, element, text, author, by_) ==> stepEveryChangeIsExactlyOneVersion(d, "comment", comment(d, element, text, author, by_)))
-  ensures (inv(d) ==> canComment(d, element, text, author, by_) ==> stepIdsAreNeverUsedAgain(d, comment(d, element, text, author, by_)))
+  ensures (inv(d) ==> canComment(d, element, text, author, by_) ==> stepIdsAreNeverUsedAgain(d, "comment", comment(d, element, text, author, by_)))
   ensures (inv(d) ==> canComment(d, element, text, author, by_) ==> stepACommentLeavesTheQueueOnlyWhenSentOrDismissed(d, "comment", comment(d, element, text, author, by_)))
 {
   if inv(d) && canComment(d, element, text, author, by_) {
     var after := comment(d, element, text, author, by_);
+    forall el | el in after.doc.elements ensures hasElement(d.doc, el.id) {
+      assert el in d.doc.elements;
+    }
     forall c | c in d.comments ensures (if c.state.Open? then leftFairly(c, after, "comment") else (exists a :: a in after.comments && (a == c))) {
       var i :| 0 <= i < |d.comments| && d.comments[i] == c;
       assert after.comments[i] == c;
@@ -554,11 +498,14 @@ lemma rewordComment_ensures(d: Design, id: int, text: string, by_: Sender)
   ensures (inv(d) ==> canRewordComment(d, id, text, by_) ==> alwaysALinkHasBothEnds(rewordComment(d, id, text, by_)))
   ensures (inv(d) ==> canRewordComment(d, id, text, by_) ==> alwaysIdsComeFromTheCounter(rewordComment(d, id, text, by_)))
   ensures (inv(d) ==> canRewordComment(d, id, text, by_) ==> stepEveryChangeIsExactlyOneVersion(d, "rewordComment", rewordComment(d, id, text, by_)))
-  ensures (inv(d) ==> canRewordComment(d, id, text, by_) ==> stepIdsAreNeverUsedAgain(d, rewordComment(d, id, text, by_)))
+  ensures (inv(d) ==> canRewordComment(d, id, text, by_) ==> stepIdsAreNeverUsedAgain(d, "rewordComment", rewordComment(d, id, text, by_)))
   ensures (inv(d) ==> canRewordComment(d, id, text, by_) ==> stepACommentLeavesTheQueueOnlyWhenSentOrDismissed(d, "rewordComment", rewordComment(d, id, text, by_)))
 {
   if inv(d) && canRewordComment(d, id, text, by_) {
     var after := rewordComment(d, id, text, by_);
+    forall el | el in after.doc.elements ensures hasElement(d.doc, el.id) {
+      assert el in d.doc.elements;
+    }
     forall c | c in d.comments ensures (if c.state.Open? then leftFairly(c, after, "rewordComment") else (exists a :: a in after.comments && (a == c))) {
       var i :| 0 <= i < |d.comments| && d.comments[i] == c;
       assert after.comments[i] in after.comments;
@@ -571,11 +518,14 @@ lemma dismissComment_ensures(d: Design, id: int, by_: Sender)
   ensures (inv(d) ==> canDismissComment(d, id, by_) ==> alwaysALinkHasBothEnds(dismissComment(d, id, by_)))
   ensures (inv(d) ==> canDismissComment(d, id, by_) ==> alwaysIdsComeFromTheCounter(dismissComment(d, id, by_)))
   ensures (inv(d) ==> canDismissComment(d, id, by_) ==> stepEveryChangeIsExactlyOneVersion(d, "dismissComment", dismissComment(d, id, by_)))
-  ensures (inv(d) ==> canDismissComment(d, id, by_) ==> stepIdsAreNeverUsedAgain(d, dismissComment(d, id, by_)))
+  ensures (inv(d) ==> canDismissComment(d, id, by_) ==> stepIdsAreNeverUsedAgain(d, "dismissComment", dismissComment(d, id, by_)))
   ensures (inv(d) ==> canDismissComment(d, id, by_) ==> stepACommentLeavesTheQueueOnlyWhenSentOrDismissed(d, "dismissComment", dismissComment(d, id, by_)))
 {
   if inv(d) && canDismissComment(d, id, by_) {
     var after := dismissComment(d, id, by_);
+    forall el | el in after.doc.elements ensures hasElement(d.doc, el.id) {
+      assert el in d.doc.elements;
+    }
     forall c | c in d.comments ensures (if c.state.Open? then leftFairly(c, after, "dismissComment") else (exists a :: a in after.comments && (a == c))) {
       var i :| 0 <= i < |d.comments| && d.comments[i] == c;
       assert after.comments[i] in after.comments;
