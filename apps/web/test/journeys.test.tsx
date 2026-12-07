@@ -191,12 +191,19 @@ async function startShop(email: string) {
   return { twin, close, at: window.location.pathname }
 }
 
+const bridged = new WeakSet<Document>()
+
 const canvas = () =>
   vi.waitFor(() => {
     const frame = document.querySelector<HTMLIFrameElement>('iframe[sandbox="allow-scripts"]') ?? assert.fail("no canvas")
     const win = frame.contentWindow ?? assert.fail("the canvas has no window")
     if (win.document.querySelector("[data-el]") === null) assert.fail("the canvas is empty")
-    if (!win.document.documentElement.hasAttribute("data-slop-mode")) bridge(win)
+    if (!bridged.has(win.document)) {
+      bridged.add(win.document)
+      bridge(win, (data) => window.dispatchEvent(new MessageEvent("message", { data, source: win })))
+    }
+    const pressed = document.querySelector('[aria-label="What a click does"] button[aria-pressed="true"]')?.textContent
+    if (win.document.documentElement.getAttribute("data-slop-mode") !== pressed) assert.fail("the canvas has not taken the mode")
     return win
   }, wait)
 
@@ -239,11 +246,12 @@ it('Direct edit and delete, and the story follows (spec/web/index.md, "Story: Wo
   await shows("Pick any part of the design to comment on it or change it")
   await clickInCanvas("Plant shop")
   assert.include(await popover(), "Not part of a story yet")
+  const editing = () => vi.waitFor(async () => (await canvas()).document.querySelector<HTMLElement>("[data-slop-editing]") ?? assert.fail("nothing is being edited"), wait)
   await click('button[role="menuitem"]', "Edit text")
-  const heading = await vi.waitFor(async () => {
-    const win = await canvas()
-    return win.document.querySelector<HTMLElement>("[data-slop-editing]") ?? assert.fail("nothing is being edited")
-  }, wait)
+  press(await editing(), "Enter")
+  await vi.waitFor(async () => assert.isNull((await canvas()).document.querySelector("[data-slop-editing]")), wait)
+  await click('button[role="menuitem"]', "Edit text")
+  const heading = await editing()
   heading.textContent = "House plants"
   press(heading, "Enter")
   await shows('Changed "Plant shop" to "House plants"')
@@ -261,7 +269,7 @@ it('Direct edit and delete, and the story follows (spec/web/index.md, "Story: Wo
   await click('[role="dialog"] button', "Close")
   await click(strip, "Home")
 
-  await click("button", "Undo: deleted the Sign up button")
+  await click("button", "Undo: You deleted the Sign up button")
   await shows("Brought back the Sign up button")
   await showsInCanvas("Sign up")
   press(window, "z", { metaKey: true, shiftKey: true })
@@ -293,12 +301,18 @@ it('Direct edit and delete, and the story follows (spec/web/index.md, "Story: Wo
 it('Comment on elements (spec/web/index.md, "Story: Work on the design on its canvas"; spec/design/index.md, "Story: Comment on an element")', async () => {
   const { twin, close, at } = await startShop("sam@example.com")
   await click(modes, "Comment")
+  const page = (await canvas()).document
+  await clickInCanvas("Sign up")
+  await click('button[role="menuitem"]', "Comment")
+  await type("#design-note", "Not for this part")
   await clickInCanvas("Fresh plants every week")
+  await vi.waitFor(() => assert.isNull(document.querySelector("#design-note")), wait)
   await click('button[role="menuitem"]', "Comment")
   await type("#design-note", "Make it friendlier")
   await click('button[type="submit"]', "Add comment")
   await vi.waitFor(() => assert.deepStrictEqual(chipTexts(), ['1"Fresh plants every week"Make it friendlier']), wait)
   await vi.waitFor(async () => assert.strictEqual((await inCanvas("Fresh plants every week"))?.getAttribute("data-slop-marks"), "1"), wait)
+  assert.strictEqual((await canvas()).document, page, "picking and commenting keep the page the canvas shows")
 
   await clickInCanvas("Sign up")
   await click('button[role="menuitem"]', "Comment")

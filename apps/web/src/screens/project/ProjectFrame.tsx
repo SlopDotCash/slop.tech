@@ -18,7 +18,7 @@ import { DeleteProject, RenameProject } from "../projects/ProjectDialogs.tsx"
 import { type Place, undoOrRedo } from "./acting.tsx"
 import { Composer } from "./Composer.tsx"
 import { DesignCanvas } from "./Design.tsx"
-import { capital } from "./words.ts"
+import { versionSaid } from "./words.ts"
 
 const empty: Readonly<Record<Exclude<Tab, "design">, string>> = {
   stories: "No stories yet",
@@ -117,8 +117,8 @@ function Workspace({ runtime, viewer, card, tab }: { readonly runtime: AppRuntim
     <div className="flex items-center">
       <button
         type="button"
-        aria-label={undoTo === undefined ? "Undo" : `Undo: ${undoTo.note}`}
-        title={undoTo === undefined ? "Nothing to undo" : capital(undoTo.note)}
+        aria-label={undoTo === undefined ? "Undo" : `Undo: ${versionSaid(undoTo, viewer.id)}`}
+        title={undoTo === undefined ? "Nothing to undo" : `Undo: ${versionSaid(undoTo, viewer.id)}`}
         disabled={undoTo === undefined || waiting}
         onClick={() => void undoOrRedo(place, "undo")}
         className="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
@@ -127,8 +127,8 @@ function Workspace({ runtime, viewer, card, tab }: { readonly runtime: AppRuntim
       </button>
       <button
         type="button"
-        aria-label={redoTo === undefined ? "Redo" : `Redo: ${redoTo.note}`}
-        title={redoTo === undefined ? "Nothing to redo" : capital(redoTo.note)}
+        aria-label={redoTo === undefined ? "Redo" : `Redo: ${versionSaid(redoTo, viewer.id)}`}
+        title={redoTo === undefined ? "Nothing to redo" : `Redo: ${versionSaid(redoTo, viewer.id)}`}
         disabled={redoTo === undefined || waiting}
         onClick={() => void undoOrRedo(place, "redo")}
         className="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"

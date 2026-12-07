@@ -222,10 +222,13 @@ pure def stepLookingStartsNoChange(before: Web, via: str, after: Web): bool =
   looking.contains(via) implies (after.waiting == before.waiting and after.seq == before.seq and after.project == before.project)
 ```
 
-### Only Comment picks a part, and a part is picked on the screen shown
+### Only Comment picks a part
 
 Switching mode or screen lets go of the part picked. Once the person has
-switched to Comment, the line that tells them to stops showing.
+switched to Comment, the line that tells them to stops showing. That a part
+picked is on the screen shown is the law under "The canvas shows the screen
+picked, or the first screen when that one is gone, and a picked part only
+while that screen has it".
 
 ```quint
 pure val modeValues = Set(Use, Comment)

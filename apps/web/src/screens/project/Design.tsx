@@ -20,8 +20,8 @@ import { Link } from "../../Link.tsx"
 import { to } from "../../routes.ts"
 import { FormDialog } from "../projects/ProjectDialogs.tsx"
 import { acted, type Place, undoOrRedo } from "./acting.tsx"
-import { type Box, frameDocument, fromFrame } from "./bridge.ts"
-import { capital, partName, removedSaid } from "./words.ts"
+import { type Box, frameDocument, type FrameView, fromFrame, toFrame } from "./bridge.ts"
+import { capital, elementIn, partName, removedSaid } from "./words.ts"
 
 interface CanvasProps {
   readonly place: Omit<Place, "toast">
@@ -36,6 +36,7 @@ export function DesignCanvas({ place: where, shown, canEdit }: CanvasProps) {
   const place: Place = { ...where, toast }
   const { state, send, can } = useMachine(where.runtime)
   const [channel] = useState(() => crypto.randomUUID())
+  const [nonce] = useState(() => crypto.randomUUID())
   const [editing, setEditing] = useState(0)
   const [box, setBox] = useState<Box | undefined>(undefined)
   const [renaming, setRenaming] = useState(false)
@@ -47,32 +48,54 @@ export function DesignCanvas({ place: where, shown, canEdit }: CanvasProps) {
   const mode = state?.mode ?? "Use"
   const { runtime, org, project } = where
 
+  const marks = (screen?.elements ?? []).flatMap((e) => {
+    const numbers = marksOn([...shown.view.comments], e.id)
+    return numbers.length === 0 ? [] : [[e.id, numbers.join(",")] as const]
+  })
+  const view = JSON.stringify({ mode, picked, editing, marks } satisfies FrameView)
+
   const attach = useCallback((node: HTMLIFrameElement | null) => {
     frameRef.current = node
     if (node === null) return
     const placed: Place = { runtime, org, project, toast }
+    const tell = () => node.contentWindow?.postMessage(toFrame.view(channel, view), "*")
     const heard = (event: MessageEvent) => {
+      if (event.source !== node.contentWindow) return
       const message = fromFrame(event.data, channel)
       if (message === undefined) return
       switch (message.kind) {
+        case "ready":
+          tell()
+          return
         case "pick":
           setEditing(0)
           setBox(message.box)
           void send(message.element === 0 ? { type: "letGo" } : { type: "pick", element: message.element })
           return
-        case "go":
-          void send({ type: "showScreen", screen: message.screen })
+        case "go": {
+          const to = message.to.toLowerCase()
+          const target = doc.screens.find((s) => String(s.id) === to || s.name.toLowerCase() === to)
+          if (target !== undefined) void send({ type: "showScreen", screen: target.id })
           return
-        case "edited":
-          setEditing(0)
-          void acted(placed, editText(org, project, message.element, message.words), (after) => capital(after.view.undo?.note ?? "Changed the words"))
+        }
+        case "edited": {
+          if (message.words === "") {
+            toast({ id: "design", title: "Type the new words, or press Esc to keep the old ones." })
+            return
+          }
+          if (message.words === elementIn(shown.screens, message.element)?.words) {
+            setEditing(0)
+            return
+          }
+          void acted(placed, editText(org, project, message.element, message.words), (after) => capital(after.view.undo?.note ?? "Changed the words")).then(() => setEditing(0))
           return
+        }
         case "cancel":
           setEditing(0)
           return
         case "undo":
         case "redo":
-          void undoOrRedo(placed, message.kind)
+          if (canEdit) void undoOrRedo(placed, message.kind)
           return
         default: {
           const _exhaustive: never = message
@@ -80,9 +103,10 @@ export function DesignCanvas({ place: where, shown, canEdit }: CanvasProps) {
         }
       }
     }
+    tell()
     window.addEventListener("message", heard)
     return () => window.removeEventListener("message", heard)
-  }, [channel, runtime, org, project, toast, send])
+  }, [channel, view, doc, shown.screens, canEdit, runtime, org, project, toast, send])
 
   if (screen === undefined) {
     return (
@@ -93,18 +117,7 @@ export function DesignCanvas({ place: where, shown, canEdit }: CanvasProps) {
   }
 
   const at = doc.screens.findIndex((s) => s.id === screen.id)
-  const marks = screen.elements.flatMap((e) => {
-    const numbers = marksOn([...shown.view.comments], e.id)
-    return numbers.length === 0 ? [] : [[e.id, numbers.join(",")] as const]
-  })
-  const srcDoc = frameDocument(screen.html, {
-    channel,
-    mode,
-    picked,
-    editing,
-    marks,
-    screens: doc.screens.map((s) => [s.id, s.name] as const),
-  })
+  const srcDoc = frameDocument(screen.html, channel, nonce)
   const hint = mode === "Comment"
     ? canEdit ? "Pick any part of the design to comment on it or change it" : "Pick any part of the design to comment on it"
     : state?.switched ? undefined : canEdit ? "To comment on a part or change it, switch to Comment" : "To comment on a part, switch to Comment"
@@ -165,14 +178,18 @@ export function DesignCanvas({ place: where, shown, canEdit }: CanvasProps) {
         />
         {picked !== 0 ? (
           <Picked
+            key={picked}
             place={place}
             shown={shown}
             element={picked}
             box={box}
             canEdit={canEdit}
             editing={editing === picked}
-            onEdit={() => setEditing(picked)}
-            onSave={() => frameRef.current?.contentWindow?.postMessage({ channel, kind: "save" }, "*")}
+            onEdit={() => {
+              frameRef.current?.focus()
+              setEditing(picked)
+            }}
+            onSave={() => frameRef.current?.contentWindow?.postMessage(toFrame.save(channel), "*")}
             onCancel={() => setEditing(0)}
             onDone={() => void send({ type: "letGo" })}
           />

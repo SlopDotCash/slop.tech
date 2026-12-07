@@ -23,6 +23,12 @@ export function removedSaid(name: string, steps: ReadonlyArray<string>, stories:
   return capital(went.length === 0 ? `Removed ${name}` : `Removed ${name} and ${listed(went)}`)
 }
 
+export function versionSaid(version: Version, viewer: string): string {
+  const mine = version.who === viewer
+  if (version.note === "") return mine ? "Your last change" : "Another editor's last change"
+  return `${mine ? "You" : "Another editor"} ${version.note}`
+}
+
 export function undoneSaid(kind: "undo" | "redo", version: Version | undefined): string {
   const note = version?.note ?? ""
   if (note.startsWith("deleted ")) {
