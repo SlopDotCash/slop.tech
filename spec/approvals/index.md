@@ -171,7 +171,7 @@ VibeCloud asks a question about its own moves, such as moving work to the
 person's second account of the same vendor or continuing a thread in the
 cloud, and raises no approval. An agent raises no store submission and no
 desktop release: each is a builder's own step from Ship
-([Builds](../builds/)).
+(Builds).
 
 ```quint
 pure val buildersOwn = Set(StoreSubmission, DesktopRelease)
@@ -455,7 +455,7 @@ dialog offers Cancel: cancelling raises nothing, declines nothing and
 leaves no record. A person's own action that their list does not name and
 that spends no more than their limit, such as a desktop release once
 desktop releases are switched off, needs no approval: it goes ahead with no
-passkey and adds no approval to the record ([Builds](../builds/)).
+passkey and adds no approval to the record (Builds).
 
 ```quint
 pure def canActOwn(a: Ask, by: Actor, origin: Channel, change: Change, cents: int): bool =
@@ -683,16 +683,6 @@ pure val acceptHostingRequestApprovals: W::Wire = {
   name: "hostingRequestApprovals", side: W::Accept, from: "hosting",
   after: Set("requestApproval"), to: "approvals",
   does: "requestApproval", as: "Person", onRefused: W::Alert, machine: reflected
-}
-pure val acceptHandoffQuietApprovals: W::Wire = {
-  name: "handoffQuietApprovals", side: W::Accept, from: "handoff",
-  after: Set("leaveMachine"), to: "approvals",
-  does: "raiseQuestion", as: "VibeCloud", onRefused: W::Drop, machine: reflected
-}
-pure val acceptAgentsSecondApprovals: W::Wire = {
-  name: "agentsSecondApprovals", side: W::Accept, from: "agents",
-  after: Set("askForSecond"), to: "approvals",
-  does: "raiseQuestion", as: "VibeCloud", onRefused: W::Drop, machine: reflected
 }
 
 pure val toolReadPending: T::Tool = {

@@ -10,7 +10,7 @@ import { followed, systemClock, twinClock, twinPollMs } from "./clock.vibe"
 import { d1FromBridge, isD1Like, type D1DatabaseLike, type SqlOp } from "./db.vibe"
 import type { Watching } from "./durable.platform.ts"
 import { hangUp, messages, remember, say, socketOf, sqlDriver, watchRequest, watching } from "./durable.platform.ts"
-import { Credentials, ReviewLinks, StaffAudit, viewerFromJson, viewerJson } from "./edge.auth.vibe"
+import { Credentials, ReviewLinks, StaffAudit, viewerFromJson } from "./edge.auth.vibe"
 import { GitEdge, d1PermitStore, defaultPushBodyLimit, type GitEdgeConfig } from "./git.vibe"
 import { ListsService, d1ListsStore, listingMine, type ListsStore } from "./lists.vibe"
 import { boatPlans, policiesFor } from "./policies.vibe"
@@ -58,7 +58,6 @@ const unwritten: SqlDriver = { rows: () => [], run: () => undefined, transaction
 schema Wired {
   readonly stripe: string; readonly boat: string; readonly artifacts: string; readonly github: string
   readonly cloudflare: string; readonly railway: string; readonly telegram: string; readonly webpush: string
-  readonly appstore: string; readonly play: string; readonly runners: string; readonly devices: string
   readonly harness: string; readonly oauth: string; readonly clock: string
   readonly email?: string; readonly llm?: string; readonly turnstile?: string; readonly r2?: string
 }
@@ -336,7 +335,7 @@ export function controlWorker(
       },
       watch: (ref: CellRef, area: string, key: InstanceKey, viewer: Acting) => Stream.unwrap(effect {
         const { name, stub } = try stubOf(namespaces, ref)
-        const header = try sure(() => JSON.stringify({ area, key, viewer: viewerJson(viewer) }))
+        const header = try sure(() => JSON.stringify({ area, key, viewer }))
         const response = stub.fetch(watchRequest(name, header)) catch () => undefined
         const socket = response === undefined ? undefined : socketOf(response)
         if (socket === undefined) return Stream.fail({ kind: "Forbidden" as const })

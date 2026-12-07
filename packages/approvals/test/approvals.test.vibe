@@ -17,7 +17,7 @@ import {
   signEmailWebhook,
 } from "../src/index.ts"
 import type { Ask } from "../src/index.ts"
-import { agentActing, personActing } from "./acting.auth.vibe"
+import { personActing } from "./acting.auth.vibe"
 import { driver } from "./drivers/approvals.ts"
 
 const twins = startTwins(["clock", "telegram", "webpush", "email"])
@@ -270,11 +270,11 @@ it.live('Step up for anything risky: approvals enforces passkey step-up for risk
     const org = ids.make("OrgId")
     const cell: CellRef = { kind: "org", org }
     const owner = personActing(org, "Owner")
-    const agent = agentActing(org)
+    const developer = personActing(org, "Developer")
     const ownerTx = world.transport(owner)
-    const agentTx = world.transport(agent)
+    const developerTx = world.transport(developer)
 
-    try agentTx.tool("approvals_requestApproval", { org, change: "ProductionDeploy", cents: 0 }, idem())
+    try developerTx.tool("approvals_requestApproval", { org, change: "ProductionDeploy", cents: 0 }, idem())
     const pending = try readState(world, cell, owner)
     assert.strictEqual(pending.status, "Pending")
     assert.strictEqual(pending.kind, "Approval")

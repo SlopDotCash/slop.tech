@@ -45,13 +45,11 @@ export const ids: {
 
 export type Channel = "web" | "push" | "telegram" | "email"
 export type ServiceName = "scheduler" | "platform" | "repo" | "checks" | "sweeper"
-export type AgentClient = "claude-code" | "codex" | "antigravity" | "grok-build" | "muse" | "vibecloud-cli" | "hosted-connector"
 
 export interface Passkey { readonly ask: AskId; readonly at: Instant }
 
 export type Principal =
   | { readonly kind: "person"; readonly person: PersonId; readonly via: Channel; readonly passkey?: Passkey }
-  | { readonly kind: "agent"; readonly person: PersonId; readonly client: AgentClient; readonly scopes: ReadonlySet<string> }
   | { readonly kind: "reviewer"; readonly link: string; readonly name?: string }
   | { readonly kind: "run"; readonly org: OrgId; readonly project: ProjectId; readonly container: ContainerId; readonly lease: LeaseId; readonly trusted: boolean }
   | { readonly kind: "service"; readonly service: ServiceName; readonly cause: LogPosition }
@@ -62,7 +60,6 @@ export type Verified<P extends Principal = Principal> = P & { readonly [verified
 
 export type Evidence =
   | { readonly kind: "session"; readonly person: PersonId; readonly via: Channel; readonly passkey?: Passkey }
-  | { readonly kind: "oauth"; readonly person: PersonId; readonly client: AgentClient; readonly scopes: ReadonlySet<string> }
   | { readonly kind: "review"; readonly link: string; readonly name?: string }
   | { readonly kind: "runToken"; readonly org: OrgId; readonly project: ProjectId; readonly container: ContainerId; readonly lease: LeaseId; readonly trusted: boolean }
   | { readonly kind: "delivered"; readonly service: ServiceName; readonly cause: LogPosition }
@@ -262,13 +259,12 @@ export type Projector = "Projector"
 export interface Endpoints {
   readonly stripe: string; readonly boat: string; readonly artifacts: string; readonly github: string
   readonly cloudflare: string; readonly railway: string; readonly telegram: string; readonly webpush: string
-  readonly appstore: string; readonly play: string; readonly runners: string; readonly devices: string
   readonly harness: string; readonly oauth: string; readonly clock: string
   readonly email: string; readonly llm: string; readonly turnstile: string; readonly r2: string
 }
 export const unwiredEndpoints: Endpoints = {
   stripe: "", boat: "", artifacts: "", github: "", cloudflare: "", railway: "", telegram: "", webpush: "",
-  appstore: "", play: "", runners: "", devices: "", harness: "", oauth: "", clock: "",
+  harness: "", oauth: "", clock: "",
   email: "", llm: "", turnstile: "", r2: "",
 }
 

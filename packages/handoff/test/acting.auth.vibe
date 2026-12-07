@@ -1,9 +1,0 @@
-import { verifiedFrom, type Acting, type OrgId, type PersonId } from "@vc/kit"
-
-export function personActing(org: OrgId, person: PersonId): Acting {
-  return { principal: verifiedFrom({ kind: "session", person, via: "web" }), org, role: "Developer" }
-}
-
-export function cliActing(org: OrgId, person: PersonId): Acting {
-  return { principal: verifiedFrom({ kind: "oauth", person, client: "vibecloud-cli", scopes: new Set(["build"]) }), org, role: "Developer" }
-}

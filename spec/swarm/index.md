@@ -4,7 +4,7 @@ One goal, as the chat works it: the goal is split into tasks, and the tasks
 are counted by where they stand, never listed. A task that is running holds
 one thread, one branch and one container. Which account or key a task's
 thread runs on is set by the person's order, as for any new thread
-([Agents](../agents/index.md#story-keep-working-when-a-limit-hits)). Why:
+(Agents). Why:
 [PRD, Goals and swarm](../product/prd.md#goals-and-swarm).
 
 ## Story: Give a goal and let it run

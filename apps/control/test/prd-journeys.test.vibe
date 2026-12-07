@@ -1,4 +1,4 @@
-// spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Close the organization"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/keys/index.md, "Story: Redeem a key"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Take it back"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/checks/index.md, "Story: Check every change"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/review/index.md, "Story: Comment and approve as a client"; spec/handoff/index.md, "Story: Start on my computer, continue in the browser"; spec/agents/index.md, "Story: Keep working when a limit hits"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "Story: Answer from anywhere"; spec/builds/index.md, "Story: Build for every screen"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own"; spec/cache/index.md, "Story: Never install twice"
+// spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Close the organization"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Take it back"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/checks/index.md, "Story: Check every change"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/review/index.md, "Story: Comment and approve as a client"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "Story: Answer from anywhere"; spec/cache/index.md, "Story: Never install twice"
 import { assert, it } from "@effect/vitest"
 import { cellName, ids } from "@vc/kit"
 import type { CellRef, InstanceKey, Instant, OrgId, PersonId, Signal } from "@vc/kit"
@@ -124,20 +124,14 @@ module node {
 import { makeCacheWorker, makeControlProxy, makeDispatchWorker, signEmailWebhook } from node
 
 const dayMs = 24 * 60 * 60 * 1000
-const minuteMs = 60 * 1000
 
 const j1Cite = `spec/projects/index.md, "Story: Start a project from a prompt"; spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Preview every change"; spec/cache/index.md, "Story: Never install twice"`
 const j2Cite = `spec/projects/index.md, "Story: Start a project from a prompt"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Take it back"`
-const j3Cite = `spec/agents/index.md, "Story: Keep working when a limit hits"`
-const j4Cite = `spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"`
-const j5Cite = `spec/handoff/index.md, "Story: Start on my computer, continue in the browser"`
-const j6Cite = `spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own"`
 const j7Cite = `spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/chat/index.md, "Story: Talk to one chat per project"`
 const j8Cite = `spec/review/index.md, "Story: Comment and approve as a client"`
 const j9Cite = `spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "Story: Answer from anywhere"`
-const j10Cite = `spec/builds/index.md, "Story: Build for every screen"`
-const j11Cite = `spec/identity/index.md, "Story: Work as a team"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/keys/index.md, "Story: Redeem a key"; spec/hosting/index.md, "Story: Run a long-lived backend"`
-const j12Cite = `spec/billing/index.md, "Story: Watch each organization's margin"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"; spec/keys/index.md, "Story: Issue and revoke keys"`
+const j11Cite = `spec/identity/index.md, "Story: Work as a team"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/hosting/index.md, "Story: Run a long-lived backend"`
+const j12Cite = `spec/billing/index.md, "Story: Watch each organization's margin"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"`
 const j13Cite = `spec/projects/index.md, "Story: Keep my work mine"; spec/identity/index.md, "Story: Close the organization"`
 
 effect function check(condition: boolean, message: string) {
@@ -238,10 +232,6 @@ effect function openFullStack(tag: string) {
     ARTIFACTS_API_TOKEN: "cf_twin_token",
     ARTIFACTS_WEBHOOK_SECRET: "whsec_artifacts_e2e",
     GITHUB_WEBHOOK_SECRET: "whsec_github_e2e",
-    APPSTORE_WEBHOOK_SECRET: "whsec_appstore_e2e",
-    PLAY_WEBHOOK_SECRET: "whsec_play_e2e",
-    RUNNERS_WEBHOOK_SECRET: "whsec_runners_e2e",
-    DEVICES_WEBHOOK_SECRET: "whsec_devices_e2e",
     R2_CACHE_BUCKET: cacheBucket,
     CACHE_BUCKET: cacheBucket,
     EXPORT_BUCKET: cacheBucket,
@@ -349,23 +339,10 @@ effect function openFullStack(tag: string) {
     return second
   }
 
-  effect function mcpCall(asToken: string, body: unknown, sessionId?: string) {
-    return try stack.fetchControl<{
-      readonly result?: { readonly tools?: ReadonlyArray<{ readonly name: string }>; readonly structuredContent?: unknown; readonly isError?: boolean }
-    }>("/mcp", {
-      method: "POST",
-      body,
-      headers: {
-        authorization: `Bearer ${asToken}`,
-        ...(sessionId === undefined ? {} : { "mcp-session-id": sessionId }),
-      },
-    })
-  }
-
-  return { stack, endpoints, dir, namespace, reviewMap, staffLog, strippedHeaders, flags, readMachineState, stepMachine, seatMember, apiTool, apiPasskeyTool, mcpCall }
+  return { stack, endpoints, dir, namespace, reviewMap, staffLog, strippedHeaders, flags, readMachineState, stepMachine, seatMember, apiTool, apiPasskeyTool }
 }
 
-it.live(`Journey 1: First app from my agent — MCP connect, project create, PRD, 10-stage Boat checks, WfP preview on Dispatch, and R2 cache (${j1Cite})`, () =>
+it.live(`Journey 1: First app checked and previewed — project create, 10-stage Boat checks, WfP preview on Dispatch, and R2 cache (${j1Cite})`, () =>
   effect {
     provide fullTwinLayer() {
       const env = try openFullStack("j1")
@@ -373,31 +350,13 @@ it.live(`Journey 1: First app from my agent — MCP connect, project create, PRD
       const project = ids.make("ProjectId")
       const owner = ids.make("PersonId")
       try env.seatMember(org, owner, "Owner")
-      const claude = `agent:claude-code:mcp:${owner}`
 
       const manifest = try env.stack.fetchControl<{ readonly tools: ReadonlyArray<{ readonly name: string }> }>("/api/v1/tools")
       try same(manifest.status, 200)
       try same(manifest.json.tools.map((t) => t.name).sort(), listedNames((try promise(() => generated())).tools))
 
-      const init = try env.mcpCall(claude, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } })
-      try same(init.status, 200)
-      const mcpSession = init.headers["mcp-session-id"] ?? ""
-      try check(mcpSession !== "", "MCP session id must be returned")
-
-      const listed = try env.mcpCall(claude, { jsonrpc: "2.0", id: 2, method: "tools/list" }, mcpSession)
-      const toolNames = (listed.json.result?.tools ?? []).map((t) => t.name)
-      try check(toolNames.includes("projects_create") && toolNames.includes("checks_readChecks"), "MCP exposes agent-surface tools")
-
-      const created = try env.mcpCall(
-        claude,
-        { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "projects_create", arguments: { org, project, origin: "Prompted", name: "Yoga Studio", prompt: "Yoga class booking" } } },
-        mcpSession,
-      )
-      try same(created.status, 200)
-      try same(created.json.result?.isError, false)
-
-      const story = try env.apiTool("prd_writeStory", `session:${owner}`, { org, project, section: "booking", id: 1 })
-      try expectStatus(story, 200, "j1 prd_writeStory")
+      const created = try env.apiTool("projects_create", `session:${owner}`, { org, project, origin: "Prompted", name: "Yoga Studio", prompt: "Yoga class booking" })
+      try expectStatus(created, 200, "j1 projects_create")
 
       const projRef: CellRef = { kind: "project", org, project }
       const projRt = try env.stack.cells.at(projRef)
@@ -506,174 +465,6 @@ it.live(`Journey 2: First app in the browser — prompt project, thread preview,
       try same(after.app.production, 1)
       try same(after.app.rollbacks, 1)
       try same(after.app.database, 1)
-      try env.stack.close()
-    }
-  },
-)
-
-it.live(`Journey 3: Multi-vendor coding agents — 5 vendors, Vendor Terms, API key cap, limit countdown, and cross-vendor failover (${j3Cite})`, () =>
-  effect {
-    provide fullTwinLayer() {
-      const env = try openFullStack("j3")
-      const org = ids.make("OrgId")
-      const person = ids.make("PersonId")
-      try env.seatMember(org, person, "Developer")
-      const personRef: CellRef = { kind: "person", person }
-      const rt = try env.stack.cells.at(personRef)
-
-      try expectStatus(try env.apiTool("agents_signIn", `session:${person}`, { person, org, vendor: "VendorA", home: "OnDevice" }), 200, "j3 signIn VendorA")
-      try expectStatus(try env.apiTool("agents_signIn", `session:${person}`, { person, org, vendor: "VendorB", home: "OnDevice" }), 200, "j3 signIn VendorB")
-      try expectStatus(try env.apiTool("agents_addSecondAccount", `session:${person}`, { person, org, home: "OnDevice" }), 200, "j3 addSecondAccount")
-
-      try rt.command({ kind: "outside", type: "agents.platform", id: "j3-metered", body: { action: "offerMetered", vendor: "VendorA", offered: true } })
-      try rt.command({ kind: "outside", type: "agents.platform", id: "j3-rotation", body: { action: "offerRotation", offered: true } })
-      try env.stack.cells.settle()
-
-      try expectStatus(try env.apiTool("agents_chooseKey", `session:${person}`, { person, org, payAsYouGo: true }), 200, "j3 chooseKey")
-      try expectStatus(try env.apiTool("agents_setKeyCap", `session:${person}`, { person, org, cents: 2000 }), 200, "j3 setKeyCap")
-      try expectStatus(try env.apiTool("agents_setOrder", `session:${person}`, { person, org, order: "KeyFirst" }), 200, "j3 setOrder KeyFirst")
-      try expectStatus(try env.apiTool("agents_setOrder", `session:${person}`, { person, org, order: "VendorFirst" }), 200, "j3 setOrder VendorFirst")
-
-      try rt.command({ kind: "outside", type: "agents.platform", id: "j3-resume", body: { action: "resume" } })
-      try rt.command({ kind: "outside", type: "agents.turn", id: "j3-turn-1", body: { action: "startTurn", percent: 100 } })
-      try rt.command({ kind: "outside", type: "agents.platform", id: "j3-end-1", body: { action: "endTurn" } })
-      try rt.command({ kind: "outside", type: "agents.platform", id: "j3-reset-eta", body: { action: "reportReset", account: "FirstA", minutes: 90 } })
-      try rt.command({ kind: "outside", type: "agents.platform", id: "j3-ask-2", body: { action: "askForSecond", org } })
-      try env.stack.cells.settle()
-
-      const answered = try env.apiTool("agents_answer", `session:${person}`, { person, org, yes: true })
-      try expectStatus(answered, 200, "j3 answer")
-      try rt.command({ kind: "outside", type: "agents.platform", id: "j3-move-2", body: { action: "moveToSecond" } })
-      try env.stack.cells.settle()
-
-      const read = try env.apiTool("agents_readAgents", `session:${person}`, { person, org })
-      try expectStatus(read, 200, "j3 readAgents")
-      const aFinal = try env.readMachineState<{ readonly account: string; readonly keyCap: number }>(personRef, "agents", "" as InstanceKey)
-      try same(aFinal?.keyCap, 2000)
-      try same(aFinal?.account, "SecondA")
-      try env.stack.close()
-    }
-  },
-)
-
-it.live(`Journey 4: In-place PRD edit — drift detection, write story, send to agent, and verified spec catch-up (${j4Cite})`, () =>
-  effect {
-    provide fullTwinLayer() {
-      const env = try openFullStack("j4")
-      const org = ids.make("OrgId")
-      const project = ids.make("ProjectId")
-      const owner = ids.make("PersonId")
-      try env.seatMember(org, owner, "Owner")
-
-      try expectStatus(try env.apiTool("prd_writeStory", `session:${owner}`, { org, project, section: "checkout", id: 1 }), 200, "j4 writeStory")
-      try expectStatus(try env.apiTool("prd_editPrd", `session:${owner}`, { org, project, section: "checkout" }), 200, "j4 editPrd")
-
-      const drifted = (try env.apiTool("prd_readPrd", `session:${owner}`, { org, project, section: "checkout" })).json.value as {
-        readonly state: { readonly prdVersion: number }
-      }
-      try check(drifted.state.prdVersion >= 2, "editing PRD increments PRD version causing drift")
-
-      const sent = try env.apiTool("prd_sendToAgent", `session:${owner}`, { org, project, section: "checkout", id: 1, thread: "thr_prd_1" })
-      try expectStatus(sent, 200, "j4 sendToAgent")
-      try expectStatus(try env.apiTool("prd_editSpec", `session:${owner}`, { org, project, section: "checkout", id: 1 }), 200, "j4 editSpec")
-      try expectStatus(try env.apiTool("prd_catchUpPrd", `session:${owner}`, { org, project, section: "checkout", id: 1 }), 200, "j4 catchUpPrd")
-
-      const synced = try env.apiTool("prd_readPrd", `session:${owner}`, { org, project, section: "checkout" })
-      try expectStatus(synced, 200, "j4 readPrd synced")
-      try env.stack.close()
-    }
-  },
-)
-
-it.live(`Journey 5: Start local, continue in the cloud — device pair, 2-minute quiet detection, cloud handoff, and Boat heavy command (${j5Cite})`, () =>
-  effect {
-    provide fullTwinLayer() {
-      const env = try openFullStack("j5")
-      const org = ids.make("OrgId")
-      const project = ids.make("ProjectId")
-      const thread = ids.make("ThreadId")
-      const dev = ids.make("PersonId")
-      try env.seatMember(org, dev, "Developer")
-      const threadRef: CellRef = { kind: "thread", org, project, thread }
-      const rt = try env.stack.cells.at(threadRef)
-
-      const cli = `agent:vibecloud-cli:mcp:${dev}`
-      try expectStatus(try env.apiTool("handoff_requestCode", cli, { org, project, thread, person: dev }), 200, "j5 requestCode")
-      try expectStatus(try env.apiTool("handoff_confirmCode", `session:${dev}`, { org, project, thread, person: dev }), 200, "j5 confirmCode")
-      try expectStatus(try env.apiTool("handoff_signInVendor", `session:${dev}`, { org, project, thread, place: "Local" }), 200, "j5 signInVendor")
-      try expectStatus(try env.apiTool("handoff_addCloudKey", `session:${dev}`, { org, project, thread }), 200, "j5 addCloudKey")
-      try expectStatus(try env.apiTool("handoff_startDriving", `session:${dev}`, { org, project, thread, place: "Local" }), 200, "j5 startDriving")
-
-      const heavy = try env.apiTool("handoff_runHeavyCommand", cli, { org, project, thread, command: "echo cloud-ok" })
-      try expectStatus(heavy, 200, "j5 runHeavyCommand")
-
-      try rt.command({ kind: "outside", type: "handoff.localTurn", id: "j5-start", body: { action: "startTurn" } })
-      try rt.command({ kind: "outside", type: "handoff.localTurn", id: "j5-end", body: { action: "endTurn", edits: 3 } })
-      try rt.command({ kind: "outside", type: "handoff.localTurn", id: "j5-commit", body: { action: "commit" } })
-      try env.stack.cells.settle()
-      try env.stack.advanceClock(3 * minuteMs)
-
-      const handed = try env.apiTool("handoff_handOff", `session:${dev}`, { org, project, thread, target: "Cloud" })
-      try expectStatus(handed, 200, "j5 handOff")
-      try rt.command({ kind: "outside", type: "handoff.turn", id: "j5-finish", body: { action: "finishHandOff" } })
-      try env.stack.cells.settle()
-
-      const read = try env.apiTool("handoff_readHandoff", `session:${dev}`, { org, project, thread })
-      try expectStatus(read, 200, "j5 readHandoff")
-      const hFinal = try env.readMachineState<{ readonly everPaired: boolean; readonly driver: string; readonly containerRuns: number }>(threadRef, "handoff", "" as InstanceKey)
-      try same(hFinal?.everPaired, true)
-      try same(hFinal?.driver, "Cloud")
-      try check((hFinal?.containerRuns ?? 0) >= 1, "heavy command ran in container")
-      try env.stack.close()
-    }
-  },
-)
-
-it.live(`Journey 6: Mobile Capacitor iOS and Android build — checklists, signing keys, runner job, hosted device 10-min idle, TestFlight, and passkey review submit (${j6Cite})`, () =>
-  effect {
-    provide fullTwinLayer() {
-      const env = try openFullStack("j6")
-      const org = ids.make("OrgId")
-      const project = ids.make("ProjectId")
-      const owner = ids.make("PersonId")
-      try env.seatMember(org, owner, "Owner")
-      const projRef: CellRef = { kind: "project", org, project }
-      const rt = try env.stack.cells.at(projRef)
-
-      try expectStatus(try env.apiTool("builds_addTarget", `session:${owner}`, { org, project, key: "ios", target: "Ios", bundleId: "app.vibe.ios" }), 200, "j6 ios addTarget")
-      try expectStatus(try env.apiTool("builds_addKey", `session:${owner}`, { org, project, key: "ios", platform: "Ios", secret: "-----BEGIN PRIVATE KEY-----\ntest\n-----END PRIVATE KEY-----" }), 200, "j6 ios addKey")
-      for (let i = 0; i < 4; i++) {
-        try expectStatus(try env.apiTool("builds_completeItem", `session:${owner}`, { org, project, key: "ios" }), 200, `j6 ios completeItem ${i}`)
-      }
-      try expectStatus(try env.apiTool("builds_startBuild", `session:${owner}`, { org, project, key: "ios" }), 200, "j6 ios startBuild")
-
-      try rt.command({ kind: "outside", type: "builds.runners.job", id: "j6-ios-done", body: { jobId: "job_ios_1", event: "completed", status: "passed" } })
-      try env.stack.cells.settle()
-
-      try env.stepMachine(projRef, "builds", "ios" as InstanceKey, [{ type: "beginSigning" }, { type: "finishBuild" }])
-      try expectStatus(try env.apiTool("builds_openDevice", `session:${owner}`, { org, project, key: "ios" }), 200, "j6 ios openDevice")
-      try env.stack.advanceClock(11 * minuteMs)
-      try expectStatus(try env.apiTool("builds_inviteTester", `session:${owner}`, { org, project, key: "ios", email: "qa@vibe.test" }), 200, "j6 ios inviteTester")
-      try env.apiPasskeyTool("builds_submitForReview", owner, { org, project, key: "ios", track: "TestFlightExternal", versionString: "1.0.0" })
-
-      try expectStatus(try env.apiTool("builds_addTarget", `session:${owner}`, { org, project, key: "android", target: "Android", packageName: "app.vibe.android" }), 200, "j6 android addTarget")
-      try expectStatus(try env.apiTool("builds_addKey", `session:${owner}`, { org, project, key: "android", platform: "Android", secret: "{\"type\":\"service_account\"}" }), 200, "j6 android addKey")
-      for (let i = 0; i < 3; i++) {
-        try expectStatus(try env.apiTool("builds_completeItem", `session:${owner}`, { org, project, key: "android" }), 200, `j6 android completeItem ${i}`)
-      }
-      try expectStatus(try env.apiTool("builds_startBuild", `session:${owner}`, { org, project, key: "android" }), 200, "j6 android startBuild")
-      try env.stepMachine(projRef, "builds", "android" as InstanceKey, [{ type: "beginSigning" }, { type: "finishBuild" }])
-      try env.apiPasskeyTool("builds_submitForReview", owner, { org, project, key: "android", track: "GooglePlay", versionString: "1.0.0" })
-
-      const iosRead = (try env.apiTool("builds_readTarget", `session:${owner}`, { org, project, key: "ios" })).json.value as {
-        readonly state: { readonly submission: string; readonly device: string }
-      }
-      const androidRead = (try env.apiTool("builds_readTarget", `session:${owner}`, { org, project, key: "android" })).json.value as {
-        readonly state: { readonly submission: string }
-      }
-      try same(iosRead.state.submission, "Submitted")
-      try same(iosRead.state.device, "Ended")
-      try same(androidRead.state.submission, "Submitted")
       try env.stack.close()
     }
   },
@@ -814,45 +605,7 @@ it.live(`Journey 9: Approvals and channels — passkey step-up, Telegram and Ema
   },
 )
 
-it.live(`Journey 10: Desktop Tauri macOS and Windows build — Notary v2, unsigned Windows, passkey release, and R2 latest.json update feed (${j10Cite})`, () =>
-  effect {
-    provide fullTwinLayer() {
-      const env = try openFullStack("j10")
-      const org = ids.make("OrgId")
-      const project = ids.make("ProjectId")
-      const owner = ids.make("PersonId")
-      try env.seatMember(org, owner, "Owner")
-      const projRef: CellRef = { kind: "project", org, project }
-
-      try expectStatus(try env.apiTool("builds_addTarget", `session:${owner}`, { org, project, key: "macos", target: "MacOs", bundleId: "app.vibe.mac", r2Bucket: "vibecloud-cache" }), 200, "j10 mac addTarget")
-      try expectStatus(try env.apiTool("builds_addKey", `session:${owner}`, { org, project, key: "macos", platform: "MacOs", secret: "macos-notary-p12" }), 200, "j10 mac addKey")
-      try expectStatus(try env.apiTool("builds_completeItem", `session:${owner}`, { org, project, key: "macos" }), 200, "j10 mac completeItem")
-      try expectStatus(try env.apiTool("builds_startBuild", `session:${owner}`, { org, project, key: "macos" }), 200, "j10 mac startBuild")
-      try env.stepMachine(projRef, "builds", "macos" as InstanceKey, [{ type: "beginSigning" }, { type: "finishBuild" }])
-      try env.apiPasskeyTool("builds_publishDownload", owner, { org, project, key: "macos", listed: true, version: "1.2.0" })
-
-      try expectStatus(try env.apiTool("builds_addTarget", `session:${owner}`, { org, project, key: "win", target: "Windows", r2Bucket: "vibecloud-cache" }), 200, "j10 win addTarget")
-      try expectStatus(try env.apiTool("builds_shipUnsigned", `session:${owner}`, { org, project, key: "win" }), 200, "j10 win shipUnsigned")
-      try expectStatus(try env.apiTool("builds_startBuild", `session:${owner}`, { org, project, key: "win" }), 200, "j10 win startBuild")
-      try env.stepMachine(projRef, "builds", "win" as InstanceKey, [{ type: "finishBuild" }])
-      try env.apiPasskeyTool("builds_publishDownload", owner, { org, project, key: "win", listed: true, version: "1.2.0" })
-
-      const macRead = (try env.apiTool("builds_readTarget", `session:${owner}`, { org, project, key: "macos" })).json.value as {
-        readonly state: { readonly download: number; readonly listed: boolean }
-      }
-      const winRead = (try env.apiTool("builds_readTarget", `session:${owner}`, { org, project, key: "win" })).json.value as {
-        readonly state: { readonly download: number; readonly unsigned: boolean }
-      }
-      try same(macRead.state.download, 1)
-      try same(macRead.state.listed, true)
-      try same(winRead.state.download, 1)
-      try same(winRead.state.unsigned, true)
-      try env.stack.close()
-    }
-  },
-)
-
-it.live(`Journey 11: Team, Billing and Data — 4 roles, Trial to Builder top-up, caps, deal key VC-WORD-4, Railway Postgres + Hyperdrive, and DB restore-to-copy (${j11Cite})`, () =>
+it.live(`Journey 11: Team, Billing and Data — 4 roles, Trial to Builder top-up, caps, Railway Postgres + Hyperdrive, and DB restore-to-copy (${j11Cite})`, () =>
   effect {
     provide fullTwinLayer() {
       const env = try openFullStack("j11")
@@ -862,7 +615,6 @@ it.live(`Journey 11: Team, Billing and Data — 4 roles, Trial to Builder top-up
       const admin = ids.make("PersonId")
       const dev = ids.make("PersonId")
       const biller = ids.make("PersonId")
-      const staff = ids.make("PersonId")
       try env.seatMember(org, owner, "Owner")
       try env.seatMember(org, admin, "Admin")
       try env.seatMember(org, dev, "Developer")
@@ -875,11 +627,6 @@ it.live(`Journey 11: Team, Billing and Data — 4 roles, Trial to Builder top-up
       try expectStatus(try env.apiTool("billing_chooseAutoTopUp", `session:${biller}`, { org, wanted: true }), 200, "j11 autoTopUp")
       try expectStatus(try env.apiTool("billing_changeCap", `session:${owner}`, { org, cap: 8000 }), 200, "j11 changeCap")
       try expectStatus(try env.apiTool("billing_changeProjectCap", `session:${owner}`, { org, cap: 2000 }), 200, "j11 changeProjectCap")
-
-      const issued = try env.apiTool("keys_issuePercent", `staff:${staff}`, { org, percent: 50, uses: 1, days: 30, word: "HARBOR", suffix: "4471" })
-      try expectStatus(issued, 200, "j11 keys_issuePercent")
-      const redeemed = try env.apiTool("keys_redeem", `session:${biller}`, { org, code: "VC-HARBOR-4471", issuedCode: "VC-HARBOR-4471" })
-      try expectStatus(redeemed, 200, "j11 keys_redeem")
 
       const projRef: CellRef = { kind: "project", org, project }
       const hKey = "data-app" as InstanceKey
@@ -907,7 +654,7 @@ it.live(`Journey 11: Team, Billing and Data — 4 roles, Trial to Builder top-up
   },
 )
 
-it.live(`Journey 12: Staff Console — lowest-margin-first table, read-only support view audit, deal key revoke, and org suspend/reinstate (${j12Cite})`, () =>
+it.live(`Journey 12: Staff Console — lowest-margin-first table, read-only support view audit, and org suspend/reinstate (${j12Cite})`, () =>
   effect {
     provide fullTwinLayer() {
       const env = try openFullStack("j12")
@@ -924,9 +671,6 @@ it.live(`Journey 12: Staff Console — lowest-margin-first table, read-only supp
       const support = try env.apiTool("identity_openSupportView", `staff:${staff}`, { org, key: owner })
       try expectStatus(support, 200, "j12 identity_openSupportView")
       try check(env.staffLog.length >= 1, "staff support view must record audit entry")
-
-      try expectStatus(try env.apiTool("keys_issueUnlimited", `staff:${staff}`, { org, allowance: 5000, uses: 1, days: 30, word: "STAFF", suffix: "9001" }), 200, "j12 keys_issueUnlimited")
-      try expectStatus(try env.apiTool("keys_revoke", `staff:${staff}`, { org }), 200, "j12 keys_revoke")
 
       try expectStatus(try env.apiTool("identity_suspend", `staff:${staff}`, { org, key: owner }), 200, "j12 identity_suspend")
       env.flags.suspended = true

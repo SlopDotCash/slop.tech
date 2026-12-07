@@ -112,7 +112,7 @@ it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 ste
 
       const created = try cells.transport(dev).tool(
         "projects_create",
-        { org, project, origin: "Prompted", prompt: "Build a recipe box app" },
+        { org, project, origin: "Prompted", name: "Recipes", prompt: "Build a recipe box app" },
         ids.make("IdemKey"),
       )
       try Effect.try(() => assert.strictEqual(created.kind, "done"))
@@ -137,7 +137,7 @@ it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 ste
       try ensuring(effect {
         const p2: ProjectId = ids.make("ProjectId")
         const ref2: CellRef = { kind: "project", org, project: p2 }
-        try pCells.transport(dev).tool("projects_create", { org, project: p2, origin: "Prompted" }, ids.make("IdemKey"))
+        try pCells.transport(dev).tool("projects_create", { org, project: p2, origin: "Prompted", name: "Recipes" }, ids.make("IdemKey"))
         try pCells.settle()
         const activeProj = try readProject(pCells, ref2, p2)
         try Effect.try(() => {
@@ -304,7 +304,7 @@ it.live(`Keep my work mine & Wire bindings: verifies Artifacts and GitHub HMAC w
       try Effect.try(() => assert.strictEqual(afterEmpty.funded, false))
 
       try Effect.tryPromise(() => Promise.resolve(projectsDriver.reset()))
-      const d1 = try Effect.tryPromise(() => Promise.resolve(projectsDriver.dispatch("p1", { type: "create", origin: "Prompted" }, "Developer")))
+      const d1 = try Effect.tryPromise(() => Promise.resolve(projectsDriver.dispatch("p1", { type: "create", origin: "Prompted", name: "Recipes" }, "Developer")))
       const d2 = try Effect.tryPromise(() => Promise.resolve(projectsDriver.dispatch("p1", { type: "provision" }, "Sweeper")))
       const d3 = try Effect.tryPromise(() => Promise.resolve(projectsDriver.dispatch("p1", { type: "provision" }, "Sweeper")))
       const d4 = try Effect.tryPromise(() => Promise.resolve(projectsDriver.dispatch("p1", { type: "provision" }, "Sweeper")))
@@ -314,8 +314,7 @@ it.live(`Keep my work mine & Wire bindings: verifies Artifacts and GitHub HMAC w
       try Effect.try(() => {
         assert.deepStrictEqual([d1, d2, d3, d4, d5, d6], Array(6).fill("accepted"))
         assert.strictEqual(observed.phase, "Active")
-        assert.strictEqual(observed.prdHoldsPrompt, true)
-        assert.strictEqual(observed.prdStories, 1)
+        assert.deepStrictEqual([observed.fromPrompt, observed.name], [true, "Recipes"])
       })
     }, cells.close())
   } |> Effect.provide(%, fullTwinLayer(["artifacts", "github", "r2", "cloudflare", "clock"])),

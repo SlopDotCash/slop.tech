@@ -1,6 +1,5 @@
 // spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Remove someone completely"; spec/identity/index.md, "Story: Close the organization"; spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"
 import {
-  accept,
   bindTools,
   Clock,
   defineArea,
@@ -24,30 +23,22 @@ import {
 import type { Sender } from "../gen/_machine.ts"
 import {
   Schemas,
-  acceptHandoffForgetIdentity,
-  acceptHandoffPairIdentity,
   apply,
   decodeEvent,
   decodeState,
   dormancyLimit,
   dormancyNoticeDays,
-  emitIdentityClearCloudLoginHandoff,
   emitIdentityDormancyNoticeBilling,
   emitIdentityDormantCloseBilling,
-  emitIdentityForgetComputerHandoff,
   emitIdentityHaltChat,
   emitIdentityMemberLeftChat,
   emitIdentityOrgClosedProjects,
   emitIdentityOrgRestoredProjects,
   emitIdentityPurgeRefundsBilling,
-  emitIdentityReinstateKeys,
   emitIdentitySeatsToBilling,
-  emitIdentityStopBuildingAgents,
-  emitIdentityStopBuilds,
   emitIdentityStopChecks,
   emitIdentityStopContainers,
   emitIdentityStopPool,
-  emitIdentitySuspendKeys,
   emitIdentitySuspendSwarm,
   initial,
   inviteLifeDays,
@@ -67,11 +58,9 @@ import {
   toolCloseOrganization,
   toolDeleteAccount,
   toolExportRecord,
-  toolForgetComputer,
   toolInvite,
   toolLeave,
   toolOpenSupportView,
-  toolPairComputer,
   toolReadOrg,
   toolReinstate,
   toolRemoveMember,
@@ -264,8 +253,6 @@ const identityTools = bindTools(
     signInByLink: toolSignInByLink.instance,
     signOut: toolSignOut.instance,
     signOutOthers: toolSignOutOthers.instance,
-    pairComputer: toolPairComputer.instance,
-    forgetComputer: toolForgetComputer.instance,
     addPasskey: toolAddPasskey.instance,
     removePasskey: toolRemovePasskey.instance,
     invite: toolInvite.instance,
@@ -294,8 +281,6 @@ const identityTools = bindTools(
     signInByLink: OrgKeyInput,
     signOut: OrgKeyInput,
     signOutOthers: OrgKeyInput,
-    pairComputer: OrgKeyInput,
-    forgetComputer: OrgKeyInput,
     addPasskey: OrgKeyInput,
     removePasskey: OrgKeyInput,
     invite: InviteInput,
@@ -327,8 +312,6 @@ const identityTools = bindTools(
     signInByLink: simpleSendTool({ type: "signInByLink" }),
     signOut: simpleSendTool({ type: "signOut" }),
     signOutOthers: simpleSendTool({ type: "signOutOthers" }),
-    pairComputer: simpleSendTool({ type: "pairComputer" }),
-    forgetComputer: simpleSendTool({ type: "forgetComputer" }),
     addPasskey: simpleSendTool({ type: "addPasskey" }),
     removePasskey: simpleSendTool({ type: "removePasskey" }),
     invite: {
@@ -394,11 +377,6 @@ function defaultContainerForOrg(org: OrgId): ContainerId {
   return `ctr_${suffix}` as ContainerId
 }
 
-function defaultPersonForOrg(org: OrgId): PersonId {
-  const suffix = (org as string).replace(/^org_/, "")
-  return `per_${suffix}` as PersonId
-}
-
 function projectTargetForOrg(from: CellRef, key?: InstanceKey) {
   const org = orgOf(from)
   const project = defaultProjectForOrg(org)
@@ -417,11 +395,6 @@ function containerTargetForOrg(from: CellRef) {
   const project = defaultProjectForOrg(org)
   const container = defaultContainerForOrg(org)
   return { cell: { kind: "container", org, project, container } as CellRef, key: container as unknown as InstanceKey }
-}
-
-function personTargetForOrg(from: CellRef) {
-  const person = defaultPersonForOrg(orgOf(from))
-  return { cell: { kind: "person", person } as CellRef, key: "" as InstanceKey }
 }
 
 function isStopped(state: Org): boolean {
@@ -447,8 +420,6 @@ const identityEmits = [
   ),
   emit(emitIdentityDormancyNoticeBilling.instance, () => ({}), sameOrg),
   emit(emitIdentityDormantCloseBilling.instance, () => ({}), sameOrg),
-  emit(emitIdentitySuspendKeys.instance, () => ({}), sameOrg),
-  emit(emitIdentityReinstateKeys.instance, () => ({}), sameOrg),
   emit(
     emitIdentityStopContainers.instance,
     (after: Org) => ({ stopped: isStopped(after), halted: isStopped(after) }),
@@ -475,50 +446,14 @@ const identityEmits = [
     (_msg, from) => projectTargetForOrg(from),
   ),
   emit(
-    emitIdentityStopBuilds.instance,
-    () => ({}),
-    (_msg, from) => projectTargetForOrg(from),
-  ),
-  emit(
-    emitIdentityStopBuildingAgents.instance,
-    (after: Org) => ({ watched: after.watched }),
-    (_msg, from) => personTargetForOrg(from),
-  ),
-  emit(
-    emitIdentityClearCloudLoginHandoff.instance,
-    (after: Org) => ({ watched: after.watched }),
-    (_msg, from) => threadTargetForOrg(from),
-  ),
-  emit(
-    emitIdentityForgetComputerHandoff.instance,
-    (after: Org) => ({ pairedComputers: after.pairedComputers }),
-    (_msg, from) => threadTargetForOrg(from),
-  ),
-  emit(
     emitIdentityStopChecks.instance,
     () => ({}),
     (_msg, from) => projectTargetForOrg(from),
   ),
 ]
 
-schema EmptyWire {}
 schema CronPurgeMsg { readonly days?: number }
 schema AppleS2sEventMsg { readonly action: string }
-
-const identityAccepts = [
-  accept(
-    acceptHandoffPairIdentity.instance,
-    EmptyWire,
-    () => ({ event: { type: "pairComputer" as const }, detail: undefined }),
-    () => succeed(ownerSender()),
-  ),
-  accept(
-    acceptHandoffForgetIdentity.instance,
-    EmptyWire,
-    () => ({ event: { type: "forgetComputer" as const }, detail: undefined }),
-    () => succeed(ownerSender()),
-  ),
-]
 
 const cronPurgeListener: Listener<Event, Sender<Role>, undefined, CronPurgeMsg> = {
   type: "cron.purge_30d",
@@ -560,7 +495,7 @@ export const identity = defineArea({
   hosts: [identityHost],
   tools: identityTools,
   emits: identityEmits,
-  accepts: identityAccepts,
+  accepts: [],
   listens: identityListens,
   webhooks: [appleS2sWebhook],
   secrets: ["CF_ACCOUNT_ID", "CF_EMAIL_TOKEN", "CF_API_TOKEN", "EMAIL_FROM", "TURNSTILE_SECRET"],

@@ -158,13 +158,12 @@ interface ThreadDetail {
 }
 
 function actorFor(acting: Acting): Actor {
-  if (acting.principal.kind === "agent") return "Agent"
   if (acting.principal.kind === "service") return "VibeCloud"
   return "Person"
 }
 
 function personIdOf(acting: Acting): string | undefined {
-  if (acting.principal.kind === "person" || acting.principal.kind === "agent" || acting.principal.kind === "staff") {
+  if (acting.principal.kind === "person" || acting.principal.kind === "staff") {
     return acting.principal.person
   }
   return undefined
@@ -377,7 +376,6 @@ schema EmptyMsg { thread?: string }
 schema PauseMsg { paused: boolean }
 schema MirrorMsg { on: boolean }
 schema ChecksMsg { passed: boolean }
-schema PrdSendMsg { thread?: string; section?: string; storyId?: number }
 schema ReviewSendMsg { thread?: string; reviewKey?: string }
 
 const chatEmits = [
@@ -415,15 +413,6 @@ const chatEmits = [
     Chat.emitChatMergeHosting.instance,
     (_after, _before, _detail, key) => ({ thread: threadNumberOf(key as string) }),
     (_msg, from) => ({ cell: projectOf(from), key: "" as InstanceKey }),
-  ),
-  emit<Thread, ThreadDetail | undefined, { readonly section: string; readonly id: number }>(
-    Chat.emitChatMergePrd.instance,
-    (_after, _before, detail) => (
-      detail?.section !== undefined && detail?.storyId !== undefined
-        ? { section: detail.section, id: detail.storyId }
-        : undefined
-    ),
-    (msg, from) => ({ cell: projectOf(from), key: msg.section as InstanceKey }),
   ),
   emit<Thread, ThreadDetail | undefined, { readonly org?: string; readonly project?: string; readonly thread: string; readonly ask: string; readonly what: Need; readonly person?: string }>(
     Chat.emitChatAskApprovals.instance,
@@ -487,15 +476,6 @@ const chatAccepts = [
     EmptyMsg,
     () => ({ event: { type: "finishGoal" as const }, detail: undefined }),
     () => Effect.succeed("ProjectChat" as Actor),
-  ),
-  accept(
-    Chat.acceptPrdSendChat.instance,
-    PrdSendMsg,
-    (msg) => ({
-      event: { type: "startThread" as const },
-      detail: { section: msg.section, storyId: msg.storyId } satisfies ThreadDetail,
-    }),
-    () => Effect.succeed("Person" as Actor),
   ),
   accept(
     Chat.acceptReviewSendChat.instance,

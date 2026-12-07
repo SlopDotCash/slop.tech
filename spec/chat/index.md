@@ -155,7 +155,7 @@ and the project chat only in Build; starting one from push, Telegram or email
 is [Later](../product/prd.md#later).
 A start or stop asked for through the connector by the person's own agent is
 the person's
-([Handoff](../handoff/index.md#from-the-agent-the-person-may-create-a-project-edit-the-prd-start-and-stop-threads-read-checks-open-a-preview-ask-for-production-and-read-usage-and-nothing-else));
+(Handoff);
 a thread's agent never starts one. The checks start none either. No thread
 starts while the project is paused, or while every place under its parallel
 limit is taken. A start or a goal asked for through the connector is
@@ -636,7 +636,7 @@ No thread moves to a cloud box or onto a key in the cloud while the project
 is paused, even when its computer is asleep, and an asleep thread shows the
 pause and Billing's one action, not Continue in the cloud; only a vendor's
 own handoff to its own cloud, which spends nothing at VibeCloud, may still go
-([Handoff](../handoff/index.md#story-start-on-my-computer-continue-in-the-browser)).
+(Handoff).
 
 ```quint
 pure def mayStartWork(t: Thread): bool = not(t.paused)
@@ -912,11 +912,6 @@ pure val emitChatMergeHosting: W::Wire = {
   after: Set("mergeThread", "autoMergeThread", "mergeReady"), to: "hosting",
   does: "merge", as: "Owner", onRefused: W::Drop, machine: reflected
 }
-pure val emitChatMergePrd: W::Wire = {
-  name: "chatMergePrd", side: W::Emit, from: "chat",
-  after: Set("mergeThread", "autoMergeThread", "mergeReady"), to: "prd",
-  does: "catchUpStory", as: "", onRefused: W::Drop, machine: reflected
-}
 pure val emitChatAskApprovals: W::Wire = {
   name: "chatAskApprovals", side: W::Emit, from: "chat",
   after: Set("ask"), to: "approvals",
@@ -962,11 +957,6 @@ pure val acceptSwarmFinishChat: W::Wire = {
   name: "swarmFinishChat", side: W::Accept, from: "swarm",
   after: Set("finishGoal"), to: "chat",
   does: "finishGoal", as: "ProjectChat", onRefused: W::Drop, machine: reflected
-}
-pure val acceptPrdSendChat: W::Wire = {
-  name: "prdSendChat", side: W::Accept, from: "prd",
-  after: Set("sendToAgent"), to: "chat",
-  does: "startThread", as: "Person", onRefused: W::Drop, machine: reflected
 }
 pure val acceptReviewSendChat: W::Wire = {
   name: "reviewSendChat", side: W::Accept, from: "review",

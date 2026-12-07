@@ -2,7 +2,7 @@ export interface Sent { readonly method: string; readonly headers: Record<string
 
 export interface Received { readonly status: number; readonly text: string; readonly headers: Record<string, string> }
 
-const kept = ["www-authenticate", "mcp-session-id", "allow", "content-type"];
+const kept = ["www-authenticate", "allow", "content-type"];
 
 /** @throws {never} */
 async function firstEvents(body: ReadableStream<Uint8Array> | null, events: number): Promise<string> {

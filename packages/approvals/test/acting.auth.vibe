@@ -12,12 +12,3 @@ export function personActing(
     role,
   }
 }
-
-export function agentActing(org: OrgId): Acting {
-  const person: PersonId = ids.make("PersonId")
-  return {
-    principal: verifiedFrom({ kind: "oauth", person, client: "claude-code", scopes: new Set(["build"]) }),
-    org,
-    role: "Developer",
-  }
-}

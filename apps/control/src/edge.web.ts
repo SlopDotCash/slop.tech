@@ -20,9 +20,3 @@ export async function digest(vendor: string, body: Uint8Array<ArrayBuffer>): Pro
   return `${vendor}:${hex(await crypto.subtle.digest("SHA-256", body))}`;
 }
 
-/** @throws {never} */
-export async function sessionTag(subject: string, session: string): Promise<string> {
-  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${subject}\n${session}`));
-  return hex(hash, 12);
-}
-

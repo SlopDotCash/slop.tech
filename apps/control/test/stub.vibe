@@ -1,6 +1,6 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/system/index.md, "Story: Pay once for what was used"
 import { Twins, startTwins } from "@vc/twins"
-import type { Acting, AgentClient, AreaModule, CellKind, CellRef, ContainerId, Endpoints, Evidence, GenMachine, Instant, InstanceKey, LeaseId, Listener, OrgId, PersonId, ProjectId, ThreadId, ToolInstance } from "@vc/kit"
+import type { Acting, AreaModule, CellKind, CellRef, ContainerId, Endpoints, Evidence, GenMachine, Instant, InstanceKey, LeaseId, Listener, OrgId, PersonId, ProjectId, ThreadId, ToolInstance } from "@vc/kit"
 import { bindTools, cellName, defineArea, host, ids, parseCellName } from "@vc/kit"
 import { initial as walletInitial } from "../gen/billing.effect.vibe"
 import type { Wallet } from "../gen/billing.effect.vibe"
@@ -47,7 +47,6 @@ const tool = (fullName: string, needs: string, surfaces: ToolInstance["surfaces"
 
 const personOf = (viewer: Acting) => match (viewer.principal) {
   when { kind: "person", let person }: person as string;
-  when { kind: "agent", let person }: person as string;
   default: undefined;
 }
 
@@ -220,8 +219,6 @@ export const stripeTwice = ["charges", "refunds"].map((name) => defineArea({
   name, hosts: [], tools: [], emits: [], accepts: [], listens: [], webhooks: [unsigned], secrets: [], providers: () => Layer.empty,
 }))
 
-const clients: ReadonlyArray<AgentClient> = ["claude-code", "codex", "antigravity", "grok-build", "muse", "vibecloud-cli", "hosted-connector"]
-
 function evidenceOf(credential: string): Evidence | undefined {
   const [kind = "", ...parts] = credential.split(":")
   const person = ids.parse("PersonId", parts.at(-1))
@@ -230,8 +227,6 @@ function evidenceOf(credential: string): Evidence | undefined {
   if (kind === "passkey" && person !== undefined && ask !== undefined) return { kind: "session", person, via: "web", passkey: { ask, at: Number(parts[1]) as Instant } }
   if (kind === "staff" && person !== undefined) return { kind: "access", person }
   if (kind === "review") return { kind, link: parts.join(":") }
-  const client = clients.find((c) => c === parts[0])
-  if (kind === "agent" && client !== undefined && person !== undefined) return { kind: "oauth", person, client, scopes: new Set((parts[1] ?? "").split(",")) }
   const [runOrg, runProject, runContainer] = [ids.parse("OrgId", parts[0]), ids.parse("ProjectId", parts[1]), ids.parse("ContainerId", parts[2])]
   if (kind === "run" && runOrg !== undefined && runProject !== undefined && runContainer !== undefined) {
     return { kind: "runToken", org: runOrg, project: runProject, container: runContainer, lease: fixed("lse_", 1) as LeaseId, trusted: false }

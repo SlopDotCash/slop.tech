@@ -79,7 +79,7 @@ export const control = (assets?: HashedAssetDirectory, options?: ControlDeployOp
                 directory: assets.directory,
                 hash: assets.hash,
                 notFoundHandling: "single-page-application",
-                runWorkerFirst: ["/api/*", "/mcp", "/auth/*", "/hooks/*", "/.well-known/*", "/git/*"],
+                runWorkerFirst: ["/api/*", "/auth/*", "/hooks/*", "/git/*"],
               },
             }
           : {}),

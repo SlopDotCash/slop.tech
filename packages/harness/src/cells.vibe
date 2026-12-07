@@ -13,10 +13,6 @@ export const webhookVendors = [
   "github",
   "email",
   "telegram",
-  "appstore",
-  "play",
-  "runners",
-  "devices",
   "oauth",
 ] as const
 
@@ -95,10 +91,6 @@ const twinDefaultSecrets: Readonly<Record<string, string>> = {
   ARTIFACTS_WEBHOOK_SECRET: "whsec_artifacts_twin",
   GITHUB_WEBHOOK_SECRET: "whsec_github_twin",
   EMAIL_WEBHOOK_SECRET: "whsec_email_twin",
-  APPSTORE_WEBHOOK_SECRET: "whsec_appstore_twin",
-  PLAY_WEBHOOK_SECRET: "whsec_play_twin",
-  RUNNERS_WEBHOOK_SECRET: "whsec_runners_twin",
-  DEVICES_WEBHOOK_SECRET: "whsec_devices_twin",
 }
 
 function resolveSecrets(areas: ReadonlyArray<AreaModule<string>>, overrides?: Readonly<Record<string, string>>) {

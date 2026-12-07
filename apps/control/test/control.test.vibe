@@ -53,8 +53,6 @@ function stepUpsIn(dir: string, cell: CellRef) {
   return asks
 }
 
-const rpc = (id: number, method: string, params: unknown = {}) => ({ jsonrpc: "2.0", id, method, params })
-
 const note = (text: string) => ({ org, project, text })
 
 const subOf = (cell: CellRef, area = "notes") => `${cellName(cell)}/${area}/notes`
@@ -72,21 +70,10 @@ const askOf = (answered: { readonly body: unknown }) =>
 
 const kindOf = (answered: { readonly body: unknown }) => (answered.body as { readonly why?: { readonly kind: string } }).why?.kind
 
-const namesOf = (answered: { readonly body: unknown }) =>
-  ((answered.body as { readonly result?: { readonly tools?: ReadonlyArray<{ readonly name: string }> } }).result?.tools ?? []).map((t) => t.name)
-
-const inputsOf = (answered: { readonly body: unknown }) =>
-  ((answered.body as { readonly result?: { readonly tools?: ReadonlyArray<{ readonly name: string; readonly inputSchema: { readonly type?: unknown; readonly properties?: object } }> } }).result?.tools ?? [])
-    .map((t) => [t.name, t.inputSchema.type, Object.keys(t.inputSchema.properties ?? {})])
-
-const resultOf = (answered: { readonly body: unknown }) => (answered.body as { readonly result: { readonly structuredContent: unknown; readonly isError: boolean } }).result
-
-it.live(`Work as a team: each credential reaches only its own tenant and the tools offered to it, through the API, MCP and watches, each watch only what its role's row of the permission table lets it see, and a step-up tool asks only people, once per tool, and runs only on the passkey presented for its own ask (spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "An approval is for one action")`, () => effect {
+it.live(`Work as a team: each credential reaches only its own tenant and the tools offered to it, through the API and watches, each watch only what its role's row of the permission table lets it see, and a step-up tool asks only people, once per tool, and runs only on the passkey presented for its own ask (spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "An approval is for one action")`, () => effect {
   provide startTwins(["clock"]) {
     const { handler, clock, dir } = try served()
     const session = `session:${owner}`
-    const claude = `agent:claude-code:mcp:${owner}`
-    const cli = `agent:vibecloud-cli:mcp:${owner}`
 
     const manifest = try ask(handler, "/api/v1/tools")
     const anonymous = try ask(handler, "/api/v1/tools/notes_add", { body: note("hello") })
@@ -110,37 +97,9 @@ it.live(`Work as a team: each credential reaches only its own tenant and the too
     const sealing = (as: string) => ask(handler, "/api/v1/tools/notes_seal", { as, body: { org, project }, headers: { "idempotency-key": "seal" } })
     const sealedByPerson = try sealing(session)
     const sealedByAnotherPasskey = try sealing(passkey(askOf(flooded[2]!), try clock.now))
-    const neverSteppedUp = [try sealing(cli), try sealing(`run:${org}:${project}:${container}`), try sealing("review:link-1")]
+    const neverSteppedUp = [try sealing(`run:${org}:${project}:${container}`), try sealing("review:link-1")]
     const stepUps = stepUpsIn(dir, { kind: "project", org, project })
     const paidInBrowser = try ask(handler, "/api/v1/tools/billing_checkout", { as: session, body: { org } })
-    const paidByAgent = try ask(handler, "/api/v1/tools/billing_checkout", { as: claude, body: { org } })
-    const paidByCli = try ask(handler, "/api/v1/tools/billing_checkout", { as: cli, body: { org } })
-    const fromCli = try ask(handler, "/api/v1/tools/notes_add", { as: cli, body: note("from the cli") })
-
-    const unsigned = try ask(handler, "/mcp", { body: rpc(1, "initialize") })
-    const resource = try ask(handler, "/.well-known/oauth-protected-resource")
-    const initialized = try ask(handler, "/mcp", { as: claude, body: rpc(1, "initialize", { protocolVersion: "2025-06-18" }) })
-    const negotiated = try ask(handler, "/mcp", { as: claude, body: rpc(1, "initialize", { protocolVersion: "1999-01-01" }) })
-    const mcpSession = { "mcp-session-id": initialized.headers["mcp-session-id"] ?? "" }
-    const sessionless = try ask(handler, "/mcp", { as: claude, body: rpc(2, "tools/list") })
-    const forged = try ask(handler, "/mcp", { as: claude, body: rpc(2, "tools/list"), headers: { "mcp-session-id": "mcpsession_01JDW000000000000000000001.0000" } })
-    const borrowed = try ask(handler, "/mcp", { as: `agent:codex:mcp:${owner}`, body: rpc(2, "tools/list"), headers: mcpSession })
-    const tools = try ask(handler, "/mcp", { as: claude, body: rpc(2, "tools/list"), headers: mcpSession })
-    const called = try ask(handler, "/mcp", { as: claude, body: rpc(3, "tools/call", { name: "notes_add", arguments: note("from mcp") }), headers: mcpSession })
-    const idless = try ask(handler, "/mcp", { as: claude, body: { jsonrpc: "2.0", method: "tools/call", params: { name: "notes_add", arguments: note("no id") } }, headers: mcpSession })
-    const textId = try ask(handler, "/mcp", { as: claude, body: { ...rpc(3, "tools/call", { name: "notes_add", arguments: note("text id") }), id: "3" }, headers: mcpSession })
-    const paidOverMcp = try ask(handler, "/mcp", { as: claude, body: rpc(4, "tools/call", { name: "billing_checkout", arguments: { org } }), headers: mcpSession })
-    const unscopedSession = try ask(handler, "/mcp", { as: `agent:claude-code:openid:${owner}`, body: rpc(1, "initialize") })
-    const unscoped = try ask(handler, "/mcp", { as: `agent:claude-code:openid:${owner}`, body: rpc(2, "tools/list"), headers: { "mcp-session-id": unscopedSession.headers["mcp-session-id"] ?? "" } })
-    const streamed = try ask(handler, "/mcp", { as: claude })
-    const olderClient = try ask(handler, "/mcp", { as: claude, body: rpc(1, "initialize", { protocolVersion: "2025-03-26" }) })
-    const olderSession = { "mcp-session-id": olderClient.headers["mcp-session-id"] ?? "" }
-    const ready = { jsonrpc: "2.0", method: "notifications/initialized" }
-    const batched = try ask(handler, "/mcp", { as: claude, body: [rpc(5, "tools/list"), ready, rpc(6, "tools/call", { name: "notes_add", arguments: note("batched") }), { jsonrpc: "2.0", method: "ping" }], headers: olderSession })
-    const notified = try ask(handler, "/mcp", { as: claude, body: [ready], headers: olderSession })
-    const batchedInitialize = try ask(handler, "/mcp", { as: claude, body: [rpc(7, "initialize")], headers: olderSession })
-    const emptyBatch = try ask(handler, "/mcp", { as: claude, body: [], headers: olderSession })
-    const sessionlessBatch = try ask(handler, "/mcp", { as: claude, body: [rpc(8, "tools/list")] })
 
     const reviewed = try ask(handler, "/api/v1/tools/notes_add", { as: "review:link-1", body: note("looks good") })
     const reviewerWatch = try ask(handler, watchOf(subOf({ kind: "org", org })), { as: "review:link-1" })
@@ -181,8 +140,6 @@ it.live(`Work as a team: each credential reaches only its own tenant and the too
       [`session:${developer}`, membership(owner)],
       [`session:${developer}`, membership(developer)],
       [session, membership(developer)],
-      [`agent:claude-code:openid:${owner}`, projectNotes],
-      [claude, projectNotes],
     ] as const) byRow.push([who, sub, (try ask(handler, watchOf(sub), { as: who })).status])
     const unknownArea = try ask(handler, watchOf(subOf({ kind: "project", org, project }, "nothing")), { as: session, events: 1 })
     const ownProject = subOf({ kind: "project", org, project })
@@ -198,7 +155,7 @@ it.live(`Work as a team: each credential reaches only its own tenant and the too
         (manifest.body as { readonly tools: ReadonlyArray<{ readonly name: string }> }).tools.map((t) => t.name),
         ["billing_checkout", "notes_add", "notes_jot", "notes_publish", "notes_remark", "notes_seal", "containers_start"],
       )
-      assert.deepStrictEqual([anonymous.status, anonymous.headers["www-authenticate"]?.includes("/.well-known/oauth-protected-resource")], [401, true])
+      assert.strictEqual(anonymous.status, 401)
       assert.deepStrictEqual([added.status, added.body], [200, { kind: "done", value: { notes: ["hello"] }, before: { notes: [] }, after: { notes: ["hello"] }, seq: 1 }])
       assert.deepStrictEqual(repeated, added)
       assert.deepStrictEqual([stranger.status, stranger.body], [403, { kind: "refused", why: { kind: "NotPermitted", needs: "Build" } }])
@@ -210,33 +167,11 @@ it.live(`Work as a team: each credential reaches only its own tenant and the too
         [flooded.map((answered) => answered.status), sealedByPerson.status, kindOf(sealedByPerson), sealedByAnotherPasskey.body, neverSteppedUp.map((answered) => [answered.status, answered.body])],
         [[403, 403, 403], 403, "NeedsBrowser", sealedByPerson.body, [
           [403, { kind: "refused", why: { kind: "NotPermitted", needs: "Passkey" } }],
-          [403, { kind: "refused", why: { kind: "NotPermitted", needs: "Passkey" } }],
           [403, { kind: "refused", why: { kind: "NotPermitted", needs: "Nothing" } }],
         ]],
       )
       assert.deepStrictEqual(stepUps, [{ by: `person:${owner}`, tool: "notes_publish" }, { by: `person:${owner}`, tool: "notes_seal" }])
-      assert.deepStrictEqual([paidInBrowser.status, paidByAgent.status, paidByCli.status, fromCli.status], [200, 404, 404, 200])
-      assert.strictEqual(unsigned.status, 401)
-      assert.deepStrictEqual(resource.body, { resource: `${base}/mcp`, authorization_servers: [`${base}/auth`], bearer_methods_supported: ["header"] })
-      assert.deepStrictEqual(
-        [initialized, negotiated].map((answered) => (answered.body as { readonly result: { readonly protocolVersion: string } }).result.protocolVersion),
-        ["2025-06-18", "2025-06-18"],
-      )
-      assert.match(mcpSession["mcp-session-id"], /^mcpsession_[0-9A-Z]{26}\.[0-9a-f]{24}$/)
-      assert.deepStrictEqual([sessionless.status, forged.status, borrowed.status], [400, 404, 404])
-      assert.deepStrictEqual(inputsOf(tools), [["notes_add", "object", ["org", "project", "text"]], ["containers_start", "object", ["org", "project", "container"]]])
-      assert.deepStrictEqual(resultOf(called), { ...resultOf(called), isError: false, structuredContent: { ...(resultOf(called).structuredContent as object), value: { notes: ["hello", "ship", "from the cli", "from mcp"] } } })
-      assert.deepStrictEqual([idless.status, (idless.body as { readonly error: { readonly code: number } }).error.code], [400, -32600])
-      assert.deepStrictEqual((resultOf(textId).structuredContent as { readonly value: unknown }).value, { notes: ["hello", "ship", "from the cli", "from mcp", "text id"] })
-      assert.deepStrictEqual(resultOf(paidOverMcp).isError, true)
-      assert.deepStrictEqual(namesOf(unscoped), [])
-      assert.deepStrictEqual([streamed.status, streamed.headers["allow"]], [405, "POST"])
-      const answers = batched.body as ReadonlyArray<{ readonly id: unknown; readonly result?: { readonly tools?: ReadonlyArray<{ readonly name: string }>; readonly structuredContent?: { readonly value?: { readonly notes: ReadonlyArray<string> } } }; readonly error?: { readonly code: number } }>
-      assert.deepStrictEqual(
-        [(olderClient.body as { readonly result: { readonly protocolVersion: string } }).result.protocolVersion, batched.status, answers.map((answer) => [answer.id, answer.error?.code]), answers[0]?.result?.tools?.map((t) => t.name), answers[1]?.result?.structuredContent?.value?.notes.at(-1)],
-        ["2025-03-26", 200, [[5, undefined], [6, undefined], [null, -32600]], ["notes_add", "containers_start"], "batched"],
-      )
-      assert.deepStrictEqual([notified.status, batchedInitialize.status, emptyBatch.status, sessionlessBatch.status], [202, 400, 400, 400])
+      assert.strictEqual(paidInBrowser.status, 200)
       assert.deepStrictEqual(
         [reviewed.status, reviewerWatch.status, reviewerRemark.status, reviewerElsewhere.status, ownerRemark.status, ownRun.status, otherRun.status],
         [403, 403, 403, 403, 200, 200, 403],
@@ -244,11 +179,11 @@ it.live(`Work as a team: each credential reaches only its own tenant and the too
       assert.deepStrictEqual(runBeyond, [403, 403])
       assert.deepStrictEqual(jotted, everyCell.map((cell) => [cell.kind, 200]))
       assert.deepStrictEqual([staffInOrg.status, watches], [403, [200, 403, 403, 200, 403]])
-      assert.deepStrictEqual(byRow.map(([, , status]) => status), [403, 200, 403, 200, 403, 200, 200, 403, 200])
+      assert.deepStrictEqual(byRow.map(([, , status]) => status), [403, 200, 403, 200, 403, 200, 200])
       assert.deepStrictEqual([unknownArea.status, unknownEvents], [200, [["forbidden", { sub: subOf({ kind: "project", org, project }, "nothing") }]]])
       assert.deepStrictEqual(
         [multiplexed.status, multiplexedEvents.map(([name, data]) => [name, data.sub, data.frame?.state]).sort()],
-        [200, [["forbidden", elsewhere, undefined], ["frame", ownProject, { notes: ["hello", "ship", "from the cli", "from mcp", "text id", "batched", "remarked"] }]]],
+        [200, [["forbidden", elsewhere, undefined], ["frame", ownProject, { notes: ["hello", "ship", "remarked"] }]]],
       )
       assert.deepStrictEqual([unparsed.status, bare.status], [400, 400])
     })

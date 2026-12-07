@@ -252,7 +252,6 @@ function whoOf(acting: Acting): string {
   const p = acting.principal
   switch (p.kind) {
     case "person": return p.person
-    case "agent": return p.person
     case "staff": return p.person
     case "reviewer": return p.name ?? "A visitor"
     case "run": return p.container

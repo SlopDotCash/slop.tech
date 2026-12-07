@@ -1,4 +1,4 @@
-// spec/projects/index.md, "Story: Start a project from a prompt"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/models/index.md, "Only staff read a record, and each reading is recorded"
+// spec/projects/index.md, "Story: Start a project from a prompt"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/models/index.md, "Only staff read a record, and each reading is recorded"
 import type { Acting, CellRef, CellRuntime, ClockShape, Command, Evidence, InstanceKey, OrgId, PersonId, ProjectId, Reply } from "@vc/kit"
 import { ids } from "@vc/kit"
 import { mayReadRecord } from "@vc/models"
@@ -10,19 +10,17 @@ export const listKinds = [
   "projects",
   "running",
   "waiting",
-  "sections",
   "activity",
   "margins",
   "orphans",
   "cells",
   "orgs",
-  "keys",
   "mine",
   "calls",
 ] as const
 export type ListKind = (typeof listKinds)[number]
 
-const staffOnlyKinds: ReadonlySet<ListKind> = new Set(["orphans", "margins", "cells", "orgs", "keys", "calls"])
+const staffOnlyKinds: ReadonlySet<ListKind> = new Set(["orphans", "margins", "cells", "orgs", "calls"])
 
 export function isListKind(value: string): value is ListKind {
   return (listKinds as ReadonlyArray<string>).includes(value)
@@ -70,19 +68,6 @@ export type ListProjectionUpdate =
       readonly data?: Record<string, unknown>
     }
   | { readonly kind: "waiting"; readonly op: "delete"; readonly orgId: OrgId; readonly askId: string; readonly updatedAt: number }
-  | {
-      readonly kind: "sections"
-      readonly op: "upsert"
-      readonly orgId: OrgId
-      readonly projectId: ProjectId
-      readonly sectionId: string
-      readonly title: string
-      readonly status: string
-      readonly seq: number
-      readonly updatedAt: number
-      readonly data?: Record<string, unknown>
-    }
-  | { readonly kind: "sections"; readonly op: "delete"; readonly orgId: OrgId; readonly projectId: ProjectId; readonly sectionId: string; readonly updatedAt: number }
   | {
       readonly kind: "activity"
       readonly op: "upsert"
@@ -149,23 +134,6 @@ export type ListProjectionUpdate =
       readonly data?: Record<string, unknown>
     }
   | { readonly kind: "orgs"; readonly op: "delete"; readonly orgId: OrgId; readonly updatedAt: number }
-  | {
-      readonly kind: "keys"
-      readonly op: "upsert"
-      readonly code: string
-      readonly keyKind: string
-      readonly percent: number
-      readonly allowance: number
-      readonly usesLeft: number
-      readonly daysLeft: number
-      readonly status: string
-      readonly label?: string
-      readonly orgId?: OrgId
-      readonly seq: number
-      readonly updatedAt: number
-      readonly data?: Record<string, unknown>
-    }
-  | { readonly kind: "keys"; readonly op: "delete"; readonly code: string; readonly updatedAt: number }
   | { readonly kind: "mine"; readonly op: "join"; readonly personId: PersonId; readonly orgId: OrgId; readonly projectId: ProjectId; readonly access: MineAccess; readonly changedAt: number }
   | { readonly kind: "mine"; readonly op: "leave"; readonly personId: PersonId; readonly projectId: ProjectId; readonly changedAt: number }
   | {
@@ -232,7 +200,6 @@ const schemaStatements: ReadonlyArray<string> = [
   "CREATE TABLE IF NOT EXISTS lists_projects (org_id TEXT NOT NULL, project_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT NOT NULL, status TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, project_id))",
   "CREATE TABLE IF NOT EXISTS lists_running (org_id TEXT NOT NULL, project_id TEXT NOT NULL, container_id TEXT NOT NULL, status TEXT NOT NULL, started_at INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, project_id, container_id))",
   "CREATE TABLE IF NOT EXISTS lists_waiting (org_id TEXT NOT NULL, project_id TEXT NOT NULL, ask_id TEXT NOT NULL, ask_kind TEXT NOT NULL, requested_by TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, ask_id))",
-  "CREATE TABLE IF NOT EXISTS lists_sections (org_id TEXT NOT NULL, project_id TEXT NOT NULL, section_id TEXT NOT NULL, title TEXT NOT NULL, status TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, project_id, section_id))",
   "CREATE TABLE IF NOT EXISTS lists_activity (org_id TEXT NOT NULL, project_id TEXT NOT NULL, event_id TEXT NOT NULL, actor TEXT NOT NULL, event_kind TEXT NOT NULL, summary TEXT NOT NULL, occurred_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, event_id))",
   "CREATE TABLE IF NOT EXISTS lists_margins (org_id TEXT NOT NULL, period TEXT NOT NULL, revenue_cents INTEGER NOT NULL, cost_cents INTEGER NOT NULL, margin_cents INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, period))",
   "CREATE TABLE IF NOT EXISTS lists_orphans (orphan_id TEXT PRIMARY KEY, resource_kind TEXT NOT NULL, resource_ref TEXT NOT NULL, org_id TEXT, status TEXT NOT NULL, detected_at INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL)",
@@ -245,7 +212,6 @@ const schemaStatements: ReadonlyArray<string> = [
   "CREATE TABLE IF NOT EXISTS lists_calls (org_id TEXT NOT NULL, project_id TEXT NOT NULL, call_id TEXT NOT NULL, trace TEXT NOT NULL, phase TEXT NOT NULL, size TEXT NOT NULL, whose TEXT NOT NULL, opened_at INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0, data_json TEXT NOT NULL, PRIMARY KEY (org_id, project_id, call_id))",
   "CREATE INDEX IF NOT EXISTS lists_calls_call ON lists_calls (call_id)",
   "CREATE INDEX IF NOT EXISTS lists_calls_trace ON lists_calls (trace)",
-  "CREATE TABLE IF NOT EXISTS lists_keys (code TEXT PRIMARY KEY, key_kind TEXT NOT NULL, percent INTEGER NOT NULL DEFAULT 0, allowance INTEGER NOT NULL DEFAULT 0, uses_left INTEGER NOT NULL DEFAULT 0, days_left INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, label TEXT NOT NULL DEFAULT '', org_id TEXT, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL)",
 ]
 
 export async function ensureListsSchema(db: D1DatabaseLike) {
@@ -258,7 +224,6 @@ async function scopesOfUpdate(db: D1DatabaseLike, update: ListProjectionUpdate):
     || update.kind === "margins"
     || update.kind === "cells"
     || update.kind === "orgs"
-    || update.kind === "keys"
     || update.kind === "calls"
   ) {
     return ["platform"]
@@ -314,16 +279,6 @@ async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate)
     ).bind(update.orgId, update.projectId, update.askId, update.askKind, update.requestedBy, update.createdAt, update.expiresAt, update.seq, update.updatedAt, jsonOf(update.data)).run()
     return
   }
-  if (update.kind === "sections") {
-    if (update.op === "delete") {
-      await db.prepare("DELETE FROM lists_sections WHERE org_id = ? AND project_id = ? AND section_id = ?").bind(update.orgId, update.projectId, update.sectionId).run()
-      return
-    }
-    await db.prepare(
-      "INSERT INTO lists_sections (org_id, project_id, section_id, title, status, seq, updated_at, data_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (org_id, project_id, section_id) DO UPDATE SET title = excluded.title, status = excluded.status, seq = excluded.seq, updated_at = excluded.updated_at, data_json = excluded.data_json WHERE excluded.seq >= lists_sections.seq",
-    ).bind(update.orgId, update.projectId, update.sectionId, update.title, update.status, update.seq, update.updatedAt, jsonOf(update.data)).run()
-    return
-  }
   if (update.kind === "activity") {
     await db.prepare(
       "INSERT INTO lists_activity (org_id, project_id, event_id, actor, event_kind, summary, occurred_at, data_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (org_id, event_id) DO NOTHING",
@@ -354,16 +309,6 @@ async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate)
     await db.prepare(
       "INSERT INTO lists_orgs (org_id, name, slug, status, suspended, balance_cents, seq, updated_at, data_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (org_id) DO UPDATE SET name = excluded.name, slug = excluded.slug, status = excluded.status, suspended = excluded.suspended, balance_cents = excluded.balance_cents, seq = excluded.seq, updated_at = excluded.updated_at, data_json = excluded.data_json WHERE excluded.seq >= lists_orgs.seq",
     ).bind(update.orgId, update.name, update.slug, update.status, update.suspended ? 1 : 0, update.balanceCents, update.seq, update.updatedAt, jsonOf(update.data)).run()
-    return
-  }
-  if (update.kind === "keys") {
-    if (update.op === "delete") {
-      await db.prepare("DELETE FROM lists_keys WHERE code = ?").bind(update.code).run()
-      return
-    }
-    await db.prepare(
-      "INSERT INTO lists_keys (code, key_kind, percent, allowance, uses_left, days_left, status, label, org_id, seq, updated_at, data_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (code) DO UPDATE SET key_kind = excluded.key_kind, percent = excluded.percent, allowance = excluded.allowance, uses_left = excluded.uses_left, days_left = excluded.days_left, status = excluded.status, label = excluded.label, org_id = excluded.org_id, seq = excluded.seq, updated_at = excluded.updated_at, data_json = excluded.data_json WHERE excluded.seq >= lists_keys.seq",
-    ).bind(update.code, update.keyKind, update.percent, update.allowance, update.usesLeft, update.daysLeft, update.status, update.label ?? "", update.orgId ?? null, update.seq, update.updatedAt, jsonOf(update.data)).run()
     return
   }
   if (update.kind === "calls") {
@@ -463,20 +408,6 @@ async function queryListRows(
         orgId: decoded.org_id,
         suspended: decoded.suspended === 1 || decoded.suspended === true,
         balanceCents: decoded.balance_cents,
-      }
-    })
-  }
-  if (kind === "keys") {
-    const stmt = orgId !== undefined
-      ? db.prepare("SELECT * FROM lists_keys WHERE org_id = ? ORDER BY updated_at DESC LIMIT ? OFFSET ?").bind(orgId, limit, offset)
-      : db.prepare("SELECT * FROM lists_keys ORDER BY updated_at DESC LIMIT ? OFFSET ?").bind(limit, offset)
-    return (await stmt.all()).results.map((raw) => {
-      const decoded = decodeRow(raw)
-      return {
-        ...decoded,
-        kind: decoded.key_kind,
-        usesLeft: decoded.uses_left,
-        daysLeft: decoded.days_left,
       }
     })
   }
@@ -590,7 +521,7 @@ const accessOf = (role: Acting["role"]): MineAccess =>
   role === "Owner" || role === "Admin" ? "Owner" : role === "Developer" ? "Editor" : "Viewer"
 
 const personOfActing = (acting: Acting): PersonId | undefined =>
-  acting.principal.kind === "person" || acting.principal.kind === "agent" ? acting.principal.person : undefined
+  acting.principal.kind === "person" ? acting.principal.person : undefined
 
 type MineUpdate = Extract<ListProjectionUpdate, { kind: "mine" }>
 
@@ -640,7 +571,7 @@ export function listingMine(ref: CellRef, runtime: CellRuntime, store: ListsStor
 }
 
 function personOfEvidence(evidence: Evidence): PersonId | undefined {
-  if (evidence.kind === "session" || evidence.kind === "oauth") return evidence.person
+  if (evidence.kind === "session") return evidence.person
   return undefined
 }
 

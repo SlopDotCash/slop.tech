@@ -14,8 +14,6 @@ what their account holds. Why:
 On screen this is the sign-in page, with Sign in with passkey, GitHub,
 Google, Apple and Email me a link, and Your account › Sign-in › Signed in, which lists
 each device with Sign out, and Sign out other devices once there are two.
-An agent on a computer signs in by a device code instead
-([Handoff](../handoff/index.md#sign-in-from-a-terminal-shows-a-device-code-and-only-the-person-confirms-it)).
 
 ### The first sign-in by GitHub, Google, Apple or an emailed link makes the account, and every later one signs in to it
 
@@ -119,41 +117,6 @@ pure def sometimesSignedInOnTwoDevices(o: Org): bool = o.devices == 2 and o.hasA
 
 pure val eval_witness_sometimesSignedInOnTwoDevices =
   (("signIn", GitHub, Owner), ("sendLink", Owner), ("signInByLink", Owner))
-```
-
-### A computer is paired only by its signed-in person confirming its device code
-
-The person confirms the code in a browser where they are signed in
-([Handoff](../handoff/index.md#sign-in-from-a-terminal-shows-a-device-code-and-only-the-person-confirms-it)).
-Pairing changes nothing else and adds no entry to the record.
-
-```quint
-pure def canPairComputer(o: Org): bool = signedIn(o)
-pure def pairComputer(o: Org): Org = { ...o, pairedComputers: o.pairedComputers + 1 }
-
-pure def stepPairingChangesNothingElse(before: Org, via: str, after: Org): bool =
-  via == "pairComputer" implies after == { ...before, pairedComputers: before.pairedComputers + 1 }
-```
-
-### A signed-in person forgets one of their paired computers, and that changes nothing else here
-
-On screen this is Forget this computer under Agents › Computers. Only the
-person forgets their own computer, signed in, and [Handoff](../handoff/)
-refuses it while a turn runs on that computer and says what becomes of the
-threads it drove. Forgetting unpairs it, so it signs in again only by a new
-device code. It changes nothing else here and adds no entry to the record:
-the vendor logins on that computer stay the person's, and VibeCloud only
-forgets the pairing.
-
-```quint
-pure def canForgetComputer(o: Org): bool = signedIn(o) and o.pairedComputers > 0
-pure def forgetComputer(o: Org): Org = { ...o, pairedComputers: o.pairedComputers - 1 }
-
-pure def stepForgettingAComputerChangesNothingElse(before: Org, via: str, after: Org): bool =
-  via == "forgetComputer" implies
-    (before.pairedComputers > 0 and after == { ...before, pairedComputers: before.pairedComputers - 1 })
-
-pure val eval_witness_canForgetComputer = (("signIn", GitHub, Owner), ("pairComputer", Owner), ("forgetComputer", Owner))
 ```
 
 ### A person without a passkey adds one when a step asks for it, and the step goes on
@@ -278,7 +241,7 @@ is its rows. An Owner may do everything, and only an Owner closes or renames
 the organization. A Reviewer only comments. Someone who is not in the table, an invited person
 who has not accepted, a removed member or staff included, holds none of
 these permissions; staff act only as "Suspend an organization", "Answer a
-support question" and [Keys](../keys/index.md#story-issue-and-revoke-keys)'
+support question" and Keys'
 "Issue and revoke keys" say. A Developer builds, opens previews and asks for
 production. An Admin may do everything a Developer may, runs the
 team (members, secrets, domains, production approvals and deleting a
@@ -290,7 +253,7 @@ agent, so only an Owner, an Admin or a Developer holds it. Comment is the share
 link's power: a Reviewer uses it, and no member's screen offers it. SeeUsage
 is the power to see what things cost: the Meter and every money figure need
 it, with two exceptions. A builder sees the monthly fee quoted before they
-accept it, and sees their own keys on [Agents](../agents/), where they see and
+accept it, and sees their own keys on Agents, where they see and
 set each key's spend and monthly limit, pay as you go included. Beside its
 row, every member, Billing included, holds Clone, the power to clone a
 project's repository, as the PRD's Projects section says.
@@ -335,7 +298,7 @@ an Owner or an Admin. A Developer asks for production and cannot approve it.
 Moving money and limits, a card or a cap, needs an Owner or a Billing
 member; an Admin cannot. A cap here is the organization's or a project's; the
 monthly limit a builder sets on their own key is theirs to set
-([Agents](../agents/)). Nothing a Developer may do can a Billing member do,
+(Agents). Nothing a Developer may do can a Billing member do,
 but clone a project's repository, which every member may.
 
 ```quint
@@ -362,17 +325,16 @@ Clone is the power to clone a project's repository with git, as the PRD
 says: "git clone works for every member at any time". An Owner, an Admin, a
 Developer and a Billing member hold it; a Reviewer, an invited person, a
 removed member and staff do not. Git signs in over HTTPS with the person's
-own VibeCloud sign-in, through the vibecloud CLI's git credential helper,
-which pairs their computer by a device code as an agent on a computer signs
-in. That credential clones this organization's repositories only while the
-person holds a seat here: it stops working when they are removed or leave,
-and when they delete their account, which unpairs their computers. Cloning
+own VibeCloud sign-in on a device where they are signed in. That credential
+clones this organization's repositories only while the person holds a seat
+here: it stops working when they are removed or leave, and when they delete
+their account, which signs out every device. Cloning
 stays open while the organization is suspended, since its members still
 read. [Projects](../projects/) says from when until when a project's
 repository can be cloned.
 
 ```quint
-pure def clonesWithGit(o: Org): bool = o.pairedComputers > 0 and may(o.watched, Clone)
+pure def clonesWithGit(o: Org): bool = o.devices > 0 and may(o.watched, Clone)
 
 pure def lawEverySeatedMemberClones(role: Role): bool = may(role, Clone) iff seated(role)
 
@@ -382,7 +344,7 @@ pure def alwaysOnlyAMemberClones(o: Org): bool =
 pure def sometimesABillingMemberClones(o: Org): bool = clonesWithGit(o) and o.watched == Billing
 
 pure val eval_witness_sometimesABillingMemberClones =
-  (("invite", Billing, true, Owner), ("signIn", GitHub, Owner), ("acceptInvite", Invited), ("pairComputer", Owner))
+  (("invite", Billing, true, Owner), ("signIn", GitHub, Owner), ("acceptInvite", Invited))
 ```
 
 ### Only an Owner or an Admin changes who is a member, and only an Owner makes or removes an Owner
@@ -532,7 +494,7 @@ pure val eval_witness_canExpireInvite =
 
 Not in an organization that is not open or is suspended. A member moved to a role that does
 not build loses what was running for them and the logins in their cloud
-boxes, and [Agents](../agents/) deletes their keys there, their own API key
+boxes, and Agents deletes their keys there, their own API key
 and pay as you go.
 
 ```quint
@@ -609,10 +571,10 @@ that does it:
   database restore, secret change with its name and environment, never its
   value, and domain, written by [Hosting](../hosting/); every store
   submission, the store's answer and every desktop release, written by
-  [Builds](../builds/).
+  Builds.
 - Money: every top-up, automatic top-up, card replaced, refund, cap change
   and trial started, written by [Billing](../billing/); every deal key
-  applied, written by [Keys](../keys/).
+  applied, written by Keys.
 
 Here, each of those membership changes, renames and staff actions adds one
 entry, and nothing else adds one. Nothing ever takes an entry away.
@@ -653,7 +615,7 @@ pure val eval_witness_sometimesEveryRoleFilled =
 These are the builders the plan charges for; a Billing member runs nothing.
 Nothing starts in an organization that is not open or is suspended. A
 builder signs an agent in inside one of their running cloud boxes
-([Agents](../agents/)).
+(Agents).
 
 ```quint
 pure def builds(role: Role): bool = role == Owner or role == Admin or role == Developer
@@ -732,7 +694,7 @@ becomes the person the thread waits on
 ([Chat](../chat/index.md#story-decide-what-waits-on-me)). The requests the
 member raised themselves, such as Ask for production, expire and are
 recorded as expired ([Approvals](../approvals/)). Removal also deletes their
-API key and pay as you go there ([Agents](../agents/)), and their git
+API key and pay as you go there (Agents), and their git
 credential no longer clones this organization's repositories.
 
 ```quint
@@ -847,7 +809,7 @@ pure val eval_witness_sometimesPurged =
 ### Deleting my account leaves every organization, deletes my passkeys and cloud-box logins, and unpairs my computers
 
 In an organization where I hold a seat I leave it, as if I had left, so my
-sessions, containers and cloud boxes end, [Agents](../agents/) deletes my API
+sessions, containers and cloud boxes end, Agents deletes my API
 key and pay as you go there, and my git credential no longer clones its
 repositories; a pending invite of mine lapses;
 where I hold neither there is nothing to leave. Every device I am signed in
@@ -970,7 +932,7 @@ Owner or a Billing member still tops up, turns automatic top-up on or off,
 replaces the card and gets a refund: ManageCards stays open for those money
 steps only. Every other change is refused until staff reinstate the
 organization: deploys, rollbacks, database restores, workers, secrets,
-domains, caps, applying or giving up a deal key ([Keys](../keys/)), machines
+domains, caps, applying or giving up a deal key (Keys), machines
 (Sleep now, Wake and Delete, where each machine's row says "Suspended by
 VibeCloud"), project and organization settings, invites and every other
 change to who is a member, renaming, closing and restoring the organization.
@@ -1163,16 +1125,6 @@ pure val emitIdentityDormantCloseBilling: W::Wire = {
   after: Set("closeDormant"), to: "billing",
   does: "closeDormantAndRefund", as: "Staff", onRefused: W::Drop, machine: reflected
 }
-pure val emitIdentitySuspendKeys: W::Wire = {
-  name: "identitySuspendKeys", side: W::Emit, from: "identity",
-  after: Set("suspend"), to: "keys",
-  does: "suspend", as: "Staff", onRefused: W::Drop, machine: reflected
-}
-pure val emitIdentityReinstateKeys: W::Wire = {
-  name: "identityReinstateKeys", side: W::Emit, from: "identity",
-  after: Set("reinstate"), to: "keys",
-  does: "reinstate", as: "Staff", onRefused: W::Drop, machine: reflected
-}
 pure val emitIdentityStopContainers: W::Wire = {
   name: "identityStopContainers", side: W::Emit, from: "identity",
   after: Set("suspend", "reinstate", "closeOrganization", "closeDormant", "restore"),
@@ -1198,42 +1150,12 @@ pure val emitIdentitySuspendSwarm: W::Wire = {
   after: Set("suspend", "reinstate"), to: "swarm",
   does: "setSuspended", as: "VibeCloud", onRefused: W::Drop, machine: reflected
 }
-pure val emitIdentityStopBuilds: W::Wire = {
-  name: "identityStopBuilds", side: W::Emit, from: "identity",
-  after: Set("suspend", "closeOrganization", "closeDormant"),
-  to: "builds", does: "stopBuild", as: "Staff", onRefused: W::Drop, machine: reflected
-}
-pure val emitIdentityStopBuildingAgents: W::Wire = {
-  name: "identityStopBuildingAgents", side: W::Emit, from: "identity",
-  after: Set("remove", "adminRemove", "leave", "dismiss", "adminDismiss", "changeRole", "adminChangeRole", "deleteAccount"),
-  to: "agents", does: "stopBuilding", as: "VibeCloud", onRefused: W::Drop, machine: reflected
-}
-pure val emitIdentityClearCloudLoginHandoff: W::Wire = {
-  name: "identityClearCloudLoginHandoff", side: W::Emit, from: "identity",
-  after: Set("remove", "adminRemove", "leave", "dismiss", "adminDismiss", "changeRole", "adminChangeRole", "deleteAccount"),
-  to: "handoff", does: "clearCloudLogin", as: "VibeCloud", onRefused: W::Drop, machine: reflected
-}
-pure val emitIdentityForgetComputerHandoff: W::Wire = {
-  name: "identityForgetComputerHandoff", side: W::Emit, from: "identity",
-  after: Set("forgetComputer", "deleteAccount"), to: "handoff",
-  does: "forgetComputer", as: "VibeCloud", onRefused: W::Drop, machine: reflected
-}
 pure val emitIdentityStopChecks: W::Wire = {
   name: "identityStopChecks", side: W::Emit, from: "identity",
   after: Set("suspend", "closeOrganization", "closeDormant"), to: "checks",
   does: "stopWithItsWork", as: "", onRefused: W::Drop, machine: reflected
 }
 
-pure val acceptHandoffPairIdentity: W::Wire = {
-  name: "handoffPairIdentity", side: W::Accept, from: "handoff",
-  after: Set("confirmCode"), to: "identity",
-  does: "pairComputer", as: "Owner", onRefused: W::Drop, machine: reflected
-}
-pure val acceptHandoffForgetIdentity: W::Wire = {
-  name: "handoffForgetIdentity", side: W::Accept, from: "handoff",
-  after: Set("forgetComputer"), to: "identity",
-  does: "forgetComputer", as: "Owner", onRefused: W::Drop, machine: reflected
-}
 
 pure val toolReadOrg: T::Tool = {
   name: "readOrg", fullName: "identity_readOrg", does: T::Reads, as: Set(),
@@ -1263,16 +1185,6 @@ pure val toolSignOutOthers: T::Tool = {
   name: "signOutOthers", fullName: "identity_signOutOthers", does: T::Sends("signOutOthers"),
   as: Set("Owner", "Admin", "Developer", "Billing", "Reviewer", "Invited", "Outsider"),
   needs: "Nothing", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
-}
-pure val toolPairComputer: T::Tool = {
-  name: "pairComputer", fullName: "identity_pairComputer", does: T::Sends("pairComputer"),
-  as: Set("Owner", "Admin", "Developer", "Billing"),
-  needs: "Nothing", surfaces: Set(T::Web, T::Cli), stepUp: T::NoStepUp, machine: reflected
-}
-pure val toolForgetComputer: T::Tool = {
-  name: "forgetComputer", fullName: "identity_forgetComputer", does: T::Sends("forgetComputer"),
-  as: Set("Owner", "Admin", "Developer", "Billing"),
-  needs: "Nothing", surfaces: Set(T::Web, T::Cli), stepUp: T::NoStepUp, machine: reflected
 }
 pure val toolAddPasskey: T::Tool = {
   name: "addPasskey", fullName: "identity_addPasskey", does: T::Sends("addPasskey"),

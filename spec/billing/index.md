@@ -851,26 +851,6 @@ pure val emitBillingPauseSwarm: W::Wire = {
   after: Set("charge", "chargeFee", "declinePlan", "topUp", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
   to: "swarm", does: "pauseProject", as: "VibeCloud", onRefused: W::Drop, machine: reflected
 }
-pure val emitBillingPauseHandoff: W::Wire = {
-  name: "billingPauseHandoff", side: W::Emit, from: "billing",
-  after: Set("charge", "chargeFee", "declinePlan", "topUp", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
-  to: "handoff", does: "setPaused", as: "VibeCloud", onRefused: W::Drop, machine: reflected
-}
-pure val emitBillingPauseBuilds: W::Wire = {
-  name: "billingPauseBuilds", side: W::Emit, from: "billing",
-  after: Set("charge", "chargeFee", "declinePlan", "topUp", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
-  to: "builds", does: "setPaused", as: "Staff", onRefused: W::Drop, machine: reflected
-}
-pure val emitBillingChargeKeys: W::Wire = {
-  name: "billingChargeKeys", side: W::Emit, from: "billing",
-  after: Set("charge"), to: "keys",
-  does: "charge", as: "Staff", onRefused: W::Drop, machine: reflected
-}
-pure val emitBillingNewMonthKeys: W::Wire = {
-  name: "billingNewMonthKeys", side: W::Emit, from: "billing",
-  after: Set("newMonth"), to: "keys",
-  does: "newMonth", as: "Staff", onRefused: W::Drop, machine: reflected
-}
 
 pure val acceptIdentityPurgeRefundsBilling: W::Wire = {
   name: "identityPurgeRefundsBilling", side: W::Accept, from: "identity",
@@ -894,11 +874,6 @@ pure val acceptIdentityDormantCloseBilling: W::Wire = {
 }
 pure val acceptContainersChargeBilling: W::Wire = {
   name: "containersChargeBilling", side: W::Accept, from: "containers",
-  after: Set("elapse"), to: "billing",
-  does: "charge", as: "Staff", onRefused: W::Absorb, machine: reflected
-}
-pure val acceptBuildsChargeBilling: W::Wire = {
-  name: "buildsChargeBilling", side: W::Accept, from: "builds",
   after: Set("elapse"), to: "billing",
   does: "charge", as: "Staff", onRefused: W::Absorb, machine: reflected
 }

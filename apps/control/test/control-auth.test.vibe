@@ -1,4 +1,4 @@
-// spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Answer a support question"; spec/identity/index.md, "Story: Close the organization"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "An approval is for one action"; spec/review/index.md, "Story: Comment and approve as a client"; spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/hosting/index.md, "Story: Preview every change"
+// spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Answer a support question"; spec/identity/index.md, "Story: Close the organization"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "An approval is for one action"; spec/review/index.md, "Story: Comment and approve as a client"; spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/hosting/index.md, "Story: Preview every change"
 import { assert, it } from "@effect/vitest"
 import { cellName, ids, type AskId, type CellRef, type Command, type OrgId, type PersonId } from "@vc/kit"
 import { inCells, scratchDir } from "@vc/harness"
@@ -233,7 +233,6 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
     try promise(() => ensureAuthSchema(auth, mem.db))
     const creds = productionCredentials({
       auth: () => Promise.resolve(auth),
-      origin: () => base,
       clock,
       secret: authSecret,
       staffSecret,
@@ -326,7 +325,6 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ provider: "github", callbackURL: `${base}/` }),
     }))
-    const discovery = try promise(() => httpCall(handler, `${base}/.well-known/oauth-authorization-server`))
 
     try Effect.try(() => mem.close())
     try Effect.try(() => {
@@ -345,8 +343,6 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
       assert.strictEqual(freshOrg.status, 200)
       const socialUrl = (socialInit.body as { readonly url?: string })?.url ?? ""
       assert.ok(socialUrl.startsWith(`${endpoints.oauth}/github/login/oauth/authorize`), `expected oauth twin url, got ${socialUrl}`)
-      assert.strictEqual(discovery.status, 200)
-      assert.ok(typeof (discovery.body as { readonly issuer?: string })?.issuer === "string")
     })
   }
 })
@@ -370,7 +366,6 @@ it.live(`Answer a support question & Comment and approve as a client: HMAC runTo
 
     const creds = productionCredentials({
       auth: () => Promise.reject(new Error("no session needed")),
-      origin: () => base,
       clock,
       secret: authSecret,
       staffSecret,
@@ -620,7 +615,6 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
     try promise(() => lists.project({ kind: "projects", op: "upsert", orgId: org, projectId: project, name: "Stale v1", slug: "alpha", status: "draft", seq: 1, updatedAt: now - 1000 }))
     try promise(() => lists.project({ kind: "running", op: "upsert", orgId: org, projectId: project, containerId: container, status: "running", startedAt: now, seq: 1, updatedAt: now }))
     try promise(() => lists.project({ kind: "waiting", op: "upsert", orgId: org, projectId: project, askId: ids.make("AskId"), askKind: "Passkey", requestedBy: owner, createdAt: now, expiresAt: now + 60_000, seq: 1, updatedAt: now }))
-    try promise(() => lists.project({ kind: "sections", op: "upsert", orgId: org, projectId: project, sectionId: "sec_1", title: "Auth", status: "done", seq: 1, updatedAt: now }))
     try promise(() => lists.project({ kind: "activity", op: "upsert", orgId: org, projectId: project, eventId: "ev_1", actor: owner, eventKind: "push", summary: "pushed main", occurredAt: now }))
     try promise(() => lists.project({ kind: "margins", op: "upsert", orgId: org, period: "2026-12", revenueCents: 10000, costCents: 3500, marginCents: 6500, seq: 1, updatedAt: now }))
     try promise(() => lists.project({ kind: "orphans", op: "upsert", orphanId: "orp_1", resourceKind: "worker", resourceRef: "preview-stale-1", orgId: org, status: "detected", detectedAt: now, seq: 1, updatedAt: now }))
@@ -652,14 +646,11 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
 
     try promise(() => lists.project({ kind: "cells", op: "upsert", cellName: cellName({ kind: "org", org }), cellKind: "org", orgId: org, status: "active", machines: 4, outboxPending: 0, seq: 1, updatedAt: now }))
     try promise(() => lists.project({ kind: "orgs", op: "upsert", orgId: org, name: "Acme", slug: "acme", status: "active", suspended: false, balanceCents: 4200, seq: 1, updatedAt: now }))
-    try promise(() => lists.project({ kind: "keys", op: "upsert", code: "VC-HARBOR-1", keyKind: "Percent", percent: 25, allowance: 0, usesLeft: 5, daysLeft: 30, status: "Active", label: "beta", orgId: org, seq: 1, updatedAt: now }))
 
     const ownerCells = try promise(() => httpCall(handler, `${base}/api/v1/lists/cells`, { headers: { authorization: `Bearer session:${owner}` } }))
     const staffCells = try promise(() => httpCall(handler, `${base}/api/v1/lists/cells?cell=${encodeURIComponent(cellName({ kind: "org", org }))}`, { headers: { authorization: `Bearer staff:${owner}` } }))
     const ownerOrgs = try promise(() => httpCall(handler, `${base}/api/v1/lists/orgs`, { headers: { authorization: `Bearer session:${owner}` } }))
     const staffOrgs = try promise(() => httpCall(handler, `${base}/api/v1/lists/orgs`, { headers: { authorization: `Bearer staff:${owner}` } }))
-    const ownerKeys = try promise(() => httpCall(handler, `${base}/api/v1/lists/keys`, { headers: { authorization: `Bearer session:${owner}` } }))
-    const staffKeys = try promise(() => httpCall(handler, `${base}/api/v1/lists/keys`, { headers: { authorization: `Bearer staff:${owner}` } }))
 
     const ownWaiting = try promise(() => httpCall(handler, `${base}/api/v1/lists/waiting?person=${owner}`, { headers: { authorization: `Bearer session:${owner}` } }))
     const otherWaitingDenied = try promise(() => httpCall(handler, `${base}/api/v1/lists/waiting?person=${owner}`, { headers: { authorization: `Bearer session:${developer}` } }))
@@ -701,10 +692,9 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
       assert.deepStrictEqual([devMargins.status, billingMargins.status, ownerMargins.status, staffMarginsAll.status, staffMarginsOrg.status], [403, 403, 403, 200, 200])
       assert.deepStrictEqual([ownerActivity.status, devActivity.status, billingActivity.status, billingProjects.status], [200, 403, 403, 403])
       assert.deepStrictEqual([ownerOrphans.status, staffOrphans.status, staffOrgProjects.status, outsiderProjects.status, badKind.status], [403, 200, 200, 403, 404])
-      assert.deepStrictEqual([ownerCells.status, staffCells.status, ownerOrgs.status, staffOrgs.status, ownerKeys.status, staffKeys.status], [403, 200, 403, 200, 403, 200])
+      assert.deepStrictEqual([ownerCells.status, staffCells.status, ownerOrgs.status, staffOrgs.status], [403, 200, 403, 200])
       assert.strictEqual((staffCells.body as { readonly items: ReadonlyArray<{ readonly cell: string }> }).items[0]?.cell, cellName({ kind: "org", org }))
       assert.strictEqual((staffOrgs.body as { readonly items: ReadonlyArray<{ readonly slug: string }> }).items[0]?.slug, "acme")
-      assert.strictEqual((staffKeys.body as { readonly items: ReadonlyArray<{ readonly code: string }> }).items[0]?.code, "VC-HARBOR-1")
       assert.deepStrictEqual([ownWaiting.status, otherWaitingDenied.status, staffWaiting.status], [200, 403, 200])
       assert.strictEqual((ownWaiting.body as { readonly items: ReadonlyArray<unknown> }).items.length, 1)
       const alpha = { org, project, name: "Alpha v2", changedAt: now, state: "Active", access: "Owner" }
@@ -794,7 +784,6 @@ it.live(`Step up for anything risky & Sign in and stay signed in: passkey step-u
     try promise(() => ensureAuthSchema(auth, mem.db))
     const creds = productionCredentials({
       auth: () => Promise.resolve(auth),
-      origin: () => base,
       clock,
       secret: authSecret,
       staffSecret,

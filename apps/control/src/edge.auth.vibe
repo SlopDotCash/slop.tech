@@ -42,11 +42,7 @@ export error OutsideTenant { cell: string }
 
 export error MisnamedNeeds { tools: string }
 
-export const agentScope = "mcp"
-
 export const needsNothing = "Nothing"
-
-const cliClient = "vibecloud-cli"
 
 const identityArea = "identity"
 
@@ -65,19 +61,14 @@ function surfacesOf(evidence: Evidence): ReadonlyArray<Surface> {
     when { kind: "session" }: ["Web"];
     when { kind: "review" }: ["Web"];
     when { kind: "access" }: ["Web"];
-    when { kind: "oauth", let client }: client === cliClient ? ["Cli"] : ["Agent"];
     when { kind: "runToken" }: ["Cli"];
     when { kind: "delivered" }: [];
   }
 }
 
-export function scoped(evidence: Evidence): boolean {
-  return evidence.kind !== "oauth" || evidence.scopes.has(agentScope)
-}
-
 export function offers(evidence: Evidence, tool: BoundTool): boolean {
   const surfaces = surfacesOf(evidence)
-  return scoped(evidence) && tool.instance.surfaces.some((surface) => surfaces.includes(surface))
+  return tool.instance.surfaces.some((surface) => surfaces.includes(surface))
 }
 
 export function orgOf(cell: CellRef): OrgId | undefined {
@@ -174,7 +165,6 @@ export effect function acting(evidence: Evidence, cell: CellRef, mode: AccessMod
   const outside = fail(new OutsideTenant({ cell: cellName(cell) }))
   return try match (principal) {
     when { kind: "person", let person }: member(principal, cell, person);
-    when { kind: "agent", let person }: member(principal, cell, person);
     when { kind: "run" }: runReaches(principal, cell) ? succeed({ principal, org: principal.org } satisfies Acting) : outside;
     when { kind: "reviewer", let link }: reviewerActing(principal, cell, link);
     when { kind: "staff", let person }: staffActing(principal, cell, person, mode, area, staffAction, why);
@@ -204,16 +194,10 @@ export function misnamedNeeds(tools: ReadonlyArray<BoundTool>): ReadonlyArray<st
     .map((tool) => `${tool.instance.fullName} needs ${JSON.stringify(tool.instance.needs)}`)
 }
 
-export function viewerJson(viewer: Acting): unknown {
-  const principal = viewer.principal
-  return principal.kind === "agent" ? { ...viewer, principal: { ...principal, scopes: [...principal.scopes] } } : viewer
-}
-
 function evidenceOf(principal: Record<string, unknown>): Evidence {
   const { kind, ...rest } = principal
-  const evidence = { person: "session", agent: "oauth", reviewer: "review", run: "runToken", service: "delivered", staff: "access" }[String(kind)]
-  const scopes = Array.isArray(rest.scopes) ? { scopes: new Set(rest.scopes as ReadonlyArray<string>) } : {}
-  return { ...rest, ...scopes, kind: evidence } as unknown as Evidence
+  const evidence = { person: "session", reviewer: "review", run: "runToken", service: "delivered", staff: "access" }[String(kind)]
+  return { ...rest, kind: evidence } as unknown as Evidence
 }
 
 export function viewerFromJson(raw: { readonly principal: Record<string, unknown>; readonly org?: OrgId; readonly role?: Acting["role"] }): Acting {

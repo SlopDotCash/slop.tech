@@ -1,5 +1,0 @@
-import { verifiedFrom, type Acting, type OrgId, type PersonId } from "@vc/kit"
-
-export function builderActing(org: OrgId, person: PersonId): Acting {
-  return { principal: verifiedFrom({ kind: "session", person, via: "web" }), org, role: "Developer" }
-}

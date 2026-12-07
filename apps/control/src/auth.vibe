@@ -1,12 +1,9 @@
-// spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/handoff/index.md, "Story: Connect the agent I already use"; spec/approvals/index.md, "Story: Step up for anything risky"
+// spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/approvals/index.md, "Story: Step up for anything risky"
 import { betterAuth, type BetterAuthOptions, type BetterAuthPlugin } from "better-auth"
 import { APIError, createAuthMiddleware, getSessionFromCtx } from "better-auth/api"
-import { makeSignature } from "better-auth/crypto"
 import { getMigrations } from "better-auth/db/migration"
-import { genericOAuth, jwt, magicLink, organization, type GenericOAuthConfig } from "better-auth/plugins"
+import { genericOAuth, magicLink, organization, type GenericOAuthConfig } from "better-auth/plugins"
 import { adminAc, memberAc, ownerAc } from "better-auth/plugins/organization/access"
-import { mcp } from "@better-auth/mcp"
-import { oauthDeviceAuthorization } from "@better-auth/oauth-provider"
 import { passkey } from "@better-auth/passkey"
 import { isReservedSlug } from "@vc/kit"
 import type { AskId, ClockShape, Endpoints, PersonId } from "@vc/kit"
@@ -100,26 +97,11 @@ export error AuthMisconfigured { cause: unknown }
 
 export const authPaths = {
   base: "/auth",
-  signIn: "/signin",
-  consent: "/signin/consent",
-  mcp: "/mcp",
 } as const
 
 export const memberRoles = { owner: "Owner", admin: "Admin", developer: "Developer", billing: "Billing" } as const
 
 const orgRoles = { owner: ownerAc, admin: adminAc, developer: memberAc, billing: memberAc }
-
-export const agentScope = "mcp"
-
-export const agentScopes = ["openid", "profile", "email", "offline_access", agentScope]
-
-export function mcpResource(origin: string) {
-  return `${origin}${authPaths.mcp}`
-}
-
-export function issuerOf(origin: string) {
-  return `${origin}${authPaths.base}`
-}
 
 const slugPattern = /^(?=.{1,40}$)[a-z0-9]+(?:-[a-z0-9]+)*$/
 
@@ -288,44 +270,6 @@ function magicLinkSenderOf(setup: AuthSetup): (mail: { readonly email: string; r
   return () => Promise.reject(new APIError("INTERNAL_SERVER_ERROR", { message: "transactional email endpoint is not configured" }))
 }
 
-interface DeviceCodeQuery {
-  readonly model: "deviceCode"
-  readonly where?: ReadonlyArray<{ readonly field: string; readonly value: unknown }>
-  readonly data?: Readonly<Record<string, unknown>>
-}
-
-function isDeviceCodeQuery(query: unknown): query is DeviceCodeQuery {
-  return typeof query === "object" && query !== null && "model" in query && query.model === "deviceCode"
-}
-
-async function sealedQuery(query: DeviceCodeQuery, secret: string): Promise<DeviceCodeQuery> {
-  const seal = (code: unknown) => (typeof code === "string" ? makeSignature(code, secret) : Promise.resolve(code))
-  const where = query.where === undefined
-    ? undefined
-    : await Promise.all(query.where.map(async (clause) => (clause.field === "deviceCode" ? { ...clause, value: await seal(clause.value) } : clause)))
-  const data = query.data === undefined || !("deviceCode" in query.data) ? query.data : { ...query.data, deviceCode: await seal(query.data.deviceCode) }
-  return { ...query, where, data }
-}
-
-function sealingDeviceCodes<A extends object>(adapter: A, secret: string): A {
-  return new Proxy(adapter, {
-    get: (target, property, receiver) => {
-      const value: unknown = Reflect.get(target, property, receiver)
-      if (typeof value !== "function") return value
-      if (property === "transaction") return (work: (trx: object) => unknown) => value.call(target, (trx: object) => work(sealingDeviceCodes(trx, secret)))
-      return (query: unknown, ...rest: ReadonlyArray<unknown>) =>
-        isDeviceCodeQuery(query) ? sealedQuery(query, secret).then((sealed) => value.call(target, sealed, ...rest)) : value.call(target, query, ...rest)
-    },
-  })
-}
-
-function deviceCodesSealed(secret: string) {
-  return {
-    id: "device-codes-sealed",
-    init: (context) => ({ context: { adapter: sealingDeviceCodes(context.adapter, secret) } }),
-  } satisfies BetterAuthPlugin
-}
-
 const passkeyFreshMs = 5 * 60 * 1000
 const passkeySignIn = "/passkey/verify-authentication"
 const passkeyChanges: ReadonlySet<string> = new Set(["/passkey/generate-register-options", "/passkey/verify-registration", "/passkey/delete-passkey"])
@@ -396,7 +340,7 @@ function passkeysNeedAPasskey(clock: ClockShape, stepUps?: AuthPasskeyStepUps) {
   } satisfies BetterAuthPlugin
 }
 
-const turnstileProtected: ReadonlySet<string> = new Set(["/sign-in/magic-link", "/sign-up/email", "/redeem-key"])
+const turnstileProtected: ReadonlySet<string> = new Set(["/sign-in/magic-link", "/sign-up/email"])
 
 function turnstileGuard(config: TurnstileConfig) {
   return {
@@ -516,8 +460,6 @@ const minuteS = 60
 
 export const signInLimits = {
   "/sign-in/magic-link": { window: 10 * minuteS, max: 5 },
-  "/oauth2/register": { window: 60 * minuteS, max: 10 },
-  "/device/code": { window: 10 * minuteS, max: 10 },
 } as const
 
 function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombstones) {
@@ -539,7 +481,6 @@ function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombs
     secret: setup.secret,
     database: setup.database,
     trustedOrigins: [setup.origin],
-    disabledPaths: ["/token"],
     rateLimit: { enabled: true, storage: "database", customRules: signInLimits },
     advanced: { ipAddress: { ipAddressHeaders: ["cf-connecting-ip"] } },
     ...(nativeSocial !== undefined ? { socialProviders: nativeSocial } : {}),
@@ -558,21 +499,6 @@ function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombs
           beforeCreateInvitation: ({ invitation }) => oneRole(invitation.role),
         },
       }),
-      jwt({ disableSettingJwtHeader: true }),
-      mcp({
-        loginPage: authPaths.signIn,
-        consentPage: authPaths.consent,
-        resource: mcpResource(setup.origin),
-        scopes: agentScopes,
-        allowDynamicClientRegistration: true,
-        allowUnauthenticatedClientRegistration: true,
-        clientRegistrationDefaultApplicationType: "infer",
-        clientRegistrationDefaultScopes: agentScopes,
-        clientRegistrationDefaultResources: [mcpResource(setup.origin)],
-        clientRegistrationAllowedResources: [mcpResource(setup.origin)],
-      }),
-      oauthDeviceAuthorization({ verificationUri: authPaths.signIn }),
-      deviceCodesSealed(setup.secret),
       ...extraPlugins,
     ],
   } satisfies BetterAuthOptions

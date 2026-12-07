@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { existsSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
@@ -80,11 +80,6 @@ export function makeTempDir(prefix: string): string {
 /** @throws {never} */
 export function cleanupDir(dir: string): void {
   rmSync(dir, { recursive: true, force: true });
-}
-
-/** @throws {never} */
-export function pathExists(p: string): boolean {
-  return existsSync(p);
 }
 
 /** @throws {never} */

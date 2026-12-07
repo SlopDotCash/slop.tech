@@ -24,7 +24,6 @@ import {
 import type { Sender } from "../gen/_machine.ts"
 import {
   Schemas,
-  acceptBuildsChargeBilling,
   acceptCacheChargeBilling,
   acceptContainersChargeBilling,
   acceptHostingAcceptFeeBilling,
@@ -41,15 +40,11 @@ import {
   cashRevenueOf,
   decodeEvent,
   decodeState,
-  emitBillingChargeKeys,
   emitBillingDeleteStoppedProjects,
   emitBillingEmptyWalletProjects,
   emitBillingFillWalletProjects,
-  emitBillingNewMonthKeys,
-  emitBillingPauseBuilds,
   emitBillingPauseChat,
   emitBillingPauseChecks,
-  emitBillingPauseHandoff,
   emitBillingPauseHostingBuilds,
   emitBillingPauseSwarm,
   emitBillingRestartHostingProd,
@@ -400,7 +395,6 @@ const billingTools = bindTools(
   },
 )
 
-const sameOrgKey = (key: string) => (_msg: unknown, from: CellRef) => ({ cell: from, key: key as InstanceKey })
 
 function orgOf(from: CellRef): OrgId {
   return from.kind === "org" ? from.org : ("org_00000000000000000000000000" as OrgId)
@@ -513,26 +507,6 @@ const billingEmits = [
     (after: Wallet) => ({ paused: after.projectPaused }),
     (_msg, from) => projectTargetForOrg(from),
   ),
-  emit(
-    emitBillingPauseHandoff.instance,
-    (after: Wallet) => ({ paused: after.buildsPaused }),
-    (_msg, from) => threadTargetForOrg(from),
-  ),
-  emit(
-    emitBillingPauseBuilds.instance,
-    (after: Wallet) => ({ paused: after.buildsPaused }),
-    (_msg, from) => projectTargetForOrg(from),
-  ),
-  emit(
-    emitBillingChargeKeys.instance,
-    (after: Wallet, before: unknown) => {
-      const prev = before as Wallet | undefined
-      const delta = prev === undefined ? after.spent : Math.max(0, after.spent - prev.spent)
-      return delta > 0 ? { cost: delta } : undefined
-    },
-    sameOrgKey(""),
-  ),
-  emit(emitBillingNewMonthKeys.instance, () => ({}), sameOrgKey("")),
 ]
 
 schema EmptyWire {}
@@ -570,12 +544,6 @@ const billingAccepts = [
   ),
   accept(
     acceptContainersChargeBilling.instance,
-    ChargeWire,
-    (msg) => ({ event: { type: "charge" as const, cost: msg.cost, meter: msg.meter ?? "Building", inProject: msg.inProject ?? true }, detail: undefined }),
-    () => succeed(staffSender()),
-  ),
-  accept(
-    acceptBuildsChargeBilling.instance,
     ChargeWire,
     (msg) => ({ event: { type: "charge" as const, cost: msg.cost, meter: msg.meter ?? "Building", inProject: msg.inProject ?? true }, detail: undefined }),
     () => succeed(staffSender()),

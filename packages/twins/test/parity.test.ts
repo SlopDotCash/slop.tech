@@ -32,21 +32,17 @@ interface SmokeProbe {
 }
 
 const smokeProbes: Readonly<Record<TwinName, SmokeProbe>> = {
-  appstore: { method: "GET", subPath: "/v1/apps" },
   artifacts: { method: "GET", subPath: "/client/v4/accounts/acc_1/artifacts/namespaces" },
   boat: { method: "GET", subPath: "/sandboxes" },
   clock: { method: "GET", subPath: "/now" },
   cloudflare: { method: "GET", subPath: "/client/v4/accounts/acc_1/workers/dispatch/namespaces" },
-  devices: { method: "GET", subPath: "/v1/sessions/missing" },
   email: { method: "POST", subPath: "/client/v4/accounts/acc_1/email/send", body: {} },
   github: { method: "GET", subPath: "/repos/acme/app" },
   harness: { method: "GET", subPath: "/claude/api/oauth/usage" },
   llm: { method: "GET", subPath: "/openai/v1/models" },
   oauth: { method: "GET", subPath: "/google/.well-known/openid-configuration" },
-  play: { method: "POST", subPath: "/androidpublisher/v3/applications/com.example.app/edits", body: {} },
   r2: { method: "GET", subPath: "/client/v4/accounts/acc_1/r2/buckets" },
   railway: { method: "POST", subPath: "/graphql/v2", body: { query: "{ me { id } }" } },
-  runners: { method: "GET", subPath: "/v1/jobs/missing" },
   stripe: { method: "GET", subPath: "/v1/customers" },
   telegram: { method: "GET", subPath: "/bot123:bad/getMe" },
   turnstile: { method: "POST", subPath: "/v0/siteverify", body: { secret: "1x0000000000000000000000000000000AA", response: "XXXX.DUMMY.TOKEN.XXXX" } },

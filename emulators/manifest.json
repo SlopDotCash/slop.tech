@@ -2,19 +2,6 @@
   "version": 1,
   "entries": [
     {
-      "service": "appstore",
-      "kind": "http",
-      "provider": "vibestack-custom",
-      "baseUrlEnv": "APPSTORE_API_BASE_URL",
-      "docsUrl": "https://developer.apple.com/documentation/appstoreconnectapi",
-      "files": [
-        "packages/twins/src/appstore.vibe"
-      ],
-      "status": "unverified",
-      "contractHash": "33a8de2749d22f76d173d80f9b3e256c54d57a5eba9c3267ab5528c1543ed3e8",
-      "notes": "App Store Connect / TestFlight API emulator (mounted at /appstore; pnpm cli twin up --port 8787; health /clock/now)."
-    },
-    {
       "service": "artifacts",
       "kind": "http",
       "provider": "vibestack-custom",
@@ -56,7 +43,7 @@
         "packages/twins/src/twin.vibe"
       ],
       "status": "unverified",
-      "contractHash": "c072c44613dc937107f32af345bce1ce261f2d20a1c95072ccd2c2b1a07c9290",
+      "contractHash": "7fdf9342f3400262bfebaa5ad6856acd36b71d6f12546134a7056e57e4c80d3e",
       "notes": "Per-namespace deterministic virtual clock and shared /__control/* emulator runtime (mounted at /clock; health /clock/now)."
     },
     {
@@ -71,19 +58,6 @@
       "status": "unverified",
       "contractHash": "7c7fb1e165e4dd8a99e379509f08bd4910078ace90b7b1212ed507b6ee78e886",
       "notes": "Cloudflare Workers for Platforms, Assets upload, custom hostnames, GraphQL metering, and workerd preview runtime emulator (mounted at /cloudflare)."
-    },
-    {
-      "service": "devices",
-      "kind": "http",
-      "provider": "vibestack-custom",
-      "baseUrlEnv": "DEVICES_API_BASE_URL",
-      "docsUrl": "https://docs.expo.dev/guides/local-app-development/",
-      "files": [
-        "packages/twins/src/devices.vibe"
-      ],
-      "status": "unverified",
-      "contractHash": "089ddd43444f98de571d0f3c81891e0e73f8600beca4303857102d221042ea12",
-      "notes": "Hosted iOS/Android/browser/desktop simulator sessions with PNG screenshots, clock-driven idle auto-end, and MP4 recordings (mounted at /devices)."
     },
     {
       "service": "email",
@@ -166,19 +140,6 @@
       "capturesDir": "emulators/captures/oauth"
     },
     {
-      "service": "play",
-      "kind": "http",
-      "provider": "vibestack-custom",
-      "baseUrlEnv": "PLAY_API_BASE_URL",
-      "docsUrl": "https://developers.google.com/android-publisher",
-      "files": [
-        "packages/twins/src/play.vibe"
-      ],
-      "status": "unverified",
-      "contractHash": "7115803e5c20fb7af30fd699fc1a85b2522f9cbcc612f601fb8c3b734ee5788f",
-      "notes": "Google Play Developer Publishing API emulator for app bundles, tracks, and release rollouts (mounted at /play)."
-    },
-    {
       "service": "r2",
       "kind": "http",
       "provider": "vibestack-custom",
@@ -208,19 +169,6 @@
         "POST /graphql/v2"
       ],
       "capturesDir": "emulators/captures/railway"
-    },
-    {
-      "service": "runners",
-      "kind": "http",
-      "provider": "vibestack-custom",
-      "baseUrlEnv": "RUNNERS_API_BASE_URL",
-      "docsUrl": "https://docs.expo.dev/build/introduction/",
-      "files": [
-        "packages/twins/src/runners.vibe"
-      ],
-      "status": "unverified",
-      "contractHash": "7f6de30ed1d55741a1efa804efc43d2b03e7683781c61de58caad02005491bf4",
-      "notes": "Mobile build runner emulator (EAS / macOS & Android build jobs, artifact outputs, and signing state; mounted at /runners)."
     },
     {
       "service": "stripe",

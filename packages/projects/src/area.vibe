@@ -217,7 +217,7 @@ const projectTools = bindTools(
       run: (acting, input, send) => effect {
         const actor = requireBuilder(acting)
         if (!gen.builds(actor)) throw { kind: "NotPermitted", needs: "Build" } satisfies ToolError
-        const stepped = try send(input.project as InstanceKey, { type: "create", origin: input.origin } satisfies Event, actor)
+        const stepped = try send(input.project as InstanceKey, { type: "create", origin: input.origin, name: input.name ?? "" } satisfies Event, actor)
         return stepped.after
       },
     },

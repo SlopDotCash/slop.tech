@@ -1,4 +1,4 @@
-// spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/identity/index.md, "Story: Work as a team"; spec/handoff/index.md, "Story: Connect the agent I already use"
+// spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/identity/index.md, "Story: Work as a team"
 import { assert, it } from "@effect/vitest"
 import { cellsOf, ids, type CellKind, type CellRef, type IdemKey } from "@vc/kit"
 import { inCells, scratchDir } from "@vc/harness"
@@ -10,10 +10,10 @@ import { policiesFor } from "../src/policies.vibe"
 import { edge } from "../src/worker.vibe"
 import { sendTo } from "./http.ts"
 import { generated, listedNames } from "./registry.ts"
-import { outsider, owner, stubCredentials } from "./stub.vibe"
+import { owner, stubCredentials } from "./stub.vibe"
 
-const domainCellKinds: ReadonlyArray<CellKind> = ["org", "project", "thread", "container", "person", "cache"]
-const allCellKinds: ReadonlyArray<CellKind> = [...domainCellKinds, "platform"]
+const hostingCellKinds: ReadonlyArray<CellKind> = ["org", "project", "thread", "container", "cache"]
+const allCellKinds: ReadonlyArray<CellKind> = ["org", "project", "thread", "container", "person", "cache", "platform"]
 
 type Handler = (request: Request) => Promise<Response>
 
@@ -29,7 +29,7 @@ effect function ask(handler: Handler, path: string, init: { readonly method?: st
   return { status: received.status, body, headers: received.headers }
 }
 
-it.live(`Work runs only while the organization may pay for it: every area with a spec composes cleanly, binding and serving exactly its generated tools, wires and machines, with zero duplicate tools, zero duplicate webhook vendors, zero duplicate outside listeners, matched emit/accept wire pairs, valid provider layers, and every cell kind live in Control API and MCP (spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/identity/index.md, "Story: Work as a team"; spec/handoff/index.md, "Story: Connect the agent I already use")`, () => effect {
+it.live(`Work runs only while the organization may pay for it: every area with a spec composes cleanly, binding and serving exactly its generated tools, wires and machines, with zero duplicate tools, zero duplicate webhook vendors, zero duplicate outside listeners, matched emit/accept wire pairs, valid provider layers, and every cell kind live in the Control API (spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/identity/index.md, "Story: Work as a team")`, () => effect {
   provide startTwins(["clock", "stripe", "email", "turnstile", "oauth"]) {
     const { endpoints } = try Twins
     const defs = try Effect.try(() => cellsOf(areas))
@@ -88,19 +88,6 @@ it.live(`Work runs only while the organization may pay for it: every area with a
     const listedTools = try ask(handler, "/api/v1/tools")
     const manifestTools = ((listedTools.body as { readonly tools?: ReadonlyArray<{ readonly name: string; readonly inputSchema?: { readonly type?: string } }> }).tools ?? [])
 
-    const claude = `agent:claude-code:mcp:${owner}`
-    const init = try ask(handler, "/mcp", {
-      as: claude,
-      body: { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } },
-    })
-    const mcpSession = { "mcp-session-id": init.headers["mcp-session-id"] ?? "" }
-    const mcpList = try ask(handler, "/mcp", {
-      as: claude,
-      headers: mcpSession,
-      body: { jsonrpc: "2.0", id: 2, method: "tools/list" },
-    })
-    const mcpTools = ((mcpList.body as { readonly result?: { readonly tools?: ReadonlyArray<{ readonly name: string }> } }).result?.tools ?? [])
-
     const org = ids.make("OrgId")
     const project = ids.make("ProjectId")
     const thread = ids.make("ThreadId")
@@ -125,13 +112,6 @@ it.live(`Work runs only while the organization may pay for it: every area with a
     const orgRt = try cells.at({ kind: "org", org })
     const staffActing = { principal: ({ kind: "staff", person } as unknown as { readonly kind: "staff"; readonly person: typeof person } & never), org, role: "Staff" as const }
     const ownerActing = { principal: ({ kind: "person", person, via: "web" } as unknown as { readonly kind: "person"; readonly person: typeof person; readonly via: "web" } & never), org, role: "Owner" as const }
-    const keyIssued = try orgRt.command({
-      kind: "tool",
-      tool: "keys_issuePercent",
-      acting: staffActing,
-      input: { org, percent: 50, uses: 1, days: 30, label: "Comp", word: "COMP", suffix: "2026" },
-      idem: "comp-key-1" as IdemKey,
-    })
     const signedIn = try orgRt.command({
       kind: "tool",
       tool: "identity_signIn",
@@ -155,10 +135,6 @@ it.live(`Work runs only while the organization may pay for it: every area with a
     })
     try cells.settle()
 
-    const staffIssueKeyHttp = try ask(handler, "/api/v1/tools/keys_issuePercent", {
-      as: `staff:${owner}`,
-      body: { org, key: "http-key", percent: 25, uses: 1, days: 14, label: "HttpKey", word: "HTTP", suffix: "2026" },
-    })
     const staffSuspendHttp = try ask(handler, "/api/v1/tools/identity_suspend", {
       as: `staff:${owner}`,
       body: { org },
@@ -166,14 +142,6 @@ it.live(`Work runs only while the organization may pay for it: every area with a
     const staffNonStaffWriteHttp = try ask(handler, "/api/v1/tools/billing_chooseAutoTopUp", {
       as: `staff:${owner}`,
       body: { org, wanted: true },
-    })
-    const personOwnAgentReadHttp = try ask(handler, "/api/v1/tools/agents_readAgents", {
-      as: `session:${owner}`,
-      body: { person: owner },
-    })
-    const personOtherAgentReadHttp = try ask(handler, "/api/v1/tools/agents_readAgents", {
-      as: `session:${outsider}`,
-      body: { person: owner },
     })
 
     try Effect.try(() => {
@@ -190,7 +158,7 @@ it.live(`Work runs only while the organization may pay for it: every area with a
       assert.deepStrictEqual([...acceptMap.keys()].sort(), gen.wires.filter((w) => w.side === "Accept").map((w) => w.name).sort())
       assert.strictEqual(duplicateVendors.length, 0, `duplicate webhook vendors: ${JSON.stringify(duplicateVendors)}`)
       assert.strictEqual(providerLayers.length, areas.length)
-      for (const kind of domainCellKinds) {
+      for (const kind of hostingCellKinds) {
         assert.ok(defs[kind].hosts.length > 0, `domain cell kind ${kind} has no hosts`)
       }
       assert.deepStrictEqual(allCellKinds.flatMap((kind) => defs[kind].hosts.map((h) => h.module)).sort(), gen.machines)
@@ -198,19 +166,12 @@ it.live(`Work runs only while the organization may pay for it: every area with a
       assert.strictEqual(listedTools.status, 200)
       assert.deepStrictEqual(manifestTools.map((t) => t.name).sort(), listedNames(gen.tools))
       assert.ok(manifestTools.every((t) => t.inputSchema?.type === "object"), "every tool inputSchema must be object")
-      assert.strictEqual(init.status, 200)
-      assert.strictEqual(mcpList.status, 200)
-      assert.ok(mcpTools.length > 0, "expected Agent-surface tools on MCP")
       assert.deepStrictEqual(bootedCells, allCellKinds)
-      assert.strictEqual(keyIssued.kind, "done")
       assert.strictEqual(signedIn.kind, "done")
       assert.strictEqual(suspended.kind, "done")
       assert.strictEqual(reinstated.kind, "done")
-      assert.strictEqual(staffIssueKeyHttp.status, 200)
       assert.strictEqual(staffSuspendHttp.status, 200)
       assert.strictEqual(staffNonStaffWriteHttp.status, 403)
-      assert.strictEqual(personOwnAgentReadHttp.status, 200)
-      assert.strictEqual(personOtherAgentReadHttp.status, 403)
     })
   }
 })

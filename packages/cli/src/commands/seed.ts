@@ -247,7 +247,6 @@ async function seedControl(
         readonly org: unknown;
         readonly members: readonly unknown[];
         readonly projects: readonly unknown[];
-        readonly dealKey: unknown;
         readonly wallet: unknown;
       };
     }
@@ -311,15 +310,6 @@ async function seedControl(
     projects.push(pRes.body ?? project);
   }
 
-  const keyRes = await callControlTool(
-    controlUrl,
-    token,
-    "keys_issuePercent",
-    { org: orgId, percent: 50, uses: 10, days: 30, label: "Demo Launch 50%" },
-    steps,
-  );
-  if (!keyRes.ok) return keyRes;
-
   const walletRes = await callControlTool(
     controlUrl,
     token,
@@ -339,7 +329,6 @@ async function seedControl(
       org: orgRes.body ?? { id: orgId, slug: orgSlug, name: orgName },
       members,
       projects,
-      dealKey: keyRes.body,
       wallet: walletRes.body ?? { cents: DEFAULT_WALLET_CENTS },
     },
   };
@@ -347,7 +336,7 @@ async function seedControl(
 
 export const seedCommand = defineCommand({
   name: "seed",
-  summary: "Seed a local slop.tech dev/twin environment with demo org, members, projects, deal key, wallet, and twin state",
+  summary: "Seed a local slop.tech dev/twin environment with demo org, members, projects, wallet, and twin state",
   usage: "pnpm cli seed [--control-url <url>] [--twins-url <url>] [--token <token>] [--org <name>] [--namespace <ns>] [--reset] [--json]",
   flags: {
     "control-url": { kind: "string", description: "Control API base URL (defaults to VC_CONTROL_URL or http://127.0.0.1:8787)" },
@@ -393,15 +382,12 @@ export const seedCommand = defineCommand({
       control: controlResult.seeded,
       steps,
     };
-    const keyCode = typeof asRecord(controlResult.seeded.dealKey)?.code === "string"
-      ? String(asRecord(controlResult.seeded.dealKey)?.code)
-      : "issued";
     return {
       ok: true,
       data,
       lines: [
         `seeded ${orgName} (${orgSlug})`,
-        `  control: ${controlUrl}  members:${String(controlResult.seeded.members.length)}  projects:${String(controlResult.seeded.projects.length)}  wallet:$${(DEFAULT_WALLET_CENTS / 100).toFixed(2)}  key:${keyCode}`,
+        `  control: ${controlUrl}  members:${String(controlResult.seeded.members.length)}  projects:${String(controlResult.seeded.projects.length)}  wallet:$${(DEFAULT_WALLET_CENTS / 100).toFixed(2)}`,
         `  twins:   ${twinsUrl}  customer:${twinsResult.state.stripeCustomerId ?? "-"}  repo:${twinsResult.state.artifactsNamespace}/${twinsResult.state.artifactsRepo}  webpush:${twinsResult.state.webpushSubscriptionId ?? "-"}`,
       ],
     };

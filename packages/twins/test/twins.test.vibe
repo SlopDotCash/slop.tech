@@ -1,4 +1,4 @@
-// spec/containers/index.md, "Story: Pay only for seconds that work"; spec/containers/index.md, "Story: Start working in seconds"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/hosting/index.md, "Story: Preview every change"; spec/identity/index.md, "Story: Work as a team"; spec/handoff/index.md, "Story: Connect the agent I already use"; spec/agents/index.md, "Story: Keep working when a limit hits"
+// spec/containers/index.md, "Story: Pay only for seconds that work"; spec/containers/index.md, "Story: Start working in seconds"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/hosting/index.md, "Story: Preview every change"; spec/identity/index.md, "Story: Work as a team"
 import { assert, it } from "@effect/vitest"
 import { unwiredEndpoints } from "@vc/kit"
 import { NAMESPACE_COOKIE, NAMESPACE_HEADER, Twins, startTwins, twinNames, type Twin } from "../src/index.ts"
@@ -160,68 +160,6 @@ module node {
     }
   }
 
-  export interface StandIn {
-    readonly url: string
-    readonly approve: () => string
-    readonly repository: (remote: string, token: string) => void
-    readonly seen: Array<string>
-    readonly close: () => Promise<void>
-  }
-
-  export function vibecloudStandIn(): Promise<StandIn> {
-    const seen: Array<string> = []
-    const device = { code: "dev_1", user: "WDJB-MJHT", approved: false, token: "vc_at_1" }
-    const upstream = { remote: "", token: "" }
-    const server = createServer((request, response) => {
-      const chunks: Array<Buffer> = []
-      request.on("data", (chunk: Buffer) => chunks.push(chunk))
-      request.on("end", async () => {
-        const body = Buffer.concat(chunks).toString("utf8")
-        const json = (status: number, value: unknown, headers: Record<string, string> = {}) => response.writeHead(status, { "content-type": "application/json", ...headers }).end(JSON.stringify(value))
-        if (request.url?.startsWith("/git/acme/recipe-box.git") === true) {
-          if (request.headers.authorization !== `Bearer ${device.token}`) return response.writeHead(401, { "www-authenticate": 'Basic realm="VibeCloud"' }).end()
-          const forwarded = await fetch(`${upstream.remote}${request.url.slice("/git/acme/recipe-box.git".length)}`, {
-            method: request.method, body: request.method === "GET" ? undefined : Buffer.concat(chunks),
-            headers: { authorization: `Bearer ${upstream.token}`, ...Object.fromEntries(["content-type", "accept", "git-protocol"].flatMap((name) => request.headers[name] === undefined ? [] : [[name, String(request.headers[name])]])) },
-          })
-          return response.writeHead(forwarded.status, { "content-type": forwarded.headers.get("content-type") ?? "application/octet-stream" }).end(Buffer.from(await forwarded.arrayBuffer()))
-        }
-        if (request.url === "/auth/device/code") {
-          seen.push(`device code ${new URLSearchParams(body).get("client_id")}`)
-          return json(200, { device_code: device.code, user_code: device.user, verification_uri: "https://vibecloud.test/device", verification_uri_complete: `https://vibecloud.test/device?user_code=${device.user}`, expires_in: 900, interval: 5 })
-        }
-        if (request.url === "/auth/device/token") {
-          const form = new URLSearchParams(body)
-          seen.push(`device token ${form.get("grant_type")}`)
-          if (form.get("device_code") !== device.code) return json(400, { error: "invalid_grant" })
-          return device.approved ? json(200, { access_token: device.token, token_type: "Bearer", expires_in: 3600, scope: "openid" }) : json(400, { error: "authorization_pending" })
-        }
-        if (request.url === "/mcp") {
-          if (request.headers.authorization !== `Bearer ${device.token}`) return json(401, { error: "invalid_token" }, { "www-authenticate": 'Bearer resource_metadata="https://vibecloud.test/.well-known/oauth-protected-resource"' })
-          const message = JSON.parse(body)
-          seen.push(`mcp ${message.method} ${request.headers["mcp-session-id"] ?? "-"} ${request.headers["mcp-protocol-version"]}`)
-          if (message.id === undefined) return response.writeHead(202).end()
-          if (message.method === "initialize") return json(200, { jsonrpc: "2.0", id: message.id, result: { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "vibecloud", version: "0.1.0" } } }, { "mcp-session-id": "sess_1" })
-          if (message.method === "tools/list") return json(200, { jsonrpc: "2.0", id: message.id, result: { tools: [{ name: "projects_create", inputSchema: { type: "object" } }] } })
-          const answer = { jsonrpc: "2.0", id: message.id, result: { content: [{ type: "text", text: `created ${message.params.arguments.prompt}` }], structuredContent: { project: "prj_1", repository: `http://127.0.0.1:${port()}/git/acme/recipe-box.git` } } }
-          return response.writeHead(200, { "content-type": "text/event-stream" }).end(`event: message\ndata: ${JSON.stringify(answer)}\n\n`)
-        }
-        json(404, { error: "not_found" })
-      })
-    })
-    const port = () => {
-      const address = server.address()
-      return typeof address === "object" && address !== null ? address.port : 0
-    }
-    return new Promise((resolve) => server.listen(0, "127.0.0.1", () => {
-      resolve({
-        url: `http://127.0.0.1:${port()}`, seen, approve: () => { device.approved = true; return device.user },
-        repository: (remote, token) => { upstream.remote = remote; upstream.token = token },
-        close: () => new Promise((done) => server.close(() => done())),
-      })
-    }))
-  }
-
   /** @throws {never} */
   export function hostOnly(): string {
     process.env.VC_TWIN_HOST_ONLY = "the twin's own secret"
@@ -272,7 +210,7 @@ module node {
     return createHmac("sha256", secret).update(text).digest("hex")
   }
 }
-import { alive, answers, appleClientSecret, assetHash, burst, createEmulatorControlClient, exists, freePort, hmac, hostOnly, http, jsonOf, multipart, p256Keys, pkce, receiver, timedOutcome, verifiedClaims, vibecloudStandIn, withHost } from node
+import { alive, answers, appleClientSecret, assetHash, burst, createEmulatorControlClient, exists, freePort, hmac, hostOnly, http, jsonOf, multipart, p256Keys, pkce, receiver, timedOutcome, verifiedClaims, withHost } from node
 
 effect function hooks() {
   return try acquireRelease(promise(() => receiver()), (r) => promise(() => r.close()))
@@ -1079,72 +1017,6 @@ it.live(`Work as a team: the oauth twin signs people in through GitHub, Google a
       { onLocalhost: [onLocalhost.status, onLocalhost.json.error], withoutKey: [withoutKey.status, withoutKey.json.error], ownApple: ownApple.status, ownTokens: [ownTokens.status, verifiedClaims(ownTokens.json.id_token, appleKeys.json.keys)?.aud] },
       { onLocalhost: [400, "invalid_registration"], withoutKey: [400, "invalid_registration"], ownApple: 200, ownTokens: [200, "app.vibecloud.web"] },
     )
-  }
-})
-
-it.live(`Connect the agent I already use: the harness twin signs in by device code, calls VibeCloud over MCP, pushes to the managed repository and hits its limit on cue (spec/handoff/index.md, "Story: Connect the agent I already use"; spec/agents/index.md, "Story: Keep working when a limit hits")`, () => effect {
-  provide startTwins(["harness", "artifacts", "clock"]) {
-    try scoped(effect {
-      const { endpoints } = try Twins
-      const vibecloud = try acquireRelease(promise(() => vibecloudStandIn()), (s) => promise(() => s.close()))
-      const script = (step: unknown) => promise(() => http("POST", `${endpoints.harness}/__twin/script`, { body: step }))
-      const clock = (advance: number) => promise(() => http("POST", `${endpoints.clock.replace(/\/clock$/, "/__twin")}/clock`, { body: { advance } }))
-
-      const connected = try script({ connect: { vibecloud: vibecloud.url } })
-      const early = try script({ confirmDevice: true })
-      const confirmedCode = try Effect.orDie(Effect.try(() => vibecloud.approve()))
-      const signedIn = try script({ confirmDevice: true })
-      const paired = try script({ pair: true })
-      const created = try script({ call: "projects_create", arguments: { prompt: "a recipe box" } })
-      try same(
-        { code: connected.json.connect.userCode === confirmedCode, early: early.json.confirmDevice, signedIn: signedIn.json.confirmDevice.signedIn, paired: [paired.json.pair.session, paired.json.pair.tools], created: created.json.call.result.content[0].text },
-        { code: true, early: { signedIn: false, error: "authorization_pending" }, signedIn: true, paired: ["sess_1", ["projects_create"]], created: "created a recipe box" },
-      )
-
-      const api = `${endpoints.artifacts}/client/v4/accounts/acc_1/artifacts/namespaces/default`
-      const artifactsAuth = { authorization: `Bearer ${cloudflareTwinToken}` }
-      const repo = try promise(() => http("POST", `${api}/repos`, { body: { name: "prj_1" }, headers: artifactsAuth }))
-      const malformed = try script({ push: "yes" })
-      const pushed = try script({ push: { remote: repo.json.result.remote, token: repo.json.result.token, files: { "src/app.ts": "export const app = 1\n" }, message: "Add the app" } })
-      const log = try promise(() => http("GET", `${api}/repos/prj_1/log`, { headers: artifactsAuth }))
-      try same(
-        { malformed: [malformed.status, malformed.json.error], pushed: [pushed.json.push.pushed, pushed.json.push.branch], landed: log.json.result[0].sha === pushed.json.push.sha },
-        { malformed: [400, "invalid_script"], pushed: [true, "main"], landed: true },
-      )
-
-      const managed = try promise(() => http("POST", `${api}/repos`, { body: { name: "recipe-box" }, headers: artifactsAuth }))
-      try Effect.try(() => vibecloud.repository(managed.json.result.remote, managed.json.result.token))
-      const fresh = try script({ agent: "fresh", push: true })
-      try script({ call: "projects_create", arguments: { prompt: "a recipe box" } })
-      const trayPush = try script({ push: true })
-      const managedLog = try promise(() => http("GET", `${api}/repos/recipe-box/log`, { headers: artifactsAuth }))
-      try same(
-        { fresh: [fresh.status, fresh.json.push.pushed, fresh.json.push.stage], trayPush: [trayPush.status, trayPush.json.push.pushed, String(trayPush.json.push.remote).endsWith("/git/acme/recipe-box.git")], landed: managedLog.json.result[0]?.sha === trayPush.json.push.sha },
-        { fresh: [200, false, "repository"], trayPush: [200, true, true], landed: true },
-      )
-
-      const limited = try script({ limit: { resetMinutes: 30 } })
-      const refused = try script({ call: "projects_create", arguments: { prompt: "another" } })
-      const usage = try promise(() => http("GET", `${endpoints.harness}/claude/api/oauth/usage`))
-      try clock(31 * 60 * 1000)
-      const after = try script({ call: "projects_create", arguments: { prompt: "after the reset" } })
-      const asleep = try script({ computer: "asleep", call: "projects_create", arguments: { prompt: "while asleep" } })
-      const awake = try script({ computer: "awake", call: "projects_create", arguments: { prompt: "once awake" } })
-      try same(
-        {
-          refused: [refused.json.call.refused, String(refused.json.call.message).startsWith("Claude AI usage limit reached|")], usage: [usage.json.five_hour.utilization, usage.json.five_hour.resets_at === limited.json.limit.resetsAt],
-          after: after.json.call.result.content[0].text, asleep: asleep.json.call.refused, awake: awake.json.call.result.content[0].text,
-          seen: vibecloud.seen,
-        },
-        {
-          refused: ["limit", true], usage: [100, true], after: "created after the reset", asleep: "asleep", awake: "created once awake",
-          seen: [
-            "device code claude-code", "device token urn:ietf:params:oauth:grant-type:device_code", "device token urn:ietf:params:oauth:grant-type:device_code",
-            "mcp initialize - 2025-06-18", "mcp notifications/initialized sess_1 2025-06-18", "mcp tools/list sess_1 2025-06-18", "mcp tools/call sess_1 2025-06-18", "mcp tools/call sess_1 2025-06-18", "mcp tools/call sess_1 2025-06-18", "mcp tools/call sess_1 2025-06-18",
-          ],
-        },
-      )
-    })
   }
 })
 

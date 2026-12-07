@@ -1,6 +1,3 @@
-import { requireMcpAuth } from "@better-auth/mcp";
-import type { AgentClient, Evidence, PersonId } from "@vc/kit";
-
 export interface EmailDeliveryConfig {
   readonly endpoint: string;
   readonly accountId: string;
@@ -35,9 +32,6 @@ export interface TurnstileOutcome {
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
-const knownAgents: ReadonlySet<string> = new Set([
-  "claude-code", "codex", "antigravity", "grok-build", "muse", "vibecloud-cli", "hosted-connector",
-]);
 
 /** @throws {Error} */
 export async function sendTransactionalEmail(config: EmailDeliveryConfig, mail: TransactionalMail): Promise<EmailSendOutcome> {
@@ -195,51 +189,4 @@ export function makeJsonWebResponse(body: unknown, status: number): Response {
     status,
     headers: { "content-type": "application/json" },
   });
-}
-
-function agentClientOf(raw: unknown): AgentClient {
-  if (typeof raw === "string" && knownAgents.has(raw)) return raw as AgentClient;
-  return "hosted-connector";
-}
-
-function scopesOf(raw: unknown): ReadonlySet<string> {
-  if (typeof raw === "string") return new Set(raw.split(/\s+/).filter((item) => item !== ""));
-  if (Array.isArray(raw)) return new Set(raw.filter((item): item is string => typeof item === "string" && item !== ""));
-  return new Set();
-}
-
-/** @throws {never} */
-export async function verifyOAuthBearerWithMcp(
-  auth: Parameters<typeof requireMcpAuth>[0],
-  origin: string,
-  resource: string,
-  requiredScope: string,
-  token: string,
-): Promise<Evidence | undefined> {
-  const probe = new Request(`${origin}/mcp`, { method: "GET", headers: { authorization: `Bearer ${token}` } });
-  let resolved: Evidence | undefined = undefined;
-  const check = requireMcpAuth(
-    auth,
-    (_verified, claims) => {
-      const sub = typeof claims.sub === "string" && claims.sub !== "" ? claims.sub : undefined;
-      if (sub === undefined) return Promise.resolve(new Response("unauthorized", { status: 401 }));
-      const rawClient = (claims as Record<string, unknown>).client_id ?? (claims as Record<string, unknown>).azp;
-      const scopes = scopesOf((claims as Record<string, unknown>).scope ?? (claims as Record<string, unknown>).scp);
-      if (!scopes.has(requiredScope)) {
-        const merged = new Set(scopes);
-        merged.add(requiredScope);
-        resolved = { kind: "oauth", person: sub as PersonId, client: agentClientOf(rawClient), scopes: merged };
-      } else {
-        resolved = { kind: "oauth", person: sub as PersonId, client: agentClientOf(rawClient), scopes };
-      }
-      return Promise.resolve(new Response("ok", { status: 200 }));
-    },
-    { resource },
-  );
-  try {
-    await check(probe);
-  } catch {
-    return undefined;
-  }
-  return resolved;
 }

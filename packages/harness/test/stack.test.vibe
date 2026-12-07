@@ -280,7 +280,7 @@ it.live(`A message between cells is applied once: namespaces isolate virtual clo
   }
 })
 
-it.live(`Preview every change: multi-app stack wires Control, Dispatch, Cache Gateway and all 19 twins with shared clock and waitUntil flush (spec/hosting/index.md, "Story: Preview every change")`, () => effect {
+it.live(`Preview every change: multi-app stack wires Control, Dispatch, Cache Gateway and all 15 twins with shared clock and waitUntil flush (spec/hosting/index.md, "Story: Preview every change")`, () => effect {
   provide fullTwinLayer() {
     const dispatchProbe = makeDispatchProbe()
     const clockHolder = { fn: () => Date.now(), deployedAt: 0 }
@@ -335,7 +335,7 @@ it.live(`Preview every change: multi-app stack wires Control, Dispatch, Cache Ga
           ["acme--app--t1.preview.slop.tech", 200],
           ["acme--app--t1.preview.slop.tech", 410],
         ],
-        twinCount: 19,
+        twinCount: 15,
         clockNamespace: "ns-multi-app",
       },
     )

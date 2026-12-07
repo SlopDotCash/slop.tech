@@ -13,9 +13,8 @@ Why: [PRD, Projects and repositories](../product/prd.md#projects-and-repositorie
 > repository, a cache or a server.
 
 On screen, a prompt typed on the home page before sign-up is kept through
-sign-up and never asked for again: once the person has connected their
-agent, the project is made from it and opens in its chat, with the prompt as
-the first message.
+sign-up and never asked for again: once the person has signed in, the
+project is made from it and opens with the prompt as its first message.
 
 ### A project is absent, provisioning, active, deleted or purged
 
@@ -24,11 +23,9 @@ Admin or a Developer. A Billing member may clone but not build, and a
 Reviewer, who only comments through a share link, may do neither
 ([Identity](../identity/index.md#each-role-may-do-what-its-row-of-the-permission-table-says-and-nothing-else)).
 The sweeper is VibeCloud's own and holds no role. A project also knows
-whether it was made from a prompt, whether its PRD holds that prompt, how
-many stories its first thread wrote there, the name a builder last gave
-it, if any, whether its organization's wallet holds money, which it does
-from the day the organization is made with its trial credit, whether a goal
-is running in it, how many questions and approval requests in it wait for an
+whether it was made from a prompt, its name, whether its organization's
+wallet holds money, which it does from the day the organization is made
+with its trial credit, whether a goal is running in it, how many questions and approval requests in it wait for an
 answer, and whether closing the organization deleted it.
 
 ```quint
@@ -37,13 +34,13 @@ type Phase = Absent | Provisioning | Active | Deleted | Purged
 type Actor = Owner | Admin | Developer | Billing | Reviewer | Outsider | Sweeper
 type Origin = Named | Prompted | Imported
 type Export = { repository: bool, data: bool, deployFile: bool, secretNames: bool, otherHosts: bool, made: bool }
-type Project = { name: str, phase: Phase, provisioned: int, running: int, goal: bool, waiting: int, mirrored: bool, deployed: bool, serving: bool, funded: bool, daysDeleted: int, byOrganization: bool, exported: Export, keptPrompt: bool, fromPrompt: bool, prdHoldsPrompt: bool, prdStories: int }
+type Project = { name: str, phase: Phase, provisioned: int, running: int, goal: bool, waiting: int, mirrored: bool, deployed: bool, serving: bool, funded: bool, daysDeleted: int, byOrganization: bool, exported: Export, keptPrompt: bool, fromPrompt: bool }
 
 pure val initial: Project = {
   name: "", phase: Absent, provisioned: 0, running: 0, goal: false, waiting: 0, mirrored: false, deployed: false, serving: false, funded: true,
   daysDeleted: 0, byOrganization: false,
   exported: { repository: false, data: false, deployFile: false, secretNames: false, otherHosts: false, made: false }, keptPrompt: false,
-  fromPrompt: false, prdHoldsPrompt: false, prdStories: 0
+  fromPrompt: false
 }
 
 pure def builds(by: Actor): bool = by == Owner or by == Admin or by == Developer
@@ -62,19 +59,22 @@ pure def keepPrompt(p: Project, by: Actor): Project = { ...p, keptPrompt: true }
 pure def sometimesMadeFromKeptPrompt(p: Project): bool = p.phase == Active and p.keptPrompt
 
 pure val eval_witness_sometimesMadeFromKeptPrompt =
-  (("keepPrompt", Outsider), ("create", Prompted, Developer),
+  (("keepPrompt", Outsider), ("create", Prompted, "Recipes", Developer),
    ("provision", Developer), ("provision", Developer), ("provision", Developer), ("provision", Developer))
 ```
 
 ### A builder creates a project from a name, a prompt or an existing repository, and nothing else is asked
 
-An imported repository is checked as any push is. The project remembers
-whether it was made from a prompt, and its PRD holds nothing yet.
+An imported repository is checked as any push is. The project takes the
+name it is made with, which may be empty until a builder renames it, and
+remembers whether it was made from a prompt.
 
 ```quint
-pure def canCreate(p: Project, origin: Origin, by: Actor): bool = builds(by) and p.phase == Absent
-pure def create(p: Project, origin: Origin, by: Actor): Project =
-  { ...p, phase: Provisioning, fromPrompt: origin == Prompted, prdHoldsPrompt: false, prdStories: 0 }
+pure val nameValues = Set("", "Recipes")
+
+pure def canCreate(p: Project, origin: Origin, name: str, by: Actor): bool = builds(by) and p.phase == Absent
+pure def create(p: Project, origin: Origin, name: str, by: Actor): Project =
+  { ...p, phase: Provisioning, fromPrompt: origin == Prompted, name: name }
 ```
 
 ### The repository, cache namespace, preview environment and first container are provisioned one after another, and the project is active once all four are there
@@ -135,10 +135,7 @@ pure def alwaysPartsFollowPhase(p: Project): bool =
 
 ```quint
 pure def canStartWork(p: Project, by: Actor): bool = builds(by) and p.phase == Active
-pure def startWork(p: Project, by: Actor): Project =
-  val writesPrd = p.fromPrompt and p.prdStories == 0
-  { ...p, running: p.running + 1, prdHoldsPrompt: p.prdHoldsPrompt or writesPrd,
-    prdStories: if (writesPrd) 1 else p.prdStories }
+pure def startWork(p: Project, by: Actor): Project = { ...p, running: p.running + 1 }
 
 pure def canFinishWork(p: Project): bool = p.running > 0
 pure def finishWork(p: Project): Project = { ...p, running: p.running - 1 }
@@ -169,31 +166,29 @@ pure def alwaysOnlyActiveWaits(p: Project): bool =
   p.waiting >= 0 and (p.phase != Active implies (p.waiting == 0 and not(p.goal)))
 ```
 
-### A project made from a prompt starts with a PRD section holding the prompt and one story, written by its first thread
+### A project made from a prompt keeps the prompt as its first message
 
-The story comes with its rules. The first thread writes them as it starts; a
-project made from a name or a repository has no such section.
+From the moment a project is made from a prompt, while it is still being set
+up, that prompt is the first message of its conversation, and it stays the
+first message for the project's life. A project made from a name or a
+repository has no such message.
 
 ```quint
-pure def alwaysPromptedPrdHasOneStory(p: Project): bool =
-  (p.prdHoldsPrompt implies p.fromPrompt) and p.prdStories == (if (p.prdHoldsPrompt) 1 else 0)
+pure def alwaysOnlyAProjectMadeFromAPromptHasIt(p: Project): bool = p.fromPrompt implies p.phase != Absent
 
-pure def stepFirstThreadWritesThePrd(before: Project, after: Project): bool =
-  (before.fromPrompt and after.running > before.running) implies
-    (after.prdHoldsPrompt and after.prdStories == 1)
+pure def stepThePromptStaysTheFirstMessage(before: Project, after: Project): bool =
+  before.fromPrompt implies after.fromPrompt
 
-pure def sometimesPrdFromThePrompt(p: Project): bool = p.prdHoldsPrompt and p.running > 0
+pure def sometimesSettingUpFromThePrompt(p: Project): bool = p.fromPrompt and p.phase == Provisioning
 
-pure val eval_witness_sometimesPrdFromThePrompt =
-  (("create", Prompted, Developer), ("provision", Developer), ("provision", Developer), ("provision", Developer),
-   ("provision", Developer), ("startWork", Developer))
+pure val eval_witness_sometimesSettingUpFromThePrompt = ("create", Prompted, "Recipes", Developer)
 ```
 
 ### A builder renames an active project, and its addresses, repository and history stay as they were
 
-A rename changes the project's name and nothing else, and nothing but a
-rename changes it. On screen this is Rename beside the name at the top of
-the project's settings, which only a builder sees.
+A rename changes the project's name and nothing else, and once the project
+is made nothing but a rename changes it. On screen this is Rename beside the
+name at the top of the project's settings, which only a builder sees.
 
 ```quint
 pure val newNameValues = Set("Recipes", "Recipe box")
@@ -203,12 +198,12 @@ pure def rename(p: Project, newName: str, by: Actor): Project = { ...p, name: ne
 
 pure def stepRenameChangesOnlyTheName(before: Project, via: str, after: Project): bool =
   (via == "rename" implies after == { ...before, name: after.name }) and
-  (after.name != before.name implies via == "rename")
+  (after.name != before.name implies (via == "rename" or via == "create"))
 
 pure def sometimesRenamed(p: Project): bool = p.phase == Active and p.name != ""
 
 pure val eval_witness_sometimesRenamed =
-  (("create", Named, Developer), ("provision", Developer), ("provision", Developer), ("provision", Developer),
+  (("create", Named, "Recipes", Developer), ("provision", Developer), ("provision", Developer), ("provision", Developer),
    ("provision", Developer), ("rename", "Recipe box", Developer))
 ```
 
@@ -297,14 +292,11 @@ production stayed stopped for an empty wallet.
 Nobody else can: a member is anyone whose role may Clone in
 [Identity](../identity/index.md#each-role-may-do-what-its-row-of-the-permission-table-says-and-nothing-else),
 an Owner, an Admin, a Developer or a Billing member, and a Reviewer may not.
-Git over HTTPS proves who the person is with their VibeCloud sign-in, through
-the `vibecloud` CLI's git credential helper, which signs in by a device code
-as an agent's computer does
-([Handoff](../handoff/index.md#sign-in-from-a-terminal-shows-a-device-code-and-only-the-person-confirms-it)).
-No password or token is shown or typed. The credential works only while its
+Git over HTTPS proves who the person is with their VibeCloud sign-in. No
+password or token is shown or typed. The credential works only while its
 person is a member whose role may clone, and ends when they are removed,
-leave, lose that role or delete their account. A push from the CLI goes
-through the same credential, and only a builder's is taken.
+leave, lose that role or delete their account. A push goes through the same
+credential, and only a builder's is taken.
 
 ```quint
 pure def mayClone(by: Actor): bool = by == Owner or by == Admin or by == Developer or by == Billing
@@ -419,7 +411,7 @@ pure def canRemoveWithOrganization(p: Project, by: Actor): bool = by == Owner an
 pure def removeWithOrganization(p: Project, by: Actor): Project = { ...remove(p, by), byOrganization: true }
 
 pure val eval_witness_canRemoveWithOrganization =
-  (("create", Named, Owner), ("provision", Owner), ("provision", Owner), ("provision", Owner), ("provision", Owner),
+  (("create", Named, "Recipes", Owner), ("provision", Owner), ("provision", Owner), ("provision", Owner), ("provision", Owner),
    ("removeWithOrganization", Owner))
 ```
 
@@ -440,7 +432,7 @@ pure def deleteStoppedProduction(p: Project, by: Actor): Project = remove(p, by)
 pure def sometimesDeletedForAnEmptyWallet(p: Project): bool = p.phase == Deleted and p.deployed and not(p.funded)
 
 pure val eval_witness_sometimesDeletedForAnEmptyWallet =
-  (("create", Named, Developer), ("provision", Developer), ("provision", Developer), ("provision", Developer),
+  (("create", Named, "Recipes", Developer), ("provision", Developer), ("provision", Developer), ("provision", Developer),
    ("provision", Developer), ("deploy", Developer), ("emptyWallet", Sweeper), ("stopProduction", Sweeper),
    ("deleteStoppedProduction", Sweeper))
 ```
@@ -512,7 +504,7 @@ pure def stepRestoresOnlyWhatClosingDeleted(before: Project, via: str, after: Pr
 pure def sometimesRestoredWithOrganization(p: Project): bool = p.phase == Active and p.daysDeleted > 0 and p.deployed
 
 pure val eval_witness_sometimesRestoredWithOrganization =
-  (("create", Named, Owner), ("provision", Owner), ("provision", Owner), ("provision", Owner), ("provision", Owner),
+  (("create", Named, "Recipes", Owner), ("provision", Owner), ("provision", Owner), ("provision", Owner), ("provision", Owner),
    ("deploy", Owner), ("removeWithOrganization", Owner), ("elapse", 10, Owner), ("restoreWithOrganization", Owner))
 ```
 
@@ -543,11 +535,11 @@ pure def sometimesRestored(p: Project): bool = p.phase == Active and p.daysDelet
 pure def sometimesPurged(p: Project): bool = p.phase == Purged and p.exported.made
 
 pure val eval_witness_sometimesRestored =
-  (("create", Prompted, Developer), ("provision", Developer), ("provision", Developer), ("provision", Developer), ("provision", Developer),
+  (("create", Prompted, "Recipes", Developer), ("provision", Developer), ("provision", Developer), ("provision", Developer), ("provision", Developer),
    ("startMirror", NewRepository, Developer), ("remove", Admin), ("elapse", 10, Developer), ("restore", Admin))
 
 pure val eval_witness_sometimesPurged =
-  (("create", Named, Developer), ("provision", Developer), ("provision", Developer), ("provision", Developer), ("provision", Developer),
+  (("create", Named, "Recipes", Developer), ("provision", Developer), ("provision", Developer), ("provision", Developer), ("provision", Developer),
    ("exportProject", Developer), ("remove", Admin), ("elapse", 30, Sweeper), ("purge", Sweeper))
 ```
 
@@ -557,7 +549,7 @@ pure val eval_witness_sometimesPurged =
 pure def sometimesRestoredAwaitingATopUp(p: Project): bool = productionStopped(p) and p.daysDeleted > 0
 
 pure val eval_witness_sometimesRestoredAwaitingATopUp =
-  (("create", Named, Developer), ("provision", Developer), ("provision", Developer), ("provision", Developer),
+  (("create", Named, "Recipes", Developer), ("provision", Developer), ("provision", Developer), ("provision", Developer),
    ("provision", Developer), ("deploy", Developer), ("emptyWallet", Sweeper), ("stopProduction", Sweeper),
    ("deleteStoppedProduction", Sweeper), ("elapse", 10, Sweeper), ("restore", Owner))
 ```

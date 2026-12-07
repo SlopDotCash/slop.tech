@@ -91,20 +91,18 @@ const openWatch = (watched: URL, headers: Record<string, string>, signal: AbortS
   });
 });
 
-test("Connect the agent I already use: in local workerd the control Worker answers its routes, sends an agent that has not signed in to where it signs in, and a signed-in CLI's tool call reaches each of the seven cells, which keeps it in its own SQLite (spec/handoff/index.md, \"Story: Connect the agent I already use\")", Effect.gen(function* () {
+test("Work as a team: in local workerd the control Worker answers its routes, refuses a caller that has not signed in, and a signed-in member's tool call reaches each of the seven cells, which keeps it in its own SQLite (spec/identity/index.md, \"Story: Work as a team\")", Effect.gen(function* () {
   const { control: url, stub } = yield* urls;
   expect(url).toMatch(/^http:\/\/(?:localhost|127\.0\.0\.1):/);
   const health = yield* Effect.promise(() => fetch(`${url}/api/v1/health`));
   expect({ status: health.status, body: yield* Effect.promise(() => health.json()) }).toEqual({ status: 200, body: { ok: true } });
   const unknown = yield* Effect.promise(() => fetch(`${url}/api/v1/nothing`));
-  const streamed = yield* Effect.promise(() => fetch(`${url}/mcp`));
-  const anonymous = yield* Effect.promise(() => fetch(`${url}/mcp`, { method: "POST", body: "{}" }));
-  expect([unknown.status, streamed.status, streamed.headers.get("allow"), anonymous.status, anonymous.headers.get("www-authenticate")?.includes("oauth-protected-resource")])
-    .toEqual([404, 405, "POST", 401, true]);
+  const anonymous = yield* Effect.promise(() => fetch(`${url}/api/v1/tools/notes_jot`, { method: "POST", body: "{}" }));
+  expect([unknown.status, anonymous.status]).toEqual([404, 401]);
 
   const jotted = [];
   for (const cell of everyCell) {
-    const headers = cell.kind === "platform" ? as(`staff:${owner}`) : as(`agent:vibecloud-cli:mcp:${owner}`);
+    const headers = cell.kind === "platform" ? as(`staff:${owner}`) : session;
     const reply = yield* Effect.promise(() => fetch(`${stub}/api/v1/tools/notes_jot`, { method: "POST", headers, body: JSON.stringify({ cell: cellName(cell), text: "booted" }) }).then((r) => r.json()));
     jotted.push([cell.kind, reply]);
   }
@@ -125,7 +123,7 @@ test("Work runs only while the organization may pay for it: in workerd a box ask
   expect([working.body.value, cappedLater.status, cappedLater.body.why?.kind]).toEqual([{ running: true }, 409, "NoLease"]);
 }));
 
-test("Work as a team: in workerd a member's web session and their agent watch their project live through a hibernatable WebSocket and SSE, a watch the cell refuses ends forbidden beside the ones it allows, a Billing member may not watch the project's work, and watches of organizations and projects that were never made leave no cell behind (spec/identity/index.md, \"Story: Work as a team\"; spec/identity/index.md, \"Each role may do what its row of the permission table says, and nothing else\")", Effect.gen(function* () {
+test("Work as a team: in workerd a member's web session open in two tabs watches their project live through a hibernatable WebSocket and SSE, a watch the cell refuses ends forbidden beside the ones it allows, a Billing member may not watch the project's work, and watches of organizations and projects that were never made leave no cell behind (spec/identity/index.md, \"Story: Work as a team\"; spec/identity/index.md, \"Each role may do what its row of the permission table says, and nothing else\")", Effect.gen(function* () {
   const { stub: url } = yield* urls;
   const add = (text: string, headers: Record<string, string> = session) =>
     Effect.promise(() => fetch(`${url}/api/v1/tools/notes_add`, { method: "POST", headers, body: note(text) }).then((r) => r.json()));
@@ -136,12 +134,12 @@ test("Work as a team: in workerd a member's web session and their agent watch th
   const open = (headers: Record<string, string>) =>
     Effect.map(openWatch(watchOf(url, projectNotes), headers, controller.signal), (next) => () => Effect.map(next(), (event) => event?.frame));
   const frame = yield* open(session);
-  const agentFrame = yield* open(as(`agent:claude-code:mcp:${owner}`));
+  const otherTab = yield* open(session);
   expect(yield* frame()).toEqual({ seq: 1, state: { notes: ["first"] } });
-  expect(yield* agentFrame()).toEqual({ seq: 1, state: { notes: ["first"] } });
+  expect(yield* otherTab()).toEqual({ seq: 1, state: { notes: ["first"] } });
   yield* add("second");
   expect(yield* frame()).toEqual({ seq: 2, state: { notes: ["first", "second"] } });
-  expect(yield* agentFrame()).toEqual({ seq: 2, state: { notes: ["first", "second"] } });
+  expect(yield* otherTab()).toEqual({ seq: 2, state: { notes: ["first", "second"] } });
   yield* add("later");
   expect(yield* frame()).toEqual({ seq: 3, state: { notes: ["first", "second", "later"] } });
   expect(yield* frame()).toEqual({ seq: 4, state: { notes: ["first", "second", "later", "tick"] } });

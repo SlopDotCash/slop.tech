@@ -6,8 +6,6 @@ catalog:
   '@alchemy.run/cloudflare': 2.0.0-beta.85
   '@alchemy.run/test': 2.0.0-beta.85
   '@antithesishq/bombadil': 0.7.10
-  '@better-auth/mcp': 1.7.29
-  '@better-auth/oauth-provider': 1.7.29
   '@better-auth/passkey': 1.7.29
   '@cloudflare/workers-types': ^4.20260429.1
   '@effect/platform-node': 4.1.1

@@ -1,8 +1,7 @@
-// spec/agents/index.md, "Story: Bring my own subscriptions"; spec/agents/index.md, "Story: See my limits"; spec/agents/index.md, "Story: Keep working when a limit hits"; spec/billing/index.md, "Story: Know what everything costs"; spec/containers/index.md, "Story: Start working in seconds"; spec/containers/index.md, "Story: Pay only for seconds that work"; spec/containers/index.md, "Story: Clean up after me"; spec/handoff/index.md, "Story: Connect the agent I already use"; spec/handoff/index.md, "Story: Start on my computer, continue in the browser"
+// spec/billing/index.md, "Story: Know what everything costs"; spec/containers/index.md, "Story: Start working in seconds"; spec/containers/index.md, "Story: Pay only for seconds that work"; spec/containers/index.md, "Story: Clean up after me"
 import { assert, it } from "@effect/vitest"
 import { NAMESPACE_HEADER, Twins, startTwins } from "../src/index.ts"
 import { llmTwinKeys } from "../src/llm.vibe"
-import { quietThresholdMs } from "../src/harness.vibe"
 
 module node {
   import { createEmulatorControlClient, parseSseStream as rawParseSseStream } from "vibestack/emulate"
@@ -68,7 +67,7 @@ effect function waitFor<A>(probe: () => A!unknown, done: (value: A) => boolean) 
   return try probe()
 }
 
-it.live(`LLM emulator serves Anthropic, OpenAI/xAI/Meta, and Gemini JSON+SSE+tool_use with deterministic token metering, strict scripting, namespace isolation, and FaultArmory (spec/agents/index.md, "Story: Bring my own subscriptions"; spec/billing/index.md, "Story: Know what everything costs")`, () => effect {
+it.live(`LLM emulator serves Anthropic, OpenAI/xAI/Meta, and Gemini JSON+SSE+tool_use with deterministic token metering, strict scripting, namespace isolation, and FaultArmory (spec/billing/index.md, "Story: Know what everything costs")`, () => effect {
   provide startTwins(["llm", "clock"]) {
     const { endpoints } = try Twins
     const llm = endpoints.llm
@@ -413,161 +412,6 @@ it.live(`Boat emulator isolates namespaces and subprocesses, forks with idempote
         egressCmds: [true, false, 7, true, "exfil.evil.example", true],
         egressLogSummary: [200, 4, 2],
         faultAndCleanup: [503, 200, false],
-      },
-    )
-  }
-})
-
-it.live(`Harness emulator serves Codex, Antigravity, and Muse usage surfaces, Grok/Codex/Antigravity cloud handoffs, and 2-minute quiet-machine heartbeat detection (spec/agents/index.md, "Story: See my limits"; spec/handoff/index.md, "Story: Connect the agent I already use"; spec/handoff/index.md, "Story: Start on my computer, continue in the browser")`, () => effect {
-  provide startTwins(["harness", "clock"]) {
-    const { endpoints } = try Twins
-    const harness = endpoints.harness
-    const origin = harness.replace(/\/harness$/, "")
-    const nsA = { [NAMESPACE_HEADER]: "ns-harness-a" }
-    const nsB = { [NAMESPACE_HEADER]: "ns-harness-b" }
-    const ctrlA = try Effect.try(() => createEmulatorControlClient(origin, "ns-harness-a"))
-
-    try promise(() => http("POST", `${origin}/__control/harness/script`, {
-      headers: nsA,
-      body: { agent: "codex-1", harness: "codex", planTier: "plus", usage: { fiveHour: 40, sevenDay: 12 }, credits: { hasCredits: true, balance: "15.00" } },
-    }))
-    const codexRpc = try promise(() => http("POST", `${harness}/codex-1/codex/rpc`, {
-      headers: nsA,
-      body: { jsonrpc: "2.0", id: 7, method: "account/rateLimits/read" },
-    }))
-    try promise(() => http("POST", `${origin}/__control/harness/script`, {
-      headers: nsA,
-      body: { agent: "agy-1", harness: "antigravity", planTier: "ultra", email: "dev@vibecloud.test", usage: { fiveHour: 25, sevenDay: 10 } },
-    }))
-    const agyStatus = try promise(() => http("GET", `${harness}/agy-1/antigravity/statusline`, { headers: nsA }))
-    try promise(() => http("POST", `${origin}/__control/harness/script`, {
-      headers: nsA,
-      body: { agent: "muse-1", harness: "muse", planTier: "power", contributorMode: false, usage: { fiveHour: 55, sevenDay: 20 } },
-    }))
-    const museStatus = try promise(() => http("GET", `${harness}/muse-1/muse/usage`, { headers: nsA }))
-    try same(
-      {
-        codex: [
-          codexRpc.status,
-          codexRpc.json.id,
-          codexRpc.json.result.rateLimits.limitId,
-          codexRpc.json.result.rateLimits.planType,
-          codexRpc.json.result.rateLimits.usedPercent,
-          codexRpc.json.result.rateLimits.windowDurationMins,
-          typeof codexRpc.json.result.rateLimits.resetsAt === "number",
-          codexRpc.json.result.rateLimits.credits.balance,
-        ],
-        antigravity: [
-          agyStatus.status,
-          agyStatus.json.plan_tier,
-          agyStatus.json.remaining_fraction,
-          agyStatus.json.reset_in_seconds > 0,
-          agyStatus.json.reset_time !== null,
-          agyStatus.json.quota["gemini-weekly"].remaining_fraction,
-        ],
-        muse: [
-          museStatus.status,
-          museStatus.json.five_hour.utilization,
-          museStatus.json.seven_day.utilization,
-          museStatus.json.contributor_mode,
-        ],
-      },
-      {
-        codex: [200, 7, "codex", "plus", 40, 300, true, "15.00"],
-        antigravity: [200, "ultra", 0.75, true, true, 0.9],
-        muse: [200, 55, 20, false],
-      },
-    )
-
-    const grokNoAuth = try promise(() => http("POST", `${harness}/grok/v1/agents`, { headers: nsA, body: { prompt: { text: "Fix tests" } } }))
-    const grokAuth = { authorization: "Bearer xai_cloud_key", ...nsA }
-    const grokCreated = try promise(() => http("POST", `${harness}/grok/v1/agents`, {
-      headers: grokAuth,
-      body: {
-        prompt: { text: "Implement checkout" },
-        source: { repository: "https://github.com/acme/shop", branch: "feat/checkout", commitSha: "abc123", uncommittedDiff: "+new line" },
-        target: { branchName: "grok/checkout", autoCreatePr: true },
-      },
-    }))
-    const grokId: string = grokCreated.json.id
-    const grokFetched = try promise(() => http("GET", `${harness}/grok/v1/agents/${grokId}`, { headers: grokAuth }))
-    const grokFollowup = try promise(() => http("POST", `${harness}/grok/v1/agents/${grokId}/followup`, {
-      headers: grokAuth,
-      body: { prompt: { text: "Add unit tests too" } },
-    }))
-    const grokInNsB = try promise(() => http("GET", `${harness}/grok/v1/agents/${grokId}`, { headers: { authorization: "Bearer xai_cloud_key", ...nsB } }))
-
-    const codexHandoff = try promise(() => http("POST", `${harness}/codex/v1/handoff`, {
-      headers: nsA,
-      body: { agent: "codex-1", repository: "https://github.com/acme/shop", branch: "feat/api", commitSha: "deadbeef", uncommittedFiles: ["src/api.ts"], note: "Finish pagination" },
-    }))
-    const codexHandoffGet = try promise(() => http("GET", `${harness}/codex/v1/handoff/${String(codexHandoff.json.id)}`, { headers: nsA }))
-    const agyFreeDenied = try promise(() => http("POST", `${harness}/antigravity/v1/remote-agents`, {
-      headers: nsA,
-      body: { repository: "https://github.com/acme/shop", branch: "main", planTier: "free" },
-    }))
-    const agyHandoff = try promise(() => http("POST", `${harness}/antigravity/v1/remote-agents`, {
-      headers: nsA,
-      body: { agent: "agy-1", repository: "https://github.com/acme/shop", branch: "feat/ui", commitSha: "cafe0123", uncommittedFiles: ["src/App.tsx"], note: "Polish layout" },
-    }))
-    const agyHandoffGet = try promise(() => http("GET", `${harness}/antigravity/v1/remote-agents/${String(agyHandoff.json.id)}`, { headers: nsA }))
-    try same(
-      {
-        grok: [
-          grokNoAuth.status,
-          grokCreated.status,
-          grokCreated.json.status,
-          grokCreated.json.syncState.synced,
-          grokCreated.json.syncState.uncommittedCarried,
-          grokFetched.status,
-          grokFollowup.status,
-          grokFollowup.json.agent.turnCount,
-          grokFollowup.json.agent.syncState.headCommitSha !== grokCreated.json.syncState.headCommitSha,
-          grokInNsB.status,
-        ],
-        codexHandoff: [codexHandoff.status, codexHandoffGet.status, codexHandoff.json.syncState.branch, codexHandoff.json.syncState.baseCommitSha, codexHandoff.json.syncState.uncommittedFiles, codexHandoff.json.syncState.note],
-        agyHandoff: [agyFreeDenied.status, agyFreeDenied.json.error, agyHandoff.status, agyHandoffGet.status, agyHandoff.json.syncState.branch, agyHandoff.json.syncState.synced],
-      },
-      {
-        grok: [401, 201, "RUNNING", true, true, 200, 200, 2, true, 404],
-        codexHandoff: [201, 200, "feat/api", "deadbeef", ["src/api.ts"], "Finish pagination"],
-        agyHandoff: [403, "plan_not_eligible", 201, 200, "feat/ui", true],
-      },
-    )
-
-    const beat1 = try promise(() => http("POST", `${harness}/laptop-1/heartbeat`, { headers: nsA, body: {} }))
-    try promise(() => http("POST", `${origin}/__control/clock`, { headers: nsA, body: { advance: 90_000 } }))
-    const stillAwake = try promise(() => http("GET", `${harness}/laptop-1/heartbeat`, { headers: nsA }))
-    try promise(() => http("POST", `${origin}/__control/clock`, { headers: nsA, body: { advance: 35_000 } }))
-    const goneQuiet = try promise(() => http("GET", `${harness}/laptop-1/heartbeat`, { headers: nsA }))
-    const quietRefusal = try promise(() => http("POST", `${origin}/__control/harness/script`, {
-      headers: nsA,
-      body: { agent: "laptop-1", call: "projects_create", arguments: { prompt: "while quiet" } },
-    }))
-    const beatBack = try promise(() => http("POST", `${harness}/laptop-1/heartbeat`, { headers: nsA, body: {} }))
-    const nsBHeart = try promise(() => http("GET", `${harness}/laptop-1/heartbeat`, { headers: nsB }))
-
-    try promise(() => ctrlA.armFault({ method: "GET", path: "/harness/muse-1/muse/usage", status: 503, remaining: 1 }))
-    const faultedA = try promise(() => http("GET", `${harness}/muse-1/muse/usage`, { headers: nsA }))
-    const unaffectedB = try promise(() => http("GET", `${harness}/muse-1/muse/usage`, { headers: nsB }))
-    try same(
-      {
-        beat1: [beat1.status, beat1.json.quiet, beat1.json.thresholdMs === quietThresholdMs],
-        stillAwake: [stillAwake.json.quiet, stillAwake.json.offersCloudHandoff, stillAwake.json.computer],
-        goneQuiet: [goneQuiet.json.quiet, goneQuiet.json.offersCloudHandoff, goneQuiet.json.computer, goneQuiet.json.quietMs >= quietThresholdMs],
-        quietRefusal: [quietRefusal.json.call.refused, quietRefusal.json.call.reason],
-        beatBack: [beatBack.json.quiet, beatBack.json.computer, beatBack.json.heartbeatCount],
-        nsBHeart: [nsBHeart.json.quiet, nsBHeart.json.heartbeatCount],
-        fault: [faultedA.status, unaffectedB.status],
-      },
-      {
-        beat1: [200, false, true],
-        stillAwake: [false, false, "awake"],
-        goneQuiet: [true, true, "asleep", true],
-        quietRefusal: ["asleep", "quiet"],
-        beatBack: [false, "awake", 2],
-        nsBHeart: [false, 0],
-        fault: [503, 200],
       },
     )
   }

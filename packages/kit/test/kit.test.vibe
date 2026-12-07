@@ -763,7 +763,6 @@ it.effect(`Step up for anything risky: a web control runs its tool, and a step-u
   const flooded = asked()
   try same(flooded.length, 1)
   const neverSteppedUp: ReadonlyArray<Acting> = [
-    { ...viewerOf(project.ref), principal: verifiedFrom({ kind: "oauth", person, client: "claude-code", scopes: new Set(["mcp"]) }) },
     { principal: verifiedFrom({ kind: "runToken", org: made.org, project: made.project, container: made.container, lease: ids.make("LeaseId"), trusted: true }) },
     { principal: verifiedFrom({ kind: "review", link: "link-1" }) },
   ]

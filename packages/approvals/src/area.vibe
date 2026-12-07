@@ -18,9 +18,7 @@ import {
 } from "@vc/kit"
 import type { Sender } from "../gen/_machine.ts"
 import {
-  acceptAgentsSecondApprovals,
   acceptChatAskApprovals,
-  acceptHandoffQuietApprovals,
   acceptHostingRequestApprovals,
   apply,
   codeLife,
@@ -373,9 +371,7 @@ const approvalTools = bindTools(
       at: orgAt,
       run: (acting, input, send) => effect {
         const actor = senderForActing(acting)
-        const event: Event = acting.principal.kind === "agent"
-          ? { type: "raiseApproval", change: input.change, cents: input.cents }
-          : { type: "requestApproval", change: input.change, cents: input.cents }
+        const event: Event = { type: "requestApproval", change: input.change, cents: input.cents }
         const store = try Effect.serviceOption(CellStore)
         const key = input.key ?? ""
         if (input.project !== undefined || input.branch !== undefined) {
@@ -545,31 +541,6 @@ export const approvals = defineArea({
         }
       },
       (d) => succeed(senderForDelivered(d, "Person")),
-    ),
-    accept(
-      acceptHandoffQuietApprovals.instance,
-      WireAskPayload,
-      (msg) => {
-        if (msg.org !== undefined && (msg.project !== undefined || msg.thread !== undefined)) {
-          recordAskContext(msg.org, "", {
-            ...(msg.project === undefined ? {} : { project: msg.project as ProjectId }),
-            ...(msg.thread === undefined ? {} : { thread: msg.thread as ThreadId }),
-          })
-        }
-        return { event: { type: "raiseQuestion" as const }, detail: { project: msg.project, thread: msg.thread } }
-      },
-      (d) => succeed(senderForDelivered(d, "VibeCloud")),
-    ),
-    accept(
-      acceptAgentsSecondApprovals.instance,
-      WireAskPayload,
-      (msg) => {
-        if (msg.org !== undefined && msg.project !== undefined) {
-          recordAskContext(msg.org, "", { project: msg.project as ProjectId })
-        }
-        return { event: { type: "raiseQuestion" as const }, detail: { project: msg.project } }
-      },
-      (d) => succeed(senderForDelivered(d, "VibeCloud")),
     ),
   ],
   listens: [

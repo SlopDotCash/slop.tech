@@ -1,4 +1,4 @@
-// spec/identity/index.md, "Story: Suspend an organization"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/billing/index.md, "Story: Know what everything costs"; spec/containers/index.md, "Story: Clean up after me"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"
+// spec/identity/index.md, "Story: Suspend an organization"; spec/billing/index.md, "Story: Know what everything costs"; spec/containers/index.md, "Story: Clean up after me"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -254,7 +254,7 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
     expect(sqliteReplayBad.code).toBe(1);
   });
 
-  it('seed: resets and seeds twins and control demo org, members, projects, deal key, and wallet (spec/billing/index.md, "Story: Know what everything costs")', async () => {
+  it('seed: resets and seeds twins and control demo org, members, projects, and wallet (spec/billing/index.md, "Story: Know what everything costs")', async () => {
     let nsExists = false;
     const twins = await startServer((call, _req, res) => {
       if (call.method === "POST" && call.path === "/__control/reset") {
@@ -319,10 +319,6 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
         sendJson(res, 200, { projectId: "prj_01", ...(call.json as Record<string, unknown>) });
         return;
       }
-      if (call.method === "POST" && call.path === "/api/v1/tools/keys_issuePercent") {
-        sendJson(res, 200, { code: "VC-DEMO-7Q2K", kind: "Percent", percent: 50 });
-        return;
-      }
       if (call.method === "POST" && call.path === "/api/v1/tools/billing_topUp") {
         sendJson(res, 200, { balanceCents: 5000 });
         return;
@@ -384,7 +380,7 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
     expect(idempotent.code).toBe(0);
   });
 
-  it('staff: manages orgs, suspend/reinstate, deal keys, margins (lowest first), and orphan cleanup (spec/identity/index.md, "Story: Suspend an organization"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/containers/index.md, "Story: Clean up after me")', async () => {
+  it('staff: manages orgs, suspend/reinstate, margins (lowest first), and orphan cleanup (spec/identity/index.md, "Story: Suspend an organization"; spec/containers/index.md, "Story: Clean up after me")', async () => {
     const server = await startServer((call, _req, res) => {
       if (call.headers.authorization !== "Bearer staff_secret") {
         sendJson(res, 403, { kind: "refused", why: { kind: "NotPermitted", needs: "Staff" } });
@@ -405,28 +401,6 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
       }
       if (call.method === "POST" && call.path === "/api/v1/tools/identity_reinstate") {
         sendJson(res, 200, { ok: true, suspended: false, ...(call.json as Record<string, unknown>) });
-        return;
-      }
-      if (call.method === "GET" && call.path.startsWith("/api/v1/lists/keys")) {
-        sendJson(res, 200, {
-          keys: [
-            { code: "VC-LAUNCH-7Q2K", kind: "Percent", percent: 50, status: "Active", usesLeft: 4, daysLeft: 29, label: "Launch week" },
-          ],
-        });
-        return;
-      }
-      if (call.method === "POST" && call.path === "/api/v1/tools/keys_issuePercent") {
-        const body = call.json as Record<string, unknown>;
-        sendJson(res, 200, { code: "VC-LAUNCH-7Q2K", kind: "Percent", ...body });
-        return;
-      }
-      if (call.method === "POST" && call.path === "/api/v1/tools/keys_issueUnlimited") {
-        const body = call.json as Record<string, unknown>;
-        sendJson(res, 200, { code: "VC-FREE-9K1M", kind: "Unlimited", ...body });
-        return;
-      }
-      if (call.method === "POST" && call.path === "/api/v1/tools/keys_revoke") {
-        sendJson(res, 200, { revoked: true, ...(call.json as Record<string, unknown>) });
         return;
       }
       if (call.method === "GET" && call.path.startsWith("/api/v1/lists/margins")) {
@@ -472,60 +446,6 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
 
     const reinstated = await execCli(["staff", "reinstate", "org_02", "--reason", "verified", "--url", server.url, "--token", "staff_secret", "--json"]);
     expect(reinstated.code).toBe(0);
-
-    const invalidPercent = await execCli(["staff", "keys", "issue", "--kind", "percent", "--percent", "101", "--url", server.url, "--token", "staff_secret", "--json"]);
-    expect(invalidPercent.code).toBe(2);
-
-    const issuedPercent = await execCli([
-      "staff",
-      "keys",
-      "issue",
-      "--kind",
-      "percent",
-      "--percent",
-      "50",
-      "--uses",
-      "5",
-      "--days",
-      "30",
-      "--label",
-      "Launch week",
-      "--url",
-      server.url,
-      "--token",
-      "staff_secret",
-      "--json",
-    ]);
-    expect(issuedPercent.code).toBe(0);
-    expect((issuedPercent.json as { readonly data: { readonly key: { readonly code: string } } }).data.key.code).toBe("VC-LAUNCH-7Q2K");
-
-    const issuedUnlimited = await execCli([
-      "staff",
-      "keys",
-      "issue",
-      "--kind",
-      "unlimited",
-      "--allowance",
-      "5000",
-      "--uses",
-      "2",
-      "--days",
-      "14",
-      "--url",
-      server.url,
-      "--token",
-      "staff_secret",
-      "--json",
-    ]);
-    expect(issuedUnlimited.code).toBe(0);
-    expect((issuedUnlimited.json as { readonly data: { readonly key: { readonly code: string } } }).data.key.code).toBe("VC-FREE-9K1M");
-
-    const listedKeys = await execCli(["staff", "keys", "list", "--url", server.url, "--token", "staff_secret", "--json"]);
-    expect(listedKeys.code).toBe(0);
-    expect((listedKeys.json as { readonly data: { readonly keys: readonly unknown[] } }).data.keys).toHaveLength(1);
-
-    const revoked = await execCli(["staff", "keys", "revoke", "VC-LAUNCH-7Q2K", "--url", server.url, "--token", "staff_secret", "--json"]);
-    expect(revoked.code).toBe(0);
 
     const margins = await execCli(["staff", "margins", "--org", "org_01", "--url", server.url, "--token", "staff_secret", "--json"]);
     expect(margins.code).toBe(0);
@@ -635,7 +555,7 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
         }
       }
     }
-    expect(registered.size).toBeGreaterThanOrEqual(180);
+    expect(registered.size).toBeGreaterThanOrEqual(150);
 
     const commandsDir = path.join(repoRoot, "packages", "cli", "src", "commands");
     const called: string[] = [];
@@ -648,7 +568,7 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
       for (const match of text.matchAll(/\/api\/v1\/tools\/([a-z]+_[a-zA-Z0-9_]+)/g)) {
         if (match[1] !== undefined) called.push(match[1]);
       }
-      for (const match of text.matchAll(/"(identity_[a-zA-Z0-9_]+|keys_[a-zA-Z0-9_]+|billing_[a-zA-Z0-9_]+|projects_[a-zA-Z0-9_]+|containers_[a-zA-Z0-9_]+|staff_[a-zA-Z0-9_]+|cells_[a-zA-Z0-9_]+)"/g)) {
+      for (const match of text.matchAll(/"(identity_[a-zA-Z0-9_]+|billing_[a-zA-Z0-9_]+|projects_[a-zA-Z0-9_]+|containers_[a-zA-Z0-9_]+|staff_[a-zA-Z0-9_]+|cells_[a-zA-Z0-9_]+)"/g)) {
         if (match[1] !== undefined) called.push(match[1]);
       }
     }

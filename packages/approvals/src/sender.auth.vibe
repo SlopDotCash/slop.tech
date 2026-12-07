@@ -16,7 +16,6 @@ export function asVibeCloud(): Sender<"VibeCloud"> {
 }
 
 export function senderForActing(acting: Acting): Sender<Actor> {
-  if (acting.principal.kind === "agent") return authenticated("Agent")
   if (acting.principal.kind === "service") return authenticated("VibeCloud")
   return authenticated("Person")
 }

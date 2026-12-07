@@ -3,8 +3,8 @@ import type { AreaModule, BoundTool, CellRef, Clock, Evidence, IdemKey, Instance
 import { cellName, ids, parseCellName } from "@vc/kit"
 import { makeWebRequest } from "./auth.platform.ts"
 import { Cells, sure } from "./cells.vibe"
-import { Credentials, MisnamedNeeds, acting, mayStepUp, misnamedNeeds, needsNothing, offers, permits, scoped } from "./edge.auth.vibe"
-import { absoluteUrl, digest, sessionTag, webHeaders } from "./edge.web.ts"
+import { Credentials, MisnamedNeeds, acting, mayStepUp, misnamedNeeds, needsNothing, offers, permits } from "./edge.auth.vibe"
+import { absoluteUrl, digest, webHeaders } from "./edge.web.ts"
 import { proxyCompletion, readCall } from "./gateway.vibe"
 import { handleGitDirectPushed, handleGitRepoToken, handleGitSmartHttp } from "./git.vibe"
 import { ListsService, authorizeListRead, handleGetList, parseListSubscription, type ListSubscription } from "./lists.vibe"
@@ -43,16 +43,9 @@ interface CellSubscription {
 
 type WatchSubscription = CellSubscription | ({ readonly tag: "list" } & ListSubscription)
 
-interface Rpc {
-  readonly id?: string | number | null
-  readonly method: string
-  readonly params?: { readonly name?: string; readonly arguments?: unknown; readonly protocolVersion?: string }
-}
-
 export error SharedVendor { vendors: string }
 
 const listedSurfaces: ReadonlyArray<Surface> = ["Web", "Cli", "Agent"]
-const mcpVersions = ["2025-06-18", "2025-03-26"]
 const mostSubscriptions = 32
 
 const statusOf = (why: ToolError): number => match (why) {
@@ -67,19 +60,13 @@ const refused = (why: ToolError): Reply => ({ kind: "refused", why })
 
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) => HttpServerResponse.jsonUnsafe(body, { status, headers })
 
-const originOf = (url: URL) => `${url.protocol}//${url.host}`
-
-const resourceMetadata = (url: URL) => `${originOf(url)}/.well-known/oauth-protected-resource`
-
-const unauthorized = (url: URL) =>
-  json({ error: "unauthorized" }, 401, { "www-authenticate": `Bearer resource_metadata="${resourceMetadata(url)}"` })
+const unauthorized = () => json({ error: "unauthorized" }, 401)
 
 const gitUnauthorized = () =>
   HttpServerResponse.text("sign in with a slop.tech token\n", { status: 401, headers: { "www-authenticate": 'Basic realm="slop.tech"' } })
 
 const subjectOf = (evidence: Evidence): string => match (evidence) {
   when { kind: "session", let person }: person;
-  when { kind: "oauth", let person, let client }: `${person}/${client}`;
   when { kind: "access", let person }: person;
   when { kind: "review", let link }: link;
   when { kind: "runToken", let lease }: lease;
@@ -90,8 +77,6 @@ const listed = (tools: ReadonlyArray<BoundTool>) =>
   tools.filter((tool) => tool.instance.surfaces.some((surface) => listedSurfaces.includes(surface)))
 
 const offeredTo = (tools: ReadonlyArray<BoundTool>, evidence: Evidence) => tools.filter((tool) => offers(evidence, tool))
-
-const onAgentSurface = (tools: ReadonlyArray<BoundTool>) => tools.filter((tool) => tool.instance.surfaces.includes("Agent"))
 
 effect function inputSchema(tool: BoundTool) {
   const document = try sure(() => Schema.toJsonSchemaDocument(tool.input))
@@ -148,107 +133,20 @@ effect function listTools(edge: Edge) {
 
 effect function runTool(edge: Edge, matched: ReadonlyArray<string>) {
   const evidence = try signedIn(edge)
-  if (evidence === undefined) return unauthorized(edge.url)
+  if (evidence === undefined) return unauthorized()
   const header = edge.request.headers["idempotency-key"] ?? try sure(() => ids.make("IdemKey"))
   const name = Effect.try(() => decodeURIComponent(matched[1] ?? "")) catch () => ""
   const called = try call(offeredTo(edge.tools, evidence), name, try body(edge), evidence, `api/${subjectOf(evidence)}/${header}` as IdemKey)
   return json(called.reply, called.status)
 }
 
-const isRpc = (value: unknown): value is Rpc =>
-  typeof value === "object" && value !== null && "method" in value && typeof value.method === "string"
-
-const rpcMessage = (id: Rpc["id"], code: number, message: string) => ({ jsonrpc: "2.0", id: id ?? null, error: { code, message } })
-
-const rpcError = (id: Rpc["id"], code: number, message: string, status = 200) => json(rpcMessage(id, code, message), status)
-
-const isRequestId = (id: Rpc["id"]): id is string | number => typeof id === "string" || Number.isInteger(id)
-
-const idless = "a request needs an id, a string or an integer"
-
-effect function mcpSession(edge: Edge, subject: string, rpcId: Rpc["id"]) {
-  const session = edge.request.headers["mcp-session-id"]
-  if (session === undefined) return { kind: "refused" as const, answer: rpcError(rpcId, -32600, "no mcp-session-id: initialize first", 400) }
-  const [id = "", tag = ""] = session.split(".")
-  if (ids.parse("McpSession", id) === undefined || tag !== (try promise(() => sessionTag(subject, id)))) {
-    return { kind: "refused" as const, answer: rpcError(rpcId, -32001, "no such session", 404) }
-  }
-  return { kind: "open" as const, id }
-}
-
-effect function answerRpc(edge: Edge, evidence: Evidence, session: string, rpc: Rpc) {
-  const answer = (result: unknown) => ({ jsonrpc: "2.0", id: rpc.id ?? null, result })
-  const tools = onAgentSurface(offeredTo(edge.tools, evidence))
-  if (rpc.method === "ping") return answer({})
-  if (rpc.method === "tools/list") {
-    const entries = try manifest(tools)
-    return answer({ tools: entries.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) })
-  }
-  if (rpc.method === "tools/call") {
-    const idem = `mcp/${subjectOf(evidence)}/${session}/${typeof rpc.id}:${String(rpc.id)}` as IdemKey
-    const called = try call(tools, rpc.params?.name ?? "", rpc.params?.arguments ?? {}, evidence, idem)
-    const text = try sure(() => JSON.stringify(called.reply))
-    return answer({ content: [{ type: "text", text }], structuredContent: called.reply, isError: called.reply.kind === "refused" })
-  }
-  return rpcMessage(rpc.id, -32601, `no method ${rpc.method}`)
-}
-
-effect function mcpBatch(edge: Edge, evidence: Evidence, batch: ReadonlyArray<unknown>): HttpServerResponse.HttpServerResponse!!(Cells | Credentials) {
-  if (batch.length === 0) return rpcError(null, -32600, "a batch holds at least one request", 400)
-  if (batch.some((rpc) => isRpc(rpc) && rpc.method === "initialize")) return rpcError(null, -32600, "initialize is never part of a batch", 400)
-  const session = try mcpSession(edge, subjectOf(evidence), null)
-  if (session.kind === "refused") return session.answer
-  const answers: Array<unknown> = []
-  for (const rpc of batch) {
-    if (!isRpc(rpc)) answers.push(rpcMessage(null, -32600, "not a JSON-RPC request"))
-    else if (rpc.method.startsWith("notifications/")) answers.push(undefined)
-    else if (!isRequestId(rpc.id)) answers.push(rpcMessage(null, -32600, idless))
-    else answers.push(try answerRpc(edge, evidence, session.id, rpc))
-  }
-  const replies = answers.filter((answer) => answer !== undefined)
-  return replies.length === 0 ? HttpServerResponse.empty({ status: 202 }) : json(replies)
-}
-
-effect function mcp(edge: Edge): HttpServerResponse.HttpServerResponse!!(Cells | Credentials) {
-  const evidence = try signedIn(edge)
-  if (evidence === undefined) return unauthorized(edge.url)
-  const rpc = try body(edge)
-  if (Array.isArray(rpc)) return try mcpBatch(edge, evidence, rpc)
-  if (!isRpc(rpc)) return rpcError(null, -32700, "not a JSON-RPC request", 400)
-  const notification = rpc.method.startsWith("notifications/")
-  if (!notification && !isRequestId(rpc.id)) return rpcError(null, -32600, idless, 400)
-  const subject = subjectOf(evidence)
-  if (rpc.method === "initialize") {
-    const session = try sure(() => ids.make("McpSession"))
-    const asked = rpc.params?.protocolVersion
-    return json({
-      jsonrpc: "2.0",
-      id: rpc.id ?? null,
-      result: {
-        protocolVersion: asked !== undefined && mcpVersions.includes(asked) ? asked : mcpVersions[0],
-        capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: "slop.tech", version: "0.0.0" },
-      },
-    }, 200, { "mcp-session-id": `${session}.${try promise(() => sessionTag(subject, session))}` })
-  }
-  const session = try mcpSession(edge, subject, rpc.id)
-  if (session.kind === "refused") return session.answer
-  if (notification) return HttpServerResponse.empty({ status: 202 })
-  return json(try answerRpc(edge, evidence, session.id, rpc))
-}
-
-effect function protectedResource(edge: Edge) {
-  const origin = originOf(edge.url)
-  return json({ resource: `${origin}/mcp`, authorization_servers: [`${origin}/auth`], bearer_methods_supported: ["header"] })
-}
-
-effect function forwardAuth(edge: Edge, targetUrl?: string) {
+effect function forwardAuth(edge: Edge) {
   const authSvc = try Effect.serviceOption(AuthService)
   if (Option.isNone(authSvc)) return json({ error: "authentication service is not configured" }, 503)
   const method = edge.request.method
   const hasBody = method !== "GET" && method !== "HEAD"
   const rawBody = hasBody ? new Uint8Array(edge.request.arrayBuffer catch () => new ArrayBuffer(0)) : undefined
-  const webReq = makeWebRequest(targetUrl ?? edge.url.toString(), method, webHeaders(edge.request.headers), rawBody)
+  const webReq = makeWebRequest(edge.url.toString(), method, webHeaders(edge.request.headers), rawBody)
   const webRes = try promise(() => authSvc.value.handle(webReq))
   return HttpServerResponse.fromWeb(webRes)
 }
@@ -273,7 +171,6 @@ const sse = (event: string, data: unknown) => sure(() => `event: ${event}\ndata:
 const refusedWatch = (sub: string) => Stream.fromEffect(sse("forbidden", { sub }))
 
 effect function watcher(edge: Edge, evidence: Evidence, { cell, area, key }: CellSubscription) {
-  if (!scoped(evidence)) return undefined
   const who = try Effect.option(acting(evidence, cell, "read", area))
   if (Option.isNone(who)) return undefined
   const host = edge.hosts.find((h) => h.cell === cell.kind && h.module === area)
@@ -288,7 +185,7 @@ effect function stillWatching(edge: Edge, subscription: CellSubscription) {
 
 effect function watch(edge: Edge) {
   const evidence = try signedIn(edge)
-  if (evidence === undefined) return unauthorized(edge.url)
+  if (evidence === undefined) return unauthorized()
   const asked = [...new Set(edge.url.searchParams.getAll("sub"))]
   const subscriptions = asked.flatMap((sub) => subscriptionOf(sub) ?? [])
   if (asked.length === 0 || asked.length > mostSubscriptions || subscriptions.length < asked.length) {
@@ -353,7 +250,7 @@ effect function hook(edge: Edge, matched: ReadonlyArray<string>) {
 
 effect function listReadModel(edge: Edge, matched: ReadonlyArray<string>) {
   const evidence = try signedIn(edge)
-  if (evidence === undefined) return unauthorized(edge.url)
+  if (evidence === undefined) return unauthorized()
   const kind = Effect.try(() => decodeURIComponent(matched[1] ?? "")) catch () => ""
   return try handleGetList(edge.url, evidence, kind)
 }
@@ -369,13 +266,13 @@ effect function gitSmartRoute(edge: Edge, matched: ReadonlyArray<string>) {
 
 effect function gitRepoTokenRoute(edge: Edge) {
   const evidence = try signedIn(edge)
-  if (evidence === undefined) return unauthorized(edge.url)
+  if (evidence === undefined) return unauthorized()
   return try handleGitRepoToken(edge.request, evidence, subjectOf(evidence))
 }
 
 effect function gitDirectPushedRoute(edge: Edge) {
   const evidence = try signedIn(edge)
-  if (evidence === undefined) return unauthorized(edge.url)
+  if (evidence === undefined) return unauthorized()
   return try handleGitDirectPushed(edge.request, evidence, subjectOf(evidence))
 }
 
@@ -388,11 +285,7 @@ export const routes: ReadonlyArray<Route> = [
   { method: "GET", under: "api", path: /^\/v1\/calls\/([^/]+)$/, answer: (edge, matched) => readCall(edge.request, matched[1] ?? "") },
   { method: "POST", under: "api", path: /^\/v1\/git\/repo-token$/, answer: (edge) => gitRepoTokenRoute(edge) },
   { method: "POST", under: "api", path: /^\/v1\/git\/pushed$/, answer: (edge) => gitDirectPushedRoute(edge) },
-  { method: "POST", under: "mcp", path: /^$/, answer: (edge) => mcp(edge) },
   { method: "GET", under: "api", path: /^\/v1\/watch$/, answer: (edge) => watch(edge) },
-  { method: "GET", under: ".well-known", path: /^\/oauth-protected-resource(?:\/mcp)?$/, answer: (edge) => protectedResource(edge) },
-  { method: "GET", under: ".well-known", path: /^\/oauth-authorization-server(?:\/auth)?$/, answer: (edge) => forwardAuth(edge, `${originOf(edge.url)}/auth/.well-known/oauth-authorization-server`) },
-  { method: "GET", under: ".well-known", path: /^\/openid-configuration$/, answer: (edge) => forwardAuth(edge, `${originOf(edge.url)}/auth/.well-known/openid-configuration`) },
   { method: "*", under: "auth", path: /^(?:\/.*)?$/, answer: (edge) => forwardAuth(edge) },
   { method: "GET", under: "git", path: /^\/([^/]+)\/([^/]+)\.git(\/.*)$/, answer: (edge, matched) => gitSmartRoute(edge, matched) },
   { method: "POST", under: "git", path: /^\/([^/]+)\/([^/]+)\.git(\/.*)$/, answer: (edge, matched) => gitSmartRoute(edge, matched) },

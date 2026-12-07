@@ -104,7 +104,7 @@ export const driver: Driver = {
 
     if (acting !== undefined) {
       if (event.type === "create") {
-        return runTool(state, "projects_create", acting, { org: state.org, project: key, origin: event.origin });
+        return runTool(state, "projects_create", acting, { org: state.org, project: key, origin: event.origin, name: event.name });
       }
       if (event.type === "rename") {
         return runTool(state, "projects_rename", acting, { org: state.org, project: key, newName: event.newName });
