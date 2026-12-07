@@ -1,199 +1,83 @@
-// spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Take it back"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Watch logs, requests, errors and cost"; spec/hosting/index.md, "Story: Wire and tool bindings for hosting"
-import { CellStore, accept, bindTools, defineArea, emit, host, shown, wholeState } from "@vc/kit"
+// spec/hosting/index.md, "Story: Open the preview"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/index.md, "Story: Keep the app up"; spec/hosting/index.md, "Story: Wire and tool bindings for hosting"; spec/hosting/names.md, "Story: Name my app"; spec/hosting/names.md, "Story: Wire and tool bindings for names"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/domains.md, "Story: Wire and tool bindings for domains"
+import { CellStore, accept, bindTools, defineArea, emit, host, wholeState } from "@vc/kit"
 import type { Acting, AreaModule, CellRef, Endpoints, GenMachine, InstanceKey, Instant, OrgId, ProjectId } from "@vc/kit"
-import {
-  acceptApprovalsApproveHosting,
-  acceptApprovalsRefuseHosting,
-  acceptBillingPauseHostingBuilds,
-  acceptBillingRestartHostingProd,
-  acceptBillingResumeHostingBuilds,
-  acceptBillingStopHostingProd,
-  acceptChatMergeHosting,
-  acceptChatReadyHosting,
-  acceptChecksPassHosting,
-  acceptChecksPassMainHosting,
-  acceptProjectsMirrorHosting,
-  emitHostingAcceptFeeBilling,
-  emitHostingChargeBilling,
-  emitHostingDropFeeBilling,
-  emitHostingPromoteProjects,
-  emitHostingRequestApprovals,
-  isLive,
-  isStale,
-  logRetentionDays,
-  observabilityFor,
-  parseEvent,
-  previewDays,
-  toolAcceptBuilderFee,
-  toolAcceptDomainFee,
-  toolAddDomain,
-  toolApproveDeploy,
-  toolAskForPostgres,
-  toolOpenPreview,
-  toolPromote,
-  toolReadHosting,
-  toolReadObservability,
-  toolRefuseDeploy,
-  toolRemoveDomain,
-  toolRemoveSecret,
-  toolRequestApproval,
-  toolRestoreToCopy,
-  toolRollBack,
-  toolSetPreviewSecret,
-  toolSetProductionSecret,
-  toolStartService,
-  toolSwapIn,
-} from "../gen/hosting.ts"
-import type { App, Event as HostingEvent, FixedFee, Observability, Place, Role } from "../gen/hosting.ts"
-import type { Role as IdentityRole } from "../gen/identity.ts"
-import { apply as applyGen, decodeEvent, decodeState, initial } from "../gen/hosting.effect.vibe"
+import * as Hosting from "../gen/hosting.effect.vibe"
+import type { App, Event as HostingEvent, Sender as HostingSender } from "../gen/hosting.effect.vibe"
+import * as Names from "../gen/hosting__names.effect.vibe"
+import type { Event as NamesEvent, Names as NamesState, Refusal, Sender as NamesSender } from "../gen/hosting__names.effect.vibe"
+import * as Domains from "../gen/hosting__domains.effect.vibe"
+import type { Domain, Event as DomainEvent, Sender as DomainSender, Standing } from "../gen/hosting__domains.effect.vibe"
 import {
   checkCustomHostname,
   createCustomHostname,
-  createHyperdriveConfig,
   deleteCustomHostname,
-  deleteDispatchWorker,
-  deleteWorkerSecret,
-  putWorkerSecret,
-  queryCloudflareObservability,
-  rollbackDispatchWorker,
+  deleteRoute,
+  putRoute,
   uploadDispatchWorker,
   type CloudflareConfig,
-  type CloudflareObservabilityResult,
   type CustomHostnameResult,
-  type WorkerUploadResult,
 } from "./cloudflare.ts"
-import {
-  createRailwayBackup,
-  provisionRailwayPostgres,
-  provisionRailwayService,
-  quoteMonthlyFee,
-  restoreRailwayPitr,
-  setRailwayServiceSleep,
-  type ProvisionedPostgres,
-  type ProvisionedService,
-  type RailwayConfig,
-} from "./railway.ts"
+import { imitatesABrand, suggestion, wellFormed } from "./names.ts"
+
+Names.opaque.wellFormed = wellFormed
+Names.opaque.imitatesABrand = imitatesABrand
 
 export error HostingProviderError { retryable: boolean; message: string }
 
-export interface HostingDeployInfo {
-  readonly previewWorkers: Readonly<Record<number, string>>
-  readonly productionWorker?: string
-  readonly customHostnameId?: string
-  readonly hyperdriveId?: string
-  readonly postgres?: ProvisionedPostgres
-  readonly service?: ProvisionedService
-  readonly latestBackupId?: string
+export const platformDomain = "slop.tech"
+export const domainTarget = `origin.${platformDomain}`
+
+export interface AppRoute {
+  readonly org: string
+  readonly project: string
+  readonly preview: string
+  readonly published: string
+  readonly audience: "Invited" | "Anyone"
+  readonly epoch: number
+  readonly previewDown: boolean
+  readonly publishedState: "none" | "answers" | "stopped" | "paused" | "down"
+}
+
+export interface NameRoute { readonly name: string; readonly project: string }
+export interface DomainRoute { readonly host: string; readonly project: string; readonly standing: "setting_up" | "active" | "needs_attention" | "disconnecting" }
+
+export const routeKeys = {
+  app: (project: string) => `app:${project}`,
+  name: (name: string) => `name:${name.toLowerCase()}`,
+  named: (project: string) => `named:${project}`,
+  domain: (host: string) => `domain:${host.toLowerCase()}`,
 }
 
 export service HostingProvider {
-  deployPreview(appKey: string, thread: number, version: number): WorkerUploadResult!HostingProviderError
-  deletePreview(appKey: string, thread: number): boolean!HostingProviderError
-  deployProduction(appKey: string, version: number): WorkerUploadResult!HostingProviderError
-  rollbackProduction(appKey: string, version: number): { readonly deploymentId: string; readonly versionId: string }!HostingProviderError
-  setSecret(appKey: string, env: "preview" | "production", name: string, value: string): void!HostingProviderError
-  removeSecret(appKey: string, env: "preview" | "production", name: string): boolean!HostingProviderError
-  addCustomDomain(appKey: string, hostname: string): CustomHostnameResult!HostingProviderError
-  checkCustomDomain(hostname: string): (CustomHostnameResult | undefined)!HostingProviderError
-  removeCustomDomain(appKey: string): boolean!HostingProviderError
-  provisionPostgres(appKey: string): { readonly postgres: ProvisionedPostgres; readonly hyperdriveId: string }!HostingProviderError
-  startLongRunningService(appKey: string): ProvisionedService!HostingProviderError
-  hasLongRunningService(appKey: string): boolean!HostingProviderError
-  toggleServiceSleep(appKey: string, sleep: boolean): void!HostingProviderError
-  takeDatabaseBackup(appKey: string, changes: number): (string | undefined)!HostingProviderError
-  restoreDatabaseCopy(appKey: string, point: number): (string | undefined)!HostingProviderError
-  queryObservability(appKey: string): CloudflareObservabilityResult!HostingProviderError
+  upload(script: string, project: string, version: number): void!HostingProviderError
+  putRoute(key: string, record: unknown): void!HostingProviderError
+  deleteRoute(key: string): void!HostingProviderError
+  addHostname(host: string, project: string): CustomHostnameResult!HostingProviderError
+  checkHostname(host: string): (CustomHostnameResult | undefined)!HostingProviderError
+  removeHostname(host: string): void!HostingProviderError
 }
 
-type HostingDetail = { readonly org?: string; readonly project?: string } | undefined
-
-const dayMs = 24 * 60 * 60 * 1000
-const hostingSelf: Role!! = Effect.succeed("Owner" as Role)
-
-const baseHostingLens = wholeState<App, App>(decodeState, initial)
-const hostingLens = {
-  load: (key: InstanceKey) => baseHostingLens.load(key),
-  write: (key: InstanceKey, accepted: App, _detail: HostingDetail) => baseHostingLens.write(key, accepted, undefined),
+function slug(raw: string): string {
+  return raw.replace(/[^a-z0-9-]/gi, "-").replace(/-+/g, "-").replace(/^-|-$/g, "").toLowerCase().slice(0, 40) || "app"
 }
 
-effect function readHostingState(key: InstanceKey): App!! {
-  const store = try Effect.serviceOption(CellStore)
-  if (Option.isNone(store)) return initial
-  const [row] = store.value.rows<{ readonly state: string }>(
-    "select state from machine where area = ? and key = ?",
-    "hosting",
-    key,
-  )
-  if (row === undefined) return initial
-  const decoded = Effect.try(() => JSON.parse(row.state) as unknown) catch () => undefined
-  if (decoded === undefined) return initial
-  return decodeState(decoded) catch () => initial
+export function previewScript(project: string): string {
+  return `app-${slug(project)}-preview`
 }
 
-function roleOf(acting: Acting): Role {
-  const role = acting.role
-  if (role === "Owner" || role === "Admin" || role === "Developer" || role === "Billing" || role === "Reviewer") {
-    return role
-  }
-  return "Reviewer"
+export function publishedScript(project: string): string {
+  return `app-${slug(project)}-published`
 }
 
-function identityRoleOf(acting: Acting): IdentityRole {
-  const role = acting.role
-  if (role === "Owner" || role === "Admin" || role === "Developer" || role === "Billing" || role === "Reviewer") {
-    return role
-  }
-  return "Outsider"
-}
-
-function orgOf(from: CellRef): OrgId {
-  return from.kind === "project" || from.kind === "thread" || from.kind === "container" || from.kind === "org"
-    ? from.org
-    : ("org_default" as OrgId)
-}
-
-function safeSlug(raw: string): string {
-  return raw.replace(/[^a-z0-9-]/gi, "-").replace(/-+/g, "-").replace(/^-|-$/g, "").toLowerCase().slice(0, 32) || "app"
-}
-
-export function previewScriptName(appKey: string, thread: number): string {
-  return `${safeSlug(appKey)}-prev-${thread}`
-}
-
-export function productionScriptName(appKey: string): string {
-  return `${safeSlug(appKey)}-prod`
-}
-
-export function buildPreviewBundle(version: number, appKey = "app", thread = 1): string {
+export function appBundle(project: string, version: number): string {
   return [
-    "export class AppState {",
-    "  constructor(state) { this.state = state; }",
-    "  async fetch() { return new Response(JSON.stringify({ ok: true, version: " + String(version) + " }), { headers: { \"content-type\": \"application/json\" } }); }",
-    "}",
     "export default {",
     "  async fetch(request, env) {",
-    "    const url = new URL(request.url);",
-    "    if (url.pathname === \"/__health\") return Response.json({ ok: true, app: " + JSON.stringify(appKey) + ", thread: " + String(thread) + ", version: " + String(version) + " });",
     "    if (env && env.ASSETS) return env.ASSETS.fetch(request);",
-    "    return Response.json({ ok: true, app: " + JSON.stringify(appKey) + ", thread: " + String(thread) + ", version: " + String(version) + " });",
+    "    return Response.json({ project: " + JSON.stringify(project) + ", version: " + String(version) + " });",
     "  },",
     "};",
   ].join("\n")
-}
-
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;")
-}
-
-export function buildPreviewHtml(version: number, appKey: string): string {
-  const safeAppKey = escapeHtml(appKey)
-  return `<!doctype html><html><head><title>${safeAppKey} v${version}</title></head><body><h1>${safeAppKey} v${version}</h1></body></html>`
 }
 
 function cloudflareConfigFrom(secrets: Readonly<Record<string, string>>, endpoints: Endpoints): CloudflareConfig {
@@ -202,747 +86,468 @@ function cloudflareConfigFrom(secrets: Readonly<Record<string, string>>, endpoin
     accountId: secrets.CLOUDFLARE_ACCOUNT_ID ?? "acc_vibecloud",
     zoneId: secrets.CLOUDFLARE_ZONE_ID ?? "zone_vibecloud",
     dispatchNamespace: secrets.CLOUDFLARE_DISPATCH_NAMESPACE ?? "vibecloud-apps",
+    routes: secrets.CLOUDFLARE_ROUTES_NAMESPACE ?? "",
     token: secrets.CLOUDFLARE_API_TOKEN ?? "",
     namespace: secrets.TWIN_NAMESPACE,
   }
 }
 
-function railwayConfigFrom(secrets: Readonly<Record<string, string>>, endpoints: Endpoints): RailwayConfig {
-  return {
-    apiUrl: endpoints.railway,
-    token: secrets.RAILWAY_API_TOKEN ?? "",
-    workspaceId: secrets.RAILWAY_WORKSPACE_ID,
-    namespace: secrets.TWIN_NAMESPACE,
-  }
-}
-
-interface TrackedProviderState {
-  readonly previewWorkers: Record<number, string>
-  productionWorker?: string
-  productionMigrationTag?: string
-  readonly previewMigrationTags: Record<number, string>
-  customHostnameId?: string
-  hyperdriveId?: string
-  postgres?: ProvisionedPostgres
-  service?: ProvisionedService
-  latestBackupId?: string
-}
-
-const scopedProviderState = new Map<string, TrackedProviderState>()
-
-function providerStateKey(cf: CloudflareConfig, appKey: string): string {
-  return `${cf.accountId}::${cf.dispatchNamespace}::${cf.namespace ?? ""}::${appKey}`
-}
-
-function getScopedProviderState(cf: CloudflareConfig, appKey: string): TrackedProviderState {
-  const k = providerStateKey(cf, appKey)
-  const existing = scopedProviderState.get(k)
-  if (existing !== undefined) return existing
-  const created: TrackedProviderState = { previewWorkers: {}, previewMigrationTags: {} }
-  scopedProviderState.set(k, created)
-  return created
-}
-
 export function makeHostingProvider(secrets: Readonly<Record<string, string>>, endpoints: Endpoints): HostingProvider.Shape {
   const cf = cloudflareConfigFrom(secrets, endpoints)
-  const rw = railwayConfigFrom(secrets, endpoints)
-  const runCf = <A>(work: () => Promise<A>) =>
+  const calling = <A>(work: () => Promise<A>) =>
     Effect.tryPromise({
       try: work,
       catch: (cause) => new HostingProviderError({ retryable: true, message: String(cause) }),
     })
-
   return {
-    deployPreview: (appKey, thread, version) =>
-      runCf(async () => {
-        const scriptName = previewScriptName(appKey, thread)
-        const tracked = getScopedProviderState(cf, appKey)
-        const oldTag = tracked.previewMigrationTags[thread] ?? (version > 1 ? `v${version - 1}` : undefined)
-        const newTag = `v${version}`
-        const result = await uploadDispatchWorker(cf, {
-          scriptName,
+    upload: (script, project, version) =>
+      calling(async () => {
+        await uploadDispatchWorker(cf, {
+          scriptName: script,
           mainModule: "index.mjs",
-          modules: [{ name: "index.mjs", content: buildPreviewBundle(version, appKey, thread) }],
-          assets: [{ path: "/index.html", content: buildPreviewHtml(version, appKey), contentType: "text/html; charset=utf-8" }],
-          bindings: [
-            { type: "durable_object_namespace", name: "APP_STATE", class_name: "AppState" },
-            { type: "plain_text", name: "ENVIRONMENT", text: "preview" },
-          ],
-          migrations: oldTag === undefined
-            ? { new_tag: newTag, new_sqlite_classes: ["AppState"] }
-            : { old_tag: oldTag, new_tag: newTag },
-          tags: [`app:${safeSlug(appKey)}`, `thread:${thread}`, `version:${version}`],
-          message: `preview deploy thread ${thread} version ${version}`,
+          modules: [{ name: "index.mjs", content: appBundle(project, version) }],
+          tags: [`project:${slug(project)}`, `version:${version}`],
+          message: `version ${version}`,
         })
-        tracked.previewWorkers[thread] = scriptName
-        tracked.previewMigrationTags[thread] = result.migrationTag ?? newTag
-        return result
       }),
-    deletePreview: (appKey, thread) =>
-      runCf(() => deleteDispatchWorker(cf, previewScriptName(appKey, thread))),
-    deployProduction: (appKey, version) =>
-      runCf(async () => {
-        const scriptName = productionScriptName(appKey)
-        const tracked = getScopedProviderState(cf, appKey)
-        const oldTag = tracked.productionMigrationTag ?? (version > 1 ? `v${version - 1}` : undefined)
-        const newTag = `v${version}`
-        const bindings: Array<Record<string, unknown>> = [
-          { type: "durable_object_namespace", name: "APP_STATE", class_name: "AppState" },
-          { type: "plain_text", name: "ENVIRONMENT", text: "production" },
-        ]
-        if (tracked.hyperdriveId !== undefined) {
-          bindings.push({ type: "hyperdrive", name: "HYPERDRIVE", id: tracked.hyperdriveId })
-        }
-        const result = await uploadDispatchWorker(cf, {
-          scriptName,
-          mainModule: "index.mjs",
-          modules: [{ name: "index.mjs", content: buildPreviewBundle(version, appKey, 0) }],
-          assets: [{ path: "/index.html", content: buildPreviewHtml(version, appKey), contentType: "text/html; charset=utf-8" }],
-          bindings,
-          migrations: oldTag === undefined
-            ? { new_tag: newTag, new_sqlite_classes: ["AppState"] }
-            : { old_tag: oldTag, new_tag: newTag },
-          tags: [`app:${safeSlug(appKey)}`, "env:production", `version:${version}`],
-          message: `production deploy version ${version}`,
-        })
-        tracked.productionWorker = scriptName
-        tracked.productionMigrationTag = result.migrationTag ?? newTag
-        return result
+    putRoute: (key, record) => calling(() => putRoute(cf, key, record)),
+    deleteRoute: (key) => calling(() => deleteRoute(cf, key)),
+    addHostname: (hostname, project) => calling(() => createCustomHostname(cf, hostname, project)),
+    checkHostname: (hostname) => calling(() => checkCustomHostname(cf, hostname)),
+    removeHostname: (hostname) =>
+      calling(async () => {
+        const found = await checkCustomHostname(cf, hostname)
+        if (found !== undefined) await deleteCustomHostname(cf, found.id)
       }),
-    rollbackProduction: (appKey, version) =>
-      runCf(() => rollbackDispatchWorker(cf, productionScriptName(appKey), version)),
-    setSecret: (appKey, env, name, value) =>
-      runCf(async () => {
-        const scriptName = env === "production" ? productionScriptName(appKey) : previewScriptName(appKey, 1)
-        await putWorkerSecret(cf, scriptName, name, value)
-      }),
-    removeSecret: (appKey, env, name) =>
-      runCf(() => deleteWorkerSecret(cf, env === "production" ? productionScriptName(appKey) : previewScriptName(appKey, 1), name)),
-    addCustomDomain: (appKey, hostname) =>
-      runCf(async () => {
-        const created = await createCustomHostname(cf, hostname, appKey)
-        getScopedProviderState(cf, appKey).customHostnameId = created.id
-        return created
-      }),
-    checkCustomDomain: (hostname) =>
-      runCf(() => checkCustomHostname(cf, hostname)),
-    removeCustomDomain: (appKey) =>
-      runCf(async () => {
-        const tracked = getScopedProviderState(cf, appKey)
-        if (tracked.customHostnameId === undefined) return false
-        const deleted = await deleteCustomHostname(cf, tracked.customHostnameId)
-        tracked.customHostnameId = undefined
-        return deleted
-      }),
-    provisionPostgres: (appKey) =>
-      runCf(async () => {
-        const postgres = await provisionRailwayPostgres(rw, `${safeSlug(appKey)}-pg`)
-        const hyperdrive = await createHyperdriveConfig(cf, `${safeSlug(appKey)}-hd`, {
-          host: postgres.host,
-          port: postgres.port,
-          database: postgres.database,
-          user: postgres.user,
-          password: postgres.password,
-        })
-        const tracked = getScopedProviderState(cf, appKey)
-        tracked.postgres = postgres
-        tracked.hyperdriveId = hyperdrive.id
-        return { postgres, hyperdriveId: hyperdrive.id }
-      }),
-    startLongRunningService: (appKey) =>
-      runCf(async () => {
-        const service = await provisionRailwayService(rw, `${safeSlug(appKey)}-svc`, "backend")
-        getScopedProviderState(cf, appKey).service = service
-        return service
-      }),
-    hasLongRunningService: (appKey) =>
-      Effect.succeed(scopedProviderState.get(providerStateKey(cf, appKey))?.service !== undefined),
-    toggleServiceSleep: (appKey, sleep) =>
-      runCf(async () => {
-        const svc = getScopedProviderState(cf, appKey).service
-        if (svc === undefined) return
-        await setRailwayServiceSleep(rw, svc.serviceId, svc.environmentId, sleep)
-      }),
-    takeDatabaseBackup: (appKey, changes) =>
-      runCf(async () => {
-        const pg = getScopedProviderState(cf, appKey).postgres
-        if (pg === undefined) return undefined
-        const backup = await createRailwayBackup(rw, pg.volumeId, `pre-change-${changes}`)
-        getScopedProviderState(cf, appKey).latestBackupId = backup.backupId
-        return backup.backupId
-      }),
-    restoreDatabaseCopy: (appKey, point) =>
-      runCf(async () => {
-        const pg = getScopedProviderState(cf, appKey).postgres
-        if (pg === undefined) return undefined
-        const restored = await restoreRailwayPitr(rw, pg.volumeId, new Date().toISOString())
-        return `${restored.restoredId}@${point}`
-      }),
-    queryObservability: (appKey) =>
-      runCf(() => queryCloudflareObservability(cf, productionScriptName(appKey))),
   }
 }
 
-const hostingMachine: GenMachine<App, HostingEvent, Role, App> = {
+function retrying<A, R>(work: A!HostingProviderError!R): A!{ readonly retryable: boolean }!R {
+  return work |> Effect.mapError(%, (e) => ({ retryable: e.retryable }))
+}
+
+function projectOf(cell: CellRef): ProjectId | undefined {
+  return cell.kind === "project" ? cell.project : undefined
+}
+
+function builderOf(acting: Acting): "Owner" | "Admin" | "Developer" | undefined {
+  const role = acting.role
+  return role === "Owner" || role === "Admin" || role === "Developer" ? role : undefined
+}
+
+function hostingSenderOf(acting: Acting): HostingSender {
+  return builderOf(acting) ?? (acting.role === "Staff" ? "Staff" : "Outsider")
+}
+
+function domainSenderOf(acting: Acting): DomainSender {
+  return builderOf(acting) ?? (acting.role === "Staff" ? "Staff" : "Outsider")
+}
+
+export function appRoute(org: string, project: string, app: App): AppRoute {
+  const publishedState = app.published === 0 ? "none"
+    : app.publishedDown ? "down"
+    : !app.online ? "stopped"
+    : app.paused ? "paused"
+    : "answers"
+  return {
+    org,
+    project,
+    preview: app.preview > 0 ? previewScript(project) : "",
+    published: app.published > 0 ? publishedScript(project) : "",
+    audience: app.audience,
+    epoch: app.epoch,
+    previewDown: app.previewDown,
+    publishedState,
+  }
+}
+
+const hostingMachine: GenMachine<App, HostingEvent, HostingSender, App> = {
   module: "hosting",
-  initial,
+  initial: Hosting.initial,
   apply: (current, event, by) =>
-    applyGen(current, event, by as never)
+    Hosting.apply(current, event, by as never)
       |> Effect.map(%, (next) => next as App)
       |> Effect.mapError(%, () => ({ kind: "Rejected" as const })),
-  decodeEvent,
-  decodeState,
+  decodeEvent: Hosting.decodeEvent,
+  decodeState: Hosting.decodeState,
 }
 
-function redactHostingEvent(event: HostingEvent): HostingEvent {
-  if (event.type === "setPreviewSecret" || event.type === "setProductionSecret") {
-    return parseEvent({ type: event.type, name: event.name, value: "[redacted]" }) ?? event
-  }
-  return event
-}
-
-function hostingClock(state: App, last: Instant, now: Instant): { readonly events: ReadonlyArray<HostingEvent>; readonly next?: Instant } {
-  const events: Array<HostingEvent> = []
-  const elapsedDays = Math.floor((now - last) / dayMs)
-  let projected = state
-  if (elapsedDays > 0) {
-    events.push({ type: "elapse", days: elapsedDays })
-    projected = { ...state, day: state.day + elapsedDays, requests: [] }
-  }
-  for (const thread of projected.threads) {
-    if (isLive(projected, thread) && isStale(projected, thread)) {
-      events.push({ type: "expirePreview", thread })
-    }
-  }
-  if (projected.logs.some((d) => projected.day - d >= logRetentionDays)) {
-    events.push({ type: "purgeExpiredLogs" })
-  }
-  const hasLivePreviews = projected.threads.some((t) => isLive(projected, t) && !isStale(projected, t))
-  const hasPendingLogs = projected.logs.some((d) => projected.day - d < logRetentionDays)
-  const next = hasLivePreviews || hasPendingLogs ? ((now + dayMs) as Instant) : undefined
-  return next === undefined ? { events } : { events, next }
+effect function writeAppRoute(cell: CellRef, app: App) {
+  if (cell.kind !== "project") return
+  const provider = try HostingProvider
+  try provider.putRoute(routeKeys.app(cell.project), appRoute(cell.org, cell.project, app))
 }
 
 const hostingJobs = [
   {
-    name: "hosting_deploy_preview",
-    when: (_accepted: App, event: HostingEvent) => event.type === "passChecks",
-    perform: (key: InstanceKey, accepted: App) =>
-      effect {
+    name: "hosting_preview",
+    when: (_accepted: App, event: HostingEvent) => event.type === "passMainChecks",
+    perform: (_key: InstanceKey, accepted: App, _idem: unknown, cell: CellRef) =>
+      retrying(effect {
+        const project = projectOf(cell)
+        if (project === undefined) return []
         const provider = try HostingProvider
-        const thread = accepted.threads[accepted.threads.length - 1] ?? 1
-        const version = accepted.checked[thread] ?? accepted.pushed
-        if (version > 0) {
-          provider.deployPreview(key || "app", thread, version) catch () => undefined
-        }
+        try provider.upload(previewScript(project), project, accepted.preview)
+        try writeAppRoute(cell, accepted)
         return [] as ReadonlyArray<HostingEvent>
-      },
+      }),
   },
   {
-    name: "hosting_expire_preview",
-    when: (_accepted: App, event: HostingEvent) => event.type === "expirePreview",
-    perform: (key: InstanceKey, accepted: App) =>
-      effect {
+    name: "hosting_publish",
+    when: (_accepted: App, event: HostingEvent) => event.type === "publish" || event.type === "goBack",
+    perform: (_key: InstanceKey, accepted: App, _idem: unknown, cell: CellRef) =>
+      retrying(effect {
+        const project = projectOf(cell)
+        if (project === undefined) return []
         const provider = try HostingProvider
-        for (const thread of accepted.threads) {
-          if (accepted.previews[thread]?.state === "Lapsed") {
-            provider.deletePreview(key || "app", thread) catch () => false
-          }
-        }
+        try provider.upload(publishedScript(project), project, accepted.published)
+        try writeAppRoute(cell, accepted)
         return [] as ReadonlyArray<HostingEvent>
-      },
+      }),
   },
   {
-    name: "hosting_deploy_production",
-    when: (_accepted: App, event: HostingEvent) => event.type === "promote",
-    perform: (key: InstanceKey, accepted: App) =>
-      effect {
-        const provider = try HostingProvider
-        if (accepted.production > 0) {
-          provider.deployProduction(key || "app", accepted.production) catch () => undefined
-        }
-        return [] as ReadonlyArray<HostingEvent>
-      },
-  },
-  {
-    name: "hosting_rollback_production",
-    when: (_accepted: App, event: HostingEvent) => event.type === "rollBack",
-    perform: (key: InstanceKey, accepted: App) =>
-      effect {
-        const provider = try HostingProvider
-        if (accepted.production > 0) {
-          provider.rollbackProduction(key || "app", accepted.production) catch () => undefined
-        }
-        return [] as ReadonlyArray<HostingEvent>
-      },
-  },
-  {
-    name: "hosting_provision_postgres",
-    when: (_accepted: App, event: HostingEvent) => event.type === "askForPostgres",
-    perform: (key: InstanceKey) =>
-      effect {
-        const provider = try HostingProvider
-        provider.provisionPostgres(key || "app") catch () => undefined
-        return [] as ReadonlyArray<HostingEvent>
-      },
-  },
-  {
-    name: "hosting_manage_service",
+    name: "hosting_route",
     when: (_accepted: App, event: HostingEvent) =>
-      event.type === "startService" || event.type === "sleepService" || event.type === "wakeService",
-    perform: (key: InstanceKey, accepted: App) =>
-      effect {
-        const provider = try HostingProvider
-        if (accepted.service === "Running") {
-          const hasSvc = provider.hasLongRunningService(key || "app") catch () => false
-          if (!hasSvc) {
-            provider.startLongRunningService(key || "app") catch () => undefined
-          } else {
-            provider.toggleServiceSleep(key || "app", false) catch () => undefined
-          }
-        } else if (accepted.service === "Asleep") {
-          provider.toggleServiceSleep(key || "app", true) catch () => undefined
-        }
+      event.type !== "passMainChecks" && event.type !== "publish" && event.type !== "goBack",
+    perform: (_key: InstanceKey, accepted: App, _idem: unknown, cell: CellRef) =>
+      retrying(effect {
+        try writeAppRoute(cell, accepted)
         return [] as ReadonlyArray<HostingEvent>
-      },
-  },
-  {
-    name: "hosting_manage_domain",
-    when: (_accepted: App, event: HostingEvent) => event.type === "addDomain" || event.type === "removeDomain",
-    perform: (key: InstanceKey, accepted: App) =>
-      effect {
-        const provider = try HostingProvider
-        if (accepted.domain === "AwaitingRecord" && accepted.hostname !== "") {
-          const created = provider.addCustomDomain(key || "app", accepted.hostname) catch () => undefined
-          if (created?.active === true) return [{ type: "seeRecord" as const }]
-        } else if (accepted.domain === "NoDomain") {
-          provider.removeCustomDomain(key || "app") catch () => false
-        }
-        return [] as ReadonlyArray<HostingEvent>
-      },
-  },
-  {
-    name: "hosting_db_backup_restore",
-    when: (_accepted: App, event: HostingEvent) => event.type === "writeDatabase" || event.type === "restoreToCopy",
-    perform: (key: InstanceKey, accepted: App) =>
-      effect {
-        const provider = try HostingProvider
-        if (accepted.copy >= 0) {
-          provider.restoreDatabaseCopy(key || "app", accepted.copy) catch () => undefined
-        } else if (accepted.database > 0) {
-          provider.takeDatabaseBackup(key || "app", accepted.database) catch () => undefined
-        }
-        return [] as ReadonlyArray<HostingEvent>
-      },
+      }),
   },
 ]
 
-const hostingHost = host<App, HostingEvent, Role, App, HostingDetail, HostingProvider>(hostingMachine, {
+const hostingHost = host<App, HostingEvent, HostingSender, App, void, HostingProvider>(hostingMachine, {
   cell: "project",
-  lens: hostingLens,
-  self: hostingSelf,
-  reads: () => "Build",
-  clock: hostingClock,
+  lens: wholeState<App, App>(Hosting.decodeState, Hosting.initial),
+  self: Effect.succeed("Owner" as HostingSender),
+  reads: () => "Nothing",
   jobs: hostingJobs,
-  redact: redactHostingEvent,
 })
 
-schema ProjectRefInput { org: string; project: string; key?: string }
-schema OpenPreviewInput { org: string; project: string; key?: string; thread: number }
-schema BranchInput { org: string; project: string; key?: string; branch: number }
-schema RollBackInput { org: string; project: string; key?: string; version: number }
-schema RestoreToCopyInput { org: string; project: string; key?: string; point: number }
-schema BuilderFeeInput { org: string; project: string; key?: string; fee: "PostgresFee" | "ServiceFee" }
-schema DomainInput { org: string; project: string; key?: string; hostname: string }
+const namesMachine: GenMachine<NamesState, NamesEvent, NamesSender, NamesState> = {
+  module: "hosting__names",
+  initial: Names.initial,
+  apply: (current, event, by) =>
+    Names.apply(current, event, by as never)
+      |> Effect.map(%, (next) => next as NamesState)
+      |> Effect.mapError(%, () => ({ kind: "Rejected" as const })),
+  decodeEvent: Names.decodeEvent,
+  decodeState: Names.decodeState,
+}
 
-const PasskeyApproveInput = Schema.Struct({
-  org: shown(Schema.String),
-  project: shown(Schema.String),
-  key: Schema.optional(Schema.String),
-  branch: shown(Schema.Number),
+const namesJobs = [
+  {
+    name: "hosting_names_route",
+    when: (_accepted: NamesState, event: NamesEvent) => event.type === "claim" || event.type === "rename",
+    perform: (_key: InstanceKey, accepted: NamesState) =>
+      retrying(effect {
+        const provider = try HostingProvider
+        for (const claim of accepted.claims) {
+          try provider.putRoute(routeKeys.name(claim.name), { name: claim.name, project: claim.project } satisfies NameRoute)
+          try provider.putRoute(routeKeys.named(claim.project), { name: claim.name, project: claim.project } satisfies NameRoute)
+        }
+        return [] as ReadonlyArray<NamesEvent>
+      }),
+  },
+]
+
+const namesHost = host<NamesState, NamesEvent, NamesSender, NamesState, void, HostingProvider>(namesMachine, {
+  cell: "platform",
+  lens: wholeState<NamesState, NamesState>(Names.decodeState, Names.initial),
+  self: Effect.succeed("Staff" as NamesSender),
+  reads: () => "Nothing",
+  jobs: namesJobs,
 })
 
-const PasskeySwapInInput = Schema.Struct({
-  org: shown(Schema.String),
-  project: shown(Schema.String),
-  key: Schema.optional(Schema.String),
+const domainsMachine: GenMachine<Domain, DomainEvent, DomainSender, Domain> = {
+  module: "hosting__domains",
+  initial: Domains.initial,
+  apply: (current, event, by) =>
+    Domains.apply(current, event, by as never)
+      |> Effect.map(%, (next) => next as Domain)
+      |> Effect.mapError(%, () => ({ kind: "Rejected" as const })),
+  decodeEvent: Domains.decodeEvent,
+  decodeState: Domains.decodeState,
+}
+
+const standingOfRoute: Readonly<Record<Exclude<Standing, "NoDomain">, DomainRoute["standing"]>> = {
+  SettingUp: "setting_up",
+  Active: "active",
+  NeedsAttention: "needs_attention",
+  Disconnecting: "disconnecting",
+}
+
+effect function writeDomainRoute(cell: CellRef, domain: Domain) {
+  const project = projectOf(cell)
+  if (project === undefined || domain.standing === "NoDomain") return
+  const provider = try HostingProvider
+  try provider.putRoute(routeKeys.domain(domain.host), { host: domain.host, project, standing: standingOfRoute[domain.standing] } satisfies DomainRoute)
+}
+
+effect function looked(domain: Domain) {
+  const provider = try HostingProvider
+  const found = try provider.checkHostname(domain.host)
+  if (found?.active === true) return [{ type: "seeRecord" as const }]
+  if (found === undefined) return [{ type: "findProblem" as const, problem: "RecordMissing" as const }]
+  return [] as ReadonlyArray<DomainEvent>
+}
+
+const minuteMs = 60_000
+
+function domainsClock(domain: Domain, _last: Instant, now: Instant): { readonly events: ReadonlyArray<DomainEvent>; readonly next?: Instant } {
+  const waiting = domain.standing === "SettingUp" || domain.standing === "NeedsAttention"
+  return waiting ? { events: [{ type: "checkAgain" }], next: (now + minuteMs) as Instant } : { events: [] }
+}
+
+const domainsJobs = [
+  {
+    name: "hosting_domain_connect",
+    when: (_accepted: Domain, event: DomainEvent) => event.type === "connect",
+    perform: (_key: InstanceKey, accepted: Domain, _idem: unknown, cell: CellRef) =>
+      retrying(effect {
+        const project = projectOf(cell)
+        if (project === undefined) return []
+        const provider = try HostingProvider
+        try writeDomainRoute(cell, accepted)
+        const made = try provider.addHostname(accepted.host, project)
+        return made.active ? [{ type: "seeRecord" as const }] : [] as ReadonlyArray<DomainEvent>
+      }),
+  },
+  {
+    name: "hosting_domain_check",
+    when: (_accepted: Domain, event: DomainEvent) => event.type === "checkAgain",
+    perform: (_key: InstanceKey, accepted: Domain) => retrying(looked(accepted)),
+  },
+  {
+    name: "hosting_domain_route",
+    when: (_accepted: Domain, event: DomainEvent) => event.type === "seeRecord" || event.type === "findProblem",
+    perform: (_key: InstanceKey, accepted: Domain, _idem: unknown, cell: CellRef) =>
+      retrying(effect {
+        try writeDomainRoute(cell, accepted)
+        return [] as ReadonlyArray<DomainEvent>
+      }),
+  },
+  {
+    name: "hosting_domain_disconnect",
+    when: (_accepted: Domain, event: DomainEvent) => event.type === "disconnect",
+    perform: (_key: InstanceKey, accepted: Domain, _idem: unknown, cell: CellRef) =>
+      retrying(effect {
+        const provider = try HostingProvider
+        try writeDomainRoute(cell, accepted)
+        try provider.removeHostname(accepted.host)
+        try provider.deleteRoute(routeKeys.domain(accepted.host))
+        return [{ type: "letGo" as const }]
+      }),
+  },
+]
+
+const domainsHost = host<Domain, DomainEvent, DomainSender, Domain, void, HostingProvider>(domainsMachine, {
+  cell: "project",
+  lens: wholeState<Domain, Domain>(Domains.decodeState, Domains.initial),
+  self: Effect.succeed("Platform" as DomainSender),
+  reads: () => "Nothing",
+  clock: domainsClock,
+  jobs: domainsJobs,
 })
 
-const PasskeySecretSetInput = Schema.Struct({
-  org: shown(Schema.String),
-  project: shown(Schema.String),
-  key: Schema.optional(Schema.String),
-  name: shown(Schema.String),
-  value: Schema.String,
-})
+schema ProjectInput { org: string; project: string }
+schema NameInput { org: string; project: string; name?: string }
+schema ClaimInput { org: string; project: string; name: string }
+schema ReservedInput { name: string }
+schema DomainInput { org: string; project: string; host: string }
 
-const PasskeySecretRemoveInput = Schema.Struct({
-  org: shown(Schema.String),
-  project: shown(Schema.String),
-  key: Schema.optional(Schema.String),
-  name: shown(Schema.String),
-  place: shown(Schema.Literals(["InPreview", "InProduction", "InBoth"])),
-})
+function projectAt(input: { readonly org: string; readonly project: string }) {
+  return { cell: { kind: "project" as const, org: input.org as OrgId, project: input.project as ProjectId }, key: "" as InstanceKey }
+}
 
-function projectAt(input: { readonly org: string; readonly project: string; readonly key?: string }) {
+const platformAt = () => ({ cell: { kind: "platform" as const } as CellRef, key: "" as InstanceKey })
+
+effect function stateOf<S>(area: string, decode: (raw: unknown) => S!unknown, initial: S): S!! {
+  const store = try Effect.serviceOption(CellStore)
+  if (Option.isNone(store)) return initial
+  const [row] = store.value.rows<{ readonly state: string }>("select state from machine where area = ? and key = ?", area, "")
+  if (row === undefined) return initial
+  const decoded = Effect.try(() => JSON.parse(row.state) as unknown) catch () => undefined
+  if (decoded === undefined) return initial
+  return decode(decoded) catch () => initial
+}
+
+export function addressOf(name: string): { readonly published: string; readonly preview: string } {
+  return { published: `${name}.${platformDomain}`, preview: `${name}--preview.${platformDomain}` }
+}
+
+function answer(names: NamesState, name: string, project: string): { readonly refusal: Refusal; readonly suggestion: string } {
+  const refusal = Names.refusal(names, name, project)
   return {
-    cell: { kind: "project" as const, org: input.org as OrgId, project: input.project as ProjectId },
-    key: (input.key ?? "") as InstanceKey,
+    refusal,
+    suggestion: refusal === "Free" ? name : suggestion(name, (candidate) => Names.refusal(names, candidate, project) === "Free"),
   }
+}
+
+effect function asPerson(acting: Acting): NamesSender!{ readonly kind: "NotPermitted"; readonly needs: string } {
+  if (acting.principal.kind !== "person" || builderOf(acting) === undefined) throw { kind: "NotPermitted" as const, needs: "Build" }
+  return "Person"
+}
+
+export function recordFor(host: string): { readonly type: "CNAME"; readonly name: string; readonly value: string } {
+  const labels = host.split(".")
+  return { type: "CNAME", name: labels.length > 2 ? labels.slice(0, -2).join(".") : "@", value: domainTarget }
 }
 
 const hostingTools = bindTools(
   {
-    readHosting: toolReadHosting,
-    readObservability: toolReadObservability,
-    openPreview: toolOpenPreview,
-    requestApproval: toolRequestApproval,
-    approve: toolApproveDeploy,
-    refuseApproval: toolRefuseDeploy,
-    promote: toolPromote,
-    rollBack: toolRollBack,
-    restoreToCopy: toolRestoreToCopy,
-    swapIn: toolSwapIn,
-    acceptDomainFee: toolAcceptDomainFee,
-    acceptBuilderFee: toolAcceptBuilderFee,
-    askForPostgres: toolAskForPostgres,
-    startService: toolStartService,
-    setPreviewSecret: toolSetPreviewSecret,
-    setProductionSecret: toolSetProductionSecret,
-    removeSecret: toolRemoveSecret,
-    addDomain: toolAddDomain,
-    removeDomain: toolRemoveDomain,
+    readHosting: Hosting.toolReadHosting.instance,
+    publish: Hosting.toolPublish.instance,
+    goBack: Hosting.toolGoBack.instance,
+    stopPublishing: Hosting.toolStopPublishing.instance,
+    republish: Hosting.toolRepublish.instance,
+    checkName: Names.toolCheckName.instance,
+    claimName: Names.toolClaimName.instance,
+    renameApp: Names.toolRenameApp.instance,
+    reserveName: Names.toolReserveName.instance,
+    unreserveName: Names.toolUnreserveName.instance,
+    readDomain: Domains.toolReadDomain.instance,
+    connectDomain: Domains.toolConnectDomain.instance,
+    disconnectDomain: Domains.toolDisconnectDomain.instance,
   },
   {
-    readHosting: ProjectRefInput,
-    readObservability: ProjectRefInput,
-    openPreview: OpenPreviewInput,
-    requestApproval: BranchInput,
-    approve: PasskeyApproveInput,
-    refuseApproval: BranchInput,
-    promote: BranchInput,
-    rollBack: RollBackInput,
-    restoreToCopy: RestoreToCopyInput,
-    swapIn: PasskeySwapInInput,
-    acceptDomainFee: ProjectRefInput,
-    acceptBuilderFee: BuilderFeeInput,
-    askForPostgres: ProjectRefInput,
-    startService: ProjectRefInput,
-    setPreviewSecret: PasskeySecretSetInput,
-    setProductionSecret: PasskeySecretSetInput,
-    removeSecret: PasskeySecretRemoveInput,
-    addDomain: DomainInput,
-    removeDomain: ProjectRefInput,
+    readHosting: ProjectInput,
+    publish: ProjectInput,
+    goBack: ProjectInput,
+    stopPublishing: ProjectInput,
+    republish: ProjectInput,
+    checkName: NameInput,
+    claimName: ClaimInput,
+    renameApp: ClaimInput,
+    reserveName: ReservedInput,
+    unreserveName: ReservedInput,
+    readDomain: ProjectInput,
+    connectDomain: DomainInput,
+    disconnectDomain: ProjectInput,
   },
   {
     readHosting: {
       at: projectAt,
-      run: (_acting, input) =>
+      run: () =>
         effect {
-          const app = try readHostingState((input.key ?? "") as InstanceKey)
+          const app = try stateOf("hosting", Hosting.decodeState, Hosting.initial)
           return {
             app,
-            previewDays,
-            logRetentionDays,
-            quotes: {
-              postgres: quoteMonthlyFee("PostgresFee", 500),
-              service: quoteMonthlyFee("ServiceFee", 500),
-              domain: quoteMonthlyFee("DomainFee", 200),
-            },
+            behind: Hosting.behind(app),
+            mayGoBack: Hosting.mayGoBack(app),
+            previewAnswers: Hosting.previewAnswers(app),
+            publishedAnswers: Hosting.publishedAnswers(app),
           }
         },
     },
-    readObservability: {
-      at: projectAt,
-      run: (acting, input) =>
+    publish: { at: projectAt, run: (acting, _input, send) => send("" as InstanceKey, { type: "publish" }, hostingSenderOf(acting)) },
+    goBack: { at: projectAt, run: (acting, _input, send) => send("" as InstanceKey, { type: "goBack" }, hostingSenderOf(acting)) },
+    stopPublishing: { at: projectAt, run: (acting, _input, send) => send("" as InstanceKey, { type: "stopPublishing" }, hostingSenderOf(acting)) },
+    republish: { at: projectAt, run: (acting, _input, send) => send("" as InstanceKey, { type: "republish" }, hostingSenderOf(acting)) },
+    checkName: {
+      at: platformAt,
+      whose: (input) => projectAt(input).cell,
+      run: (_acting, input) =>
         effect {
-          const app = try readHostingState((input.key ?? "") as InstanceKey)
-          const obs: Observability = observabilityFor(app, identityRoleOf(acting))
+          const names = try stateOf("hosting__names", Names.decodeState, Names.initial)
+          const name = Names.nameOf(names, input.project)
           return {
-            ...obs,
-            retentionDays: logRetentionDays,
-            logsExpired: app.logsExpired,
+            name,
+            ...(name === "" ? {} : { addresses: addressOf(name) }),
+            ...(input.name === undefined ? {} : answer(names, input.name, input.project)),
           }
         },
     },
-    openPreview: {
-      at: projectAt,
-      run: (acting, input, send) =>
-        send((input.key ?? "") as InstanceKey, { type: "openPreview", thread: input.thread, viewer: identityRoleOf(acting) }, roleOf(acting)),
-    },
-    requestApproval: {
-      at: projectAt,
-      run: (acting, input, send) =>
-        send(
-          (input.key ?? "") as InstanceKey,
-          { type: "requestApproval", branch: input.branch },
-          roleOf(acting),
-          { org: input.org, project: input.project },
-        ),
-    },
-    approve: {
-      at: projectAt,
-      run: (acting, input, send) =>
-        send((input.key ?? "") as InstanceKey, { type: "approve", branch: input.branch }, roleOf(acting)),
-    },
-    refuseApproval: {
-      at: projectAt,
-      run: (acting, input, send) =>
-        send((input.key ?? "") as InstanceKey, { type: "refuseApproval", branch: input.branch }, roleOf(acting)),
-    },
-    promote: {
-      at: projectAt,
-      run: (acting, input, send) =>
-        send((input.key ?? "") as InstanceKey, { type: "promote", branch: input.branch }, roleOf(acting)),
-    },
-    rollBack: {
-      at: projectAt,
-      run: (acting, input, send) =>
-        send((input.key ?? "") as InstanceKey, { type: "rollBack", version: input.version }, roleOf(acting)),
-    },
-    restoreToCopy: {
-      at: projectAt,
-      run: (acting, input, send) =>
-        send((input.key ?? "") as InstanceKey, { type: "restoreToCopy", point: input.point }, roleOf(acting)),
-    },
-    swapIn: {
-      at: projectAt,
-      run: (acting, input, send) =>
-        send((input.key ?? "") as InstanceKey, { type: "swapIn" }, roleOf(acting)),
-    },
-    acceptDomainFee: {
-      at: projectAt,
-      run: (acting, input, send) =>
-        send((input.key ?? "") as InstanceKey, { type: "acceptDomainFee" }, roleOf(acting)),
-    },
-    acceptBuilderFee: {
-      at: projectAt,
-      run: (acting, input, send) =>
-        send((input.key ?? "") as InstanceKey, { type: "acceptBuilderFee", fee: input.fee as FixedFee }, roleOf(acting)),
-    },
-    askForPostgres: {
-      at: projectAt,
-      run: (acting, input, send) =>
-        send((input.key ?? "") as InstanceKey, { type: "askForPostgres" }, roleOf(acting)),
-    },
-    startService: {
-      at: projectAt,
-      run: (acting, input, send) =>
-        send((input.key ?? "") as InstanceKey, { type: "startService" }, roleOf(acting)),
-    },
-    setPreviewSecret: {
-      at: projectAt,
+    claimName: {
+      at: platformAt,
+      whose: (input) => projectAt(input).cell,
       run: (acting, input, send) =>
         effect {
-          const event = parseEvent({ type: "setPreviewSecret", name: input.name, value: input.value })
-          if (event === undefined) throw { kind: "NotAnInput" as const, issues: "invalid preview secret input" }
-          try send((input.key ?? "") as InstanceKey, event, roleOf(acting))
-          return { name: input.name, environment: "preview" as const, stored: true }
+          const by = try asPerson(acting)
+          const names = try stateOf("hosting__names", Names.decodeState, Names.initial)
+          const said = answer(names, input.name, input.project)
+          if (said.refusal !== "Free") return { named: false, ...said }
+          try send("" as InstanceKey, { type: "claim", name: input.name, project: input.project }, by)
+          return { named: true, ...said, addresses: addressOf(input.name) }
         },
     },
-    setProductionSecret: {
-      at: projectAt,
+    renameApp: {
+      at: platformAt,
+      whose: (input) => projectAt(input).cell,
       run: (acting, input, send) =>
         effect {
-          const event = parseEvent({ type: "setProductionSecret", name: input.name, value: input.value })
-          if (event === undefined) throw { kind: "NotAnInput" as const, issues: "invalid production secret input" }
-          try send((input.key ?? "") as InstanceKey, event, roleOf(acting))
-          return { name: input.name, environment: "production" as const, stored: true }
+          const by = try asPerson(acting)
+          const names = try stateOf("hosting__names", Names.decodeState, Names.initial)
+          const said = answer(names, input.name, input.project)
+          if (said.refusal !== "Free") return { named: false, ...said }
+          try send("" as InstanceKey, { type: "rename", name: input.name, project: input.project }, by)
+          return { named: true, ...said, addresses: addressOf(input.name) }
         },
     },
-    removeSecret: {
+    reserveName: { at: platformAt, run: (_acting, input, send) => send("" as InstanceKey, { type: "reserve", name: input.name }, "Staff" as NamesSender) },
+    unreserveName: { at: platformAt, run: (_acting, input, send) => send("" as InstanceKey, { type: "unreserve", name: input.name }, "Staff" as NamesSender) },
+    readDomain: {
       at: projectAt,
-      run: (acting, input, send) =>
+      run: () =>
         effect {
-          try send(
-            (input.key ?? "") as InstanceKey,
-            { type: "removeSecret", name: input.name, place: input.place as Place },
-            roleOf(acting),
-          )
-          return { name: input.name, place: input.place, removed: true }
+          const domain = try stateOf("hosting__domains", Domains.decodeState, Domains.initial)
+          return {
+            domain,
+            whatToDo: Domains.whatToDo(domain.problem),
+            ...(domain.host === "" ? {} : { record: recordFor(domain.host) }),
+          }
         },
     },
-    addDomain: {
+    connectDomain: {
       at: projectAt,
-      run: (acting, input, send) =>
-        send((input.key ?? "") as InstanceKey, { type: "addDomain", hostname: input.hostname }, roleOf(acting)),
+      run: (acting, input, send) => send("" as InstanceKey, { type: "connect", host: input.host.trim().toLowerCase() }, domainSenderOf(acting)),
     },
-    removeDomain: {
-      at: projectAt,
-      run: (acting, input, send) =>
-        send((input.key ?? "") as InstanceKey, { type: "removeDomain" }, roleOf(acting)),
-    },
+    disconnectDomain: { at: projectAt, run: (acting, _input, send) => send("" as InstanceKey, { type: "disconnect" }, domainSenderOf(acting)) },
   },
 )
 
 const hostingEmits = [
-  emit<App, HostingDetail, { readonly cost: number; readonly costCents: number; readonly meter: "Production"; readonly inProject: true; readonly requests: number; readonly errors: number }>(
-    emitHostingChargeBilling,
+  emit<App, void, { readonly version: number }>(
+    Hosting.emitHostingPromoteProjects.instance,
     (after, before) => {
       const prev = before as App
-      const delta = after.resourceCostCents - prev.resourceCostCents
-      return delta > 0
-        ? { cost: delta, costCents: delta, meter: "Production" as const, inProject: true as const, requests: after.requestsLogged, errors: after.errorsLogged }
-        : undefined
-    },
-    (_msg, from) => ({ cell: { kind: "org", org: orgOf(from) }, key: "" as InstanceKey }),
-  ),
-  emit<App, HostingDetail, { readonly fees: ReadonlyArray<FixedFee> }>(
-    emitHostingAcceptFeeBilling,
-    (after, before) => {
-      const prev = before as App
-      const added = after.fees.filter((f) => !prev.fees.includes(f))
-      return added.length > 0 ? { fees: added } : undefined
-    },
-    (_msg, from) => ({ cell: { kind: "org", org: orgOf(from) }, key: "" as InstanceKey }),
-  ),
-  emit<App, HostingDetail, { readonly fee: "DomainFee" }>(
-    emitHostingDropFeeBilling,
-    (after, before) => {
-      const prev = before as App
-      return prev.fees.includes("DomainFee") && !after.fees.includes("DomainFee")
-        ? { fee: "DomainFee" as const }
-        : undefined
-    },
-    (_msg, from) => ({ cell: { kind: "org", org: orgOf(from) }, key: "" as InstanceKey }),
-  ),
-  emit<App, HostingDetail, { readonly version: number; readonly shipped: ReadonlyArray<number> }>(
-    emitHostingPromoteProjects,
-    (after, before) => {
-      const prev = before as App
-      return after.production !== prev.production && after.production > 0
-        ? { version: after.production, shipped: after.shipped }
-        : undefined
+      return after.published !== prev.published || (after.online && !prev.online) ? { version: after.published } : undefined
     },
     (_msg, from) => ({ cell: from, key: "" as InstanceKey }),
   ),
-  emit<App, HostingDetail, { readonly org: string; readonly project: string; readonly branch: number; readonly version: number; readonly kind: "production_deploy" }>(
-    emitHostingRequestApprovals,
-    (after, before, detail) => {
-      const prev = before as App
-      const added = after.requests.find((r) => !prev.requests.some((p) => p.branch === r.branch && p.version === r.version))
-      return added !== undefined
-        ? {
-            org: detail?.org ?? "",
-            project: detail?.project ?? "",
-            branch: added.branch,
-            version: added.version,
-            kind: "production_deploy" as const,
-          }
-        : undefined
-    },
-    (_msg, from) => ({ cell: { kind: "org", org: orgOf(from) }, key: "" as InstanceKey }),
-  ),
 ]
 
-schema EmptyWire {}
-schema MirrorWire { on: boolean }
-schema ReadyWire { thread: number; on: boolean }
-schema ThreadWire { thread: number }
-schema BranchWire { branch: number }
-schema PreviewSweepBody { sweep: string; now: number; bucket: number; target: string }
+schema PassedRun { runKey?: string }
 
 const hostingAccepts = [
-  accept<HostingEvent, Role, HostingDetail, EmptyWire>(
-    acceptBillingPauseHostingBuilds,
-    EmptyWire,
-    () => ({ event: { type: "pauseBuilds" }, detail: undefined }),
-    () => hostingSelf,
-  ),
-  accept<HostingEvent, Role, HostingDetail, EmptyWire>(
-    acceptBillingResumeHostingBuilds,
-    EmptyWire,
-    () => ({ event: { type: "resumeBuilds" }, detail: undefined }),
-    () => hostingSelf,
-  ),
-  accept<HostingEvent, Role, HostingDetail, EmptyWire>(
-    acceptBillingStopHostingProd,
-    EmptyWire,
-    () => ({ event: { type: "stopProduction" }, detail: undefined }),
-    () => hostingSelf,
-  ),
-  accept<HostingEvent, Role, HostingDetail, EmptyWire>(
-    acceptBillingRestartHostingProd,
-    EmptyWire,
-    () => ({ event: { type: "restartProduction" }, detail: undefined }),
-    () => hostingSelf,
-  ),
-  accept<HostingEvent, Role, HostingDetail, MirrorWire>(
-    acceptProjectsMirrorHosting,
-    MirrorWire,
-    (msg) => ({ event: { type: "setMirrored", on: msg.on }, detail: undefined }),
-    () => hostingSelf,
-  ),
-  accept<HostingEvent, Role, HostingDetail, ReadyWire>(
-    acceptChatReadyHosting,
-    ReadyWire,
-    (msg) => ({ event: { type: "setReady", thread: msg.thread, on: msg.on }, detail: undefined }),
-    () => hostingSelf,
-  ),
-  accept<HostingEvent, Role, HostingDetail, ThreadWire>(
-    acceptChatMergeHosting,
-    ThreadWire,
-    (msg) => ({ event: { type: "merge", thread: msg.thread }, detail: undefined }),
-    () => hostingSelf,
-  ),
-  accept<HostingEvent, Role, HostingDetail, ThreadWire>(
-    acceptChecksPassHosting,
-    ThreadWire,
-    (msg) => ({ event: { type: "passChecks", thread: msg.thread }, detail: undefined }),
-    () => hostingSelf,
-  ),
-  accept<HostingEvent, Role, HostingDetail, EmptyWire>(
-    acceptChecksPassMainHosting,
-    EmptyWire,
+  accept<HostingEvent, HostingSender, void, PassedRun>(
+    Hosting.acceptChecksPassMainHosting.instance,
+    PassedRun,
     () => ({ event: { type: "passMainChecks" }, detail: undefined }),
-    () => hostingSelf,
+    () => Effect.succeed("Owner" as HostingSender),
   ),
-  accept<HostingEvent, Role, HostingDetail, BranchWire>(
-    acceptApprovalsApproveHosting,
-    BranchWire,
-    (msg) => ({ event: { type: "approve", branch: msg.branch }, detail: undefined }),
-    () => hostingSelf,
-  ),
-  accept<HostingEvent, Role, HostingDetail, BranchWire>(
-    acceptApprovalsRefuseHosting,
-    BranchWire,
-    (msg) => ({ event: { type: "refuseApproval", branch: msg.branch }, detail: undefined }),
-    () => hostingSelf,
-  ),
-]
-
-const hostingListeners = [
-  {
-    type: "cron.preview_expiry_7d",
-    decode: PreviewSweepBody,
-    event: () => [
-      { event: { type: "purgeExpiredLogs" as const }, detail: undefined },
-    ],
-    sender: () => hostingSelf,
-  },
 ]
 
 export const hosting: AreaModule<"hosting"> = defineArea({
   name: "hosting",
-  hosts: [hostingHost],
+  hosts: [hostingHost, namesHost, domainsHost],
   tools: hostingTools,
   emits: hostingEmits,
   accepts: hostingAccepts,
-  listens: hostingListeners,
+  listens: [],
   webhooks: [],
   secrets: [
     "CLOUDFLARE_API_TOKEN",
     "CLOUDFLARE_ACCOUNT_ID",
     "CLOUDFLARE_ZONE_ID",
     "CLOUDFLARE_DISPATCH_NAMESPACE",
-    "RAILWAY_API_TOKEN",
-    "RAILWAY_WORKSPACE_ID",
+    "CLOUDFLARE_ROUTES_NAMESPACE",
     "TWIN_NAMESPACE",
   ],
   providers: (secrets, endpoints) => Layer.succeed(HostingProvider, makeHostingProvider(secrets, endpoints)),
 })
 
 export const box = {
-  buildPreview: (version: number): { readonly bundle: string }!! =>
-    Effect.succeed({ bundle: buildPreviewBundle(version) }),
+  buildPreview: (version: number): { readonly bundle: string }!! => Effect.succeed({ bundle: appBundle("app", version) }),
 }

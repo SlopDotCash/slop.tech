@@ -18,7 +18,6 @@ import {
   type CapturedExchange,
 } from "vibestack/emulate";
 import { startTwins, twinNames, Twins, type TwinName } from "../src/index.ts";
-import { railwayTwinToken } from "../src/railway.vibe";
 import { turnstileTestSecrets, turnstileTestTokens } from "../src/turnstile.vibe";
 import { replayCapturedExchange, toCapturedExchange } from "./contracts.vibe";
 
@@ -42,7 +41,6 @@ const smokeProbes: Readonly<Record<TwinName, SmokeProbe>> = {
   llm: { method: "GET", subPath: "/openai/v1/models" },
   oauth: { method: "GET", subPath: "/google/.well-known/openid-configuration" },
   r2: { method: "GET", subPath: "/client/v4/accounts/acc_1/r2/buckets" },
-  railway: { method: "POST", subPath: "/graphql/v2", body: { query: "{ me { id } }" } },
   stripe: { method: "GET", subPath: "/v1/customers" },
   telegram: { method: "GET", subPath: "/bot123:bad/getMe" },
   turnstile: { method: "POST", subPath: "/v0/siteverify", body: { secret: "1x0000000000000000000000000000000AA", response: "XXXX.DUMMY.TOKEN.XXXX" } },
@@ -125,10 +123,6 @@ function replayTargetFor(
       headers.authorization = fileName.includes("bad-credentials") ? "Bearer ghs_invalid_parity_check" : `Bearer ${githubToken}`;
     }
     return { path: `/github${parsed.pathname}${parsed.search}`, headers, body: capture.request.body };
-  }
-  if (service === "railway") {
-    if (headers.authorization === "[REDACTED]") headers.authorization = `Bearer ${railwayTwinToken}`;
-    return { path: `/railway${parsed.pathname}${parsed.search}`, headers, body: capture.request.body };
   }
   if (service === "boat") {
     if (headers.authorization === "[REDACTED]") headers.authorization = "Bearer boat_parity_test";

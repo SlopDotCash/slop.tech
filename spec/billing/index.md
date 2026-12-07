@@ -801,26 +801,6 @@ pure val emitBillingPauseChecks: W::Wire = {
   after: Set("charge", "chargeFee", "declinePlan", "passDays", "refund", "closeDormantAndRefund"),
   to: "checks", does: "pauseRun", as: "", onRefused: W::Drop, machine: reflected
 }
-pure val emitBillingPauseHostingBuilds: W::Wire = {
-  name: "billingPauseHostingBuilds", side: W::Emit, from: "billing",
-  after: Set("charge", "chargeFee", "declinePlan", "passDays", "refund", "closeDormantAndRefund"),
-  to: "hosting", does: "pauseBuilds", as: "Owner", onRefused: W::Drop, machine: reflected
-}
-pure val emitBillingResumeHostingBuilds: W::Wire = {
-  name: "billingResumeHostingBuilds", side: W::Emit, from: "billing",
-  after: Set("topUp", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "makeOrganization"),
-  to: "hosting", does: "resumeBuilds", as: "Owner", onRefused: W::Drop, machine: reflected
-}
-pure val emitBillingStopHostingProd: W::Wire = {
-  name: "billingStopHostingProd", side: W::Emit, from: "billing",
-  after: Set("passHours"), to: "hosting",
-  does: "stopProduction", as: "Owner", onRefused: W::Drop, machine: reflected
-}
-pure val emitBillingRestartHostingProd: W::Wire = {
-  name: "billingRestartHostingProd", side: W::Emit, from: "billing",
-  after: Set("topUp", "topUpAutomatically", "payPlan", "restoreProject"), to: "hosting",
-  does: "restartProduction", as: "Owner", onRefused: W::Drop, machine: reflected
-}
 pure val emitBillingEmptyWalletProjects: W::Wire = {
   name: "billingEmptyWalletProjects", side: W::Emit, from: "billing",
   after: Set("charge", "chargeFee", "passDays", "refund", "closeDormantAndRefund"),
@@ -881,21 +861,6 @@ pure val acceptCacheChargeBilling: W::Wire = {
   name: "cacheChargeBilling", side: W::Accept, from: "cache",
   after: Set("elapse"), to: "billing",
   does: "charge", as: "Staff", onRefused: W::Absorb, machine: reflected
-}
-pure val acceptHostingChargeBilling: W::Wire = {
-  name: "hostingChargeBilling", side: W::Accept, from: "hosting",
-  after: Set("recordTraffic"), to: "billing",
-  does: "charge", as: "Staff", onRefused: W::Absorb, machine: reflected
-}
-pure val acceptHostingAcceptFeeBilling: W::Wire = {
-  name: "hostingAcceptFeeBilling", side: W::Accept, from: "hosting",
-  after: Set("acceptDomainFee", "acceptBuilderFee"), to: "billing",
-  does: "acceptFee", as: "Staff", onRefused: W::Alert, machine: reflected
-}
-pure val acceptHostingDropFeeBilling: W::Wire = {
-  name: "hostingDropFeeBilling", side: W::Accept, from: "hosting",
-  after: Set("removeDomain"), to: "billing",
-  does: "dropFee", as: "Staff", onRefused: W::Drop, machine: reflected
 }
 pure val acceptProjectsRestoreBilling: W::Wire = {
   name: "projectsRestoreBilling", side: W::Accept, from: "projects",

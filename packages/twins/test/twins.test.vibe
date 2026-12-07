@@ -1,4 +1,4 @@
-// spec/containers/index.md, "Story: Pay only for seconds that work"; spec/containers/index.md, "Story: Start working in seconds"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/hosting/index.md, "Story: Preview every change"; spec/identity/index.md, "Story: Work as a team"
+// spec/containers/index.md, "Story: Pay only for seconds that work"; spec/containers/index.md, "Story: Start working in seconds"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/hosting/index.md, "Story: Publish and go back"; spec/identity/index.md, "Story: Work as a team"
 import { assert, it } from "@effect/vitest"
 import { unwiredEndpoints } from "@vc/kit"
 import { NAMESPACE_COOKIE, NAMESPACE_HEADER, Twins, startTwins, twinNames, type Twin } from "../src/index.ts"
@@ -785,7 +785,7 @@ effect function previewsServed() {
   }
 }
 
-it.live(`Preview every change: the cloudflare twin takes a Workers for Platforms upload with assets and a Durable Object, serves it from workerd, meters it and rate-limits the API (spec/hosting/index.md, "Story: Preview every change")`, () => effect {
+it.live(`Publish and go back: the cloudflare twin takes a Workers for Platforms upload with assets and a Durable Object, serves it from workerd, meters it and rate-limits the API (spec/hosting/index.md, "Story: Publish and go back")`, () => effect {
   const served = try previewsServed()
   const afterClose = try waitFor(() => promise(() => answers(served)), (up) => !up)
   try same(afterClose, false)

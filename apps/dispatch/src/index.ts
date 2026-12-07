@@ -1,7 +1,7 @@
 import { handleDispatch } from "./dispatch.vibe"
 import type { DispatchEnv, ExecutionContextLike, WebRequest, WebResponse } from "./platform.ts"
 
-export { DEFAULT_DOMAINS, canonicalScriptName, parseDispatchHost, type DispatchDomains, type ParsedHost } from "./hostname.ts"
+export { DEFAULT_DOMAIN, parseDispatchHost, type ParsedHost, type Part } from "./hostname.ts"
 export {
   LOG_RETENTION_MS,
   analyticsEngineSink,
@@ -20,34 +20,26 @@ export {
   type UsageOutcome,
 } from "./metering.ts"
 export {
-  customDomainKey,
-  d1RouteStore,
-  decodeRouteRecord,
   kvRouteStore,
   memoryRouteStore,
-  previewRouteKey,
-  productionRouteKey,
-  type D1DatabaseLike,
-  type D1StatementLike,
+  resolveRoute,
+  routeKeys,
+  type AppRoute,
+  type DomainRoute,
   type KvNamespaceLike,
   type MemoryRouteStore,
+  type NameRoute,
+  type Resolved,
   type RouteEnv,
-  type RouteRecord,
-  type RouteStatus,
   type RouteStore,
-  type WorkerLimits,
 } from "./routes.ts"
 export {
-  PREVIEW_TTL_MS,
   escapeHtml,
-  evaluateLifecycleGuard,
   filterCookieHeader,
-  isPreviewExpired,
   isWebSocketUpgrade,
   refusalResponse,
   sanitizeForwardHeaders,
   sanitizeForwardRequest,
-  type LifecycleGuardResult,
   type RefusalSpec,
 } from "./security.ts"
 export {
@@ -55,6 +47,7 @@ export {
   type DispatchNamespaceBinding,
   type DispatchWorkerFetcher,
   type ExecutionContextLike,
+  type Served,
   type WebRequest,
   type WebResponse,
 } from "./platform.ts"

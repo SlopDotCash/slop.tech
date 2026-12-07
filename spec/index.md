@@ -20,7 +20,7 @@ What runs it:
 - [Containers](./containers/): the box work happens in
 - [Cache](./cache/): everything generated, stored once
 - [Checks](./checks/): every change simulated, proved and tested
-- [Hosting](./hosting/): previews, production and rollback
+- [Hosting](./hosting/): the preview, the published app, its name and its domain
 
 Who drives it and who pays:
 

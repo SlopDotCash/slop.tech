@@ -179,19 +179,6 @@ function baseDetail(acting: Acting, input: { readonly org: string; readonly proj
   }
 }
 
-function threadNumberOf(key: string): number {
-  const digits = /(\d+)$/.exec(key)
-  if (digits !== null) {
-    const parsed = Number.parseInt(digits[1] ?? "1", 10)
-    if (Number.isSafeInteger(parsed) && parsed > 0) return parsed
-  }
-  let hash = 0
-  for (let i = 0; i < key.length; i += 1) {
-    hash = ((hash * 31) + key.charCodeAt(i)) % 999_983
-  }
-  return hash + 1
-}
-
 const chatJobs: ReadonlyArray<Job<Event, Thread, ChatProviders>> = [{
   name: "coordinate",
   when: (accepted, event) =>
@@ -403,16 +390,6 @@ const chatEmits = [
     Chat.emitChatMergeReview.instance,
     (_after, _before, detail) => ({ merged: detail?.mergedComments ?? 0 }),
     (_msg, from) => ({ cell: projectOf(from), key: "review" as InstanceKey }),
-  ),
-  emit<Thread, ThreadDetail | undefined, { readonly thread: number; readonly on: boolean }>(
-    Chat.emitChatReadyHosting.instance,
-    (after, _before, _detail, key) => ({ thread: threadNumberOf(key as string), on: after.stage === "Review" }),
-    (_msg, from) => ({ cell: projectOf(from), key: "" as InstanceKey }),
-  ),
-  emit<Thread, ThreadDetail | undefined, { readonly thread: number }>(
-    Chat.emitChatMergeHosting.instance,
-    (_after, _before, _detail, key) => ({ thread: threadNumberOf(key as string) }),
-    (_msg, from) => ({ cell: projectOf(from), key: "" as InstanceKey }),
   ),
   emit<Thread, ThreadDetail | undefined, { readonly org?: string; readonly project?: string; readonly thread: string; readonly ask: string; readonly what: Need; readonly person?: string }>(
     Chat.emitChatAskApprovals.instance,

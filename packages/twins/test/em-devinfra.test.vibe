@@ -1,8 +1,7 @@
-// spec/projects/index.md, "Story: Keep my work mine"; spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/billing/index.md, "Story: Know what everything costs"
+// spec/projects/index.md, "Story: Keep my work mine"; spec/checks/index.md, "Story: Check every change"
 import { assert, it } from "@effect/vitest"
 import { NAMESPACE_HEADER, Twins, startTwins } from "../src/index.ts"
 import { githubWebhookSecret } from "../src/github.vibe"
-import { railwayTwinToken, railwayTwinWorkspaceId } from "../src/railway.vibe"
 import { discard, run, scratch, utf8 } from "../src/boat.vibe"
 
 module node {
@@ -115,19 +114,6 @@ effect function gitCmd(cwd: string, args: ReadonlyArray<string>) {
   const ran = try promise(() => run("git", args, { cwd, env: { GIT_TERMINAL_PROMPT: "0" } }))
   if (ran.code !== 0) throw new TestFailure({ message: `git ${args.join(" ")} failed (${ran.code}): ${ran.stderr}` })
   return utf8(ran.stdout).trim()
-}
-
-effect function graphql(
-  url: string,
-  query: string,
-  options: { readonly variables?: Readonly<Record<string, unknown>>; readonly headers?: Readonly<Record<string, string>> } = {},
-) {
-  return try promise(() =>
-    http("POST", `${url}/graphql/v2`, {
-      body: { query, ...(options.variables === undefined ? {} : { variables: options.variables }) },
-      headers: options.headers,
-    }),
-  )
 }
 
 it.live(`Keep my work mine: GitHub App RS256 auth, repo access, empty check, real git mirror push and signed webhooks (spec/projects/index.md, "Story: Keep my work mine")`, () => effect {
@@ -484,384 +470,8 @@ it.live(`Check every change: GitHub PR merge, conflict detection, check runs, co
   }
 })
 
-it.live(`Run a long-lived backend: Railway token scoping, Postgres/Redis templates, volumes, PITR restore and buckets (spec/hosting/index.md, "Story: Run a long-lived backend")`, () => effect {
-  provide startTwins(["railway", "clock"]) {
-    const { endpoints } = try Twins
-    const origin = endpoints.railway.replace(/\/railway$/, "")
-    const wsHeaders = { authorization: `Bearer ${railwayTwinToken}` }
-
-    const unauth = try graphql(endpoints.railway, `{ projects { edges { node { id } } } }`)
-    try same(unauth.status, 401)
-
-    const projRes = try graphql(
-      endpoints.railway,
-      `mutation CreateProj($input: ProjectCreateInput!) {
-        projectCreate(input: $input) {
-          id name workspaceId
-          environments { edges { node { id name isEphemeral } } }
-        }
-      }`,
-      { headers: wsHeaders, variables: { input: { name: "tenant-app", description: "Postgres + Redis" } } },
-    )
-    const projectId = String(projRes.json.data.projectCreate.id)
-    const prodEnvId = String(projRes.json.data.projectCreate.environments.edges[0].node.id)
-
-    const prevRes = try graphql(
-      endpoints.railway,
-      `mutation CreateEnv($input: EnvironmentCreateInput!) {
-        environmentCreate(input: $input) { id name isEphemeral sourceEnvironmentId }
-      }`,
-      { headers: wsHeaders, variables: { input: { projectId, name: "pr-42", sourceEnvironmentId: prodEnvId, ephemeral: true } } },
-    )
-    const previewEnvId = String(prevRes.json.data.environmentCreate.id)
-    try same(
-      [projRes.status, projRes.json.data.projectCreate.workspaceId, prevRes.json.data.environmentCreate.isEphemeral],
-      [200, railwayTwinWorkspaceId, true],
-    )
-
-    const ptokRes = try graphql(
-      endpoints.railway,
-      `mutation MintTok($input: ProjectTokenCreateInput!) { projectTokenCreate(input: $input) }`,
-      { headers: wsHeaders, variables: { input: { projectId, environmentId: prodEnvId, name: "prod-deploy" } } },
-    )
-    const projectToken = String(ptokRes.json.data.projectTokenCreate)
-    const envHeaders = { "project-access-token": projectToken }
-
-    const ownEnv = try graphql(endpoints.railway, `query($id: String!) { environment(id: $id) { id name } }`, { headers: envHeaders, variables: { id: prodEnvId } })
-    const otherEnv = try graphql(endpoints.railway, `query($id: String!) { environment(id: $id) { id name } }`, { headers: envHeaders, variables: { id: previewEnvId } })
-    const usageDenied = try graphql(endpoints.railway, `{ usage(measurements: [CPU_USAGE]) { measurement value } }`, { headers: envHeaders })
-    const estDenied = try graphql(endpoints.railway, `{ estimatedUsage(measurements: [CPU_USAGE]) { measurement estimatedValue } }`, { headers: envHeaders })
-    try same(
-      {
-        tokPrefix: projectToken.startsWith("ptok_"),
-        ownEnv: ownEnv.json.data.environment.name,
-        otherEnvErr: otherEnv.json.errors[0].extensions.code,
-        usageDenied: usageDenied.json.errors[0].extensions.code,
-        estDenied: estDenied.json.errors[0].extensions.code,
-      },
-      {
-        tokPrefix: true,
-        ownEnv: "production",
-        otherEnvErr: "FORBIDDEN",
-        usageDenied: "FORBIDDEN",
-        estDenied: "FORBIDDEN",
-      },
-    )
-
-    const pgRes = try graphql(
-      endpoints.railway,
-      `mutation DeployPg($input: TemplateDeployV2Input!) {
-        templateDeployV2(input: $input) {
-          projectId serviceId volumeId volumeInstanceId tcpProxyId workflowId
-          template connectionUrl password host port tcpProxyDomain tcpProxyApplicationPort
-        }
-      }`,
-      { headers: envHeaders, variables: { input: { projectId, environmentId: prodEnvId, template: "postgres" } } },
-    )
-    const redisRes = try graphql(
-      endpoints.railway,
-      `mutation DeployRedis($input: TemplateDeployV2Input!) {
-        templateDeployV2(input: $input) {
-          serviceId template connectionUrl password tcpProxyApplicationPort
-        }
-      }`,
-      { headers: wsHeaders, variables: { input: { projectId, environmentId: prodEnvId, template: "redis" } } },
-    )
-    const pg = pgRes.json.data.templateDeployV2
-    const redis = redisRes.json.data.templateDeployV2
-    try same(
-      {
-        pgUrl: String(pg.connectionUrl).startsWith("postgresql://postgres:"),
-        pgPort: pg.tcpProxyApplicationPort,
-        pgHost: String(pg.tcpProxyDomain).endsWith(".proxy.rlwy.net"),
-        redisUrl: String(redis.connectionUrl).startsWith("redis://default:"),
-        redisPort: redis.tcpProxyApplicationPort,
-      },
-      {
-        pgUrl: true,
-        pgPort: 5432,
-        pgHost: true,
-        redisUrl: true,
-        redisPort: 6379,
-      },
-    )
-
-    const bucketRes = try graphql(
-      endpoints.railway,
-      `mutation MakeBucket($input: BucketCreateInput!) {
-        bucketCreate(input: $input) { id name endpoint accessKeyId secretAccessKey }
-      }`,
-      { headers: wsHeaders, variables: { input: { projectId, environmentId: prodEnvId, name: "pitr-wal" } } },
-    )
-    const bkRes = try graphql(
-      endpoints.railway,
-      `mutation MakeBackup($vi: String!) {
-        volumeInstanceBackupCreate(volumeInstanceId: $vi, name: "nightly-1") { id workflowId status }
-      }`,
-      { headers: wsHeaders, variables: { vi: pg.volumeInstanceId } },
-    )
-    const backupId = String(bkRes.json.data.volumeInstanceBackupCreate.id)
-    const bkDone = try promise(() =>
-      http("POST", `${origin}/__control/railway/backup-complete`, { body: { backupId, status: "COMPLETED", sizeMB: 256 } }),
-    )
-
-    const nowMs = Number((try promise(() => http("GET", `${endpoints.clock}/now`))).json.now)
-    const pitrTarget = new Date(nowMs - 60_000).toISOString()
-    const pitrFuture = new Date(nowMs + 60_000).toISOString()
-    const pitrBad = try graphql(
-      endpoints.railway,
-      `mutation Pitr($input: VolumeInstancePITRRestoreInput!) {
-        volumeInstancePITRRestore(input: $input) { id status }
-      }`,
-      { headers: wsHeaders, variables: { input: { volumeInstanceId: pg.volumeInstanceId, targetTimestamp: pitrFuture } } },
-    )
-    const pitrRes = try graphql(
-      endpoints.railway,
-      `mutation Pitr($input: VolumeInstancePITRRestoreInput!) {
-        volumeInstancePITRRestore(input: $input) { id workflowId status targetTimestamp }
-      }`,
-      { headers: wsHeaders, variables: { input: { volumeInstanceId: pg.volumeInstanceId, targetTimestamp: pitrTarget, backupId } } },
-    )
-    const restoreId = String(pitrRes.json.data.volumeInstancePITRRestore.id)
-    const pitrDone = try promise(() =>
-      http("POST", `${origin}/__control/railway/pitr-complete`, { body: { restoreId, status: "COMPLETED" } }),
-    )
-    const viCheck = try graphql(
-      endpoints.railway,
-      `query($id: String!) {
-        volumeInstance(id: $id) {
-          backups { id status sizeMB }
-          pitrRestores { id status }
-        }
-      }`,
-      { headers: wsHeaders, variables: { id: pg.volumeInstanceId } },
-    )
-    try same(
-      {
-        bucketOk: String(bucketRes.json.data.bucketCreate.accessKeyId).startsWith("rw_ak_"),
-        bkInitial: bkRes.json.data.volumeInstanceBackupCreate.status,
-        bkDone: bkDone.json.status,
-        pitrFutureErr: pitrBad.json.errors[0].extensions.code,
-        pitrInitial: pitrRes.json.data.volumeInstancePITRRestore.status,
-        pitrDone: pitrDone.json.status,
-        viBackupStatus: viCheck.json.data.volumeInstance.backups[0].status,
-        viPitrStatus: viCheck.json.data.volumeInstance.pitrRestores[0].status,
-      },
-      {
-        bucketOk: true,
-        bkInitial: "CREATING",
-        bkDone: "COMPLETED",
-        pitrFutureErr: "BAD_USER_INPUT",
-        pitrInitial: "RESTORING",
-        pitrDone: "COMPLETED",
-        viBackupStatus: "COMPLETED",
-        viPitrStatus: "COMPLETED",
-      },
-    )
-
-    const badLimit = try graphql(
-      endpoints.railway,
-      `mutation($input: UsageLimitSetInput!) { usageLimitSet(input: $input) { hardLimitDollars } }`,
-      { headers: wsHeaders, variables: { input: { softLimitDollars: 5, hardLimitDollars: 8 } } },
-    )
-    const goodLimit = try graphql(
-      endpoints.railway,
-      `mutation($input: UsageLimitSetInput!) { usageLimitSet(input: $input) { softLimitDollars hardLimitDollars } }`,
-      { headers: wsHeaders, variables: { input: { softLimitDollars: 50, hardLimitDollars: 100 } } },
-    )
-    const proxyDel = try graphql(endpoints.railway, `mutation($id: String!) { tcpProxyDelete(id: $id) }`, { headers: wsHeaders, variables: { id: pg.tcpProxyId } })
-    const customSvc = try graphql(
-      endpoints.railway,
-      `mutation($input: ServiceCreateInput!) { serviceCreate(input: $input) { id name } }`,
-      { headers: wsHeaders, variables: { input: { projectId, environmentId: prodEnvId, name: "worker" } } },
-    )
-    const workerId = String(customSvc.json.data.serviceCreate.id)
-    const vol1 = try graphql(
-      endpoints.railway,
-      `mutation($input: VolumeCreateInput!) { volumeCreate(input: $input) { id volumeInstanceId } }`,
-      { headers: wsHeaders, variables: { input: { projectId, environmentId: prodEnvId, serviceId: workerId, mountPath: "/data" } } },
-    )
-    const volDup = try graphql(
-      endpoints.railway,
-      `mutation($input: VolumeCreateInput!) { volumeCreate(input: $input) { id } }`,
-      { headers: wsHeaders, variables: { input: { projectId, environmentId: prodEnvId, serviceId: workerId, mountPath: "/data2" } } },
-    )
-    const volDel = try graphql(endpoints.railway, `mutation($id: String!) { volumeDelete(volumeId: $id) }`, { headers: wsHeaders, variables: { id: vol1.json.data.volumeCreate.id } })
-    const schedDel = try graphql(endpoints.railway, `mutation($id: String!) { projectScheduleDelete(id: $id) }`, { headers: wsHeaders, variables: { id: projectId } })
-    const envDel = try graphql(endpoints.railway, `mutation($id: String!) { environmentDelete(id: $id) }`, { headers: wsHeaders, variables: { id: previewEnvId } })
-    const svcDel = try graphql(endpoints.railway, `mutation($id: String!) { serviceDelete(id: $id) }`, { headers: wsHeaders, variables: { id: workerId } })
-    const projDel = try graphql(endpoints.railway, `mutation($id: String!) { projectDelete(id: $id) }`, { headers: wsHeaders, variables: { id: projectId } })
-    try same(
-      {
-        badLimit: badLimit.json.errors[0].extensions.code,
-        goodLimit: [goodLimit.json.data.usageLimitSet.softLimitDollars, goodLimit.json.data.usageLimitSet.hardLimitDollars],
-        proxyDel: proxyDel.json.data.tcpProxyDelete,
-        volDup: volDup.json.errors[0].extensions.code,
-        deletes: [volDel.json.data.volumeDelete, schedDel.json.data.projectScheduleDelete, envDel.json.data.environmentDelete, svcDel.json.data.serviceDelete, projDel.json.data.projectDelete],
-      },
-      {
-        badLimit: "BAD_USER_INPUT",
-        goodLimit: [50, 100],
-        proxyDel: true,
-        volDup: "VOLUME_LIMIT_REACHED",
-        deletes: [true, true, true, true, true],
-      },
-    )
-  }
-})
-
-it.live(`Know what everything costs: Railway zero-CPU sleep metering, sleep-502 wake, 100-project cap, AUP ban and rate limit (spec/billing/index.md, "Story: Know what everything costs")`, () => effect {
-  provide startTwins(["railway", "clock"]) {
-    const { endpoints } = try Twins
-    const origin = endpoints.railway.replace(/\/railway$/, "")
-    const wsHeaders = { authorization: `Bearer ${railwayTwinToken}` }
-
-    const pRes = try graphql(
-      endpoints.railway,
-      `mutation { projectCreate(input: { name: "metered" }) { id environments { edges { node { id } } } } }`,
-      { headers: wsHeaders },
-    )
-    const projectId = String(pRes.json.data.projectCreate.id)
-    const envId = String(pRes.json.data.projectCreate.environments.edges[0].node.id)
-    const sRes = try graphql(
-      endpoints.railway,
-      `mutation($p: String!, $e: String!) { serviceCreate(input: { projectId: $p, environmentId: $e, name: "api" }) { id } }`,
-      { headers: wsHeaders, variables: { p: projectId, e: envId } },
-    )
-    const serviceId = String(sRes.json.data.serviceCreate.id)
-    try graphql(
-      endpoints.railway,
-      `mutation($input: ServiceInstanceLimitsUpdateInput!) { serviceInstanceLimitsUpdate(input: $input) }`,
-      { headers: wsHeaders, variables: { input: { serviceId, environmentId: envId, vCPUs: 2, memoryGB: 4 } } },
-    )
-
-    try promise(() => http("POST", `${origin}/__control/clock`, { body: { advance: 60 * 60_000 } }))
-    const awakeUsage = try graphql(
-      endpoints.railway,
-      `query($p: String!) {
-        usage(projectId: $p, measurements: [CPU_USAGE, MEMORY_USAGE_GB], groupBy: [PROJECT_ID, SERVICE_ID]) {
-          measurement value tags { projectId serviceId }
-        }
-      }`,
-      { headers: wsHeaders, variables: { p: projectId } },
-    )
-    const byMetric = (rows: ReadonlyArray<{ readonly measurement: string; readonly value: number }>) =>
-      Object.fromEntries(rows.map((r) => [r.measurement, r.value]))
-    const awakeMetrics = byMetric(awakeUsage.json.data.usage)
-    try same(
-      [Math.abs((awakeMetrics.CPU_USAGE ?? 0) - 120) < 0.05, Math.abs((awakeMetrics.MEMORY_USAGE_GB ?? 0) - 240) < 0.05],
-      [true, true],
-    )
-
-    try graphql(
-      endpoints.railway,
-      `mutation($s: String!, $e: String!) {
-        serviceInstanceUpdate(serviceId: $s, environmentId: $e, input: { sleepApplication: true, region: "eu-west1", cronSchedule: "*/15 * * * *" })
-      }`,
-      { headers: wsHeaders, variables: { s: serviceId, e: envId } },
-    )
-    const sleepStart = byMetric(
-      (try graphql(
-        endpoints.railway,
-        `query($p: String!) { usage(projectId: $p, measurements: [CPU_USAGE, MEMORY_USAGE_GB], groupBy: [PROJECT_ID, SERVICE_ID]) { measurement value } }`,
-        { headers: wsHeaders, variables: { p: projectId } },
-      )).json.data.usage,
-    )
-    try promise(() => http("POST", `${origin}/__control/clock`, { body: { advance: 120 * 60_000 } }))
-    const sleepUsage = try graphql(
-      endpoints.railway,
-      `query($p: String!) {
-        usage(projectId: $p, measurements: [CPU_USAGE, MEMORY_USAGE_GB], groupBy: [PROJECT_ID, SERVICE_ID]) { measurement value }
-        estimatedUsage(projectId: $p, measurements: [CPU_USAGE, MEMORY_USAGE_GB]) { measurement estimatedValue }
-      }`,
-      { headers: wsHeaders, variables: { p: projectId } },
-    )
-    const estRows = sleepUsage.json.data.estimatedUsage as ReadonlyArray<{ readonly measurement: string; readonly estimatedValue: number }>
-    const estCpu = estRows.find((r) => r.measurement === "CPU_USAGE")?.estimatedValue
-    try same(
-      {
-        accrued: byMetric(sleepUsage.json.data.usage),
-        estCpu,
-      },
-      {
-        accrued: sleepStart,
-        estCpu: 0,
-      },
-    )
-
-    try promise(() => http("POST", `${origin}/__control/railway/sleep-502`, { body: { serviceId, enabled: true, count: 1 } }))
-    const cold502 = try promise(() => http("GET", `${endpoints.railway}/proxy/${serviceId}`))
-    const warm200 = try promise(() => http("GET", `${endpoints.railway}/proxy/${serviceId}`))
-    try promise(() => http("POST", `${origin}/__control/railway/egress`, { body: { serviceId, environmentId: envId, gb: 2.5 } }))
-    try promise(() => http("POST", `${origin}/__control/clock`, { body: { advance: 30 * 60_000 } }))
-    const afterWake = try graphql(
-      endpoints.railway,
-      `query($p: String!) {
-        usage(projectId: $p, measurements: [CPU_USAGE, MEMORY_USAGE_GB, NETWORK_TX_GB], groupBy: [PROJECT_ID]) { measurement value }
-      }`,
-      { headers: wsHeaders, variables: { p: projectId } },
-    )
-    const wakeMetrics = byMetric(afterWake.json.data.usage)
-    try same(
-      {
-        proxy: [cold502.status, warm200.status, warm200.json.status],
-        cpuAdded60: Math.abs((wakeMetrics.CPU_USAGE ?? 0) - ((sleepStart.CPU_USAGE ?? 0) + 60)) < 0.05,
-        memAdded120: Math.abs((wakeMetrics.MEMORY_USAGE_GB ?? 0) - ((sleepStart.MEMORY_USAGE_GB ?? 0) + 120)) < 0.05,
-        egress: wakeMetrics.NETWORK_TX_GB,
-      },
-      {
-        proxy: [502, 200, "awake"],
-        cpuAdded60: true,
-        memAdded120: true,
-        egress: 2.5,
-      },
-    )
-
-    for (let i = 2; i <= 100; i += 1) {
-      const r = try graphql(endpoints.railway, `mutation($n: String!) { projectCreate(input: { name: $n }) { id } }`, {
-        headers: wsHeaders,
-        variables: { n: `cap-${i}` },
-      })
-      if (r.json.errors !== undefined) throw new TestFailure({ message: `unexpected cap error at project #${i}: ${JSON.stringify(r.json.errors)}` })
-    }
-    const over100 = try graphql(endpoints.railway, `mutation { projectCreate(input: { name: "cap-101" }) { id } }`, { headers: wsHeaders })
-    try promise(() => http("POST", `${origin}/__control/railway/project-cap`, { body: { cap: 101 } }))
-    const allowed101 = try graphql(endpoints.railway, `mutation { projectCreate(input: { name: "cap-101" }) { id } }`, { headers: wsHeaders })
-    try same(
-      {
-        overCapErr: over100.json.errors[0].extensions.code,
-        afterOverrideOk: allowed101.json.errors === undefined && typeof allowed101.json.data.projectCreate.id === "string",
-      },
-      {
-        overCapErr: "PROJECT_LIMIT_REACHED",
-        afterOverrideOk: true,
-      },
-    )
-
-    try promise(() => http("POST", `${origin}/__control/railway/rate-limit`, { body: { remaining: 0 } }))
-    const throttled = try graphql(endpoints.railway, `{ projects { edges { node { id } } } }`, { headers: wsHeaders })
-    try promise(() => http("POST", `${origin}/__control/clock`, { body: { advance: 61 * 60_000 } }))
-    const afterReset = try graphql(endpoints.railway, `{ projects { edges { node { id } } } }`, { headers: wsHeaders })
-
-    try promise(() => http("POST", `${origin}/__control/railway/aup-ban`, { body: { banned: true, reason: "reselling compute" } }))
-    const banned403 = try graphql(endpoints.railway, `{ projects { edges { node { id } } } }`, { headers: wsHeaders })
-    try same(
-      {
-        throttled: [throttled.status, throttled.json.errors[0].extensions.code],
-        afterReset: afterReset.status,
-        banned: [banned403.status, banned403.json.errors[0].extensions.code],
-      },
-      {
-        throttled: [429, "RATE_LIMITED"],
-        afterReset: 200,
-        banned: [403, "WORKSPACE_SUSPENDED_AUP"],
-      },
-    )
-  }
-})
-
-it.live(`Keep my work mine: GitHub and Railway isolate state per namespace and obey FaultArmory (spec/projects/index.md, "Story: Keep my work mine")`, () => effect {
-  provide startTwins(["github", "railway", "clock"]) {
+it.live(`Keep my work mine: the GitHub twin isolates state per namespace and obeys FaultArmory (spec/projects/index.md, "Story: Keep my work mine")`, () => effect {
+  provide startTwins(["github", "clock"]) {
     const { endpoints } = try Twins
     const origin = endpoints.github.replace(/\/github$/, "")
     const alpha = try Effect.try(() => createEmulatorControlClient(origin, "ns-dev-alpha"))
@@ -870,74 +480,43 @@ it.live(`Keep my work mine: GitHub and Railway isolate state per namespace and o
     const keys = makeRsaPair()
     const nowSec = Math.floor(Number((try promise(() => http("GET", `${endpoints.clock}/now`))).json.now) / 1000)
     const jwt = signRs256(keys.privateKey, { iss: 6001, iat: nowSec - 10, exp: nowSec + 300 })
+    const appIn = (namespace: string, slug: string) =>
+      promise(() =>
+        http("POST", `${origin}/__control/github/app`, {
+          headers: { [NAMESPACE_HEADER]: namespace },
+          body: { id: 6001, slug, public_key: keys.publicKey, installations: [{ id: 9001, account: `${slug}-org` }] },
+        }),
+      )
+    const appOf = (namespace: string) =>
+      promise(() => http("GET", `${endpoints.github}/app`, { headers: { authorization: `Bearer ${jwt}`, [NAMESPACE_HEADER]: namespace } }))
 
-    try promise(() =>
-      http("POST", `${origin}/__control/github/app`, {
-        headers: { [NAMESPACE_HEADER]: "ns-dev-alpha" },
-        body: { id: 6001, slug: "alpha-app", public_key: keys.publicKey, installations: [{ id: 9001, account: "alpha-org" }] },
-      }),
-    )
-    const rwAlpha = try graphql(endpoints.railway, `mutation { projectCreate(input: { name: "alpha-proj" }) { id } }`, {
-      headers: { authorization: `Bearer ${railwayTwinToken}`, [NAMESPACE_HEADER]: "ns-dev-alpha" },
-    })
-    const alphaProjId = String(rwAlpha.json.data.projectCreate.id)
-
-    const betaGh = try promise(() =>
-      http("GET", `${endpoints.github}/app`, { headers: { authorization: `Bearer ${jwt}`, [NAMESPACE_HEADER]: "ns-dev-beta" } }),
-    )
-    const betaRw = try graphql(endpoints.railway, `query($id: String!) { project(id: $id) { id } }`, {
-      headers: { authorization: `Bearer ${railwayTwinToken}`, [NAMESPACE_HEADER]: "ns-dev-beta" },
-      variables: { id: alphaProjId },
-    })
-
-    const rwBeta = try graphql(endpoints.railway, `mutation { projectCreate(input: { name: "beta-proj" }) { id } }`, {
-      headers: { authorization: `Bearer ${railwayTwinToken}`, [NAMESPACE_HEADER]: "ns-dev-beta" },
-    })
-    const betaProjId = String(rwBeta.json.data.projectCreate.id)
+    try appIn("ns-dev-alpha", "alpha-app")
+    const betaBefore = try appOf("ns-dev-beta")
+    try appIn("ns-dev-beta", "beta-app")
 
     try promise(() => alpha.armFault({ path: "/github/**", status: 503, body: { message: "github outage" }, remaining: 1 }))
-    try promise(() => alpha.armFault({ path: "/railway/graphql/v2", status: 502, retryAfter: 12, body: { errors: [{ message: "gateway fault" }] }, remaining: 1 }))
-
-    const alphaGhFault = try promise(() =>
-      http("GET", `${endpoints.github}/app`, { headers: { authorization: `Bearer ${jwt}`, [NAMESPACE_HEADER]: "ns-dev-alpha" } }),
-    )
-    const alphaRwFault = try graphql(endpoints.railway, `{ projects { edges { node { id } } } }`, {
-      headers: { authorization: `Bearer ${railwayTwinToken}`, [NAMESPACE_HEADER]: "ns-dev-alpha" },
-    })
-    const betaRwClean = try graphql(endpoints.railway, `query($id: String!) { project(id: $id) { id name } }`, {
-      headers: { authorization: `Bearer ${railwayTwinToken}`, [NAMESPACE_HEADER]: "ns-dev-beta" },
-      variables: { id: betaProjId },
-    })
+    const alphaFault = try appOf("ns-dev-alpha")
+    const betaClean = try appOf("ns-dev-beta")
 
     try promise(() => alpha.reset())
-    const alphaAfterReset = try graphql(endpoints.railway, `query($id: String!) { project(id: $id) { id } }`, {
-      headers: { authorization: `Bearer ${railwayTwinToken}`, [NAMESPACE_HEADER]: "ns-dev-alpha" },
-      variables: { id: alphaProjId },
-    })
-    const betaAfterAlphaReset = try graphql(endpoints.railway, `query($id: String!) { project(id: $id) { id name } }`, {
-      headers: { authorization: `Bearer ${railwayTwinToken}`, [NAMESPACE_HEADER]: "ns-dev-beta" },
-      variables: { id: betaProjId },
-    })
+    const alphaAfterReset = try appOf("ns-dev-alpha")
+    const betaAfterAlphaReset = try appOf("ns-dev-beta")
     try promise(() => beta.reset())
 
     try same(
       {
-        betaCannotSeeAlphaGh: betaGh.status,
-        betaCannotSeeAlphaRw: betaRw.json.errors[0].extensions.code,
-        alphaGhFault: [alphaGhFault.status, alphaGhFault.json.message],
-        alphaRwFault: [alphaRwFault.status, alphaRwFault.headers["retry-after"]],
-        betaRwClean: betaRwClean.json.data.project.name,
-        alphaResetGone: alphaAfterReset.json.errors[0].extensions.code,
-        betaSurvivedReset: betaAfterAlphaReset.json.data.project.name,
+        betaCannotSeeAlpha: betaBefore.status,
+        alphaFault: [alphaFault.status, alphaFault.json.message],
+        betaClean: [betaClean.status, betaClean.json.slug],
+        alphaResetGone: alphaAfterReset.status,
+        betaSurvivedReset: [betaAfterAlphaReset.status, betaAfterAlphaReset.json.slug],
       },
       {
-        betaCannotSeeAlphaGh: 401,
-        betaCannotSeeAlphaRw: "NOT_FOUND",
-        alphaGhFault: [503, "github outage"],
-        alphaRwFault: [502, "12"],
-        betaRwClean: "beta-proj",
-        alphaResetGone: "NOT_FOUND",
-        betaSurvivedReset: "beta-proj",
+        betaCannotSeeAlpha: 401,
+        alphaFault: [503, "github outage"],
+        betaClean: [200, "beta-app"],
+        alphaResetGone: 401,
+        betaSurvivedReset: [200, "beta-app"],
       },
     )
   }

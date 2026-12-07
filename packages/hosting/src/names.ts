@@ -1,0 +1,40 @@
+const label = /^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])$/
+
+const platformNames: ReadonlySet<string> = new Set([
+  "www", "api", "app", "apps", "admin", "staff", "help", "mail", "preview", "status", "docs", "auth", "login", "signin",
+])
+
+const brands: ReadonlyArray<string> = [
+  "google", "gmail", "youtube", "paypal", "apple", "icloud", "microsoft", "outlook", "amazon", "facebook", "instagram",
+  "whatsapp", "netflix", "stripe", "github", "twitter", "linkedin", "coinbase", "binance", "chase", "wellsfargo",
+  "bankofamerica", "venmo", "cashapp", "dropbox", "slack", "discord", "spotify", "shopify", "ebay", "slop",
+]
+
+const lookalikes: Readonly<Record<string, string>> = { "0": "o", "1": "l", "3": "e", "4": "a", "5": "s", "7": "t", "8": "b", "9": "g", "$": "s", "@": "a" }
+
+/** @throws {never} */
+export function wellFormed(name: string): boolean {
+  return label.test(name) && !name.includes("--") && !platformNames.has(name)
+}
+
+/** @throws {never} */
+function plain(name: string): string {
+  return [...name].map((c) => lookalikes[c] ?? c).join("").replace(/[^a-z]/g, "")
+}
+
+/** @throws {never} */
+export function imitatesABrand(name: string): boolean {
+  const seen = plain(name)
+  const asI = seen.replace(/l/g, "i")
+  return brands.some((brand) => brand.length >= 5 ? seen.includes(brand) || asI.includes(brand) : seen === brand || asI === brand)
+}
+
+/** @throws {never} */
+export function suggestion(name: string, free: (candidate: string) => boolean): string {
+  const base = name.toLowerCase().replace(/[^a-z0-9-]/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "").slice(0, 30)
+  const stem = base.length >= 3 && !imitatesABrand(base) ? base : "my-app"
+  for (const candidate of [stem, `${stem}-app`, `${stem}-site`]) if (wellFormed(candidate) && free(candidate)) return candidate
+  let n = 2
+  while (!free(`${stem}-${n}`)) n += 1
+  return `${stem}-${n}`
+}

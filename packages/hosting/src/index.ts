@@ -1,48 +1,21 @@
-// spec/hosting/index.md, "Story: Preview every change"
+// spec/hosting/index.md, "Story: Publish and go back"
 export {
+  addressOf,
+  appBundle,
+  appRoute,
   box,
-  buildPreviewBundle,
-  buildPreviewHtml,
+  domainTarget,
   hosting,
   HostingProvider,
   HostingProviderError,
   makeHostingProvider,
-  previewScriptName,
-  productionScriptName,
+  platformDomain,
+  previewScript,
+  publishedScript,
+  recordFor,
+  routeKeys,
 } from "./hosting.vibe";
-export type { HostingDeployInfo } from "./hosting.vibe";
-export {
-  checkCustomHostname,
-  createCustomHostname,
-  createHyperdriveConfig,
-  deleteCustomHostname,
-  deleteDispatchWorker,
-  deleteWorkerSecret,
-  ensureDispatchNamespace,
-  putWorkerSecret,
-  queryCloudflareObservability,
-  rollbackDispatchWorker,
-  uploadDispatchWorker,
-  uploadStaticAssets,
-} from "./cloudflare.ts";
-export type {
-  CloudflareConfig,
-  CloudflareObservabilityResult,
-  CustomHostnameResult,
-  DurableObjectMigration,
-  HyperdriveResult,
-  StaticAsset,
-  WorkerModule,
-  WorkerUploadInput,
-  WorkerUploadResult,
-} from "./cloudflare.ts";
-export {
-  createRailwayBackup,
-  createRailwayProject,
-  provisionRailwayPostgres,
-  provisionRailwayService,
-  quoteMonthlyFee,
-  restoreRailwayPitr,
-  setRailwayServiceSleep,
-} from "./railway.ts";
-export type { MonthlyFeeQuote, ProvisionedPostgres, ProvisionedService, RailwayConfig } from "./railway.ts";
+export type { AppRoute, DomainRoute, NameRoute } from "./hosting.vibe";
+export { imitatesABrand, suggestion, wellFormed } from "./names.ts";
+export { readRoute } from "./cloudflare.ts";
+export type { CloudflareConfig } from "./cloudflare.ts";

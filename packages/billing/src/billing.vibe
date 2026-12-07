@@ -26,9 +26,6 @@ import {
   Schemas,
   acceptCacheChargeBilling,
   acceptContainersChargeBilling,
-  acceptHostingAcceptFeeBilling,
-  acceptHostingChargeBilling,
-  acceptHostingDropFeeBilling,
   acceptIdentityDormancyNoticeBilling,
   acceptIdentityDormantCloseBilling,
   acceptIdentityPurgeRefundsBilling,
@@ -45,12 +42,8 @@ import {
   emitBillingFillWalletProjects,
   emitBillingPauseChat,
   emitBillingPauseChecks,
-  emitBillingPauseHostingBuilds,
   emitBillingPauseSwarm,
-  emitBillingRestartHostingProd,
-  emitBillingResumeHostingBuilds,
   emitBillingStopContainers,
-  emitBillingStopHostingProd,
   emitBillingStopPool,
   emitBillingStopProdProjects,
   emitBillingTrialContainers,
@@ -395,7 +388,6 @@ const billingTools = bindTools(
   },
 )
 
-
 function orgOf(from: CellRef): OrgId {
   return from.kind === "org" ? from.org : ("org_00000000000000000000000000" as OrgId)
 }
@@ -455,26 +447,6 @@ const billingEmits = [
   emit(
     emitBillingPauseChecks.instance,
     (after: Wallet) => (after.buildsPaused ? { paused: true } : undefined),
-    (_msg, from) => projectTargetForOrg(from),
-  ),
-  emit(
-    emitBillingPauseHostingBuilds.instance,
-    (after: Wallet) => (after.buildsPaused ? { paused: true } : undefined),
-    (_msg, from) => projectTargetForOrg(from),
-  ),
-  emit(
-    emitBillingResumeHostingBuilds.instance,
-    (after: Wallet) => (!after.buildsPaused ? { paused: false } : undefined),
-    (_msg, from) => projectTargetForOrg(from),
-  ),
-  emit(
-    emitBillingStopHostingProd.instance,
-    (after: Wallet) => (!after.productionUp ? { stopped: true } : undefined),
-    (_msg, from) => projectTargetForOrg(from),
-  ),
-  emit(
-    emitBillingRestartHostingProd.instance,
-    (after: Wallet) => (after.productionUp ? { stopped: false } : undefined),
     (_msg, from) => projectTargetForOrg(from),
   ),
   emit(
@@ -552,24 +524,6 @@ const billingAccepts = [
     acceptCacheChargeBilling.instance,
     ChargeWire,
     (msg) => ({ event: { type: "charge" as const, cost: msg.cost, meter: msg.meter ?? "Building", inProject: msg.inProject ?? false }, detail: undefined }),
-    () => succeed(staffSender()),
-  ),
-  accept(
-    acceptHostingChargeBilling.instance,
-    ChargeWire,
-    (msg) => ({ event: { type: "charge" as const, cost: msg.cost, meter: msg.meter ?? "Production", inProject: msg.inProject ?? true }, detail: undefined }),
-    () => succeed(staffSender()),
-  ),
-  accept(
-    acceptHostingAcceptFeeBilling.instance,
-    EmptyWire,
-    () => ({ event: { type: "acceptFee" as const }, detail: undefined }),
-    () => succeed(staffSender()),
-  ),
-  accept(
-    acceptHostingDropFeeBilling.instance,
-    EmptyWire,
-    () => ({ event: { type: "dropFee" as const }, detail: undefined }),
     () => succeed(staffSender()),
   ),
   accept(

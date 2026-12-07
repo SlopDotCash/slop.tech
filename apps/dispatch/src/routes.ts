@@ -1,173 +1,158 @@
+import { Schema } from "effect"
+import * as Option from "effect/Option"
+import type { ParsedHost } from "./hostname.ts"
+import type { RefusalSpec } from "./security.ts"
+
 export type RouteEnv = "preview" | "production"
 
-export type RouteStatus = "active" | "stopped" | "suspended" | "deleted" | "awaiting_dns"
+const AppRoute = Schema.Struct({
+  org: Schema.String,
+  project: Schema.String,
+  preview: Schema.String,
+  published: Schema.String,
+  audience: Schema.Literals(["Invited", "Anyone"]),
+  epoch: Schema.Number,
+  previewDown: Schema.Boolean,
+  publishedState: Schema.Literals(["none", "answers", "stopped", "paused", "down"]),
+})
+export type AppRoute = typeof AppRoute.Type
 
-export interface WorkerLimits {
-  readonly cpuMs?: number
-  readonly subRequests?: number
-}
+const NameRoute = Schema.Struct({ name: Schema.String, project: Schema.String })
+export type NameRoute = typeof NameRoute.Type
 
-export interface RouteRecord {
-  readonly orgId: string
-  readonly projectId: string
-  readonly scriptName: string
-  readonly env: RouteEnv
-  readonly status: RouteStatus
-  readonly threadId?: string
-  readonly deployedAt?: number
-  readonly expiresAt?: number
-  readonly customHostname?: string
-  readonly limits?: WorkerLimits
+const DomainRoute = Schema.Struct({
+  host: Schema.String,
+  project: Schema.String,
+  standing: Schema.Literals(["setting_up", "active", "needs_attention", "disconnecting"]),
+})
+export type DomainRoute = typeof DomainRoute.Type
+
+export const routeKeys = {
+  app: (project: string): string => `app:${project}`,
+  name: (name: string): string => `name:${name.toLowerCase()}`,
+  named: (project: string): string => `named:${project}`,
+  domain: (host: string): string => `domain:${host.toLowerCase()}`,
 }
 
 export interface RouteStore {
-  readonly lookupCustomDomain: (hostname: string) => Promise<RouteRecord | undefined>
-  readonly lookupPreview: (orgSlug: string, projectSlug: string, threadId: string) => Promise<RouteRecord | undefined>
-  readonly lookupProduction: (orgSlug: string, projectSlug: string) => Promise<RouteRecord | undefined>
+  readonly read: (key: string) => Promise<unknown>
 }
 
 export interface KvNamespaceLike {
-  readonly get: (key: string, type?: "text" | "json") => Promise<unknown>
-}
-
-export interface D1StatementLike {
-  readonly bind: (...values: ReadonlyArray<unknown>) => {
-    readonly first: <T = Record<string, unknown>>() => Promise<T | null>
-  }
-}
-
-export interface D1DatabaseLike {
-  readonly prepare: (query: string) => D1StatementLike
+  readonly get: (key: string, type: "text") => Promise<string | null>
 }
 
 export interface MemoryRouteStore extends RouteStore {
-  /** @throws {never} */ readonly setCustomDomain: (hostname: string, record: RouteRecord) => void
-  /** @throws {never} */ readonly deleteCustomDomain: (hostname: string) => void
-  /** @throws {never} */ readonly setPreview: (orgSlug: string, projectSlug: string, threadId: string, record: RouteRecord) => void
-  /** @throws {never} */ readonly deletePreview: (orgSlug: string, projectSlug: string, threadId: string) => void
-  /** @throws {never} */ readonly setProduction: (orgSlug: string, projectSlug: string, record: RouteRecord) => void
-  /** @throws {never} */ readonly deleteProduction: (orgSlug: string, projectSlug: string) => void
-  /** @throws {never} */ readonly clear: () => void
+  /** @throws {never} */ readonly put: (key: string, record: unknown) => void
+  /** @throws {never} */ readonly remove: (key: string) => void
 }
 
 /** @throws {never} */
-export function customDomainKey(hostname: string): string {
-  return `domain:${hostname.toLowerCase()}`
-}
-
-/** @throws {never} */
-export function previewRouteKey(orgSlug: string, projectSlug: string, threadId: string): string {
-  return `preview:${orgSlug.toLowerCase()}--${projectSlug.toLowerCase()}--t${threadId.toLowerCase()}`
-}
-
-/** @throws {never} */
-export function productionRouteKey(orgSlug: string, projectSlug: string): string {
-  return `prod:${orgSlug.toLowerCase()}--${projectSlug.toLowerCase()}`
-}
-
-/** @throws {never} */
-function isRouteEnv(value: unknown): value is RouteEnv {
-  return value === "preview" || value === "production"
-}
-
-/** @throws {never} */
-function isRouteStatus(value: unknown): value is RouteStatus {
-  return value === "active" || value === "stopped" || value === "suspended" || value === "deleted" || value === "awaiting_dns"
-}
-
-/** @throws {never} */
-export function decodeRouteRecord(raw: unknown): RouteRecord | undefined {
-  let obj: unknown = raw
-  if (typeof raw === "string") {
-    try {
-      obj = JSON.parse(raw) as unknown
-    } catch {
-      return undefined
-    }
-  }
-  if (typeof obj !== "object" || obj === null || Array.isArray(obj)) return undefined
-  const rec = obj as Record<string, unknown>
-  if (typeof rec.orgId !== "string" || rec.orgId === "") return undefined
-  if (typeof rec.projectId !== "string" || rec.projectId === "") return undefined
-  if (typeof rec.scriptName !== "string" || rec.scriptName === "") return undefined
-  if (!isRouteEnv(rec.env) || !isRouteStatus(rec.status)) return undefined
-  const limitsRaw = typeof rec.limits === "object" && rec.limits !== null && !Array.isArray(rec.limits)
-    ? (rec.limits as Record<string, unknown>)
-    : undefined
-  const limits: WorkerLimits | undefined = limitsRaw === undefined
-    ? undefined
-    : {
-        ...(typeof limitsRaw.cpuMs === "number" ? { cpuMs: limitsRaw.cpuMs } : {}),
-        ...(typeof limitsRaw.subRequests === "number" ? { subRequests: limitsRaw.subRequests } : {}),
-      }
-  return {
-    orgId: rec.orgId,
-    projectId: rec.projectId,
-    scriptName: rec.scriptName,
-    env: rec.env,
-    status: rec.status,
-    ...(typeof rec.threadId === "string" ? { threadId: rec.threadId } : {}),
-    ...(typeof rec.deployedAt === "number" ? { deployedAt: rec.deployedAt } : {}),
-    ...(typeof rec.expiresAt === "number" ? { expiresAt: rec.expiresAt } : {}),
-    ...(typeof rec.customHostname === "string" ? { customHostname: rec.customHostname } : {}),
-    ...(limits !== undefined ? { limits } : {}),
+function parsed(raw: string | null): unknown {
+  if (raw === null) return undefined
+  try {
+    return JSON.parse(raw) as unknown
+  } catch {
+    return undefined
   }
 }
 
 /** @throws {never} */
 export function kvRouteStore(kv: KvNamespaceLike): RouteStore {
-  const readKey = async (key: string): Promise<RouteRecord | undefined> => {
-    const raw = await kv.get(key, "text")
-    return decodeRouteRecord(raw)
-  }
-  return {
-    lookupCustomDomain: (hostname) => readKey(customDomainKey(hostname)),
-    lookupPreview: (orgSlug, projectSlug, threadId) => readKey(previewRouteKey(orgSlug, projectSlug, threadId)),
-    lookupProduction: (orgSlug, projectSlug) => readKey(productionRouteKey(orgSlug, projectSlug)),
-  }
-}
-
-/** @throws {never} */
-export function d1RouteStore(db: D1DatabaseLike): RouteStore {
-  const readKey = async (key: string): Promise<RouteRecord | undefined> => {
-    const row = await db.prepare("SELECT payload FROM dispatch_routes WHERE route_key = ? LIMIT 1").bind(key).first<{ readonly payload?: unknown }>()
-    if (row === null) return undefined
-    return decodeRouteRecord(row.payload ?? row)
-  }
-  return {
-    lookupCustomDomain: (hostname) => readKey(customDomainKey(hostname)),
-    lookupPreview: (orgSlug, projectSlug, threadId) => readKey(previewRouteKey(orgSlug, projectSlug, threadId)),
-    lookupProduction: (orgSlug, projectSlug) => readKey(productionRouteKey(orgSlug, projectSlug)),
-  }
+  return { read: async (key) => parsed(await kv.get(key, "text")) }
 }
 
 /** @throws {never} */
 export function memoryRouteStore(): MemoryRouteStore {
-  const entries = new Map<string, RouteRecord>()
+  const entries = new Map<string, unknown>()
   return {
-    lookupCustomDomain: (hostname) => Promise.resolve(entries.get(customDomainKey(hostname))),
-    lookupPreview: (orgSlug, projectSlug, threadId) => Promise.resolve(entries.get(previewRouteKey(orgSlug, projectSlug, threadId))),
-    lookupProduction: (orgSlug, projectSlug) => Promise.resolve(entries.get(productionRouteKey(orgSlug, projectSlug))),
-    setCustomDomain: (hostname, record) => {
-      entries.set(customDomainKey(hostname), record)
+    read: (key) => Promise.resolve(entries.get(key)),
+    put: (key, record) => {
+      entries.set(key, record)
     },
-    deleteCustomDomain: (hostname) => {
-      entries.delete(customDomainKey(hostname))
-    },
-    setPreview: (orgSlug, projectSlug, threadId, record) => {
-      entries.set(previewRouteKey(orgSlug, projectSlug, threadId), record)
-    },
-    deletePreview: (orgSlug, projectSlug, threadId) => {
-      entries.delete(previewRouteKey(orgSlug, projectSlug, threadId))
-    },
-    setProduction: (orgSlug, projectSlug, record) => {
-      entries.set(productionRouteKey(orgSlug, projectSlug), record)
-    },
-    deleteProduction: (orgSlug, projectSlug) => {
-      entries.delete(productionRouteKey(orgSlug, projectSlug))
-    },
-    clear: () => {
-      entries.clear()
+    remove: (key) => {
+      entries.delete(key)
     },
   }
+}
+
+async function readAs<A>(store: RouteStore, schema: Schema.Codec<A>, key: string): Promise<A | undefined> {
+  return Option.getOrUndefined(Schema.decodeUnknownOption(schema)(await store.read(key)))
+}
+
+export type Resolved =
+  | { readonly kind: "serve"; readonly org: string; readonly project: string; readonly script: string; readonly env: RouteEnv }
+  | { readonly kind: "refuse"; readonly org?: string; readonly project?: string; readonly refusal: RefusalSpec }
+
+const notFound: Resolved = {
+  kind: "refuse",
+  refusal: { status: 404, code: "route_not_found", title: "Not Found", detail: "No app is published at this address." },
+}
+
+/** @throws {never} */
+function refuse(app: AppRoute, refusal: RefusalSpec): Resolved {
+  return { kind: "refuse", org: app.org, project: app.project, refusal }
+}
+
+/** @throws {never} */
+function servePublished(app: AppRoute): Resolved {
+  switch (app.publishedState) {
+    case "answers":
+      return { kind: "serve", org: app.org, project: app.project, script: app.published, env: "production" }
+    case "none":
+    case "stopped":
+      return refuse(app, { status: 404, code: "not_published", title: "Not Published", detail: "This app is not published right now." })
+    case "paused":
+      return refuse(app, { status: 503, code: "app_paused", title: "App Paused", detail: "This app is paused until its owner chooses a plan.", retryAfter: 300 })
+    case "down":
+      return refuse(app, { status: 410, code: "taken_down", title: "Taken Down", detail: "This app was taken down for breaking the rules." })
+    default: {
+      const _exhaustive: never = app.publishedState
+      return _exhaustive
+    }
+  }
+}
+
+/** @throws {never} */
+function servePreview(app: AppRoute): Resolved {
+  if (app.preview === "") return refuse(app, { status: 404, code: "no_preview", title: "No Preview Yet", detail: "This app has no preview yet." })
+  if (app.previewDown) return refuse(app, { status: 410, code: "taken_down", title: "Taken Down", detail: "This preview was taken down for breaking the rules." })
+  if (app.audience === "Invited") {
+    return refuse(app, { status: 403, code: "preview_private", title: "This Preview Is Private", detail: "Only the people invited can open this preview. Ask the person who shared it for access." })
+  }
+  return { kind: "serve", org: app.org, project: app.project, script: app.preview, env: "preview" }
+}
+
+async function appNamed(store: RouteStore, name: string): Promise<AppRoute | undefined> {
+  const claim = await readAs(store, NameRoute, routeKeys.name(name))
+  if (claim === undefined) return undefined
+  const current = await readAs(store, NameRoute, routeKeys.named(claim.project))
+  if (current === undefined || current.name !== claim.name) return undefined
+  return readAs(store, AppRoute, routeKeys.app(claim.project))
+}
+
+export async function resolveRoute(store: RouteStore, host: Exclude<ParsedHost, { readonly kind: "invalid" }>): Promise<Resolved> {
+  if (host.kind === "app") {
+    const app = await appNamed(store, host.name)
+    if (app === undefined) return notFound
+    return host.part === "preview" ? servePreview(app) : servePublished(app)
+  }
+  const domain = await readAs(store, DomainRoute, routeKeys.domain(host.host))
+  if (domain === undefined || domain.standing === "disconnecting") return notFound
+  if (domain.standing === "setting_up") {
+    return {
+      kind: "refuse",
+      project: domain.project,
+      refusal: { status: 404, code: "domain_setting_up", title: "Setting Up", detail: "This domain is still being connected. Check again in a few minutes." },
+    }
+  }
+  if (domain.standing === "needs_attention") {
+    return {
+      kind: "refuse",
+      project: domain.project,
+      refusal: { status: 404, code: "domain_needs_attention", title: "Needs Attention", detail: "This domain's record at its domain company needs attention." },
+    }
+  }
+  const app = await readAs(store, AppRoute, routeKeys.app(domain.project))
+  return app === undefined ? notFound : servePublished(app)
 }

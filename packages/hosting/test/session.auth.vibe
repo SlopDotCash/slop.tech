@@ -1,6 +1,6 @@
-// spec/hosting/index.md, "Story: Ship to production safely"
+// spec/hosting/index.md, "Story: Publish and go back"
 import { ids, verifiedFrom } from "@vc/kit"
-import type { Acting, AskId, Instant, OrgId, PersonId } from "@vc/kit"
+import type { Acting, OrgId, PersonId } from "@vc/kit"
 
 export function memberOf(
   org: OrgId,
@@ -9,20 +9,6 @@ export function memberOf(
 ): Acting {
   return {
     principal: verifiedFrom({ kind: "session", person, via: "web" }),
-    org,
-    role,
-  }
-}
-
-export function memberWithPasskey(
-  org: OrgId,
-  role: Acting["role"],
-  person: PersonId,
-  ask: AskId,
-  at: Instant,
-): Acting {
-  return {
-    principal: verifiedFrom({ kind: "session", person, via: "web", passkey: { ask, at } }),
     org,
     role,
   }

@@ -16,8 +16,7 @@ export interface DispatchDeployOptions {
   readonly routes?: KV.Namespace;
   readonly routesDb?: D1.Database;
   readonly meteringUrl?: unknown;
-  readonly previewDomain?: string;
-  readonly prodDomain?: string;
+  readonly domain?: string;
   readonly env?: Record<string, unknown>;
 }
 
@@ -70,8 +69,7 @@ export const dispatch = (options: DispatchDeployOptions = {}) =>
     if (options.routes !== undefined) env.ROUTES = options.routes;
     if (options.routesDb !== undefined) env.ROUTES_DB = options.routesDb;
     if (options.meteringUrl !== undefined) env.METERING_URL = options.meteringUrl;
-    if (options.previewDomain !== undefined) env.PREVIEW_DOMAIN = options.previewDomain;
-    if (options.prodDomain !== undefined) env.PROD_DOMAIN = options.prodDomain;
+    if (options.domain !== undefined) env.DOMAIN = options.domain;
     const hasEnv = Object.keys(env).length > 0;
     return Cloudflare.Worker(options.name ?? "Dispatch", {
       main,

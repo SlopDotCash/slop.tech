@@ -1,23 +1,15 @@
-export interface DispatchDomains {
-  readonly previewDomain: string
-  readonly prodDomain: string
-}
+export const DEFAULT_DOMAIN = "slop.tech"
 
-export const DEFAULT_DOMAINS: DispatchDomains = {
-  previewDomain: "preview.slop.tech",
-  prodDomain: "slop.tech",
-}
+export type Part = "preview" | "published"
 
 export type ParsedHost =
-  | { readonly kind: "preview"; readonly orgSlug: string; readonly projectSlug: string; readonly threadId: string; readonly host: string }
-  | { readonly kind: "production"; readonly orgSlug: string; readonly projectSlug: string; readonly host: string }
+  | { readonly kind: "app"; readonly part: Part; readonly name: string; readonly host: string }
   | { readonly kind: "custom"; readonly host: string }
   | { readonly kind: "invalid"; readonly host: string; readonly reason: string }
 
 const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
-const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
-const THREAD_RE = /^[a-z0-9](?:[a-z0-9-]{0,48}[a-z0-9])?$/
 const IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/
+const PREVIEW_SUFFIX = "--preview"
 
 /** @throws {never} */
 function normalizeHost(raw: string): { readonly ok: true; readonly host: string } | { readonly ok: false; readonly reason: string } {
@@ -39,67 +31,23 @@ function normalizeHost(raw: string): { readonly ok: true; readonly host: string 
   if (IPV4_RE.test(lower)) return { ok: false, reason: "ip_literal_not_allowed" }
   const labels = lower.split(".")
   if (labels.length < 2) return { ok: false, reason: "missing_tld" }
-  for (const label of labels) {
-    if (!DNS_LABEL_RE.test(label)) return { ok: false, reason: "invalid_dns_label" }
-  }
+  if (labels.some((label) => !DNS_LABEL_RE.test(label))) return { ok: false, reason: "invalid_dns_label" }
   return { ok: true, host: lower }
 }
 
 /** @throws {never} */
-function isValidSlug(value: string): boolean {
-  return SLUG_RE.test(value) && !value.includes("--")
-}
-
-/** @throws {never} */
-function isValidThreadId(value: string): boolean {
-  return THREAD_RE.test(value) && !value.includes("--")
-}
-
-/** @throws {never} */
-export function parseDispatchHost(rawHost: string, domains: DispatchDomains = DEFAULT_DOMAINS): ParsedHost {
+export function parseDispatchHost(rawHost: string, domain: string = DEFAULT_DOMAIN): ParsedHost {
   const normalized = normalizeHost(rawHost)
   if (!normalized.ok) return { kind: "invalid", host: rawHost, reason: normalized.reason }
-
   const host = normalized.host
-  const previewDomain = domains.previewDomain.trim().toLowerCase()
-  const prodDomain = domains.prodDomain.trim().toLowerCase()
-
-  if (host === previewDomain || host === prodDomain) {
-    return { kind: "invalid", host, reason: "bare_platform_domain" }
-  }
-
-  const previewSuffix = `.${previewDomain}`
-  if (host.endsWith(previewSuffix)) {
-    const prefix = host.slice(0, -previewSuffix.length)
-    if (prefix.includes(".")) return { kind: "invalid", host, reason: "nested_preview_subdomain" }
-    if (prefix.includes("---")) return { kind: "invalid", host, reason: "spoofed_multi_dash" }
-    const parts = prefix.split("--")
-    if (parts.length !== 3) return { kind: "invalid", host, reason: "invalid_preview_segments" }
-    const [orgSlug = "", projectSlug = "", threadSegment = ""] = parts
-    if (!isValidSlug(orgSlug) || !isValidSlug(projectSlug)) return { kind: "invalid", host, reason: "invalid_preview_slug" }
-    if (!threadSegment.startsWith("t")) return { kind: "invalid", host, reason: "missing_thread_prefix" }
-    const threadId = threadSegment.slice(1)
-    if (!isValidThreadId(threadId)) return { kind: "invalid", host, reason: "invalid_thread_id" }
-    return { kind: "preview", orgSlug, projectSlug, threadId, host }
-  }
-
-  const prodSuffix = `.${prodDomain}`
-  if (host.endsWith(prodSuffix)) {
-    const prefix = host.slice(0, -prodSuffix.length)
-    if (prefix.includes(".")) return { kind: "invalid", host, reason: "nested_prod_subdomain" }
-    if (prefix.includes("---")) return { kind: "invalid", host, reason: "spoofed_multi_dash" }
-    const parts = prefix.split("--")
-    if (parts.length !== 2) return { kind: "invalid", host, reason: "invalid_prod_segments" }
-    const [orgSlug = "", projectSlug = ""] = parts
-    if (!isValidSlug(orgSlug) || !isValidSlug(projectSlug)) return { kind: "invalid", host, reason: "invalid_prod_slug" }
-    return { kind: "production", orgSlug, projectSlug, host }
-  }
-
-  return { kind: "custom", host }
-}
-
-/** @throws {never} */
-export function canonicalScriptName(parsed: Extract<ParsedHost, { readonly kind: "preview" | "production" }>): string {
-  if (parsed.kind === "preview") return `vc-preview-${parsed.orgSlug}--${parsed.projectSlug}--t${parsed.threadId}`
-  return `vc-prod-${parsed.orgSlug}--${parsed.projectSlug}`
+  const platform = domain.trim().toLowerCase()
+  if (host === platform) return { kind: "invalid", host, reason: "bare_platform_domain" }
+  const suffix = `.${platform}`
+  if (!host.endsWith(suffix)) return { kind: "custom", host }
+  const label = host.slice(0, -suffix.length)
+  if (label.includes(".")) return { kind: "invalid", host, reason: "nested_subdomain" }
+  const preview = label.endsWith(PREVIEW_SUFFIX)
+  const name = preview ? label.slice(0, -PREVIEW_SUFFIX.length) : label
+  if (!DNS_LABEL_RE.test(name) || name.includes("--")) return { kind: "invalid", host, reason: "not_an_app_name" }
+  return { kind: "app", part: preview ? "preview" : "published", name, host }
 }

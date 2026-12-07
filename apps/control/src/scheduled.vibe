@@ -1,5 +1,5 @@
-// spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/hosting/index.md, "Story: Preview every change"; spec/billing/index.md, "Story: Know what everything costs"; spec/identity/index.md, "Story: Close the organization"
-import type { CellRef, OrgId, ProjectId, ProjectorShape } from "@vc/kit"
+// spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/billing/index.md, "Story: Know what everything costs"; spec/identity/index.md, "Story: Close the organization"
+import type { CellRef, OrgId, ProjectorShape } from "@vc/kit"
 import { CallIndexRow } from "@vc/models"
 import { cellName } from "@vc/kit"
 import { Cells } from "./cells.vibe"
@@ -8,7 +8,6 @@ import { ListsService, type ListProjectionUpdate, type ListsStore } from "./list
 export type SweepKind =
   | "daily_orphan_sweep"
   | "thirty_day_purge"
-  | "preview_expiry_7d"
   | "cache_ttl_lru_sweep"
   | "monthly_billing_cycle"
   | "prod_stop_grace_72h"
@@ -23,7 +22,6 @@ export interface CronScheduleSpec {
 export const controlSchedules: ReadonlyArray<CronScheduleSpec> = [
   { cron: "0 3 * * *", sweep: "daily_orphan_sweep", eventType: "cron.orphan_sweep", bucketMs: 24 * 60 * 60 * 1000 },
   { cron: "15 3 * * *", sweep: "thirty_day_purge", eventType: "cron.purge_30d", bucketMs: 24 * 60 * 60 * 1000 },
-  { cron: "0 * * * *", sweep: "preview_expiry_7d", eventType: "cron.preview_expiry_7d", bucketMs: 60 * 60 * 1000 },
   { cron: "30 * * * *", sweep: "cache_ttl_lru_sweep", eventType: "cron.cache_sweep", bucketMs: 60 * 60 * 1000 },
   { cron: "0 0 1 * *", sweep: "monthly_billing_cycle", eventType: "cron.billing_cycle", bucketMs: 28 * 24 * 60 * 60 * 1000 },
   { cron: "*/15 * * * *", sweep: "prod_stop_grace_72h", eventType: "cron.prod_stop_grace_72h", bucketMs: 15 * 60 * 1000 },
@@ -33,7 +31,6 @@ export const controlCrons: ReadonlyArray<string> = controlSchedules.map((spec) =
 
 export interface ScheduledTargets {
   readonly orgs?: ReadonlyArray<OrgId>
-  readonly projects?: ReadonlyArray<{ readonly org: OrgId; readonly project: ProjectId }>
 }
 
 export interface DispatchedSweep {
@@ -53,12 +50,8 @@ function scheduleForSweep(sweep: SweepKind): CronScheduleSpec {
 
 function targetsForSweep(sweep: SweepKind, targets: ScheduledTargets): ReadonlyArray<CellRef> {
   const orgs = targets.orgs ?? []
-  const projects = targets.projects ?? []
   if (sweep === "daily_orphan_sweep") return [{ kind: "platform" }]
   if (sweep === "thirty_day_purge") return [{ kind: "platform" }, ...orgs.map((org): CellRef => ({ kind: "org", org }))]
-  if (sweep === "preview_expiry_7d") {
-    return [{ kind: "platform" }, ...projects.map(({ org, project }): CellRef => ({ kind: "project", org, project }))]
-  }
   if (sweep === "cache_ttl_lru_sweep") {
     return [{ kind: "cache", scope: "public" }, ...orgs.map((org): CellRef => ({ kind: "cache", scope: org }))]
   }

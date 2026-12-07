@@ -1,35 +1,22 @@
-// spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Take it back"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Watch logs, requests, errors and cost"; spec/hosting/index.md, "Story: Wire and tool bindings for hosting"
+// spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/names.md, "Story: Name my app"; spec/hosting/domains.md, "Story: Use a domain I own"
 import { assert, it } from "@effect/vitest"
-import { cellName, ids } from "@vc/kit"
-import type { Acting, AskId, CellRef, IdemKey, InstanceKey, OrgId, ProjectId, Reply, ToolError } from "@vc/kit"
-import { inCells, openDatabase, scratchDir, sendHttp } from "@vc/harness"
+import { ids, verifiedFrom } from "@vc/kit"
+import type { Acting, CellRef, IdemKey, InstanceKey, OrgId, ProjectId, Reply, ToolError } from "@vc/kit"
+import { inCells, scratchDir, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
-import {
-  box,
-  buildPreviewHtml,
-  checkCustomHostname,
-  hosting,
-  previewScriptName,
-  productionScriptName,
-  putWorkerSecret,
-  queryCloudflareObservability,
-  quoteMonthlyFee,
-} from "../src/index.ts"
+import { hosting, previewScript, publishedScript, readRoute, routeKeys } from "../src/index.ts"
+import type { CloudflareConfig } from "../src/index.ts"
 import type { App } from "../gen/hosting.ts"
-import { memberOf, memberWithPasskey } from "./session.auth.vibe"
-import { driver } from "./drivers/hosting.ts"
+import type { Domain } from "../gen/hosting__domains.ts"
+import { memberOf } from "./session.auth.vibe"
 
-const storyPreview = `spec/hosting/index.md, "Story: Preview every change"`
-const storyShip = `spec/hosting/index.md, "Story: Ship to production safely"`
-const storyTakeBack = `spec/hosting/index.md, "Story: Take it back"`
-const storyBackend = `spec/hosting/index.md, "Story: Run a long-lived backend"`
-const storySecrets = `spec/hosting/index.md, "Story: Keep secrets in their environment"`
-const storyDomain = `spec/hosting/index.md, "Story: Use my own domain"`
-const storyObs = `spec/hosting/index.md, "Story: Watch logs, requests, errors and cost"`
-const storyWires = `spec/hosting/index.md, "Story: Wire and tool bindings for hosting"`
+const storyPublish = `spec/hosting/index.md, "Story: Publish and go back"`
+const storyName = `spec/hosting/names.md, "Story: Name my app"`
+const storyDomain = `spec/hosting/domains.md, "Story: Use a domain I own"`
 
-const dayMs = 24 * 60 * 60 * 1000
-const twinsLayer = startTwins(["cloudflare", "railway", "clock"])
+const twinsLayer = startTwins(["cloudflare", "clock"])
+
+type Cells = Effect.Success<ReturnType<typeof inCells>>
 
 effect function check(condition: boolean, message: string) {
   try Effect.try(() => assert.isTrue(condition, message))
@@ -39,457 +26,179 @@ effect function same(actual: unknown, expected: unknown) {
   try Effect.try(() => assert.deepStrictEqual(actual, expected))
 }
 
-function askIdFromUrl(url: string): AskId {
-  const at = new URL(url, "https://vibecloud.invalid")
-  const parts = at.pathname.split("/").filter((s) => s !== "")
-  return parts[1] as AskId
+function staff(): Acting {
+  return { principal: verifiedFrom({ kind: "access", person: ids.make("PersonId") }), role: "Staff" }
 }
 
-function cellDbPath(dir: string, ref: CellRef): string {
-  return `${dir}/${cellName(ref).replace(/[^A-Za-z0-9]/g, "_")}.db`
-}
-
-effect function setupCloudflareZone(cfUrl: string, namespace: string, accountId: string, zoneId: string) {
-  const res = try Effect.tryPromise(() =>
-    sendHttp("POST", `${cfUrl}/__control/zones`, {
+effect function hostingCells(label: string) {
+  const { endpoints } = try Twins
+  const namespace = `hosting-${label}-${ids.make("RunId")}`
+  const accountId = `acc_${label}`
+  const token = "cf_twin_token"
+  const zone = try Effect.tryPromise(() =>
+    sendHttp("POST", `${endpoints.cloudflare}/__control/zones`, { namespace, body: { id: `zone_${label}`, name: "slop.tech", account: accountId } }),
+  )
+  try check(zone.status === 200, `zone setup failed (${zone.status})`)
+  const routes = try Effect.tryPromise(() =>
+    sendHttp("POST", `${endpoints.cloudflare}/client/v4/accounts/${accountId}/storage/kv/namespaces`, {
       namespace,
-      body: { id: zoneId, name: "slop.tech", account: accountId },
+      headers: { authorization: `Bearer ${token}` },
+      body: { title: "DispatchRoutes" },
     }),
   )
-  try check(res.status === 200, `zone setup failed (${res.status})`)
+  const config: CloudflareConfig = {
+    apiUrl: endpoints.cloudflare,
+    accountId,
+    zoneId: `zone_${label}`,
+    dispatchNamespace: `vc-${label}`,
+    routes: (routes.json as { readonly result: { readonly id: string } }).result.id,
+    token,
+    namespace,
+  }
+  const cells = try inCells([hosting], {
+    dir: scratchDir(),
+    namespace,
+    webhooks: false,
+    secrets: {
+      CLOUDFLARE_API_TOKEN: config.token,
+      CLOUDFLARE_ACCOUNT_ID: config.accountId,
+      CLOUDFLARE_ZONE_ID: config.zoneId,
+      CLOUDFLARE_DISPATCH_NAMESPACE: config.dispatchNamespace,
+      CLOUDFLARE_ROUTES_NAMESPACE: config.routes,
+      TWIN_NAMESPACE: namespace,
+    },
+  })
+  return { cells, config, endpoints, namespace }
 }
 
-effect function sendJobEvent(
-  cells: Effect.Success<ReturnType<typeof inCells>>,
-  dir: string,
-  ref: CellRef,
-  key: InstanceKey,
-  events: ReadonlyArray<unknown>,
-) {
+effect function call(cells: Cells, acting: Acting, tool: string, input: Record<string, unknown>) {
+  const reply = cells.transport(acting).tool(tool, input, ids.make("IdemKey") as IdemKey)
+    |> Effect.map(%, (r: Reply) => ({ ok: true as const, value: r.kind === "done" ? r.value : undefined }))
+    catch (why: ToolError) => ({ ok: false as const, why })
+  return reply
+}
+
+effect function value<T>(cells: Cells, acting: Acting, tool: string, input: Record<string, unknown>): T!unknown {
+  const reply = try call(cells, acting, tool, input)
+  try check(reply.ok, `${tool} was refused: ${JSON.stringify(reply.ok ? undefined : reply.why)}`)
+  return (reply.ok ? reply.value : undefined) as T
+}
+
+effect function passMain(cells: Cells, ref: CellRef, seq: number) {
   const runtime = try cells.at(ref)
-  const db = openDatabase(cellDbPath(dir, ref))
-  const jobId = `direct-${ids.make("IdemKey")}`
-  db.run(
-    "insert into outbox (id, kind, target, body, due, attempts) values (?, 'job', ?, '{}', 0, 0)",
-    jobId,
-    JSON.stringify({ module: "hosting", key, job: "direct" }),
-  )
-  db.close()
-  try runtime.command({ kind: "jobDone", job: jobId, events })
+  try runtime.command({
+    kind: "signal",
+    signal: {
+      id: `sig:checksPassMainHosting:${seq}`,
+      from: ref,
+      to: ref,
+      key: "" as InstanceKey,
+      body: { kind: "wire", wire: "checksPassMainHosting", msg: { runKey: `main-${seq}`, billed: 0, reused: 0 } },
+      cause: { cell: ref, area: "checks", key: `main-${seq}` as InstanceKey, seq },
+    },
+  })
   try cells.settle()
 }
 
-effect function callTool(
-  cells: Effect.Success<ReturnType<typeof inCells>>,
-  acting: Acting,
-  fullName: string,
-  input: Record<string, unknown>,
-  idem: IdemKey = ids.make("IdemKey") as IdemKey,
-): ({ readonly ok: true; readonly reply: Reply } | { readonly ok: false; readonly why: ToolError })!! {
-  const outcome = cells
-    .transport(acting)
-    .tool(fullName, input, idem)
-    |> Effect.map(%, (reply) => ({ ok: true as const, reply }))
-    catch (why) => ({ ok: false as const, why })
-  return outcome
+effect function scriptTags(endpoints: { readonly cloudflare: string }, config: CloudflareConfig, script: string) {
+  const res = try Effect.tryPromise(() =>
+    sendHttp(
+      "GET",
+      `${endpoints.cloudflare}/__control/script?account=${config.accountId}&namespace=${config.dispatchNamespace}&name=${script}`,
+      { namespace: config.namespace },
+    ),
+  )
+  return res.status === 200 ? (res.json as { readonly tags: ReadonlyArray<string> }).tags : []
 }
 
-effect function readApp(
-  cells: Effect.Success<ReturnType<typeof inCells>>,
-  org: OrgId,
-  project: ProjectId,
-  key = "",
-) {
-  const res = try callTool(cells, memberOf(org, "Owner"), "hosting_readHosting", { org, project, key })
-  try check(res.ok && res.reply.kind === "done", "readHosting failed")
-  const done = (res as { readonly ok: true; readonly reply: Extract<Reply, { kind: "done" }> }).reply
-  return (done.value as { readonly app: App }).app
+effect function route(config: CloudflareConfig, key: string) {
+  return try Effect.tryPromise(() => readRoute(config, key))
 }
 
-effect function runWithPasskey(
-  cells: Effect.Success<ReturnType<typeof inCells>>,
-  toolName: string,
-  org: OrgId,
-  role: "Owner" | "Admin",
-  input: Record<string, unknown>,
-) {
-  const person = ids.make("PersonId")
-  const idem = ids.make("IdemKey") as IdemKey
-  const first = try callTool(cells, memberOf(org, role, person), toolName, input, idem)
-  try check(!first.ok && first.why.kind === "NeedsBrowser", `${toolName} must require passkey step-up`)
-  const url = (first as { readonly ok: false; readonly why: Extract<ToolError, { kind: "NeedsBrowser" }> }).why.url
-  const ask = askIdFromUrl(url)
-  const at = try cells.clock.now
-  const second = try callTool(cells, memberWithPasskey(org, role, person, ask, at), toolName, input, idem)
-  try check(second.ok && second.reply.kind === "done", `${toolName} with passkey must succeed`)
-  return (second as { readonly ok: true; readonly reply: Extract<Reply, { kind: "done" }> }).reply
-}
+interface Read { readonly app: App; readonly behind: boolean; readonly mayGoBack: boolean; readonly previewAnswers: boolean; readonly publishedAnswers: boolean }
+interface Named { readonly named: boolean; readonly refusal: string; readonly suggestion: string }
 
-it.live(`${storyPreview} — WfP preview upload with DO migrations + static assets, role-gated open, and 7-day clock expiry`, () =>
+it.live(`Publish and go back (${storyPublish}; ${storyName})`, () =>
   effect {
     provide twinsLayer {
-      const { endpoints } = try Twins
-      const namespace = `hosting-preview-${ids.make("RunId")}`
-      const dir = scratchDir()
-      const accountId = "acc_hosting_prev"
-      const zoneId = "zone_hosting_prev"
-      try setupCloudflareZone(endpoints.cloudflare, namespace, accountId, zoneId)
-
-      const cells = try inCells([hosting], {
-        dir,
-        namespace,
-        webhooks: false,
-        secrets: {
-          CLOUDFLARE_API_TOKEN: "cf_twin_token",
-          CLOUDFLARE_ACCOUNT_ID: accountId,
-          CLOUDFLARE_ZONE_ID: zoneId,
-          CLOUDFLARE_DISPATCH_NAMESPACE: "vc-prev-ns",
-          RAILWAY_API_TOKEN: "rw_workspace_twin_token",
-          TWIN_NAMESPACE: namespace,
-        },
-      })
-      const org = ids.make("OrgId")
-      const project = ids.make("ProjectId")
+      const { cells, config, endpoints } = try hostingCells("publish")
+      const org: OrgId = ids.make("OrgId")
+      const project: ProjectId = ids.make("ProjectId")
+      const other: ProjectId = ids.make("ProjectId")
       const ref: CellRef = { kind: "project", org, project }
-      const key = "app-prev" as InstanceKey
+      const owner = memberOf(org, "Owner")
+      const at = { org, project }
 
-      try sendJobEvent(cells, dir, ref, key, [{ type: "push", thread: 1 }, { type: "passChecks", thread: 1 }])
+      const claimed = try value<Named>(cells, owner, "hosting_claimName", { ...at, name: "shop" })
+      try same([claimed.named, claimed.refusal], [true, "Free"])
+      const taken = try value<Named>(cells, memberOf(org, "Developer"), "hosting_claimName", { org, project: other, name: "shop" })
+      try same([taken.named, taken.refusal], [false, "Taken"])
+      try check(taken.suggestion !== "shop" && taken.suggestion.startsWith("shop"), "a taken name suggests a free one")
+      try value(cells, staff(), "hosting_reserveName", { name: "store" })
+      const reserved = try value<Named>(cells, owner, "hosting_claimName", { org, project: other, name: "store" })
+      try same([reserved.named, reserved.refusal], [false, "Reserved"])
+      const lookalike = try value<Named>(cells, owner, "hosting_claimName", { org, project: other, name: "paypa1-login" })
+      try same([lookalike.named, lookalike.refusal], [false, "LooksLikeABrand"])
+      try same(try route(config, routeKeys.name("shop")), { name: "shop", project })
 
-      const app = try readApp(cells, org, project, key)
-      try same(app.previews[1]?.state, "Live")
+      const nothingYet = try call(cells, owner, "hosting_publish", at)
+      try check(!nothingYet.ok, "nothing is published before a version passes its checks")
 
-      const scriptsRes = try Effect.tryPromise(() =>
-        sendHttp("GET", `${endpoints.cloudflare}/__control/scripts`, { namespace }),
-      )
-      const scripts = scriptsRes.json as ReadonlyArray<{ readonly name: string; readonly assets: number; readonly classes: ReadonlyArray<string> }>
-      const deployed = scripts.find((s) => s.name === previewScriptName(key, 1))
-      try check(deployed !== undefined, "preview worker should be uploaded to Cloudflare WfP")
-      try check((deployed?.assets ?? 0) >= 1, "preview worker should include static assets")
-      try check(deployed?.classes.includes("AppState") === true, "preview worker should include DO class AppState")
+      try passMain(cells, ref, 1)
+      const first = try value<Read>(cells, owner, "hosting_readHosting", at)
+      try same([first.app.preview, first.app.published, first.previewAnswers, first.behind], [1, 0, true, true])
+      try check((try scriptTags(endpoints, config, previewScript(project))).includes("version:1"), "the checked version is the preview")
 
-      const devOpen = try callTool(cells, memberOf(org, "Developer"), "hosting_openPreview", { org, project, key, thread: 1 })
-      try check(devOpen.ok, "Developer may open live preview")
-      const revOpen = try callTool(cells, memberOf(org, "Reviewer"), "hosting_openPreview", { org, project, key, thread: 1 })
-      try check(!revOpen.ok, "Reviewer must be refused opening preview")
+      try value(cells, owner, "hosting_publish", at)
+      const published = try value<Read>(cells, owner, "hosting_readHosting", at)
+      try same([published.app.published, published.publishedAnswers, published.behind, published.mayGoBack], [1, true, false, false])
+      try check((try scriptTags(endpoints, config, publishedScript(project))).includes("version:1"), "Publish serves the preview")
 
-      try cells.advance(7 * dayMs)
-      const expired = try readApp(cells, org, project, key)
-      try same(expired.previews[1]?.state, "Lapsed")
+      try passMain(cells, ref, 2)
+      try value(cells, memberOf(org, "Developer"), "hosting_publish", at)
+      const second = try value<Read>(cells, owner, "hosting_readHosting", at)
+      try same([second.app.published, second.app.previous, second.mayGoBack], [2, 1, true])
+      try check((try scriptTags(endpoints, config, publishedScript(project))).includes("version:2"), "the second publish serves version 2")
 
-      const afterDelete = try Effect.tryPromise(() =>
-        sendHttp("GET", `${endpoints.cloudflare}/__control/scripts`, { namespace }),
-      )
-      const remaining = afterDelete.json as ReadonlyArray<{ readonly name: string }>
-      try check(!remaining.some((s) => s.name === previewScriptName(key, 1)), "expired preview worker must be deleted")
+      const reviewer = try call(cells, memberOf(org, "Reviewer"), "hosting_goBack", at)
+      try check(!reviewer.ok, "a reviewer cannot go back")
+      try value(cells, owner, "hosting_goBack", at)
+      const back = try value<Read>(cells, owner, "hosting_readHosting", at)
+      try same([back.app.published, back.app.previous, back.app.preview, back.behind, back.mayGoBack], [1, 0, 2, true, false])
+      try check((try scriptTags(endpoints, config, publishedScript(project))).includes("version:1"), "Go back serves the first version again")
+      const served = (try route(config, routeKeys.app(project))) as { readonly published: string; readonly publishedState: string }
+      try same([served.published, served.publishedState], [publishedScript(project), "answers"])
       try cells.close()
     }
   },
 )
 
-it.live(`${storyShip} and ${storyTakeBack} — passkey production deploy, 1-click rollback preserving DB, and DB restore-to-copy`, () =>
+it.live(`Use a domain I own (${storyDomain})`, () =>
   effect {
     provide twinsLayer {
-      const { endpoints } = try Twins
-      const namespace = `hosting-ship-${ids.make("RunId")}`
-      const dir = scratchDir()
-      const accountId = "acc_hosting_ship"
-      const zoneId = "zone_hosting_ship"
-      try setupCloudflareZone(endpoints.cloudflare, namespace, accountId, zoneId)
+      const { cells, config } = try hostingCells("domain")
+      const org: OrgId = ids.make("OrgId")
+      const project: ProjectId = ids.make("ProjectId")
+      const owner = memberOf(org, "Owner")
+      const at = { org, project }
 
-      const cells = try inCells([hosting], {
-        dir,
-        namespace,
-        webhooks: false,
-        secrets: {
-          CLOUDFLARE_API_TOKEN: "cf_twin_token",
-          CLOUDFLARE_ACCOUNT_ID: accountId,
-          CLOUDFLARE_ZONE_ID: zoneId,
-          CLOUDFLARE_DISPATCH_NAMESPACE: "vc-prod-ns",
-          RAILWAY_API_TOKEN: "rw_workspace_twin_token",
-          TWIN_NAMESPACE: namespace,
-        },
-      })
-      const org = ids.make("OrgId")
-      const project = ids.make("ProjectId")
-      const ref: CellRef = { kind: "project", org, project }
-      const key = "app-ship" as InstanceKey
-
-      try sendJobEvent(cells, dir, ref, key, [
-        { type: "push", thread: 1 },
-        { type: "passChecks", thread: 1 },
-        { type: "setReady", thread: 1, on: true },
-      ])
-
-      const req1 = try callTool(cells, memberOf(org, "Developer"), "hosting_requestApproval", { org, project, key, branch: 1 })
-      try check(req1.ok, "Developer requests approval")
-      try runWithPasskey(cells, "hosting_approve", org, "Owner", { org, project, key, branch: 1 })
-      const prom1 = try callTool(cells, memberOf(org, "Owner"), "hosting_promote", { org, project, key, branch: 1 })
-      try check(prom1.ok, "Owner promotes v1 to production")
-
-      try sendJobEvent(cells, dir, ref, key, [
-        { type: "writeDatabase" },
-        { type: "writeDatabase" },
-        { type: "push", thread: 2 },
-        { type: "passChecks", thread: 2 },
-        { type: "setReady", thread: 2, on: true },
-      ])
-
-      try callTool(cells, memberOf(org, "Developer"), "hosting_requestApproval", { org, project, key, branch: 2 })
-      try runWithPasskey(cells, "hosting_approve", org, "Admin", { org, project, key, branch: 2 })
-      try callTool(cells, memberOf(org, "Admin"), "hosting_promote", { org, project, key, branch: 2 })
-
-      const rolled = try callTool(cells, memberOf(org, "Owner"), "hosting_rollBack", { org, project, key, version: 1 })
-      try check(rolled.ok, "1-click rollback to v1 must succeed")
-
-      const afterRollback = try readApp(cells, org, project, key)
-      try same(afterRollback.production, 1)
-      try same(afterRollback.rollbacks, 1)
-      try same(afterRollback.database, 2)
-
-      const restored = try callTool(cells, memberOf(org, "Owner"), "hosting_restoreToCopy", { org, project, key, point: 0 })
-      try check(restored.ok, "restoreToCopy to point 0 must succeed")
-      try runWithPasskey(cells, "hosting_swapIn", org, "Owner", { org, project, key })
-      const afterSwap = try readApp(cells, org, project, key)
-      try same(afterSwap.database, 0)
-      try same(afterSwap.copy, -1)
-
-      const depRes = try Effect.tryPromise(() =>
-        sendHttp("GET", `${endpoints.cloudflare}/client/v4/accounts/${accountId}/workers/dispatch/namespaces/vc-prod-ns/scripts/${productionScriptName(key)}/deployments`, {
-          namespace,
-          headers: { authorization: "Bearer cf_twin_token" },
-        }),
-      )
-      const deployments = (depRes.json as { readonly result?: { readonly deployments?: ReadonlyArray<unknown> } }).result?.deployments ?? []
-      try check(deployments.length >= 3, `expected >=3 deployments (v1, v2, rollback), got ${deployments.length}`)
-      try cells.close()
-    }
-  },
-)
-
-it.live(`${storySecrets} and ${storyDomain} — write-only per-env secrets with redaction and Cloudflare-for-SaaS custom domain lifecycle`, () =>
-  effect {
-    provide twinsLayer {
-      const { endpoints } = try Twins
-      const namespace = `hosting-sec-dom-${ids.make("RunId")}`
-      const dir = scratchDir()
-      const accountId = "acc_hosting_sd"
-      const zoneId = "zone_hosting_sd"
-      try setupCloudflareZone(endpoints.cloudflare, namespace, accountId, zoneId)
-
-      const cells = try inCells([hosting], {
-        dir,
-        namespace,
-        webhooks: false,
-        secrets: {
-          CLOUDFLARE_API_TOKEN: "cf_twin_token",
-          CLOUDFLARE_ACCOUNT_ID: accountId,
-          CLOUDFLARE_ZONE_ID: zoneId,
-          CLOUDFLARE_DISPATCH_NAMESPACE: "vc-sd-ns",
-          RAILWAY_API_TOKEN: "rw_workspace_twin_token",
-          TWIN_NAMESPACE: namespace,
-        },
-      })
-      const org = ids.make("OrgId")
-      const project = ids.make("ProjectId")
-      const ref: CellRef = { kind: "project", org, project }
-      const key = "app-sd" as InstanceKey
-
-      const setPrev = try runWithPasskey(cells, "hosting_setPreviewSecret", org, "Owner", {
-        org, project, key, name: "API_URL", value: "super-secret-preview-value",
-      })
-      try check(!JSON.stringify(setPrev.value).includes("super-secret-preview-value"), "secret value must never appear in reply")
-
-      try runWithPasskey(cells, "hosting_setProductionSecret", org, "Admin", {
-        org, project, key, name: "LIVE_KEY", value: "super-secret-live-value",
-      })
-      const db = openDatabase(cellDbPath(dir, ref))
-      const logRows = db.rows<{ readonly event: string }>("select event from log where area = 'hosting'")
-      db.close()
-      try check(logRows.every((r) => !r.event.includes("super-secret-preview-value") && !r.event.includes("super-secret-live-value")), "secret values must be redacted in SQLite log")
-
-      const withSecrets = try readApp(cells, org, project, key)
-      try check(withSecrets.previewSecrets.includes("API_URL") && !withSecrets.previewSecrets.includes("LIVE_KEY"), "preview keeps only preview secrets")
-      try check(withSecrets.productionSecrets.includes("LIVE_KEY") && !withSecrets.productionSecrets.includes("API_URL"), "production keeps only production secrets")
-
-      try runWithPasskey(cells, "hosting_removeSecret", org, "Owner", {
-        org, project, key, name: "API_URL", place: "InPreview",
-      })
-      const afterRemove = try readApp(cells, org, project, key)
-      try check(!afterRemove.previewSecrets.includes("API_URL"), "preview secret removed")
-
-      try sendJobEvent(cells, dir, ref, key, [{ type: "push", thread: 1 }, { type: "passChecks", thread: 1 }])
-      try Effect.tryPromise(() =>
-        putWorkerSecret(
-          { apiUrl: endpoints.cloudflare, accountId, zoneId, dispatchNamespace: "vc-sd-ns", token: "cf_twin_token", namespace },
-          previewScriptName(key, 1),
-          "STRIPE_TEST",
-          "sk_test_123",
-        ),
-      )
-
-      try callTool(cells, memberOf(org, "Owner"), "hosting_acceptDomainFee", { org, project, key })
-      try callTool(cells, memberOf(org, "Owner"), "hosting_addDomain", { org, project, key, hostname: "shop.example.com" })
-      const awaiting = try readApp(cells, org, project, key)
-      try same(awaiting.domain, "AwaitingRecord")
-      try same(awaiting.hostname, "shop.example.com")
+      const developer = try call(cells, memberOf(org, "Developer"), "hosting_connectDomain", { ...at, host: "shop.example" })
+      try check(!developer.ok, "a developer cannot connect a domain")
+      try value(cells, owner, "hosting_connectDomain", { ...at, host: "Shop.Example" })
+      const waiting = try value<{ readonly domain: Domain; readonly record: { readonly type: string; readonly name: string; readonly value: string } }>(cells, owner, "hosting_readDomain", at)
+      try same([waiting.domain.standing, waiting.domain.host, waiting.record], ["SettingUp", "shop.example", { type: "CNAME", name: "@", value: "origin.slop.tech" }])
+      try same(try route(config, routeKeys.domain("shop.example")), { host: "shop.example", project, standing: "setting_up" })
 
       try cells.advance(120_000)
-      const dnsStatus = try Effect.tryPromise(() =>
-        checkCustomHostname(
-          { apiUrl: endpoints.cloudflare, accountId, zoneId, dispatchNamespace: "vc-sd-ns", token: "cf_twin_token", namespace },
-          "shop.example.com",
-        ),
-      )
-      try check(dnsStatus?.active === true, "Cloudflare-for-SaaS custom hostname should become active")
+      const active = try value<{ readonly domain: Domain }>(cells, owner, "hosting_readDomain", at)
+      try same(active.domain.standing, "Active")
+      try same(try route(config, routeKeys.domain("shop.example")), { host: "shop.example", project, standing: "active" })
 
-      try sendJobEvent(cells, dir, ref, key, [{ type: "seeRecord" }])
-      try same((try readApp(cells, org, project, key)).domain, "Serving")
-
-      try callTool(cells, memberOf(org, "Admin"), "hosting_removeDomain", { org, project, key })
-      const removed = try readApp(cells, org, project, key)
-      try same(removed.domain, "NoDomain")
-      try check(!removed.fees.includes("DomainFee"), "removing domain must drop DomainFee")
+      try value(cells, memberOf(org, "Admin"), "hosting_disconnectDomain", at)
+      const gone = try value<{ readonly domain: Domain }>(cells, owner, "hosting_readDomain", at)
+      try same([gone.domain.standing, gone.domain.host], ["NoDomain", ""])
+      try same(try route(config, routeKeys.domain("shop.example")), undefined)
       try cells.close()
     }
-  },
-)
-
-it.live(`${storyBackend} and ${storyObs} — Railway Postgres + Hyperdrive, service sleep/wake, 7-day logs, and SeeUsage cost gating`, () =>
-  effect {
-    provide twinsLayer {
-      const { endpoints } = try Twins
-      const namespace = `hosting-rw-obs-${ids.make("RunId")}`
-      const dir = scratchDir()
-      const accountId = "acc_hosting_rw"
-      const zoneId = "zone_hosting_rw"
-      try setupCloudflareZone(endpoints.cloudflare, namespace, accountId, zoneId)
-
-      const cells = try inCells([hosting], {
-        dir,
-        namespace,
-        webhooks: false,
-        secrets: {
-          CLOUDFLARE_API_TOKEN: "cf_twin_token",
-          CLOUDFLARE_ACCOUNT_ID: accountId,
-          CLOUDFLARE_ZONE_ID: zoneId,
-          CLOUDFLARE_DISPATCH_NAMESPACE: "vc-rw-ns",
-          RAILWAY_API_TOKEN: "rw_workspace_twin_token",
-          RAILWAY_WORKSPACE_ID: "ws_twin_default",
-          TWIN_NAMESPACE: namespace,
-        },
-      })
-      const org = ids.make("OrgId")
-      const project = ids.make("ProjectId")
-      const ref: CellRef = { kind: "project", org, project }
-      const key = "app-rw" as InstanceKey
-
-      const quote = quoteMonthlyFee("PostgresFee", 500)
-      try same(quote.quotedMonthlyCents, 600)
-
-      try callTool(cells, memberOf(org, "Developer"), "hosting_acceptBuilderFee", { org, project, key, fee: "PostgresFee" })
-      try callTool(cells, memberOf(org, "Developer"), "hosting_askForPostgres", { org, project, key })
-      try callTool(cells, memberOf(org, "Developer"), "hosting_acceptBuilderFee", { org, project, key, fee: "ServiceFee" })
-      try callTool(cells, memberOf(org, "Developer"), "hosting_startService", { org, project, key })
-
-      const afterProvision = try readApp(cells, org, project, key)
-      try same(afterProvision.engine, "Postgres")
-      try same(afterProvision.service, "Running")
-
-      const hdRes = try Effect.tryPromise(() =>
-        sendHttp("GET", `${endpoints.cloudflare}/client/v4/accounts/${accountId}/hyperdrive/configs`, {
-          namespace,
-          headers: { authorization: "Bearer cf_twin_token" },
-        }),
-      )
-      const hdConfigs = (hdRes.json as { readonly result?: ReadonlyArray<{ readonly name: string }> }).result ?? []
-      try check(hdConfigs.length >= 1, "Hyperdrive config must be created for Railway Postgres")
-
-      try sendJobEvent(cells, dir, ref, key, [{ type: "sleepService" }])
-      try same((try readApp(cells, org, project, key)).service, "Asleep")
-      try sendJobEvent(cells, dir, ref, key, [{ type: "wakeService" }])
-      try same((try readApp(cells, org, project, key)).service, "Running")
-
-      try sendJobEvent(cells, dir, ref, key, [
-        { type: "push", thread: 1 },
-        { type: "passChecks", thread: 1 },
-        { type: "setReady", thread: 1, on: true },
-      ])
-      try callTool(cells, memberOf(org, "Developer"), "hosting_requestApproval", { org, project, key, branch: 1 })
-      try runWithPasskey(cells, "hosting_approve", org, "Owner", { org, project, key, branch: 1 })
-      try callTool(cells, memberOf(org, "Owner"), "hosting_promote", { org, project, key, branch: 1 })
-      try sendJobEvent(cells, dir, ref, key, [
-        { type: "recordTraffic", isError: false, costCents: 25 },
-        { type: "recordTraffic", isError: true, costCents: 50 },
-      ])
-
-      const ownerObs = try callTool(cells, memberOf(org, "Owner"), "hosting_readObservability", { org, project, key })
-      const devObs = try callTool(cells, memberOf(org, "Developer"), "hosting_readObservability", { org, project, key })
-      try check(ownerObs.ok && devObs.ok, "observability reads should succeed")
-      const ownerDone = (ownerObs as { readonly ok: true; readonly reply: Extract<Reply, { kind: "done" }> }).reply
-      const devDone = (devObs as { readonly ok: true; readonly reply: Extract<Reply, { kind: "done" }> }).reply
-      const ownerVal = ownerDone.value as { readonly liveLogs: number; readonly requests: number; readonly errors: number; readonly costCents: number }
-      const devVal = devDone.value as { readonly liveLogs: number; readonly requests: number; readonly errors: number; readonly costCents: number }
-      try same(ownerVal.liveLogs, 2)
-      try same(ownerVal.requests, 2)
-      try same(ownerVal.errors, 1)
-      try same(ownerVal.costCents, 75)
-      try same(devVal.costCents, 0)
-
-      try cells.advance(7 * dayMs)
-      const afterPurge = try readApp(cells, org, project, key)
-      try same(afterPurge.logs.length, 0)
-      try check(afterPurge.logsExpired >= 1, "logs older than 7 days must be purged")
-
-      const cfObs = try Effect.tryPromise(() =>
-        queryCloudflareObservability(
-          { apiUrl: endpoints.cloudflare, accountId, zoneId, dispatchNamespace: "vc-rw-ns", token: "cf_twin_token", namespace },
-          productionScriptName(key),
-        ),
-      )
-      try check(cfObs.requests >= 0 && cfObs.errors >= 0, "Cloudflare GraphQL observability query must succeed")
-      try cells.close()
-    }
-  },
-)
-
-it.live(`${storyWires} — box.buildPreview, billing wires, and conformance driver verification`, () =>
-  effect {
-    const built = try box.buildPreview(7)
-    try check(built.bundle.includes("export class AppState") && built.bundle.includes("version: 7"), "box.buildPreview returns valid worker bundle")
-    try same(hosting.emits.length, 5)
-    try same(hosting.accepts.length, 11)
-    try same(hosting.tools.length, 19)
-
-    const safeHtml = buildPreviewHtml(3, `<script>alert("xss")</script>`)
-    try check(!safeHtml.includes("<script>"), "buildPreviewHtml must HTML-escape appKey")
-    try check(safeHtml.includes("&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;"), "escaped appKey must appear in preview HTML")
-
-    provide twinsLayer {
-      const cells = try inCells([hosting], { webhooks: false, schedule: "manual" })
-      const orgA = ids.make("OrgId")
-      const projA = ids.make("ProjectId")
-      const orgB = ids.make("OrgId")
-      const projB = ids.make("ProjectId")
-      try callTool(cells, memberOf(orgA, "Owner"), "hosting_acceptDomainFee", { org: orgA, project: projA })
-      const appA = try readApp(cells, orgA, projA, "" as InstanceKey)
-      const appB = try readApp(cells, orgB, projB, "" as InstanceKey)
-      try check(appA.fees.includes("DomainFee"), "tenant A should see its DomainFee")
-      try check(!appB.fees.includes("DomainFee"), "tenant B must not see tenant A state on shared empty key")
-      try cells.close()
-    }
-
-    try Effect.tryPromise(async () => {
-      await driver.reset()
-      assert.strictEqual(await driver.dispatch("app1", { type: "push", thread: 1 }, "Developer"), "accepted")
-      assert.strictEqual(await driver.dispatch("app1", { type: "passChecks", thread: 1 }, "Developer"), "accepted")
-      assert.strictEqual(await driver.dispatch("app1", { type: "setReady", thread: 1, on: true }, "Developer"), "accepted")
-      assert.strictEqual(await driver.dispatch("app1", { type: "requestApproval", branch: 1 }, "Developer"), "accepted")
-      assert.strictEqual(await driver.dispatch("app1", { type: "approve", branch: 1 }, "Developer"), "refused")
-      assert.strictEqual(await driver.dispatch("app1", { type: "approve", branch: 1 }, "Owner"), "accepted")
-      assert.strictEqual(await driver.dispatch("app1", { type: "promote", branch: 1 }, "Owner"), "accepted")
-      const obs = (await driver.observe("app1")) as App
-      assert.strictEqual(obs.production, 1)
-      assert.strictEqual(await driver.receive!("app1", { type: "invalidEvent" }, "Owner"), "refused")
-    })
   },
 )

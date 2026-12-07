@@ -107,7 +107,8 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
   if (Option.isNone(input)) return { status: 400, reply: refused({ kind: "NotAnInput", issues: `not an input of ${name}` }) }
   const at = try sure(() => tool.handler.at(input.value))
   const mode = tool.instance.does.tag === "Reads" ? "read" : "write"
-  const who = try Effect.option(acting(evidence, at.cell, mode, name, tool.instance.as.includes("Staff")))
+  const whose = tool.handler.whose === undefined ? at.cell : try sure(() => tool.handler.whose?.(input.value) ?? at.cell)
+  const who = try Effect.option(acting(evidence, whose, mode, name, tool.instance.as.includes("Staff")))
   const needs = tool.instance.needs
   if (Option.isNone(who) || !permits(who.value, needs, mode)) return { status: 403, reply: refused({ kind: "NotPermitted", needs }) }
   if (tool.instance.stepUp === "Passkey" && !mayStepUp(who.value)) return { status: 403, reply: refused({ kind: "NotPermitted", needs: "Passkey" }) }

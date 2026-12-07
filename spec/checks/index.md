@@ -16,8 +16,8 @@ named Set up, Generate, Model, Simulate, Replay, Types, Proofs, Tests,
 Click-through and Deploy preview: restore is shown as Set up, page
 exploration as Click-through and preview deploy as Deploy preview. A run on
 main is shown as "main · " and the merged thread's title, with the trigger
-"merge". Main's checked version, which production takes once a thread is
-merged ([Hosting](../hosting/index.md#story-ship-to-production-safely)), is
+"merge". Main's checked version, which becomes the app's preview
+([Hosting](../hosting/index.md#every-version-that-passed-its-checks-becomes-the-preview)), is
 a merge whose run on main passed.
 
 ### A run takes a push or a merge through ten stages in order, and is running, passed, failed or cancelled
@@ -454,11 +454,6 @@ pure val eval_witness_sometimesMainFreeRerun = (
 import wire as W from "../kinds/wire"
 import tool as T from "../kinds/tool"
 
-pure val emitChecksPassHosting: W::Wire = {
-  name: "checksPassHosting", side: W::Emit, from: "checks",
-  after: Set("runStage", "reuseStage", "pauseRun"), to: "hosting",
-  does: "passChecks", as: "Owner", onRefused: W::Drop, machine: reflected
-}
 pure val emitChecksPassMainHosting: W::Wire = {
   name: "checksPassMainHosting", side: W::Emit, from: "checks",
   after: Set("runStage", "reuseStage", "pauseRun"), to: "hosting",

@@ -663,26 +663,11 @@ pure val emitApprovalsStopChat: W::Wire = {
   after: Set("stopThreadFromChannel"), to: "chat",
   does: "discard", as: "Person", onRefused: W::Drop, machine: reflected
 }
-pure val emitApprovalsApproveHosting: W::Wire = {
-  name: "approvalsApproveHosting", side: W::Emit, from: "approvals",
-  after: Set("approve"), to: "hosting",
-  does: "approve", as: "Owner", onRefused: W::Alert, machine: reflected
-}
-pure val emitApprovalsRefuseHosting: W::Wire = {
-  name: "approvalsRefuseHosting", side: W::Emit, from: "approvals",
-  after: Set("refuse"), to: "hosting",
-  does: "refuseApproval", as: "Owner", onRefused: W::Drop, machine: reflected
-}
 
 pure val acceptChatAskApprovals: W::Wire = {
   name: "chatAskApprovals", side: W::Accept, from: "chat",
   after: Set("ask"), to: "approvals",
   does: "raiseQuestion", as: "Agent", onRefused: W::Drop, machine: reflected
-}
-pure val acceptHostingRequestApprovals: W::Wire = {
-  name: "hostingRequestApprovals", side: W::Accept, from: "hosting",
-  after: Set("requestApproval"), to: "approvals",
-  does: "requestApproval", as: "Person", onRefused: W::Alert, machine: reflected
 }
 
 pure val toolReadPending: T::Tool = {

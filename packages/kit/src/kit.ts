@@ -161,6 +161,7 @@ export interface ToolInstance {
 
 export interface ToolHandler<Input, Out> {
   /** @throws {never} */ readonly at: (input: Input) => { readonly cell: CellRef; readonly key: InstanceKey }
+  /** @throws {never} */ readonly whose?: (input: Input) => CellRef
   readonly run: (acting: Acting, input: Input, send: SendIn) => Effect.Effect<Out, ToolError>
 }
 export type SendIn = <Ev, By>(key: InstanceKey, event: Ev, by: By, detail?: unknown) => Effect.Effect<{ readonly before: unknown; readonly after: unknown }, ToolError>
@@ -258,12 +259,12 @@ export type Projector = "Projector"
 
 export interface Endpoints {
   readonly stripe: string; readonly boat: string; readonly artifacts: string; readonly github: string
-  readonly cloudflare: string; readonly railway: string; readonly telegram: string; readonly webpush: string
+  readonly cloudflare: string; readonly telegram: string; readonly webpush: string
   readonly harness: string; readonly oauth: string; readonly clock: string
   readonly email: string; readonly llm: string; readonly turnstile: string; readonly r2: string
 }
 export const unwiredEndpoints: Endpoints = {
-  stripe: "", boat: "", artifacts: "", github: "", cloudflare: "", railway: "", telegram: "", webpush: "",
+  stripe: "", boat: "", artifacts: "", github: "", cloudflare: "", telegram: "", webpush: "",
   harness: "", oauth: "", clock: "",
   email: "", llm: "", turnstile: "", r2: "",
 }

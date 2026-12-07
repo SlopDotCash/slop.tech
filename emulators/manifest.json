@@ -153,24 +153,6 @@
       "notes": "Cloudflare R2 S3-compatible object storage and presigned URL emulator for logs, uploads, and build artifacts (mounted at /r2)."
     },
     {
-      "service": "railway",
-      "kind": "http",
-      "provider": "vibestack-custom",
-      "baseUrlEnv": "RAILWAY_API_BASE_URL",
-      "docsUrl": "https://docs.railway.com/reference/public-api",
-      "files": [
-        "packages/twins/src/railway.vibe"
-      ],
-      "status": "verified",
-      "contractHash": "792a437022700290b2df7396b1b8cfac6e8d31e8e4c194cd2b8086b0dcfcc952",
-      "notes": "Railway GraphQL API emulator for container services, deployments, env vars, and domains (mounted at /railway).",
-      "verifiedAt": "2026-12-06T11:42:25.836Z",
-      "verifiedEndpoints": [
-        "POST /graphql/v2"
-      ],
-      "capturesDir": "emulators/captures/railway"
-    },
-    {
       "service": "stripe",
       "kind": "http",
       "provider": "vibestack-custom",

@@ -1,7 +1,8 @@
-// spec/delivery/index.md, "Story: A message between cells is applied once"; spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"; spec/hosting/index.md, "Story: Preview every change"
+// spec/delivery/index.md, "Story: A message between cells is applied once"; spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"; spec/hosting/index.md, "Story: Open the preview"
 import { assert, it } from "@effect/vitest"
 import { defineArea, host, ids } from "@vc/kit"
 import type { CellRef, GenMachine, InstanceKey, OrgId } from "@vc/kit"
+import { twinNames } from "@vc/twins"
 import { bindWorker, fullTwinLayer, inStack } from "../src/index.ts"
 import { memberOf } from "./session.auth.vibe"
 
@@ -52,30 +53,27 @@ module node {
   }
 
   export interface DispatchProbe {
-    readonly worker: { readonly fetch: (request: Request, env: { readonly now: () => number; readonly deployedAt: number }, ctx: StackExecutionContext) => Promise<Response> }
+    readonly worker: { readonly fetch: (request: Request, env: { readonly now: () => number }, ctx: StackExecutionContext) => Promise<Response> }
     readonly metered: Array<{ readonly host: string; readonly status: number; readonly at: number }>
   }
 
   /** @throws {never} */
   export function makeDispatchProbe(): DispatchProbe {
     const metered: Array<{ readonly host: string; readonly status: number; readonly at: number }> = []
-    const sevenDaysMs = 7 * 24 * 60 * 60 * 1000
     return {
       metered,
       worker: {
         fetch: (request, env, ctx) => {
           const host = request.headers.get("host") ?? ""
-          const now = env.now()
-          const expired = now >= env.deployedAt + sevenDaysMs
-          const status = expired ? 410 : 200
+          const at = env.now()
           ctx.waitUntil(
             Promise.resolve().then(() => {
-              metered.push({ host, status, at: now })
+              metered.push({ host, status: 200, at })
             }),
           )
           return Promise.resolve(
-            new Response(JSON.stringify({ host, expired, path: new URL(request.url).pathname }), {
-              status,
+            new Response(JSON.stringify({ host, at, path: new URL(request.url).pathname }), {
+              status: 200,
               headers: { "content-type": "application/json" },
             }),
           )
@@ -280,18 +278,17 @@ it.live(`A message between cells is applied once: namespaces isolate virtual clo
   }
 })
 
-it.live(`Preview every change: multi-app stack wires Control, Dispatch, Cache Gateway and all 15 twins with shared clock and waitUntil flush (spec/hosting/index.md, "Story: Preview every change")`, () => effect {
+it.live(`Open the preview: multi-app stack wires Control, Dispatch, Cache Gateway and every twin with a shared clock and waitUntil flush (spec/hosting/index.md, "Story: Open the preview")`, () => effect {
   provide fullTwinLayer() {
     const dispatchProbe = makeDispatchProbe()
-    const clockHolder = { fn: () => Date.now(), deployedAt: 0 }
+    const clockHolder = { fn: () => Date.now() }
     const stack = try inStack([hooksArea], {
       namespace: "ns-multi-app",
       control: makeControlProbe(),
-      dispatch: bindWorker(dispatchProbe.worker, () => ({ now: clockHolder.fn, deployedAt: clockHolder.deployedAt })),
+      dispatch: bindWorker(dispatchProbe.worker, () => ({ now: clockHolder.fn })),
       cache: makeCacheProbe(),
     })
     clockHolder.fn = stack.clockNow
-    clockHolder.deployedAt = try stack.now
 
     const health = try stack.fetchControl<{ readonly ok: boolean; readonly service: string }>("/api/v1/health")
     const cachePut = try stack.fetchCache<{ readonly stored: number }>("/v8/artifacts/hash123", {
@@ -299,17 +296,12 @@ it.live(`Preview every change: multi-app stack wires Control, Dispatch, Cache Ga
       raw: "turbo-cache-artifact",
     })
     const cacheGet = try stack.fetchCache("/v8/artifacts/hash123")
-    const livePreview = try stack.fetchDispatch<{ readonly host: string; readonly expired: boolean; readonly path: string }>(
-      "acme--app--t1.preview.slop.tech",
-      "/hello",
-    )
+    const preview = try stack.fetchDispatch<{ readonly host: string; readonly at: number; readonly path: string }>("shop--preview.slop.tech", "/hello")
     try stack.deliverAll()
 
-    try stack.advanceClock(7 * 24 * 60 * 60 * 1000)
-    const expiredPreview = try stack.fetchDispatch<{ readonly host: string; readonly expired: boolean }>(
-      "acme--app--t1.preview.slop.tech",
-      "/hello",
-    )
+    const dayMs = 24 * 60 * 60 * 1000
+    try stack.advanceClock(dayMs)
+    const nextDay = try stack.fetchDispatch<{ readonly host: string; readonly at: number }>("shop.slop.tech", "/hello")
     try stack.deliverAll()
 
     const twinCount = Object.keys(stack.endpoints).length
@@ -320,22 +312,22 @@ it.live(`Preview every change: multi-app stack wires Control, Dispatch, Cache Ga
       {
         health: [health.status, health.json.ok, health.json.service],
         cache: [cachePut.status, cachePut.json.stored, cacheGet.status, cacheGet.text],
-        livePreview: [livePreview.status, livePreview.json.host, livePreview.json.expired, livePreview.json.path],
-        expiredPreview: [expiredPreview.status, expiredPreview.json.expired],
-        meteredStatuses: dispatchProbe.metered.map((m) => [m.host, m.status]),
+        preview: [preview.status, preview.json.host, preview.json.path],
+        sharedClock: nextDay.json.at - preview.json.at,
+        metered: dispatchProbe.metered.map((m) => [m.host, m.status]),
         twinCount,
         clockNamespace: clockTwin.json.namespace,
       },
       {
         health: [200, true, "control"],
         cache: [201, 20, 200, "turbo-cache-artifact"],
-        livePreview: [200, "acme--app--t1.preview.slop.tech", false, "/hello"],
-        expiredPreview: [410, true],
-        meteredStatuses: [
-          ["acme--app--t1.preview.slop.tech", 200],
-          ["acme--app--t1.preview.slop.tech", 410],
+        preview: [200, "shop--preview.slop.tech", "/hello"],
+        sharedClock: dayMs,
+        metered: [
+          ["shop--preview.slop.tech", 200],
+          ["shop.slop.tech", 200],
         ],
-        twinCount: 15,
+        twinCount: twinNames.length,
         clockNamespace: "ns-multi-app",
       },
     )

@@ -1,4 +1,4 @@
-// spec/delivery/index.md, "Story: A message between cells is applied once"; spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"; spec/identity/index.md, "Story: Work as a team"; spec/cache/index.md, "Story: Keep my cache mine"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/system/index.md, "Story: Pay once for what was used"; spec/containers/index.md, "Story: Pay only for seconds that work"; spec/containers/index.md, "Story: Start working in seconds"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/billing/index.md, "Story: Never be surprised by a bill"
+// spec/delivery/index.md, "Story: A message between cells is applied once"; spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"; spec/identity/index.md, "Story: Work as a team"; spec/cache/index.md, "Story: Keep my cache mine"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/system/index.md, "Story: Pay once for what was used"; spec/containers/index.md, "Story: Pay only for seconds that work"; spec/containers/index.md, "Story: Start working in seconds"; spec/billing/index.md, "Story: Never be surprised by a bill"
 import { assert, it } from "@effect/vitest"
 import { Transport, cellName, ids, parseCellName, remoteMachine, resumeAsk, useTool, verifiedFrom, withInput } from "../src/index.ts"
 import type { Acting, AskId, Frame, InstanceKey, Instant, PersonId, Reply, Signal, TransportShape } from "../src/index.ts"
@@ -19,10 +19,8 @@ const paidOnce = `spec/system/index.md, "Story: Pay once for what was used"`
 const reportsWork = `spec/system/index.md, "A box reports its work since its last report under a new number, one report at a time"`
 const chargedOnce = `spec/system/index.md, "Each reading is charged or absorbed once, and what was read is all charged, absorbed or still in flight"`
 const timePasses = `spec/system/index.md, "Time passes a minute at a time, never past a lease a box is still awake on"`
-const secretsKept = `spec/hosting/index.md, "Story: Keep secrets in their environment"`
 const paySeconds = `spec/containers/index.md, "Story: Pay only for seconds that work"`
 const startSeconds = `spec/containers/index.md, "Story: Start working in seconds"`
-const secretHidden = `spec/hosting/index.md, "An Owner or an Admin sets a secret by name for the preview or for production, and its value is never shown again"`
 const neverSurprised = `spec/billing/index.md, "Story: Never be surprised by a bill"`
 const stopsWithinQuantum = `spec/system/index.md, "Once the organization may not work, every lease and every grant in flight ends within one quantum"`
 
@@ -331,7 +329,7 @@ it.effect(`Start working in seconds: a job takes a fresh permit for every provid
   try same(project.db.rows("select id from row where kind = 'stuck'"), [])
 })
 
-it.effect(`Keep secrets in their environment: the log keeps redacted events that still replay to the state the cell holds, an event or message the cell refuses is kept by its type alone, a job runs with its own area's providers and secrets and never the Worker's others, and a credential a tool returns reaches its caller once and is kept nowhere, not even for a repeat of the same request (${secretsKept}; ${secretHidden}; ${kept})`, () => effect {
+it.effect(`Nothing is lost and nothing is taken twice: the log keeps redacted events that still replay to the state the cell holds, an event or message the cell refuses is kept by its type alone, a job runs with its own area's providers and secrets and never the Worker's others, and a credential a tool returns reaches its caller once and is kept nowhere, not even for a repeat of the same request (${kept})`, () => effect {
   const { made, at, org, project } = try world()
   const key = made.project as string
   try callTool(project, "secret", { key, note: "hunter2" })

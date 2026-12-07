@@ -1,13 +1,12 @@
-// spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"
+// spec/hosting/index.md, "Story: Open the preview"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/index.md, "Story: Keep the app up"; spec/hosting/domains.md, "Story: Use a domain I own"
 import { parseDispatchHost } from "./hostname.ts"
 import { prepareEgressMeasure } from "./metering.ts"
 import {
   classifyDispatchFailure,
   clockNow,
-  domainsFromEnv,
+  domainFromEnv,
   flushTelemetry,
   invokeUserWorker,
-  lookupRoute,
   meteringSinkFromEnv,
   requestHost,
   requestPath,
@@ -17,93 +16,42 @@ import {
   type WebRequest,
   type WebResponse,
 } from "./platform.ts"
-import {
-  evaluateLifecycleGuard,
-  isWebSocketUpgrade,
-  refusalResponse,
-  sanitizeForwardRequest,
-} from "./security.ts"
+import { resolveRoute } from "./routes.ts"
+import { isWebSocketUpgrade, refusalResponse, sanitizeForwardRequest } from "./security.ts"
+
+const notFound = { status: 404, code: "route_not_found", title: "Not Found", detail: "No app is published at this address." }
 
 export effect function dispatchEffect(request: WebRequest, env: DispatchEnv, ctx?: ExecutionContextLike) {
   const startedAt = clockNow(env)
-  const rawHost = requestHost(request)
-  const parsed = parseDispatchHost(rawHost, domainsFromEnv(env))
+  const parsed = parseDispatchHost(requestHost(request), domainFromEnv(env))
   if (parsed.kind === "invalid") {
-    return refusalResponse(request, {
-      status: 400,
-      code: "invalid_host",
-      title: "Bad Request",
-      detail: "The requested hostname is not valid.",
-    })
+    return refusalResponse(request, { status: 400, code: "invalid_host", title: "Bad Request", detail: "The requested hostname is not valid." })
   }
-
   const store = routeStoreFromEnv(env)
-  if (store === undefined) {
-    return refusalResponse(request, {
-      status: 404,
-      code: "route_not_found",
-      title: "Not Found",
-      detail: "No deployment is configured at this address.",
-    })
-  }
+  if (store === undefined) return refusalResponse(request, notFound)
+  const resolved = tryPromise(() => resolveRoute(store, parsed)) catch () => undefined
+  if (resolved === undefined) return refusalResponse(request, notFound)
+  if (resolved.kind === "refuse") return refusalResponse(request, resolved.refusal)
 
-  const route = tryPromise(() => lookupRoute(store, parsed)) catch () => undefined
-  if (route === undefined) {
-    return refusalResponse(request, {
-      status: 404,
-      code: "route_not_found",
-      title: "Not Found",
-      detail: "No deployment is configured at this address.",
-    })
-  }
-
-  const sink = meteringSinkFromEnv(env)
-  const path = requestPath(request)
   const method = request.method.toUpperCase()
   const websocket = isWebSocketUpgrade(request)
-
-  const guard = evaluateLifecycleGuard(route, startedAt)
-  if (!guard.allowed && guard.refusal !== undefined) {
-    const refused = refusalResponse(request, guard.refusal)
-    const durationMs = Math.max(0, clockNow(env) - startedAt)
-    flushTelemetry(sink, ctx, route, {
-      timestamp: startedAt,
-      host: parsed.host,
-      method,
-      path,
-      status: refused.status,
-      durationMs,
-      websocket,
-      outcome: guard.outcome ?? "refused",
-      readEgress: prepareEgressMeasure(refused, method, false),
-      message: guard.refusal.code,
-    })
-    return refused
-  }
-
-  const forwarded = sanitizeForwardRequest(request, parsed.host, route.env)
+  const forwarded = sanitizeForwardRequest(request, parsed.host, resolved.env)
   const result = (effect {
-    const response = try tryPromise(() => invokeUserWorker(env, route, forwarded))
+    const response = try tryPromise(() => invokeUserWorker(env, resolved, forwarded))
     return { response, failed: false as const, logMessage: undefined as string | undefined }
   }) catch (error) => {
     const failure = classifyDispatchFailure(error)
-    const failedResponse = refusalResponse(request, {
-      status: failure.status,
-      code: failure.code,
-      title: failure.title,
-      detail: failure.detail,
-    })
+    const failedResponse = refusalResponse(request, { status: failure.status, code: failure.code, title: failure.title, detail: failure.detail })
     return { response: failedResponse, failed: true as const, logMessage: failure.logMessage }
   }
 
-  const durationMs = Math.max(0, clockNow(env) - startedAt)
-  flushTelemetry(sink, ctx, route, {
+  flushTelemetry(meteringSinkFromEnv(env), ctx, resolved, {
     timestamp: startedAt,
     host: parsed.host,
     method,
-    path,
+    path: requestPath(request),
     status: result.response.status,
-    durationMs,
+    durationMs: Math.max(0, clockNow(env) - startedAt),
     websocket,
     outcome: result.failed || result.response.status >= 500 ? "error" : "ok",
     readEgress: prepareEgressMeasure(result.response, method, result.failed ? false : websocket),

@@ -1,4 +1,4 @@
-// spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Answer a support question"; spec/identity/index.md, "Story: Close the organization"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "An approval is for one action"; spec/review/index.md, "Story: Comment and approve as a client"; spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/hosting/index.md, "Story: Preview every change"
+// spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Answer a support question"; spec/identity/index.md, "Story: Close the organization"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "An approval is for one action"; spec/review/index.md, "Story: Comment and approve as a client"; spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"
 import { assert, it } from "@effect/vitest"
 import { cellName, ids, type AskId, type CellRef, type Command, type OrgId, type PersonId } from "@vc/kit"
 import { inCells, scratchDir } from "@vc/harness"
@@ -712,7 +712,7 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
   }
 })
 
-it.live(`Work runs only while the organization may pay for it & Preview every change: scheduled cron triggers and queue consumer dispatch all six platform sweeps and list projections idempotently (spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/hosting/index.md, "Story: Preview every change")`, () => effect {
+it.live(`Work runs only while the organization may pay for it: scheduled cron triggers and queue consumer dispatch all five platform sweeps and list projections idempotently (spec/system/index.md, "Story: Work runs only while the organization may pay for it")`, () => effect {
   const mem = memoryD1()
   const lists = d1ListsStore(mem.db)
   const sent: Array<{ readonly cell: string; readonly type: string; readonly id: string }> = []
@@ -728,7 +728,7 @@ it.live(`Work runs only while the organization may pay for it & Preview every ch
   const results: Array<DispatchedSweep | undefined> = []
   provide Cells = fakeCells, ListsService = { store: lists } {
     for (const spec of controlSchedules) {
-      results.push(try dispatchScheduled(spec.cron, now, { orgs: [org], projects: [{ org, project }] }))
+      results.push(try dispatchScheduled(spec.cron, now, { orgs: [org] }))
     }
     const ackedIds: Array<string> = []
     const retriedIds: Array<string> = []
@@ -746,10 +746,10 @@ it.live(`Work runs only while the organization may pay for it & Preview every ch
     const rows = try promise(() => lists.query({ kind: "projects", orgId: org, limit: 10, offset: 0 }))
     try Effect.try(() => mem.close())
     try Effect.try(() => {
-      assert.strictEqual(results.length, 6)
+      assert.strictEqual(results.length, 5)
       assert.ok(results.every((r) => r !== undefined && r.delivered.length >= 1))
       const types = new Set(sent.map((e) => e.type))
-      for (const expected of ["cron.orphan_sweep", "cron.purge_30d", "cron.preview_expiry_7d", "cron.cache_sweep", "cron.billing_cycle", "cron.prod_stop_grace_72h", "billing.sync"]) {
+      for (const expected of ["cron.orphan_sweep", "cron.purge_30d", "cron.cache_sweep", "cron.billing_cycle", "cron.prod_stop_grace_72h", "billing.sync"]) {
         assert.ok(types.has(expected), `missing dispatched event ${expected}`)
       }
       assert.deepStrictEqual(summary, { acked: 3, retried: 0 })

@@ -703,7 +703,7 @@ function endpointsAt(base: string): Endpoints {
   const at = (name: keyof Endpoints) => `${base}/${name}`
   return {
     stripe: at("stripe"), boat: at("boat"), artifacts: at("artifacts"), github: at("github"),
-    cloudflare: at("cloudflare"), railway: at("railway"), telegram: at("telegram"), webpush: at("webpush"),
+    cloudflare: at("cloudflare"), telegram: at("telegram"), webpush: at("webpush"),
     harness: at("harness"), oauth: at("oauth"), clock: at("clock"),
     email: at("email"), llm: at("llm"), turnstile: at("turnstile"), r2: at("r2"),
   }

@@ -665,9 +665,9 @@ pure val eval_witness_sometimesMergedByHandWhilePaused =
 
 An approved production deploy of the thread's checked version counts as the
 person's merge: the deploy merges the thread first
-([Hosting](../hosting/index.md#a-deploy-to-production-merges-its-thread-to-main-first-and-production-then-runs-main)),
+([Hosting](../hosting/index.md)),
 and a deploy that fails merges nothing
-([Hosting](../hosting/index.md#a-deploy-to-production-that-fails-leaves-production-on-the-version-it-ran-and-its-database-as-it-was-and-spends-its-approval)).
+([Hosting](../hosting/index.md)).
 In a project mirrored to GitHub the person merges on the thread's pull request
 there; auto-merge and Merge all ready are off while the mirror is on
 ([below](#in-a-project-mirrored-to-github-the-person-merges-on-the-threads-pull-request-there-and-auto-merge-and-merge-all-ready-are-off-while-the-mirror-is-on)).
@@ -901,16 +901,6 @@ pure val emitChatMergeReview: W::Wire = {
   name: "chatMergeReview", side: W::Emit, from: "chat",
   after: Set("mergeThread", "autoMergeThread", "mergeReady"), to: "review",
   does: "publish", as: "Agent", onRefused: W::Drop, machine: reflected
-}
-pure val emitChatReadyHosting: W::Wire = {
-  name: "chatReadyHosting", side: W::Emit, from: "chat",
-  after: Set("handIn", "steer", "discard", "rebase"), to: "hosting",
-  does: "setReady", as: "Owner", onRefused: W::Drop, machine: reflected
-}
-pure val emitChatMergeHosting: W::Wire = {
-  name: "chatMergeHosting", side: W::Emit, from: "chat",
-  after: Set("mergeThread", "autoMergeThread", "mergeReady"), to: "hosting",
-  does: "merge", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 pure val emitChatAskApprovals: W::Wire = {
   name: "chatAskApprovals", side: W::Emit, from: "chat",

@@ -1,4 +1,4 @@
-import { DEFAULT_DOMAINS, type DispatchDomains, type ParsedHost } from "./hostname.ts"
+import { DEFAULT_DOMAIN } from "./hostname.ts"
 import {
   analyticsEngineSink,
   buildLogEntry,
@@ -9,15 +9,7 @@ import {
   type UsageEvent,
   type UsageOutcome,
 } from "./metering.ts"
-import {
-  d1RouteStore,
-  kvRouteStore,
-  type D1DatabaseLike,
-  type KvNamespaceLike,
-  type RouteRecord,
-  type RouteStore,
-  type WorkerLimits,
-} from "./routes.ts"
+import { kvRouteStore, type KvNamespaceLike, type RouteEnv, type RouteStore } from "./routes.ts"
 
 export type WebRequest = globalThis.Request
 export type WebResponse = globalThis.Response
@@ -27,24 +19,25 @@ export interface DispatchWorkerFetcher {
 }
 
 export interface DispatchNamespaceBinding {
-  readonly get: (
-    scriptName: string,
-    args?: Readonly<Record<string, unknown>>,
-    options?: { readonly limits?: WorkerLimits },
-  ) => DispatchWorkerFetcher
+  readonly get: (scriptName: string) => DispatchWorkerFetcher
+}
+
+export interface Served {
+  readonly org: string
+  readonly project: string
+  readonly script: string
+  readonly env: RouteEnv
 }
 
 export interface DispatchEnv {
   readonly DISPATCHER: DispatchNamespaceBinding
   readonly ROUTES?: KvNamespaceLike
-  readonly ROUTES_DB?: D1DatabaseLike
   readonly ROUTE_STORE?: RouteStore
   readonly USAGE_ANALYTICS?: AnalyticsEngineLike
   readonly METERING_URL?: string
   readonly METERING_TOKEN?: string
   readonly METERING_SINK?: MeteringSink
-  readonly PREVIEW_DOMAIN?: string
-  readonly PROD_DOMAIN?: string
+  readonly DOMAIN?: string
   readonly CLOCK_NOW?: () => number
 }
 
@@ -54,18 +47,14 @@ export interface ExecutionContextLike {
 }
 
 /** @throws {never} */
-export function domainsFromEnv(env: DispatchEnv): DispatchDomains {
-  return {
-    previewDomain: env.PREVIEW_DOMAIN !== undefined && env.PREVIEW_DOMAIN !== "" ? env.PREVIEW_DOMAIN : DEFAULT_DOMAINS.previewDomain,
-    prodDomain: env.PROD_DOMAIN !== undefined && env.PROD_DOMAIN !== "" ? env.PROD_DOMAIN : DEFAULT_DOMAINS.prodDomain,
-  }
+export function domainFromEnv(env: DispatchEnv): string {
+  return env.DOMAIN !== undefined && env.DOMAIN !== "" ? env.DOMAIN : DEFAULT_DOMAIN
 }
 
 /** @throws {never} */
 export function routeStoreFromEnv(env: DispatchEnv): RouteStore | undefined {
   if (env.ROUTE_STORE !== undefined) return env.ROUTE_STORE
   if (env.ROUTES !== undefined) return kvRouteStore(env.ROUTES)
-  if (env.ROUTES_DB !== undefined) return d1RouteStore(env.ROUTES_DB)
   return undefined
 }
 
@@ -159,25 +148,15 @@ export function classifyDispatchFailure(error: unknown): { readonly status: numb
   }
 }
 
-export async function invokeUserWorker(env: DispatchEnv, route: RouteRecord, forwarded: WebRequest): Promise<WebResponse> {
-  const options = route.limits !== undefined ? { limits: route.limits } : undefined
-  const worker = options !== undefined
-    ? env.DISPATCHER.get(route.scriptName, {}, options)
-    : env.DISPATCHER.get(route.scriptName)
-  return worker.fetch(forwarded)
-}
-
-export async function lookupRoute(store: RouteStore, parsed: Exclude<ParsedHost, { readonly kind: "invalid" }>): Promise<RouteRecord | undefined> {
-  if (parsed.kind === "preview") return store.lookupPreview(parsed.orgSlug, parsed.projectSlug, parsed.threadId)
-  if (parsed.kind === "production") return store.lookupProduction(parsed.orgSlug, parsed.projectSlug)
-  return store.lookupCustomDomain(parsed.host)
+export async function invokeUserWorker(env: DispatchEnv, served: Served, forwarded: WebRequest): Promise<WebResponse> {
+  return env.DISPATCHER.get(served.script).fetch(forwarded)
 }
 
 /** @throws {never} */
 export function flushTelemetry(
   sink: MeteringSink | undefined,
   ctx: ExecutionContextLike | undefined,
-  route: RouteRecord,
+  route: Served,
   meta: {
     readonly timestamp: number
     readonly host: string
@@ -196,9 +175,9 @@ export function flushTelemetry(
     const egressBytes = await meta.readEgress()
     const event: UsageEvent = {
       timestamp: meta.timestamp,
-      orgId: route.orgId,
-      projectId: route.projectId,
-      scriptName: route.scriptName,
+      orgId: route.org,
+      projectId: route.project,
+      scriptName: route.script,
       env: route.env,
       host: meta.host,
       method: meta.method,

@@ -1,4 +1,4 @@
-// spec/containers/index.md, "Story: Start working in seconds"; spec/containers/index.md, "Story: Pay only for seconds that work"; spec/containers/index.md, "Story: Clean up after me"; spec/checks/index.md, "Story: Check every change"; spec/cache/index.md, "Story: Never install twice"; spec/cache/index.md, "Story: Keep my cache mine"; spec/hosting/index.md, "Story: Preview every change"
+// spec/containers/index.md, "Story: Start working in seconds"; spec/containers/index.md, "Story: Pay only for seconds that work"; spec/containers/index.md, "Story: Clean up after me"; spec/checks/index.md, "Story: Check every change"; spec/cache/index.md, "Story: Never install twice"; spec/cache/index.md, "Story: Keep my cache mine"; spec/hosting/index.md, "Story: Open the preview"
 import { assert, it } from "@effect/vitest"
 import { ids } from "@vc/kit"
 import {
@@ -28,7 +28,7 @@ const cleanUp = `spec/containers/index.md, "Story: Clean up after me"`
 const checkChange = `spec/checks/index.md, "Story: Check every change"`
 const neverInstall = `spec/cache/index.md, "Story: Never install twice"`
 const keepCacheMine = `spec/cache/index.md, "Story: Keep my cache mine"`
-const previewChange = `spec/hosting/index.md, "Story: Preview every change"`
+const previewChange = `spec/hosting/index.md, "Story: Open the preview"`
 
 it.live(`Start working in seconds: box daemon health, HMAC-SHA256 vc_run_ token auth, expiry, scope enforcement, and scoped Effect lifecycle (${startSeconds})`, () =>
   effect {
@@ -307,7 +307,7 @@ it.live(`Clean up after me: Trial outbound egress allowlist allows registries/Gi
     }))
   })
 
-it.live(`Check every change & Preview every change & Never install twice: real checks.run, hosting.buildPreview, and cache save/restore round-trip with SHA-256 verification (${checkChange}; ${previewChange}; ${neverInstall}; ${keepCacheMine})`, () =>
+it.live(`Check every change & Open the preview & Never install twice: real checks.run, hosting.buildPreview, and cache save/restore round-trip with SHA-256 verification (${checkChange}; ${previewChange}; ${neverInstall}; ${keepCacheMine})`, () =>
   effect {
     const workspaceDir = makeTempDir("vc-box-prog-ws-")
     const volumesRoot = makeTempDir("vc-box-prog-vol-")

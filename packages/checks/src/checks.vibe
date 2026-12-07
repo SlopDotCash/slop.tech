@@ -9,7 +9,6 @@ import {
   acceptProjectsStopChecks,
   emitChecksFailSwarm,
   emitChecksFinalSwarm,
-  emitChecksPassHosting,
   emitChecksPassMainHosting,
   emitChecksPassSwarm,
   emitChecksResultChat,
@@ -236,14 +235,6 @@ const readTool = bindTools(
 )
 
 const checksEmits = [
-  emit<Run, void, { readonly thread: number; readonly runKey: string; readonly billed: number; readonly reused: number }>(
-    emitChecksPassHosting,
-    (after, _before, _detail, key) =>
-      after.result === "Passed" && after.trigger === "Push"
-        ? { thread: parseThreadNumber(key), runKey: key, billed: after.billed, reused: after.reused }
-        : undefined,
-    (_msg, from) => ({ cell: from, key: "" as InstanceKey }),
-  ),
   emit<Run, void, { readonly runKey: string; readonly billed: number; readonly reused: number }>(
     emitChecksPassMainHosting,
     (after, _before, _detail, key) =>

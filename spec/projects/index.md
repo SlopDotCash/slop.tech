@@ -211,7 +211,7 @@ pure val eval_witness_sometimesRenamed =
 
 A builder deploys an active project unless its production is stopped for an
 empty wallet
-([Hosting](../hosting/index.md#while-production-is-stopped-no-deploy-rollback-or-database-restore-runs-and-while-builds-are-paused-nothing-with-a-monthly-fee-starts)).
+([Hosting](../hosting/index.md)).
 
 ```quint
 pure def productionStopped(p: Project): bool = p.phase == Active and p.deployed and not(p.serving)
@@ -596,11 +596,6 @@ pure val emitProjectsMirrorSwarm: W::Wire = {
   after: Set("startMirror", "stopMirror"), to: "swarm",
   does: "setMirrored", as: "Person", onRefused: W::Drop, machine: reflected
 }
-pure val emitProjectsMirrorHosting: W::Wire = {
-  name: "projectsMirrorHosting", side: W::Emit, from: "projects",
-  after: Set("startMirror", "stopMirror"), to: "hosting",
-  does: "setMirrored", as: "Owner", onRefused: W::Drop, machine: reflected
-}
 pure val emitProjectsRestoreBilling: W::Wire = {
   name: "projectsRestoreBilling", side: W::Emit, from: "projects",
   after: Set("restore", "restoreWithOrganization"), to: "billing",
@@ -639,7 +634,7 @@ pure val acceptBillingDeleteStoppedProjects: W::Wire = {
 }
 pure val acceptHostingPromoteProjects: W::Wire = {
   name: "hostingPromoteProjects", side: W::Accept, from: "hosting",
-  after: Set("promote"), to: "projects",
+  after: Set("publish"), to: "projects",
   does: "deploy", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 

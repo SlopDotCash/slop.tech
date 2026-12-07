@@ -1,4 +1,4 @@
-// spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Watch logs, requests, errors and cost"
+// spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/domains.md, "Story: Use a domain I own"
 
 export interface CloudflareConfig {
   readonly apiUrl: string;
@@ -6,6 +6,7 @@ export interface CloudflareConfig {
   readonly zoneId: string;
   readonly dispatchNamespace: string;
   readonly token: string;
+  readonly routes: string;
   readonly namespace?: string;
 }
 
@@ -57,18 +58,6 @@ export interface CustomHostnameResult {
   readonly status: string;
   readonly sslStatus: string;
   readonly active: boolean;
-}
-
-export interface HyperdriveResult {
-  readonly id: string;
-  readonly name: string;
-}
-
-export interface CloudflareObservabilityResult {
-  readonly requests: number;
-  readonly errors: number;
-  readonly logEvents: number;
-  readonly logBytes: number;
 }
 
 interface CfEnvelope<T> {
@@ -252,68 +241,10 @@ export async function deleteDispatchWorker(config: CloudflareConfig, scriptName:
   return true;
 }
 
-export async function rollbackDispatchWorker(
-  config: CloudflareConfig,
-  scriptName: string,
-  targetVersionNumber: number,
-): Promise<{ readonly deploymentId: string; readonly versionId: string }> {
-  const versionsRes = await fetch(`${scriptBaseUrl(config, scriptName)}/versions`, {
-    method: "GET",
-    headers: cfHeaders(config),
-  });
-  const versions = await parseEnvelope<{ readonly items: readonly { readonly id: string; readonly number: number }[] }>(
-    versionsRes,
-    "list versions",
-  );
-  const chosen = versions.items.find((v) => v.number === targetVersionNumber) ?? versions.items[versions.items.length - 1];
-  if (chosen === undefined) {
-    throw new Error(`cloudflare rollback: no version found for ${scriptName}`);
-  }
-  const depRes = await fetch(`${scriptBaseUrl(config, scriptName)}/deployments`, {
-    method: "POST",
-    headers: cfHeaders(config, { "content-type": "application/json" }),
-    body: JSON.stringify({
-      strategy: "percentage",
-      versions: [{ version_id: chosen.id, percentage: 100 }],
-      annotations: { "workers/message": `rollback to version ${targetVersionNumber}` },
-    }),
-  });
-  const dep = await parseEnvelope<{ readonly id: string }>(depRes, "create rollback deployment");
-  return { deploymentId: dep.id, versionId: chosen.id };
-}
-
-export async function putWorkerSecret(
-  config: CloudflareConfig,
-  scriptName: string,
-  name: string,
-  value: string,
-): Promise<void> {
-  const response = await fetch(`${scriptBaseUrl(config, scriptName)}/secrets`, {
-    method: "PUT",
-    headers: cfHeaders(config, { "content-type": "application/json" }),
-    body: JSON.stringify({ name, text: value, type: "secret_text" }),
-  });
-  await parseEnvelope<unknown>(response, "put worker secret");
-}
-
-export async function deleteWorkerSecret(
-  config: CloudflareConfig,
-  scriptName: string,
-  name: string,
-): Promise<boolean> {
-  const response = await fetch(`${scriptBaseUrl(config, scriptName)}/secrets/${encodeURIComponent(name)}`, {
-    method: "DELETE",
-    headers: cfHeaders(config),
-  });
-  if (response.status === 404) return false;
-  await parseEnvelope<unknown>(response, "delete worker secret");
-  return true;
-}
-
 export async function createCustomHostname(
   config: CloudflareConfig,
   hostname: string,
-  appKey: string,
+  project: string,
 ): Promise<CustomHostnameResult> {
   const url = `${trimSlash(config.apiUrl)}/client/v4/zones/${encodeURIComponent(config.zoneId)}/custom_hostnames`;
   const response = await fetch(url, {
@@ -322,7 +253,7 @@ export async function createCustomHostname(
     body: JSON.stringify({
       hostname,
       ssl: { method: "http", type: "dv" },
-      custom_metadata: { app: appKey },
+      custom_metadata: { project },
     }),
   });
   const result = await parseEnvelope<{ readonly id: string; readonly hostname: string; readonly status: string; readonly ssl?: { readonly status?: string } }>(
@@ -363,72 +294,34 @@ export async function deleteCustomHostname(config: CloudflareConfig, hostnameId:
   return true;
 }
 
-export async function createHyperdriveConfig(
-  config: CloudflareConfig,
-  name: string,
-  origin: { readonly host: string; readonly port: number; readonly database: string; readonly user: string; readonly password: string },
-): Promise<HyperdriveResult> {
-  const url = `${trimSlash(config.apiUrl)}/client/v4/accounts/${encodeURIComponent(config.accountId)}/hyperdrive/configs`;
-  const response = await fetch(url, {
-    method: "POST",
-    headers: cfHeaders(config, { "content-type": "application/json" }),
-    body: JSON.stringify({
-      name,
-      origin: { ...origin, scheme: "postgres" },
-      caching: { disabled: false },
-    }),
-  });
-  const result = await parseEnvelope<{ readonly id: string; readonly name: string }>(response, "create hyperdrive");
-  return { id: result.id, name: result.name };
+function routeUrl(config: CloudflareConfig, key: string): string {
+  return `${trimSlash(config.apiUrl)}/client/v4/accounts/${encodeURIComponent(config.accountId)}/storage/kv/namespaces/${encodeURIComponent(config.routes)}/values/${encodeURIComponent(key)}`;
 }
 
-export async function queryCloudflareObservability(
-  config: CloudflareConfig,
-  scriptName: string,
-): Promise<CloudflareObservabilityResult> {
-  const url = `${trimSlash(config.apiUrl)}/client/v4/graphql`;
-  const query = `query Obs($accountTag: String!, $filter: AccountWorkersInvocationsAdaptiveFilter_InputObject) {
-    viewer {
-      accounts(filter: { accountTag: $accountTag }) {
-        workersInvocationsAdaptive(limit: 100, filter: $filter) {
-          sum { requests errors }
-        }
-        logsReceivedAdaptiveGroups(limit: 100) {
-          sum { events bytes }
-        }
-      }
-    }
-  }`;
-  const response = await fetch(url, {
-    method: "POST",
+export async function putRoute(config: CloudflareConfig, key: string, record: unknown): Promise<void> {
+  const response = await fetch(routeUrl(config, key), {
+    method: "PUT",
     headers: cfHeaders(config, { "content-type": "application/json" }),
-    body: JSON.stringify({
-      query,
-      variables: { accountTag: config.accountId, filter: { scriptName, dispatchNamespaceName: config.dispatchNamespace } },
-    }),
+    body: JSON.stringify(record),
   });
-  const body = (await response.json()) as {
-    readonly data?: {
-      readonly viewer?: {
-        readonly accounts?: readonly {
-          readonly workersInvocationsAdaptive?: readonly { readonly sum?: { readonly requests?: number; readonly errors?: number } }[];
-          readonly logsReceivedAdaptiveGroups?: readonly { readonly sum?: { readonly events?: number; readonly bytes?: number } }[];
-        }[];
-      };
-    };
-  };
-  const account = body.data?.viewer?.accounts?.[0];
-  let requests = 0;
-  let errors = 0;
-  let logEvents = 0;
-  let logBytes = 0;
-  for (const row of account?.workersInvocationsAdaptive ?? []) {
-    requests += row.sum?.requests ?? 0;
-    errors += row.sum?.errors ?? 0;
-  }
-  for (const row of account?.logsReceivedAdaptiveGroups ?? []) {
-    logEvents += row.sum?.events ?? 0;
-    logBytes += row.sum?.bytes ?? 0;
-  }
-  return { requests, errors, logEvents, logBytes };
+  await parseEnvelope<unknown>(response, "put route");
+}
+
+export async function readRoute(config: CloudflareConfig, key: string): Promise<unknown> {
+  const response = await fetch(routeUrl(config, key), {
+    method: "GET",
+    headers: cfHeaders(config),
+  });
+  if (response.status === 404) return undefined;
+  if (!response.ok) throw new Error(`cloudflare read route failed (${response.status})`);
+  return JSON.parse(await response.text()) as unknown;
+}
+
+export async function deleteRoute(config: CloudflareConfig, key: string): Promise<void> {
+  const response = await fetch(routeUrl(config, key), {
+    method: "DELETE",
+    headers: cfHeaders(config),
+  });
+  if (response.status === 404) return;
+  await parseEnvelope<unknown>(response, "delete route");
 }

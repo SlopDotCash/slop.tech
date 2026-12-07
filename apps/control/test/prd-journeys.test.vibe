@@ -1,4 +1,4 @@
-// spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Close the organization"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Take it back"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/checks/index.md, "Story: Check every change"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/review/index.md, "Story: Comment and approve as a client"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "Story: Answer from anywhere"; spec/cache/index.md, "Story: Never install twice"
+// spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Close the organization"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/hosting/index.md, "Story: Publish and go back"; spec/checks/index.md, "Story: Check every change"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/review/index.md, "Story: Comment and approve as a client"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "Story: Answer from anywhere"; spec/cache/index.md, "Story: Never install twice"
 import { assert, it } from "@effect/vitest"
 import { cellName, ids } from "@vc/kit"
 import type { CellRef, InstanceKey, Instant, OrgId, PersonId, Signal } from "@vc/kit"
@@ -16,6 +16,7 @@ import { stubCredentials } from "./stub.vibe"
 module node {
   import { createHash, createHmac } from "node:crypto"
   import type { StackExecutionContext, WorkerFetchHandler } from "@vc/harness"
+  import { handleDispatch, type DispatchEnv } from "@vc/dispatch"
 
   /** @throws {never} */
   export function signEmailWebhook(secret: string, timestampSec: number, body: string): string {
@@ -37,54 +38,39 @@ module node {
     return createHash("sha256").update(bytes).digest("hex")
   }
 
+  export interface Forwarded { readonly cookie: string | null; readonly auth: string | null }
+
   /** @throws {never} */
-  export function makeDispatchWorker(opts: {
+  export function makeDispatch(opts: {
     readonly cloudflareUrl: string
     readonly namespace: string
     readonly accountId: string
     readonly dispatchNamespace: string
-    readonly now: () => number
-    readonly isSuspended: () => boolean
-    readonly deployedAt: () => number
-    readonly strippedHeaders: Array<{ readonly cookie: string | null; readonly auth: string | null }>
+    readonly routes: () => string
+    readonly forwarded: Array<Forwarded>
   }): WorkerFetchHandler {
-    const sevenDaysMs = 7 * 24 * 60 * 60 * 1000
-    return async (request: Request, ctx: StackExecutionContext): Promise<Response> => {
-      if (opts.isSuspended()) {
-        return new Response(JSON.stringify({ error: "organization suspended" }), {
-          status: 451,
-          headers: { "content-type": "application/json" },
-        })
-      }
-      const host = request.headers.get("host") ?? ""
-      const isPreview = host.includes(".preview.")
-      if (isPreview && opts.now() >= opts.deployedAt() + sevenDaysMs) {
-        return new Response(JSON.stringify({ error: "preview expired" }), {
-          status: 410,
-          headers: { "content-type": "application/json" },
-        })
-      }
-      const scriptName = request.headers.get("x-vc-script") ?? host.split(".")[0] ?? "app-prev-1"
-      const forwardHeaders: Record<string, string> = { "x-vibestack-namespace": opts.namespace }
-      for (const [k, v] of request.headers.entries()) {
-        const lower = k.toLowerCase()
-        if (lower === "cookie" || lower === "authorization" || lower === "host") continue
-        forwardHeaders[lower] = v
-      }
-      opts.strippedHeaders.push({
-        cookie: forwardHeaders["cookie"] ?? null,
-        auth: forwardHeaders["authorization"] ?? null,
-      })
-      const pathname = new URL(request.url).pathname
-      const target = `${opts.cloudflareUrl}/__control/serve/${encodeURIComponent(opts.accountId)}/${encodeURIComponent(opts.dispatchNamespace)}/${encodeURIComponent(scriptName)}${pathname}`
-      const upstream = await fetch(target, { method: request.method, headers: forwardHeaders })
-      const body = await upstream.text()
-      ctx.waitUntil(Promise.resolve())
-      return new Response(body, {
-        status: upstream.status,
-        headers: { "content-type": upstream.headers.get("content-type") ?? "text/plain", "x-vc-dispatched": scriptName },
-      })
+    const twin = (path: string, init: RequestInit = {}) =>
+      fetch(`${opts.cloudflareUrl}${path}`, { ...init, headers: { ...Object.fromEntries(new Headers(init.headers).entries()), "x-vibestack-namespace": opts.namespace } })
+    const env: DispatchEnv = {
+      DISPATCHER: {
+        get: (script) => ({
+          fetch: async (request) => {
+            opts.forwarded.push({ cookie: request.headers.get("cookie"), auth: request.headers.get("authorization") })
+            const headers = new Headers(request.headers)
+            headers.delete("host")
+            const served = await twin(`/__control/serve/${encodeURIComponent(opts.accountId)}/${encodeURIComponent(opts.dispatchNamespace)}/${encodeURIComponent(script)}${new URL(request.url).pathname}`, { method: request.method, headers })
+            return new Response(await served.text(), { status: served.status, headers: { "content-type": served.headers.get("content-type") ?? "text/plain" } })
+          },
+        }),
+      },
+      ROUTES: {
+        get: async (key) => {
+          const found = await twin(`/client/v4/accounts/${encodeURIComponent(opts.accountId)}/storage/kv/namespaces/${encodeURIComponent(opts.routes())}/values/${encodeURIComponent(key)}`, { headers: { authorization: "Bearer cf_twin_token" } })
+          return found.ok ? found.text() : null
+        },
+      },
     }
+    return (request, ctx) => handleDispatch(request, env, ctx)
   }
 
   /** @throws {never} */
@@ -121,16 +107,16 @@ module node {
     }
   }
 }
-import { makeCacheWorker, makeControlProxy, makeDispatchWorker, signEmailWebhook } from node
+import { makeCacheWorker, makeControlProxy, makeDispatch, signEmailWebhook } from node
 
 const dayMs = 24 * 60 * 60 * 1000
 
-const j1Cite = `spec/projects/index.md, "Story: Start a project from a prompt"; spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Preview every change"; spec/cache/index.md, "Story: Never install twice"`
-const j2Cite = `spec/projects/index.md, "Story: Start a project from a prompt"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Take it back"`
+const j1Cite = `spec/projects/index.md, "Story: Start a project from a prompt"; spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Publish and go back"; spec/cache/index.md, "Story: Never install twice"`
+const j2Cite = `spec/projects/index.md, "Story: Start a project from a prompt"; spec/hosting/index.md, "Story: Publish and go back"`
 const j7Cite = `spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/chat/index.md, "Story: Talk to one chat per project"`
 const j8Cite = `spec/review/index.md, "Story: Comment and approve as a client"`
 const j9Cite = `spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "Story: Answer from anywhere"`
-const j11Cite = `spec/identity/index.md, "Story: Work as a team"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/hosting/index.md, "Story: Run a long-lived backend"`
+const j11Cite = `spec/identity/index.md, "Story: Work as a team"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"`
 const j12Cite = `spec/billing/index.md, "Story: Watch each organization's margin"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"`
 const j13Cite = `spec/projects/index.md, "Story: Keep my work mine"; spec/identity/index.md, "Story: Close the organization"`
 
@@ -180,8 +166,9 @@ effect function openFullStack(tag: string) {
   const cacheBucket = "vibecloud-cache"
   const reviewMap = new Map<string, ReviewLinkBinding>()
   const staffLog: Array<StaffAccessRecord> = []
-  const strippedHeaders: Array<{ readonly cookie: string | null; readonly auth: string | null }> = []
-  const flags = { suspended: false, deployedAt: Date.now(), settling: true }
+  const forwarded: Array<{ readonly cookie: string | null; readonly auth: string | null }> = []
+  const flags = { settling: true }
+  const routes = { id: "" }
   const lists = d1ListsStore(memoryD1().db)
 
   try Effect.tryPromise(() =>
@@ -190,6 +177,14 @@ effect function openFullStack(tag: string) {
       body: { id: zoneId, name: "slop.tech", account: accountId },
     }),
   )
+  const routesMade = try Effect.tryPromise(() =>
+    sendHttp("POST", `${endpoints.cloudflare}/client/v4/accounts/${accountId}/storage/kv/namespaces`, {
+      namespace,
+      headers: { authorization: "Bearer cf_twin_token" },
+      body: { title: "DispatchRoutes" },
+    }),
+  )
+  routes.id = (routesMade.json as { readonly result: { readonly id: string } }).result.id
   try Effect.tryPromise(() =>
     sendHttp("POST", `${endpoints.r2}/__control/buckets`, {
       namespace,
@@ -200,18 +195,15 @@ effect function openFullStack(tag: string) {
   const reviewLinks: ReviewLinks.Shape = { resolve: (link) => Effect.succeed(reviewMap.get(link)) }
   const staffAudit: StaffAudit.Shape = { record: (entry) => sync(() => { staffLog.push(entry) }) }
   let localHandler: ((req: globalThis.Request) => Promise<globalThis.Response>) | undefined = undefined
-  let clockNowFn = () => Date.now()
   const controlProxy = makeControlProxy(() => localHandler)
 
-  const dispatchWorker = makeDispatchWorker({
+  const dispatchWorker = makeDispatch({
     cloudflareUrl: endpoints.cloudflare,
     namespace,
     accountId,
     dispatchNamespace,
-    now: () => clockNowFn(),
-    isSuspended: () => flags.suspended,
-    deployedAt: () => flags.deployedAt,
-    strippedHeaders,
+    routes: () => routes.id,
+    forwarded,
   })
   const cacheWorker = makeCacheWorker({ r2Url: endpoints.r2, bucket: cacheBucket, namespace })
 
@@ -222,8 +214,7 @@ effect function openFullStack(tag: string) {
     CLOUDFLARE_ACCOUNT_ID: accountId,
     CLOUDFLARE_ZONE_ID: zoneId,
     CLOUDFLARE_DISPATCH_NAMESPACE: dispatchNamespace,
-    RAILWAY_API_TOKEN: "rw_workspace_twin_token",
-    RAILWAY_WORKSPACE_ID: "ws_twin_default",
+    CLOUDFLARE_ROUTES_NAMESPACE: routes.id,
     STRIPE_API_KEY: "sk_test_twin",
     STRIPE_WEBHOOK_SECRET: "whsec_twin_e2e",
     TELEGRAM_BOT_TOKEN: "tg_twin_token",
@@ -248,8 +239,6 @@ effect function openFullStack(tag: string) {
     secrets,
     around: (ref, runtime, clock) => listingMine(ref, runtime, () => lists, clock),
   })
-  clockNowFn = stack.clockNow
-  flags.deployedAt = stack.clockNow()
 
   const clock = { now: sync(() => stack.clockNow() as Instant) }
   localHandler = try serveLocal(areas, {
@@ -339,7 +328,7 @@ effect function openFullStack(tag: string) {
     return second
   }
 
-  return { stack, endpoints, dir, namespace, reviewMap, staffLog, strippedHeaders, flags, readMachineState, stepMachine, seatMember, apiTool, apiPasskeyTool }
+  return { stack, endpoints, dir, namespace, reviewMap, staffLog, forwarded, flags, readMachineState, stepMachine, seatMember, apiTool, apiPasskeyTool }
 }
 
 it.live(`Journey 1: First app checked and previewed — project create, 10-stage Boat checks, WfP preview on Dispatch, and R2 cache (${j1Cite})`, () =>
@@ -360,12 +349,11 @@ it.live(`Journey 1: First app checked and previewed — project create, 10-stage
 
       const projRef: CellRef = { kind: "project", org, project }
       const projRt = try env.stack.cells.at(projRef)
-      try env.stepMachine(projRef, "hosting", "" as InstanceKey, [{ type: "push", thread: 1 }])
       try projRt.command({
         kind: "outside",
         type: "repo.pushed",
         id: "j1-push-1",
-        body: { id: "j1-push-1", org, project, thread: "refs/heads/thread-1", sha: "a".repeat(40), via: "edge" },
+        body: { id: "j1-push-1", org, project, thread: "refs/heads/main", sha: "a".repeat(40), via: "edge" },
       })
       for (let round = 0; round < 15; round++) {
         try env.stack.cells.settle()
@@ -381,16 +369,20 @@ it.live(`Journey 1: First app checked and previewed — project create, 10-stage
       try same(run.position, 10)
 
       const hosted = try env.apiTool("hosting_readHosting", `session:${owner}`, { org, project })
-      const app = (hosted.json.value as { readonly app: { readonly previews: Record<number, { readonly state: string }> } }).app
-      try same(app.previews[1]?.state, "Live")
+      const app = (hosted.json.value as { readonly app: { readonly preview: number; readonly published: number } }).app
+      try same([app.preview, app.published], [1, 0])
 
-      const previewRes = try env.stack.fetchDispatch("yoga.preview.slop.tech", "/index.html", {
-        headers: { "x-vc-script": "app-prev-1", cookie: "vc_session=secret", authorization: "Bearer secret" },
+      const named = try env.apiTool("hosting_claimName", `session:${owner}`, { org, project, name: "yoga" })
+      try same((named.json.value as { readonly named: boolean }).named, true)
+      const privatePreview = try env.stack.fetchDispatch("yoga--preview.slop.tech", "/index.html")
+      try same(privatePreview.status, 403)
+      try expectStatus(try env.apiTool("hosting_publish", `session:${owner}`, { org, project }), 200, "j1 hosting_publish")
+      const publishedRes = try env.stack.fetchDispatch("yoga.slop.tech", "/index.html", {
+        headers: { cookie: "vc_session=secret; theme=dark", authorization: "Bearer vc_run_secret" },
       })
-      try same(previewRes.status, 200)
-      try check(previewRes.text.includes("v1"), "Dispatch serves live preview HTML from Cloudflare workerd")
-      try same(env.strippedHeaders[0]?.cookie, null)
-      try same(env.strippedHeaders[0]?.auth, null)
+      try same(publishedRes.status, 200)
+      try check(publishedRes.text.includes(`"version":1`), "Dispatch serves the published version from Cloudflare workerd")
+      try same(env.forwarded[0], { cookie: "theme=dark", auth: null })
 
       const putCache = try env.stack.fetchCache<{ readonly stored: boolean }>("/v8/artifacts/hash-j1", {
         method: "PUT",
@@ -408,7 +400,7 @@ it.live(`Journey 1: First app checked and previewed — project create, 10-stage
   },
 )
 
-it.live(`Journey 2: First app in the browser — prompt project, thread preview, passkey production deploy, and 1-click rollback preserving DB (${j2Cite})`, () =>
+it.live(`Journey 2: First app in the browser — prompt project, checked versions become the preview, publish, publish again and go back (${j2Cite})`, () =>
   effect {
     provide fullTwinLayer() {
       const env = try openFullStack("j2")
@@ -436,35 +428,26 @@ it.live(`Journey 2: First app in the browser — prompt project, thread preview,
       try same(try mine, [{ at: project, name: "Kayak Hire", state: "Active", access: "Owner" }])
 
       const projRef: CellRef = { kind: "project", org, project }
-      const key = "kayak" as InstanceKey
-      try env.stepMachine(projRef, "hosting", key, [
-        { type: "push", thread: 1 },
-        { type: "passChecks", thread: 1 },
-        { type: "setReady", thread: 1, on: true },
-      ])
-
-      try same((try env.apiTool("hosting_requestApproval", `session:${dev}`, { org, project, key, branch: 1 })).status, 200)
-      try env.apiPasskeyTool("hosting_approve", owner, { org, project, key, branch: 1 })
-      try same((try env.apiTool("hosting_promote", `session:${owner}`, { org, project, key, branch: 1 })).status, 200)
-
-      try env.stepMachine(projRef, "hosting", key, [
-        { type: "writeDatabase" },
-        { type: "push", thread: 2 },
-        { type: "passChecks", thread: 2 },
-        { type: "setReady", thread: 2, on: true },
-      ])
-      try same((try env.apiTool("hosting_requestApproval", `session:${dev}`, { org, project, key, branch: 2 })).status, 200)
-      try env.apiPasskeyTool("hosting_approve", owner, { org, project, key, branch: 2 })
-      try same((try env.apiTool("hosting_promote", `session:${owner}`, { org, project, key, branch: 2 })).status, 200)
-
-      const rb = try env.apiTool("hosting_rollBack", `session:${owner}`, { org, project, key, version: 1 })
-      try same(rb.status, 200)
-      const after = (try env.apiTool("hosting_readHosting", `session:${owner}`, { org, project, key })).json.value as {
-        readonly app: { readonly production: number; readonly rollbacks: number; readonly database: number }
+      const projRt = try env.stack.cells.at(projRef)
+      const read = effect {
+        const res = try env.apiTool("hosting_readHosting", `session:${dev}`, { org, project })
+        const app = (res.json.value as { readonly app: { readonly preview: number; readonly published: number; readonly previous: number } }).app
+        return [app.preview, app.published, app.previous]
       }
-      try same(after.app.production, 1)
-      try same(after.app.rollbacks, 1)
-      try same(after.app.database, 1)
+      const passMain = (seq: number) => effect {
+        try projRt.command({ kind: "signal", signal: wireSignal(projRef, projRef, "" as InstanceKey, "checksPassMainHosting", { runKey: `main-${seq}`, billed: 0, reused: 0 }, seq) })
+        try env.stack.cells.settle()
+      }
+
+      try passMain(1)
+      try expectStatus(try env.apiTool("hosting_publish", `session:${dev}`, { org, project }), 200, "j2 first publish")
+      try same(try read, [1, 1, 0])
+      try passMain(2)
+      try same(try read, [2, 1, 0])
+      try expectStatus(try env.apiTool("hosting_publish", `session:${owner}`, { org, project }), 200, "j2 second publish")
+      try same(try read, [2, 2, 1])
+      try expectStatus(try env.apiTool("hosting_goBack", `session:${owner}`, { org, project }), 200, "j2 go back")
+      try same(try read, [2, 1, 0])
       try env.stack.close()
     }
   },
@@ -605,12 +588,11 @@ it.live(`Journey 9: Approvals and channels — passkey step-up, Telegram and Ema
   },
 )
 
-it.live(`Journey 11: Team, Billing and Data — 4 roles, Trial to Builder top-up, caps, Railway Postgres + Hyperdrive, and DB restore-to-copy (${j11Cite})`, () =>
+it.live(`Journey 11: Team and Billing — 4 roles, Trial to Builder top-up and caps (${j11Cite})`, () =>
   effect {
     provide fullTwinLayer() {
       const env = try openFullStack("j11")
       const org = ids.make("OrgId")
-      const project = ids.make("ProjectId")
       const owner = ids.make("PersonId")
       const admin = ids.make("PersonId")
       const dev = ids.make("PersonId")
@@ -628,27 +610,6 @@ it.live(`Journey 11: Team, Billing and Data — 4 roles, Trial to Builder top-up
       try expectStatus(try env.apiTool("billing_changeCap", `session:${owner}`, { org, cap: 8000 }), 200, "j11 changeCap")
       try expectStatus(try env.apiTool("billing_changeProjectCap", `session:${owner}`, { org, cap: 2000 }), 200, "j11 changeProjectCap")
 
-      const projRef: CellRef = { kind: "project", org, project }
-      const hKey = "data-app" as InstanceKey
-      try same((try env.apiTool("hosting_acceptBuilderFee", `session:${dev}`, { org, project, key: hKey, fee: "PostgresFee" })).status, 200)
-      try same((try env.apiTool("hosting_askForPostgres", `session:${dev}`, { org, project, key: hKey })).status, 200)
-      try env.stepMachine(projRef, "hosting", hKey, [
-        { type: "push", thread: 1 },
-        { type: "passChecks", thread: 1 },
-        { type: "setReady", thread: 1, on: true },
-      ])
-      try same((try env.apiTool("hosting_requestApproval", `session:${dev}`, { org, project, key: hKey, branch: 1 })).status, 200)
-      try env.apiPasskeyTool("hosting_approve", owner, { org, project, key: hKey, branch: 1 })
-      try same((try env.apiTool("hosting_promote", `session:${owner}`, { org, project, key: hKey, branch: 1 })).status, 200)
-      try env.stepMachine(projRef, "hosting", hKey, [{ type: "writeDatabase" }, { type: "writeDatabase" }])
-      try same((try env.apiTool("hosting_restoreToCopy", `session:${admin}`, { org, project, key: hKey, point: 0 })).status, 200)
-      try env.apiPasskeyTool("hosting_swapIn", owner, { org, project, key: hKey })
-
-      const appAfter = (try env.apiTool("hosting_readHosting", `session:${owner}`, { org, project, key: hKey })).json.value as {
-        readonly app: { readonly engine: string; readonly database: number }
-      }
-      try same(appAfter.app.engine, "Postgres")
-      try same(appAfter.app.database, 0)
       try env.stack.close()
     }
   },
@@ -673,12 +634,8 @@ it.live(`Journey 12: Staff Console — lowest-margin-first table, read-only supp
       try check(env.staffLog.length >= 1, "staff support view must record audit entry")
 
       try expectStatus(try env.apiTool("identity_suspend", `staff:${staff}`, { org, key: owner }), 200, "j12 identity_suspend")
-      env.flags.suspended = true
-      const blocked = try env.stack.fetchDispatch("suspended.slop.tech", "/")
-      try expectStatus(blocked, 451, "j12 suspended dispatch 451")
 
       try expectStatus(try env.apiTool("identity_reinstate", `staff:${staff}`, { org, key: owner }), 200, "j12 identity_reinstate")
-      env.flags.suspended = false
       try env.stack.close()
     }
   },

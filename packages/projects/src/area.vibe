@@ -353,11 +353,6 @@ export const projects = defineArea({
       (_msg, from) => sameProjectTarget(from, "" as InstanceKey),
     ),
     emit(
-      gen.emitProjectsMirrorHosting.instance,
-      (accepted: Project) => ({ on: accepted.mirrored }),
-      (_msg, from) => sameProjectTarget(from, "" as InstanceKey),
-    ),
-    emit(
       gen.emitProjectsRestoreBilling.instance,
       (_accepted: Project, _before: unknown, _detail: unknown, key: InstanceKey) => ({ project: key as string }),
       (_msg, from) => {

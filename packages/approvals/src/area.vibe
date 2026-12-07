@@ -19,14 +19,11 @@ import {
 import type { Sender } from "../gen/_machine.ts"
 import {
   acceptChatAskApprovals,
-  acceptHostingRequestApprovals,
   apply,
   codeLife,
   decodeEvent,
   decodeState,
   emitApprovalsAnswerChat,
-  emitApprovalsApproveHosting,
-  emitApprovalsRefuseHosting,
   emitApprovalsStartChat,
   emitApprovalsStopChat,
   expiry,
@@ -491,24 +488,6 @@ export const approvals = defineArea({
       },
       (msg, from) => ({ cell: { kind: "thread", org: orgRefOf(from), project: msg.project, thread: msg.thread }, key: msg.thread as unknown as InstanceKey }),
     ),
-    emit(
-      emitApprovalsApproveHosting.instance,
-      (accepted: Ask, _before, detail, key) => {
-        const idsFound = resolveAskIds(detail, undefined, key as string)
-        if (idsFound.project === undefined) return undefined
-        return { project: idsFound.project, branch: idsFound.branch ?? 1, change: accepted.change, key: key as string }
-      },
-      (msg, from) => ({ cell: { kind: "project", org: orgRefOf(from), project: msg.project }, key: "" as InstanceKey }),
-    ),
-    emit(
-      emitApprovalsRefuseHosting.instance,
-      (accepted: Ask, _before, detail, key) => {
-        const idsFound = resolveAskIds(detail, undefined, key as string)
-        if (idsFound.project === undefined) return undefined
-        return { project: idsFound.project, branch: idsFound.branch ?? 1, change: accepted.change, key: key as string }
-      },
-      (msg, from) => ({ cell: { kind: "project", org: orgRefOf(from), project: msg.project }, key: "" as InstanceKey }),
-    ),
   ],
   accepts: [
     accept(
@@ -524,23 +503,6 @@ export const approvals = defineArea({
         return { event: { type: "raiseQuestion" as const }, detail: { project: msg.project, thread: msg.thread } }
       },
       (d) => succeed(senderForDelivered(d, "Agent")),
-    ),
-    accept(
-      acceptHostingRequestApprovals.instance,
-      WireAskPayload,
-      (msg) => {
-        if (msg.org !== undefined && (msg.project !== undefined || msg.branch !== undefined)) {
-          recordAskContext(msg.org, "", {
-            ...(msg.project === undefined ? {} : { project: msg.project as ProjectId }),
-            ...(msg.branch === undefined ? {} : { branch: msg.branch }),
-          })
-        }
-        return {
-          event: { type: "requestApproval" as const, change: (msg.change ?? "ProductionDeploy") as Change, cents: msg.cents ?? 0 },
-          detail: { project: msg.project, branch: msg.branch },
-        }
-      },
-      (d) => succeed(senderForDelivered(d, "Person")),
     ),
   ],
   listens: [

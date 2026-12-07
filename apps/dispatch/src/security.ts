@@ -1,6 +1,4 @@
-import type { RouteEnv, RouteRecord } from "./routes.ts"
-
-export const PREVIEW_TTL_MS = 7 * 24 * 60 * 60 * 1000
+import type { RouteEnv } from "./routes.ts"
 
 const STRIPPED_HEADERS = new Set([
   "x-forwarded-host",
@@ -50,14 +48,6 @@ export function escapeHtml(value: string): string {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;")
-}
-
-/** @throws {never} */
-export function isPreviewExpired(route: RouteRecord, nowMs: number): boolean {
-  if (route.env !== "preview") return false
-  if (route.expiresAt !== undefined) return nowMs >= route.expiresAt
-  if (route.deployedAt !== undefined) return nowMs >= route.deployedAt + PREVIEW_TTL_MS
-  return false
 }
 
 /** @throws {never} */
@@ -154,77 +144,4 @@ export function refusalResponse(request: Request, spec: RefusalSpec): Response {
     status: spec.status,
     headers: { ...baseHeaders, "content-type": "text/html; charset=utf-8" },
   })
-}
-
-export interface LifecycleGuardResult {
-  readonly allowed: boolean
-  readonly refusal?: RefusalSpec
-  readonly outcome?: "expired" | "refused"
-}
-
-/** @throws {never} */
-export function evaluateLifecycleGuard(route: RouteRecord, nowMs: number): LifecycleGuardResult {
-  if (route.status === "deleted") {
-    return {
-      allowed: false,
-      outcome: "refused",
-      refusal: {
-        status: 404,
-        code: "project_deleted",
-        title: "Not Found",
-        detail: "This deployment is no longer available.",
-      },
-    }
-  }
-  if (route.status === "awaiting_dns") {
-    return {
-      allowed: false,
-      outcome: "refused",
-      refusal: {
-        status: 404,
-        code: "domain_not_verified",
-        title: "Domain Pending Verification",
-        detail: "This custom domain is waiting for DNS verification before serving traffic.",
-      },
-    }
-  }
-  if (route.status === "suspended") {
-    return {
-      allowed: false,
-      outcome: "refused",
-      refusal: {
-        status: 503,
-        code: "org_suspended",
-        title: "Service Temporarily Unavailable",
-        detail: "This application is currently unavailable.",
-        retryAfter: 300,
-      },
-    }
-  }
-  if (route.status === "stopped") {
-    return {
-      allowed: false,
-      outcome: "refused",
-      refusal: {
-        status: 503,
-        code: "production_stopped",
-        title: "Application Stopped",
-        detail: "Production traffic is currently paused for this application.",
-        retryAfter: 300,
-      },
-    }
-  }
-  if (isPreviewExpired(route, nowMs)) {
-    return {
-      allowed: false,
-      outcome: "expired",
-      refusal: {
-        status: 410,
-        code: "preview_expired",
-        title: "Preview Expired",
-        detail: "This preview expired after 7 days without a new deploy. Push or redeploy the thread to revive it.",
-      },
-    }
-  }
-  return { allowed: true }
 }

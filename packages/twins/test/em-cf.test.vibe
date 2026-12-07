@@ -1,4 +1,4 @@
-// spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/hosting/index.md, "Story: Take it back"; spec/hosting/index.md, "Story: Use my own domain"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/cache/index.md, "Story: Never install twice"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/billing/index.md, "Story: Know what everything costs"
+// spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/cache/index.md, "Story: Never install twice"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/billing/index.md, "Story: Know what everything costs"
 import { assert, it } from "@effect/vitest"
 import { NAMESPACE_HEADER, Twins, startTwins } from "../src/index.ts"
 import { artifactsWebhookSecret } from "../src/artifacts.vibe"
@@ -156,7 +156,7 @@ export default {
 `
 }
 
-it.live(`Preview every change & Keep secrets in their environment & Take it back & Use my own domain: cloudflare enforces DO migration preconditions, write-only secrets in workerd, 1-step rollback keeping DO state, Hyperdrive redaction & cap, Zones/DNS, KV, D1 time-travel/export, expanded GraphQL metering, namespace isolation and FaultArmory (spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/hosting/index.md, "Story: Take it back"; spec/hosting/index.md, "Story: Use my own domain"; spec/billing/index.md, "Story: Know what everything costs")`, () => effect {
+it.live(`Publish and go back & Use a domain I own: cloudflare enforces DO migration preconditions, write-only secrets in workerd, 1-step rollback keeping DO state, Hyperdrive redaction & cap, Zones/DNS, KV, D1 time-travel/export, expanded GraphQL metering, namespace isolation and FaultArmory (spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/billing/index.md, "Story: Know what everything costs")`, () => effect {
   provide startTwins(["cloudflare", "clock"]) {
     try scoped(effect {
       const { endpoints } = try Twins

@@ -1,101 +1,47 @@
 import {
-  customDomainKey,
-  d1RouteStore,
   handleDispatch,
   kvRouteStore,
   memoryMeteringSink,
-  previewRouteKey,
-  productionRouteKey,
   type DispatchEnv,
   type DispatchWorkerFetcher,
   type ExecutionContextLike,
-  type RouteRecord,
 } from "../src/index.ts";
 
 interface KvWritable {
-  readonly get: (key: string, type?: "text" | "json") => Promise<unknown>;
+  readonly get: (key: string, type: "text") => Promise<string | null>;
   readonly put: (key: string, value: string) => Promise<void>;
-  readonly delete: (key: string) => Promise<void>;
-}
-
-interface D1Writable {
-  readonly exec: (query: string) => Promise<unknown>;
-  readonly prepare: (query: string) => {
-    readonly bind: (...values: ReadonlyArray<unknown>) => {
-      readonly first: <T = Record<string, unknown>>() => Promise<T | null>;
-      readonly run: () => Promise<unknown>;
-    };
-  };
 }
 
 interface TestDispatchEnv {
   readonly ROUTES?: KvWritable;
-  readonly ROUTES_DB?: D1Writable;
   readonly TENANT?: DispatchWorkerFetcher;
 }
 
 const telemetry = memoryMeteringSink();
 
-async function ensureD1Schema(db: D1Writable): Promise<void> {
-  await db.exec("CREATE TABLE IF NOT EXISTS dispatch_routes (route_key TEXT PRIMARY KEY, payload TEXT NOT NULL)");
-}
-
-function keyFor(input: { readonly kind: "preview" | "production" | "domain"; readonly orgSlug?: string; readonly projectSlug?: string; readonly threadId?: string; readonly hostname?: string }): string {
-  if (input.kind === "preview") return previewRouteKey(input.orgSlug ?? "", input.projectSlug ?? "", input.threadId ?? "");
-  if (input.kind === "production") return productionRouteKey(input.orgSlug ?? "", input.projectSlug ?? "");
-  return customDomainKey(input.hostname ?? "");
-}
+const json = (body: unknown, status = 200): Response =>
+  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json; charset=utf-8" } });
 
 export default {
   async fetch(request: Request, env: TestDispatchEnv, ctx?: ExecutionContextLike): Promise<Response> {
     const url = new URL(request.url);
     if (url.pathname === "/__test/health" && request.method === "GET") {
-      return new Response(
-        JSON.stringify({ ok: true, hasKv: Boolean(env.ROUTES), hasD1: Boolean(env.ROUTES_DB), hasTenant: Boolean(env.TENANT) }),
-        { headers: { "content-type": "application/json; charset=utf-8" } },
-      );
+      return json({ ok: true, hasKv: Boolean(env.ROUTES), hasTenant: Boolean(env.TENANT) });
     }
     if (url.pathname === "/__test/telemetry" && request.method === "GET") {
-      return new Response(
-        JSON.stringify({ usage: telemetry.usage, logs: telemetry.logs }),
-        { headers: { "content-type": "application/json; charset=utf-8" } },
-      );
+      return json({ usage: telemetry.usage, logs: telemetry.logs });
     }
     if (url.pathname === "/__test/route" && request.method === "POST") {
-      const body = (await request.json()) as {
-        readonly store: "kv" | "d1";
-        readonly kind: "preview" | "production" | "domain";
-        readonly orgSlug?: string;
-        readonly projectSlug?: string;
-        readonly threadId?: string;
-        readonly hostname?: string;
-        readonly record: RouteRecord;
-      };
-      const key = keyFor(body);
-      if (body.store === "kv" && env.ROUTES !== undefined) {
-        await env.ROUTES.put(key, JSON.stringify(body.record));
-        return new Response(JSON.stringify({ ok: true, store: "kv", key }), { headers: { "content-type": "application/json" } });
-      }
-      if (body.store === "d1" && env.ROUTES_DB !== undefined) {
-        await ensureD1Schema(env.ROUTES_DB);
-        await env.ROUTES_DB
-          .prepare("INSERT OR REPLACE INTO dispatch_routes (route_key, payload) VALUES (?, ?)")
-          .bind(key, JSON.stringify(body.record))
-          .run();
-        return new Response(JSON.stringify({ ok: true, store: "d1", key }), { headers: { "content-type": "application/json" } });
-      }
-      return new Response(JSON.stringify({ ok: false, error: "store_unavailable" }), { status: 500 });
+      const body = (await request.json()) as { readonly key: string; readonly record: unknown };
+      if (env.ROUTES === undefined) return json({ ok: false, error: "store_unavailable" }, 500);
+      await env.ROUTES.put(body.key, JSON.stringify(body.record));
+      return json({ ok: true, key: body.key });
     }
 
     const testHost = request.headers.get("x-test-host");
-    const storeMode = request.headers.get("x-test-store") ?? "kv";
     const headers = new Headers(request.headers);
     headers.delete("x-test-host");
-    headers.delete("x-test-store");
-    const targetUrl =
-      testHost !== null && testHost !== ""
-        ? `https://${testHost}${url.pathname}${url.search}`
-        : request.url;
+    const targetUrl = testHost !== null && testHost !== "" ? `https://${testHost}${url.pathname}${url.search}` : request.url;
     if (testHost !== null && testHost !== "") headers.set("host", testHost);
     const rewritten = new Request(targetUrl, {
       method: request.method,
@@ -103,25 +49,16 @@ export default {
       body: request.method === "GET" || request.method === "HEAD" ? undefined : request.body,
     });
 
-    const routeStore =
-      storeMode === "d1" && env.ROUTES_DB !== undefined
-        ? d1RouteStore(env.ROUTES_DB)
-        : env.ROUTES !== undefined
-          ? kvRouteStore(env.ROUTES)
-          : undefined;
-
     const dispatchEnv: DispatchEnv = {
       DISPATCHER: {
         get: (scriptName) => ({
           fetch: async (forwarded) => {
-            if (env.TENANT === undefined || !scriptName.startsWith("tenant-")) {
-              throw new Error(`worker ${scriptName} not found`);
-            }
+            if (env.TENANT === undefined || !scriptName.startsWith("tenant-")) throw new Error(`worker ${scriptName} not found`);
             return env.TENANT.fetch(forwarded);
           },
         }),
       },
-      ROUTE_STORE: routeStore,
+      ...(env.ROUTES === undefined ? {} : { ROUTE_STORE: kvRouteStore(env.ROUTES) }),
       METERING_SINK: telemetry,
     };
 
