@@ -104,7 +104,9 @@ function Bare({ children }: { readonly children: ReactNode }) {
 }
 
 const orgFor = (route: Route, viewer: Viewer): OrgId | undefined =>
-  route.params.org !== undefined ? (route.params.org as OrgId) : viewer.orgs[0]?.id
+  route.params.org === undefined
+    ? viewer.orgs[0]?.id
+    : viewer.orgs.find((org) => org.id === route.params.org || org.slug === route.params.org)?.id ?? (route.params.org as OrgId)
 
 function ScreenOf({ where }: { readonly where: Where }) {
   const place = where.route.place

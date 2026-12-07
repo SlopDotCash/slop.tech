@@ -252,7 +252,7 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
     expect(sqliteReplayBad.code).toBe(1);
   });
 
-  it('seed: resets and seeds twins and control demo org, members, projects, deal key, and wallet (spec/billing/index.md, "Story: Know what everything costs")', async () => {
+  it('seed: resets and seeds the demo org, members, projects, deal key, and Stripe test payment (spec/billing/index.md, "Story: Know what everything costs")', async () => {
     let nsExists = false;
     const twins = await startServer((call, _req, res) => {
       if (call.method === "POST" && call.path === "/__control/reset") {
@@ -321,10 +321,6 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
         sendJson(res, 200, { code: "VC-DEMO-7Q2K", kind: "Percent", percent: 50 });
         return;
       }
-      if (call.method === "POST" && call.path === "/api/v1/tools/billing_topUp") {
-        sendJson(res, 200, { balanceCents: 5000 });
-        return;
-      }
       sendJson(res, 404, { error: `unexpected control route ${call.method} ${call.path}` });
     });
 
@@ -353,13 +349,13 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
     const data = (seeded.json as {
       readonly data: {
         readonly reset: boolean;
-        readonly walletCents: number;
+        readonly stripeTestPaymentCents: number;
         readonly twins: { readonly stripeCustomerId: string; readonly webpushSubscriptionId: string };
         readonly control: { readonly members: readonly unknown[]; readonly projects: readonly unknown[] };
       };
     }).data;
     expect(data.reset).toBe(true);
-    expect(data.walletCents).toBe(5000);
+    expect(data.stripeTestPaymentCents).toBe(5000);
     expect(data.twins.stripeCustomerId).toBe("cus_seed_01");
     expect(data.twins.webpushSubscriptionId).toBe("wpsub_seed_01");
     expect(data.control.members).toHaveLength(3);

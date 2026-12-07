@@ -1,6 +1,7 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/projects/index.md, "Story: Keep my work mine"
-import type { AreaModule, BoundTool, CellRef, Clock, Evidence, IdemKey, InstanceKey, Reply, ReservedSlug, Surface, ToolError } from "@vc/kit"
-import { cellName, ids, parseCellName } from "@vc/kit"
+import { StripeBilling, WalletCheckoutIntent, stripeBillingLayer } from "@vc/billing"
+import type { Acting, AreaModule, BoundTool, CellRef, Clock, Evidence, IdemKey, InstanceKey, Reply, ReservedSlug, Surface, ToolError } from "@vc/kit"
+import { ProviderInputs, cellName, ids, parseCellName } from "@vc/kit"
 import { makeWebRequest } from "./auth.platform.ts"
 import { Cells, sure } from "./cells.vibe"
 import { Credentials, MisnamedNeeds, acting, mayStepUp, misnamedNeeds, needsNothing, offers, permits, scoped } from "./edge.auth.vibe"
@@ -114,7 +115,47 @@ effect function manifest(tools: ReadonlyArray<BoundTool>) {
   return entries
 }
 
-effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown, evidence: Evidence, idem: IdemKey) {
+schema CheckoutWallet { readonly made: boolean; readonly dormantClosed: boolean }
+
+effect function openWalletCheckout(cell: CellRef, viewer: Acting, value: unknown, idem: IdemKey, url: URL) {
+  const approved = try Effect.option(Schema.decodeUnknownEffect(WalletCheckoutIntent)(value))
+  const config = try Effect.serviceOption(ProviderInputs)
+  if (Option.isNone(approved) || cell.kind !== "org" || approved.value.org !== cell.org) {
+    return { status: 409, reply: refused({ kind: "NotAnInput", issues: "Wallet Checkout was not approved" }) }
+  }
+  if (Option.isNone(config) || !config.value.secrets.STRIPE_SECRET_KEY || !config.value.endpoints.stripe) {
+    return { status: 503, reply: refused({ kind: "NotAnInput", issues: "Wallet Checkout is unavailable" }) }
+  }
+  const frame = try (try Cells).read(cell, "billing", "" as InstanceKey, viewer)
+  const wallet = try Effect.option(Schema.decodeUnknownEffect(CheckoutWallet)(frame?.state))
+  if (Option.isNone(wallet) || !wallet.value.made || wallet.value.dormantClosed) {
+    return { status: 409, reply: refused({ kind: "NotAnInput", issues: "Wallet is unavailable for Checkout" }) }
+  }
+  const origin = config.value.secrets.VC_ORIGIN ?? originOf(url)
+  const billingUrl = `${origin}/${encodeURIComponent(cell.org)}/billing`
+  const idempotencyKey = try promise(() => digest("stripe-wallet-top-up", `${cell.org}/${idem}`))
+  const checkout = try Effect.option(Effect.provide(effect {
+    const stripe = try StripeBilling
+    return try stripe.createCheckoutSession({
+      orgId: cell.org,
+      amount: approved.value.amount,
+      successUrl: billingUrl,
+      cancelUrl: billingUrl,
+      idempotencyKey,
+    })
+  }, stripeBillingLayer(config.value.secrets, config.value.endpoints)))
+  const checkoutUrl = Option.isSome(checkout) && typeof checkout.value.url === "string" ? absoluteUrl(checkout.value.url) : undefined
+  const stripeOrigin = absoluteUrl(config.value.endpoints.stripe)
+  const localCheckout = stripeOrigin !== undefined &&
+    (stripeOrigin.hostname === "127.0.0.1" || stripeOrigin.hostname === "localhost" || stripeOrigin.hostname === "[::1]") &&
+    stripeOrigin.origin === checkoutUrl?.origin
+  if (checkoutUrl === undefined || (checkoutUrl.origin !== "https://checkout.stripe.com" && !localCheckout)) {
+    return { status: 502, reply: refused({ kind: "NotAnInput", issues: "Stripe Checkout did not start" }) }
+  }
+  return { status: 200, reply: { kind: "done", value: { checkoutUrl: checkoutUrl.href }, seq: 0 } satisfies Reply }
+}
+
+effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown, evidence: Evidence, idem: IdemKey, url: URL) {
   const tool = tools.find((t) => t.instance.fullName === name)
   if (tool === undefined) return { status: 404, reply: refused({ kind: "NotAnInput", issues: `no tool named ${name}` }) }
   const input = try Effect.option(Schema.decodeUnknownEffect(tool.input as Schema.Codec<unknown>)(raw))
@@ -126,6 +167,7 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
   if (Option.isNone(who) || !permits(who.value, needs, mode)) return { status: 403, reply: refused({ kind: "NotPermitted", needs }) }
   if (tool.instance.stepUp === "Passkey" && !mayStepUp(who.value)) return { status: 403, reply: refused({ kind: "NotPermitted", needs: "Passkey" }) }
   const reply = try (try Cells).command(at.cell, { kind: "tool", tool: name, acting: who.value, input: raw, idem })
+  if (name === "billing_topUp" && reply.kind === "done") return try openWalletCheckout(at.cell, who.value, reply.value, idem, url)
   return { status: reply.kind === "refused" ? statusOf(reply.why) : 200, reply }
 }
 
@@ -150,7 +192,7 @@ effect function runTool(edge: Edge, matched: ReadonlyArray<string>) {
   if (evidence === undefined) return unauthorized(edge.url)
   const header = edge.request.headers["idempotency-key"] ?? try sure(() => ids.make("IdemKey"))
   const name = Effect.try(() => decodeURIComponent(matched[1] ?? "")) catch () => ""
-  const called = try call(offeredTo(edge.tools, evidence), name, try body(edge), evidence, `api/${subjectOf(evidence)}/${header}` as IdemKey)
+  const called = try call(offeredTo(edge.tools, evidence), name, try body(edge), evidence, `api/${subjectOf(evidence)}/${header}` as IdemKey, edge.url)
   return json(called.reply, called.status)
 }
 
@@ -185,7 +227,7 @@ effect function answerRpc(edge: Edge, evidence: Evidence, session: string, rpc: 
   }
   if (rpc.method === "tools/call") {
     const idem = `mcp/${subjectOf(evidence)}/${session}/${typeof rpc.id}:${String(rpc.id)}` as IdemKey
-    const called = try call(tools, rpc.params?.name ?? "", rpc.params?.arguments ?? {}, evidence, idem)
+    const called = try call(tools, rpc.params?.name ?? "", rpc.params?.arguments ?? {}, evidence, idem, edge.url)
     const text = try sure(() => JSON.stringify(called.reply))
     return answer({ content: [{ type: "text", text }], structuredContent: called.reply, isError: called.reply.kind === "refused" })
   }
@@ -345,7 +387,9 @@ effect function hook(edge: Edge, matched: ReadonlyArray<string>) {
   if (events === undefined) return json({ error: "unsigned" }, 401)
   const delivery = try promise(() => digest(vendor, bytes))
   for (const [index, event] of events.entries()) {
-    try (try Cells).command(event.cell, { kind: "outside", type: event.type, body: event.body, id: `${delivery}/${index}` })
+    const receipt = event.receipt === undefined ? undefined : `${vendor}/${event.receipt}`
+    const reply = try (try Cells).command(event.cell, { kind: "outside", type: event.type, body: event.body, id: receipt ?? `${delivery}/${index}`, receipt })
+    if (reply.kind === "refused") return json({ error: "event was not applied" }, 409)
   }
   return json({ accepted: events.length })
 }

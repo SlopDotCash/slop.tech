@@ -1,5 +1,5 @@
 // spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"; spec/approvals/index.md, "Story: Step up for anything risky"
-import { type CellRef, cellName, type Frame, type IdemKey, ids, type InstanceKey, type Reply, type ToolError, Transport } from "@vc/kit"
+import { type AskId, type CellRef, cellName, type Frame, type IdemKey, ids, type InstanceKey, type Reply, type ToolError, Transport } from "@vc/kit"
 import { browserRedirect, defaultFetch, isBrowserOffline, openBodyReader, readCsrfCookie } from "./shell/browser.ts"
 
 export type ConnectionState = "connected" | "reconnecting" | "offline"
@@ -13,6 +13,10 @@ export interface HttpTransportOptions {
   readonly onStepUp?: (url: string) => void
   readonly onFrame?: (sub: string, frame: Frame) => void
 }
+
+type ToolApproval = { readonly kind: "redirect" } | { readonly kind: "inline" } | { readonly kind: "approved"; readonly ask: AskId }
+
+const Approval = Context.Reference<ToolApproval>("web/ToolApproval", { defaultValue: () => ({ kind: "redirect" }) })
 
 const connectionListeners = new Set<() => void>()
 let currentConnection: ConnectionState = "connected"
@@ -100,6 +104,7 @@ export function makeHttpTransport(options: HttpTransportOptions = {}) {
 
   return Layer.succeed(Transport, {
     tool: (fullName: string, input: unknown, idem: IdemKey) => effect {
+      const approval = try Approval
       const csrf = Effect.try(() => readCsrfCookie()) catch () => undefined
       const headers: Record<string, string> = {
         "content-type": "application/json",
@@ -107,6 +112,7 @@ export function makeHttpTransport(options: HttpTransportOptions = {}) {
         accept: "application/json",
       }
       if (csrf) headers["x-csrf-token"] = csrf
+      if (approval.kind === "approved") headers["x-vibecloud-ask"] = approval.ask
       const response = try Effect.tryPromise({
         try: () => fetcher(`${baseUrl}/api/v1/tools/${encodeURIComponent(fullName)}`, {
           method: "POST",
@@ -121,7 +127,7 @@ export function makeHttpTransport(options: HttpTransportOptions = {}) {
         catch: () => undefined,
       }) catch () => undefined
       const reply = decodeReply(raw, fullName, response.status)
-      if (reply.kind === "refused" && reply.why.kind === "NeedsBrowser") {
+      if (approval.kind === "redirect" && reply.kind === "refused" && reply.why.kind === "NeedsBrowser") {
         const stepUpUrl = reply.why.url
         Effect.try(() => onStepUp(stepUpUrl)) catch () => undefined
       }
@@ -240,7 +246,8 @@ export function makeHttpTransport(options: HttpTransportOptions = {}) {
 
 export const httpTransport = makeHttpTransport()
 
-export effect function callTool(fullName: string, input: unknown, idem?: IdemKey) {
+export effect function callTool(fullName: string, input: unknown, idem?: IdemKey, approval?: ToolApproval) {
   const transport = try Transport
-  return try transport.tool(fullName, input, idem ?? ids.make("IdemKey"))
+  const command = transport.tool(fullName, input, idem ?? ids.make("IdemKey"))
+  return try (approval === undefined ? command : Effect.provideService(command, Approval, approval))
 }

@@ -25,11 +25,14 @@ interface LoopbackOptions {
   readonly staff?: boolean
   readonly signedIn?: boolean
   readonly stepUpTools?: ReadonlySet<string>
+  readonly checkoutOrg?: string
 }
 
 interface ToolRecord {
   readonly tool: string
   readonly input: Record<string, unknown>
+  readonly idem?: string | ReadonlyArray<string>
+  readonly ask?: string | ReadonlyArray<string>
 }
 
 interface ReviewState {
@@ -75,7 +78,7 @@ const corsHeaders = (req: IncomingMessage): Record<string, string> => ({
   "access-control-allow-origin": req.headers.origin ?? "*",
   "access-control-allow-credentials": "true",
   "access-control-allow-methods": "GET, POST, OPTIONS",
-  "access-control-allow-headers": "content-type, idempotency-key, x-csrf-token, accept",
+  "access-control-allow-headers": "content-type, idempotency-key, x-csrf-token, x-vibecloud-ask, accept",
 })
 
 const writeJson = (req: IncomingMessage, res: ServerResponse, status: number, body: unknown) => {
@@ -93,6 +96,10 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   const staff = options.staff ?? true
   let signedIn = options.signedIn ?? true
   const toolCalls: Array<ToolRecord> = []
+  const checkoutAsk = "ask_00000000000000000000000001"
+  const checkoutUrl = "https://checkout.stripe.com/c/pay/cs_test_wallet"
+  let checkoutIdem: string | ReadonlyArray<string> | undefined
+  let approvedCheckout = false
   let seq = 1
   const watchers = new Map<string, Set<ServerResponse>>()
 
@@ -122,7 +129,11 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
 
   const scenes: Record<string, unknown> = {
     "org:tidewater/identity/mara": { name: "Tidewater Studio", role },
-    "org:tidewater/billing/": { spentCents: 4200, capCents: 20000, month: "December" },
+    "org:tidewater/billing/": { spentCents: 4200, capCents: 20000, balanceCents: 4200, month: "December" },
+    ...(options.checkoutOrg === undefined ? {} : {
+      [`org:${options.checkoutOrg}/identity/mara`]: { name: "Tidewater Studio", role },
+      [`org:${options.checkoutOrg}/billing/`]: { spent: 4200, cap: 20000, balance: 4200 },
+    }),
     "project:tidewater/deleted/projects/deleted": { deleted: deletedProjects },
     "org:tidewater/billing/detail": {
       walletBalanceCents: 4200,
@@ -353,7 +364,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
       }
       if (path === "/auth/organization/list") {
         if (!signedIn) return writeJson(req, res, 401, [])
-        return writeJson(req, res, 200, [{ slug: "tidewater", name: "Tidewater Studio" }])
+        return writeJson(req, res, 200, [{ id: options.checkoutOrg, slug: "tidewater", name: "Tidewater Studio" }])
       }
       if (path === "/auth/sign-in/magic-link") {
         return writeJson(req, res, 200, { ok: true })
@@ -366,8 +377,15 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         return writeJson(req, res, 200, { challenge: "dGVzdC1jaGFsbGVuZ2U", rpId: "127.0.0.1", allowCredentials: [{ id: "Y3JlZC0x" }] })
       }
       if (path === "/auth/passkey/verify-authentication") {
+        if (req.headers["x-vibecloud-ask"] !== undefined) {
+          const body = await readJsonBody(req)
+          if (req.headers["x-vibecloud-ask"] !== checkoutAsk || checkoutIdem === undefined || !("response" in body)) {
+            return writeJson(req, res, 403, { error: "no approval" })
+          }
+          approvedCheckout = true
+        }
         signedIn = true
-        return writeJson(req, res, 200, { verified: true })
+        return writeJson(req, res, 200, { user: { id: "mara" } })
       }
       if (path === "/auth/sign-out") {
         signedIn = false
@@ -439,7 +457,21 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
       if (path.startsWith("/api/v1/tools/")) {
         const tool = decodeURIComponent(path.slice("/api/v1/tools/".length))
         const body = await readJsonBody(req)
-        toolCalls.push({ tool, input: body })
+        const idem = req.headers["idempotency-key"]
+        const ask = req.headers["x-vibecloud-ask"]
+        toolCalls.push({ tool, input: body, idem, ask })
+
+        if (tool === "billing_topUp" && options.checkoutOrg !== undefined) {
+          if (body.org !== options.checkoutOrg || typeof body.amount !== "number" || !Number.isInteger(body.amount) || idem === undefined) {
+            return writeJson(req, res, 400, { kind: "refused", why: { kind: "NotAnInput", issues: "expected organization and amount in cents" } })
+          }
+          if (approvedCheckout && ask === checkoutAsk && idem === checkoutIdem) {
+            return writeJson(req, res, 200, { kind: "done", seq: 0, value: { checkoutUrl } })
+          }
+          checkoutIdem = idem
+          const url = `/approve/${checkoutAsk}?cell=${encodeURIComponent(`org:${options.checkoutOrg}`)}`
+          return writeJson(req, res, 403, { kind: "refused", why: { kind: "NeedsBrowser", url } })
+        }
 
         if (options.stepUpTools?.has(tool)) {
           return writeJson(req, res, 403, { kind: "refused", why: { kind: "NeedsBrowser", url: "/approve/ask-cap" } })
@@ -555,6 +587,8 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   return {
     baseUrl,
     toolCalls,
+    checkoutUrl,
+    checkoutAsk,
     scenes,
     reviewState,
     publish,
@@ -907,7 +941,7 @@ it(`Journey 7 — Out and about: notification channels, approval policy, HTTP 40
   }
 }, journeyTimeout)
 
-it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, SSE cap-exceeded banner, and Developer role gating (spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying")`, async () => {
+it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, SSE cap-exceeded banner, and a passkey-approved Checkout (spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "A top-up is at least $10")`, async () => {
   const pub = await mountLoopback("/pricing", { signedIn: false })
   await pub.shows("Builder")
   await pub.shows("+20%")
@@ -929,6 +963,33 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
   })
   await page.shows("Production stops in")
   await page.close()
+
+  const org = "org_00000000000000000000000001"
+  const checkout = await mountLoopback("/tidewater/billing", { checkoutOrg: org })
+  const redirect = vi.spyOn(window.location, "assign").mockImplementation(() => undefined)
+  try {
+    const wallet = () => document.querySelector('[aria-label="Wallet balance"]')?.textContent
+    await vi.waitFor(() => assert.strictEqual(wallet(), "$42.00"))
+    await clickButton("Top up")
+    setInput(await vi.waitFor(() => document.querySelector<HTMLInputElement>("#topup-amount") ?? assert.fail("no top-up amount")), "12.34")
+    await clickButton("Continue to Stripe")
+    const checkoutCalls = () => checkout.srv.toolCalls.filter((call) => call.tool === "billing_topUp")
+    const first = await vi.waitFor(() => checkoutCalls()[0] ?? assert.fail("no Checkout request"))
+    assert.deepStrictEqual(first.input, { org, amount: 1234 })
+    assert.isUndefined(first.ask)
+    assert.isEmpty(redirect.mock.calls)
+
+    await clickButton("Approve with passkey")
+    await vi.waitFor(() => assert.deepStrictEqual(redirect.mock.calls, [[checkout.srv.checkoutUrl]]))
+    assert.deepStrictEqual(checkoutCalls()[1], { ...first, ask: checkout.srv.checkoutAsk })
+    await checkout.lands("/tidewater/billing")
+    assert.strictEqual(wallet(), "$42.00")
+    act(() => checkout.srv.publish(`org:${org}/billing/`, { spent: 4200, cap: 20000, balance: 5434 }))
+    await vi.waitFor(() => assert.strictEqual(wallet(), "$54.34"))
+  } finally {
+    redirect.mockRestore()
+  }
+  await checkout.close()
 
   const dev = await mountLoopback("/tidewater/billing", { role: "Developer" })
   await dev.shows("Billing is only visible to Owners, Admins, and Billing members.")

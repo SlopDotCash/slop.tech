@@ -69,14 +69,6 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       idem: "inv-owner-1" as IdemKey,
     })
 
-    const cardReplaced = try rt.command({
-      kind: "tool",
-      tool: "billing_replaceCard",
-      acting: owner,
-      input: { org, card: 4242 },
-      idem: "card-1" as IdemKey,
-    })
-
     const topUpStepUp = try rt.command({
       kind: "tool",
       tool: "billing_topUp",
@@ -85,13 +77,20 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       idem: "topup-stepup-1" as IdemKey,
     })
 
-    const rawCheckout = JSON.stringify({
+    const paidWalletTopUp = {
       id: "evt_checkout_1",
       type: "checkout.session.completed",
-      data: { object: { amount_total: 2000, metadata: { orgId: org } } },
-    })
+      livemode: false,
+      data: { object: {
+        id: "cs_test_wallet_checkout_1", object: "checkout.session", mode: "payment", status: "complete",
+        payment_status: "paid", currency: "usd", amount_total: 2000,
+        metadata: { orgId: org, purpose: "slop-wallet-top-up", amount: "2000" },
+      } },
+    }
+    const rawCheckout = JSON.stringify(paidWalletTopUp)
     const nowSec = Math.floor((try env.clock.now) / 1000)
     const testWebhookSecret = "whsec_live_billing_test"
+    const stripeInputs = { secrets: { STRIPE_SECRET_KEY: "sk_test_twin", STRIPE_WEBHOOK_SECRET: testWebhookSecret }, endpoints: twins.endpoints }
     const sig = try promise(() => signStripePayload(testWebhookSecret, nowSec, rawCheckout))
     const staleSig = try promise(() => signStripePayload(testWebhookSecret, nowSec - 301, rawCheckout))
     const webhookOk = try (
@@ -100,7 +99,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
         makeHeaders({ "stripe-signature": sig, "content-type": "application/json" }),
         rawCheckout,
       )
-        |> Effect.provideService(%, ProviderInputs, { secrets: { STRIPE_WEBHOOK_SECRET: testWebhookSecret }, endpoints: twins.endpoints })
+        |> Effect.provideService(%, ProviderInputs, stripeInputs)
         |> Effect.provideService(%, Clock, env.clock)
     )
     const webhookBad = try (
@@ -109,7 +108,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
         makeHeaders({ "stripe-signature": "t=1,v1=deadbeef", "content-type": "application/json" }),
         rawCheckout,
       )
-        |> Effect.provideService(%, ProviderInputs, { secrets: { STRIPE_WEBHOOK_SECRET: testWebhookSecret }, endpoints: twins.endpoints })
+        |> Effect.provideService(%, ProviderInputs, stripeInputs)
         |> Effect.provideService(%, Clock, env.clock)
     )
     const webhookFailClosed = try env.receiveWebhook(
@@ -123,9 +122,30 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
         makeHeaders({ "stripe-signature": staleSig, "content-type": "application/json" }),
         rawCheckout,
       )
-        |> Effect.provideService(%, ProviderInputs, { secrets: { STRIPE_WEBHOOK_SECRET: testWebhookSecret }, endpoints: twins.endpoints })
+        |> Effect.provideService(%, ProviderInputs, stripeInputs)
         |> Effect.provideService(%, Clock, env.clock)
     )
+    const uncreditedPayments = try Effect.forEach([
+      { ...paidWalletTopUp, livemode: true },
+      { ...paidWalletTopUp, data: { object: { ...paidWalletTopUp.data.object, payment_status: "unpaid" } } },
+      { ...paidWalletTopUp, data: { object: { ...paidWalletTopUp.data.object, amount_total: 2500 } } },
+      { ...paidWalletTopUp, type: "payment_intent.succeeded" },
+    ], (payment) => effect {
+      const raw = JSON.stringify(payment)
+      const signature = try promise(() => signStripePayload(testWebhookSecret, nowSec, raw))
+      const result = try (env.receiveWebhook("stripe", makeHeaders({ "stripe-signature": signature }), raw)
+        |> Effect.provideService(%, ProviderInputs, stripeInputs)
+        |> Effect.provideService(%, Clock, env.clock))
+      return [result.status, result.accepted]
+    })
+
+    const cardReplaced = try rt.command({
+      kind: "tool",
+      tool: "billing_replaceCard",
+      acting: owner,
+      input: { org, card: 4242 },
+      idem: "card-1" as IdemKey,
+    })
 
     const autoOn = try rt.command({
       kind: "tool",
@@ -181,7 +201,6 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       const stripe = try StripeBilling
       const cust = try stripe.createCustomer({ email: "owner@slop.tech", orgId: org })
       const sess = try stripe.createCheckoutSession({
-        customer: cust.id,
         amount: 2000,
         successUrl: "https://app.vibecloud.test/ok",
         cancelUrl: "https://app.vibecloud.test/cancel",
@@ -218,6 +237,8 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
 
     const d5 = try promise(() => Promise.resolve(driver.dispatch("w2", { type: "makeOrganization", hadTrial: true }, "Owner")))
     const d6 = try promise(() => Promise.resolve(driver.dispatch("w2", { type: "replaceCard", card: 1 }, "Owner")))
+    const legacyTopUp = try promise(() => Promise.resolve(driver.receive?.("w2", { type: "topUp", amount: 1000 }, "Owner")))
+    const afterLegacyTopUp = try promise(() => Promise.resolve(driver.observe("w2")))
     const d7 = try promise(() => Promise.resolve(driver.dispatch("w2", { type: "payPlan" }, "Owner")))
     const obs2 = try promise(() => Promise.resolve(driver.observe("w2")))
     const sorted = sortLowestMarginFirst([{ id: "paid", wallet: obs2 }, { id: "trial", wallet: obs1 }])
@@ -229,12 +250,14 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       assert.strictEqual(invoicesDenied.kind, "refused")
       assert.strictEqual(invoicesAllowed.kind, "done")
       assert.strictEqual(cardReplaced.kind, "done")
+      assert.deepStrictEqual([legacyTopUp, afterLegacyTopUp.balance, afterLegacyTopUp.chargedCard], ["accepted", 1000, 1])
       assert.strictEqual(topUpStepUp.kind, "refused")
       assert.strictEqual(topUpStepUp.kind === "refused" ? topUpStepUp.why.kind : "", "NeedsBrowser")
       assert.strictEqual(webhookOk.status, 200)
       assert.strictEqual(webhookBad.status, 401)
       assert.strictEqual(webhookFailClosed.status, 401)
       assert.strictEqual(webhookStale.status, 401)
+      assert.deepStrictEqual(uncreditedPayments, [[401, 0], [200, 0], [200, 0], [200, 0]])
       assert.strictEqual(autoOn.kind, "done")
       assert.strictEqual(feeQuoted.kind, "done")
       assert.strictEqual(feeAccepted.kind, "done")

@@ -293,7 +293,9 @@ export effect function inCells(areas: ReadonlyArray<AreaModule<string>>, options
     const delivery = sha256Digest(vendor, bytes)
     for (const [index, event] of events.entries()) {
       const target = try cell(event.cell)
-      try target.runtime.command({ kind: "outside", type: event.type, body: event.body, id: `${delivery}/${index}` })
+      const receipt = event.receipt === undefined ? undefined : `${vendor}/${event.receipt}`
+      const reply = try target.runtime.command({ kind: "outside", type: event.type, body: event.body, id: receipt ?? `${delivery}/${index}`, receipt })
+      if (reply.kind === "refused") return { status: 409, accepted: index, error: "event was not applied" }
     }
     try settle()
     const result: WebhookResult = { status: 200, accepted: events.length }

@@ -119,6 +119,7 @@ effect function wiring(areas: ReadonlyArray<AreaModule<string>>) {
   }
   const endpoints: Endpoints = {
     ...unwired,
+    stripe: secrets.STRIPE_SECRET_KEY?.trim() ? "https://api.stripe.com" : unwired.stripe,
     email: secrets.CF_EMAIL_TOKEN?.trim() ? "https://api.cloudflare.com" : unwired.email,
     ...(Option.isNone(configured) ? {} : (try Effect.orDie(Schema.decodeUnknownEffect(Schema.fromJsonString(Wired))(configured.value)))),
   }

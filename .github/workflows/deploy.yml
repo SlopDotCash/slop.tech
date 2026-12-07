@@ -82,6 +82,8 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           SLOP_CONTROL_CONFIG: ${{ secrets.SLOP_CONTROL_CONFIG }}
           SLOP_CACHE_CONFIG: ${{ secrets.SLOP_CACHE_CONFIG }}
+          STRIPE_SECRET_KEY: ${{ env.DEPLOY_STAGE == 'staging' && secrets.STRIPE_SECRET_KEY || '' }}
+          STRIPE_WEBHOOK_SECRET: ${{ env.DEPLOY_STAGE == 'staging' && secrets.STRIPE_WEBHOOK_SECRET || '' }}
           CF_EMAIL_TOKEN: ${{ secrets.CF_EMAIL_TOKEN }}
           EMAIL_FROM: ${{ vars.EMAIL_FROM }}
           SLOP_CONTROL_DOMAIN: ${{ vars.SLOP_CONTROL_DOMAIN }}

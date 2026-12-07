@@ -12,7 +12,7 @@ const opens: Readonly<Record<Gate, ReadonlyArray<Role>>> = {
   manage: ["Owner", "Admin"],
   owner: ["Owner"],
   caps: ["Owner", "Admin", "Billing"],
-  topUp: ["Owner", "Admin", "Billing"],
+  topUp: ["Owner", "Billing"],
   approve: ["Owner", "Admin"],
   audit: ["Owner", "Admin"],
 }

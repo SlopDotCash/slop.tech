@@ -1,9 +1,10 @@
-// spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/handoff/index.md, "Story: Connect the agent I already use"; spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it"
-import type { OrgId, PersonId } from "@vc/kit"
+// spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/handoff/index.md, "Story: Connect the agent I already use"; spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it"; spec/approvals/index.md, "Story: Step up for anything risky"
+import { type AskId, ids, type OrgId, type PersonId } from "@vc/kit"
 import { browserRedirect, defaultFetch, requestPasskeyAssertion } from "./shell/browser.ts"
 
 export interface OrgLink {
   readonly id: OrgId
+  readonly slug?: string
   readonly name: string
 }
 
@@ -26,6 +27,11 @@ export type Entry = { readonly kind: "signedIn"; readonly viewer: Viewer } | { r
 
 export error SignInRefused { reason: string }
 
+interface StepUp {
+  readonly ask: AskId
+  readonly person: PersonId
+}
+
 export type CodeAsk =
   | { readonly kind: "signIn"; readonly harness: string; readonly computer: string }
   | { readonly kind: "pair"; readonly computer: string; readonly harness: string }
@@ -39,6 +45,7 @@ export interface InviteAccepted {
 export service Session {
   readonly viewer: Stream.Stream<Viewer | undefined>
   signIn(door: Door, mode: "in" | "join"): Entry!SignInRefused
+  readonly verifyStepUp?: (stepUp: StepUp) => void!SignInRefused
   signOut(): void!!
   askOf(code: string): CodeAsk!!
   readonly acceptInvite?: (inviteId: string) => InviteAccepted!SignInRefused
@@ -47,6 +54,12 @@ export service Session {
 export effect function signIn(door: Door, mode: "in" | "join") {
   const session = try Session
   return try session.signIn(door, mode)
+}
+
+export effect function verifyStepUp(stepUp: StepUp) {
+  const session = try Session
+  if (session.verifyStepUp === undefined) throw new SignInRefused({ reason: "Passkey approval is unavailable." })
+  try session.verifyStepUp(stepUp)
 }
 
 export effect function signOut() {
@@ -99,9 +112,10 @@ const decodeOrgs = (raw: unknown): ReadonlyArray<OrgLink> => {
   const orgs: Array<OrgLink> = []
   for (const item of list) {
     if (!isRecord(item)) continue
-    const id = typeof item.slug === "string" ? item.slug : typeof item.id === "string" ? item.id : undefined
+    const slug = typeof item.slug === "string" ? item.slug : undefined
+    const id = ids.parse("OrgId", item.id) ?? slug ?? (typeof item.id === "string" ? item.id : undefined)
     const name = typeof item.name === "string" ? item.name : id
-    if (id !== undefined && name !== undefined) orgs.push({ id: id as OrgId, name })
+    if (id !== undefined && name !== undefined) orgs.push({ id: id as OrgId, slug, name })
   }
   return orgs
 }
@@ -148,12 +162,12 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
   const redirect = options.redirect ?? browserRedirect
   const getAssertion = options.getAssertion ?? requestPasskeyAssertion
 
-  const jsonReq = (path: string, init: RequestInit = {}) =>
+  const jsonReq = (path: string, { headers, ...init }: Omit<RequestInit, "headers"> & { readonly headers?: Readonly<Record<string, string>> } = {}) =>
     Effect.tryPromise({
       try: async () => {
         const res = await fetcher(`${baseUrl}${path}`, {
           credentials: "include",
-          headers: { accept: "application/json", ...(init.body ? { "content-type": "application/json" } : {}), ...(init.headers as Record<string, string> | undefined) },
+          headers: { accept: "application/json", ...(init.body ? { "content-type": "application/json" } : {}), ...headers },
           ...init,
         })
         let body: unknown
@@ -172,6 +186,43 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
     if (!sess.ok) return undefined
     const orgs = jsonReq("/auth/organization/list") catch () => ({ ok: false, status: 0, body: [] })
     return decodeViewer(sess.body, orgs.ok ? orgs.body : [])
+  }
+
+  const verifyPasskey = (stepUp?: StepUp) => effect {
+    const challengeRes = try jsonReq("/auth/passkey/generate-authenticate-options", { method: "GET" })
+    if (!challengeRes.ok || !isRecord(challengeRes.body) || typeof challengeRes.body.challenge !== "string") {
+      throw new SignInRefused({ reason: errorReason(challengeRes.body, "Passkey verification is unavailable.") })
+    }
+    const allowRaw = Array.isArray(challengeRes.body.allowCredentials) ? challengeRes.body.allowCredentials : []
+    const allowCredentials: Array<PublicKeyCredentialDescriptor> = []
+    for (const entry of allowRaw) {
+      if (isRecord(entry) && typeof entry.id === "string") {
+        allowCredentials.push({ id: fromBase64Url(entry.id), type: "public-key" })
+      }
+    }
+    if (stepUp !== undefined && allowCredentials.length === 0) {
+      throw new SignInRefused({ reason: "Set up a passkey for this account before topping up." })
+    }
+    const publicKey: PublicKeyCredentialRequestOptions = {
+      challenge: fromBase64Url(challengeRes.body.challenge),
+      rpId: typeof challengeRes.body.rpId === "string" ? challengeRes.body.rpId : undefined,
+      allowCredentials: allowCredentials.length > 0 ? allowCredentials : undefined,
+      userVerification: stepUp === undefined ? "preferred" : "required",
+    }
+    const credential = try Effect.tryPromise({
+      try: () => getAssertion({ publicKey }),
+      catch: () => new SignInRefused({ reason: "Passkey verification was cancelled." }),
+    })
+    if (credential === null || !("rawId" in credential)) {
+      throw new SignInRefused({ reason: "No passkey was presented." })
+    }
+    const verifyRes = try jsonReq("/auth/passkey/verify-authentication", {
+      method: "POST",
+      body: JSON.stringify({ response: serializeAssertion(credential as PublicKeyCredential) }),
+      ...(stepUp === undefined ? {} : { headers: { "x-vibecloud-ask": stepUp.ask } }),
+    })
+    if (!verifyRes.ok) throw new SignInRefused({ reason: errorReason(verifyRes.body, "Passkey verification failed.") })
+    return verifyRes.body
   }
 
   return Layer.effect(Session, effect {
@@ -222,42 +273,19 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
           return { kind: "signedIn", viewer: who } satisfies Entry
         }
 
-        const challengeRes = try jsonReq("/auth/passkey/generate-authenticate-options", { method: "GET" })
-        if (!challengeRes.ok || !isRecord(challengeRes.body) || typeof challengeRes.body.challenge !== "string") {
-          throw new SignInRefused({ reason: errorReason(challengeRes.body, "Passkey sign-in is unavailable.") })
-        }
-        const allowRaw = Array.isArray(challengeRes.body.allowCredentials) ? challengeRes.body.allowCredentials : []
-        const allowCredentials: Array<PublicKeyCredentialDescriptor> = []
-        for (const entry of allowRaw) {
-          if (isRecord(entry) && typeof entry.id === "string") {
-            allowCredentials.push({ id: fromBase64Url(entry.id), type: "public-key" })
-          }
-        }
-        const publicKey: PublicKeyCredentialRequestOptions = {
-          challenge: fromBase64Url(challengeRes.body.challenge),
-          rpId: typeof challengeRes.body.rpId === "string" ? challengeRes.body.rpId : undefined,
-          allowCredentials: allowCredentials.length > 0 ? allowCredentials : undefined,
-          userVerification: "preferred",
-        }
-        const credential = try Effect.tryPromise({
-          try: () => getAssertion({ publicKey }),
-          catch: () => new SignInRefused({ reason: "Passkey verification was cancelled." }),
-        })
-        if (credential === null || !("rawId" in credential)) {
-          throw new SignInRefused({ reason: "No passkey was presented." })
-        }
-        const verifyRes = try jsonReq("/auth/passkey/verify-authentication", {
-          method: "POST",
-          body: JSON.stringify({ response: serializeAssertion(credential as PublicKeyCredential) }),
-        })
-        if (!verifyRes.ok) {
-          throw new SignInRefused({ reason: errorReason(verifyRes.body, "Passkey verification failed.") })
-        }
+        try verifyPasskey()
         const who = try fetchViewer
         if (who === undefined) throw new SignInRefused({ reason: "Session could not be established." })
         loaded = true
         try SubscriptionRef.set(ref, who)
         return { kind: "signedIn", viewer: who } satisfies Entry
+      },
+      effect verifyStepUp(stepUp: StepUp) {
+        const verified = try verifyPasskey(stepUp)
+        if (isRecord(verified) && isRecord(verified.user) && verified.user.id === stepUp.person) return
+        const who = try fetchViewer
+        try SubscriptionRef.set(ref, who)
+        throw new SignInRefused({ reason: "Use a passkey for the account that requested the top-up." })
       },
       effect signOut() {
         jsonReq("/auth/sign-out", { method: "POST", body: "{}" }) catch () => undefined
@@ -287,7 +315,7 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
         }
         const body = isRecord(res.body) ? res.body : {}
         const org = isRecord(body.organization) ? body.organization : {}
-        const orgId = (typeof org.slug === "string" ? org.slug : typeof org.id === "string" ? org.id : who?.orgs[0]?.id ?? "") as OrgId
+        const orgId = (ids.parse("OrgId", org.id) ?? (typeof org.slug === "string" ? org.slug : typeof org.id === "string" ? org.id : who?.orgs[0]?.id ?? "")) as OrgId
         const orgName = typeof org.name === "string" ? org.name : who?.orgs.find((o) => o.id === orgId)?.name ?? "Organization"
         return { orgId, orgName }
       },

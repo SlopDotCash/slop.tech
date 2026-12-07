@@ -16,8 +16,8 @@ function hex(bytes: ArrayBuffer, length?: number): string {
 }
 
 /** @throws {never} */
-export async function digest(vendor: string, body: Uint8Array<ArrayBuffer>): Promise<string> {
-  return `${vendor}:${hex(await crypto.subtle.digest("SHA-256", body))}`;
+export async function digest(vendor: string, body: Uint8Array<ArrayBuffer> | string): Promise<string> {
+  return `${vendor}:${hex(await crypto.subtle.digest("SHA-256", typeof body === "string" ? new TextEncoder().encode(body) : body))}`;
 }
 
 /** @throws {never} */

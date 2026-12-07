@@ -714,7 +714,7 @@ pure val acceptIdentitySuspendSwarm: W::Wire = {
 }
 pure val acceptBillingPauseSwarm: W::Wire = {
   name: "billingPauseSwarm", side: W::Accept, from: "billing",
-  after: Set("charge", "chargeFee", "declinePlan", "topUp", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeFee", "declinePlan", "topUp", "creditCheckout", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
   to: "swarm", does: "pauseProject", as: "VibeCloud", onRefused: W::Drop, machine: reflected
 }
 pure val acceptProjectsMirrorSwarm: W::Wire = {

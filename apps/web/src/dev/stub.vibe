@@ -75,11 +75,11 @@ const sampleChat = {
 
 const scene: Readonly<Record<string, unknown>> = {
   "org:tidewater/identity/mara": { name: "Tidewater Studio", role: "Owner" },
-  "org:tidewater/billing/": { spentCents: 4312, capCents: 20000, month: "December" },
+  "org:tidewater/billing/": { spentCents: 4312, capCents: 20000, balanceCents: 4200, month: "December" },
   "org:mara/identity/mara": { name: "Mara's trial", role: "Owner" },
-  "org:mara/billing/": { spentCents: 500, capCents: 500, month: "December", trialDaysLeft: 12 },
+  "org:mara/billing/": { spentCents: 500, capCents: 500, balanceCents: 0, month: "December", trialDaysLeft: 12 },
   "org:portlab/identity/mara": { name: "Port Lab", role: "Admin" },
-  "org:portlab/billing/": { spentCents: 1890, capCents: 5000, month: "December", stop: { stopped: false, leftMinutes: 2472 } },
+  "org:portlab/billing/": { spentCents: 1890, capCents: 5000, balanceCents: 0, month: "December", stop: { stopped: false, leftMinutes: 2472 } },
   "thread:tidewater/harbor/main/chat/": sampleChat,
   "thread:tidewater/harbor/t4/chat/": sampleChat,
 }

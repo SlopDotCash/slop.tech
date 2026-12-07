@@ -235,7 +235,7 @@ export interface AreaModule<Name extends string> {
   readonly emits: ReadonlyArray<EmitRule<any, any, any>>
   readonly accepts: ReadonlyArray<AcceptRule<any, any, any, any>>
   readonly listens: ReadonlyArray<Listener<any, any, any, any>>
-  readonly webhooks: ReadonlyArray<{ readonly vendor: string; readonly verify: (headers: Headers, body: Uint8Array) => Effect.Effect<ReadonlyArray<{ readonly cell: CellRef; readonly type: string; readonly body: unknown }>, { readonly kind: "Unsigned" }> }>
+  readonly webhooks: ReadonlyArray<{ readonly vendor: string; readonly verify: (headers: Headers, body: Uint8Array) => Effect.Effect<ReadonlyArray<{ readonly cell: CellRef; readonly type: string; readonly body: unknown; readonly receipt?: string }>, { readonly kind: "Unsigned" }> }>
   readonly secrets: ReadonlyArray<string>
   readonly providers: (secrets: Readonly<Record<string, string>>, endpoints: Endpoints) => Layer.Any
 }
@@ -275,7 +275,7 @@ export const cellsOf: (areas: ReadonlyArray<AreaModule<string>>) => { readonly [
 export type Command =
   | { readonly kind: "tool"; readonly tool: string; readonly acting: Acting; readonly input: unknown; readonly idem: IdemKey }
   | { readonly kind: "signal"; readonly signal: Signal }
-  | { readonly kind: "outside"; readonly type: string; readonly body: unknown; readonly id: string }
+  | { readonly kind: "outside"; readonly type: string; readonly body: unknown; readonly id: string; readonly receipt?: string }
   | { readonly kind: "alarm"; readonly now: Instant }
   | { readonly kind: "jobDone"; readonly job: string; readonly events: ReadonlyArray<unknown> }
 

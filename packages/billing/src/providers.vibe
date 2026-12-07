@@ -2,6 +2,8 @@
 import type { Endpoints } from "@vc/kit"
 import { encodeForm } from "./crypto.ts"
 
+export const walletCheckoutPurpose = "slop-wallet-top-up"
+
 export error StripeProviderError {
   readonly message: string
   readonly status: number
@@ -54,7 +56,7 @@ export service StripeBilling {
   static readonly key = "@vc/billing/StripeBilling"
   createCustomer(input: { readonly email: string; readonly name?: string; readonly orgId?: string }): StripeCustomer!StripeProviderError
   createCheckoutSession(input: {
-    readonly customer: string
+    readonly customer?: string
     readonly amount: number
     readonly successUrl: string
     readonly cancelUrl: string
@@ -79,6 +81,13 @@ export service StripeBilling {
   }): StripeSubscription!StripeProviderError
   createRefund(input: { readonly paymentIntent?: string; readonly amount?: number; readonly idempotencyKey?: string }): StripeRefund!StripeProviderError
   listInvoices(customer?: string): ReadonlyArray<StripeInvoice>!StripeProviderError
+}
+
+export function stripeLivemode(secret: string | undefined): boolean | undefined {
+  if (secret === undefined) return undefined
+  if (/^(sk|rk)_test_\S+$/.test(secret)) return false
+  if (/^(sk|rk)_live_\S+$/.test(secret)) return true
+  return undefined
 }
 
 function authHeader(secret: string): string {
@@ -163,11 +172,15 @@ export function stripeBillingLayer(
           })
         },
         effect createCheckoutSession(input) {
+          if (stripeLivemode(apiKey) === undefined) {
+            throw new StripeProviderError({ message: "stripe API key not configured", status: 503, retryable: false })
+          }
           return try postForm<StripeCheckoutSession>(
             "/v1/checkout/sessions",
             {
               mode: "payment",
               customer: input.customer,
+              "payment_method_types[0]": "card",
               "line_items[0][price_data][currency]": "usd",
               "line_items[0][price_data][unit_amount]": input.amount,
               "line_items[0][price_data][product_data][name]": "slop.tech wallet top-up",
@@ -175,6 +188,8 @@ export function stripeBillingLayer(
               success_url: input.successUrl,
               cancel_url: input.cancelUrl,
               "metadata[orgId]": input.orgId,
+              "metadata[purpose]": walletCheckoutPurpose,
+              "metadata[amount]": input.amount,
             },
             input.idempotencyKey,
           )

@@ -102,6 +102,22 @@ export default Alchemy.Stack(
       productionDomains: ["slop.tech", "cache.slop.tech", productionControlDomain, productionCacheDomain],
     });
     const controlConfig = runtimeConfig("SLOP_CONTROL_CONFIG", !ctx.dev);
+    if (stageTarget.kind === "staging") {
+      const stripeKey = process.env.STRIPE_SECRET_KEY?.trim();
+      const stripeWebhookSecret = process.env.STRIPE_WEBHOOK_SECRET?.trim();
+      if (stripeKey || stripeWebhookSecret) {
+        if (!stripeKey || !stripeWebhookSecret) throw new Error("Set both STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET in the staging GitHub environment.");
+        if (!/^(sk|rk)_test_\S+$/.test(stripeKey)) throw new Error("STRIPE_SECRET_KEY must be a Stripe test secret or restricted key in staging.");
+        if (!/^whsec_\S+$/.test(stripeWebhookSecret)) throw new Error("STRIPE_WEBHOOK_SECRET must be a Stripe webhook signing secret in staging.");
+        controlConfig.STRIPE_SECRET_KEY = Redacted.make(stripeKey);
+        controlConfig.STRIPE_WEBHOOK_SECRET = Redacted.make(stripeWebhookSecret);
+        if (controlConfig.VC_ENDPOINTS !== undefined) {
+          const endpoints = Schema.decodeUnknownOption(WorkerConfig)(Redacted.value(controlConfig.VC_ENDPOINTS));
+          if (Option.isNone(endpoints)) throw new Error("VC_ENDPOINTS must be a JSON object with string values.");
+          controlConfig.VC_ENDPOINTS = Redacted.make(JSON.stringify({ ...endpoints.value, stripe: "https://api.stripe.com" }));
+        }
+      }
+    }
     const emailSender = process.env.EMAIL_FROM?.trim();
     const emailToken = process.env.CF_EMAIL_TOKEN?.trim();
     if (emailSender) controlConfig.EMAIL_FROM = Redacted.make(emailSender);

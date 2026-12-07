@@ -19,7 +19,7 @@ interface SeedStep {
 const DEFAULT_STRIPE_KEY = "sk_test_vibecloud_seed";
 const DEFAULT_CF_TOKEN = "cf_twin_token";
 const DEFAULT_CF_ACCOUNT = "00000000000000000000000000000001";
-const DEFAULT_WALLET_CENTS = 5000;
+const STRIPE_TEST_PAYMENT_CENTS = 5000;
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
@@ -138,7 +138,7 @@ async function seedTwins(
     method: "POST",
     headers: stripeHeaders,
     form: {
-      amount: String(DEFAULT_WALLET_CENTS),
+      amount: String(STRIPE_TEST_PAYMENT_CENTS),
       currency: "usd",
       ...(customerId !== undefined ? { customer: customerId } : {}),
       payment_method: "pm_card_visa",
@@ -238,7 +238,6 @@ async function seedControl(
   token: string | undefined,
   orgSlug: string,
   orgName: string,
-  stripeCustomerId: string | undefined,
   steps: SeedStep[],
 ): Promise<
   | {
@@ -248,7 +247,6 @@ async function seedControl(
         readonly members: readonly unknown[];
         readonly projects: readonly unknown[];
         readonly dealKey: unknown;
-        readonly wallet: unknown;
       };
     }
   | { readonly ok: false; readonly message: string }
@@ -320,19 +318,6 @@ async function seedControl(
   );
   if (!keyRes.ok) return keyRes;
 
-  const walletRes = await callControlTool(
-    controlUrl,
-    token,
-    "billing_topUp",
-    {
-      org: orgId,
-      amount: DEFAULT_WALLET_CENTS,
-      ...(stripeCustomerId !== undefined ? { stripeCustomerId } : {}),
-    },
-    steps,
-  );
-  if (!walletRes.ok) return walletRes;
-
   return {
     ok: true,
     seeded: {
@@ -340,14 +325,13 @@ async function seedControl(
       members,
       projects,
       dealKey: keyRes.body,
-      wallet: walletRes.body ?? { cents: DEFAULT_WALLET_CENTS },
     },
   };
 }
 
 export const seedCommand = defineCommand({
   name: "seed",
-  summary: "Seed a local slop.tech dev/twin environment with demo org, members, projects, deal key, wallet, and twin state",
+  summary: "Seed a local slop.tech dev/twin environment with a demo org, team, projects, deal key, and Stripe test payment",
   usage: "pnpm cli seed [--control-url <url>] [--twins-url <url>] [--token <token>] [--org <name>] [--namespace <ns>] [--reset] [--json]",
   flags: {
     "control-url": { kind: "string", description: "Control API base URL (defaults to VC_CONTROL_URL or http://127.0.0.1:8787)" },
@@ -377,7 +361,7 @@ export const seedCommand = defineCommand({
       return { ok: false, message: twinsResult.message, exitCode: 1, data: { steps } };
     }
 
-    const controlResult = await seedControl(controlUrl, token, orgSlug, orgName, twinsResult.state.stripeCustomerId, steps);
+    const controlResult = await seedControl(controlUrl, token, orgSlug, orgName, steps);
     if (!controlResult.ok) {
       return { ok: false, message: controlResult.message, exitCode: 1, data: { twins: twinsResult.state, steps } };
     }
@@ -388,7 +372,7 @@ export const seedCommand = defineCommand({
       reset: flags.reset,
       orgSlug,
       orgName,
-      walletCents: DEFAULT_WALLET_CENTS,
+      stripeTestPaymentCents: STRIPE_TEST_PAYMENT_CENTS,
       twins: twinsResult.state,
       control: controlResult.seeded,
       steps,
@@ -401,8 +385,8 @@ export const seedCommand = defineCommand({
       data,
       lines: [
         `seeded ${orgName} (${orgSlug})`,
-        `  control: ${controlUrl}  members:${String(controlResult.seeded.members.length)}  projects:${String(controlResult.seeded.projects.length)}  wallet:$${(DEFAULT_WALLET_CENTS / 100).toFixed(2)}  key:${keyCode}`,
-        `  twins:   ${twinsUrl}  customer:${twinsResult.state.stripeCustomerId ?? "-"}  repo:${twinsResult.state.artifactsNamespace}/${twinsResult.state.artifactsRepo}  webpush:${twinsResult.state.webpushSubscriptionId ?? "-"}`,
+        `  control: ${controlUrl}  members:${String(controlResult.seeded.members.length)}  projects:${String(controlResult.seeded.projects.length)}  key:${keyCode}`,
+        `  twins:   ${twinsUrl}  customer:${twinsResult.state.stripeCustomerId ?? "-"}  test payment:$${(STRIPE_TEST_PAYMENT_CENTS / 100).toFixed(2)}  repo:${twinsResult.state.artifactsNamespace}/${twinsResult.state.artifactsRepo}  webpush:${twinsResult.state.webpushSubscriptionId ?? "-"}`,
       ],
     };
   },

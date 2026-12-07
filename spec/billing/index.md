@@ -250,22 +250,35 @@ pure def lawRoleHelpersMatchIdentity(by: Role): bool =
   (restoresProject(by) iff I::may(roleOf(by), I::DeleteProject))
 
 pure def lawOnlyOwnersAndBillingMembersTopUpRefundOrChangeACap(w: Wallet, amount: int, wanted: bool, cap: int, by: Role): bool =
-  (canTopUp(w, amount, by) or canChooseAutoTopUp(w, wanted, by) or canRefund(w, by) or
+  (canTopUp(w, amount, by) or canCreditCheckout(w, amount, by) or canChooseAutoTopUp(w, wanted, by) or canRefund(w, by) or
    canChangeCap(w, cap, by) or canChangeProjectCap(w, cap, by)) implies (by == Owner or by == Billing)
 ```
 
 ### A top-up is at least $10
 
-It is charged to the card on file, and is not made without one.
+An Owner or Billing member approves a top-up, then pays by card through
+Stripe Checkout. The wallet credits the completed payment without saving the
+Checkout card. The wallet keeps the last saved-card charge. A saved-card
+top-up records the card on file as the card charged.
 
 ```quint
 pure val minimumTopUp = 1000
 pure val amountValues = Set(500, 1000, 2500)
+pure def addPaidBalance(amount: int, w: Wallet): Wallet =
+  reckoned(0, { ...w, balance: w.balance + amount, recorded: w.recorded + 1 })
 pure def paidIn(amount: int, w: Wallet): Wallet =
-  reckoned(0, { ...w, balance: w.balance + amount, chargedCard: w.card, recorded: w.recorded + 1 })
+  addPaidBalance(amount, { ...w, chargedCard: w.card })
 pure def canTopUp(w: Wallet, amount: int, by: Role): bool =
   movesMoney(by) and not(w.dormantClosed) and amount >= minimumTopUp and w.card > 0
 pure def topUp(w: Wallet, amount: int, by: Role): Wallet = paidIn(amount, w)
+pure def canCreditCheckout(w: Wallet, amount: int, by: Role): bool =
+  movesMoney(by) and w.made and not(w.dormantClosed) and amount >= minimumTopUp
+pure def creditCheckout(w: Wallet, amount: int, by: Role): Wallet = addPaidBalance(amount, w)
+pure def lawCheckoutCreditsTheAmountPaidWithoutChangingSavedCard(w: Wallet, amount: int, by: Role): bool = {
+  val after = creditCheckout(w, amount, by)
+  canCreditCheckout(w, amount, by) implies
+    (after.balance == w.balance + amount and after.card == w.card and after.chargedCard == w.chargedCard)
+}
 ```
 
 ### Automatic top-up adds $25 when the wallet holds under $5, and only if it is turned on
@@ -405,7 +418,7 @@ pure def stepRefundKeepsCredit(before: Wallet, via: str, after: Wallet): bool =
 ### The balance goes down only by a charge or a refund, and up only by a top-up
 
 ```quint
-pure def refills(via: str): bool = via == "topUp" or via == "topUpAutomatically"
+pure def refills(via: str): bool = via == "topUp" or via == "creditCheckout" or via == "topUpAutomatically"
 pure def stepBalanceMovesOnlyByChargeOrTopUp(before: Wallet, via: str, after: Wallet): bool =
   (after.balance < before.balance implies
     (via == "charge" or via == "chargeFee" or refunds(via))) and
@@ -783,17 +796,17 @@ import tool as T from "../kinds/tool"
 
 pure val emitBillingStopContainers: W::Wire = {
   name: "billingStopContainers", side: W::Emit, from: "billing",
-  after: Set("charge", "chargeFee", "declinePlan", "topUp", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeFee", "declinePlan", "topUp", "creditCheckout", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
   to: "containers", does: "setStopped", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 pure val emitBillingTrialContainers: W::Wire = {
   name: "billingTrialContainers", side: W::Emit, from: "billing",
-  after: Set("makeOrganization", "passDays", "charge", "topUp", "payPlan"),
+  after: Set("makeOrganization", "passDays", "charge", "topUp", "creditCheckout", "payPlan"),
   to: "containers", does: "setTrial", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 pure val emitBillingStopPool: W::Wire = {
   name: "billingStopPool", side: W::Emit, from: "billing",
-  after: Set("charge", "chargeFee", "declinePlan", "topUp", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeFee", "declinePlan", "topUp", "creditCheckout", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
   to: "containers__pool", does: "setStopped", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val emitBillingPauseChecks: W::Wire = {
@@ -808,7 +821,7 @@ pure val emitBillingPauseHostingBuilds: W::Wire = {
 }
 pure val emitBillingResumeHostingBuilds: W::Wire = {
   name: "billingResumeHostingBuilds", side: W::Emit, from: "billing",
-  after: Set("topUp", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "makeOrganization"),
+  after: Set("topUp", "creditCheckout", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "makeOrganization"),
   to: "hosting", does: "resumeBuilds", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 pure val emitBillingStopHostingProd: W::Wire = {
@@ -818,7 +831,7 @@ pure val emitBillingStopHostingProd: W::Wire = {
 }
 pure val emitBillingRestartHostingProd: W::Wire = {
   name: "billingRestartHostingProd", side: W::Emit, from: "billing",
-  after: Set("topUp", "topUpAutomatically", "payPlan", "restoreProject"), to: "hosting",
+  after: Set("topUp", "creditCheckout", "topUpAutomatically", "payPlan", "restoreProject"), to: "hosting",
   does: "restartProduction", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 pure val emitBillingEmptyWalletProjects: W::Wire = {
@@ -828,7 +841,7 @@ pure val emitBillingEmptyWalletProjects: W::Wire = {
 }
 pure val emitBillingFillWalletProjects: W::Wire = {
   name: "billingFillWalletProjects", side: W::Emit, from: "billing",
-  after: Set("topUp", "topUpAutomatically", "payPlan", "makeOrganization"),
+  after: Set("topUp", "creditCheckout", "topUpAutomatically", "payPlan", "makeOrganization"),
   to: "projects", does: "fillWallet", as: "Sweeper", onRefused: W::Drop, machine: reflected
 }
 pure val emitBillingStopProdProjects: W::Wire = {
@@ -843,22 +856,22 @@ pure val emitBillingDeleteStoppedProjects: W::Wire = {
 }
 pure val emitBillingPauseChat: W::Wire = {
   name: "billingPauseChat", side: W::Emit, from: "billing",
-  after: Set("charge", "chargeFee", "declinePlan", "topUp", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeFee", "declinePlan", "topUp", "creditCheckout", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
   to: "chat", does: "setPaused", as: "VibeCloud", onRefused: W::Drop, machine: reflected
 }
 pure val emitBillingPauseSwarm: W::Wire = {
   name: "billingPauseSwarm", side: W::Emit, from: "billing",
-  after: Set("charge", "chargeFee", "declinePlan", "topUp", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeFee", "declinePlan", "topUp", "creditCheckout", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
   to: "swarm", does: "pauseProject", as: "VibeCloud", onRefused: W::Drop, machine: reflected
 }
 pure val emitBillingPauseHandoff: W::Wire = {
   name: "billingPauseHandoff", side: W::Emit, from: "billing",
-  after: Set("charge", "chargeFee", "declinePlan", "topUp", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeFee", "declinePlan", "topUp", "creditCheckout", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
   to: "handoff", does: "setPaused", as: "VibeCloud", onRefused: W::Drop, machine: reflected
 }
 pure val emitBillingPauseBuilds: W::Wire = {
   name: "billingPauseBuilds", side: W::Emit, from: "billing",
-  after: Set("charge", "chargeFee", "declinePlan", "topUp", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeFee", "declinePlan", "topUp", "creditCheckout", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
   to: "builds", does: "setPaused", as: "Staff", onRefused: W::Drop, machine: reflected
 }
 pure val emitBillingChargeKeys: W::Wire = {
@@ -941,7 +954,7 @@ pure val toolReadStaffMargin: T::Tool = {
   as: Set("Staff"), needs: "Nothing", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
 }
 pure val toolTopUp: T::Tool = {
-  name: "topUp", fullName: "billing_topUp", does: T::Sends("topUp"),
+  name: "topUp", fullName: "billing_topUp", does: T::Unmodeled("Start Stripe Checkout for a wallet top-up"),
   as: Set("Owner", "Billing"), needs: "ManageCards", surfaces: Set(T::Web), stepUp: T::Passkey, machine: reflected
 }
 pure val toolChooseAutoTopUp: T::Tool = {

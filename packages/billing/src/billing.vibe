@@ -108,7 +108,7 @@ import {
   type Meter,
 } from "../gen/billing__prices.effect.vibe"
 import { decodeUtf8, signStripePayload, verifyStripeSignature } from "./crypto.ts"
-import { StripeBilling, stripeBillingLayer } from "./providers.vibe"
+import { StripeBilling, stripeBillingLayer, stripeLivemode, walletCheckoutPurpose } from "./providers.vibe"
 import { ownerSender, roleOfActing, staffSender } from "./sender.auth.ts"
 
 const hourMs = 60 * 60 * 1000
@@ -270,11 +270,14 @@ schema CapInput {
   readonly cap: number
 }
 
+const TopUpAmount = Schema.Int.check(Schema.isGreaterThanOrEqualTo(minimumTopUp), Schema.isLessThanOrEqualTo(99_999_999))
+
 export class TopUpInput extends Schema.Class<TopUpInput>("TopUpInput")({
   org: shown(Schema.String),
-  key: Schema.optional(Schema.String),
-  amount: shown(Schema.Number),
+  amount: shown(TopUpAmount),
 }) {}
+
+export const WalletCheckoutIntent = Schema.Struct({ kind: Schema.Literal("walletCheckout"), org: Schema.String, amount: TopUpAmount })
 
 export class RefundInput extends Schema.Class<RefundInput>("RefundInput")({
   org: shown(Schema.String),
@@ -340,11 +343,8 @@ const billingTools = bindTools(
         ),
     },
     topUp: {
-      at: (i) => orgCell(i.org, i.key),
-      run: (acting, i, send) =>
-        send(keyOf(i.key), { type: "topUp" as const, amount: i.amount }, roleOfActing(acting)).pipe(
-          Effect.map((r) => r.after),
-        ),
+      at: (i) => orgCell(i.org),
+      run: (_acting, i) => succeed({ kind: "walletCheckout" as const, org: i.org, amount: i.amount }),
     },
     chooseAutoTopUp: {
       at: (i) => orgCell(i.org, i.key),
@@ -649,8 +649,12 @@ const cronGraceListener: Listener<Event, Sender<Role>, undefined, CronGraceMsg> 
 }
 
 const billingListens = [
-  stripeListener("stripe.checkout.session.completed", (o) => [{ event: { type: "topUp" as const, amount: o.amount ?? minimumTopUp }, detail: undefined }], true),
-  stripeListener("stripe.payment_intent.succeeded", (o) => [{ event: { type: "topUp" as const, amount: o.amount ?? minimumTopUp }, detail: undefined }], true),
+  {
+    type: "stripe.checkout.session.completed",
+    decode: Schema.Struct({ amount: TopUpAmount }),
+    event: (o: { readonly amount: number }) => [{ event: { type: "creditCheckout" as const, amount: o.amount }, detail: undefined }],
+    sender: () => succeed(ownerSender()),
+  },
   stripeListener("stripe.payment_intent.payment_failed", (o) => [{ event: { type: "declineTopUp" as const, amount: o.amount ?? minimumTopUp }, detail: undefined }], true),
   stripeListener("stripe.invoice.paid", () => [{ event: { type: "payPlan" as const }, detail: undefined }], false),
   stripeListener("stripe.invoice.payment_failed", () => [{ event: { type: "declinePlan" as const }, detail: undefined }], false),
@@ -660,16 +664,35 @@ const billingListens = [
   cronGraceListener,
 ]
 
-interface StripeWebhookPayload {
-  readonly type?: string
-  readonly data?: {
-    readonly object?: {
-      readonly amount?: number
-      readonly amount_total?: number
-      readonly metadata?: { readonly orgId?: string; readonly org?: string; readonly card?: string }
-    }
-  }
+const StripeNotice = Schema.fromJsonString(Schema.Struct({
+  type: Schema.String,
+  livemode: Schema.Boolean,
+  data: Schema.Struct({ object: Schema.Unknown }),
+}))
+
+const PaidCheckout = Schema.Struct({
+  id: Schema.String.check(Schema.isPattern(/^cs_(test|live)_[a-zA-Z0-9_]+$/)),
+  object: Schema.Literal("checkout.session"),
+  mode: Schema.Literal("payment"),
+  status: Schema.Literal("complete"),
+  payment_status: Schema.Literal("paid"),
+  currency: Schema.Literal("usd"),
+  amount_total: TopUpAmount,
+  metadata: Schema.Struct({ orgId: Schema.String, purpose: Schema.Literal(walletCheckoutPurpose), amount: Schema.String }),
+})
+
+schema StripeResourceMetadata {
+  readonly orgId?: string
+  readonly org?: string
+  readonly card?: string
 }
+
+schema StripeResource {
+  readonly amount?: number
+  readonly metadata?: StripeResourceMetadata
+}
+
+const stripeResourceEvents = new Set(["payment_intent.payment_failed", "invoice.paid", "invoice.payment_failed", "setup_intent.succeeded"])
 
 const stripeWebhook = {
   vendor: "stripe",
@@ -677,22 +700,37 @@ const stripeWebhook = {
     const signature = headers.get("stripe-signature") ?? ""
     const inputs = try Effect.serviceOption(ProviderInputs)
     const secret = Option.isSome(inputs) ? inputs.value.secrets.STRIPE_WEBHOOK_SECRET : undefined
-    if (secret === undefined || secret === "") throw { kind: "Unsigned" as const }
+    const livemode = Option.isSome(inputs) ? stripeLivemode(inputs.value.secrets.STRIPE_SECRET_KEY) : undefined
+    if (secret === undefined || secret === "" || livemode === undefined) throw { kind: "Unsigned" as const }
     const clockOpt = try Effect.serviceOption(Clock)
     const nowMs = Option.isSome(clockOpt) ? (try clockOpt.value.now) : Date.now()
     const text = decodeUtf8(body)
     const valid = try Effect.promise(() => verifyStripeSignature(signature, text, secret, nowMs))
     if (!valid) throw { kind: "Unsigned" as const }
-    const parsed = Effect.try(() => JSON.parse(text) as StripeWebhookPayload) catch () => undefined
-    const obj = parsed?.data?.object
+    const notice = Schema.decodeUnknownEffect(StripeNotice)(text) catch () => undefined
+    if (notice === undefined || notice.livemode !== livemode) throw { kind: "Unsigned" as const }
+    if (notice.type === "checkout.session.completed") {
+      const paid = Schema.decodeUnknownEffect(PaidCheckout)(notice.data.object) catch () => undefined
+      if (paid === undefined || !paid.id.startsWith(livemode ? "cs_live_" : "cs_test_") || String(paid.amount_total) !== paid.metadata.amount) return []
+      const org = ids.parse("OrgId", paid.metadata.orgId)
+      if (org === undefined) return []
+      return [{
+        cell: { kind: "org", org } as CellRef,
+        type: "stripe.checkout.session.completed",
+        body: { amount: paid.amount_total },
+        receipt: `stripe:wallet-top-up:${paid.id}`,
+      }]
+    }
+    if (!stripeResourceEvents.has(notice.type)) return []
+    const obj = Schema.decodeUnknownEffect(StripeResource)(notice.data.object) catch () => undefined
     const rawOrg = obj?.metadata?.orgId ?? obj?.metadata?.org
     const org = rawOrg !== undefined ? ids.parse("OrgId", rawOrg) : undefined
-    if (org === undefined || typeof parsed?.type !== "string") throw { kind: "Unsigned" as const }
-    const amount = typeof obj?.amount === "number" ? obj.amount : typeof obj?.amount_total === "number" ? obj.amount_total : undefined
+    if (org === undefined) return []
+    const amount = obj?.amount
     const card = obj?.metadata?.card !== undefined ? Number(obj.metadata.card) : undefined
     return [{
       cell: { kind: "org", org } as CellRef,
-      type: `stripe.${parsed.type}`,
+      type: `stripe.${notice.type}`,
       body: {
         ...(amount !== undefined ? { amount } : {}),
         ...(card !== undefined && Number.isSafeInteger(card) ? { card } : {}),

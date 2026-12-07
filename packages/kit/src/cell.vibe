@@ -503,29 +503,38 @@ effect function stepUp(r: Run, c: ToolCommand, key: string, asked: Asked | undef
 }
 
 effect function onOutside(r: Run, c: Extract<Command, { kind: "outside" }>) {
+  if (c.receipt !== undefined && (try kept("outsideReceipt", c.receipt)) !== undefined) return ack
   const [seen] = try rows<{ readonly id: string }>("select id from inbox where id = ?", c.id)
   if (seen !== undefined) return ack
   const listener = r.cell.def.listens.find((l) => l.type === c.type)
   const cause = position(r.cell, "~outside", c.id, 0)
   if (listener === undefined) {
+    if (c.receipt !== undefined) return try fail({ kind: "NotAnInput", issues: "No listener for a receipted event" })
     try note("stuck", c.id, { type: c.type, why: "no listener in this cell" })
   } else {
     const decoded = (decodeWith(listener.decode, c.body) |> Effect.map(%, (value) => ({ value }))) catch () => undefined
     if (decoded === undefined) {
+      if (c.receipt !== undefined) return try fail({ kind: "NotAnInput", issues: "Invalid receipted event" })
       try note("refused", c.id, { type: c.type, why: "not this outside event" })
     } else {
       const by = try listener.sender(delivered(c.type.startsWith("repo.") ? "repo" : "platform", cause))
       const area = listenerArea(listener)
       const hosts = area === undefined ? r.cell.def.hosts : hostsOfArea(r.cell, area)
-      for (const [i, each] of listener.event(decoded.value).entries()) {
+      const events = listener.event(decoded.value)
+      if (c.receipt !== undefined && events.length !== 1) return try fail({ kind: "NotAnInput", issues: "A receipt must identify one wallet transition" })
+      for (const [i, each] of events.entries()) {
         const found = try decodedBy(hosts, each.event)
         const why = found === undefined
           ? "no machine here takes it"
           : (step(r, found.host, "" as InstanceKey, found.event, by, cause, each.detail, true) |> Effect.map(%, () => undefined)) catch (error) => error
-        if (why !== undefined) try note("refused", `${c.id}:${i}`, { type: c.type, event: typeOf(each.event), why })
+        if (why !== undefined) {
+          if (c.receipt !== undefined) return try fail({ kind: "NotAnInput", issues: "Receipted transition was not applied" })
+          try note("refused", `${c.id}:${i}`, { type: c.type, event: typeOf(each.event), why })
+        }
       }
     }
   }
+  if (c.receipt !== undefined) try note("outsideReceipt", c.receipt, { at: r.now })
   try run("insert into inbox (id, at) values (?, ?)", c.id, r.now)
   return ack
 }

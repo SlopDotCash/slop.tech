@@ -25,6 +25,7 @@ export schema Stop {
 export schema MeterFrame {
   readonly spentCents: number
   readonly capCents: number
+  readonly balanceCents?: number
   readonly month: string
   readonly trialDaysLeft?: number
   readonly stop?: Stop
@@ -132,6 +133,7 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown): unknown {
       return {
         spentCents: raw.spent,
         capCents: raw.cap,
+        ...(typeof raw.balance === "number" ? { balanceCents: raw.balance } : {}),
         month: typeof raw.month === "string" ? raw.month : currentMonthName(),
         ...(trialDaysLeft !== undefined ? { trialDaysLeft } : {}),
         ...(stop !== undefined ? { stop } : {}),
