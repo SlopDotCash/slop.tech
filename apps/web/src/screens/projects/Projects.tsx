@@ -2,16 +2,11 @@
 import {
   Alert,
   Button,
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogTitle,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
   EmptyState,
-  Input,
   Label,
   Skeleton,
   Spinner,
@@ -19,8 +14,8 @@ import {
   useToast,
 } from "@repo/ui"
 import { ids, type OrgId } from "@vc/kit"
-import { Effect, Stream } from "effect"
-import { type FormEvent, type ReactNode, useState } from "react"
+import { Stream } from "effect"
+import { useState } from "react"
 import { useMachine } from "../../../gen/web.react.ts"
 import { actionsOn, daysLeft, enoughToStart, type Shelf } from "../../../gen/web.effect.vibe"
 import { Icon } from "../../Icon.tsx"
@@ -28,13 +23,14 @@ import { Link } from "../../Link.tsx"
 import { mine, onShelf, type ProjectCard } from "../../lists.vibe"
 import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
-import { createProject, deleteProject, renameProject, restoreProject, startKept } from "../../projects.vibe"
+import { createProject, restoreProject, startKept } from "../../projects.vibe"
 import { to } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import type { AppRuntime } from "../../runtime.vibe"
 import type { Viewer } from "../../session.vibe"
 import { LoadFailed, Notice } from "../../shell/Notices.tsx"
 import { Said } from "../public/Said.tsx"
+import { DeleteProject, FormDialog, RenameProject } from "./ProjectDialogs.tsx"
 
 const minute = 60_000
 
@@ -53,124 +49,31 @@ type Open = { readonly kind: "none" } | { readonly kind: "new" } | { readonly ki
 
 const closed: Open = { kind: "none" }
 
-interface FormDialogProps {
-  readonly title: string
-  readonly open: boolean
-  readonly busy: boolean
-  readonly problem: string | undefined
-  readonly submit: string
-  readonly destructive?: boolean
-  readonly onClose: () => void
-  readonly onSubmit: () => void
-  readonly children?: ReactNode
-}
-
-function FormDialog({ title, open, busy, problem, submit, destructive = false, onClose, onSubmit, children }: FormDialogProps) {
-  return (
-    <Dialog open={open} onOpenChange={(next) => (next ? undefined : onClose())}>
-      <DialogContent>
-        <DialogTitle>{title}</DialogTitle>
-        <form
-          className="flex flex-col gap-4"
-          onSubmit={(event: FormEvent) => {
-            event.preventDefault()
-            onSubmit()
-          }}
-        >
-          {problem ? <Alert variant="destructive">{problem}</Alert> : null}
-          {children}
-          <div className="flex justify-end gap-2">
-            <DialogClose asChild><Button type="button" variant="ghost">Cancel</Button></DialogClose>
-            <Button type="submit" variant={destructive ? "destructive" : "primary"} loading={busy} disabled={busy}>{submit}</Button>
-          </div>
-        </form>
-      </DialogContent>
-    </Dialog>
-  )
-}
-
 interface ActProps {
   readonly runtime: AppRuntime
   readonly org: OrgId
   readonly onClose: () => void
 }
 
-interface CardProps {
-  readonly runtime: AppRuntime
-  readonly card: ProjectCard
-  readonly onClose: () => void
-}
-
 function NewProject({ runtime, org, onClose }: ActProps) {
   const [project] = useState(() => ids.make("ProjectId"))
-  const [name, setName] = useState("")
   const [prompt, setPrompt] = useState("")
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | undefined>(undefined)
   const submit = async () => {
-    if (!enoughToStart(name.trim(), prompt.trim())) return setProblem("Give it a name or say what you want to make.")
+    if (!enoughToStart(prompt.trim())) return setProblem("Say what you want to make.")
     setBusy(true)
-    const outcome = await attempt(runtime, createProject(org, project, name, prompt.trim()))
+    const outcome = await attempt(runtime, createProject(org, project, prompt.trim()))
     setBusy(false)
     if (outcome.kind === "failed") return setProblem(outcome.error?.reason ?? "The project was not made. Try again.")
     navigate(to.tab(project, "design"))
   }
   return (
-    <FormDialog title="New project" open busy={busy} problem={problem} submit="Create" onClose={onClose} onSubmit={() => void submit()}>
-      <div className="flex flex-col gap-1.5">
-        <Label htmlFor="new-name">Name</Label>
-        <Input id="new-name" placeholder="Yoga studio" value={name} onChange={(event) => setName(event.target.value)} />
-      </div>
+    <FormDialog title="New project" open busy={busy} problem={problem} submit="Create project" onClose={onClose} onSubmit={() => void submit()}>
       <div className="flex flex-col gap-1.5">
         <Label htmlFor="new-prompt">What do you want to make?</Label>
         <Textarea id="new-prompt" placeholder="A booking page for my yoga studio with class passes" value={prompt} onChange={(event) => setPrompt(event.target.value)} />
       </div>
-    </FormDialog>
-  )
-}
-
-function RenameProject({ runtime, card, onClose }: CardProps) {
-  const { toast } = useToast()
-  const [name, setName] = useState(card.name)
-  const [busy, setBusy] = useState(false)
-  const [problem, setProblem] = useState<string | undefined>(undefined)
-  const submit = async () => {
-    const newName = name.trim()
-    if (newName === "") return setProblem("Give it a name.")
-    if (newName === card.name) return onClose()
-    setBusy(true)
-    const outcome = await attempt(runtime, renameProject(card.org, card.project, newName))
-    setBusy(false)
-    if (outcome.kind === "failed") return setProblem(outcome.error?.reason ?? "The name did not change. Try again.")
-    onClose()
-    toast({ title: `Renamed to ${newName}`, variant: "success" })
-  }
-  return (
-    <FormDialog title={`Rename ${card.name}`} open busy={busy} problem={problem} submit="Rename" onClose={onClose} onSubmit={() => void submit()}>
-      <div className="flex flex-col gap-1.5">
-        <Label htmlFor="rename-name">Name</Label>
-        <Input id="rename-name" value={name} onChange={(event) => setName(event.target.value)} />
-      </div>
-    </FormDialog>
-  )
-}
-
-function DeleteProject({ runtime, card, onClose }: CardProps) {
-  const { toast } = useToast()
-  const [busy, setBusy] = useState(false)
-  const [problem, setProblem] = useState<string | undefined>(undefined)
-  const submit = async () => {
-    setBusy(true)
-    const outcome = await attempt(runtime, deleteProject(card.org, card.project))
-    setBusy(false)
-    if (outcome.kind === "failed") return setProblem(outcome.error?.reason ?? "The project was not deleted. Try again.")
-    onClose()
-    toast({ title: `${card.name} is in Deleted`, variant: "success" })
-  }
-  return (
-    <FormDialog title={`Delete ${card.name}?`} open busy={busy} problem={problem} submit="Delete" destructive onClose={onClose} onSubmit={() => void submit()}>
-      <p className="text-sm">Its links, its preview and its published app stop working straight away.</p>
-      <p className="text-sm text-muted-foreground">You can bring it back from Deleted for 30 days.</p>
     </FormDialog>
   )
 }
@@ -228,8 +131,7 @@ function Tile({ runtime, card, now, onOpen }: { readonly runtime: AppRuntime; re
 
 function KeptStart({ runtime, org, kept }: { readonly runtime: AppRuntime; readonly org: OrgId; readonly kept: string }) {
   const { send } = useMachine(runtime)
-  const started = useLive(runtime, `kept/${org}`, () =>
-    Stream.tap(Stream.fromEffect(startKept(org)), (project) => Effect.sync(() => navigate(to.tab(project, "design"), { replace: true }))))
+  const started = useLive(runtime, `kept/${org}`, () => Stream.fromEffect(startKept(org, (project) => navigate(to.tab(project, "design"), { replace: true }))))
   if (started.kind !== "failed") {
     return (
       <div role="status" className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
@@ -263,8 +165,8 @@ export function Projects({ runtime, viewer, shelf }: { readonly runtime: AppRunt
   const live = useLive(runtime, `mine/${viewer.id}`, () => mine(viewer.id))
   const [open, setOpen] = useState<Open>(closed)
   const close = () => setOpen(closed)
-  const [now] = useState(() => Date.now())
-  const cards = live.kind === "value" ? onShelf(live.value, shelf) : undefined
+  const now = live.kind === "value" ? live.value.readAt : 0
+  const cards = live.kind === "value" ? onShelf(live.value.cards, shelf) : undefined
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
       <div className="flex items-center gap-3">

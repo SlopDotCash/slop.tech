@@ -50,7 +50,7 @@ const driverPolicy: Policies = {
 
 const def = cellsOf([design]).project;
 const designHost = design.hosts[0];
-const pages = { p1: `<main data-el="a"><h1 data-el="b">Tables</h1></main>`, p2: `<main data-el="a"><p data-el="b">Booked</p></main>` };
+const pages = { p1: `<main data-el="a">Book a table<h1 data-el="b">Tables</h1></main>`, p2: `<main data-el="a">Done<p data-el="b">Booked</p></main>` };
 
 let current: Run | undefined;
 

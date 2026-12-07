@@ -189,7 +189,7 @@ export function lower(def: CellDef<CellKind>, wired: Wiring, reach: Reach) {
         const ref = try cellRef(name)
         try sure(() => store.run("create table if not exists cell (name text primary key)"))
         try sure(() => store.run("insert or ignore into cell (name) values (?)", name))
-        const runtime = listingMine(ref, try served(ref, store), reach.lists, time.clock)
+        const runtime = listingMine(ref, try served(ref, store), () => reach.lists, time.clock)
         running = runtime
         for (const { socket, watch } of watching(state.raw)) try follow(runtime, socket, watch)
         return runtime

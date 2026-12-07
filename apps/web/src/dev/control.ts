@@ -1,5 +1,6 @@
-// spec/web/index.md, "Story: Find and manage my projects"; spec/identity/index.md, "Story: Sign in and stay signed in"
-import { ids } from "@vc/kit"
+// spec/web/index.md, "Story: Find and manage my projects"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/design/index.md, "Story: Reach the design from the web"
+import { cellName, ids } from "@vc/kit"
+import { type Done, designTool, freshDesign, landTurn, reads, type TwinDesign } from "./designTwin.vibe"
 import { parseJson } from "../shell/browser.ts"
 
 export type TwinPhase = "Provisioning" | "Active" | "Deleted"
@@ -25,6 +26,8 @@ interface Kept {
   signedIn: boolean
   projects: Array<TwinProject>
   replies: Record<string, unknown>
+  designs: Record<string, TwinDesign>
+  pages: Record<string, string>
 }
 
 export interface ControlTwin {
@@ -33,11 +36,13 @@ export interface ControlTwin {
   readonly projects: () => ReadonlyArray<TwinProject>
   readonly tools: () => ReadonlyArray<string>
   readonly failNextList: (status: number) => void
+  readonly land: (project: string, turn: unknown) => void
 }
 
 export interface ControlTwinOptions {
   readonly storage?: Storage
   readonly now?: () => number
+  readonly firstTurn?: (prompt: string) => unknown
 }
 
 const storageKey = "slop.control-twin"
@@ -56,14 +61,17 @@ const nameOf = (email: string) => {
 const restore = (storage: Storage | undefined): Kept => {
   const raw = storage?.getItem(storageKey)
   const parsed = raw ? parseJson(raw) : undefined
-  return isRecord(parsed) ? (parsed as unknown as Kept) : { person: undefined, signedIn: false, projects: [], replies: {} }
+  const fresh: Kept = { person: undefined, signedIn: false, projects: [], replies: {}, designs: {}, pages: {} }
+  return isRecord(parsed) ? { ...fresh, ...(parsed as unknown as Partial<Kept>) } : fresh
 }
+
+const frameEvent = (seq: number) => `event: frame\ndata: ${JSON.stringify({ frame: { seq, state: {} } })}\n\n`
 
 export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
   const now = options.now ?? (() => Date.now())
   const kept = restore(options.storage)
   const links = new Set<string>()
-  const watchers = new Set<ReadableStreamDefaultController<Uint8Array>>()
+  const watchers = new Map<string, Set<ReadableStreamDefaultController<Uint8Array>>>()
   const called: Array<string> = []
   const failing: Array<number> = []
   const encoder = new TextEncoder()
@@ -76,11 +84,27 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     save()
   }
 
+  const tell = (sub: string, text: string) => {
+    const event = encoder.encode(text)
+    for (const watcher of [...(watchers.get(sub) ?? [])]) watcher.enqueue(event)
+  }
+
   const changed = () => {
     save()
-    const event = encoder.encode(`event: list_invalidated\ndata: ${JSON.stringify({ kind: "mine", updatedAt: now() })}\n\n`)
-    for (const watcher of [...watchers]) watcher.enqueue(event)
+    const who = kept.person
+    if (who !== undefined) tell(`list:${who.id}:mine`, `event: list_invalidated\ndata: ${JSON.stringify({ kind: "mine", updatedAt: now() })}\n\n`)
   }
+
+  const designSub = (p: TwinProject) => `${cellName({ kind: "project", org: p.org as never, project: p.project as never })}/design/design`
+
+  const designOf = (p: TwinProject) => (kept.designs[p.project] ??= freshDesign())
+
+  const told = (p: TwinProject, done: Done | undefined) => {
+    if (done !== undefined && done.seq > 0) tell(designSub(p), frameEvent(done.seq))
+    return done
+  }
+
+  const landIn = (p: TwinProject, turn: unknown) => told(p, landTurn(designOf(p), kept.pages, turn))
 
   const person = () => (kept.signedIn ? kept.person : undefined)
 
@@ -97,13 +121,15 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     return true
   }
 
-  const perform = (tool: string, input: Record<string, unknown>, who: Person): boolean => {
+  const projectTool = (tool: string, input: Record<string, unknown>, who: Person): boolean => {
     const project = text(input.project)
-    if (text(input.org) !== who.org) return false
     if (tool === "projects_create") {
       if (kept.projects.some((p) => p.project === project) || ids.parse("ProjectId", project) === undefined) return false
       const prompt = text(input.prompt)
-      kept.projects.push({ org: who.org, project, name: text(input.name) || "Untitled", phase: "Provisioning", changedAt: now(), ...(prompt ? { prompt } : {}) })
+      const made: TwinProject = { org: who.org, project, name: text(input.name) || "Untitled", phase: "Provisioning", changedAt: now(), ...(prompt ? { prompt } : {}) }
+      kept.projects.push(made)
+      const first = prompt ? options.firstTurn?.(prompt) : undefined
+      if (first !== undefined) landIn(made, first)
       return true
     }
     if (tool === "projects_rename") return text(input.newName) !== "" && update(project, "Active", (p) => ({ ...p, name: text(input.newName), changedAt: now() }))
@@ -112,31 +138,44 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     return false
   }
 
+  const perform = (tool: string, input: Record<string, unknown>, who: Person): Done | undefined => {
+    if (text(input.org) !== who.org) return undefined
+    if (!tool.startsWith("design_")) return projectTool(tool, input, who) ? { value: null, seq: called.length } : undefined
+    const open = kept.projects.find((p) => p.project === text(input.project) && p.org === who.org && p.phase !== "Deleted")
+    return open === undefined ? undefined : told(open, designTool(tool, input, designOf(open), kept.pages, who.id))
+  }
+
   const tool = (name: string, body: unknown, idem: string) => {
     const who = person()
     if (who === undefined) return json({ kind: "refused", why: { kind: "NotPermitted", needs: "a session" } }, 401)
     const replayed = kept.replies[idem]
     if (replayed !== undefined) return json(replayed)
-    called.push(name)
-    const reply = perform(name, isRecord(body) ? body : {}, who) ? { kind: "done", value: null, seq: called.length } : { kind: "refused", why: { kind: "Rejected", event: name } }
+    const reading = reads.has(name)
+    if (!reading) called.push(name)
+    const done = perform(name, isRecord(body) ? body : {}, who)
+    const reply = done === undefined ? { kind: "refused", why: { kind: "Rejected", event: name } } : { kind: "done", ...done }
+    if (reading) return json(reply)
     kept.replies[idem] = reply
     changed()
     return json(reply)
   }
 
-  const watch = (signal: AbortSignal | undefined) => {
+  const watch = (sub: string, signal: AbortSignal | undefined, first?: string) => {
     let mine: ReadableStreamDefaultController<Uint8Array> | undefined
+    const listening = watchers.get(sub) ?? new Set()
+    watchers.set(sub, listening)
     const body = new ReadableStream<Uint8Array>({
       start: (controller) => {
         mine = controller
-        watchers.add(controller)
+        listening.add(controller)
+        if (first !== undefined) controller.enqueue(encoder.encode(first))
         signal?.addEventListener("abort", () => {
-          watchers.delete(controller)
+          listening.delete(controller)
           controller.close()
         })
       },
       cancel: () => {
-        if (mine) watchers.delete(mine)
+        if (mine) listening.delete(mine)
       },
     })
     return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } })
@@ -172,7 +211,10 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
       setUp()
       return listed
     }
-    if (path === "/api/v1/watch" && url.searchParams.get("sub") === `list:${who.id}:mine`) return watch(signal)
+    const sub = url.searchParams.get("sub") ?? ""
+    if (path === "/api/v1/watch" && sub === `list:${who.id}:mine`) return watch(sub, signal)
+    const watched = kept.projects.find((p) => p.org === who.org && p.phase !== "Deleted" && designSub(p) === sub)
+    if (path === "/api/v1/watch" && watched !== undefined) return watch(sub, signal, frameEvent(designOf(watched).seq))
     return json({ error: "not found" }, 404)
   }
 
@@ -192,6 +234,11 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     tools: () => called,
     failNextList: (status) => {
       failing.push(status)
+    },
+    land: (project, change) => {
+      const p = kept.projects.find((each) => each.project === project)
+      if (p !== undefined) landIn(p, change)
+      save()
     },
   }
 }

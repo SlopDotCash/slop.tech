@@ -1,24 +1,47 @@
-// spec/web/index.md, "A prompt typed on Home is kept until it makes a project or the person lets it go"
+// spec/web/index.md, "A prompt typed on Home is kept until it makes a project or the person lets it go"; spec/web/index.md, "The page keeps the prompt it is making into a project and, for the project open, the mode, the screen and part picked, the last position of the design's log it shows, and whether a change waits for the server"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
-import { stored } from "../gen/web.effect.vibe"
+import { decodeState, initial, Machine, machineOver } from "../gen/web.effect.vibe"
+import type { Web } from "../gen/web.effect.vibe"
 import { makeHttpLists } from "./lists.vibe"
 import { makeHttpSession } from "./session.vibe"
 import { type HttpOptions, makeHttpTransport } from "./transport.vibe"
 
 const machineKey = "slop.web"
 
-const keptMachine = Layer.orDie(Layer.catchTag(stored(machineKey), "NotAState", () => Layer.unwrap(effect {
+schema Kept {
+  readonly kept: string
+  readonly making: string
+  readonly switched?: boolean
+}
+
+const keptOf = Schema.decodeUnknownOption(Schema.fromJsonString(Kept))
+
+export const workspaceMachine = Layer.effect(Machine, effect {
   const store = try KeyValueStore.KeyValueStore
-  try store.remove(machineKey)
-  return stored(machineKey)
-})))
+  let tab: Web = initial
+  const load = () => effect {
+    const raw = store.get(machineKey) catch () => undefined
+    const kept = raw === undefined ? undefined : Option.getOrUndefined(keptOf(raw))
+    const merged = kept === undefined ? { ...tab, kept: "", making: "" } : { ...tab, kept: kept.kept, making: kept.making, switched: tab.switched || (kept.switched ?? false) }
+    const decoded = decodeState(merged) catch () => tab
+    return decoded
+  }
+  const keep = (next: Web) => effect {
+    tab = next
+    try orDie(store.set(machineKey, JSON.stringify({ kept: next.kept, making: next.making, switched: next.switched })))
+  }
+  return try machineOver(load, keep)
+})
+
+export const toWorkspace = (input: unknown) => Machine.use((machine) => machine.receive(input))
+export const workspaceNow = Machine.use((machine) => machine.get())
 
 export function appLayer(options: HttpOptions & { readonly storage: () => Storage }) {
   return Layer.mergeAll(
     makeHttpSession(options),
     makeHttpTransport(options),
     makeHttpLists(options),
-    Layer.provide(keptMachine, KeyValueStore.layerStorage(options.storage)),
+    Layer.provide(workspaceMachine, KeyValueStore.layerStorage(options.storage)),
   )
 }
 

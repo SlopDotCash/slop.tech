@@ -106,6 +106,7 @@ lemma EditedFacts(d: Design, after: Design, via: string)
     after.comments == d.comments && after.nextId == d.nextId &&
     after.doc.elements == d.doc.elements && after.doc.stories == d.doc.stories && |after.doc.screens| == |d.doc.screens|
   requires whole(after.doc) && idsBelow(after.doc, d.nextId)
+  requires forall s :: s in after.doc.screens ==> exists t :: t in d.doc.screens && t.id == s.id
   ensures alwaysTheCursorIsAVersion(after) && alwaysALinkHasBothEnds(after) && alwaysIdsComeFromTheCounter(after)
   ensures stepEveryChangeIsExactlyOneVersion(d, via, after)
   ensures stepIdsAreNeverUsedAgain(d, via, after)
@@ -114,6 +115,12 @@ lemma EditedFacts(d: Design, after: Design, via: string)
   assert nthOr0_design(after.revisions, |d.revisions|, started) == Revision(Edited, d.cursor);
   forall el | el in after.doc.elements ensures hasElement(d.doc, el.id) {
     assert el in d.doc.elements;
+  }
+  forall s | s in after.doc.screens ensures hasScreen(d.doc, s.id) {
+    var t :| t in d.doc.screens && t.id == s.id;
+  }
+  forall s | s in after.doc.stories ensures hasStory(d.doc, s.id) && (forall p :: p in s.steps ==> hasStep(d.doc, p.id)) {
+    assert s in d.doc.stories;
   }
   forall c | c in d.comments ensures (if c.state.Open? then leftFairly(c, after, via) else (exists a :: a in after.comments && (a == c))) {
     assert c in after.comments;
@@ -327,6 +334,7 @@ lemma editText_ensures(d: Design, element: int, page: string, by_: Sender)
       SameIdsCover(after.doc.screens, d.doc.screens);
       IdsSub(d.doc, after.doc, d.nextId);
     }
+    SameIdsCover(after.doc.screens, d.doc.screens);
     EditedFacts(d, after, "editText");
   }
 }
@@ -350,6 +358,7 @@ lemma renameScreen_ensures(d: Design, screen: int, name: string, by_: Sender)
       SameIdsCover(after.doc.screens, d.doc.screens);
       IdsSub(d.doc, after.doc, d.nextId);
     }
+    SameIdsCover(after.doc.screens, d.doc.screens);
     EditedFacts(d, after, "renameScreen");
   }
 }
@@ -375,6 +384,7 @@ lemma moveScreen_ensures(d: Design, at: int, target: int, by_: Sender)
       SwapCoversBack(xs, after.doc.screens, xs[at], xs[target]);
       IdsSub(d.doc, after.doc, d.nextId);
     }
+    SwapCoversBack(xs, after.doc.screens, xs[at], xs[target]);
     EditedFacts(d, after, "moveScreen");
   }
 }

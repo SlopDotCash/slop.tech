@@ -119,9 +119,9 @@ pure def alwaysALinkHasBothEnds(d: Design): bool = whole(d.doc)
 Every screen, element, story and step has an id the design made, above 0 and
 below the counter, in the document shown, and so in every version's document
 when it was kept. Only a change that adds something moves the counter on, and
-nothing moves it back, not Undo either. So an element in the document shown
-is one that was shown just before, or new, or, after Undo, Redo or Restore,
-one whose id the counter had already given.
+nothing moves it back, not Undo either. So a screen, element, story or step
+in the document shown is one that was shown just before, or new, or, after
+Undo, Redo or Restore, one whose id the counter had already given.
 
 ```quint
 pure def idsBelow(doc: Doc, n: int): bool =
@@ -132,10 +132,15 @@ pure def alwaysIdsComeFromTheCounter(d: Design): bool = idsBelow(d.doc, d.nextId
 
 pure val bringsBack: Set[str] = Set("undo", "redo", "restore")
 
+pure def oldOrNew(before: Doc, after: Doc, n: int): bool =
+  after.screens.every(s => s.id >= n or hasScreen(before, s.id)) and
+  after.elements.every(e => e.id >= n or hasElement(before, e.id)) and
+  after.stories.every(s => (s.id >= n or hasStory(before, s.id)) and s.steps.every(p => p.id >= n or hasStep(before, p.id)))
+
 pure def stepIdsAreNeverUsedAgain(before: Design, via: str, after: Design): bool =
   after.nextId >= before.nextId and
   (if (bringsBack.contains(via)) idsBelow(after.doc, before.nextId)
-   else after.doc.elements.every(e => e.id >= before.nextId or hasElement(before.doc, e.id)))
+   else oldOrNew(before.doc, after.doc, before.nextId))
 ```
 
 ### A change names what it keeps by id and gives what is new a placeholder, which the design turns into the next ids

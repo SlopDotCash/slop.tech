@@ -64,8 +64,8 @@ const firstTurn: DesignChange = {
     html: `<main data-el="m"><h1 data-el="t">Shop</h1><button data-el="b" onclick="steal()">Buy</button><script>steal()</script></main>`,
   }],
   stories: [
-    { title: "Buy a thing", purpose: purposeBuy, steps: [{ text: "Read the title", elements: ["t"] }, { text: "Tap Buy", elements: ["b"] }] },
-    { title: "Pay", purpose: purposePay, steps: [{ text: "Tap Buy to pay", elements: ["b"] }] },
+    { title: "Buy a thing", purpose: purposeBuy, behind: false, steps: [{ text: "Read the title", elements: ["t"] }, { text: "Tap Buy", elements: ["b"] }] },
+    { title: "Pay", purpose: purposePay, behind: false, steps: [{ text: "Tap Buy to pay", elements: ["b"] }] },
   ],
   removed: [],
   comments: [],
@@ -138,7 +138,7 @@ it.live(`A turn, a delete, undo, redo and restore move the design and its storie
     const first = try read("after the first turn")
     try same({ version: first.version, versions: first.versions, doc: outline(first) }, { version: 1, versions: 2, doc: landed })
     const drawn = try screenOf("the drawn screen")
-    try same(drawn.elements.map((e) => [e.id, e.kind, e.words]), [[2, "text", "Shop"], [3, "heading", "Shop"], [4, "button", "Buy"]])
+    try same(drawn.elements.map((e) => [e.id, e.kind, e.words]), [[2, "text", ""], [3, "heading", "Shop"], [4, "button", "Buy"]])
     try check(!drawn.html.includes("<script") && !drawn.html.includes("onclick"), "the stored page is sanitised")
 
     const commented = try done<DocumentView>(try visitor.tool("design_comment", { ...base, element: 3, text: "Bigger title" }, ids.make("IdemKey")), "a visitor comments")
@@ -171,16 +171,18 @@ it.live(`A turn, a delete, undo, redo and restore move the design and its storie
     try same(history.map((h) => [h.version, h.why, h.shown]), [[4, "Restored", true], [3, "Deleted", false], [2, "Sent", false], [1, "Sent", false], [0, "Started", false]])
     try same(history.slice(2, 4).map((h) => [h.who, h.note]), [["Chat", "Made the title bigger"], ["Chat", "Drew the shop"]])
     const before = try done<ScreenView>(try act("design_readVersion", { version: 2, screen: 1 }), "look at the version before the delete")
-    try same(before.elements.map((e) => [e.id, e.words]), [[2, "Shop now"], [3, "Shop now"], [4, "Buy"]])
+    try same(before.elements.map((e) => [e.id, e.words]), [[2, ""], [3, "Shop now"], [4, "Buy"]])
     const sameAgain = (act("design_restore", { version: 3 }) |> Effect.map(%, () => "done")) catch (error) => error
     try same(sameAgain, { kind: "Rejected", event: "restore" })
     try check(history.slice(0, 4).every((h) => h.at !== undefined), "every change has the time it landed")
 
     const edited = try done<DocumentView>(try act("design_editText", { element: 3, words: "  Shop & save  " }), "edit the title's words")
     try same({ version: edited.version, doc: outline(edited), undo: [edited.undo?.why, edited.undo?.note] }, { version: 5, doc: afterDelete, undo: ["Edited", `changed "Shop now" to "Shop & save"`] })
-    try same((try screenOf("the edited screen")).elements.map((e) => [e.id, e.words]), [[2, "Shop & save"], [3, "Shop & save"]])
+    try same((try screenOf("the edited screen")).elements.map((e) => [e.id, e.words]), [[2, ""], [3, "Shop & save"]])
     const again = (act("design_editText", { element: 3, words: "Shop & save" }) |> Effect.map(%, () => "done")) catch (error) => error
     try same(again, { kind: "Rejected", event: "editText" })
+    const container = (act("design_editText", { element: 2, words: "Welcome" }) |> Effect.map(%, () => "done")) catch (error) => error
+    try same(container, { kind: "Rejected", event: "editText" })
 
     const buy = { id: 5, title: "Buy a thing", purpose: purposeBuy }
     const savedOnly = try done<DocumentView>(try act("design_saveStory", { story: { ...buy, steps: [{ id: 6, text: "Read the title", links: [3] }, { text: "  Check out  ", links: [] }, { text: " ", links: [] }] } }), "save only a new step")
@@ -201,7 +203,7 @@ it.live(`A turn, a delete, undo, redo and restore move the design and its storie
       ],
       stories: [
         ...saved.doc.stories.map((st) => ({ ...st, behind: false, steps: st.steps.map((p) => ({ id: p.id, text: p.text, elements: p.links.map(String) })) })),
-        { title: "Go back", purpose: "As a shopper I want to go back so that I can change my mind", steps: [
+        { title: "Go back", purpose: "As a shopper I want to go back so that I can change my mind", behind: false, steps: [
           { text: "Back from the cart", screen: "Cart", elements: ["back"] },
           { text: "Back from paying", screen: "Pay", elements: ["back"] },
         ] },

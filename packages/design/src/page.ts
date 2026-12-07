@@ -264,31 +264,42 @@ export function stamp(html: string, ids: ReadonlyArray<number>): string {
   }))
 }
 
-function spanOf(parts: ReadonlyArray<Part>, token: string): { readonly from: number; readonly to: number } | undefined {
+function endOf(parts: ReadonlyArray<Part>, from: number): number {
+  const start = parts[from]
+  if (start.kind === "raw" || leaves(start)) return from + 1
   const stack: Array<Open> = []
-  let from = -1
   for (const [at, part] of parts.entries()) {
-    if (from < 0 && (part.kind === "open" || part.kind === "raw") && elOf(part.attrs) === token) {
-      if (part.kind === "raw" || leaves(part)) return { from: at, to: at + 1 }
-      from = at
-    }
     if (part.kind === "open" && !leaves(part)) stack.push({ name: part.name, at, found: undefined })
     if (part.kind !== "close") continue
     const top = closing(stack, part.name)
     if (top < 0) continue
-    const mine = from < 0 ? -1 : stack.findIndex((o) => o.at === from)
-    if (mine >= 0 && mine >= top) return { from, to: mine === top ? at + 1 : at }
+    const mine = at > from ? stack.findIndex((o) => o.at === from) : -1
+    if (mine >= 0 && mine >= top) return mine === top ? at + 1 : at
     stack.length = top
   }
-  return from < 0 ? undefined : { from, to: parts.length }
+  return parts.length
+}
+
+function marked(part: Part): boolean {
+  return (part.kind === "open" || part.kind === "raw") && elOf(part.attrs) !== undefined
+}
+
+function spanOf(parts: ReadonlyArray<Part>, token: string): { readonly from: number; readonly to: number } | undefined {
+  const from = parts.findIndex((part) => (part.kind === "open" || part.kind === "raw") && elOf(part.attrs) === token)
+  return from < 0 ? undefined : { from, to: endOf(parts, from) }
 }
 
 function wordsAt(parts: ReadonlyArray<Part>, span: { readonly from: number; readonly to: number }): number {
-  for (let i = span.from; i < span.to; i += 1) {
+  for (let i = span.from + 1; i < span.to; i += 1) {
     const part = parts[i]
-    if (part.kind === "text" && part.text.trim() !== "") return i
+    if (marked(part)) i = endOf(parts, i) - 1
+    else if (part.kind === "text" && part.text.trim() !== "") return i
   }
   return -1
+}
+
+function holdsMarked(parts: ReadonlyArray<Part>, span: { readonly from: number; readonly to: number }): boolean {
+  return parts.slice(span.from + 1, span.to).some(marked)
 }
 
 /** @throws {never} */
@@ -310,7 +321,7 @@ export function withWords(html: string, token: string, words: string): string | 
   const at = wordsAt(parts, span)
   if (at >= 0) return serialise(parts.map((part, i) => (i === at ? text : part)))
   const start = parts[span.from]
-  if (start.kind !== "open" || leaves(start)) return undefined
+  if (start.kind !== "open" || leaves(start) || holdsMarked(parts, span)) return undefined
   return serialise([...parts.slice(0, span.from + 1), text, ...parts.slice(span.from + 1)])
 }
 

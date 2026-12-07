@@ -50,26 +50,30 @@ interface ShellProps {
   readonly runtime: AppRuntime
   readonly viewer: Viewer
   readonly title?: ReactNode
-  readonly tabs?: ReactNode
+  readonly center?: ReactNode
+  readonly actions?: ReactNode
+  readonly full?: boolean
   readonly children: ReactNode
 }
 
-export function Shell({ runtime, viewer, title, tabs, children }: ShellProps) {
+export function Shell({ runtime, viewer, title, center, actions, full = false, children }: ShellProps) {
   return (
-    <div className="flex min-h-dvh flex-col bg-background pt-safe-top">
-      <header className="flex min-h-14 shrink-0 items-center gap-2 border-b border-border bg-card px-3 py-2 md:gap-3 md:px-4">
-        <Link to={to.projects} aria-label="slop.tech, your projects" className="flex items-center gap-2 rounded-md p-1.5 font-semibold tracking-tight text-foreground no-underline hover:bg-muted">
+    <div className={full ? "flex h-dvh flex-col bg-background pt-safe-top" : "flex min-h-dvh flex-col bg-background pt-safe-top"}>
+      <header className="flex min-h-14 shrink-0 flex-wrap items-center gap-2 border-b border-border bg-card px-3 py-2 md:flex-nowrap md:gap-3 md:px-4">
+        <Link to={to.projects} aria-label="slop.tech, your projects" className="flex items-center gap-1 rounded-md p-1.5 font-semibold tracking-tight text-foreground no-underline hover:bg-muted">
+          {title === undefined ? null : <Icon name="back" />}
           <Icon name="brand" className="size-5.5" />
-          {title === undefined ? <span>slop.tech</span> : null}
+          {title === undefined ? <span className="pl-1">slop.tech</span> : null}
         </Link>
-        {title === undefined ? null : <div className="flex min-w-0 flex-1 items-center gap-2">{title}</div>}
+        {title === undefined ? null : <div className="flex min-w-0 flex-1 items-center gap-1 md:flex-none">{title}</div>}
+        {center === undefined ? null : <div className="order-last flex w-full justify-center md:order-none md:w-auto md:flex-1">{center}</div>}
         <div className="ml-auto flex shrink-0 items-center gap-2">
+          {actions}
           <Connection />
           <AccountMenu runtime={runtime} viewer={viewer} />
         </div>
       </header>
-      {tabs}
-      <main id="view" className="flex-1 px-4 pt-6 pb-16 md:pt-8">{children}</main>
+      <main id="view" className={full ? "flex min-h-0 flex-1 flex-col" : "flex-1 px-4 pt-6 pb-16 md:pt-8"}>{children}</main>
     </div>
   )
 }

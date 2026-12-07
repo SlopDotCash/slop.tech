@@ -1,0 +1,346 @@
+// spec/web/index.md, "Story: Work on the design on its canvas"; spec/design/index.md, "Story: Edit the design by hand"; spec/design/index.md, "Story: Delete an element and its story follows"; spec/design/index.md, "Story: Comment on an element"
+import {
+  Button,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+  EmptyState,
+  Input,
+  Label,
+  useToast,
+} from "@repo/ui"
+import { type FormEvent, useCallback, useRef, useState } from "react"
+import { useMachine } from "../../../gen/web.react.ts"
+import { chips, marksOn, type Mode, pickedIn, placesOf, screenShown, goneSteps, goneStories } from "../../../gen/web.effect.vibe"
+import { comment, deleteElement, deleteScreen, editText, moveScreen, renameScreen, type ScreenView, type Shown } from "../../design.vibe"
+import { Icon } from "../../Icon.tsx"
+import { Link } from "../../Link.tsx"
+import { to } from "../../routes.ts"
+import { FormDialog } from "../projects/ProjectDialogs.tsx"
+import { acted, type Place, undoOrRedo } from "./acting.tsx"
+import { type Box, frameDocument, fromFrame } from "./bridge.ts"
+import { capital, partName, removedSaid } from "./words.ts"
+
+interface CanvasProps {
+  readonly place: Omit<Place, "toast">
+  readonly shown: Shown
+  readonly canEdit: boolean
+}
+
+const modes: ReadonlyArray<readonly [Mode, string]> = [["Use", "Use"], ["Comment", "Comment"]]
+
+export function DesignCanvas({ place: where, shown, canEdit }: CanvasProps) {
+  const { toast } = useToast()
+  const place: Place = { ...where, toast }
+  const { state, send, can } = useMachine(where.runtime)
+  const [channel] = useState(() => crypto.randomUUID())
+  const [editing, setEditing] = useState(0)
+  const [box, setBox] = useState<Box | undefined>(undefined)
+  const [renaming, setRenaming] = useState(false)
+  const frameRef = useRef<HTMLIFrameElement | null>(null)
+  const { doc } = shown.view
+  const screenId = state === undefined ? 0 : screenShown(doc, state)
+  const screen = shown.screens.find((s) => s.id === screenId)
+  const picked = state === undefined ? 0 : pickedIn(doc, state)
+  const mode = state?.mode ?? "Use"
+  const { runtime, org, project } = where
+
+  const attach = useCallback((node: HTMLIFrameElement | null) => {
+    frameRef.current = node
+    if (node === null) return
+    const placed: Place = { runtime, org, project, toast }
+    const heard = (event: MessageEvent) => {
+      const message = fromFrame(event.data, channel)
+      if (message === undefined) return
+      switch (message.kind) {
+        case "pick":
+          setEditing(0)
+          setBox(message.box)
+          void send(message.element === 0 ? { type: "letGo" } : { type: "pick", element: message.element })
+          return
+        case "go":
+          void send({ type: "showScreen", screen: message.screen })
+          return
+        case "edited":
+          setEditing(0)
+          void acted(placed, editText(org, project, message.element, message.words), (after) => capital(after.view.undo?.note ?? "Changed the words"))
+          return
+        case "cancel":
+          setEditing(0)
+          return
+        case "undo":
+        case "redo":
+          void undoOrRedo(placed, message.kind)
+          return
+        default: {
+          const _exhaustive: never = message
+          return _exhaustive
+        }
+      }
+    }
+    window.addEventListener("message", heard)
+    return () => window.removeEventListener("message", heard)
+  }, [channel, runtime, org, project, toast, send])
+
+  if (screen === undefined) {
+    return (
+      <div className="flex flex-1 items-center justify-center p-6">
+        <EmptyState title={doc.screens.length === 0 ? "Say what you want to make in the chat. Your design appears here." : "Loading the screen"} />
+      </div>
+    )
+  }
+
+  const at = doc.screens.findIndex((s) => s.id === screen.id)
+  const marks = screen.elements.flatMap((e) => {
+    const numbers = marksOn([...shown.view.comments], e.id)
+    return numbers.length === 0 ? [] : [[e.id, numbers.join(",")] as const]
+  })
+  const srcDoc = frameDocument(screen.html, {
+    channel,
+    mode,
+    picked,
+    editing,
+    marks,
+    screens: doc.screens.map((s) => [s.id, s.name] as const),
+  })
+  const hint = mode === "Comment"
+    ? canEdit ? "Pick any part of the design to comment on it or change it" : "Pick any part of the design to comment on it"
+    : state?.switched ? undefined : canEdit ? "To comment on a part or change it, switch to Comment" : "To comment on a part, switch to Comment"
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
+        {canEdit ? (
+          <DropdownMenu>
+            <DropdownMenuTrigger aria-label={`${screen.name}, screen menu`} className="flex max-w-48 items-center gap-1 rounded-md px-2 py-1 text-sm font-medium hover:bg-muted">
+              <span className="truncate">{screen.name}</span>
+              <Icon name="down" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start">
+              <DropdownMenuItem onSelect={() => setRenaming(true)}>Rename</DropdownMenuItem>
+              {at > 0 ? <DropdownMenuItem onSelect={() => void acted(place, moveScreen(org, project, at, at - 1), (after) => capital(after.view.undo?.note ?? "Moved the screen"))}>Move left</DropdownMenuItem> : null}
+              {at < doc.screens.length - 1 ? <DropdownMenuItem onSelect={() => void acted(place, moveScreen(org, project, at, at + 1), (after) => capital(after.view.undo?.note ?? "Moved the screen"))}>Move right</DropdownMenuItem> : null}
+              {doc.screens.length > 1 ? (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    variant="destructive"
+                    onSelect={() => void acted(place, deleteScreen(org, project, screen.id), (after) => removedSaid(`the ${screen.name} screen`, goneSteps(doc, after.view.doc), goneStories(doc, after.view.doc)))}
+                  >
+                    Delete
+                  </DropdownMenuItem>
+                </>
+              ) : null}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        ) : <strong className="truncate px-2 text-sm">{screen.name}</strong>}
+        {hint === undefined ? null : <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{hint}</p>}
+        <div role="group" aria-label="What a click does" className="ml-auto flex rounded-md border border-border p-0.5">
+          {modes.map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={mode === id}
+              disabled={!can({ type: "switchMode", mode: id })}
+              onClick={() => {
+                setEditing(0)
+                void send({ type: "switchMode", mode: id })
+              }}
+              className="rounded-sm px-2.5 py-1 text-xs font-medium text-muted-foreground aria-pressed:bg-muted aria-pressed:text-foreground"
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="relative min-h-0 flex-1 bg-muted p-2 md:p-4">
+        <iframe
+          ref={attach}
+          title={`The ${screen.name} screen`}
+          sandbox="allow-scripts"
+          srcDoc={srcDoc}
+          className="size-full rounded-lg border border-border bg-background"
+        />
+        {picked !== 0 ? (
+          <Picked
+            place={place}
+            shown={shown}
+            element={picked}
+            box={box}
+            canEdit={canEdit}
+            editing={editing === picked}
+            onEdit={() => setEditing(picked)}
+            onSave={() => frameRef.current?.contentWindow?.postMessage({ channel, kind: "save" }, "*")}
+            onCancel={() => setEditing(0)}
+            onDone={() => void send({ type: "letGo" })}
+          />
+        ) : null}
+      </div>
+      <Strip shown={shown} current={screen.id} onShow={(id) => void send({ type: "showScreen", screen: id })} />
+      {renaming ? <RenameScreen place={place} screen={screen} onClose={() => setRenaming(false)} /> : null}
+    </div>
+  )
+}
+
+interface PickedProps {
+  readonly place: Place
+  readonly shown: Shown
+  readonly element: number
+  readonly box: Box | undefined
+  readonly canEdit: boolean
+  readonly editing: boolean
+  readonly onEdit: () => void
+  readonly onSave: () => void
+  readonly onCancel: () => void
+  readonly onDone: () => void
+}
+
+function Picked({ place, shown, element, box, canEdit, editing, onEdit, onSave, onCancel, onDone }: PickedProps) {
+  const [noting, setNoting] = useState(!canEdit)
+  const [note, setNote] = useState("")
+  const [busy, setBusy] = useState(false)
+  const { doc, comments } = shown.view
+  const shownElement = shown.screens.flatMap((s) => s.elements).find((e) => e.id === element)
+  const name = partName(shownElement)
+  const waiting = chips([...comments]).filter((c) => c.element === element)
+  const places = placesOf(doc, element)
+  const top = box === undefined ? 16 : Math.max(16, box.y + box.height + 24)
+  const left = box === undefined ? 16 : Math.max(16, box.x + 16)
+  const addComment = async (event: FormEvent) => {
+    event.preventDefault()
+    if (note.trim() === "") return
+    setBusy(true)
+    const done = await acted(place, comment(place.org, place.project, element, note.trim()))
+    setBusy(false)
+    if (done !== undefined) onDone()
+  }
+  const remove = () => void acted(place, deleteElement(place.org, place.project, element), (after) => removedSaid(name, goneSteps(doc, after.view.doc), goneStories(doc, after.view.doc)))
+  return (
+    <div
+      role="dialog"
+      aria-label={capital(name)}
+      style={{ top, left }}
+      className="absolute z-20 flex w-72 max-w-[calc(100%-2rem)] flex-col gap-3 rounded-lg border border-border bg-popover p-3 text-sm text-popover-foreground shadow-md"
+      onKeyDown={(event) => {
+        if (event.key === "Escape") onDone()
+      }}
+    >
+      <div className="flex items-center gap-2">
+        <strong className="min-w-0 flex-1 truncate">{capital(name)}</strong>
+        <button type="button" aria-label="Close" className="rounded-md p-1 text-muted-foreground hover:bg-muted" onClick={onDone}><Icon name="close" /></button>
+      </div>
+      {waiting.length > 0 ? (
+        <ul aria-label="Comments waiting" className="flex flex-col gap-1">
+          {waiting.map((c) => <li key={c.id} className="flex items-start gap-2 text-muted-foreground"><Icon name="comment" className="mt-0.5" /><span>{c.text}</span></li>)}
+        </ul>
+      ) : null}
+      {editing ? (
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs text-muted-foreground">Type on the design</span>
+          <span className="flex gap-1">
+            <Button size="sm" variant="ghost" onClick={onCancel}>Cancel</Button>
+            <Button size="sm" onClick={onSave}>Save</Button>
+          </span>
+        </div>
+      ) : noting ? (
+        <form className="flex flex-col gap-2" onSubmit={(event) => void addComment(event)}>
+          <Label htmlFor="design-note" className="sr-only">{`Comment on ${name}`}</Label>
+          <Input id="design-note" autoFocus placeholder="What should change?" value={note} onChange={(event) => setNote(event.target.value)} />
+          <div className="flex justify-between gap-2">
+            {canEdit ? <Button type="button" size="sm" variant="ghost" onClick={() => setNoting(false)}>Back</Button> : <span />}
+            <Button type="submit" size="sm" loading={busy} disabled={busy}>Add comment</Button>
+          </div>
+        </form>
+      ) : (
+        <div role="menu" className="flex flex-col">
+          <button type="button" role="menuitem" className="flex items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-muted" onClick={() => setNoting(true)}><Icon name="comment" />Comment</button>
+          {shownElement !== undefined && shownElement.words !== "" ? (
+            <button type="button" role="menuitem" className="flex items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-muted" onClick={onEdit}><Icon name="pencil" />Edit text</button>
+          ) : null}
+          <button type="button" role="menuitem" className="flex items-center gap-2 rounded-md px-2 py-1.5 text-left text-destructive hover:bg-muted" onClick={remove}><Icon name="trash" />Delete</button>
+        </div>
+      )}
+      {places.length === 0 ? (
+        <p className="text-xs text-muted-foreground">Not part of a story yet</p>
+      ) : (
+        <ul aria-label="Stories" className="flex flex-col gap-1 text-xs">
+          {places.map((p) => (
+            <li key={`${p.story}/${p.step}`} className="flex flex-col">
+              <Link to={to.tab(place.project, "stories")} className="font-medium">{p.title}</Link>
+              <span className="text-muted-foreground">{`Step ${p.at} of ${p.of}: ${p.text}`}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+function Strip({ shown, current, onShow }: { readonly shown: Shown; readonly current: number; readonly onShow: (screen: number) => void }) {
+  const open = chips([...shown.view.comments])
+  return (
+    <nav aria-label="Screens" className="flex shrink-0 gap-2 overflow-x-auto border-t border-border bg-card p-2">
+      {shown.view.doc.screens.map((s) => {
+        const view = shown.screens.find((v) => v.id === s.id)
+        const waiting = open.filter((c) => view?.elements.some((e) => e.id === c.element)).length
+        return (
+          <button
+            key={s.id}
+            type="button"
+            aria-current={s.id === current ? "true" : undefined}
+            aria-label={waiting > 0 ? `${s.name}, ${waiting} ${waiting === 1 ? "comment" : "comments"} waiting` : s.name}
+            onClick={() => onShow(s.id)}
+            className="flex w-28 shrink-0 flex-col gap-1 rounded-md border border-transparent p-1 text-left hover:bg-muted aria-[current=true]:border-ring"
+          >
+            <Thumb view={view} />
+            <span className="flex items-center gap-1 truncate text-xs">
+              <span className="truncate">{s.name}</span>
+              {waiting > 0 ? <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-primary" /> : null}
+            </span>
+          </button>
+        )
+      })}
+    </nav>
+  )
+}
+
+function Thumb({ view }: { readonly view: ScreenView | undefined }) {
+  return (
+    <span aria-hidden className="relative block h-16 w-full overflow-hidden rounded-sm border border-border bg-background">
+      {view === undefined ? null : (
+        <iframe
+          tabIndex={-1}
+          title=""
+          sandbox=""
+          srcDoc={view.html}
+          className="pointer-events-none absolute top-0 left-0 h-[400%] w-[400%] origin-top-left scale-25"
+        />
+      )}
+    </span>
+  )
+}
+
+function RenameScreen({ place, screen, onClose }: { readonly place: Place; readonly screen: ScreenView; readonly onClose: () => void }) {
+  const [name, setName] = useState(screen.name)
+  const [busy, setBusy] = useState(false)
+  const [problem, setProblem] = useState<string | undefined>(undefined)
+  const submit = async () => {
+    const next = name.trim()
+    if (next === "") return setProblem("Give the screen a name.")
+    if (next === screen.name) return onClose()
+    setBusy(true)
+    const done = await acted(place, renameScreen(place.org, place.project, screen.id, next), (after) => capital(after.view.undo?.note ?? "Renamed the screen"))
+    setBusy(false)
+    if (done !== undefined) onClose()
+  }
+  return (
+    <FormDialog title="Rename screen" open busy={busy} problem={problem} submit="Save" onClose={onClose} onSubmit={() => void submit()}>
+      <div className="flex flex-col gap-1.5">
+        <Label htmlFor="screen-name">Screen name</Label>
+        <Input id="screen-name" value={name} onChange={(event) => setName(event.target.value)} />
+      </div>
+    </FormDialog>
+  )
+}

@@ -5,7 +5,9 @@ import { App } from "./App.tsx"
 import { appRuntime } from "./runtime.vibe"
 import "./main.css"
 
-const twin = import.meta.env.DEV ? (await import("./dev/control.ts")).makeControlTwin({ storage: localStorage }) : undefined
+const twin = import.meta.env.DEV
+  ? (await import("./dev/control.ts")).makeControlTwin({ storage: localStorage, firstTurn: (await import("./dev/sample.ts")).sampleDesign })
+  : undefined
 const runtime = appRuntime({ ...(twin ? { fetch: twin.fetch } : {}), storage: () => localStorage })
 
 createRoot(document.getElementById("root")!).render(<StrictMode><App runtime={runtime} /></StrictMode>)

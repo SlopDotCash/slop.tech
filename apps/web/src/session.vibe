@@ -1,5 +1,5 @@
 // spec/identity/index.md, "Story: Sign in and stay signed in"
-import type { OrgId, PersonId } from "@vc/kit"
+import { ids, type OrgId, type PersonId } from "@vc/kit"
 import { browserRedirect, defaultFetch, requestPasskeyAssertion } from "./shell/browser.ts"
 
 export interface OrgLink {
@@ -73,9 +73,8 @@ const decodeOrgs = (raw: unknown): ReadonlyArray<OrgLink> => {
   const orgs: Array<OrgLink> = []
   for (const item of list) {
     if (!isRecord(item)) continue
-    const id = typeof item.slug === "string" ? item.slug : typeof item.id === "string" ? item.id : undefined
-    const name = typeof item.name === "string" ? item.name : id
-    if (id !== undefined && name !== undefined) orgs.push({ id: id as OrgId, name })
+    const id = ids.parse("OrgId", item.id)
+    if (id !== undefined) orgs.push({ id, name: typeof item.name === "string" ? item.name : id })
   }
   return orgs
 }

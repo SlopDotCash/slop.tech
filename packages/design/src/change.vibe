@@ -19,6 +19,10 @@ const Removed = Schema.Array(Id).annotate({
   description: "Every id the change drops on purpose; an id that is neither kept nor named here makes the design refuse the change",
 })
 
+const StoryBehind = Schema.Boolean.annotate({
+  description: "True while the design does not yet do what the story says; false when this change brings the design up to date with it",
+})
+
 export schema ChangeStep {
   readonly id?: Id
   readonly text: string
@@ -30,7 +34,7 @@ export schema ChangeStory {
   readonly id?: Id
   readonly title: string
   readonly purpose: string
-  readonly behind?: boolean
+  readonly behind: StoryBehind
   readonly steps: ReadonlyArray<ChangeStep>
 }
 
@@ -130,7 +134,7 @@ export function changeOf(change: DesignChange): { readonly change: Change; reado
     id: story.id ?? next(),
     title: story.title,
     purpose: story.purpose,
-    behind: story.behind ?? false,
+    behind: story.behind,
     steps: story.steps.map((step) => ({ id: step.id ?? next(), text: step.text, links: distinctIds(step.elements.flatMap((token) => linked(step, token))) })),
   }))
   const doc: Doc = { screens, elements, stories }

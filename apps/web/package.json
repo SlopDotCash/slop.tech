@@ -25,6 +25,7 @@
     "@types/node": "catalog:",
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",
+    "@vc/design": "workspace:*",
     "@vitejs/plugin-react": "catalog:",
     "happy-dom": "catalog:",
     "tailwindcss": "catalog:",

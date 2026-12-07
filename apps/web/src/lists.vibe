@@ -13,8 +13,13 @@ export type NotLoaded = Forbidden | Unavailable
 
 export type ProjectCard = Omit<Card, "org" | "project"> & { readonly org: OrgId; readonly project: ProjectId }
 
+export interface Listed {
+  readonly cards: ReadonlyArray<ProjectCard>
+  readonly readAt: number
+}
+
 export service Lists {
-  readonly mine: (person: PersonId, project?: ProjectId) => Stream.Stream<ReadonlyArray<ProjectCard>, NotLoaded>
+  readonly mine: (person: PersonId, project?: ProjectId) => Stream.Stream<Listed, NotLoaded>
 }
 
 export const mine = (person: PersonId, project?: ProjectId) => Stream.unwrap(Lists.use((lists) => succeed(lists.mine(person, project))))
@@ -45,7 +50,7 @@ export function makeHttpLists(options: HttpOptions = {}) {
 
   return Layer.succeed(Lists, {
     mine: (person: PersonId, project?: ProjectId) =>
-      Stream.callback<ReadonlyArray<ProjectCard>, NotLoaded>((queue) => effect {
+      Stream.callback<Listed, NotLoaded>((queue) => effect {
         const trigger = try Queue.unbounded<void>()
         const load = effect {
           const response = Effect.tryPromise({
@@ -68,7 +73,7 @@ export function makeHttpLists(options: HttpOptions = {}) {
             return
           }
           setConnectionState("connected")
-          try Queue.offer(queue, cardsOf(payload))
+          try Queue.offer(queue, { cards: cardsOf(payload), readAt: try Clock.currentTimeMillis })
         }
         const unsubscribe = subscribeInvalidation(() => Queue.offerUnsafe(trigger, undefined))
         const changes = sseEvents(`${baseUrl}/api/v1/watch?sub=${encodeURIComponent(`list:${person}:mine`)}`, options)

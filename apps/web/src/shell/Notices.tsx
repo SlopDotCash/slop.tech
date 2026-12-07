@@ -16,14 +16,14 @@ export function Notice() {
   return notice === undefined ? null : <Alert>{notice}</Alert>
 }
 
-const reasonOf = (why: NotLoaded | undefined): string =>
-  why?.kind === "Forbidden" ? "Your projects did not load because you are signed out here. Sign in again, then retry." : "Your projects did not load. Check your connection and retry."
+const reasonOf = (why: NotLoaded | undefined, subject: string): string =>
+  why?.kind === "Forbidden" ? `${subject} did not load because you are signed out here. Sign in again, then retry.` : `${subject} did not load. Check your connection and retry.`
 
-export function LoadFailed({ why, retry }: { readonly why: NotLoaded | undefined; readonly retry: () => void }) {
+export function LoadFailed({ why, retry, subject = "Your projects" }: { readonly why: NotLoaded | undefined; readonly retry: () => void; readonly subject?: string }) {
   return (
     <Alert variant="destructive">
       <div className="flex flex-wrap items-center gap-3">
-        <span className="grow">{reasonOf(why)}</span>
+        <span className="grow">{reasonOf(why, subject)}</span>
         <Button size="sm" variant="outline" onClick={retry}>Retry</Button>
       </div>
     </Alert>

@@ -532,21 +532,32 @@ effect function stored(store: ListsStore, update: MineUpdate) {
   return false
 }
 
-export function listingMine(ref: CellRef, runtime: CellRuntime, store: ListsStore | undefined, clock: ClockShape): CellRuntime {
-  if (ref.kind !== "project" || store === undefined) return runtime
+export function listingMine(ref: CellRef, runtime: CellRuntime, lists: () => ListsStore | undefined, clock: ClockShape): CellRuntime {
+  if (ref.kind !== "project") return runtime
   const key = ref.project as unknown as InstanceKey
   const admitted = new Map<PersonId, MineAccess>()
   let shown = ""
+  const storeOf = effect {
+    const store = lists()
+    if (store === undefined) try Effect.logWarning("the mine list is not written: the lists store is not ready", { org: ref.org, project: ref.project })
+    return store
+  }
+  const touchesProjects = (command: Command) =>
+    command.kind === "tool" ? command.tool.startsWith("projects_") : command.kind !== "signal" || command.signal.key === key
   const admit = (command: Command, reply: Reply) => effect {
     if (command.kind !== "tool" || reply.kind !== "done") return
     const person = personOfActing(command.acting)
     if (person === undefined) return
     const access = accessOf(command.acting.role)
     if (admitted.get(person) === access) return
+    const store = try storeOf
+    if (store === undefined) return
     const changedAt = try clock.now
     if (try stored(store, { kind: "mine", op: "join", personId: person, orgId: ref.org, projectId: ref.project, access, changedAt })) admitted.set(person, access)
   }
   const refresh = effect {
+    const store = try storeOf
+    if (store === undefined) return
     const frame = try firstFrame(runtime.watch("projects", key, edgeViewer))
     const project = Schema.decodeUnknownOption(ProjectOnCard)(frame?.state)
     if (frame === undefined || Option.isNone(project) || project.value.phase === "Absent") return
@@ -560,7 +571,7 @@ export function listingMine(ref: CellRef, runtime: CellRuntime, store: ListsStor
     command: (command) => effect {
       const reply = try runtime.command(command)
       try admit(command, reply)
-      try refresh
+      if (touchesProjects(command)) try refresh
       return reply
     },
     pump: effect {

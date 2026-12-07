@@ -1,0 +1,143 @@
+// spec/web/index.md, "Story: Work on the design on its canvas"; spec/web/index.md, "The page never shows a project's design at an earlier position of its log than the one it shows, so the design never goes back"; spec/web/index.md, "One change at a time: a change starts only on the project shown, while no other waits, and its answer ends the wait"; spec/design/index.md, "Story: Reach the design from the web"
+import { type InstanceKey, type OrgId, type ProjectId, Transport } from "@vc/kit"
+import {
+  Schemas,
+  toolComment,
+  toolDeleteElement,
+  toolDeleteScreen,
+  toolDismissComment,
+  toolEditText,
+  toolMoveScreen,
+  toolReadDocument,
+  toolReadScreen,
+  toolRedo,
+  toolRenameScreen,
+  toolRewordComment,
+  toolUndo,
+} from "../gen/design.effect.vibe"
+import type { Doc } from "../gen/design.effect.vibe"
+import { Machine } from "../gen/web.effect.vibe"
+import type { NotLoaded } from "./lists.vibe"
+import { asked, Refused } from "./transport.vibe"
+
+const designKey = "design" as InstanceKey
+
+const Why = Schemas.Why
+const DesignDoc = Schemas.Doc
+const DesignComment = Schemas.Comment
+
+const VersionShape = Schema.Struct({ version: Schema.Number, why: Why, who: Schema.String, note: Schema.String })
+export type Version = typeof VersionShape.Type
+
+const DocumentShape = Schema.Struct({
+  version: Schema.Number,
+  versions: Schema.Number,
+  doc: DesignDoc,
+  comments: Schema.Array(DesignComment),
+  undo: Schema.optionalKey(VersionShape),
+  redo: Schema.optionalKey(VersionShape),
+})
+export type DocumentView = typeof DocumentShape.Type
+
+export schema ShownElement {
+  readonly id: number
+  readonly kind: string
+  readonly label: string
+  readonly words: string
+  readonly to?: string
+  readonly inside: ReadonlyArray<number>
+}
+
+export schema ScreenView {
+  readonly id: number
+  readonly name: string
+  readonly html: string
+  readonly elements: ReadonlyArray<ShownElement>
+}
+
+export interface Shown {
+  readonly project: ProjectId
+  readonly seq: number
+  readonly view: DocumentView
+  readonly screens: ReadonlyArray<ScreenView>
+}
+
+const decodeView = Schema.decodeUnknownEffect(DocumentShape)
+const decodeScreen = Schema.decodeUnknownEffect(ScreenView)
+
+const answered = new Set<(shown: Shown) => void>()
+const latest = new Map<ProjectId, Shown>()
+const screenCache = new Map<string, ScreenView>()
+
+export const lastShown = (project: ProjectId): Shown | undefined => latest.get(project)
+
+const unreadable = { kind: "Unavailable" as const, status: 502 }
+
+effect function viewOf(value: unknown) {
+  return try Effect.mapError(decodeView(value), () => new Refused({ reason: "The design came back in a shape this page does not know. Reload and try again." }))
+}
+
+const screenKey = (project: ProjectId, doc: Doc, screen: Doc["screens"][number]) =>
+  `${project}/${screen.id}/${screen.name}/${screen.page}/${doc.elements.filter((e) => e.screen === screen.id).map((e) => e.id).join(",")}`
+
+effect function screensOf(org: OrgId, project: ProjectId, doc: Doc) {
+  const views = try Effect.forEach(doc.screens, (screen) => effect {
+    const key = screenKey(project, doc, screen)
+    const known = screenCache.get(key)
+    if (known !== undefined) return known
+    const read = try asked(toolReadScreen.instance.fullName, { org, project, screen: screen.id })
+    const view = try Effect.mapError(decodeScreen(read.value), () => new Refused({ reason: "A screen came back in a shape this page does not know. Reload and try again." }))
+    screenCache.set(key, view)
+    return view
+  }, { concurrency: 4 })
+  const current = new Set(doc.screens.map((screen) => screenKey(project, doc, screen)))
+  for (const key of [...screenCache.keys()]) if (key.startsWith(`${project}/`) && !current.has(key)) screenCache.delete(key)
+  return views
+}
+
+export function designOf(org: OrgId, project: ProjectId): Stream.Stream<Shown, NotLoaded, Transport | Machine> {
+  const frames = Stream.unwrap(Transport.use((transport) => succeed(transport.watch({ kind: "project", org, project }, "design", designKey))))
+    |> Stream.mapEffect(%, (frame) => effect {
+      const read = try asked(toolReadDocument.instance.fullName, { org, project })
+      return { seq: frame.seq, view: try viewOf(read.value) }
+    })
+  const answers = Stream.callback<{ readonly seq: number; readonly view: DocumentView }>((queue) => effect {
+    const listener = (shown: Shown) => {
+      if (shown.project === project) Queue.offerUnsafe(queue, { seq: shown.seq, view: shown.view })
+    }
+    answered.add(listener)
+    try Effect.addFinalizer(() => sync(() => answered.delete(listener)))
+  })
+  return Stream.merge(frames, answers)
+    |> Stream.mapEffect(%, (arrived) => effect {
+      const machine = try Machine
+      const screens = try screensOf(org, project, arrived.view.doc)
+      const shown: Shown = { project, seq: arrived.seq, view: arrived.view, screens }
+      const showing = Effect.as(machine.send({ type: "showDesign", project, seq: arrived.seq }), true) catch () => false
+      if (showing) latest.set(project, shown)
+      return showing ? [shown] : []
+    })
+    |> Stream.flatMap(%, (each) => Stream.fromIterable(each))
+    |> Stream.mapError(%, (why) => ("kind" in why ? why : unreadable))
+}
+
+effect function change(org: OrgId, project: ProjectId, fullName: string, input: Record<string, unknown>) {
+  const machine = try Machine
+  try Effect.mapError(machine.send({ type: "startChange", project }), () => new Refused({ reason: "Wait for the change before this one to finish." }))
+  const reply = try ensuring(asked(fullName, { org, project, ...input }), Effect.ignore(machine.send({ type: "changeAnswered", project })))
+  const view = try viewOf(reply.value)
+  const shown: Shown = { project, seq: reply.seq, view, screens: try screensOf(org, project, view.doc) }
+  for (const listener of [...answered]) listener(shown)
+  return shown
+}
+
+export const editText = (org: OrgId, project: ProjectId, element: number, words: string) => change(org, project, toolEditText.instance.fullName, { element, words })
+export const deleteElement = (org: OrgId, project: ProjectId, element: number) => change(org, project, toolDeleteElement.instance.fullName, { element })
+export const renameScreen = (org: OrgId, project: ProjectId, screen: number, name: string) => change(org, project, toolRenameScreen.instance.fullName, { screen, name })
+export const moveScreen = (org: OrgId, project: ProjectId, at: number, to: number) => change(org, project, toolMoveScreen.instance.fullName, { at, to })
+export const deleteScreen = (org: OrgId, project: ProjectId, screen: number) => change(org, project, toolDeleteScreen.instance.fullName, { screen })
+export const comment = (org: OrgId, project: ProjectId, element: number, text: string) => change(org, project, toolComment.instance.fullName, { element, text })
+export const rewordComment = (org: OrgId, project: ProjectId, id: number, text: string) => change(org, project, toolRewordComment.instance.fullName, { comment: id, text })
+export const dismissComment = (org: OrgId, project: ProjectId, id: number) => change(org, project, toolDismissComment.instance.fullName, { comment: id })
+export const undo = (org: OrgId, project: ProjectId) => change(org, project, toolUndo.instance.fullName, {})
+export const redo = (org: OrgId, project: ProjectId) => change(org, project, toolRedo.instance.fullName, {})

@@ -68,6 +68,10 @@ function pageBody(store: SqlDriver, page: string): string | undefined {
   return row?.body
 }
 
+function holdsPage(store: SqlDriver, page: string): boolean {
+  return store.rows("select 1 from row where area = ? and kind = 'page' and id = ? limit 1", area, page).length > 0
+}
+
 schema StoredRevision {
   readonly index: number
   readonly doc: string
@@ -118,10 +122,14 @@ effect function docOfVersion(store: SqlDriver, key: InstanceKey, index: number):
   return kept === undefined ? undefined : try docAt(store, kept.doc)
 }
 
-effect function stored(store: SqlDriver, key: InstanceKey): DesignState!never {
+effect function headOf(store: SqlDriver, key: InstanceKey): (Head | undefined)!never {
   const [row] = store.rows<{ readonly state: string }>("select state from machine where area = ? and key = ?", area, key)
-  if (row === undefined) return Design.initial
-  const head = try orDie(Schema.decodeUnknownEffect(Schema.fromJsonString(Head))(row.state))
+  return row === undefined ? undefined : try orDie(Schema.decodeUnknownEffect(Schema.fromJsonString(Head))(row.state))
+}
+
+effect function stored(store: SqlDriver, key: InstanceKey): DesignState!never {
+  const head = try headOf(store, key)
+  if (head === undefined) return Design.initial
   const doc = try docAt(store, head.shown)
   if (doc === undefined) return try die(new Error(`the design shows a document it does not hold: ${head.shown}`))
   const { shown: _shown, ...rest } = head
@@ -144,12 +152,11 @@ const designLens: Lens<DesignState, DesignState, DesignDetail | undefined> = {
     for (const [page, html] of Object.entries(detail?.pages ?? {})) {
       store.run("insert into row (area, kind, id, body) values (?, 'page', ?, ?) on conflict (area, kind, id) do nothing", area, page, html)
     }
-    const missing = accepted.doc.screens.filter((s) => pageBody(store, s.page) === undefined)
+    const missing = accepted.doc.screens.filter((s) => !holdsPage(store, s.page))
     if (missing.length > 0) return try die(new Error(`the design shows pages it does not hold: ${missing.map((s) => s.page).join(", ")}`))
     const shown = try keepDoc(store, accepted.doc)
-    const prefix = revisionsOf(key)
-    const [kept] = store.rows<{ readonly count: number }>("select count(*) as count from row where area = ? and kind = 'revision' and substr(id, 1, ?) = ?", area, prefix.length, prefix)
-    for (let index = kept?.count ?? 0; index < accepted.revisions.length; index += 1) {
+    const kept = (try headOf(store, key))?.revisions.length ?? 0
+    for (let index = kept; index < accepted.revisions.length; index += 1) {
       const fresh = index === accepted.cursor
       if (!fresh && index !== 0) return try die(new Error(`version ${index} of the design has no document to keep`))
       const entry: StoredRevision = fresh
@@ -180,9 +187,22 @@ function visiting(acting: Acting): boolean {
   return acting.principal.kind === "reviewer"
 }
 
+function redacted(event: Event): Event {
+  const none = Design.initial.doc
+  switch (event.type) {
+    case "applyTurn": return { ...event, change: { ...event.change, doc: none } }
+    case "undo":
+    case "redo":
+    case "restore": return { ...event, doc: none }
+    case "seedFrom": return { ...event, copy: none }
+    default: return event
+  }
+}
+
 const designHost = host<DesignState, Event, Sender, DesignState, DesignDetail | undefined>(designMachine, {
   cell: "project",
   lens: designLens,
+  redact: redacted,
   self: Effect.succeed("Person" as Sender),
   reads: (_key, viewer) => (visiting(viewer) ? "Build" : "Nothing"),
 })
@@ -386,9 +406,10 @@ effect function bringBack(send: SendIn, acting: Acting, store: SqlDriver | undef
   return try change(send, acting, event(doc), detail)
 }
 
+const changing = Design.changes.map((type) => `'${type}'`).join(", ")
+
 effect function history() {
   const { store, state } = try now()
-  const changing = new Set<string>(Design.changes)
   const kept = new Map<number, StoredRevision>()
   const times: Array<number> = []
   if (store !== undefined) {
@@ -397,10 +418,7 @@ effect function history() {
       const revision = try orDie(Schema.decodeUnknownEffect(Schema.fromJsonString(StoredRevision))(each.body))
       kept.set(revision.index, revision)
     }
-    for (const row of store.rows<{ readonly event: string; readonly at: number }>("select event, at from log where area = ? and key = ? order by seq", area, designKey)) {
-      const type = Option.getOrElse(Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ type: Schema.String })))(row.event), () => ({ type: "" })).type
-      if (changing.has(type)) times.push(row.at)
-    }
+    for (const row of store.rows<{ readonly at: number }>(`select at from log where area = ? and key = ? and json_extract(event, '$.type') in (${changing}) order by seq`, area, designKey)) times.push(row.at)
   }
   const entries: Array<HistoryEntry> = state.revisions.map((revision, version) => {
     const at = version === 0 ? undefined : times[version - 1]

@@ -246,7 +246,7 @@ effect function openFullStack(tag: string) {
     dispatch: dispatchWorker,
     cache: cacheWorker,
     secrets,
-    around: (ref, runtime, clock) => listingMine(ref, runtime, lists, clock),
+    around: (ref, runtime, clock) => listingMine(ref, runtime, () => lists, clock),
   })
   clockNowFn = stack.clockNow
   flags.deployedAt = stack.clockNow()

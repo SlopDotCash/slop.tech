@@ -1,7 +1,7 @@
 {
   "name": "slop.tech",
   "short_name": "slop.tech",
-  "description": "Build, ship, and run apps from any coding agent.",
+  "description": "Design an app by talking, see it change as you talk, and turn it into a real, published app.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

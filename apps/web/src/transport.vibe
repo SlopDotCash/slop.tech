@@ -178,7 +178,18 @@ export function makeHttpTransport(options: HttpOptions = {}) {
   })
 }
 
-export effect function callTool(fullName: string, input: unknown, idem?: IdemKey) {
+export error Refused { reason: string }
+
+export const reasonOf = (why: ToolError): string => {
+  if (why.kind === "NotPermitted") return why.needs === "a session" ? "Sign in again to do that." : "You don't have permission to do that."
+  if (why.kind === "NotAnInput") return "That was not accepted. Check it and try again."
+  if (why.kind === "NoLease") return "That is busy right now. Try again in a moment."
+  return "That can't be done right now."
+}
+
+export effect function asked(fullName: string, input: unknown, idem?: IdemKey) {
   const transport = try Transport
-  return try transport.tool(fullName, input, idem ?? ids.make("IdemKey"))
+  const reply = try Effect.mapError(transport.tool(fullName, input, idem ?? ids.make("IdemKey")), (why) => new Refused({ reason: reasonOf(why) }))
+  if (reply.kind === "refused") throw new Refused({ reason: reasonOf(reply.why) })
+  return reply.kind === "done" ? { value: reply.value, seq: reply.seq } : { value: undefined, seq: 0 }
 }

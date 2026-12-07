@@ -7,6 +7,13 @@ const paths = {
   back: "M19 12H5M11 6l-6 6 6 6",
   more: "M5 12h.01M12 12h.01M19 12h.01",
   key: "M14 4a6 6 0 11-5.2 9H7v3H4v-3l5-5A6 6 0 0114 4zM16 9h.01",
+  down: "M6 9l6 6 6-6",
+  close: "M6 6l12 12M18 6L6 18",
+  comment: "M4 5h16v11H9l-5 4z",
+  pencil: "M4 20h4L19 9l-4-4L4 16zM14 6l4 4",
+  trash: "M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3",
+  undo: "M9 14L4 9l5-5M4 9h11a5 5 0 010 10h-4",
+  redo: "M15 14l5-5-5-5M20 9H9a5 5 0 000 10h4",
 } as const
 
 export type IconName = keyof typeof paths

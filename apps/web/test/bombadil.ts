@@ -1,4 +1,4 @@
-// spec/web/index.md, "Story: Find and manage my projects"; spec/identity/index.md, "Story: Sign in and stay signed in"
+// spec/web/index.md, "Story: Find and manage my projects"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/web/index.md, "Story: Work on the design on its canvas"
 import { actions, always } from "@antithesishq/bombadil"
 import { type ActionTemplate, extract } from "@antithesishq/bombadil/browser"
 
@@ -28,9 +28,26 @@ const landmarksState = extract((state) => {
   const main = state.document.querySelector("main")
   if (main === null) return { settled: false, ok: true }
   const heading = (state.document.querySelector("h1")?.textContent ?? "").trim()
-  return { settled: true, ok: state.document.querySelector("header") !== null && heading.length > 0 }
+  const hasContent = (main.textContent ?? "").trim().length > 0 || main.querySelector("button, a, input, textarea, iframe, [role='status'], [role='alert']") !== null
+  return { settled: true, ok: state.document.querySelector("header") !== null && hasContent && heading.length > 0 }
+})
+
+const placeholders = ["Not implemented", "Coming soon", "[object Object]", "undefined · slop.tech", "NaN · slop.tech"]
+
+const placeholderState = extract((state) => {
+  const text = `${state.document.body?.innerText ?? ""} ${state.document.title}`
+  return placeholders.some((needle) => text.includes(needle))
+})
+
+const canvasState = extract((state) => {
+  const frame = state.document.querySelector<HTMLIFrameElement>('iframe[sandbox="allow-scripts"]')
+  if (frame === null) return true
+  const sandbox = frame.getAttribute("sandbox") ?? ""
+  return !sandbox.includes("allow-same-origin") && frame.contentDocument === null
 })
 
 export const noNavigationRail = always(() => !railState.current)
 export const validRouteAndDocumentTitle = always(() => routeState.current)
 export const accessibleLandmarksAndHeading = always(() => !landmarksState.current.settled || landmarksState.current.ok)
+export const noBrokenPlaceholders = always(() => !placeholderState.current)
+export const theDesignRunsWithoutTheAppsOrigin = always(() => canvasState.current)
