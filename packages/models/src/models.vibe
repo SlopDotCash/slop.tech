@@ -3,7 +3,7 @@ import { CellStore, Projector, bindTools, defineArea, host, wholeState } from "@
 import type { CellRef, GenMachine, InstanceKey, Instant, Job, Lens, OrgId, ProjectId, SqlDriver, ToolError } from "@vc/kit"
 import type { Sender } from "../gen/_machine.ts"
 import type { Call, Event, Party } from "../gen/models.effect.vibe"
-import { apply, decodeEvent, decodeState, initial, lostAfter, opaque, retryAfter, toolOpenModels, toolSettleModels } from "../gen/models.effect.vibe"
+import { apply, decodeEvent, decodeState, initial, lostAfter, opaque, toolOpenModels, toolSettleModels } from "../gen/models.effect.vibe"
 import { Schemas as SizeSchemas } from "../gen/models__sizes.effect.vibe"
 import { kept, masked, whole } from "./gateway.vibe"
 import { CallRecords, makeCallRecords, parts, storedOf, type CallPlace, type Part } from "./records.vibe"
@@ -205,7 +205,7 @@ const modelsJobs: ReadonlyArray<Job<Event, Call, CallRecords | Projector | CellS
       const bodies: Record<Part, string> = { request, response: heldWhole(store, key, accepted.attempts, "response") ?? accepted.response }
       const records = try CallRecords
       try records.put(storedOf(place, accepted))
-      for concurrent (const part of parts) try records.putWhole(place, part, bodies[part])
+      for concurrent (const part of parts) try records.putWhole({ ...place, attempt: accepted.attempts }, part, bodies[part])
       return [{ type: "keep", attempt: accepted.attempts } satisfies Event]
     },
   },
@@ -233,8 +233,21 @@ function modelsClock(state: Call, _last: Instant, now: Instant): { readonly even
     return now >= due ? { events: [{ type: "lose", now }] } : { events: [], next: due as Instant }
   }
   if (state.phase === "Unopened" || state.phase === "Forgotten" || state.kept) return { events: [] }
-  const due = state.triedAt + retryAfter
-  return now >= due ? { events: [{ type: "remind", now }], next: (now + retryAfter) as Instant } : { events: [], next: due as Instant }
+  const due = state.triedAt + state.retryIn
+  return now >= due ? { events: [{ type: "remind", now }] } : { events: [], next: due as Instant }
+}
+
+function withoutBodies(event: Event): Event {
+  switch (event.type) {
+    case "open":
+    case "openAsked":
+      return { ...event, request: "" }
+    case "finish":
+    case "finishAsked":
+      return { ...event, response: "" }
+    default:
+      return event
+  }
 }
 
 export const models = defineArea({
@@ -247,6 +260,7 @@ export const models = defineArea({
       reads: () => staffOnly,
       clock: modelsClock,
       jobs: modelsJobs,
+      redact: withoutBodies,
     }),
   ],
   tools: modelsTools,

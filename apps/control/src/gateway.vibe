@@ -1,7 +1,7 @@
 // spec/models/index.md, "Story: Record every model call"; spec/models/index.md, "Story: Read a call's record"; spec/identity/index.md, "Story: Answer a support question"
 import type { Acting, CellRef, Endpoints, Evidence, IdemKey, InstanceKey, OrgId, ProjectId } from "@vc/kit"
 import { Clock, ProviderInputs, ids } from "@vc/kit"
-import type { Call, CallPlace, Size, Tally } from "@vc/models"
+import type { AttemptPlace, Call, Size, Tally } from "@vc/models"
 import { CallRecords, attemptOf, gatewayBase, gatewayBody, gatewayRequest, makeCallRecords, mayReadRecord, modelsMachine, parts, replyOf, sizeNamed, tallyEnd, tallyFeed, tallyStart } from "@vc/models"
 import { Cells } from "./cells.vibe"
 import { Credentials, acting, platformActing } from "./edge.auth.vibe"
@@ -50,7 +50,8 @@ effect function command(proxied: Proxied, tool: string, input: Record<string, un
 }
 
 effect function settle(proxied: Proxied, ending: Ending, tally: Tally) {
-  try command(proxied, "models_settle", { ending, response: replyOf(tally), ...tally.usage }, try (try Clock).now)
+  const settled = try command(proxied, "models_settle", { ending, response: replyOf(tally), ...tally.usage }, try (try Clock).now)
+  if (settled === undefined) try (Effect.logWarning("the proxy could not settle a call") |> Effect.annotateLogs(%, { call: proxied.call, ending }))
 }
 
 effect function current(proxied: Proxied) {
@@ -75,7 +76,7 @@ effect function fetched(asked: HttpClientRequest.HttpClientRequest) {
   }
 }
 
-effect function storedCall(secrets: Readonly<Record<string, string>>, endpoints: Endpoints, place: CallPlace) {
+effect function storedCall(secrets: Readonly<Record<string, string>>, endpoints: Endpoints, place: AttemptPlace) {
   provide makeCallRecords(secrets, endpoints) {
     const records = try CallRecords
     const record = records.get(place) catch () => undefined
@@ -103,13 +104,20 @@ export effect function proxyCompletion(request: Request) {
   if (call === undefined || trace === undefined) return gatewayError(400, "invalid_request", "x-slop-call is a call id and x-slop-trace a trace id.")
   const inputs = try Effect.serviceOption(ProviderInputs)
   const key = Option.isNone(inputs) ? "" : inputs.value.secrets.GATEWAY_BUILD_KEY ?? ""
-  if (Option.isNone(inputs) || key === "") return gatewayError(503, "gateway_unconfigured", "The gateway is not configured.")
+  if (Option.isNone(inputs) || key === "" || inputs.value.endpoints.r2 === "") return gatewayError(503, "gateway_unconfigured", "The gateway is not configured.")
   const proxied = proxiedFor(evidence, call, trace)
   const sent = gatewayBody(size, body)
   const opened = try command(proxied, "models_open", { size, whose: proxied.whose, trace, request: sent }, try (try Clock).now)
   if (opened === undefined) return try refusal(proxied, size)
-  const headers = { "x-slop-call": call, "x-slop-trace": trace }
-  const upstream = try fetched(gatewayRequest(gatewayBase(inputs.value.endpoints), key, attemptOf(call, opened.attempts), sent))
+  const answering = forwarded(proxied, gatewayRequest(gatewayBase(inputs.value.endpoints), key, attemptOf(call, opened.attempts), sent), body.stream === true)
+  return try Effect.onExit(answering, (exit) => effect {
+    if (Exit.isFailure(exit)) try settle(proxied, endingOf(exit, tallyStart), tallyStart)
+  })
+}
+
+effect function forwarded(proxied: Proxied, asked: HttpClientRequest.HttpClientRequest, streamed: boolean) {
+  const headers = { "x-slop-call": proxied.call, "x-slop-trace": proxied.trace }
+  const upstream = try fetched(asked)
   if (upstream === undefined) {
     try settle(proxied, "Failed", tallyStart)
     return gatewayError(502, "gateway_unreachable", "The gateway could not be reached.")
@@ -119,7 +127,7 @@ export effect function proxyCompletion(request: Request) {
     try settle(proxied, "Failed", tallyEnd(tallyFeed(tallyStart, text)))
     return HttpServerResponse.text(text, { status: upstream.status, contentType: upstream.headers["content-type"] ?? "application/json", headers })
   }
-  if (body.stream !== true) {
+  if (!streamed) {
     const text = upstream.text catch () => undefined
     const whole = tallyEnd(tallyFeed(tallyStart, text ?? ""))
     try settle(proxied, text === undefined || whole.failed ? "Failed" : "Answered", whole)
@@ -166,6 +174,7 @@ export effect function readCall(request: Request, raw: string) {
   const who = try Effect.option(acting(evidence, cell, "read", "models", false, reason))
   if (Option.isNone(who)) return json({ error: "only staff read a call's record" }, 403)
   const frame = try (try Cells).read(cell, "models", (call as string) as InstanceKey, who.value)
-  const stored = try storedCall(inputs.value.secrets, inputs.value.endpoints, { org, project, call })
+  const state = modelsMachine.decodeState(frame?.state) catch () => modelsMachine.initial
+  const stored = try storedCall(inputs.value.secrets, inputs.value.endpoints, { org, project, call, attempt: state.attempts })
   return json({ call, org, project, state: frame?.state, record: stored.record, whole: stored.whole })
 }

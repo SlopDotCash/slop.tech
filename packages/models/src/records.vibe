@@ -33,15 +33,19 @@ export interface CallPlace {
   readonly call: string
 }
 
+export interface AttemptPlace extends CallPlace {
+  readonly attempt: number
+}
+
 export type Part = "request" | "response"
 
 export const parts: ReadonlyArray<Part> = ["request", "response"]
 
 export service CallRecords {
   put(stored: StoredCall): void!Failure
-  get(place: CallPlace): (StoredCall | undefined)!Failure
-  putWhole(place: CallPlace, part: Part, text: string): void!Failure
-  getWhole(place: CallPlace, part: Part): (string | undefined)!Failure
+  get(place: AttemptPlace): (StoredCall | undefined)!Failure
+  putWhole(place: AttemptPlace, part: Part, text: string): void!Failure
+  getWhole(place: AttemptPlace, part: Part): (string | undefined)!Failure
   remove(place: CallPlace): void!Failure
 }
 
@@ -68,12 +72,22 @@ export function storedOf(place: CallPlace, state: Call): StoredCall {
   }
 }
 
+interface Listing {
+  readonly keys: ReadonlyArray<string>
+  readonly more: boolean
+}
+
+function listingOf(xml: string): Listing {
+  const keys = Array.from(xml.matchAll(/<Key>([^<]*)<\/Key>/g), (found) => found[1] ?? "")
+  return { keys, more: /<IsTruncated>true<\/IsTruncated>/.test(xml) }
+}
+
 function failed(status: number): Failure {
   return { retryable: status === 429 || status >= 500 }
 }
 
 export function makeCallRecords(secrets: Readonly<Record<string, string>>, endpoints: Endpoints) {
-  const base = `${endpoints.r2.replace(/\/+$/, "")}/${secrets.CALLS_BUCKET ?? callsBucket}/calls`
+  const bucket = `${endpoints.r2.replace(/\/+$/, "")}/${secrets.CALLS_BUCKET ?? callsBucket}`
   const token = secrets.R2_API_TOKEN ?? ""
   const signed = (request: HttpClientRequest.HttpClientRequest) =>
     token === "" ? request : HttpClientRequest.setHeader(request, "authorization", `Bearer ${token}`)
@@ -84,16 +98,24 @@ export function makeCallRecords(secrets: Readonly<Record<string, string>>, endpo
       return answered.value
     }
   }
-  const folder = (place: CallPlace) => `${base}/${[place.org, place.project, place.call].map(encodeURIComponent).join("/")}`
-  const at = (place: CallPlace) => `${folder(place)}.json`
-  const wholeAt = (place: CallPlace, part: Part) => `${folder(place)}/${part}.json`
-  effect function erased(url: string) {
-    const response = try sent(HttpClientRequest.delete(url))
+  const folder = (place: CallPlace) => `calls/${[place.org, place.project, place.call].map(encodeURIComponent).join("/")}/`
+  const objectAt = (key: string) => `${bucket}/${key}`
+  const at = (place: AttemptPlace) => objectAt(`${folder(place)}${place.attempt}/record.json`)
+  const wholeAt = (place: AttemptPlace, part: Part) => objectAt(`${folder(place)}${place.attempt}/${part}.json`)
+  effect function erased(key: string) {
+    const response = try sent(HttpClientRequest.delete(objectAt(key)))
     if (response.status >= 300 && response.status !== 404) throw failed(response.status)
+  }
+  effect function listed(prefix: string): Listing!Failure {
+    const response = try sent(HttpClientRequest.get(`${bucket}?${new URLSearchParams({ prefix })}`))
+    if (response.status === 404) return { keys: [], more: false }
+    if (response.status >= 300) throw failed(response.status)
+    const xml = response.text catch effect () => { throw { retryable: true } }
+    return listingOf(xml)
   }
   return Layer.succeed(CallRecords, {
     put: (stored) => effect {
-      const response = try sent(HttpClientRequest.put(at(stored)) |> HttpClientRequest.bodyText(%, JSON.stringify(stored), "application/json"))
+      const response = try sent(HttpClientRequest.put(at({ ...stored, attempt: stored.attempts })) |> HttpClientRequest.bodyText(%, JSON.stringify(stored), "application/json"))
       if (response.status >= 300) throw failed(response.status)
     },
     get: (place) => effect {
@@ -114,8 +136,12 @@ export function makeCallRecords(secrets: Readonly<Record<string, string>>, endpo
       return response.text catch effect () => { throw { retryable: true } }
     },
     remove: (place) => effect {
-      try erased(at(place))
-      for (const part of parts) try erased(wholeAt(place, part))
+      let listing = try listed(folder(place))
+      while (listing.keys.length > 0) {
+        for concurrent (const key of listing.keys) try erased(key)
+        if (!listing.more) return
+        listing = try listed(folder(place))
+      }
     },
   })
 }

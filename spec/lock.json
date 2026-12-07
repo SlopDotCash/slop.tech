@@ -1955,99 +1955,99 @@
         "8919807ebabf"
       ],
       "Story: Record every model call / A call is one record on its project, opened by the part that makes it": [
-        "0fd971f2a891",
-        "8b681da5b5f8",
+        "49c702f8f0c4",
+        "213f2eb1778d",
         "c3e11f8f1215"
       ],
       "Story: Record every model call / Only what masking leaves alone is kept": [
         "7e71e2a0bc67",
         "94938e092835",
-        "5d83d1937427"
+        "94d7aa518433"
       ],
       "Story: Record every model call / Each origin's calls are opened by the part that makes them": [
         "caef12082bbf",
         "d0bf733c442a",
-        "5d83d1937427"
+        "94d7aa518433"
       ],
       "Story: Record every model call / Opening a call starts its record, and opening it again is a retry of the same record": [
         "3234cd165b62",
         "ecae0579d80b",
-        "01ac3f0becc6"
+        "cd23f745ac3a"
       ],
       "Story: Record every model call / A call is settled answered, failed or stopped, with the usage the gateway reported": [
         "8a7b35f5a0da",
-        "e2d613428c06",
-        "01ac3f0becc6"
+        "a91c6f1be45a",
+        "4e18f6366d12"
       ],
       "Story: Record every model call / A call nobody settles in ten minutes is lost": [
         "e3b0c44298fc",
-        "7eba052f39cc",
-        "5d83d1937427"
+        "f5c560c33d44",
+        "beb921ba8f6a"
       ],
       "Story: Record every model call / Every opened call ends answered, failed, stopped or lost": [
         "e3b0c44298fc",
         "4d99cfde2fed",
-        "5d83d1937427"
+        "94d7aa518433"
       ],
       "Story: Record every model call / A record is stored after its call ended, so the reply never waits for it": [
         "c1ee8dcf7dc7",
         "49d51ed3212f",
-        "5d83d1937427"
+        "94d7aa518433"
       ],
       "Story: Record every model call / A record that could not be stored is tried again until it is": [
-        "16d24bf2ac85",
-        "550e1ae59ca0",
-        "5d83d1937427"
+        "92c2d7e7d1d5",
+        "713695d7f060",
+        "94d7aa518433"
       ],
       "Story: Record every model call / A deleted project's calls are forgotten": [
         "9afb8d3e7e6c",
         "fd357edbe699",
-        "5d83d1937427"
+        "94d7aa518433"
       ],
       "Story: Record every model call / One record per call: what a call is never changes once it is opened": [
         "0cd790fd1362",
         "7830e82f54d5",
-        "5d83d1937427"
+        "94d7aa518433"
       ],
       "Story: Record every model call / A failed, stopped or lost call keeps its record until it is retried or forgotten": [
         "62f1239678b7",
         "afa566948931",
-        "5d83d1937427"
+        "94d7aa518433"
       ],
       "Story: Record every model call / Usage is never negative and times run forward": [
         "bf41a5003cfc",
         "73b3c6ba07cf",
-        "5d83d1937427"
+        "94d7aa518433"
       ],
       "Story: Record every model call / Sometimes a retried call is answered and stored as one record": [
         "e3b0c44298fc",
         "50d9f5b6f773",
-        "5d83d1937427"
+        "94d7aa518433"
       ],
       "Story: Record every model call / Sometimes a failed call is stored": [
         "e3b0c44298fc",
         "c012311abd8c",
-        "5d83d1937427"
+        "94d7aa518433"
       ],
       "Story: Record every model call / Sometimes a stopped call is stored": [
         "e3b0c44298fc",
         "ecaf74abc3a2",
-        "5d83d1937427"
+        "94d7aa518433"
       ],
       "Story: Record every model call / Sometimes a call is lost": [
         "e3b0c44298fc",
         "508269e42b45",
-        "5d83d1937427"
+        "94d7aa518433"
       ],
       "Story: Record every model call / Sometimes a record is stored only on a later try": [
         "e3b0c44298fc",
         "99458735472d",
-        "5d83d1937427"
+        "94d7aa518433"
       ],
       "Story: Record every model call / Sometimes a project's calls are forgotten": [
         "e3b0c44298fc",
         "4cd66cf917e8",
-        "5d83d1937427"
+        "94d7aa518433"
       ],
       "## Story: Read a call's record": [
         "9af469fbb3a4"

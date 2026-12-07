@@ -26,7 +26,8 @@ call it was, the trace id that follows the send or the build it belongs to,
 and the size asked for. It holds the input, the output, the usage the gateway
 reported (tokens in, out, and in of them read from its cache), when the call
 was first opened, when its latest attempt began and when it ended, how many
-attempts it took, and whether the stored copy is written. Five parties reach
+attempts it took, whether the stored copy is written, when storing it was
+last tried and how long it waits before the next try. Five parties reach
 it: `Chat` and `Builds` open and settle their own calls, `Box` is a build
 helper's call through the proxy, which opens and settles it, `Gateway` is
 the models area itself, which stores the record and loses a call nobody
@@ -41,13 +42,13 @@ type Phase = Unopened | Open | Answered | Failed | Stopped | Lost | Forgotten
 type Call = {
   phase: Phase, origin: Origin, size: Size, whose: str, trace: str,
   request: str, response: str, input: int, output: int, cached: int,
-  opened: int, began: int, ended: int, attempts: int, kept: bool, triedAt: int
+  opened: int, began: int, ended: int, attempts: int, kept: bool, triedAt: int, retryIn: int
 }
 
 pure val initial: Call = {
   phase: Unopened, origin: Turn, size: Small, whose: "", trace: "",
   request: "", response: "", input: 0, output: 0, cached: 0,
-  opened: 0, began: 0, ended: 0, attempts: 0, kept: false, triedAt: 0
+  opened: 0, began: 0, ended: 0, attempts: 0, kept: false, triedAt: 0, retryIn: 0
 }
 
 pure def isEnded(p: Phase): bool = p == Answered or p == Failed or p == Stopped or p == Lost
@@ -150,7 +151,7 @@ pure def settles(c: Call, ending: Phase, response: str, input: int, output: int,
   input >= 0, output >= 0, cached >= 0, cached <= input, at >= c.began,
 }
 pure def closedWith(ending: Phase, response: str, input: int, output: int, cached: int, at: int, c: Call): Call =
-  { ...c, phase: ending, response: response, input: input, output: output, cached: cached, ended: at, triedAt: at }
+  { ...c, phase: ending, response: response, input: input, output: output, cached: cached, ended: at, triedAt: at, retryIn: retryAfter }
 pure def canFinish(c: Call, ending: Phase, response: str, input: int, output: int, cached: int, at: int, by: Party): bool =
   by == Box and c.origin == Run and settles(c, ending, response, input, output, cached, at)
 pure def finish(c: Call, ending: Phase, response: str, input: int, output: int, cached: int, at: int, by: Party): Call =
@@ -170,7 +171,7 @@ pure def finishAsked(c: Call, ending: Phase, response: str, input: int, output: 
 pure val lostAfter = 600000
 pure def canLose(c: Call, now: int, by: Party): bool =
   by == Gateway and c.phase == Open and now >= c.began + lostAfter
-pure def lose(c: Call, now: int, by: Party): Call = { ...c, phase: Lost, ended: now, triedAt: now }
+pure def lose(c: Call, now: int, by: Party): Call = { ...c, phase: Lost, ended: now, triedAt: now, retryIn: retryAfter }
 ```
 
 ### Every opened call ends answered, failed, stopped or lost
@@ -201,13 +202,19 @@ pure def alwaysKeptOnlyOnceEnded(c: Call): bool = c.kept implies isEnded(c.phase
 
 ### A record that could not be stored is tried again until it is
 
-The models area tries again a minute after its last try.
+The models area tries again a minute after the call ended, and after each
+try waits twice as long as before, an hour at most, so a store that stays
+down is not asked without end.
 
 ```quint
 pure val retryAfter = 60000
+pure val retryAtMost = 3600000
 pure def canRemind(c: Call, now: int, by: Party): bool =
-  by == Gateway and isEnded(c.phase) and not(c.kept) and now >= c.triedAt + retryAfter
-pure def remind(c: Call, now: int, by: Party): Call = { ...c, triedAt: now }
+  by == Gateway and isEnded(c.phase) and not(c.kept) and now >= c.triedAt + c.retryIn
+pure def remind(c: Call, now: int, by: Party): Call =
+  { ...c, triedAt: now, retryIn: if (c.retryIn * 2 > retryAtMost) retryAtMost else c.retryIn * 2 }
+pure def alwaysAnEndedCallWaitsBeforeItsNextTry(c: Call): bool =
+  isEnded(c.phase) implies (c.retryIn >= retryAfter and c.retryIn <= retryAtMost)
 pure def leadsToStored(c: Call, later: Call): bool =
   (isEnded(c.phase) and not(c.kept)) implies
     (later.kept or later.phase == Forgotten or later.attempts > c.attempts)

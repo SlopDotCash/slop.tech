@@ -185,6 +185,11 @@ export function permits(who: Acting, needs: string, mode: AccessMode = "write"):
   return isPermission(needs) && who.role !== undefined && may(who.role, needs)
 }
 
+export function readByReasonOnly(evidence: Evidence, reads: (viewer: Acting) => string): boolean {
+  const needs = reads({ principal: verifiedFrom(evidence) })
+  return needs !== needsNothing && !isPermission(needs)
+}
+
 export function misnamedNeeds(tools: ReadonlyArray<BoundTool>): ReadonlyArray<string> {
   return tools.filter((tool) => tool.instance.needs !== needsNothing && !isPermission(tool.instance.needs))
     .map((tool) => `${tool.instance.fullName} needs ${JSON.stringify(tool.instance.needs)}`)

@@ -81,7 +81,8 @@ function maskedRun(run: string): string {
 }
 
 export function mask(text: string): string {
-  return text.replace(keyPattern, "[secret]").replace(digitRun, maskedRun)
+  const once = text.replace(keyPattern, "[secret]").replace(digitRun, maskedRun)
+  return once === text ? text : mask(once)
 }
 
 function maskedLeaves(value: unknown): unknown {

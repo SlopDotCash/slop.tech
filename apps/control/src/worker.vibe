@@ -3,7 +3,7 @@ import type { AreaModule, BoundTool, CellRef, Clock, Evidence, IdemKey, Instance
 import { cellName, ids, parseCellName } from "@vc/kit"
 import { makeWebRequest } from "./auth.platform.ts"
 import { Cells, sure } from "./cells.vibe"
-import { Credentials, MisnamedNeeds, acting, misnamedNeeds, needsNothing, offers, permits } from "./edge.auth.vibe"
+import { Credentials, MisnamedNeeds, acting, misnamedNeeds, needsNothing, offers, permits, readByReasonOnly } from "./edge.auth.vibe"
 import { absoluteUrl, digest, webHeaders } from "./edge.web.ts"
 import { proxyCompletion, readCall } from "./gateway.vibe"
 import { handleGitDirectPushed, handleGitRepoToken, handleGitSmartHttp } from "./git.vibe"
@@ -165,9 +165,10 @@ const sse = (event: string, data: unknown) => sure(() => `event: ${event}\ndata:
 const refusedWatch = (sub: string) => Stream.fromEffect(sse("forbidden", { sub }))
 
 effect function watcher(edge: Edge, evidence: Evidence, { cell, area, key }: CellSubscription) {
+  const host = edge.hosts.find((h) => h.cell === cell.kind && h.module === area)
+  if (host !== undefined && readByReasonOnly(evidence, (viewer) => host.reads(key, viewer))) return undefined
   const who = try Effect.option(acting(evidence, cell, "read", area))
   if (Option.isNone(who)) return undefined
-  const host = edge.hosts.find((h) => h.cell === cell.kind && h.module === area)
   if (host !== undefined && !permits(who.value, host.reads(key, who.value), "read")) return undefined
   return who.value
 }
