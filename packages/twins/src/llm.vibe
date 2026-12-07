@@ -48,7 +48,7 @@ module node {
     return rawFormatCannedSseStream(chunks, options)
   }
 
-  export type LlmVendor = "anthropic" | "openai" | "xai" | "meta" | "gemini"
+  export type LlmVendor = "anthropic" | "openai" | "xai" | "meta" | "gemini" | "gateway"
 
   export interface LlmModelInfo {
     readonly id: string
@@ -72,7 +72,7 @@ module node {
     | { readonly kind: "text"; readonly text: string; readonly stopReason?: "end_turn" | "max_tokens"; readonly usage?: LlmUsageOverride }
     | { readonly kind: "tool_use"; readonly id?: string; readonly name: string; readonly input: Readonly<Record<string, unknown>>; readonly text?: string; readonly usage?: LlmUsageOverride }
     | { readonly kind: "blocks"; readonly content: ReadonlyArray<LlmContentBlock>; readonly stopReason?: "end_turn" | "tool_use" | "max_tokens"; readonly usage?: LlmUsageOverride }
-    | { readonly kind: "error"; readonly status: number; readonly errorType?: string; readonly code?: string; readonly message: string; readonly retryAfter?: number }
+    | { readonly kind: "error"; readonly status: number; readonly errorType?: string; readonly code?: string; readonly message: string; readonly retryAfter?: number; readonly inBody?: boolean }
 
   export interface MatchInput {
     readonly vendor: LlmVendor
@@ -191,10 +191,12 @@ module node {
       const errorType = asString(rec.errorType ?? rec.error_type)
       const code = asString(rec.code)
       const retryAfter = asNumber(rec.retryAfter ?? rec.retry_after)
+      const inBody = asBoolean(rec.inBody)
       return {
         kind: "error",
         status,
         message,
+        ...(inBody === true ? { inBody } : {}),
         ...(errorType !== undefined ? { errorType } : {}),
         ...(code !== undefined ? { code } : {}),
         ...(retryAfter !== undefined ? { retryAfter } : {}),
@@ -386,6 +388,10 @@ const seededModels: ReadonlyArray<LlmModelInfo> = [
   { id: "gemini-4-hydrogen", vendor: "gemini", displayName: "Gemini 4 Hydrogen", createdAt: "2026-08-01T00:00:00Z", createdUnix: 1785542400 },
   { id: "gemini-4-neon", vendor: "gemini", displayName: "Gemini 4 Neon", createdAt: "2026-08-01T00:00:00Z", createdUnix: 1785542400 },
   { id: "gemini-4-carbon", vendor: "gemini", displayName: "Gemini 4 Carbon", createdAt: "2026-08-01T00:00:00Z", createdUnix: 1785542400 },
+  { id: "deepseek-v4.1-flash", vendor: "gateway", displayName: "DeepSeek V4.1 Flash", createdAt: "2026-10-01T00:00:00Z", createdUnix: 1790812800 },
+  { id: "claude-haiku-5.5", vendor: "gateway", displayName: "Claude Haiku 5.5", createdAt: "2026-10-01T00:00:00Z", createdUnix: 1790812800 },
+  { id: "claude-sonnet-5.5", vendor: "gateway", displayName: "Claude Sonnet 5.5", createdAt: "2026-10-01T00:00:00Z", createdUnix: 1790812800 },
+  { id: "claude-opus-5.5", vendor: "gateway", displayName: "Claude Opus 5.5", createdAt: "2026-10-01T00:00:00Z", createdUnix: 1790812800 },
 ]
 
 interface TokenMeter {
@@ -871,7 +877,7 @@ effect function handleOpenAiResponses(world: LlmWorld, request: HttpServerReques
   return try reply(responseObj)
 }
 
-effect function handleOpenAiChat(world: LlmWorld, vendor: "openai" | "xai" | "meta", request: HttpServerRequest.HttpServerRequest, fullPath: string) {
+effect function handleOpenAiChat(world: LlmWorld, vendor: "openai" | "xai" | "meta" | "gateway", request: HttpServerRequest.HttpServerRequest, fullPath: string, catalog?: ReadonlyArray<string>) {
   const overloaded = takeOverload(world, vendor)
   if (overloaded !== undefined) {
     return try openaiError(overloaded.status, "rate_limit_error", overloaded.status === 429 ? "rate_limit_exceeded" : "server_error", `${vendor} API temporarily overloaded.`, overloaded.retryAfter)
@@ -882,6 +888,7 @@ effect function handleOpenAiChat(world: LlmWorld, vendor: "openai" | "xai" | "me
   if (model === undefined || messages === undefined || messages.length === 0) {
     return try openaiError(400, "invalid_request_error", "invalid_request", "model and non-empty messages are required.")
   }
+  if (catalog !== undefined && !catalog.includes(model)) return try openaiError(404, "invalid_request_error", "no_sellers_for_model", `No trusted seller serves '${model}'.`)
   const stream = asBoolean(body.stream) === true
   const tools = extractToolNames(body.tools)
   let lastUserText = ""
@@ -896,6 +903,9 @@ effect function handleOpenAiChat(world: LlmWorld, vendor: "openai" | "xai" | "me
   if (resolved.kind === "unmatched") return try unmatchedResponse(resolved.message, resolved.requestSummary, resolved.availableRules)
   if (resolved.scripted?.kind === "error") {
     const code = resolved.scripted.code ?? (resolved.scripted.status === 429 ? "rate_limit_exceeded" : "server_error")
+    if (resolved.scripted.inBody === true) {
+      return sseResponse(formatCannedSseStream([{ data: { error: { message: resolved.scripted.message, type: resolved.scripted.errorType ?? "api_error", code } } }]))
+    }
     return try openaiError(resolved.scripted.status, resolved.scripted.errorType ?? "api_error", code, resolved.scripted.message, resolved.scripted.retryAfter)
   }
   const { blocks, stopReason } = blocksFromReply(resolved.scripted, lastUserText)
@@ -947,6 +957,23 @@ effect function handleOpenAiLike(world: LlmWorld, vendor: "openai" | "xai" | "me
     return try handleOpenAiChat(world, vendor, request, fullPath)
   }
   return try openaiError(404, "invalid_request_error", "not_found", `Unknown ${vendor} route: ${request.method} ${fullPath}`)
+}
+
+function gatewayAuthOk(world: LlmWorld, request: HttpServerRequest.HttpServerRequest): boolean {
+  const token = (bearer(request) ?? "").trim()
+  return token !== "" && (world.allowedKeys.has(token) || token.startsWith("inf_"))
+}
+
+effect function handleGateway(world: LlmWorld, request: HttpServerRequest.HttpServerRequest, rest: ReadonlyArray<string>, fullPath: string) {
+  if (!gatewayAuthOk(world, request)) return try openaiError(401, "authentication_error", "invalid_api_key", "Invalid API key.")
+  const models = seededModels.filter((m) => m.vendor === "gateway")
+  if (rest[0] === "models" && rest.length === 1 && request.method === "GET") {
+    return try reply({ object: "list", data: models.map((m) => ({ id: m.id, object: "model", created: m.createdUnix, owned_by: "surplus" })) })
+  }
+  if (rest[0] === "chat" && rest[1] === "completions" && rest.length === 2 && request.method === "POST") {
+    return try handleOpenAiChat(world, "gateway", request, fullPath, models.map((m) => m.id))
+  }
+  return try openaiError(404, "invalid_request_error", "not_found", `Unknown gateway route: ${request.method} ${fullPath}`)
 }
 
 effect function handleGemini(world: LlmWorld, request: HttpServerRequest.HttpServerRequest, rest: ReadonlyArray<string>, fullPath: string) {
@@ -1078,6 +1105,7 @@ export const llm: Twin = {
         if (vendor === "anthropic") return try handleAnthropic(world, request, rest, path)
         if (vendor === "openai" || vendor === "xai" || vendor === "meta") return try handleOpenAiLike(world, vendor, request, rest, path)
         if (vendor === "gemini") return try handleGemini(world, request, rest, path)
+        if (vendor === "v1") return try handleGateway(world, request, rest, path)
         return try reply({ error: `Unknown LLM vendor route ${request.method} ${path}` }, 404)
       },
       control: (request, action) => handleLlmControl(world, request, action),

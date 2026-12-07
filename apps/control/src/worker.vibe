@@ -5,6 +5,7 @@ import { makeWebRequest } from "./auth.platform.ts"
 import { Cells, sure } from "./cells.vibe"
 import { Credentials, MisnamedNeeds, acting, mayStepUp, misnamedNeeds, needsNothing, offers, permits, scoped } from "./edge.auth.vibe"
 import { absoluteUrl, digest, sessionTag, webHeaders } from "./edge.web.ts"
+import { proxyCompletion, readCall } from "./gateway.vibe"
 import { handleGitDirectPushed, handleGitRepoToken, handleGitSmartHttp } from "./git.vibe"
 import { ListsService, authorizeListRead, handleGetList, parseListSubscription, type ListSubscription } from "./lists.vibe"
 
@@ -383,6 +384,8 @@ export const routes: ReadonlyArray<Route> = [
   { method: "GET", under: "api", path: /^\/v1\/tools$/, answer: (edge) => listTools(edge) },
   { method: "POST", under: "api", path: /^\/v1\/tools\/([^/]+)$/, answer: (edge, matched) => runTool(edge, matched) },
   { method: "GET", under: "api", path: /^\/v1\/lists\/([^/]+)$/, answer: (edge, matched) => listReadModel(edge, matched) },
+  { method: "POST", under: "api", path: /^\/v1\/gateway\/chat\/completions$/, answer: (edge) => proxyCompletion(edge.request) },
+  { method: "GET", under: "api", path: /^\/v1\/calls\/([^/]+)$/, answer: (edge, matched) => readCall(edge.request, matched[1] ?? "") },
   { method: "POST", under: "api", path: /^\/v1\/git\/repo-token$/, answer: (edge) => gitRepoTokenRoute(edge) },
   { method: "POST", under: "api", path: /^\/v1\/git\/pushed$/, answer: (edge) => gitDirectPushedRoute(edge) },
   { method: "POST", under: "mcp", path: /^$/, answer: (edge) => mcp(edge) },

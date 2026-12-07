@@ -1,0 +1,131 @@
+// spec/models/index.md, "A record is stored after its call ended, so the reply never waits for it"; spec/models/index.md, "A deleted project's calls are forgotten"; spec/models/index.md, "Only staff read a record, and each reading is recorded"; spec/models/index.md, "Only what masking leaves alone is kept"
+import type { Endpoints } from "@vc/kit"
+import type { Call } from "../gen/models.effect.vibe"
+import { Schemas } from "../gen/models.effect.vibe"
+import { Schemas as SizeSchemas, modelOf } from "../gen/models__sizes.effect.vibe"
+import { whole } from "./gateway.vibe"
+
+const storedCall = Schema.Struct({
+  org: Schema.String,
+  project: Schema.String,
+  call: Schema.String,
+  origin: Schemas.Origin,
+  size: SizeSchemas.Size,
+  model: Schema.String,
+  whose: Schema.String,
+  trace: Schema.String,
+  phase: Schemas.Phase,
+  request: Schema.String,
+  response: Schema.String,
+  usage: Schema.Struct({ input: Schema.Number, output: Schema.Number, cached: Schema.Number }),
+  opened: Schema.Number,
+  began: Schema.Number,
+  ended: Schema.Number,
+  attempts: Schema.Number,
+})
+
+export type StoredCall = typeof storedCall.Type
+
+export type Failure = { readonly retryable: boolean }
+
+export interface CallPlace {
+  readonly org: string
+  readonly project: string
+  readonly call: string
+}
+
+export type Part = "request" | "response"
+
+export const parts: ReadonlyArray<Part> = ["request", "response"]
+
+export service CallRecords {
+  put(stored: StoredCall): void!Failure
+  get(place: CallPlace): (StoredCall | undefined)!Failure
+  putWhole(place: CallPlace, part: Part, text: string): void!Failure
+  getWhole(place: CallPlace, part: Part): (string | undefined)!Failure
+  remove(place: CallPlace): void!Failure
+}
+
+const wholeTries = { times: 4, schedule: Schedule.exponential("200 millis"), while: (failure: Failure) => failure.retryable }
+
+export effect function keepWhole(place: CallPlace, request: unknown, response: unknown): void!never!CallRecords {
+  const records = try CallRecords
+  const bodies = { request: whole(request), response: whole(response) }
+  for concurrent (const part of parts) {
+    const stored = Effect.retry(records.putWhole(place, part, bodies[part]), wholeTries)
+    stored catch effect () => {
+      try Effect.logWarning("a call's whole body could not be stored", { ...place, part })
+    }
+  }
+}
+
+export const callsBucket = "vc-calls"
+
+export function storedOf(place: CallPlace, state: Call): StoredCall {
+  return {
+    ...place,
+    origin: state.origin,
+    size: state.size,
+    model: modelOf(state.size),
+    whose: state.whose,
+    trace: state.trace,
+    phase: state.phase,
+    request: state.request,
+    response: state.response,
+    usage: { input: state.input, output: state.output, cached: state.cached },
+    opened: state.opened,
+    began: state.began,
+    ended: state.ended,
+    attempts: state.attempts,
+  }
+}
+
+function failed(status: number): Failure {
+  return { retryable: status === 429 || status >= 500 }
+}
+
+export function makeCallRecords(secrets: Readonly<Record<string, string>>, endpoints: Endpoints) {
+  const base = `${endpoints.r2.replace(/\/+$/, "")}/${secrets.CALLS_BUCKET ?? callsBucket}/calls`
+  const token = secrets.R2_API_TOKEN ?? ""
+  const signed = (request: HttpClientRequest.HttpClientRequest) =>
+    token === "" ? request : HttpClientRequest.setHeader(request, "authorization", `Bearer ${token}`)
+  effect function sent(request: HttpClientRequest.HttpClientRequest): HttpClientResponse.HttpClientResponse!Failure {
+    provide FetchHttpClient.layer {
+      return HttpClient.execute(signed(request)) catch effect () => { throw { retryable: true } }
+    }
+  }
+  const folder = (place: CallPlace) => `${base}/${[place.org, place.project, place.call].map(encodeURIComponent).join("/")}`
+  const at = (place: CallPlace) => `${folder(place)}.json`
+  const wholeAt = (place: CallPlace, part: Part) => `${folder(place)}/${part}.json`
+  effect function erased(url: string) {
+    const response = try sent(HttpClientRequest.delete(url))
+    if (response.status >= 300 && response.status !== 404) throw failed(response.status)
+  }
+  return Layer.succeed(CallRecords, {
+    put: (stored) => effect {
+      const response = try sent(HttpClientRequest.put(at(stored)) |> HttpClientRequest.bodyText(%, JSON.stringify(stored), "application/json"))
+      if (response.status >= 300) throw failed(response.status)
+    },
+    get: (place) => effect {
+      const response = try sent(HttpClientRequest.get(at(place)))
+      if (response.status === 404) return undefined
+      if (response.status >= 300) throw failed(response.status)
+      const body = response.json catch effect () => { throw { retryable: false } }
+      return Schema.decodeUnknownEffect(storedCall)(body) catch effect () => { throw { retryable: false } }
+    },
+    putWhole: (place, part, text) => effect {
+      const response = try sent(HttpClientRequest.put(wholeAt(place, part)) |> HttpClientRequest.bodyText(%, text, "application/json"))
+      if (response.status >= 300) throw failed(response.status)
+    },
+    getWhole: (place, part) => effect {
+      const response = try sent(HttpClientRequest.get(wholeAt(place, part)))
+      if (response.status === 404) return undefined
+      if (response.status >= 300) throw failed(response.status)
+      return response.text catch effect () => { throw { retryable: true } }
+    },
+    remove: (place) => effect {
+      try erased(at(place))
+      for (const part of parts) try erased(wholeAt(place, part))
+    },
+  })
+}

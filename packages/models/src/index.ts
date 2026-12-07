@@ -1,14 +1,8 @@
-import { defineArea } from "@vc/kit";
-import { Layer } from "effect";
-
-export const models = defineArea({
-  name: "models",
-  hosts: [],
-  tools: [],
-  emits: [],
-  accepts: [],
-  listens: [],
-  webhooks: [],
-  secrets: [],
-  providers: () => Layer.empty,
-});
+export { CallIndexRow, indexRow, models, modelsMachine, staffOnly } from "./models.vibe";
+export { attemptOf, gatewayBase, gatewayBody, gatewayRequest, kept, keptLimit, listed, missingModels, probe, replyOf, sizeNamed, tallyEnd, tallyFeed, tallyStart } from "./gateway.vibe";
+export type { Asked, Choice, Probe, Tally, ToolCall, Usage } from "./gateway.vibe";
+export { CallRecords, callsBucket, keepWhole, makeCallRecords, parts } from "./records.vibe";
+export type { CallPlace, Failure, Part, StoredCall } from "./records.vibe";
+export { mayReadRecord } from "../gen/models.ts";
+export type { Call, Event, Origin, Party, Phase } from "../gen/models.ts";
+export type { Size } from "../gen/models__sizes.ts";

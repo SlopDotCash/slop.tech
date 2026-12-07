@@ -1,6 +1,6 @@
 // spec/delivery/index.md, "Story: A message between cells is applied once"
-import { CellStore, Clock, Courier, ProviderInputs, cellName, cellsOf, serveCell } from "@vc/kit"
-import type { Acting, AreaModule, BoundTool, CellRef, CellRuntime, ClockShape, IdemKey, Instant, Policies, ProviderInputsShape, Reply, Signal, ToolError, TransportShape } from "@vc/kit"
+import { CellStore, Clock, Courier, Projector, ProviderInputs, cellName, cellsOf, serveCell } from "@vc/kit"
+import type { Acting, AreaModule, BoundTool, CellRef, CellRuntime, ClockShape, IdemKey, Instant, Policies, ProjectorShape, ProviderInputsShape, Reply, Signal, ToolError, TransportShape } from "@vc/kit"
 import { DEFAULT_NAMESPACE, NAMESPACE_HEADER, Twins } from "@vc/twins"
 import { openDatabase, scratchDir } from "./sqlite.ts"
 import type { Database } from "./sqlite.ts"
@@ -47,6 +47,7 @@ export interface CellsOptions {
   readonly webhooks?: boolean
   readonly maxSettleRounds?: number
   readonly around?: (ref: CellRef, runtime: CellRuntime, clock: ClockShape) => CellRuntime
+  readonly projector?: ProjectorShape
 }
 
 const minute = 60_000
@@ -164,7 +165,7 @@ export effect function inCells(areas: ReadonlyArray<AreaModule<string>>, options
       |> Effect.provideService(%, Courier, courier)
       |> Effect.provideService(%, Clock, clock)
       |> Effect.provideService(%, ProviderInputs, { secrets, endpoints })
-    const served = try serving
+    const served = try (options.projector === undefined ? serving : Effect.provideService(serving, Projector, options.projector))
     const runtime = options.around?.(ref, served, clock) ?? served
     const opened: Live = { ref, db, runtime, pumps: new Set() }
     live.set(cellName(ref), opened)

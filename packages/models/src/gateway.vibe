@@ -1,0 +1,326 @@
+// spec/models/index.md, "Story: Record every model call"; spec/models/index.md, "Only what masking leaves alone is kept"; spec/models/sizes.md, "Story: Ask for a size, not a model"
+import type { Endpoints } from "@vc/kit"
+import type { Size } from "../gen/models__sizes.effect.vibe"
+import { Schemas as SizeSchemas, modelOf, sizes } from "../gen/models__sizes.effect.vibe"
+
+export interface Usage {
+  readonly input: number
+  readonly output: number
+  readonly cached: number
+}
+
+export interface ToolCall {
+  readonly id: string
+  readonly name: string
+  readonly arguments: string
+}
+
+export interface Choice {
+  readonly content: string
+  readonly tools: ReadonlyArray<ToolCall>
+  readonly finish: string | null
+}
+
+export interface Tally {
+  readonly pending: string
+  readonly text: string
+  readonly id: string
+  readonly model: string
+  readonly choices: ReadonlyArray<Choice>
+  readonly usage: Usage
+  readonly error: unknown
+  readonly failed: boolean
+  readonly streamed: boolean
+}
+
+export interface Asked {
+  readonly status: number
+  readonly tally: Tally
+}
+
+const digitRun = /\d(?:[ -]?\d)*/g
+const keyPattern = /\b(?:sk|pk|rk)[-_][A-Za-z0-9_-]{8,}|\b(?:inf|whsec|ghp|gho|github_pat|xoxb|xoxp|vc_run|AIza)_?[A-Za-z0-9_-]{16,}|\bAKIA[0-9A-Z]{16}\b/g
+const cardFirstDigits = "23456"
+const cardShortest = 13
+const cardLongest = 19
+const noUsage: Usage = { input: 0, output: 0, cached: 0 }
+
+function luhn(digits: string): boolean {
+  let sum = 0
+  for (let index = 0; index < digits.length; index++) {
+    const digit = Number(digits[digits.length - 1 - index])
+    const doubled = index % 2 === 1 ? digit * 2 : digit
+    sum += doubled > 9 ? doubled - 9 : doubled
+  }
+  return sum % 10 === 0
+}
+
+function cardDigits(digits: string): ReadonlyArray<boolean> {
+  const hidden = Array.from(digits, () => false)
+  for (let start = 0; start + cardShortest <= digits.length; start++) {
+    if (cardFirstDigits.includes(digits[start] ?? "")) {
+      for (let length = cardShortest; length <= cardLongest && start + length <= digits.length; length++) {
+        if (luhn(digits.slice(start, start + length))) hidden.fill(true, start, start + length)
+      }
+    }
+  }
+  return hidden
+}
+
+function maskedRun(run: string): string {
+  const places = Array.from(run.matchAll(/\d/g), (found) => found.index ?? 0)
+  const hidden = cardDigits(places.map((place) => run[place]).join(""))
+  const spans: Array<{ start: number; end: number }> = []
+  hidden.forEach((covered, index) => {
+    const place = places[index] ?? 0
+    const last = spans[spans.length - 1]
+    if (covered && last !== undefined && hidden[index - 1] === true) last.end = place + 1
+    else if (covered) spans.push({ start: place, end: place + 1 })
+  })
+  return spans.reduceRight((text, span) => `${text.slice(0, span.start)}[card]${text.slice(span.end)}`, run)
+}
+
+export function mask(text: string): string {
+  return text.replace(keyPattern, "[secret]").replace(digitRun, maskedRun)
+}
+
+function maskedLeaves(value: unknown): unknown {
+  if (typeof value === "string") return mask(value)
+  if (typeof value === "number") {
+    const digits = String(value)
+    const hidden = mask(digits)
+    return hidden === digits ? value : hidden
+  }
+  if (Array.isArray(value)) return value.map(maskedLeaves)
+  if (typeof value === "object" && value !== null) return Object.fromEntries(Object.entries(value).map(([key, inner]) => [mask(key), maskedLeaves(inner)]))
+  return value
+}
+
+const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
+
+export function masked(text: string): boolean {
+  const value = decodeJson(text)
+  if (Option.isNone(value)) return mask(text) === text
+  return JSON.stringify(maskedLeaves(value.value)) === JSON.stringify(value.value)
+}
+
+export const keptLimit = 262144
+
+const encoder = new TextEncoder()
+
+function sizeOf(text: string): number {
+  return encoder.encode(text).length
+}
+
+function cutLeaves(value: unknown, longest: number): unknown {
+  if (typeof value === "string") return value.length <= longest ? value : `${value.slice(0, longest)} [${value.length - longest} characters cut]`
+  if (Array.isArray(value)) return value.map((inner) => cutLeaves(inner, longest))
+  if (typeof value === "object" && value !== null) return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, cutLeaves(inner, longest)]))
+  return value
+}
+
+export function whole(value: unknown): string {
+  return JSON.stringify(maskedLeaves(value)) ?? "null"
+}
+
+export function kept(value: unknown): string {
+  const hidden = maskedLeaves(value)
+  const text = JSON.stringify(hidden) ?? "null"
+  if (sizeOf(text) <= keptLimit) return text
+  let low = 0
+  let high = keptLimit
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2)
+    if (sizeOf(JSON.stringify(cutLeaves(hidden, middle))) <= keptLimit) low = middle
+    else high = middle - 1
+  }
+  const cut = JSON.stringify(cutLeaves(hidden, low))
+  return sizeOf(cut) <= keptLimit ? cut : JSON.stringify({ cut: sizeOf(text) })
+}
+
+export function sizeNamed(name: unknown): Size | undefined {
+  return Schema.is(SizeSchemas.Size)(name) ? name : undefined
+}
+
+export function gatewayBase(endpoints: Endpoints): string {
+  return endpoints.llm.replace(/\/+$/, "")
+}
+
+function record(value: unknown): Readonly<Record<string, unknown>> {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Readonly<Record<string, unknown>> : {}
+}
+
+function count(value: unknown): number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : 0
+}
+
+export function gatewayBody(size: Size, body: Readonly<Record<string, unknown>>): Record<string, unknown> {
+  const { allow_untrusted: _untrusted, stream_options: options, ...rest } = body
+  return { ...rest, model: modelOf(size), stream: true, stream_options: { ...record(options), include_usage: true } }
+}
+
+export function gatewayRequest(base: string, key: string, attempt: string, body: Readonly<Record<string, unknown>>) {
+  return HttpClientRequest.post(`${base}/v1/chat/completions`)
+    |> HttpClientRequest.bodyText(%, JSON.stringify(body), "application/json")
+    |> HttpClientRequest.setHeader(%, "authorization", `Bearer ${key}`)
+    |> HttpClientRequest.setHeader(%, "idempotency-key", attempt)
+    |> HttpClientRequest.setHeader(%, "x-si-support-hint", "off")
+    |> HttpClientRequest.setHeader(%, "accept", "text/event-stream")
+}
+
+export function attemptOf(call: string, attempts: number): string {
+  return `${call}:${attempts}`
+}
+
+export const tallyStart: Tally = { pending: "", text: "", id: "", model: "", choices: [], usage: noUsage, error: undefined, failed: false, streamed: false }
+
+const noChoice: Choice = { content: "", tools: [], finish: null }
+
+function usageOf(raw: unknown): Usage | undefined {
+  const usage = record(raw)
+  if (Object.keys(usage).length === 0) return undefined
+  const input = count(usage.prompt_tokens)
+  return { input, output: count(usage.completion_tokens), cached: Math.min(input, count(record(usage.prompt_tokens_details).cached_tokens)) }
+}
+
+function parsed(line: string): Readonly<Record<string, unknown>> {
+  return record(Option.getOrUndefined(decodeJson(line)))
+}
+
+function text(value: unknown): string {
+  return typeof value === "string" ? value : ""
+}
+
+function at<T>(items: ReadonlyArray<T>, index: number, empty: T, change: (item: T) => T): ReadonlyArray<T> {
+  const grown = items.length > index ? [...items] : [...items, ...Array.from({ length: index + 1 - items.length }, () => empty)]
+  grown[index] = change(grown[index] ?? empty)
+  return grown
+}
+
+function withTool(tools: ReadonlyArray<ToolCall>, raw: unknown): ReadonlyArray<ToolCall> {
+  const piece = record(raw)
+  const fn = record(piece.function)
+  return at(tools, count(piece.index), { id: "", name: "", arguments: "" }, (tool) => ({
+    id: text(piece.id) === "" ? tool.id : text(piece.id),
+    name: text(fn.name) === "" ? tool.name : text(fn.name),
+    arguments: tool.arguments + text(fn.arguments),
+  }))
+}
+
+function withChoice(choices: ReadonlyArray<Choice>, raw: unknown): ReadonlyArray<Choice> {
+  const choice = record(raw)
+  const part = record(choice.delta ?? choice.message)
+  const calls = Array.isArray(part.tool_calls) ? part.tool_calls : []
+  return at(choices, count(choice.index), noChoice, (seen) => ({
+    content: seen.content + text(part.content),
+    tools: calls.reduce<ReadonlyArray<ToolCall>>(withTool, seen.tools),
+    finish: typeof choice.finish_reason === "string" ? choice.finish_reason : seen.finish,
+  }))
+}
+
+function absorbed(tally: Tally, event: Readonly<Record<string, unknown>>): Tally {
+  const choices = Array.isArray(event.choices) ? event.choices : []
+  return {
+    ...tally,
+    id: tally.id === "" ? text(event.id) : tally.id,
+    model: tally.model === "" ? text(event.model) : tally.model,
+    choices: choices.reduce<ReadonlyArray<Choice>>(withChoice, tally.choices),
+    usage: usageOf(event.usage) ?? tally.usage,
+    error: event.error ?? tally.error,
+    failed: tally.failed || event.error !== undefined,
+  }
+}
+
+function seen(tally: Tally, data: string): Tally {
+  if (data === "[DONE]") return tally
+  return { ...absorbed(tally, parsed(data)), streamed: true, text: "" }
+}
+
+export function tallyFeed(tally: Tally, chunk: string): Tally {
+  const lines = (tally.pending + chunk).split("\n")
+  const pending = lines.pop() ?? ""
+  let next: Tally = { ...tally, pending, text: tally.streamed ? "" : tally.text + chunk }
+  for (const line of lines) {
+    const trimmed = line.trim()
+    if (trimmed.startsWith("data:")) next = seen(next, trimmed.slice(5).trim())
+  }
+  return next
+}
+
+export function tallyEnd(tally: Tally): Tally {
+  const ended = { ...tallyFeed(tally, "\n"), text: tally.text }
+  if (ended.streamed) return ended
+  const whole = parsed(tally.text.trim())
+  if (Object.keys(whole).length > 0) return absorbed(ended, whole)
+  return tally.text.trim() === "" ? ended : { ...ended, error: tally.text.trim(), failed: true }
+}
+
+export function replyOf(tally: Tally): Readonly<Record<string, unknown>> {
+  return {
+    id: tally.id,
+    object: "chat.completion",
+    model: tally.model,
+    choices: tally.choices.map((choice, index) => ({
+      index,
+      message: {
+        role: "assistant",
+        content: choice.content,
+        ...(choice.tools.length === 0 ? {} : { tool_calls: choice.tools.map((tool) => ({ id: tool.id, type: "function", function: { name: tool.name, arguments: tool.arguments } })) }),
+      },
+      finish_reason: choice.finish,
+    })),
+    usage: { prompt_tokens: tally.usage.input, completion_tokens: tally.usage.output, prompt_tokens_details: { cached_tokens: tally.usage.cached } },
+    ...(tally.error === undefined ? {} : { error: tally.error }),
+  }
+}
+
+export function usedTools(tally: Tally): boolean {
+  return tally.choices.some((choice) => choice.tools.length > 0)
+}
+
+export effect function ask(base: string, key: string, attempt: string, size: Size, body: Readonly<Record<string, unknown>>): Asked!{ readonly retryable: boolean } {
+  provide FetchHttpClient.layer {
+    const response = HttpClient.execute(gatewayRequest(base, key, attempt, gatewayBody(size, body))) catch effect () => { throw { retryable: true } }
+    const text = response.text catch effect () => { throw { retryable: true } }
+    if (response.status === 429 || response.status >= 500) throw { retryable: true }
+    return { status: response.status, tally: tallyEnd(tallyFeed(tallyStart, text)) }
+  }
+}
+
+export effect function listed(base: string, key: string): ReadonlyArray<string>!{ readonly retryable: boolean } {
+  provide FetchHttpClient.layer {
+    const request = HttpClientRequest.get(`${base}/v1/models`) |> HttpClientRequest.setHeader(%, "authorization", `Bearer ${key}`)
+    const response = HttpClient.execute(request) catch effect () => { throw { retryable: true } }
+    const body = response.json catch effect () => { throw { retryable: true } }
+    const data = record(body).data
+    return Array.isArray(data) ? data.flatMap((entry) => typeof record(entry).id === "string" ? [String(record(entry).id)] : []) : []
+  }
+}
+
+export function missingModels(offered: ReadonlyArray<string>): ReadonlyArray<string> {
+  return sizes.map(modelOf).filter((model) => !offered.includes(model))
+}
+
+export interface Probe {
+  readonly base: string
+  readonly missing: ReadonlyArray<string>
+  readonly streamed: boolean
+  readonly toolUse: boolean
+  readonly usage: Usage
+  readonly ok: boolean
+}
+
+const probeBody = {
+  messages: [{ role: "user", content: "Call the ping tool once." }],
+  tools: [{ type: "function", function: { name: "ping", description: "Answers pong.", parameters: { type: "object", properties: {} } } }],
+  tool_choice: "required",
+  max_tokens: 64,
+}
+
+export effect function probe(base: string, key: string): Probe!{ readonly retryable: boolean } {
+  const missing = missingModels(try listed(base, key))
+  const asked = try ask(base, key, `probe_${try Clock.currentTimeMillis}`, "Tiny", probeBody)
+  const streamed = asked.status < 300 && asked.tally.streamed && !asked.tally.failed
+  const toolUse = usedTools(asked.tally)
+  return { base, missing, streamed, toolUse, usage: asked.tally.usage, ok: missing.length === 0 && streamed && toolUse }
+}

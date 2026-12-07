@@ -3,8 +3,8 @@ import * as Cloudflare from "@alchemy.run/cloudflare"
 import type { RawWebSocket } from "@alchemy.run/cloudflare"
 import type { FunctionContext } from "alchemy/Runtime/Function"
 import { RuntimeContext } from "alchemy/RuntimeContext"
-import type { AreaModule, CellDef, CellKind, CellRef, CellRuntime, ClockShape, Command, CourierShape, Endpoints, Frame, InstanceKey, Acting, Policies, ProviderInputsShape, Reply, Signal, SqlDriver } from "@vc/kit"
-import { CellStore, Clock, Courier, ProviderInputs, cellName, cellsOf, parseCellName, serveCell, unwiredEndpoints } from "@vc/kit"
+import type { AreaModule, CellDef, CellKind, CellRef, CellRuntime, ClockShape, Command, CourierShape, Endpoints, Frame, InstanceKey, Acting, Policies, ProjectorShape, ProviderInputsShape, Reply, Signal, SqlDriver } from "@vc/kit"
+import { CellStore, Clock, Courier, Projector, ProviderInputs, cellName, cellsOf, parseCellName, serveCell, unwiredEndpoints } from "@vc/kit"
 import { Cells, firstFrame, sure } from "./cells.vibe"
 import { followed, systemClock, twinClock, twinPollMs } from "./clock.vibe"
 import { d1FromBridge, isD1Like, type D1DatabaseLike, type SqlOp } from "./db.vibe"
@@ -14,7 +14,7 @@ import { Credentials, ReviewLinks, StaffAudit, viewerFromJson, viewerJson } from
 import { GitEdge, d1PermitStore, defaultPushBodyLimit, type GitEdgeConfig } from "./git.vibe"
 import { ListsService, d1ListsStore, listingMine, type ListsStore } from "./lists.vibe"
 import { boatPlans, policiesFor } from "./policies.vibe"
-import { dispatchQueue, dispatchScheduled, type QueueMessageLike } from "./scheduled.vibe"
+import { dispatchQueue, dispatchScheduled, isQueueBinding, projectedNow, queued, type QueueMessageLike } from "./scheduled.vibe"
 import { AuthService, edge } from "./worker.vibe"
 
 export interface CellShape {
@@ -152,9 +152,20 @@ effect function readWatch(header: string | undefined) {
   return { area: raw.area, key: raw.key, viewer: viewerFromJson(raw.viewer) } satisfies Watching
 }
 
+function cellProjector(env: Record<string, unknown> | undefined, reach: Reach): ProjectorShape {
+  if (isQueueBinding(env?.CONTROL_QUEUE)) return queued(env.CONTROL_QUEUE)
+  if (isD1Like(env?.DB)) return projectedNow(d1ListsStore(env.DB))
+  return {
+    project: (row) => reach.namespaces === undefined
+      ? Effect.fail({ retryable: true })
+      : projectedNow(d1ListsStore(platformSqlDatabase(reach.namespaces))).project(row),
+  }
+}
+
 export function lower(def: CellDef<CellKind>, wired: Wiring, reach: Reach) {
   return effect {
     const state = try Cloudflare.DurableObjectState
+    const env = Option.getOrUndefined(try Effect.serviceOption(Cloudflare.Workers.WorkerEnvironment)) as Record<string, unknown> | undefined
     return effect {
       const time = followed(wired.clock, wired.pollMs)
       const store = sqlDriver(state.raw, time.wall)
@@ -170,7 +181,7 @@ export function lower(def: CellDef<CellKind>, wired: Wiring, reach: Reach) {
         return ref
       }
       effect function served(ref: CellRef, over: SqlDriver) {
-        provide CellStore = over, Courier = courier, Clock = time.clock, ProviderInputs = wired.inputs {
+        provide CellStore = over, Courier = courier, Clock = time.clock, ProviderInputs = wired.inputs, Projector = cellProjector(env, reach) {
           return try serveCell(def, ref as never, wired.policy)
         }
       }

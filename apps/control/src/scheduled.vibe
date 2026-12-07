@@ -1,8 +1,9 @@
 // spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/hosting/index.md, "Story: Preview every change"; spec/billing/index.md, "Story: Know what everything costs"; spec/identity/index.md, "Story: Close the organization"
-import type { CellRef, OrgId, ProjectId } from "@vc/kit"
+import type { CellRef, OrgId, ProjectId, ProjectorShape } from "@vc/kit"
+import { CallIndexRow } from "@vc/models"
 import { cellName } from "@vc/kit"
 import { Cells } from "./cells.vibe"
-import { ListsService, type ListProjectionUpdate } from "./lists.vibe"
+import { ListsService, type ListProjectionUpdate, type ListsStore } from "./lists.vibe"
 
 export type SweepKind =
   | "daily_orphan_sweep"
@@ -105,6 +106,33 @@ export type ControlQueuePayload =
   | { readonly kind: "cron"; readonly sweep: SweepKind; readonly now: number; readonly targets?: ScheduledTargets }
   | { readonly kind: "list_projection"; readonly update: ListProjectionUpdate }
   | { readonly kind: "cell_event"; readonly cell: CellRef; readonly type: string; readonly body: unknown; readonly id: string }
+
+export interface QueueBinding {
+  readonly send: (body: unknown) => Promise<void>
+}
+
+export function isQueueBinding(value: unknown): value is QueueBinding {
+  return typeof value === "object" && value !== null && "send" in value && typeof value.send === "function"
+}
+
+const ProjectedRow = Schema.Union([CallIndexRow])
+
+function projectorOver(send: (update: ListProjectionUpdate) => Promise<void>): ProjectorShape {
+  return {
+    project: (row) => effect {
+      const update = Schema.decodeUnknownEffect(ProjectedRow)(row) catch effect () => { throw { retryable: false } }
+      try Effect.tryPromise({ try: () => send(update), catch: () => ({ retryable: true }) })
+    },
+  }
+}
+
+export function queued(binding: QueueBinding): ProjectorShape {
+  return projectorOver((update) => binding.send({ kind: "list_projection", update } satisfies ControlQueuePayload))
+}
+
+export function projectedNow(store: ListsStore): ProjectorShape {
+  return projectorOver((update) => store.project(update))
+}
 
 export interface QueueMessageLike<Body = unknown> {
   readonly id: string

@@ -1,0 +1,194 @@
+// spec/models/index.md, "Story: Record every model call"; spec/models/index.md, "Story: Tools for models"
+import { Projector, bindTools, defineArea, host } from "@vc/kit"
+import type { CellRef, GenMachine, InstanceKey, Instant, Job, OrgId, ProjectId, ToolError } from "@vc/kit"
+import type { Sender } from "../gen/_machine.ts"
+import type { Call, Event, Party } from "../gen/models.effect.vibe"
+import { apply, decodeEvent, decodeState, initial, lostAfter, opaque, retryAfter, toolOpenModels, toolSettleModels } from "../gen/models.effect.vibe"
+import { Schemas as SizeSchemas } from "../gen/models__sizes.effect.vibe"
+import { masked } from "./gateway.vibe"
+import { CallRecords, makeCallRecords, storedOf, type CallPlace } from "./records.vibe"
+import { asBox, asGateway, isProxy } from "./sender.auth.vibe"
+
+opaque.clean = masked
+
+export const staffOnly = "StaffOnly"
+
+export const modelsMachine: GenMachine<Call, Event, Sender<Party>, Call> = {
+  module: "models",
+  initial,
+  apply: (current, event, by) =>
+    Effect.mapError(apply(current, event as never, by as never) as Call!unknown, () => ({ kind: "Rejected" as const })),
+  decodeEvent,
+  decodeState,
+}
+
+const OpenInput = Schema.Struct({
+  org: Schema.String,
+  project: Schema.String,
+  call: Schema.String,
+  size: SizeSchemas.Size,
+  whose: Schema.String,
+  trace: Schema.String,
+  request: Schema.String,
+  at: Schema.Int,
+})
+
+schema SettleInput {
+  org: string
+  project: string
+  call: string
+  ending: "Answered" | "Failed" | "Stopped"
+  response: string
+  input: number
+  output: number
+  cached: number
+  at: number
+}
+
+const proxyOnly: ToolError = { kind: "NotPermitted", needs: "Nothing" }
+
+const onProject = (input: { readonly org: string; readonly project: string; readonly call: string }) => ({
+  cell: { kind: "project" as const, org: input.org as OrgId, project: input.project as ProjectId },
+  key: input.call as InstanceKey,
+})
+
+const modelsTools = bindTools(
+  { open: toolOpenModels.instance, settle: toolSettleModels.instance },
+  { open: OpenInput, settle: SettleInput },
+  {
+    open: {
+      at: onProject,
+      run: (acting, input, send) => effect {
+        if (!isProxy(acting)) throw proxyOnly
+        const event: Event = { type: "open", asked: input.size, whose: input.whose, trace: input.trace, request: input.request, at: input.at }
+        const stepped = try send(input.call as InstanceKey, event, asBox())
+        return stepped.after
+      },
+    },
+    settle: {
+      at: onProject,
+      run: (acting, input, send) => effect {
+        if (!isProxy(acting)) throw proxyOnly
+        const event: Event = { type: "finish", ending: input.ending, response: input.response, input: input.input, output: input.output, cached: input.cached, at: input.at }
+        const stepped = try send(input.call as InstanceKey, event, asBox())
+        return stepped.after
+      },
+    },
+  },
+)
+
+export schema CallIndexRow {
+  readonly kind: "calls"
+  readonly op: "upsert" | "forget"
+  readonly orgId: string
+  readonly projectId: string
+  readonly callId: string
+  readonly trace: string
+  readonly phase: string
+  readonly size: string
+  readonly whose: string
+  readonly origin: string
+  readonly attempts: number
+  readonly input: number
+  readonly output: number
+  readonly cached: number
+  readonly openedAt: number
+  readonly ended: number
+  readonly kept: boolean
+  readonly seq: number
+}
+
+const ended = (event: Event) => event.type === "finish" || event.type === "finishAsked" || event.type === "lose" || event.type === "remind"
+
+const notOnAProject = { retryable: false }
+
+effect function placeOf(cell: CellRef, call: InstanceKey): CallPlace!{ readonly retryable: boolean } {
+  if (cell.kind !== "project") throw notOnAProject
+  return { org: cell.org, project: cell.project, call }
+}
+
+function phaseRank(state: Call): number {
+  if (state.phase === "Open") return 1
+  return state.kept ? 3 : 2
+}
+
+export function indexRow(place: CallPlace, state: Call): CallIndexRow {
+  const forgotten = state.phase === "Forgotten"
+  return {
+    kind: "calls",
+    op: forgotten ? "forget" : "upsert",
+    orgId: place.org,
+    projectId: place.project,
+    callId: place.call,
+    trace: forgotten ? "" : state.trace,
+    phase: state.phase,
+    size: forgotten ? "" : state.size,
+    whose: forgotten ? "" : state.whose,
+    origin: state.origin,
+    attempts: state.attempts,
+    input: state.input,
+    output: state.output,
+    cached: state.cached,
+    openedAt: state.opened,
+    ended: state.ended,
+    kept: state.kept,
+    seq: forgotten ? Number.MAX_SAFE_INTEGER : state.attempts * 4 + phaseRank(state),
+  }
+}
+
+const modelsJobs: ReadonlyArray<Job<Event, Call, CallRecords | Projector>> = [
+  {
+    name: "record",
+    when: (accepted, event) => ended(event) && !accepted.kept,
+    perform: (key, accepted, _idem, cell) => effect {
+      try (try CallRecords).put(storedOf(try placeOf(cell, key), accepted))
+      return [{ type: "keep" } satisfies Event]
+    },
+  },
+  {
+    name: "index",
+    when: (_accepted, event) => event.type !== "remind",
+    perform: (key, accepted, _idem, cell) => effect {
+      try (try Projector).project(indexRow(try placeOf(cell, key), accepted))
+      return []
+    },
+  },
+  {
+    name: "erase",
+    when: (accepted, event) => event.type === "forget" || (event.type === "keep" && accepted.phase === "Forgotten"),
+    perform: (key, _accepted, _idem, cell) => effect {
+      try (try CallRecords).remove(try placeOf(cell, key))
+      return []
+    },
+  },
+]
+
+function modelsClock(state: Call, _last: Instant, now: Instant): { readonly events: ReadonlyArray<Event>; readonly next?: Instant } {
+  if (state.phase === "Open") {
+    const due = state.began + lostAfter
+    return now >= due ? { events: [{ type: "lose", now }] } : { events: [], next: due as Instant }
+  }
+  if (state.phase === "Unopened" || state.phase === "Forgotten" || state.kept) return { events: [] }
+  const due = state.triedAt + retryAfter
+  return now >= due ? { events: [{ type: "remind", now }], next: (now + retryAfter) as Instant } : { events: [], next: due as Instant }
+}
+
+export const models = defineArea({
+  name: "models",
+  hosts: [
+    host(modelsMachine, {
+      cell: "project",
+      self: succeed(asGateway()),
+      reads: () => staffOnly,
+      clock: modelsClock,
+      jobs: modelsJobs,
+    }),
+  ],
+  tools: modelsTools,
+  emits: [],
+  accepts: [],
+  listens: [],
+  webhooks: [],
+  secrets: ["GATEWAY_CHAT_KEY", "GATEWAY_BUILD_KEY", "R2_API_TOKEN", "CALLS_BUCKET"],
+  providers: (secrets, endpoints) => makeCallRecords(secrets, endpoints),
+})

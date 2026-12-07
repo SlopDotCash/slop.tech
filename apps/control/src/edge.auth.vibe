@@ -146,7 +146,7 @@ effect function reviewerActing(principal: Verified, cell: CellRef, link: string)
   return { principal, org: cell.org, role: "Reviewer" }
 }
 
-export effect function recordStaffSupportAccess(person: PersonId, org: OrgId, cell: string, area?: string): void!! {
+export effect function recordStaffSupportAccess(person: PersonId, org: OrgId, cell: string, area?: string, why?: string): void!! {
   const audit = try Effect.serviceOption(StaffAudit)
   if (Option.isNone(audit)) return
   const at = try nowMs()
@@ -157,19 +157,19 @@ export effect function recordStaffSupportAccess(person: PersonId, org: OrgId, ce
     ...(area !== undefined ? { area } : {}),
     mode: "read",
     at,
-    summary: `slop.tech support opened ${org}`,
+    summary: why === undefined ? `slop.tech support opened ${org}` : `slop.tech support read ${area ?? cell} in ${org}: ${why}`,
   })
 }
 
-effect function staffActing(principal: Verified, cell: CellRef, person: PersonId, mode: AccessMode, area?: string, staffAction = false): Acting!OutsideTenant {
+effect function staffActing(principal: Verified, cell: CellRef, person: PersonId, mode: AccessMode, area?: string, staffAction = false, why?: string): Acting!OutsideTenant {
   if (cell.kind === "platform") return { principal, role: "Staff" }
   const org = orgOf(cell)
   if ((!staffAction && mode !== "read") || org === undefined) throw new OutsideTenant({ cell: cellName(cell) })
-  try recordStaffSupportAccess(person, org, cellName(cell), area)
+  try recordStaffSupportAccess(person, org, cellName(cell), area, why)
   return { principal, org, role: "Staff" }
 }
 
-export effect function acting(evidence: Evidence, cell: CellRef, mode: AccessMode = "write", area?: string, staffAction = false): Acting!OutsideTenant!Cells {
+export effect function acting(evidence: Evidence, cell: CellRef, mode: AccessMode = "write", area?: string, staffAction = false, why?: string): Acting!OutsideTenant!Cells {
   const principal = verifiedFrom(evidence)
   const outside = fail(new OutsideTenant({ cell: cellName(cell) }))
   return try match (principal) {
@@ -177,8 +177,15 @@ export effect function acting(evidence: Evidence, cell: CellRef, mode: AccessMod
     when { kind: "agent", let person }: member(principal, cell, person);
     when { kind: "run" }: runReaches(principal, cell) ? succeed({ principal, org: principal.org } satisfies Acting) : outside;
     when { kind: "reviewer", let link }: reviewerActing(principal, cell, link);
-    when { kind: "staff", let person }: staffActing(principal, cell, person, mode, area, staffAction);
+    when { kind: "staff", let person }: staffActing(principal, cell, person, mode, area, staffAction, why);
     when { kind: "service" }: outside;
+  }
+}
+
+export function platformActing(cell: CellRef, area: string, key: InstanceKey, org?: OrgId): Acting {
+  return {
+    principal: verifiedFrom({ kind: "delivered", service: "platform", cause: { cell, area, key, seq: 0 } }),
+    ...(org === undefined ? {} : { org }),
   }
 }
 

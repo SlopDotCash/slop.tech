@@ -1,0 +1,183 @@
+// spec/models/index.md, "Story: Record every model call"; spec/models/index.md, "Story: Read a call's record"; spec/identity/index.md, "Story: Answer a support question"
+import type { Acting, CellRef, Endpoints, Evidence, IdemKey, InstanceKey, OrgId, ProjectId } from "@vc/kit"
+import { Clock, ProviderInputs, ids } from "@vc/kit"
+import type { Call, CallPlace, Size, Tally } from "@vc/models"
+import { CallRecords, attemptOf, gatewayBase, gatewayBody, gatewayRequest, keepWhole, kept, makeCallRecords, mayReadRecord, modelsMachine, parts, replyOf, sizeNamed, tallyEnd, tallyFeed, tallyStart } from "@vc/models"
+import { Cells } from "./cells.vibe"
+import { Credentials, acting, platformActing } from "./edge.auth.vibe"
+import { ListsService } from "./lists.vibe"
+
+type Request = HttpServerRequest.HttpServerRequest
+type RunEvidence = Extract<Evidence, { readonly kind: "runToken" }>
+type Ending = "Answered" | "Failed" | "Stopped"
+
+interface Proxied {
+  readonly evidence: RunEvidence
+  readonly cell: CellRef
+  readonly proxy: Acting
+  readonly call: string
+  readonly trace: string
+  readonly whose: string
+  readonly place: CallPlace
+  readonly records: ReturnType<typeof makeCallRecords>
+}
+
+const json = (body: unknown, status = 200, headers: Record<string, string> = {}) => HttpServerResponse.jsonUnsafe(body, { status, headers })
+
+const gatewayError = (status: number, code: string, message: string) =>
+  json({ error: { message, type: "invalid_request_error", code } }, status)
+
+const tracePattern = /^[A-Za-z0-9_.:-]{1,128}$/
+
+function bodyOf(raw: unknown): Readonly<Record<string, unknown>> | undefined {
+  return typeof raw === "object" && raw !== null && !Array.isArray(raw) ? raw as Readonly<Record<string, unknown>> : undefined
+}
+
+function proxiedFor(evidence: RunEvidence, call: string, trace: string, records: ReturnType<typeof makeCallRecords>): Proxied {
+  const cell: CellRef = { kind: "project", org: evidence.org, project: evidence.project }
+  return {
+    evidence,
+    cell,
+    call,
+    trace,
+    records,
+    place: { org: evidence.org, project: evidence.project, call },
+    whose: `run:${evidence.org}/${evidence.project}/${evidence.container}`,
+    proxy: platformActing(cell, "models", call as InstanceKey, evidence.org),
+  }
+}
+
+effect function command(proxied: Proxied, tool: string, input: Record<string, unknown>, at: number) {
+  const idem = `gateway/${proxied.call}/${tool}/${at}/${ids.make("IdemKey")}` as IdemKey
+  const reply = try (try Cells).command(proxied.cell, { kind: "tool", tool, acting: proxied.proxy, input: { org: proxied.evidence.org, project: proxied.evidence.project, call: proxied.call, ...input, at }, idem })
+  return reply.kind === "done" ? reply.value as Call : undefined
+}
+
+effect function settle(proxied: Proxied, sent: Readonly<Record<string, unknown>>, ending: Ending, tally: Tally) {
+  const at = try (try Clock).now
+  const reply = replyOf(tally)
+  provide proxied.records {
+    try keepWhole(proxied.place, sent, reply)
+    const settled = try command(proxied, "models_settle", { ending, response: kept(reply), ...tally.usage }, at)
+    if (settled !== undefined || (try current(proxied)).phase !== "Forgotten") return
+    (try CallRecords).remove(proxied.place) catch () => undefined
+  }
+}
+
+effect function current(proxied: Proxied) {
+  const frame = try (try Cells).read(proxied.cell, "models", proxied.call as InstanceKey, proxied.proxy)
+  return modelsMachine.decodeState(frame?.state) catch () => modelsMachine.initial
+}
+
+effect function refusal(proxied: Proxied, size: Size) {
+  const call = try current(proxied)
+  if (call.phase === "Open") return gatewayError(409, "call_in_progress", `The call ${proxied.call} is still being answered.`)
+  if (call.phase === "Answered") return gatewayError(409, "call_answered", `The call ${proxied.call} was already answered.`)
+  if (call.phase === "Forgotten") return gatewayError(410, "call_forgotten", `The call ${proxied.call} belonged to a deleted project.`)
+  if (call.phase !== "Unopened" && (call.size !== size || call.whose !== proxied.whose || call.trace !== proxied.trace)) {
+    return gatewayError(409, "call_mismatch", `The call ${proxied.call} was opened with another size, box or trace.`)
+  }
+  return gatewayError(503, "record_unavailable", `The call ${proxied.call} could not be recorded; try it again.`)
+}
+
+effect function fetched(asked: HttpClientRequest.HttpClientRequest) {
+  provide FetchHttpClient.layer {
+    return HttpClient.execute(asked) catch () => undefined
+  }
+}
+
+effect function storedCall(secrets: Readonly<Record<string, string>>, endpoints: Endpoints, place: CallPlace) {
+  provide makeCallRecords(secrets, endpoints) {
+    const records = try CallRecords
+    const record = records.get(place) catch () => undefined
+    const [request, response] = try Effect.forEach(parts, (part) => effect { return records.getWhole(place, part) catch () => undefined }, { concurrency: 2 })
+    return { record, whole: { request, response } }
+  }
+}
+
+function endingOf(exit: Exit.Exit<unknown, unknown>, tally: Tally): Ending {
+  if (Exit.isSuccess(exit)) return tally.failed ? "Failed" : "Answered"
+  return Cause.hasInterruptsOnly(exit.cause) ? "Stopped" : "Failed"
+}
+
+export effect function proxyCompletion(request: Request) {
+  const evidence = try (try Credentials).evidence(request)
+  if (evidence === undefined || evidence.kind !== "runToken") return gatewayError(401, "run_token_required", "Only a build helper's run token reaches the gateway.")
+  const body = bodyOf(request.json catch () => undefined)
+  if (body === undefined) return gatewayError(400, "invalid_request", "The body is a chat completion request.")
+  const size = sizeNamed(body.model)
+  if (size === undefined) return gatewayError(400, "size_required", "Name a size as the model: Tiny, Small, Medium or Large.")
+  const asked = request.headers["x-slop-call"]
+  const named = request.headers["x-slop-trace"]
+  if (asked !== undefined && named === undefined) return gatewayError(400, "trace_required", "A request that names its x-slop-call names its x-slop-trace too.")
+  const call = asked === undefined ? ids.make("Call") : ids.parse("Call", asked)
+  const trace = named === undefined ? ids.make("Trace") : tracePattern.test(named) ? named : undefined
+  if (call === undefined || trace === undefined) return gatewayError(400, "invalid_request", "x-slop-call is a call id and x-slop-trace a trace id.")
+  const inputs = try Effect.serviceOption(ProviderInputs)
+  const key = Option.isNone(inputs) ? "" : inputs.value.secrets.GATEWAY_BUILD_KEY ?? ""
+  if (Option.isNone(inputs) || key === "") return gatewayError(503, "gateway_unconfigured", "The gateway is not configured.")
+  const proxied = proxiedFor(evidence, call, trace, makeCallRecords(inputs.value.secrets, inputs.value.endpoints))
+  const sent = gatewayBody(size, body)
+  const opened = try command(proxied, "models_open", { size, whose: proxied.whose, trace, request: kept(sent) }, try (try Clock).now)
+  if (opened === undefined) return try refusal(proxied, size)
+  const headers = { "x-slop-call": call, "x-slop-trace": trace }
+  const upstream = try fetched(gatewayRequest(gatewayBase(inputs.value.endpoints), key, attemptOf(call, opened.attempts), sent))
+  if (upstream === undefined) {
+    try settle(proxied, sent, "Failed", tallyStart)
+    return gatewayError(502, "gateway_unreachable", "The gateway could not be reached.")
+  }
+  if (upstream.status >= 300) {
+    const text = upstream.text catch () => ""
+    try settle(proxied, sent, "Failed", tallyEnd(tallyFeed(tallyStart, text)))
+    return HttpServerResponse.text(text, { status: upstream.status, contentType: upstream.headers["content-type"] ?? "application/json", headers })
+  }
+  if (body.stream !== true) {
+    const text = upstream.text catch () => undefined
+    const whole = tallyEnd(tallyFeed(tallyStart, text ?? ""))
+    try settle(proxied, sent, text === undefined || whole.failed ? "Failed" : "Answered", whole)
+    if (text === undefined) return gatewayError(502, "gateway_unreachable", "The gateway stopped answering.")
+    return whole.failed ? json({ error: whole.error }, 502, headers) : json(replyOf(whole), 200, headers)
+  }
+  const tally = try Ref.make(tallyStart)
+  const decoder = new TextDecoder()
+  const context = try Effect.context<Cells | Clock>()
+  const stream = upstream.stream.pipe(
+    Stream.tap((bytes) => Ref.update(tally, (seen) => tallyFeed(seen, decoder.decode(bytes, { stream: true })))),
+    Stream.onExit((exit) => effect {
+      const ended = tallyEnd(try Ref.get(tally))
+      try Effect.provideContext(settle(proxied, sent, endingOf(exit, ended), ended), context)
+    }),
+  )
+  return HttpServerResponse.stream(stream, { contentType: "text/event-stream", headers: { ...headers, "cache-control": "no-cache" } })
+}
+
+export effect function readCall(request: Request, raw: string) {
+  const evidence = try (try Credentials).evidence(request)
+  if (evidence === undefined || evidence.kind !== "access") return json({ error: "only staff read a call's record" }, 403)
+  const call = ids.parse("Call", raw)
+  if (call === undefined) return json({ error: "not a call id" }, 400)
+  const url = new URL(request.url, "http://control")
+  const reason = (url.searchParams.get("reason") ?? "").trim()
+  if (!mayReadRecord("Staff", reason) || reason.length > 500) return json({ error: "name the reason for reading this record (reason, up to 500 characters)" }, 400)
+  const lists = try Effect.serviceOption(ListsService)
+  const inputs = try Effect.serviceOption(ProviderInputs)
+  if (Option.isNone(lists) || Option.isNone(inputs)) return json({ error: "records are not configured" }, 503)
+  const rows = try promise(() => lists.value.store.query({
+    kind: "calls",
+    call,
+    orgId: ids.parse("OrgId", url.searchParams.get("org") ?? ""),
+    projectId: ids.parse("ProjectId", url.searchParams.get("project") ?? ""),
+    limit: 2,
+    offset: 0,
+  }))
+  if (rows.length > 1) return json({ error: `the call id ${call} is in more than one project; name its org and project`, places: rows.map((row) => ({ org: row.org_id, project: row.project_id })) }, 409)
+  const org = ids.parse("OrgId", rows[0]?.org_id)
+  const project = ids.parse("ProjectId", rows[0]?.project_id)
+  if (org === undefined || project === undefined) return json({ error: `no call ${call}` }, 404)
+  const cell: CellRef = { kind: "project", org: org as OrgId, project: project as ProjectId }
+  const who = try Effect.option(acting(evidence, cell, "read", "models", false, reason))
+  if (Option.isNone(who)) return json({ error: "only staff read a call's record" }, 403)
+  const frame = try (try Cells).read(cell, "models", (call as string) as InstanceKey, who.value)
+  const stored = try storedCall(inputs.value.secrets, inputs.value.endpoints, { org, project, call })
+  return json({ call, org, project, state: frame?.state, record: stored.record, whole: stored.whole })
+}

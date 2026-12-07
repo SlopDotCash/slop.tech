@@ -1,0 +1,20 @@
+// spec/models/index.md, "Each origin's calls are opened by the part that makes them"; spec/models/index.md, "A call is settled answered, failed or stopped, with the usage the gateway reported"
+import type { Acting } from "@vc/kit"
+import type { Party } from "../gen/models.effect.vibe"
+import { authenticated, type Sender } from "../gen/_machine.ts"
+
+export function asBox(): Sender<"Box"> {
+  return authenticated("Box")
+}
+
+export function asGateway(): Sender<"Gateway"> {
+  return authenticated("Gateway")
+}
+
+export function asParty(by: Party): Sender<Party> {
+  return authenticated(by)
+}
+
+export function isProxy(acting: Acting): boolean {
+  return acting.principal.kind === "service" && acting.principal.service === "platform"
+}

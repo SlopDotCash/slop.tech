@@ -8,7 +8,7 @@ import { lifted as lifting, wholeState as whole } from "./lens.vibe"
 import { verifiedFrom as verifying } from "./principal.ts"
 import { remoteMachine as remote, resumeAsk as resuming, useTool as using, withInput as boundWith } from "./remote.vibe"
 import { shown as marking } from "./shown.ts"
-import { CellStore as storeTag, Clock as clockTag, Courier as courierTag, ProviderInputs as inputsTag, Transport as transportTag } from "./services.ts"
+import { CellStore as storeTag, Clock as clockTag, Courier as courierTag, Projector as projectorTag, ProviderInputs as inputsTag, Transport as transportTag } from "./services.ts"
 import { cellSchema as schema } from "./store.ts"
 
 type Brand<T, B extends string> = T & { readonly __brand: B }
@@ -191,7 +191,7 @@ export type ToolError =
   | { readonly kind: "NoLease" }
   | { readonly kind: "NeedsBrowser"; readonly url: string }
 
-export interface Host<S, Ev extends { readonly type: string }, By, Proof, Detail, R = Permits | ProviderInputs> {
+export interface Host<S, Ev extends { readonly type: string }, By, Proof, Detail, R = Permits | ProviderInputs | Projector> {
   readonly module: string
   readonly cell: CellKind
   readonly lens: Lens<S, Proof, Detail>
@@ -211,7 +211,7 @@ export interface Host<S, Ev extends { readonly type: string }, By, Proof, Detail
 export interface Job<Ev, Proof, R = never> {
   readonly name: string
   /** @throws {never} */ readonly when: (accepted: Proof, event: Ev) => boolean
-  readonly perform: (key: InstanceKey, accepted: Proof, idem: IdemKey) => Effect.Effect<ReadonlyArray<Ev>, { readonly retryable: boolean }, R>
+  readonly perform: (key: InstanceKey, accepted: Proof, idem: IdemKey, cell: CellRef) => Effect.Effect<ReadonlyArray<Ev>, { readonly retryable: boolean }, R>
 }
 
 export interface GenMachine<S, Ev, By, Proof> {
@@ -240,7 +240,7 @@ export interface AreaModule<Name extends string> {
   readonly providers: (secrets: Readonly<Record<string, string>>, endpoints: Endpoints) => Layer.Any
 }
 export interface AreaDraft<Name extends string, R> extends Omit<AreaModule<Name>, "hosts" | "providers"> {
-  readonly hosts: ReadonlyArray<Host<any, any, any, any, any, NoInfer<R> | Permits>>
+  readonly hosts: ReadonlyArray<Host<any, any, any, any, any, NoInfer<R> | Permits | Projector>>
   readonly providers: (secrets: Readonly<Record<string, string>>, endpoints: Endpoints) => Layer.Layer<R, unknown, Permits>
 }
 /** @throws {never} */
@@ -252,6 +252,12 @@ export interface ProviderInputsShape {
 }
 export const ProviderInputs: Context.Service<"ProviderInputs", ProviderInputsShape> = inputsTag
 export type ProviderInputs = "ProviderInputs"
+
+export interface ProjectorShape {
+  readonly project: (row: unknown) => Effect.Effect<void, { readonly retryable: boolean }>
+}
+export const Projector: Context.Service<"Projector", ProjectorShape> = projectorTag
+export type Projector = "Projector"
 
 export interface Endpoints {
   readonly stripe: string; readonly boat: string; readonly artifacts: string; readonly github: string

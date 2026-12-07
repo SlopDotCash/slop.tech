@@ -8,16 +8,16 @@ interface HttpResponse {
   readonly text: string;
 }
 
-function asRecord(value: unknown): Record<string, unknown> | undefined {
+export function asRecord(value: unknown): Record<string, unknown> | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
   return value as Record<string, unknown>;
 }
 
-function asArray(value: unknown): readonly unknown[] {
+export function asArray(value: unknown): readonly unknown[] {
   return Array.isArray(value) ? value : [];
 }
 
-function textOf(value: unknown, fallback = ""): string {
+export function textOf(value: unknown, fallback = ""): string {
   if (typeof value === "string") return value;
   if (typeof value === "number" || typeof value === "boolean") return String(value);
   return fallback;
@@ -32,7 +32,7 @@ function parseJsonSafe(text: string): unknown {
   }
 }
 
-function resolveUrl(flagUrl: string | undefined): string | undefined {
+export function resolveUrl(flagUrl: string | undefined): string | undefined {
   const raw = (flagUrl ?? process.env.VC_CONTROL_URL ?? "http://127.0.0.1:8787").trim();
   if (raw === "") return undefined;
   try {
@@ -44,7 +44,7 @@ function resolveUrl(flagUrl: string | undefined): string | undefined {
   }
 }
 
-function resolveToken(flagToken: string | undefined): string | undefined {
+export function resolveToken(flagToken: string | undefined): string | undefined {
   const raw = (flagToken ?? process.env.VC_STAFF_TOKEN ?? process.env.VC_API_TOKEN ?? "").trim();
   return raw === "" ? undefined : raw;
 }
@@ -58,7 +58,7 @@ function parsePositiveInt(raw: string | undefined, fallback: number, flagName: s
   return { ok: true, value: n };
 }
 
-function formatHttpFailure(status: number, body: unknown, action: string): string {
+export function formatHttpFailure(status: number, body: unknown, action: string): string {
   const rec = asRecord(body);
   if (rec !== undefined) {
     if (typeof rec.error === "string" && rec.error !== "") return `${action} failed (HTTP ${String(status)}): ${rec.error}`;
@@ -77,7 +77,7 @@ function formatCents(value: unknown): string {
   return `$${(cents / 100).toFixed(2)}`;
 }
 
-async function requestControl(
+export async function requestControl(
   baseUrl: string,
   token: string | undefined,
   pathname: string,
