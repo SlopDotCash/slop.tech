@@ -44,5 +44,5 @@ export effect function serveLocal(areas: ReadonlyArray<AreaModule<string>>, loca
   if (local.reviewLinks !== undefined) context = Context.add(context, ReviewLinks, local.reviewLinks)
   if (local.staffAudit !== undefined) context = Context.add(context, StaffAudit, local.staffAudit)
   if (local.providerInputs !== undefined) context = Context.add(context, ProviderInputs, local.providerInputs)
-  return HttpEffect.toWebHandlerWith<Cells | Credentials | Clock, Cells | Credentials | Clock | HttpServerRequest.HttpServerRequest>(context)(app)
+  return HttpEffect.toWebHandlerWith<Cells | Credentials | Clock, Cells | Credentials | Clock | HttpServerRequest.HttpServerRequest | Scope.Scope>(context)(app)
 }

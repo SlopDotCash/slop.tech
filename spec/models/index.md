@@ -186,11 +186,14 @@ pure val fair_lose = "weak"
 
 The reply goes to the caller as it arrives; storing the record, with the
 whole input and output beside it, is a step of its own once the call has
-ended, so the caller never waits on the store. The record counts as stored
-only once all three are, and only for the attempt they were stored from: a
-store of an earlier attempt that lands after a retry stores nothing of it.
-A record whose project forgot its calls while it was being stored changes
-nothing on the call when it lands, and is deleted again.
+ended, so the caller never waits on the store. Each attempt of a retried
+call stores its own copy beside the others, and they stay one record of one
+call until the call is forgotten; a reading shows the latest attempt whose
+copy is whole and says which attempt that is. The record counts as stored
+only once all three of the latest attempt are: a store of an earlier attempt
+that lands after a retry keeps that attempt's copy but does not count the
+record as stored. A record whose project forgot its calls while it was being
+stored changes nothing on the call when it lands, and is deleted again.
 
 ```quint
 pure val attemptValues = Set(1, 2, 3, 4, 5, 6, 7, 8, 9, 10)

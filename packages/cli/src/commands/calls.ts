@@ -46,7 +46,7 @@ async function showCall(baseUrl: string, token: string | undefined, call: string
     ok: true,
     data: body,
     lines: [
-      `${call}  ${textOf(record?.size)} (${textOf(record?.model)})  ${textOf(record?.phase)}  trace:${textOf(record?.trace)}`,
+      `${call}  ${textOf(record?.size)} (${textOf(record?.model)})  ${textOf(record?.phase)}  trace:${textOf(record?.trace)}  stored attempt ${textOf(body?.attempt, "none")} of ${textOf(body?.attempts, "0")}`,
       `  usage  in:${textOf(usage?.input, "0")} out:${textOf(usage?.output, "0")} cached:${textOf(usage?.cached, "0")}`,
       `  request   ${textOf(record?.request)}`,
       `  response  ${textOf(record?.response)}`,

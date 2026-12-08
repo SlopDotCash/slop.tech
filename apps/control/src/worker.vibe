@@ -16,7 +16,7 @@ export service AuthService {
 type Request = HttpServerRequest.HttpServerRequest
 type Webhook = AreaModule<string>["webhooks"][number]
 type AnyHost = AreaModule<string>["hosts"][number]
-type Answer = HttpServerResponse.HttpServerResponse!!(Cells | Credentials | Clock)
+type Answer = HttpServerResponse.HttpServerResponse!!(Cells | Credentials | Clock | Scope.Scope)
 
 interface Edge {
   readonly tools: ReadonlyArray<BoundTool>

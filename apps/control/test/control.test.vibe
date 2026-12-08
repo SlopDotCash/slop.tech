@@ -253,7 +253,7 @@ effect function cli(argv: ReadonlyArray<string>) {
   return { code, json: Effect.try(() => JSON.parse(text) as { readonly data?: Record<string, any> }) catch () => ({ data: undefined }) }
 }
 
-it.live(`Record every model call: a build helper's call goes through the proxy by size, streams back its tool call, and leaves one masked record with its usage, trace and size and its whole masked bodies beside it, a call that names no trace carries its box's lease, a reply never waits on a store that is down and the record with its whole bodies is stored once it is back, an error inside a 200 stream and a failure and its retry are one Failed then Answered record whose attempts are stored apart and erased together, the cell's log and held rows keep no bodies once stored, and only staff read a record or the list of calls, each reading audited with its reason, while a watch of a record, which names no reason, is refused and audits nothing (spec/models/index.md, "Story: Record every model call"; spec/models/index.md, "Story: Read a call's record"; spec/models/index.md, "Only what masking leaves alone is kept"; spec/models/index.md, "A record is stored after its call ended, so the reply never waits for it"; spec/models/index.md, "A record that could not be stored is tried again until it is"; spec/models/index.md, "A deleted project's calls are forgotten"; spec/models/sizes.md, "Story: Ask for a size, not a model")`, () => effect {
+it.live(`Record every model call: a build helper's call goes through the proxy by size, streams back its tool call, and leaves one masked record with its usage, trace and size and its whole masked bodies beside it, a call that names no trace carries its box's lease, a reply never waits on a store that is down and the record with its whole bodies is stored once it is back, an error inside a 200 stream and a failure and its retry are one Failed then Answered record whose attempts are stored apart, the failed attempt read until the retry is stored, and erased together by the store, a box that hangs up before reading its streamed reply leaves a Stopped call, the cell's log and held rows keep no bodies once stored, and only staff read a record or the list of calls, each reading audited with its reason, while a watch of a record, which names no reason, is refused and audits nothing (spec/models/index.md, "Story: Record every model call"; spec/models/index.md, "Story: Read a call's record"; spec/models/index.md, "Only what masking leaves alone is kept"; spec/models/index.md, "A record is stored after its call ended, so the reply never waits for it"; spec/models/index.md, "A record that could not be stored is tried again until it is"; spec/models/sizes.md, "Story: Ask for a size, not a model")`, () => effect {
   provide startTwins(["clock", "llm", "r2"]) {
     const { endpoints } = try Twins
     const secrets = { GATEWAY_BUILD_KEY: "inf_twin_build", GATEWAY_CHAT_KEY: "inf_twin_chat", CALLS_BUCKET: "vc-calls", R2_API_TOKEN: "" }
@@ -282,6 +282,7 @@ it.live(`Record every model call: a build helper's call goes through the proxy b
     const whole = ids.make("Call")
     const leased = ids.make("Call")
     const late = ids.make("Call")
+    const hungUp = ids.make("Call")
     const completion = (call: string, model: string, content: string, stream = true, trace = "trace_send_1") => ({
       as: box,
       events: 100,
@@ -323,8 +324,12 @@ it.live(`Record every model call: a build helper's call goes through the proxy b
     const broke = try ask(handler, gateway, completion(failing, "Large", "plan it"))
     const failed = try show(failing)
     const mismatched = try ask(handler, gateway, completion(failing, "Small", "plan it"))
+    try promise(() => sendHttp("POST", faults, { body: { path: `/r2/vc-calls/**/${failing}/2/**`, method: "PUT", status: 500, times: 1000 } }))
     try script({ kind: "text", text: "planned" })
     const retried = try ask(handler, gateway, completion(failing, "Large", "plan it"))
+    const retryUnstored = try show(failing)
+    try promise(() => sendHttp("DELETE", faults))
+    try cells.advance(61_000)
     const answered = try show(failing)
     const storedOfFailing = () => Effect.map(promise(() => sendHttp("GET", `${endpoints.r2}/vc-calls?prefix=${encodeURIComponent(`calls/${org}/${project}/${failing}/`)}`)), (listed) => Array.from(listed.text.matchAll(/<Key>[^<]*\/(\d+\/\w+\.json)<\/Key>/g), (found) => found[1]).sort())
     const failingStored = try storedOfFailing()
@@ -343,6 +348,11 @@ it.live(`Record every model call: a build helper's call goes through the proxy b
     const unreasonedList = try ask(handler, "/api/v1/lists/calls", { as: staff })
     const listed = try cli(["calls", "list", "--reason", "explain a result", "--url", loopback.url, "--token", staff, "--json"])
     const traced = try cli(["calls", "list", "--trace", "trace_send_2", "--reason", "explain a result", "--url", loopback.url, "--token", staff, "--json"])
+    try script({ kind: "text", text: "nobody reads this" })
+    const hanging = completion(hungUp, "Small", "hang up", true, "trace_send_5")
+    const unread = try promise(() => openEvents(handler, `${base}${gateway}`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${box}`, ...hanging.headers }, body: JSON.stringify(hanging.body) }))
+    try promise(() => unread.close())
+    const hungShown = try show(hungUp)
     try script({ kind: "tool_use", name: "ping", input: {} })
     const probed = try cli(["gateway", "probe", "--url", endpoints.llm, "--key", "inf_twin_probe", "--json"])
     try promise(() => loopback.close())
@@ -402,14 +412,19 @@ it.live(`Record every model call: a build helper's call goes through the proxy b
         [logged.some((event) => event.type === "open"), logged.some((event) => event.type === "finish"), logged.filter((event) => (event.request ?? "") !== "" || (event.response ?? "") !== ""), heldWhole],
         [true, true, [], 0],
       )
-      assert.deepStrictEqual(staffLog.map((entry) => [entry.org, entry.area, entry.summary.endsWith(": explain a result")]), Array.from({ length: 10 }, () => [org, "models", true]))
+      assert.deepStrictEqual(staffLog.map((entry) => [entry.org, entry.area, entry.summary.endsWith(": explain a result")]), Array.from({ length: 12 }, () => [org, "models", true]))
       assert.deepStrictEqual(unreasonedList.status, 400)
       assert.deepStrictEqual([broke.status, failed.json.data?.record?.phase, failed.json.data?.record?.attempts], [500, "Failed", 1])
       assert.deepStrictEqual(
         [failingStored, failingErased],
         [["1/record.json", "1/request.json", "1/response.json", "2/record.json", "2/request.json", "2/response.json"], []],
       )
-      assert.deepStrictEqual([retried.status, answered.json.data?.record?.phase, answered.json.data?.record?.attempts, answered.json.data?.record?.model], [200, "Answered", 2, "claude-opus-5.5"])
+      assert.deepStrictEqual(
+        [retried.status, retryUnstored.json.data?.state?.kept, retryUnstored.json.data?.attempts, retryUnstored.json.data?.attempt, retryUnstored.json.data?.record?.phase, retryUnstored.json.data?.record?.attempts, String(retryUnstored.json.data?.whole?.response ?? "").includes("upstream broke")],
+        [200, false, 2, 1, "Failed", 1, true],
+      )
+      assert.deepStrictEqual([answered.json.data?.state?.kept, answered.json.data?.attempt, answered.json.data?.record?.phase, answered.json.data?.record?.attempts, answered.json.data?.record?.model], [true, 2, "Answered", 2, "claude-opus-5.5"])
+      assert.deepStrictEqual([unread.status, hungShown.json.data?.state?.phase], [200, "Stopped"])
       assert.deepStrictEqual((listed.json.data?.calls ?? []).map((row: { readonly call: string }) => row.call).sort(), [toolCall, leased, failing, split, whole, long, refused, late].sort())
       assert.match(String((listed.json.data?.calls ?? []).find((row: { readonly call: string }) => row.call === leased)?.trace), /^lse_/)
       assert.deepStrictEqual((traced.json.data?.calls ?? []).map((row: { readonly call: string; readonly phase: string }) => [row.call, row.phase]).sort(), [[split, "Answered"], [whole, "Answered"]].sort())
