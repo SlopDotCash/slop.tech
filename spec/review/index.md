@@ -257,6 +257,12 @@ pure def stepReportsAreKept(before: Sharing, after: Sharing): bool =
 
 ### Staff take a part down with the reason its owner is told, which closes it to everyone but its owner, and put it back
 
+This takes down the sharing of a part: the staff console sends it for a
+reported shared link, and the owner reads the reason in the Share dialog.
+A reported preview itself, which then answers nobody, its owner included,
+is taken down in [Hosting](../hosting/index.md). The reason is at most 500
+characters.
+
 ```quint
 pure def canTakeDown(s: Sharing, part: Part, why: str, by: Sender): bool =
   by == Staff and why != "" and shareOf(s, part).takenDown == ""

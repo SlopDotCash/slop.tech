@@ -70,6 +70,8 @@ export const SharesRow = Schema.Struct({
 })
 export type SharesRow = typeof SharesRow.Type
 
+export const Reason = Schema.String.check(Schema.isMaxLength(500)).annotate({ description: "The reason, in at most 500 characters" })
+
 export const ReportRow = Schema.Struct({
   kind: Schema.Literal("reports"),
   op: Schema.Literal("add"),

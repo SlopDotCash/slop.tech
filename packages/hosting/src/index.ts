@@ -17,6 +17,7 @@ export {
   routeKeys,
 } from "./hosting.vibe";
 export type { AppRoute, DomainRoute, NameRoute } from "./hosting.vibe";
+export { passGoodAt } from "./preview.ts";
 export { imitatesABrand, ownedHost, suggestion, wellFormed } from "./names.ts";
 export { appScripts, readRoute } from "./cloudflare.ts";
 export type { AppScripts, CloudflareConfig } from "./cloudflare.ts";

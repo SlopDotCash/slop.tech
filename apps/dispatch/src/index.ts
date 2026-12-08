@@ -34,11 +34,13 @@ export {
   type RouteStore,
 } from "./routes.ts"
 export {
+  checkedLifeMs,
   cookieOf,
   keepPass,
   keptLifeMs,
   mintPass,
   nonceCookie,
+  nonceCookieFor,
   nonceDigest,
   openKept,
   passCookie,

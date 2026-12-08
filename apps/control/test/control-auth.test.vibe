@@ -1371,7 +1371,7 @@ it.live(`Keep my work mine & Delete my account: duplicating makes a private copy
   }
 })
 
-it.live(`Share the design & Take down what breaks the rules: a project is private until shared, a link visitor reads, gives a name of at most 60 characters before commenting, uses no call and reaches only what the design shows, never another project or team, also through the production review token, and reports only the part they opened, which staff then list, a link switched off and on keeps its address, a person nobody invited is refused, an editor invited by address on Free reads and comments and is refused a chat send until they take a plan, the Share dialog names each invitee, a pending address and a team with its people, a team invited to view gives a member added later the same access, listed as shared with them, until they are removed, the project shows who has it open now, by address only to its owner and never with anyone's account to a link visitor, staff take the design down so that neither the link nor a team opens it and it leaves Shared with me while its owner still opens it, then put it back, and take the app preview down so that even an editor of the design no longer reaches it, and a deleted project opens to nobody but its owner until it is restored, a team deleted ends the access that came through it, Shared with me names an owner by the name they gave and never by address, an invite-only preview sends a visitor to slop.tech for a pass that only the owner and those invited get, once and bound to their browser, the app never sees it, a change to who is invited makes kept passes no good, a change from a tenant's address is refused, staff take the preview down with the reason the owner reads and put it back, and a preview open to anyone gets a pass naming no one without signing in (spec/review/index.md, "Story: Share the design"; spec/review/index.md, "Story: Take down what breaks the rules"; spec/design/index.md, "Story: Comment on an element"; spec/hosting/index.md, "Story: Open the preview")`, () => effect {
+it.live(`Share the design & Take down what breaks the rules: a project is private until shared, a link visitor reads, gives a name of at most 60 characters before commenting, uses no call and reaches only what the design shows, never another project or team, also through the production review token, and reports only the part they opened, which staff then list, a link switched off and on keeps its address, a person nobody invited is refused, an editor invited by address on Free reads and comments and is refused a chat send until they take a plan, the Share dialog names each invitee, a pending address and a team with its people, a team invited to view gives a member added later the same access, listed as shared with them, until they are removed, the project shows who has it open now and never someone whose watch was refused, by address only to its owner and never with anyone's account to a link visitor, staff take the design down so that neither the link nor a team opens it and it leaves Shared with me while its owner still opens it, then put it back, and take the app preview down so that even an editor of the design no longer reaches it, and a deleted project opens to nobody but its owner until it is restored, a team deleted ends the access that came through it, Shared with me names an owner by the name they gave and never by address, an invite-only preview sends a visitor to slop.tech for a pass that only the owner and those invited get, once and bound to their browser, the app never sees it, a change to who is invited makes kept passes no good, a change from a tenant's address is refused, staff take the preview down with a reason of at most 500 characters that the owner reads and put it back, and a preview open to anyone gets a pass naming no one without signing in (spec/review/index.md, "Story: Share the design"; spec/review/index.md, "Story: Take down what breaks the rules"; spec/design/index.md, "Story: Comment on an element"; spec/hosting/index.md, "Story: Open the preview")`, () => effect {
   provide fullTwinLayer() {
     const env = try wholeStack("share")
     const [ada, bea, cal, dan] = [ids.make("PersonId"), ids.make("PersonId"), ids.make("PersonId"), ids.make("PersonId")]
@@ -1507,6 +1507,7 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
     const afterChange = [(try ticketAs(`Bearer session:${bea}`, sentAgain)).status, (try ticketAs(`Bearer session:${dan}`, sentAgain)).status]
     const previewStaff = `staff:${ids.make("PersonId")}`
     const ownerTakesDown = try env.status("hosting_takeDown", ada, { ...at, part: "ThePreview", why: "mine" })
+    const reasonTooLong = (try env.toolAs(previewStaff, "hosting_takeDown", { ...at, part: "ThePreview", why: "x".repeat(501) })).status
     const previewTakenDown = (try env.toolAs(previewStaff, "hosting_takeDown", { ...at, part: "ThePreview", why: "It copies a shop" })).status
     const ownerTold = ((try env.tool("hosting_readHosting", ada, at)).body as { readonly value: { readonly takenDown: unknown } }).value.takenDown
     const whileTakenDown = [(try openPreview("/menu")).status, (try ticketAs(`Bearer session:${ada}`, sentTo)).status]
@@ -1537,6 +1538,7 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
     const watchSub = `${base}/api/v1/watch?sub=${encodeURIComponent(`${cellName({ kind: "project", org, project })}/presence/here`)}`
     const adaHere = try promise(() => openSse(env.handler, watchSub, { authorization: `Bearer session:${ada}` }))
     const adaAlone = presenceOf(try promise(() => adaHere.next()))
+    const beaRefused = try promise(() => httpCall(env.handler, `${base}/api/v1/watch?sub=${encodeURIComponent(`${cellName({ kind: "project", org, project })}/nowhere/here`)}`, { headers: { authorization: `Bearer session:${bea}` } }))
     const calHere = try promise(() => openSse(env.handler, watchSub, { authorization: `Bearer session:${cal}` }))
     const calSees = hereIn(try promise(() => calHere.next()))
     const adaSeesCal = presenceOf(try promise(() => adaHere.next()))
@@ -1609,7 +1611,7 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
         ["Design", "CanView", "Person", "", newcomer, false, false, 0],
         ["Design", "CanEdit", "Person", beaAddress, beaAddress, true, false, 0],
       ]])
-      assert.deepStrictEqual([adaHere.status, adaAlone, calHere.status, calSees, adaSeesCal], [200, [adaName], 200, [{ kind: "Someone", name: "" }, { kind: "Someone", name: adaName }], [adaName, calName]])
+      assert.deepStrictEqual([adaHere.status, adaAlone, beaRefused.text.startsWith("event: forbidden"), calHere.status, calSees, adaSeesCal], [200, [adaName], true, 200, [{ kind: "Someone", name: "" }, { kind: "Someone", name: adaName }], [adaName, calName]])
       assert.deepStrictEqual([samHere.status, samSees, adaSeesSam, adaSeesSamLeave, adaSeesCalLeave, danHere.status], [200, [{ kind: "Someone", name: "" }, { kind: "Someone", name: adaName }, { kind: "Visitor", name: "Sam" }], [adaName, "Sam", calName], [adaName, calName], [adaName], 403])
       assert.deepStrictEqual([editorBefore, previewDown, editorWhilePreviewDown, previewBack, editorAfter], [200, 200, [403, 200, 200], 200, 200])
       assert.deepStrictEqual([takenDown, whileDown, putBack, afterPutBack], [200, [403, 403, [200, []], 200], 200, [200, 200, [200, [[project, adaName, "CanView"]]]]])
@@ -1622,7 +1624,7 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
       assert.deepStrictEqual([exchanged.status, exchanged.headers.location, served.status, seenWhenServed, replayed.status], [302, "/menu", 200, ["theme=dark"], 403])
       assert.deepStrictEqual(origins, [403, 403, 200])
       assert.deepStrictEqual([previewChosen, keptAfterChange, afterChange], [200, 302, [302, 403]])
-      assert.deepStrictEqual([ownerTakesDown, previewTakenDown, ownerTold, whileTakenDown, previewReinstated, afterReinstated], [409, 200, { preview: "It copies a shop", published: "" }, [410, 404], 200, 302])
+      assert.deepStrictEqual([ownerTakesDown, reasonTooLong, previewTakenDown, ownerTold, whileTakenDown, previewReinstated, afterReinstated], [409, 400, 200, { preview: "It copies a shop", published: "" }, [410, 404], 200, 302])
       assert.deepStrictEqual([anyoneOpens, invitedAgain], [[200, 302, { host: "yoga--preview.slop.tech", person: "" }, 302, "/menu", 200, 1], 200])
     })
     try env.stack.close()

@@ -459,6 +459,9 @@ importers:
 
   apps/dispatch:
     dependencies:
+      '@vc/hosting':
+        specifier: workspace:*
+        version: link:../../packages/hosting
       '@vc/kit':
         specifier: workspace:*
         version: link:../../packages/kit
@@ -475,9 +478,6 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11
-      '@vc/hosting':
-        specifier: workspace:*
-        version: link:../../packages/hosting
       vibelang:
         specifier: 'catalog:'
         version: 0.0.13(@babel/core@7.29.17)(effect@4.1.1)(typescript@6.0.3)

@@ -6,12 +6,13 @@ export const ticketRoute = "/api/v1/preview-ticket"
 export const passCookie = "__Host-slop_pass"
 export const nonceCookie = "__Host-slop_nonce"
 export const passLifeMs = 60_000
-export const keptLifeMs = 600_000
+export const checkedLifeMs = 600_000
+export const keptLifeMs = 43_200_000
 
 const PreviewPass = Schema.Struct({ host: Schema.String, person: Schema.String, epoch: Schema.Number, exp: Schema.Number, nonce: Schema.String })
 export type PreviewPass = typeof PreviewPass.Type
 
-const KeptPass = Schema.Struct({ host: Schema.String, person: Schema.String, epoch: Schema.Number, exp: Schema.Number })
+const KeptPass = Schema.Struct({ host: Schema.String, person: Schema.String, epoch: Schema.Number, checked: Schema.Number })
 export type KeptPass = typeof KeptPass.Type
 
 type Purpose = "pass" | "kept"
@@ -72,13 +73,17 @@ export function keepPass(secret: string, kept: KeptPass): Promise<string> {
   return sealed(secret, "kept", kept)
 }
 
-export async function openKept(secret: string, token: string | undefined, now: number): Promise<KeptPass | undefined> {
-  const kept = await opened(secret, "kept", KeptPass, token)
-  return kept !== undefined && kept.exp > now ? kept : undefined
+export function openKept(secret: string, token: string | undefined): Promise<KeptPass | undefined> {
+  return opened(secret, "kept", KeptPass, token)
 }
 
 export async function nonceDigest(nonce: string): Promise<string> {
   return toBase64Url(new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(nonce))))
+}
+
+/** @throws {never} */
+export function nonceCookieFor(digest: string): string {
+  return `${nonceCookie}_${digest}`
 }
 
 /** @throws {never} */

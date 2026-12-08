@@ -118,10 +118,14 @@ A visitor of a preview that needs an invitation is sent to slop.tech, which
 signs them in once and, if they are the owner or invited, sends them back
 with a pass. The pass names the preview's address, the person and the epoch,
 is good for one minute, and works once, only in the browser that was sent
-for it; the preview address turns it into a pass of its own kept for ten
-minutes while the epoch holds, so someone whose access ends without a new
-epoch, by leaving or losing a team that was invited, loses the preview
-within ten minutes. While the preview is open to anyone, slop.tech gives a
+for it, and two pages sent at once each come back with their own. The
+preview address turns it into a pass of its own while the epoch holds.
+Opening a page checks with slop.tech again once that pass is ten minutes
+old, so someone whose access ends without a new epoch, by leaving or losing
+a team that was invited, cannot open a page of the preview after ten
+minutes. Only opening a page is ever sent to slop.tech: a page already open
+keeps its requests and form posts answered for twelve hours, and after that,
+or once the epoch moved, is asked to reload. While the preview is open to anyone, slop.tech gives a
 pass that names no one, without asking anyone to sign in. Anyone else sees
 a plain page saying the preview is private. The app never sees the pass, slop.tech's own sign-in, or a cookie
 it could set for slop.tech as a whole.
@@ -326,7 +330,11 @@ pure val eval_witness_sometimesGone = (("withdraw", Projects), ("forget", Projec
 ### Staff take down a preview or a published app that breaks the rules, saying why, and only staff put it back
 
 The maker is told why on the App tab, and cannot put it back. A published
-app taken down shows the takedown as its one status.
+app taken down shows the takedown as its one status. A preview taken down
+here answers nobody, its owner included; the staff console sends this for a
+reported preview, and Review's takedown of the App preview part only for a
+reported shared link to it, which still opens for its owner. The reason is
+at most 500 characters.
 
 ```quint
 pure def isDown(a: App, part: Part): bool = (if (part == ThePreview) a.previewDown else a.publishedDown) != ""

@@ -1,5 +1,5 @@
 // spec/review/index.md, "Story: Share the design"; spec/review/index.md, "Story: Take down what breaks the rules"; spec/review/index.md, "Story: Wire and tool bindings for sharing"
-import { CellStore, Clock, Projector, bindTools, defineArea, emit, host, ids, wholeState } from "@vc/kit"
+import { CellStore, Clock, Projector, Reason, bindTools, defineArea, emit, host, ids, wholeState } from "@vc/kit"
 import type { Acting, CellRef, GenMachine, InstanceKey, Job, Lens, OrgId, ProjectId, ReportRow, SharesRow, ToolError } from "@vc/kit"
 import * as Review from "../gen/review.effect.vibe"
 import type { Event, Part, Sender, Share, Sharing } from "../gen/review.effect.vibe"
@@ -122,7 +122,7 @@ const GranteeAt = Schema.Struct({ ...PartAt.fields, grantee: Schema.String })
 
 const InviteInput = Schema.Struct({ ...GranteeAt.fields, can: Review.Schemas.Can })
 
-const WhyInput = Schema.Struct({ ...PartAt.fields, why: Schema.String })
+const WhyInput = Schema.Struct({ ...PartAt.fields, why: Reason })
 
 function sharingAt(input: { readonly org: string; readonly project: string }) {
   const cell: CellRef = { kind: "project", org: input.org as OrgId, project: input.project as ProjectId }

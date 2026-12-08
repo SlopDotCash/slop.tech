@@ -1,5 +1,5 @@
 // spec/hosting/index.md, "Story: Open the preview"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/index.md, "Story: Keep the app up"; spec/hosting/index.md, "Story: Wire and tool bindings for hosting"; spec/hosting/names.md, "Story: Name my app"; spec/hosting/names.md, "Story: Wire and tool bindings for names"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/domains.md, "Story: Wire and tool bindings for domains"
-import { CellStore, Clock, Projector, accept, bindTools, defineArea, emit, host, recordRow, wholeState } from "@vc/kit"
+import { CellStore, Clock, Projector, Reason, accept, bindTools, defineArea, emit, host, recordRow, wholeState } from "@vc/kit"
 import type { Acting, AreaModule, CellRef, Endpoints, GenMachine, InstanceKey, Instant, Lens, OrgId, ProjectId } from "@vc/kit"
 import * as Hosting from "../gen/hosting.effect.vibe"
 import type { App, Event as HostingEvent, Sender as HostingSender } from "../gen/hosting.effect.vibe"
@@ -533,7 +533,7 @@ const domainsHost = host<Domain, DomainEvent, DomainSender, Domain, void, Hostin
 
 schema ProjectInput { org: string; project: string }
 const PartInput = Schema.Struct({ org: Schema.String, project: Schema.String, part: Hosting.Schemas.Part })
-const TakeDownInput = Schema.Struct({ ...PartInput.fields, why: Schema.String })
+const TakeDownInput = Schema.Struct({ ...PartInput.fields, why: Reason })
 schema NameInput { org: string; project: string; name?: string }
 schema ClaimInput { org: string; project: string; name: string }
 schema ReservedInput { name: string }
