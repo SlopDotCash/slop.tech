@@ -913,7 +913,7 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
     if (job === undefined) return try drop(row, { job: target, why: "no such job here" })
     if (try settle(try clock.now, (r) => unleased(r, row, target))) return
     const permitted = permitsFor(row.id)
-    const performed = job.perform(target.key, fromJson(row.body), row.id as IdemKey)
+    const performed = job.perform(target.key, fromJson(row.body), row.id as IdemKey, { cell: ref })
       |> Effect.provideService(%, Permits, permitted.permits)
       |> Effect.provideService(%, ProviderInputs, definedByArea(job) ? inputs : { secrets: {}, endpoints: inputs.endpoints })
     const outcome = try Effect.promise((signal) => Effect.runPromiseExit(performed, { signal }))
