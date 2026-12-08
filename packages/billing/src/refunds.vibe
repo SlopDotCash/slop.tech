@@ -4,7 +4,7 @@ import { decodeState, type Event, type Wallet } from "../gen/billing.effect.vibe
 import { StripeBilling, StripePaymentIntentId, StripeRefundId } from "./providers.vibe"
 
 const RefundableCents = Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(99_999_999))
-const RefundStatus = Schema.Literals(["succeeded", "pending", "review"])
+const refundStatusSchema = Schema.Literals(["succeeded", "pending", "review"])
 const Leg = Schema.Struct({ paymentIntent: StripePaymentIntentId, amount: RefundableCents })
 const RequestId = Schema.String.check(Schema.makeFilter((value) => ids.parse("IdemKey", value) !== undefined))
 const Plan = Schema.Struct({
@@ -12,8 +12,8 @@ const Plan = Schema.Struct({
   createdAt: Schema.Int,
   legs: Schema.Array(Leg),
 })
-const LegResolution = Schema.Struct({ ...Leg.fields, status: RefundStatus, refundId: Schema.optional(Schema.String) })
-const Resolution = Schema.Array(LegResolution)
+const legResolutionSchema = Schema.Struct({ ...Leg.fields, status: refundStatusSchema, refundId: Schema.optional(Schema.String) })
+const Resolution = Schema.Array(legResolutionSchema)
 const PaidCheckout = Schema.Struct({ kind: Schema.Literal("paidCheckout"), ...Leg.fields })
 export const RefundAmount = Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER))
 const RequestedRefund = Schema.Struct({ kind: Schema.Literal("requestedRefund"), amount: RefundAmount })
@@ -28,8 +28,8 @@ export const StripeRefundNotice = Schema.Struct({
 })
 const skip: JobPlan = { kind: "skip" }
 
-type LegResolution = Schema.Schema.Type<typeof LegResolution>
-type RefundStatus = Schema.Schema.Type<typeof RefundStatus>
+type LegResolution = Schema.Schema.Type<typeof legResolutionSchema>
+type RefundStatus = Schema.Schema.Type<typeof refundStatusSchema>
 
 const stripeReplayWindowMs = 23 * 60 * 60 * 1000
 
@@ -89,6 +89,13 @@ export const walletRefund: Job<Event, Wallet, StripeBilling> = {
     const available = db.rows<{ readonly paymentIntent: string; readonly available: number }>(
       "select payment_intent as paymentIntent, available from billing_checkout_payment where wallet = ? and available > 0 order by rowid", key,
     )
+    if (event.type === "refund") {
+      const requested = Schema.decodeUnknownOption(RequestedRefund)(detail)
+      if (!Option.isSome(requested) || requested.value.amount !== spent) {
+        throw { kind: "NotAnInput" as const, issues: "Wallet balance changed before the refund was approved" }
+      }
+      if (available.reduce((total, payment) => total + payment.available, 0) < spent) throw { kind: "NotAnInput" as const, issues: "Part of the wallet balance needs manual refund review" }
+    }
     let remaining = spent
     const legs: Array<Schema.Schema.Type<typeof Leg>> = []
     for (const payment of available) {
@@ -99,13 +106,6 @@ export const walletRefund: Job<Event, Wallet, StripeBilling> = {
       if (remaining === 0) break
     }
     if (!isRefund(event)) return skip
-    if (event.type === "refund") {
-      const requested = Schema.decodeUnknownOption(RequestedRefund)(detail)
-      if (!Option.isSome(requested) || requested.value.amount !== spent) {
-        throw { kind: "NotAnInput" as const, issues: "Wallet balance changed before the refund was approved" }
-      }
-      if (remaining > 0) throw { kind: "NotAnInput" as const, issues: "Part of the wallet balance needs manual refund review" }
-    }
     const id = ids.make("IdemKey")
     db.run("insert into billing_wallet_refund (id, wallet, amount, unresolved, status) values (?, ?, ?, ?, ?)", id, key, spent, remaining, legs.length === 0 ? "review" : "pending")
     for (const leg of legs) {
