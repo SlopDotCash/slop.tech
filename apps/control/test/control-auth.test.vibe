@@ -37,6 +37,7 @@ import {
   type QueueMessageLike,
 } from "../src/index.ts"
 import { Cells } from "../src/cells.vibe"
+import { handleBrowserAuth } from "../src/browser-auth-cookies.vibe"
 import { ListsService } from "../src/lists.vibe"
 import { memoryD1 } from "./d1.ts"
 import {
@@ -210,6 +211,13 @@ function cookiePair(setCookies: ReadonlyArray<string>): string {
   return setCookies.map((c) => c.split(";")[0] ?? "").filter((c) => c !== "").join("; ")
 }
 
+function hostCookie(setCookies: ReadonlyArray<string>, name: string): string | undefined {
+  return setCookies.find((cookie) => cookie.startsWith(`__Host-better-auth.${name}=`)
+    && /;\s*Secure(?:;|$)/i.test(cookie) && /;\s*Path=\/(?:;|$)/i.test(cookie) && !/;\s*Domain=/i.test(cookie))
+}
+
+schema SessionIdentity { user: { id: string }; session: { id: string; expiresAt: string } }
+
 it.live(`Work as a team: resume an organization's interrupted setup and give the verified founder one trial (spec/identity/index.md, "Story: Work as a team"; spec/billing/index.md, "Story: Try before paying")`, () => effect {
   provide startTwins(["clock", "email"]) {
     const { endpoints } = try Twins
@@ -347,7 +355,7 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
       settle: cells.settle(),
       clock,
       credentials: creds,
-      auth: { handle: (req) => auth.handler(req) },
+      auth: { handle: (req) => handleBrowserAuth(req, auth.handler) },
     })
 
     const noTurnstile = try promise(() => httpCall(handler, `${base}/auth/sign-in/magic-link`, {
@@ -457,6 +465,7 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
       assert.strictEqual(messages.length, 1)
       assert.ok(magicUrl.includes("/auth/magic-link/verify"))
       assert.notStrictEqual(cookie, "")
+      assert.isDefined(hostCookie(verified.setCookies, "session_token"))
       assert.notStrictEqual(userId, "")
       assert.deepStrictEqual(refusedOrigins.map(({ status }) => status), [401, 401, 401])
       assert.strictEqual(calledWithSession.status, 200)
@@ -470,6 +479,7 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
       const googleUrl = socialUrl(google.body)
       assert.isTrue(Option.isSome(githubUrl) && githubUrl.value.url.startsWith(`${endpoints.oauth}/github/login/oauth/authorize`))
       assert.isTrue(Option.isSome(googleUrl) && googleUrl.value.url.startsWith(`${endpoints.oauth}/google/o/oauth2/v2/auth`))
+      assert.isTrue([github, google].every(({ setCookies }) => hostCookie(setCookies, "state") !== undefined || hostCookie(setCookies, "oauth_state") !== undefined))
       assert.deepStrictEqual([retired.status, retiredGeneric.status, retiredNative.status], [404, 404, 404])
       assert.isFalse([retired, retiredGeneric, retiredNative].some((response) => Object.hasOwn(response.headers, "location")))
       assert.strictEqual(discovery.status, 200)
@@ -923,7 +933,7 @@ it.live(`Step up for anything risky & Sign in and stay signed in: passkey step-u
       settle: cells.settle(),
       clock,
       credentials: creds,
-      auth: { handle: (req) => auth.handler(req) },
+      auth: { handle: (req) => handleBrowserAuth(req, auth.handler) },
       git: {
         apiUrl: endpoints.artifacts,
         accountId: "00000000000000000000000000000001",
@@ -1000,7 +1010,7 @@ it.live(`Step up for anything risky & Sign in and stay signed in: passkey step-u
         headers: { "content-type": "application/json", cookie: `${cookie}; ${cookiePair(challenge.setCookies)}`, origin: base, "x-vibecloud-ask": askA },
         body: JSON.stringify({ response: device.assert(decodeChallenge(challenge.body)) }),
       })
-      return { registered: registered.status, passed }
+      return { registered: registered.status, passed, enrollmentCookies: enrollment.setCookies, assertionCookies: challenge.setCookies }
     })
     const approvedCookie = cookiePair(verification.passed.setCookies)
     const approvedSession = try Schema.decodeUnknownEffect(Schema.Struct({ session: Schema.Struct({ id: Schema.String }) }))(verification.passed.body)
@@ -1076,6 +1086,9 @@ it.live(`Step up for anything risky & Sign in and stay signed in: passkey step-u
       assert.strictEqual(bypassWithPasskeyAt.status, 403)
       assert.strictEqual(verification.registered, 200)
       assert.strictEqual(verification.passed.status, 200)
+      assert.isDefined(hostCookie(verification.enrollmentCookies, "better-auth-passkey"))
+      assert.isDefined(hostCookie(verification.assertionCookies, "better-auth-passkey"))
+      assert.isDefined(hostCookie(verification.passed.setCookies, "session_token"))
       assert.notStrictEqual(approvedSession.session.id, sessionId)
       assert.strictEqual(replayOnB.status, 403)
       assert.strictEqual(approvedA.status, 200)
@@ -1135,11 +1148,16 @@ it.live(`Start a project from a prompt: cold-start brand-new user signs in, crea
       messages: Schema.Array(Schema.Struct({ to: Schema.Array(Schema.String), links: Schema.Array(Schema.String) })),
     }))(inbox)
     const link = messages.messages.find((m) => m.to.includes(email))?.links.find((item) => item.includes("/auth/magic-link/verify")) ?? ""
-    const signedIn = try promise(() => httpCall(handler, link))
-    const cookie = cookiePair(signedIn.setCookies)
-
-    const sessionRes = try promise(() => httpCall(handler, `${base}/auth/get-session`, { headers: { cookie } }))
-    const sessionUser = try Schema.decodeUnknownEffect(Schema.Struct({ user: Schema.Struct({ id: Schema.String }) }))(sessionRes.body)
+    const beforeUpgrade = try makeAuth({ database: mem.db as never, origin: base, secret: authSecret, clock })
+    const signedIn = try promise(() => httpCall(beforeUpgrade.handler, link))
+    const legacyCookie = cookiePair(signedIn.setCookies)
+    const readSession = (authenticate: typeof handler, cookie: string) => promise(() => httpCall(authenticate, `${base}/auth/get-session`, { headers: { cookie } }))
+    const oldSession = try readSession(beforeUpgrade.handler, legacyCookie)
+    const upgraded = try readSession(handler, legacyCookie)
+    const cookie = cookiePair(upgraded.setCookies.filter((value) => value.startsWith("__Host-better-auth.session_token=")))
+    const sessionRes = try readSession(handler, cookie)
+    const sessionUser = try Schema.decodeUnknownEffect(SessionIdentity)(sessionRes.body)
+    const oldSessionUser = try Schema.decodeUnknownEffect(SessionIdentity)(oldSession.body)
     const orgsBefore = try promise(() => httpCall(handler, `${base}/auth/organization/list`, { headers: { cookie } }))
 
     const orgCreated = try promise(() => httpCall(handler, `${base}/auth/organization/create`, {
@@ -1191,10 +1209,28 @@ it.live(`Start a project from a prompt: cold-start brand-new user signs in, crea
       return { status: opened.status, frame: frame?.[1] }
     })
 
+    const logout = try promise(() => httpCall(handler, `${base}/auth/oauth2/end-session`, { headers: { accept: "text/html", cookie } }))
+    const confirmation = hostCookie(logout.setCookies, "session_token.oauth_logout_confirmation")
+    const signedOut = try promise(() => httpCall(handler, `${base}/auth/oauth2/end-session/confirm`, {
+      method: "POST",
+      headers: { origin: base, accept: "text/html", "content-type": "application/x-www-form-urlencoded", cookie: `${cookie}; ${legacyCookie}; ${cookiePair(confirmation === undefined ? [] : [confirmation])}` },
+      body: "action=confirm",
+    }))
+    const afterSignOut = try readSession(handler, legacyCookie)
+
     try cells.close()
     try Effect.try(() => mem.close())
     try Effect.try(() => {
       assert.strictEqual(sent.status, 200)
+      assert.isTrue(legacyCookie.startsWith("__Secure-better-auth.session_token="))
+      assert.isDefined(hostCookie(upgraded.setCookies, "session_token"))
+      assert.isTrue(upgraded.setCookies.some((value) => value.startsWith("__Secure-better-auth.session_token=;") && value.includes("Max-Age=0")))
+      assert.deepStrictEqual(sessionUser, oldSessionUser)
+      assert.strictEqual(logout.status, 200)
+      assert.isDefined(confirmation)
+      assert.strictEqual(signedOut.status, 200)
+      assert.isTrue(hostCookie(signedOut.setCookies, "session_token")?.includes("Max-Age=0"))
+      assert.isNull(afterSignOut.body)
       assert.strictEqual(orgsBefore.status, 200)
       assert.deepStrictEqual(orgsBefore.body, [])
       assert.strictEqual(orgCreated.status, 200)

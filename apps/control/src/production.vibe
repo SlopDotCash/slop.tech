@@ -2,6 +2,7 @@
 import type { AreaModule } from "@vc/kit"
 import { makeJsonWebResponse } from "./auth.platform.ts"
 import { AuthMisconfigured, ensureAuthSchema, makeAuth, type Auth } from "./auth.vibe"
+import { handleBrowserAuth } from "./browser-auth-cookies.vibe"
 import { d1PasskeyStepUps, d1ReviewLinks, d1StaffAudit, ensurePasskeyStepUpsTable, productionCredentials } from "./credentials.auth.vibe"
 import { controlWorker, type AuthWorkerBundle, type AuthWorkerDeps } from "./durable.vibe"
 import { nobody } from "./edge.auth.vibe"
@@ -63,7 +64,7 @@ export function productionAuthBundle(deps: AuthWorkerDeps): AuthWorkerBundle {
         return makeJsonWebResponse({ error: "authentication requires the configured origin" }, 421)
       }
       const instance = await getAuth(requestOrigin)
-      return instance.handler(request)
+      return handleBrowserAuth(request, instance.handler)
     },
   }
 
