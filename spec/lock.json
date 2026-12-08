@@ -1308,9 +1308,9 @@
       "## Story: Comment on an element": [
         "9810accabe5d"
       ],
-      "Story: Comment on an element / A comment is made on an element the document shows, with words": [
-        "e3b0c44298fc",
-        "5d88e808ae5e",
+      "Story: Comment on an element / A comment is made on an element the document shows, with words and the name of who wrote it": [
+        "dfb8452f8551",
+        "c6211c93b2b8",
         "b91182abf932"
       ],
       "Story: Comment on an element / An open comment can be reworded or dismissed": [
@@ -1353,8 +1353,8 @@
         "5315c1d1bde3"
       ],
       "Story: Reach the design from the web / The design offers its reads and direct edits as tools": [
-        "44621264cda3",
-        "ceff1a83373d",
+        "73ee22023a03",
+        "d250cc504ff0",
         "e42744123992"
       ]
     },
@@ -2078,139 +2078,79 @@
     },
     "spec/review/index.md": {
       "@document": [
-        "1a22d087d767"
+        "9be6aa8b4973"
       ],
-      "## Story: Share a prototype with a client": [
-        "6ca162964800"
+      "## Story: Share the design": [
+        "f440daeca70a"
       ],
-      "Story: Share a prototype with a client / A prototype has a newest version, a share link, named reviewers, comments and verdicts": [
-        "3d8dc2cf49df",
-        "076221af5ece"
+      "Story: Share the design / Each part says who may open it, its link, who is invited to it as a viewer or an editor, and what staff took down": [
+        "ca39a8a4d4b6",
+        "edfff57f4e02"
       ],
-      "Story: Share a prototype with a client / An agent publishes a new version, which resolves the comments whose threads merged into it": [
+      "Story: Share the design / A project is private until it is shared: at first only its owner opens either part": [
         "e3b0c44298fc",
-        "17e30ab6471c",
-        "4c816b2bdd81"
+        "10e0276718d8",
+        "760654e1ae4a"
       ],
-      "Story: Share a prototype with a client / No version is overwritten: the version number goes up one at a time and never back": [
+      "Story: Share the design / A part set to Only me opens to nobody but its owner; one set to People I invite opens to the people and teams invited; one set to Anyone with the link also opens to whoever has its link": [
+        "b4745b779aae",
+        "a7e336e80761",
+        "760654e1ae4a"
+      ],
+      "Story: Share the design / Someone invited to edit the design edits the whole project while they have a paid plan, and otherwise views and comments": [
+        "476958beb688",
+        "36057bbae39f",
+        "be9aadab5ef6"
+      ],
+      "Story: Share the design / The owner chooses who may open each part, and choosing for one part leaves the other as it was": [
+        "4d0ff9d926da",
+        "cad579ebc67d",
+        "760654e1ae4a"
+      ],
+      "Story: Share the design / A part's link is made the first time the part is chosen or someone is invited to it, and stays the same however often it is switched off and on": [
+        "8f8c80bc77dc",
+        "3d269feb6243",
+        "760654e1ae4a"
+      ],
+      "Story: Share the design / The owner invites a person or a team to view either part or to edit the design; someone who can edit invites only viewers": [
+        "526bf1935c50",
+        "c740b9d938d5",
+        "760654e1ae4a"
+      ],
+      "Story: Share the design / The owner removes anyone invited; someone who can edit removes only viewers": [
+        "9d1b88d605db",
+        "c70e5afe433d",
+        "760654e1ae4a"
+      ],
+      "Story: Share the design / A design can be open to anyone with its link, edited by a person and viewed by a team, while its app preview is open to people invited": [
         "e3b0c44298fc",
-        "d4e4e06ee6a1",
-        "4c816b2bdd81"
+        "40fee67c399b",
+        "760654e1ae4a"
       ],
-      "Story: Share a prototype with a client / The builder turns the share link on and off": [
+      "## Story: Take down what breaks the rules": [
+        "625915a15016"
+      ],
+      "Story: Take down what breaks the rules / Anyone who opens a shared part may report it to staff, saying what is wrong": [
+        "9520464455e1",
+        "29607831d031",
+        "760654e1ae4a"
+      ],
+      "Story: Take down what breaks the rules / Staff take a part down with the reason its owner is told, which closes it to everyone but its owner, and put it back": [
         "e3b0c44298fc",
-        "c9804bb3aa50",
-        "4c816b2bdd81"
+        "3f86be83ff2d",
+        "2cd184572304"
       ],
-      "Story: Share a prototype with a client / The link has no expiry unless the builder sets one, and opens only while it is on and has not expired": [
-        "ddb7d6e5cc87",
-        "35944c1f000d",
-        "4c816b2bdd81"
-      ],
-      "Story: Share a prototype with a client / The link counts how often it was opened by people who are not signed-in members of the organization; a builder's Preview is not counted": [
-        "41aa8522bdd7",
-        "a4a253d2e78c",
-        "f616d4a5ff37"
-      ],
-      "Story: Share a prototype with a client / A reviewer comments, replies or gives a verdict only after giving a name, with no account": [
-        "a11659682886",
-        "b1a849f54347",
-        "f616d4a5ff37"
-      ],
-      "Story: Share a prototype with a client / The first version is number one, and nothing is counted below zero": [
+      "Story: Take down what breaks the rules / A reported design can be taken down": [
         "e3b0c44298fc",
-        "14a253a4b03d",
-        "4c816b2bdd81"
+        "12957baf5d36",
+        "760654e1ae4a"
       ],
-      "Story: Share a prototype with a client / A client can be in through the link, and a link a client used can expire": [
-        "e3b0c44298fc",
-        "58be8b022bb5",
-        "f616d4a5ff37"
+      "## Story: Wire and tool bindings for sharing": [
+        "b3cc2d104582"
       ],
-      "## Story: Comment and approve as a client": [
-        "daa5a8a609da"
-      ],
-      "Story: Comment and approve as a client / Only a reviewer who gave a name comments": [
-        "e3b0c44298fc",
-        "771e88ef735c",
-        "7b623255ea61"
-      ],
-      "Story: Comment and approve as a client / A named reviewer replies to a comment": [
-        "e3b0c44298fc",
-        "da28f15aa6ad",
-        "0cc0bc154cd0"
-      ],
-      "Story: Comment and approve as a client / The builder sends an open comment to an agent as a thread": [
-        "e3b0c44298fc",
-        "f8d0be7c2e44",
-        "4c816b2bdd81"
-      ],
-      "Story: Comment and approve as a client / A comment whose agent thread closes without merging is open again": [
-        "05df35900527",
-        "4c588e137e85",
-        "4c816b2bdd81"
-      ],
-      "Story: Comment and approve as a client / Each named reviewer holds at most one verdict on the newest version, approved or changes wanted, and may change it": [
-        "46796c2ffc7e",
-        "300a00e3babe",
-        "7b623255ea61"
-      ],
-      "Story: Comment and approve as a client / Nobody opens, comes back, adds an email, comments, replies or gives a verdict through a link that is off or expired": [
-        "e3b0c44298fc",
-        "e68db4ec9fb7",
-        "0cc0bc154cd0"
-      ],
-      "Story: Comment and approve as a client / Verdicts belong to a version: a new version starts with none, and otherwise a verdict is taken back only by its reviewer changing it to the other": [
-        "9a8689b56f85",
-        "eb074d848d2e",
-        "4c816b2bdd81"
-      ],
-      "Story: Comment and approve as a client / A comment is resolved by a new version after it was sent to an agent, or by the builder marking it as needing no change, and no comment is ever lost": [
-        "49a41173f99c",
-        "033bfe3185db",
-        "0cc0bc154cd0"
-      ],
-      "Story: Comment and approve as a client / A reviewer who gave an email is told of every new version and how many comments it resolved, and nobody else is told": [
-        "b4e51351a87f",
-        "dd41850e35ae",
-        "4c816b2bdd81"
-      ],
-      "Story: Comment and approve as a client / Each comment, reply and verdict tells the builder once, and nothing else does": [
-        "111ddf9ebbb1",
-        "85654fc0923e",
-        "b74a4844dd05"
-      ],
-      "Story: Comment and approve as a client / The link shows each reviewer the versions published since they last opened it": [
-        "2911c5985da1",
-        "135f0d835d02",
-        "f616d4a5ff37"
-      ],
-      "Story: Comment and approve as a client / A version is approved when a verdict was given, none wants changes and no comment is unresolved": [
-        "5843f623d2d9",
-        "fe24f09c8b73",
-        "4c816b2bdd81"
-      ],
-      "Story: Comment and approve as a client / A client can ask for changes, and can approve the version that answers their comment": [
-        "e3b0c44298fc",
-        "01c61510dcd8",
-        "c20f256111a5"
-      ],
-      "Story: Comment and approve as a client / A version can be approved once the builder marks the client's comment as needing no change": [
-        "e3b0c44298fc",
-        "31fd26e9ffef",
-        "c20f256111a5"
-      ],
-      "Story: Comment and approve as a client / A client who gave an email can come back to versions they have not seen": [
-        "e3b0c44298fc",
-        "678e2ebef222",
-        "20820e6ccd3f"
-      ],
-      "## Story: Wire and tool bindings for prototype and client review": [
-        "8f2475d80e12"
-      ],
-      "Story: Wire and tool bindings for prototype and client review / Review declares its cross-area wires and external tools": [
-        "e3b0c44298fc",
-        "85ed2a9c0580",
+      "Story: Wire and tool bindings for sharing / Sharing declares its tools": [
+        "3663c8257766",
+        "8625961fa427",
         "019f3def6d9c"
       ]
     },
