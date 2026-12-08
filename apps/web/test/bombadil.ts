@@ -1,4 +1,4 @@
-// spec/web/index.md, "Story: Find and manage my projects"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/web/index.md, "Story: Work on the design on its canvas"; spec/web/index.md, "With Advanced mode off, no advanced page is reached, from a menu or from an address typed by hand"
+// spec/web/index.md, "Story: Find and manage my projects"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/web/index.md, "Story: Work on the design on its canvas"; spec/web/index.md, "With Advanced mode off, no advanced detail is shown, from a menu or from an address typed by hand"
 import { actions, always } from "@antithesishq/bombadil"
 import { type ActionTemplate, extract } from "@antithesishq/bombadil/browser"
 
@@ -62,7 +62,7 @@ const advancedState = extract((state) => {
   return { on, shown }
 })
 
-export const noAdvancedPageWithTheSwitchOff = always(() => advancedState.current.on || !advancedState.current.shown)
+export const noAdvancedDetailWithTheSwitchOff = always(() => advancedState.current.on || !advancedState.current.shown)
 
 export const noNavigationRail = always(() => !railState.current)
 export const validRouteAndDocumentTitle = always(() => routeState.current)

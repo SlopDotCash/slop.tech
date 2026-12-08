@@ -1,8 +1,8 @@
-// spec/web/index.md, "Story: Find and manage my projects"; spec/web/index.md, "With Advanced mode off, no advanced page is reached, from a menu or from an address typed by hand"; spec/web/index.md, "Story: Work on the design on its canvas"; spec/web/index.md, "On a phone the project shows the chat or the tab's canvas, one at a time"; spec/web/index.md, "Story: Write the stories and link them to the design"; spec/projects/index.md, "Story: Keep my work mine"; spec/design/index.md, "Story: Undo, redo and restore"
+// spec/web/index.md, "Story: Find and manage my projects"; spec/web/index.md, "Story: Work on the design on its canvas"; spec/web/index.md, "On a phone the project shows the chat or the tab's canvas, one at a time"; spec/web/index.md, "Story: Write the stories and link them to the design"; spec/projects/index.md, "Story: Keep my work mine"; spec/design/index.md, "Story: Undo, redo and restore"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, EmptyState, Skeleton, useToast } from "@repo/ui"
 import { ids, type ProjectId } from "@vc/kit"
 import { useCallback, useState } from "react"
-import { actionsOn, arrive, menuPages, type Page, type Side } from "../../../gen/web.effect.vibe"
+import { actionsOn, type Side } from "../../../gen/web.effect.vibe"
 import { useMachine } from "../../../gen/web.react.ts"
 import { designOf } from "../../design.vibe"
 import { Icon, type IconName } from "../../Icon.tsx"
@@ -13,7 +13,7 @@ import { navigate } from "../../location.ts"
 import { type Pane, paneTitle, tabs, to } from "../../routes.ts"
 import type { AppRuntime } from "../../runtime.vibe"
 import type { Viewer } from "../../session.vibe"
-import { AdvancedUnread, LoadFailed, Notice, Redirect } from "../../shell/Notices.tsx"
+import { LoadFailed, Notice, Redirect } from "../../shell/Notices.tsx"
 import { Shell } from "../../shell/Shell.tsx"
 import { DeleteProject, RenameProject } from "../projects/ProjectDialogs.tsx"
 import { useDuplicate } from "../projects/useDuplicate.ts"
@@ -21,15 +21,10 @@ import { type Place, undoOrRedo } from "./acting.tsx"
 import { Composer } from "./Composer.tsx"
 import { DesignCanvas } from "./Design.tsx"
 import { HistoryPane } from "./History.tsx"
-import { RulesPane } from "./Rules.tsx"
 import { StoriesPane } from "./Stories.tsx"
 import { versionSaid } from "./words.ts"
 
-const paneIcons: Readonly<Record<Pane, IconName>> = { design: "design", stories: "story", app: "app", history: "history", rules: "rules" }
-
-const pages: Readonly<Record<Pane, Page>> = { design: "DesignPage", stories: "StoriesPage", app: "AppPage", history: "HistoryPage", rules: "RulesPage" }
-
-const menuPanes: ReadonlyArray<readonly [Page, Pane, string]> = [["HistoryPage", "history", "Version history"], ["RulesPage", "rules", "Rules"]]
+const paneIcons: Readonly<Record<Pane, IconName>> = { design: "design", stories: "story", app: "app", history: "history" }
 
 const sidesOf = (pane: Pane): ReadonlyArray<readonly [Side, string, IconName]> => [["Chat", "Chat", "chat"], ["Canvas", paneTitle(pane), paneIcons[pane]]]
 
@@ -65,8 +60,6 @@ function Workspace({ runtime, viewer, card, pane }: { readonly runtime: AppRunti
   const { state, send } = useMachine(runtime)
   const duplicate = useDuplicate(runtime)
   const [open, setOpen] = useState<Open>("none")
-  const gate = state?.gate ?? "Unread"
-  const arrival = arrive(gate, pages[pane])
   const { org, project } = card
   const place: Place = { runtime, toast, org, project }
   const design = useLive(runtime, `design/${org}/${project}`, () => designOf(org, project))
@@ -106,9 +99,7 @@ function Workspace({ runtime, viewer, card, pane }: { readonly runtime: AppRunti
           <DropdownMenuContent align="start">
             {actions.includes("Rename") ? <DropdownMenuItem onSelect={() => setOpen("rename")}>Rename</DropdownMenuItem> : null}
             {actions.includes("Duplicate") ? <DropdownMenuItem onSelect={() => void duplicate(card)}>Duplicate</DropdownMenuItem> : null}
-            {canEdit ? menuPanes.filter(([page]) => menuPages(gate).includes(page)).map(([page, target, label]) => (
-              <DropdownMenuItem key={page} data-advanced={page === "RulesPage" ? "" : undefined} onSelect={() => { toCanvas(); navigate(to.tab(project, target)) }}><Icon name={paneIcons[target]} />{label}</DropdownMenuItem>
-            )) : null}
+            {canEdit ? <DropdownMenuItem onSelect={() => { toCanvas(); navigate(to.tab(project, "history")) }}><Icon name={paneIcons.history} />Version history</DropdownMenuItem> : null}
             {actions.includes("Delete") ? (
               <>
                 <DropdownMenuSeparator />
@@ -160,11 +151,7 @@ function Workspace({ runtime, viewer, card, pane }: { readonly runtime: AppRunti
     </div>
   ) : undefined
 
-  const canvas = arrival === "SendBack" ? (
-    <Redirect runtime={runtime} to={to.tab(project, "stories")} notice="Rules show with Advanced mode on, in Settings" />
-  ) : arrival === "WaitForGate" ? (
-    <AdvancedUnread runtime={runtime} />
-  ) : pane === "history" ? (
+  const canvas = pane === "history" ? (
     <HistoryPane place={place} viewer={viewer.id} canEdit={canEdit} />
   ) : pane === "app" ? (
     <div className="flex flex-1 items-center justify-center p-6"><EmptyState title="No app yet" /></div>
@@ -172,8 +159,6 @@ function Workspace({ runtime, viewer, card, pane }: { readonly runtime: AppRunti
     <div className="flex-1 p-4"><LoadFailed why={design.error} retry={design.retry} subject="The design" /></div>
   ) : shown === undefined ? (
     <Skeleton className="m-4 flex-1 rounded-xl" />
-  ) : pane === "rules" ? (
-    <RulesPane shown={shown} />
   ) : pane === "stories" ? (
     <StoriesPane place={place} shown={shown} canEdit={canEdit} />
   ) : (

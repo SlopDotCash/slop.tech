@@ -54,9 +54,11 @@ function AccountPlace({ runtime, viewer, place }: { readonly runtime: AppRuntime
 
 function Page({ runtime, viewer, route }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly route: Route }) {
   const invite = route.kind === "signin" ? route.invite : undefined
+  const plan = route.kind === "signin" ? route.plan : undefined
+  const back = invite !== undefined ? to.invite(invite) : plan !== undefined ? to.chosen(plan) : undefined
   const signIn = (
     <PublicLayout viewer={undefined} signingIn>
-      <SignIn runtime={runtime} invite={invite} onEntered={() => navigate(invite === undefined ? to.projects : to.invite(invite), { replace: true })} />
+      <SignIn runtime={runtime} invite={invite} plan={plan} back={back} onEntered={() => navigate(back ?? to.projects, { replace: true })} />
     </PublicLayout>
   )
   switch (route.kind) {
@@ -64,13 +66,13 @@ function Page({ runtime, viewer, route }: { readonly runtime: AppRuntime; readon
       return <PublicLayout viewer={viewer}><Home runtime={runtime} viewer={viewer} /></PublicLayout>
     case "signin":
       if (viewer === undefined) return signIn
-      return route.invite === undefined ? <Redirect runtime={runtime} to={to.projects} /> : <Shell runtime={runtime} viewer={viewer}><Invitation runtime={runtime} viewer={viewer} org={route.invite} /></Shell>
+      return route.invite === undefined ? <Redirect runtime={runtime} to={back ?? to.projects} /> : <Shell runtime={runtime} viewer={viewer}><Invitation runtime={runtime} viewer={viewer} org={route.invite} /></Shell>
     case "projects":
       return viewer ? <Shell runtime={runtime} viewer={viewer}><Projects runtime={runtime} viewer={viewer} shelf={route.shelf} team={route.team} /></Shell> : signIn
     case "project":
       return viewer ? <ProjectFrame key={route.project} runtime={runtime} viewer={viewer} project={route.project} pane={route.pane} /> : signIn
     case "place":
-      if (route.place === "pricing") return viewer ? <Shell runtime={runtime} viewer={viewer}><Pricing runtime={runtime} viewer={viewer} /></Shell> : <PublicLayout viewer={viewer}><Pricing runtime={runtime} viewer={viewer} /></PublicLayout>
+      if (route.place === "pricing") return viewer ? <Shell runtime={runtime} viewer={viewer}><Pricing runtime={runtime} viewer={viewer} chosen={route.plan} /></Shell> : <PublicLayout viewer={viewer}><Pricing runtime={runtime} viewer={viewer} chosen={route.plan} /></PublicLayout>
       if (route.place === "privacy") return <PublicLayout viewer={viewer}><Privacy viewer={viewer} /></PublicLayout>
       return viewer ? <Shell runtime={runtime} viewer={viewer}><AccountPlace runtime={runtime} viewer={viewer} place={route.place} /></Shell> : signIn
     case "notFound":

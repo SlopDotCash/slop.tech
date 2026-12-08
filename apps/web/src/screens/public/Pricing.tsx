@@ -1,8 +1,8 @@
 // spec/web/index.md, "Story: Choose a plan and know what is left"; spec/billing/prices.md, "Story: Know what a plan gives"; spec/billing/index.md, "Story: Choose a plan"
-import { Button, useToast } from "@repo/ui"
-import { useState } from "react"
+import { Alert, Button, useToast } from "@repo/ui"
+import { type ReactNode, useState } from "react"
 import type { Account } from "../../../gen/billing.effect.vibe"
-import { allowed, callsOf, costOf, type Plan, plans, quarters, weightOf } from "../../../gen/billing__prices.ts"
+import { allowed, callsOf, costOf, type PaidPlan, type Plan, plans, quarters, weightOf } from "../../../gen/billing__prices.ts"
 import { sizes, type Size } from "../../../gen/models__sizes.ts"
 import { choiceOn, type PlanChoice } from "../../../gen/web.effect.vibe"
 import { accountOf, choosePlan, openPortal } from "../../account.vibe"
@@ -13,6 +13,7 @@ import { to } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import type { AppRuntime } from "../../runtime.vibe"
 import type { Viewer } from "../../session.vibe"
+import { LoadFailed } from "../../shell/Notices.tsx"
 import { CancelPlan } from "../account/Billing.tsx"
 import { count, priceText } from "../account/words.ts"
 
@@ -45,15 +46,14 @@ const answers: ReadonlyArray<readonly [string, string]> = [
   ["What happens when my calls run out?", "Sending stops until they return, on the same day each month. Everything you made stays open, shareable and downloadable, and published apps keep running."],
   ["Do I pay for the people I work with?", "No. There are no seats and no charge per person. Anyone you invite can look and comment for free. Someone who wants to edit uses their own plan."],
   ["Do unused calls carry over?", "No. Each month starts again at your plan's full number."],
-  ["How do I cancel?", "Two clicks in Plan and billing, with nobody to talk to. Your plan runs to the end of the month you paid for."],
+  ["How do I cancel?", "In Plan and billing, press Cancel plan, then confirm it on Stripe's page. There is nobody to talk to. Your plan runs to the end of the month you paid for."],
 ]
 
 const usesText = (weight: number) => (weight >= quarters ? (weight === quarters ? "1 call a message" : `${weight / quarters} calls a message`) : `${quarters / weight} messages a call`)
 
-function PlanButton({ runtime, viewer, account, plan, choice }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly account: Account | undefined; readonly plan: Plan; readonly choice: PlanChoice }) {
+function useStripe(runtime: AppRuntime, viewer: Viewer | undefined, plan: Plan, choice: PlanChoice) {
   const { toast } = useToast()
   const [busy, setBusy] = useState(false)
-  const [cancelling, setCancelling] = useState(false)
   const go = async () => {
     if (viewer === undefined || plan === "Free") return
     setBusy(true)
@@ -61,9 +61,15 @@ function PlanButton({ runtime, viewer, account, plan, choice }: { readonly runti
     setBusy(false)
     if (outcome.kind === "failed") toast({ title: outcome.error?.reason ?? "Stripe's page did not open. Try again.", variant: "danger" })
   }
+  return { busy, go }
+}
+
+function PlanButton({ runtime, viewer, account, plan, choice }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly account: Account | undefined; readonly plan: Plan; readonly choice: PlanChoice }) {
+  const { busy, go } = useStripe(runtime, viewer, plan, choice)
+  const [cancelling, setCancelling] = useState(false)
   switch (choice) {
     case "SignInFirst":
-      return <Button asChild variant={plan === "Free" ? "outline" : "primary"}><Link to={to.signin}>{plan === "Free" ? "Start free" : `Choose ${priceText(plan)}`}</Link></Button>
+      return <Button asChild variant={plan === "Free" ? "outline" : "primary"}><Link to={plan === "Free" ? to.signin : to.choose(plan)}>{plan === "Free" ? "Start free" : `Choose ${priceText(plan)}`}</Link></Button>
     case "Yours":
       return <span className="flex items-center gap-1.5 text-sm font-medium"><Icon name="check" />Your plan</span>
     case "Checkout":
@@ -86,22 +92,41 @@ function PlanButton({ runtime, viewer, account, plan, choice }: { readonly runti
   }
 }
 
-function YourPlans({ runtime, viewer }: { readonly runtime: AppRuntime; readonly viewer: Viewer }) {
-  const live = useLive(runtime, `account/${viewer.id}`, () => accountOf(viewer.id))
-  return <Plans runtime={runtime} viewer={viewer} account={live.kind === "value" ? live.value.account : undefined} />
+function Chosen({ runtime, viewer, plan }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly plan: PaidPlan }) {
+  const { busy, go } = useStripe(runtime, viewer, plan, "Checkout")
+  return (
+    <Alert role="status">
+      <div className="flex flex-wrap items-center gap-3">
+        <span className="grow">You chose {priceText(plan)} a month. Pay for it on Stripe's page.</span>
+        <Button size="sm" loading={busy} disabled={busy} onClick={() => void go()}>Continue to Stripe</Button>
+      </div>
+    </Alert>
+  )
 }
 
-export function Pricing({ runtime, viewer }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined }) {
-  return viewer === undefined ? <Plans runtime={runtime} viewer={undefined} account={undefined} /> : <YourPlans runtime={runtime} viewer={viewer} />
+function YourPlans({ runtime, viewer, chosen }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly chosen: PaidPlan | undefined }) {
+  const live = useLive(runtime, `account/${viewer.id}`, () => accountOf(viewer.id))
+  const account = live.kind === "value" ? live.value.account : undefined
+  const notice = live.kind === "failed" ? <LoadFailed why={live.error} retry={live.retry} subject="Your plan" />
+    : chosen !== undefined && choiceFor(viewer, account, chosen) === "Checkout" ? <Chosen runtime={runtime} viewer={viewer} plan={chosen} />
+    : undefined
+  return <Plans runtime={runtime} viewer={viewer} account={account} notice={notice} />
+}
+
+export function Pricing({ runtime, viewer, chosen }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly chosen: PaidPlan | undefined }) {
+  return viewer === undefined ? <Plans runtime={runtime} viewer={undefined} account={undefined} notice={undefined} /> : <YourPlans runtime={runtime} viewer={viewer} chosen={chosen} />
 }
 
 const choiceFor = (viewer: Viewer | undefined, account: Account | undefined, plan: Plan): PlanChoice =>
   viewer === undefined ? "SignInFirst" : account === undefined ? "NoChoice" : choiceOn(account, true, plan)
 
-function Plans({ runtime, viewer, account }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly account: Account | undefined }) {
+function Plans({ runtime, viewer, account, notice }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly account: Account | undefined; readonly notice: ReactNode }) {
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col gap-10">
-      <h1 className="text-3xl font-semibold tracking-tight">Pricing</h1>
+      <div className="flex flex-col gap-4">
+        <h1 className="text-3xl font-semibold tracking-tight">Pricing</h1>
+        {notice}
+      </div>
       <ul aria-label="Plans" className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         {plans.map((plan) => (
           <li key={plan} aria-label={priceText(plan)} className="flex flex-col gap-4 rounded-xl border border-border bg-card p-5 shadow-sm aria-[current=true]:border-ring" aria-current={plan === account?.plan ? "true" : undefined}>

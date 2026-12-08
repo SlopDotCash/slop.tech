@@ -1,3 +1,4 @@
+import { isPaid, type PaidPlan, plans } from "../gen/billing__prices.ts"
 import type { Shelf } from "../gen/web.ts"
 
 export const tabs = [
@@ -8,7 +9,7 @@ export const tabs = [
 
 export type Tab = (typeof tabs)[number][0]
 
-export type Pane = Tab | "history" | "rules"
+export type Pane = Tab | "history"
 
 const places = {
   pricing: "Pricing",
@@ -23,16 +24,18 @@ export type Place = keyof typeof places
 
 export type Route =
   | { readonly kind: "home" }
-  | { readonly kind: "signin"; readonly invite: string | undefined }
+  | { readonly kind: "signin"; readonly invite: string | undefined; readonly plan: PaidPlan | undefined }
   | { readonly kind: "projects"; readonly shelf: Shelf; readonly team: string | undefined }
   | { readonly kind: "project"; readonly project: string; readonly pane: Pane }
-  | { readonly kind: "place"; readonly place: Place }
+  | { readonly kind: "place"; readonly place: Place; readonly plan: PaidPlan | undefined }
   | { readonly kind: "notFound" }
 
 export const to = {
   home: "/",
   signin: "/signin",
   invite: (org: string) => `/signin?invite=${encodeURIComponent(org)}`,
+  choose: (plan: PaidPlan) => `/signin?plan=${plan}`,
+  chosen: (plan: PaidPlan) => `/pricing?plan=${plan}`,
   projects: "/projects",
   team: (org: string) => (org === "" ? "/projects" : `/projects?team=${encodeURIComponent(org)}`),
   deleted: "/projects/deleted",
@@ -48,21 +51,28 @@ const decodeSegment = (segment: string) => {
   }
 }
 
-const isPane = (segment: string | undefined): segment is Pane => segment === "history" || segment === "rules" || tabs.some(([tab]) => tab === segment)
+const isPane = (segment: string | undefined): segment is Pane => segment === "history" || tabs.some(([tab]) => tab === segment)
 
 const isPlace = (segment: string | undefined): segment is Place => segment !== undefined && Object.hasOwn(places, segment)
 
 const param = (search: string, name: string) => new URLSearchParams(search).get(name) || undefined
 
+const isPaidPlan = (value: string | undefined): value is PaidPlan => plans.some((plan) => plan === value && isPaid(plan))
+
+const planIn = (search: string) => {
+  const plan = param(search, "plan")
+  return isPaidPlan(plan) ? plan : undefined
+}
+
 export function match(pathname: string, search = ""): Route {
   const segments = pathname.split("/").filter(Boolean).map(decodeSegment)
   const [first, second, third, ...rest] = segments
   if (segments.length === 0) return { kind: "home" }
-  if (first === "signin" && second === undefined) return { kind: "signin", invite: param(search, "invite") }
+  if (first === "signin" && second === undefined) return { kind: "signin", invite: param(search, "invite"), plan: planIn(search) }
   if (first === "projects" && (second === undefined || (second === "deleted" && third === undefined))) {
     return { kind: "projects", shelf: second === "deleted" ? "DeletedProjects" : "MyProjects", team: second === undefined ? param(search, "team") : undefined }
   }
-  if (isPlace(first) && second === undefined) return { kind: "place", place: first }
+  if (isPlace(first) && second === undefined) return { kind: "place", place: first, plan: first === "pricing" ? planIn(search) : undefined }
   if (first === "p" && second !== undefined && isPane(third) && rest.length === 0) return { kind: "project", project: second, pane: third }
   return { kind: "notFound" }
 }
@@ -75,7 +85,7 @@ export function canonical(pathname: string, hash = ""): string | undefined {
   return undefined
 }
 
-export const paneTitle = (pane: Pane): string => pane === "history" ? "Version history" : pane === "rules" ? "Rules" : tabs.find(([tab]) => tab === pane)?.[1] ?? "Project"
+export const paneTitle = (pane: Pane): string => pane === "history" ? "Version history" : tabs.find(([tab]) => tab === pane)?.[1] ?? "Project"
 
 export function titleOf(route: Route): string {
   if (route.kind === "signin") return "Sign in"

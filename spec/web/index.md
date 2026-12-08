@@ -677,8 +677,11 @@ my plan beside a plan that ends or moves. Change plan opens Pricing. Card and
 receipts, Keep my plan and Cancel plan open Stripe's portal: Cancel plan asks
 once in its dialog, then the person confirms it in the portal. Choosing a paid
 plan with none yet opens the Checkout the platform opened for it; back from
-Stripe, the new calls are shown. If Stripe's page has not opened after half a
-minute, the person is told it did not open. The account's rules are in
+Stripe, the new calls are shown. A signed-out person who chooses a paid plan
+signs in and comes back to Pricing with that plan ready to go on to its
+Checkout. If Stripe's page has not opened after half a minute, the person is
+told it did not open. If the account cannot be read, Pricing and Plan and
+billing say so and offer to try again. The account's rules are in
 [Billing](../billing/).
 
 ### The calls left are shown as a whole number, never below zero and never above what the plan gives
@@ -782,10 +785,13 @@ free. An invite is mailed to the address typed; its link opens Sign in with
 the invitation, which asks a signed-out person to sign in with that address,
 and offers a signed-in one Join while the invite waits for them. The account
 menu's "Show the projects of" lists Just me and each team, only when the
-person has a team; choosing a team makes Projects list what is shared with
-it. A team's actions are offered once its people have loaded, so Leave is
-never offered to the last owner of others. A new project is private wherever
-it is made. Who may change a team is
+person has a team; choosing a team opens Projects for it, which lists what is
+shared with the team once a project can be shared with one ([Sharing](../review/))
+and until then says nothing is shared with it yet. A team's actions are
+offered once its people have loaded, so Leave is never offered to the last
+owner of others. A deleted team leaves People and the account menu for
+everyone in it at once, and its invitation says it was deleted. A new
+project is private wherever it is made. Who may change a team is
 in [Identity](../identity/#story-work-as-a-team).
 
 ### A team offers its owner Rename, Add and Delete, offers Leave to anyone in it but the last owner of others, and offers Join to someone invited
@@ -843,12 +849,15 @@ pure val ownersValues = Set(0, 1, 2)
 
 ### The account menu offers Just me and each team the person is in, and only when they have a team
 
-A space is the person's own or a team, with their place in it.
+A space is the person's own or a team, with their place in it and whether it
+is open. Nobody is in a team that was deleted.
 
 ```quint
-type Membership = { org: str, team: bool, name: str, watched: I::Role }
+type Membership = { org: str, team: bool, name: str, watched: I::Role, phase: I::Phase }
 
-pure def teamsOf(ms: List[Membership]): List[Membership] = ms.select(m => m.team and I::belongs(m.watched))
+pure def openTeams(ms: List[Membership]): List[Membership] = ms.select(m => m.team and m.phase == I::Active)
+
+pure def teamsOf(ms: List[Membership]): List[Membership] = openTeams(ms).select(m => I::belongs(m.watched))
 
 pure def switcherOf(ms: List[Membership]): List[str] =
   if (teamsOf(ms).length() == 0) List() else List("").concat(teamsOf(ms).listMap(m => m.org))
@@ -856,26 +865,42 @@ pure def switcherOf(ms: List[Membership]): List[str] =
 pure def lawTheSwitcherListsOnlyMyTeams(ms: List[Membership]): bool =
   switcherOf(ms).every(org => org == "" or teamsOf(ms).some(m => m.org == org))
 
-pure val own: Membership = { org: "org_1", team: false, name: "", watched: I::Owner }
-pure val studio: Membership = { org: "org_2", team: true, name: "Studio", watched: I::Member }
-pure val asked: Membership = { org: "org_3", team: true, name: "Shop", watched: I::Invited }
-pure val msValues = Set(List(), List(own), List(own, studio), List(own, studio, asked), List(own, asked))
+pure val own: Membership = { org: "org_1", team: false, name: "", watched: I::Owner, phase: I::Active }
+pure val studio: Membership = { org: "org_2", team: true, name: "Studio", watched: I::Member, phase: I::Active }
+pure val shopInvite: Membership = { org: "org_3", team: true, name: "Shop", watched: I::Invited, phase: I::Active }
+pure val oldTeam: Membership = { org: "org_4", team: true, name: "Old", watched: I::Owner, phase: I::Deleted }
+pure val oldInvite: Membership = { org: "org_4", team: true, name: "Old", watched: I::Invited, phase: I::Deleted }
+pure val msValues = Set(List(), List(own), List(own, studio), List(own, studio, shopInvite), List(own, shopInvite), List(own, oldTeam), List(own, studio, oldTeam), List(own, oldInvite))
 ```
 
-### An invitation joins the team only while it waits for the person signed in, and otherwise says it is not for them
+### An invitation joins the team only while it waits for the person signed in, and otherwise says the team was deleted or the invitation is not for them
 
 ```quint
-type InviteSeen = JoinIt | AlreadyIn | NotForThisAddress
+type InviteSeen = JoinIt | AlreadyIn | TeamDeleted | NotForThisAddress
 
 pure def inviteSeen(ms: List[Membership], org: str): InviteSeen =
-  if (ms.some(m => m.org == org and m.team and m.watched == I::Invited)) JoinIt
-  else if (ms.some(m => m.org == org and m.team and I::belongs(m.watched))) AlreadyIn
+  if (openTeams(ms).some(m => m.org == org and m.watched == I::Invited)) JoinIt
+  else if (openTeams(ms).some(m => m.org == org and I::belongs(m.watched))) AlreadyIn
+  else if (ms.some(m => m.org == org and m.team)) TeamDeleted
   else NotForThisAddress
 
 pure def lawJoinOnlyAWaitingInvite(ms: List[Membership], org: str): bool =
   inviteSeen(ms, org) == JoinIt implies ms.some(m => m.org == org and m.watched == I::Invited)
 
-pure val orgValues = Set("org_1", "org_2", "org_3")
+pure val orgValues = Set("org_1", "org_2", "org_3", "org_4")
+```
+
+### A deleted team leaves People and the account menu, and its invitation says it was deleted
+
+People lists only open teams, so a deleted one offers nothing: no Rename,
+Add, Delete, Leave or Join.
+
+```quint
+pure def lawPeopleListsOnlyOpenTeams(ms: List[Membership]): bool =
+  openTeams(ms).every(m => m.phase == I::Active) and teamsOf(ms).every(m => m.phase == I::Active)
+
+pure def lawADeletedTeamIsNeitherJoinedNorIn(ms: List[Membership], org: str): bool =
+  (inviteSeen(ms, org) == JoinIt or inviteSeen(ms, org) == AlreadyIn) implies ms.some(m => m.org == org and m.phase == I::Active)
 ```
 
 ## Story: Choose what I see
@@ -898,8 +923,7 @@ what is kept, why, where it travels, who reads it and how to delete it.
 
 Until it has learned it, the switch is unread. The page forgets it whenever
 the person signed in on it changes, however their session ended. When the
-account cannot be read, Settings and an advanced address say so and offer to
-try again.
+account cannot be read, Settings says so and offers to try again.
 
 ```quint
 pure def gateOf(on: bool): Gate = if (on) On else Off
@@ -918,33 +942,21 @@ pure def sometimesTheGateOpen(w: Web): bool = w.gate == On
 pure val eval_witness_sometimesTheGateOpen = ("knowAdvanced", true)
 ```
 
-### With Advanced mode off, no advanced page is reached, from a menu or from an address typed by hand
+### With Advanced mode off, no advanced detail is shown, from a menu or from an address typed by hand
 
-A project's Rules page, each story's rules, is advanced. An advanced address
-waits while the switch is unread, and goes back to Stories with a notice once
-it is known to be off. The project name's menu lists Version history, and
-Rules only while the switch is on.
+Each story's rules show inside the story on Stories, and only while the
+switch is on; while it is unread they wait. No page, address or menu item of
+their own holds them, so neither a menu nor an address typed by hand reaches
+them.
 
 ```quint
-type Page = DesignPage | StoriesPage | AppPage | HistoryPage | RulesPage
-type Arrival = ShowPage | WaitForGate | SendBack
+type Page = DesignPage | StoriesPage | AppPage | HistoryPage
 
-pure def advancedPage(p: Page): bool = p == RulesPage
+pure def storyRulesOn(gate: Gate, p: Page): bool = gate == On and p == StoriesPage
 
-pure def arrive(gate: Gate, p: Page): Arrival =
-  if (not(advancedPage(p)) or gate == On) ShowPage else if (gate == Unread) WaitForGate else SendBack
+pure def lawNoAdvancedDetailWithTheSwitchOff(gate: Gate, p: Page): bool =
+  gate != On implies not(storyRulesOn(gate, p))
 
-pure def menuPages(gate: Gate): List[Page] = if (gate == On) List(HistoryPage, RulesPage) else List(HistoryPage)
-
-pure def lawAnAdvancedPageOnlyWithTheSwitchOn(gate: Gate, p: Page): bool =
-  (arrive(gate, p) == ShowPage and advancedPage(p)) implies gate == On
-
-pure def lawAnAdvancedAddressGoesBackWithTheSwitchOff(p: Page): bool =
-  advancedPage(p) implies arrive(Off, p) == SendBack
-
-pure def lawNoAdvancedMenuItemWithTheSwitchOff(gate: Gate): bool =
-  gate != On implies menuPages(gate).every(p => not(advancedPage(p)))
-
-pure def lawAnOrdinaryPageNeverWaits(gate: Gate, p: Page): bool =
-  not(advancedPage(p)) implies arrive(gate, p) == ShowPage
+pure def lawEachStoryShowsItsRulesWithTheSwitchOn(p: Page): bool =
+  p == StoriesPage implies storyRulesOn(On, p)
 ```

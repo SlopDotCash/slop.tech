@@ -2,7 +2,7 @@
 import { ids, type RecordRow, spaceOf } from "@vc/kit"
 import { type Account, canOpenPortal, canStartCheckout, canSubscribed, initial as noAccount, left, opened, openPortal, portalOpened, startCheckout, subscribed } from "../../gen/billing.ts"
 import { allowanceOf, type PaidPlan, shownCalls } from "../../gen/billing__prices.ts"
-import type { Role } from "../../gen/identity.ts"
+import type { Phase, Role } from "../../gen/identity.ts"
 import { memberActions, teamActions } from "../../gen/web.ts"
 import type { Done } from "./designTwin.vibe"
 
@@ -16,6 +16,7 @@ export interface Person {
 export interface Team {
   readonly org: string
   name: string
+  phase: Phase
   owners: Array<string>
   members: Array<string>
   invited: Array<string>
@@ -137,7 +138,7 @@ export function makePeopleTwin(kept: AccountKept, { now, next, save, tell }: Twi
     return token
   }
 
-  const live = (org: string) => kept.teams.find((t) => t.org === org)
+  const live = (org: string) => kept.teams.find((t) => t.org === org && t.phase === "Active")
 
   const roleIn = (t: Team, who: Person): Role =>
     t.owners.includes(who.id) ? "Owner" : t.members.includes(who.id) ? "Member" : t.invited.includes(who.email) ? "Invited" : "Outsider"
@@ -151,14 +152,14 @@ export function makePeopleTwin(kept: AccountKept, { now, next, save, tell }: Twi
 
   const without = (list: Array<string>, item: string) => list.filter((each) => each !== item)
 
-  const lastOwnerOfOthers = (who: Person) => kept.teams.some((t) => t.owners.length === 1 && t.owners[0] === who.id && t.members.length > 0)
+  const lastOwnerOfOthers = (who: Person) => kept.teams.some((t) => t.phase === "Active" && t.owners.length === 1 && t.owners[0] === who.id && t.members.length > 0)
 
   const teamTool = (tool: string, input: Record<string, unknown>, who: Person): boolean => {
     const org = text(input.org)
     const key = text(input.key)
     if (tool === "identity_makeSpace") {
-      if (text(input.space) !== "Team" || ids.parse("OrgId", org) === undefined || live(org) !== undefined || org === who.org) return false
-      kept.teams.push({ org, name: text(input.name) || "Team", owners: [who.id], members: [], invited: [] })
+      if (text(input.space) !== "Team" || ids.parse("OrgId", org) === undefined || kept.teams.some((t) => t.org === org) || org === who.org) return false
+      kept.teams.push({ org, name: text(input.name) || "Team", phase: "Active", owners: [who.id], members: [], invited: [] })
       return true
     }
     if (tool === "identity_setAdvanced") {
@@ -187,7 +188,8 @@ export function makePeopleTwin(kept: AccountKept, { now, next, save, tell }: Twi
     }
     if (tool === "identity_closeOrganization") {
       if (!can.includes("DeleteTeam")) return false
-      kept.teams = kept.teams.filter((each) => each.org !== org)
+      t.phase = "Deleted"
+      t.invited = []
       return true
     }
     if (tool === "identity_invite") {
@@ -227,7 +229,7 @@ export function makePeopleTwin(kept: AccountKept, { now, next, save, tell }: Twi
     return false
   }
 
-  const spaceRow = (org: string, space: "Own" | "Team", name: string, watched: Role) => ({ org, space, name, watched, phase: "Active", suspended: false })
+  const spaceRow = (org: string, space: "Own" | "Team", name: string, watched: Role, phase: Phase = "Active") => ({ org, space, name, watched, phase, suspended: false })
 
   const memberRow = (key: string, watched: Role) => {
     const p = kept.people.find((each) => each.id === key) ?? (kept.person?.id === key ? kept.person : undefined)
@@ -238,7 +240,7 @@ export function makePeopleTwin(kept: AccountKept, { now, next, save, tell }: Twi
     const path = url.pathname
     const org = url.searchParams.get("org") ?? ""
     if (path === "/api/v1/lists/spaces") {
-      const teams = kept.teams.flatMap((t) => (roleIn(t, who) === "Outsider" ? [] : [spaceRow(t.org, "Team", t.name, roleIn(t, who))]))
+      const teams = kept.teams.flatMap((t) => (roleIn(t, who) === "Outsider" ? [] : [spaceRow(t.org, "Team", t.name, roleIn(t, who), t.phase)]))
       return json({ kind: "spaces", person: who.id, items: [spaceRow(who.org, "Own", "", "Owner"), ...teams], limit: 50, offset: 0 })
     }
     if (path === "/api/v1/lists/members") {

@@ -24,10 +24,11 @@ interface Kept extends AccountKept {
 
 export interface ControlTwin {
   readonly fetch: typeof globalThis.fetch
-  readonly openLink: (email: string) => void
+  readonly openLink: (email: string) => string | undefined
   readonly projects: () => ReadonlyArray<TwinProject>
   readonly tools: () => ReadonlyArray<string>
   readonly failNextList: (status: number) => void
+  readonly failNextRead: () => void
   readonly land: (project: string, turn: unknown) => void
   readonly stripe: (url: string) => string
   readonly signInElsewhere: (email: string, userAgent: string) => void
@@ -55,10 +56,11 @@ const readTools = new Set([...reads, "billing_readAccount"])
 export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
   const now = options.now ?? (() => Date.now())
   const kept = restore(options.storage)
-  const links = new Set<string>()
+  const links = new Map<string, string>()
   const watchers = new Map<string, Set<ReadableStreamDefaultController<Uint8Array>>>()
   const called: Array<string> = []
   const failing: Array<number> = []
+  let refusedReads = 0
   const encoder = new TextEncoder()
 
   const save = () => options.storage?.setItem(storageKey, JSON.stringify(kept))
@@ -162,6 +164,10 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     const replayed = kept.replies[idem]
     if (replayed !== undefined) return json(replayed)
     const reading = readTools.has(name)
+    if (reading && refusedReads > 0) {
+      refusedReads -= 1
+      return json({ kind: "refused", why: { kind: "Rejected", event: name } })
+    }
     if (!reading) called.push(name)
     const done = perform(name, isRecord(body) ? body : {}, who)
     const reply = done === undefined ? { kind: "refused", why: { kind: "Rejected", event: name } } : { kind: "done", ...done }
@@ -205,7 +211,7 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     const who = person()
     if (path === "/auth/get-session") return json(who ? { user: { id: who.id, name: who.name, email: who.email }, session: { token: kept.here } } : null)
     if (path === "/auth/sign-in/magic-link" && method === "POST") {
-      links.add(text(isRecord(body) ? body.email : ""))
+      links.set(text(isRecord(body) ? body.email : ""), text(isRecord(body) ? body.callbackURL : "") || "/projects")
       return json({ status: true })
     }
     if (path === "/auth/sign-in/social" && method === "POST") {
@@ -245,12 +251,19 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
   return {
     fetch,
     openLink: (email) => {
-      if (links.delete(email)) signIn(email)
+      const back = links.get(email)
+      if (back === undefined) return undefined
+      links.delete(email)
+      signIn(email)
+      return back
     },
     projects: () => kept.projects,
     tools: () => called,
     failNextList: (status) => {
       failing.push(status)
+    },
+    failNextRead: () => {
+      refusedReads += 1
     },
     land: (project, change) => {
       const p = kept.projects.find((each) => each.project === project)

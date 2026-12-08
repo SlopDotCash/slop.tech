@@ -1,8 +1,8 @@
-// spec/web/index.md, "Story: Write the stories and link them to the design"; spec/web/index.md, "One story at a time is written as a draft of its title, sentence and steps, and a draft with changes is not set aside for another"; spec/web/index.md, "A step lights the parts linked to it, and each part it lights names that step when picked"; spec/web/index.md, "Save only is what a draft offers when a step it keeps is new or has no part, or its story is already ahead of the design"; spec/web/index.md, "A draft saves what the design still holds, and as new what went while it was open"; spec/design/index.md, "Story: Write a story by hand"
+// spec/web/index.md, "Story: Write the stories and link them to the design"; spec/web/index.md, "One story at a time is written as a draft of its title, sentence and steps, and a draft with changes is not set aside for another"; spec/web/index.md, "A step lights the parts linked to it, and each part it lights names that step when picked"; spec/web/index.md, "Save only is what a draft offers when a step it keeps is new or has no part, or its story is already ahead of the design"; spec/web/index.md, "A draft saves what the design still holds, and as new what went while it was open"; spec/design/index.md, "Story: Write a story by hand"; spec/web/index.md, "With Advanced mode off, no advanced detail is shown, from a menu or from an address typed by hand"
 import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, EmptyState, Input, Label } from "@repo/ui"
 import { type FormEvent, useState } from "react"
 import type { Story } from "../../../gen/design.effect.vibe"
-import { type Draft, type Event, keptLinks, keptStory, litBy, offTrack, savesAhead, screenOfStep } from "../../../gen/web.effect.vibe"
+import { type Draft, type Event, keptLinks, keptStory, litBy, offTrack, savesAhead, screenOfStep, storyRulesOn } from "../../../gen/web.effect.vibe"
 import { useMachine } from "../../../gen/web.react.ts"
 import { deleteStory, leadsOf, moveStory, saveDraft, type Shown } from "../../design.vibe"
 import { Icon } from "../../Icon.tsx"
@@ -28,6 +28,7 @@ export function StoriesPane({ place, shown, canEdit }: StoriesProps) {
   const { doc } = shown.view
   const leads = leadsOf(doc, shown.screens)
   const draft = canEdit && state?.drafting ? state.draft : undefined
+  const rules = storyRulesOn(state?.gate ?? "Unread", "StoriesPage")
   const loose = draft !== undefined && !doc.stories.some((s) => s.id === draft.story)
   const open = (event: Event) => {
     if (can(event)) void send(event)
@@ -65,6 +66,7 @@ export function StoriesPane({ place, shown, canEdit }: StoriesProps) {
                 story={story}
                 at={at}
                 canEdit={canEdit}
+                rules={rules}
                 lost={canEdit && offTrack(doc, leads, story)}
                 pointed={peek}
                 onPoint={setPointed}
@@ -90,6 +92,7 @@ interface CardProps {
   readonly story: Story
   readonly at: number
   readonly canEdit: boolean
+  readonly rules: boolean
   readonly lost: boolean
   readonly pointed: number
   readonly onPoint: (step: number) => void
@@ -97,7 +100,7 @@ interface CardProps {
   readonly onEdit: () => void
 }
 
-function StoryCard({ place, shown, story, at, canEdit, lost, pointed, onPoint, onOpen, onEdit }: CardProps) {
+function StoryCard({ place, shown, story, at, canEdit, rules, lost, pointed, onPoint, onOpen, onEdit }: CardProps) {
   const { doc } = shown.view
   const said = (after: Shown) => capital(after.view.undo?.note ?? "Changed the stories")
   return (
@@ -156,6 +159,12 @@ function StoryCard({ place, shown, story, at, canEdit, lost, pointed, onPoint, o
       )}
       {story.behind ? <Flag>Design not updated yet</Flag> : null}
       {lost ? <Flag>Nothing in the design leads to this story yet</Flag> : null}
+      {rules ? (
+        <section data-advanced aria-label={`Rules of ${story.title}`} className="flex flex-col gap-1 border-t border-border pt-3">
+          <h3 className="text-xs font-medium text-muted-foreground">Rules</h3>
+          <p className="text-sm text-muted-foreground">No rules yet. They are written when the app is created.</p>
+        </section>
+      ) : null}
     </article>
   )
 }

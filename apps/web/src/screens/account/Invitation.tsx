@@ -1,4 +1,4 @@
-// spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "An invitation joins the team only while it waits for the person signed in, and otherwise says it is not for them"; spec/identity/index.md, "Story: Work as a team"
+// spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "An invitation joins the team only while it waits for the person signed in, and otherwise says the team was deleted or the invitation is not for them"; spec/web/index.md, "A deleted team leaves People and the account menu, and its invitation says it was deleted"; spec/identity/index.md, "Story: Work as a team"
 import { Button, Skeleton, useToast } from "@repo/ui"
 import { useState } from "react"
 import { inviteSeen } from "../../../gen/web.effect.vibe"
@@ -44,6 +44,12 @@ export function Invitation({ runtime, viewer, org }: { readonly runtime: AppRunt
         <>
           <h1 className="text-2xl font-semibold tracking-tight">You are in {team?.name}</h1>
           <div><Button asChild variant="outline"><Link to={to.place("people")}>Open People</Link></Button></div>
+        </>
+      ) : seen === "TeamDeleted" ? (
+        <>
+          <h1 className="text-2xl font-semibold tracking-tight">{team?.name} was deleted</h1>
+          <p className="text-muted-foreground">An owner deleted the team, so there is nothing to join.</p>
+          <div><Button asChild variant="outline"><Link to={to.projects}>Open Projects</Link></Button></div>
         </>
       ) : (
         <>

@@ -1,9 +1,9 @@
-// spec/web/index.md, "Story: Work with my teams"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Leave or remove someone from a team"; spec/identity/index.md, "Story: Delete a team"
+// spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "A deleted team leaves People and the account menu, and its invitation says it was deleted"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Leave or remove someone from a team"; spec/identity/index.md, "Story: Delete a team"
 import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, EmptyState, Input, Label, Skeleton, useToast } from "@repo/ui"
 import type { PersonId } from "@vc/kit"
 import type { Effect } from "effect"
 import { type FormEvent, useState } from "react"
-import { type Membership, memberActions, teamActions } from "../../../gen/web.effect.vibe"
+import { type Membership, memberActions, openTeams, teamActions } from "../../../gen/web.effect.vibe"
 import {
   addToTeam,
   cancelInvite,
@@ -199,7 +199,7 @@ export function People({ runtime, viewer }: { readonly runtime: AppRuntime; read
   const live = useLive(runtime, `spaces/${viewer.id}`, () => spacesOf(viewer.id))
   const [open, setOpen] = useState<Open>({ kind: "none" })
   const close = () => setOpen({ kind: "none" })
-  const teams = live.kind === "value" ? live.value.filter((space) => space.team) : undefined
+  const teams = live.kind === "value" ? openTeams([...live.value]) : undefined
   const add = <Button onClick={() => setOpen({ kind: "name", team: undefined })}><Icon name="plus" />New team</Button>
   return (
     <div className="mx-auto flex w-full max-w-2xl flex-col gap-6">

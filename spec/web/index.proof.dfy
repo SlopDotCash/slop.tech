@@ -1,4 +1,4 @@
-// spec/web/index.md, "My projects lists the live projects and Deleted the deleted ones, each most recently changed first"; spec/web/index.md, "A part belongs to each story step linked to it or to a part it is inside"; spec/web/index.md, "The composer's chips are the open comments in the order they were made, and a chip whose part was deleted says so"; spec/web/index.md, "A delete says which steps and stories went with it"; spec/web/index.md, "A plan's button asks a signed-out person to sign in, takes a person with no subscription to Stripe's Checkout and one with a subscription to Stripe's portal"; spec/web/index.md, "Plan and billing offers the card and receipts to a Stripe customer, Cancel plan only while a paid plan runs and is not already ending, and Keep my plan while it ends or moves"
+// spec/web/index.md, "My projects lists the live projects and Deleted the deleted ones, each most recently changed first"; spec/web/index.md, "A part belongs to each story step linked to it or to a part it is inside"; spec/web/index.md, "The composer's chips are the open comments in the order they were made, and a chip whose part was deleted says so"; spec/web/index.md, "A delete says which steps and stories went with it"; spec/web/index.md, "A plan's button asks a signed-out person to sign in, takes a person with no subscription to Stripe's Checkout and one with a subscription to Stripe's portal"; spec/web/index.md, "Plan and billing offers the card and receipts to a Stripe customer, Cancel plan only while a paid plan runs and is not already ending, and Keep my plan while it ends or moves"; spec/web/index.md, "The account menu offers Just me and each team the person is in, and only when they have a team"; spec/web/index.md, "An invitation joins the team only while it waits for the person signed in, and otherwise says the team was deleted or the invitation is not for them"; spec/web/index.md, "A deleted team leaves People and the account menu, and its invitation says it was deleted"
 lemma lawShelvedNewestFirst_ensures(cards: seq<Card>, shelf: Shelf)
   ensures (lawShelvedNewestFirst(cards, shelf) == true)
 {
@@ -425,5 +425,52 @@ lemma lawOnlyAnOwnerRunsATeam_ensures(t: TeamView)
   {
     ProofLib.FilterMember((set_x: TeamAction) => !((set_x in runs)), leaves, x);
     ProofLib.FilterMember((set_x: TeamAction) => !((set_x in (runs + Std.Collections.Seq.Filter((set_x: TeamAction) => !((set_x in runs)), leaves)))), joins, x);
+  }
+}
+
+lemma OpenTeamsAreOpen(ms: seq<Membership>, m: Membership)
+  requires m in openTeams(ms)
+  ensures m in ms && m.team && m.phase.Active?
+{
+  ProofLib.FilterMember((m: Membership) => (m.team && m.phase.Active?), ms, m);
+}
+
+lemma TeamsAreOpen(ms: seq<Membership>, m: Membership)
+  requires m in teamsOf(ms)
+  ensures m in ms && m.team && m.phase.Active?
+{
+  ProofLib.FilterMember((m: Membership) => identity_belongs(m.watched), openTeams(ms), m);
+  OpenTeamsAreOpen(ms, m);
+}
+
+lemma lawPeopleListsOnlyOpenTeams_ensures(ms: seq<Membership>)
+  ensures (lawPeopleListsOnlyOpenTeams(ms) == true)
+{
+  forall m | m in openTeams(ms) ensures m.phase.Active? {
+    OpenTeamsAreOpen(ms, m);
+  }
+  forall m | m in teamsOf(ms) ensures m.phase.Active? {
+    TeamsAreOpen(ms, m);
+  }
+}
+
+lemma lawJoinOnlyAWaitingInvite_ensures(ms: seq<Membership>, org: string)
+  ensures (lawJoinOnlyAWaitingInvite(ms, org) == true)
+{
+  if inviteSeen(ms, org).JoinIt? {
+    var m :| m in openTeams(ms) && m.org == org && m.watched.Invited?;
+    OpenTeamsAreOpen(ms, m);
+  }
+}
+
+lemma lawADeletedTeamIsNeitherJoinedNorIn_ensures(ms: seq<Membership>, org: string)
+  ensures (lawADeletedTeamIsNeitherJoinedNorIn(ms, org) == true)
+{
+  if inviteSeen(ms, org).JoinIt? {
+    var m :| m in openTeams(ms) && m.org == org && m.watched.Invited?;
+    OpenTeamsAreOpen(ms, m);
+  } else if inviteSeen(ms, org).AlreadyIn? {
+    var m :| m in openTeams(ms) && m.org == org && identity_belongs(m.watched);
+    OpenTeamsAreOpen(ms, m);
   }
 }

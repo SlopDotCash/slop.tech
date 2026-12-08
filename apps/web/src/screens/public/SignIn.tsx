@@ -1,12 +1,13 @@
-// spec/identity/index.md, "Story: Sign in and stay signed in"; spec/web/index.md, "A prompt typed on Home is kept until it makes a project or the person lets it go"; spec/web/index.md, "Story: Work with my teams"
+// spec/identity/index.md, "Story: Sign in and stay signed in"; spec/web/index.md, "A prompt typed on Home is kept until it makes a project or the person lets it go"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Story: Choose a plan and know what is left"
 import { Alert, Button, Input } from "@repo/ui"
 import { useState } from "react"
+import type { PaidPlan } from "../../../gen/billing__prices.ts"
 import { useMachine } from "../../../gen/web.react.ts"
 import { Icon } from "../../Icon.tsx"
 import { attempt } from "../../run.ts"
-import { to } from "../../routes.ts"
 import type { AppRuntime } from "../../runtime.vibe"
 import { type Door, type Provider, signIn } from "../../session.vibe"
+import { priceText } from "../account/words.ts"
 import { Said } from "./Said.tsx"
 
 const providers: ReadonlyArray<Provider> = ["Google", "Apple"]
@@ -17,14 +18,14 @@ type Step =
   | { readonly kind: "busy" }
   | { readonly kind: "sent"; readonly email: string }
 
-export function SignIn({ runtime, invite, onEntered }: { readonly runtime: AppRuntime; readonly invite: string | undefined; readonly onEntered: () => void }) {
+export function SignIn({ runtime, invite, plan, back, onEntered }: { readonly runtime: AppRuntime; readonly invite: string | undefined; readonly plan: PaidPlan | undefined; readonly back: string | undefined; readonly onEntered: () => void }) {
   const kept = useMachine(runtime).state?.kept ?? ""
   const [step, setStep] = useState<Step>({ kind: "choose" })
   const [email, setEmail] = useState("")
   const [typo, setTypo] = useState(false)
   const enter = async (door: Door) => {
     setStep({ kind: "busy" })
-    const outcome = await attempt(runtime, signIn(door, invite === undefined ? undefined : to.invite(invite)))
+    const outcome = await attempt(runtime, signIn(door, back))
     if (outcome.kind === "failed") return setStep({ kind: "choose", note: outcome.error?.reason ?? "Sign-in did not finish. Try again." })
     if (outcome.value.kind === "linkSent") return setStep({ kind: "sent", email: outcome.value.email })
     onEntered()
@@ -33,7 +34,8 @@ export function SignIn({ runtime, invite, onEntered }: { readonly runtime: AppRu
   return (
     <div className="mx-auto flex max-w-sm flex-col gap-8 pt-2 sm:pt-12">
       <h1 className="text-2xl font-semibold tracking-tight">{invite === undefined ? "Sign in" : "You are invited to a team"}</h1>
-      {invite === undefined ? null : <p className="text-muted-foreground">Sign in with the address the invitation was sent to, then join the team. Joining is free.</p>}
+      {invite !== undefined ? <p className="text-muted-foreground">Sign in with the address the invitation was sent to, then join the team. Joining is free.</p>
+        : plan !== undefined ? <p className="text-muted-foreground">Then you go on to pay for {priceText(plan)} a month on Stripe's page.</p> : null}
       <Said text={kept} />
       {step.kind === "sent" ? (
         <div role="status" className="flex flex-col gap-2">

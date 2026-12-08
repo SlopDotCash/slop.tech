@@ -75,10 +75,13 @@ const decodeRole = Schema.decodeUnknownOption(IdentitySchemas.Role)
 
 const roleOf = (value: unknown) => Option.getOrUndefined(decodeRole(value))
 
+const decodePhase = Schema.decodeUnknownOption(IdentitySchemas.Phase)
+
 const membershipOf = (item: unknown): ReadonlyArray<Membership> => {
   if (!isRecord(item) || typeof item.org !== "string") return []
   const watched = roleOf(item.watched)
-  return watched === undefined ? [] : [{ org: item.org, team: item.space === "Team", name: typeof item.name === "string" ? item.name : "", watched }]
+  const phase = Option.getOrUndefined(decodePhase(item.phase))
+  return watched === undefined || phase === undefined ? [] : [{ org: item.org, team: item.space === "Team", name: typeof item.name === "string" ? item.name : "", watched, phase }]
 }
 
 const teamChanges = ["identity"]

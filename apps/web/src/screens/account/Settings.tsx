@@ -63,7 +63,7 @@ function AdvancedSwitch({ runtime, viewer }: { readonly runtime: AppRuntime; rea
     setBusy(false)
     toast(outcome.kind === "failed"
       ? { title: outcome.error?.reason ?? "Advanced mode did not change. Try again.", variant: "danger" }
-      : { title: on ? "Advanced mode is on. Each project's menu now has Rules" : "Advanced mode is off", variant: "success" })
+      : { title: on ? "Advanced mode is on. Each story on Stories now shows its rules" : "Advanced mode is off", variant: "success" })
   }
   return (
     <Row label={<Label htmlFor="advanced-switch">Advanced mode</Label>} note="Shows the rules behind each story. Most people never need it.">

@@ -17,7 +17,7 @@ import { ids, type OrgId } from "@vc/kit"
 import { Stream } from "effect"
 import { useState } from "react"
 import { useMachine } from "../../../gen/web.react.ts"
-import { actionsOn, daysLeft, enoughToStart, type Shelf } from "../../../gen/web.effect.vibe"
+import { actionsOn, daysLeft, enoughToStart, type Shelf, teamsOf } from "../../../gen/web.effect.vibe"
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
 import { mine, onShelf, type ProjectCard } from "../../lists.vibe"
@@ -168,7 +168,7 @@ const shelves: ReadonlyArray<readonly [Shelf, string, string]> = [
 
 function TeamProjects({ runtime, viewer, team }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly team: string }) {
   const live = useLive(runtime, `spaces/${viewer.id}`, () => spacesOf(viewer.id))
-  const name = live.kind === "value" ? live.value.find((space) => space.org === team && space.team)?.name : undefined
+  const name = live.kind === "value" ? teamsOf([...live.value]).find((space) => space.org === team)?.name : undefined
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
       <h1 className="text-2xl font-semibold tracking-tight">{name === undefined ? "Projects" : `Projects of ${name}`}</h1>
