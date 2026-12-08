@@ -79,7 +79,7 @@ effect function refusal(proxied: Proxied, size: Size) {
 effect function teamWorks(org: OrgId) {
   const cell: CellRef = { kind: "org", org }
   const frame = try (try Cells).read(cell, "identity", wholeOrg, platformActing(cell, "identity", wholeOrg, org))
-  return frame === undefined || teamMayWork(frame.state)
+  return teamMayWork(frame?.state)
 }
 
 effect function fetched(asked: HttpClientRequest.HttpClientRequest) {

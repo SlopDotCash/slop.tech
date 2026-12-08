@@ -130,8 +130,8 @@
         "packages/twins/src/stripe.vibe"
       ],
       "status": "unverified",
-      "contractHash": "a2b45be796a36a13df1a7ec3d6bab35eeaa0867c443737fc6f283aa7fd31d40c",
-      "notes": "Stripe API 2025-03-31.basil: Billing subscriptions (periods on their items), invoices (subscription under parent, line prices under pricing), products with chosen ids and prices with lookup keys, Checkout Sessions that expire, PaymentIntents, SetupIntents, Refunds, a Customer Portal that switches and cancels a plan, and HMAC-signed webhook emulator (mounted at /stripe)."
+      "contractHash": "eb826ecf1bf7b613f6ad362f9f55e0c4cae15fae148ad971d5ed92f79d46284c",
+      "notes": "Stripe API 2025-03-31.basil: Billing subscriptions (periods on their items), invoices (subscription under parent, line prices under pricing), products with chosen ids and prices with lookup keys, Checkout Sessions that expire, PaymentIntents, SetupIntents, Refunds, a Customer Portal that switches and cancels a plan under a portal configuration it keeps, and HMAC-signed webhook emulator (mounted at /stripe)."
     },
     {
       "service": "turnstile",

@@ -1215,10 +1215,21 @@ effect function routeCatalogAndBilling(w: StripeWorld, catalog: StripeCatalog, s
     const inv = w.find(id, "invoice")
     return inv === undefined ? try w.missing("invoice", id) : try w.idempotent(request, raw, () => subs.payInvoice(inv, input, base))
   }
+  if (route === "POST billing_portal/configurations") {
+    return try w.idempotent(request, raw, () => effect {
+      return try reply(w.keep({ id: w.idOf("bpc"), object: "billing_portal.configuration", active: true, is_default: false, created: try w.now(), features: input.features ?? {}, metadata: metadata(input.metadata), livemode: false }))
+    })
+  }
+  if (route === "GET billing_portal/configurations") {
+    const active = boolOf(input.active)
+    return try reply(list(w.allOf("billing_portal.configuration").filter((c) => active === undefined || c.active === active), "/v1/billing_portal/configurations"))
+  }
   if (route === "POST billing_portal/sessions") {
     const customerId = text(input.customer)
     if (customerId === undefined) return try w.invalid("Missing required param: customer.", "customer", "parameter_missing")
     if (w.find(customerId, "customer") === undefined) return try w.missing("customer", customerId, "customer")
+    const configuration = text(input.configuration)
+    if (configuration !== undefined && w.find(configuration, "billing_portal.configuration") === undefined) return try w.missing("billing_portal.configuration", configuration, "configuration")
     const sessionId = w.idOf("bps")
     return try reply(w.keep({ id: sessionId, object: "billing_portal.session", configuration: text(input.configuration) ?? "bpc_twin_default", created: try w.now(), customer: customerId, livemode: false, locale: null, on_behalf_of: null, return_url: text(input.return_url) ?? null, url: `${base}/stripe/__twin/portal/${sessionId}` }))
   }

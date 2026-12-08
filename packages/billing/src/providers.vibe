@@ -1,6 +1,6 @@
 // spec/billing/index.md, "Story: Choose a plan"; spec/billing/index.md, "Story: Keep published apps up after cancelling"
 import type { Endpoints } from "@vc/kit"
-import { priceOf, type PaidPlan } from "../gen/billing__prices.effect.vibe"
+import { isPaid, plans, priceOf, type PaidPlan } from "../gen/billing__prices.effect.vibe"
 import { encodeForm } from "./crypto.ts"
 
 export error BillingProviderError {
@@ -35,6 +35,9 @@ export const stripeApiVersion = "2025-03-31.basil"
 export function lookupKeyOf(plan: PaidPlan): string {
   return `slop_${plan.toLowerCase()}`
 }
+
+export const paidPlans: ReadonlyArray<PaidPlan> = plans.filter(isPaid)
+const portalSettings = "slop-plans-1"
 
 const planNames: Readonly<Record<PaidPlan, string>> = { P20: "slop.tech $20 a month", P100: "slop.tech $100 a month", P200: "slop.tech $200 a month" }
 
@@ -92,22 +95,48 @@ export function billingProvidersLayer(
         return product
       }
 
+      effect function planPrice(plan: PaidPlan) {
+        const lookupKey = lookupKeyOf(plan)
+        const found = try stripe<{ readonly data?: ReadonlyArray<{ readonly id: string }> }>("GET", `/v1/prices?active=true&lookup_keys[]=${encodeURIComponent(lookupKey)}`)
+        const existing = found.data?.[0]?.id
+        if (existing !== undefined) return existing
+        const product = try ensureProduct(plan)
+        const made = try stripe<{ readonly id: string }>("POST", "/v1/prices", {
+          currency: "usd",
+          unit_amount: priceOf(plan),
+          "recurring[interval]": "month",
+          lookup_key: lookupKey,
+          product,
+        }, `price-${lookupKey}`)
+        return made.id
+      }
+
+      effect function portalConfiguration() {
+        const listed = try stripe<{ readonly data?: ReadonlyArray<{ readonly id: string; readonly metadata?: { readonly slop?: string } }> }>("GET", "/v1/billing_portal/configurations?active=true&limit=100")
+        const existing = listed.data?.find((each) => each.metadata?.slop === portalSettings)?.id
+        if (existing !== undefined) return existing
+        const products: Record<string, string> = {}
+        for (const [i, plan] of paidPlans.entries()) {
+          products[`features[subscription_update][products][${i}][prices][0]`] = try planPrice(plan)
+          products[`features[subscription_update][products][${i}][product]`] = lookupKeyOf(plan)
+        }
+        const made = try stripe<{ readonly id: string }>("POST", "/v1/billing_portal/configurations", {
+          "features[invoice_history][enabled]": "true",
+          "features[payment_method_update][enabled]": "true",
+          "features[subscription_cancel][enabled]": "true",
+          "features[subscription_cancel][mode]": "at_period_end",
+          "features[subscription_update][enabled]": "true",
+          "features[subscription_update][default_allowed_updates][0]": "price",
+          "features[subscription_update][proration_behavior]": "always_invoice",
+          "features[subscription_update][schedule_at_period_end][conditions][0][type]": "decreasing_item_amount",
+          ...products,
+          "metadata[slop]": portalSettings,
+        }, `portal-${portalSettings}`)
+        return made.id
+      }
+
       return {
-        effect planPrice(plan) {
-          const lookupKey = lookupKeyOf(plan)
-          const found = try stripe<{ readonly data?: ReadonlyArray<{ readonly id: string }> }>("GET", `/v1/prices?active=true&lookup_keys[]=${encodeURIComponent(lookupKey)}`)
-          const existing = found.data?.[0]?.id
-          if (existing !== undefined) return existing
-          const product = try ensureProduct(plan)
-          const made = try stripe<{ readonly id: string }>("POST", "/v1/prices", {
-            currency: "usd",
-            unit_amount: priceOf(plan),
-            "recurring[interval]": "month",
-            lookup_key: lookupKey,
-            product,
-          }, `price-${lookupKey}`)
-          return made.id
-        },
+        planPrice,
         effect closeCheckout(session) {
           const found = try stripe<{ readonly status?: string }>("GET", `/v1/checkout/sessions/${encodeURIComponent(session)}`)
           if (found.status === "complete") return false
@@ -133,8 +162,10 @@ export function billingProvidersLayer(
           return { session: session.id, url: session.url }
         },
         effect openPortal(input) {
+          const configuration = try portalConfiguration()
           const session = try stripe<{ readonly url: string }>("POST", "/v1/billing_portal/sessions", {
             customer: input.customer,
+            configuration,
             return_url: `${origin}/plan`,
           }, input.idempotencyKey)
           return session.url

@@ -49,7 +49,7 @@ import {
 import { Schemas as PriceSchemas, isPaid, priceOf, rateOf, shownCalls, type PaidPlan, type Plan } from "../gen/billing__prices.effect.vibe"
 import { sizes, type Size } from "../gen/models__sizes.effect.vibe"
 import { decodeUtf8, signStripePayload, verifyStripeSignature } from "./crypto.ts"
-import { BillingProviders, billingProvidersLayer, lookupKeyOf, stripeApiVersion, type BillingProviderError } from "./providers.vibe"
+import { BillingProviders, billingProvidersLayer, lookupKeyOf, paidPlans, stripeApiVersion, type BillingProviderError } from "./providers.vibe"
 import { senderOf } from "./sender.auth.ts"
 
 const month = 30 * day
@@ -300,8 +300,10 @@ const billingListens = [
   stripeListener("invoice.paid", (m) =>
     [m.plan === undefined || m.ends === undefined ? undefined : { type: "renewed", eventId: m.eventId, sub: m.sub, plan: m.plan, ends: m.ends }]),
   stripeListener("invoice.payment_failed", (m) => [{ type: "pastDue", eventId: m.eventId, sub: m.sub }]),
-  stripeListener("customer.subscription.deleted", (m) =>
-    [m.at === undefined ? undefined : { type: "lapsed", eventId: m.eventId, sub: m.sub, at: m.at, ends: m.at + month }]),
+  stripeListener("customer.subscription.deleted", (m) => [
+    m.at === undefined ? undefined : { type: "lapsed", eventId: m.eventId, sub: m.sub, at: m.at, ends: m.at + month },
+    { type: "endedFirst", eventId: m.eventId, sub: m.sub },
+  ]),
   {
     type: "billing.ownedApps",
     decode: OwnedApps,
@@ -331,7 +333,6 @@ interface StripeInvoice {
 }
 interface StripeEvent { readonly id?: string; readonly type?: string; readonly api_version?: string; readonly data?: { readonly object?: StripeSubscription & StripeInvoice } }
 
-const paidPlans: ReadonlyArray<PaidPlan> = ["P20", "P100", "P200"]
 const paidFor: ReadonlySet<string> = new Set(["active", "trialing"])
 
 function planOf(product: string | undefined): PaidPlan | undefined {

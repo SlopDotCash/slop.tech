@@ -1,11 +1,6 @@
-export const PACKAGE_SOURCES: ReadonlyArray<string> = [
-  "registry.npmjs.org",
-  "registry.yarnpkg.com",
-  "pypi.org",
-  "files.pythonhosted.org",
-  "crates.io",
-  "static.crates.io",
-];
+import { PACKAGE_SOURCES } from "@vc/containers";
+
+export { PACKAGE_SOURCES };
 
 export interface EgressPolicy {
   readonly gateway: string;

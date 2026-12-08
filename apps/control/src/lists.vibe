@@ -498,16 +498,23 @@ schema PausingAccount {
 }
 
 function pausingOwnedApps(person: PersonId, runtime: CellRuntime, lists: () => ListsStore | undefined): CellRuntime {
+  let pausedFor = -1
   const pause = effect {
     const frame = try firstFrame(runtime.watch("billing", "" as InstanceKey, edgeViewer))
     const account = Schema.decodeUnknownOption(PausingAccount)(frame?.state)
     const store = lists()
-    if (Option.isNone(account) || !account.value.appsPaused || store === undefined) return
-    const mine = try Effect.promise(() => store.query({ kind: "mine", personId: person, limit: 1000, offset: 0 }))
-    const owned = mine.flatMap((row) => row.access === "Owner" ? [`${String(row.org)}/${String(row.project)}`] : [])
+    if (Option.isNone(account) || !account.value.appsPaused || account.value.lapsedAt === pausedFor || store === undefined) return
+    const listed = try Effect.exit(Effect.tryPromise(() => store.query({ kind: "mine", personId: person, limit: 1000, offset: 0 })))
+    if (Exit.isFailure(listed)) {
+      try (Effect.logWarning("the person's own apps could not be listed to pause them") |> Effect.annotateLogs(%, { person, cause: Cause.pretty(listed.cause) }))
+      return
+    }
+    const owned = listed.value.flatMap((row) => row.access === "Owner" ? [`${String(row.org)}/${String(row.project)}`] : [])
     const apps = owned.filter((app) => !account.value.paused.includes(app))
-    if (apps.length === 0) return
-    try runtime.command({ kind: "outside", type: "billing.ownedApps", body: { apps }, id: `owned:${person}:${account.value.lapsedAt}:${apps.join(",")}` })
+    const reply = apps.length === 0
+      ? undefined
+      : try runtime.command({ kind: "outside", type: "billing.ownedApps", body: { apps }, id: `owned:${person}:${account.value.lapsedAt}:${apps.join(",")}` })
+    if (reply === undefined || reply.kind === "done") pausedFor = account.value.lapsedAt
   }
   return {
     ...runtime,

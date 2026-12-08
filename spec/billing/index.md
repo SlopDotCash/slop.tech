@@ -105,11 +105,12 @@ pure def canPortalOpened(a: Account, url: str, by: Party): bool = by == Platform
 pure def portalOpened(a: Account, url: str, by: Party): Account = { ...a, portal: url }
 ```
 
-### A person's plan is whatever their Stripe subscription says, and an event that matches no subscription changes nothing
+### A person's plan is whatever their Stripe subscription says, and an event that matches no subscription leaves the plan as it is
 
 A new subscription is taken only while the account has none, never one
 that has ended, and starts a paid month with all its calls. Every later event must name the account's
-subscription. The plan is read from the subscription Stripe sent, never
+subscription; an ending that names another is only remembered, so that
+subscription is never taken. The plan is read from the subscription Stripe sent, never
 from what the person asked for, and a person has a paid plan exactly while
 they have a subscription.
 
@@ -129,7 +130,7 @@ pure def subscribed(a: Account, eventId: str, sub: str, customer: str, plan: Pla
 
 pure def alwaysPaidExactlyWhileSubscribed(a: Account): bool = (a.subscription != "") iff isPaid(a.plan)
 
-pure def lawAnUnmatchedEventChangesNothing(a: Account, eventId: str, sub: str, plan: Plan, ends: int, at: int): bool =
+pure def lawAnUnmatchedEventLeavesThePlan(a: Account, eventId: str, sub: str, plan: Plan, ends: int, at: int): bool =
   not(matches(a, sub)) implies
     not(canChanged(a, eventId, sub, plan, false, Stripe) or canRenewed(a, eventId, sub, plan, ends, Stripe) or
         canPastDue(a, eventId, sub, Stripe) or canLapsed(a, eventId, sub, at, ends, Stripe))
@@ -167,11 +168,20 @@ pure def renewed(a: Account, eventId: str, sub: str, plan: Plan, ends: int, by: 
 pure def canNewPeriod(a: Account, now: int, ends: int, by: Party): bool =
   by == Platform and a.subscription == "" and now >= a.periodEnds and ends > now
 pure def newPeriod(a: Account, now: int, ends: int, by: Party): Account =
-  if (a.period == 0) { ...a, periodEnds: ends } else newMonth(Free, ends, a)
+  if (a.periodEnds == 0) { ...a, periodEnds: ends } else newMonth(Free, ends, a)
 
 pure def stepFreesFirstMonthKeepsWhatWasHeld(before: Account, via: str, after: Account): bool =
-  (via == "newPeriod" and before.period == 0) implies
+  (via == "newPeriod" and before.periodEnds == 0) implies
     (after.used == before.used and after.held == before.held and after.holds == before.holds)
+
+pure def sometimesFreesSecondMonth(a: Account): bool =
+  a.plan == Free and a.lapsedAt == -1 and a.period == 1 and left(a) == allowanceOf(Free)
+
+pure val eval_witness_sometimesFreesSecondMonth = (
+  ("newPeriod", 0, 2592000000, Platform),
+  ("reserve", "call_1", Send, Medium, Chat), ("commit", "call_1", Chat),
+  ("newPeriod", 2592000000, 5184000000, Platform)
+)
 ```
 
 ### A failed monthly payment keeps the plan while Stripe retries
@@ -189,7 +199,8 @@ pure def pastDue(a: Account, eventId: str, sub: str, by: Party): Account =
 ### When a subscription ends, the plan lapses to Free with Free's month
 
 A cancelled plan lasts to the end of the paid month, when Stripe ends it.
-An ended subscription is never taken again.
+An ended subscription is never taken again, even when Stripe says it ended
+before saying it began.
 
 ```quint
 pure def canLapsed(a: Account, eventId: str, sub: str, at: int, ends: int, by: Party): bool =
@@ -197,6 +208,11 @@ pure def canLapsed(a: Account, eventId: str, sub: str, at: int, ends: int, by: P
 pure def lapsed(a: Account, eventId: str, sub: str, at: int, ends: int, by: Party): Account =
   { ...newMonth(Free, ends, a), subscription: "", ending: false, pastDue: false,
     lapsedAt: at, reminded: 0, ended: a.ended.union(Set(sub)), taken: a.taken.union(Set(eventId)) }
+
+pure def canEndedFirst(a: Account, eventId: str, sub: str, by: Party): bool =
+  by == Stripe and fresh(a, eventId) and sub != "" and not(matches(a, sub)) and not(a.ended.contains(sub))
+pure def endedFirst(a: Account, eventId: str, sub: str, by: Party): Account =
+  { ...a, ended: a.ended.union(Set(sub)), taken: a.taken.union(Set(eventId)) }
 
 pure def lawAnEndedSubscriptionIsNeverTakenAgain(a: Account, eventId: str, sub: str, customer: str, plan: Plan, ends: int): bool =
   a.ended.contains(sub) implies not(canSubscribed(a, eventId, sub, customer, plan, ends, Stripe))
@@ -209,13 +225,13 @@ taken again changes nothing.
 
 ```quint
 pure def isStripes(via: str): bool =
-  via == "subscribed" or via == "changed" or via == "renewed" or via == "pastDue" or via == "lapsed"
+  via == "subscribed" or via == "changed" or via == "renewed" or via == "pastDue" or via == "lapsed" or via == "endedFirst"
 
 pure def lawATakenEventChangesNothing(a: Account, eventId: str, sub: str, customer: str, plan: Plan, ends: int, at: int): bool =
   a.taken.contains(eventId) implies
     not(canSubscribed(a, eventId, sub, customer, plan, ends, Stripe) or canChanged(a, eventId, sub, plan, false, Stripe) or
         canRenewed(a, eventId, sub, plan, ends, Stripe) or canPastDue(a, eventId, sub, Stripe) or
-        canLapsed(a, eventId, sub, at, ends, Stripe))
+        canLapsed(a, eventId, sub, at, ends, Stripe) or canEndedFirst(a, eventId, sub, Stripe))
 
 pure def stepEachStripeEventIsKept(before: Account, via: str, after: Account): bool =
   before.taken.subseteq(after.taken) and (isStripes(via) or after.taken.subseteq(before.taken))

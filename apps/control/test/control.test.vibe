@@ -271,8 +271,9 @@ it.live(`Record every model call: a build helper's call goes through the proxy b
     const lists = d1ListsStore(memoryD1().db)
     const staffLog: Array<StaffAccessRecord> = []
     const dir = scratchDir()
-    const cells = try inCells([models], { policy: policiesFor("20"), secrets, projector: projectedNow(lists), dir })
-    const handler = try serveLocal([models], {
+    const areas = [...stubAreas, models]
+    const cells = try inCells(areas, { policy: policiesFor("20"), secrets, projector: projectedNow(lists), dir })
+    const handler = try serveLocal(areas, {
       at: cells.at,
       settle: cells.settle(),
       clock: twinClock(endpoints.clock),

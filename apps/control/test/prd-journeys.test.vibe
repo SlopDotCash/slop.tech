@@ -6,7 +6,7 @@ import { fullTwinLayer, inStack, openDatabase, scratchDir, sendHttp } from "@vc/
 import { Twins } from "@vc/twins"
 import { BoatProvider, makeBoatProviderLayer } from "@vc/containers"
 import type { Goal } from "@vc/swarm"
-import { billingMachine, senderOf, type Account } from "@vc/billing"
+import { billingMachine, senderOf, signStripePayload, stripeApiVersion, type Account } from "@vc/billing"
 import { areas } from "../src/areas.vibe"
 import type { ReviewLinkBinding, ReviewLinks, StaffAccessRecord, StaffAudit } from "../src/edge.auth.vibe"
 import { d1ListsStore, listingMine } from "../src/lists.vibe"
@@ -542,7 +542,7 @@ interface AccountView {
   readonly calls: number
 }
 
-it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new person is on Free with 10 calls at Medium only, a second Checkout closes the first so only one is paid, Checkout gives 300 calls at every size, a Stripe event delivered twice changes nothing, the published app answers, the paid month renews with its calls back, a larger plan in the portal takes effect at once, cancelling in the portal lapses the plan at the end of the paid month while the app keeps answering, 30 days later the person's published app is paused and refused, and a new plan resumes it (${j11Cite})`, () =>
+it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new person is on Free with 10 calls at Medium only, a subscription Stripe says ended before it began is never taken, Free gives 10 calls again in its second month, a second Checkout closes the first so only one is paid, Checkout gives 300 calls at every size, a Stripe event delivered twice changes nothing, the published app answers, the paid month renews with its calls back, a failed payment keeps the plan while Stripe retries, a larger plan in the portal takes effect at once, cancelling in the portal lapses the plan at the end of the paid month while the app keeps answering, 30 days later the person's published app is paused and refused, and a new plan resumes it (${j11Cite})`, () =>
   effect {
     provide fullTwinLayer() {
       const env = try openFullStack("j11")
@@ -584,12 +584,27 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new pe
         db.run("update machine set state = ? where area = 'billing' and key = ''", JSON.stringify({ ...current, used: quarters }))
         db.close()
       }
+      effect function fromStripe(id: string, type: string, object: unknown) {
+        const body = JSON.stringify({ id, type, api_version: stripeApiVersion, data: { object } })
+        const signature = try Effect.promise(() => signStripePayload("whsec_stripe_twin", Math.floor(env.stack.clockNow() / 1000), body))
+        try expectStatus(try env.stack.deliverWebhook("stripe", body, { "stripe-signature": signature }), 200, `j11 ${type}`)
+        try env.stack.cells.settle()
+      }
       const published = () => env.stack.fetchDispatch<{ readonly error?: string }>("keepup.slop.tech", "/index.html", { headers: { accept: "application/json" } })
       const refusal = (answered: { readonly status: number; readonly json?: { readonly error?: string } }) => [answered.status, answered.status === 200 ? "answers" : answered.json?.error]
 
       const free = try account()
       const freeLarge = try reserved(free.account, "Large")
       const freeMedium = try reserved(free.account, "Medium")
+
+      const monthEnd = Math.floor(env.stack.clockNow() / 1000) + 30 * 86400
+      const early = { id: "sub_early", customer: "cus_early", status: "active", metadata: { person: owner }, items: { data: [{ current_period_end: monthEnd, price: { product: "slop_p20" } }] } }
+      try fromStripe("evt_early_deleted", "customer.subscription.deleted", { ...early, status: "canceled", ended_at: monthEnd })
+      try fromStripe("evt_early_created", "customer.subscription.created", early)
+      const endedFirst = try account()
+      try env.stack.advanceClock(31 * dayMs)
+      try env.stack.cells.settle()
+      const secondFree = try account()
 
       const abandoned = try opened("P20")
       const checkoutUrl = try opened("P20")
@@ -618,6 +633,13 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new pe
       try env.stack.fetchTwin("stripe", "/__twin/advance-billing-cycle", { method: "POST", body: {} })
       try env.stack.cells.settle()
       const renewed = try account()
+
+      const failing = try env.stack.fetchTwin<{ readonly id: string }>("stripe", "/v1/payment_methods/pm_card_chargeCustomerFail/attach", { method: "POST", raw: `customer=${renewed.account.customer}`, headers: stripeKey })
+      try env.stack.fetchTwin("stripe", `/v1/subscriptions/${renewed.account.subscription}`, { method: "POST", raw: `default_payment_method=${failing.json.id}`, headers: stripeKey })
+      try env.stack.advanceClock(31 * dayMs)
+      try env.stack.fetchTwin("stripe", "/__twin/advance-billing-cycle", { method: "POST", body: {} })
+      try env.stack.cells.settle()
+      const failed = try account()
 
       try env.stack.fetchTwin("stripe", "/v1/products", { method: "POST", raw: "id=slop_p200&name=slop.tech%20%24200%20a%20month", headers: stripeKey })
       const largest = try env.stack.fetchTwin<{ readonly id: string }>("stripe", "/v1/prices", { method: "POST", raw: "currency=usd&unit_amount=20000&recurring[interval]=month&lookup_key=slop_p200&product=slop_p200", headers: stripeKey })
@@ -656,6 +678,8 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new pe
         [free.account.plan, free.calls, freeLarge, freeMedium],
         ["Free", 10, 0, 4],
       )
+      try same([endedFirst.account.plan, endedFirst.account.subscription, endedFirst.account.ended, endedFirst.calls], ["Free", "", ["sub_early"], 10])
+      try same([secondFree.account.plan, secondFree.account.period, secondFree.calls], ["Free", 1, 10])
       try same([abandonedPaid, firstPaid, subscriptions.json.data.length], [409, 303, 1])
       try same(
         [subscribed.account.plan, subscribed.calls, subscribed.account.subscription !== "", subscribed.account.session, paidLarge],
@@ -664,9 +688,10 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new pe
       try same(twice, subscribed)
       try same(refusal(live), [200, "answers"])
       try same([spent.calls, renewed.account.plan, renewed.account.period, renewed.calls, renewed.account.periodEnds > spent.account.periodEnds], [200, "P20", spent.account.period + 1, 300, true])
+      try same([failed.account.plan, failed.account.pastDue, failed.account.period, failed.calls], ["P20", true, renewed.account.period, 300])
       try same([larger.account.plan, larger.account.next, larger.calls], ["P200", "P200", 4900])
       try same([ending.account.plan, ending.account.ending], ["P200", true])
-      try same([lapsed.account.plan, lapsed.account.subscription, lapsed.account.lapsedAt >= 0, lapsed.account.appsPaused, lapsed.account.ended.length], ["Free", "", true, false, 1])
+      try same([lapsed.account.plan, lapsed.account.subscription, lapsed.account.lapsedAt >= 0, lapsed.account.appsPaused, lapsed.account.ended.length], ["Free", "", true, false, 2])
       try same(refusal(stillLive), [200, "answers"])
       try same([graceOver.account.reminded, graceOver.account.appsPaused, graceOver.account.paused], [3, true, [app]])
       try same(refusal(paused), [503, "app_paused"])
