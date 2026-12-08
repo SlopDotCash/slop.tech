@@ -138,7 +138,7 @@ export function makeBillingTwin(kept: AccountKept, { now, next, save, tell }: Tw
 
   const hold = (id: string, held: string, size: Size): Why => {
     const a = accountOf(id)
-    if (!canReserve(a, held, "Send", size, "Chat")) return "Busy"
+    if (!canReserve(a, held, "Send", size, "Chat")) return "NoReason"
     const after = reserve(a, held, "Send", size, "Chat")
     if (after === a) return a.closed ? "Closed" : allowed(a.plan, "Send", size) ? "OutOfCalls" : "NotOnPlan"
     setAccount(id, after)
@@ -284,8 +284,7 @@ export function makePeopleTwin(kept: AccountKept, { now, next, save, tell }: Twi
     if (path === "/api/v1/lists/record") {
       if (org !== who.org) return json({ error: "forbidden" }, 403)
       const area = url.searchParams.get("area")
-      const limit = Math.min(200, Number(url.searchParams.get("limit") ?? "50") || 50)
-      const offset = Number(url.searchParams.get("offset") ?? "0") || 0
+      const { limit, offset } = pageOf(url)
       const entries = (kept.record[who.id] ?? []).filter((entry) => area === null || entry.area === area).toSorted((a, b) => b.at - a.at)
       return json({ kind: "record", org, items: entries.slice(offset, offset + limit), limit, offset })
     }
@@ -347,4 +346,13 @@ export function makePeopleTwin(kept: AccountKept, { now, next, save, tell }: Twi
   const identityFrame = (sub: string, who: Person) => (sub === identitySub(who) ? frameEvent(next(), { advanced: kept.advanced[who.id] === true }) : undefined)
 
   return { someone, addDevice, teamTool, lists, revoke, identityFrame, passkeyOptions, passkeyOf, passkeyChange, passkeySignedIn }
+}
+
+export function pageOf(url: URL): { readonly limit: number; readonly offset: number } {
+  const rawLimit = Number(url.searchParams.get("limit") ?? "50")
+  const rawOffset = Number(url.searchParams.get("offset") ?? "0")
+  return {
+    limit: Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, Math.floor(rawLimit)) : 50,
+    offset: Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0,
+  }
 }

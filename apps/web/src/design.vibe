@@ -172,15 +172,16 @@ export const deleteStory = (org: OrgId, project: ProjectId, story: number) => ch
 export const moveStory = (org: OrgId, project: ProjectId, at: number, to: number) => change(org, project, toolMoveStory.instance.fullName, { at, to })
 export const restore = (org: OrgId, project: ProjectId, version: number) => change(org, project, toolRestore.instance.fullName, { version })
 
+export const writtenStory = (doc: Doc, draft: Draft) => ({
+  title: draft.title.trim(),
+  purpose: draft.purpose.trim(),
+  steps: draft.steps.filter(keptStep).map((p) => ({ ...(oldStep(doc, draft, p) ? { id: p.id } : {}), text: p.text, links: keptLinks(doc, p) })),
+})
+
 export effect function saveDraft(org: OrgId, project: ProjectId, doc: Doc, draft: Draft) {
   const machine = try Machine
   const kept = keptStory(doc, draft)
-  const story = {
-    ...(kept > 0 ? { id: kept } : {}),
-    title: draft.title.trim(),
-    purpose: draft.purpose.trim(),
-    steps: draft.steps.filter(keptStep).map((p) => ({ ...(oldStep(doc, draft, p) ? { id: p.id } : {}), text: p.text, links: keptLinks(doc, p) })),
-  }
+  const story = { ...(kept > 0 ? { id: kept } : {}), ...writtenStory(doc, draft) }
   const shown = try change(org, project, toolSaveStory.instance.fullName, { story })
   try Effect.ignore(machine.send({ type: "draftSaved", project }))
   return shown

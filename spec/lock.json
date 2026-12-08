@@ -2415,60 +2415,60 @@
       "Story: Find and manage my projects / A prompt typed on Home is kept until it makes a project or the person lets it go": [
         "5c095bb28d54",
         "ceb6d0675c14",
-        "e1c35895ce82"
+        "44a023a92b6b"
       ],
       "Story: Find and manage my projects / A kept prompt makes one project, under the address chosen for it before it is asked for": [
         "77a051d52cdd",
         "b079e1fa18e0",
-        "e1c35895ce82"
+        "44a023a92b6b"
       ],
       "## Story: Work on the design on its canvas": [
         "8352befdded5"
       ],
       "Story: Work on the design on its canvas / The page keeps the prompt it is making into a project and, for the project open, the mode, the screen and part picked, the last position of the design's log it shows, and whether a change waits for the server": [
-        "a3e865104f54",
-        "161a69df2b65",
-        "1890688351cf"
+        "1ac9f8e2cd87",
+        "8bd919358534",
+        "b91182abf932"
       ],
       "Story: Work on the design on its canvas / The page never shows a project's design at an earlier position of its log than the one it shows, so the design never goes back": [
-        "e771a14360f5",
-        "6c7216cbab78",
-        "e1c35895ce82"
+        "b896cbeffccf",
+        "09d95fedc225",
+        "44a023a92b6b"
       ],
       "Story: Work on the design on its canvas / Switching mode or screen, or picking a part, starts no change": [
-        "7d5c1f96449b",
-        "7ab87da93f51",
-        "e1c35895ce82"
+        "326990dc5928",
+        "4f8b90bf02d0",
+        "44a023a92b6b"
       ],
       "Story: Work on the design on its canvas / Only Comment picks a part": [
         "d899b9eb3e97",
         "273d109f8a75",
-        "e1c35895ce82"
+        "44a023a92b6b"
       ],
       "Story: Work on the design on its canvas / One change at a time: a change starts only on the project shown, while no other waits, and its answer ends the wait": [
         "b5144b13b6ec",
         "cc2f8052f3e2",
-        "e1c35895ce82"
+        "44a023a92b6b"
       ],
       "Story: Work on the design on its canvas / On a phone the project shows the chat or the tab's canvas, one at a time": [
         "2c0abd6b809a",
         "37983841bfe2",
-        "e1c35895ce82"
+        "44a023a92b6b"
       ],
       "Story: Work on the design on its canvas / The canvas shows the screen picked, or the first screen when that one is gone, and a picked part only while that screen has it": [
         "e3b0c44298fc",
-        "2b2d232e8203",
-        "8ff6af4af09e"
+        "78b2f4adc93a",
+        "ec747a6aa47b"
       ],
       "Story: Work on the design on its canvas / A part belongs to each story step linked to it or to a part it is inside": [
         "cb4473355efb",
         "72961891f7aa",
         "b91182abf932"
       ],
-      "Story: Work on the design on its canvas / The composer's chips are the open comments no send has taken, in the order they were made, and a chip whose part was deleted says so": [
-        "83b6fd1bea55",
-        "cc778ec24c0c",
-        "1d6ee610cf53"
+      "Story: Work on the design on its canvas / The composer's chips are the open comments in the order they were made, and a chip whose part was deleted says so": [
+        "aea99ec8e064",
+        "39e2bbbdbe64",
+        "b91182abf932"
       ],
       "Story: Work on the design on its canvas / A delete says which steps and stories went with it": [
         "81221125be77",
@@ -2476,42 +2476,42 @@
         "b91182abf932"
       ],
       "## Story: Write the stories and link them to the design": [
-        "0190569df6ce"
+        "b636c9a449e6"
       ],
       "Story: Write the stories and link them to the design / One story at a time is written as a draft of its title, sentence and steps, and a draft with changes is not set aside for another": [
-        "24855b53e1d7",
-        "10358c85bb07",
-        "e1c35895ce82"
+        "1934350e4435",
+        "00e709288d8d",
+        "44a023a92b6b"
       ],
       "Story: Write the stories and link them to the design / Every edit makes the draft one with changes": [
-        "8ce44ef41fd4",
-        "bb7564678252",
-        "dae0f539c327"
+        "1f59073b6b39",
+        "490847fde7bb",
+        "61286a97ed84"
       ],
-      "Story: Write the stories and link them to the design / A draft with changes is left only by Save only, by Save and update design once its change lands, by setting it aside, or by opening another project": [
-        "277604df61c6",
-        "fb92b257afc1",
-        "e1c35895ce82"
+      "Story: Write the stories and link them to the design / A draft with changes is left only by saving it or setting it aside, or by opening another project": [
+        "5691431e244d",
+        "10e2166ceb7f",
+        "44a023a92b6b"
       ],
       "Story: Write the stories and link them to the design / A step of the draft is linked by picking parts in Design, each pick adding the part or taking it away": [
         "66a276e0d3b6",
-        "bc449bcf884b",
-        "ab34c1d382a3"
+        "cd266053d402",
+        "b887292e9988"
       ],
       "Story: Write the stories and link them to the design / A step lights the parts linked to it, and each part it lights names that step when picked": [
         "d84db459ed5b",
         "e8312a62e137",
-        "01588a899f77"
+        "3678f033d3a6"
       ],
-      "Story: Write the stories and link them to the design / Save and update design, with Save only beside it, is what a draft offers when a step it keeps is new or has no part, or its story is already ahead of the design": [
-        "ed0af8c5712c",
+      "Story: Write the stories and link them to the design / Save only is what a draft offers when a step it keeps is new or has no part, or its story is already ahead of the design": [
+        "fc526eea0ea4",
         "7cb67a03fa6d",
-        "893a8982c40c"
+        "901d1759ae4f"
       ],
       "Story: Write the stories and link them to the design / A draft saves what the design still holds, and as new what went while it was open": [
         "c206b856f38c",
         "26f11589829b",
-        "6b4c814cf0ba"
+        "a8dccdb0d229"
       ],
       "Story: Write the stories and link them to the design / A screen is reached when a chain of clicks from the first screen leads to it, and Stories flags a story with a part on a screen nothing leads to": [
         "f415c31638c5",
@@ -2535,29 +2535,6 @@
         "f52da8ee0fb1",
         "65f8f78bca07",
         "1ee84135b45b"
-      ],
-      "## Story: Send from the workspace": [
-        "12db97564652"
-      ],
-      "Story: Send from the workspace / Nothing is sent until Send, and only one send at a time waits for the server to take it": [
-        "3dc12ff50c1e",
-        "2069466d36fe",
-        "ab34c1d382a3"
-      ],
-      "Story: Send from the workspace / A send of this page that fails, is stopped or is cancelled gives its words back to an empty composer": [
-        "9c762e24e609",
-        "58a1d8c5e6bc",
-        "3f4df8471216"
-      ],
-      "Story: Send from the workspace / The size picker offers the sizes the plan sends at, and a size the plan does not allow is sent at Medium": [
-        "e3b0c44298fc",
-        "fd35d8a72a70",
-        "40f1b9aa1f8a"
-      ],
-      "Story: Send from the workspace / Send is offered only when billing would hold what it uses, and otherwise the composer says why": [
-        "4217bcaf2aef",
-        "f50b8397e92c",
-        "1fd1ae41d52c"
       ],
       "## Story: Work with my teams": [
         "1d891e843a5c"
@@ -2593,12 +2570,12 @@
       "Story: Choose what I see / The page learns whether the person's Advanced switch is on from their account, and forgets it when they sign out": [
         "fbeee63b16df",
         "a1aa008d5164",
-        "e1c35895ce82"
+        "44a023a92b6b"
       ],
       "Story: Choose what I see / With Advanced mode off, no advanced detail is shown, from a menu or from an address typed by hand": [
         "6ddd44309061",
         "0dc8cd6fe92d",
-        "e1c35895ce82"
+        "44a023a92b6b"
       ]
     }
   },

@@ -1,9 +1,10 @@
 // spec/web/index.md, "A delete says which steps and stories went with it"; spec/web/index.md, "A screen is reached when a chain of clicks from the first screen leads to it, and Stories flags a story with a part on a screen nothing leads to"; spec/design/index.md, "Story: Undo, redo and restore"
 import type { Comment } from "../../../gen/design.effect.vibe"
-import { quarters } from "../../../gen/billing__prices.ts"
+import type { Account } from "../../../gen/billing.effect.vibe"
+import { quarters, weightOf } from "../../../gen/billing__prices.ts"
 import type { Turn, Why } from "../../../gen/chat.ts"
 import type { Size } from "../../../gen/models__sizes.ts"
-import { unreached } from "../../../gen/web.effect.vibe"
+import { callsLeft, type Offer, unreached } from "../../../gen/web.effect.vibe"
 import { type HistoryEntry, leadsOf, type ScreenView, type Shown, type ShownElement, type Version } from "../../design.vibe"
 
 const quoted = (text: string) => `"${text}"`
@@ -51,8 +52,15 @@ export function historySaid(entry: HistoryEntry, viewer: string): string {
   }
 }
 
-export const authorSaid = (comment: Pick<Comment, "author" | "visitor">, viewer: string): string | undefined =>
-  comment.visitor ? `from ${comment.author}` : comment.author === viewer ? undefined : "from another editor"
+export interface Person {
+  readonly key: string
+  readonly name: string
+}
+
+const nameIn = (people: ReadonlyArray<Person>, who: string): string | undefined => people.find((person) => person.key === who)?.name
+
+export const authorSaid = (comment: Pick<Comment, "author" | "visitor">, viewer: string, people: ReadonlyArray<Person>): string | undefined =>
+  comment.visitor ? `from ${comment.author}` : comment.author === viewer ? undefined : `from ${nameIn(people, comment.author) ?? "another editor"}`
 
 export const whenSaid = (at: number | undefined): string => (at === undefined ? "" : new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }))
 
@@ -80,14 +88,23 @@ export const sizeHints: Readonly<Record<Size, string>> = {
   Large: "For big or tricky changes.",
 }
 
-export const sizeModels: Readonly<Record<Size, string>> = {
-  Tiny: "DeepSeek V4.1 Flash",
-  Small: "Claude Haiku 5.5",
-  Medium: "Claude Sonnet 5.5",
-  Large: "Claude Opus 5.5",
-}
-
 export const usesSaid = (weight: number): string => (weight < quarters ? "less than 1 call" : weight === quarters ? "1 call" : `${Math.floor(weight / quarters)} calls`)
+
+export const leftSaid = (left: number): string => (left === 1 ? "1 call left" : `${left.toLocaleString("en-US")} calls left`)
+
+export function offerSaid(offer: Offer, account: Account, size: Size): string | undefined {
+  switch (offer) {
+    case "SendIt":
+      return undefined
+    case "CallsInUse":
+      return "Your remaining calls are in use right now"
+    case "AccountClosed":
+      return "Your account is closed, so nothing can be sent"
+    case "TooFewAtThisSize":
+    case "NoCallsLeft":
+      return `Needs ${usesSaid(weightOf(size))}. ${capital(leftSaid(callsLeft(account)))}.`
+  }
+}
 
 export const whySaid: Readonly<Record<Exclude<Why, "NoReason">, string>> = {
   OutOfCalls: "You don't have enough calls left for this, so nothing was sent and nothing was used.",
@@ -121,4 +138,4 @@ export function endedSaid(turn: Pick<Turn, "phase" | "why">): string | undefined
   }
 }
 
-export const senderSaid = (who: string, viewer: string): string => (who === viewer ? "You" : "Another editor")
+export const senderSaid = (who: string, viewer: string, people: ReadonlyArray<Person>): string => (who === viewer ? "You" : nameIn(people, who) ?? "Another editor")

@@ -143,7 +143,6 @@ export function makeChatTwin(kept: ChatKept, { next, save, tell }: TwinClock, bi
     const t = c.current
     if (t.phase === "Reserving") {
       const why = billing.hold(t.who, holdOf(at, t.id), t.modelSize)
-      if (why === "Busy") return
       apply(at, { type: "decide", turn: t.id, granted: why === "NoReason", refusal: why }, "Billing")
       return later(at)
     }

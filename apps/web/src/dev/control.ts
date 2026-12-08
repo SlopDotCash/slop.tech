@@ -1,6 +1,6 @@
 // spec/web/index.md, "Story: Find and manage my projects"; spec/web/index.md, "Story: Send from the workspace"; spec/chat/index.md, "Story: Design by chatting"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/design/index.md, "Story: Reach the design from the web"; spec/web/index.md, "Story: Choose a plan and know what is left"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Story: Choose what I see"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Work as a team"
 import { cellName, ids } from "@vc/kit"
-import { type AccountKept, frameEvent, isRecord, json, makeBillingTwin, makePeopleTwin, type Person, type Team, text } from "./accountTwin.ts"
+import { type AccountKept, frameEvent, isRecord, json, makeBillingTwin, makePeopleTwin, pageOf, type Person, type Team, text } from "./accountTwin.ts"
 import { type ChatKept, type HelperChange, type Helper, type Landed, makeChatTwin } from "./chatTwin.ts"
 import { type Done, designTool, freshDesign, landTurn, reads, type TwinDesign, wholeOf } from "./designTwin.vibe"
 import { parseJson } from "../shell/browser.ts"
@@ -271,8 +271,9 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
       const status = failing.shift()
       if (status !== undefined) return json({ error: "unavailable" }, status)
       const one = url.searchParams.get("project")
-      const items = kept.projects.filter((p) => p.org === who.org && (one === null || p.project === one)).toSorted((a, b) => b.changedAt - a.changedAt)
-      const listed = json({ kind: "mine", person: who.id, items: items.map((p) => ({ org: p.org, project: p.project, name: p.name, changedAt: p.changedAt, state: p.phase, access: "Owner" })), limit: 200, offset: 0 })
+      const { limit, offset } = pageOf(url)
+      const items = kept.projects.filter((p) => p.org === who.org && (one === null || p.project === one)).toSorted((a, b) => b.changedAt - a.changedAt).slice(offset, offset + limit)
+      const listed = json({ kind: "mine", person: who.id, items: items.map((p) => ({ org: p.org, project: p.project, name: p.name, changedAt: p.changedAt, state: p.phase, access: "Owner" })), limit, offset })
       setUp()
       return listed
     }

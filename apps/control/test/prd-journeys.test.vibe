@@ -1209,7 +1209,7 @@ it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"): a
         const afterNothing = [(try read<DocumentView>("design_readDocument", at)).versions, try calls, try recordsOf(failed)]
 
         const edited = try read<Download>("design_download", at)
-        const draft = { title: "Book a yoga class", purpose: story?.purpose ?? "", steps: [{ id: step, text: "Press Book your class" }] }
+        const draft = { title: "Book a yoga class", purpose: story?.purpose ?? "", steps: [{ id: step, text: "Press Book your class", links: [book] }] }
         const savedAs = (savedTitle: string) => changeReply("Saved the story and named the button after it.", {
           ...keptChange(edited, (html) => html.replace("Book your class", "Book a yoga class")),
           stories: [{ id: story?.id, title: savedTitle, purpose: draft.purpose, behind: false, steps: [{ id: step, text: "Press Book your class", elements: [String(book)] }] }],

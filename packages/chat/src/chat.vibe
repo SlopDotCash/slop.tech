@@ -1,6 +1,6 @@
 // spec/chat/index.md, "Story: Design by chatting"; spec/chat/index.md, "Story: Stop or cancel a send"; spec/chat/index.md, "Story: A send that changes nothing uses nothing"; spec/chat/index.md, "Story: Wire and tool bindings for chat"
-import { CellStore, Clock, HelperChange, Peers, Progress, accept, ask, attemptOf, bindTools, functionTool, defineArea, emit, gatewayBase, host, ids, keptIdsIn, replyOf, samePage, shownBy } from "@vc/kit"
-import type { Acting, CellRef, ChangeStory, GenMachine, TurnMessage, InstanceKey, Job, Lens, OrgId, ProjectId, SendIn, Shown, SqlDriver, Tally, ToolError } from "@vc/kit"
+import { CellStore, Clock, HelperChange, Peers, Progress, accept, ask, attemptOf, bindTools, functionTool, defineArea, emit, gatewayBase, host, ids, keptId, keptIdsIn, replyOf, samePage, shownBy } from "@vc/kit"
+import type { Acting, CellRef, ChangeStep, ChangeStory, GenMachine, TurnMessage, InstanceKey, Job, Lens, OrgId, ProjectId, SendIn, Shown, SqlDriver, Tally, ToolError } from "@vc/kit"
 import type { Sender as Signed } from "../gen/_machine.ts"
 import * as Chat from "../gen/chat.effect.vibe"
 import type { Conversation, Event, RefusedAnswerWhy, Sender, Turn, Why } from "../gen/chat.effect.vibe"
@@ -20,6 +20,7 @@ export interface Proof {
 schema DraftStep {
   readonly id?: number
   readonly text: string
+  readonly links?: ReadonlyArray<number>
 }
 
 schema StoryDraft {
@@ -145,6 +146,7 @@ function askedFor(turn: Turn, shown: Shown, draft: StoryDraft | undefined): stri
     comments.length === 0 ? "" : `Comments to carry out:\n${comments.join("\n")}`,
     turn.cause === "StoryEdit" && draft !== undefined && turn.story >= 1 ? `Save story ${turn.story} as this and change the design to match it, in the same change:\n${JSON.stringify(draft)}` : "",
     turn.cause === "StoryEdit" && draft !== undefined && turn.story < 1 ? `Add this new story, given no id, and change the design to match it, in the same change:\n${JSON.stringify(draft)}` : "",
+    turn.cause === "StoryEdit" && draft !== undefined ? "A step's links are the ids of the elements the person linked it to: link that step to exactly those kept elements. Link a step with no links to the elements that carry it out." : "",
     turn.cause === "StoryUpdate" ? `Change the design to do what story ${turn.story}${story === undefined ? "" : ` "${story.title}"`} says, and mark it no longer behind.` : "",
   ]
   return lines.filter((line) => line !== "").join("\n\n")
@@ -237,10 +239,20 @@ function fits(shown: Shown, change: HelperChange): boolean {
   return Chat.fitsShown(had, kept, [...change.removed])
 }
 
+function linkedAsWritten(saved: ChangeStep, step: DraftStep): boolean {
+  if (step.links === undefined || step.links.length === 0) return true
+  const kept = new Set(saved.elements.flatMap((element) => keptId(element) ?? []))
+  const linked = new Set(step.links)
+  return kept.size === linked.size && [...linked].every((id) => kept.has(id))
+}
+
 function savedAsWritten(story: ChangeStory, draft: StoryDraft): boolean {
   return story.title.trim() === draft.title.trim() && story.purpose.trim() === draft.purpose.trim() &&
     story.steps.length === draft.steps.length &&
-    draft.steps.every((step, i) => story.steps[i]?.id === step.id && story.steps[i]?.text.trim() === step.text.trim())
+    draft.steps.every((step, i) => {
+      const saved = story.steps[i]
+      return saved !== undefined && saved.id === step.id && saved.text.trim() === step.text.trim() && linkedAsWritten(saved, step)
+    })
 }
 
 function keepsDraft(change: HelperChange, turn: Turn, draft: StoryDraft | undefined): boolean {
@@ -263,7 +275,7 @@ function judged(asked: Asked, turn: Turn, shown: Shown, draft: StoryDraft | unde
   const touched = touchedBy(shown, change.value)
   if (!fits(shown, change.value)) return { kind: "refused", why: "DroppedIds", told: "The design refused the change: it drops an id it does not name as removed, names an id the design does not have, or uses an id twice." }
   if (!Chat.within(turn, [...touched.screens], [...touched.stories])) return { kind: "refused", why: "OutOfScope", told: "The change goes past what was asked: change only the commented elements, and save the story being edited with it." }
-  if (!keepsDraft(change.value, turn, draft)) return { kind: "refused", why: "NotAsWritten", told: `Save the story exactly as the person wrote it, with this title, purpose and steps in this order: ${JSON.stringify(draft)}` }
+  if (!keepsDraft(change.value, turn, draft)) return { kind: "refused", why: "NotAsWritten", told: `Save the story exactly as the person wrote it, with this title, purpose and steps in this order, each step linked as its links say: ${JSON.stringify(draft)}` }
   const reply = change.value.summary.trim() !== "" ? change.value.summary.trim() : said !== "" ? said : "Changed the design."
   return { kind: "answer", change: change.value, base: shown.version, reply, screens: touched.screens, stories: touched.stories }
 }

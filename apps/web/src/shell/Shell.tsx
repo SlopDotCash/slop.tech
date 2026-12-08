@@ -9,6 +9,7 @@ import { useLive } from "../live.ts"
 import { navigate } from "../location.ts"
 import { type Place, to } from "../routes.ts"
 import type { AppRuntime } from "../runtime.vibe"
+import { leftSaid } from "../screens/project/words.ts"
 import { signOut, type Viewer } from "../session.vibe"
 import { connectionState, subscribeConnection } from "../transport.vibe"
 
@@ -32,10 +33,9 @@ const accountPlaces: ReadonlyArray<readonly [Place, string]> = [["billing", "Pla
 function CallsLeft({ runtime, viewer }: { readonly runtime: AppRuntime; readonly viewer: Viewer }) {
   const live = useLive(runtime, `account/${viewer.id}`, () => accountOf(viewer.id))
   if (live.kind !== "value") return null
-  const left = callsLeft(live.value.account)
   return (
     <Link to={to.place("billing")} className="hidden rounded-md px-2 py-1 text-sm whitespace-nowrap text-muted-foreground no-underline tabular-nums hover:bg-muted hover:text-foreground sm:block">
-      {left === 1 ? "1 call left" : `${left.toLocaleString("en-US")} calls left`}
+      {leftSaid(callsLeft(live.value.account))}
     </Link>
   )
 }

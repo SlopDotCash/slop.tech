@@ -4,7 +4,7 @@ import { ids, type ProjectId } from "@vc/kit"
 import { useCallback, useState } from "react"
 import { actionsOn, type Side } from "../../../gen/web.effect.vibe"
 import { useMachine } from "../../../gen/web.react.ts"
-import { accountOf } from "../../account.vibe"
+import { accountOf, membersOf } from "../../account.vibe"
 import { talkOf } from "../../chat.vibe"
 import { designOf } from "../../design.vibe"
 import { Icon, type IconName } from "../../Icon.tsx"
@@ -71,6 +71,11 @@ function Workspace({ runtime, viewer, card, pane }: { readonly runtime: AppRunti
   const chat = useLive(runtime, `chat/${org}/${project}/${canEdit ? "edit" : "view"}`, () => talkOf(org, project, canEdit))
   const talk = chat.kind === "value" ? chat.value : undefined
   const account = useLive(runtime, `account/${viewer.id}`, () => accountOf(viewer.id))
+  const members = useLive(runtime, `members/${org}`, () => membersOf(org))
+  const people = members.kind === "value" ? members.value : []
+  const unloaded = chat.kind === "failed" ? <LoadFailed why={chat.error} retry={chat.retry} subject="The conversation" />
+    : account.kind === "failed" ? <LoadFailed why={account.error} retry={account.retry} subject="Your calls left" />
+    : null
   const waiting = state?.waiting ?? false
   const undoTo = shown?.view.undo
   const redoTo = shown?.view.redo
@@ -187,7 +192,7 @@ function Workspace({ runtime, viewer, card, pane }: { readonly runtime: AppRunti
       </div>
       <div ref={keys} className="flex min-h-0 flex-1 flex-col md:flex-row" data-side={side}>
         <div className={side === "Chat" ? "flex min-h-0 flex-1 md:flex-none" : "hidden min-h-0 md:flex"}>
-          <Composer place={place} shown={shown} talk={talk} account={account.kind === "value" ? account.value.account : undefined} canEdit={canEdit} viewer={viewer.id} />
+          <Composer place={place} shown={shown} talk={talk} account={account.kind === "value" ? account.value.account : undefined} unloaded={unloaded} canEdit={canEdit} viewer={viewer.id} people={people} />
         </div>
         <div className={side === "Canvas" ? "flex min-h-0 flex-1 flex-col" : "hidden min-h-0 flex-1 flex-col md:flex"}>
           <Notice />

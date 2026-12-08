@@ -22,7 +22,7 @@ pure val sizes: List[Size] = [Tiny, Small, Medium, Large]
 ### Each size is one model of the gateway
 
 Tiny is DeepSeek's fast model, Small Claude Haiku, Medium Claude Sonnet and
-Large Claude Opus.
+Large Claude Opus. Each model also has the name a person reads.
 
 ```quint
 pure def modelOf(s: Size): str =
@@ -30,6 +30,12 @@ pure def modelOf(s: Size): str =
   else if (s == Small) "claude-haiku-5.5"
   else if (s == Medium) "claude-sonnet-5.5"
   else "claude-opus-5.5"
+
+pure def nameOf(s: Size): str =
+  if (s == Tiny) "DeepSeek V4.1 Flash"
+  else if (s == Small) "Claude Haiku 5.5"
+  else if (s == Medium) "Claude Sonnet 5.5"
+  else "Claude Opus 5.5"
 ```
 
 ### No two sizes are the same model

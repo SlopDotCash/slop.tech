@@ -1,11 +1,11 @@
 // spec/web/index.md, "Story: Send from the workspace"; spec/web/index.md, "Story: Work on the design on its canvas"; spec/web/index.md, "The composer's chips are the open comments no send has taken, in the order they were made, and a chip whose part was deleted says so"; spec/web/index.md, "Nothing is sent until Send, and only one send at a time waits for the server to take it"; spec/web/index.md, "Send is offered only when billing would hold what it uses, and otherwise the composer says why"; spec/web/index.md, "The size picker offers the sizes the plan sends at, and a size the plan does not allow is sent at Medium"; spec/design/index.md, "Story: Comment on an element"; spec/chat/index.md, "Story: Design by chatting"; spec/chat/index.md, "Story: Stop or cancel a send"; spec/chat/index.md, "Story: A send that changes nothing uses nothing"
 import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, Input, Label, Textarea } from "@repo/ui"
-import { type FormEvent, useState } from "react"
+import { type FormEvent, type ReactNode, useState } from "react"
 import type { Account } from "../../../gen/billing.effect.vibe"
 import { callsOf, sizeAllowed, weightOf } from "../../../gen/billing__prices.ts"
 import type { Conversation, Turn } from "../../../gen/chat.ts"
 import type { Comment } from "../../../gen/design.effect.vibe"
-import { sizes, type Size } from "../../../gen/models__sizes.ts"
+import { nameOf, sizes, type Size } from "../../../gen/models__sizes.ts"
 import { chips, type Offer, offerOf, partGone, sizeFor } from "../../../gen/web.effect.vibe"
 import { useMachine } from "../../../gen/web.react.ts"
 import { cancelSend, sendMessage, stopSend } from "../../chat.vibe"
@@ -16,33 +16,37 @@ import { navigate } from "../../location.ts"
 import { to } from "../../routes.ts"
 import { dayText } from "../account/words.ts"
 import { acted, type Place, sent } from "./acting.tsx"
-import { authorSaid, capital, elementIn, endedSaid, partName, senderSaid, sizeHints, sizeModels, usesSaid } from "./words.ts"
+import { authorSaid, capital, elementIn, endedSaid, offerSaid, partName, type Person, senderSaid, sizeHints, usesSaid } from "./words.ts"
 
 interface ComposerProps {
   readonly place: Place
   readonly shown: Shown | undefined
   readonly talk: Conversation | undefined
   readonly account: Account | undefined
+  readonly unloaded: ReactNode
   readonly canEdit: boolean
   readonly viewer: string
+  readonly people: ReadonlyArray<Person>
 }
 
 const turnsOf = (talk: Conversation): ReadonlyArray<Turn> => [...talk.done, ...(talk.busy ? [talk.current] : []), ...talk.queue]
 
-export function Composer({ place, shown, talk, account, canEdit, viewer }: ComposerProps) {
+export function Composer({ place, shown, talk, account, unloaded, canEdit, viewer, people }: ComposerProps) {
   const waiting = shown === undefined || talk === undefined ? [] : chips([...shown.view.comments], talk)
   const empty = shown === undefined || shown.view.doc.screens.length === 0
   const turns = talk === undefined ? [] : turnsOf(talk)
   return (
     <section aria-label="Chat" data-loaded={shown !== undefined && talk !== undefined ? "" : undefined} className="flex min-h-0 flex-1 flex-col border-border bg-card md:w-96 md:flex-none md:border-r">
       <div className="flex min-h-0 flex-1 flex-col justify-end gap-2 overflow-y-auto p-3">
-        {turns.length === 0 ? (empty ? <h2 className="text-center text-base font-semibold tracking-tight">What is this app for?</h2> : null) : (
+        {turns.length === 0 ? (empty && canEdit ? <h2 className="text-center text-base font-semibold tracking-tight">What is this app for?</h2> : null) : (
           <ol aria-label="Conversation" className="flex flex-col gap-3">
-            {turns.map((turn) => <Exchange key={turn.id} place={place} shown={shown} talk={talk} turn={turn} canEdit={canEdit} viewer={viewer} />)}
+            {turns.map((turn) => <Exchange key={turn.id} place={place} shown={shown} talk={talk} turn={turn} canEdit={canEdit} viewer={viewer} people={people} />)}
           </ol>
         )}
       </div>
-      {canEdit ? <Compose place={place} shown={shown} talk={talk} account={account} chipsWaiting={waiting} empty={empty} viewer={viewer} /> : null}
+      {canEdit ? <Compose place={place} shown={shown} talk={talk} account={account} unloaded={unloaded} chipsWaiting={waiting} empty={empty} viewer={viewer} people={people} /> : (
+        <p role="status" className="border-t border-border p-3 text-sm text-muted-foreground">You can view this design and comment on it. The chat is for people who can edit it.</p>
+      )}
     </section>
   )
 }
@@ -54,18 +58,20 @@ interface ExchangeProps {
   readonly turn: Turn
   readonly canEdit: boolean
   readonly viewer: string
+  readonly people: ReadonlyArray<Person>
 }
 
-function Exchange({ place, shown, talk, turn, canEdit, viewer }: ExchangeProps) {
+function Exchange({ place, shown, talk, turn, canEdit, viewer, people }: ExchangeProps) {
   const queued = talk?.queue.some((t) => t.id === turn.id) ?? false
   const running = talk !== undefined && talk.busy && talk.current.id === turn.id
   const carried = (shown?.view.comments ?? []).filter((c) => turn.comments.includes(c.id))
   const asked = turn.cause === "Message" ? turn.text : turn.cause === "StoryEdit" ? "Save the story and update the design" : "Update the design to match the story"
   const cancel = () => void sent(place, cancelSend(place.org, place.project, turn.id))
+  const sender = senderSaid(turn.who, viewer, people)
   return (
     <>
-      <li aria-label={`${senderSaid(turn.who, viewer)}: ${asked}`} className="flex flex-col items-end gap-1">
-        <span className="text-xs text-muted-foreground">{senderSaid(turn.who, viewer)}</span>
+      <li aria-label={`${sender}: ${asked}`} className="flex flex-col items-end gap-1">
+        <span className="text-xs text-muted-foreground">{sender}</span>
         <div className="flex max-w-[85%] flex-col gap-1.5 rounded-lg bg-muted px-3 py-2 text-sm">
           {carried.length > 0 ? (
             <ul className="flex flex-col gap-1">
@@ -123,12 +129,14 @@ interface ComposeProps {
   readonly shown: Shown | undefined
   readonly talk: Conversation | undefined
   readonly account: Account | undefined
+  readonly unloaded: ReactNode
   readonly chipsWaiting: ReadonlyArray<Comment>
   readonly empty: boolean
   readonly viewer: string
+  readonly people: ReadonlyArray<Person>
 }
 
-function Compose({ place, shown, talk, account, chipsWaiting, empty, viewer }: ComposeProps) {
+function Compose({ place, shown, talk, account, unloaded, chipsWaiting, empty, viewer, people }: ComposeProps) {
   const { state, send } = useMachine(place.runtime)
   const size = sizeFor(account?.plan ?? "Free", state?.modelSize ?? "Medium")
   const offer = account === undefined ? undefined : offerOf(account, size)
@@ -148,9 +156,10 @@ function Compose({ place, shown, talk, account, chipsWaiting, empty, viewer }: C
     <div className="flex flex-col gap-2 border-t border-border p-3">
       {shown !== undefined && chipsWaiting.length > 0 ? (
         <ul aria-label="Comments to send" className="flex max-h-48 flex-col gap-1.5 overflow-y-auto">
-          {chipsWaiting.map((c, at) => <Chip key={c.id} place={place} shown={shown} comment={c} n={at + 1} viewer={viewer} />)}
+          {chipsWaiting.map((c, at) => <Chip key={c.id} place={place} shown={shown} comment={c} n={at + 1} viewer={viewer} people={people} />)}
         </ul>
       ) : null}
+      {unloaded}
       {blocked && account !== undefined ? <OutOfCalls account={account} offer={offer} size={size} /> : null}
       <form className="flex flex-col gap-2" onSubmit={(event) => void submit(event)}>
         <Label htmlFor="chat-input" className="sr-only">Message</Label>
@@ -158,6 +167,7 @@ function Compose({ place, shown, talk, account, chipsWaiting, empty, viewer }: C
           id="chat-input"
           rows={3}
           value={typed}
+          readOnly={asking === "AskingMessage"}
           onChange={(event) => void send({ type: "typeMessage", text: event.target.value })}
           onKeyDown={(event) => {
             if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey)) return
@@ -178,7 +188,7 @@ function Compose({ place, shown, talk, account, chipsWaiting, empty, viewer }: C
           </span>
         </div>
       </form>
-      {offer === "CallsInUse" ? <p className="text-xs text-muted-foreground">Your remaining calls are in use right now</p> : null}
+      {offer === "CallsInUse" && account !== undefined ? <p className="text-xs text-muted-foreground">{offerSaid(offer, account, size)}</p> : null}
     </div>
   )
 }
@@ -219,7 +229,7 @@ function SizePicker({ place, account, size }: { readonly place: Place; readonly 
                   <span className="text-xs whitespace-nowrap text-muted-foreground">{ok ? capital(usesSaid(weightOf(each))) : "On paid plans"}</span>
                 </span>
                 <span className="text-xs">{sizeHints[each]}</span>
-                <span className="text-xs text-muted-foreground">{sizeModels[each]}</span>
+                <span className="text-xs text-muted-foreground">{nameOf(each)}</span>
               </span>
             </DropdownMenuItem>
           )
@@ -241,13 +251,14 @@ interface ChipProps {
   readonly comment: Comment
   readonly n: number
   readonly viewer: string
+  readonly people: ReadonlyArray<Person>
 }
 
-function Chip({ place, shown, comment, n, viewer }: ChipProps) {
+function Chip({ place, shown, comment, n, viewer, people }: ChipProps) {
   const [rewording, setRewording] = useState<string | undefined>(undefined)
   const gone = partGone(shown.view.doc, comment)
   const label = gone ? "This part was removed" : capital(partName(elementIn(shown.screens, comment.element)))
-  const from = authorSaid(comment, viewer)
+  const from = authorSaid(comment, viewer, people)
   const save = async (event: FormEvent) => {
     event.preventDefault()
     const text = rewording?.trim() ?? ""

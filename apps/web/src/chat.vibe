@@ -1,10 +1,11 @@
 // spec/web/index.md, "Story: Send from the workspace"; spec/web/index.md, "Nothing is sent until Send, and only one send at a time waits for the server to take it"; spec/web/index.md, "A send of this page that fails, is stopped or is cancelled gives its words back to an empty composer"; spec/web/index.md, "The composer's chips are the open comments no send has taken, in the order they were made, and a chip whose part was deleted says so"; spec/chat/index.md, "Story: Design by chatting"; spec/chat/index.md, "Story: Stop or cancel a send"
 import { type InstanceKey, type OrgId, type ProjectId, Transport } from "@vc/kit"
 import { Schemas as ChatSchemas, toolCancel, toolReadConversation, toolSend, toolStop } from "../gen/chat.effect.vibe"
-import { type Conversation, initial } from "../gen/chat.effect.vibe"
+import { type Conversation, initial, type Turn } from "../gen/chat.effect.vibe"
 import type { Doc } from "../gen/design.effect.vibe"
 import type { Size } from "../gen/models__sizes.effect.vibe"
-import { type Asking, type Draft, keptStep, keptStory, Machine, oldStep } from "../gen/web.effect.vibe"
+import { type Asking, type Draft, keptStory, Machine } from "../gen/web.effect.vibe"
+import { writtenStory } from "./design.vibe"
 import { type NotLoaded, read } from "./lists.vibe"
 import { asked, Refused } from "./transport.vibe"
 
@@ -65,29 +66,52 @@ effect function told(project: ProjectId, value: unknown) {
   return talk
 }
 
-effect function sending(org: OrgId, project: ProjectId, asking: Asking, chipCount: number, input: Readonly<Record<string, unknown>>) {
+interface Said {
+  readonly typed: string
+  readonly text: string
+  readonly cause: Turn["cause"]
+  readonly story: number
+}
+
+const turnsIn = (talk: Conversation): ReadonlyArray<Turn> => [...talk.done, ...(talk.busy ? [talk.current] : []), ...talk.queue]
+
+effect function takenAnyway(org: OrgId, project: ProjectId, from: number | undefined, said: Said) {
+  if (from === undefined) return undefined
+  const again = try Effect.option(read(toolReadConversation.instance.fullName, { org, project }, ChatSchemas.Conversation) |> Effect.flatMap(%, (talk) => told(project, talk)))
+  if (Option.isNone(again)) return undefined
+  return turnsIn(again.value).find((t) => t.id >= from && t.cause === said.cause && t.text === said.text && t.story === said.story)?.id
+}
+
+effect function sending(org: OrgId, project: ProjectId, asking: Asking, chipCount: number, said: Said, input: Readonly<Record<string, unknown>>) {
   const machine = try Machine
+  const views = try ChatViews
+  const from = views.latest.get(project)?.next
   try Effect.mapError(machine.send({ type: "startSend", project, asking, chipCount }), () => new Refused({ reason: "Wait for your last send to go out." }))
-  const reply = try Effect.tapError(asked(toolSend.instance.fullName, { org, project, ...input }), () => Effect.ignore(machine.send({ type: "sendRefused", project })))
-  const talk = try Effect.tapError(told(project, reply.value), () => Effect.ignore(machine.send({ type: "sendRefused", project })))
-  try Effect.ignore(machine.send({ type: "sendTaken", project, turn: talk.next - 1 }))
-  return talk
+  const outcome = try Effect.result(effect {
+    const reply = try asked(toolSend.instance.fullName, { org, project, text: said.text, cause: said.cause, story: said.story, ...input })
+    const talk = try told(project, reply.value)
+    return talk.next - 1
+  })
+  const turn = Result.isSuccess(outcome) ? outcome.success : try takenAnyway(org, project, from, said)
+  if (turn === undefined) {
+    try Effect.ignore(machine.send({ type: "sendRefused", project }))
+    if (Result.isFailure(outcome)) throw outcome.failure
+    return
+  }
+  try Effect.ignore(machine.send({ type: "sendTaken", project, turn, text: said.typed }))
 }
 
 export effect function sendMessage(org: OrgId, project: ProjectId, size: Size, chips: ReadonlyArray<number>) {
   const machine = try Machine
   const now = try machine.get()
-  return try sending(org, project, "AskingMessage", chips.length, { text: now.typed.trim(), size, comments: chips })
+  return try sending(org, project, "AskingMessage", chips.length, { typed: now.typed, text: now.typed.trim(), cause: "Message", story: 0 }, { size, comments: chips })
 }
 
-export effect function sendStory(org: OrgId, project: ProjectId, size: Size, doc: Doc, draft: Draft) {
-  const steps = draft.steps.filter(keptStep).map((p) => ({ ...(oldStep(doc, draft, p) ? { id: p.id } : {}), text: p.text }))
-  const story = { title: draft.title.trim(), purpose: draft.purpose.trim(), steps }
-  return try sending(org, project, "AskingStory", 0, { text: "", size, cause: "StoryEdit", story: keptStory(doc, draft), draft: story })
-}
+export const sendStory = (org: OrgId, project: ProjectId, size: Size, doc: Doc, draft: Draft) =>
+  sending(org, project, "AskingStory", 0, { typed: "", text: "", cause: "StoryEdit", story: keptStory(doc, draft) }, { size, draft: writtenStory(doc, draft) })
 
 export const updateStory = (org: OrgId, project: ProjectId, size: Size, story: number) =>
-  sending(org, project, "AskingUpdate", 0, { text: "", size, cause: "StoryUpdate", story })
+  sending(org, project, "AskingUpdate", 0, { typed: "", text: "", cause: "StoryUpdate", story }, { size })
 
 effect function settled(org: OrgId, project: ProjectId, fullName: string, turn: number) {
   const reply = try asked(fullName, { org, project, turn })

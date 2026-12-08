@@ -15,7 +15,7 @@ import { navigate } from "../../location.ts"
 import { to } from "../../routes.ts"
 import { acted, type Place, sent } from "./acting.tsx"
 import { litDocument } from "./bridge.ts"
-import { capital, elementIn, partName, usesSaid } from "./words.ts"
+import { capital, elementIn, offerSaid, partName, usesSaid } from "./words.ts"
 
 interface StoriesProps {
   readonly place: Place
@@ -29,6 +29,7 @@ interface Cost {
   readonly size: Size
   readonly said: string
   readonly sendable: boolean
+  readonly why: string | undefined
 }
 
 const updating = (talk: Conversation | undefined, story: number) =>
@@ -41,7 +42,9 @@ const firstLinked = (shown: Shown) => shown.view.doc.stories.flatMap((s) => s.st
 export function StoriesPane({ place, shown, talk, account, canEdit }: StoriesProps) {
   const { state, send, can } = useMachine(place.runtime)
   const size = sizeFor(account?.plan ?? "Free", state?.modelSize ?? "Medium")
-  const cost: Cost = { size, said: usesSaid(weightOf(size)), sendable: account !== undefined && talk !== undefined && offerOf(account, size) === "SendIt" && (state?.asking ?? "NotAsking") === "NotAsking" }
+  const offer = account === undefined ? undefined : offerOf(account, size)
+  const why = offer === undefined || account === undefined ? undefined : offerSaid(offer, account, size)
+  const cost: Cost = { size, said: usesSaid(weightOf(size)), sendable: offer === "SendIt" && talk !== undefined && (state?.asking ?? "NotAsking") === "NotAsking", why }
   const [pointed, setPointed] = useState(0)
   const { doc } = shown.view
   const leads = leadsOf(doc, shown.screens)
@@ -180,9 +183,12 @@ function StoryCard({ place, shown, story, at, canEdit, cost, updating, rules, lo
         </ol>
       )}
       {updating ? <Flag>Updating the design</Flag> : story.behind ? (
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <Flag>Design not updated yet</Flag>
-          {canEdit ? <Button size="sm" variant="outline" disabled={!cost.sendable} onClick={() => void sent(place, updateStory(place.org, place.project, cost.size, story.id))}>{`Update design · ${cost.said}`}</Button> : null}
+        <div className="flex flex-col gap-1">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Flag>Design not updated yet</Flag>
+            {canEdit ? <Button size="sm" variant="outline" disabled={!cost.sendable} onClick={() => void sent(place, updateStory(place.org, place.project, cost.size, story.id))}>{`Update design · ${cost.said}`}</Button> : null}
+          </div>
+          {canEdit ? <CostWhy cost={cost} /> : null}
         </div>
       ) : null}
       {lost ? <Flag>Nothing in the design leads to this story yet</Flag> : null}
@@ -255,8 +261,9 @@ function Editor({ place, shown, draft, cost, asking, send }: EditorProps) {
   }
   const submit = (event: FormEvent) => {
     event.preventDefault()
-    if (out) return
-    void (ahead ? saveAndUpdate() : save())
+    if (out || asking) return
+    if (!ahead) return void save()
+    if (cost.sendable) void saveAndUpdate()
   }
   const link = (step: number) => {
     void send({ type: "startLinking", stepId: step })
@@ -266,7 +273,7 @@ function Editor({ place, shown, draft, cost, asking, send }: EditorProps) {
     <form aria-label={draft.story === 0 ? "New story" : "Edit story"} onSubmit={submit} className="flex flex-col gap-3 rounded-xl border border-ring bg-card p-4">
       {gone ? <Flag>This story was deleted. Save keeps it as a new story.</Flag> : null}
       {out ? <Flag>Updating the design</Flag> : null}
-      <fieldset disabled={out} className="flex flex-col gap-3">
+      <fieldset disabled={out || asking} className="flex flex-col gap-3">
       <div className="flex flex-col gap-1.5">
         <Label htmlFor="story-title">Story name</Label>
         <Input id="story-title" autoFocus defaultValue={draft.title} placeholder="What does someone come to do?" aria-invalid={problem === undefined ? undefined : true} onChange={(event) => void send({ type: "retitle", text: event.target.value })} />
@@ -319,6 +326,11 @@ function Editor({ place, shown, draft, cost, asking, send }: EditorProps) {
           ) : <Button type="submit" loading={busy} disabled={busy}>Save</Button>}
         </div>
       )}
+      {out || !ahead ? null : <CostWhy cost={cost} />}
     </form>
   )
+}
+
+function CostWhy({ cost }: { readonly cost: Cost }) {
+  return cost.why === undefined ? null : <p className="self-end text-xs text-muted-foreground">{cost.why}</p>
 }

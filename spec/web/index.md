@@ -310,6 +310,8 @@ pure def startChange(w: Web, project: str): Web = { ...w, waiting: true }
 pure def canChangeAnswered(w: Web, project: str): bool = w.waiting and project == w.project
 pure def changeAnswered(w: Web, project: str): Web = { ...w, waiting: false }
 
+pure val eval_witness_canChangeAnswered = (("showDesign", "prj_1", 0), ("startChange", "prj_1"), ("changeAnswered", "prj_1"))
+
 pure def alwaysAWaitIsForTheProjectShown(w: Web): bool = w.waiting implies w.project != ""
 
 pure def sometimesAChangeWaits(w: Web): bool = w.waiting and w.picked != 0
@@ -481,18 +483,20 @@ when; any one can be looked at and restored
 
 A new story starts with one empty step. A step the draft adds has an id below
 0 from the draft's own counter until the design gives it one; a step it took
-from the design keeps the design's. A draft that went out as a send is not
-set aside for another while its send runs.
+from the design keeps the design's. A draft that went out as a send, or waits
+for the server to take it, is not set aside for another.
 
 ```quint
 pure val noSteps: List[D::Step] = List()
 
-pure def canNewStory(w: Web): bool = w.project != "" and not(w.draft.dirty) and w.draft.sending == 0
+pure def outAsASend(w: Web): bool = w.draft.sending != 0 or w.asking == AskingStory
+
+pure def canNewStory(w: Web): bool = w.project != "" and not(w.draft.dirty) and not(outAsASend(w))
 pure def newStory(w: Web): Web =
   { ...w, drafting: true, draft: { ...noDraft, steps: List({ id: -1, text: "", links: D::noIds }), fresh: 1 } }
 
 pure def canEditStory(w: Web, story: D::Story): bool =
-  w.project != "" and story.id > 0 and story.steps.every(p => p.id > 0) and not(w.draft.dirty) and w.draft.sending == 0
+  w.project != "" and story.id > 0 and story.steps.every(p => p.id > 0) and not(w.draft.dirty) and not(outAsASend(w))
 pure def editStory(w: Web, story: D::Story): Web =
   { ...w, drafting: true, draft: { ...noDraft, story: story.id, title: story.title, purpose: story.purpose, steps: story.steps } }
 
@@ -508,15 +512,20 @@ pure val storyValues = Set(minnow, { ...minnow, id: 9, steps: noSteps }, { ...mi
 ### Every edit makes the draft one with changes
 
 Retitling, rewording the sentence, retyping, adding, moving or removing a step,
-and linking or unlinking a part. A draft is edited only while it is not out
-as a send, so what lands is what the person sees.
+and linking or unlinking a part. A draft is edited only while it is neither
+out as a send nor waiting for the server to take it, so what lands is what the
+person sees.
 
 ```quint
 pure val edits: Set[str] = Set("retitle", "rewordPurpose", "editStep", "addStep", "moveStep", "removeStep", "toggleLink")
 
 pure def changed(d: Draft, w: Web): Web = { ...w, draft: { ...d, dirty: true } }
-pure def writing(w: Web): bool = w.drafting and w.draft.sending == 0
+pure def writing(w: Web): bool = w.drafting and not(outAsASend(w))
 pure def hasDraftStep(d: Draft, stepId: int): bool = d.steps.some(p => p.id == stepId)
+
+pure def stepAStoryWaitingForTheServerStaysAsTyped(before: Web, after: Web): bool =
+  (before.asking == AskingStory and after.asking == AskingStory) implies
+    (after.draft.title == before.draft.title and after.draft.purpose == before.draft.purpose and after.draft.steps == before.draft.steps)
 
 pure def canRetitle(w: Web, text: str): bool = writing(w)
 pure def retitle(w: Web, text: str): Web = changed({ ...w.draft, title: text }, w)
@@ -527,6 +536,8 @@ pure def rewordPurpose(w: Web, text: str): Web = changed({ ...w.draft, purpose: 
 pure def canEditStep(w: Web, stepId: int, text: str): bool = writing(w) and hasDraftStep(w.draft, stepId)
 pure def editStep(w: Web, stepId: int, text: str): Web =
   changed({ ...w.draft, steps: w.draft.steps.listMap(p => if (p.id == stepId) { ...p, text: text } else p) }, w)
+
+pure val eval_witness_canEditStep = (("showDesign", "prj_1", 0), "newStory", ("editStep", -1, "Open sign up"))
 
 pure def afterStep(steps: List[D::Step], prior: int, fresh: D::Step): List[D::Step] =
   if (prior == 0) steps.append(fresh)
@@ -555,6 +566,8 @@ pure val stepIdValues = Set(-1, 5)
 pure val priorValues = Set(0, -1, 5)
 pure val atValues = Set(0, 1, 2)
 pure val targetValues = Set(0, 1, 2)
+
+pure val eval_witness_canMoveStep = (("showDesign", "prj_1", 0), "newStory", ("addStep", 0), ("moveStep", 0, 1))
 ```
 
 ### A draft with changes is left only by Save only, by Save and update design once its change lands, by setting it aside, or by opening another project
@@ -569,11 +582,13 @@ server has not yet taken it, the draft is neither saved nor set aside.
 ```quint
 pure val leaving: Set[str] = Set("draftSaved", "sendEnded", "discardDraft", "showDesign")
 
-pure def canDiscardDraft(w: Web): bool = w.drafting and w.draft.sending == 0 and w.asking != AskingStory
+pure def canDiscardDraft(w: Web): bool = w.drafting and not(outAsASend(w))
 pure def discardDraft(w: Web): Web = { ...w, drafting: false, draft: noDraft }
 
-pure def canDraftSaved(w: Web, project: str): bool = w.drafting and project == w.project and not(w.waiting) and w.draft.sending == 0
+pure def canDraftSaved(w: Web, project: str): bool = w.drafting and project == w.project and not(w.waiting) and not(outAsASend(w))
 pure def draftSaved(w: Web, project: str): Web = { ...w, drafting: false, draft: noDraft }
+
+pure val eval_witness_canDraftSaved = (("showDesign", "prj_1", 0), "newStory", ("retitle", "Join"), ("draftSaved", "prj_1"))
 
 pure def stepADraftWithChangesLeavesOnlyBySaveOrDiscard(before: Web, via: str, after: Web): bool =
   (before.drafting and before.draft.dirty and not(after.drafting and after.draft.story == before.draft.story)) implies leaving.contains(via)
@@ -606,6 +621,8 @@ pure def toggleLink(w: Web, element: int): Web =
 
 pure def canStopLinking(w: Web): bool = w.draft.linking != 0
 pure def stopLinking(w: Web): Web = { ...w, draft: { ...w.draft, linking: 0 } }
+
+pure val eval_witness_canStopLinking = (("showDesign", "prj_1", 0), "newStory", ("startLinking", -1), "stopLinking")
 
 pure def lawPickingTwiceUnlinks(links: List[int], element: int): bool =
   not(links.includes(element)) implies toggled(toggled(links, element), element) == links
@@ -852,19 +869,25 @@ Send says what it uses when that is not one call. With too few calls left
 for the size, one calm prompt that says when the calls return and offers See
 plans takes Send's place. The prompt a project was made from is its first
 message. On Stories, Save and update design and Update design are sends at
-the size chosen in the composer. The conversation's own rules are in
+the size chosen in the composer; when billing would not hold one, it is off
+and says what it uses and how many calls are left. A person who cannot edit
+sees neither the conversation nor the composer, and one line says why. The
+conversation's own rules are in
 [Chat](../chat/), and what a send holds and uses in [Billing](../billing/).
 
 ### Nothing is sent until Send, and only one send at a time waits for the server to take it
 
 Typing and choosing a size send nothing. Send in the composer needs words or
 a chip; Save and update design needs the story being written, and not out
-as a send already. Once the server has taken a send, the composer is empty
-and the page follows that send until it ends; a send the server refuses
-keeps the words where they were.
+as a send already, and only one story at a time is out as a send. While a
+message waits for the server to take it, its words cannot be typed over, so
+the words the server takes are the ones the person sees. Once the server has
+taken a send, the words it took leave the composer and the page follows that
+send until it ends; words an ended send gave back meanwhile stay. A send the
+server refuses keeps the words where they were.
 
 ```quint
-pure def canTypeMessage(w: Web, text: str): bool = w.project != ""
+pure def canTypeMessage(w: Web, text: str): bool = w.project != "" and w.asking != AskingMessage
 pure def typeMessage(w: Web, text: str): Web = { ...w, typed: text }
 
 pure def canChooseSize(w: Web, modelSize: Sz::Size): bool = modelSize != w.modelSize
@@ -882,16 +905,24 @@ pure def canStartSend(w: Web, project: str, asking: Asking, chipCount: int): boo
   project != "" and project == w.project and w.asking == NotAsking and ready(w, asking, chipCount)
 pure def startSend(w: Web, project: str, asking: Asking, chipCount: int): Web = { ...w, asking: asking }
 
-pure def canSendTaken(w: Web, project: str, turn: int): bool =
+pure def canSendTaken(w: Web, project: str, turn: int, text: str): bool =
   w.asking != NotAsking and project == w.project and turn >= 1 and not(w.sent.includes(turn)) and w.draft.sending != turn and
-  (w.asking == AskingStory implies writing(w))
-pure def sendTaken(w: Web, project: str, turn: int): Web =
-  if (w.asking == AskingMessage) { ...w, asking: NotAsking, typed: "", sent: w.sent.append(turn) }
+  (w.asking == AskingStory implies (w.drafting and w.draft.sending == 0))
+pure def sendTaken(w: Web, project: str, turn: int, text: str): Web =
+  if (w.asking == AskingMessage) { ...w, asking: NotAsking, typed: if (w.typed == text) "" else w.typed, sent: w.sent.append(turn) }
   else if (w.asking == AskingStory) { ...w, asking: NotAsking, draft: { ...w.draft, sending: turn, linking: 0 } }
   else { ...w, asking: NotAsking }
 
 pure def canSendRefused(w: Web, project: str): bool = w.asking != NotAsking and project == w.project
 pure def sendRefused(w: Web, project: str): Web = { ...w, asking: NotAsking }
+
+pure def stepWordsWaitingForTheServerStayAsTyped(before: Web, via: str, after: Web): bool =
+  (before.asking == AskingMessage and after.asking == AskingMessage and via != "sendEnded") implies after.typed == before.typed
+
+pure def lawATakenSendClearsOnlyTheWordsItTook(w: Web, turn: int, text: str): bool =
+  (canSendTaken(w, w.project, turn, text) and w.asking == AskingMessage and w.typed != text) implies sendTaken(w, w.project, turn, text).typed == w.typed
+
+pure def alwaysOneStoryOutAtATime(w: Web): bool = w.asking == AskingStory implies w.draft.sending == 0
 
 pure def stepOnlySendStartsASend(before: Web, via: str, after: Web): bool =
   (after.asking != NotAsking and before.asking == NotAsking) implies via == "startSend"
@@ -906,7 +937,7 @@ pure def sometimesTwoSendsFollowed(w: Web): bool = w.sent.length() >= 2
 pure def sometimesADraftOutAsASend(w: Web): bool = w.drafting and w.draft.sending > 0
 
 pure val eval_witness_sometimesADraftOutAsASend = (
-  ("showDesign", "prj_1", 0), "newStory", ("startSend", "prj_1", AskingStory, 0), ("sendTaken", "prj_1", 1)
+  ("showDesign", "prj_1", 0), "newStory", ("startSend", "prj_1", AskingStory, 0), ("sendTaken", "prj_1", 1, "")
 )
 ```
 
@@ -941,9 +972,14 @@ pure val finishValues = Set(C::Applied, C::AskedBack, C::Failed, C::Stopped, C::
 
 pure def sometimesWordsGivenBack(w: Web): bool = w.typed != "" and w.sent.length() == 0 and w.project != "" and w.asking == NotAsking and w.seq >= 1
 
+pure val eval_witness_canSendEnded = (
+  ("showDesign", "prj_1", 0), "newStory", ("startSend", "prj_1", AskingStory, 0), ("sendTaken", "prj_1", 1, ""),
+  ("sendEnded", "prj_1", 1, C::Applied, "")
+)
+
 pure val eval_witness_sometimesWordsGivenBack = (
   ("showDesign", "prj_1", 1), ("typeMessage", "Add a booking screen"), ("startSend", "prj_1", AskingMessage, 0),
-  ("sendTaken", "prj_1", 1), ("sendEnded", "prj_1", 1, C::Failed, "Add a booking screen")
+  ("sendTaken", "prj_1", 1, "Add a booking screen"), ("sendEnded", "prj_1", 1, C::Failed, "Add a booking screen")
 )
 ```
 

@@ -665,10 +665,11 @@ const followsTheStory: Helper = ({ turn, design, draft }) => {
   const linksOf = (id: number) => story.steps.find((p) => p.id === id)?.elements ?? []
   const others = design.stories.filter((s) => s.id !== story.id)
   if (turn.cause === "StoryUpdate") return changed("Updated the design for Join", design, { stories: [...others, { ...story, behind: false }] })
-  const written = draft as { readonly title: string; readonly purpose: string; readonly steps: ReadonlyArray<{ readonly id?: number; readonly text: string }> }
+  const written = draft as { readonly title: string; readonly purpose: string; readonly steps: ReadonlyArray<{ readonly id?: number; readonly text: string; readonly links: ReadonlyArray<number> }> }
+  const picked = (p: (typeof written.steps)[number]) => p.id === undefined ? { text: p.text, screen: "Reviews", elements: ["review"] } : { id: p.id, text: p.text, elements: linksOf(p.id) }
   return changed("Added a Reviews screen for Join", design, {
     screens: [...design.screens, { name: "Reviews", html: '<main data-el="main"><h1 data-el="title">Reviews</h1><button data-el="review">Leave a review</button></main>' }],
-    stories: [...others, { id: story.id, title: written.title, purpose: written.purpose, behind: false, steps: written.steps.map((p) => (p.id === undefined ? { text: p.text, screen: "Reviews", elements: ["review"] } : { id: p.id, text: p.text, elements: linksOf(p.id) })) }],
+    stories: [...others, { id: story.id, title: written.title, purpose: written.purpose, behind: false, steps: written.steps.map((p) => (p.links.length > 0 ? { ...(p.id === undefined ? {} : { id: p.id }), text: p.text, elements: p.links.map(String) } : picked(p))) }],
   })
 }
 
@@ -721,10 +722,19 @@ it('Edit a story and the design follows (spec/web/index.md, "Story: Write the st
   await click("button", "Edit Join")
   await click("button", "Add a step")
   await type('form[aria-label="Edit story"] li:last-child input', "Leave a review")
+  await click("button", "Add a step")
+  await type('form[aria-label="Edit story"] li:last-child input', "Read the shop's name")
+  await click("button", "Link step 5 to the design")
+  await lands(/\/design$/)
+  await shows("Pick the parts for step 5: Read the shop's name")
+  await clickInCanvas("Plant shop")
+  await click("button", "Done")
+  await lands(/\/stories$/)
   await click('button[type="submit"]', "Save and update design · 1 call")
   await shows("Added a Reviews screen for Join")
   await vi.waitFor(() => assert.isNull(document.querySelector('form[aria-label="Edit story"]')), wait)
   assert.include((await stepRow("Leave a review")).textContent, "Reviews")
+  assert.include((await stepRow("Read the shop's name")).textContent, "Home")
   assert.notInclude(text(), "Design not updated yet")
   await shows("7 calls left")
   assert.deepStrictEqual(twin.tools(), ["projects_create", "design_saveStory", "design_saveStory", "chat_send", "chat_send"])

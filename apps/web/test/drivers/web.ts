@@ -1,4 +1,4 @@
-// spec/web/index.md, "Story: Find and manage my projects"; spec/web/index.md, "Story: Work on the design on its canvas"
+// spec/web/index.md, "Story: Find and manage my projects"; spec/web/index.md, "Story: Work on the design on its canvas"; spec/web/index.md, "Story: Write the stories and link them to the design"; spec/web/index.md, "Story: Send from the workspace"
 import { Layer, ManagedRuntime } from "effect"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import type { Driver, Options } from "../../gen/web.conformance.ts"
