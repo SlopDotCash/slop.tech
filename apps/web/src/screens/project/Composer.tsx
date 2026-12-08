@@ -3,7 +3,7 @@ import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMe
 import { type FormEvent, type ReactNode, useState } from "react"
 import type { Account } from "../../../gen/billing.effect.vibe"
 import { callsOf, sizeAllowed, weightOf } from "../../../gen/billing__prices.ts"
-import type { Conversation, Turn } from "../../../gen/chat.ts"
+import { type Conversation, initial as quiet, type Turn } from "../../../gen/chat.ts"
 import type { Comment } from "../../../gen/design.effect.vibe"
 import { nameOf, sizes, type Size } from "../../../gen/models__sizes.ts"
 import { chips, type Offer, offerOf, partGone, sizeFor } from "../../../gen/web.effect.vibe"
@@ -32,14 +32,14 @@ interface ComposerProps {
 const turnsOf = (talk: Conversation): ReadonlyArray<Turn> => [...talk.done, ...(talk.busy ? [talk.current] : []), ...talk.queue]
 
 export function Composer({ place, shown, talk, account, unloaded, canEdit, viewer, people }: ComposerProps) {
-  const waiting = shown === undefined || talk === undefined ? [] : chips([...shown.view.comments], talk)
+  const waiting = shown === undefined ? [] : chips([...shown.view.comments], talk ?? quiet)
   const empty = shown === undefined || shown.view.doc.screens.length === 0
   const turns = talk === undefined ? [] : turnsOf(talk)
   return (
     <section aria-label="Chat" data-loaded={shown !== undefined && talk !== undefined ? "" : undefined} className="flex min-h-0 flex-1 flex-col border-border bg-card md:w-96 md:flex-none md:border-r">
       <div className="flex min-h-0 flex-1 flex-col justify-end gap-2 overflow-y-auto p-3">
         {turns.length === 0 ? (empty && canEdit ? <h2 className="text-center text-base font-semibold tracking-tight">What is this app for?</h2> : null) : (
-          <ol aria-label="Conversation" className="flex flex-col gap-3">
+          <ol aria-label="Conversation" aria-live="polite" className="flex flex-col gap-3">
             {turns.map((turn) => <Exchange key={turn.id} place={place} shown={shown} talk={talk} turn={turn} canEdit={canEdit} viewer={viewer} people={people} />)}
           </ol>
         )}
@@ -102,13 +102,12 @@ function Reply({ place, shown, turn, running }: { readonly place: Place; readonl
     )
   }
   const ended = endedSaid(turn)
-  if (turn.phase !== "Applied" && turn.phase !== "AskedBack") return <li role="alert" className="flex items-start gap-2 text-sm"><span aria-hidden className="mt-1.5 size-2 shrink-0 rounded-full bg-destructive" />{ended}</li>
+  if (turn.phase !== "Applied" && turn.phase !== "AskedBack") return <li className="flex items-start gap-2 text-sm"><span aria-hidden className="mt-1.5 size-2 shrink-0 rounded-full bg-destructive" />{ended}</li>
   const doc = shown?.view.doc
-  const screen = doc?.screens.find((s) => turn.screens.includes(s.id))
+  const screens = doc?.screens.filter((s) => turn.screens.includes(s.id)) ?? []
   const stories = doc?.stories.filter((s) => turn.stories.includes(s.id)) ?? []
-  const showChanges = () => {
-    if (screen === undefined) return
-    void send({ type: "showScreen", screen: screen.id })
+  const showChanges = (screen: number) => {
+    void send({ type: "showScreen", screen })
     void send({ type: "switchSide", side: "Canvas" })
     navigate(to.tab(place.project, "design"))
   }
@@ -116,7 +115,7 @@ function Reply({ place, shown, turn, running }: { readonly place: Place; readonl
     <li className="flex flex-col gap-1.5 text-sm">
       <p className="whitespace-pre-wrap">{turn.reply}</p>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-        {screen === undefined ? null : <button type="button" className="flex items-center gap-1 underline" onClick={showChanges}><Icon name="design" />Show changes</button>}
+        {screens.map((s) => <button key={s.id} type="button" aria-label={`Show changes on ${s.name}`} className="flex items-center gap-1 underline" onClick={() => showChanges(s.id)}><Icon name="design" />{s.name}</button>)}
         {stories.map((s) => <Link key={s.id} to={to.tab(place.project, "stories")} className="flex items-center gap-1"><Icon name="story" />{s.title}</Link>)}
         <span className="text-muted-foreground">{turn.phase === "Applied" ? capital(usesSaid(weightOf(turn.modelSize))) : ended}</span>
       </div>

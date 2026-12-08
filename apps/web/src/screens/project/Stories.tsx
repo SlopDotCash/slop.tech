@@ -53,7 +53,7 @@ export function StoriesPane({ place, shown, talk, account, canEdit }: StoriesPro
   const loose = draft !== undefined && !doc.stories.some((s) => s.id === draft.story)
   const open = (event: Event) => {
     if (can(event)) void send(event)
-    else place.toast({ id: "design", title: "Save or set aside the story you are writing first" })
+    else place.toast({ id: "design", title: state !== undefined && (state.draft.sending !== 0 || state.asking === "AskingStory") ? "The story you saved is still updating the design. Wait for it to land." : "Save or set aside the story you are writing first" })
   }
   const showStep = (step: number) => {
     const screen = screenOfStep(doc, step)

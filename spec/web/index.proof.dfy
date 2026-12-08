@@ -240,6 +240,7 @@ lemma addStep_ensures(w: Web, prior: int)
   ensures (inv(w) ==> canAddStep(w, prior) ==> stepADraftWithChangesLeavesOnlyBySaveOrDiscard(w, "addStep", addStep(w, prior)))
   ensures (inv(w) ==> canAddStep(w, prior) ==> stepWordsWaitingForTheServerStayAsTyped(w, "addStep", addStep(w, prior)))
   ensures (inv(w) ==> canAddStep(w, prior) ==> stepOnlySendStartsASend(w, "addStep", addStep(w, prior)))
+  ensures (inv(w) ==> canAddStep(w, prior) ==> stepOnlyGivingANameNamesTheVisitor(w, "addStep", addStep(w, prior)))
   ensures (inv(w) ==> canAddStep(w, prior) ==> stepOnlyTheAccountMovesTheGate(w, "addStep", addStep(w, prior)))
 {
   if inv(w) && canAddStep(w, prior) {
@@ -276,6 +277,7 @@ lemma removeStep_ensures(w: Web, stepId: int)
   ensures (inv(w) ==> canRemoveStep(w, stepId) ==> stepADraftWithChangesLeavesOnlyBySaveOrDiscard(w, "removeStep", removeStep(w, stepId)))
   ensures (inv(w) ==> canRemoveStep(w, stepId) ==> stepWordsWaitingForTheServerStayAsTyped(w, "removeStep", removeStep(w, stepId)))
   ensures (inv(w) ==> canRemoveStep(w, stepId) ==> stepOnlySendStartsASend(w, "removeStep", removeStep(w, stepId)))
+  ensures (inv(w) ==> canRemoveStep(w, stepId) ==> stepOnlyGivingANameNamesTheVisitor(w, "removeStep", removeStep(w, stepId)))
   ensures (inv(w) ==> canRemoveStep(w, stepId) ==> stepOnlyTheAccountMovesTheGate(w, "removeStep", removeStep(w, stepId)))
 {
   if inv(w) && canRemoveStep(w, stepId) {
@@ -548,6 +550,7 @@ lemma sendEnded_ensures(w: Web, project: string, turn: int, finish: chat_Phase, 
   ensures (inv(w) ==> canSendEnded(w, project, turn, finish, text) ==> stepADraftWithChangesLeavesOnlyBySaveOrDiscard(w, "sendEnded", sendEnded(w, project, turn, finish, text)))
   ensures (inv(w) ==> canSendEnded(w, project, turn, finish, text) ==> stepWordsWaitingForTheServerStayAsTyped(w, "sendEnded", sendEnded(w, project, turn, finish, text)))
   ensures (inv(w) ==> canSendEnded(w, project, turn, finish, text) ==> stepOnlySendStartsASend(w, "sendEnded", sendEnded(w, project, turn, finish, text)))
+  ensures (inv(w) ==> canSendEnded(w, project, turn, finish, text) ==> stepOnlyGivingANameNamesTheVisitor(w, "sendEnded", sendEnded(w, project, turn, finish, text)))
   ensures (inv(w) ==> canSendEnded(w, project, turn, finish, text) ==> stepOnlyTheAccountMovesTheGate(w, "sendEnded", sendEnded(w, project, turn, finish, text)))
 {
   if inv(w) && canSendEnded(w, project, turn, finish, text) {

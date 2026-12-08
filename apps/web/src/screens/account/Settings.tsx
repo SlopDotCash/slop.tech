@@ -1,6 +1,6 @@
 // spec/web/index.md, "Story: Choose what I see"; spec/web/index.md, "The page learns whether the person's Advanced switch is on from their account, and forgets it when they sign out"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Story: Answer a support question"
 import { Button, Label, Skeleton, Switch, useToast } from "@repo/ui"
-import { type ReactNode, useCallback, useState } from "react"
+import { type ReactNode, useState } from "react"
 import { useMachine } from "../../../gen/web.react.ts"
 import { copyOf, deleteAccount, devicesOf, passkeysOf, setAdvanced, staffReadsOf } from "../../account.vibe"
 import { Icon } from "../../Icon.tsx"
@@ -12,6 +12,7 @@ import { attempt, type Outcome } from "../../run.ts"
 import type { AppRuntime } from "../../runtime.vibe"
 import { addPasskey, removePasskey, type SignInRefused, signOutDevice, signOutOthers, type Viewer } from "../../session.vibe"
 import { AdvancedFailed, LoadFailed } from "../../shell/Notices.tsx"
+import { SavedCopy } from "../../shell/SavedCopy.tsx"
 import { chooseTheme, readTheme, type Theme, themes } from "../../shell/theme.ts"
 import { FormDialog } from "../projects/ProjectDialogs.tsx"
 import { dayText } from "./words.ts"
@@ -134,17 +135,6 @@ function StaffReads({ runtime, viewer }: { readonly runtime: AppRuntime; readonl
   )
 }
 
-function SavedCopy({ copy }: { readonly copy: { readonly value: unknown } }) {
-  const save = useCallback((link: HTMLAnchorElement | null) => {
-    if (link === null) return
-    const url = URL.createObjectURL(new Blob([JSON.stringify(copy.value, null, 2)], { type: "application/json" }))
-    link.href = url
-    link.click()
-    return () => URL.revokeObjectURL(url)
-  }, [copy])
-  return <a ref={save} download="slop.tech copy.json" hidden />
-}
-
 function DownloadCopy({ runtime, viewer }: { readonly runtime: AppRuntime; readonly viewer: Viewer }) {
   const { toast } = useToast()
   const [busy, setBusy] = useState(false)
@@ -160,7 +150,7 @@ function DownloadCopy({ runtime, viewer }: { readonly runtime: AppRuntime; reado
   return (
     <>
       <Button size="sm" variant="outline" loading={busy} disabled={busy} onClick={() => void download()}><Icon name="download" />Download</Button>
-      {copy === undefined ? null : <SavedCopy copy={copy} />}
+      {copy === undefined ? null : <SavedCopy copy={copy} name="slop.tech copy" />}
     </>
   )
 }

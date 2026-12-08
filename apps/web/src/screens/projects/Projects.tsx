@@ -1,4 +1,4 @@
-// spec/web/index.md, "Story: Find and manage my projects"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/web/index.md, "Story: Work with my teams"
+// spec/web/index.md, "Story: Find and manage my projects"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Shared with me lists the live projects others shared with the person, and someone invited to edit acts as a viewer until they have a paid plan"
 import {
   Alert,
   Button,
@@ -17,18 +17,19 @@ import { ids, type OrgId } from "@vc/kit"
 import { Stream } from "effect"
 import { useState } from "react"
 import { useMachine } from "../../../gen/web.react.ts"
-import { actionsOn, daysLeft, enoughToStart, type Shelf, teamsOf } from "../../../gen/web.effect.vibe"
+import { actionsOn, daysLeft, enoughToStart, sharedAccess, type Shelf, teamsOf } from "../../../gen/web.effect.vibe"
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
 import { mine, onShelf, type ProjectCard } from "../../lists.vibe"
 import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
-import { spacesOf } from "../../account.vibe"
+import { accountOf, spacesOf } from "../../account.vibe"
 import { createProject, restoreProject, startKept } from "../../projects.vibe"
 import { to } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import type { AppRuntime } from "../../runtime.vibe"
 import type { Viewer } from "../../session.vibe"
+import { sharedWithMe } from "../../sharing.vibe"
 import { LoadFailed, Notice } from "../../shell/Notices.tsx"
 import { Said } from "../public/Said.tsx"
 import { DeleteProject, FormDialog, RenameProject } from "./ProjectDialogs.tsx"
@@ -94,7 +95,7 @@ function RestoreButton({ runtime, card }: { readonly runtime: AppRuntime; readon
   return <Button size="sm" variant="outline" loading={busy} disabled={busy} onClick={() => void restore()} aria-label={`Restore ${card.name}`}>Restore</Button>
 }
 
-function Tile({ runtime, card, now, onOpen }: { readonly runtime: AppRuntime; readonly card: ProjectCard; readonly now: number; readonly onOpen: (open: Open) => void }) {
+function Tile({ runtime, card, now, owner, onOpen }: { readonly runtime: AppRuntime; readonly card: ProjectCard; readonly now: number; readonly owner?: string; readonly onOpen: (open: Open) => void }) {
   const duplicate = useDuplicate(runtime)
   const actions = actionsOn(card.access, card.phase)
   const menu = actions.filter((action) => action !== "Restore")
@@ -129,7 +130,7 @@ function Tile({ runtime, card, now, onOpen }: { readonly runtime: AppRuntime; re
         ) : null}
       </div>
       <div className="flex items-center justify-between gap-2">
-        <span className="text-sm text-muted-foreground">{where}</span>
+        <span className="text-sm text-muted-foreground">{owner === undefined ? where : `${owner} · ${card.access === "Editor" ? "Can edit" : "Can view"}`}</span>
         {actions.includes("Restore") ? <div className="relative z-10"><RestoreButton runtime={runtime} card={card} /></div> : null}
       </div>
     </li>
@@ -163,6 +164,7 @@ function KeptStart({ runtime, org, kept }: { readonly runtime: AppRuntime; reado
 
 const shelves: ReadonlyArray<readonly [Shelf, string, string]> = [
   ["MyProjects", "My projects", to.projects],
+  ["SharedWithMe", "Shared with me", to.sharedWithMe],
   ["DeletedProjects", "Deleted", to.deleted],
 ]
 
@@ -185,6 +187,23 @@ function TeamProjects({ runtime, viewer, team }: { readonly runtime: AppRuntime;
 
 export function Projects({ runtime, viewer, shelf, team }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly shelf: Shelf; readonly team: string | undefined }) {
   return team === undefined ? <MyProjects runtime={runtime} viewer={viewer} shelf={shelf} /> : <TeamProjects runtime={runtime} viewer={viewer} team={team} />
+}
+
+function SharedShelf({ runtime, viewer, onOpen }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly onOpen: (open: Open) => void }) {
+  const live = useLive(runtime, `shared/${viewer.id}`, () => sharedWithMe(viewer.id))
+  const account = useLive(runtime, `account/${viewer.id}`, () => accountOf(viewer.id))
+  if (live.kind === "failed") return <LoadFailed why={live.error} retry={live.retry} subject="What is shared with you" />
+  if (live.kind === "waiting" || account.kind === "waiting") return <Skeleton className="h-28 rounded-xl" />
+  const plan = account.kind === "value" ? account.value.account.plan : "Free"
+  const rows = live.value.map((row) => ({ ...row, card: { ...row.card, access: sharedAccess(row.can, plan) } }))
+  const owners = new Map(rows.map((row) => [row.card.project, row.owner]))
+  const cards = onShelf(rows.map((row) => row.card), "SharedWithMe")
+  if (cards.length === 0) return <EmptyState title="Nothing is shared with you yet"><p className="text-sm text-muted-foreground">Projects others share with you, or with your teams, show here.</p></EmptyState>
+  return (
+    <ul aria-label="Shared with me" className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      {cards.map((card) => <Tile key={card.project} runtime={runtime} card={card} now={card.changedAt} owner={owners.get(card.project) ?? ""} onOpen={onOpen} />)}
+    </ul>
+  )
 }
 
 function MyProjects({ runtime, viewer, shelf }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly shelf: Shelf }) {
@@ -211,7 +230,7 @@ function MyProjects({ runtime, viewer, shelf }: { readonly runtime: AppRuntime; 
           </Link>
         ))}
       </nav>
-      {live.kind === "failed" ? (
+      {shelf === "SharedWithMe" ? <SharedShelf runtime={runtime} viewer={viewer} onOpen={setOpen} /> : live.kind === "failed" ? (
         <LoadFailed why={live.error} retry={live.retry} />
       ) : cards === undefined ? (
         <ul aria-label="Loading projects" className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">

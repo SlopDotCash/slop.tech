@@ -1,0 +1,111 @@
+// spec/web/index.md, "Story: Share a project and open what is shared"; spec/review/index.md, "Story: Share the design"
+import { type InstanceKey, type OrgId, type PersonId, type ProjectId, Transport } from "@vc/kit"
+import { toolReadBuild } from "../gen/builds.effect.vibe"
+import { toolDownload } from "../gen/design.effect.vibe"
+import { type Access } from "../gen/web.effect.vibe"
+import { type Can, type Part, Schemas, toolChooseAudience, toolInvite, toolInviteViewer, toolReadSharing, toolReport, toolUninvite, toolUninviteViewer } from "../gen/review.effect.vibe"
+import type { Audience } from "../gen/review.effect.vibe"
+import { cardsOf, listed, type ProjectCard, read } from "./lists.vibe"
+import { asked, subscribeInvalidation } from "./transport.vibe"
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null
+
+const itemsOf = (payload: unknown): ReadonlyArray<unknown> => (isRecord(payload) && Array.isArray(payload.items) ? payload.items : [])
+
+const canOf = (value: unknown): Can | undefined => (value === "CanEdit" || value === "CanView" ? value : undefined)
+
+const stringOf = (value: unknown): string => (typeof value === "string" ? value : "")
+
+const changesIn = (area: string) =>
+  Stream.callback<void>((queue) => effect {
+    Queue.offerUnsafe(queue, undefined)
+    const off = subscribeInvalidation((changed) => {
+      if (changed === area) Queue.offerUnsafe(queue, undefined)
+    })
+    try Effect.addFinalizer(() => sync(off))
+  })
+
+export const sharingOf = (org: OrgId, project: ProjectId) =>
+  changesIn("review") |> Stream.mapEffect(%, () => read(toolReadSharing.instance.fullName, { org, project }, Schemas.Sharing))
+
+export interface Grantee {
+  readonly part: Part
+  readonly grantee: string
+  readonly can: Can
+  readonly team: boolean
+  readonly name: string
+  readonly address: string
+  readonly account: boolean
+  readonly needsPlan: boolean
+}
+
+const granteeOf = (row: unknown): ReadonlyArray<Grantee> => {
+  if (!isRecord(row)) return []
+  const can = canOf(row.can)
+  const part = row.part === "Design" || row.part === "AppPreview" ? row.part : undefined
+  if (can === undefined || part === undefined || typeof row.grantee !== "string") return []
+  return [{ part, grantee: row.grantee, can, team: row.kind === "Team", name: stringOf(row.name), address: stringOf(row.address), account: row.account === true, needsPlan: row.needsPlan === true }]
+}
+
+export const granteesOf = (org: OrgId, project: ProjectId) =>
+  listed(`/api/v1/lists/grantees?org=${encodeURIComponent(org)}&project=${encodeURIComponent(project)}`, { areas: ["review", "identity"] }) |> Stream.map(%, (payload) => itemsOf(payload).flatMap(granteeOf))
+
+export interface SharedCard {
+  readonly card: Omit<ProjectCard, "access">
+  readonly owner: string
+  readonly can: Can
+}
+
+const sharedOf = (row: unknown): ReadonlyArray<SharedCard> => {
+  const can = isRecord(row) ? canOf(row.access) : undefined
+  if (!isRecord(row) || can === undefined) return []
+  return cardsOf({ items: [{ ...row, access: "Viewer" }] }).map((card) => ({ card, owner: stringOf(row.owner), can }))
+}
+
+export const sharedWithMe = (person: PersonId) =>
+  listed("/api/v1/lists/shared?limit=200", { sub: `list:${person}:shared`, areas: ["review", "projects"] }) |> Stream.map(%, (payload) => itemsOf(payload).flatMap(sharedOf))
+
+export type Here = { readonly kind: "Person"; readonly person: string; readonly name: string } | { readonly kind: "Someone" | "Visitor"; readonly name: string }
+
+const hereOf = (value: unknown): ReadonlyArray<Here> => {
+  if (!isRecord(value) || typeof value.name !== "string") return []
+  if (value.kind === "Person" && typeof value.person === "string") return [{ kind: "Person", person: value.person, name: value.name }]
+  return value.kind === "Someone" || value.kind === "Visitor" ? [{ kind: value.kind, name: value.name }] : []
+}
+
+const watched = (org: OrgId, project: ProjectId, area: string, key: string) =>
+  Stream.unwrap(Transport.use((transport) => succeed(transport.watch({ kind: "project", org, project }, area, key as InstanceKey))))
+
+export const presenceOf = (org: OrgId, project: ProjectId) =>
+  watched(org, project, "presence", "here") |> Stream.map(%, (frame) => (Array.isArray(frame.state) ? frame.state.flatMap(hereOf) : []))
+
+export const projectNamed = (org: OrgId, project: ProjectId) =>
+  watched(org, project, "projects", project) |> Stream.map(%, (frame) => (isRecord(frame.state) ? stringOf(frame.state.name) : ""))
+
+schema BuildShape {
+  readonly builds: { readonly app: string }
+}
+
+export const appOf = (org: OrgId, project: ProjectId) =>
+  Stream.fromEffect(read(toolReadBuild.instance.fullName, { org, project }, BuildShape) |> Effect.map(%, (build) => build.builds.app) |> Effect.orElseSucceed(%, () => ""))
+
+export effect function chooseWho(org: OrgId, project: ProjectId, part: Part, audience: Audience) {
+  try asked(toolChooseAudience.instance.fullName, { org, project, part, audience })
+}
+
+export type Invitee = { readonly email: string } | { readonly grantee: OrgId }
+
+export effect function invite(org: OrgId, project: ProjectId, part: Part, who: Invitee, can: Can, by: Access) {
+  if (by === "Owner") try asked(toolInvite.instance.fullName, { org, project, part, ...who, can })
+  else try asked(toolInviteViewer.instance.fullName, { org, project, part, ...who })
+}
+
+export effect function uninvite(org: OrgId, project: ProjectId, part: Part, grantee: string, by: Access) {
+  try asked(by === "Owner" ? toolUninvite.instance.fullName : toolUninviteViewer.instance.fullName, { org, project, part, grantee })
+}
+
+export effect function report(org: OrgId, project: ProjectId, why: string) {
+  try asked(toolReport.instance.fullName, { org, project, part: "Design", why })
+}
+
+export const downloadOf = (org: OrgId, project: ProjectId) => read(toolDownload.instance.fullName, { org, project }, Schema.Unknown)

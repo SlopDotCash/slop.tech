@@ -2385,22 +2385,22 @@
         "a976ce9a8d77"
       ],
       "## Story: Find and manage my projects": [
-        "384c86ef55e8"
+        "ed874fb97d7f"
       ],
       "Story: Find and manage my projects / A card shows its project's name, when it last changed and where it is in its life": [
         "1cabe5db4462",
-        "7158cb0c9e09",
+        "6b452671222f",
         "38aff40632b8"
       ],
       "Story: Find and manage my projects / My projects lists the live projects and Deleted the deleted ones, each most recently changed first": [
-        "0d53d36e8cfe",
+        "a9318520fe38",
         "0e6f21f033ec",
-        "05695b9666bd"
+        "2c7bb468eb74"
       ],
       "Story: Find and manage my projects / The owner may rename, duplicate or delete a live project and restore a deleted one, someone who can edit may rename or duplicate it, and someone who can view has no card menu": [
         "c198e334409a",
         "b091bd49086b",
-        "05695b9666bd"
+        "2c7bb468eb74"
       ],
       "Story: Find and manage my projects / A deleted project says how many of its 30 days are left, from 30 down to 1": [
         "e3b0c44298fc",
@@ -2415,50 +2415,50 @@
       "Story: Find and manage my projects / A prompt typed on Home is kept until it makes a project or the person lets it go": [
         "5c095bb28d54",
         "ceb6d0675c14",
-        "e1c35895ce82"
+        "b8a876c0f0f0"
       ],
       "Story: Find and manage my projects / A kept prompt makes one project, under the address chosen for it before it is asked for": [
         "77a051d52cdd",
-        "b079e1fa18e0",
-        "e1c35895ce82"
+        "d5ac6b6bfcb5",
+        "b8a876c0f0f0"
       ],
       "## Story: Work on the design on its canvas": [
         "8352befdded5"
       ],
       "Story: Work on the design on its canvas / The page keeps the prompt it is making into a project and, for the project open, the mode, the screen and part picked, the last position of the design's log it shows, and whether a change waits for the server": [
-        "a3e865104f54",
-        "161a69df2b65",
+        "8da3528c0521",
+        "78c8650a2e0c",
         "1890688351cf"
       ],
       "Story: Work on the design on its canvas / The page never shows a project's design at an earlier position of its log than the one it shows, so the design never goes back": [
         "e771a14360f5",
         "6c7216cbab78",
-        "e1c35895ce82"
+        "b8a876c0f0f0"
       ],
       "Story: Work on the design on its canvas / Switching mode or screen, or picking a part, starts no change": [
         "7d5c1f96449b",
         "7ab87da93f51",
-        "e1c35895ce82"
+        "b8a876c0f0f0"
       ],
       "Story: Work on the design on its canvas / Only Comment picks a part": [
         "d899b9eb3e97",
-        "273d109f8a75",
-        "e1c35895ce82"
+        "0f062f8dc5e8",
+        "b8a876c0f0f0"
       ],
       "Story: Work on the design on its canvas / One change at a time: a change starts only on the project shown, while no other waits, and its answer ends the wait": [
         "b5144b13b6ec",
         "3a829e0c8381",
-        "e1c35895ce82"
+        "b8a876c0f0f0"
       ],
       "Story: Work on the design on its canvas / On a phone the project shows the chat or the tab's canvas, one at a time": [
         "2c0abd6b809a",
         "37983841bfe2",
-        "e1c35895ce82"
+        "b8a876c0f0f0"
       ],
       "Story: Work on the design on its canvas / The canvas shows the screen picked, or the first screen when that one is gone, and a picked part only while that screen has it": [
         "e3b0c44298fc",
         "2b2d232e8203",
-        "8ff6af4af09e"
+        "e31735dc55c1"
       ],
       "Story: Work on the design on its canvas / A part belongs to each story step linked to it or to a part it is inside": [
         "cb4473355efb",
@@ -2481,37 +2481,37 @@
       "Story: Write the stories and link them to the design / One story at a time is written as a draft of its title, sentence and steps, and a draft with changes is not set aside for another": [
         "ddc375764f40",
         "7a99376ae35f",
-        "e1c35895ce82"
+        "b8a876c0f0f0"
       ],
       "Story: Write the stories and link them to the design / Every edit makes the draft one with changes": [
         "ac94f5d45122",
         "cf71fee0f4ae",
-        "ed3966ae0887"
+        "18d457b93e34"
       ],
       "Story: Write the stories and link them to the design / A draft with changes is left only by Save only, by Save and update design once its change lands, by setting it aside, or by opening another project": [
         "277604df61c6",
-        "6efa32c4e42b",
-        "122aebef4ba6"
+        "739ff7317b8a",
+        "8eff9ddf14a5"
       ],
       "Story: Write the stories and link them to the design / A step of the draft is linked by picking parts in Design, each pick adding the part or taking it away": [
         "66a276e0d3b6",
         "9e1532efc072",
-        "a8268e3d28d3"
+        "4e5557ae37ee"
       ],
       "Story: Write the stories and link them to the design / A step lights the parts linked to it, and each part it lights names that step when picked": [
         "d84db459ed5b",
         "e8312a62e137",
-        "01588a899f77"
+        "2c474583bf09"
       ],
       "Story: Write the stories and link them to the design / Save and update design, with Save only beside it, is what a draft offers when a step it keeps is new or has no part, or its story is already ahead of the design": [
         "ed0af8c5712c",
         "7cb67a03fa6d",
-        "893a8982c40c"
+        "f93fb888dc44"
       ],
       "Story: Write the stories and link them to the design / A draft saves what the design still holds, and as new what went while it was open": [
         "c206b856f38c",
         "26f11589829b",
-        "6b4c814cf0ba"
+        "9e07eb2dfd4c"
       ],
       "Story: Write the stories and link them to the design / A screen is reached when a chain of clicks from the first screen leads to it, and Stories flags a story with a part on a screen nothing leads to": [
         "f415c31638c5",
@@ -2542,12 +2542,12 @@
       "Story: Send from the workspace / Nothing is sent until Send, and only one send at a time waits for the server to take it": [
         "09294976a911",
         "1a161e45e4e8",
-        "a8268e3d28d3"
+        "4e5557ae37ee"
       ],
       "Story: Send from the workspace / A send of this page that fails, is stopped or is cancelled gives its words back to an empty composer": [
         "9c762e24e609",
         "c0b10036418c",
-        "3f4df8471216"
+        "9f5d264f5d67"
       ],
       "Story: Send from the workspace / The size picker offers the sizes the plan sends at, and a size the plan does not allow is sent at Medium": [
         "e3b0c44298fc",
@@ -2587,18 +2587,51 @@
         "e41b0e02fc98",
         "2f9ef432288f"
       ],
+      "## Story: Share a project and open what is shared": [
+        "d9e9e154048a"
+      ],
+      "Story: Share a project and open what is shared / The Share dialog lets the owner choose who may open each part, invite to view either part or to edit the design, and remove anyone; someone who can edit invites and removes only viewers; someone who can view shares nothing": [
+        "c0f621f19008",
+        "e4e6484ddbaf",
+        "d355d4e78b3c"
+      ],
+      "Story: Share a project and open what is shared / A part shows its link to copy only while anyone with the link may open it, and the app preview's link is its address once the app has one": [
+        "f40a662891c9",
+        "546b5c6406cc",
+        "ce3f12547e02"
+      ],
+      "Story: Share a project and open what is shared / Shared with me lists the live projects others shared with the person, and someone invited to edit acts as a viewer until they have a paid plan": [
+        "b244502fc5c6",
+        "f2128fad1f73",
+        "a511e0918db4"
+      ],
+      "Story: Share a project and open what is shared / The owner and anyone who can edit download a copy of the design and its stories; someone who can view does not": [
+        "e3b0c44298fc",
+        "0e71c2b2ed04",
+        "463573f983bc"
+      ],
+      "Story: Share a project and open what is shared / A visitor of a link gives a name before their first comment, and the page keeps it": [
+        "e3b0c44298fc",
+        "7921d9d37f34",
+        "b8a876c0f0f0"
+      ],
+      "Story: Share a project and open what is shared / A visitor sees only their own comments, each waiting on the owner until the change it asked for lands, then done": [
+        "fabc4772b645",
+        "b146b900bba5",
+        "b91182abf932"
+      ],
       "## Story: Choose what I see": [
         "eed7ad7f9c15"
       ],
       "Story: Choose what I see / The page learns whether the person's Advanced switch is on from their account, and forgets it when they sign out": [
         "fbeee63b16df",
         "a1aa008d5164",
-        "e1c35895ce82"
+        "b8a876c0f0f0"
       ],
       "Story: Choose what I see / With Advanced mode off, no advanced detail is shown, from a menu or from an address typed by hand": [
         "6ddd44309061",
         "0dc8cd6fe92d",
-        "e1c35895ce82"
+        "b8a876c0f0f0"
       ]
     }
   },

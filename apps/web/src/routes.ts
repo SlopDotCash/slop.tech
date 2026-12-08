@@ -26,7 +26,8 @@ export type Route =
   | { readonly kind: "home" }
   | { readonly kind: "signin"; readonly invite: string | undefined; readonly invitedAs: string | undefined; readonly plan: PaidPlan | undefined }
   | { readonly kind: "projects"; readonly shelf: Shelf; readonly team: string | undefined }
-  | { readonly kind: "project"; readonly project: string; readonly pane: Pane }
+  | { readonly kind: "project"; readonly project: string; readonly pane: Pane; readonly sharing: boolean }
+  | { readonly kind: "shared"; readonly org: string; readonly project: string; readonly link: string }
   | { readonly kind: "place"; readonly place: Place; readonly plan: PaidPlan | undefined }
   | { readonly kind: "notFound" }
 
@@ -39,7 +40,10 @@ export const to = {
   projects: "/projects",
   team: (org: string) => (org === "" ? "/projects" : `/projects?team=${encodeURIComponent(org)}`),
   deleted: "/projects/deleted",
+  sharedWithMe: "/projects/shared",
   tab: (project: string, pane: Pane) => `/p/${encodeURIComponent(project)}/${pane}`,
+  share: (project: string, pane: Pane) => `/p/${encodeURIComponent(project)}/${pane}?dialog=share`,
+  shared: (org: string, project: string, link: string) => `/s/${encodeURIComponent(org)}/${encodeURIComponent(project)}/${encodeURIComponent(link)}`,
   place: (place: Place) => `/${place}`,
 } as const
 
@@ -69,12 +73,18 @@ export function match(pathname: string, search = "", hash = ""): Route {
   const [first, second, third, ...rest] = segments
   if (segments.length === 0) return { kind: "home" }
   if (first === "signin" && second === undefined) return { kind: "signin", invite: param(search, "invite"), invitedAs: param(hash.slice(1), "for"), plan: planIn(search) }
-  if (first === "projects" && (second === undefined || (second === "deleted" && third === undefined))) {
-    return { kind: "projects", shelf: second === "deleted" ? "DeletedProjects" : "MyProjects", team: second === undefined ? param(search, "team") : undefined }
+  if (first === "projects" && (second === undefined || ((second === "deleted" || second === "shared") && third === undefined))) {
+    return { kind: "projects", shelf: second === "deleted" ? "DeletedProjects" : second === "shared" ? "SharedWithMe" : "MyProjects", team: second === undefined ? param(search, "team") : undefined }
   }
+  if (first === "s" && second !== undefined && third !== undefined && rest.length === 1 && rest[0] !== "") return { kind: "shared", org: second, project: third, link: rest[0] ?? "" }
   if (isPlace(first) && second === undefined) return { kind: "place", place: first, plan: first === "pricing" ? planIn(search) : undefined }
-  if (first === "p" && second !== undefined && isPane(third) && rest.length === 0) return { kind: "project", project: second, pane: third }
+  if (first === "p" && second !== undefined && isPane(third) && rest.length === 0) return { kind: "project", project: second, pane: third, sharing: param(search, "dialog") === "share" }
   return { kind: "notFound" }
+}
+
+export const visitedLink = (pathname: string): string | undefined => {
+  const route = match(pathname)
+  return route.kind === "shared" ? route.link : undefined
 }
 
 export function canonical(pathname: string, hash = ""): string | undefined {
@@ -95,7 +105,8 @@ export const paneTitle = (pane: Pane): string => pane === "history" ? "Version h
 
 export function titleOf(route: Route): string {
   if (route.kind === "signin") return "Sign in"
-  if (route.kind === "projects") return route.shelf === "DeletedProjects" ? "Deleted projects" : "Projects"
+  if (route.kind === "projects") return route.shelf === "DeletedProjects" ? "Deleted projects" : route.shelf === "SharedWithMe" ? "Shared with me" : "Projects"
+  if (route.kind === "shared") return "Shared design"
   if (route.kind === "project") return paneTitle(route.pane)
   if (route.kind === "place") return places[route.place]
   if (route.kind === "notFound") return "Not found"

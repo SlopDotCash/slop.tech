@@ -30,9 +30,10 @@ Why: [PRD, Product map](../product/prd.md#product-map),
 Projects is the first page after sign-in. New project asks only what to
 make, and the name comes from it; a card's menu renames, duplicates or deletes
 its project, and a copy is a new private project of the person who made it;
-Delete asks once; Deleted lists what was deleted, each with Restore. A prompt
-typed on Home before sign-in is kept through sign-in and makes the person's
-first project, with nothing asked again.
+Delete asks once; Deleted lists what was deleted, each with Restore; Shared
+with me lists the projects others shared with the person, each with its
+owner. A prompt typed on Home before sign-in is kept through sign-in and
+makes the person's first project, with nothing asked again.
 
 ### A card shows its project's name, when it last changed and where it is in its life
 
@@ -45,13 +46,15 @@ import projects as P from "../projects"
 
 type Access = Owner | Editor | Viewer
 type CardAction = Rename | Duplicate | Delete | Restore
-type Shelf = MyProjects | DeletedProjects
+type Shelf = MyProjects | SharedWithMe | DeletedProjects
 type Card = { org: str, project: str, name: str, changedAt: int, phase: P::Phase, access: Access }
 ```
 
 ### My projects lists the live projects and Deleted the deleted ones, each most recently changed first
 
-A project being set up is live; one deleted for good is on neither.
+A project being set up is live; one deleted for good is on neither. Shared
+with me lists live projects too, the ones others shared with the person,
+with the same order.
 
 ```quint
 pure def onShelf(c: Card, shelf: Shelf): bool =
@@ -165,6 +168,11 @@ pure def stepOneProjectPerPrompt(before: Web, via: str, after: Web): bool =
   (before.making != "" and after.making != before.making) implies (via == "madeFromKept" or via == "dropKept")
 
 pure def sometimesMakingFromKept(w: Web): bool = w.making != ""
+
+pure val eval_witness_sometimesMakingFromKept = (
+  ("keepPrompt", "A booking page for my yoga studio"), ("makeFromKept", "prj_1"), "madeFromKept",
+  ("keepPrompt", "A booking page for my yoga studio"), ("makeFromKept", "prj_2")
+)
 ```
 
 ## Story: Work on the design on its canvas
@@ -191,10 +199,13 @@ out as
 the words typed in the composer, the size chosen, which kind of send waits
 for the server to take it and the sends this page made that have not ended
 ([Send from the workspace](#story-send-from-the-workspace)),
-and whether the person's Advanced switch is known to be on or off
-([Choose what I see](#story-choose-what-i-see)).
-Only the kept prompt and whether the person ever switched to Comment outlast
-the tab; the rest belongs to the tab it is open in. A screen, part, step or
+whether the person's Advanced switch is known to be on or off
+([Choose what I see](#story-choose-what-i-see)), and the name a visitor of a
+link gave
+([Share a project and open what is shared](#story-share-a-project-and-open-what-is-shared)).
+Only the kept prompt, whether the person ever switched to Comment and the
+name a visitor gave outlast the tab; the rest belongs to the tab it is open
+in. A screen, part, step or
 send of 0 is none.
 
 ```quint
@@ -211,7 +222,7 @@ type Web = {
   kept: str, making: str, switched: bool,
   project: str, seq: int, mode: Mode, screen: int, picked: int, waiting: bool,
   lit: int, side: Side, drafting: bool, draft: Draft, gate: Gate,
-  typed: str, modelSize: Sz::Size, asking: Asking, sent: List[int]
+  typed: str, modelSize: Sz::Size, asking: Asking, sent: List[int], visitor: str
 }
 
 pure val noDraft: Draft = { story: 0, title: "", purpose: "", steps: List(), fresh: 0, dirty: false, linking: 0, sending: 0 }
@@ -220,7 +231,7 @@ pure val initial: Web = {
   kept: "", making: "", switched: false,
   project: "", seq: 0, mode: Use, screen: 0, picked: 0, waiting: false,
   lit: 0, side: Canvas, drafting: false, draft: noDraft, gate: Unread,
-  typed: "", modelSize: Sz::Medium, asking: NotAsking, sent: List()
+  typed: "", modelSize: Sz::Medium, asking: NotAsking, sent: List(), visitor: ""
 }
 
 pure def alwaysAPositionOfTheLog(w: Web): bool = w.seq >= 0 and w.screen >= 0 and w.picked >= 0 and w.draft.sending >= 0 and w.sent.every(t => t >= 1)
@@ -296,6 +307,8 @@ pure def alwaysOnlyCommentPicks(w: Web): bool = (w.mode == Use implies w.picked 
 pure def stepSwitchedOnce(before: Web, after: Web): bool = before.switched implies after.switched
 
 pure def sometimesAPartPicked(w: Web): bool = w.picked != 0
+
+pure val eval_witness_sometimesAPartPicked = (("switchMode", Comment), ("pick", 2), "letGo", ("pick", 3))
 ```
 
 ### One change at a time: a change starts only on the project shown, while no other waits, and its answer ends the wait
@@ -598,7 +611,7 @@ pure def alwaysASendingDraftIsWritten(w: Web): bool = w.draft.sending != 0 impli
 pure def sometimesADraftWithChanges(w: Web): bool = w.drafting and w.draft.dirty and w.draft.steps.some(p => p.links.length() > 0)
 
 pure val eval_witness_sometimesADraftWithChanges = (
-  ("showDesign", "prj_1", 0), "newStory", ("startLinking", -1), ("toggleLink", 2)
+  ("showDesign", "prj_1", 0), "newStory", ("addStep", 0), ("removeStep", -2), ("startLinking", -1), ("toggleLink", 2)
 )
 ```
 
@@ -1150,6 +1163,166 @@ pure def lawPeopleListsOnlyOpenTeams(ms: List[Membership]): bool =
 
 pure def lawADeletedTeamIsNeitherJoinedNorIn(ms: List[Membership], org: str): bool =
   (inviteSeen(ms, org) == JoinIt or inviteSeen(ms, org) == AlreadyIn) implies ms.some(m => m.org == org and m.phase == I::Active)
+```
+
+## Story: Share a project and open what is shared
+
+> As the owner of a project, or someone who can edit it, I want one Share
+> dialog over every tab that says who may open the design and who may open
+> the app preview, with the link to copy and the people and teams invited;
+> and as someone it is shared with, I want to find it under Shared with me
+> or open its link, click through the design, read its stories and comment,
+> so that the people I choose see the work and comment on it, and nobody
+> pays for looking.
+
+Share sits in the project's top bar beside the avatars of the people who
+have the project open now, and opens one dialog with two parts, Design and
+App preview. Each part says who may open it: Only me, People I invite or
+Anyone with the link; the owner chooses, and someone who can edit sees the
+choice. Anyone with the link shows the link to copy. Under it are the owner,
+then each person and team invited with what they can do, a person who has no
+account yet as invited, and someone invited to edit who has no paid plan as
+viewing and commenting until they choose one; the person's own teams can be
+added with one press. An invitation takes an email address and, from the
+owner on the design, Can view or Can edit. Shared with me on Projects lists
+what others shared with the person, each with its owner and whether they
+can view or edit; a project opened from it shows what the person may do,
+and someone invited to edit without a paid plan sees one line saying what a
+plan adds. The project name's menu offers Download a copy of the design and
+its stories to the owner and to anyone who can edit. The link opens the
+shared view without an account: the design to click through and comment
+on, beside its stories to read and the visitor's own comments, each sent to
+the owner until the change it asked for lands and then done, with no
+editing, no Send and no conversation, and Report this page at its foot. A
+comment from someone who can view reaches the composer of those who can
+edit as a chip with their name. Another editor's change appears without a
+reload. The app preview's own address is the way in to it, shared the same
+way. Who may open what is in [Sharing](../review/).
+
+### The Share dialog lets the owner choose who may open each part, invite to view either part or to edit the design, and remove anyone; someone who can edit invites and removes only viewers; someone who can view shares nothing
+
+What the dialog offers is what sharing takes from the one who asks.
+
+```quint
+import review as R from "../review"
+
+type ShareOffer = ChooseWho | InviteToView | InviteToEdit | RemoveViewer | RemoveEditor
+
+pure def sharerOf(access: Access): R::Sender = if (access == Owner) R::Owner else if (access == Editor) R::Editor else R::Viewer
+
+pure def shareOffers(access: Access, part: R::Part): Set[ShareOffer] =
+  if (access == Owner and part == R::Design) Set(ChooseWho, InviteToView, InviteToEdit, RemoveViewer, RemoveEditor)
+  else if (access == Owner) Set(ChooseWho, InviteToView, RemoveViewer)
+  else if (access == Editor) Set(InviteToView, RemoveViewer)
+  else Set()
+
+pure def lawOnlyTheOwnerChoosesOrMakesEditors(access: Access, part: R::Part): bool =
+  (shareOffers(access, part).contains(ChooseWho) or shareOffers(access, part).contains(InviteToEdit) or shareOffers(access, part).contains(RemoveEditor))
+    implies access == Owner
+
+pure def lawNobodyIsInvitedToEditTheAppPreview(access: Access): bool = not(shareOffers(access, R::AppPreview).contains(InviteToEdit))
+
+pure def lawSomeoneWhoViewsSharesNothing(part: R::Part): bool = shareOffers(Viewer, part).size() == 0
+
+pure def lawAnInviteOfferedIsOneSharingTakes(sharing: R::Sharing, access: Access, part: R::Part, grantee: str, link: str): bool =
+  (shareOffers(access, part).contains(InviteToView) and R::grantable(R::shareOf(sharing, part), part, grantee, R::CanView, link) and
+    not(R::shareOf(sharing, part).editors.contains(grantee)))
+    implies (R::canInvite(sharing, part, grantee, R::CanView, link, sharerOf(access)) or R::canInviteViewer(sharing, part, grantee, link, sharerOf(access)))
+
+pure val opened: R::Share = { ...R::unshared, audience: R::Anyone, link: "l1", viewers: Set("per_bo"), editors: Set("per_ana") }
+pure val sharingValues = Set(R::initial, { ...R::initial, design: opened }, { ...R::initial, design: { ...opened, takenDown: "it copies a shop" } })
+pure val granteeValues = Set("", "per_ana", "per_bo", "org_crew")
+pure val linkValues = Set("", "l1")
+```
+
+### A part shows its link to copy only while anyone with the link may open it, and the app preview's link is its address once the app has one
+
+The app preview has an address once Create app named the app.
+
+```quint
+import builds as Bu from "../builds"
+
+pure def linkShown(share: R::Share): bool = R::opensByLink(share, share.link)
+
+pure def appOf(bs: Bu::Builds): str = bs.app
+
+pure def previewLinkShown(share: R::Share, app: str): bool = linkShown(share) and app != ""
+
+pure def lawALinkIsShownOnlyWhileAnyoneMayOpen(share: R::Share): bool =
+  linkShown(share) implies (share.audience == R::Anyone and share.takenDown == "")
+
+pure def lawThePreviewLinkIsTheAppsAddress(share: R::Share, app: str): bool = previewLinkShown(share, app) implies app != ""
+
+pure val shareValues = Set(R::unshared, opened, { ...opened, audience: R::Invited }, { ...opened, takenDown: "it copies a shop" })
+pure val appValues = Set("", "yoga")
+```
+
+### Shared with me lists the live projects others shared with the person, and someone invited to edit acts as a viewer until they have a paid plan
+
+Each card names the project's owner and whether the person can view or
+edit; while someone invited to edit has no paid plan, the card has no menu,
+the project opens to view and comment, and one line says what a plan adds.
+
+```quint
+pure def sharedAccess(can: R::Can, plan: Pr::Plan): Access = if (can == R::CanEdit and Pr::isPaid(plan)) Editor else Viewer
+
+pure def planLine(can: R::Can, plan: Pr::Plan): bool = can == R::CanEdit and not(Pr::isPaid(plan))
+
+pure def lawAnEditorWithoutAPlanViewsAndIsToldWhatAPlanAdds(can: R::Can, plan: Pr::Plan): bool =
+  planLine(can, plan) implies (sharedAccess(can, plan) == Viewer and actionsOn(sharedAccess(can, plan), P::Active).size() == 0)
+
+pure def lawACardEditsOnlyWhereSharingLetsItEdit(sharing: R::Sharing, who: Set[str], plan: Pr::Plan): bool =
+  R::invitedAs(sharing.design, who) == R::Edits implies
+    ((sharedAccess(R::CanEdit, plan) == Editor) == (R::accessTo(sharing, R::Design, who, plan) == R::Edits))
+
+pure val canValues = Set(R::CanView, R::CanEdit)
+pure val whoValues = Set(Set("per_ana"), Set("per_bo"), Set("per_cy"))
+```
+
+### The owner and anyone who can edit download a copy of the design and its stories; someone who can view does not
+
+```quint
+pure def downloads(access: Access): bool = access == Owner or access == Editor
+
+pure def lawSomeoneWhoViewsDownloadsNothing(access: Access): bool = downloads(access) implies actionsOn(access, P::Active).contains(Duplicate)
+```
+
+### A visitor of a link gives a name before their first comment, and the page keeps it
+
+```quint
+pure val nameValues = Set("", "Sam")
+
+pure def canGiveName(w: Web, name: str): bool = name != "" and name != w.visitor
+pure def giveName(w: Web, name: str): Web = { ...w, visitor: name }
+
+pure def stepOnlyGivingANameNamesTheVisitor(before: Web, via: str, after: Web): bool =
+  after.visitor != before.visitor implies via == "giveName"
+
+pure def sometimesAVisitorNamed(w: Web): bool = w.visitor != ""
+```
+
+### A visitor sees only their own comments, each waiting on the owner until the change it asked for lands, then done
+
+A comment someone who can edit removed says it was set aside.
+
+```quint
+type Seen = WaitsOnTheOwner | Landed | SetAside
+
+pure def seenAs(comment: D::Comment): Seen =
+  if (comment.state == D::Done) Landed else if (comment.state == D::Dismissed) SetAside else WaitsOnTheOwner
+
+pure def theirs(comments: List[D::Comment], name: str): List[D::Comment] = comments.select(c => c.visitor and name != "" and c.author == name)
+
+pure def lawAVisitorSeesOnlyTheirOwnComments(comments: List[D::Comment], name: str): bool =
+  theirs(comments, name).every(c => c.visitor and c.author == name)
+
+pure def lawDoneOnlyOnceItLanded(comment: D::Comment): bool = (seenAs(comment) == Landed) == (comment.state == D::Done)
+
+pure val commentValues = Set(
+  { id: 1, element: 3, text: "Bigger", author: "Sam", visitor: true, state: D::Open, turn: 0 },
+  { id: 2, element: 3, text: "Blue", author: "Sam", visitor: true, state: D::Done, turn: 1 },
+  { id: 3, element: 3, text: "Red", author: "per_ana", visitor: false, state: D::Dismissed, turn: 0 }
+)
 ```
 
 ## Story: Choose what I see

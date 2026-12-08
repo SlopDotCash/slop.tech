@@ -127,9 +127,9 @@ function historyOf(d: TwinDesign) {
   })).reverse()
 }
 
-export function designTool(tool: string, input: Readonly<Record<string, unknown>>, d: TwinDesign, pages: Pages, who: string, at: number): Done | undefined {
+export function designTool(tool: string, input: Readonly<Record<string, unknown>>, d: TwinDesign, pages: Pages, who: string, at: number, by: Design.Sender = "Person"): Done | undefined {
   const doc = d.state.doc
-  const person = (event: Design.Event, detail: Omit<Detail, "at"> = {}) => stepped(d, pages, event, "Person", { who, at, ...detail })
+  const person = (event: Design.Event, detail: Omit<Detail, "at"> = {}) => stepped(d, pages, event, by, { who, at, ...detail })
   switch (tool) {
     case "design_readDocument":
       return { value: viewOf(d), seq: 0 }

@@ -1,4 +1,4 @@
-// spec/web/index.md, "Story: Find and manage my projects"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/web/index.md, "Story: Choose a plan and know what is left"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Story: Choose what I see"
+// spec/web/index.md, "Story: Find and manage my projects"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/web/index.md, "Story: Choose a plan and know what is left"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Story: Choose what I see"; spec/web/index.md, "Story: Share a project and open what is shared"
 import { EmptyState, Skeleton, Toaster, ToastProvider } from "@repo/ui"
 import { Link } from "./Link.tsx"
 import { useLive } from "./live.ts"
@@ -17,6 +17,7 @@ import { Pricing } from "./screens/public/Pricing.tsx"
 import { Privacy } from "./screens/public/Privacy.tsx"
 import { PublicLayout } from "./screens/public/PublicLayout.tsx"
 import { SignIn } from "./screens/public/SignIn.tsx"
+import { SharedView } from "./screens/shared/SharedView.tsx"
 import { type Viewer, viewer as viewerStream } from "./session.vibe"
 import { LearnAdvanced, Redirect } from "./shell/Notices.tsx"
 import { Shell } from "./shell/Shell.tsx"
@@ -71,7 +72,9 @@ function Page({ runtime, viewer, route }: { readonly runtime: AppRuntime; readon
     case "projects":
       return viewer ? <Shell runtime={runtime} viewer={viewer}><Projects runtime={runtime} viewer={viewer} shelf={route.shelf} team={route.team} /></Shell> : signIn
     case "project":
-      return viewer ? <ProjectFrame key={route.project} runtime={runtime} viewer={viewer} project={route.project} pane={route.pane} /> : signIn
+      return viewer ? <ProjectFrame key={route.project} runtime={runtime} viewer={viewer} project={route.project} pane={route.pane} sharing={route.sharing} /> : signIn
+    case "shared":
+      return <SharedView key={route.link} runtime={runtime} org={route.org} project={route.project} link={route.link} />
     case "place":
       if (route.place === "pricing") return viewer ? <Shell runtime={runtime} viewer={viewer}><Pricing runtime={runtime} viewer={viewer} chosen={route.plan} /></Shell> : <PublicLayout viewer={viewer}><Pricing runtime={runtime} viewer={viewer} chosen={route.plan} /></PublicLayout>
       if (route.place === "privacy") return <PublicLayout viewer={viewer}><Privacy viewer={viewer} /></PublicLayout>

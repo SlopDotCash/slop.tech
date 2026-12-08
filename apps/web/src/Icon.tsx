@@ -26,6 +26,8 @@ const paths = {
   download: "M12 4v11M7 10l5 5 5-5M5 20h14",
   people: "M9 11a4 4 0 100-8 4 4 0 000 8zM3 21a6 6 0 0112 0M16 3.5a4 4 0 010 7.5M18 21a6 6 0 00-3-5.2",
   rules: "M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01",
+  share: "M4 12v7h16v-7M12 3v12M7 8l5-5 5 5",
+  flag: "M5 21V4h11l-1 4 1 4H5",
 } as const
 
 export type IconName = keyof typeof paths

@@ -23,7 +23,7 @@ function Connection() {
   )
 }
 
-function Avatar({ name }: { readonly name: string }) {
+export function Avatar({ name }: { readonly name: string }) {
   const initials = name.split(/\s+/).map((part) => part[0] ?? "").slice(0, 2).join("").toUpperCase()
   return <span aria-hidden className="inline-flex size-7 shrink-0 items-center justify-center rounded-full bg-accent text-xs font-semibold text-accent-foreground">{initials}</span>
 }

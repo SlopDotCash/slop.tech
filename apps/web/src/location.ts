@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react"
-import { canonical, match, type Route } from "./routes.ts"
+import { canonical, match, type Route, visitedLink } from "./routes.ts"
 
 export interface Here {
   readonly href: string
@@ -41,5 +41,7 @@ function subscribe(listener: () => void) {
 }
 
 const snapshot = () => (here ??= read())
+
+export const linkVisited = (): string | undefined => visitedLink(window.location.pathname)
 
 export const useHere = (): Here => useSyncExternalStore(subscribe, snapshot)

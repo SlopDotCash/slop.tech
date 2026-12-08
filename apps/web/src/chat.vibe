@@ -1,5 +1,5 @@
 // spec/web/index.md, "Story: Send from the workspace"; spec/web/index.md, "Nothing is sent until Send, and only one send at a time waits for the server to take it"; spec/web/index.md, "A send of this page that fails, is stopped or is cancelled gives its words back to an empty composer"; spec/web/index.md, "The composer's chips are the open comments no send has taken, in the order they were made, and a chip whose part was deleted says so"; spec/chat/index.md, "Story: Design by chatting"; spec/chat/index.md, "Story: Stop or cancel a send"
-import { type InstanceKey, type OrgId, type ProjectId, Transport } from "@vc/kit"
+import { type IdemKey, ids, type InstanceKey, type OrgId, type ProjectId, Transport } from "@vc/kit"
 import { Schemas as ChatSchemas, toolCancel, toolReadConversation, toolSend, toolStop } from "../gen/chat.effect.vibe"
 import { type Conversation, initial, type Turn } from "../gen/chat.effect.vibe"
 import type { Doc } from "../gen/design.effect.vibe"
@@ -7,33 +7,38 @@ import type { Size } from "../gen/models__sizes.effect.vibe"
 import { type Asking, type Draft, keptStory, Machine } from "../gen/web.effect.vibe"
 import { writtenStory } from "./design.vibe"
 import { type NotLoaded, read } from "./lists.vibe"
-import { asked, Refused } from "./transport.vibe"
+import { asked, reasonOf, Refused } from "./transport.vibe"
 
 const chatKey = "chat" as InstanceKey
 
 export service ChatViews {
   readonly answered: Set<(project: ProjectId, talk: Conversation) => void>
   readonly latest: Map<ProjectId, Conversation>
+  readonly pending: Map<string, IdemKey>
 }
 
-export const chatViews = Layer.effect(ChatViews, sync(() => ({ answered: new Set<(project: ProjectId, talk: Conversation) => void>(), latest: new Map<ProjectId, Conversation>() })))
+export const chatViews = Layer.effect(ChatViews, sync(() => ({ answered: new Set<(project: ProjectId, talk: Conversation) => void>(), latest: new Map<ProjectId, Conversation>(), pending: new Map<string, IdemKey>() })))
 
 const notOlder = (was: Conversation | undefined, now: Conversation) =>
   was === undefined || now.next > was.next || (now.next === was.next && now.done.length >= was.done.length)
 
 effect function heard(project: ProjectId, talk: Conversation) {
-  const machine = try Machine
   const views = try ChatViews
   if (!notOlder(views.latest.get(project), talk)) return []
   for (const other of [...views.latest.keys()]) if (other !== project) views.latest.delete(other)
   views.latest.set(project, talk)
+  try endedIn(project, talk)
+  return [talk]
+}
+
+effect function endedIn(project: ProjectId, talk: Conversation) {
+  const machine = try Machine
   const now = try machine.get()
   const followed = now.draft.sending === 0 ? now.sent : [...now.sent, now.draft.sending]
   for (const turn of followed) {
     const ended = talk.done.find((t) => t.id === turn)
     if (ended !== undefined) try Effect.ignore(machine.send({ type: "sendEnded", project, turn, finish: ended.phase, text: ended.text }))
   }
-  return [talk]
 }
 
 effect function answers(project: ProjectId) {
@@ -73,32 +78,29 @@ interface Said {
   readonly story: number
 }
 
-const turnsIn = (talk: Conversation): ReadonlyArray<Turn> => [...talk.done, ...(talk.busy ? [talk.current] : []), ...talk.queue]
-
-effect function takenAnyway(org: OrgId, project: ProjectId, from: number | undefined, said: Said) {
-  if (from === undefined) return undefined
-  const again = try Effect.option(read(toolReadConversation.instance.fullName, { org, project }, ChatSchemas.Conversation) |> Effect.flatMap(%, (talk) => told(project, talk)))
-  if (Option.isNone(again)) return undefined
-  return turnsIn(again.value).find((t) => t.id >= from && t.cause === said.cause && t.text === said.text && t.story === said.story)?.id
-}
-
 effect function sending(org: OrgId, project: ProjectId, asking: Asking, chipCount: number, said: Said, input: Readonly<Record<string, unknown>>) {
   const machine = try Machine
   const views = try ChatViews
-  const from = views.latest.get(project)?.next
+  const transport = try Transport
   try Effect.mapError(machine.send({ type: "startSend", project, asking, chipCount }), () => new Refused({ reason: "Wait for your last send to go out." }))
+  const body = { org, project, text: said.text, cause: said.cause, story: said.story, ...input }
+  const key = JSON.stringify(body)
+  const idem = views.pending.get(key) ?? ids.make("IdemKey")
+  views.pending.set(key, idem)
   const outcome = try Effect.result(effect {
-    const reply = try asked(toolSend.instance.fullName, { org, project, text: said.text, cause: said.cause, story: said.story, ...input })
-    const talk = try told(project, reply.value)
+    const reply = try Effect.mapError(transport.tool(toolSend.instance.fullName, body, idem), (why) => new Refused({ reason: reasonOf(why) }))
+    views.pending.delete(key)
+    if (reply.kind === "refused") throw new Refused({ reason: reasonOf(reply.why) })
+    const talk = try told(project, reply.kind === "done" ? reply.value : undefined)
     return talk.next - 1
   })
-  const turn = Result.isSuccess(outcome) ? outcome.success : try takenAnyway(org, project, from, said)
-  if (turn === undefined) {
+  if (Result.isFailure(outcome)) {
     try Effect.ignore(machine.send({ type: "sendRefused", project }))
-    if (Result.isFailure(outcome)) throw outcome.failure
-    return
+    throw outcome.failure
   }
-  try Effect.ignore(machine.send({ type: "sendTaken", project, turn, text: said.typed }))
+  try Effect.ignore(machine.send({ type: "sendTaken", project, turn: outcome.success, text: said.typed }))
+  const latest = views.latest.get(project)
+  if (latest !== undefined) try endedIn(project, latest)
 }
 
 export effect function sendMessage(org: OrgId, project: ProjectId, size: Size, chips: ReadonlyArray<number>) {

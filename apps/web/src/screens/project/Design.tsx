@@ -11,7 +11,7 @@ import {
   Label,
   useToast,
 } from "@repo/ui"
-import { type FormEvent, useCallback, useRef, useState } from "react"
+import { type FormEvent, type ReactNode, useCallback, useRef, useState } from "react"
 import { useMachine } from "../../../gen/web.react.ts"
 import { chips, litBy, marksOn, type Mode, pickedIn, placesOf, screenOfStep, screenShown, goneSteps, goneStories, type Web } from "../../../gen/web.effect.vibe"
 import type { Doc } from "../../../gen/design.effect.vibe"
@@ -31,6 +31,8 @@ interface CanvasProps {
   readonly shown: Shown
   readonly talk: Conversation | undefined
   readonly canEdit: boolean
+  readonly storiesAt?: string
+  readonly ask?: ReactNode
 }
 
 const modes: ReadonlyArray<readonly [Mode, string]> = [["Use", "Use"], ["Comment", "Comment"]]
@@ -43,7 +45,7 @@ const litNow = (doc: Doc, state: Web | undefined): ReadonlyArray<number> => {
   return state === undefined || state.lit === 0 ? [] : litBy(doc, state.lit)
 }
 
-export function DesignCanvas({ place: where, shown, talk = quiet, canEdit }: CanvasProps) {
+export function DesignCanvas({ place: where, shown, talk = quiet, canEdit, storiesAt, ask }: CanvasProps) {
   const { toast } = useToast()
   const place: Place = { ...where, toast }
   const { state, send, can } = useMachine(where.runtime)
@@ -214,6 +216,8 @@ export function DesignCanvas({ place: where, shown, talk = quiet, canEdit }: Can
             box={box}
             talk={talk}
             canEdit={canEdit}
+            storiesAt={storiesAt ?? to.tab(project, "stories")}
+            ask={ask}
             editing={editingNow === picked}
             onEdit={() => {
               frameRef.current?.focus()
@@ -249,6 +253,8 @@ interface PickedProps {
   readonly box: Box | undefined
   readonly talk: Conversation
   readonly canEdit: boolean
+  readonly storiesAt: string
+  readonly ask: ReactNode
   readonly editing: boolean
   readonly onEdit: () => void
   readonly onSave: () => void
@@ -256,7 +262,7 @@ interface PickedProps {
   readonly onDone: () => void
 }
 
-function Picked({ place, shown, element, box, talk, canEdit, editing, onEdit, onSave, onCancel, onDone }: PickedProps) {
+function Picked({ place, shown, element, box, talk, canEdit, storiesAt, ask, editing, onEdit, onSave, onCancel, onDone }: PickedProps) {
   const [noting, setNoting] = useState(!canEdit)
   const [note, setNote] = useState("")
   const [busy, setBusy] = useState(false)
@@ -303,7 +309,7 @@ function Picked({ place, shown, element, box, talk, canEdit, editing, onEdit, on
             <Button size="sm" onClick={onSave}>Save</Button>
           </span>
         </div>
-      ) : noting ? (
+      ) : noting && ask !== undefined ? ask : noting ? (
         <form className="flex flex-col gap-2" onSubmit={(event) => void addComment(event)}>
           <Label htmlFor="design-note" className="sr-only">{`Comment on ${name}`}</Label>
           <Input id="design-note" autoFocus placeholder="What should change?" value={note} onChange={(event) => setNote(event.target.value)} />
@@ -327,7 +333,7 @@ function Picked({ place, shown, element, box, talk, canEdit, editing, onEdit, on
         <ul aria-label="Stories" className="flex flex-col gap-1 text-xs">
           {places.map((p) => (
             <li key={`${p.story}/${p.step}`} className="flex flex-col">
-              <Link to={to.tab(place.project, "stories")} className="font-medium">{p.title}</Link>
+              <Link to={storiesAt} className="font-medium">{p.title}</Link>
               <span className="text-muted-foreground">{`Step ${p.at} of ${p.of}: ${p.text}`}</span>
             </li>
           ))}
