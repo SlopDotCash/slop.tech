@@ -8,6 +8,7 @@ import type { Event as NamesEvent, Names as NamesState, Refusal, Sender as Names
 import * as Domains from "../gen/hosting__domains.effect.vibe"
 import type { Domain, Event as DomainEvent, Sender as DomainSender, Standing } from "../gen/hosting__domains.effect.vibe"
 import {
+  CloudflareRefusal,
   appScripts,
   checkCustomHostname,
   createCustomHostname,
@@ -15,11 +16,12 @@ import {
   deleteRoute,
   putRoute,
   uploadDispatchWorker,
+  type AddedHostname,
   type AppScripts,
   type CloudflareConfig,
   type CustomHostnameResult,
 } from "./cloudflare.ts"
-import { imitatesABrand, ownedHost, suggestion, wellFormed } from "./names.ts"
+import { imitatesABrand, ownedHost, partBeforeDomain, suggestion, wellFormed } from "./names.ts"
 
 Names.opaque.wellFormed = wellFormed
 Names.opaque.imitatesABrand = imitatesABrand
@@ -58,7 +60,7 @@ export service HostingProvider {
   upload(script: string, version: number): void!HostingProviderError
   putRoute(key: string, record: unknown): void!HostingProviderError
   deleteRoute(key: string): void!HostingProviderError
-  addHostname(host: string): CustomHostnameResult!HostingProviderError
+  addHostname(host: string): AddedHostname!HostingProviderError
   checkHostname(host: string): (CustomHostnameResult | undefined)!HostingProviderError
   removeHostname(id: string): void!HostingProviderError
 }
@@ -74,28 +76,39 @@ export function appBundle(version: number): string {
   ].join("\n")
 }
 
-function cloudflareConfigFrom(secrets: Readonly<Record<string, string>>, endpoints: Endpoints): CloudflareConfig {
-  return {
-    apiUrl: endpoints.cloudflare,
-    accountId: secrets.CLOUDFLARE_ACCOUNT_ID ?? "acc_vibecloud",
-    zoneId: secrets.CLOUDFLARE_ZONE_ID ?? "zone_vibecloud",
-    dispatchNamespace: secrets.CLOUDFLARE_DISPATCH_NAMESPACE ?? "vibecloud-apps",
-    routes: secrets.CLOUDFLARE_ROUTES_NAMESPACE ?? "",
-    token: secrets.CLOUDFLARE_API_TOKEN ?? "",
-    namespace: secrets.TWIN_NAMESPACE,
-  }
+const cloudflareSecrets = {
+  token: "CLOUDFLARE_API_TOKEN",
+  accountId: "CLOUDFLARE_ACCOUNT_ID",
+  zoneId: "CLOUDFLARE_ZONE_ID",
+  dispatchNamespace: "CLOUDFLARE_DISPATCH_NAMESPACE",
+  routes: "CLOUDFLARE_ROUTES_NAMESPACE",
+} as const
+
+type Wiring = { readonly kind: "wired"; readonly cf: CloudflareConfig } | { readonly kind: "unwired"; readonly missing: ReadonlyArray<string> }
+
+function cloudflareConfigFrom(secrets: Readonly<Record<string, string>>, endpoints: Endpoints): Wiring {
+  const given = Object.entries(cloudflareSecrets).map(([field, secret]) => [field, secrets[secret] ?? "", secret] as const)
+  const missing = [
+    ...(endpoints.cloudflare === "" ? ["VC_ENDPOINTS.cloudflare"] : []),
+    ...given.filter(([, value]) => value === "").map(([, , secret]) => secret),
+  ]
+  if (missing.length > 0) return { kind: "unwired", missing }
+  const fields = Object.fromEntries(given.map(([field, value]) => [field, value])) as Record<keyof typeof cloudflareSecrets, string>
+  return { kind: "wired", cf: { ...fields, apiUrl: endpoints.cloudflare, namespace: secrets.TWIN_NAMESPACE } }
 }
 
 export function makeHostingProvider(secrets: Readonly<Record<string, string>>, endpoints: Endpoints): HostingProvider.Shape {
-  const cf = cloudflareConfigFrom(secrets, endpoints)
-  const calling = <A>(work: () => Promise<A>) =>
-    Effect.tryPromise({
-      try: work,
-      catch: (cause) => new HostingProviderError({ retryable: true, message: String(cause) }),
-    })
+  const wiring = cloudflareConfigFrom(secrets, endpoints)
+  const calling = <A>(work: (cf: CloudflareConfig) => Promise<A>) =>
+    wiring.kind === "unwired"
+      ? Effect.fail(new HostingProviderError({ retryable: false, message: `hosting is not wired: ${wiring.missing.join(", ")} missing` }))
+      : Effect.tryPromise({
+        try: () => work(wiring.cf),
+        catch: (cause) => new HostingProviderError({ retryable: !(cause instanceof CloudflareRefusal), message: String(cause) }),
+      })
   return {
     upload: (script, version) =>
-      calling(async () => {
+      calling(async (cf) => {
         await uploadDispatchWorker(cf, {
           scriptName: script,
           mainModule: "index.mjs",
@@ -104,11 +117,11 @@ export function makeHostingProvider(secrets: Readonly<Record<string, string>>, e
           message: `version ${version}`,
         })
       }),
-    putRoute: (key, record) => calling(() => putRoute(cf, key, record)),
-    deleteRoute: (key) => calling(() => deleteRoute(cf, key)),
-    addHostname: (hostname) => calling(() => createCustomHostname(cf, hostname)),
-    checkHostname: (hostname) => calling(() => checkCustomHostname(cf, hostname)),
-    removeHostname: (id) => calling(async () => { await deleteCustomHostname(cf, id) }),
+    putRoute: (key, record) => calling((cf) => putRoute(cf, key, record)),
+    deleteRoute: (key) => calling((cf) => deleteRoute(cf, key)),
+    addHostname: (hostname) => calling((cf) => createCustomHostname(cf, hostname)),
+    checkHostname: (hostname) => calling((cf) => checkCustomHostname(cf, hostname)),
+    removeHostname: (id) => calling(async (cf) => { await deleteCustomHostname(cf, id) }),
   }
 }
 
@@ -338,19 +351,24 @@ const standingOfRoute: Readonly<Record<Exclude<Standing, "NoDomain">, DomainRout
 
 const domainAt = (host: string) => stateOf("hosting__domains", Domains.decodeState, Domains.initial, host)
 
-effect function domainOf(app: string): Domain!! {
+effect function domainsOf(app: string): ReadonlyArray<Domain>!! {
   const store = try Effect.serviceOption(CellStore)
-  if (Option.isNone(store)) return Domains.initial
+  if (Option.isNone(store)) return []
   const rows = store.value.rows<{ readonly state: string }>(
     "select state from machine where area = ? and json_extract(state, '$.app') = ?",
     "hosting__domains",
     app,
   )
+  const held: Array<Domain> = []
   for (const row of rows) {
     const domain = (Effect.try(() => JSON.parse(row.state) as unknown) |> Effect.flatMap(%, Domains.decodeState)) catch () => Domains.initial
-    if (domain.standing !== "NoDomain") return domain
+    if (domain.standing !== "NoDomain") held.push(domain)
   }
-  return Domains.initial
+  return held
+}
+
+function shownOf(held: ReadonlyArray<Domain>): Domain {
+  return held.find((d) => d.standing !== "Disconnecting") ?? held[0] ?? Domains.initial
 }
 
 function domainRoute(domain: Domain): DomainRoute | undefined {
@@ -364,11 +382,21 @@ effect function routeDomain(host: string) {
     route === undefined ? provider.deleteRoute(routeKeys.domain(host)) : provider.putRoute(routeKeys.domain(host), route))
 }
 
-function seen(domain: Domain, found: CustomHostnameResult): ReadonlyArray<DomainEvent> {
-  if (found.active) return domain.standing === "Active" ? [] : [{ type: "seeRecord" }]
-  if (domain.standing === "SettingUp") return []
-  const problem = found.status === "moved" ? "RecordWrong" as const : "RecordMissing" as const
-  return domain.problem === problem ? [] : [{ type: "findProblem", problem }]
+function seen(domain: Domain, found: CustomHostnameResult | "refused"): ReadonlyArray<DomainEvent> {
+  if (found !== "refused" && found.active) return domain.standing === "Active" ? [] : [{ type: "seeRecord" }]
+  const problem = Domains.problemSeen(domain, found !== "refused" && found.status === "moved", found === "refused")
+  return problem === "NoProblem" || domain.problem === problem ? [] : [{ type: "findProblem", problem }]
+}
+
+const letGoing = (domain: Domain) => domain.standing === "NoDomain" || domain.standing === "Disconnecting"
+
+effect function added(key: InstanceKey, host: string) {
+  const provider = try HostingProvider
+  const result = try provider.addHostname(host)
+  if (result.kind === "refused") return "refused" as const
+  if (!letGoing(try domainAt(key))) return result.hostname
+  try provider.removeHostname(result.hostname.id)
+  return undefined
 }
 
 const minuteMs = 60_000
@@ -386,12 +414,12 @@ const domainsJobs = [
     perform: (key: InstanceKey) =>
       retrying(effect {
         const domain = try domainAt(key)
-        if (domain.standing === "NoDomain" || domain.standing === "Disconnecting") return [] as ReadonlyArray<DomainEvent>
+        if (letGoing(domain)) return [] as ReadonlyArray<DomainEvent>
         const provider = try HostingProvider
         const found = try provider.checkHostname(domain.host)
-        const held = found ?? (try provider.addHostname(domain.host))
+        const held = found ?? (try added(key, domain.host))
         try routeDomain(key)
-        return seen(domain, held)
+        return held === undefined ? [] as ReadonlyArray<DomainEvent> : seen(domain, held)
       }),
   },
   {
@@ -468,9 +496,9 @@ effect function asPerson(acting: Acting): NamesSender!{ readonly kind: "NotPermi
   return "Person"
 }
 
-export function recordFor(host: string): { readonly type: "CNAME"; readonly name: string; readonly value: string } {
-  const labels = host.split(".")
-  return { type: "CNAME", name: labels.length > 2 ? labels.slice(0, -2).join(".") : "@", value: domainTarget }
+export function recordFor(host: string): { readonly type: "CNAME"; readonly name: string; readonly value: string } | undefined {
+  const name = partBeforeDomain(host)
+  return name === undefined ? undefined : { type: "CNAME", name, value: domainTarget }
 }
 
 const hostingTools = bindTools(
@@ -573,12 +601,9 @@ const hostingTools = bindTools(
       whose: (input) => projectAt(input).cell,
       run: (_acting, input) =>
         effect {
-          const domain = try domainOf(appKey(input.org, input.project))
-          return {
-            domain,
-            whatToDo: Domains.whatToDo(domain.problem),
-            ...(domain.host === "" ? {} : { record: recordFor(domain.host) }),
-          }
+          const domain = shownOf(try domainsOf(appKey(input.org, input.project)))
+          const record = recordFor(domain.host)
+          return { domain, whatToDo: Domains.whatToDo(domain.problem), ...(record === undefined ? {} : { record }) }
         },
     },
     connectDomain: {
@@ -588,12 +613,15 @@ const hostingTools = bindTools(
         effect {
           const host = hostOf(input)
           const app = appKey(input.org, input.project)
+          const record = recordFor(host)
+          if (record === undefined) return { connected: false, whatToDo: Domains.needsAPart }
           const domain = try domainAt(host)
+          if (domain.standing === "Disconnecting") return { connected: false, whatToDo: Domains.stillDisconnecting }
           if (Domains.heldElsewhere(domain, app)) return { connected: false, whatToDo: Domains.inUseElsewhere }
-          const held = try domainOf(app)
-          if (held.standing !== "NoDomain" && held.host !== host) return { connected: false, whatToDo: Domains.oneAtATime }
-          if (domain.app !== app || domain.standing === "Disconnecting") try send(host as InstanceKey, { type: "connect", host, app }, domainSenderOf(acting))
-          return { connected: true, whatToDo: "", record: recordFor(host) }
+          const held = try domainsOf(app)
+          if (held.some((d) => d.host !== host && d.standing !== "Disconnecting")) return { connected: false, whatToDo: Domains.oneAtATime }
+          if (domain.standing === "NoDomain") try send(host as InstanceKey, { type: "connect", host, app }, domainSenderOf(acting))
+          return { connected: true, whatToDo: "", record }
         },
     },
     disconnectDomain: {
@@ -631,14 +659,7 @@ export const hosting: AreaModule<"hosting"> = defineArea({
   accepts: hostingAccepts,
   listens: [],
   webhooks: [],
-  secrets: [
-    "CLOUDFLARE_API_TOKEN",
-    "CLOUDFLARE_ACCOUNT_ID",
-    "CLOUDFLARE_ZONE_ID",
-    "CLOUDFLARE_DISPATCH_NAMESPACE",
-    "CLOUDFLARE_ROUTES_NAMESPACE",
-    "TWIN_NAMESPACE",
-  ],
+  secrets: [...Object.values(cloudflareSecrets), "TWIN_NAMESPACE"],
   providers: (secrets, endpoints) => Layer.succeed(HostingProvider, makeHostingProvider(secrets, endpoints)),
 })
 

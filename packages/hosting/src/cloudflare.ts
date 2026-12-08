@@ -60,6 +60,16 @@ export interface CustomHostnameResult {
   readonly active: boolean;
 }
 
+export type AddedHostname =
+  | { readonly kind: "added"; readonly hostname: CustomHostnameResult }
+  | { readonly kind: "refused"; readonly why: string };
+
+export class CloudflareRefusal extends Error {}
+
+function refuses(status: number): boolean {
+  return status >= 400 && status < 500 && status !== 408 && status !== 409 && status !== 429;
+}
+
 interface CfHostname {
   readonly id: string;
   readonly hostname: string;
@@ -129,11 +139,10 @@ function cfHeaders(config: CloudflareConfig, extra: Readonly<Record<string, stri
 
 async function parseEnvelope<T>(response: Response, label: string): Promise<T> {
   const body = (await response.json()) as CfEnvelope<T>;
-  if (!response.ok || !body.success) {
-    const detail = body.errors?.map((e) => e.message ?? String(e.code ?? "")).join("; ") ?? response.statusText;
-    throw new Error(`cloudflare ${label} failed (${response.status}): ${detail}`);
-  }
-  return body.result;
+  if (response.ok && body.success) return body.result;
+  const detail = body.errors?.map((e) => e.message ?? String(e.code ?? "")).join("; ") ?? response.statusText;
+  const message = `cloudflare ${label} failed (${response.status}): ${detail}`;
+  throw refuses(response.status) ? new CloudflareRefusal(message) : new Error(message);
 }
 
 function scriptBaseUrl(config: CloudflareConfig, scriptName: string): string {
@@ -273,7 +282,7 @@ export async function deleteDispatchWorker(config: CloudflareConfig, scriptName:
 export async function createCustomHostname(
   config: CloudflareConfig,
   hostname: string,
-): Promise<CustomHostnameResult> {
+): Promise<AddedHostname> {
   const url = `${trimSlash(config.apiUrl)}/client/v4/zones/${encodeURIComponent(config.zoneId)}/custom_hostnames`;
   const response = await fetch(url, {
     method: "POST",
@@ -283,7 +292,12 @@ export async function createCustomHostname(
       ssl: { method: "http", type: "dv" },
     }),
   });
-  return hostnameOf(await parseEnvelope<CfHostname>(response, "create custom hostname"));
+  try {
+    return { kind: "added", hostname: hostnameOf(await parseEnvelope<CfHostname>(response, "create custom hostname")) };
+  } catch (cause) {
+    if (cause instanceof CloudflareRefusal) return { kind: "refused", why: cause.message };
+    throw cause;
+  }
 }
 
 export async function checkCustomHostname(

@@ -22,14 +22,16 @@ named by its organization and its project together. Someone who may manage
 the project's domains connects and disconnects it, which is checked where
 they ask, against that project; the Platform reports what the domain
 company's record and the certificate say. An app connects one domain at a
-time: asking for a second while one is connected is refused where it is
-asked, with what to do.
+time: asking for a second while another is connected, and not disconnecting,
+is refused where it is asked, with what to do. So is asking again for a
+domain that is still disconnecting, and asking for a whole domain such as
+example.com, which needs a part before it such as www.
 
 ```quint
 import identity as I from "../identity"
 type Sender = Owner | Admin | Developer | Outsider | Staff | Platform
 type Standing = NoDomain | SettingUp | Active | NeedsAttention | Disconnecting
-type Problem = NoProblem | RecordMissing | RecordWrong
+type Problem = NoProblem | RecordMissing | RecordWrong | DomainRefused
 type Domain = { host: str, app: str, standing: Standing, problem: Problem, checks: int }
 
 pure val initial: Domain = { host: "", app: "", standing: NoDomain, problem: NoProblem, checks: 0 }
@@ -45,6 +47,8 @@ pure def mayManage(by: Sender): bool = by == Owner or by == Admin
 pure def heldElsewhere(d: Domain, app: str): bool = d.standing != NoDomain and d.app != app
 pure val inUseElsewhere: str = "This domain is already in use on another site. Remove it there, then try again."
 pure val oneAtATime: str = "This app already has a domain. Disconnect it first."
+pure val stillDisconnecting: str = "This domain is still disconnecting. Try again in a minute."
+pure val needsAPart: str = "Use an address with a part before your domain, such as www.example.com."
 ```
 
 ### Only a sender whose role may manage domains connects or disconnects one, as the permission table says
@@ -92,17 +96,30 @@ found this way, and a disconnect that did not finish is tried again.
 pure def canCheckAgain(d: Domain, by: Sender): bool = by == Platform and d.standing != NoDomain
 pure def checkAgain(d: Domain, by: Sender): Domain = { ...d, checks: d.checks + 1 }
 
+pure val minuteChecks: int = 60
+
 pure def minutesToNextCheck(d: Domain): int =
   if (d.standing == NoDomain) 0
   else if (d.standing == Active) 60
   else if (d.standing == Disconnecting) 1
-  else if (d.checks < 60) 1
+  else if (d.checks < minuteChecks) 1
   else 60
 ```
 
 ### A domain whose record goes missing or wrong needs attention, and says what to do
 
+A domain still setting up needs attention as soon as its record is seen
+pointing somewhere else, or once an hour of checks has passed without the
+record being seen. A domain the provider refuses to serve needs attention at
+once.
+
 ```quint
+pure def problemSeen(d: Domain, recordElsewhere: bool, providerRefuses: bool): Problem =
+  if (providerRefuses) DomainRefused
+  else if (recordElsewhere) RecordWrong
+  else if (d.standing == SettingUp and d.checks < minuteChecks) NoProblem
+  else RecordMissing
+
 pure def canFindProblem(d: Domain, problem: Problem, by: Sender): bool =
   by == Platform and problem != NoProblem and (d.standing == SettingUp or d.standing == Active or d.standing == NeedsAttention)
 pure def findProblem(d: Domain, problem: Problem, by: Sender): Domain = { ...d, standing: NeedsAttention, problem: problem, checks: 0 }
@@ -110,6 +127,7 @@ pure def findProblem(d: Domain, problem: Problem, by: Sender): Domain = { ...d, 
 pure def whatToDo(p: Problem): str =
   if (p == RecordMissing) "Add the record shown here at your domain company."
   else if (p == RecordWrong) "The record at your domain company does not match. Change it to the one shown here."
+  else if (p == DomainRefused) "This domain can't be used here. Check it is spelled right, or use another domain."
   else ""
 ```
 

@@ -1454,59 +1454,59 @@
         "3822cdf27c3d"
       ],
       "Story: Use a domain I own / Each domain is held by at most one app: which app, where it stands, and what needs doing when it needs attention": [
-        "0d76a7790d83",
-        "2a1d43586c88",
+        "35cfb7f83afa",
+        "f02a9563263f",
         "a830124a1784"
       ],
       "Story: Use a domain I own / Only a sender whose role may manage domains connects or disconnects one, as the permission table says": [
         "e3b0c44298fc",
         "5f98c20ec4d9",
-        "ba450fbe1f90"
+        "6ea48a4fde87"
       ],
       "Story: Use a domain I own / Connecting a domain no app holds shows its one record and waits until the record is seen": [
         "737253b8ad5c",
         "1eac584d9a41",
-        "562e837d77a1"
+        "cd93aa26d759"
       ],
       "Story: Use a domain I own / Only the app that holds a domain lets it go, and nothing else changes which app holds it": [
         "e3b0c44298fc",
         "399a7ade1bc6",
-        "562e837d77a1"
+        "cd93aa26d759"
       ],
       "Story: Use a domain I own / A domain becomes Active only once the Platform has seen its record": [
         "e3b0c44298fc",
         "885edfcd5079",
-        "562e837d77a1"
+        "cd93aa26d759"
       ],
       "Story: Use a domain I own / The Platform looks again at every connected domain: every minute for an hour after it is connected or a problem is found, then every hour; every hour while it is Active; and every minute while it is disconnecting, until it is let go": [
         "00e89c7a91e4",
-        "bf8f1b04b6a1",
-        "562e837d77a1"
+        "c2441540e726",
+        "cd93aa26d759"
       ],
       "Story: Use a domain I own / A domain whose record goes missing or wrong needs attention, and says what to do": [
-        "e3b0c44298fc",
-        "4e2a9dbcfde0",
-        "562e837d77a1"
+        "6c38f3d5a273",
+        "1d90e5d3fc3d",
+        "60aeec4f2fc5"
       ],
       "Story: Use a domain I own / Disconnecting a domain stops the app answering on it, and the domain is gone once the Platform has let it go": [
         "be530c0e69aa",
         "34f8807f218f",
-        "562e837d77a1"
+        "cd93aa26d759"
       ],
       "Story: Use a domain I own / The published app answers on a domain only while it is Active": [
         "e3b0c44298fc",
         "ea756298b857",
-        "562e837d77a1"
+        "cd93aa26d759"
       ],
       "Story: Use a domain I own / A domain has a name and an app exactly while it is connected, and a problem exactly while it needs attention": [
         "e3b0c44298fc",
         "3572a3dedabf",
-        "562e837d77a1"
+        "cd93aa26d759"
       ],
       "Story: Use a domain I own / A connected domain becomes Active": [
         "e3b0c44298fc",
         "abecdb4dadbe",
-        "562e837d77a1"
+        "cd93aa26d759"
       ],
       "## Story: Wire and tool bindings for domains": [
         "19586e9d5938"

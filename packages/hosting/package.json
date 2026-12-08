@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "effect": "catalog:",
+    "tldts": "catalog:",
     "vibelang-runtime": "catalog:",
     "@vc/kit": "workspace:*"
   },

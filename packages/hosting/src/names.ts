@@ -1,3 +1,5 @@
+import { parse } from "tldts"
+
 const label = /^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])$/
 
 const platformNames: ReadonlySet<string> = new Set([
@@ -53,4 +55,10 @@ export function ownedHost(host: string, platform: string): boolean {
   const top = labels[labels.length - 1] ?? ""
   return host.length <= 253 && labels.length >= 2 && labels.every((l) => hostLabel.test(l)) && topLabel.test(top) &&
     host !== platform && !host.endsWith(`.${platform}`)
+}
+
+/** @throws {never} */
+export function partBeforeDomain(host: string): string | undefined {
+  const { domain, subdomain } = parse(host)
+  return domain === null || subdomain === null || subdomain === "" ? undefined : subdomain
 }

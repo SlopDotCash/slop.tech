@@ -27,7 +27,7 @@ function personActing(role: Acting["role"], org: OrgId, person: PersonId): Actin
   return { principal, org, role }
 }
 
-it.live(`Know what everything costs, never be surprised by a bill, try before paying, watch org margin: Stripe twin Checkout/PaymentIntent/Refund + HMAC webhook verification, trial $5/30d, auto top-up decline turns off auto top-up, caps and 50/80/100% alerts, millicent daily carry-over, 72h prod-stop grace, staff margin sorting, and Passkey step-up on topUp/refund (spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "Story: Watch each organization's margin")`, () => effect {
+it.live(`Know what everything costs, never be surprised by a bill, try before paying, watch org margin: Stripe twin Checkout/PaymentIntent/Refund + HMAC webhook verification, trial $5/30d, auto top-up decline turns off auto top-up, caps and 50/80/100% alerts, millicent daily carry-over, 72h prod-stop grace, and staff margin sorting (spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "Story: Watch each organization's margin")`, () => effect {
   provide startTwins(["clock", "stripe"]) {
     const twins = try Twins
     const env = try inCells([billing], {
