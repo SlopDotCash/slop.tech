@@ -145,13 +145,12 @@ it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 ste
   } |> Effect.provide(%, fullTwinLayer(["artifacts", "r2", "cloudflare", "clock"])),
 )
 
-it.live(`Keep my work mine & Wire bindings: verifies Artifacts HMAC webhooks, wallet/hosting wires, and conformance driver (${keepWork}; ${wireProjects})`, () =>
+it.live(`Keep my work mine & Wire bindings: verifies Artifacts HMAC webhooks and the conformance driver (${keepWork}; ${wireProjects})`, () =>
   effect {
     const cells = try inCells([projects], { schedule: "manual", namespace: `proj-hooks-${ids.make("IdemKey")}` })
     try ensuring(effect {
       const org: OrgId = ids.make("OrgId")
       const project: ProjectId = ids.make("ProjectId")
-      const ref: CellRef = { kind: "project", org, project }
 
       const artBody = JSON.stringify({ org, project, repository: { name: "demo" }, data: { ref: "refs/heads/main", after: "abc123" } })
       const nowSec = Math.floor((try cells.clock.now) / 1000)
@@ -184,22 +183,6 @@ it.live(`Keep my work mine & Wire bindings: verifies Artifacts HMAC webhooks, wa
         assert.strictEqual(artStale.status, 401)
         assert.strictEqual(artGood.status, 200)
       })
-
-      const runtime = try cells.at(ref)
-      const emptyAck = try runtime.command({
-        kind: "signal",
-        signal: {
-          id: `billing:empty:${ids.make("IdemKey")}`,
-          from: { kind: "org", org },
-          to: ref,
-          key: project as unknown as InstanceKey,
-          body: { kind: "wire", wire: "billingEmptyWalletProjects", msg: {} },
-          cause: { cell: { kind: "org", org }, area: "billing", key: "" as InstanceKey, seq: 1 },
-        },
-      })
-      try Effect.try(() => assert.strictEqual(emptyAck.kind, "ack"))
-      const afterEmpty = try readProject(cells, ref, project)
-      try Effect.try(() => assert.strictEqual(afterEmpty.funded, false))
 
       try Effect.tryPromise(() => Promise.resolve(projectsDriver.reset()))
       const d1 = try Effect.tryPromise(() => Promise.resolve(projectsDriver.dispatch("p1", { type: "create", origin: "Prompted", name: "Recipes" }, "Developer")))

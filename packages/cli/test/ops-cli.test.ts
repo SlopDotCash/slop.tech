@@ -1,4 +1,4 @@
-// spec/identity/index.md, "Story: Suspend an organization"; spec/billing/index.md, "Story: Know what everything costs"; spec/containers/index.md, "Story: Clean up after me"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"
+// spec/identity/index.md, "Story: Suspend an organization"; spec/billing/index.md, "Story: Choose a plan"; spec/containers/index.md, "Story: Clean up after me"; spec/system/index.md, "Story: Work runs only while the team may work"
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -254,7 +254,7 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
     expect(sqliteReplayBad.code).toBe(1);
   });
 
-  it('seed: resets and seeds twins and control demo org, members, projects, and wallet (spec/billing/index.md, "Story: Know what everything costs")', async () => {
+  it('seed: resets and seeds twins and control demo org, members and projects (spec/billing/index.md, "Story: Choose a plan")', async () => {
     let nsExists = false;
     const twins = await startServer((call, _req, res) => {
       if (call.method === "POST" && call.path === "/__control/reset") {
@@ -265,12 +265,6 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
       if (call.method === "POST" && call.path === "/stripe/v1/customers") {
         expect(call.headers.authorization).toMatch(/^Bearer sk_test_/);
         sendJson(res, 200, { id: "cus_seed_01", object: "customer" });
-        return;
-      }
-      if (call.method === "POST" && call.path === "/stripe/v1/payment_intents") {
-        expect(call.body).toContain("amount=5000");
-        expect(call.body).toContain("payment_method=pm_card_visa");
-        sendJson(res, 200, { id: "pi_seed_01", status: "succeeded", amount: 5000 });
         return;
       }
       if (call.method === "POST" && call.path.endsWith("/artifacts/namespaces")) {
@@ -343,13 +337,11 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
     const data = (seeded.json as {
       readonly data: {
         readonly reset: boolean;
-        readonly walletCents: number;
         readonly twins: { readonly stripeCustomerId: string };
         readonly control: { readonly members: readonly unknown[]; readonly projects: readonly unknown[] };
       };
     }).data;
     expect(data.reset).toBe(true);
-    expect(data.walletCents).toBe(5000);
     expect(data.twins.stripeCustomerId).toBe("cus_seed_01");
     expect(data.control.members).toHaveLength(3);
     expect(data.control.projects).toHaveLength(2);
@@ -371,7 +363,7 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
     expect(idempotent.code).toBe(0);
   });
 
-  it('staff: manages orgs, suspend/reinstate, margins (lowest first), and the orphan list (spec/identity/index.md, "Story: Suspend an organization"; spec/containers/index.md, "Story: Clean up after me")', async () => {
+  it(`staff: manages orgs, suspend/reinstate, each person's margins (lowest first), and the orphan list (spec/identity/index.md, "Story: Suspend an organization"; spec/billing/index.md, "Story: Watch each person's margin"; spec/containers/index.md, "Story: Clean up after me")`, async () => {
     const server = await startServer((call, _req, res) => {
       if (call.headers.authorization !== "Bearer staff_secret") {
         sendJson(res, 403, { kind: "refused", why: { kind: "NotPermitted", needs: "Staff" } });
@@ -396,10 +388,11 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
       }
       if (call.method === "GET" && call.path.startsWith("/api/v1/lists/margins")) {
         sendJson(res, 200, {
-          margins: [
-            { org: "org_healthy", revenueCents: 12000, costCents: 9000, marginCents: 3000 },
-            { org: "org_underwater", revenueCents: 2000, costCents: 4500, marginCents: -2500 },
-            { org: "org_tight", revenueCents: 5000, costCents: 4800, marginCents: 200 },
+          kind: "margins",
+          items: [
+            { person: "person_underwater", plan: "P20", period: 1, revenueCents: 2000, costCents: 4500, marginCents: -2500 },
+            { person: "person_tight", plan: "P100", period: 1, revenueCents: 10000, costCents: 9800, marginCents: 200 },
+            { person: "person_healthy", plan: "P200", period: 1, revenueCents: 20000, costCents: 9000, marginCents: 11000 },
           ],
         });
         return;
@@ -434,12 +427,12 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
     const reinstated = await execCli(["staff", "reinstate", "org_02", "--reason", "verified", "--url", server.url, "--token", "staff_secret", "--json"]);
     expect(reinstated.code).toBe(0);
 
-    const margins = await execCli(["staff", "margins", "--org", "org_01", "--url", server.url, "--token", "staff_secret", "--json"]);
+    const margins = await execCli(["staff", "margins", "--person", "person_01", "--url", server.url, "--token", "staff_secret", "--json"]);
     expect(margins.code).toBe(0);
     const marginCall = server.calls.find((c) => c.path.startsWith("/api/v1/lists/margins"));
-    expect(marginCall?.path).toBe("/api/v1/lists/margins?org=org_01");
-    const marginRows = (margins.json as { readonly data: { readonly margins: readonly { readonly org: string }[] } }).data.margins;
-    expect(marginRows.map((row) => row.org)).toEqual(["org_underwater", "org_tight", "org_healthy"]);
+    expect(marginCall?.path).toBe("/api/v1/lists/margins?person=person_01");
+    const marginRows = (margins.json as { readonly data: { readonly margins: readonly { readonly person: string }[] } }).data.margins;
+    expect(marginRows.map((row) => row.person)).toEqual(["person_underwater", "person_tight", "person_healthy"]);
 
     const orphans = await execCli(["staff", "cleanup", "orphans", "--url", server.url, "--token", "staff_secret", "--json"]);
     expect(orphans.code).toBe(0);
@@ -447,7 +440,7 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
 
   });
 
-  it('ledger diff: lists what was added, removed, renamed and changed between two commits of spec/lock.json, and against the working tree (spec/system/index.md, "Story: Work runs only while the organization may pay for it")', async () => {
+  it('ledger diff: lists what was added, removed, renamed and changed between two commits of spec/lock.json, and against the working tree (spec/system/index.md, "Story: Work runs only while the team may work")', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vc-ledger-"));
     tempDirs.push(dir);
     const git = (...args: readonly string[]) => execFileSync("git", ["-C", dir, "-c", "user.name=ledger", "-c", "user.email=ledger@example.test", "-c", "commit.gpgsign=false", ...args], { stdio: "ignore" });
@@ -538,7 +531,7 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
         }
       }
     }
-    expect(registered.size).toBeGreaterThanOrEqual(150);
+    expect(registered.size).toBeGreaterThanOrEqual(80);
 
     const commandsDir = path.join(repoRoot, "packages", "cli", "src", "commands");
     const called: string[] = [];

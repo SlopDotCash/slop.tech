@@ -66,7 +66,6 @@ function toolFor(run: Run, key: string, event: Event, by: unknown): { readonly t
     case "loseTask":
     case "merge":
     case "passChecks":
-    case "pauseProject":
     case "planGoal":
     case "planTask":
     case "recordChecks":

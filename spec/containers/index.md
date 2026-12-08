@@ -16,47 +16,36 @@ Why: [PRD, Containers](../product/prd.md#containers).
 ### A container is cold, provisioning, ready, busy, hibernated or destroyed
 
 It also knows whether its cache was restored, how long it has sat ready with
-nothing to do, how long it has slept, how many seconds were billed for it
-and how many of those were charged, how many runs it has taken, whether the
+nothing to do, how long it has slept, how many runs it has taken, whether the
 sweeper put it to sleep or deleted it, how many seconds of sleep the sweeper
-has saved, whether its
-project is stopped, whether it was stopped at once, and whether it is its
-project's [spare for the next thread](./pool.md). A project is stopped
-while it is
-[paused](../billing/index.md#a-projects-builds-and-previews-are-paused-exactly-when-its-own-spend-has-reached-its-own-cap-or-everyones-are)
-at its own cap or the organization's, by an empty wallet or by a declined
-plan; it is stopped at once
-while its organization is
+has saved, whether its project is stopped, whether it was stopped at once,
+whether it is its project's [spare for the next thread](./pool.md), and how
+many of its outbound requests were let through or refused. Nobody pays by the
+second for a container: what work costs a person is counted in calls, in
+[billing](../billing/index.md). A project is stopped at once while its team is
 [suspended](../identity/index.md#suspending-an-organization-stops-its-sessions-containers-and-cloud-boxes-and-nothing-new-starts-until-it-is-reinstated)
 and once it is
-[deleted](../projects/index.md#an-owner-or-admin-deletes-an-active-project-which-stops-everything-it-runs-at-once-and-keeps-its-repository-its-data-and-its-mirror-setting). A member who may build and the sweeper act on it through
-events of their own; provisioning, restoring, stopping and the passing of
-time are the platform's own, and runs start and end with the work. A member may build when their role may
-Build in
-[identity](../identity/index.md#each-role-may-do-what-its-row-of-the-permission-table-says-and-nothing-else):
-an Owner, an Admin or a Developer, and not a Billing member or a Reviewer.
+[deleted](../projects/index.md#an-owner-or-admin-deletes-an-active-project-which-stops-everything-it-runs-at-once-and-keeps-its-repository-its-data-and-its-mirror-setting).
+Every step is the platform's own: provisioning, restoring, stopping, the
+passing of time, the sweeper, and putting a container to sleep at the end of
+its lease; runs start and end with the work.
 
 ```quint
-type Role = Owner | Admin | Developer | Billing | Reviewer
 type Phase = Cold | Provisioning | Ready | Busy | Hibernated | Destroyed
-type Destination = PackageRegistry | GitHub | AgentVendor | OtherHost
+type Destination = PackageSource | GatewayProxy | OtherHost
 type Container = {
-  phase: Phase, restored: bool, idle: int, asleep: int, billed: int, charged: int, runs: int,
+  phase: Phase, restored: bool, idle: int, asleep: int, runs: int,
   sleptBySweeper: bool, swept: bool, saved: int, stopped: bool, halted: bool, spare: bool,
-  pausedBusy: int, pauseCutOffs: int,
   snapshotLive: bool, snapshotUnused: int, snapshotsSwept: int,
-  onTrial: bool, outboundAllowed: int, outboundRefused: int, refusalLogged: bool
+  outboundAllowed: int, outboundRefused: int, refusalLogged: bool
 }
 
 pure val initial: Container = {
-  phase: Cold, restored: false, idle: 0, asleep: 0, billed: 0, charged: 0, runs: 0,
+  phase: Cold, restored: false, idle: 0, asleep: 0, runs: 0,
   sleptBySweeper: false, swept: false, saved: 0, stopped: false, halted: false, spare: false,
-  pausedBusy: 0, pauseCutOffs: 0,
   snapshotLive: false, snapshotUnused: 0, snapshotsSwept: 0,
-  onTrial: false, outboundAllowed: 0, outboundRefused: 0, refusalLogged: false
+  outboundAllowed: 0, outboundRefused: 0, refusalLogged: false
 }
-
-pure def mayBuild(who: Role): bool = who == Owner or who == Admin or who == Developer
 ```
 
 ### A cold container is provisioned while its project is not stopped, and is ready once its cache is restored
@@ -79,7 +68,7 @@ pure def canStartRun(c: Container): bool = c.phase == Ready and not(c.stopped)
 pure def startRun(c: Container): Container = { ...c, phase: Busy, idle: 0, runs: c.runs + 1, spare: false }
 
 pure def canEndRun(c: Container): bool = c.phase == Busy
-pure def endRun(c: Container): Container = { ...c, phase: Ready, idle: 0, pausedBusy: 0 }
+pure def endRun(c: Container): Container = { ...c, phase: Ready, idle: 0 }
 ```
 
 ### A container that can work has its cache restored
@@ -91,8 +80,8 @@ pure def alwaysWorkingIsRestored(c: Container): bool =
 
 ### A container that work asks for is provisioned without anyone asking
 
-Provisioning is the platform's own step: unless a member who may build
-destroys it first, or its project is stopped, a cold container does not stay
+Provisioning is the platform's own step: unless the platform destroys it
+first, or its project is stopped, a cold container does not stay
 cold.
 
 ```quint
@@ -124,13 +113,12 @@ pure def alwaysBusyHasRun(c: Container): bool = c.runs >= 0 and (c.phase == Busy
 
 ### Stopping or resuming a project is the platform's own step
 
-The project's pause at a cap, by an empty wallet or by a declined plan
-starting or ending, suspending or reinstating the organization, and deleting
-or restoring the project set it; no member sets it from Machines. Suspending
-the organization or deleting the project stops it at once, so a project
-stopped at once is stopped. Stopping it at once puts its busy and ready
-container to sleep in the same step, ending any run on it, and sends one
-still being provisioned back to cold; a pause changes no container by itself.
+Suspending or reinstating the team, and deleting or restoring the project
+set it; nobody sets it by hand. Both stop it at once, so a project stopped
+at once is stopped. Stopping it at once puts its busy and ready container to
+sleep in the same step, ending any run on it, and sends one still being
+provisioned back to cold; a stop that is not at once changes no container by
+itself.
 Stopping the project in any way takes its spare, as
 [Pool](./pool.md#stopping-a-project-takes-its-spare-at-once) says: the
 container is then an ordinary one of a stopped project.
@@ -141,16 +129,16 @@ pure def canSetStopped(c: Container, stopped: bool, halted: bool): bool =
 pure def setStopped(c: Container, stopped: bool, halted: bool): Container =
   val spare = if (stopped) false else c.spare
   if (halted and (c.phase == Busy or c.phase == Ready))
-    { ...c, stopped: stopped, halted: halted, phase: Hibernated, asleep: 0, sleptBySweeper: false, spare: spare, pausedBusy: 0 }
+    { ...c, stopped: stopped, halted: halted, phase: Hibernated, asleep: 0, sleptBySweeper: false, spare: spare }
   else if (halted and c.phase == Provisioning)
-    { ...c, stopped: stopped, halted: halted, phase: Cold, spare: spare, pausedBusy: 0 }
-  else { ...c, stopped: stopped, halted: halted, spare: spare, pausedBusy: if (stopped) c.pausedBusy else 0 }
+    { ...c, stopped: stopped, halted: halted, phase: Cold, spare: spare }
+  else { ...c, stopped: stopped, halted: halted, spare: spare }
 ```
 
 ### Suspending the organization or deleting the project stops its containers at once
 
-While its organization is suspended or once it is deleted, none of its
-containers is awake or being provisioned, so none is billed.
+While its team is suspended or once it is deleted, none of its containers is
+awake or being provisioned.
 
 ```quint
 pure def alwaysHaltedRunsNothing(c: Container): bool =
@@ -166,13 +154,7 @@ pure def sometimesRunHalted(c: Container): bool = c.halted and c.phase == Hibern
 ### Nothing starts for a stopped project
 
 While its project is stopped no container is provisioned, woken or given a
-run. A pause at a cap, by an empty wallet or by a declined plan does not cut
-off a stage already running; how long such a stage may finish is Later in
-the PRD. The seconds such a stage works on after the pause are billed on its
-container but charged nothing, as
-[billing charges no building while builds are paused](../billing/index.md#a-charge-is-never-more-than-the-providers-price-plus-its-markup-and-is-taken-from-trial-credit-first-then-included-usage-then-the-balance)
-and what is not charged then is not owed later. Suspension and deletion stop
-a run at once, as above.
+run. Suspension and deletion stop a run at once, as above.
 
 ```quint
 pure def stepNothingStartsWhileStopped(before: Container, after: Container): bool =
@@ -211,61 +193,43 @@ pure def sometimesAsleepWhileStopped(c: Container): bool = c.stopped and c.phase
 pure def sometimesReused(c: Container): bool = c.phase == Busy and c.runs >= 2
 ```
 
-## Story: Pay only for seconds that work
+## Story: Clean up after me
 
-> As the person paying, I want a container billed by the second while it is
-> awake, never while it sleeps, and never for idling past a limit I can see,
-> so that a forgotten container costs nothing.
+> As a builder, I want idle containers put to sleep and forgotten ones
+> deleted without my asking, so that I never manage infrastructure.
 
-The idle limit and the retention are fixed: no member sets them, and the
-screen states them as facts. A container's billed seconds are what its meter
-counts; its charged seconds are the ones the wallet pays for, at the
-machine's hourly rate. They are the same while its project is not stopped. A
-container that stays busy after its project is paused at a cap, by an empty
-wallet or by a declined plan is billed for those seconds and charged
-nothing, as
-[billing charges no building while builds are paused](../billing/index.md#a-charge-is-never-more-than-the-providers-price-plus-its-markup-and-is-taken-from-trial-credit-first-then-included-usage-then-the-balance).
-Machines shows each awake machine's state and hourly rate; what its seconds
-were charged shows on its thread and in Billing, so the thread's cost and the
-month's spend agree.
+Nobody manages a machine by hand: the platform puts a container to sleep at
+the end of its lease, wakes one when work arrives and deletes one it no
+longer needs, and the sweeper does the rest. The spare leaves only when a
+thread takes it, when the sweeper puts it to sleep at the idle limit, or
+when its project is stopped, as [Pool](./pool.md) says. What the daily sweep
+finds at a provider that no record owns is shown only to staff, in Staff
+console › Cleanup.
 
-### An idle container is billed for at most ten minutes, a paused run finishes within ten minutes, a sleeping container is kept for seven days, and an unused snapshot for fourteen days
+### A container idles for at most ten minutes, sleeps for at most seven days, and an unused snapshot is kept for fourteen days
 
 ```quint
 pure val idleLimit = 600
-pure val pauseGrace = 600
 pure val retention = 604800
 pure val snapshotRetention = 1209600
 pure val secondsValues = Set(1, 240, 600, 604800, 1209600)
 ```
 
-### Time passing bills a busy container in full, a paused busy container up to ten minutes of finishing grace, and an idle one up to the idle limit
+### Time passing counts a ready container's idle time up to the idle limit and a sleeping one's sleep up to the retention
 
-The seconds billed are also charged while the container's project is not
-stopped, and are charged nothing while it is. When a project pauses while a
-container is busy, the running stage has up to ten minutes to finish; its
-seconds in that grace period are counted on the container and charged nothing.
-A sleeping container counts how long it has slept, up to the retention, and is
-billed nothing; one the sweeper put to sleep also adds every second to what the
-sweeper has saved. Time does not pass for a container that is cold,
-provisioning or destroyed.
+A container the sweeper put to sleep also adds every second it sleeps to
+what the sweeper has saved. Time does not pass for a container that is
+cold, provisioning or destroyed, and a busy one counts nothing.
 
 ```quint
 pure def atMost(a: int, b: int): int = if (a < b) a else b
-
-pure def chargedFor(c: Container, seconds: int): int = if (c.stopped) 0 else seconds
 
 pure def canElapse(c: Container, seconds: int): bool =
   seconds > 0 and (c.phase == Ready or c.phase == Busy or c.phase == Hibernated)
 
 pure def elapse(c: Container, seconds: int): Container =
-  val counted = atMost(seconds, idleLimit - c.idle)
-  val grace = atMost(seconds, pauseGrace - c.pausedBusy)
-  if (c.phase == Busy and c.stopped)
-    { ...c, pausedBusy: c.pausedBusy + grace, billed: c.billed + grace }
-  else if (c.phase == Busy) { ...c, billed: c.billed + seconds, charged: c.charged + seconds }
-  else if (c.phase == Ready)
-    { ...c, idle: c.idle + counted, billed: c.billed + counted, charged: c.charged + chargedFor(c, counted) }
+  if (c.phase == Busy) c
+  else if (c.phase == Ready) { ...c, idle: c.idle + atMost(seconds, idleLimit - c.idle) }
   else {
     ...c,
     asleep: atMost(c.asleep + seconds, retention),
@@ -280,132 +244,41 @@ pure def alwaysWithinLimits(c: Container): bool =
   0 <= c.idle and c.idle <= idleLimit and 0 <= c.asleep and c.asleep <= retention
 ```
 
-### An idle container is never billed past the idle limit
+### A ready container other than the spare can be put to sleep at any time, and woken while its project is not stopped; the sweeper only at the idle limit
 
-Whatever happens to a ready container, the seconds billed for it grow by no
-more than what is left of its idle limit.
-
-```quint
-pure def stepIdleBilledToTheLimit(before: Container, after: Container): bool =
-  before.phase == Ready implies after.billed - before.billed <= idleLimit - before.idle
-```
-
-### Nothing is billed for a container that is not awake
-
-```quint
-pure def awake(c: Container): bool = c.phase == Ready or c.phase == Busy
-
-pure def stepOnlyAwakeIsBilled(before: Container, after: Container): bool =
-  not(awake(before)) implies after.billed == before.billed
-```
-
-### What was billed is never taken back, and never negative
-
-```quint
-pure def stepBilledOnlyGrows(before: Container, after: Container): bool = after.billed >= before.billed
-pure def alwaysBilledIsNotNegative(c: Container): bool = c.billed >= 0
-```
-
-### A container is never charged for more seconds than were billed for it
-
-What was charged is never negative, never taken back, and grows by no more
-than what was billed in the same step, so every limit on billed seconds
-holds for charged ones too.
-
-```quint
-pure def alwaysChargedWithinBilled(c: Container): bool = 0 <= c.charged and c.charged <= c.billed
-
-pure def stepChargedOnlyAsBilled(before: Container, after: Container): bool =
-  after.charged >= before.charged and after.charged - before.charged <= after.billed - before.billed
-```
-
-### Nothing is charged for a container while its project is stopped
-
-A stage that goes on after its project is paused at a cap, by an empty wallet
-or by a declined plan is billed on the container and charged nothing, as
-[billing charges no building while builds are paused](../billing/index.md#a-charge-is-never-more-than-the-providers-price-plus-its-markup-and-is-taken-from-trial-credit-first-then-included-usage-then-the-balance).
-
-```quint
-pure def stepNothingChargedWhileStopped(before: Container, after: Container): bool =
-  before.stopped implies after.charged == before.charged
-```
-
-### A stage can go on after its project is paused, charged nothing for those seconds
-
-```quint
-pure def sometimesWorkedUnchargedWhilePaused(c: Container): bool =
-  c.stopped and not(c.halted) and c.phase == Busy and c.billed > c.charged
-```
-
-## Story: Clean up after me
-
-> As a builder, I want idle containers put to sleep and forgotten ones
-> deleted without my asking, so that I never manage infrastructure.
-
-On screen a member who may build puts a ready machine to sleep with "Sleep
-now", wakes a sleeping one with "Wake" and destroys one with "Delete", all on
-its row in Project settings › Machines; "Delete" is not shown on a busy
-machine, and none of the three is shown to a member who may not build, such
-as a Billing member. The row "Spare for the next thread" offers none of
-"Sleep now", "Wake" or "Delete": the spare leaves only when a thread takes
-it, when the sweeper puts it to sleep at the idle limit, or when its project
-is stopped, as [Pool](./pool.md) says. "Wake" is not shown while the project
-is stopped: in its place the row says why, with the words every other start
-shows, such as "Paused at the cap" with its top-up or raise-the-cap action.
-While the organization is suspended or once the project is deleted, none of
-"Sleep now", "Wake" or "Delete" is shown on any machine; while it is
-suspended each row says "Suspended by VibeCloud". What the sweeper did is shown as "Cleaned up", with
-what cleanup saved this month for a member who sees usage, and the Running
-list counts the machines cleaned up in the last day. What the daily sweep
-finds at a provider that no record owns is shown only to staff, in Staff
-console › Cleanup.
-
-### A member who may build can put a ready container other than the spare to sleep at any time, and wake it while its project is not stopped; the sweeper only at the idle limit
-
-`hibernate` and `wake` are a member's events and `sleepIdle` the sweeper's,
-which records that the sweeper put the container to sleep. The sweeper puts
+`hibernate` and `wake` are the platform's events and `sleepIdle` the
+sweeper's, which records that the sweeper put the container to sleep. The sweeper puts
 the spare to sleep at the idle limit like any other container, and it is
 then no longer the spare. Waking brings the container back ready, with its
-cache, and starts its idle time and its sleep again. Waking starts billing,
-so it waits while the project is stopped.
+cache, and starts its idle time and its sleep again. Waking waits while the
+project is stopped.
 
 ```quint
-pure def canHibernate(c: Container, by: Role): bool = mayBuild(by) and c.phase == Ready and not(c.spare)
-pure def hibernate(c: Container, by: Role): Container =
+pure def canHibernate(c: Container): bool = c.phase == Ready and not(c.spare)
+pure def hibernate(c: Container): Container =
   { ...c, phase: Hibernated, asleep: 0, sleptBySweeper: false }
 
 pure def canSleepIdle(c: Container): bool = c.phase == Ready and c.idle >= idleLimit
 pure def sleepIdle(c: Container): Container =
   { ...c, phase: Hibernated, asleep: 0, sleptBySweeper: true, spare: false }
 
-pure def canWake(c: Container, by: Role): bool = mayBuild(by) and c.phase == Hibernated and not(c.stopped)
-pure def wake(c: Container, by: Role): Container =
+pure def canWake(c: Container): bool = c.phase == Hibernated and not(c.stopped)
+pure def wake(c: Container): Container =
   { ...c, phase: Ready, idle: 0, asleep: 0, sleptBySweeper: false }
 ```
 
-### A member who may build can destroy a container that is not busy and not the spare, unless the organization is suspended or the project deleted; the sweeper only one left asleep seven days
+### A container that is not busy and not the spare can be destroyed, unless the team is suspended or the project deleted; the sweeper only one left asleep seven days
 
-`destroy` is a member's event and `sweep` the sweeper's, which records that
-the sweeper deleted the container.
+`destroy` is the platform's event and `sweep` the sweeper's, which records
+that the sweeper deleted the container.
 
 ```quint
-pure def canDestroy(c: Container, by: Role): bool =
-  mayBuild(by) and c.phase != Destroyed and c.phase != Busy and not(c.spare) and not(c.halted)
-pure def destroy(c: Container, by: Role): Container = { ...c, phase: Destroyed }
+pure def canDestroy(c: Container): bool =
+  c.phase != Destroyed and c.phase != Busy and not(c.spare) and not(c.halted)
+pure def destroy(c: Container): Container = { ...c, phase: Destroyed }
 
 pure def canSweep(c: Container): bool = c.phase == Hibernated and c.asleep >= retention
 pure def sweep(c: Container): Container = { ...c, phase: Destroyed, swept: true }
-```
-
-### Only an Owner, an Admin or a Developer sleeps, wakes or deletes a machine
-
-Sleep now, Wake and Delete need Build: a Billing member and a Reviewer do
-none of them.
-
-```quint
-pure def lawOnlyBuildersActOnMachines(c: Container, by: Role): bool =
-  (canHibernate(c, by) or canWake(c, by) or canDestroy(c, by)) implies
-    (by == Owner or by == Admin or by == Developer)
 ```
 
 ### The platform makes a cold container the spare only while its project is not stopped
@@ -432,8 +305,8 @@ pure def alwaysSpareIsAwakeOrComing(c: Container): bool =
 ### No member puts the spare to sleep or deletes it
 
 ```quint
-pure def lawMembersLeaveTheSpareAlone(c: Container, by: Role): bool =
-  c.spare implies not(canHibernate(c, by) or canDestroy(c, by))
+pure def lawMembersLeaveTheSpareAlone(c: Container): bool =
+  c.spare implies not(canHibernate(c) or canDestroy(c))
 ```
 
 ### The spare stops being the spare only when a run takes it, the sweeper puts it to sleep, or its project is stopped
@@ -456,13 +329,13 @@ Nothing is awake then, so there is nothing to put to sleep, and nothing
 wakes while the project is stopped.
 
 ```quint
-pure def lawNothingDeletedWhileHalted(c: Container, by: Role): bool =
-  c.halted implies not(canDestroy(c, by))
+pure def lawNothingDeletedWhileHalted(c: Container): bool =
+  c.halted implies not(canDestroy(c))
 ```
 
 ### A run is never hibernated or destroyed under the agent doing it, unless the organization is suspended or the project deleted
 
-Neither cleanup nor a member puts a busy container to sleep or deletes it:
+Neither cleanup nor any other step puts a busy container to sleep or deletes it:
 it leaves Busy only when its run ends, or when suspending the organization
 or deleting the project stops it at once.
 
@@ -485,8 +358,8 @@ pure val fair_sleepIdle = "weak"
 
 ### A container that has slept through the retention is deleted
 
-The sweeper does not leave it asleep: unless a member who may build wakes it
-or destroys it first, the sweeper deletes it.
+The sweeper does not leave it asleep: unless the platform wakes it or
+destroys it first, the sweeper deletes it.
 
 ```quint
 pure def leadsToSwept(c: Container, later: Container): bool =
@@ -518,11 +391,10 @@ pure def alwaysOnlySleepersHaveSlept(c: Container): bool =
 ### Cleanup saves each second a container sleeps because the sweeper put it to sleep
 
 What cleanup saved only grows, and grows only while the container sleeps
-after the sweeper, not a member, put it to sleep: waking it ends the saving
+after the sweeper, not the platform's other steps, put it to sleep: waking it ends the saving
 and keeps what was saved, so only a sleeping or deleted container is marked
 as put to sleep by the sweeper. Deleting a sleeping container saves nothing
-more, as sleep is already free. Machines shows these seconds at the machine's
-hourly rate, summed over this month, as what cleanup saved.
+more. Staff see these seconds summed over the month as what cleanup saved.
 
 ```quint
 pure def stepSavedOnlyWhileSleptBySweeper(before: Container, after: Container): bool =
@@ -531,21 +403,6 @@ pure def stepSavedOnlyWhileSleptBySweeper(before: Container, after: Container): 
 
 pure def alwaysSleptBySweeperIsAsleepOrGone(c: Container): bool =
   c.saved >= 0 and (c.sleptBySweeper implies (c.phase == Hibernated or c.phase == Destroyed))
-```
-
-### Only an Owner, an Admin or a Billing member sees what cleanup saved
-
-They are the members who may see usage in
-[identity](../identity/index.md#each-role-may-do-what-its-row-of-the-permission-table-says-and-nothing-else);
-anyone else is shown no saving.
-
-```quint
-pure def maySeeUsage(who: Role): bool = who == Owner or who == Admin or who == Billing
-
-pure def savingShown(saved: int, who: Role): int = if (maySeeUsage(who)) saved else 0
-
-pure def lawOnlyUsageSeesTheSaving(saved: int, who: Role): bool =
-  savingShown(saved, who) == (if (who == Owner or who == Admin or who == Billing) saved else 0)
 ```
 
 ### Each day a sweep stops what no record has owned for 24 hours at a provider and lists it for staff with its cost so far
@@ -581,45 +438,10 @@ pure def lawSweepStopsOnlyTheUnowned(provider: str, owned: bool, running: bool, 
 pure def sometimesSweptAway(c: Container): bool = c.phase == Destroyed and c.swept
 ```
 
-### Cleanup can save a member the cost of a container nobody came back to
+### Cleanup can save the cost of a container nobody came back to
 
 ```quint
 pure def sometimesCleanupSaved(c: Container): bool = c.phase == Hibernated and c.sleptBySweeper and c.saved > 0
-```
-
-### A stage still running when its project pauses finishes within 10 minutes or is ended, charged nothing
-
-While a project is paused, a busy container accrues at most ten minutes of
-finishing grace (`pauseGrace`), billed on the container and charged nothing.
-Once ten minutes pass without the run finishing on its own, the platform ends
-the run so the container becomes ready and is then put to sleep.
-
-```quint
-pure def canCutOffPausedRun(c: Container): bool =
-  c.phase == Busy and c.stopped and c.pausedBusy >= pauseGrace
-pure def cutOffPausedRun(c: Container): Container =
-  { ...c, phase: Ready, idle: 0, pausedBusy: 0, pauseCutOffs: c.pauseCutOffs + 1 }
-
-pure def alwaysPauseGraceWithinTenMinutes(c: Container): bool =
-  0 <= c.pausedBusy and c.pausedBusy <= pauseGrace and c.pauseCutOffs >= 0 and
-  ((c.phase != Busy or not(c.stopped)) implies c.pausedBusy == 0)
-
-pure def stepPausedBusyBilledWithinGrace(before: Container, after: Container): bool =
-  (before.phase == Busy and before.stopped) implies
-    (after.billed - before.billed <= pauseGrace - before.pausedBusy and after.charged == before.charged)
-
-pure def leadsToPausedRunEnds(c: Container, later: Container): bool =
-  (c.phase == Busy and c.stopped and c.pausedBusy >= pauseGrace) implies
-    (later.phase != Busy or not(later.stopped))
-
-pure val fair_cutOffPausedRun = "weak"
-
-pure def sometimesPausedRunCutOffAtTenMinutes(c: Container): bool = c.pauseCutOffs > 0
-
-pure val eval_witness_sometimesPausedRunCutOffAtTenMinutes = (
-  ("provision", Developer), ("restore", Developer), ("startRun", Developer),
-  ("setStopped", true, false, Developer), ("elapse", 600, Developer), ("cutOffPausedRun", Developer)
-)
 ```
 
 ### A project snapshot goes away after 14 days unused, and never sooner
@@ -659,64 +481,46 @@ pure val fair_sweepSnapshot = "weak"
 pure def sometimesSnapshotSwept(c: Container): bool = not(c.snapshotLive) and c.snapshotsSwept > 0
 
 pure val eval_witness_sometimesSnapshotSwept = (
-  ("provision", Developer), ("restore", Developer), ("saveSnapshot", Developer),
-  ("ageSnapshot", 1209600, Developer), ("sweepSnapshot", Developer)
+  "provision", "restore", "saveSnapshot", ("ageSnapshot", 1209600), "sweepSnapshot"
 )
 ```
 
-### On a trial, a container's outbound traffic reaches only package registries, GitHub and the agent vendors' APIs, and a refused request logs its reason
+### A machine reaches only package sources and the gateway proxy, and a refused request logs its reason
 
-While an organization is on a trial, its containers reach only package
-registries, GitHub and the agent vendors' APIs; any other outbound host is
-refused and its reason is written to the command's log. Once off trial,
-outbound requests are allowed.
+Package sources are the registries a build installs from. The gateway proxy
+is the one way a machine reaches a model, so every call is recorded. Any
+other host is refused, and the reason is written to the command's log.
 
 ```quint
-pure def trialAllowed(dest: Destination): bool =
-  dest == PackageRegistry or dest == GitHub or dest == AgentVendor
+pure def outboundPermitted(dest: Destination): bool = dest == PackageSource or dest == GatewayProxy
 
-pure def outboundPermitted(onTrial: bool, dest: Destination): bool =
-  not(onTrial) or trialAllowed(dest)
-
-pure def canSetTrial(c: Container, onTrial: bool): bool = onTrial != c.onTrial
-pure def setTrial(c: Container, onTrial: bool): Container = { ...c, onTrial: onTrial }
-
-pure def canRequestOutbound(c: Container, dest: Destination): bool = awake(c)
+pure def canRequestOutbound(c: Container, dest: Destination): bool = c.phase == Ready or c.phase == Busy
 pure def requestOutbound(c: Container, dest: Destination): Container =
-  if (outboundPermitted(c.onTrial, dest)) { ...c, outboundAllowed: c.outboundAllowed + 1 }
+  if (outboundPermitted(dest)) { ...c, outboundAllowed: c.outboundAllowed + 1 }
   else { ...c, outboundRefused: c.outboundRefused + 1, refusalLogged: true }
 
-pure def lawTrialOutboundAllowlist(dest: Destination): bool =
-  outboundPermitted(true, dest) iff (dest == PackageRegistry or dest == GitHub or dest == AgentVendor)
+pure def lawAMachineReachesOnlyPackageSourcesAndTheGateway(dest: Destination): bool =
+  outboundPermitted(dest) iff (dest == PackageSource or dest == GatewayProxy)
 
 pure def alwaysOutboundCountsSound(c: Container): bool =
   c.outboundAllowed >= 0 and c.outboundRefused >= 0 and (c.outboundRefused > 0 implies c.refusalLogged)
 
 pure def stepRefusedOutboundAlwaysLogsReason(before: Container, after: Container): bool =
-  (after.outboundRefused > before.outboundRefused implies (before.onTrial and after.refusalLogged)) and
+  (after.outboundRefused > before.outboundRefused implies after.refusalLogged) and
   (before.refusalLogged implies after.refusalLogged)
 
-pure def sometimesTrialOutboundRefused(c: Container): bool =
-  c.onTrial and c.outboundRefused > 0 and c.refusalLogged
+pure def sometimesOutboundRefused(c: Container): bool = c.outboundRefused > 0 and c.refusalLogged
+pure def sometimesOutboundAllowed(c: Container): bool = c.outboundAllowed > 0
 
-pure def sometimesTrialOutboundAllowed(c: Container): bool =
-  c.onTrial and c.outboundAllowed > 0
-
-pure val eval_witness_sometimesTrialOutboundRefused = (
-  ("setTrial", true, Developer), ("provision", Developer), ("restore", Developer),
-  ("requestOutbound", OtherHost, Developer)
-)
-pure val eval_witness_sometimesTrialOutboundAllowed = (
-  ("setTrial", true, Developer), ("provision", Developer), ("restore", Developer),
-  ("requestOutbound", PackageRegistry, Developer)
-)
+pure val eval_witness_sometimesOutboundRefused = ("provision", "restore", ("requestOutbound", OtherHost))
+pure val eval_witness_sometimesOutboundAllowed = ("provision", "restore", ("requestOutbound", GatewayProxy))
 ```
 
 ## Story: Wire and tool bindings for containers
 
 > As the control plane, I want containers' cross-area wires and external tools
-> declared beside its machine, so that billing stops, usage charges and machine
-> controls are checked against the spec.
+> declared beside its machine, so that stops and machine controls are checked
+> against the spec.
 
 ### Containers declares its cross-area wires and external tools
 
@@ -724,31 +528,15 @@ pure val eval_witness_sometimesTrialOutboundAllowed = (
 import wire as W from "../kinds/wire"
 import tool as T from "../kinds/tool"
 
-pure val emitContainersChargeBilling: W::Wire = {
-  name: "containersChargeBilling", side: W::Emit, from: "containers",
-  after: Set("elapse"), to: "billing",
-  does: "charge", as: "Staff", onRefused: W::Absorb, machine: reflected
-}
-
 pure val acceptIdentityStopContainers: W::Wire = {
   name: "identityStopContainers", side: W::Accept, from: "identity",
   after: Set("suspend", "reinstate", "closeOrganization", "closeDormant", "restore"),
-  to: "containers", does: "setStopped", as: "Owner", onRefused: W::Drop, machine: reflected
-}
-pure val acceptBillingStopContainers: W::Wire = {
-  name: "billingStopContainers", side: W::Accept, from: "billing",
-  after: Set("charge", "chargeFee", "declinePlan", "topUp", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
-  to: "containers", does: "setStopped", as: "Owner", onRefused: W::Drop, machine: reflected
-}
-pure val acceptBillingTrialContainers: W::Wire = {
-  name: "billingTrialContainers", side: W::Accept, from: "billing",
-  after: Set("makeOrganization", "passDays", "charge", "topUp", "payPlan"),
-  to: "containers", does: "setTrial", as: "Owner", onRefused: W::Drop, machine: reflected
+  to: "containers", does: "setStopped", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val acceptProjectsStopContainers: W::Wire = {
   name: "projectsStopContainers", side: W::Accept, from: "projects",
   after: Set("remove", "removeWithOrganization", "deleteStoppedProduction", "restore", "restoreWithOrganization"),
-  to: "containers", does: "setStopped", as: "Owner", onRefused: W::Drop, machine: reflected
+  to: "containers", does: "setStopped", as: "", onRefused: W::Drop, machine: reflected
 }
 
 pure val toolReadContainer: T::Tool = {
@@ -757,7 +545,7 @@ pure val toolReadContainer: T::Tool = {
 }
 pure val toolSaveSnapshot: T::Tool = {
   name: "saveSnapshot", fullName: "containers_saveSnapshot", does: T::Sends("saveSnapshot"),
-  as: Set("Owner", "Admin", "Developer"), needs: "Build",
+  as: Set(), needs: "Build",
   surfaces: Set(T::Web), machine: reflected
 }
 ```

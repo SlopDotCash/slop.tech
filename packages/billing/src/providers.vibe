@@ -1,233 +1,127 @@
-// spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Know what everything costs"
+// spec/billing/index.md, "Story: Choose a plan"; spec/billing/index.md, "Story: Keep published apps up after cancelling"
 import type { Endpoints } from "@vc/kit"
+import { priceOf, type PaidPlan } from "../gen/billing__prices.effect.vibe"
 import { encodeForm } from "./crypto.ts"
 
-export error StripeProviderError {
+export error BillingProviderError {
   readonly message: string
-  readonly status: number
   readonly retryable: boolean
-  readonly declined?: boolean
 }
 
-export interface StripeCustomer {
-  readonly id: string
-  readonly email?: string
+export interface Mail {
+  readonly to: string
+  readonly subject: string
+  readonly text: string
+  readonly idempotencyKey: string
 }
 
-export interface StripeCheckoutSession {
-  readonly id: string
-  readonly url: string
-  readonly status: string
+export service BillingProviders {
+  static readonly key = "@vc/billing/BillingProviders"
+  planPrice(plan: PaidPlan): string!BillingProviderError
+  openCheckout(input: { readonly person: string; readonly price: string; readonly customer: string; readonly idempotencyKey: string }): string!BillingProviderError
+  openPortal(input: { readonly customer: string; readonly idempotencyKey: string }): string!BillingProviderError
+  customerEmail(customer: string): (string | undefined)!BillingProviderError
+  sendEmail(mail: Mail): void!BillingProviderError
 }
 
-export interface StripePaymentIntent {
-  readonly id: string
-  readonly status: string
-  readonly amount: number
+export function lookupKeyOf(plan: PaidPlan): string {
+  return `slop_${plan.toLowerCase()}`
 }
 
-export interface StripeSetupIntent {
-  readonly id: string
-  readonly status: string
-  readonly payment_method?: string
+const planNames: Readonly<Record<PaidPlan, string>> = { P20: "slop.tech $20 a month", P100: "slop.tech $100 a month", P200: "slop.tech $200 a month" }
+
+function trimmed(url: string): string {
+  return url.replace(/\/+$/, "")
 }
 
-export interface StripeSubscription {
-  readonly id: string
-  readonly status: string
-}
-
-export interface StripeRefund {
-  readonly id: string
-  readonly status: string
-  readonly amount: number
-}
-
-export interface StripeInvoice {
-  readonly id: string
-  readonly status: string
-  readonly amount_paid?: number
-  readonly amount_due?: number
-}
-
-export service StripeBilling {
-  static readonly key = "@vc/billing/StripeBilling"
-  createCustomer(input: { readonly email: string; readonly name?: string; readonly orgId?: string }): StripeCustomer!StripeProviderError
-  createCheckoutSession(input: {
-    readonly customer: string
-    readonly amount: number
-    readonly successUrl: string
-    readonly cancelUrl: string
-    readonly orgId: string
-    readonly idempotencyKey?: string
-  }): StripeCheckoutSession!StripeProviderError
-  chargePaymentIntent(input: {
-    readonly customer: string
-    readonly amount: number
-    readonly paymentMethod: string
-    readonly orgId: string
-    readonly offSession?: boolean
-    readonly idempotencyKey?: string
-  }): StripePaymentIntent!StripeProviderError
-  createSetupIntent(input: { readonly customer: string; readonly paymentMethod?: string }): StripeSetupIntent!StripeProviderError
-  createSubscription(input: {
-    readonly customer: string
-    readonly priceAmount: number
-    readonly quantity: number
-    readonly orgId: string
-    readonly idempotencyKey?: string
-  }): StripeSubscription!StripeProviderError
-  createRefund(input: { readonly paymentIntent?: string; readonly amount?: number; readonly idempotencyKey?: string }): StripeRefund!StripeProviderError
-  listInvoices(customer?: string): ReadonlyArray<StripeInvoice>!StripeProviderError
-}
-
-function authHeader(secret: string): string {
-  return `Bearer ${secret !== "" ? secret : "sk_test_twin"}`
-}
-
-function isDeclinedError(status: number, body: unknown): boolean {
-  if (status === 402) return true
-  if (typeof body !== "object" || body === null) return false
-  const err = (body as { readonly error?: { readonly code?: string; readonly type?: string } }).error
-  return err?.code === "card_declined" || err?.code === "insufficient_funds" || err?.type === "card_error"
-}
-
-export function stripeBillingLayer(
+export function billingProvidersLayer(
   secrets: Readonly<Record<string, string>>,
   endpoints: Endpoints,
-): Layer.Layer<StripeBilling> {
-  const base = endpoints.stripe.replace(/\/$/, "")
+): Layer.Layer<BillingProviders> {
+  const stripeBase = trimmed(endpoints.stripe)
+  const emailBase = trimmed(endpoints.email)
   const apiKey = secrets.STRIPE_SECRET_KEY ?? ""
+  const origin = trimmed(secrets.VC_ORIGIN ?? "https://slop.tech")
+  const accountId = secrets.CF_ACCOUNT_ID ?? "00000000000000000000000000000001"
+  const emailToken = secrets.CF_EMAIL_TOKEN ?? secrets.CF_API_TOKEN ?? ""
+  const emailFrom = secrets.EMAIL_FROM ?? "slop.tech <billing@slop.tech>"
+  const namespaced: Record<string, string> = secrets.TWIN_NAMESPACE !== undefined && secrets.TWIN_NAMESPACE !== "" ? { "x-vibestack-namespace": secrets.TWIN_NAMESPACE } : {}
 
   return Layer.effect(
-    StripeBilling,
+    BillingProviders,
     effect {
       const http = try HttpClient.HttpClient
 
-      effect function postForm<T>(path: string, fields: Readonly<Record<string, string | number | boolean | undefined>>, idempotencyKey?: string): T!StripeProviderError {
-        if (base === "") {
-          throw new StripeProviderError({ message: "stripe endpoint not configured", status: 503, retryable: true })
+      effect function stripe<T>(method: "GET" | "POST", path: string, fields: Readonly<Record<string, string | number | undefined>> = {}, idempotencyKey?: string): T!BillingProviderError {
+        if (stripeBase === "" || apiKey === "") throw new BillingProviderError({ message: "stripe is not configured", retryable: false })
+        const headers: Record<string, string> = { ...namespaced, authorization: `Bearer ${apiKey}` }
+        if (idempotencyKey !== undefined) headers["idempotency-key"] = idempotencyKey
+        const request = method === "GET"
+          ? HttpClientRequest.get(`${stripeBase}${path}`) |> HttpClientRequest.setHeaders(%, headers)
+          : HttpClientRequest.post(`${stripeBase}${path}`)
+            |> HttpClientRequest.setHeaders(%, headers)
+            |> HttpClientRequest.bodyText(%, encodeForm(fields), "application/x-www-form-urlencoded")
+        const response = http.execute(request) catch effect () => {
+          throw new BillingProviderError({ message: `stripe ${path} unreachable`, retryable: true })
         }
-        const headers: Record<string, string> = {
-          authorization: authHeader(apiKey),
-          "content-type": "application/x-www-form-urlencoded",
-        }
-        if (idempotencyKey !== undefined && idempotencyKey !== "") {
-          headers["idempotency-key"] = idempotencyKey
-        }
-        const req = HttpClientRequest.post(`${base}${path}`)
-          |> HttpClientRequest.setHeaders(%, headers)
-          |> HttpClientRequest.bodyText(%, encodeForm(fields), "application/x-www-form-urlencoded")
-        const res = http.execute(req) catch effect (err) => {
-          throw new StripeProviderError({ message: String(err), status: 503, retryable: true })
-        }
-        const json = res.json catch () => ({})
-        if (res.status >= 400) {
-          const declined = isDeclinedError(res.status, json)
-          throw new StripeProviderError({
-            message: `stripe ${path} failed (${res.status})`,
-            status: res.status,
-            retryable: !declined && res.status >= 500,
-            declined,
-          })
-        }
-        return json as T
-      }
-
-      effect function getJson<T>(path: string): T!StripeProviderError {
-        if (base === "") {
-          throw new StripeProviderError({ message: "stripe endpoint not configured", status: 503, retryable: true })
-        }
-        const req = HttpClientRequest.get(`${base}${path}`)
-          |> HttpClientRequest.setHeaders(%, { authorization: authHeader(apiKey) })
-        const res = http.execute(req) catch effect (err) => {
-          throw new StripeProviderError({ message: String(err), status: 503, retryable: true })
-        }
-        const json = res.json catch () => ({})
-        if (res.status >= 400) {
-          throw new StripeProviderError({
-            message: `stripe GET ${path} failed (${res.status})`,
-            status: res.status,
-            retryable: res.status >= 500,
-          })
+        const json = response.json catch () => ({})
+        if (response.status >= 400) {
+          throw new BillingProviderError({ message: `stripe ${path} failed (${response.status})`, retryable: response.status >= 500 || response.status === 429 })
         }
         return json as T
       }
 
       return {
-        effect createCustomer(input) {
-          return try postForm<StripeCustomer>("/v1/customers", {
-            email: input.email,
-            name: input.name,
-            "metadata[orgId]": input.orgId,
-          })
+        effect planPrice(plan) {
+          const lookupKey = lookupKeyOf(plan)
+          const found = try stripe<{ readonly data?: ReadonlyArray<{ readonly id: string }> }>("GET", `/v1/prices?active=true&lookup_keys[]=${encodeURIComponent(lookupKey)}`)
+          const existing = found.data?.[0]?.id
+          if (existing !== undefined) return existing
+          const made = try stripe<{ readonly id: string }>("POST", "/v1/prices", {
+            currency: "usd",
+            unit_amount: priceOf(plan),
+            "recurring[interval]": "month",
+            lookup_key: lookupKey,
+            "product_data[name]": planNames[plan],
+          }, `price-${lookupKey}`)
+          return made.id
         },
-        effect createCheckoutSession(input) {
-          return try postForm<StripeCheckoutSession>(
-            "/v1/checkout/sessions",
-            {
-              mode: "payment",
-              customer: input.customer,
-              "line_items[0][price_data][currency]": "usd",
-              "line_items[0][price_data][unit_amount]": input.amount,
-              "line_items[0][price_data][product_data][name]": "slop.tech wallet top-up",
-              "line_items[0][quantity]": 1,
-              success_url: input.successUrl,
-              cancel_url: input.cancelUrl,
-              "metadata[orgId]": input.orgId,
-            },
-            input.idempotencyKey,
-          )
+        effect openCheckout(input) {
+          const session = try stripe<{ readonly url: string }>("POST", "/v1/checkout/sessions", {
+            mode: "subscription",
+            "line_items[0][price]": input.price,
+            "line_items[0][quantity]": 1,
+            customer: input.customer === "" ? undefined : input.customer,
+            client_reference_id: input.person,
+            "metadata[person]": input.person,
+            "subscription_data[metadata][person]": input.person,
+            success_url: `${origin}/plan?checkout=done`,
+            cancel_url: `${origin}/plan`,
+          }, input.idempotencyKey)
+          return session.url
         },
-        effect chargePaymentIntent(input) {
-          return try postForm<StripePaymentIntent>(
-            "/v1/payment_intents",
-            {
-              amount: input.amount,
-              currency: "usd",
-              customer: input.customer,
-              payment_method: input.paymentMethod,
-              confirm: "true",
-              off_session: input.offSession ? "true" : undefined,
-              "metadata[orgId]": input.orgId,
-            },
-            input.idempotencyKey,
-          )
-        },
-        effect createSetupIntent(input) {
-          return try postForm<StripeSetupIntent>("/v1/setup_intents", {
+        effect openPortal(input) {
+          const session = try stripe<{ readonly url: string }>("POST", "/v1/billing_portal/sessions", {
             customer: input.customer,
-            payment_method: input.paymentMethod,
-            confirm: input.paymentMethod !== undefined ? "true" : undefined,
-          })
+            return_url: `${origin}/plan`,
+          }, input.idempotencyKey)
+          return session.url
         },
-        effect createSubscription(input) {
-          return try postForm<StripeSubscription>(
-            "/v1/subscriptions",
-            {
-              customer: input.customer,
-              "items[0][price_data][currency]": "usd",
-              "items[0][price_data][unit_amount]": input.priceAmount,
-              "items[0][quantity]": input.quantity,
-              "metadata[orgId]": input.orgId,
-            },
-            input.idempotencyKey,
-          )
+        effect customerEmail(customer) {
+          const found = try stripe<{ readonly email?: string | null }>("GET", `/v1/customers/${encodeURIComponent(customer)}`)
+          return typeof found.email === "string" && found.email !== "" ? found.email : undefined
         },
-        effect createRefund(input) {
-          return try postForm<StripeRefund>(
-            "/v1/refunds",
-            {
-              payment_intent: input.paymentIntent,
-              amount: input.amount,
-            },
-            input.idempotencyKey,
-          )
-        },
-        effect listInvoices(customer) {
-          const query = customer !== undefined && customer !== "" ? `?customer=${encodeURIComponent(customer)}` : ""
-          const list = try getJson<{ readonly data?: ReadonlyArray<StripeInvoice> }>(`/v1/invoices${query}`)
-          return list.data ?? []
+        effect sendEmail(mail) {
+          if (emailBase === "" || emailToken === "") throw new BillingProviderError({ message: "email is not configured", retryable: false })
+          const request = HttpClientRequest.post(`${emailBase}/client/v4/accounts/${encodeURIComponent(accountId)}/email/send`)
+            |> HttpClientRequest.setHeaders(%, { ...namespaced, authorization: `Bearer ${emailToken}`, "idempotency-key": mail.idempotencyKey })
+            |> HttpClientRequest.bodyText(%, JSON.stringify({ from: emailFrom, to: [mail.to], subject: mail.subject, text: mail.text }), "application/json")
+          const response = http.execute(request) catch effect () => {
+            throw new BillingProviderError({ message: "email unreachable", retryable: true })
+          }
+          if (response.status < 200 || response.status >= 300) {
+            throw new BillingProviderError({ message: `email failed (${response.status})`, retryable: response.status >= 500 || response.status === 429 })
+          }
         },
       }
     },

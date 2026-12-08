@@ -1,4 +1,4 @@
-// spec/billing/index.md, "Story: Never be surprised by a bill"
+// spec/billing/index.md, "Story: Choose a plan"
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 

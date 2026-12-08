@@ -250,14 +250,6 @@ export const projects = defineArea({
       (_accepted: Project, _before: unknown, _detail: unknown, key: InstanceKey) => ({ project: key as string }),
       (_msg, from) => sameProjectTarget(from, (from.kind === "project" ? from.project : "") as InstanceKey),
     ),
-    emit(
-      gen.emitProjectsRestoreBilling.instance,
-      (_accepted: Project, _before: unknown, _detail: unknown, key: InstanceKey) => ({ project: key as string }),
-      (_msg, from) => {
-        if (from.kind !== "project") return { cell: { kind: "platform" } as CellRef, key: "" as InstanceKey }
-        return { cell: { kind: "org", org: from.org }, key: "" as InstanceKey }
-      },
-    ),
   ],
   accepts: [
     accept(
@@ -271,30 +263,6 @@ export const projects = defineArea({
       EmptyWireMsg,
       () => ({ event: { type: "restoreWithOrganization" as const } satisfies Event, detail: undefined }),
       () => succeed("Owner" as Actor),
-    ),
-    accept(
-      gen.acceptBillingEmptyWalletProjects.instance,
-      EmptyWireMsg,
-      () => ({ event: { type: "emptyWallet" as const } satisfies Event, detail: undefined }),
-      () => succeed("Sweeper" as Actor),
-    ),
-    accept(
-      gen.acceptBillingFillWalletProjects.instance,
-      EmptyWireMsg,
-      () => ({ event: { type: "fillWallet" as const } satisfies Event, detail: undefined }),
-      () => succeed("Sweeper" as Actor),
-    ),
-    accept(
-      gen.acceptBillingStopProdProjects.instance,
-      EmptyWireMsg,
-      () => ({ event: { type: "stopProduction" as const } satisfies Event, detail: undefined }),
-      () => succeed("Sweeper" as Actor),
-    ),
-    accept(
-      gen.acceptBillingDeleteStoppedProjects.instance,
-      EmptyWireMsg,
-      () => ({ event: { type: "deleteStoppedProduction" as const } satisfies Event, detail: undefined }),
-      () => succeed("Sweeper" as Actor),
     ),
     accept(
       gen.acceptHostingPromoteProjects.instance,

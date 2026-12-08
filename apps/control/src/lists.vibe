@@ -1,6 +1,7 @@
-// spec/projects/index.md, "Story: Start a project from a prompt"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/models/index.md, "Only staff read a record, and each reading is recorded"
+// spec/projects/index.md, "Story: Start a project from a prompt"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Watch each person's margin"; spec/billing/index.md, "Story: Keep published apps up after cancelling"; spec/models/index.md, "Only staff read a record, and each reading is recorded"
 import type { Acting, CellRef, CellRuntime, ClockShape, Command, Evidence, InstanceKey, OrgId, PersonId, ProjectId, Reply } from "@vc/kit"
 import { ids } from "@vc/kit"
+import { costOfCall, marginOf, sortLowestMarginFirst } from "@vc/billing"
 import { mayReadRecord } from "@vc/models"
 import { type Cells, firstFrame } from "./cells.vibe"
 import type { D1DatabaseLike } from "./db.vibe"
@@ -53,14 +54,11 @@ export type ListProjectionUpdate =
   | {
       readonly kind: "margins"
       readonly op: "upsert"
-      readonly orgId: OrgId
-      readonly period: string
+      readonly personId: string
+      readonly period: number
+      readonly plan: string
       readonly revenueCents: number
-      readonly costCents: number
-      readonly marginCents: number
-      readonly seq: number
-      readonly updatedAt: number
-      readonly data?: Record<string, unknown>
+      readonly endsAt: number
     }
   | {
       readonly kind: "orphans"
@@ -169,7 +167,8 @@ export service ListsService {
 const schemaStatements: ReadonlyArray<string> = [
   "CREATE TABLE IF NOT EXISTS lists_projects (org_id TEXT NOT NULL, project_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT NOT NULL, status TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, project_id))",
   "CREATE TABLE IF NOT EXISTS lists_activity (org_id TEXT NOT NULL, project_id TEXT NOT NULL, event_id TEXT NOT NULL, actor TEXT NOT NULL, event_kind TEXT NOT NULL, summary TEXT NOT NULL, occurred_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, event_id))",
-  "CREATE TABLE IF NOT EXISTS lists_margins (org_id TEXT NOT NULL, period TEXT NOT NULL, revenue_cents INTEGER NOT NULL, cost_cents INTEGER NOT NULL, margin_cents INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, period))",
+  "DROP TABLE IF EXISTS lists_margins",
+  "CREATE TABLE IF NOT EXISTS lists_plans (person_id TEXT NOT NULL, period INTEGER NOT NULL, plan TEXT NOT NULL, revenue_cents INTEGER NOT NULL, ends_at INTEGER NOT NULL, PRIMARY KEY (person_id, period))",
   "CREATE TABLE IF NOT EXISTS lists_orphans (orphan_id TEXT PRIMARY KEY, resource_kind TEXT NOT NULL, resource_ref TEXT NOT NULL, org_id TEXT, status TEXT NOT NULL, detected_at INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL)",
   "CREATE TABLE IF NOT EXISTS lists_cells (cell_name TEXT PRIMARY KEY, cell_kind TEXT NOT NULL, org_id TEXT, status TEXT NOT NULL, machines INTEGER NOT NULL DEFAULT 0, outbox_pending INTEGER NOT NULL DEFAULT 0, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL)",
   "CREATE TABLE IF NOT EXISTS lists_orgs (org_id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT NOT NULL, status TEXT NOT NULL, suspended INTEGER NOT NULL DEFAULT 0, balance_cents INTEGER NOT NULL DEFAULT 0, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL)",
@@ -184,6 +183,7 @@ const schemaStatements: ReadonlyArray<string> = [
   "CREATE TABLE IF NOT EXISTS lists_calls (org_id TEXT NOT NULL, project_id TEXT NOT NULL, call_id TEXT NOT NULL, trace TEXT NOT NULL, phase TEXT NOT NULL, size TEXT NOT NULL, whose TEXT NOT NULL, opened_at INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0, data_json TEXT NOT NULL, PRIMARY KEY (org_id, project_id, call_id))",
   "CREATE INDEX IF NOT EXISTS lists_calls_call ON lists_calls (call_id)",
   "CREATE INDEX IF NOT EXISTS lists_calls_trace ON lists_calls (trace)",
+  "CREATE INDEX IF NOT EXISTS lists_calls_whose ON lists_calls (whose, opened_at)",
 ]
 
 export async function ensureListsSchema(db: D1DatabaseLike) {
@@ -239,8 +239,8 @@ async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate)
   }
   if (update.kind === "margins") {
     await db.prepare(
-      "INSERT INTO lists_margins (org_id, period, revenue_cents, cost_cents, margin_cents, seq, updated_at, data_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (org_id, period) DO UPDATE SET revenue_cents = excluded.revenue_cents, cost_cents = excluded.cost_cents, margin_cents = excluded.margin_cents, seq = excluded.seq, updated_at = excluded.updated_at, data_json = excluded.data_json WHERE excluded.seq >= lists_margins.seq",
-    ).bind(update.orgId, update.period, update.revenueCents, update.costCents, update.marginCents, update.seq, update.updatedAt, jsonOf(update.data)).run()
+      "INSERT INTO lists_plans (person_id, period, plan, revenue_cents, ends_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (person_id, period) DO UPDATE SET plan = excluded.plan, revenue_cents = max(lists_plans.revenue_cents, excluded.revenue_cents), ends_at = excluded.ends_at",
+    ).bind(update.personId, update.period, update.plan, update.revenueCents, update.endsAt).run()
     return
   }
   if (update.kind === "cells") {
@@ -332,10 +332,23 @@ async function queryListRows(
     return (await stmt.all()).results.map(decodeRow)
   }
   if (kind === "margins") {
-    const stmt = orgId !== undefined
-      ? db.prepare("SELECT * FROM lists_margins WHERE org_id = ? ORDER BY period DESC LIMIT ? OFFSET ?").bind(orgId, limit, offset)
-      : db.prepare("SELECT * FROM lists_margins ORDER BY margin_cents ASC, period DESC LIMIT ? OFFSET ?").bind(limit, offset)
-    return (await stmt.all()).results.map(decodeRow)
+    const plans = personId !== undefined
+      ? await db.prepare("SELECT * FROM lists_plans WHERE person_id = ? ORDER BY period DESC").bind(personId).all()
+      : await db.prepare("SELECT * FROM lists_plans ORDER BY ends_at DESC LIMIT 1000").all()
+    const rows = await Promise.all(plans.results.map(async (row) => {
+      const person = String(row.person_id)
+      const period = Number(row.period)
+      const endsAt = Number(row.ends_at)
+      const before = await db.prepare("SELECT ends_at FROM lists_plans WHERE person_id = ? AND period = ?").bind(person, period - 1).first()
+      const calls = await db.prepare("SELECT size, data_json FROM lists_calls WHERE whose = ? AND phase != 'Forgotten' AND opened_at > ? AND opened_at <= ?").bind(person, Number(before?.ends_at ?? 0), endsAt).all()
+      const millionths = calls.results.reduce((sum, call) => {
+        const usage = (decodeRow(call).data as { readonly usage?: { readonly input?: number; readonly output?: number; readonly cached?: number } }).usage
+        return sum + costOfCall({ size: String(call.size), input: usage?.input ?? 0, output: usage?.output ?? 0, cached: usage?.cached ?? 0 })
+      }, 0)
+      const margin = { revenue: Number(row.revenue_cents), cost: Math.ceil(millionths / 1_000_000) }
+      return { person, period, plan: String(row.plan), endsAt, revenueCents: margin.revenue, costCents: margin.cost, marginCents: marginOf(margin), margin }
+    }))
+    return sortLowestMarginFirst(rows).slice(offset, offset + limit).map(({ margin: _margin, ...rest }) => rest)
   }
   if (kind === "cells") {
     const stmt = cell !== undefined && cell !== ""
@@ -392,7 +405,7 @@ export function d1ListsStore(db: D1DatabaseLike): ListsStore {
     project: async (update) => {
       await ensureSchema()
       await applyProjection(db, update)
-      const updatedAt = update.kind === "activity" ? update.occurredAt : update.kind === "mine" ? update.changedAt : update.kind === "calls" ? Math.max(update.openedAt, update.ended) : update.updatedAt
+      const updatedAt = update.kind === "activity" ? update.occurredAt : update.kind === "mine" ? update.changedAt : update.kind === "calls" ? Math.max(update.openedAt, update.ended) : update.kind === "margins" ? update.endsAt : update.updatedAt
       for (const scope of await scopesOfUpdate(db, update)) notify({ kind: update.kind, scope, updatedAt })
     },
     query: async ({ kind, call, trace, orgId, projectId, personId, cell, limit, offset }) => {
@@ -469,7 +482,40 @@ effect function stored(store: ListsStore, update: MineUpdate) {
   return false
 }
 
+schema PausingAccount {
+  appsPaused: boolean
+  lapsedAt: number
+  paused: ReadonlyArray<string>
+}
+
+function pausingOwnedApps(person: PersonId, runtime: CellRuntime, lists: () => ListsStore | undefined): CellRuntime {
+  const pause = effect {
+    const frame = try firstFrame(runtime.watch("billing", "" as InstanceKey, edgeViewer))
+    const account = Schema.decodeUnknownOption(PausingAccount)(frame?.state)
+    const store = lists()
+    if (Option.isNone(account) || !account.value.appsPaused || store === undefined) return
+    const mine = try Effect.promise(() => store.query({ kind: "mine", personId: person, limit: 1000, offset: 0 }))
+    const owned = mine.flatMap((row) => row.access === "Owner" ? [`${String(row.org)}/${String(row.project)}`] : [])
+    const apps = owned.filter((app) => !account.value.paused.includes(app))
+    if (apps.length === 0) return
+    try runtime.command({ kind: "outside", type: "billing.ownedApps", body: { apps }, id: `owned:${person}:${account.value.lapsedAt}:${apps.join(",")}` })
+  }
+  return {
+    ...runtime,
+    command: (command) => effect {
+      const reply = try runtime.command(command)
+      try pause
+      return reply
+    },
+    pump: effect {
+      try runtime.pump
+      try pause
+    },
+  }
+}
+
 export function listingMine(ref: CellRef, runtime: CellRuntime, lists: () => ListsStore | undefined, clock: ClockShape): CellRuntime {
+  if (ref.kind === "person") return pausingOwnedApps(ref.person, runtime, lists)
   if (ref.kind !== "project") return runtime
   const key = ref.project as unknown as InstanceKey
   const admitted = new Map<PersonId, MineAccess>()
@@ -557,6 +603,8 @@ export effect function handleGetList(
   const org = rawOrg !== null && rawOrg !== "" ? ids.parse("OrgId", rawOrg) : undefined
   const project = rawProject !== null && rawProject !== "" ? ids.parse("ProjectId", rawProject) : undefined
   const person = rawKind === "mine" ? personOfEvidence(evidence) : undefined
+  const rawPerson = url.searchParams.get("person")
+  const marginsOf = rawKind === "margins" && rawPerson !== null && rawPerson !== "" ? ids.parse("PersonId", rawPerson) : undefined
   if (rawOrg !== null && rawOrg !== "" && org === undefined) {
     return HttpServerResponse.jsonUnsafe({ error: "invalid org query parameter" }, { status: 400 })
   }
@@ -577,7 +625,7 @@ export effect function handleGetList(
   const rawOffset = Number(url.searchParams.get("offset") ?? "0")
   const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, Math.floor(rawLimit)) : 50
   const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0
-  const items = try promise(() => svc.value.store.query({ kind: rawKind, call: rawCall, trace: rawTrace, orgId: org, projectId: project, personId: person, cell: rawCell, limit, offset }))
+  const items = try promise(() => svc.value.store.query({ kind: rawKind, call: rawCall, trace: rawTrace, orgId: org, projectId: project, personId: person ?? marginsOf, cell: rawCell, limit, offset }))
   if (rawKind === "calls") {
     const orgs = new Set(items.flatMap((row) => {
       const read = ids.parse("OrgId", row.org_id)

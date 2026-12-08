@@ -1,10 +1,10 @@
-// spec/containers/index.md, "Story: Start working in seconds"; spec/containers/index.md, "Story: Pay only for seconds that work"; spec/containers/index.md, "Story: Clean up after me"; spec/checks/index.md, "Story: Check every change"; spec/cache/index.md, "Story: Never install twice"; spec/cache/index.md, "Story: Keep my cache mine"; spec/hosting/index.md, "Story: Open the preview"; spec/swarm/index.md, "Story: Give a goal and let it run"
+// spec/containers/index.md, "Story: Start working in seconds"; spec/containers/index.md, "Story: Clean up after me"; spec/checks/index.md, "Story: Check every change"; spec/cache/index.md, "Story: Never install twice"; spec/cache/index.md, "Story: Keep my cache mine"; spec/hosting/index.md, "Story: Open the preview"; spec/swarm/index.md, "Story: Give a goal and let it run"
 import { assert, it } from "@effect/vitest"
 import { ids } from "@vc/kit"
 import {
   configFromEnv,
   runBoxDaemon,
-  TRIAL_EGRESS_ALLOWLIST,
+  PACKAGE_SOURCES,
 } from "../src/index.ts"
 import {
   cleanupDir,
@@ -23,7 +23,7 @@ import {
 } from "./helpers.ts"
 
 const startSeconds = `spec/containers/index.md, "Story: Start working in seconds"`
-const paySeconds = `spec/containers/index.md, "Story: Pay only for seconds that work"`
+const paySeconds = `spec/containers/index.md, "Story: Clean up after me"`
 const cleanUp = `spec/containers/index.md, "Story: Clean up after me"`
 const checkChange = `spec/checks/index.md, "Story: Check every change"`
 const neverInstall = `spec/cache/index.md, "Story: Never install twice"`
@@ -47,10 +47,8 @@ it.live(`Start working in seconds: box daemon health, HMAC-SHA256 vc_run_ token 
       VC_CONTAINER_ID: container,
       VC_BOX_SIGNING_MATERIAL: signingSecret,
       VC_WORKSPACE_DIR: workspaceDir,
-      VC_EGRESS_MODE: "open",
     })
     assert.strictEqual(cfg.org, org)
-    assert.strictEqual(cfg.egressPolicy?.mode, "open")
 
     try ensuring(effect {
       const daemon = try startDaemonEffect({
@@ -62,7 +60,6 @@ it.live(`Start working in seconds: box daemon health, HMAC-SHA256 vc_run_ token 
         assert.strictEqual(health.status, 200)
         assert.strictEqual(health.body.ok, true)
         assert.strictEqual(health.body.container, container)
-        assert.strictEqual(health.body.egressMode, "open")
 
         const unauth = try httpJson(`${daemon.url}/heartbeat`, { method: "POST" })
         assert.strictEqual(unauth.status, 401)
@@ -121,7 +118,7 @@ it.live(`Start working in seconds: box daemon health, HMAC-SHA256 vc_run_ token 
     }))
   })
 
-it.live(`Pay only for seconds that work: streaming NDJSON exec (stdout, stderr, exit code, cwd jail) live heartbeat delivery to Control, and a task's report and hand-in reaching Control under its container's run token (${paySeconds}; ${runGoal})`, () =>
+it.live(`Clean up after me: streaming NDJSON exec (stdout, stderr, exit code, cwd jail) live heartbeat delivery to Control, and a task's report and hand-in reaching Control under its container's run token (${paySeconds}; ${runGoal})`, () =>
   effect {
     const workspaceDir = makeTempDir("vc-box-exec-ws-")
     const org = ids.make("OrgId")
@@ -227,7 +224,7 @@ it.live(`Pay only for seconds that work: streaming NDJSON exec (stdout, stderr, 
     }))
   })
 
-it.live(`Clean up after me: Trial outbound egress allowlist allows registries/GitHub/vendors, blocks arbitrary hosts with explicit stderr refusal + audit log, and shuts down cleanly (${cleanUp})`, () =>
+it.live(`Clean up after me: a machine's outbound egress reaches only package sources and the gateway proxy, blocks every other host with an explicit stderr refusal + audit log, and shuts down cleanly (${cleanUp})`, () =>
   effect {
     const workspaceDir = makeTempDir("vc-box-egress-ws-")
     const org = ids.make("OrgId")
@@ -237,9 +234,9 @@ it.live(`Clean up after me: Trial outbound egress allowlist allows registries/Gi
     const signingSecret = "test-signing-material-egress"
     const nowMs = 1_750_000_000_000
 
-    assert.isTrue(TRIAL_EGRESS_ALLOWLIST.includes("registry.npmjs.org"))
-    assert.isTrue(TRIAL_EGRESS_ALLOWLIST.includes("github.com"))
-    assert.isTrue(TRIAL_EGRESS_ALLOWLIST.includes("api.anthropic.com"))
+    assert.isTrue(PACKAGE_SOURCES.includes("registry.npmjs.org"))
+    assert.isFalse(PACKAGE_SOURCES.includes("github.com"))
+    assert.isFalse(PACKAGE_SOURCES.includes("api.anthropic.com"))
 
     try ensuring(effect {
       const daemon = try startDaemonEffect({
@@ -248,7 +245,7 @@ it.live(`Clean up after me: Trial outbound egress allowlist allows registries/Gi
         container,
         runTokenSecret: signingSecret,
         workspaceDir,
-        egressPolicy: { mode: "allowlist" },
+        controlUrl: "https://gateway.slop.test",
         clock: () => nowMs,
       })
       try ensuring(effect {
@@ -264,6 +261,21 @@ it.live(`Clean up after me: Trial outbound egress allowlist allows registries/Gi
         })
         assert.strictEqual(allowedNpm.status, 200)
         assert.strictEqual(allowedNpm.body.allowed, true)
+
+        const allowedGateway = try httpJson(`${daemon.url}/egress/check`, {
+          method: "POST",
+          token,
+          body: { url: "https://gateway.slop.test/v1/gateway/chat/completions" },
+        })
+        assert.strictEqual(allowedGateway.body.allowed, true)
+
+        const blockedVendor = try httpJson(`${daemon.url}/egress/check`, {
+          method: "POST",
+          token,
+          body: { url: "https://api.anthropic.com/v1/messages" },
+        })
+        assert.strictEqual(blockedVendor.status, 403)
+        assert.strictEqual(blockedVendor.body.allowed, false)
 
         const blockedEvil = try httpJson(`${daemon.url}/egress/check`, {
           method: "POST",
@@ -295,7 +307,7 @@ it.live(`Clean up after me: Trial outbound egress allowlist allows registries/Gi
 
         const logsRes = try httpJson(`${daemon.url}/egress/logs`, { method: "GET", token })
         assert.strictEqual(logsRes.status, 200)
-        assert.strictEqual(logsRes.body.mode, "allowlist")
+        assert.strictEqual(logsRes.body.gateway, "https://gateway.slop.test")
         const entries = logsRes.body.logs as ReadonlyArray<{ readonly host: string; readonly allowed: boolean }>
         assert.isAtLeast(entries.length, 3)
         assert.isTrue(entries.some((e) => e.host === "mining.pool.invalid" && !e.allowed))
@@ -421,8 +433,8 @@ it.live(`Keep my cache mine & Clean up after me: blocks cache SSRF/cross-tenant 
     const signingSecret = "test-signing-material-hardened"
     const nowMs = 1_750_000_000_000
 
-    assert.isFalse(TRIAL_EGRESS_ALLOWLIST.includes("127.0.0.1"))
-    assert.isFalse(TRIAL_EGRESS_ALLOWLIST.includes("localhost"))
+    assert.isFalse(PACKAGE_SOURCES.includes("127.0.0.1"))
+    assert.isFalse(PACKAGE_SOURCES.includes("localhost"))
     makeSymlink(outsideDir, `${workspaceDir}/escape-link`)
 
     try ensuring(effect {
@@ -435,7 +447,6 @@ it.live(`Keep my cache mine & Clean up after me: blocks cache SSRF/cross-tenant 
           runTokenSecret: signingSecret,
           workspaceDir,
           cacheUrl: cacheGw.url,
-          egressPolicy: { mode: "allowlist" },
           maxBodyBytes: 1024,
           clock: () => nowMs,
         })

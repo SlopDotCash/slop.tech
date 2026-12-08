@@ -16,7 +16,7 @@ export {
   extractHostsFromCommand,
   isRestrictedLocalOrMetadataHost,
   normalizeHost,
-  TRIAL_EGRESS_ALLOWLIST,
+  PACKAGE_SOURCES,
   type EgressAuditEntry,
   type EgressDecision,
   type EgressGuard,

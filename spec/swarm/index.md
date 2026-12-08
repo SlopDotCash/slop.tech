@@ -23,8 +23,7 @@ ended when its goal stopped or failed. It knows the tasks it needs merged
 before it starts, how many times it was repaired, what its helper is doing
 and the container it works in. A goal knows how many tasks it has planned
 or added, how many times the checks on its result sent it back for a fix,
-whether those checks passed, and whether its project is paused or its
-organization suspended.
+whether those checks passed, and whether its organization is suspended.
 
 The build plans and stops a goal; a task's helper, holding the run token
 of its container, says what it is doing and hands its work in; the
@@ -38,13 +37,13 @@ type Activity = Idle | Starting | Reading | Writing | Commanding | Testing
 type Actor = Builds | Run | Checks | Platform
 type Task = { stage: Stage, needs: Set[int], repairs: int, activity: Activity, container: str }
 type Goal = {
-  phase: Phase, tasks: int -> Task, numbers: Set[int], count: int, fixes: int, checked: bool, paused: bool,
+  phase: Phase, tasks: int -> Task, numbers: Set[int], count: int, fixes: int, checked: bool,
   suspended: bool
 }
 
 pure val noTask: Task = { stage: Waiting, needs: Set(), repairs: 0, activity: Idle, container: "" }
 pure val initial: Goal = {
-  phase: Draft, tasks: Map(), numbers: Set(), count: 0, fixes: 0, checked: false, paused: false, suspended: false
+  phase: Draft, tasks: Map(), numbers: Set(), count: 0, fixes: 0, checked: false, suspended: false
 }
 
 pure def holdsTask(g: Goal, task: int): bool = g.numbers.contains(task)
@@ -57,8 +56,8 @@ pure def isActive(s: Stage): bool = s == Working or s == Checking or s == Mergin
 Tasks are numbered from 0 in the order they are planned, at most sixteen.
 A task needs only tasks planned before it, so the tasks never wait on one
 another in a circle and the first one needs nothing. A goal runs once it has
-at least one task; nothing is set running while the project is paused or its
-organization is suspended.
+at least one task; nothing is set running while its organization is
+suspended.
 
 ```quint
 pure val maxTasks = 16
@@ -71,7 +70,7 @@ pure def planTask(g: Goal, needs: Set[int], by: Actor): Goal =
     count: g.count + 1 }
 
 pure def canPlanGoal(g: Goal, by: Actor): bool =
-  by == Builds and g.phase == Draft and g.count >= 1 and not(g.paused) and not(g.suspended)
+  by == Builds and g.phase == Draft and g.count >= 1 and not(g.suspended)
 pure def planGoal(g: Goal, by: Actor): Goal = { ...g, phase: Running }
 ```
 
@@ -130,12 +129,17 @@ pure def handIn(g: Goal, task: int, by: Actor): Goal =
 ### A task whose checks pass is merged with nobody asked
 
 Only the platform's checks say a task passed, and only of one being
-checked. slop.tech then merges it into main.
+checked, for the attempt being checked: a result for an attempt before its
+last repair changes nothing. slop.tech then merges it into main.
 
 ```quint
-pure def canPassChecks(g: Goal, task: int, by: Actor): bool =
-  by == Checks and g.phase == Running and holdsTask(g, task) and taskAt(g, task).stage == Checking
-pure def passChecks(g: Goal, task: int, by: Actor): Goal =
+pure val attemptValues = Set(0, 1, 2)
+
+pure def checking(g: Goal, task: int, attempt: int): bool =
+  g.phase == Running and holdsTask(g, task) and taskAt(g, task).stage == Checking and taskAt(g, task).repairs == attempt
+
+pure def canPassChecks(g: Goal, task: int, attempt: int, by: Actor): bool = by == Checks and checking(g, task, attempt)
+pure def passChecks(g: Goal, task: int, attempt: int, by: Actor): Goal =
   { ...g, tasks: g.tasks.put(task, { ...taskAt(g, task), stage: Merging }) }
 
 pure def canMerge(g: Goal, task: int, by: Actor): bool =
@@ -165,9 +169,8 @@ pure def repaired(task: int, g: Goal, back: Stage): Goal =
         container: if (back == Working) t.container else "" }) }
   else { ...g, phase: Failed, tasks: g.tasks.put(task, { ...t, stage: Ended, activity: Idle }) }
 
-pure def canFailChecks(g: Goal, task: int, by: Actor): bool =
-  by == Checks and g.phase == Running and holdsTask(g, task) and taskAt(g, task).stage == Checking
-pure def failChecks(g: Goal, task: int, by: Actor): Goal = repaired(task, g, Working)
+pure def canFailChecks(g: Goal, task: int, attempt: int, by: Actor): bool = by == Checks and checking(g, task, attempt)
+pure def failChecks(g: Goal, task: int, attempt: int, by: Actor): Goal = repaired(task, g, Working)
 
 pure def canConflict(g: Goal, task: int, by: Actor): bool =
   by == Platform and g.phase == Running and holdsTask(g, task) and taskAt(g, task).stage == Merging
@@ -288,7 +291,7 @@ pure def sometimesDoneAfterARepair(g: Goal): bool =
 
 pure val eval_witness_sometimesDoneAfterARepair =
   (("planTask", Set(), Builds), ("planGoal", Builds), ("start", 0, "ctr_a", Platform), ("handIn", 0, Run),
-   ("failChecks", 0, Checks), ("handIn", 0, Run), ("passChecks", 0, Checks), ("merge", 0, Platform),
+   ("failChecks", 0, 0, Checks), ("handIn", 0, Run), ("passChecks", 0, 1, Checks), ("merge", 0, Platform),
    ("recordChecks", true, Checks))
 ```
 
@@ -299,8 +302,8 @@ pure def sometimesDoneAfterAFix(g: Goal): bool = g.phase == Done and g.fixes > 0
 
 pure val eval_witness_sometimesDoneAfterAFix =
   (("planTask", Set(), Builds), ("planGoal", Builds), ("start", 0, "ctr_a", Platform), ("handIn", 0, Run),
-   ("passChecks", 0, Checks), ("merge", 0, Platform), ("recordChecks", false, Checks),
-   ("start", 1, "ctr_b", Platform), ("handIn", 1, Run), ("passChecks", 1, Checks), ("merge", 1, Platform),
+   ("passChecks", 0, 0, Checks), ("merge", 0, Platform), ("recordChecks", false, Checks),
+   ("start", 1, "ctr_b", Platform), ("handIn", 1, Run), ("passChecks", 1, 0, Checks), ("merge", 1, Platform),
    ("recordChecks", true, Checks))
 ```
 
@@ -311,8 +314,8 @@ pure def sometimesFailed(g: Goal): bool = g.phase == Failed
 
 pure val eval_witness_sometimesFailed =
   (("planTask", Set(), Builds), ("planGoal", Builds), ("start", 0, "ctr_a", Platform), ("handIn", 0, Run),
-   ("failChecks", 0, Checks), ("handIn", 0, Run), ("failChecks", 0, Checks), ("handIn", 0, Run),
-   ("failChecks", 0, Checks))
+   ("failChecks", 0, 0, Checks), ("handIn", 0, Run), ("failChecks", 0, 1, Checks), ("handIn", 0, Run),
+   ("failChecks", 0, 2, Checks))
 ```
 
 ### A task whose container was lost can start again in a new one
@@ -334,8 +337,8 @@ pure def sometimesAChainIsDone(g: Goal): bool =
 
 pure val eval_witness_sometimesAChainIsDone =
   (("planTask", Set(), Builds), ("planTask", Set(0), Builds), ("planGoal", Builds), ("start", 0, "ctr_a", Platform), ("report", 0, Writing, Run),
-   ("handIn", 0, Run), ("passChecks", 0, Checks), ("merge", 0, Platform), ("start", 1, "ctr_b", Platform),
-   ("handIn", 1, Run), ("passChecks", 1, Checks), ("merge", 1, Platform), ("recordChecks", true, Checks))
+   ("handIn", 0, Run), ("passChecks", 0, 0, Checks), ("merge", 0, Platform), ("start", 1, "ctr_b", Platform),
+   ("handIn", 1, Run), ("passChecks", 1, 0, Checks), ("merge", 1, Platform), ("recordChecks", true, Checks))
 ```
 
 ### A stopped goal ends what was at work and keeps what was merged
@@ -347,7 +350,7 @@ pure def sometimesStoppedPartWay(g: Goal): bool =
 
 pure val eval_witness_sometimesStoppedPartWay =
   (("planTask", Set(), Builds), ("planTask", Set(), Builds), ("planGoal", Builds), ("start", 0, "ctr_a", Platform), ("start", 1, "ctr_b", Platform),
-   ("handIn", 0, Run), ("passChecks", 0, Checks), ("merge", 0, Platform), ("stopGoal", Builds),
+   ("handIn", 0, Run), ("passChecks", 0, 0, Checks), ("merge", 0, Platform), ("stopGoal", Builds),
    ("stopTask", 1, Platform))
 ```
 
@@ -371,7 +374,7 @@ pure val eval_witness_sometimesSuspendedWhileWorking =
 
 Each task that starts is given a container of its own from the project's
 [pool](../containers/pool.md), and each hand-in of it is checked in a check
-run of its own. Nothing starts while the project is paused.
+run of its own.
 
 ```quint
 pure def startable(g: Goal, task: int): bool =
@@ -380,7 +383,7 @@ pure val taskValues = Set(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 
 pure val containerValues = Set("", "ctr_a", "ctr_b")
 
 pure def canStart(g: Goal, task: int, container: str, by: Actor): bool =
-  by == Platform and g.phase == Running and not(g.paused) and container != "" and startable(g, task)
+  by == Platform and g.phase == Running and container != "" and startable(g, task)
 pure def start(g: Goal, task: int, container: str, by: Actor): Goal =
   { ...g, tasks: g.tasks.put(task, { ...taskAt(g, task), stage: Working, activity: Starting, container: container }) }
 
@@ -392,7 +395,7 @@ pure def alwaysAStartedTaskHasItsContainer(g: Goal): bool =
 
 ```quint
 pure def anyStartable(g: Goal): bool =
-  g.phase == Running and not(g.paused) and g.numbers.exists(k => startable(g, k))
+  g.phase == Running and g.numbers.exists(k => startable(g, k))
 
 pure def leadsToEveryReadyTaskStarts(g: Goal, later: Goal): bool =
   anyStartable(g) implies not(anyStartable(later))
@@ -410,32 +413,11 @@ pure val eval_witness_sometimesInParallel =
   (("planTask", Set(), Builds), ("planTask", Set(), Builds), ("planGoal", Builds), ("start", 0, "ctr_a", Platform), ("start", 1, "ctr_b", Platform))
 ```
 
-### slop.tech pauses and resumes a project, and what runs goes on
-
-While the project is paused no goal is set running and no task starts; a
-task already at work goes on, is checked and is merged.
-
-```quint
-pure def canPauseProject(g: Goal, paused: bool, by: Actor): bool = by == Platform and paused != g.paused
-pure def pauseProject(g: Goal, paused: bool, by: Actor): Goal = { ...g, paused: paused }
-```
-
-### A task can be merged while the project is paused
-
-```quint
-pure def sometimesMergedWhilePaused(g: Goal): bool =
-  g.paused and g.numbers.exists(k => taskAt(g, k).stage == Merged)
-
-pure val eval_witness_sometimesMergedWhilePaused =
-  (("planTask", Set(), Builds), ("planTask", Set(), Builds), ("planGoal", Builds), ("start", 0, "ctr_a", Platform), ("pauseProject", true, Platform),
-   ("handIn", 0, Run), ("passChecks", 0, Checks), ("merge", 0, Platform))
-```
-
 ## Story: Wire and tool bindings for goals and swarm
 
 > As the control plane, I want swarm's cross-area wires and external tools
-> declared beside its goal machine, so that containers, check runs, pauses
-> and suspension stay in step with the tasks.
+> declared beside its goal machine, so that containers, check runs and
+> suspension stay in step with the tasks.
 
 ### Swarm declares its cross-area wires and external tools
 
@@ -473,24 +455,19 @@ pure val acceptIdentitySuspendSwarm: W::Wire = {
   after: Set("suspend", "reinstate"), to: "swarm",
   does: "setSuspended", as: "Platform", onRefused: W::Drop, machine: reflected
 }
-pure val acceptBillingPauseSwarm: W::Wire = {
-  name: "billingPauseSwarm", side: W::Accept, from: "billing",
-  after: Set("charge", "chargeFee", "declinePlan", "topUp", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
-  to: "swarm", does: "pauseProject", as: "Platform", onRefused: W::Drop, machine: reflected
-}
 pure val acceptChecksPassSwarm: W::Wire = {
   name: "checksPassSwarm", side: W::Accept, from: "checks",
-  after: Set("runStage", "reuseStage", "pauseRun"), to: "swarm",
+  after: Set("runStage", "reuseStage"), to: "swarm",
   does: "passChecks", as: "Checks", onRefused: W::Drop, machine: reflected
 }
 pure val acceptChecksFailSwarm: W::Wire = {
   name: "checksFailSwarm", side: W::Accept, from: "checks",
-  after: Set("openFailure", "supersede", "stopWithItsWork", "pauseRun"), to: "swarm",
+  after: Set("openFailure", "supersede", "stopWithItsWork"), to: "swarm",
   does: "failChecks", as: "Checks", onRefused: W::Drop, machine: reflected
 }
 pure val acceptChecksFinalSwarm: W::Wire = {
   name: "checksFinalSwarm", side: W::Accept, from: "checks",
-  after: Set("runStage", "reuseStage", "failStage", "supersede", "stopWithItsWork", "pauseRun"), to: "swarm",
+  after: Set("runStage", "reuseStage", "failStage", "supersede", "stopWithItsWork"), to: "swarm",
   does: "recordChecks", as: "Checks", onRefused: W::Drop, machine: reflected
 }
 

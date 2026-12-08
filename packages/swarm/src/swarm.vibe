@@ -48,7 +48,7 @@ const swarmJobs: ReadonlyArray<Job<Event, Goal>> = [
     name: "swarm_start_ready",
     when: (accepted, event) =>
       Swarm.anyStartable(accepted) &&
-      (event.type === "planGoal" || event.type === "merge" || event.type === "loseTask" || event.type === "pauseProject" || event.type === "recordChecks"),
+      (event.type === "planGoal" || event.type === "merge" || event.type === "loseTask" || event.type === "recordChecks"),
     perform: (_key, accepted) =>
       Effect.succeed(tasksWhere(accepted, (task) => Swarm.startable(accepted, task))
         .map((task) => ({ type: "start" as const, task, container: ids.make("ContainerId") as string }))),
@@ -187,14 +187,13 @@ const swarmEmits = [
 ]
 
 schema ToggleMsg { on: boolean }
-schema PauseMsg { paused: boolean }
 schema RunMsg { runKey: string }
 schema FinalMsg { passed: boolean }
 schema LostMsg { task: number }
 
-function taskOfRun(runKey: string): number {
-  const task = /\/task-(\d+)-\d+$/.exec(runKey)
-  return task === null ? -1 : Number(task[1])
+function attemptOfRun(runKey: string): { readonly task: number; readonly attempt: number } {
+  const found = /\/task-(\d+)-(\d+)$/.exec(runKey)
+  return found === null ? { task: -1, attempt: -1 } : { task: Number(found[1]), attempt: Number(found[2]) }
 }
 
 const platform = () => Effect.succeed("Platform" as Actor)
@@ -208,21 +207,15 @@ const swarmAccepts = [
     platform,
   ),
   accept(
-    Swarm.acceptBillingPauseSwarm.instance,
-    PauseMsg,
-    (msg) => ({ event: { type: "pauseProject" as const, paused: msg.paused }, detail: undefined }),
-    platform,
-  ),
-  accept(
     Swarm.acceptChecksPassSwarm.instance,
     RunMsg,
-    (msg) => ({ event: { type: "passChecks" as const, task: taskOfRun(msg.runKey) }, detail: undefined }),
+    (msg) => ({ event: { type: "passChecks" as const, ...attemptOfRun(msg.runKey) }, detail: undefined }),
     checksSender,
   ),
   accept(
     Swarm.acceptChecksFailSwarm.instance,
     RunMsg,
-    (msg) => ({ event: { type: "failChecks" as const, task: taskOfRun(msg.runKey) }, detail: undefined }),
+    (msg) => ({ event: { type: "failChecks" as const, ...attemptOfRun(msg.runKey) }, detail: undefined }),
     checksSender,
   ),
   accept(

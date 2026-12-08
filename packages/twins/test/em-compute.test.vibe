@@ -1,4 +1,4 @@
-// spec/billing/index.md, "Story: Know what everything costs"; spec/containers/index.md, "Story: Start working in seconds"; spec/containers/index.md, "Story: Pay only for seconds that work"; spec/containers/index.md, "Story: Clean up after me"
+// spec/billing/index.md, "Story: Choose a plan"; spec/containers/index.md, "Story: Start working in seconds"; spec/containers/index.md, "Story: Clean up after me"
 import { assert, it } from "@effect/vitest"
 import { NAMESPACE_HEADER, Twins, startTwins } from "../src/index.ts"
 import { llmTwinKeys } from "../src/llm.vibe"
@@ -67,7 +67,7 @@ effect function waitFor<A>(probe: () => A!unknown, done: (value: A) => boolean) 
   return try probe()
 }
 
-it.live(`LLM emulator serves Anthropic, OpenAI/xAI/Meta, and Gemini JSON+SSE+tool_use with deterministic token metering, strict scripting, namespace isolation, and FaultArmory (spec/billing/index.md, "Story: Know what everything costs")`, () => effect {
+it.live(`LLM emulator serves Anthropic, OpenAI/xAI/Meta, and Gemini JSON+SSE+tool_use with deterministic token metering, strict scripting, namespace isolation, and FaultArmory (spec/billing/index.md, "Story: Choose a plan")`, () => effect {
   provide startTwins(["llm", "clock"]) {
     const { endpoints } = try Twins
     const llm = endpoints.llm
@@ -262,7 +262,7 @@ it.live(`LLM emulator serves Anthropic, OpenAI/xAI/Meta, and Gemini JSON+SSE+too
   }
 })
 
-it.live(`Boat emulator isolates namespaces and subprocesses, forks with idempotency and start caps, extends TTL, manages saved snapshots, and enforces Trial egress allowlists and noEnv (spec/containers/index.md, "Story: Start working in seconds"; spec/containers/index.md, "Story: Pay only for seconds that work"; spec/containers/index.md, "Story: Clean up after me")`, () => effect {
+it.live(`Boat emulator isolates namespaces and subprocesses, forks with idempotency and start caps, extends TTL, manages saved snapshots, and enforces Trial egress allowlists and noEnv (spec/containers/index.md, "Story: Start working in seconds"; spec/containers/index.md, "Story: Clean up after me")`, () => effect {
   provide startTwins(["boat", "clock"]) {
     const { endpoints } = try Twins
     const boat = endpoints.boat

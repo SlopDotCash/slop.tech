@@ -190,7 +190,7 @@ it.live(`${storyStale} — push reuses untrusted cache while main merge requires
   },
 )
 
-it.live(`${storyStale} — stale push supersedes, pause grace finishes or cuts off, and org stop cancels`, () =>
+it.live(`${storyStale} — stale push supersedes, and org stop cancels`, () =>
   effect {
     provide twinsLayer {
       const namespace = `checks-lifecycle-${ids.make("RunId")}`
@@ -224,34 +224,6 @@ it.live(`${storyStale} — stale push supersedes, pause grace finishes or cuts o
       const projB = ids.make("ProjectId")
       const refB: CellRef = { kind: "project", org, project: projB }
       const rtB = try cells.at(refB)
-      try rtB.command({
-        kind: "signal",
-        signal: {
-          id: "sig-handin-b",
-          from: refB,
-          to: refB,
-          key: "run-pause" as InstanceKey,
-          body: { kind: "wire", wire: "swarmHandInChecks", msg: { trigger: "Push" } },
-          cause: { cell: refB, area: "swarm", key: "run-pause" as InstanceKey, seq: 1 },
-        },
-      })
-      try rtB.command({
-        kind: "signal",
-        signal: {
-          id: "sig-pause-b",
-          from: { kind: "org", org },
-          to: refB,
-          key: "run-pause" as InstanceKey,
-          body: { kind: "wire", wire: "billingPauseChecks", msg: { finished: true, seconds: 45 } },
-          cause: { cell: { kind: "org", org }, area: "billing", key: "" as InstanceKey, seq: 2 },
-        },
-      })
-      const paused = try callReadChecks(cells, org, projB, "run-pause")
-      try same(paused.run.result, "Cancelled")
-      try same(paused.run.pausedGrace, true)
-      try same(paused.run.position, 1)
-      try same(paused.run.billed, 45)
-
       try rtB.command({
         kind: "signal",
         signal: {
@@ -291,7 +263,7 @@ it.live(`${storyWires} — box.run executes full pipeline and conformance driver
     try same(try box.run(-3), "failed")
 
     try same(checks.emits.length, 5)
-    try same(checks.accepts.length, 5)
+    try same(checks.accepts.length, 4)
     try same(checks.tools.length, 1)
 
     for (const stage of orderedStages) {

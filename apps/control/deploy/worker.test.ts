@@ -14,7 +14,7 @@ import { expect } from "vitest";
 import { resolveStage, workerOnlyProviders } from "vibestack/alchemy";
 import { controlWorker } from "../src/durable.vibe";
 import { cellName, ids } from "@vc/kit";
-import { capped, cappedContainer, clockTwin, container, everyCell, misnamed, notesKey, org, outsider, owner, payer, project, stubAreas, stubCredentials } from "../test/stub.vibe";
+import { clockTwin, container, everyCell, misnamed, notesKey, org, outsider, owner, payer, project, stubAreas, stubCredentials } from "../test/stub.vibe";
 import { prebuild } from "./build.ts";
 import { control } from "./control.ts";
 
@@ -109,18 +109,16 @@ test("Work as a team: in local workerd the control Worker answers its routes, re
   expect(jotted).toEqual(everyCell.map((cell) => [cell.kind, { kind: "done", value: { notes: ["booted"] }, before: { notes: [] }, after: { notes: ["booted"] }, seq: 1 }]));
 }));
 
-test("Work runs only while the organization may pay for it: in workerd a box asks its organization for a lease through the courier, works once granted, and a project at its cap gets none (spec/system/index.md, \"Story: Work runs only while the organization may pay for it\")", Effect.gen(function* () {
+test("Work runs only while the team may work: in workerd a box asks its team for a lease through the courier and works once granted (spec/system/index.md, \"Story: Work runs only while the team may work\")", Effect.gen(function* () {
   const { stub: url } = yield* urls;
-  const start = (inProject: string, box: string) => call(url, "containers_start", { org, project: inProject, container: box });
-  const asked = yield* start(project, container);
-  const cappedAsked = yield* start(capped, cappedContainer);
-  expect([asked.status, asked.body.why?.kind, cappedAsked.status, cappedAsked.body.why?.kind]).toEqual([409, "NoLease", 409, "NoLease"]);
-  const working = yield* start(project, container).pipe(
+  const start = () => call(url, "containers_start", { org, project, container });
+  const asked = yield* start();
+  expect([asked.status, asked.body.why?.kind]).toEqual([409, "NoLease"]);
+  const working = yield* start().pipe(
     Effect.flatMap((answered) => (answered.status === 200 ? Effect.succeed(answered) : Effect.fail(answered))),
     Effect.retry({ schedule: Schedule.spaced("100 millis"), times: 200 }),
   );
-  const cappedLater = yield* start(capped, cappedContainer);
-  expect([working.body.value, cappedLater.status, cappedLater.body.why?.kind]).toEqual([{ running: true }, 409, "NoLease"]);
+  expect(working.body.value).toEqual({ running: true });
 }));
 
 test("Work as a team: in workerd a member's web session open in two tabs watches their project live through a hibernatable WebSocket and SSE, a watch the cell refuses ends forbidden beside the ones it allows, a Billing member may not watch the project's work, and watches of organizations and projects that were never made leave no cell behind (spec/identity/index.md, \"Story: Work as a team\"; spec/identity/index.md, \"Each role may do what its row of the permission table says, and nothing else\")", Effect.gen(function* () {
@@ -174,7 +172,7 @@ test("Work as a team: in workerd a member's web session open in two tabs watches
   const projectsBefore = projectCells();
   const neverMade = Array.from({ length: 8 }, () => ids.make("OrgId"));
   const forged = [yield* status(watchOf(url, ...neverMade.map((made) => `${cellName({ kind: "org", org: made })}/identity/${outsider}`)), `session:${outsider}`)];
-  for (const made of neverMade.slice(0, 2)) forged.push((yield* call(url, "billing_checkout", { org: made }, as(`session:${outsider}`))).status);
+  for (const made of neverMade.slice(0, 2)) forged.push((yield* call(url, "notes_add", { org: made, project, text: "forged" }, as(`session:${outsider}`))).status);
   expect([yield* status(watchOf(url, projectNotes), `session:${payer}`), forged, orgCells()]).toEqual([403, [403, 403, 403], before]);
 
   const invented = `${cellName({ kind: "project", org, project: ids.make("ProjectId") })}/notes/${notesKey}`;
@@ -185,7 +183,7 @@ test("Work as a team: in workerd a member's web session open in two tabs watches
   expect([seen?.event, seen?.frame, projectCells()]).toEqual(["frame", { seq: 0, state: { notes: [] } }, projectsBefore]);
 }));
 
-test("Work runs only while the organization may pay for it: in workerd every cell keeps time by the endpoints' clock, so a clock twin moved a day ahead wakes a cell at that time, whether its alarm was set before or after the move (spec/system/index.md, \"Time passes a minute at a time, never past a lease a box is still awake on\")", Effect.gen(function* () {
+test("Work runs only while the team may work: in workerd every cell keeps time by the endpoints' clock, so a clock twin moved a day ahead wakes a cell at that time, whether its alarm was set before or after the move (spec/system/index.md, \"Time passes a minute at a time, never past a lease a box is still awake on\")", Effect.gen(function* () {
   const { stub: url } = yield* urls;
   const day = 24 * 60 * 60 * 1000;
   const twin = (body?: unknown) => Effect.promise(() =>

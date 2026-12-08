@@ -1,29 +1,19 @@
-export const TRIAL_EGRESS_ALLOWLIST: ReadonlyArray<string> = [
+export const PACKAGE_SOURCES: ReadonlyArray<string> = [
   "registry.npmjs.org",
   "registry.yarnpkg.com",
   "pypi.org",
   "files.pythonhosted.org",
   "crates.io",
   "static.crates.io",
-  "github.com",
-  "api.github.com",
-  "objects.githubusercontent.com",
-  "codeload.github.com",
-  "api.anthropic.com",
-  "api.openai.com",
-  "generativelanguage.googleapis.com",
-  "api.x.ai",
 ];
 
 export interface EgressPolicy {
-  readonly mode: "open" | "allowlist";
-  readonly allow?: ReadonlyArray<string>;
+  readonly gateway: string;
 }
 
 export interface EgressDecision {
   readonly allowed: boolean;
   readonly host: string;
-  readonly mode: "open" | "allowlist";
   readonly reason: string;
   readonly stderrLine?: string;
 }
@@ -31,7 +21,6 @@ export interface EgressDecision {
 export interface EgressAuditEntry {
   readonly host: string;
   readonly allowed: boolean;
-  readonly mode: "open" | "allowlist";
   readonly reason: string;
   readonly at: string;
   readonly command?: string;
@@ -126,7 +115,8 @@ export function createEgressGuard(
   now: () => number = () => Date.now(),
   maxEntries = 200,
 ): EgressGuard {
-  const allowlist = policy.allow ?? TRIAL_EGRESS_ALLOWLIST;
+  const gateway = normalizeHost(policy.gateway);
+  const allowlist = gateway === "" ? PACKAGE_SOURCES : [...PACKAGE_SOURCES, gateway];
   const ring: Array<EgressAuditEntry> = [];
 
   function record(entry: EgressAuditEntry): void {
@@ -141,31 +131,19 @@ export function createEgressGuard(
       const decision: EgressDecision = {
         allowed: false,
         host: "",
-        mode: policy.mode,
         reason: "empty destination host",
         stderrLine: "[box-egress] blocked outbound connection to <empty>: empty destination host\n",
       };
-      record({ host: "", allowed: false, mode: policy.mode, reason: decision.reason, at, ...(command === undefined ? {} : { command }) });
+      record({ host: "", allowed: false, reason: decision.reason, at, ...(command === undefined ? {} : { command }) });
       return decision;
     }
-    if (policy.mode === "open") {
-      const decision: EgressDecision = { allowed: true, host, mode: "open", reason: "open egress policy" };
-      record({ host, allowed: true, mode: "open", reason: decision.reason, at, ...(command === undefined ? {} : { command }) });
-      return decision;
-    }
-    if (isRestrictedLocalOrMetadataHost(host)) {
-      const reason = `loopback, private, and link-local metadata host ${host} is forbidden under trial egress policy`;
-      const stderrLine = `[box-egress] blocked outbound connection to ${host}: ${reason}\n`;
-      record({ host, allowed: false, mode: "allowlist", reason, at, ...(command === undefined ? {} : { command }) });
-      return { allowed: false, host, mode: "allowlist", reason, stderrLine };
-    }
-    const allowed = hostMatchesAllowlist(host, allowlist);
+    const allowed = host === gateway || (!isRestrictedLocalOrMetadataHost(host) && hostMatchesAllowlist(host, allowlist));
     const reason = allowed
-      ? `host ${host} matches trial allowlist`
-      : `trial outbound egress allows only package registries, GitHub, and agent vendor APIs; host ${host} is not on the allowlist`;
+      ? `host ${host} is a package source or the gateway proxy`
+      : `a machine reaches only package sources and the gateway proxy; host ${host} is neither`;
     const stderrLine = allowed ? undefined : `[box-egress] blocked outbound connection to ${host}: ${reason}\n`;
-    record({ host, allowed, mode: "allowlist", reason, at, ...(command === undefined ? {} : { command }) });
-    return { allowed, host, mode: "allowlist", reason, ...(stderrLine === undefined ? {} : { stderrLine }) };
+    record({ host, allowed, reason, at, ...(command === undefined ? {} : { command }) });
+    return { allowed, host, reason, ...(stderrLine === undefined ? {} : { stderrLine }) };
   }
 
   function inspectCommand(cmd: ReadonlyArray<string>, extraTargets?: ReadonlyArray<string>): EgressDecision | undefined {

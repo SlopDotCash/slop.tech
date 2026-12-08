@@ -1,10 +1,10 @@
-// spec/containers/index.md, "Story: Start working in seconds"; spec/containers/index.md, "Story: Pay only for seconds that work"; spec/containers/index.md, "Story: Clean up after me"
+// spec/containers/index.md, "Story: Start working in seconds"; spec/containers/index.md, "Story: Clean up after me"
 import { Effect, Stream } from "effect";
 import { CellStore, Clock, Courier, ProviderInputs, cellsOf, ids, serveCell, unwiredEndpoints } from "@vc/kit";
 import type { Acting, CellRef, CellRuntime, ContainerId, Endpoints, IdemKey, Instant, InstanceKey, OrgId, Policies, ProjectId } from "@vc/kit";
 import { openDatabase, scratchDir, type Database } from "@vc/harness";
 import type { Driver, Options } from "../../gen/containers.conformance.ts";
-import type { Container, Event, Role } from "../../gen/containers.ts";
+import type { Container, Event } from "../../gen/containers.ts";
 import { containers, containersMachine } from "../../src/index.ts";
 import { memberActing, staffActing } from "../helpers.auth.ts";
 
@@ -48,11 +48,11 @@ function writeRowState(db: Database, key: string, state: Container): void {
   );
 }
 
-async function stepDirect(db: Database, key: string, event: Event, by: Role): Promise<"accepted" | "refused"> {
+async function stepDirect(db: Database, key: string, event: Event): Promise<"accepted" | "refused"> {
   const machine = containersMachine();
   const before = readRowState(db, key);
   return Effect.runPromise(
-    machine.apply(before, event, by).pipe(
+    machine.apply(before, event, undefined).pipe(
       Effect.map((after) => {
         writeRowState(db, key, after);
         return "accepted" as const;
@@ -101,14 +101,10 @@ export const driver: Driver = {
     current = { org, project, container, ref, db, runtime, viewer: staffActing() };
   },
 
-  async dispatch(key, event, by) {
+  async dispatch(key, event) {
     const state = active();
-    const role = (by ?? "Owner") as Role;
-    const acting = memberActing(state.org, role);
-    if (event.type === "saveSnapshot" && (role === "Owner" || role === "Admin" || role === "Developer")) {
-      return runTool(state, "containers_saveSnapshot", acting, key);
-    }
-    return stepDirect(state.db, key, event, role);
+    if (event.type === "saveSnapshot") return runTool(state, "containers_saveSnapshot", memberActing(state.org, "Developer"), key);
+    return stepDirect(state.db, key, event);
   },
 
   async observe(key): Promise<Container> {
@@ -124,7 +120,7 @@ export const driver: Driver = {
     return first.state as Container;
   },
 
-  async receive(key, raw, by) {
+  async receive(key, raw) {
     const decoded = await Effect.runPromise(
       containersMachine().decodeEvent(raw).pipe(
         Effect.map((ev) => ({ ok: true as const, ev })),
@@ -132,7 +128,7 @@ export const driver: Driver = {
       ),
     );
     if (!decoded.ok) return "refused";
-    return driver.dispatch(key, decoded.ev, by);
+    return driver.dispatch(key, decoded.ev);
   },
 };
 

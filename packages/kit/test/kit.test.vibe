@@ -1,4 +1,4 @@
-// spec/delivery/index.md, "Story: A message between cells is applied once"; spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"; spec/identity/index.md, "Story: Work as a team"; spec/cache/index.md, "Story: Keep my cache mine"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/system/index.md, "Story: Pay once for what was used"; spec/containers/index.md, "Story: Pay only for seconds that work"; spec/containers/index.md, "Story: Start working in seconds"; spec/billing/index.md, "Story: Never be surprised by a bill"
+// spec/delivery/index.md, "Story: A message between cells is applied once"; spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"; spec/identity/index.md, "Story: Work as a team"; spec/cache/index.md, "Story: Keep my cache mine"; spec/system/index.md, "Story: Work runs only while the team may work"; spec/containers/index.md, "Story: Start working in seconds"
 import { assert, it } from "@effect/vitest"
 import { Transport, cellName, ids, remoteMachine, verifiedFrom } from "../src/index.ts"
 import type { Acting, Frame, InstanceKey, Instant, Reply, Signal, TransportShape } from "../src/index.ts"
@@ -10,17 +10,11 @@ const story = `spec/delivery/index.md, "Story: A message between cells is applie
 const kept = `spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"`
 const team = `spec/identity/index.md, "Story: Work as a team"`
 const cacheMine = `spec/cache/index.md, "Story: Keep my cache mine"`
-const leases = `spec/system/index.md, "Story: Work runs only while the organization may pay for it"`
-const absorbedPerStop = `spec/system/index.md, "What the platform absorbs during one stop is at most one quantum of work a box"`
+const leases = `spec/system/index.md, "Story: Work runs only while the team may work"`
 const liveLease = `spec/system/index.md, "A box starts, wakes or takes a run only on a live lease"`
 const awakeHeld = `spec/system/index.md, "Every awake box holds a live lease"`
-const paidOnce = `spec/system/index.md, "Story: Pay once for what was used"`
-const reportsWork = `spec/system/index.md, "A box reports its work since its last report under a new number, one report at a time"`
-const chargedOnce = `spec/system/index.md, "Each reading is charged or absorbed once, and what was read is all charged, absorbed or still in flight"`
 const timePasses = `spec/system/index.md, "Time passes a minute at a time, never past a lease a box is still awake on"`
-const paySeconds = `spec/containers/index.md, "Story: Pay only for seconds that work"`
 const startSeconds = `spec/containers/index.md, "Story: Start working in seconds"`
-const neverSurprised = `spec/billing/index.md, "Story: Never be surprised by a bill"`
 const stopsWithinQuantum = `spec/system/index.md, "Once the organization may not work, every lease and every grant in flight ends within one quantum"`
 
 effect function check(condition: boolean, message: string) {
@@ -110,7 +104,7 @@ it.effect(`A message between cells is applied once: a signal to a cell that cann
   try same(count(again, "outbox"), 0)
 })
 
-it.effect(`Work runs only while the organization may pay for it: time passes by each cell's clock, so a timer a page's machine armed through its cell wakes the cell at that instant, a refused event or command leaves it waiting where it was, and it never runs a box past its lease, even when a command comes before the lease's end was handled (${leases}; ${timePasses}; ${awakeHeld})`, () => effect {
+it.effect(`Work runs only while the team may work: time passes by each cell's clock, so a timer a page's machine armed through its cell wakes the cell at that instant, a refused event or command leaves it waiting where it was, and it never runs a box past its lease, even when a command comes before the lease's end was handled (${leases}; ${timePasses}; ${awakeHeld})`, () => effect {
   const { made, org, project, container } = try world()
   const at = made.time.now + 5_000
   const machine = remoteMachine({
@@ -156,7 +150,7 @@ it.effect(`Work runs only while the organization may pay for it: time passes by 
   try same(try state<WalletState>(org, "toy__wallet", ""), { paused: false, charged: until - start, absorbed: 0 })
 })
 
-it.effect(`Work runs only while the organization may pay for it: gated work waits for a lease, the lease's end stops it, a box start that outlasts its lease puts the box back to sleep at once, and a start still waiting for a permit when its lease ends never reaches the provider (${leases}; ${liveLease}; ${awakeHeld})`, () => effect {
+it.effect(`Work runs only while the team may work: gated work waits for a lease, the lease's end stops it, a box start that outlasts its lease puts the box back to sleep at once, and a start still waiting for a permit when its lease ends never reaches the provider (${leases}; ${liveLease}; ${awakeHeld})`, () => effect {
   const { made, container, platform } = try world()
   const key = "worker"
   const first = try callTool(container, "work", { key })
@@ -214,7 +208,7 @@ it.effect(`Work runs only while the organization may pay for it: gated work wait
   try same(platform.db.rows("select until from lease where holder = 'bucket:boatStart' and until >= ?", renewed!.until - 500).length, 1)
 })
 
-it.effect(`Work runs only while the organization may pay for it: a start queued under a lease that has ended never reaches the provider, even when a renewal granted late brings the same lease back, while a start queued on the lease it brought back does (${leases}; ${liveLease}; ${awakeHeld})`, () => effect {
+it.effect(`Work runs only while the team may work: a start queued under a lease that has ended never reaches the provider, even when a renewal granted late brings the same lease back, while a start queued on the lease it brought back does (${leases}; ${liveLease}; ${awakeHeld})`, () => effect {
   const made = makeWorld(scratchDir())
   const at = refs(made)
   const network = routeTo(made)
@@ -384,7 +378,7 @@ it.effect(`Work as a team: two people who send the same tool with the same idemp
 })
 
 
-it.effect(`Pay only for seconds that work: an idle box with a live lease sleeps until the lease ends instead of asking to renew it (${leases}; ${paySeconds})`, () => effect {
+it.effect(`Work runs only while the team may work: an idle box with a live lease sleeps until the lease ends instead of asking to renew it (${leases})`, () => effect {
   const { made, container } = try world()
   const key = "worker"
   try callTool(container, "work", { key })
@@ -427,7 +421,7 @@ it.effect(`A message between cells is applied once: a message to a machine in th
   try same(container.db.rows("select id from row where kind in ('stuck', 'dropped')"), [])
 })
 
-it.effect(`Work runs only while the organization may pay for it: a message a box refused for want of a lease is sent again while the lease its refusal asked for is live, so work the organization stopped for longer than a quantum resumes once it may pay again (${leases}; ${story}; ${kept})`, () => effect {
+it.effect(`Work runs only while the team may work: a message a box refused for want of a lease is sent again while the lease its refusal asked for is live, so work the team stopped for longer than a quantum resumes once it may work again (${leases}; ${story}; ${kept})`, () => effect {
   const { made, project, container } = try world()
   const incoming = () => state<{ readonly taken: number }>(container, "toy__incoming", "incoming")
   const stoppedFor = 30 * 60_000
@@ -450,25 +444,25 @@ function sentBy(served: Served) {
 }
 
 function asksOf(served: Served) {
-  return sentBy(served).flatMap((signal) => (signal.body.kind === "ask" ? [{ signal, at: signal.body.at, reading: signal.body.reading }] : []))
+  return sentBy(served).flatMap((signal) => (signal.body.kind === "ask" ? [{ signal, at: signal.body.at }] : []))
 }
 
 function readingsOf(served: Served) {
-  return sentBy(served).flatMap((signal) => (signal.body.kind === "wire" && signal.body.wire === "boxUsed" ? [{ number: Number(signal.id.slice(signal.id.lastIndexOf(":") + 1)), msg: signal.body.msg }] : []))
+  return sentBy(served).flatMap((signal) => (signal.body.kind === "wire" && signal.body.wire === "boxUsed" ? [{ msg: signal.body.msg }] : []))
 }
 
 function leaseUntil(served: Served) {
   return served.db.rows<{ readonly until: number }>("select until from lease where id like 'lse_%'")[0]?.until
 }
 
-it.effect(`Work runs only while the organization may pay for it: a box asks with the minute it asked and the number of its last reading, its organization grants one quantum from that minute only once it took that reading, a stop absorbs at most one quantum of the box's work, and an organization answers an ask from what its trial says at that minute, even before its own alarm ran (${leases}; ${absorbedPerStop}; ${stopsWithinQuantum})`, () => effect {
+it.effect(`Work runs only while the team may work: a box asks with the minute it asked, its team grants one quantum from that minute, a stop ends the box's lease within one quantum, and a team answers an ask from what its trial says at that minute, even before its own alarm ran (${leases}; ${stopsWithinQuantum})`, () => effect {
   const { made, org, container } = try world()
   const quantum = 600_000
   const key = "box"
   const noLease: Reply = { kind: "refused", why: { kind: "NoLease" } }
   const start = made.time.now
   try same(try callTool(container, "run", { key, at: start }), noLease)
-  try same(asksOf(container).map(({ at, reading }) => ({ at, reading })), [{ at: start, reading: 0 }])
+  try same(asksOf(container).map(({ at }) => at), [start])
   try drain(made)
   try same(leaseUntil(container), start + quantum)
   const ran = try callTool(container, "run", { key, at: start })
@@ -480,9 +474,8 @@ it.effect(`Work runs only while the organization may pay for it: a box asks with
   try container.runtime.command({ kind: "alarm", now: made.time.now as Instant })
   const [reading] = readingsOf(container)
   const asks = asksOf(container)
-  try same([reading?.msg, asks.map(({ at, reading }) => ({ at, reading }))], [{ ms: renewal - start }, [{ at: renewal, reading: reading?.number }]])
+  try same([reading?.msg, asks.map(({ at }) => at)], [{ ms: renewal - start }, [renewal]])
   const lease = (asks[0]!.signal.body as { readonly lease: string }).lease
-  try same(try org.runtime.command({ kind: "signal", signal: asks[0]!.signal }), noLease)
   try same(org.db.rows("select until from lease where id = ?", lease), [{ until: start + quantum }])
 
   made.time.now += 60_000
@@ -510,7 +503,7 @@ it.effect(`Work runs only while the organization may pay for it: a box asks with
   try same([leaseUntil(trial.container), try state<TrialState>(trial.org, "toy__trial", ""), try callTool(trial.container, "run", { key, at: trial.made.time.now })], [0, { ends, over: true }, noLease])
 })
 
-it.effect(`Pay once for what was used: a box's work up to an event that ends it is read before the event, so every second it worked is on the bill once, even when its organization cannot be reached for a while, and a box whose first reading waits to be sent again sleeps until then (${paidOnce}; ${reportsWork})`, () => effect {
+it.effect(`Time passes a minute at a time, never past a lease a box is still awake on: a box's clock reads its time up to an event that ends it before the event, so a message of what it read carries every second once, even when its team cannot be reached for a while, and a box whose first message waits to be sent again sleeps until then (${timePasses}; ${kept})`, () => effect {
   const { made, at, org, container } = try world()
   const start = made.time.now
   const key = "box"
@@ -544,7 +537,7 @@ it.effect(`Pay once for what was used: a box's work up to an event that ends it 
   try same(try state<WalletState>(org, "toy__wallet", ""), { paused: false, charged: 300_600, absorbed: 0 })
 })
 
-it.effect(`Pay once for what was used: time a box's clock has read is never read again, even when what it read waits for a lease the box then asks for (${paidOnce}; ${chargedOnce})`, () => effect {
+it.effect(`Time passes a minute at a time, never past a lease a box is still awake on: time a box's clock has read is never read again, even when what it read waits for a lease the box then asks for (${timePasses}; ${kept})`, () => effect {
   const { made, container } = try world()
   const key = "ticker"
   const started = try callTool(container, "start", { key })
@@ -555,7 +548,7 @@ it.effect(`Pay once for what was used: time a box's clock has read is never read
   try same(asksOf(container).length, 1)
 })
 
-it.effect(`Never be surprised by a bill: a watcher of one project's slice of the wallet sees what another project's spending did to the part they share (${neverSurprised})`, () => effect {
+it.effect(`Work as a team: a watcher of one project's slice of a shared machine sees what another project's step did to the part they share (${team})`, () => effect {
   const { org } = try world()
   const frames: Array<Frame> = []
   const first = try Deferred.make<void>()

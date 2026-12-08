@@ -2,10 +2,11 @@ export { containers, containersMachine, poolMachine, sweepOrphanProviders } from
 export { box, createBoxRunner, type BoxRunnerConfig } from "./box.ts";
 export {
   BoatProvider,
-  TRIAL_OUTBOUND_ALLOWLIST,
+  GATEWAY_PROXY_HOST,
+  MACHINE_NETWORK,
+  PACKAGE_SOURCES,
   hmacSha256Hex,
   makeBoatProviderLayer,
-  networkPolicyForTrial,
   snapshotNameOf,
   verifyBoatSignature,
   type BoatCommandResult,

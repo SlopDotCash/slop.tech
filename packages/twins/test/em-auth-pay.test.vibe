@@ -267,7 +267,7 @@ it.live(`Sign in and stay signed in: email emulator sends magic links and pairin
   }
 })
 
-it.live(`Know what everything costs: stripe emulator covers products, prices, coupons, subscriptions, subscription checkout, clock billing cycles, billing portal, PM detach, SetupIntents, SCA 3DS, disputes and namespace isolation (spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill")`, () => effect {
+it.live(`Choose a plan: stripe emulator covers products, prices and their lookup keys, coupons, subscriptions, subscription checkout, clock billing cycles, the billing portal switching and cancelling a plan, PM detach, SetupIntents, SCA 3DS, disputes and namespace isolation (spec/billing/index.md, "Story: Choose a plan")`, () => effect {
   provide startTwins(["stripe", "clock"]) {
     try scoped(effect {
       const { endpoints } = try Twins
@@ -381,6 +381,26 @@ it.live(`Know what everything costs: stripe emulator covers products, prices, co
       const goodCard = try postForm("/v1/payment_methods/pm_card_visa/attach", { customer: String(cust.json.id) })
       const paidInv3 = try postForm(`/v1/invoices/${inv3Id}/pay`, { payment_method: String(goodCard.json.id) })
       const subRecovered = try getApi(`/v1/subscriptions/${subId}`)
+      const planFields = { currency: "usd", unit_amount: "10000", "recurring[interval]": "month", lookup_key: "slop_p100", "product_data[name]": "slop.tech $100 a month" }
+      const planPrice = try postForm("/v1/prices", planFields)
+      const sameKey = try postForm("/v1/prices", planFields)
+      const byKey = try getApi("/v1/prices?active=true&lookup_keys[]=slop_p100")
+      const planPortal = try postForm("/v1/billing_portal/sessions", { customer: String(cust.json.id), return_url: "https://vibecloud.test/plan" })
+      const portalForm = (fields: string) => promise(() => http("POST", String(planPortal.json.url), { raw: fields, headers: { ...nsA, "content-type": "application/x-www-form-urlencoded" } }))
+      const switched = try portalForm(`action=switch&price=${String(planPrice.json.id)}`)
+      const subSwitched = try getApi(`/v1/subscriptions/${subId}`)
+      const cancelledAtEnd = try portalForm("action=cancel")
+      const subEnding = try getApi(`/v1/subscriptions/${subId}`)
+      try same(
+        {
+          lookup: [planPrice.status, planPrice.json.lookup_key, sameKey.status, byKey.json.data.length, byKey.json.data[0].id],
+          portal: [switched.status, switched.headers.location, subSwitched.json.items.data[0].price.lookup_key, cancelledAtEnd.status, subEnding.json.cancel_at_period_end, subEnding.json.status],
+        },
+        {
+          lookup: [200, "slop_p100", 400, 1, planPrice.json.id],
+          portal: [303, "https://vibecloud.test/plan", "slop_p100", 303, true, "active"],
+        },
+      )
       const canceled = try delApi(`/v1/subscriptions/${subId}`)
 
       try same(

@@ -1,4 +1,4 @@
-import { accept, bindTools, defineArea, emit, host } from "@vc/kit"
+import { accept, bindTools, defineArea, host } from "@vc/kit"
 import type { Acting, CellRef, GenMachine, InstanceKey, Instant, Job, OrgId, ToolError } from "@vc/kit"
 import * as gen from "../gen/cache.effect.vibe"
 import type { Actor, Entry, Event, Kind } from "../gen/cache.effect.vibe"
@@ -6,13 +6,6 @@ import { CacheR2, makeCacheR2Layer } from "./providers.ts"
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const HOUR_MS = 60 * 60 * 1000
-const GB_MONTH_MILLICENTS = 1500
-const HOURS_PER_MONTH = 720
-
-export function hourlyCacheMillicents(gb: number, hours = 1): number {
-  if (gb <= 0 || hours <= 0) return 0
-  return Math.floor((gb * hours * GB_MONTH_MILLICENTS) / HOURS_PER_MONTH)
-}
 
 export function cacheMachine(): GenMachine<Entry, Event, Actor, Entry> {
   return {
@@ -221,33 +214,7 @@ export const cache = defineArea({
     }),
   ],
   tools: cacheTools,
-  emits: [
-    emit(
-      gen.emitCacheChargeBilling.instance,
-      (accepted: Entry, before: unknown) => {
-        const prev = before as Entry
-        const gb = gen.billedGb(accepted)
-        if (gb <= 0) return undefined
-        const deltaDays = Math.max(1, accepted.unused - prev.unused)
-        const millicents = hourlyCacheMillicents(gb, deltaDays * 24)
-        const cost = Math.max(1, Math.floor(millicents / 1000))
-        return {
-          cost,
-          meter: "Building" as const,
-          inProject: false,
-          gb,
-          days: deltaDays,
-          millicents,
-        }
-      },
-      (_msg, from) => {
-        if (from.kind !== "cache" || from.scope === "public") {
-          return { cell: { kind: "platform" } as CellRef, key: "" as InstanceKey }
-        }
-        return { cell: { kind: "org", org: from.scope }, key: "" as InstanceKey }
-      },
-    ),
-  ],
+  emits: [],
   accepts: [
     accept(
       gen.acceptChecksStoreCache.instance,

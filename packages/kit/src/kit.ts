@@ -288,7 +288,7 @@ export interface Signal {
   readonly key: InstanceKey
   readonly body:
     | { readonly kind: "wire"; readonly wire: string; readonly msg: unknown }
-    | { readonly kind: "ask"; readonly lease: LeaseId; readonly project: ProjectId; readonly at: Instant; readonly reading: number }
+    | { readonly kind: "ask"; readonly lease: LeaseId; readonly project: ProjectId; readonly at: Instant }
     | { readonly kind: "grant"; readonly lease: LeaseId; readonly until: Instant; readonly epoch: number }
     | { readonly kind: "refuse"; readonly lease: LeaseId; readonly epoch: number }
     | { readonly kind: "permit"; readonly bucket: "boatStart" | "cloudflare"; readonly job: string }

@@ -1,916 +1,458 @@
 # Billing
 
-One organization's wallet and one of its projects, month by month: prepaid
-dollars, trial credit, the plan and its included usage, the month's spend and
-its caps. Money is whole cents, and a markup is rounded down to the cent; the
-arithmetic is in [prices](./prices.md). Why: [PRD, Billing](../product/prd.md#billing).
+One person's account: the plan their Stripe subscription names, the month
+it runs to, the calls used and held this month, and what happens to their
+published apps after a paid plan lapses. A plan belongs to a person, never
+to a team or a project, and nobody pays for another person's action. Calls
+are kept in quarters; the numbers are in [Plans](./prices.md). Times are
+milliseconds. Why: [PRD, Plans and payments](../product/prd.md#plans-and-payments).
 
-## Story: Know what everything costs
+## Story: Choose a plan
 
-> As the person paying, I want every charge to be the provider's price plus
-> one markup I was shown, so that I can check any line of my bill myself.
+> As a person, I want to start on Free, take a paid plan on Stripe's
+> Checkout, change or cancel it in Stripe's portal, and have my calls
+> follow what I pay for, so that I always know what I have.
 
-The page that shows this is Billing. Each line of the month's receipt shows
-the provider's price, the markup and what I pay, and a past month's invoice
-is that month's receipt.
+Plan and billing shows the plan, the calls left this month as a whole
+number, the day they return, and Change plan and Cancel, which open the
+portal. A paid plan's month follows its Stripe subscription; Free's month
+starts the first time the person uses their account.
 
-### A wallet holds prepaid money, trial credit, the month's spend and its cap
+### An account holds its plan, its Stripe subscription, its month, and the calls used and held in it
 
-It also holds whether the organization has been made, whether the trial was
-granted and how many of its days are left, the usage left in the month's
-plan, its builders and Billing members, how many builders the month's plan
-was paid for and what it charged to the card, whether the plan is due to
-be charged, whether the plan charge was
-declined, the markup's share of the spend, one project's spend and cap,
-whether builds are paused for everyone and for that project, whether production is up, how long it has been empty,
-whether its production was deleted, whether it tops itself up, how many
-automatic top-ups the card declined, a fixed fee with its quoted price, the
-card on file, if any, the card the last charge to a card was made on, and how
-many of its money changes were recorded in Team › Activity.
+It also holds the plan that takes effect at the next month, whether the
+subscription ends at the end of the paid month or its payment is past due,
+the Stripe customer, the plan a Checkout was started for and the addresses
+of the last Checkout and portal opened, when a paid plan lapsed and how many
+reminders followed, whether the person's published apps are paused and
+which apps were, and the Stripe events it has taken. Each holding of calls
+names who holds it and the month it was made in. The person sends to their
+own account; a chat send and a build hold and settle calls on the account
+of the person who pressed the button; Stripe's events arrive as Stripe's;
+and the passing of time is the platform's.
 
 ```quint
 import prices.* from "./prices"
-import identity as I from "../identity"
-type Role = Owner | Admin | Developer | Billing | Reviewer | Outsider | Staff
-type Fee = Unquoted | Quoted | Accepted | Paid
-type OrgMargin = { revenue: int, providerCost: int }
-pure def roleOf(by: Role): I::Role =
-  if (by == Owner) I::Owner else if (by == Admin) I::Admin else if (by == Developer) I::Developer
-  else if (by == Billing) I::Billing else if (by == Reviewer) I::Reviewer else if (by == Outsider) I::Outsider
-  else I::Staff
-type Wallet = {
-  balance: int, made: bool, trialGranted: bool, trialCredit: int, trialDays: int, included: int, builders: int, billers: int,
-  paidFor: int, planCharged: int, planDue: bool, planDeclined: bool, spent: int, cashSpent: int, markupSpent: int, cap: int, projectSpent: int, projectCap: int,
-  buildsPaused: bool, projectPaused: bool, productionUp: bool, emptyHours: int, productionDeleted: bool,
-  autoTopUp: bool, declinedTopUps: int, fee: Fee, feeCost: int, card: int, chargedCard: int, recorded: int,
-  dormantNoticeSent: bool, dormantClosed: bool
+import sizes.* from "../models/sizes"
+
+type Party = Person | Chat | Builds | Stripe | Platform
+type Hold = { id: str, quarters: int, period: int, by: Party }
+type Account = {
+  plan: Plan, next: Plan, subscription: str, customer: str, ending: bool, pastDue: bool,
+  period: int, periodEnds: int, used: int, held: int, holds: List[Hold],
+  asked: Plan, checkout: str, portal: str,
+  lapsedAt: int, reminded: int, appsPaused: bool, paused: List[str],
+  taken: Set[str]
 }
-```
 
-### A charge is never more than the provider's price plus its markup, and is taken from trial credit first, then included usage, then the balance
-
-Building and pay-as-you-go inference are charged only while builds are not paused,
-for the project too when the usage is its own; production only while it is
-up. What an empty wallet cannot pay is not owed later. A stage already
-running when its project pauses may finish
-([containers](../containers/index.md#nothing-starts-for-a-stopped-project)):
-the seconds its container stays busy after the pause are counted on the
-container but charged nothing, here or later. Pay-as-you-go
-inference on VibeCloud's key skips the trial credit: it takes included usage, then the
-balance, and is cut short when those are empty.
-
-```quint
-pure def funds(w: Wallet): int = w.balance + w.trialCredit + w.included
-pure def heldFor(w: Wallet, meter: Meter): int =
-  if (meter == MeteredInference) w.balance + w.included else funds(w)
-
-pure def canCharge(w: Wallet, cost: int, meter: Meter, inProject: bool): bool =
-  w.made and cost > 0 and (if (meter == Production) w.productionUp
-                else if (inProject) not(w.projectPaused) else not(w.buildsPaused))
-pure def charge(w: Wallet, cost: int, meter: Meter, inProject: bool): Wallet =
-  val shown = billLine(cost, meter, heldFor(w, meter))
-  val taken = shown.provider + shown.markup
-  val fromTrial = if (meter == MeteredInference) 0 else atMost(taken, w.trialCredit)
-  val fromPlan = atMost(taken - fromTrial, w.included)
-  val fromBalance = taken - fromTrial - fromPlan
-  val creditLeft = w.trialCredit - fromTrial
-  reckoned(w.emptyHours, { ...w, trialCredit: creditLeft, trialDays: if (creditLeft == 0) 0 else w.trialDays,
-    included: w.included - fromPlan, balance: w.balance - fromBalance,
-    spent: w.spent + taken, cashSpent: w.cashSpent + fromBalance, markupSpent: w.markupSpent + shown.markup,
-    projectSpent: w.projectSpent + (if (inProject) taken else 0) })
-
-pure val pauseGraceSeconds = 600
-
-pure def lawPausedGraceCostsNothing(w: Wallet, cost: int, inProject: bool): bool =
-  ((if (inProject) w.projectPaused else w.buildsPaused) implies not(canCharge(w, cost, Building, inProject)))
-
-pure def lawAChargeIsNeverMoreThanItsPrice(w: Wallet, cost: int, meter: Meter, inProject: bool): bool =
-  funds(w) - funds(charge(w, cost, meter, inProject)) <= price(cost, meter)
-pure def lawCreditAndIncludedUsageGoFirst(w: Wallet, cost: int, meter: Meter, inProject: bool): bool =
-  val after = charge(w, cost, meter, inProject)
-  (w.trialCredit >= 0 and w.included >= 0 and after.balance < w.balance) implies
-    (after.included == 0 and (meter != MeteredInference implies after.trialCredit == 0))
-```
-
-### Inference on the user's own subscription or key is charged nothing
-
-It takes nothing from the wallet and adds nothing to the month's spend.
-
-```quint
-pure def lawOwnInferenceIsFree(w: Wallet, cost: int, inProject: bool): bool =
-  val after = charge(w, cost, OwnInference, inProject)
-  (w.trialCredit >= 0 and w.included >= 0) implies
-    (after.balance == w.balance and after.trialCredit == w.trialCredit and after.included == w.included and
-     after.spent == w.spent and after.markupSpent == w.markupSpent and after.projectSpent == w.projectSpent)
-```
-
-### The balance, the trial credit and the month's spend are never negative
-
-```quint
-pure def alwaysNothingIsNegative(w: Wallet): bool = w.balance >= 0 and w.trialCredit >= 0 and w.spent >= 0
-```
-
-### The month's spend grows by exactly what charges took from the wallet
-
-Only a new month starts it again, at zero.
-
-```quint
-pure def stepSpendIsWhatChargesTook(before: Wallet, via: str, after: Wallet): bool =
-  if (via == "charge" or via == "chargeFee") after.spent - before.spent == funds(before) - funds(after)
-  else if (via == "newMonth") after.spent == 0
-  else after.spent == before.spent
-```
-
-### Each charge adds its line to the month's spend, and the month's markup is never more than 20% of the provider's price
-
-The wallet keeps the month's total of the markup column of its lines; the
-rest of the spend is the provider column.
-
-```quint
-pure def lawAChargeAddsItsLineToTheBill(w: Wallet, cost: int, meter: Meter, inProject: bool): bool =
-  val shown = billLine(cost, meter, heldFor(w, meter))
-  val after = charge(w, cost, meter, inProject)
-  after.spent - w.spent == shown.provider + shown.markup and after.markupSpent - w.markupSpent == shown.markup
-pure def alwaysMarkupColumnWithinTwentyPercent(w: Wallet): bool =
-  0 <= w.markupSpent and w.markupSpent * 100 <= (w.spent - w.markupSpent) * markupPercent
-```
-
-### A fixed fee is charged only after its price was shown and accepted
-
-A fee that runs whether or not anyone uses the app, such as a Postgres
-database or a custom domain, is quoted apart from usage before it starts:
-the quote is the provider's price for a month, and the wallet keeps it. An
-accepted fee is charged that price and its markup, to the project, once a
-month and only while production is up. Dropping it ends it: it must be
-quoted and accepted again before it is charged again. On screen a fixed fee
-is a monthly fee: it is accepted only where it starts, in Ship, and listed
-in the drawer of its line of the receipt.
-
-```quint
-pure def canQuoteFee(w: Wallet, cost: int): bool = w.made and w.fee == Unquoted and cost > 0
-pure def quoteFee(w: Wallet, cost: int): Wallet = { ...w, fee: Quoted, feeCost: cost }
-pure def canAcceptFee(w: Wallet): bool = w.fee == Quoted
-pure def acceptFee(w: Wallet): Wallet = { ...w, fee: Accepted }
-pure def canDropFee(w: Wallet): bool = w.fee != Unquoted
-pure def dropFee(w: Wallet): Wallet = { ...w, fee: Unquoted, feeCost: 0 }
-pure def canChargeFee(w: Wallet): bool = w.fee == Accepted and w.productionUp
-pure def chargeFee(w: Wallet): Wallet = { ...charge(w, w.feeCost, Production, true), fee: Paid }
-
-pure def alwaysAFeeKeepsItsQuotedPrice(w: Wallet): bool = w.feeCost >= 0 and ((w.fee == Unquoted) iff (w.feeCost == 0))
-pure def stepFeesAreAcceptedFirst(before: Wallet, via: str, after: Wallet): bool =
-  (via == "chargeFee" implies (before.fee == Accepted and after.fee == Paid and
-    after.spent - before.spent <= price(before.feeCost, Production))) and
-  ((after.fee == Paid and before.fee != Paid) implies via == "chargeFee") and
-  ((after.fee == Accepted and before.fee != Accepted) implies
-    (before.fee == Quoted or (before.fee == Paid and via == "newMonth"))) and
-  (after.feeCost != before.feeCost implies (via == "quoteFee" or via == "dropFee"))
-
-pure def sometimesPayingAnAcceptedFee(w: Wallet): bool = w.fee == Paid and w.projectSpent > 0
-```
-
-### The plan is $15 a builder a month and includes $5 of usage for each, and Billing members and reviewers are free
-
-The month's plan is charged to the card on file, in full or not at all, for
-the builders the organization has then, and is not paid without one;
-builders added later in the month are paid for from the next. It is charged
-at only three moments: on the first day of each month; when a card is first
-added to an organization that has not paid this month's plan, during the
-trial too, for the full $15 a builder then; and, after a declined plan
-charge, when a card replaces the declined one. Each moment allows one
-charge, which is paid or declined. It leaves the
-balance as it was: the wallet pays only usage past what the plan includes.
-Its included usage never exceeds what was paid for, and only runs down until
-the next plan is paid. A reviewer has no account, so holds no seat to price.
-
-```quint
-pure val planPrice = 1500
-pure val includedPerBuilder = 500
-pure val buildersValues = Set(0, 1, 3)
-pure val billersValues = Set(0, 2)
-
-pure def planFee(builders: int): int = planPrice * builders
-pure def canChangeSeats(w: Wallet, builders: int, billers: int): bool =
-  w.made and builders >= 0 and billers >= 0 and (builders != w.builders or billers != w.billers)
-pure def changeSeats(w: Wallet, builders: int, billers: int): Wallet =
-  { ...w, builders: builders, billers: billers }
-pure def canPayPlan(w: Wallet): bool = w.planDue and w.builders > 0 and w.paidFor == 0 and w.card > 0
-pure def payPlan(w: Wallet): Wallet =
-  reckoned(w.emptyHours, { ...w, included: includedPerBuilder * w.builders, paidFor: w.builders,
-    planCharged: planFee(w.builders), planDue: false, planDeclined: false, chargedCard: w.card })
-
-pure def alwaysIncludedUsageWithinWhatWasPaidFor(w: Wallet): bool =
-  w.builders >= 0 and w.billers >= 0 and w.paidFor >= 0 and
-  0 <= w.included and w.included <= includedPerBuilder * w.paidFor
-pure def stepThePlanIsFifteenDollarsABuilder(before: Wallet, via: str, after: Wallet): bool =
-  (via == "payPlan" implies (after.balance == before.balance and
-    after.planCharged == planPrice * before.builders and after.included == includedPerBuilder * before.builders)) and
-  (after.included > before.included implies via == "payPlan")
-pure def stepThePlanIsChargedOnlyAtThreeMoments(before: Wallet, via: str, after: Wallet): bool =
-  ((after.planDue and not(before.planDue)) implies
-    (via == "newMonth" or (via == "replaceCard" and (before.card == 0 or before.planDeclined)))) and
-  ((via == "payPlan" or via == "declinePlan") implies not(after.planDue))
-
-pure def sometimesIncludedUsageSpent(w: Wallet): bool = w.paidFor > 0 and w.included < includedPerBuilder * w.paidFor
-pure def sometimesPlanPaidWithBillingMembers(w: Wallet): bool = w.paidFor > 0 and w.billers > 0
-```
-
-## Story: Never be surprised by a bill
-
-> As the person paying, I want a monthly cap, alerts on the way to it and a
-> wallet that only I or my own setting can refill, so that no bill is ever a
-> surprise.
-
-While builds are paused or the wallet is empty, each waiting thread shows
-the one action that lifts it: raise the cap, top up or, after a declined
-plan charge, Use another card. To a member who may not, raising the cap
-becomes Ask to raise the cap, a request sent to the Owners and Billing
-members, an empty wallet says that an Owner or a Billing member tops up, and
-a declined plan charge says that one of them replaces the card. While
-production is stopping or stopped, every screen of the organization says so,
-with a top-up. Billing shows the card on file, with Replace, to whoever may
-manage cards, and a declined top-up offers Use another card.
-
-### Only an Owner or a Billing member tops up, refunds or changes a cap
-
-Topping up, turning automatic top-up on or off and refunding need the power
-to manage cards, and changing the organization's or a project's cap needs
-the power to set caps; an Owner and a Billing member hold both, as
-[identity](../identity/index.md#each-role-may-do-what-its-row-of-the-permission-table-says-and-nothing-else)
-says, and an Admin or a Developer neither. Automatic top-ups themselves, and
-the refund when an organization is purged, need no one.
-
-```quint
-pure def movesMoney(by: Role): bool = by == Owner or by == Billing
-pure def setsCaps(by: Role): bool = by == Owner or by == Billing
-pure def restoresProject(by: Role): bool = by == Owner or by == Admin
-
-pure def lawRoleHelpersMatchIdentity(by: Role): bool =
-  (movesMoney(by) iff I::may(roleOf(by), I::ManageCards)) and
-  (setsCaps(by) iff I::may(roleOf(by), I::SetCaps)) and
-  (restoresProject(by) iff I::may(roleOf(by), I::DeleteProject))
-
-pure def lawOnlyOwnersAndBillingMembersTopUpRefundOrChangeACap(w: Wallet, amount: int, wanted: bool, cap: int, by: Role): bool =
-  (canTopUp(w, amount, by) or canChooseAutoTopUp(w, wanted, by) or canRefund(w, by) or
-   canChangeCap(w, cap, by) or canChangeProjectCap(w, cap, by)) implies (by == Owner or by == Billing)
-```
-
-### A top-up is at least $10
-
-It is charged to the card on file, and is not made without one.
-
-```quint
-pure val minimumTopUp = 1000
-pure val amountValues = Set(500, 1000, 2500)
-pure def paidIn(amount: int, w: Wallet): Wallet =
-  reckoned(0, { ...w, balance: w.balance + amount, chargedCard: w.card, recorded: w.recorded + 1 })
-pure def canTopUp(w: Wallet, amount: int, by: Role): bool =
-  movesMoney(by) and not(w.dormantClosed) and amount >= minimumTopUp and w.card > 0
-pure def topUp(w: Wallet, amount: int, by: Role): Wallet = paidIn(amount, w)
-```
-
-### Automatic top-up adds $25 when the wallet holds under $5, and only if it is turned on
-
-Trial credit and included usage count as held, so turning it on during the
-trial charges nothing until the credit runs down. It is charged to the card
-on file, so it is turned on only while there is one.
-
-```quint
-pure val autoTopUpAmount = 2500
-pure val autoTopUpBelow = 500
-pure def canChooseAutoTopUp(w: Wallet, wanted: bool, by: Role): bool =
-  movesMoney(by) and not(w.dormantClosed) and w.autoTopUp != wanted and (wanted implies w.card > 0)
-pure def chooseAutoTopUp(w: Wallet, wanted: bool, by: Role): Wallet = { ...w, autoTopUp: wanted }
-pure def canTopUpAutomatically(w: Wallet): bool = w.autoTopUp and not(w.dormantClosed) and funds(w) < autoTopUpBelow
-pure def topUpAutomatically(w: Wallet): Wallet = paidIn(autoTopUpAmount, w)
-pure def leadsToRefilled(w: Wallet, later: Wallet): bool =
-  (w.autoTopUp and funds(w) < autoTopUpBelow) implies (funds(later) >= autoTopUpBelow or not(later.autoTopUp))
-pure val fair_topUpAutomatically = "weak"
-```
-
-### Only a member who may manage cards adds or replaces the card, and the next charge uses it
-
-That is an Owner or a Billing member, as
-[identity](../identity/index.md#each-role-may-do-what-its-row-of-the-permission-table-says-and-nothing-else)
-says. A card on file is only ever replaced, never removed. The plan, a
-top-up and an automatic top-up are each charged to the card on file when
-they are made; what was charged before stays on the card it was charged to.
-Adding the first card, or replacing one after a declined plan charge, makes
-the plan due, as the plan's rule above says.
-
-```quint
-pure val cardValues = Set(4242, 1881)
-pure def canReplaceCard(w: Wallet, card: int, by: Role): bool =
-  w.made and movesMoney(by) and card > 0 and card != w.card
-pure def replaceCard(w: Wallet, card: int, by: Role): Wallet =
-  { ...w, card: card, recorded: w.recorded + 1, planDue: w.planDue or w.card == 0 or w.planDeclined }
-pure def chargesTheCard(via: str): bool = via == "payPlan" or via == "topUp" or via == "topUpAutomatically"
-
-pure def lawOnlyOwnersAndBillingMembersReplaceTheCard(w: Wallet, card: int, by: Role): bool =
-  canReplaceCard(w, card, by) implies (by == Owner or by == Billing)
-pure def alwaysACardIsOnFileForWhatUsesIt(w: Wallet): bool =
-  w.card >= 0 and w.chargedCard >= 0 and ((w.autoTopUp or w.chargedCard > 0) implies w.card > 0)
-pure def stepTheNextChargeUsesTheCardOnFile(before: Wallet, via: str, after: Wallet): bool =
-  (after.card != before.card implies (via == "replaceCard" and after.card > 0)) and
-  (chargesTheCard(via) implies (before.card > 0 and after.chargedCard == before.card)) and
-  (after.chargedCard != before.chargedCard implies chargesTheCard(via))
-
-pure def sometimesCardReplacedBeforeTheNextCharge(w: Wallet): bool =
-  w.chargedCard > 0 and w.card != w.chargedCard
-```
-
-### A declined card adds nothing to the wallet, and a declined automatic top-up also turns automatic top-up off and alerts the Owners and Billing members
-
-Nothing is charged and the wallet stays as it was: its balance, credit,
-spend, pauses, production and the card last charged. A declined top-up keeps
-its dialog open with the reason and offers Use another card, to try again
-with another. A declined automatic top-up turns automatic top-up off, so it is not
-tried again on every charge, and alerts the Owners and Billing members, who
-may replace the card, on their channels; turning it back on is a person's
-choice.
-
-```quint
-pure def canDeclineTopUp(w: Wallet, amount: int, by: Role): bool = canTopUp(w, amount, by)
-pure def declineTopUp(w: Wallet, amount: int, by: Role): Wallet = w
-pure def canDeclineAutomaticTopUp(w: Wallet): bool = canTopUpAutomatically(w)
-pure def declineAutomaticTopUp(w: Wallet): Wallet =
-  { ...w, autoTopUp: false, declinedTopUps: w.declinedTopUps + 1 }
-
-pure def stepADeclinedCardAddsNothing(before: Wallet, via: str, after: Wallet): bool =
-  (via == "declineTopUp" implies after == before) and
-  (via == "declineAutomaticTopUp" implies
-    after == { ...before, autoTopUp: false, declinedTopUps: before.declinedTopUps + 1 }) and
-  (after.declinedTopUps != before.declinedTopUps implies via == "declineAutomaticTopUp")
-
-pure def alwaysDeclinesAreCounted(w: Wallet): bool = w.declinedTopUps >= 0
-
-pure def sometimesAutomaticTopUpOffAfterADecline(w: Wallet): bool = w.declinedTopUps >= 1 and not(w.autoTopUp)
-```
-
-### A declined plan charge pauses builds and previews until the plan is paid, and alerts the Owners and Billing members
-
-Nothing is charged: the plan stays unpaid, with no included usage, and the
-balance, credit, spend, production and the card last charged stay as they
-were; production follows the wallet as always. Builds and previews pause as
-at the cap, for everyone and every project. Billing shows "The <month> plan
-charge was declined" with Use another card, and the alert goes to the Owners
-and Billing members on their channels. Paying the plan, on the first of the
-month or on a card that replaced the declined one, ends the pause, unless the cap or an empty wallet
-holds it; a new month does not, since the plan is still unpaid. Like a
-declined top-up, it adds no entry to Team › Activity.
-
-```quint
-pure def canDeclinePlan(w: Wallet): bool = canPayPlan(w)
-pure def declinePlan(w: Wallet): Wallet = reckoned(w.emptyHours, { ...w, planDue: false, planDeclined: true })
-
-pure def alwaysADeclinedPlanIsUnpaid(w: Wallet): bool = w.planDeclined implies w.paidFor == 0
-pure def stepADeclinedPlanPausesUntilPaid(before: Wallet, via: str, after: Wallet): bool =
-  (via == "declinePlan" implies
-    (after.planDeclined and after.buildsPaused and after.projectPaused and after.paidFor == 0 and
-     after.included == before.included and after.planCharged == before.planCharged and
-     after.balance == before.balance and after.trialCredit == before.trialCredit and
-     after.spent == before.spent and after.productionUp == before.productionUp and
-     after.chargedCard == before.chargedCard)) and
-  ((after.planDeclined and not(before.planDeclined)) implies via == "declinePlan") and
-  ((before.planDeclined and not(after.planDeclined)) implies via == "payPlan")
-
-pure def sometimesPausedByADeclinedPlan(w: Wallet): bool =
-  w.planDeclined and w.buildsPaused and funds(w) > 0 and w.spent < w.cap
-```
-
-### A refund pays back only the paid balance, never trial credit or included usage
-
-An Owner or a Billing member may have the paid balance refunded at any time
-it holds anything, and all of it is refunded at once. Purging an organization refunds
-its paid balance to the card with the final invoice
-([Identity](../identity/index.md#a-closed-organization-is-purged-after-30-days-with-a-final-invoice-and-its-paid-balance-refunded)),
-without anyone asking. The final invoice charges no new plan month: it lists
-the month to date, already paid, and shows the paid balance refunded to the
-card. Trial credit and the plan's included usage have no
-cash value and stay as they were. A refund turns automatic top-up off, so the
-wallet does not refill straight away.
-
-```quint
-pure def canRefund(w: Wallet, by: Role): bool = movesMoney(by) and w.balance > 0
-pure def refund(w: Wallet, by: Role): Wallet =
-  reckoned(w.emptyHours, { ...w, balance: 0, autoTopUp: false, recorded: w.recorded + 1 })
-pure def canRefundAtPurge(w: Wallet): bool = w.balance > 0
-pure def refundAtPurge(w: Wallet): Wallet = reckoned(w.emptyHours, { ...w, balance: 0, autoTopUp: false })
-pure def refunds(via: str): bool = via == "refund" or via == "refundAtPurge" or via == "closeDormantAndRefund"
-pure def stepRefundKeepsCredit(before: Wallet, via: str, after: Wallet): bool =
-  refunds(via) implies
-    (after.balance == 0 and not(after.autoTopUp) and after.trialCredit == before.trialCredit and
-     after.included == before.included and after.spent == before.spent)
-```
-
-### The balance goes down only by a charge or a refund, and up only by a top-up
-
-```quint
-pure def refills(via: str): bool = via == "topUp" or via == "topUpAutomatically"
-pure def stepBalanceMovesOnlyByChargeOrTopUp(before: Wallet, via: str, after: Wallet): bool =
-  (after.balance < before.balance implies
-    (via == "charge" or via == "chargeFee" or refunds(via))) and
-  (after.balance > before.balance implies refills(via))
-```
-
-### Every top-up, automatic top-up, card replaced, refund, cap change and trial started is recorded once
-
-Each adds one entry to Team › Activity, under Money
-([Identity](../identity/index.md#every-membership-change-rename-and-staff-action-is-recorded-once-and-only-an-owner-or-an-admin-reads-the-record)):
-a top-up, an automatic top-up, a card replaced, a refund someone asked for,
-a change to the organization's cap or to a project's, and the trial started
-when the organization is made. A declined top-up, automatic top-up or plan
-charge adds no entry, nor does making an organization for a person who already had a trial, and nothing else done with the wallet adds one or takes one away: the
-refund at a purge is on the final invoice, since the record is purged with
-the organization.
-
-```quint
-pure def recordedMoney(via: str): bool =
-  refills(via) or via == "replaceCard" or via == "refund" or via == "changeCap" or
-  via == "changeProjectCap"
-pure def startsTheTrial(before: Wallet, via: str, after: Wallet): bool =
-  via == "makeOrganization" and after.trialGranted and not(before.trialGranted)
-pure def stepMoneyChangesAreRecorded(before: Wallet, via: str, after: Wallet): bool =
-  after.recorded == before.recorded + (if (recordedMoney(via) or startsTheTrial(before, via, after)) 1 else 0)
-```
-
-### Builds and previews are paused exactly when the month's spend has reached the cap, the wallet is empty or the plan charge was declined
-
-The cap starts at $50. Raising it above the month's spend resumes builds, if
-the wallet holds anything and no plan charge is declined. Reaching it leaves
-production up.
-
-```quint
-pure val startingCap = 5000
-pure def canChangeCap(w: Wallet, cap: int, by: Role): bool = w.made and setsCaps(by) and cap > 0 and cap != w.cap
-pure def changeCap(w: Wallet, cap: int, by: Role): Wallet =
-  reckoned(w.emptyHours, { ...w, cap: cap, recorded: w.recorded + 1 })
-pure def alwaysPausedAtTheCap(w: Wallet): bool =
-  w.buildsPaused iff (w.spent >= w.cap or funds(w) == 0 or w.planDeclined)
-pure def sometimesPausedAtCapWithProductionUp(w: Wallet): bool =
-  w.buildsPaused and w.productionUp and w.spent >= w.cap and funds(w) > 0
-```
-
-### A project's builds and previews are paused exactly when its own spend has reached its own cap, or everyone's are
-
-A project's cap is monthly too and starts at $50. Its spend is part of the
-organization's. Its production stays up as the organization's does.
-
-```quint
-pure def canChangeProjectCap(w: Wallet, cap: int, by: Role): bool = w.made and setsCaps(by) and cap > 0 and cap != w.projectCap
-pure def changeProjectCap(w: Wallet, cap: int, by: Role): Wallet =
-  reckoned(w.emptyHours, { ...w, projectCap: cap, recorded: w.recorded + 1 })
-pure def alwaysProjectPausedAtItsCap(w: Wallet): bool =
-  0 <= w.projectSpent and w.projectSpent <= w.spent and
-  (w.projectPaused iff (w.buildsPaused or w.projectSpent >= w.projectCap))
-pure def sometimesProjectPausedWhileOthersBuild(w: Wallet): bool = w.projectPaused and not(w.buildsPaused)
-```
-
-### Production stays up until the wallet is empty and for 72 hours after, then stops
-
-Every change to the money sets the pauses, production and the hours empty
-again from what the wallet then holds. Until production is deleted, it is up
-exactly while the wallet holds something or has been empty under 72 hours.
-
-```quint
-pure val graceHours = 72
-pure val hoursValues = Set(0, 1, 24, 72, 720)
-pure def reckoned(hours: int, w: Wallet): Wallet =
-  val waited = if (funds(w) > 0) 0 else atMost(hours, graceHours + keptHours)
-  val deleted = w.productionDeleted or waited >= graceHours + keptHours
-  val everyone = w.spent >= w.cap or funds(w) == 0 or w.planDeclined
-  { ...w, emptyHours: waited, productionDeleted: deleted,
-    productionUp: not(deleted) and (funds(w) > 0 or waited < graceHours),
-    buildsPaused: everyone, projectPaused: everyone or w.projectSpent >= w.projectCap }
-pure def canPassHours(w: Wallet, hours: int): bool = w.made and hours > 0 and funds(w) == 0
-pure def passHours(w: Wallet, hours: int): Wallet = reckoned(w.emptyHours + hours, w)
-pure def alwaysProductionUpThroughGrace(w: Wallet): bool =
-  0 <= w.emptyHours and w.emptyHours <= graceHours + keptHours and
-  (funds(w) > 0 implies w.emptyHours == 0) and
-  (not(w.productionDeleted) implies (w.productionUp iff (funds(w) > 0 or w.emptyHours < graceHours)))
-pure def sometimesProductionStopped(w: Wallet): bool = not(w.productionUp) and not(w.productionDeleted)
-```
-
-### Stopped production is kept for 30 days, a top-up in that time brings it back, and after that the project is deleted
-
-Its data, domains and secrets are kept, and it is charged no fixed fee.
-Thirty days after it stopped, VibeCloud deletes the project, and
-[Projects](../projects/) keeps it 30 more days before the purge, as it keeps
-any deleted project ([PRD, Cleanup](../product/prd.md#cleanup)). After that
-a top-up alone does not bring production back; an Owner or Admin restores
-the project within its 30 days, and production returns once the wallet holds
-money: at once if it already does, else with the next top-up, while the
-stopped project is kept 30 days again. Restoring it is no money change.
-
-```quint
-pure val keptHours = 720
-pure def canRestoreProject(w: Wallet, by: Role): bool = w.productionDeleted and restoresProject(by)
-pure def restoreProject(w: Wallet, by: Role): Wallet =
-  reckoned(graceHours, { ...w, productionDeleted: false })
-
-pure def alwaysDeletedProductionStaysDown(w: Wallet): bool =
-  (w.emptyHours == graceHours + keptHours implies w.productionDeleted) and
-  (w.productionDeleted implies not(w.productionUp))
-pure def lawOnlyOwnersAndAdminsRestoreAProject(w: Wallet, by: Role): bool =
-  canRestoreProject(w, by) implies (by == Owner or by == Admin)
-pure def stepDeletedStaysDeletedUntilRestored(before: Wallet, via: str, after: Wallet): bool =
-  (before.productionDeleted and not(after.productionDeleted)) implies
-    (via == "restoreProject" and after.productionUp == (funds(after) > 0))
-pure def sometimesProductionDeleted(w: Wallet): bool = w.productionDeleted
-```
-
-### A warning is due when the wallet empties and each day after: three before production stops
-
-While the wallet stays empty the warnings due only add up. Each goes to the
-Owners and Billing members on their channels. While the wallet is empty the
-warning also stands in Waiting on you for the Owners and Billing members,
-with Top up, until the wallet holds money again. In quiet hours they are one
-kind, Wallet warnings, which a person may mark urgent.
-
-```quint
-pure def warningsDue(w: Wallet): int = if (funds(w) > 0) 0 else atMost(w.emptyHours / 24 + 1, 3)
-pure def alwaysWarnedEachDayOfGrace(w: Wallet): bool =
-  (funds(w) == 0 implies warningsDue(w) >= 1) and
-  ((not(w.productionUp) and not(w.productionDeleted)) implies warningsDue(w) == 3)
-pure def stepWarningsAddUpWhileEmpty(before: Wallet, after: Wallet): bool =
-  (funds(before) == 0 and funds(after) == 0) implies warningsDue(after) >= warningsDue(before)
-pure def sometimesLastWarning(w: Wallet): bool = w.productionUp and warningsDue(w) == 3
-```
-
-### A new month clears the spend of the organization and the project, ends the month's plan and its included usage, and makes a paid fee due again
-
-It resumes builds paused at a cap, if the wallet still holds something and
-no plan charge is declined.
-
-```quint
-pure def canNewMonth(w: Wallet): bool = w.made
-pure def newMonth(w: Wallet): Wallet =
-  reckoned(w.emptyHours, { ...w, spent: 0, cashSpent: 0, markupSpent: 0, projectSpent: 0, included: 0, paidFor: 0, planCharged: 0,
-    planDue: true, fee: if (w.fee == Paid) Accepted else w.fee })
-pure def lawANewMonthResumesBuildsPausedAtACap(w: Wallet): bool =
-  val fresh = newMonth(w)
-  (w.cap > 0 and w.projectCap > 0 and w.balance + w.trialCredit > 0 and not(w.planDeclined)) implies
-    (fresh.spent == 0 and fresh.projectSpent == 0 and not(fresh.buildsPaused) and not(fresh.projectPaused))
-```
-
-### Only raising a cap, topping up, paying the plan, making the organization or a new month resumes builds
-
-Paying the plan adds its included usage to what the wallet holds.
-
-```quint
-pure def resumesBuilds(via: str): bool =
-  via == "changeCap" or refills(via) or via == "payPlan" or via == "makeOrganization" or via == "newMonth"
-pure def stepOnlyThesePaymentsAndANewMonthResumeBuilds(before: Wallet, via: str, after: Wallet): bool =
-  (before.buildsPaused and not(after.buildsPaused)) implies resumesBuilds(via)
-```
-
-### A project's builds resume only as everyone's do, or when its own cap changes
-
-```quint
-pure def stepAProjectResumesAsEveryoneDoesOrByItsOwnCap(before: Wallet, via: str, after: Wallet): bool =
-  (before.projectPaused and not(after.projectPaused)) implies (resumesBuilds(via) or via == "changeProjectCap")
-```
-
-### Only topping up, paying the plan or restoring a deleted project restarts production
-
-A restored project's production restarts only if the wallet already holds
-money.
-
-```quint
-pure def stepOnlyPayingRestartsProduction(before: Wallet, via: str, after: Wallet): bool =
-  (not(before.productionUp) and after.productionUp) implies
-    (refills(via) or via == "payPlan" or (via == "restoreProject" and funds(after) > 0))
-```
-
-### Alerts go out at 50%, 80% and 100% of the cap, and never go quiet as spend grows
-
-For the organization's cap and for the project's. Only a new month or a
-changed cap sets a level back. Each alert reads "<project or organization>
-has used 80% of its $50 cap", with its own level and cap, and is sent to the
-Owners and Billing members on their channels; it is not in Waiting on you,
-since nothing waits for an answer. In a person's quiet hours the three are
-one kind, Spending alerts, which they may mark urgent.
-
-```quint
-pure def stepAlertsNeverGoQuietWithinAMonth(before: Wallet, via: str, after: Wallet): bool =
-  via == "newMonth" or via == "changeCap" or via == "changeProjectCap" or
-  (alertLevel(after.spent, after.cap) >= alertLevel(before.spent, before.cap) and
-   alertLevel(after.projectSpent, after.projectCap) >= alertLevel(before.projectSpent, before.projectCap))
-```
-
-## Story: Try before paying
-
-> As a new builder, I want $5 of usage for 30 days without giving a card, so
-> that I can see the product work before I pay for it.
-
-### A new organization has nothing paid in, and gets $5 of trial credit for 30 days when it is made
-
-No card is asked for: none is on file, the balance is zero and automatic
-top-up is off. It has one builder, the person who made it, and no plan paid
-yet. Its maker always has a verified email, from the door that made their
-account ([Identity](../identity/index.md#the-first-sign-in-by-github-google-apple-or-an-emailed-link-makes-the-account-and-every-later-one-signs-in-to-it)),
-so there is no step to verify it: making the organization grants the trial,
-once, to a person who has had no trial before. Until it is made, its wallet
-stays exactly as it starts: nothing is charged, set or paid in.
-
-```quint
-pure val trialGrant = 500
-pure val trialLength = 30
-pure val initial: Wallet = {
-  balance: 0, made: false, trialGranted: false, trialCredit: 0, trialDays: 0, included: 0, builders: 1, billers: 0, paidFor: 0,
-  planCharged: 0, planDue: false, planDeclined: false, spent: 0, cashSpent: 0, markupSpent: 0, cap: startingCap, projectSpent: 0, projectCap: startingCap,
-  buildsPaused: true, projectPaused: true, productionUp: true, emptyHours: 0, productionDeleted: false,
-  autoTopUp: false, declinedTopUps: 0, fee: Unquoted, feeCost: 0, card: 0, chargedCard: 0, recorded: 0,
-  dormantNoticeSent: false, dormantClosed: false
+pure val noHold: Hold = { id: "", quarters: 0, period: -1, by: Platform }
+pure val initial: Account = {
+  plan: Free, next: Free, subscription: "", customer: "", ending: false, pastDue: false,
+  period: 0, periodEnds: 0, used: 0, held: 0, holds: List(),
+  asked: Free, checkout: "", portal: "",
+  lapsedAt: -1, reminded: 0, appsPaused: false, paused: List(),
+  taken: Set()
 }
-pure val hadTrialValues = Set(false, true)
-pure def canMakeOrganization(w: Wallet, hadTrial: bool): bool = not(w.made)
-pure def makeOrganization(w: Wallet, hadTrial: bool): Wallet =
-  if (hadTrial) reckoned(w.emptyHours, { ...w, made: true })
-  else reckoned(w.emptyHours, { ...w, made: true, trialGranted: true, trialCredit: trialGrant,
-    trialDays: trialLength, recorded: w.recorded + 1 })
-pure def alwaysUnmadeWalletIsAsItStarts(w: Wallet): bool = not(w.made) implies w == initial
+
+pure val day = 86400000
+pure val eventIdValues = Set("evt_1", "evt_2", "evt_3")
+pure val subValues = Set("sub_1", "sub_2")
+pure val customerValues = Set("cus_1")
+pure val endsValues = Set(2592000000, 5184000000, 7776000000)
+pure val nowValues = Set(0, 2592000000, 5184000000, 7776000000, 10368000000)
+pure val atValues = Set(2592000000, 5184000000)
+pure val urlValues = Set("https://checkout.stripe.com/c/pay/cs_1")
+pure val appValues = Set("org_1/prj_1", "org_1/prj_2")
+pure val holdValues = Set("call_1", "call_2", "build_1")
+
+pure def left(a: Account): int = allowanceOf(a.plan) - a.used - a.held
+pure def holding(a: Account, hold: str): bool = a.holds.some(h => h.id == hold)
+pure def holdAt(a: Account, hold: str): Hold = a.holds.select(h => h.id == hold).nthOr(0, noHold)
 ```
 
-### The trial stops when its credit reaches zero or on day 30, whichever comes first
+### A person starts their first paid plan on Stripe's Checkout
 
-With nothing paid in, builds pause then and production gets its 72 hours.
+Only a person without a subscription starts one, and only for a paid plan.
+The platform then opens a Checkout for that plan and keeps its address for
+the person's browser.
 
 ```quint
-pure val daysValues = Set(0, 1, 7, 30)
-pure def canPassDays(w: Wallet, days: int): bool = days > 0 and w.trialDays > 0
-pure def passDays(w: Wallet, days: int): Wallet =
-  val daysLeft = w.trialDays - atMost(days, w.trialDays)
-  reckoned(w.emptyHours, { ...w, trialDays: daysLeft, trialCredit: if (daysLeft == 0) 0 else w.trialCredit })
-pure def alwaysTrialRunsWhileCreditAndDaysLast(w: Wallet): bool = (w.trialCredit > 0) iff (w.trialDays > 0)
-pure def sometimesTrialEndedUnpaid(w: Wallet): bool =
-  w.trialGranted and w.trialDays == 0 and w.balance == 0 and w.buildsPaused and w.productionUp
+pure def canStartCheckout(a: Account, plan: Plan, by: Party): bool =
+  by == Person and isPaid(plan) and a.subscription == ""
+pure def startCheckout(a: Account, plan: Plan, by: Party): Account = { ...a, asked: plan, checkout: "" }
+
+pure def canOpened(a: Account, url: str, by: Party): bool = by == Platform and isPaid(a.asked) and url != ""
+pure def opened(a: Account, url: str, by: Party): Account = { ...a, checkout: url }
 ```
 
-### The trial is granted once, never holds more than $5 or lasts more than 30 days, and otherwise only runs down
+### Changing the plan or the card, cancelling and reading receipts happen in Stripe's portal
 
-It is granted only as the organization is made, and only once for it.
+Only a person who has been a Stripe customer opens it; the platform then
+opens a portal session and keeps its address for the person's browser.
 
 ```quint
-pure def alwaysTrialWithinItsGrant(w: Wallet): bool =
-  w.trialCredit <= trialGrant and 0 <= w.trialDays and w.trialDays <= trialLength and
-  (not(w.trialGranted) implies w.trialDays == 0) and (w.trialGranted implies w.made)
-pure def stepTrialOnlyRunsDown(before: Wallet, via: str, after: Wallet): bool =
-  if (via == "makeOrganization") not(before.made) and after.made and not(before.trialGranted)
-  else after.made == before.made and after.trialGranted == before.trialGranted and
-    after.trialCredit <= before.trialCredit and after.trialDays <= before.trialDays
+pure def canOpenPortal(a: Account, by: Party): bool = by == Person and a.customer != ""
+pure def openPortal(a: Account, by: Party): Account = { ...a, portal: "" }
+
+pure def canPortalOpened(a: Account, url: str, by: Party): bool = by == Platform and a.customer != "" and url != ""
+pure def portalOpened(a: Account, url: str, by: Party): Account = { ...a, portal: url }
 ```
 
-### A person gets one trial: an organization made by someone who already had one gets no trial credit, and needs a card before anything runs
+### A person's plan is whatever their Stripe subscription says, and an event that matches no subscription changes nothing
 
-The trial belongs to the person, by the verified email their account was
-made with, not to each organization they make. A later organization they
-make grants no second trial and adds no Trial started entry to Team ›
-Activity. It starts with no trial credit and nothing paid in, so its builds
-stay paused until an Owner or a Billing member adds a card and pays the plan
-or tops up.
+A new subscription is taken only while the account has none, and starts a
+paid month with all its calls. Every later event must name the account's
+subscription. The plan is read from the subscription Stripe sent, never
+from what the person asked for, and a person has a paid plan exactly while
+they have a subscription.
 
 ```quint
-pure def lawAPersonGetsOneTrial(w: Wallet, hadTrial: bool): bool =
-  val after = makeOrganization(w, hadTrial)
-  hadTrial implies
-    (funds(after) == funds(w) and after.trialGranted == w.trialGranted and after.trialCredit == w.trialCredit and
-     after.recorded == w.recorded)
-pure def sometimesLaterOrganizationWaitsForACard(w: Wallet): bool =
-  w.made and not(w.trialGranted) and w.card == 0 and w.buildsPaused
-pure def sometimesLaterOrganizationBuildsOnPaidMoney(w: Wallet): bool =
-  w.made and not(w.trialGranted) and w.spent > 0
+pure def fresh(a: Account, eventId: str): bool = eventId != "" and not(a.taken.contains(eventId))
+pure def matches(a: Account, sub: str): bool = sub != "" and sub == a.subscription
+
+pure def newMonth(plan: Plan, ends: int, a: Account): Account =
+  { ...a, plan: plan, next: plan, period: a.period + 1, periodEnds: ends, used: 0, held: 0 }
+
+pure def canSubscribed(a: Account, eventId: str, sub: str, customer: str, plan: Plan, ends: int, by: Party): bool =
+  by == Stripe and fresh(a, eventId) and sub != "" and a.subscription == "" and customer != "" and isPaid(plan)
+pure def subscribed(a: Account, eventId: str, sub: str, customer: str, plan: Plan, ends: int, by: Party): Account =
+  { ...newMonth(plan, ends, a), subscription: sub, customer: customer, ending: false, pastDue: false,
+    asked: Free, checkout: "", lapsedAt: -1, reminded: 0, appsPaused: false, taken: a.taken.union(Set(eventId)) }
+
+pure def alwaysPaidExactlyWhileSubscribed(a: Account): bool = (a.subscription != "") iff isPaid(a.plan)
+
+pure def lawAnUnmatchedEventChangesNothing(a: Account, eventId: str, sub: str, plan: Plan, ends: int, at: int): bool =
+  not(matches(a, sub)) implies
+    not(canChanged(a, eventId, sub, plan, false, Stripe) or canRenewed(a, eventId, sub, plan, ends, Stripe) or
+        canPastDue(a, eventId, sub, Stripe) or canLapsed(a, eventId, sub, at, ends, Stripe))
 ```
 
-### A builder can use the product on trial credit alone
+### A larger plan takes effect at once, and a smaller one at the end of the paid month
+
+Moving up gives the larger number of calls at once; moving down, or back to
+the same plan, sets what the next month will be. Stripe also says whether
+the subscription ends at the end of the paid month.
 
 ```quint
-pure def sometimesBuiltOnTrialAlone(w: Wallet): bool =
-  w.spent > 0 and w.trialCredit > 0 and w.balance == 0 and not(w.autoTopUp)
+pure def canChanged(a: Account, eventId: str, sub: str, plan: Plan, ending: bool, by: Party): bool =
+  by == Stripe and fresh(a, eventId) and matches(a, sub) and isPaid(plan)
+pure def changed(a: Account, eventId: str, sub: str, plan: Plan, ending: bool, by: Party): Account =
+  val planned = if (allowanceOf(plan) > allowanceOf(a.plan)) { ...a, plan: plan, next: plan } else { ...a, next: plan }
+  { ...planned, ending: ending, taken: a.taken.union(Set(eventId)) }
 ```
 
-## Story: Watch each organization's margin
+### Calls return to the plan's full number each month, and unused calls do not carry over
 
-> As staff, I want to see each organization's revenue for the month against its
-> provider cost, lowest margin first, so that I catch an organization whose cost
-> outruns its revenue before it grows.
-
-### Staff compare each organization's cash revenue against its provider cost, sorted lowest margin first
-
-Cash revenue for the month is the plan fee charged plus usage paid out of the
-prepaid balance (`cashSpent`), excluding free trial credit and included usage.
-Provider cost is the month's usage spend minus the markup column. Staff console
-lists organizations in non-decreasing order of `revenue - providerCost`, so an
-organization spending trial credit with no cash paid appears first with a
-negative margin. Only staff read the margin table.
+A paid month begins when Stripe is paid for it, with the plan Stripe
+charged for. Free's month begins again on its own once the last one ended.
+What a month began holding is left behind with it: work that held calls in
+an earlier month settles without counting in this one.
 
 ```quint
-pure def cashRevenueOf(w: Wallet): int = w.planCharged + w.cashSpent
-pure def providerCostOf(w: Wallet): int = w.spent - w.markupSpent
-pure def marginOf(w: Wallet): int = cashRevenueOf(w) - providerCostOf(w)
-pure def orgMargin(w: Wallet): OrgMargin = { revenue: cashRevenueOf(w), providerCost: providerCostOf(w) }
-pure def lowestMarginFirst(a: OrgMargin, b: OrgMargin): bool =
-  (a.revenue - a.providerCost) <= (b.revenue - b.providerCost)
+pure def canRenewed(a: Account, eventId: str, sub: str, plan: Plan, ends: int, by: Party): bool =
+  by == Stripe and fresh(a, eventId) and matches(a, sub) and isPaid(plan) and ends > a.periodEnds
+pure def renewed(a: Account, eventId: str, sub: str, plan: Plan, ends: int, by: Party): Account =
+  { ...newMonth(plan, ends, a), pastDue: false, taken: a.taken.union(Set(eventId)) }
 
-pure def canReadStaffMargin(w: Wallet, by: Role): bool = by == Staff and w.made
-pure def readStaffMargin(w: Wallet, by: Role): Wallet = w
+pure def canNewPeriod(a: Account, now: int, ends: int, by: Party): bool =
+  by == Platform and a.subscription == "" and now >= a.periodEnds and ends > now
+pure def newPeriod(a: Account, now: int, ends: int, by: Party): Account = newMonth(Free, ends, a)
+```
 
-pure def alwaysCashSpentWithinSpent(w: Wallet): bool =
-  0 <= w.cashSpent and w.cashSpent <= w.spent and w.planCharged >= 0
+### A failed monthly payment keeps the plan while Stripe retries
 
-pure val aValues = Set({ revenue: 0, providerCost: 100 }, { revenue: 1500, providerCost: 400 }, { revenue: 2000, providerCost: 2000 })
-pure val bValues = aValues
-pure val cValues = aValues
+The person is told by email and in Plan and billing. When Stripe gives up,
+the subscription ends and the plan lapses as a cancelled one does.
 
-pure def lawLowestMarginFirstOrdersByMargin(a: OrgMargin, b: OrgMargin, c: OrgMargin): bool =
-  lowestMarginFirst(a, a) and
-  (lowestMarginFirst(a, b) or lowestMarginFirst(b, a)) and
-  ((lowestMarginFirst(a, b) and lowestMarginFirst(b, c)) implies lowestMarginFirst(a, c))
+```quint
+pure def canPastDue(a: Account, eventId: str, sub: str, by: Party): bool =
+  by == Stripe and fresh(a, eventId) and matches(a, sub)
+pure def pastDue(a: Account, eventId: str, sub: str, by: Party): Account =
+  { ...a, pastDue: true, taken: a.taken.union(Set(eventId)) }
+```
 
-pure def sometimesNegativeMarginOnTrial(w: Wallet): bool = w.made and marginOf(w) < 0
-pure def sometimesPositiveMarginOnPaidPlan(w: Wallet): bool = w.made and marginOf(w) > 0
+### When a subscription ends, the plan lapses to Free with Free's month
 
-pure val eval_witness_sometimesNegativeMarginOnTrial = (
-  ("makeOrganization", false, Owner), ("charge", 100, Building, true, Owner)
+A cancelled plan lasts to the end of the paid month, when Stripe ends it.
+
+```quint
+pure def canLapsed(a: Account, eventId: str, sub: str, at: int, ends: int, by: Party): bool =
+  by == Stripe and fresh(a, eventId) and matches(a, sub) and at >= 0 and ends > at
+pure def lapsed(a: Account, eventId: str, sub: str, at: int, ends: int, by: Party): Account =
+  { ...newMonth(Free, ends, a), subscription: "", ending: false, pastDue: false,
+    lapsedAt: at, reminded: 0, taken: a.taken.union(Set(eventId)) }
+```
+
+### A Stripe event is taken once
+
+Stripe delivers an event again until it is answered, and the same event
+taken again changes nothing.
+
+```quint
+pure def isStripes(via: str): bool =
+  via == "subscribed" or via == "changed" or via == "renewed" or via == "pastDue" or via == "lapsed"
+
+pure def lawATakenEventChangesNothing(a: Account, eventId: str, sub: str, customer: str, plan: Plan, ends: int, at: int): bool =
+  a.taken.contains(eventId) implies
+    not(canSubscribed(a, eventId, sub, customer, plan, ends, Stripe) or canChanged(a, eventId, sub, plan, false, Stripe) or
+        canRenewed(a, eventId, sub, plan, ends, Stripe) or canPastDue(a, eventId, sub, Stripe) or
+        canLapsed(a, eventId, sub, at, ends, Stripe))
+
+pure def stepEachStripeEventIsKept(before: Account, via: str, after: Account): bool =
+  before.taken.subseteq(after.taken) and (isStripes(via) or after.taken.subseteq(before.taken))
+```
+
+### Only Stripe's events change the plan, and only a new month starts the calls again
+
+```quint
+pure def stepOnlyStripeChangesThePlan(before: Account, via: str, after: Account): bool =
+  (after.plan != before.plan implies (isStripes(via) or via == "newPeriod")) and
+  (after.period != before.period implies
+    (via == "subscribed" or via == "renewed" or via == "lapsed" or via == "newPeriod"))
+
+pure def sometimesOnAPaidPlan(a: Account): bool = isPaid(a.plan) and a.subscription != "" and a.used > 0
+pure def sometimesMovedUp(a: Account): bool = a.plan == P200 and a.used > 0 and a.period == 1
+pure def sometimesADowngradeWaits(a: Account): bool = isPaid(a.next) and allowanceOf(a.next) < allowanceOf(a.plan)
+pure def sometimesPastDue(a: Account): bool = a.pastDue and isPaid(a.plan)
+
+pure val eval_witness_sometimesOnAPaidPlan = (
+  ("subscribed", "evt_1", "sub_1", "cus_1", P20, 2592000000, Stripe),
+  ("reserve", "call_1", Send, Large, Chat), ("commit", "call_1", Chat)
 )
-pure val eval_witness_sometimesPositiveMarginOnPaidPlan = (
-  ("makeOrganization", true, Owner), ("replaceCard", 4242, Owner), ("payPlan", Owner)
+pure val eval_witness_sometimesMovedUp = (
+  ("subscribed", "evt_1", "sub_1", "cus_1", P20, 2592000000, Stripe),
+  ("reserve", "call_1", Send, Medium, Chat), ("commit", "call_1", Chat),
+  ("changed", "evt_2", "sub_1", P200, false, Stripe)
+)
+pure val eval_witness_sometimesADowngradeWaits = (
+  ("subscribed", "evt_1", "sub_1", "cus_1", P100, 2592000000, Stripe),
+  ("changed", "evt_2", "sub_1", P20, false, Stripe)
 )
 ```
 
-### Closing a dormant account happens only after prior notice and refunds the full paid balance
+## Story: Use calls
 
-When [Identity](../identity/index.md) sends dormancy notice and later closes a
-dormant organization after the notice period, Billing refunds any remaining
-paid balance to the card on file and turns automatic top-up off, leaving trial
-credit and included usage untouched, never before notice was sent.
+> As a person, I want each send and each build to use a known number of my
+> calls, and nothing at all when it fails, so that I can predict what I
+> have left.
+
+### A send or a build holds its calls before it starts, only if the plan allows it and they are left
+
+The chat holds what a send uses at its size, and a build what Create app or
+Update app uses. A send at a size Free does not allow, a build on Free, or
+work that would use more than the month has left is refused and holds
+nothing; the one who asked is told either way.
 
 ```quint
-pure def canNoticeDormant(w: Wallet): bool = w.made and not(w.dormantNoticeSent) and not(w.dormantClosed)
-pure def noticeDormant(w: Wallet): Wallet = { ...w, dormantNoticeSent: true }
+pure def grants(a: Account, work: Work, modelSize: Size): bool = allowed(a.plan, work, modelSize) and costOf(work, modelSize) <= left(a)
 
-pure def canCloseDormantAndRefund(w: Wallet): bool = w.made and w.dormantNoticeSent and not(w.dormantClosed)
-pure def closeDormantAndRefund(w: Wallet): Wallet =
-  reckoned(w.emptyHours, { ...w, balance: 0, autoTopUp: false, dormantClosed: true })
+pure def canReserve(a: Account, hold: str, work: Work, modelSize: Size, by: Party): bool =
+  (by == Chat or by == Builds) and hold != "" and not(holding(a, hold))
+pure def reserve(a: Account, hold: str, work: Work, modelSize: Size, by: Party): Account =
+  if (grants(a, work, modelSize))
+    { ...a, held: a.held + costOf(work, modelSize),
+      holds: a.holds.append({ id: hold, quarters: costOf(work, modelSize), period: a.period, by: by }) }
+  else a
 
-pure def alwaysDormantCloseNeedsNotice(w: Wallet): bool =
-  w.dormantClosed implies (w.dormantNoticeSent and w.balance == 0 and not(w.autoTopUp))
+pure def lawFreeSendsAtMediumOnlyAndBuildsNothing(a: Account, work: Work, modelSize: Size): bool =
+  (a.plan == Free and (work != Send or modelSize != Medium)) implies not(grants(a, work, modelSize))
+```
 
-pure def stepDormantCloseRefundsOnlyAfterNotice(before: Wallet, via: str, after: Wallet): bool =
-  (via == "closeDormantAndRefund" implies (before.dormantNoticeSent and after.balance == 0 and not(after.autoTopUp))) and
-  (before.dormantClosed implies after.dormantClosed)
+### Calls held and used this month never come to more than the plan gives
 
-pure def sometimesDormantClosedAndRefunded(w: Wallet): bool = w.dormantClosed and w.balance == 0
+```quint
+pure def alwaysNeverPastThePlan(a: Account): bool =
+  a.held >= 0 and a.used >= 0 and a.used + a.held <= allowanceOf(a.plan)
+```
 
-pure val eval_witness_sometimesDormantClosedAndRefunded = (
-  ("makeOrganization", false, Owner), ("replaceCard", 4242, Owner), ("topUp", 1000, Owner),
-  ("noticeDormant", Owner), ("closeDormantAndRefund", Owner)
+### Finished work uses what it held, and failed or stopped work gives it back at no cost
+
+Only the party that holds calls settles them. What it held this month moves
+to what was used, or back to what is left; what it held in an earlier month
+is only let go.
+
+```quint
+pure def settling(a: Account, hold: str): int =
+  val h = holdAt(a, hold)
+  if (h.period != a.period or h.quarters <= 0) 0 else if (h.quarters < a.held) h.quarters else a.held
+pure def withoutHold(hold: str, a: Account): Account = { ...a, holds: a.holds.select(h => h.id != hold) }
+
+pure def canCommit(a: Account, hold: str, by: Party): bool =
+  (by == Chat or by == Builds) and holding(a, hold) and holdAt(a, hold).by == by
+pure def commit(a: Account, hold: str, by: Party): Account =
+  { ...withoutHold(hold, a), held: a.held - settling(a, hold), used: a.used + settling(a, hold) }
+
+pure def canRelease(a: Account, hold: str, by: Party): bool =
+  (by == Chat or by == Builds) and holding(a, hold) and holdAt(a, hold).by == by
+pure def release(a: Account, hold: str, by: Party): Account = { ...withoutHold(hold, a), held: a.held - settling(a, hold) }
+
+pure def stepAReleaseCostsNothing(before: Account, via: str, after: Account): bool =
+  via == "release" implies (after.used == before.used and after.held <= before.held)
+pure def stepOnlyFinishedWorkUsesCalls(before: Account, via: str, after: Account): bool =
+  after.used > before.used implies (via == "commit" and after.used + after.held == before.used + before.held)
+```
+
+### At zero calls sending stops, and nothing made is hidden
+
+Running out of calls changes nothing a person made, shared or published:
+only a lapsed plan's grace ending pauses published apps.
+
+```quint
+pure def lawNothingIsSentAtZero(a: Account, modelSize: Size): bool =
+  left(a) < weightOf(modelSize) implies not(grants(a, Send, modelSize))
+
+pure def stepOnlyALapsedGracePausesApps(before: Account, via: str, after: Account): bool =
+  (after.appsPaused and not(before.appsPaused)) implies via == "graceEnded"
+
+pure def sometimesOutOfCalls(a: Account): bool = a.plan == Free and left(a) == 0 and a.used == allowanceOf(Free)
+
+pure val eval_witness_sometimesOutOfCalls = (
+  ("reserve", "call_1", Send, Large, Chat),
+  ("reserve", "call_1", Send, Medium, Chat), ("commit", "call_1", Chat),
+  ("reserve", "call_1", Send, Medium, Chat), ("commit", "call_1", Chat),
+  ("reserve", "call_1", Send, Medium, Chat), ("commit", "call_1", Chat),
+  ("reserve", "call_1", Send, Medium, Chat), ("commit", "call_1", Chat),
+  ("reserve", "call_1", Send, Medium, Chat), ("commit", "call_1", Chat),
+  ("reserve", "call_1", Send, Medium, Chat), ("commit", "call_1", Chat),
+  ("reserve", "call_1", Send, Medium, Chat), ("commit", "call_1", Chat),
+  ("reserve", "call_1", Send, Medium, Chat), ("commit", "call_1", Chat),
+  ("reserve", "call_1", Send, Medium, Chat), ("commit", "call_1", Chat),
+  ("reserve", "call_1", Send, Medium, Chat), ("commit", "call_1", Chat)
 )
+```
+
+## Story: Keep published apps up after cancelling
+
+> As a person who stopped paying, I want my published apps to keep running
+> for a while, to be reminded before they pause, and to have them back when
+> I take a plan again, so that my users are not cut off by surprise.
+
+### After a paid plan lapses, a reminder goes by email at once, at 14 days left and at 3 days left
+
+```quint
+pure val grace = 30 * day
+pure def reminderDue(a: Account): int =
+  a.lapsedAt + (if (a.reminded == 0) 0 else if (a.reminded == 1) 16 * day else 27 * day)
+
+pure def canRemind(a: Account, now: int, by: Party): bool =
+  by == Platform and a.lapsedAt >= 0 and not(a.appsPaused) and a.reminded < 3 and now >= reminderDue(a)
+pure def remind(a: Account, now: int, by: Party): Account = { ...a, reminded: a.reminded + 1 }
+
+pure def alwaysAtMostThreeReminders(a: Account): bool = 0 <= a.reminded and a.reminded <= 3
+```
+
+### Published apps are paused 30 days after the paid month ends, after the three reminders, and never while a paid plan runs
+
+They are paused, not deleted.
+
+```quint
+pure def canGraceEnded(a: Account, now: int, by: Party): bool =
+  by == Platform and a.lapsedAt >= 0 and not(a.appsPaused) and a.reminded == 3 and
+  a.subscription == "" and now >= a.lapsedAt + grace
+pure def graceEnded(a: Account, now: int, by: Party): Account = { ...a, appsPaused: true }
+
+pure def alwaysPausedOnlyAfterALapse(a: Account): bool =
+  a.appsPaused implies (a.subscription == "" and not(isPaid(a.plan)) and a.lapsedAt >= 0 and a.reminded == 3)
+
+pure def sometimesAppsPaused(a: Account): bool = a.appsPaused and a.paused.length() > 0
+
+pure val eval_witness_sometimesAppsPaused = (
+  ("subscribed", "evt_1", "sub_1", "cus_1", P20, 2592000000, Stripe),
+  ("lapsed", "evt_2", "sub_1", 2592000000, 5184000000, Stripe),
+  ("remind", 2592000000, Platform), ("remind", 5184000000, Platform), ("remind", 5184000000, Platform),
+  ("graceEnded", 5184000000, Platform), ("pauseApp", "org_1/prj_1", Platform)
+)
+```
+
+### The apps paused are each of the person's own published apps, and a new plan resumes the same ones
+
+The platform pauses each app the person owns once the grace has ended,
+and remembers it; a new paid plan resumes each app it remembers, and no
+other.
+
+```quint
+pure def canPauseApp(a: Account, app: str, by: Party): bool =
+  by == Platform and a.appsPaused and app != "" and not(a.paused.includes(app))
+pure def pauseApp(a: Account, app: str, by: Party): Account = { ...a, paused: a.paused.append(app) }
+
+pure def canResumeApp(a: Account, app: str, by: Party): bool =
+  by == Platform and not(a.appsPaused) and a.paused.includes(app)
+pure def resumeApp(a: Account, app: str, by: Party): Account = { ...a, paused: a.paused.select(p => p != app) }
+
+pure def stepAppsArePausedOnlyAfterTheGrace(before: Account, via: str, after: Account): bool =
+  via == "pauseApp" implies before.appsPaused
+
+pure def sometimesResumedOnANewPlan(a: Account): bool =
+  isPaid(a.plan) and a.lapsedAt == -1 and a.period == 3 and a.paused.length() == 0
+
+pure val eval_witness_sometimesResumedOnANewPlan = (
+  ("subscribed", "evt_1", "sub_1", "cus_1", P20, 2592000000, Stripe),
+  ("lapsed", "evt_2", "sub_1", 2592000000, 5184000000, Stripe),
+  ("remind", 2592000000, Platform), ("remind", 5184000000, Platform), ("remind", 5184000000, Platform),
+  ("graceEnded", 5184000000, Platform), ("pauseApp", "org_1/prj_1", Platform),
+  ("subscribed", "evt_3", "sub_2", "cus_1", P20, 7776000000, Stripe), ("resumeApp", "org_1/prj_1", Platform)
+)
+```
+
+## Story: Watch each person's margin
+
+> As staff, I want each person's revenue for the month set against what
+> their recorded calls cost, lowest margin first, so that I see a plan that
+> loses money before it grows.
+
+### Staff see each person's plan revenue against their calls' cost, lowest margin first
+
+Revenue is the price of the plan the person paid for that month. Cost is
+every call recorded for the person that month, priced by
+[Plans](./prices.md#a-call-costs-its-input-output-and-cached-tokens-at-its-sizes-rate-in-millionths-of-a-cent).
+Only staff read the list.
+
+```quint
+type Margin = { revenue: int, cost: int }
+pure def marginOf(m: Margin): int = m.revenue - m.cost
+pure def lowestMarginFirst(a: Margin, b: Margin): bool = marginOf(a) <= marginOf(b)
+
+pure val mValues = Set({ revenue: 0, cost: 100 }, { revenue: 2000, cost: 400 }, { revenue: 2000, cost: 2000 })
+pure val m1Values = mValues
+pure val m2Values = mValues
+
+pure def lawLowestMarginFirstOrdersByMargin(m: Margin, m1: Margin, m2: Margin): bool =
+  lowestMarginFirst(m, m) and
+  (lowestMarginFirst(m, m1) or lowestMarginFirst(m1, m)) and
+  ((lowestMarginFirst(m, m1) and lowestMarginFirst(m1, m2)) implies lowestMarginFirst(m, m2))
 ```
 
 ## Story: Wire and tool bindings for billing
 
-> As the control plane, I want billing's cross-area wires and external tools
-> declared beside its wallet machine, so that usage charges, pause signals,
-> top-ups, caps and staff margins are checked against the spec.
+> As the control plane, I want billing's wires and tools declared beside
+> the account, so that pausing apps, opening Checkout and the portal, and
+> reading the account are checked against the spec.
 
-### Billing declares its cross-area wires and external tools
+### Billing declares its cross-area wires and tools
 
 ```quint
 import wire as W from "../kinds/wire"
 import tool as T from "../kinds/tool"
 
-pure val emitBillingStopContainers: W::Wire = {
-  name: "billingStopContainers", side: W::Emit, from: "billing",
-  after: Set("charge", "chargeFee", "declinePlan", "topUp", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
-  to: "containers", does: "setStopped", as: "Owner", onRefused: W::Drop, machine: reflected
+pure val emitBillingPauseHosting: W::Wire = {
+  name: "billingPauseHosting", side: W::Emit, from: "billing",
+  after: Set("pauseApp"), to: "hosting", does: "pausePublished", as: "Billing", onRefused: W::Drop, machine: reflected
 }
-pure val emitBillingTrialContainers: W::Wire = {
-  name: "billingTrialContainers", side: W::Emit, from: "billing",
-  after: Set("makeOrganization", "passDays", "charge", "topUp", "payPlan"),
-  to: "containers", does: "setTrial", as: "Owner", onRefused: W::Drop, machine: reflected
-}
-pure val emitBillingStopPool: W::Wire = {
-  name: "billingStopPool", side: W::Emit, from: "billing",
-  after: Set("charge", "chargeFee", "declinePlan", "topUp", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
-  to: "containers__pool", does: "setStopped", as: "", onRefused: W::Drop, machine: reflected
-}
-pure val emitBillingPauseChecks: W::Wire = {
-  name: "billingPauseChecks", side: W::Emit, from: "billing",
-  after: Set("charge", "chargeFee", "declinePlan", "passDays", "refund", "closeDormantAndRefund"),
-  to: "checks", does: "pauseRun", as: "", onRefused: W::Drop, machine: reflected
-}
-pure val emitBillingEmptyWalletProjects: W::Wire = {
-  name: "billingEmptyWalletProjects", side: W::Emit, from: "billing",
-  after: Set("charge", "chargeFee", "passDays", "refund", "closeDormantAndRefund"),
-  to: "projects", does: "emptyWallet", as: "Sweeper", onRefused: W::Drop, machine: reflected
-}
-pure val emitBillingFillWalletProjects: W::Wire = {
-  name: "billingFillWalletProjects", side: W::Emit, from: "billing",
-  after: Set("topUp", "topUpAutomatically", "payPlan", "makeOrganization"),
-  to: "projects", does: "fillWallet", as: "Sweeper", onRefused: W::Drop, machine: reflected
-}
-pure val emitBillingStopProdProjects: W::Wire = {
-  name: "billingStopProdProjects", side: W::Emit, from: "billing",
-  after: Set("passHours"), to: "projects",
-  does: "stopProduction", as: "Sweeper", onRefused: W::Drop, machine: reflected
-}
-pure val emitBillingDeleteStoppedProjects: W::Wire = {
-  name: "billingDeleteStoppedProjects", side: W::Emit, from: "billing",
-  after: Set("passHours"), to: "projects",
-  does: "deleteStoppedProduction", as: "Sweeper", onRefused: W::Drop, machine: reflected
-}
-pure val emitBillingPauseSwarm: W::Wire = {
-  name: "billingPauseSwarm", side: W::Emit, from: "billing",
-  after: Set("charge", "chargeFee", "declinePlan", "topUp", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
-  to: "swarm", does: "pauseProject", as: "Platform", onRefused: W::Drop, machine: reflected
+pure val emitBillingResumeHosting: W::Wire = {
+  name: "billingResumeHosting", side: W::Emit, from: "billing",
+  after: Set("resumeApp"), to: "hosting", does: "resumePublished", as: "Billing", onRefused: W::Drop, machine: reflected
 }
 
-pure val acceptIdentityPurgeRefundsBilling: W::Wire = {
-  name: "identityPurgeRefundsBilling", side: W::Accept, from: "identity",
-  after: Set("purge"), to: "billing",
-  does: "refundAtPurge", as: "Staff", onRefused: W::Drop, machine: reflected
+pure val toolReadAccount: T::Tool = {
+  name: "readAccount", fullName: "billing_readAccount", does: T::Reads, as: Set(),
+  needs: "Nothing", surfaces: Set(T::Web), machine: reflected
 }
-pure val acceptIdentitySeatsToBilling: W::Wire = {
-  name: "identitySeatsToBilling", side: W::Accept, from: "identity",
-  after: Set("admit", "adminAdmit", "acceptInvite", "changeRole", "adminChangeRole", "remove", "adminRemove", "leave", "dismiss", "adminDismiss", "deleteAccount"),
-  to: "billing", does: "changeSeats", as: "Staff", onRefused: W::Drop, machine: reflected
+pure val toolStartCheckout: T::Tool = {
+  name: "startCheckout", fullName: "billing_startCheckout", does: T::Sends("startCheckout"),
+  as: Set("Person"), needs: "Nothing", surfaces: Set(T::Web), machine: reflected
 }
-pure val acceptIdentityDormancyNoticeBilling: W::Wire = {
-  name: "identityDormancyNoticeBilling", side: W::Accept, from: "identity",
-  after: Set("sendDormancyNotice"), to: "billing",
-  does: "noticeDormant", as: "Staff", onRefused: W::Drop, machine: reflected
-}
-pure val acceptIdentityDormantCloseBilling: W::Wire = {
-  name: "identityDormantCloseBilling", side: W::Accept, from: "identity",
-  after: Set("closeDormant"), to: "billing",
-  does: "closeDormantAndRefund", as: "Staff", onRefused: W::Drop, machine: reflected
-}
-pure val acceptContainersChargeBilling: W::Wire = {
-  name: "containersChargeBilling", side: W::Accept, from: "containers",
-  after: Set("elapse"), to: "billing",
-  does: "charge", as: "Staff", onRefused: W::Absorb, machine: reflected
-}
-pure val acceptCacheChargeBilling: W::Wire = {
-  name: "cacheChargeBilling", side: W::Accept, from: "cache",
-  after: Set("elapse"), to: "billing",
-  does: "charge", as: "Staff", onRefused: W::Absorb, machine: reflected
-}
-pure val acceptProjectsRestoreBilling: W::Wire = {
-  name: "projectsRestoreBilling", side: W::Accept, from: "projects",
-  after: Set("restore", "restoreWithOrganization"), to: "billing",
-  does: "restoreProject", as: "Owner", onRefused: W::Drop, machine: reflected
-}
-
-pure val toolReadWallet: T::Tool = {
-  name: "readWallet", fullName: "billing_readWallet", does: T::Reads, as: Set(),
-  needs: "Nothing", surfaces: Set(T::Web, T::Run), machine: reflected
-}
-pure val toolReadInvoices: T::Tool = {
-  name: "readInvoices", fullName: "billing_readInvoices", does: T::Reads, as: Set(),
-  needs: "SeeInvoices", surfaces: Set(T::Web), machine: reflected
-}
-pure val toolReadStaffMargin: T::Tool = {
-  name: "readStaffMargin", fullName: "billing_readStaffMargin", does: T::Sends("readStaffMargin"),
-  as: Set("Staff"), needs: "Nothing", surfaces: Set(T::Web), machine: reflected
-}
-pure val toolTopUp: T::Tool = {
-  name: "topUp", fullName: "billing_topUp", does: T::Sends("topUp"),
-  as: Set("Owner", "Billing"), needs: "ManageCards", surfaces: Set(T::Web), machine: reflected
-}
-pure val toolChooseAutoTopUp: T::Tool = {
-  name: "chooseAutoTopUp", fullName: "billing_chooseAutoTopUp", does: T::Sends("chooseAutoTopUp"),
-  as: Set("Owner", "Billing"), needs: "ManageCards", surfaces: Set(T::Web), machine: reflected
-}
-pure val toolReplaceCard: T::Tool = {
-  name: "replaceCard", fullName: "billing_replaceCard", does: T::Sends("replaceCard"),
-  as: Set("Owner", "Billing"), needs: "ManageCards", surfaces: Set(T::Web), machine: reflected
-}
-pure val toolRefund: T::Tool = {
-  name: "refund", fullName: "billing_refund", does: T::Sends("refund"),
-  as: Set("Owner", "Billing"), needs: "ManageCards", surfaces: Set(T::Web), machine: reflected
-}
-pure val toolChangeCap: T::Tool = {
-  name: "changeCap", fullName: "billing_changeCap", does: T::Sends("changeCap"),
-  as: Set("Owner", "Billing"), needs: "SetCaps", surfaces: Set(T::Web), machine: reflected
-}
-pure val toolChangeProjectCap: T::Tool = {
-  name: "changeProjectCap", fullName: "billing_changeProjectCap", does: T::Sends("changeProjectCap"),
-  as: Set("Owner", "Billing"), needs: "SetCaps", surfaces: Set(T::Web), machine: reflected
-}
-pure val toolQuoteFee: T::Tool = {
-  name: "quoteFee", fullName: "billing_quoteFee", does: T::Sends("quoteFee"),
-  as: Set("Owner", "Admin", "Developer"), needs: "Build", surfaces: Set(T::Web), machine: reflected
-}
-pure val toolAcceptFee: T::Tool = {
-  name: "acceptFee", fullName: "billing_acceptFee", does: T::Sends("acceptFee"),
-  as: Set("Owner", "Admin", "Developer"), needs: "Build", surfaces: Set(T::Web), machine: reflected
-}
-pure val toolDropFee: T::Tool = {
-  name: "dropFee", fullName: "billing_dropFee", does: T::Sends("dropFee"),
-  as: Set("Owner", "Admin"), needs: "ManageDomains", surfaces: Set(T::Web), machine: reflected
-}
-pure val toolRestoreProjectBilling: T::Tool = {
-  name: "restoreProject", fullName: "billing_restoreProject", does: T::Sends("restoreProject"),
-  as: Set("Owner", "Admin"), needs: "DeleteProject", surfaces: Set(T::Web), machine: reflected
+pure val toolOpenPortal: T::Tool = {
+  name: "openPortal", fullName: "billing_openPortal", does: T::Sends("openPortal"),
+  as: Set("Person"), needs: "Nothing", surfaces: Set(T::Web), machine: reflected
 }
 ```

@@ -1,21 +1,23 @@
-// spec/models/index.md, "Story: Record every model call"; spec/models/index.md, "Story: Read a call's record"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Remove someone completely"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/system/index.md, "Story: Pay once for what was used"
+// spec/models/index.md, "Story: Record every model call"; spec/models/index.md, "Story: Read a call's record"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Remove someone completely"; spec/system/index.md, "Story: Work runs only while the team may work"; spec/billing/index.md, "A Stripe event is taken once"
 import { assert, it } from "@effect/vitest"
 import { cellName, ids } from "@vc/kit"
-import type { CellRef } from "@vc/kit"
+import type { CellRef, InstanceKey } from "@vc/kit"
 import { commands, runCli } from "@repo/cli"
 import { inCells, openDatabase, scratchDir, sendHttp, startWorkerHttpServer } from "@vc/harness"
 import { CallRecords, makeCallRecords, models } from "@vc/models"
 import { Twins, startTwins } from "@vc/twins"
 import { twinClock } from "../src/clock.vibe"
-import { MisnamedNeeds, type StaffAccessRecord } from "../src/edge.auth.vibe"
+import { MisnamedNeeds, edgeViewer, type StaffAccessRecord } from "../src/edge.auth.vibe"
 import { d1ListsStore } from "../src/lists.vibe"
 import { serveLocal } from "../src/local.vibe"
 import { projectedNow } from "../src/scheduled.vibe"
 import { SharedVendor } from "../src/worker.vibe"
 import { policiesFor } from "../src/policies.vibe"
+import { firstFrame } from "../src/cells.vibe"
+import { quantum } from "../gen/system.effect.vibe"
 import { memoryD1 } from "./d1.ts"
 import { hmacOf, openEvents, sendTo, sseEvents } from "./http.ts"
-import { capped, cappedContainer, container, developer, everyCell, payer, ledger, ledgerSecret, ledgerSignature, ledgerVendor, member, misnamed, org, outsider, owner, project, roster, stripeTwice, stubAreas, stubCredentials } from "./stub.vibe"
+import { container, developer, everyCell, payer, ledger, ledgerSecret, ledgerSignature, ledgerVendor, member, misnamed, org, outsider, owner, project, roster, stripeTwice, stubAreas, stubCredentials } from "./stub.vibe"
 
 type Handler = (request: Request) => Promise<Response>
 
@@ -41,7 +43,7 @@ effect function served(areas = stubAreas) {
   const cells = try inCells(areas, { policy: policiesFor("20"), dir })
   const clock = twinClock(endpoints.clock)
   const handler = try serveLocal(areas, { at: cells.at, settle: cells.settle(), clock, credentials: stubCredentials })
-  return { handler }
+  return { handler, cells }
 }
 
 const cellDb = (dir: string, cell: CellRef) => openDatabase(`${dir}/${cellName(cell).replace(/[^A-Za-z0-9]/g, "_")}.db`)
@@ -53,6 +55,8 @@ const subOf = (cell: CellRef, area = "notes") => `${cellName(cell)}/${area}/note
 const watchOf = (...subs: ReadonlyArray<string>) => `/api/v1/watch?${subs.map((sub) => `sub=${encodeURIComponent(sub)}`).join("&")}`
 
 const otherOrg = "org_01JDW000000000000000000009"
+const otherProject = "prj_01JDW000000000000000000002"
+const otherContainer = "ctr_01JDW000000000000000000002"
 
 effect function eventsOf(answered: { readonly body: unknown }) {
   return try Effect.orDie(Effect.try(() => sseEvents(String(answered.body))))
@@ -73,7 +77,6 @@ it.live(`Work as a team: each credential reaches only its own tenant and the too
     const malformed = try ask(handler, "/api/v1/tools/notes_add", { as: session, body: { org } })
     const rejected = try ask(handler, "/api/v1/tools/notes_add", { as: session, body: note("") })
     const internal = try ask(handler, "/api/v1/tools/notes_sweep", { as: session, body: { org, project } })
-    const paidInBrowser = try ask(handler, "/api/v1/tools/billing_checkout", { as: session, body: { org } })
 
     const reviewed = try ask(handler, "/api/v1/tools/notes_add", { as: "review:link-1", body: note("looks good") })
     const reviewerWatch = try ask(handler, watchOf(subOf({ kind: "org", org })), { as: "review:link-1" })
@@ -81,7 +84,7 @@ it.live(`Work as a team: each credential reaches only its own tenant and the too
     const reviewerElsewhere = try ask(handler, "/api/v1/tools/notes_remark", { as: "review:link-1", body: { org: otherOrg, project, text: "nice" } })
     const ownerRemark = try ask(handler, "/api/v1/tools/notes_remark", { as: session, body: note("remarked") })
     const ownRun = try ask(handler, "/api/v1/tools/notes_jot", { as: `run:${org}:${project}:${container}`, body: { cell: cellName({ kind: "project", org, project }), text: "from the box" } })
-    const otherRun = try ask(handler, "/api/v1/tools/notes_jot", { as: `run:${org}:${capped}:${cappedContainer}`, body: { cell: cellName({ kind: "project", org, project }), text: "from another project" } })
+    const otherRun = try ask(handler, "/api/v1/tools/notes_jot", { as: `run:${org}:${otherProject}:${otherContainer}`, body: { cell: cellName({ kind: "project", org, project }), text: "from another project" } })
     const runBeyond: Array<number> = []
     for (const cell of [{ kind: "org", org }, { kind: "cache", scope: org }] as const) {
       runBeyond.push((try ask(handler, "/api/v1/tools/notes_jot", { as: `run:${org}:${project}:${container}`, body: { cell: cellName(cell), text: "from the box" } })).status)
@@ -103,13 +106,10 @@ it.live(`Work as a team: each credential reaches only its own tenant and the too
     ] as const) watches.push((try ask(handler, watchOf(subOf(cell)), { as: who })).status)
     const orgCell: CellRef = { kind: "org", org }
     const projectNotes = subOf({ kind: "project", org, project })
-    const wallet = `${cellName(orgCell)}/billing/${project}`
     const membership = (person: string) => `${cellName(orgCell)}/identity/${person}`
     const byRow: Array<readonly [string, string, number]> = []
     for (const [who, sub] of [
       [`session:${payer}`, projectNotes],
-      [`session:${payer}`, wallet],
-      [`session:${developer}`, wallet],
       [`session:${developer}`, projectNotes],
       [`session:${developer}`, membership(owner)],
       [`session:${developer}`, membership(developer)],
@@ -127,7 +127,7 @@ it.live(`Work as a team: each credential reaches only its own tenant and the too
     try Effect.try(() => {
       assert.deepStrictEqual(
         (manifest.body as { readonly tools: ReadonlyArray<{ readonly name: string }> }).tools.map((t) => t.name),
-        ["billing_checkout", "notes_add", "notes_jot", "notes_remark", "containers_start"],
+        ["identity_suspend", "notes_add", "notes_jot", "notes_remark", "containers_start"],
       )
       assert.strictEqual(anonymous.status, 401)
       assert.deepStrictEqual([added.status, added.body], [200, { kind: "done", value: { notes: ["hello"] }, before: { notes: [] }, after: { notes: ["hello"] }, seq: 1 }])
@@ -136,7 +136,6 @@ it.live(`Work as a team: each credential reaches only its own tenant and the too
       assert.deepStrictEqual([malformed.status, kindOf(malformed)], [400, "NotAnInput"])
       assert.deepStrictEqual([rejected.status, rejected.body], [409, { kind: "refused", why: { kind: "Rejected", event: "add" } }])
       assert.strictEqual(internal.status, 404)
-      assert.strictEqual(paidInBrowser.status, 200)
       assert.deepStrictEqual(
         [reviewed.status, reviewerWatch.status, reviewerRemark.status, reviewerElsewhere.status, ownerRemark.status, ownRun.status, otherRun.status],
         [403, 403, 403, 403, 200, 200, 403],
@@ -144,7 +143,7 @@ it.live(`Work as a team: each credential reaches only its own tenant and the too
       assert.deepStrictEqual(runBeyond, [403, 403])
       assert.deepStrictEqual(jotted, everyCell.map((cell) => [cell.kind, 200]))
       assert.deepStrictEqual([staffInOrg.status, watches], [403, [200, 403, 403, 200, 403]])
-      assert.deepStrictEqual(byRow.map(([, , status]) => status), [403, 200, 403, 200, 403, 200, 200])
+      assert.deepStrictEqual(byRow.map(([, , status]) => status), [403, 200, 403, 200, 200])
       assert.deepStrictEqual([unknownArea.status, unknownEvents], [200, [["forbidden", { sub: subOf({ kind: "project", org, project }, "nothing") }]]])
       assert.deepStrictEqual(
         [multiplexed.status, multiplexedEvents.map(([name, data]) => [name, data.sub, data.frame?.state]).sort()],
@@ -180,19 +179,22 @@ it.live(`Remove someone completely: a member removed while watching gets no fram
   }
 })
 
-it.live(`Work runs only while the organization may pay for it: a project at its own cap gets no lease while another project works (spec/system/index.md, "Story: Work runs only while the organization may pay for it")`, () => effect {
+it.live(`Work runs only while the team may work: a box works under its team's lease, and once the team is suspended it loses that lease within one quantum and is refused another (spec/system/index.md, "Story: Work runs only while the team may work")`, () => effect {
   provide startTwins(["clock"]) {
-    const { handler } = try served()
-    const start = (inProject: string, box: string) =>
-      ask(handler, "/api/v1/tools/containers_start", { as: `session:${owner}`, body: { org, project: inProject, container: box } })
-    const asked = try start(project, container)
-    const working = try start(project, container)
-    const capAsked = try start(capped, cappedContainer)
-    const capRefused = try start(capped, cappedContainer)
+    const { handler, cells } = try served()
+    const start = () => ask(handler, "/api/v1/tools/containers_start", { as: `session:${owner}`, body: { org, project, container } })
+    const asked = try start()
+    const working = try start()
+    const suspended = try ask(handler, "/api/v1/tools/identity_suspend", { as: `staff:${owner}`, body: { org } })
+    try cells.advance(quantum * 60_000)
+    const box = try firstFrame((try cells.at({ kind: "container", org, project, container })).watch("containers", "" as InstanceKey, edgeViewer))
+    const refused = try start()
     try Effect.try(() => {
       assert.deepStrictEqual([asked.status, kindOf(asked)], [409, "NoLease"])
       assert.deepStrictEqual([working.status, (working.body as { readonly value: unknown }).value], [200, { running: true }])
-      assert.deepStrictEqual([capAsked.status, kindOf(capAsked), capRefused.status, kindOf(capRefused)], [409, "NoLease", 409, "NoLease"])
+      assert.strictEqual(suspended.status, 200)
+      assert.deepStrictEqual(box?.state, { running: false })
+      assert.deepStrictEqual([refused.status, kindOf(refused)], [409, "NoLease"])
     })
   }
 })
@@ -215,7 +217,7 @@ it.live(`Work as a team: an edge with a tool whose needs names no permission is 
   }
 })
 
-it.live(`Pay once for what was used: a vendor's delivery is verified before any of its events reach a cell, each event of it is taken once, a repeat changes nothing, and an edge where two areas claim one vendor is refused when it is built (spec/system/index.md, "A reading is taken once; a repeat changes nothing; a reading the wallet refuses is absorbed")`, () => effect {
+it.live(`Work as a team: a vendor's delivery is verified before any of its events reach a cell, each event of it is taken once, a repeat changes nothing, and an edge where two areas claim one vendor is refused when it is built (spec/billing/index.md, "A Stripe event is taken once")`, () => effect {
   provide startTwins(["clock"]) {
     const refused = try Effect.flip(served([...stubAreas, ...stripeTwice]))
     const { handler } = try served([...stubAreas, ledger])

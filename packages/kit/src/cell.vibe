@@ -1,4 +1,4 @@
-// spec/delivery/index.md, "Story: A message between cells is applied once"; spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"; spec/system/index.md, "A box asks its organization for a lease, and the organization answers each ask"
+// spec/delivery/index.md, "Story: A message between cells is applied once"; spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"; spec/system/index.md, "A box asks its team for a lease, and the team answers each ask"
 import type {
   Acting, CellDef, CellKind, CellRef, CellRuntime, Command, Frame, IdemKey, InstanceKey, Instant, LogPosition,
   Policies, Principal, ProjectorShape, Reply, ServiceName, Signal, SqlValue, ToolError, Verified,
@@ -54,7 +54,7 @@ interface Run {
 
 interface Stepped { readonly before: unknown; readonly after: unknown; readonly seq: number }
 
-interface BoxAsk { readonly at: number; readonly reading: number; readonly open: boolean }
+interface BoxAsk { readonly at: number; readonly open: boolean }
 
 type AskBodyOf = Extract<Signal["body"], { kind: "ask" }>
 
@@ -150,9 +150,6 @@ function orgQueue(ref: CellRef) {
   return [queue, queue] as const
 }
 
-function numberOf(id: string) {
-  return Number(id.slice(id.lastIndexOf(":") + 1))
-}
 
 function delivered(service: ServiceName, cause: LogPosition): Delivered {
   return verifiedFrom({ kind: "delivered", service, cause }) as Delivered
@@ -186,8 +183,6 @@ effect function signal(r: Run, to: CellRef, key: InstanceKey, body: Signal["body
   const id = try nextId(r.cell)
   const sent: Signal = { id, from: r.cell.ref, to, key, body, cause }
   try run("insert into outbox (id, kind, target, body, due, attempts) values (?, 'signal', ?, ?, ?, 0)", id, cellName(to), toJson(sent), due)
-  const org = orgOf(r.cell.ref)
-  if (body.kind === "wire" && org !== undefined && sameCell(to, org)) try note("reading", "last", numberOf(id))
 }
 
 effect function liveLease(r: Run) {
@@ -276,27 +271,18 @@ effect function ask(r: Run) {
   if (ref.kind !== "container") return
   const last = try kept<BoxAsk>("ask", "box")
   if (last !== undefined && (last.open || r.now - last.at < quietMs)) return
-  try note("ask", "box", { at: r.now, reading: last?.reading ?? 0, open: true } satisfies BoxAsk)
+  try note("ask", "box", { at: r.now, open: true } satisfies BoxAsk)
   try elapseAll(r)
-  const reading = (try kept<number>("reading", "last")) ?? 0
-  try note("ask", "box", { at: r.now, reading, open: true } satisfies BoxAsk)
   const [held] = try rows<{ readonly id: string }>("select id from lease where id like 'lse_%' order by until desc limit 1")
   const lease = held?.id ?? ids.make("LeaseId")
   if (held === undefined) try run("insert into lease (id, holder, until, epoch) values (?, ?, 0, 0)", lease, cellName({ kind: "org", org: ref.org }))
-  const body: AskBodyOf = { kind: "ask", lease: lease as never, project: ref.project, at: r.now as Instant, reading }
-  try signal(r, { kind: "org", org: ref.org }, ref.project as unknown as InstanceKey, body, position(r.cell, kitArea, lease, reading))
+  const body: AskBodyOf = { kind: "ask", lease: lease as never, project: ref.project, at: r.now as Instant }
+  try signal(r, { kind: "org", org: ref.org }, ref.project as unknown as InstanceKey, body, position(r.cell, kitArea, lease, r.now))
 }
 
 effect function answered() {
   const last = try kept<BoxAsk>("ask", "box")
   if (last !== undefined) try note("ask", "box", { ...last, open: false } satisfies BoxAsk)
-}
-
-effect function took(r: Run, s: Signal) {
-  if (r.cell.ref.kind !== "org" || s.from.kind !== "container") return
-  const box = cellName(s.from)
-  const taken = (try kept<number>("taken", box)) ?? 0
-  try note("taken", box, Math.max(taken, numberOf(s.id)))
 }
 
 effect function answerAsk(r: Run, s: Signal, asked: AskBodyOf) {
@@ -307,7 +293,6 @@ effect function answerAsk(r: Run, s: Signal, asked: AskBodyOf) {
     return host === undefined ? Effect.succeed(undefined as unknown) : Effect.provideService(inArea(area, host.lens.load(key)), CellStore, store)
   }
   const may = try r.cell.policy.lease.mayWork(read, asked.project)
-  if (may && ((try kept<number>("taken", cellName(s.from))) ?? 0) < asked.reading) return "waiting" as const
   const lease = asked.lease
   const [held] = try rows<{ readonly epoch: number; readonly until: number }>("select epoch, until from lease where id = ?", lease)
   const epoch = (held?.epoch ?? 0) + 1
@@ -315,7 +300,6 @@ effect function answerAsk(r: Run, s: Signal, asked: AskBodyOf) {
   try run("insert into lease (id, holder, until, epoch) values (?, ?, ?, ?) on conflict (id) do update set until = excluded.until, epoch = excluded.epoch", lease, cellName(s.from), until, epoch)
   const answer: Signal["body"] = may ? { kind: "grant", lease, until: until as Instant, epoch } : { kind: "refuse", lease, epoch }
   try signal(r, s.from, s.key, answer, position(r.cell, kitArea, lease, epoch))
-  return "answered" as const
 }
 
 effect function takeGrant(r: Run, lease: string, until: number, epoch: number) {
@@ -372,9 +356,8 @@ effect function onSignal(r: Run, s: Signal) {
       try ask(r)
       return { kind: "refused", why: { kind: "NoLease" } } satisfies Reply
     }
-    try took(r, s)
   } else if (body.kind === "ask") {
-    if ((try answerAsk(r, s, body)) === "waiting") return { kind: "refused", why: { kind: "NoLease" } } satisfies Reply
+    try answerAsk(r, s, body)
   } else if (body.kind === "grant") {
     try takeGrant(r, body.lease, body.until, body.epoch)
     try answered()

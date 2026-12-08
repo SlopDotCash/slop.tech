@@ -1,4 +1,4 @@
-// spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Answer a support question"; spec/identity/index.md, "Story: Close the organization"; spec/review/index.md, "Story: Comment and approve as a client"; spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"
+// spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Answer a support question"; spec/identity/index.md, "Story: Close the organization"; spec/review/index.md, "Story: Comment and approve as a client"; spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/billing/index.md, "Story: Watch each person's margin"
 import { assert, it } from "@effect/vitest"
 import { cellName, ids, type CellRef, type Command, type OrgId, type PersonId } from "@vc/kit"
 import { inCells, scratchDir } from "@vc/harness"
@@ -32,7 +32,6 @@ import { Cells } from "../src/cells.vibe"
 import { ListsService } from "../src/lists.vibe"
 import { memoryD1 } from "./d1.ts"
 import {
-  capped,
   container,
   developer,
   org,
@@ -343,7 +342,7 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
   }
 })
 
-it.live(`Answer a support question & Comment and approve as a client: HMAC runTokens enforce scope and clock expiry, bound reviewer share links are restricted to Comment tools on their linked project, and staff get audited read-only support access without write access on tenant cells (spec/identity/index.md, "Story: Answer a support question"; spec/review/index.md, "Story: Comment and approve as a client"; spec/system/index.md, "Story: Work runs only while the organization may pay for it")`, () => effect {
+it.live(`Answer a support question & Comment and approve as a client: HMAC runTokens enforce scope and clock expiry, bound reviewer share links are restricted to Comment tools on their linked project, and staff get audited read-only support access without write access on tenant cells (spec/identity/index.md, "Story: Answer a support question"; spec/review/index.md, "Story: Comment and approve as a client"; spec/system/index.md, "Story: Work runs only while the team may work")`, () => effect {
   provide startTwins(["clock"]) {
     const { endpoints } = try Twins
     const clock = twinClock(endpoints.clock)
@@ -406,7 +405,7 @@ it.live(`Answer a support question & Comment and approve as a client: HMAC runTo
     const reviewOtherProject = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_remark`, {
       method: "POST",
       headers: { authorization: "Bearer vc_rev_share-ok-1", "content-type": "application/json" },
-      body: JSON.stringify({ org, project: capped, text: "wrong project" }),
+      body: JSON.stringify({ org, project: "prj_01JDW000000000000000000002", text: "wrong project" }),
     }))
     const reviewOtherOrg = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_remark`, {
       method: "POST",
@@ -430,7 +429,7 @@ it.live(`Answer a support question & Comment and approve as a client: HMAC runTo
       headers: { authorization: `Bearer ${staffTok}`, "content-type": "application/json" },
       body: JSON.stringify({ cell: cellName({ kind: "platform" }), text: "platform op" }),
     }))
-    const orgSub = encodeURIComponent(`${cellName({ kind: "org", org })}/billing/${project}`)
+    const orgSub = encodeURIComponent(`${cellName({ kind: "org", org })}/identity/`)
     const staffWatch = try promise(() => openSse(handler, `${base}/api/v1/watch?sub=${orgSub}`, { authorization: `Bearer ${staffTok}` }))
     const firstStaffEvent = try promise(() => staffWatch.next())
     try promise(() => staffWatch.close())
@@ -597,7 +596,7 @@ it.live(`Keep my work mine: production git edge enforces org roles, pkt-line rul
   }
 })
 
-it.live(`Start a project from a prompt & Know what everything costs: D1 Lists read models project every table idempotently, enforce tenancy and roles on GET /api/v1/lists/:kind, give each person only their own projects on /api/v1/lists/mine, and stream list invalidations on /api/v1/watch (spec/projects/index.md, "Story: Start a project from a prompt"; spec/billing/index.md, "Story: Know what everything costs"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
+it.live(`Start a project from a prompt & Watch each person's margin: D1 Lists read models project every table idempotently, list each person's plan revenue against their recorded calls' cost lowest margin first for staff, enforce tenancy and roles on GET /api/v1/lists/:kind, give each person only their own projects on /api/v1/lists/mine, and stream list invalidations on /api/v1/watch (spec/projects/index.md, "Story: Start a project from a prompt"; spec/billing/index.md, "Story: Watch each person's margin"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
   provide startTwins(["clock"]) {
     const { endpoints } = try Twins
     const clock = twinClock(endpoints.clock)
@@ -610,7 +609,10 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
     try promise(() => lists.project({ kind: "projects", op: "upsert", orgId: org, projectId: project, name: "Alpha v2", slug: "alpha", status: "active", seq: 2, updatedAt: now }))
     try promise(() => lists.project({ kind: "projects", op: "upsert", orgId: org, projectId: project, name: "Stale v1", slug: "alpha", status: "draft", seq: 1, updatedAt: now - 1000 }))
     try promise(() => lists.project({ kind: "activity", op: "upsert", orgId: org, projectId: project, eventId: "ev_1", actor: owner, eventKind: "push", summary: "pushed main", occurredAt: now }))
-    try promise(() => lists.project({ kind: "margins", op: "upsert", orgId: org, period: "2026-12", revenueCents: 10000, costCents: 3500, marginCents: 6500, seq: 1, updatedAt: now }))
+    const loser = ids.make("PersonId")
+    try promise(() => lists.project({ kind: "margins", op: "upsert", personId: owner, period: 1, plan: "P20", revenueCents: 2000, endsAt: now + 1000 }))
+    try promise(() => lists.project({ kind: "margins", op: "upsert", personId: loser, period: 1, plan: "Free", revenueCents: 0, endsAt: now + 1000 }))
+    try promise(() => lists.project({ kind: "calls", op: "upsert", orgId: org, projectId: project, callId: "call_margin", trace: "t1", phase: "Answered", size: "Large", whose: loser, origin: "Turn", attempts: 1, input: 1_000_000, output: 100_000, cached: 0, openedAt: now, ended: now + 10, kept: true, seq: 1 }))
     try promise(() => lists.project({ kind: "orphans", op: "upsert", orphanId: "orp_1", resourceKind: "worker", resourceRef: "preview-stale-1", orgId: org, status: "detected", detectedAt: now, seq: 1, updatedAt: now }))
 
     const handler = try serveLocal(stubAreas, {
@@ -628,6 +630,7 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
     const ownerMargins = try promise(() => httpCall(handler, `${base}/api/v1/lists/margins?org=${org}`, { headers: { authorization: `Bearer session:${owner}` } }))
     const staffMarginsAll = try promise(() => httpCall(handler, `${base}/api/v1/lists/margins`, { headers: { authorization: `Bearer staff:${owner}` } }))
     const staffMarginsOrg = try promise(() => httpCall(handler, `${base}/api/v1/lists/margins?org=${org}`, { headers: { authorization: `Bearer staff:${owner}` } }))
+    const marginRows = (staffMarginsAll.body as { readonly items: ReadonlyArray<{ readonly person: string; readonly revenueCents: number; readonly costCents: number; readonly marginCents: number }> }).items.map(({ person, revenueCents, costCents, marginCents }) => ({ person, revenueCents, costCents, marginCents }))
     const ownerActivity = try promise(() => httpCall(handler, `${base}/api/v1/lists/activity?org=${org}`, { headers: { authorization: `Bearer session:${owner}` } }))
     const devActivity = try promise(() => httpCall(handler, `${base}/api/v1/lists/activity?org=${org}`, { headers: { authorization: `Bearer session:${developer}` } }))
     const billingActivity = try promise(() => httpCall(handler, `${base}/api/v1/lists/activity?org=${org}`, { headers: { authorization: `Bearer session:${payer}` } }))
@@ -681,6 +684,10 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
       const projItems = (ownerProjects.body as { readonly items: ReadonlyArray<{ readonly name: string }> }).items
       assert.strictEqual(projItems[0]?.name, "Alpha v2")
       assert.deepStrictEqual([devMargins.status, billingMargins.status, ownerMargins.status, staffMarginsAll.status, staffMarginsOrg.status], [403, 403, 403, 200, 200])
+      assert.deepStrictEqual(marginRows, [
+        { person: loser, revenueCents: 0, costCents: 750, marginCents: -750 },
+        { person: owner, revenueCents: 2000, costCents: 0, marginCents: 2000 },
+      ])
       assert.deepStrictEqual([ownerActivity.status, devActivity.status, billingActivity.status, billingProjects.status], [200, 403, 403, 403])
       assert.deepStrictEqual([ownerOrphans.status, staffOrphans.status, staffOrgProjects.status, outsiderProjects.status, badKind.status], [403, 200, 200, 403, 404])
       assert.deepStrictEqual([ownerCells.status, staffCells.status, ownerOrgs.status, staffOrgs.status], [403, 200, 403, 200])
@@ -701,7 +708,7 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
   }
 })
 
-it.live(`Work runs only while the organization may pay for it: scheduled cron triggers and queue consumer dispatch all five platform sweeps and list projections idempotently (spec/system/index.md, "Story: Work runs only while the organization may pay for it")`, () => effect {
+it.live(`Close the organization: scheduled cron triggers and queue consumer dispatch the three platform sweeps and list projections idempotently (spec/identity/index.md, "Story: Close the organization")`, () => effect {
   const mem = memoryD1()
   const lists = d1ListsStore(mem.db)
   const sent: Array<{ readonly cell: string; readonly type: string; readonly id: string }> = []
@@ -735,10 +742,10 @@ it.live(`Work runs only while the organization may pay for it: scheduled cron tr
     const rows = try promise(() => lists.query({ kind: "projects", orgId: org, limit: 10, offset: 0 }))
     try Effect.try(() => mem.close())
     try Effect.try(() => {
-      assert.strictEqual(results.length, 5)
+      assert.strictEqual(results.length, 3)
       assert.ok(results.every((r) => r !== undefined && r.delivered.length >= 1))
       const types = new Set(sent.map((e) => e.type))
-      for (const expected of ["cron.orphan_sweep", "cron.purge_30d", "cron.cache_sweep", "cron.billing_cycle", "cron.prod_stop_grace_72h", "billing.sync"]) {
+      for (const expected of ["cron.orphan_sweep", "cron.purge_30d", "cron.cache_sweep", "billing.sync"]) {
         assert.ok(types.has(expected), `missing dispatched event ${expected}`)
       }
       assert.deepStrictEqual(summary, { acked: 3, retried: 0 })

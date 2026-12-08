@@ -1,4 +1,4 @@
-// spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/identity/index.md, "Story: Work as a team"
+// spec/system/index.md, "Story: Work runs only while the team may work"; spec/identity/index.md, "Story: Work as a team"
 import { assert, it } from "@effect/vitest"
 import { cellsOf, ids, type CellKind, type CellRef, type IdemKey } from "@vc/kit"
 import { inCells, scratchDir } from "@vc/harness"
@@ -29,7 +29,7 @@ effect function ask(handler: Handler, path: string, init: { readonly method?: st
   return { status: received.status, body, headers: received.headers }
 }
 
-it.live(`Work runs only while the organization may pay for it: every area with a spec composes cleanly, binding and serving exactly its generated tools, wires and machines, with zero duplicate tools, zero duplicate webhook vendors, zero duplicate outside listeners, matched emit/accept wire pairs, valid provider layers, and every cell kind live in the Control API (spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/identity/index.md, "Story: Work as a team")`, () => effect {
+it.live(`Work runs only while the team may work: every area with a spec composes cleanly, binding and serving exactly its generated tools, wires and machines, with zero duplicate tools, zero duplicate webhook vendors, zero duplicate outside listeners, matched emit/accept wire pairs, valid provider layers, and every cell kind live in the Control API (spec/system/index.md, "Story: Work runs only while the team may work"; spec/identity/index.md, "Story: Work as a team")`, () => effect {
   provide startTwins(["clock", "stripe", "email", "turnstile", "oauth"]) {
     const { endpoints } = try Twins
     const defs = try Effect.try(() => cellsOf(areas))
@@ -139,9 +139,9 @@ it.live(`Work runs only while the organization may pay for it: every area with a
       as: `staff:${owner}`,
       body: { org },
     })
-    const staffNonStaffWriteHttp = try ask(handler, "/api/v1/tools/billing_chooseAutoTopUp", {
+    const staffNonStaffWriteHttp = try ask(handler, "/api/v1/tools/billing_startCheckout", {
       as: `staff:${owner}`,
-      body: { org, wanted: true },
+      body: { person: owner, plan: "P20" },
     })
 
     try Effect.try(() => {

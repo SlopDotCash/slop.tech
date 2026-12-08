@@ -1,8 +1,7 @@
-// spec/system/index.md, "Story: Work runs only while the organization may pay for it"
+// spec/system/index.md, "Story: Work runs only while the team may work"
 import type { InstanceKey, Policies } from "@vc/kit"
-import { parseState as walletOf } from "../gen/billing.effect.vibe"
 import { parseState as orgOf } from "../gen/identity.effect.vibe"
-import { mayWork, minute, quantum } from "../gen/system.effect.vibe"
+import { mayWork, quantum } from "../gen/system.effect.vibe"
 
 export const wholeOrg = "" as InstanceKey
 
@@ -25,12 +24,11 @@ export function policiesFor(plan: BoatPlan): Policies {
   const starts = startsPerPlan[plan]
   return {
     lease: {
-      quantumMs: quantum * minute * secondMs,
+      quantumMs: quantum * minuteMs,
       renewAtFraction: 1 / 2,
-      mayWork: (read, project) => effect {
-        const wallet = walletOf(try read("billing", project as unknown as InstanceKey))
+      mayWork: (read) => effect {
         const org = orgOf(try read("identity", wholeOrg))
-        return wallet !== undefined && org !== undefined && mayWork(wallet, org)
+        return org !== undefined && mayWork(org)
       },
     },
     permits: {

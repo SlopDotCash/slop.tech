@@ -1083,30 +1083,10 @@ pure val emitIdentityOrgRestoredProjects: W::Wire = {
   after: Set("restore"), to: "projects",
   does: "restoreWithOrganization", as: "Owner", onRefused: W::Drop, machine: reflected
 }
-pure val emitIdentityPurgeRefundsBilling: W::Wire = {
-  name: "identityPurgeRefundsBilling", side: W::Emit, from: "identity",
-  after: Set("purge"), to: "billing",
-  does: "refundAtPurge", as: "Staff", onRefused: W::Drop, machine: reflected
-}
-pure val emitIdentitySeatsToBilling: W::Wire = {
-  name: "identitySeatsToBilling", side: W::Emit, from: "identity",
-  after: Set("admit", "adminAdmit", "acceptInvite", "changeRole", "adminChangeRole", "remove", "adminRemove", "leave", "dismiss", "adminDismiss", "deleteAccount"),
-  to: "billing", does: "changeSeats", as: "Staff", onRefused: W::Drop, machine: reflected
-}
-pure val emitIdentityDormancyNoticeBilling: W::Wire = {
-  name: "identityDormancyNoticeBilling", side: W::Emit, from: "identity",
-  after: Set("sendDormancyNotice"), to: "billing",
-  does: "noticeDormant", as: "Staff", onRefused: W::Drop, machine: reflected
-}
-pure val emitIdentityDormantCloseBilling: W::Wire = {
-  name: "identityDormantCloseBilling", side: W::Emit, from: "identity",
-  after: Set("closeDormant"), to: "billing",
-  does: "closeDormantAndRefund", as: "Staff", onRefused: W::Drop, machine: reflected
-}
 pure val emitIdentityStopContainers: W::Wire = {
   name: "identityStopContainers", side: W::Emit, from: "identity",
   after: Set("suspend", "reinstate", "closeOrganization", "closeDormant", "restore"),
-  to: "containers", does: "setStopped", as: "Owner", onRefused: W::Drop, machine: reflected
+  to: "containers", does: "setStopped", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val emitIdentityStopPool: W::Wire = {
   name: "identityStopPool", side: W::Emit, from: "identity",
@@ -1123,7 +1103,6 @@ pure val emitIdentityStopChecks: W::Wire = {
   after: Set("suspend", "closeOrganization", "closeDormant"), to: "checks",
   does: "stopWithItsWork", as: "", onRefused: W::Drop, machine: reflected
 }
-
 
 pure val toolReadOrg: T::Tool = {
   name: "readOrg", fullName: "identity_readOrg", does: T::Reads, as: Set(),

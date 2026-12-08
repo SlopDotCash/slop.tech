@@ -2,9 +2,9 @@
 
 A project's warm spare, the one container kept awake for a task that has
 not started yet, and the containers its started tasks hold. The spare is a
-container like any other, whose own life, billing and idle limit are in
-[Containers](./index.md), except that no member puts it to sleep, wakes it
-or deletes it: it leaves only as this spec says. Times are whole seconds. No
+container like any other, whose own life and idle limit are in
+[Containers](./index.md), except that nothing puts it to sleep, wakes it or
+deletes it: it leaves only as this spec says. Times are whole seconds. No
 person sees the spare or a task's container, or sets how many spares a
 project keeps. Why: [PRD, App builds and progress](../product/prd.md#app-builds-and-progress).
 
@@ -19,22 +19,21 @@ The pool knows how many spares it holds and which container the spare is,
 how long the spare has waited, how long ago the project last started a task,
 counted up to the idle limit, whether that task found a spare waiting, and
 whether the project is stopped, as [Containers](./index.md#stopping-or-resuming-a-project-is-the-platforms-own-step)
-says: while its organization is suspended, while it is paused at a cap, by
-an empty wallet or by a declined plan, and once it is deleted. For each
+says: while its team is suspended and once it is deleted. For each
 container a started task holds, it knows the goal and the task that hold it
-and the spare it was, if it was one. A project that has started no task yet
-is not active.
+and the spare it was, if it was one. It counts the spares it has been given.
+A project that has started no task yet is not active.
 
 ```quint
 import index as C from "./index"
 
 type Held = { container: str, goal: str, task: int, spare: str }
 type Pool = {
-  spares: int, spare: str, waited: int, quiet: int, startedWarm: bool, stopped: bool, held: List[Held]
+  spares: int, spare: str, waited: int, quiet: int, startedWarm: bool, stopped: bool, held: List[Held], warmed: int
 }
 
 pure val initial: Pool = {
-  spares: 0, spare: "", waited: 0, quiet: C::idleLimit, startedWarm: false, stopped: false, held: List()
+  spares: 0, spare: "", waited: 0, quiet: C::idleLimit, startedWarm: false, stopped: false, held: List(), warmed: 0
 }
 
 pure def holds(p: Pool, container: str): bool = p.held.some(h => h.container == container)
@@ -61,11 +60,22 @@ pure def startTask(p: Pool, container: str, goal: str, task: int): Pool =
     held: p.held.append({ container: container, goal: goal, task: task, spare: if (p.spares > 0) p.spare else "" }) }
 ```
 
-### Only an active project that is not stopped and has no spare is given one
+### Only an active project that is not stopped and has no spare is given one, and each spare it asks for is given once
+
+The platform asks the machines' provider for the next spare under the
+number of spares the pool has been given, so however many tasks start
+before it arrives, the provider makes one container, and a spare that
+arrives after a later one was given is refused.
 
 ```quint
-pure def canWarm(p: Pool, spare: str): bool = active(p) and p.spares == 0 and not(p.stopped) and spare != ""
-pure def warm(p: Pool, spare: str): Pool = { ...p, spares: 1, spare: spare, waited: 0 }
+pure val generationValues = Set(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
+
+pure def canWarm(p: Pool, spare: str, generation: int): bool =
+  active(p) and p.spares == 0 and not(p.stopped) and spare != "" and generation == p.warmed
+pure def warm(p: Pool, spare: str, generation: int): Pool = { ...p, spares: 1, spare: spare, waited: 0, warmed: p.warmed + 1 }
+
+pure def stepEachSpareIsGivenOnce(before: Pool, via: str, after: Pool): bool =
+  after.warmed >= before.warmed and (after.warmed > before.warmed implies via == "warm")
 ```
 
 ### A project never keeps more than one spare
@@ -107,7 +117,7 @@ pure def alwaysHeldContainersAreNamed(p: Pool): bool = p.held.every(h => h.conta
 pure def sometimesLetGo(p: Pool): bool = p.startedWarm and p.held.length() == 0
 
 pure val eval_witness_sometimesLetGo =
-  (("startTask", "ctr_a", "g1", 0), ("warm", "bx_a"), ("startTask", "ctr_b", "g1", 1), ("letGo", "ctr_a"),
+  (("startTask", "ctr_a", "g1", 0), ("warm", "bx_a", 0), ("startTask", "ctr_b", "g1", 1), ("letGo", "ctr_a"),
    ("loseTask", "ctr_b"))
 ```
 
@@ -132,8 +142,8 @@ pure def sometimesStartedWarm(p: Pool): bool = p.startedWarm
 
 ## Story: Let an unused spare sleep
 
-> As the person paying, I want the spare put to sleep once my project goes
-> quiet, so that I never pay for a container nobody uses.
+> As the platform, I want the spare put to sleep once a project goes quiet,
+> so that no container runs that nobody uses.
 
 ### Time passing counts how long the project has been quiet and the spare has waited
 
@@ -202,8 +212,10 @@ pure def sometimesNothingWarm(p: Pool): bool = not(active(p)) and p.spares == 0 
 
 Stopping and resuming are the platform's own step, as in
 [Containers](./index.md#stopping-or-resuming-a-project-is-the-platforms-own-step).
-Resuming gives nothing back: the project is given a spare again only while
-it is active.
+Resuming gives no spare back: the project is given a spare again only while
+it is active. While the project is stopped the platform makes no container
+for it, and deletes the containers its tasks hold; the tasks keep holding
+them, and resuming makes them again.
 
 ```quint
 pure def canSetStopped(p: Pool, stopped: bool): bool = stopped != p.stopped
@@ -238,11 +250,6 @@ import tool as T from "../kinds/tool"
 pure val acceptIdentityStopPool: W::Wire = {
   name: "identityStopPool", side: W::Accept, from: "identity",
   after: Set("suspend", "reinstate", "closeOrganization", "closeDormant", "restore"),
-  to: "containers__pool", does: "setStopped", as: "", onRefused: W::Drop, machine: reflected
-}
-pure val acceptBillingStopPool: W::Wire = {
-  name: "billingStopPool", side: W::Accept, from: "billing",
-  after: Set("charge", "chargeFee", "declinePlan", "topUp", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
   to: "containers__pool", does: "setStopped", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val acceptProjectsStopPool: W::Wire = {

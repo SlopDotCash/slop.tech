@@ -267,8 +267,8 @@ pure def sometimesTakenDown(a: App): bool = a.publishedDown and a.published > 0
 ## Story: Wire and tool bindings for hosting
 
 > As the control plane, I want hosting's cross-area wires and tools declared
-> beside its machine, so that checks, publishing and the project's record are
-> checked against the spec.
+> beside its machine, so that checks, publishing, billing's pauses and the
+> project's record are checked against the spec.
 
 ### Hosting declares its cross-area wires and tools
 
@@ -278,13 +278,21 @@ import tool as T from "../kinds/tool"
 
 pure val acceptChecksPassMainHosting: W::Wire = {
   name: "checksPassMainHosting", side: W::Accept, from: "checks",
-  after: Set("runStage", "reuseStage", "pauseRun"), to: "hosting",
+  after: Set("runStage", "reuseStage"), to: "hosting",
   does: "passMainChecks", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 pure val emitHostingPromoteProjects: W::Wire = {
   name: "hostingPromoteProjects", side: W::Emit, from: "hosting",
   after: Set("publish"), to: "projects",
   does: "deploy", as: "Owner", onRefused: W::Drop, machine: reflected
+}
+pure val acceptBillingPauseHosting: W::Wire = {
+  name: "billingPauseHosting", side: W::Accept, from: "billing",
+  after: Set("pauseApp"), to: "hosting", does: "pausePublished", as: "Billing", onRefused: W::Drop, machine: reflected
+}
+pure val acceptBillingResumeHosting: W::Wire = {
+  name: "billingResumeHosting", side: W::Accept, from: "billing",
+  after: Set("resumeApp"), to: "hosting", does: "resumePublished", as: "Billing", onRefused: W::Drop, machine: reflected
 }
 
 pure val toolReadHosting: T::Tool = {

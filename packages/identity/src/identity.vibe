@@ -26,12 +26,8 @@ import {
   decodeState,
   dormancyLimit,
   dormancyNoticeDays,
-  emitIdentityDormancyNoticeBilling,
-  emitIdentityDormantCloseBilling,
   emitIdentityOrgClosedProjects,
   emitIdentityOrgRestoredProjects,
-  emitIdentityPurgeRefundsBilling,
-  emitIdentitySeatsToBilling,
   emitIdentityStopChecks,
   emitIdentityStopContainers,
   emitIdentityStopPool,
@@ -347,7 +343,6 @@ const identityTools = bindTools(
   },
 )
 
-const sameOrg = (_msg: unknown, from: CellRef) => ({ cell: from, key: "" as InstanceKey })
 
 function orgOf(from: CellRef): OrgId {
   return from.kind === "org" ? from.org : ("org_00000000000000000000000000" as OrgId)
@@ -391,14 +386,6 @@ const identityEmits = [
     (after: Org) => ({ phase: after.phase }),
     (_msg, from) => projectTargetForOrg(from, defaultProjectForOrg(orgOf(from)) as unknown as InstanceKey),
   ),
-  emit(emitIdentityPurgeRefundsBilling.instance, (after: Org) => ({ refunded: after.balanceRefunded }), sameOrg),
-  emit(
-    emitIdentitySeatsToBilling.instance,
-    (after: Org) => ({ builders: after.owners + after.admins + after.developers, billers: after.billers }),
-    sameOrg,
-  ),
-  emit(emitIdentityDormancyNoticeBilling.instance, () => ({}), sameOrg),
-  emit(emitIdentityDormantCloseBilling.instance, () => ({}), sameOrg),
   emit(
     emitIdentityStopContainers.instance,
     (after: Org) => ({ stopped: isStopped(after), halted: isStopped(after) }),

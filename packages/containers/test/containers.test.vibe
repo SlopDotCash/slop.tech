@@ -1,4 +1,4 @@
-// spec/containers/index.md, "Story: Start working in seconds"; spec/containers/index.md, "Story: Pay only for seconds that work"; spec/containers/index.md, "Story: Clean up after me"; spec/containers/index.md, "Story: Wire and tool bindings for containers"; spec/containers/pool.md, "Story: Start the next task on a warm spare"; spec/containers/pool.md, "Story: Let an unused spare sleep"; spec/containers/pool.md, "Story: Wire and tool bindings for the container pool"
+// spec/containers/index.md, "Story: Start working in seconds"; spec/containers/index.md, "Story: Clean up after me"; spec/containers/index.md, "Story: Wire and tool bindings for containers"; spec/containers/pool.md, "Story: Start the next task on a warm spare"; spec/containers/pool.md, "Story: Let an unused spare sleep"; spec/containers/pool.md, "Story: Wire and tool bindings for the container pool"
 import { assert, it } from "@effect/vitest"
 import { Clock, ProviderInputs, ids } from "@vc/kit"
 import type { CellRef, ContainerId, InstanceKey, OrgId, ProjectId } from "@vc/kit"
@@ -19,7 +19,6 @@ import { driver as poolDriver } from "./drivers/containers__pool.ts"
 import { memberActing, staffActing } from "./helpers.auth.ts"
 
 const startSeconds = `spec/containers/index.md, "Story: Start working in seconds"`
-const paySeconds = `spec/containers/index.md, "Story: Pay only for seconds that work"`
 const cleanUp = `spec/containers/index.md, "Story: Clean up after me"`
 const wireContainers = `spec/containers/index.md, "Story: Wire and tool bindings for containers"`
 const warmSpare = `spec/containers/pool.md, "Story: Start the next task on a warm spare"`
@@ -46,7 +45,7 @@ effect function readPool(
   return frames[0]!.state as Pool
 }
 
-it.live(`Start working in seconds & Clean up after me: drives Boat sandbox lifecycle (create, fork, extend, exec, trial allowlist refusal, saved-snapshots, 14d cleanup, box.exec/heartbeat) (${startSeconds}; ${cleanUp})`, () =>
+it.live(`Start working in seconds & Clean up after me: drives Boat sandbox lifecycle (create, fork, extend, exec, outbound refusal beyond package sources and the gateway proxy, saved-snapshots, 14d cleanup, box.exec/heartbeat) (${startSeconds}; ${cleanUp})`, () =>
   effect {
     const cells = try inCells([containers], { schedule: "manual" })
     try ensuring(effect {
@@ -54,7 +53,6 @@ it.live(`Start working in seconds & Clean up after me: drives Boat sandbox lifec
 
       const created = try (BoatProvider.use((boat) => boat.createSandbox({
         name: "proj-box-1",
-        trial: true,
         ttlSeconds: 600,
         idempotencyKey: `create-${ids.make("IdemKey")}`,
       })) |> Effect.provide(%, boatLayer))
@@ -67,10 +65,12 @@ it.live(`Start working in seconds & Clean up after me: drives Boat sandbox lifec
       }
 
       const allowedEgress = try (BoatProvider.use((boat) => boat.checkEgress(created.id, "registry.npmjs.org")) |> Effect.provide(%, boatLayer))
+      const gatewayEgress = try (BoatProvider.use((boat) => boat.checkEgress(created.id, "slop.tech")) |> Effect.provide(%, boatLayer))
+      const vendorEgress = try (BoatProvider.use((boat) => boat.checkEgress(created.id, "api.anthropic.com")) |> Effect.provide(%, boatLayer))
       const blockedEgress = try (BoatProvider.use((boat) => boat.checkEgress(created.id, "evil.example.net")) |> Effect.provide(%, boatLayer))
       const egressLogs = try (BoatProvider.use((boat) => boat.getEgressLogs(created.id)) |> Effect.provide(%, boatLayer))
       try Effect.try(() => {
-        assert.strictEqual(allowedEgress.allowed, true)
+        assert.deepStrictEqual([allowedEgress.allowed, gatewayEgress.allowed, vendorEgress.allowed], [true, true, false])
         assert.strictEqual(blockedEgress.allowed, false)
         assert.isTrue(egressLogs.some((entry) => entry.host === "evil.example.net" && !entry.allowed && entry.reason.length > 0))
       })
@@ -132,7 +132,7 @@ it.live(`Start working in seconds & Clean up after me: drives Boat sandbox lifec
   } |> Effect.provide(%, fullTwinLayer(["boat", "clock"])),
 )
 
-it.live(`Pay only for seconds that work & Wire bindings: enforces Boat HMAC webhooks, trial/stop wires, warm spare pool, a task container per started task that takes the spare and is deleted when let go, role gating, and 24h orphan sweep (${paySeconds}; ${wireContainers}; ${warmSpare}; ${spareSleep}; ${wirePool})`, () =>
+it.live(`Wire bindings: enforces Boat HMAC webhooks, stop wires, warm spare pool, a task container per started task that takes the spare and is deleted when let go, no container while the project is stopped, build gating, and 24h orphan sweep (${cleanUp}; ${wireContainers}; ${warmSpare}; ${spareSleep}; ${wirePool})`, () =>
   effect {
     const cells = try inCells([containers], { schedule: "eager", namespace: `cont-wires-${ids.make("IdemKey")}`, secrets: { BOAT_API_KEY: "boat_test_key" } })
     try ensuring(effect {
@@ -159,37 +159,22 @@ it.live(`Pay only for seconds that work & Wire bindings: enforces Boat HMAC webh
       try Effect.try(() => assert.strictEqual(billingSnapshot, "NotPermitted"))
 
       const cRuntime = try cells.at(containerRef)
-      const trialAck = try cRuntime.command({
-        kind: "signal",
-        signal: {
-          id: `billing:trial:${ids.make("IdemKey")}`,
-          from: { kind: "org", org },
-          to: containerRef,
-          key: containerId as unknown as InstanceKey,
-          body: { kind: "wire", wire: "billingTrialContainers", msg: { onTrial: true } },
-          cause: { cell: { kind: "org", org }, area: "billing", key: "" as InstanceKey, seq: 1 },
-        },
-      })
-      try Effect.try(() => assert.strictEqual(trialAck.kind, "ack"))
-      const afterTrial = try readContainer(cells, containerRef, containerId)
-      try Effect.try(() => assert.strictEqual(afterTrial.onTrial, true))
-
       const stopAck = try cRuntime.command({
         kind: "signal",
         signal: {
-          id: `billing:stop:${ids.make("IdemKey")}`,
+          id: `identity:stop:${ids.make("IdemKey")}`,
           from: { kind: "org", org },
           to: containerRef,
           key: containerId as unknown as InstanceKey,
-          body: { kind: "wire", wire: "billingStopContainers", msg: { stopped: true, halted: false } },
-          cause: { cell: { kind: "org", org }, area: "billing", key: "" as InstanceKey, seq: 2 },
+          body: { kind: "wire", wire: "identityStopContainers", msg: { stopped: true, halted: true } },
+          cause: { cell: { kind: "org", org }, area: "identity", key: "" as InstanceKey, seq: 2 },
         },
       })
       try Effect.try(() => assert.strictEqual(stopAck.kind, "ack"))
       const afterStop = try readContainer(cells, containerRef, containerId)
       try Effect.try(() => {
         assert.strictEqual(afterStop.stopped, true)
-        assert.strictEqual(afterStop.halted, false)
+        assert.strictEqual(afterStop.halted, true)
       })
 
       const pRuntime = try cells.at(projectRef)
@@ -257,8 +242,10 @@ it.live(`Pay only for seconds that work & Wire bindings: enforces Boat HMAC webh
         },
       })
       try Effect.try(() => assert.strictEqual(poolStopAck.kind, "ack"))
+      try cells.settle()
       const poolStopped = try readPool(cells, projectRef, project)
-      try Effect.try(() => assert.strictEqual(poolStopped.stopped, true))
+      const whileStopped = try sandboxesOf("task")
+      try Effect.try(() => assert.deepStrictEqual([poolStopped.stopped, poolStopped.held.map((h) => h.container), whileStopped], [true, [secondTask], []]))
 
       const body = JSON.stringify({
         type: "sandbox.ready",
@@ -351,38 +338,35 @@ it.live(`Pay only for seconds that work & Wire bindings: enforces Boat HMAC webh
   } |> Effect.provide(%, fullTwinLayer(["boat", "clock"])),
 )
 
-it.effect(`Clean up after me & Start the next task on a warm spare: box defaults run cleanly and both conformance drivers verify pause grace, 14d snapshot sweep, trial egress, and warm spare transitions (${cleanUp}; ${warmSpare})`, () =>
+it.effect(`Clean up after me & Start the next task on a warm spare: box defaults run cleanly and both conformance drivers verify the 14d snapshot sweep, outbound refusal, and warm spare transitions (${cleanUp}; ${warmSpare})`, () =>
   effect {
     try (box.heartbeat |> Stream.take(%, 1) |> Stream.runDrain(%))
     try (box.exec(["echo", "noop"]) |> Stream.runDrain(%))
 
     try Effect.tryPromise(() => Promise.resolve(containerDriver.reset()))
-    const c1 = try Effect.tryPromise(() => Promise.resolve(containerDriver.dispatch("b1", { type: "setTrial", onTrial: true }, "Owner")))
-    const c2 = try Effect.tryPromise(() => Promise.resolve(containerDriver.dispatch("b1", { type: "provision" }, "Owner")))
-    const c3 = try Effect.tryPromise(() => Promise.resolve(containerDriver.dispatch("b1", { type: "restore" }, "Owner")))
-    const c4 = try Effect.tryPromise(() => Promise.resolve(containerDriver.dispatch("b1", { type: "requestOutbound", dest: "OtherHost" }, "Owner")))
-    const c5 = try Effect.tryPromise(() => Promise.resolve(containerDriver.dispatch("b1", { type: "saveSnapshot" }, "Developer")))
-    const c6 = try Effect.tryPromise(() => Promise.resolve(containerDriver.dispatch("b1", { type: "startRun" }, "Owner")))
-    const c7 = try Effect.tryPromise(() => Promise.resolve(containerDriver.dispatch("b1", { type: "setStopped", stopped: true, halted: false }, "Owner")))
-    const c8 = try Effect.tryPromise(() => Promise.resolve(containerDriver.dispatch("b1", { type: "elapse", seconds: 600 }, "Owner")))
-    const c9 = try Effect.tryPromise(() => Promise.resolve(containerDriver.dispatch("b1", { type: "cutOffPausedRun" }, "Owner")))
-    const c10 = try Effect.tryPromise(() => Promise.resolve(containerDriver.dispatch("b1", { type: "ageSnapshot", seconds: 1209600 }, "Owner")))
-    const c11 = try Effect.tryPromise(() => Promise.resolve(containerDriver.dispatch("b1", { type: "sweepSnapshot" }, "Owner")))
+    const steps: ReadonlyArray<Parameters<typeof containerDriver.dispatch>[1]> = [
+      { type: "provision" },
+      { type: "restore" },
+      { type: "requestOutbound", dest: "OtherHost" },
+      { type: "requestOutbound", dest: "GatewayProxy" },
+      { type: "saveSnapshot" },
+      { type: "startRun" },
+      { type: "ageSnapshot", seconds: 1209600 },
+      { type: "sweepSnapshot" },
+    ]
+    const outcomes: Array<string> = []
+    for (const step of steps) outcomes.push(try Effect.tryPromise(() => Promise.resolve(containerDriver.dispatch("b1", step))))
     const observedC = try Effect.tryPromise(() => Promise.resolve(containerDriver.observe("b1")))
     try Effect.try(() => {
-      assert.deepStrictEqual([c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11], Array(11).fill("accepted"))
-      assert.strictEqual(observedC.outboundRefused, 1)
-      assert.strictEqual(observedC.refusalLogged, true)
-      assert.strictEqual(observedC.billed, 600)
-      assert.strictEqual(observedC.charged, 0)
-      assert.strictEqual(observedC.pauseCutOffs, 1)
+      assert.deepStrictEqual(outcomes, Array(steps.length).fill("accepted"))
+      assert.deepStrictEqual([observedC.outboundRefused, observedC.outboundAllowed, observedC.refusalLogged], [1, 1, true])
       assert.strictEqual(observedC.snapshotLive, false)
       assert.strictEqual(observedC.snapshotsSwept, 1)
     })
 
     try Effect.tryPromise(() => Promise.resolve(poolDriver.reset()))
     const p1 = try Effect.tryPromise(() => Promise.resolve(poolDriver.dispatch("p1", { type: "startTask", container: "ctr_a", goal: "g1", task: 0 })))
-    const p2 = try Effect.tryPromise(() => Promise.resolve(poolDriver.dispatch("p1", { type: "warm", spare: "bx_a" })))
+    const p2 = try Effect.tryPromise(() => Promise.resolve(poolDriver.dispatch("p1", { type: "warm", spare: "bx_a", generation: 0 })))
     const p3 = try Effect.tryPromise(() => Promise.resolve(poolDriver.dispatch("p1", { type: "startTask", container: "ctr_b", goal: "g1", task: 1 })))
     const p4 = try Effect.tryPromise(() => Promise.resolve(poolDriver.dispatch("p1", { type: "startTask", container: "ctr_b", goal: "g1", task: 1 })))
     const p5 = try Effect.tryPromise(() => Promise.resolve(poolDriver.dispatch("p1", { type: "letGo", container: "ctr_a" })))

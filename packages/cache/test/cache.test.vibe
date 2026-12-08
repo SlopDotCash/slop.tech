@@ -3,7 +3,7 @@ import { assert, it } from "@effect/vitest"
 import { ids } from "@vc/kit"
 import type { CellRef, InstanceKey } from "@vc/kit"
 import { fullTwinLayer, inCells, sendHttp } from "@vc/harness"
-import { box, cache, CacheR2, createBoxCache, hourlyCacheMillicents, makeCacheR2Layer } from "../src/index.ts"
+import { box, cache, CacheR2, createBoxCache, makeCacheR2Layer } from "../src/index.ts"
 import type { Entry } from "../gen/cache.effect.vibe"
 import { driver as cacheDriver } from "./drivers/cache.ts"
 import { memberActing, platformActing, runActing, staffActing } from "./helpers.auth.ts"
@@ -121,7 +121,7 @@ it.live(`Never install twice & Keep my cache mine: stores org-private and public
   } |> Effect.provide(%, fullTwinLayer(["r2", "clock"])),
 )
 
-it.live(`Forget what nobody uses: expires entries at 14d/30d TTL, emits hourly GB-month billing charges to org cell, accepts checksStoreCache wire, and removes blobs from R2 twin (${forgetUnused}; ${wireAndTool})`, () =>
+it.live(`Forget what nobody uses: expires entries at 14d/30d TTL, accepts checksStoreCache wire, and removes blobs from R2 twin (${forgetUnused}; ${wireAndTool})`, () =>
   effect {
     const namespace = `cache-ttl-${ids.make("IdemKey")}`
     const cells = try inCells([cache], { schedule: "manual", namespace, secrets: { CACHE_BUCKET: "vc-cache" } })
@@ -169,14 +169,6 @@ it.live(`Forget what nobody uses: expires entries at 14d/30d TTL, emits hourly G
       try Effect.try(() => {
         assert.strictEqual(expired.phase, "Expired")
         assert.strictEqual(expired.unused, 14)
-      })
-
-      const billingSignals = cells.inFlight().filter((s) => s.body.kind === "wire" && s.body.wire === "cacheChargeBilling")
-      const hourlyMc = try Effect.try(() => hourlyCacheMillicents(4, 24))
-      try Effect.try(() => {
-        assert.isAbove(billingSignals.length, 0)
-        assert.strictEqual(billingSignals[0]!.to.kind, "org")
-        assert.strictEqual(hourlyMc, 200)
       })
 
       const runtime = try cells.at(orgRef)

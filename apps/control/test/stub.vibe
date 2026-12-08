@@ -1,10 +1,8 @@
-// spec/identity/index.md, "Story: Work as a team"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/system/index.md, "Story: Pay once for what was used"
+// spec/identity/index.md, "Story: Work as a team"; spec/system/index.md, "Story: Work runs only while the team may work"
 import { Twins, startTwins } from "@vc/twins"
 import type { Acting, AreaModule, CellKind, CellRef, ContainerId, Endpoints, Evidence, GenMachine, Instant, InstanceKey, LeaseId, Listener, OrgId, PersonId, ProjectId, ThreadId, ToolInstance } from "@vc/kit"
-import { bindTools, cellName, defineArea, host, ids, parseCellName } from "@vc/kit"
-import { initial as walletInitial } from "../gen/billing.effect.vibe"
-import type { Wallet } from "../gen/billing.effect.vibe"
-import { initial as orgInitial } from "../gen/identity.effect.vibe"
+import { bindTools, cellName, defineArea, host, ids, parseCellName, wholeState } from "@vc/kit"
+import { decodeState as decodeOrg, initial as orgInitial } from "../gen/identity.effect.vibe"
 import type { Org, Role } from "../gen/identity.effect.vibe"
 import type { Credentials } from "../src/edge.auth.vibe"
 import { needsNothing } from "../src/edge.auth.vibe"
@@ -14,10 +12,8 @@ const fixed = (prefix: string, n: number) => `${prefix}01JDW${String(n).padStart
 
 export const org = fixed("org_", 1) as OrgId
 export const project = fixed("prj_", 1) as ProjectId
-export const capped = fixed("prj_", 2) as ProjectId
 export const thread = fixed("thr_", 1) as ThreadId
 export const container = fixed("ctr_", 1) as ContainerId
-export const cappedContainer = fixed("ctr_", 2) as ContainerId
 export const owner = fixed("per_", 1) as PersonId
 export const outsider = fixed("per_", 2) as PersonId
 export const member = fixed("per_", 3) as PersonId
@@ -29,7 +25,6 @@ const jotsKey = "jots" as InstanceKey
 const wholeKey = "" as InstanceKey
 export const roster: Record<string, Role> = { [owner]: "Owner", [payer]: "Billing", [developer]: "Developer" }
 const rejected = { kind: "Rejected" as const }
-const never = () => fail(rejected)
 
 export const everyCell: ReadonlyArray<CellRef> = [
   { kind: "org", org },
@@ -50,18 +45,21 @@ const personOf = (viewer: Acting) => match (viewer.principal) {
   default: undefined;
 }
 
-const members = host<Org, { readonly type: "none" }, unknown, Org>(
-  { module: "identity", initial: orgInitial, apply: never, decodeEvent: never, decodeState: never },
-  { cell: "org", self: succeed(undefined), reads: (key, viewer) => (personOf(viewer) === key ? needsNothing : "ManageMembers"), lens: { load: (key) => succeed({ ...orgInitial, developers: 1, billers: 1, hasAccount: true, watched: roster[key] ?? "Outsider" }), write: () => Effect.void } },
-)
+schema Suspension { readonly type: "suspend" }
 
-const walletOf = (atItsCap: boolean): Wallet => ({
-  ...walletInitial, made: true, balance: 1000, spent: 500, buildsPaused: false, projectSpent: atItsCap ? 500 : 0, projectCap: 500, projectPaused: atItsCap,
-})
+const standing = wholeState<Org, Org>(decodeOrg, orgInitial)
 
-const wallets = host<Wallet, { readonly type: "none" }, unknown, Wallet>(
-  { module: "billing", initial: walletInitial, apply: never, decodeEvent: never, decodeState: never },
-  { cell: "org", self: succeed(undefined), reads: () => "SeeUsage", lens: { load: (key) => succeed(walletOf(key === (capped as string))), write: () => Effect.void } },
+const members = host<Org, Suspension, unknown, Org>(
+  { module: "identity", initial: orgInitial, apply: (current) => succeed({ ...current, suspended: true }), decodeEvent: (raw) => Schema.decodeUnknownEffect(Suspension)(raw), decodeState: decodeOrg },
+  {
+    cell: "org",
+    self: succeed(undefined),
+    reads: (key, viewer) => (personOf(viewer) === key ? needsNothing : "ManageMembers"),
+    lens: {
+      load: (key) => key === wholeKey ? standing.load(key) : succeed({ ...orgInitial, developers: 1, billers: 1, hasAccount: true, watched: roster[key] ?? "Outsider" }),
+      write: (key, accepted) => standing.write(key, accepted, undefined),
+    },
+  },
 )
 
 schema OrgInput { readonly org: string }
@@ -70,15 +68,13 @@ schema NoteInput { readonly org: string; readonly project: string; readonly text
 const JotInput = Schema.Struct({ cell: Schema.Literals(everyCell.map(cellName)), text: Schema.String })
 class BoxInput extends Schema.Class<BoxInput>("BoxInput")({ org: Schema.String, project: Schema.String, container: Schema.String }) {}
 
-const identity = defineArea({ name: "identity", hosts: [members], tools: [], emits: [], accepts: [], listens: [], webhooks: [], secrets: [], providers: () => Layer.empty })
-
-const billing = defineArea({
-  name: "billing",
-  hosts: [wallets],
+const identity = defineArea({
+  name: "identity",
+  hosts: [members],
   tools: bindTools(
-    { checkout: tool("billing_checkout", "ManageCards", ["Web"]) },
-    { checkout: OrgInput },
-    { checkout: { at: (input) => ({ cell: { kind: "org", org: input.org as OrgId }, key: wholeKey }), run: () => succeed({ checkout: "/billing/checkout" }) } },
+    { suspend: { ...tool("identity_suspend", needsNothing, ["Web"]), as: ["Staff"] } },
+    { suspend: OrgInput },
+    { suspend: { at: (input) => ({ cell: { kind: "org", org: input.org as OrgId }, key: wholeKey }), run: (acting, _input, send) => Effect.map(send(wholeKey, { type: "suspend" }, acting.principal), ({ after }) => after) } },
   ),
   emits: [], accepts: [], listens: [], webhooks: [], secrets: [], providers: () => Layer.empty,
 })
@@ -165,7 +161,7 @@ const containers = defineArea({
   emits: [], accepts: [], listens: [], webhooks: [], secrets: [], providers: () => Layer.empty,
 })
 
-export const stubAreas: ReadonlyArray<AreaModule<string>> = [identity, billing, notes, containers]
+export const stubAreas: ReadonlyArray<AreaModule<string>> = [identity, notes, containers]
 
 export const misnamed = defineArea({
   name: "misnamed",

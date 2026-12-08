@@ -16,9 +16,8 @@ import {
   type SqlDriver,
 } from "@vc/kit";
 import type { Driver, Options } from "../../gen/billing.conformance.ts";
-import type { Event, Role, Wallet } from "../../gen/billing.ts";
-import { billing, billingHost, initial } from "../../src/billing.vibe";
-import { senderOf } from "../../src/sender.auth.ts";
+import type { Account, Event, Party } from "../../gen/billing.ts";
+import { billing, billingHost, initial, senderOf } from "../../src/billing.vibe";
 
 const policy: Policies = {
   lease: { quantumMs: 60_000, renewAtFraction: 0.5, mayWork: () => Effect.succeed(true) },
@@ -50,17 +49,17 @@ function makeSql(): { readonly store: SqlDriver; readonly close: () => void } {
 }
 
 let sql = makeSql();
-const states = new Map<string, Wallet>();
+const states = new Map<string, Account>();
 let runtime: CellRuntime | undefined = undefined;
 
 async function boot() {
   sql.close();
   sql = makeSql();
   states.clear();
-  const org = ids.make("OrgId");
-  const def = cellsOf([billing]).org;
+  const person = ids.make("PersonId");
+  const def = cellsOf([billing]).person;
   runtime = await Effect.runPromise(
-    serveCell(def, { kind: "org", org }, policy).pipe(
+    serveCell(def, { kind: "person", person }, policy).pipe(
       Effect.provideService(CellStore, sql.store),
       Effect.provideService(Courier, { deliver: () => Effect.succeed({ kind: "ack" as const }) }),
       Effect.provideService(Clock, { now: Effect.succeed(1_765_000_000_000 as Instant) }),
@@ -72,9 +71,9 @@ async function boot() {
 async function runEvent(key: string, event: Event, by: unknown): Promise<"accepted" | "refused"> {
   if (runtime === undefined) await boot();
   const current = states.get(key) ?? initial;
-  const role = (typeof by === "string" ? by : "Owner") as Role;
+  const party = (typeof by === "string" ? by : "Platform") as Party;
   const stepped = await Effect.runPromise(
-    Effect.result(billingHost.apply(current, event, senderOf(role))),
+    Effect.result(billingHost.apply(current, event, senderOf(party))),
   );
   if (stepped._tag === "Failure") return "refused";
   states.set(key, stepped.success);
@@ -86,7 +85,7 @@ async function runEvent(key: string, event: Event, by: unknown): Promise<"accept
   return "accepted";
 }
 
-export const driver: Driver<Wallet> = {
+export const driver: Driver<Account> = {
   reset: () => boot(),
   dispatch: (key, event, by) => runEvent(key, event, by),
   observe: async (key) => {
@@ -102,8 +101,8 @@ export const driver: Driver<Wallet> = {
   },
 };
 
-export const options: Options<Wallet> = {
-  keys: ["w1", "w2"],
+export const options: Options<Account> = {
+  keys: ["a1", "a2"],
   walks: 20,
   steps: 30,
 };

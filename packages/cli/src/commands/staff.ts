@@ -141,39 +141,23 @@ async function toggleOrg(baseUrl: string, token: string | undefined, action: "su
   };
 }
 
-async function showMargins(baseUrl: string, token: string | undefined, org: string | undefined): Promise<CommandResult> {
-  const query = org !== undefined && org.trim() !== "" ? `?org=${encodeURIComponent(org.trim())}` : "";
+async function showMargins(baseUrl: string, token: string | undefined, person: string | undefined): Promise<CommandResult> {
+  const query = person !== undefined && person.trim() !== "" ? `?person=${encodeURIComponent(person.trim())}` : "";
   const response = await requestControl(baseUrl, token, `/api/v1/lists/margins${query}`);
   if (!response.ok) return { ok: false, message: response.message, exitCode: 1 };
   if (!response.res.ok) return { ok: false, message: formatHttpFailure(response.res.status, response.res.json, "Fetch margins"), exitCode: 1, data: response.res.json };
-  const body = asRecord(response.res.json);
-  const raw: readonly unknown[] = Array.isArray(body?.margins)
-    ? asArray(body.margins)
-    : Array.isArray(body?.orgs)
-      ? asArray(body.orgs)
-      : Array.isArray(body?.items)
-        ? asArray(body.items)
-        : asArray(response.res.json);
-  const sorted = [...raw].sort((a, b) => {
-    const ar = asRecord(a);
-    const br = asRecord(b);
-    const aMargin = typeof ar?.marginCents === "number" ? ar.marginCents : (Number(ar?.revenueCents ?? 0) - Number(ar?.costCents ?? 0));
-    const bMargin = typeof br?.marginCents === "number" ? br.marginCents : (Number(br?.revenueCents ?? 0) - Number(br?.costCents ?? 0));
-    return aMargin - bMargin;
-  });
+  const margins = asArray(asRecord(response.res.json)?.items);
   const lines = [
-    `margins (${String(sorted.length)}, lowest first)`,
-    ...sorted.map((entry) => {
+    `margins (${String(margins.length)}, lowest first)`,
+    ...margins.map((entry) => {
       const m = asRecord(entry);
-      const rowOrg = textOf(m?.org ?? m?.orgId ?? m?.name, "?");
       const revenue = Number(m?.revenueCents ?? 0);
-      const cost = Number(m?.costCents ?? 0);
-      const margin = typeof m?.marginCents === "number" ? m.marginCents : revenue - cost;
+      const margin = Number(m?.marginCents ?? 0);
       const pct = revenue > 0 ? `${((margin / revenue) * 100).toFixed(1)}%` : "n/a";
-      return `  ${rowOrg}  revenue:${formatCents(revenue)}  cost:${formatCents(cost)}  margin:${formatCents(margin)} (${pct})`;
+      return `  ${textOf(m?.person, "?")}  ${textOf(m?.plan, "?")}  revenue:${formatCents(revenue)}  cost:${formatCents(Number(m?.costCents ?? 0))}  margin:${formatCents(margin)} (${pct})`;
     }),
   ];
-  return { ok: true, data: { margins: sorted }, lines };
+  return { ok: true, data: { margins }, lines };
 }
 
 async function listOrphans(baseUrl: string, token: string | undefined): Promise<CommandResult> {
@@ -199,11 +183,11 @@ async function listOrphans(baseUrl: string, token: string | undefined): Promise<
 export const staffCommand = defineCommand({
   name: "staff",
   summary: "Staff operator console: orgs, suspend/reinstate, margins, and orphan listing",
-  usage: "pnpm cli staff <orgs|suspend <org>|reinstate <org>|margins [--org <org>]|cleanup orphans> [--url <url>] [--token <token>] [--org <org>] [--json]",
+  usage: "pnpm cli staff <orgs|suspend <org>|reinstate <org>|margins [--person <person>]|cleanup orphans> [--url <url>] [--token <token>] [--person <person>] [--json]",
   flags: {
     url: { kind: "string", short: "u", description: "Control API base URL (defaults to VC_CONTROL_URL or http://127.0.0.1:8787)" },
     token: { kind: "string", short: "t", description: "Staff Bearer token (defaults to VC_STAFF_TOKEN or VC_API_TOKEN)" },
-    org: { kind: "string", short: "o", description: "Target organization ID for margins" },
+    person: { kind: "string", short: "p", description: "Person whose margins to show" },
     reason: { kind: "string", short: "r", description: "Optional audit reason for suspend or reinstate" },
   },
   run: async ({ flags, positionals }) => {
@@ -217,7 +201,7 @@ export const staffCommand = defineCommand({
     if (action === "orgs") return listOrgs(baseUrl, token);
     if (action === "suspend") return toggleOrg(baseUrl, token, "suspend", sub, flags.reason);
     if (action === "reinstate") return toggleOrg(baseUrl, token, "reinstate", sub, flags.reason);
-    if (action === "margins") return showMargins(baseUrl, token, flags.org ?? sub);
+    if (action === "margins") return showMargins(baseUrl, token, flags.person ?? sub);
     if (action === "cleanup") {
       if (sub === "orphans" || sub === undefined) {
         return listOrphans(baseUrl, token);

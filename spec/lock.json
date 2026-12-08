@@ -1,29 +1,72 @@
 {
   "version": 1,
   "specs": {
+    "spec/models/sizes.md": {
+      "@document": [
+        "60e3a2482bfb"
+      ],
+      "## Story: Ask for a size, not a model": [
+        "bbd07e956169"
+      ],
+      "Story: Ask for a size, not a model / A call asks for one of four sizes": [
+        "e3b0c44298fc",
+        "a3881bbb9d84"
+      ],
+      "Story: Ask for a size, not a model / Each size is one model of the gateway": [
+        "f06b4232181a",
+        "3553da24d1b7",
+        "c3e11f8f1215"
+      ],
+      "Story: Ask for a size, not a model / No two sizes are the same model": [
+        "e3b0c44298fc",
+        "fa752f459a82",
+        "f7fab932b193"
+      ],
+      "Story: Ask for a size, not a model / Every size is listed": [
+        "e3b0c44298fc",
+        "931d6c24a413",
+        "c3e11f8f1215"
+      ]
+    },
     "spec/billing/prices.md": {
       "@document": [
-        "5dbb587187ba"
+        "41383af11c75"
       ],
-      "## Arithmetic of a bill": [
-        "e3b0c44298fc"
+      "## Story: Know what a plan gives": [
+        "b2f61a85534d"
       ],
-      "Arithmetic of a bill / Usage costs what the provider charged plus 20%, rounded down to the cent": [
-        "ce5869ec4a19",
-        "2218169642cc"
+      "Story: Know what a plan gives / There are four plans: Free, and $20, $100 and $200 a month": [
+        "a81454a37529",
+        "4cd50e26f7b5",
+        "c3e11f8f1215"
       ],
-      "Arithmetic of a bill / A meter's line for a day is what it accrued, rounded down to whole cents, with the fraction carried to its next day": [
-        "09287643a72e",
-        "e68974c5eba5"
+      "Story: Know what a plan gives / A plan gives 10, 300, 2,000 or 5,000 calls a month, kept in quarters and shown as whole calls rounded down": [
+        "eb855ab501c6",
+        "b655575403a1",
+        "4b5daa4a372e"
       ],
-      "Arithmetic of a bill / A line of the bill is the provider's price and the markup apart, and never more than the wallet held": [
-        "f3c007464740",
-        "319dcd349926",
-        "d963d7a0c38e"
-      ],
-      "Arithmetic of a bill / An alert is due at 50%, 80% and 100% of a cap, and its level never falls as spend grows": [
+      "Story: Know what a plan gives / One send uses a quarter of a call at Tiny or Small, one call at Medium and three at Large": [
         "e3b0c44298fc",
-        "9f686a2208dd"
+        "0a56b4c0035a",
+        "3700058d73e5"
+      ],
+      "Story: Know what a plan gives / Free sends at Medium only and builds no app; a paid plan sends at every size and builds": [
+        "e3b0c44298fc",
+        "33a6aa2de9ac",
+        "4b5daa4a372e"
+      ],
+      "Story: Know what a plan gives / Create app uses 25 calls and Update app 5, on any plan that builds": [
+        "1e33cff3e0c3",
+        "1d9ced787318",
+        "274717087a02"
+      ],
+      "## Story: Count what the models cost": [
+        "5b6e6fab5334"
+      ],
+      "Story: Count what the models cost / A call costs its input, output and cached tokens at its size's rate, in millionths of a cent": [
+        "87af71d2a2c9",
+        "cc33aa4a41cb",
+        "c3e11f8f1215"
       ]
     },
     "spec/kinds/wire.md": {
@@ -115,6 +158,963 @@
         "e3b0c44298fc",
         "d0d932373415",
         "bdfb863ad719"
+      ]
+    },
+    "spec/billing/index.md": {
+      "@document": [
+        "797d735e40d7"
+      ],
+      "## Story: Choose a plan": [
+        "f5d70d182444"
+      ],
+      "Story: Choose a plan / An account holds its plan, its Stripe subscription, its month, and the calls used and held in it": [
+        "f8a134a21672",
+        "1a5720642fff",
+        "9e6d71d33e12"
+      ],
+      "Story: Choose a plan / A person starts their first paid plan on Stripe's Checkout": [
+        "c3ebb7293455",
+        "fbff7fb434c2",
+        "7adf6b7f7c1a"
+      ],
+      "Story: Choose a plan / Changing the plan or the card, cancelling and reading receipts happen in Stripe's portal": [
+        "5fb64b5f9886",
+        "aec5f2c47bc5",
+        "7adf6b7f7c1a"
+      ],
+      "Story: Choose a plan / A person's plan is whatever their Stripe subscription says, and an event that matches no subscription changes nothing": [
+        "a409b6ebfb75",
+        "1c1647bd04e8",
+        "150413cfaf3f"
+      ],
+      "Story: Choose a plan / A larger plan takes effect at once, and a smaller one at the end of the paid month": [
+        "2ae307405a2a",
+        "eb0cad9a271b",
+        "95aff355bada"
+      ],
+      "Story: Choose a plan / Calls return to the plan's full number each month, and unused calls do not carry over": [
+        "82a962224b38",
+        "7eb2eb72ed45",
+        "64a268463d9c"
+      ],
+      "Story: Choose a plan / A failed monthly payment keeps the plan while Stripe retries": [
+        "1d32a021d448",
+        "9f2a6ca79d27",
+        "4d83be2de25d"
+      ],
+      "Story: Choose a plan / When a subscription ends, the plan lapses to Free with Free's month": [
+        "aec50f4a4b6a",
+        "c6403d15bf42",
+        "d8ccfaed5a1e"
+      ],
+      "Story: Choose a plan / A Stripe event is taken once": [
+        "8da0e342c4ef",
+        "acdd05752c04",
+        "7adf6b7f7c1a"
+      ],
+      "Story: Choose a plan / Only Stripe's events change the plan, and only a new month starts the calls again": [
+        "e3b0c44298fc",
+        "b3cf53b33368",
+        "b73473b9aebc"
+      ],
+      "## Story: Use calls": [
+        "770ee9f569e4"
+      ],
+      "Story: Use calls / A send or a build holds its calls before it starts, only if the plan allows it and they are left": [
+        "e9e753f65f31",
+        "a035c6a5fdd2",
+        "155d9bc86ecd"
+      ],
+      "Story: Use calls / Calls held and used this month never come to more than the plan gives": [
+        "e3b0c44298fc",
+        "75adda6c3142",
+        "7adf6b7f7c1a"
+      ],
+      "Story: Use calls / Finished work uses what it held, and failed or stopped work gives it back at no cost": [
+        "d5dc21965cf0",
+        "4e10fa7051c7",
+        "7adf6b7f7c1a"
+      ],
+      "Story: Use calls / At zero calls sending stops, and nothing made is hidden": [
+        "82700de69b26",
+        "02bf548ae939",
+        "68045530b46a"
+      ],
+      "## Story: Keep published apps up after cancelling": [
+        "8b57b95bd88a"
+      ],
+      "Story: Keep published apps up after cancelling / After a paid plan lapses, a reminder goes by email at once, at 14 days left and at 3 days left": [
+        "e3b0c44298fc",
+        "8f240c2b681e",
+        "7adf6b7f7c1a"
+      ],
+      "Story: Keep published apps up after cancelling / Published apps are paused 30 days after the paid month ends, after the three reminders, and never while a paid plan runs": [
+        "6834e902b212",
+        "b001f624ad12",
+        "a589ecec9263"
+      ],
+      "Story: Keep published apps up after cancelling / The apps paused are each of the person's own published apps, and a new plan resumes the same ones": [
+        "0cd368ee95aa",
+        "86237029828a",
+        "7adf6b7f7c1a"
+      ],
+      "## Story: Watch each person's margin": [
+        "05b3c831e9ff"
+      ],
+      "Story: Watch each person's margin / Staff see each person's plan revenue against their calls' cost, lowest margin first": [
+        "bd637de7830e",
+        "bdc6cd147b61"
+      ],
+      "## Story: Wire and tool bindings for billing": [
+        "3647723158b7"
+      ],
+      "Story: Wire and tool bindings for billing / Billing declares its cross-area wires and tools": [
+        "e3b0c44298fc",
+        "6cc226667c40",
+        "29deab72af11"
+      ]
+    },
+    "spec/cache/index.md": {
+      "@document": [
+        "911c10ef9f5f"
+      ],
+      "## Story: Never install twice": [
+        "6e85f8344a48"
+      ],
+      "Story: Never install twice / An entry is absent, cached, expired or evicted": [
+        "fb2ef90591a7",
+        "3014a2106abb"
+      ],
+      "Story: Never install twice / A cached entry's content always matches the hash recorded when it was written": [
+        "74d72e03fb1d",
+        "ccf4afbaeeaa",
+        "d72c8f096c2b"
+      ],
+      "Story: Never install twice / What is cached is restored, not produced again": [
+        "5f912eea1528",
+        "225d7cf75a2e",
+        "d72c8f096c2b"
+      ],
+      "Story: Never install twice / Only a cached entry is restored, and a restore counts as a use": [
+        "e3b0c44298fc",
+        "3577101d65ac",
+        "d72c8f096c2b"
+      ],
+      "Story: Never install twice / An entry that exists was written, and its counts are never negative": [
+        "e3b0c44298fc",
+        "9e4e09ffe328",
+        "d72c8f096c2b"
+      ],
+      "Story: Never install twice / One write can serve many restores": [
+        "e3b0c44298fc",
+        "faf07a7b7bdb",
+        "d72c8f096c2b"
+      ],
+      "## Story: Keep my cache mine": [
+        "dedee0eab09c"
+      ],
+      "Story: Keep my cache mine / VibeCloud itself writes only public packages and toolchains, and the project's own runs write every kind": [
+        "5bbc33ddf3c9",
+        "52820c14aad8",
+        "d72c8f096c2b"
+      ],
+      "Story: Keep my cache mine / A writer stores an entry that is not cached, when its content matches its hash and it fits in the quota": [
+        "3c39d5439a8a",
+        "dc1708a8c906",
+        "ae0a7220eee3"
+      ],
+      "Story: Keep my cache mine / The project restores its own entries, a check on a merged change only trusted ones, and any other project only shared ones": [
+        "8d81fc4019b2",
+        "447ddd3129de",
+        "857b14f62e75"
+      ],
+      "Story: Keep my cache mine / A shared entry is a public package or toolchain that VibeCloud fetched, and nothing else is shared": [
+        "e3b0c44298fc",
+        "33b6a4d31cce",
+        "3bf36cb160df"
+      ],
+      "Story: Keep my cache mine / An entry another project restored is shared": [
+        "e3b0c44298fc",
+        "cde8ccd6b2b8",
+        "857b14f62e75"
+      ],
+      "Story: Keep my cache mine / A trusted run's proof result is restored by a later check on a merged change": [
+        "e3b0c44298fc",
+        "3464647d08eb",
+        "d72c8f096c2b"
+      ],
+      "Story: Keep my cache mine / An ordinary run's proof result is restored by a later ordinary run": [
+        "e3b0c44298fc",
+        "3d3fa90a8b0b",
+        "d72c8f096c2b"
+      ],
+      "Story: Keep my cache mine / Another project restores a toolchain VibeCloud fetched": [
+        "e3b0c44298fc",
+        "f0701d81f14c",
+        "d72c8f096c2b"
+      ],
+      "## Story: Forget what nobody uses": [
+        "9396079c5efd"
+      ],
+      "Story: Forget what nobody uses / Build outputs and installed packages are kept 14 days unused, everything else 30": [
+        "e3b0c44298fc",
+        "cbb40c0e8148",
+        "d72c8f096c2b"
+      ],
+      "Story: Forget what nobody uses / Days unused grow with time for a cached entry, and the count stops at the entry's limit": [
+        "e3b0c44298fc",
+        "7c17cae6c147",
+        "ef82f3d3802c"
+      ],
+      "Story: Forget what nobody uses / Only the sweeper expires an entry, and only one unused to its limit": [
+        "e3b0c44298fc",
+        "8cb3056e3dee",
+        "ef82f3d3802c"
+      ],
+      "Story: Forget what nobody uses / An entry unused to its limit is expired, unless it is restored or evicted first": [
+        "b455a39a465b",
+        "3b13e26ff577",
+        "ef82f3d3802c"
+      ],
+      "Story: Forget what nobody uses / An organization holds at most 20 GB: making room for an entry evicts just enough": [
+        "85b9f356a08a",
+        "b4255c47b765",
+        "857b14f62e75"
+      ],
+      "Story: Forget what nobody uses / The organization is billed for the gigabytes its quota counts, and a shared entry for nothing": [
+        "c7f4ddde4929",
+        "4fd39895c6f4",
+        "ddefdb752078"
+      ],
+      "Story: Forget what nobody uses / The sweeper evicts an entry only to make room, and only when no other entry has gone unused longer": [
+        "c2f5827dfbb4",
+        "fea8dc929093",
+        "ddefdb752078"
+      ],
+      "Story: Forget what nobody uses / The organization's other entries are stored and expired within the same quota": [
+        "bee26423da5c",
+        "4d3a4605a6bf",
+        "ddefdb752078"
+      ],
+      "Story: Forget what nobody uses / A cached entry ends only by expiry at its limit or by an eviction that frees room": [
+        "e3b0c44298fc",
+        "674189cf904b",
+        "e6c5ec98ee3f"
+      ],
+      "Story: Forget what nobody uses / The sweeper can forget an entry nobody restored": [
+        "e3b0c44298fc",
+        "c718820c2dbe",
+        "d72c8f096c2b"
+      ],
+      "Story: Forget what nobody uses / An entry can be evicted for room before its limit": [
+        "e3b0c44298fc",
+        "4160d7075a38",
+        "ef82f3d3802c"
+      ],
+      "Story: Forget what nobody uses / An organization can hold exactly its quota, this entry and others together": [
+        "e3b0c44298fc",
+        "1b6664474221",
+        "ddefdb752078"
+      ],
+      "Story: Forget what nobody uses / An expired entry can be produced and cached again": [
+        "e3b0c44298fc",
+        "500d81ec1ad5",
+        "d72c8f096c2b"
+      ],
+      "## Story: Wire and tool bindings for cache": [
+        "57a224e1f9a8"
+      ],
+      "Story: Wire and tool bindings for cache / Cache declares its cross-area wires and external tools": [
+        "e3b0c44298fc",
+        "978b58535094",
+        "29deab72af11"
+      ]
+    },
+    "spec/checks/index.md": {
+      "@document": [
+        "c5ae6d699028"
+      ],
+      "## Story: Check every change": [
+        "ff9bef73af7d"
+      ],
+      "Story: Check every change / A run takes a push or a merge through ten stages in order, and is running, passed, failed or cancelled": [
+        "87b929ddd118",
+        "85a4f51631f3"
+      ],
+      "Story: Check every change / A stage runs only when every stage before it passed": [
+        "4f7cf7f07589",
+        "1726cac15e80",
+        "cfedbbb1f671"
+      ],
+      "Story: Check every change / A stage that fails ends the run where it stands": [
+        "2dae5b4380e0",
+        "6551c1b03125",
+        "cfedbbb1f671"
+      ],
+      "Story: Check every change / A run passes only when all ten stages passed": [
+        "e3b0c44298fc",
+        "b90891f7bcc9",
+        "cfedbbb1f671"
+      ],
+      "Story: Check every change / The position only advances, one stage at a time, and never past the last stage": [
+        "e3b0c44298fc",
+        "0b2d558ee760",
+        "cfedbbb1f671"
+      ],
+      "Story: Check every change / Every run ends: it passes, fails or is cancelled": [
+        "33b3ee7c1536",
+        "faee84d0adfc",
+        "cfedbbb1f671"
+      ],
+      "Story: Check every change / A run can pass all ten stages": [
+        "e3b0c44298fc",
+        "8f653cf888ad",
+        "cfedbbb1f671"
+      ],
+      "Story: Check every change / A run can fail at its proofs, with the six stages before them passed": [
+        "e3b0c44298fc",
+        "d331e38d4600",
+        "cfedbbb1f671"
+      ],
+      "Story: Check every change / A failed run is opened once, at the stage that failed: a push's on its task, a merge's on main": [
+        "5ec3e91af146",
+        "bf84d4d2a842",
+        "3f7fbdcb38e5"
+      ],
+      "Story: Check every change / A failure carries what its stage found": [
+        "9989f6b477a3",
+        "0a50ec56e0af",
+        "563c41b3b728"
+      ],
+      "Story: Check every change / Every failed run is opened": [
+        "c1ccfb9aabd6",
+        "106f29f411d8",
+        "cfedbbb1f671"
+      ],
+      "Story: Check every change / A run that failed at its proofs can be opened there": [
+        "e3b0c44298fc",
+        "7ab387e9a324",
+        "cfedbbb1f671"
+      ],
+      "Story: Check every change / A failed run on main can be opened on main": [
+        "e3b0c44298fc",
+        "9561b99df1c0",
+        "cfedbbb1f671"
+      ],
+      "## Story: Stop paying for stale runs": [
+        "f966e40945a0"
+      ],
+      "Story: Stop paying for stale runs / A newer push to the same branch, or a newer merge to main, cancels a run that is still running": [
+        "2f559033ab4c",
+        "3de233f128dd",
+        "cfedbbb1f671"
+      ],
+      "Story: Stop paying for stale runs / Ending its task, deleting its project or suspending its organization cancels a run that is still running": [
+        "2c42ab460fdc",
+        "3da91929cfee",
+        "cfedbbb1f671"
+      ],
+      "Story: Stop paying for stale runs / Only a cancelled run has a stage cut off": [
+        "e3b0c44298fc",
+        "fd4694bddb05",
+        "cfedbbb1f671"
+      ],
+      "Story: Stop paying for stale runs / A stage whose inputs did not change is reused from the cache and bills nothing": [
+        "d0e32032c477",
+        "d41e3b653840",
+        "cfedbbb1f671"
+      ],
+      "Story: Stop paying for stale runs / A run on main reuses its model and proof results only when a trusted run wrote them": [
+        "b1e5f8137f39",
+        "bcd3efe1b04a",
+        "cfedbbb1f671"
+      ],
+      "Story: Stop paying for stale runs / Seconds are billed only for stages that really ran": [
+        "bc1560c1e784",
+        "c2b31db09a48",
+        "cfedbbb1f671"
+      ],
+      "Story: Stop paying for stale runs / A finished run never changes, except that a failed one is opened": [
+        "9fd95b6f78c2",
+        "e2f946665576",
+        "cfedbbb1f671"
+      ],
+      "Story: Stop paying for stale runs / Nothing happens to a passed or cancelled run": [
+        "9218cbfc1c28",
+        "21e6f96e6570",
+        "f4aec4bd0ef3"
+      ],
+      "Story: Stop paying for stale runs / A run can be cancelled part way, with stages still to run": [
+        "e3b0c44298fc",
+        "ac61c2f863c2",
+        "cfedbbb1f671"
+      ],
+      "Story: Stop paying for stale runs / A cancel can cut a stage off, and can land before anything was billed": [
+        "e3b0c44298fc",
+        "7fa6fe5c8682",
+        "cfedbbb1f671"
+      ],
+      "Story: Stop paying for stale runs / A run whose inputs did not change passes and bills nothing": [
+        "e3b0c44298fc",
+        "75380b2c773f",
+        "cfedbbb1f671"
+      ],
+      "Story: Stop paying for stale runs / A push may reuse a model or proof result an ordinary run wrote": [
+        "e3b0c44298fc",
+        "d9b3826a37c4",
+        "cfedbbb1f671"
+      ],
+      "Story: Stop paying for stale runs / A run on main can reuse every stage when trusted runs wrote its results": [
+        "e3b0c44298fc",
+        "bf364cc8bfad",
+        "cfedbbb1f671"
+      ],
+      "## Story: Wire and tool bindings for checks": [
+        "f4cf23a06a23"
+      ],
+      "Story: Wire and tool bindings for checks / Checks declares its cross-area wires and read tool": [
+        "e3b0c44298fc",
+        "a67d4ee540b0",
+        "29deab72af11"
+      ]
+    },
+    "spec/containers/index.md": {
+      "@document": [
+        "608f987b8ca8"
+      ],
+      "## Story: Start working in seconds": [
+        "36a9bffc79f3"
+      ],
+      "Story: Start working in seconds / A container is cold, provisioning, ready, busy, hibernated or destroyed": [
+        "1d98bb96d9bd",
+        "1f97c76fa6a3"
+      ],
+      "Story: Start working in seconds / A cold container is provisioned while its project is not stopped, and is ready once its cache is restored": [
+        "e3b0c44298fc",
+        "2657a6467614",
+        "6a686bc7f6a0"
+      ],
+      "Story: Start working in seconds / Only a ready container of a project that is not stopped takes a run, and gives it back when the run ends": [
+        "69820f800340",
+        "c3e9a73cc5e0",
+        "6a686bc7f6a0"
+      ],
+      "Story: Start working in seconds / A container that can work has its cache restored": [
+        "e3b0c44298fc",
+        "4ccfa8625649",
+        "6a686bc7f6a0"
+      ],
+      "Story: Start working in seconds / A container that work asks for is provisioned without anyone asking": [
+        "cfe84e55878d",
+        "1ca1effdd9ff",
+        "6a686bc7f6a0"
+      ],
+      "Story: Start working in seconds / A container being provisioned becomes ready": [
+        "1432a993808d",
+        "ee6986a0a784",
+        "6a686bc7f6a0"
+      ],
+      "Story: Start working in seconds / A busy container has taken a run": [
+        "1405f5d918fb",
+        "e8d2086159ba",
+        "6a686bc7f6a0"
+      ],
+      "Story: Start working in seconds / Stopping or resuming a project is the platform's own step": [
+        "1f039265549a",
+        "b89695deae52",
+        "6a686bc7f6a0"
+      ],
+      "Story: Start working in seconds / Suspending the organization or deleting the project stops its containers at once": [
+        "32b801b564b1",
+        "e3534a89a085",
+        "6a686bc7f6a0"
+      ],
+      "Story: Start working in seconds / A container that has taken a run can be asleep because its organization was suspended or its project deleted": [
+        "e3b0c44298fc",
+        "867f2cf472d5",
+        "6a686bc7f6a0"
+      ],
+      "Story: Start working in seconds / Nothing starts for a stopped project": [
+        "6a2f34477f4f",
+        "5f488adeff72",
+        "6a686bc7f6a0"
+      ],
+      "Story: Start working in seconds / A stopped project's ready container is put to sleep": [
+        "ca6ba5d683d5",
+        "732fe27029ba",
+        "6a686bc7f6a0"
+      ],
+      "Story: Start working in seconds / A stopped project's container can be asleep": [
+        "e3b0c44298fc",
+        "47e97955822f",
+        "6a686bc7f6a0"
+      ],
+      "Story: Start working in seconds / A container can take a second run without being provisioned again": [
+        "e3b0c44298fc",
+        "e4468fae12bb",
+        "6a686bc7f6a0"
+      ],
+      "## Story: Clean up after me": [
+        "5c15428304b1"
+      ],
+      "Story: Clean up after me / A container idles for at most ten minutes, sleeps for at most seven days, and an unused snapshot is kept for fourteen days": [
+        "e3b0c44298fc",
+        "0ea4ff7ca64d"
+      ],
+      "Story: Clean up after me / Time passing counts a ready container's idle time up to the idle limit and a sleeping one's sleep up to the retention": [
+        "4be4fd14e8bf",
+        "0d1d2fa4644a",
+        "b3b10760ffca"
+      ],
+      "Story: Clean up after me / Idle time never passes the idle limit, and sleep never passes the retention": [
+        "e3b0c44298fc",
+        "7fa9d1d2bb93",
+        "b3b10760ffca"
+      ],
+      "Story: Clean up after me / A ready container other than the spare can be put to sleep at any time, and woken while its project is not stopped; the sweeper only at the idle limit": [
+        "e555e7a088fd",
+        "dc2a6c675b0f",
+        "b3b10760ffca"
+      ],
+      "Story: Clean up after me / A container that is not busy and not the spare can be destroyed, unless the team is suspended or the project deleted; the sweeper only one left asleep seven days": [
+        "739f72609e9d",
+        "9d13d75b91fd",
+        "b3b10760ffca"
+      ],
+      "Story: Clean up after me / The platform makes a cold container the spare only while its project is not stopped": [
+        "75315e736ff1",
+        "cf79339f99ce",
+        "6a686bc7f6a0"
+      ],
+      "Story: Clean up after me / The spare is never asleep, and its project is not stopped": [
+        "e1cb3df428e4",
+        "fce939b35b5b",
+        "6a686bc7f6a0"
+      ],
+      "Story: Clean up after me / No member puts the spare to sleep or deletes it": [
+        "e3b0c44298fc",
+        "70b15553a901",
+        "2072c15adc63"
+      ],
+      "Story: Clean up after me / The spare stops being the spare only when a run takes it, the sweeper puts it to sleep, or its project is stopped": [
+        "e3b0c44298fc",
+        "0b4edce7e41d",
+        "6a686bc7f6a0"
+      ],
+      "Story: Clean up after me / The spare can be ready for the next thread": [
+        "e3b0c44298fc",
+        "cb51b33ae66d",
+        "6a686bc7f6a0"
+      ],
+      "Story: Clean up after me / No member deletes a machine while the organization is suspended or the project deleted": [
+        "ea589e2886ac",
+        "abb6b5af0c8f",
+        "b63552d67e67"
+      ],
+      "Story: Clean up after me / A run is never hibernated or destroyed under the agent doing it, unless the organization is suspended or the project deleted": [
+        "d011b711b81e",
+        "f80dbf1ec8c9",
+        "6a686bc7f6a0"
+      ],
+      "Story: Clean up after me / A container at its idle limit is put to sleep": [
+        "c334045a60c0",
+        "dd1892fecad1",
+        "b3b10760ffca"
+      ],
+      "Story: Clean up after me / A container that has slept through the retention is deleted": [
+        "9c32007d6a38",
+        "9165ca268b69",
+        "b3b10760ffca"
+      ],
+      "Story: Clean up after me / Only a container that has slept through the retention is swept": [
+        "c76d22aa0bb7",
+        "2272e7ca52ad",
+        "b3b10760ffca"
+      ],
+      "Story: Clean up after me / A container that is not asleep or destroyed carries no past sleep": [
+        "96257b00aa72",
+        "edf3e4b9d8bd",
+        "6a686bc7f6a0"
+      ],
+      "Story: Clean up after me / Cleanup saves each second a container sleeps because the sweeper put it to sleep": [
+        "39ed07c1c0a2",
+        "f4340788b177",
+        "6a686bc7f6a0"
+      ],
+      "Story: Clean up after me / Each day a sweep stops what no record has owned for 24 hours at a provider and lists it for staff with its cost so far": [
+        "fed2833498e8",
+        "2bb5998d0f51"
+      ],
+      "Story: Clean up after me / The sweeper can delete a container nobody came back to": [
+        "e3b0c44298fc",
+        "50e9478e2796",
+        "6a686bc7f6a0"
+      ],
+      "Story: Clean up after me / Cleanup can save the cost of a container nobody came back to": [
+        "e3b0c44298fc",
+        "72036688fa92",
+        "6a686bc7f6a0"
+      ],
+      "Story: Clean up after me / A project snapshot goes away after 14 days unused, and never sooner": [
+        "a6aa894926c1",
+        "bea72a63226c",
+        "f45588d7a35f"
+      ],
+      "Story: Clean up after me / A machine reaches only package sources and the gateway proxy, and a refused request logs its reason": [
+        "e6e7820d2dd5",
+        "947b2a402348",
+        "6a686bc7f6a0"
+      ],
+      "## Story: Wire and tool bindings for containers": [
+        "2d38bc891904"
+      ],
+      "Story: Wire and tool bindings for containers / Containers declares its cross-area wires and external tools": [
+        "e3b0c44298fc",
+        "c2026cb10d0a",
+        "29deab72af11"
+      ]
+    },
+    "spec/containers/pool.md": {
+      "@document": [
+        "15418a73a8e4"
+      ],
+      "## Story: Start the next task on a warm spare": [
+        "b38c98e95366"
+      ],
+      "Story: Start the next task on a warm spare / A project is active while it started a task less than the idle limit ago": [
+        "7a918ca25c7d",
+        "cf9ff6e282fe",
+        "e3c61b635093"
+      ],
+      "Story: Start the next task on a warm spare / A task that starts takes the spare when there is one": [
+        "7b2ea5b5ed0b",
+        "69fefe9885bf",
+        "94c92cd8d253"
+      ],
+      "Story: Start the next task on a warm spare / Only an active project that is not stopped and has no spare is given one, and each spare it asks for is given once": [
+        "b6255788cdc7",
+        "fa7e3d830a98",
+        "94c92cd8d253"
+      ],
+      "Story: Start the next task on a warm spare / A project never keeps more than one spare": [
+        "4989c7c6893b",
+        "9a7b07edaabc",
+        "94c92cd8d253"
+      ],
+      "Story: Start the next task on a warm spare / A task's container is let go once its task is merged or ended": [
+        "08e7d406d753",
+        "95532f2089d6",
+        "94c92cd8d253"
+      ],
+      "Story: Start the next task on a warm spare / Only a started task holds a container": [
+        "e3b0c44298fc",
+        "ef512455c262",
+        "94c92cd8d253"
+      ],
+      "Story: Start the next task on a warm spare / A task's container can be let go": [
+        "e3b0c44298fc",
+        "876de10cefe8",
+        "94c92cd8d253"
+      ],
+      "Story: Start the next task on a warm spare / An active project with no spare gets one": [
+        "683d98d481e2",
+        "ce3f76a95859",
+        "94c92cd8d253"
+      ],
+      "Story: Start the next task on a warm spare / A task can start on the spare": [
+        "e3b0c44298fc",
+        "1239f2a58ad3",
+        "94c92cd8d253"
+      ],
+      "## Story: Let an unused spare sleep": [
+        "f8180c3db592"
+      ],
+      "Story: Let an unused spare sleep / Time passing counts how long the project has been quiet and the spare has waited": [
+        "310252563792",
+        "08118b148364",
+        "992f2d0603c5"
+      ],
+      "Story: Let an unused spare sleep / The sweeper puts the spare to sleep only at the idle limit": [
+        "e3b0c44298fc",
+        "63314c2a042f",
+        "94c92cd8d253"
+      ],
+      "Story: Let an unused spare sleep / A spare at its idle limit is put to sleep": [
+        "916c7982eb45",
+        "a171783389b3",
+        "94c92cd8d253"
+      ],
+      "Story: Let an unused spare sleep / The waits never pass the idle limit, and only a spare waits": [
+        "e3b0c44298fc",
+        "8bc38178d1a8",
+        "94c92cd8d253"
+      ],
+      "Story: Let an unused spare sleep / The spare has waited no longer than the project has been quiet": [
+        "ab3feffdc640",
+        "5ebc7a1b0979",
+        "94c92cd8d253"
+      ],
+      "Story: Let an unused spare sleep / The spare leaves only for a task, once the project is no longer active, or when it is stopped": [
+        "e3b0c44298fc",
+        "6f0603c5929c",
+        "94c92cd8d253"
+      ],
+      "Story: Let an unused spare sleep / A project that went quiet can be left with nothing warm": [
+        "e3b0c44298fc",
+        "31ed93399924",
+        "94c92cd8d253"
+      ],
+      "Story: Let an unused spare sleep / Stopping a project takes its spare at once": [
+        "6a1430bcadee",
+        "ffc7c7ded3c1",
+        "94c92cd8d253"
+      ],
+      "Story: Let an unused spare sleep / A stopped project keeps no spare": [
+        "e3b0c44298fc",
+        "d8dc849f1a34",
+        "94c92cd8d253"
+      ],
+      "Story: Let an unused spare sleep / A project can be stopped while it is still active": [
+        "e3b0c44298fc",
+        "ea3a13064430",
+        "94c92cd8d253"
+      ],
+      "## Story: Wire and tool bindings for the container pool": [
+        "36aa45d51761"
+      ],
+      "Story: Wire and tool bindings for the container pool / Container pool declares its cross-area wires and read tool": [
+        "e3b0c44298fc",
+        "a789be256776",
+        "29deab72af11"
+      ]
+    },
+    "spec/delivery/index.md": {
+      "@document": [
+        "2b9f4dfb3bf9"
+      ],
+      "## Story: A message between cells is applied once": [
+        "dedf8612e056"
+      ],
+      "Story: A message between cells is applied once / Delivery is the outbox, the network, the inbox and the replies in flight": [
+        "1dfeaef7c700",
+        "8583537d7401"
+      ],
+      "Story: A message between cells is applied once / A step commits with its outbox row": [
+        "b77658045fbf",
+        "9f013c619f70",
+        "7a01f4f18f86"
+      ],
+      "Story: A message between cells is applied once / An outbox row is sent again until it is acknowledged": [
+        "ba71c827141e",
+        "9ee0960de72d",
+        "7a01f4f18f86"
+      ],
+      "Story: A message between cells is applied once / A message is applied only if the inbox has not seen it, and is always acknowledged": [
+        "07d36351a555",
+        "30276889f24a",
+        "7a01f4f18f86"
+      ],
+      "Story: A message between cells is applied once / A message the receiver cannot apply yet is refused, and stays in the outbox": [
+        "581897182107",
+        "4053689ccb64",
+        "7a01f4f18f86"
+      ],
+      "Story: A message between cells is applied once / An acknowledgement removes the outbox row": [
+        "e3b0c44298fc",
+        "354ad45c6b22",
+        "7a01f4f18f86"
+      ],
+      "Story: A message between cells is applied once / The network repeats any message in flight": [
+        "e3b0c44298fc",
+        "2fc862c86a46",
+        "7a01f4f18f86"
+      ],
+      "Story: A message between cells is applied once / A crash loses what a cell held in memory, never its tables": [
+        "bebd845b2ffa",
+        "780834c043dd",
+        "7a01f4f18f86"
+      ],
+      "## Story: Nothing is lost and nothing is taken twice": [
+        "74083d772dc9"
+      ],
+      "Story: Nothing is lost and nothing is taken twice / A message is applied at most once, however often it arrives": [
+        "e3b0c44298fc",
+        "d1dd55f24c49",
+        "7a01f4f18f86"
+      ],
+      "Story: Nothing is lost and nothing is taken twice / Only messages that were emitted are kept, sent, applied or acknowledged": [
+        "e3b0c44298fc",
+        "af22293ba031",
+        "7a01f4f18f86"
+      ],
+      "Story: Nothing is lost and nothing is taken twice / An outbox row goes only after the receiver applied it": [
+        "406059895917",
+        "4fb2c1fef4f1",
+        "7a01f4f18f86"
+      ],
+      "Story: Nothing is lost and nothing is taken twice / Sometimes a repeated message is dropped by the inbox": [
+        "e3b0c44298fc",
+        "0e0dd8fd324b",
+        "7a01f4f18f86"
+      ],
+      "Story: Nothing is lost and nothing is taken twice / Sometimes a cell crashes with a message unsent, and the message is still applied once": [
+        "e3b0c44298fc",
+        "5acfb6175c41",
+        "7a01f4f18f86"
+      ],
+      "Story: Nothing is lost and nothing is taken twice / Sometimes the receiver applies a message while the sender is down": [
+        "e3b0c44298fc",
+        "492d65de7625",
+        "7a01f4f18f86"
+      ],
+      "Story: Nothing is lost and nothing is taken twice / Sometimes a refused message is sent again and applied once": [
+        "e3b0c44298fc",
+        "88cd71977761",
+        "7a01f4f18f86"
+      ]
+    },
+    "spec/design/index.md": {
+      "@document": [
+        "00fd8564ba5e"
+      ],
+      "## Story: Change the design and its stories together": [
+        "def9ec52e938"
+      ],
+      "Story: Change the design and its stories together / The design is its versions, the version it shows, what Redo would bring back, its comments and an id counter": [
+        "9bd744fbf263",
+        "21f4450825fd",
+        "e71b7552a187"
+      ],
+      "Story: Change the design and its stories together / The cursor always points at a version, and the id counter starts at 1": [
+        "e3b0c44298fc",
+        "99de1a4c4921",
+        "2e6838b6b572"
+      ],
+      "Story: Change the design and its stories together / Every change is exactly one version, and no version is ever lost": [
+        "28151ffdbf14",
+        "3b9a55c72883",
+        "2e6838b6b572"
+      ],
+      "Story: Change the design and its stories together / A link has both its ends, and every element is on a screen of its document": [
+        "03953efecd16",
+        "48912d5c865b",
+        "4f7e238b52ca"
+      ],
+      "Story: Change the design and its stories together / Ids come only from the counter, which never goes back, so an id never changes and is never used again": [
+        "a782c42b2d68",
+        "466b2e552308",
+        "873707974f0b"
+      ],
+      "Story: Change the design and its stories together / A change names what it keeps by id and gives what is new a placeholder, which the design turns into the next ids": [
+        "d1e71546f9b4",
+        "7159088ffa88",
+        "ef9221e7ee13"
+      ],
+      "Story: Change the design and its stories together / A turn lands only once, keeps every id it does not name as removed, and invents no id": [
+        "9c9bc15b8a35",
+        "e43d66774eff",
+        "2e6838b6b572"
+      ],
+      "Story: Change the design and its stories together / A comment can ride a turn and be marked done when it lands": [
+        "16e7835e33a0",
+        "0afdfe42a92d",
+        "2e6838b6b572"
+      ],
+      "## Story: Edit the design by hand": [
+        "7275d3a077db"
+      ],
+      "Story: Edit the design by hand / Edit text gives an element's screen its new page, keeping every element and link": [
+        "e3b0c44298fc",
+        "9fa4564998b3",
+        "2e6838b6b572"
+      ],
+      "Story: Edit the design by hand / A screen can be renamed to a new name, and moved one place along the strip": [
+        "9a3bdb42b438",
+        "a66ccb5de8af",
+        "2e6838b6b572"
+      ],
+      "## Story: Delete an element and its story follows": [
+        "2b424f20febc"
+      ],
+      "Story: Delete an element and its story follows / What a delete empties goes in the same version: its links, a step whose every element is gone, and a story with no step left": [
+        "e39b105ab4f9",
+        "ac7aa509f0c8",
+        "2e6838b6b572"
+      ],
+      "Story: Delete an element and its story follows / Deleting an element removes it and every element inside it, and its screen gets the page without them": [
+        "e3b0c44298fc",
+        "f2f8504a893a",
+        "1847cbd37cde"
+      ],
+      "Story: Delete an element and its story follows / Deleting a screen removes it and every element on it": [
+        "e3b0c44298fc",
+        "c1057179349f",
+        "38cc3773e44d"
+      ],
+      "## Story: Write a story by hand": [
+        "578a56bfd6a9"
+      ],
+      "Story: Write a story by hand / Saving a story by hand is one version, and marks it as ahead of the design while a step is new or not in the design yet": [
+        "e3b0c44298fc",
+        "b8ccb033522f",
+        "2e6838b6b572"
+      ],
+      "Story: Write a story by hand / A story can be deleted, and moved one place in the list": [
+        "e3b0c44298fc",
+        "f813af9ea7e6",
+        "6ed0f6fa545d"
+      ],
+      "## Story: Comment on an element": [
+        "9810accabe5d"
+      ],
+      "Story: Comment on an element / A comment is made on an element the document shows, with words": [
+        "e3b0c44298fc",
+        "5d88e808ae5e",
+        "2e6838b6b572"
+      ],
+      "Story: Comment on an element / An open comment can be reworded or dismissed": [
+        "e3b0c44298fc",
+        "1c91b545b9d7",
+        "2e6838b6b572"
+      ],
+      "Story: Comment on an element / A comment leaves the queue only when the turn that lands carries it or someone dismissed it": [
+        "1b1f6d06d2da",
+        "0861bf01dce2",
+        "2e6838b6b572"
+      ],
+      "## Story: Undo, redo and restore": [
+        "6f2efdee2a88"
+      ],
+      "Story: Undo, redo and restore / Undo shows the version the shown one was made from, and Redo brings back the one undone last": [
+        "e3b0c44298fc",
+        "9f74c34a6fab",
+        "7a4c3585b97a"
+      ],
+      "Story: Undo, redo and restore / Undoing and then redoing a version gives back exactly the design there was": [
+        "bffd3b60f764",
+        "8f6870b59c8d",
+        "2e6838b6b572"
+      ],
+      "Story: Undo, redo and restore / A restore is a new version holding an earlier version's document, so it loses nothing and Undo takes it back": [
+        "bc02755a2469",
+        "f561ae2a1898",
+        "2e6838b6b572"
+      ],
+      "## Story: Start a copy of a design": [
+        "45ea8b2bafb5"
+      ],
+      "Story: Start a copy of a design / A copy is seeded once, into a design nobody has changed, as a version Undo cannot take back": [
+        "699bd51d30aa",
+        "77ef0faa020a",
+        "2e6838b6b572"
+      ],
+      "## Story: Reach the design from the web": [
+        "5315c1d1bde3"
+      ],
+      "Story: Reach the design from the web / The design offers its reads and direct edits as tools": [
+        "305a509c5cda",
+        "feef2299e595",
+        "1ae058725ca1"
       ]
     },
     "spec/identity/index.md": {
@@ -351,1099 +1351,8 @@
       ],
       "Story: Wire and tool bindings for identity / Identity declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "342a17a3e39f",
+        "f0e4798c2ed8",
         "29deab72af11"
-      ]
-    },
-    "spec/billing/index.md": {
-      "@document": [
-        "0fffe68b2fa4"
-      ],
-      "## Story: Know what everything costs": [
-        "cf6b3cf4041a"
-      ],
-      "Story: Know what everything costs / A wallet holds prepaid money, trial credit, the month's spend and its cap": [
-        "521afbdffbd5",
-        "2b99edd8a634",
-        "a830124a1784"
-      ],
-      "Story: Know what everything costs / A charge is never more than the provider's price plus its markup, and is taken from trial credit first, then included usage, then the balance": [
-        "15e6774aed6e",
-        "92a5766d62aa",
-        "56f9d52e3063"
-      ],
-      "Story: Know what everything costs / Inference on the user's own subscription or key is charged nothing": [
-        "f02e0e54f1dd",
-        "6931b49721b7",
-        "e57522414288"
-      ],
-      "Story: Know what everything costs / The balance, the trial credit and the month's spend are never negative": [
-        "e3b0c44298fc",
-        "793f29e6b22c",
-        "ebfc9ea1e283"
-      ],
-      "Story: Know what everything costs / The month's spend grows by exactly what charges took from the wallet": [
-        "5f9da8dfcf1d",
-        "507dd6f01cbc",
-        "e57522414288"
-      ],
-      "Story: Know what everything costs / Each charge adds its line to the month's spend, and the month's markup is never more than 20% of the provider's price": [
-        "2fff76c4ce5c",
-        "dae540f6c706",
-        "e57522414288"
-      ],
-      "Story: Know what everything costs / A fixed fee is charged only after its price was shown and accepted": [
-        "e82162f99ebc",
-        "26d18a1b1c28",
-        "e57522414288"
-      ],
-      "Story: Know what everything costs / The plan is $15 a builder a month and includes $5 of usage for each, and Billing members and reviewers are free": [
-        "62e043651fb9",
-        "e55a3eab7d9f",
-        "e57522414288"
-      ],
-      "## Story: Never be surprised by a bill": [
-        "17a8b9a51f74"
-      ],
-      "Story: Never be surprised by a bill / Only an Owner or a Billing member tops up, refunds or changes a cap": [
-        "ed40e104e7d7",
-        "31575999644c",
-        "d891c5197f5b"
-      ],
-      "Story: Never be surprised by a bill / A top-up is at least $10": [
-        "1b1fdb4971f7",
-        "dc4eb510dda6",
-        "1d8bcfa5604f"
-      ],
-      "Story: Never be surprised by a bill / Automatic top-up adds $25 when the wallet holds under $5, and only if it is turned on": [
-        "412a09a95390",
-        "736041599033",
-        "34c70083411e"
-      ],
-      "Story: Never be surprised by a bill / Only a member who may manage cards adds or replaces the card, and the next charge uses it": [
-        "3891826e564e",
-        "07b2484568e9",
-        "e57522414288"
-      ],
-      "Story: Never be surprised by a bill / A declined card adds nothing to the wallet, and a declined automatic top-up also turns automatic top-up off and alerts the Owners and Billing members": [
-        "7141a0ad5d2b",
-        "d1adf13e4ece",
-        "e57522414288"
-      ],
-      "Story: Never be surprised by a bill / A declined plan charge pauses builds and previews until the plan is paid, and alerts the Owners and Billing members": [
-        "a76ceec7b1ea",
-        "6b6e2a2e8f3b",
-        "f6fa7cd29823"
-      ],
-      "Story: Never be surprised by a bill / A refund pays back only the paid balance, never trial credit or included usage": [
-        "aa03c1664eac",
-        "ce60aef17cc2",
-        "1d6d786547cc"
-      ],
-      "Story: Never be surprised by a bill / The balance goes down only by a charge or a refund, and up only by a top-up": [
-        "e3b0c44298fc",
-        "0805dff34f30",
-        "e57522414288"
-      ],
-      "Story: Never be surprised by a bill / Every top-up, automatic top-up, card replaced, refund, cap change and trial started is recorded once": [
-        "e69b4999eb23",
-        "cb867c1929ca",
-        "e7eef2b61d78"
-      ],
-      "Story: Never be surprised by a bill / Builds and previews are paused exactly when the month's spend has reached the cap, the wallet is empty or the plan charge was declined": [
-        "8b3d16567da0",
-        "34afcf8b7f28",
-        "9fa5dd19f56b"
-      ],
-      "Story: Never be surprised by a bill / A project's builds and previews are paused exactly when its own spend has reached its own cap, or everyone's are": [
-        "fd848c2b40f6",
-        "3323b61177fd",
-        "4392e848cbdc"
-      ],
-      "Story: Never be surprised by a bill / Production stays up until the wallet is empty and for 72 hours after, then stops": [
-        "76898b51571b",
-        "89627c3143f6",
-        "4578b89cca4b"
-      ],
-      "Story: Never be surprised by a bill / Stopped production is kept for 30 days, a top-up in that time brings it back, and after that the project is deleted": [
-        "aa6824a9f103",
-        "999588d5993e",
-        "a985a484deb9"
-      ],
-      "Story: Never be surprised by a bill / A warning is due when the wallet empties and each day after: three before production stops": [
-        "2530f1f748df",
-        "0c0347c13cf4",
-        "e57522414288"
-      ],
-      "Story: Never be surprised by a bill / A new month clears the spend of the organization and the project, ends the month's plan and its included usage, and makes a paid fee due again": [
-        "c83eb21c1081",
-        "777b24a47c39",
-        "e57522414288"
-      ],
-      "Story: Never be surprised by a bill / Only raising a cap, topping up, paying the plan, making the organization or a new month resumes builds": [
-        "87bd306abd6d",
-        "a5cdb85c16d8",
-        "e7eef2b61d78"
-      ],
-      "Story: Never be surprised by a bill / A project's builds resume only as everyone's do, or when its own cap changes": [
-        "e3b0c44298fc",
-        "42fc3890f4e8",
-        "4273d0d47003"
-      ],
-      "Story: Never be surprised by a bill / Only topping up, paying the plan or restoring a deleted project restarts production": [
-        "adf3a9dc3332",
-        "c6e430b1879c",
-        "e7eef2b61d78"
-      ],
-      "Story: Never be surprised by a bill / Alerts go out at 50%, 80% and 100% of the cap, and never go quiet as spend grows": [
-        "03812c4ea046",
-        "5248d07111b1",
-        "1b358779a039"
-      ],
-      "## Story: Try before paying": [
-        "568f9ada408c"
-      ],
-      "Story: Try before paying / A new organization has nothing paid in, and gets $5 of trial credit for 30 days when it is made": [
-        "a6cbc05c24fb",
-        "e12e1784108c",
-        "e57522414288"
-      ],
-      "Story: Try before paying / The trial stops when its credit reaches zero or on day 30, whichever comes first": [
-        "fd0b2cefd285",
-        "fa980ec20382",
-        "e57522414288"
-      ],
-      "Story: Try before paying / The trial is granted once, never holds more than $5 or lasts more than 30 days, and otherwise only runs down": [
-        "58de21832ce3",
-        "8bedf4dbf51e",
-        "971b2947c593"
-      ],
-      "Story: Try before paying / A person gets one trial: an organization made by someone who already had one gets no trial credit, and needs a card before anything runs": [
-        "9368ac4c5b5c",
-        "6b68746f7a3e",
-        "971b2947c593"
-      ],
-      "Story: Try before paying / A builder can use the product on trial credit alone": [
-        "e3b0c44298fc",
-        "bddcf46352f1",
-        "ebfc9ea1e283"
-      ],
-      "## Story: Watch each organization's margin": [
-        "da15bd1c3b5d"
-      ],
-      "Story: Watch each organization's margin / Staff compare each organization's cash revenue against its provider cost, sorted lowest margin first": [
-        "9bfcb4c2cc0e",
-        "9889b1d54e67",
-        "353d9ca5316c"
-      ],
-      "Story: Watch each organization's margin / Closing a dormant account happens only after prior notice and refunds the full paid balance": [
-        "316ff030ce0d",
-        "61372593c75a",
-        "e57522414288"
-      ],
-      "## Story: Wire and tool bindings for billing": [
-        "a77b2190e783"
-      ],
-      "Story: Wire and tool bindings for billing / Billing declares its cross-area wires and external tools": [
-        "e3b0c44298fc",
-        "0cae6c6edf88",
-        "29deab72af11"
-      ]
-    },
-    "spec/cache/index.md": {
-      "@document": [
-        "911c10ef9f5f"
-      ],
-      "## Story: Never install twice": [
-        "6e85f8344a48"
-      ],
-      "Story: Never install twice / An entry is absent, cached, expired or evicted": [
-        "fb2ef90591a7",
-        "3014a2106abb"
-      ],
-      "Story: Never install twice / A cached entry's content always matches the hash recorded when it was written": [
-        "74d72e03fb1d",
-        "ccf4afbaeeaa",
-        "d72c8f096c2b"
-      ],
-      "Story: Never install twice / What is cached is restored, not produced again": [
-        "5f912eea1528",
-        "225d7cf75a2e",
-        "d72c8f096c2b"
-      ],
-      "Story: Never install twice / Only a cached entry is restored, and a restore counts as a use": [
-        "e3b0c44298fc",
-        "3577101d65ac",
-        "d72c8f096c2b"
-      ],
-      "Story: Never install twice / An entry that exists was written, and its counts are never negative": [
-        "e3b0c44298fc",
-        "9e4e09ffe328",
-        "d72c8f096c2b"
-      ],
-      "Story: Never install twice / One write can serve many restores": [
-        "e3b0c44298fc",
-        "faf07a7b7bdb",
-        "d72c8f096c2b"
-      ],
-      "## Story: Keep my cache mine": [
-        "dedee0eab09c"
-      ],
-      "Story: Keep my cache mine / VibeCloud itself writes only public packages and toolchains, and the project's own runs write every kind": [
-        "5bbc33ddf3c9",
-        "52820c14aad8",
-        "d72c8f096c2b"
-      ],
-      "Story: Keep my cache mine / A writer stores an entry that is not cached, when its content matches its hash and it fits in the quota": [
-        "3c39d5439a8a",
-        "dc1708a8c906",
-        "ae0a7220eee3"
-      ],
-      "Story: Keep my cache mine / The project restores its own entries, a check on a merged change only trusted ones, and any other project only shared ones": [
-        "8d81fc4019b2",
-        "447ddd3129de",
-        "857b14f62e75"
-      ],
-      "Story: Keep my cache mine / A shared entry is a public package or toolchain that VibeCloud fetched, and nothing else is shared": [
-        "e3b0c44298fc",
-        "33b6a4d31cce",
-        "3bf36cb160df"
-      ],
-      "Story: Keep my cache mine / An entry another project restored is shared": [
-        "e3b0c44298fc",
-        "cde8ccd6b2b8",
-        "857b14f62e75"
-      ],
-      "Story: Keep my cache mine / A trusted run's proof result is restored by a later check on a merged change": [
-        "e3b0c44298fc",
-        "3464647d08eb",
-        "d72c8f096c2b"
-      ],
-      "Story: Keep my cache mine / An ordinary run's proof result is restored by a later ordinary run": [
-        "e3b0c44298fc",
-        "3d3fa90a8b0b",
-        "d72c8f096c2b"
-      ],
-      "Story: Keep my cache mine / Another project restores a toolchain VibeCloud fetched": [
-        "e3b0c44298fc",
-        "f0701d81f14c",
-        "d72c8f096c2b"
-      ],
-      "## Story: Forget what nobody uses": [
-        "9396079c5efd"
-      ],
-      "Story: Forget what nobody uses / Build outputs and installed packages are kept 14 days unused, everything else 30": [
-        "e3b0c44298fc",
-        "cbb40c0e8148",
-        "d72c8f096c2b"
-      ],
-      "Story: Forget what nobody uses / Days unused grow with time for a cached entry, and the count stops at the entry's limit": [
-        "e3b0c44298fc",
-        "7c17cae6c147",
-        "ef82f3d3802c"
-      ],
-      "Story: Forget what nobody uses / Only the sweeper expires an entry, and only one unused to its limit": [
-        "e3b0c44298fc",
-        "8cb3056e3dee",
-        "ef82f3d3802c"
-      ],
-      "Story: Forget what nobody uses / An entry unused to its limit is expired, unless it is restored or evicted first": [
-        "b455a39a465b",
-        "3b13e26ff577",
-        "ef82f3d3802c"
-      ],
-      "Story: Forget what nobody uses / An organization holds at most 20 GB: making room for an entry evicts just enough": [
-        "85b9f356a08a",
-        "b4255c47b765",
-        "857b14f62e75"
-      ],
-      "Story: Forget what nobody uses / The organization is billed for the gigabytes its quota counts, and a shared entry for nothing": [
-        "c7f4ddde4929",
-        "4fd39895c6f4",
-        "ddefdb752078"
-      ],
-      "Story: Forget what nobody uses / The sweeper evicts an entry only to make room, and only when no other entry has gone unused longer": [
-        "c2f5827dfbb4",
-        "fea8dc929093",
-        "ddefdb752078"
-      ],
-      "Story: Forget what nobody uses / The organization's other entries are stored and expired within the same quota": [
-        "bee26423da5c",
-        "4d3a4605a6bf",
-        "ddefdb752078"
-      ],
-      "Story: Forget what nobody uses / A cached entry ends only by expiry at its limit or by an eviction that frees room": [
-        "e3b0c44298fc",
-        "674189cf904b",
-        "e6c5ec98ee3f"
-      ],
-      "Story: Forget what nobody uses / The sweeper can forget an entry nobody restored": [
-        "e3b0c44298fc",
-        "c718820c2dbe",
-        "d72c8f096c2b"
-      ],
-      "Story: Forget what nobody uses / An entry can be evicted for room before its limit": [
-        "e3b0c44298fc",
-        "4160d7075a38",
-        "ef82f3d3802c"
-      ],
-      "Story: Forget what nobody uses / An organization can hold exactly its quota, this entry and others together": [
-        "e3b0c44298fc",
-        "1b6664474221",
-        "ddefdb752078"
-      ],
-      "Story: Forget what nobody uses / An expired entry can be produced and cached again": [
-        "e3b0c44298fc",
-        "500d81ec1ad5",
-        "d72c8f096c2b"
-      ],
-      "## Story: Wire and tool bindings for cache": [
-        "57a224e1f9a8"
-      ],
-      "Story: Wire and tool bindings for cache / Cache declares its cross-area wires and external tools": [
-        "e3b0c44298fc",
-        "643ce626d5f1",
-        "29deab72af11"
-      ]
-    },
-    "spec/checks/index.md": {
-      "@document": [
-        "c5ae6d699028"
-      ],
-      "## Story: Check every change": [
-        "ff9bef73af7d"
-      ],
-      "Story: Check every change / A run takes a push or a merge through ten stages in order, and is running, passed, failed or cancelled": [
-        "87b929ddd118",
-        "c3e38ff7d2e2"
-      ],
-      "Story: Check every change / A stage runs only when every stage before it passed": [
-        "4f7cf7f07589",
-        "1726cac15e80",
-        "6e6920005168"
-      ],
-      "Story: Check every change / A stage that fails ends the run where it stands": [
-        "2dae5b4380e0",
-        "6551c1b03125",
-        "6e6920005168"
-      ],
-      "Story: Check every change / A run passes only when all ten stages passed": [
-        "e3b0c44298fc",
-        "b90891f7bcc9",
-        "6e6920005168"
-      ],
-      "Story: Check every change / The position only advances, one stage at a time, and never past the last stage": [
-        "e3b0c44298fc",
-        "0b2d558ee760",
-        "6e6920005168"
-      ],
-      "Story: Check every change / Every run ends: it passes, fails or is cancelled": [
-        "33b3ee7c1536",
-        "faee84d0adfc",
-        "6e6920005168"
-      ],
-      "Story: Check every change / A run can pass all ten stages": [
-        "e3b0c44298fc",
-        "8f653cf888ad",
-        "6e6920005168"
-      ],
-      "Story: Check every change / A run can fail at its proofs, with the six stages before them passed": [
-        "e3b0c44298fc",
-        "d331e38d4600",
-        "6e6920005168"
-      ],
-      "Story: Check every change / A failed run is opened once, at the stage that failed: a push's on its task, a merge's on main": [
-        "5ec3e91af146",
-        "bf84d4d2a842",
-        "ea05844d3b74"
-      ],
-      "Story: Check every change / A failure carries what its stage found": [
-        "9989f6b477a3",
-        "0a50ec56e0af",
-        "249c633276b7"
-      ],
-      "Story: Check every change / Every failed run is opened": [
-        "c1ccfb9aabd6",
-        "106f29f411d8",
-        "6e6920005168"
-      ],
-      "Story: Check every change / A run that failed at its proofs can be opened there": [
-        "e3b0c44298fc",
-        "7ab387e9a324",
-        "6e6920005168"
-      ],
-      "Story: Check every change / A failed run on main can be opened on main": [
-        "e3b0c44298fc",
-        "9561b99df1c0",
-        "6e6920005168"
-      ],
-      "## Story: Stop paying for stale runs": [
-        "f966e40945a0"
-      ],
-      "Story: Stop paying for stale runs / A newer push to the same branch, or a newer merge to main, cancels a run that is still running": [
-        "2f559033ab4c",
-        "3de233f128dd",
-        "6e6920005168"
-      ],
-      "Story: Stop paying for stale runs / Ending its task, deleting its project or suspending its organization cancels a run that is still running": [
-        "2c42ab460fdc",
-        "3da91929cfee",
-        "6e6920005168"
-      ],
-      "Story: Stop paying for stale runs / At a pause, a stage already running finishes within 10 minutes and nothing new starts": [
-        "f4898034df06",
-        "e5b8983cf347",
-        "6e6920005168"
-      ],
-      "Story: Stop paying for stale runs / Only a cancelled run has a stage cut off": [
-        "e3b0c44298fc",
-        "fd4694bddb05",
-        "6e6920005168"
-      ],
-      "Story: Stop paying for stale runs / A stage whose inputs did not change is reused from the cache and bills nothing": [
-        "d0e32032c477",
-        "d41e3b653840",
-        "6e6920005168"
-      ],
-      "Story: Stop paying for stale runs / A run on main reuses its model and proof results only when a trusted run wrote them": [
-        "b1e5f8137f39",
-        "bcd3efe1b04a",
-        "6e6920005168"
-      ],
-      "Story: Stop paying for stale runs / Seconds are billed only for stages that really ran": [
-        "bc1560c1e784",
-        "c2b31db09a48",
-        "6e6920005168"
-      ],
-      "Story: Stop paying for stale runs / A finished run never changes, except that a failed one is opened": [
-        "9fd95b6f78c2",
-        "e2f946665576",
-        "6e6920005168"
-      ],
-      "Story: Stop paying for stale runs / Nothing happens to a passed or cancelled run": [
-        "9218cbfc1c28",
-        "f7b91548ffd3",
-        "20ac065da176"
-      ],
-      "Story: Stop paying for stale runs / A run can be cancelled part way, with stages still to run": [
-        "e3b0c44298fc",
-        "ac61c2f863c2",
-        "6e6920005168"
-      ],
-      "Story: Stop paying for stale runs / A cancel can cut a stage off, and can land before anything was billed": [
-        "e3b0c44298fc",
-        "7fa6fe5c8682",
-        "6e6920005168"
-      ],
-      "Story: Stop paying for stale runs / A run whose inputs did not change passes and bills nothing": [
-        "e3b0c44298fc",
-        "75380b2c773f",
-        "6e6920005168"
-      ],
-      "Story: Stop paying for stale runs / A push may reuse a model or proof result an ordinary run wrote": [
-        "e3b0c44298fc",
-        "d9b3826a37c4",
-        "6e6920005168"
-      ],
-      "Story: Stop paying for stale runs / A run on main can reuse every stage when trusted runs wrote its results": [
-        "e3b0c44298fc",
-        "bf364cc8bfad",
-        "6e6920005168"
-      ],
-      "## Story: Wire and tool bindings for checks": [
-        "3cca0106acb2"
-      ],
-      "Story: Wire and tool bindings for checks / Checks declares its cross-area wires and read tool": [
-        "e3b0c44298fc",
-        "9583c1f1cf07",
-        "29deab72af11"
-      ]
-    },
-    "spec/containers/index.md": {
-      "@document": [
-        "608f987b8ca8"
-      ],
-      "## Story: Start working in seconds": [
-        "36a9bffc79f3"
-      ],
-      "Story: Start working in seconds / A container is cold, provisioning, ready, busy, hibernated or destroyed": [
-        "66bf717ed9b6",
-        "f57edc150315"
-      ],
-      "Story: Start working in seconds / A cold container is provisioned while its project is not stopped, and is ready once its cache is restored": [
-        "e3b0c44298fc",
-        "2657a6467614",
-        "fa795a03025f"
-      ],
-      "Story: Start working in seconds / Only a ready container of a project that is not stopped takes a run, and gives it back when the run ends": [
-        "69820f800340",
-        "ae9d526646a2",
-        "fa795a03025f"
-      ],
-      "Story: Start working in seconds / A container that can work has its cache restored": [
-        "e3b0c44298fc",
-        "4ccfa8625649",
-        "fa795a03025f"
-      ],
-      "Story: Start working in seconds / A container that work asks for is provisioned without anyone asking": [
-        "ae510f25aa34",
-        "1ca1effdd9ff",
-        "fa795a03025f"
-      ],
-      "Story: Start working in seconds / A container being provisioned becomes ready": [
-        "1432a993808d",
-        "ee6986a0a784",
-        "fa795a03025f"
-      ],
-      "Story: Start working in seconds / A busy container has taken a run": [
-        "1405f5d918fb",
-        "e8d2086159ba",
-        "fa795a03025f"
-      ],
-      "Story: Start working in seconds / Stopping or resuming a project is the platform's own step": [
-        "65b95e888238",
-        "8d801d49ab67",
-        "fa795a03025f"
-      ],
-      "Story: Start working in seconds / Suspending the organization or deleting the project stops its containers at once": [
-        "3fb5b32c875a",
-        "e3534a89a085",
-        "fa795a03025f"
-      ],
-      "Story: Start working in seconds / A container that has taken a run can be asleep because its organization was suspended or its project deleted": [
-        "e3b0c44298fc",
-        "867f2cf472d5",
-        "fa795a03025f"
-      ],
-      "Story: Start working in seconds / Nothing starts for a stopped project": [
-        "04e8318706b1",
-        "5f488adeff72",
-        "fa795a03025f"
-      ],
-      "Story: Start working in seconds / A stopped project's ready container is put to sleep": [
-        "ca6ba5d683d5",
-        "732fe27029ba",
-        "fa795a03025f"
-      ],
-      "Story: Start working in seconds / A stopped project's container can be asleep": [
-        "e3b0c44298fc",
-        "47e97955822f",
-        "fa795a03025f"
-      ],
-      "Story: Start working in seconds / A container can take a second run without being provisioned again": [
-        "e3b0c44298fc",
-        "e4468fae12bb",
-        "fa795a03025f"
-      ],
-      "## Story: Pay only for seconds that work": [
-        "b78d2e061f73"
-      ],
-      "Story: Pay only for seconds that work / An idle container is billed for at most ten minutes, a paused run finishes within ten minutes, a sleeping container is kept for seven days, and an unused snapshot for fourteen days": [
-        "e3b0c44298fc",
-        "000c9a998e61"
-      ],
-      "Story: Pay only for seconds that work / Time passing bills a busy container in full, a paused busy container up to ten minutes of finishing grace, and an idle one up to the idle limit": [
-        "781432e28a46",
-        "2a2e95d15d9c",
-        "ddc2d18c6061"
-      ],
-      "Story: Pay only for seconds that work / Idle time never passes the idle limit, and sleep never passes the retention": [
-        "e3b0c44298fc",
-        "7fa9d1d2bb93",
-        "ddc2d18c6061"
-      ],
-      "Story: Pay only for seconds that work / An idle container is never billed past the idle limit": [
-        "35b98e37df97",
-        "a12932ec6ae4",
-        "ddc2d18c6061"
-      ],
-      "Story: Pay only for seconds that work / Nothing is billed for a container that is not awake": [
-        "e3b0c44298fc",
-        "45a9164a7aaa",
-        "fa795a03025f"
-      ],
-      "Story: Pay only for seconds that work / What was billed is never taken back, and never negative": [
-        "e3b0c44298fc",
-        "646868de09ac",
-        "fa795a03025f"
-      ],
-      "Story: Pay only for seconds that work / A container is never charged for more seconds than were billed for it": [
-        "aa7c34eb3988",
-        "1d642bda5735",
-        "fa795a03025f"
-      ],
-      "Story: Pay only for seconds that work / Nothing is charged for a container while its project is stopped": [
-        "9965cfaeac9a",
-        "5614fb91820d",
-        "fa795a03025f"
-      ],
-      "Story: Pay only for seconds that work / A stage can go on after its project is paused, charged nothing for those seconds": [
-        "e3b0c44298fc",
-        "294dcc14c960",
-        "fa795a03025f"
-      ],
-      "## Story: Clean up after me": [
-        "87139564a5ea"
-      ],
-      "Story: Clean up after me / A member who may build can put a ready container other than the spare to sleep at any time, and wake it while its project is not stopped; the sweeper only at the idle limit": [
-        "14808b9e1152",
-        "ae005d17f0c1",
-        "ddc2d18c6061"
-      ],
-      "Story: Clean up after me / A member who may build can destroy a container that is not busy and not the spare, unless the organization is suspended or the project deleted; the sweeper only one left asleep seven days": [
-        "21dca36aad98",
-        "9f53353955dc",
-        "ddc2d18c6061"
-      ],
-      "Story: Clean up after me / Only an Owner, an Admin or a Developer sleeps, wakes or deletes a machine": [
-        "6b5a27f267ea",
-        "95f55e4f2dab",
-        "6c0867e8e353"
-      ],
-      "Story: Clean up after me / The platform makes a cold container the spare only while its project is not stopped": [
-        "75315e736ff1",
-        "cf79339f99ce",
-        "fa795a03025f"
-      ],
-      "Story: Clean up after me / The spare is never asleep, and its project is not stopped": [
-        "e1cb3df428e4",
-        "fce939b35b5b",
-        "fa795a03025f"
-      ],
-      "Story: Clean up after me / No member puts the spare to sleep or deletes it": [
-        "e3b0c44298fc",
-        "423cc4ec34e2",
-        "6c0867e8e353"
-      ],
-      "Story: Clean up after me / The spare stops being the spare only when a run takes it, the sweeper puts it to sleep, or its project is stopped": [
-        "e3b0c44298fc",
-        "0b4edce7e41d",
-        "fa795a03025f"
-      ],
-      "Story: Clean up after me / The spare can be ready for the next thread": [
-        "e3b0c44298fc",
-        "cb51b33ae66d",
-        "fa795a03025f"
-      ],
-      "Story: Clean up after me / No member deletes a machine while the organization is suspended or the project deleted": [
-        "ea589e2886ac",
-        "52e738086a4f",
-        "9fa960cee8f1"
-      ],
-      "Story: Clean up after me / A run is never hibernated or destroyed under the agent doing it, unless the organization is suspended or the project deleted": [
-        "a272ad93499b",
-        "f80dbf1ec8c9",
-        "fa795a03025f"
-      ],
-      "Story: Clean up after me / A container at its idle limit is put to sleep": [
-        "c334045a60c0",
-        "dd1892fecad1",
-        "ddc2d18c6061"
-      ],
-      "Story: Clean up after me / A container that has slept through the retention is deleted": [
-        "65d945bab4dc",
-        "9165ca268b69",
-        "ddc2d18c6061"
-      ],
-      "Story: Clean up after me / Only a container that has slept through the retention is swept": [
-        "c76d22aa0bb7",
-        "2272e7ca52ad",
-        "ddc2d18c6061"
-      ],
-      "Story: Clean up after me / A container that is not asleep or destroyed carries no past sleep": [
-        "96257b00aa72",
-        "edf3e4b9d8bd",
-        "fa795a03025f"
-      ],
-      "Story: Clean up after me / Cleanup saves each second a container sleeps because the sweeper put it to sleep": [
-        "a9937496b98a",
-        "f4340788b177",
-        "fa795a03025f"
-      ],
-      "Story: Clean up after me / Only an Owner, an Admin or a Billing member sees what cleanup saved": [
-        "3d73a69a5057",
-        "58b84270d9dd",
-        "fa795a03025f"
-      ],
-      "Story: Clean up after me / Each day a sweep stops what no record has owned for 24 hours at a provider and lists it for staff with its cost so far": [
-        "fed2833498e8",
-        "2bb5998d0f51"
-      ],
-      "Story: Clean up after me / The sweeper can delete a container nobody came back to": [
-        "e3b0c44298fc",
-        "50e9478e2796",
-        "fa795a03025f"
-      ],
-      "Story: Clean up after me / Cleanup can save a member the cost of a container nobody came back to": [
-        "e3b0c44298fc",
-        "72036688fa92",
-        "fa795a03025f"
-      ],
-      "Story: Clean up after me / A stage still running when its project pauses finishes within 10 minutes or is ended, charged nothing": [
-        "0bd0ba14886e",
-        "82bd951d56d9",
-        "ddc2d18c6061"
-      ],
-      "Story: Clean up after me / A project snapshot goes away after 14 days unused, and never sooner": [
-        "a6aa894926c1",
-        "4f34d1dcce80",
-        "9f125001d142"
-      ],
-      "Story: Clean up after me / On a trial, a container's outbound traffic reaches only package registries, GitHub and the agent vendors' APIs, and a refused request logs its reason": [
-        "efaded2588a0",
-        "38b55c4fc21e",
-        "34e090b46625"
-      ],
-      "## Story: Wire and tool bindings for containers": [
-        "ef696f971827"
-      ],
-      "Story: Wire and tool bindings for containers / Containers declares its cross-area wires and external tools": [
-        "e3b0c44298fc",
-        "248c185c8e36",
-        "29deab72af11"
-      ]
-    },
-    "spec/containers/pool.md": {
-      "@document": [
-        "30f2bf936a2e"
-      ],
-      "## Story: Start the next task on a warm spare": [
-        "b38c98e95366"
-      ],
-      "Story: Start the next task on a warm spare / A project is active while it started a task less than the idle limit ago": [
-        "2207e4c26f0b",
-        "2c584139a5b0",
-        "262c5fcb7429"
-      ],
-      "Story: Start the next task on a warm spare / A task that starts takes the spare when there is one": [
-        "7b2ea5b5ed0b",
-        "69fefe9885bf",
-        "c6020b933de8"
-      ],
-      "Story: Start the next task on a warm spare / Only an active project that is not stopped and has no spare is given one": [
-        "e3b0c44298fc",
-        "f3f63e262f3a",
-        "c6020b933de8"
-      ],
-      "Story: Start the next task on a warm spare / A project never keeps more than one spare": [
-        "4989c7c6893b",
-        "9a7b07edaabc",
-        "c6020b933de8"
-      ],
-      "Story: Start the next task on a warm spare / A task's container is let go once its task is merged or ended": [
-        "08e7d406d753",
-        "95532f2089d6",
-        "c6020b933de8"
-      ],
-      "Story: Start the next task on a warm spare / Only a started task holds a container": [
-        "e3b0c44298fc",
-        "ef512455c262",
-        "c6020b933de8"
-      ],
-      "Story: Start the next task on a warm spare / A task's container can be let go": [
-        "e3b0c44298fc",
-        "387ea31bca13",
-        "c6020b933de8"
-      ],
-      "Story: Start the next task on a warm spare / An active project with no spare gets one": [
-        "683d98d481e2",
-        "ce3f76a95859",
-        "c6020b933de8"
-      ],
-      "Story: Start the next task on a warm spare / A task can start on the spare": [
-        "e3b0c44298fc",
-        "1239f2a58ad3",
-        "c6020b933de8"
-      ],
-      "## Story: Let an unused spare sleep": [
-        "5737ccced01b"
-      ],
-      "Story: Let an unused spare sleep / Time passing counts how long the project has been quiet and the spare has waited": [
-        "310252563792",
-        "08118b148364",
-        "1d25e969128a"
-      ],
-      "Story: Let an unused spare sleep / The sweeper puts the spare to sleep only at the idle limit": [
-        "e3b0c44298fc",
-        "63314c2a042f",
-        "c6020b933de8"
-      ],
-      "Story: Let an unused spare sleep / A spare at its idle limit is put to sleep": [
-        "916c7982eb45",
-        "a171783389b3",
-        "c6020b933de8"
-      ],
-      "Story: Let an unused spare sleep / The waits never pass the idle limit, and only a spare waits": [
-        "e3b0c44298fc",
-        "8bc38178d1a8",
-        "c6020b933de8"
-      ],
-      "Story: Let an unused spare sleep / The spare has waited no longer than the project has been quiet": [
-        "ab3feffdc640",
-        "5ebc7a1b0979",
-        "c6020b933de8"
-      ],
-      "Story: Let an unused spare sleep / The spare leaves only for a task, once the project is no longer active, or when it is stopped": [
-        "e3b0c44298fc",
-        "6f0603c5929c",
-        "c6020b933de8"
-      ],
-      "Story: Let an unused spare sleep / A project that went quiet can be left with nothing warm": [
-        "e3b0c44298fc",
-        "31ed93399924",
-        "c6020b933de8"
-      ],
-      "Story: Let an unused spare sleep / Stopping a project takes its spare at once": [
-        "d15fb9364a2d",
-        "ffc7c7ded3c1",
-        "c6020b933de8"
-      ],
-      "Story: Let an unused spare sleep / A stopped project keeps no spare": [
-        "e3b0c44298fc",
-        "d8dc849f1a34",
-        "c6020b933de8"
-      ],
-      "Story: Let an unused spare sleep / A project can be stopped while it is still active": [
-        "e3b0c44298fc",
-        "ea3a13064430",
-        "c6020b933de8"
-      ],
-      "## Story: Wire and tool bindings for the container pool": [
-        "36aa45d51761"
-      ],
-      "Story: Wire and tool bindings for the container pool / Container pool declares its cross-area wires and read tool": [
-        "e3b0c44298fc",
-        "05c96d801181",
-        "29deab72af11"
-      ]
-    },
-    "spec/delivery/index.md": {
-      "@document": [
-        "2b9f4dfb3bf9"
-      ],
-      "## Story: A message between cells is applied once": [
-        "dedf8612e056"
-      ],
-      "Story: A message between cells is applied once / Delivery is the outbox, the network, the inbox and the replies in flight": [
-        "1dfeaef7c700",
-        "8583537d7401"
-      ],
-      "Story: A message between cells is applied once / A step commits with its outbox row": [
-        "b77658045fbf",
-        "9f013c619f70",
-        "7a01f4f18f86"
-      ],
-      "Story: A message between cells is applied once / An outbox row is sent again until it is acknowledged": [
-        "ba71c827141e",
-        "9ee0960de72d",
-        "7a01f4f18f86"
-      ],
-      "Story: A message between cells is applied once / A message is applied only if the inbox has not seen it, and is always acknowledged": [
-        "07d36351a555",
-        "30276889f24a",
-        "7a01f4f18f86"
-      ],
-      "Story: A message between cells is applied once / A message the receiver cannot apply yet is refused, and stays in the outbox": [
-        "581897182107",
-        "4053689ccb64",
-        "7a01f4f18f86"
-      ],
-      "Story: A message between cells is applied once / An acknowledgement removes the outbox row": [
-        "e3b0c44298fc",
-        "354ad45c6b22",
-        "7a01f4f18f86"
-      ],
-      "Story: A message between cells is applied once / The network repeats any message in flight": [
-        "e3b0c44298fc",
-        "2fc862c86a46",
-        "7a01f4f18f86"
-      ],
-      "Story: A message between cells is applied once / A crash loses what a cell held in memory, never its tables": [
-        "bebd845b2ffa",
-        "780834c043dd",
-        "7a01f4f18f86"
-      ],
-      "## Story: Nothing is lost and nothing is taken twice": [
-        "74083d772dc9"
-      ],
-      "Story: Nothing is lost and nothing is taken twice / A message is applied at most once, however often it arrives": [
-        "e3b0c44298fc",
-        "d1dd55f24c49",
-        "7a01f4f18f86"
-      ],
-      "Story: Nothing is lost and nothing is taken twice / Only messages that were emitted are kept, sent, applied or acknowledged": [
-        "e3b0c44298fc",
-        "af22293ba031",
-        "7a01f4f18f86"
-      ],
-      "Story: Nothing is lost and nothing is taken twice / An outbox row goes only after the receiver applied it": [
-        "406059895917",
-        "4fb2c1fef4f1",
-        "7a01f4f18f86"
-      ],
-      "Story: Nothing is lost and nothing is taken twice / Sometimes a repeated message is dropped by the inbox": [
-        "e3b0c44298fc",
-        "0e0dd8fd324b",
-        "7a01f4f18f86"
-      ],
-      "Story: Nothing is lost and nothing is taken twice / Sometimes a cell crashes with a message unsent, and the message is still applied once": [
-        "e3b0c44298fc",
-        "5acfb6175c41",
-        "7a01f4f18f86"
-      ],
-      "Story: Nothing is lost and nothing is taken twice / Sometimes the receiver applies a message while the sender is down": [
-        "e3b0c44298fc",
-        "492d65de7625",
-        "7a01f4f18f86"
-      ],
-      "Story: Nothing is lost and nothing is taken twice / Sometimes a refused message is sent again and applied once": [
-        "e3b0c44298fc",
-        "88cd71977761",
-        "7a01f4f18f86"
-      ]
-    },
-    "spec/design/index.md": {
-      "@document": [
-        "00fd8564ba5e"
-      ],
-      "## Story: Change the design and its stories together": [
-        "def9ec52e938"
-      ],
-      "Story: Change the design and its stories together / The design is its versions, the version it shows, what Redo would bring back, its comments and an id counter": [
-        "9bd744fbf263",
-        "21f4450825fd",
-        "e71b7552a187"
-      ],
-      "Story: Change the design and its stories together / The cursor always points at a version, and the id counter starts at 1": [
-        "e3b0c44298fc",
-        "99de1a4c4921",
-        "2e6838b6b572"
-      ],
-      "Story: Change the design and its stories together / Every change is exactly one version, and no version is ever lost": [
-        "28151ffdbf14",
-        "3b9a55c72883",
-        "2e6838b6b572"
-      ],
-      "Story: Change the design and its stories together / A link has both its ends, and every element is on a screen of its document": [
-        "03953efecd16",
-        "48912d5c865b",
-        "4f7e238b52ca"
-      ],
-      "Story: Change the design and its stories together / Ids come only from the counter, which never goes back, so an id never changes and is never used again": [
-        "a782c42b2d68",
-        "466b2e552308",
-        "873707974f0b"
-      ],
-      "Story: Change the design and its stories together / A change names what it keeps by id and gives what is new a placeholder, which the design turns into the next ids": [
-        "d1e71546f9b4",
-        "7159088ffa88",
-        "ef9221e7ee13"
-      ],
-      "Story: Change the design and its stories together / A turn lands only once, keeps every id it does not name as removed, and invents no id": [
-        "9c9bc15b8a35",
-        "e43d66774eff",
-        "2e6838b6b572"
-      ],
-      "Story: Change the design and its stories together / A comment can ride a turn and be marked done when it lands": [
-        "16e7835e33a0",
-        "0afdfe42a92d",
-        "2e6838b6b572"
-      ],
-      "## Story: Edit the design by hand": [
-        "7275d3a077db"
-      ],
-      "Story: Edit the design by hand / Edit text gives an element's screen its new page, keeping every element and link": [
-        "e3b0c44298fc",
-        "9fa4564998b3",
-        "2e6838b6b572"
-      ],
-      "Story: Edit the design by hand / A screen can be renamed to a new name, and moved one place along the strip": [
-        "9a3bdb42b438",
-        "a66ccb5de8af",
-        "2e6838b6b572"
-      ],
-      "## Story: Delete an element and its story follows": [
-        "2b424f20febc"
-      ],
-      "Story: Delete an element and its story follows / What a delete empties goes in the same version: its links, a step whose every element is gone, and a story with no step left": [
-        "e39b105ab4f9",
-        "ac7aa509f0c8",
-        "2e6838b6b572"
-      ],
-      "Story: Delete an element and its story follows / Deleting an element removes it and every element inside it, and its screen gets the page without them": [
-        "e3b0c44298fc",
-        "f2f8504a893a",
-        "1847cbd37cde"
-      ],
-      "Story: Delete an element and its story follows / Deleting a screen removes it and every element on it": [
-        "e3b0c44298fc",
-        "c1057179349f",
-        "38cc3773e44d"
-      ],
-      "## Story: Write a story by hand": [
-        "578a56bfd6a9"
-      ],
-      "Story: Write a story by hand / Saving a story by hand is one version, and marks it as ahead of the design while a step is new or not in the design yet": [
-        "e3b0c44298fc",
-        "b8ccb033522f",
-        "2e6838b6b572"
-      ],
-      "Story: Write a story by hand / A story can be deleted, and moved one place in the list": [
-        "e3b0c44298fc",
-        "f813af9ea7e6",
-        "6ed0f6fa545d"
-      ],
-      "## Story: Comment on an element": [
-        "9810accabe5d"
-      ],
-      "Story: Comment on an element / A comment is made on an element the document shows, with words": [
-        "e3b0c44298fc",
-        "5d88e808ae5e",
-        "2e6838b6b572"
-      ],
-      "Story: Comment on an element / An open comment can be reworded or dismissed": [
-        "e3b0c44298fc",
-        "1c91b545b9d7",
-        "2e6838b6b572"
-      ],
-      "Story: Comment on an element / A comment leaves the queue only when the turn that lands carries it or someone dismissed it": [
-        "1b1f6d06d2da",
-        "0861bf01dce2",
-        "2e6838b6b572"
-      ],
-      "## Story: Undo, redo and restore": [
-        "6f2efdee2a88"
-      ],
-      "Story: Undo, redo and restore / Undo shows the version the shown one was made from, and Redo brings back the one undone last": [
-        "e3b0c44298fc",
-        "9f74c34a6fab",
-        "7a4c3585b97a"
-      ],
-      "Story: Undo, redo and restore / Undoing and then redoing a version gives back exactly the design there was": [
-        "bffd3b60f764",
-        "8f6870b59c8d",
-        "2e6838b6b572"
-      ],
-      "Story: Undo, redo and restore / A restore is a new version holding an earlier version's document, so it loses nothing and Undo takes it back": [
-        "bc02755a2469",
-        "f561ae2a1898",
-        "2e6838b6b572"
-      ],
-      "## Story: Start a copy of a design": [
-        "45ea8b2bafb5"
-      ],
-      "Story: Start a copy of a design / A copy is seeded once, into a design nobody has changed, as a version Undo cannot take back": [
-        "699bd51d30aa",
-        "77ef0faa020a",
-        "2e6838b6b572"
-      ],
-      "## Story: Reach the design from the web": [
-        "5315c1d1bde3"
-      ],
-      "Story: Reach the design from the web / The design offers its reads and direct edits as tools": [
-        "305a509c5cda",
-        "feef2299e595",
-        "1ae058725ca1"
       ]
     },
     "spec/hosting/domains.md": {
@@ -1616,11 +1525,11 @@
         "6560febf4fe7"
       ],
       "## Story: Wire and tool bindings for hosting": [
-        "376df9c2d8cf"
+        "1c0564668dec"
       ],
       "Story: Wire and tool bindings for hosting / Hosting declares its cross-area wires and tools": [
         "e3b0c44298fc",
-        "ee5d177d9046",
+        "8479a42acc9f",
         "29deab72af11"
       ]
     },
@@ -1682,33 +1591,6 @@
     "spec/index.md": {
       "@document": [
         "d0457975837a"
-      ]
-    },
-    "spec/models/sizes.md": {
-      "@document": [
-        "60e3a2482bfb"
-      ],
-      "## Story: Ask for a size, not a model": [
-        "bbd07e956169"
-      ],
-      "Story: Ask for a size, not a model / A call asks for one of four sizes": [
-        "e3b0c44298fc",
-        "a3881bbb9d84"
-      ],
-      "Story: Ask for a size, not a model / Each size is one model of the gateway": [
-        "f06b4232181a",
-        "3553da24d1b7",
-        "c3e11f8f1215"
-      ],
-      "Story: Ask for a size, not a model / No two sizes are the same model": [
-        "e3b0c44298fc",
-        "fa752f459a82",
-        "f7fab932b193"
-      ],
-      "Story: Ask for a size, not a model / Every size is listed": [
-        "e3b0c44298fc",
-        "931d6c24a413",
-        "c3e11f8f1215"
       ]
     },
     "spec/models/index.md": {
@@ -1989,7 +1871,7 @@
       ],
       "Story: Wire and tool bindings for projects / Projects declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "afe91ce6c7b0",
+        "789018c1444e",
         "29deab72af11"
       ]
     },
@@ -2139,265 +2021,222 @@
         "05b848799bb5"
       ],
       "Story: Give a goal and let it run / A goal is a draft until it is planned, then runs until it is done, stopped or failed, and holds its tasks by number": [
-        "a452d84a2399",
-        "7746371c15be"
+        "d5a898b2fc22",
+        "48b6d86e1c46"
       ],
       "Story: Give a goal and let it run / The build plans a draft's tasks one by one, each needing only tasks planned before it, then sets the goal running": [
-        "200f053f7910",
-        "023ed197040f",
-        "dc69e4a3f05e"
+        "48af688a4fc4",
+        "f978cf8077fd",
+        "037f8543ba0d"
       ],
       "Story: Give a goal and let it run / A goal that is not running yet has started nothing": [
         "acc071b00238",
         "978db87602da",
-        "dc69e4a3f05e"
+        "037f8543ba0d"
       ],
       "Story: Give a goal and let it run / Every task has a number below the count of tasks, and needs only tasks numbered before it": [
         "e3b0c44298fc",
         "be3d25307365",
-        "dc69e4a3f05e"
+        "037f8543ba0d"
       ],
       "Story: Give a goal and let it run / A task's helper says what it is doing in words of a fixed list, and only while the task works": [
         "8a5dfb1c5f6d",
         "2467d2827905",
-        "dc69e4a3f05e"
+        "037f8543ba0d"
       ],
       "Story: Give a goal and let it run / A task whose work is finished is handed in by its helper, and its check run starts": [
         "e3b0c44298fc",
         "3a18bff2befb",
-        "dc69e4a3f05e"
+        "037f8543ba0d"
       ],
       "Story: Give a goal and let it run / A task whose checks pass is merged with nobody asked": [
-        "d3b8396facf3",
-        "ed41acbc68da",
-        "dc69e4a3f05e"
+        "1f413329400d",
+        "8bafa927c730",
+        "037f8543ba0d"
       ],
       "Story: Give a goal and let it run / A task that fails is repaired at most twice, and a third failure fails the goal": [
         "fb9c83de9a7d",
-        "d6784f653323",
-        "dc69e4a3f05e"
+        "d76e7b4640d9",
+        "d44766a194f0"
       ],
       "Story: Give a goal and let it run / A goal is done only when every task is merged and the checks on the result pass": [
         "9aaf2e89a2f6",
         "d794853bac08",
-        "15680e318b25"
+        "1edc91b0d0df"
       ],
       "Story: Give a goal and let it run / A task starts only after every task it needs is merged": [
         "e3b0c44298fc",
         "ca32782f6681",
-        "dc69e4a3f05e"
+        "037f8543ba0d"
       ],
       "Story: Give a goal and let it run / A merged task stays merged, no task is lost and a repair is never taken back": [
         "e3b0c44298fc",
         "944e484388e7",
-        "dc69e4a3f05e"
+        "037f8543ba0d"
       ],
       "Story: Give a goal and let it run / The build stops a goal, and slop.tech ends each task that was still at work": [
         "b2221228a3bf",
         "8d078639e19c",
-        "dc69e4a3f05e"
+        "037f8543ba0d"
       ],
       "Story: Give a goal and let it run / A goal that is done, stopped or failed never runs again": [
         "e3b0c44298fc",
         "6fc23ed3731c",
-        "dc69e4a3f05e"
+        "037f8543ba0d"
       ],
       "Story: Give a goal and let it run / Every task still at work in a stopped or failed goal is ended": [
         "e3b0c44298fc",
         "0a04e0224a1b",
-        "dc69e4a3f05e"
+        "037f8543ba0d"
       ],
       "Story: Give a goal and let it run / Suspending the organization stops its running goal, and reinstating it restarts nothing": [
         "3cf1ca476b12",
         "84aec170368c",
-        "dc69e4a3f05e"
+        "037f8543ba0d"
       ],
       "Story: Give a goal and let it run / A goal can finish after a task was repaired": [
         "e3b0c44298fc",
-        "8b8206a73356",
-        "dc69e4a3f05e"
+        "92d31908d64a",
+        "037f8543ba0d"
       ],
       "Story: Give a goal and let it run / A goal can finish after the checks on its result sent it back for a fix": [
         "e3b0c44298fc",
-        "5cb1acc6cf20",
-        "dc69e4a3f05e"
+        "0afafa0ffe50",
+        "037f8543ba0d"
       ],
       "Story: Give a goal and let it run / A goal can fail once a task has failed three times": [
         "e3b0c44298fc",
-        "a5902c7105c1",
-        "dc69e4a3f05e"
+        "42124252f239",
+        "037f8543ba0d"
       ],
       "Story: Give a goal and let it run / A task whose container was lost can start again in a new one": [
         "e3b0c44298fc",
         "7e29ef5ae30b",
-        "dc69e4a3f05e"
+        "037f8543ba0d"
       ],
       "Story: Give a goal and let it run / A goal whose tasks depend on one another can finish": [
         "e3b0c44298fc",
-        "0575e1abc7e7",
-        "dc69e4a3f05e"
+        "fc07bdfcf15f",
+        "037f8543ba0d"
       ],
       "Story: Give a goal and let it run / A stopped goal ends what was at work and keeps what was merged": [
         "e3b0c44298fc",
-        "77161332f392",
-        "dc69e4a3f05e"
+        "e28615955384",
+        "037f8543ba0d"
       ],
       "Story: Give a goal and let it run / Suspending the organization can stop a goal while its tasks work": [
         "e3b0c44298fc",
         "e962fd2997ce",
-        "79c2d0052d38"
+        "f78751de0304"
       ],
       "## Story: Work in parallel, always": [
         "cb8ebc97eb6c"
       ],
       "Story: Work in parallel, always / slop.tech starts a task once every task it needs is merged, in a container of its own": [
-        "ef223203ce91",
-        "bb890e17666b",
-        "5834d79fd646"
+        "514f53aa324f",
+        "d566bc28cd6e",
+        "5af4915a60b7"
       ],
       "Story: Work in parallel, always / A task that can start does not wait for another to finish": [
         "e3b0c44298fc",
-        "2576c4a9b621",
-        "d4cbff10351c"
+        "6ca70993d440",
+        "846d0d48cd13"
       ],
       "Story: Work in parallel, always / Tasks that need nothing work at the same time": [
         "e3b0c44298fc",
         "fb50bb40eef3",
-        "dc69e4a3f05e"
-      ],
-      "Story: Work in parallel, always / slop.tech pauses and resumes a project, and what runs goes on": [
-        "c001ccb0c5ac",
-        "182669605dd9",
-        "dc69e4a3f05e"
-      ],
-      "Story: Work in parallel, always / A task can be merged while the project is paused": [
-        "e3b0c44298fc",
-        "3c7065ab4ac5",
-        "dc69e4a3f05e"
+        "037f8543ba0d"
       ],
       "## Story: Wire and tool bindings for goals and swarm": [
-        "50ff12e7ddc6"
+        "f57830ada87b"
       ],
       "Story: Wire and tool bindings for goals and swarm / Swarm declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "af9eb871f78d",
+        "21a8c20529ec",
         "29deab72af11"
       ]
     },
     "spec/system/index.md": {
       "@document": [
-        "08aad6eb63e1"
+        "eebd68ea3e64"
       ],
-      "## Story: Work runs only while the organization may pay for it": [
-        "4376a414124a"
+      "## Story: Work runs only while the team may work": [
+        "d872d6ce00b7"
       ],
-      "Story: Work runs only while the organization may pay for it / A box asks its organization for a lease, and the organization answers each ask": [
-        "490a70ca6367",
-        "86d64eb05a55",
-        "d706600bcb5f"
+      "Story: Work runs only while the team may work / A box asks its team for a lease, and the team answers each ask": [
+        "8104c99daa1b",
+        "90a78514b2da",
+        "4686b3b59789"
       ],
-      "Story: Work runs only while the organization may pay for it / A grant only ever extends a lease, and a refusal leaves it to run out": [
+      "Story: Work runs only while the team may work / A grant only ever extends a lease, and a refusal leaves it to run out": [
         "e3b0c44298fc",
         "6bff7f262bb2",
-        "c52fb04d32b8"
+        "a555e5122e9f"
       ],
-      "Story: Work runs only while the organization may pay for it / A box starts, wakes or takes a run only on a live lease": [
-        "15f4af3f5c54",
-        "7c4ae0e614e9",
-        "6752b70d771d"
+      "Story: Work runs only while the team may work / A box starts, wakes or takes a run only on a live lease": [
+        "39f65b7e7bff",
+        "04ba6ee779bf",
+        "5426c237437c"
       ],
-      "Story: Work runs only while the organization may pay for it / A box's container hears late whether its project is stopped, and a suspension puts it to sleep at once": [
-        "46dcdfe8a56b",
-        "4bbc0257dc7f",
-        "3ae5e10bb972"
+      "Story: Work runs only while the team may work / A box's container hears late whether its project is stopped, and a suspension puts it to sleep at once": [
+        "737b59cd26a4",
+        "ff631531707b",
+        "cd3e6e116592"
       ],
-      "Story: Work runs only while the organization may pay for it / Time passes a minute at a time, never past a lease a box is still awake on": [
-        "52613df97af0",
-        "20ce4ed4d10d",
-        "c52fb04d32b8"
+      "Story: Work runs only while the team may work / Time passes a minute at a time, never past a lease a box is still awake on": [
+        "0a48019008e3",
+        "77c74b653c78",
+        "a555e5122e9f"
       ],
-      "Story: Work runs only while the organization may pay for it / The world: the organization made, a card added, a top-up, a cap changed, another project spending, the plan paid or declined, a suspension": [
-        "6162a399b046",
-        "b24992d55bac",
-        "6f8b93ae6204"
+      "Story: Work runs only while the team may work / The world: the team suspended or reinstated": [
+        "ec7b8c772c92",
+        "e35b7433eb06",
+        "fee83a02b8cc"
       ],
-      "Story: Work runs only while the organization may pay for it / The network repeats any message and delivers in any order": [
+      "Story: Work runs only while the team may work / The network repeats any message and delivers in any order": [
         "e3b0c44298fc",
         "8183a658f844",
-        "c52fb04d32b8"
+        "a555e5122e9f"
       ],
-      "Story: Work runs only while the organization may pay for it / Every awake box holds a live lease": [
+      "Story: Work runs only while the team may work / An ask names a minute that has come": [
+        "e3b0c44298fc",
+        "970601a6141f",
+        "a555e5122e9f"
+      ],
+      "Story: Work runs only while the team may work / Every awake box holds a live lease": [
         "e3b0c44298fc",
         "67ce6db9643f",
-        "da08423b6cb6"
+        "1fc23021f86b"
       ],
-      "Story: Work runs only while the organization may pay for it / No lease reaches more than one quantum past now": [
-        "3fec10d673e0",
+      "Story: Work runs only while the team may work / No lease reaches more than one quantum past now": [
+        "f29481dfbcfe",
         "d2766f3fa9fb",
-        "c52fb04d32b8"
+        "a555e5122e9f"
       ],
-      "Story: Work runs only while the organization may pay for it / The organization has stopped exactly when it may not work, since a minute that has passed": [
+      "Story: Work runs only while the team may work / The organization has stopped exactly when it may not work, since a minute that has passed": [
         "2cdf7cb047dd",
-        "d301ef169518",
-        "c52fb04d32b8"
+        "01a790107be9",
+        "a555e5122e9f"
       ],
-      "Story: Work runs only while the organization may pay for it / Once the organization may not work, every lease and every grant in flight ends within one quantum": [
+      "Story: Work runs only while the team may work / Once the organization may not work, every lease and every grant in flight ends within one quantum": [
         "e3b0c44298fc",
         "e3d2b867f1bc",
-        "c52fb04d32b8"
+        "a555e5122e9f"
       ],
-      "Story: Work runs only while the organization may pay for it / A quantum after a stop, no box is awake": [
+      "Story: Work runs only while the team may work / A quantum after a stop, no box is awake": [
         "e3b0c44298fc",
         "9738f599d4b2",
-        "da08423b6cb6"
+        "1fc23021f86b"
       ],
-      "## Story: Pay once for what was used": [
-        "4b0f056bdde4"
+      "Story: Work runs only while the team may work / Each part keeps its own rules": [
+        "af7878dde148",
+        "b592940c07de",
+        "03a97ac934a5"
       ],
-      "Story: Pay once for what was used / A box reports its work since its last report under a new number, one report at a time": [
-        "760a396d63f3",
-        "d7bb0700dc94",
-        "c52fb04d32b8"
-      ],
-      "Story: Pay once for what was used / A reading is taken once; a repeat changes nothing; a reading the wallet refuses is absorbed": [
-        "44e1993ee5c0",
-        "004b19883407",
-        "743eef28e3a6"
-      ],
-      "Story: Pay once for what was used / Each reading is charged or absorbed once, and what was read is all charged, absorbed or still in flight": [
+      "Story: Work runs only while the team may work / Sometimes: work slept at the end of its lease, work resumed after a stop, a suspension put a box that had worked to sleep at once": [
         "e3b0c44298fc",
-        "a1e25398068c",
-        "ac90d5412d60"
-      ],
-      "Story: Pay once for what was used / A reading reports some work, and no box reports more than it did": [
-        "e3b0c44298fc",
-        "088aca0256de",
-        "ac90d5412d60"
-      ],
-      "Story: Pay once for what was used / An ask names a minute that has come and a reading that covers all the box's work before it": [
-        "6468f694549c",
-        "9e4910aea822",
-        "c52fb04d32b8"
-      ],
-      "Story: Pay once for what was used / What a box may still cost during a stop is at most one quantum of work": [
-        "df476ca3291b",
-        "fe38d26b3718",
-        "ac90d5412d60"
-      ],
-      "Story: Pay once for what was used / What the platform absorbs during one stop is at most one quantum of work a box": [
-        "58df3d365095",
-        "cf70062ec7b4",
-        "c52fb04d32b8"
-      ],
-      "Story: Pay once for what was used / Each part keeps its own rules": [
-        "1dcfebae2a98",
-        "7a772d48e3a3",
-        "aaf3c2c5d9dd"
-      ],
-      "Story: Pay once for what was used / Sometimes: work paused and slept, a repeated reading was ignored, a reading was absorbed, work resumed after a stop, an ask waited for its reading, a stop absorbed most of a quantum of one box's work, a declined plan stopped work, a suspension put a box that had worked to sleep at once": [
-        "e3b0c44298fc",
-        "5ce8a996daff",
-        "c52fb04d32b8"
+        "3e2cf0d9a678",
+        "a555e5122e9f"
       ]
     },
     "spec/web/index.md": {

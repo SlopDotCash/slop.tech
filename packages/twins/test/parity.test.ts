@@ -96,7 +96,7 @@ async function withAllTwins<A>(run: (endpoints: Readonly<Record<TwinName, string
   );
 }
 
-describe(`Emulator parity and manifest verification (spec/containers/index.md, "Story: Pay only for seconds that work"; spec/billing/index.md, "Story: Know what everything costs")`, () => {
+describe(`Emulator parity and manifest verification (spec/containers/index.md, "Story: Clean up after me"; spec/billing/index.md, "Story: Choose a plan")`, () => {
   it(`registers every twin in emulators/manifest.json with zero stale hashes, zero notYet stubs, zero spike duplicates, and passing emulate audit`, () => {
     const manifest = loadManifest(repoRoot);
     const resolved = resolveManifestStatus(repoRoot, manifest);

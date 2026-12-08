@@ -2,7 +2,6 @@
 import { CellStore, accept, bindTools, defineArea, emit, host, wholeState } from "@vc/kit"
 import type { AreaModule, CellRef, Endpoints, GenMachine, InstanceKey, OrgId, ProjectId } from "@vc/kit"
 import {
-  acceptBillingPauseChecks,
   acceptIdentityStopChecks,
   acceptProjectsStopChecks,
   acceptSwarmDiscardChecks,
@@ -12,7 +11,6 @@ import {
   emitChecksPassMainHosting,
   emitChecksPassSwarm,
   emitChecksStoreCache,
-  pauseGrace,
   stageAt,
   stageCount,
   toolReadChecks,
@@ -58,7 +56,6 @@ export interface ChecksSummary {
 }
 
 schema StopPayload { spent?: number }
-schema PausePayload { finished?: boolean; seconds?: number }
 schema HandInPayload { trigger?: "Push" | "Merge" }
 schema ReadChecksInput { org: string; project: string; key?: string }
 schema RepoPushedBody {
@@ -304,17 +301,6 @@ const checksAccepts = [
     acceptIdentityStopChecks,
     StopPayload,
     (msg) => ({ event: { type: "stopWithItsWork", spent: Math.max(0, msg.spent ?? 0) }, detail: undefined }),
-    () => checksSelf,
-  ),
-  accept<ChecksEvent, unknown, void, PausePayload>(
-    acceptBillingPauseChecks,
-    PausePayload,
-    (msg) => {
-      const finished = msg.finished === true
-      const rawSeconds = msg.seconds ?? pauseGrace
-      const seconds = finished ? Math.min(pauseGrace, Math.max(1, rawSeconds)) : pauseGrace
-      return { event: { type: "pauseRun", finished, seconds }, detail: undefined }
-    },
     () => checksSelf,
   ),
   accept<ChecksEvent, unknown, void, StopPayload>(

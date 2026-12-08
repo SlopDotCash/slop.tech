@@ -353,12 +353,6 @@ pure val eval_witness_sometimesCachedAgain =
 import wire as W from "../kinds/wire"
 import tool as T from "../kinds/tool"
 
-pure val emitCacheChargeBilling: W::Wire = {
-  name: "cacheChargeBilling", side: W::Emit, from: "cache",
-  after: Set("elapse"), to: "billing",
-  does: "charge", as: "Staff", onRefused: W::Absorb, machine: reflected
-}
-
 pure val acceptChecksStoreCache: W::Wire = {
   name: "checksStoreCache", side: W::Accept, from: "checks",
   after: Set("runStage"), to: "cache",

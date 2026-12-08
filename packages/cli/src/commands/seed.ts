@@ -19,7 +19,6 @@ interface SeedStep {
 const DEFAULT_STRIPE_KEY = "sk_test_vibecloud_seed";
 const DEFAULT_CF_TOKEN = "cf_twin_token";
 const DEFAULT_CF_ACCOUNT = "00000000000000000000000000000001";
-const DEFAULT_WALLET_CENTS = 5000;
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
@@ -105,7 +104,6 @@ async function seedTwins(
       readonly state: {
         readonly reset: boolean;
         readonly stripeCustomerId: string | undefined;
-        readonly stripePaymentIntentId: string | undefined;
         readonly artifactsNamespace: string;
         readonly artifactsRepo: string;
       };
@@ -131,22 +129,6 @@ async function seedTwins(
   steps.push({ step: "twins:stripe:customer", target: "twins", ok: cusRes.res.ok, status: cusRes.res.status });
   if (!cusRes.res.ok) return { ok: false, message: `Stripe customer seed failed (HTTP ${String(cusRes.res.status)}).` };
   const customerId = typeof asRecord(cusRes.res.json)?.id === "string" ? String(asRecord(cusRes.res.json)?.id) : undefined;
-
-  const piRes = await callHttp(`${twinsUrl}/stripe/v1/payment_intents`, {
-    method: "POST",
-    headers: stripeHeaders,
-    form: {
-      amount: String(DEFAULT_WALLET_CENTS),
-      currency: "usd",
-      ...(customerId !== undefined ? { customer: customerId } : {}),
-      payment_method: "pm_card_visa",
-      confirm: "true",
-    },
-  });
-  if (!piRes.ok) return piRes;
-  steps.push({ step: "twins:stripe:topup", target: "twins", ok: piRes.res.ok, status: piRes.res.status });
-  if (!piRes.res.ok) return { ok: false, message: `Stripe top-up seed failed (HTTP ${String(piRes.res.status)}).` };
-  const paymentIntentId = typeof asRecord(piRes.res.json)?.id === "string" ? String(asRecord(piRes.res.json)?.id) : undefined;
 
   const cfHeaders = { ...nsHeaders, authorization: `Bearer ${DEFAULT_CF_TOKEN}` };
   const nsRes = await callHttp(`${twinsUrl}/artifacts/client/v4/accounts/${DEFAULT_CF_ACCOUNT}/artifacts/namespaces`, {
@@ -178,7 +160,6 @@ async function seedTwins(
     state: {
       reset,
       stripeCustomerId: customerId,
-      stripePaymentIntentId: paymentIntentId,
       artifactsNamespace: orgSlug,
       artifactsRepo: repoName,
     },
@@ -214,7 +195,6 @@ async function seedControl(
   token: string | undefined,
   orgSlug: string,
   orgName: string,
-  stripeCustomerId: string | undefined,
   steps: SeedStep[],
 ): Promise<
   | {
@@ -223,7 +203,6 @@ async function seedControl(
         readonly org: unknown;
         readonly members: readonly unknown[];
         readonly projects: readonly unknown[];
-        readonly wallet: unknown;
       };
     }
   | { readonly ok: false; readonly message: string }
@@ -286,33 +265,19 @@ async function seedControl(
     projects.push(pRes.body ?? project);
   }
 
-  const walletRes = await callControlTool(
-    controlUrl,
-    token,
-    "billing_topUp",
-    {
-      org: orgId,
-      amount: DEFAULT_WALLET_CENTS,
-      ...(stripeCustomerId !== undefined ? { stripeCustomerId } : {}),
-    },
-    steps,
-  );
-  if (!walletRes.ok) return walletRes;
-
   return {
     ok: true,
     seeded: {
       org: orgRes.body ?? { id: orgId, slug: orgSlug, name: orgName },
       members,
       projects,
-      wallet: walletRes.body ?? { cents: DEFAULT_WALLET_CENTS },
     },
   };
 }
 
 export const seedCommand = defineCommand({
   name: "seed",
-  summary: "Seed a local slop.tech dev/twin environment with demo org, members, projects, wallet, and twin state",
+  summary: "Seed a local slop.tech dev/twin environment with demo org, members, projects, and twin state",
   usage: "pnpm cli seed [--control-url <url>] [--twins-url <url>] [--token <token>] [--org <name>] [--namespace <ns>] [--reset] [--json]",
   flags: {
     "control-url": { kind: "string", description: "Control API base URL (defaults to VC_CONTROL_URL or http://127.0.0.1:8787)" },
@@ -342,7 +307,7 @@ export const seedCommand = defineCommand({
       return { ok: false, message: twinsResult.message, exitCode: 1, data: { steps } };
     }
 
-    const controlResult = await seedControl(controlUrl, token, orgSlug, orgName, twinsResult.state.stripeCustomerId, steps);
+    const controlResult = await seedControl(controlUrl, token, orgSlug, orgName, steps);
     if (!controlResult.ok) {
       return { ok: false, message: controlResult.message, exitCode: 1, data: { twins: twinsResult.state, steps } };
     }
@@ -353,7 +318,6 @@ export const seedCommand = defineCommand({
       reset: flags.reset,
       orgSlug,
       orgName,
-      walletCents: DEFAULT_WALLET_CENTS,
       twins: twinsResult.state,
       control: controlResult.seeded,
       steps,
@@ -363,7 +327,7 @@ export const seedCommand = defineCommand({
       data,
       lines: [
         `seeded ${orgName} (${orgSlug})`,
-        `  control: ${controlUrl}  members:${String(controlResult.seeded.members.length)}  projects:${String(controlResult.seeded.projects.length)}  wallet:$${(DEFAULT_WALLET_CENTS / 100).toFixed(2)}`,
+        `  control: ${controlUrl}  members:${String(controlResult.seeded.members.length)}  projects:${String(controlResult.seeded.projects.length)}`,
         `  twins:   ${twinsUrl}  customer:${twinsResult.state.stripeCustomerId ?? "-"}  repo:${twinsResult.state.artifactsNamespace}/${twinsResult.state.artifactsRepo}`,
       ],
     };

@@ -4,17 +4,16 @@ import type { CellRef, ContainerId, Endpoints, OrgId, ProjectId } from "@vc/kit"
 
 const encoder = new TextEncoder();
 
-export const TRIAL_OUTBOUND_ALLOWLIST: ReadonlyArray<string> = [
+export const PACKAGE_SOURCES: ReadonlyArray<string> = [
   "registry.npmjs.org",
+  "registry.yarnpkg.com",
   "pypi.org",
+  "files.pythonhosted.org",
   "crates.io",
-  "github.com",
-  "api.github.com",
-  "api.anthropic.com",
-  "api.openai.com",
-  "generativelanguage.googleapis.com",
-  "api.x.ai",
+  "static.crates.io",
 ];
+
+export const GATEWAY_PROXY_HOST = "slop.tech";
 
 export interface BoatNetworkPolicy {
   readonly mode: "allowlist" | "denylist" | "open";
@@ -79,8 +78,6 @@ export interface CreateSandboxInput {
   readonly labels?: Readonly<Record<string, string>>;
   readonly env?: Readonly<Record<string, string>>;
   readonly noEnv?: boolean;
-  readonly trial?: boolean;
-  readonly network?: BoatNetworkPolicy;
   readonly idempotencyKey?: string;
 }
 
@@ -88,8 +85,6 @@ export interface ForkSandboxInput {
   readonly sourceId: string;
   readonly name?: string;
   readonly ttlSeconds?: number | null;
-  readonly trial?: boolean;
-  readonly network?: BoatNetworkPolicy;
   readonly idempotencyKey?: string;
 }
 
@@ -120,7 +115,6 @@ export interface BoatProviderShape {
   readonly deleteSavedSnapshot: (name: string) => Effect.Effect<void, { readonly retryable: boolean }>;
   readonly checkEgress: (sandboxId: string, host: string) => Effect.Effect<BoatEgressDecision, { readonly retryable: boolean }>;
   readonly getEgressLogs: (sandboxId: string) => Effect.Effect<ReadonlyArray<BoatEgressLogEntry>, { readonly retryable: boolean }>;
-  readonly setNetworkPolicy: (sandboxId: string, onTrial: boolean) => Effect.Effect<void, { readonly retryable: boolean }>;
 }
 
 export class BoatProvider extends Context.Service<BoatProvider, BoatProviderShape>()("@vc/containers/BoatProvider") {}
@@ -256,10 +250,7 @@ export function verifyBoatWebhook(
   });
 }
 
-/** @throws {never} */
-export function networkPolicyForTrial(onTrial: boolean): BoatNetworkPolicy {
-  return onTrial ? { mode: "allowlist", allow: TRIAL_OUTBOUND_ALLOWLIST } : { mode: "open" };
-}
+export const MACHINE_NETWORK: BoatNetworkPolicy = { mode: "allowlist", allow: [...PACKAGE_SOURCES, GATEWAY_PROXY_HOST] };
 
 /** @throws {never} */
 export function snapshotNameOf(containerKey: string): string {
@@ -340,7 +331,7 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
           ...(input.labels === undefined ? {} : { labels: input.labels }),
           ...(input.env === undefined ? {} : { env: input.env }),
           ...(input.noEnv === undefined ? {} : { noEnv: input.noEnv }),
-          network: input.network ?? networkPolicyForTrial(input.trial === true),
+          network: MACHINE_NETWORK,
         },
         input.idempotencyKey === undefined ? undefined : { "idempotency-key": input.idempotencyKey },
       ).pipe(Effect.map(({ data }) => parseSandbox(data))),
@@ -352,7 +343,7 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
         {
           ...(input.name === undefined ? {} : { name: input.name }),
           ...(input.ttlSeconds === undefined ? {} : { ttlSeconds: input.ttlSeconds }),
-          ...(input.network !== undefined ? { network: input.network } : input.trial !== undefined ? { network: networkPolicyForTrial(input.trial) } : {}),
+          network: MACHINE_NETWORK,
         },
         input.idempotencyKey === undefined ? undefined : { "idempotency-key": input.idempotencyKey },
       ).pipe(Effect.map(({ data }) => parseSandbox(data))),
@@ -385,10 +376,18 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
         Effect.map(({ status, data }) => (status === 404 ? undefined : parseSandbox(data))),
       ),
 
-    listSandboxes: (labels) =>
-      requestJson("GET", `/sandboxes?${new URLSearchParams([["limit", "200"], ...Object.entries(labels ?? {}).map(([k, v]): [string, string] => ["label", `${k}=${v}`])]).toString()}`).pipe(
-        Effect.map(({ data }) => (Array.isArray(data.sandboxes) ? data.sandboxes.map(parseSandbox) : [])),
-      ),
+    listSandboxes: (labels) => {
+      const filters = Object.entries(labels ?? {}).map(([k, v]): [string, string] => ["label", `${k}=${v}`]);
+      const from = (cursor: string | undefined, found: ReadonlyArray<BoatSandboxInfo>): Effect.Effect<ReadonlyArray<BoatSandboxInfo>, { readonly retryable: boolean }> =>
+        requestJson("GET", `/sandboxes?${new URLSearchParams([["limit", "200"], ...(cursor === undefined ? [] : [["cursor", cursor] as [string, string]]), ...filters]).toString()}`).pipe(
+          Effect.flatMap(({ data }) => {
+            const all = [...found, ...(Array.isArray(data.sandboxes) ? data.sandboxes.map(parseSandbox) : [])];
+            const next = typeof data.pageInfo === "object" && data.pageInfo !== null ? (data.pageInfo as Record<string, unknown>).nextCursor : undefined;
+            return typeof next === "string" && next !== "" ? from(next, all) : Effect.succeed(all);
+          }),
+        );
+      return from(undefined, []);
+    },
 
     relabelSandbox: (sandboxId, labels, ttlSeconds) =>
       requestJson("PATCH", `/sandboxes/${encodeURIComponent(sandboxId)}`, { labels, ttlSeconds }, undefined, [404]).pipe(
@@ -485,15 +484,6 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
             : [],
         ),
       ),
-
-    setNetworkPolicy: (sandboxId, onTrial) =>
-      requestJson(
-        "PATCH",
-        `/sandboxes/${encodeURIComponent(sandboxId)}`,
-        { network: networkPolicyForTrial(onTrial) },
-        undefined,
-        [404],
-      ).pipe(Effect.asVoid),
   };
 
   return Layer.succeed(BoatProvider, shape);

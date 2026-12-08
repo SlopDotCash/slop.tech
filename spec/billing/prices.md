@@ -1,112 +1,110 @@
-# Prices
+# Plans
 
-The arithmetic of a bill, used by the wallet in [billing](./index.md): how a
-meter turns what was used into a day's line, what a line costs, how it
-splits, and which alert a spend has reached.
-Money is whole cents. Why: [PRD, Pricing](../product/prd.md#pricing).
+The table the [billing](./index.md) account reads: what each plan costs a
+month, how many calls it gives, which sizes it sends at, whether it builds
+apps, and what a send, Create app and Update app use. A send at Medium is
+one call. Calls are kept in quarters, so a send at Tiny or Small is a whole
+number too, and shown as whole calls, rounded down. Money is whole cents.
+The numbers are defaults until real cost is measured.
+Why: [PRD, Plans](../product/prd.md#plans).
 
-## Arithmetic of a bill
+## Story: Know what a plan gives
 
-### Usage costs what the provider charged plus 20%, rounded down to the cent
+> As a person choosing a plan, I want each plan to be one monthly price and
+> one number of calls, so that I know before I pay what I can do with it.
 
-Usage is building (builds and previews), production, pay-as-you-go
-inference on VibeCloud's key (the model's meter MeteredInference), or
-inference on the user's own subscription or key, which costs nothing. Each line shows both
-parts: $20.00 of Postgres is $20.00 and $4.00.
+### There are four plans: Free, and $20, $100 and $200 a month
+
+A plan has no other name than its price.
 
 ```quint
-type Meter = Building | Production | MeteredInference | OwnInference
-pure val markupPercent = 20
-pure val costValues = Set(0, 3, 100, 480, 2000)
+import sizes.* from "../models/sizes"
+type Plan = Free | P20 | P100 | P200
+pure val plans: List[Plan] = [Free, P20, P100, P200]
 
-pure def markup(cost: int, meter: Meter): int =
-  if (meter == OwnInference or cost <= 0) 0 else cost * markupPercent / 100
-pure def price(cost: int, meter: Meter): int =
-  if (meter == OwnInference or cost <= 0) 0 else cost + markup(cost, meter)
+pure def priceOf(p: Plan): int = if (p == P20) 2000 else if (p == P100) 10000 else if (p == P200) 20000 else 0
+pure def isPaid(p: Plan): bool = p != Free
 
-pure def lawPriceIsCostPlusTwentyPercent(cost: int, meter: Meter): bool =
-  val paid = price(cost, meter)
-  (cost > 0 and meter != OwnInference) implies
-    (paid == cost + markup(cost, meter) and paid >= cost and
-     paid * 100 <= cost * (100 + markupPercent) and paid * 100 > cost * (100 + markupPercent) - 100)
+pure def lawOnlyFreeCostsNothing(p: Plan): bool = (priceOf(p) == 0) iff not(isPaid(p))
 ```
 
-### A meter's line for a day is what it accrued, rounded down to whole cents, with the fraction carried to its next day
+### A plan gives 10, 300, 2,000 or 5,000 calls a month, kept in quarters and shown as whole calls rounded down
 
-A meter accrues what the provider charges in thousandths of a cent, one
-reading at a time: a container second, a request, a minute. A 4 vCPU machine
-at $0.036 an hour accrues 1 a second. When a day closes, each meter that
-accrued anything gets one line for that day: its provider price is what it
-accrued, with the fraction of a cent it carried in from the day before,
-rounded down to whole cents, and the fraction left is carried into its next
-day. When the resource ends, the fraction left is never charged. So the
-lines of a meter add up to what it accrued, rounded down to the cent, and a
-line's markup is 20% of its own provider price, rounded down. Until the day
-closes, Billing shows the month's running total from what has accrued so
-far, to the cent.
-
-Example: the machine above, awake all day, accrues 86,400, or 86.4 cents.
-Its first day's line is 86 cents and 17 cents of markup, with 0.4 cents
-carried; its second day's 86.8 cents is a line of 86 cents, and its third
-day's 87.2 cents one of 87. Over a 30-day month its lines add up to $25.92
-and $5.10 of markup, which gives up 8 cents of the $5.18 that 20% would be,
-less than a cent a line, and never charges more.
+A plan that costs more gives more calls.
 
 ```quint
-pure val milliPerCent = 1000
-pure val accruedValues = Set(0, 999, 86400, 86800, 2592000)
-pure val carriedInValues = Set(0, 400, 999)
-pure val nextDayValues = Set(0, 600, 86400)
+pure val quarters = 4
+pure def callsOf(p: Plan): int = if (p == P20) 300 else if (p == P100) 2000 else if (p == P200) 5000 else 10
+pure def allowanceOf(p: Plan): int = callsOf(p) * quarters
+pure def shownCalls(q: int): int = if (q <= 0) 0 else q / quarters
 
-pure def dayLine(accrued: int): int = if (accrued <= 0) 0 else accrued / milliPerCent
-pure def carriedOver(accrued: int): int = if (accrued <= 0) 0 else accrued - dayLine(accrued) * milliPerCent
+pure val qValues = Set(-1, 0, 1, 3, 4, 7, 40, 1200)
 
-pure def lawADaysLineIsWhatItAccruedRoundedDown(accrued: int): bool =
-  accrued >= 0 implies
-    (dayLine(accrued) * milliPerCent + carriedOver(accrued) == accrued and
-     0 <= carriedOver(accrued) and carriedOver(accrued) < milliPerCent)
-pure def lawAMetersLinesAddUpToWhatItAccrued(carriedIn: int, accrued: int, nextDay: int): bool =
-  val first = carriedIn + accrued
-  val second = nextDay + carriedOver(first)
-  (carriedIn >= 0 and accrued >= 0 and nextDay >= 0) implies
-    dayLine(first) + dayLine(second) == (carriedIn + accrued + nextDay) / milliPerCent
+pure def lawALargerPlanGivesMore(a: Plan, b: Plan): bool =
+  priceOf(a) < priceOf(b) implies allowanceOf(a) < allowanceOf(b)
+pure def lawShownCallsAreWholeAndRoundedDown(q: int): bool =
+  q >= 0 implies (shownCalls(q) * quarters <= q and q < (shownCalls(q) + 1) * quarters)
 ```
 
-### A line of the bill is the provider's price and the markup apart, and never more than the wallet held
-
-A line is one meter's day and what was taken for it. A charge cut short by
-an emptying wallet pays the provider's price first, so the markup is what is
-given up, and a line's markup is never more than 20% of its provider's price.
+### One send uses a quarter of a call at Tiny or Small, one call at Medium and three at Large
 
 ```quint
-type Line = { provider: int, markup: int }
-pure val heldValues = Set(0, 50, 550, 5000)
+pure def weightOf(s: Size): int = if (s == Medium) quarters else if (s == Large) 3 * quarters else 1
 
-pure def atMost(a: int, b: int): int = if (a < b) a else b
-pure def billLine(cost: int, meter: Meter, held: int): Line =
-  val taken = if (held > 0) atMost(price(cost, meter), held) else 0
-  val toProvider = atMost(taken, price(cost, meter) - markup(cost, meter))
-  { provider: toProvider, markup: taken - toProvider }
-
-pure def lawALineIsTheProvidersPriceThenTheMarkup(cost: int, meter: Meter, held: int): bool =
-  val shown = billLine(cost, meter, held)
-  0 <= shown.provider and (shown.provider > 0 implies shown.provider <= cost) and
-  0 <= shown.markup and shown.markup <= markup(cost, meter) and
-  (shown.markup > 0 implies shown.provider == cost) and shown.markup * 100 <= shown.provider * markupPercent and
-  (held >= 0 implies shown.provider + shown.markup == atMost(price(cost, meter), held))
+pure def lawSizesWeighWhatThePlanTableSays(s: Size): bool =
+  weightOf(s) >= 1 and weightOf(Large) == 3 * weightOf(Medium) and weightOf(Medium) == quarters and
+  weightOf(Tiny) == weightOf(Small) and weightOf(Small) * quarters == weightOf(Medium)
 ```
 
-### An alert is due at 50%, 80% and 100% of a cap, and its level never falls as spend grows
+### Free sends at Medium only and builds no app; a paid plan sends at every size and builds
 
 ```quint
-pure val spentValues = Set(0, 250, 400, 500, 2600)
-pure val moreValues = Set(0, 1, 150, 2000)
-pure val capValues = Set(0, 100, 500, 2000, 5000)
+pure def sizeAllowed(p: Plan, s: Size): bool = isPaid(p) or s == Medium
+pure def buildsApps(p: Plan): bool = isPaid(p)
+```
 
-pure def alertLevel(spent: int, cap: int): int =
-  if (spent >= cap) 100 else if (spent * 5 >= cap * 4) 80 else if (spent * 2 >= cap) 50 else 0
+### Create app uses 25 calls and Update app 5, on any plan that builds
 
-pure def lawAlertsFollowSpend(spent: int, more: int, cap: int): bool =
-  ((alertLevel(spent, cap) == 100) iff (spent >= cap)) and
-  (more >= 0 implies alertLevel(spent + more, cap) >= alertLevel(spent, cap))
+What a piece of work uses is fixed before it starts, and shown on its
+button. A plan's month always holds at least one Create app.
+
+```quint
+type Work = Send | CreateApp | UpdateApp
+pure def costOf(work: Work, s: Size): int =
+  if (work == CreateApp) 25 * quarters else if (work == UpdateApp) 5 * quarters else weightOf(s)
+pure def allowed(p: Plan, work: Work, s: Size): bool = if (work == Send) sizeAllowed(p, s) else buildsApps(p)
+
+pure def lawEveryPieceOfWorkUsesSomething(work: Work, s: Size): bool = costOf(work, s) >= 1
+pure def lawAPlanThatBuildsHoldsACreateApp(p: Plan, s: Size): bool =
+  buildsApps(p) implies costOf(CreateApp, s) <= allowanceOf(p)
+```
+
+## Story: Count what the models cost
+
+> As staff, I want each recorded call priced from its tokens at its size's
+> rate, so that what a person pays can be set against what their calls
+> cost.
+
+### A call costs its input, output and cached tokens at its size's rate, in millionths of a cent
+
+The rates are cents per million tokens, the gateway's list prices as
+defaults until measured cost replaces them.
+
+```quint
+type Rate = { input: int, output: int, cached: int }
+pure def rateOf(s: Size): Rate =
+  if (s == Tiny) { input: 30, output: 120, cached: 3 }
+  else if (s == Small) { input: 100, output: 500, cached: 10 }
+  else if (s == Medium) { input: 300, output: 1500, cached: 30 }
+  else { input: 500, output: 2500, cached: 50 }
+pure def costOfTokens(s: Size, input: int, output: int, cached: int): int =
+  val r = rateOf(s)
+  input * r.input + output * r.output + cached * r.cached
+
+pure val inputValues = Set(0, 1, 1000)
+pure val outputValues = Set(0, 1, 500)
+pure val cachedValues = Set(0, 2000)
+
+pure def lawACallCostsNothingNegative(s: Size, input: int, output: int, cached: int): bool =
+  (input >= 0 and output >= 0 and cached >= 0) implies costOfTokens(s, input, output, cached) >= 0
 ```

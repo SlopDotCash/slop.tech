@@ -167,7 +167,6 @@ export async function runStreamingExec(
     PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
     LANG: "C.UTF-8",
     ...sanitizeExecEnv(request.env),
-    ...(egressGuard.policy.mode === "allowlist" ? { VC_EGRESS_MODE: "allowlist" } : {}),
   };
 
   return new Promise<{ readonly exitCode: number | null; readonly egressBlocked: boolean }>((resolvePromise) => {

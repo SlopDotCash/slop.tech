@@ -566,7 +566,7 @@ import tool as T from "../kinds/tool"
 pure val emitProjectsStopContainers: W::Wire = {
   name: "projectsStopContainers", side: W::Emit, from: "projects",
   after: Set("remove", "removeWithOrganization", "deleteStoppedProduction", "restore", "restoreWithOrganization"),
-  to: "containers", does: "setStopped", as: "Owner", onRefused: W::Drop, machine: reflected
+  to: "containers", does: "setStopped", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val emitProjectsStopPool: W::Wire = {
   name: "projectsStopPool", side: W::Emit, from: "projects",
@@ -578,11 +578,6 @@ pure val emitProjectsStopChecks: W::Wire = {
   after: Set("remove", "removeWithOrganization", "deleteStoppedProduction"),
   to: "checks", does: "stopWithItsWork", as: "", onRefused: W::Drop, machine: reflected
 }
-pure val emitProjectsRestoreBilling: W::Wire = {
-  name: "projectsRestoreBilling", side: W::Emit, from: "projects",
-  after: Set("restore", "restoreWithOrganization"), to: "billing",
-  does: "restoreProject", as: "Owner", onRefused: W::Drop, machine: reflected
-}
 
 pure val acceptIdentityOrgClosedProjects: W::Wire = {
   name: "identityOrgClosedProjects", side: W::Accept, from: "identity",
@@ -593,26 +588,6 @@ pure val acceptIdentityOrgRestoredProjects: W::Wire = {
   name: "identityOrgRestoredProjects", side: W::Accept, from: "identity",
   after: Set("restore"), to: "projects",
   does: "restoreWithOrganization", as: "Owner", onRefused: W::Drop, machine: reflected
-}
-pure val acceptBillingEmptyWalletProjects: W::Wire = {
-  name: "billingEmptyWalletProjects", side: W::Accept, from: "billing",
-  after: Set("charge", "chargeFee", "passDays", "refund", "closeDormantAndRefund"),
-  to: "projects", does: "emptyWallet", as: "Sweeper", onRefused: W::Drop, machine: reflected
-}
-pure val acceptBillingFillWalletProjects: W::Wire = {
-  name: "billingFillWalletProjects", side: W::Accept, from: "billing",
-  after: Set("topUp", "topUpAutomatically", "payPlan", "makeOrganization"),
-  to: "projects", does: "fillWallet", as: "Sweeper", onRefused: W::Drop, machine: reflected
-}
-pure val acceptBillingStopProdProjects: W::Wire = {
-  name: "billingStopProdProjects", side: W::Accept, from: "billing",
-  after: Set("passHours"), to: "projects",
-  does: "stopProduction", as: "Sweeper", onRefused: W::Drop, machine: reflected
-}
-pure val acceptBillingDeleteStoppedProjects: W::Wire = {
-  name: "billingDeleteStoppedProjects", side: W::Accept, from: "billing",
-  after: Set("passHours"), to: "projects",
-  does: "deleteStoppedProduction", as: "Sweeper", onRefused: W::Drop, machine: reflected
 }
 pure val acceptHostingPromoteProjects: W::Wire = {
   name: "hostingPromoteProjects", side: W::Accept, from: "hosting",

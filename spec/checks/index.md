@@ -40,14 +40,13 @@ type Evidence = NoEvidence | ErrorOutput | TraceAndBrokenRule | UnprovedRule | F
 type Place = NotOpened | ItsTask | Main
 type Run = {
   trigger: Trigger, position: int, result: Outcome, reused: int, billed: int, cutOff: bool,
-  reusedUntrusted: bool, opened: bool, shows: Evidence, openedIn: Place, pausedGrace: bool
+  reusedUntrusted: bool, opened: bool, shows: Evidence, openedIn: Place
 }
 
 pure val stageCount = 10
-pure val pauseGrace = 600
 pure val initial: Run = {
   trigger: NotArrived, position: 0, result: Running, reused: 0, billed: 0, cutOff: false,
-  reusedUntrusted: false, opened: false, shows: NoEvidence, openedIn: NotOpened, pausedGrace: false
+  reusedUntrusted: false, opened: false, shows: NoEvidence, openedIn: NotOpened
 }
 pure val secondsValues = Set(1, 30, 600)
 pure val triggerValues = Set(Push, Merge)
@@ -262,39 +261,6 @@ pure def stopWithItsWork(r: Run, spent: int): Run =
   { ...r, result: Cancelled, cutOff: spent > 0, billed: r.billed + spent }
 ```
 
-### At a pause, a stage already running finishes within 10 minutes and nothing new starts
-
-When billing pauses builds while a check stage is already running, that stage
-has up to ten minutes (`pauseGrace`) to finish; its seconds are counted on the
-container and charged nothing by billing. If it finishes the final stage within
-ten minutes the run passes; if it finishes an earlier stage or reaches ten
-minutes without finishing, no later stage starts and the run ends cancelled.
-
-```quint
-pure def canPauseRun(r: Run, finished: bool, seconds: int): bool =
-  arrived(r) and r.result == Running and 0 < seconds and seconds <= pauseGrace and
-  (not(finished) implies seconds == pauseGrace)
-pure def pauseRun(r: Run, finished: bool, seconds: int): Run =
-  if (finished)
-    { ...r, position: r.position + 1,
-      result: if (r.position + 1 >= stageCount) Passed else Cancelled,
-      billed: r.billed + seconds, pausedGrace: true }
-  else { ...r, result: Cancelled, cutOff: true, billed: r.billed + seconds, pausedGrace: true }
-
-pure def stepPauseGraceEndsWithinTenMinutes(before: Run, via: str, after: Run): bool =
-  via == "pauseRun" implies
-    (after.result != Running and after.billed - before.billed <= pauseGrace and after.pausedGrace)
-
-pure def sometimesFinishedStageInPauseGrace(r: Run): bool =
-  r.pausedGrace and r.result == Cancelled and not(r.cutOff) and r.position >= 1
-
-pure def sometimesCutOffAtPauseGrace(r: Run): bool =
-  r.pausedGrace and r.result == Cancelled and r.cutOff
-
-pure val eval_witness_sometimesFinishedStageInPauseGrace = (("arrive", Push), ("pauseRun", true, 30))
-pure val eval_witness_sometimesCutOffAtPauseGrace = (("arrive", Push), ("pauseRun", false, 600))
-```
-
 ### Only a cancelled run has a stage cut off
 
 ```quint
@@ -382,11 +348,11 @@ not recorded.
 
 ```quint
 pure def lawPassedOrCancelledTakesNoEvent(
-  r: Run, trigger: Trigger, seconds: int, spent: int, trustedResult: bool, finished: bool
+  r: Run, trigger: Trigger, seconds: int, spent: int, trustedResult: bool
 ): bool =
   (r.result == Passed or r.result == Cancelled) implies
     not(canArrive(r, trigger) or canRunStage(r, seconds) or canFailStage(r, seconds) or
-      canSupersede(r, spent) or canStopWithItsWork(r, spent) or canPauseRun(r, finished, seconds) or
+      canSupersede(r, spent) or canStopWithItsWork(r, spent) or
       canReuseStage(r, trustedResult) or canOpenFailure(r))
 ```
 
@@ -440,7 +406,7 @@ pure val eval_witness_sometimesMainFreeRerun = (
 ## Story: Wire and tool bindings for checks
 
 > As the control plane, I want checks' cross-area wires and read tool declared
-> beside its machine, so that pushes, merges, pauses and stage outcomes reach
+> beside its machine, so that pushes, merges and stage outcomes reach
 > hosting, swarm and cache reliably.
 
 ### Checks declares its cross-area wires and read tool
@@ -451,22 +417,22 @@ import tool as T from "../kinds/tool"
 
 pure val emitChecksPassMainHosting: W::Wire = {
   name: "checksPassMainHosting", side: W::Emit, from: "checks",
-  after: Set("runStage", "reuseStage", "pauseRun"), to: "hosting",
+  after: Set("runStage", "reuseStage"), to: "hosting",
   does: "passMainChecks", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 pure val emitChecksPassSwarm: W::Wire = {
   name: "checksPassSwarm", side: W::Emit, from: "checks",
-  after: Set("runStage", "reuseStage", "pauseRun"), to: "swarm",
+  after: Set("runStage", "reuseStage"), to: "swarm",
   does: "passChecks", as: "Checks", onRefused: W::Drop, machine: reflected
 }
 pure val emitChecksFailSwarm: W::Wire = {
   name: "checksFailSwarm", side: W::Emit, from: "checks",
-  after: Set("openFailure", "supersede", "stopWithItsWork", "pauseRun"), to: "swarm",
+  after: Set("openFailure", "supersede", "stopWithItsWork"), to: "swarm",
   does: "failChecks", as: "Checks", onRefused: W::Drop, machine: reflected
 }
 pure val emitChecksFinalSwarm: W::Wire = {
   name: "checksFinalSwarm", side: W::Emit, from: "checks",
-  after: Set("runStage", "reuseStage", "failStage", "supersede", "stopWithItsWork", "pauseRun"), to: "swarm",
+  after: Set("runStage", "reuseStage", "failStage", "supersede", "stopWithItsWork"), to: "swarm",
   does: "recordChecks", as: "Checks", onRefused: W::Drop, machine: reflected
 }
 pure val emitChecksStoreCache: W::Wire = {
@@ -479,11 +445,6 @@ pure val acceptIdentityStopChecks: W::Wire = {
   name: "identityStopChecks", side: W::Accept, from: "identity",
   after: Set("suspend", "closeOrganization", "closeDormant"), to: "checks",
   does: "stopWithItsWork", as: "", onRefused: W::Drop, machine: reflected
-}
-pure val acceptBillingPauseChecks: W::Wire = {
-  name: "billingPauseChecks", side: W::Accept, from: "billing",
-  after: Set("charge", "chargeFee", "declinePlan", "passDays", "refund", "closeDormantAndRefund"),
-  to: "checks", does: "pauseRun", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val acceptProjectsStopChecks: W::Wire = {
   name: "projectsStopChecks", side: W::Accept, from: "projects",

@@ -6,7 +6,7 @@ import type { ContainerId, LeaseId, OrgId, ProjectId } from "@vc/kit";
 import { createBoxCache } from "@vc/cache";
 import { createBoxRunner } from "@vc/containers";
 import { authorizeRunRequest, mintRunToken, type ExpectedRunScope, type RunTokenClaims } from "./auth.ts";
-import { createEgressGuard, type EgressAuditEntry, type EgressGuard, type EgressPolicy } from "./egress.ts";
+import { createEgressGuard, type EgressAuditEntry, type EgressGuard } from "./egress.ts";
 import { runStreamingExec } from "./exec.ts";
 import { programs } from "./programs.vibe";
 
@@ -29,7 +29,6 @@ export interface BoxDaemonConfig {
   readonly lease?: LeaseId;
   readonly runTokenSecret: string;
   readonly workspaceDir: string;
-  readonly egressPolicy?: EgressPolicy;
   readonly controlUrl?: string;
   readonly controlHeartbeatPath?: string;
   readonly cacheUrl?: string;
@@ -277,7 +276,7 @@ async function handleAuthorizedRoute(
   }
 
   if (method === "GET" && pathname === "/egress/logs") {
-    writeJson(res, 200, { ok: true, mode: rt.egressGuard.policy.mode, logs: rt.egressGuard.logs() });
+    writeJson(res, 200, { ok: true, gateway: rt.egressGuard.policy.gateway, logs: rt.egressGuard.logs() });
     return;
   }
 
@@ -327,7 +326,6 @@ async function handleDaemonRequest(rt: DaemonRuntime, req: IncomingMessage, res:
       project: rt.config.project,
       container: rt.config.container,
       uptimeMs: Math.max(0, rt.now() - rt.startedAt),
-      egressMode: rt.egressGuard.policy.mode,
       heartbeats: rt.getHeartbeatCount(),
     });
     return;
@@ -363,7 +361,7 @@ export async function startBoxDaemon(config: BoxDaemonConfig): Promise<BoxDaemon
   const startedAt = now();
   mkdirSync(config.workspaceDir, { recursive: true });
 
-  const egressGuard = createEgressGuard(config.egressPolicy ?? { mode: "open" }, now);
+  const egressGuard = createEgressGuard({ gateway: config.controlUrl ?? "" }, now);
   const expectedScope: ExpectedRunScope = { org: config.org, project: config.project, container: config.container };
   const daemonLease = config.lease ?? ids.make("LeaseId");
   const maxBodyBytes = config.maxBodyBytes ?? MAX_REQUEST_BODY_BYTES;

@@ -641,6 +641,7 @@ const hostingEmits = [
 ]
 
 schema PassedRun { runKey?: string }
+schema BillingApp { app: string }
 
 const hostingAccepts = [
   accept<HostingEvent, HostingSender, void, PassedRun>(
@@ -648,6 +649,18 @@ const hostingAccepts = [
     PassedRun,
     () => ({ event: { type: "passMainChecks" }, detail: undefined }),
     () => Effect.succeed("Owner" as HostingSender),
+  ),
+  accept<HostingEvent, HostingSender, void, BillingApp>(
+    Hosting.acceptBillingPauseHosting.instance,
+    BillingApp,
+    () => ({ event: { type: "pausePublished" }, detail: undefined }),
+    () => Effect.succeed("Billing" as HostingSender),
+  ),
+  accept<HostingEvent, HostingSender, void, BillingApp>(
+    Hosting.acceptBillingResumeHosting.instance,
+    BillingApp,
+    () => ({ event: { type: "resumePublished" }, detail: undefined }),
+    () => Effect.succeed("Billing" as HostingSender),
   ),
 ]
 

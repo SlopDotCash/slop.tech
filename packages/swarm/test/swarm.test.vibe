@@ -74,13 +74,14 @@ it.live(`Give a goal and let it run: tasks start, each in a container of its own
       const repaired = try read
       try same([stagesOf(repaired), repaired.tasks[1]?.repairs, repaired.tasks[1]?.container], [["Merged", "Working"], 1, next])
       try same(try asRun("swarm_handIn", { task: 1 }, next), "done")
+      try signal("checksPassSwarm", { runKey: "g1/task-1-0" })
+      try same(stagesOf(try read), ["Merged", "Checking"])
       try signal("checksPassSwarm", { runKey: "g1/task-1-1" })
       try same(stagesOf(try read), ["Merged", "Merged"])
 
       try signal("checksFinalSwarm", { passed: false })
       const fixing = try read
       try same([fixing.phase, fixing.fixes, stagesOf(fixing)], ["Running", 1, ["Merged", "Merged", "Working"]])
-      try signal("billingPauseSwarm", { paused: true })
       try same(try asRun("swarm_handIn", { task: 2 }, fixing.tasks[2]?.container ?? ""), "done")
       try signal("checksPassSwarm", { runKey: "g1/task-2-0" })
       try signal("checksFinalSwarm", { passed: true })
