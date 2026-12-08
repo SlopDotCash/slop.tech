@@ -70,6 +70,11 @@ export interface ReleaseRouteStore {
   readonly activate: (intent: ReleaseIntent, record: RouteRecord) => Promise<RouteRecord | undefined>
 }
 
+export interface PreviewRouteStore {
+  readonly setPreview: (orgSlug: string, projectSlug: string, threadId: string, record: RouteRecord) => Promise<void>
+  readonly deletePreview: (orgSlug: string, projectSlug: string, threadId: string) => Promise<void>
+}
+
 export interface MemoryRouteStore extends RouteStore {
   /** @throws {never} */ readonly setCustomDomain: (hostname: string, record: RouteRecord) => void
   /** @throws {never} */ readonly deleteCustomDomain: (hostname: string) => void
@@ -211,6 +216,24 @@ export async function d1ReleaseRouteStore(db: DispatchRouteDatabase): Promise<Re
          RETURNING payload`,
       ).bind(...release).first<{ readonly payload: string }>()
       return decodeRouteRecord(active?.payload)
+    },
+  }
+}
+
+export async function d1PreviewRouteStore(db: DispatchRouteDatabase): Promise<PreviewRouteStore> {
+  await db.prepare("CREATE TABLE IF NOT EXISTS dispatch_routes (route_key TEXT PRIMARY KEY, payload TEXT NOT NULL)").bind().run()
+  return {
+    async setPreview(orgSlug, projectSlug, threadId, record) {
+      const key = previewRouteKey(orgSlug, projectSlug, threadId)
+      await db.prepare("INSERT OR REPLACE INTO dispatch_routes (route_key, payload) VALUES (?, ?)")
+        .bind(key, JSON.stringify(record))
+        .run()
+    },
+    async deletePreview(orgSlug, projectSlug, threadId) {
+      const key = previewRouteKey(orgSlug, projectSlug, threadId)
+      await db.prepare("DELETE FROM dispatch_routes WHERE route_key = ?")
+        .bind(key)
+        .run()
     },
   }
 }

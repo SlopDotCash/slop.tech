@@ -211,6 +211,7 @@ import {
   makeHttpSinkCapture,
   makeKvAndD1Stores,
   makeReq,
+  makeTextRes,
   makeTimedDispatcher,
   makeWaitCollector,
   readHeader,
@@ -722,6 +723,59 @@ it.live(`Keep secrets in their environment: strips Better Auth cookies and slop.
       vcRunAuth: null,
       vcStaffAuth: null,
       customerAppAuth: "Bearer customer_app_jwt_123",
+    },
+  )
+})
+
+it.live(`Preview every change: preview hostnames serve alongside DISPATCH_INGRESS_HOST and never block iframe embedding with X-Frame-Options DENY (spec/hosting/index.md, "Story: Preview every change")`, () => effect {
+  const store = memoryRouteStore()
+  const now = Date.UTC(2026, 11, 6, 12, 0, 0)
+  store.setPreview("acme", "todo", "42", {
+    orgId: "org_acme",
+    projectId: "prj_todo",
+    scriptName: "prev-acme-todo-t42",
+    env: "preview",
+    status: "active",
+    threadId: "42",
+    deployedAt: now,
+  })
+  const calls: Array<string> = []
+  const env: DispatchEnv = {
+    DISPATCHER: {
+      get: (scriptName) => ({
+        fetch: async () => {
+          calls.push(scriptName)
+          return makeTextRes("<!doctype html><h1>Todo App</h1>", 200, {
+            "content-type": "text/html; charset=utf-8",
+            "x-frame-options": "DENY",
+          })
+        },
+      }),
+    },
+    ROUTE_STORE: store,
+    DISPATCH_INGRESS_HOST: "tenant-stage.slop.tech",
+    PREVIEW_DOMAIN: "preview.slop.tech",
+    CLOCK_NOW: () => now,
+  }
+
+  const previewRes = try promise(() =>
+    dispatchWorker.fetch(makeReq("https://acme--todo--t42.preview.slop.tech/"), env),
+  )
+  const blockedOther = try promise(() =>
+    dispatchWorker.fetch(makeReq("https://other.slop.tech/"), env),
+  )
+  try same(
+    {
+      previewStatus: previewRes.status,
+      xFrameOptions: readHeader(previewRes, "x-frame-options"),
+      calledScript: calls[0],
+      blockedOtherStatus: blockedOther.status,
+    },
+    {
+      previewStatus: 200,
+      xFrameOptions: null,
+      calledScript: "prev-acme-todo-t42",
+      blockedOtherStatus: 404,
     },
   )
 })

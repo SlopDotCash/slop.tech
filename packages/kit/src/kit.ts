@@ -3,7 +3,7 @@ import type { Context, Effect, Layer, ManagedRuntime, Schema, Stream } from "eff
 import { serveCell as serving } from "./cell.vibe"
 import type { Permits } from "./cell.vibe"
 import { accept as accepting, bindTools as binding, cellsOf as grouping, defineArea as defining, emit as emitting, host as hosting } from "./compose.ts"
-import { cellName as naming, ids as minting, parseCellName as parsing } from "./ids.ts"
+import { cellName as naming, ids as minting, parseCellName as parsing, threadNumberOf as threadNumbering } from "./ids.ts"
 import { lifted as lifting, wholeState as whole } from "./lens.vibe"
 import { verifiedFrom as verifying } from "./principal.ts"
 import { remoteMachine as remote, resumeAsk as resuming, useTool as using, withInput as boundWith } from "./remote.vibe"
@@ -38,6 +38,8 @@ export type CellKind = CellRef["kind"]
 export const cellName: (ref: CellRef) => string = naming
 /** @throws {never} */
 export const parseCellName: (name: string) => CellRef | undefined = parsing
+/** @throws {never} */
+export const threadNumberOf: (threadId: string) => number = threadNumbering
 export const ids: {
   /** @throws {never} */ readonly parse: <B extends string>(brand: B, input: unknown) => Brand<string, B> | undefined
   /** @throws {never} */ readonly make: <B extends string>(brand: B) => Brand<string, B>

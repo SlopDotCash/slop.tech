@@ -114,6 +114,36 @@ test(`Isolated static ingress serves only its D1 production route and does not s
   const workerCheck = yield* request("dispatch.account.workers.dev");
   expect(workerCheck.status).toBe(404);
   expect(yield* Effect.promise(() => workerCheck.json())).toMatchObject({ error: "route_not_found" });
+
+  yield* Effect.promise(() =>
+    fetch(`${url}/__test/route`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        store: "d1",
+        kind: "preview",
+        orgSlug: "acme",
+        projectSlug: "todo",
+        threadId: "7",
+        record: {
+          orgId: "org_acme",
+          projectId: "prj_todo",
+          scriptName: "tenant-acme-todo-t7",
+          env: "preview",
+          status: "active",
+          threadId: "7",
+          deployedAt: Date.now(),
+        },
+      }),
+    }),
+  );
+  const previewAlongsideIsolated = yield* request("acme--todo--t7.preview.slop.tech");
+  expect(previewAlongsideIsolated.status).toBe(200);
+  expect(previewAlongsideIsolated.headers.get("x-frame-options")).toBeNull();
+  expect(yield* Effect.promise(() => previewAlongsideIsolated.json())).toMatchObject({
+    tenant: "workerd-tenant",
+    forwardedHost: "acme--todo--t7.preview.slop.tech",
+  });
 }));
 
 test(`Preview every change: Dispatch Worker boots in local workerd with KV, D1, and tenant Worker bindings, sanitizes forwarded requests, enforces lifecycle refusals, and resolves custom domains from D1 (spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Use my own domain")`, Effect.gen(function* () {

@@ -1,16 +1,19 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"; spec/checks/index.md, "Story: Wire and tool bindings for checks"
 import { assert, it } from "@effect/vitest"
-import { ids } from "@vc/kit"
+import { ids, threadNumberOf } from "@vc/kit"
 import type { CellRef, IdemKey, InstanceKey, OrgId, ProjectId, Reply } from "@vc/kit"
 import { inCells, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import {
   box,
   checks,
+  checksRunKey,
   commandForStage,
   lookupStageCache,
   orderedStages,
+  parseThreadNumber,
   storeStageCache,
+  type ChecksDetailRow,
   type ChecksSummary,
 } from "../src/index.ts"
 import type { Run } from "../gen/checks.ts"
@@ -314,5 +317,80 @@ it.live(`${storyWires} — box.run executes full pipeline and conformance driver
       assert.strictEqual(obs.openedIn, "ProjectChatAndMergedThread")
       assert.strictEqual(await driver.receive!("k1", { type: "bogus" }), "refused")
     })
+  },
+)
+
+it.live(`${storyCheck} — per-run keys support repeated steers and checksLens.rows(threadId) exposes latest 10-stage detail`, () =>
+  effect {
+    const ulidThread = ids.make("ThreadId")
+    try same(threadNumberOf(ulidThread), parseThreadNumber(ulidThread))
+    try same(threadNumberOf(ulidThread), threadNumberOf(checksRunKey(ulidThread, 1)))
+    try same(threadNumberOf(ulidThread), threadNumberOf(checksRunKey(ulidThread, 2)))
+    try same(threadNumberOf("42"), 42)
+    try same(threadNumberOf("refs/heads/thread-7"), 7)
+
+    provide twinsLayer {
+      const { endpoints } = try Twins
+      const namespace = `checks-rerun-${ids.make("RunId")}`
+      const bucket = "vibecloud-cache"
+      try ensureR2Bucket(endpoints.r2, bucket, namespace)
+
+      const cells = try inCells([checks], {
+        namespace,
+        webhooks: false,
+        secrets: {
+          BOAT_API_KEY: "boat_twin_rerun_key",
+          R2_CACHE_BUCKET: bucket,
+          TWIN_NAMESPACE: namespace,
+        },
+      })
+      const org = ids.make("OrgId")
+      const project = ids.make("ProjectId")
+      const ref: CellRef = { kind: "project", org, project }
+      const runtime = try cells.at(ref)
+
+      const run1 = checksRunKey(ulidThread, 1)
+      try runtime.command({
+        kind: "signal",
+        signal: {
+          id: "sig-steer-1",
+          from: ref,
+          to: ref,
+          key: run1,
+          body: { kind: "wire", wire: "chatHandInChecks", msg: { trigger: "Push", thread: ulidThread, sha: "a".repeat(40) } },
+          cause: { cell: ref, area: "chat", key: ulidThread as unknown as InstanceKey, seq: 1 },
+        },
+      })
+      try cells.settle()
+
+      const run2 = checksRunKey(ulidThread, 2)
+      try runtime.command({
+        kind: "signal",
+        signal: {
+          id: "sig-steer-2",
+          from: ref,
+          to: ref,
+          key: run2,
+          body: { kind: "wire", wire: "chatHandInChecks", msg: { trigger: "Push", thread: ulidThread, sha: "b".repeat(40) } },
+          cause: { cell: ref, area: "chat", key: ulidThread as unknown as InstanceKey, seq: 2 },
+        },
+      })
+      try cells.settle()
+
+      const latestSummary = try callReadChecks(cells, org, project, ulidThread)
+      try same(latestSummary.run.result, "Passed")
+      try same(latestSummary.run.position, 10)
+
+      const frames = try (runtime.watch("checks", ulidThread as unknown as InstanceKey, builderOf(org, "Developer")) |> Stream.take(%, 1) |> Stream.runCollect(%))
+      const detail = frames[0]?.rows?.[0] as ChecksDetailRow | undefined
+      try same(detail?.kind, "checks_detail")
+      try same(detail?.runKey, run2)
+      try same(detail?.thread, ulidThread)
+      try same(detail?.sha, "b".repeat(40))
+      try same(detail?.stages.length, 10)
+      try check(detail?.stages.every((s) => s.status === "ok") === true, "all 10 stages in checks_detail must be ok")
+      try check((detail?.checkLog.length ?? 0) > 0, "checkLog must capture stage output")
+      try cells.close()
+    }
   },
 )

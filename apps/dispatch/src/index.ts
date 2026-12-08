@@ -21,6 +21,7 @@ export {
 } from "./metering.ts"
 export {
   customDomainKey,
+  d1PreviewRouteStore,
   d1ReleaseRouteStore,
   d1RouteStore,
   decodeRouteRecord,
@@ -33,6 +34,7 @@ export {
   type DispatchRouteDatabase,
   type KvNamespaceLike,
   type MemoryRouteStore,
+  type PreviewRouteStore,
   type ReleaseIntent,
   type ReleaseRoute,
   type ReleaseRouteStore,
@@ -49,6 +51,7 @@ export {
   filterCookieHeader,
   isPreviewExpired,
   isWebSocketUpgrade,
+  previewEmbeddableResponse,
   refusalResponse,
   sanitizeForwardHeaders,
   sanitizeForwardRequest,

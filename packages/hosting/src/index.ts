@@ -10,10 +10,12 @@ export {
   HostingProviderError,
   makeHostingProvider,
   previewScriptName,
+  previewScriptNameForCell,
+  previewUrlForCell,
   productionScriptName,
 } from "./hosting.vibe";
-export type { PublicationCandidate, PublicationWork } from "./release.vibe";
-export type { HostingDeployInfo } from "./hosting.vibe";
+export type { PreviewRouteTarget, PublicationCandidate, PublicationWork } from "./release.vibe";
+export type { DeployPreviewOptions, HostingDeployInfo, HostingDetailRow, PreviewRecord } from "./hosting.vibe";
 export {
   checkCustomHostname,
   createCustomHostname,

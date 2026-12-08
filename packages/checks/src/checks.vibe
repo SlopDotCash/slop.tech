@@ -1,6 +1,6 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"; spec/checks/index.md, "Story: Wire and tool bindings for checks"
-import { CellStore, RevisionChecksSchema, SourceRevisionSchema, accept, bindTools, defineArea, emit, host, ids, wholeState } from "@vc/kit"
-import type { AreaModule, CellRef, ContainerId, Endpoints, GenMachine, InstanceKey, Job, OrgId, ProjectId, RevisionChecks, SourceRevision, ThreadId } from "@vc/kit"
+import { CellStore, RevisionChecksSchema, SourceRevisionSchema, accept, bindTools, defineArea, emit, host, ids, threadNumberOf, wholeState } from "@vc/kit"
+import type { AreaModule, CellRef, ContainerId, Endpoints, GenMachine, InstanceKey, Job, Lens, OrgId, ProjectId, RevisionChecks, SourceRevision, ThreadId, WireInstance } from "@vc/kit"
 import {
   acceptBillingPauseChecks,
   acceptContainersReportRevisionChecks,
@@ -30,13 +30,14 @@ import {
   createBoatSandbox,
   executeBoatCommand,
   isBoatSandboxReady,
+  isLocalBoatUrl,
   isMainBranchRef,
   lookupStageCache,
   orderedStages,
-  parseThreadNumber,
   stageDisplayNames,
   stopBoatSandbox,
   storeStageCache,
+  threadFromRunKey,
   type CacheProbe,
   type ChecksProviderConfig,
   type StageExecution,
@@ -63,9 +64,33 @@ export interface ChecksSummary {
   readonly stages: ReadonlyArray<StageStatus>
 }
 
+export interface ChecksStageDetail {
+  readonly name: Stage
+  readonly label: string
+  readonly status: "wait" | "run" | "ok" | "fail" | "off"
+  readonly cached?: boolean
+  readonly secs?: number
+  readonly log?: string
+}
+
+export interface ChecksDetailRow {
+  readonly kind: "checks_detail"
+  readonly runKey: string
+  readonly thread: string
+  readonly stages: ReadonlyArray<ChecksStageDetail>
+  readonly checkLog: string
+  readonly previewUrl?: string
+  readonly sha?: string
+}
+
 schema StopPayload { spent?: number }
 schema PausePayload { finished?: boolean; seconds?: number }
-schema HandInPayload { trigger?: "Push" | "Merge" }
+schema HandInPayload {
+  trigger?: "Push" | "Merge"
+  thread?: string
+  sha?: string
+  previewUrl?: string
+}
 schema ReadChecksInput { org: string; project: string; key?: string }
 schema RepoPushedBody {
   id: string
@@ -77,12 +102,74 @@ schema RepoPushedBody {
   via: "edge" | "direct"
 }
 
+schema StoredStageMeta {
+  cached?: boolean
+  secs?: number
+  log?: string
+}
+
+schema StoredChecksDetail {
+  runKey: string
+  thread: string
+  sha?: string
+  previewUrl?: string
+  stages: Record<string, StoredStageMeta>
+}
+const StoredChecksDetailJson = Schema.fromJsonString(StoredChecksDetail)
+
+schema StageJobResult {
+  stage: string
+  cached: boolean
+  secs: number
+  log?: string
+  thread?: string
+  sha?: string
+}
+
 const checksSelf = Effect.succeed("checks" as unknown)
+
+const emitChecksReceiveThreadPush: WireInstance & { readonly side: "Emit" } = {
+  name: "checksReceiveThreadPush",
+  side: "Emit",
+  from: "checks",
+  after: ["arrive"],
+  to: "hosting",
+  does: "push",
+  as: "Owner",
+  onRefused: "Drop",
+}
 
 function projectOrgOf(from: CellRef): OrgId {
   return from.kind === "project" || from.kind === "thread" || from.kind === "container" || from.kind === "org"
     ? from.org
     : ("org_default" as OrgId)
+}
+
+function normalizeThreadRef(raw: string): string {
+  return raw.replace(/^refs\/heads\/(?:thread\/)?/, "").trim()
+}
+
+function detailField(detail: unknown, field: "thread" | "ref" | "sha" | "previewUrl"): string | undefined {
+  if (typeof detail !== "object" || detail === null) return undefined
+  const record = detail as Record<string, unknown>
+  const value = record[field]
+  if (typeof value === "string" && value.trim() !== "") return value.trim()
+  const source = record.source
+  if (typeof source === "object" && source !== null) {
+    const nested = (source as Record<string, unknown>)[field]
+    if (typeof nested === "string" && nested.trim() !== "") return nested.trim()
+  }
+  return undefined
+}
+
+function threadFromDetailOrKey(key: InstanceKey, detail: unknown): string {
+  const fromKey = threadFromRunKey(key as string)
+  if (fromKey !== "") return fromKey
+  const direct = detailField(detail, "thread")
+  if (direct !== undefined) return normalizeThreadRef(direct)
+  const ref = detailField(detail, "ref")
+  if (ref !== undefined) return normalizeThreadRef(ref)
+  return ""
 }
 
 export function summarizeRun(run: Run): ChecksSummary {
@@ -98,7 +185,7 @@ export function summarizeRun(run: Run): ChecksSummary {
   return { run, nextStage: upNext(run), stages }
 }
 
-const checksLens = wholeState<Run, Run>(decodeState, initial)
+const baseChecksLens = wholeState<Run, Run>(decodeState, initial)
 const StoredSource = Schema.fromJsonString(SourceRevisionSchema)
 
 effect function currentRevision(key: InstanceKey) {
@@ -107,30 +194,172 @@ effect function currentRevision(key: InstanceKey) {
   return row === undefined ? Option.none() : Schema.decodeUnknownOption(StoredSource)(row.body)
 }
 
-const leasedChecksLens = {
-  load: checksLens.load,
-  write: (key: InstanceKey, accepted: Run, detail: unknown) => effect {
-    try checksLens.write(key, accepted, undefined)
-    const source = Schema.decodeUnknownOption(SourceRevisionSchema)(detail)
-    if (Option.isSome(source)) {
-      const store = try CellStore
-      store.run("insert into row (area,kind,id,body) values ('checks','currentRevision',?,?) on conflict (area,kind,id) do update set body = excluded.body", key, JSON.stringify(source.value))
+effect function resolveLatestRunKey(key: InstanceKey): InstanceKey!never!CellStore {
+  const store = try CellStore
+  const [row] = store.rows<{ readonly body: string }>(
+    "select body from row where area = 'checks' and kind = 'latestRun' and id = ?",
+    key,
+  )
+  return row === undefined || row.body === "" ? key : (row.body as InstanceKey)
+}
+
+effect function readStoredDetail(key: InstanceKey) {
+  const store = try CellStore
+  const [row] = store.rows<{ readonly body: string }>(
+    "select body from row where area = 'checks' and kind = 'detail' and id = ?",
+    key,
+  )
+  return row === undefined ? undefined : Option.getOrUndefined(Schema.decodeUnknownOption(StoredChecksDetailJson)(row.body))
+}
+
+effect function recordLatestPointer(thread: string, runKey: InstanceKey) {
+  if (thread === "" || thread === (runKey as string)) return
+  const store = try CellStore
+  store.run(
+    "insert into row (area, kind, id, body) values ('checks', 'latestRun', ?, ?) on conflict (area, kind, id) do update set body = excluded.body",
+    thread,
+    runKey,
+  )
+}
+
+effect function persistChecksDetail(key: InstanceKey, accepted: Run, detail: unknown) {
+  const store = try CellStore
+  const source = Schema.decodeUnknownOption(SourceRevisionSchema)(detail)
+  if (Option.isSome(source)) {
+    store.run(
+      "insert into row (area,kind,id,body) values ('checks','currentRevision',?,?) on conflict (area,kind,id) do update set body = excluded.body",
+      key,
+      JSON.stringify(source.value),
+    )
+  }
+
+  const existing = try readStoredDetail(key)
+  const resolvedThread = existing?.thread && existing.thread !== ""
+    ? existing.thread
+    : threadFromDetailOrKey(key, detail)
+  const sha = detailField(detail, "sha") ?? existing?.sha
+  const previewUrl = detailField(detail, "previewUrl") ?? existing?.previewUrl
+  const stages: Record<string, StoredStageMeta> = { ...(existing?.stages ?? {}) }
+
+  const stageResult = Schema.decodeUnknownOption(StageJobResult)(detail)
+  if (Option.isSome(stageResult)) {
+    stages[stageResult.value.stage] = {
+      cached: stageResult.value.cached,
+      secs: stageResult.value.secs,
+      ...(stageResult.value.log !== undefined && stageResult.value.log !== "" ? { log: stageResult.value.log } : {}),
     }
+  }
+
+  const report = Schema.decodeUnknownOption(RevisionChecksSchema)(detail)
+  if (Option.isSome(report)) {
+    const { outcome } = report.value
+    for (let i = 0; i < outcome.seconds.length && i < orderedStages.length; i += 1) {
+      const stageName = orderedStages[i]!
+      stages[stageName] = {
+        ...(stages[stageName] ?? {}),
+        cached: false,
+        secs: outcome.seconds[i],
+      }
+    }
+    if (outcome.kind === "failed" && outcome.seconds.length < orderedStages.length) {
+      const failedStage = orderedStages[outcome.seconds.length]!
+      stages[failedStage] = {
+        ...(stages[failedStage] ?? {}),
+        cached: false,
+        secs: outcome.failedSeconds,
+      }
+    }
+  }
+
+  if (accepted.trigger !== "NotArrived" || existing !== undefined || resolvedThread !== "" || sha !== undefined) {
+    const nextDetail: StoredChecksDetail = {
+      runKey: key as string,
+      thread: resolvedThread,
+      ...(sha !== undefined ? { sha } : {}),
+      ...(previewUrl !== undefined ? { previewUrl } : {}),
+      stages,
+    }
+    store.run(
+      "insert into row (area, kind, id, body) values ('checks', 'detail', ?, ?) on conflict (area, kind, id) do update set body = excluded.body",
+      key,
+      JSON.stringify(nextDetail),
+    )
+  }
+
+  const keyThread = threadFromRunKey(key as string)
+  try recordLatestPointer(keyThread, key)
+  if (resolvedThread !== "" && resolvedThread !== keyThread) {
+    try recordLatestPointer(resolvedThread, key)
+  }
+}
+
+function buildDetailRow(runKey: InstanceKey, run: Run, stored: StoredChecksDetail | undefined): ChecksDetailRow {
+  const logLines: Array<string> = []
+  const stages: Array<ChecksStageDetail> = orderedStages.map((stage, idx) => {
+    const place = idx + 1
+    let status: ChecksStageDetail["status"] = "wait"
+    if (place <= run.position) status = "ok"
+    else if (run.result === "Failed" && place === run.position + 1) status = "fail"
+    else if (run.result === "Cancelled") status = "off"
+    else if (run.result === "Running" && run.trigger !== "NotArrived" && place === run.position + 1) status = "run"
+
+    const meta = stored?.stages[stage]
+    if (meta?.log !== undefined && meta.log !== "") {
+      logLines.push(`[${stageDisplayNames[stage]}] ${meta.log}`)
+    }
+    return {
+      name: stage,
+      label: stageDisplayNames[stage],
+      status,
+      ...(meta?.cached !== undefined ? { cached: meta.cached } : {}),
+      ...(meta?.secs !== undefined ? { secs: meta.secs } : {}),
+      ...(meta?.log !== undefined ? { log: meta.log } : {}),
+    }
+  })
+  return {
+    kind: "checks_detail",
+    runKey: runKey as string,
+    thread: stored?.thread || threadFromRunKey(runKey as string),
+    stages,
+    checkLog: logLines.join("\n"),
+    ...(stored?.previewUrl !== undefined ? { previewUrl: stored.previewUrl } : {}),
+    ...(stored?.sha !== undefined ? { sha: stored.sha } : {}),
+  }
+}
+
+const checksLens: Lens<Run, Run, unknown> = {
+  load: (key: InstanceKey) => effect {
+    const resolved = try resolveLatestRunKey(key)
+    return try baseChecksLens.load(resolved)
+  },
+  write: (key: InstanceKey, accepted: Run, detail: unknown) => effect {
+    try baseChecksLens.write(key, accepted, undefined)
+    try persistChecksDetail(key, accepted, detail)
+  },
+  rows: (key: InstanceKey) => effect {
+    const resolved = try resolveLatestRunKey(key)
+    const run = try baseChecksLens.load(resolved)
+    const stored = try readStoredDetail(resolved)
+    if (run.trigger === "NotArrived" && stored === undefined) return []
+    return [buildDetailRow(resolved, run, stored)]
   },
 }
 
 effect function readChecksState(key: InstanceKey): Run!! {
   const store = try Effect.serviceOption(CellStore)
   if (Option.isNone(store)) return initial
-  const [row] = store.value.rows<{ readonly state: string }>(
-    "select state from machine where area = ? and key = ?",
-    "checks",
-    key,
-  )
-  if (row === undefined) return initial
-  const decoded = Effect.try(() => JSON.parse(row.state) as unknown) catch () => undefined
-  if (decoded === undefined) return initial
-  return decodeState(decoded) catch () => initial
+  provide CellStore = store.value {
+    const resolved = try resolveLatestRunKey(key)
+    const [row] = store.value.rows<{ readonly state: string }>(
+      "select state from machine where area = ? and key = ?",
+      "checks",
+      resolved,
+    )
+    if (row === undefined) return initial
+    const decoded = Effect.try(() => JSON.parse(row.state) as unknown) catch () => undefined
+    if (decoded === undefined) return initial
+    return decodeState(decoded) catch () => initial
+  }
 }
 
 const checksMachine: GenMachine<Run, ChecksEvent, unknown, Run> = {
@@ -159,6 +388,9 @@ function configFrom(secrets: Readonly<Record<string, string>>, endpoints: Endpoi
 
 export function makeChecksRunner(secrets: Readonly<Record<string, string>>, endpoints: Endpoints): ChecksRunner.Shape {
   const config = configFrom(secrets, endpoints)
+  const localBoat = isLocalBoatUrl(config.boatUrl)
+  const maxAttempts = localBoat ? 60 : 45
+  const pollDelay = localBoat ? "25 millis" : "1 second"
   return {
     checkCache: (runKey, stage) =>
       Effect.tryPromise({
@@ -167,18 +399,21 @@ export function makeChecksRunner(secrets: Readonly<Record<string, string>>, endp
       }),
     executeStage: (runKey, stage) =>
       effect {
+        if (config.boatUrl.trim() === "") {
+          throw new ChecksRunnerError({ retryable: false, message: "boat endpoint is not configured" })
+        }
         const safeName = `chk-${runKey.replace(/[^a-z0-9-]/gi, "").toLowerCase().slice(0, 18) || "run"}-${stage.toLowerCase()}`
         const created = try Effect.tryPromise({
           try: () => createBoatSandbox(config, safeName),
           catch: (cause) => new ChecksRunnerError({ retryable: true, message: String(cause) }),
         })
         let ready = created.ready
-        for (let attempt = 0; attempt < 60 && !ready; attempt++) {
+        for (let attempt = 0; attempt < maxAttempts && !ready; attempt++) {
           ready = try Effect.tryPromise({
             try: () => isBoatSandboxReady(config, created.id),
             catch: (cause) => new ChecksRunnerError({ retryable: true, message: String(cause) }),
           })
-          if (!ready) try sleep("25 millis")
+          if (!ready) try sleep(pollDelay)
         }
         return try ensuring(
           Effect.tryPromise({
@@ -198,30 +433,94 @@ export function makeChecksRunner(secrets: Readonly<Record<string, string>>, endp
   }
 }
 
-const runStageJob = {
+schema StageJobInput {
+  thread?: string
+  sha?: string
+}
+
+const runStageJob: Job<ChecksEvent, Run, ChecksRunner> = {
   name: "checks_run_stage",
   when: (accepted: Run, event: ChecksEvent) =>
     accepted.trigger !== "NotArrived" &&
     accepted.result === "Running" &&
     (event.type === "arrive" || event.type === "runStage" || event.type === "reuseStage"),
-  perform: (key: InstanceKey, accepted: Run) =>
+  prepare: ({ key, detail }) => effect {
+    const stored = try readStoredDetail(key)
+    const thread = stored?.thread || threadFromDetailOrKey(key, detail)
+    const sha = stored?.sha ?? detailField(detail, "sha")
+    return {
+      kind: "run" as const,
+      input: {
+        ...(thread !== "" ? { thread } : {}),
+        ...(sha !== undefined ? { sha } : {}),
+      },
+    }
+  },
+  perform: (key: InstanceKey, accepted: Run, _idem, context) =>
     effect {
+      const meta = Option.getOrUndefined(Schema.decodeUnknownOption(StageJobInput)(context.input))
       const runner = try ChecksRunner
       const stage = upNext(accepted)
       const cached = runner.checkCache(key, stage, accepted.trigger) catch () => ({ hit: false, trusted: false })
       const mayReuse = cached.hit && (accepted.trigger !== "Merge" || !trustSensitive(stage) || cached.trusted)
       if (mayReuse) {
-        return [{ type: "reuseStage" as const, trustedResult: cached.trusted }]
+        return {
+          events: [{ type: "reuseStage" as const, trustedResult: cached.trusted }],
+          result: {
+            stage,
+            cached: true,
+            secs: 0,
+            log: "Reused from cache",
+            ...(meta?.thread !== undefined ? { thread: meta.thread } : {}),
+            ...(meta?.sha !== undefined ? { sha: meta.sha } : {}),
+          },
+        }
       }
       const outcome = runner.executeStage(key, stage, accepted.trigger) catch effect (err) => {
         throw { retryable: err.retryable }
       }
       if (outcome.passed) {
+        if (outcome.output.includes(":skipped (no spec/)")) {
+          return {
+            events: [{ type: "reuseStage" as const, trustedResult: true }],
+            result: {
+              stage,
+              cached: true,
+              secs: 0,
+              log: outcome.output,
+              ...(meta?.thread !== undefined ? { thread: meta.thread } : {}),
+              ...(meta?.sha !== undefined ? { sha: meta.sha } : {}),
+            },
+          }
+        }
         runner.storeCache(key, stage, accepted.trigger, outcome.output) catch () => false
-        return [{ type: "runStage" as const, seconds: Math.max(1, outcome.seconds) }]
+        const seconds = Math.max(1, outcome.seconds)
+        return {
+          events: [{ type: "runStage" as const, seconds }],
+          result: {
+            stage,
+            cached: false,
+            secs: seconds,
+            ...(outcome.output !== "" ? { log: outcome.output } : {}),
+            ...(meta?.thread !== undefined ? { thread: meta.thread } : {}),
+            ...(meta?.sha !== undefined ? { sha: meta.sha } : {}),
+          },
+        }
       }
-      return [{ type: "failStage" as const, seconds: Math.max(1, outcome.seconds) }]
+      const seconds = Math.max(1, outcome.seconds)
+      return {
+        events: [{ type: "failStage" as const, seconds }],
+        result: {
+          stage,
+          cached: false,
+          secs: seconds,
+          ...(outcome.output !== "" ? { log: outcome.output } : {}),
+          ...(meta?.thread !== undefined ? { thread: meta.thread } : {}),
+          ...(meta?.sha !== undefined ? { sha: meta.sha } : {}),
+        },
+      }
     },
+  complete: (_key, _input, result) => Effect.succeed({ kind: "accepted" as const, detail: result }),
 }
 
 const openFailureJob = {
@@ -260,7 +559,7 @@ const collectLeasedChecks: Job<ChecksEvent, Run> = {
   },
 }
 
-const checksHost = host<Run, ChecksEvent, unknown, Run, void, ChecksRunner>(checksMachine, {
+const checksHost = host<Run, ChecksEvent, unknown, Run, unknown, ChecksRunner>(checksMachine, {
   cell: "project",
   lens: checksLens,
   self: checksSelf,
@@ -288,12 +587,31 @@ const readTool = bindTools(
 )
 
 const checksEmits = [
-  emit<Run, void, { readonly thread: number; readonly runKey: string; readonly billed: number; readonly reused: number }>(
+  emit<Run, unknown, {
+    readonly thread: number
+    readonly threadId: string
+    readonly runKey: string
+    readonly billed: number
+    readonly reused: number
+    readonly sha?: string
+    readonly checked?: RevisionChecks
+  }>(
     emitChecksPassHosting,
-    (after, _before, _detail, key) =>
-      after.result === "Passed" && after.trigger === "Push"
-        ? { thread: parseThreadNumber(key), runKey: key, billed: after.billed, reused: after.reused }
-        : undefined,
+    (after, _before, detail, key) => {
+      if (after.result !== "Passed" || after.trigger !== "Push") return undefined
+      const report = Schema.decodeUnknownOption(RevisionChecksSchema)(detail)
+      const threadId = threadFromDetailOrKey(key, detail)
+      const sha = Option.isSome(report) ? report.value.source.sha : detailField(detail, "sha")
+      return {
+        thread: threadNumberOf(threadId !== "" ? threadId : (key as string)),
+        threadId: threadId !== "" ? threadId : (key as string),
+        runKey: key as string,
+        billed: after.billed,
+        reused: after.reused,
+        ...(sha !== undefined ? { sha } : {}),
+        ...(Option.isSome(report) ? { checked: report.value } : {}),
+      }
+    },
     (_msg, from) => ({ cell: from, key: "" as InstanceKey }),
   ),
   emit<Run, unknown, { readonly runKey: string; readonly billed: number; readonly reused: number; readonly checked?: RevisionChecks }>(
@@ -305,36 +623,42 @@ const checksEmits = [
     },
     (_msg, from) => ({ cell: from, key: "" as InstanceKey }),
   ),
-  emit<Run, void, { readonly runKey: string; readonly trigger: Trigger; readonly passed: boolean; readonly stage: Stage; readonly shows: Run["shows"]; readonly openedIn: Run["openedIn"]; readonly billed: number; readonly reused: number }>(
+  emit<Run, unknown, { readonly runKey: string; readonly threadId?: string; readonly trigger: Trigger; readonly passed: boolean; readonly stage: Stage; readonly shows: Run["shows"]; readonly openedIn: Run["openedIn"]; readonly billed: number; readonly reused: number }>(
     emitChecksResultChat,
-    (after, _before, _detail, key) =>
-      after.result === "Passed" || (after.result === "Failed" && after.opened)
-        ? {
-          runKey: key,
-          trigger: after.trigger,
-          passed: after.result === "Passed",
-          stage: upNext(after),
-          shows: after.shows,
-          openedIn: after.openedIn,
-          billed: after.billed,
-          reused: after.reused,
-        }
-        : undefined,
+    (after, _before, detail, key) => {
+      if (after.result !== "Passed" && !(after.result === "Failed" && after.opened)) return undefined
+      const threadId = threadFromDetailOrKey(key, detail)
+      return {
+        runKey: key,
+        ...(threadId !== "" ? { threadId } : {}),
+        trigger: after.trigger,
+        passed: after.result === "Passed",
+        stage: upNext(after),
+        shows: after.shows,
+        openedIn: after.openedIn,
+        billed: after.billed,
+        reused: after.reused,
+      }
+    },
     (msg, from) => {
       if (from.kind !== "project") return { cell: { kind: "platform" } as CellRef, key: "" as InstanceKey }
-      const thread = (msg.runKey.startsWith("thr_") ? msg.runKey : `thr_${(from.project as string).replace(/^prj_/, "")}`) as ThreadId
+      const base = msg.threadId && msg.threadId.startsWith("thr_")
+        ? msg.threadId
+        : threadFromRunKey(msg.runKey)
+      const thread = (base.startsWith("thr_") ? base : `thr_${(from.project as string).replace(/^prj_/, "")}`) as ThreadId
       return { cell: { kind: "thread", org: from.org, project: from.project, thread } as CellRef, key: thread as unknown as InstanceKey }
     },
   ),
-  emit<Run, void, { readonly runKey: string; readonly thread: number }>(
+  emit<Run, unknown, { readonly runKey: string; readonly thread: number }>(
     emitChecksPassSwarm,
-    (after, _before, _detail, key) =>
-      after.result === "Passed" && after.trigger === "Push"
-        ? { runKey: key, thread: parseThreadNumber(key) }
-        : undefined,
+    (after, _before, detail, key) => {
+      if (after.result !== "Passed" || after.trigger !== "Push") return undefined
+      const threadId = threadFromDetailOrKey(key, detail)
+      return { runKey: key, thread: threadNumberOf(threadId !== "" ? threadId : (key as string)) }
+    },
     (msg, from) => ({ cell: from, key: (msg.runKey !== "" ? msg.runKey : "") as InstanceKey }),
   ),
-  emit<Run, void, { readonly runKey: string; readonly trigger: Trigger; readonly stage: Stage; readonly shows: Run["shows"]; readonly openedIn: Run["openedIn"] }>(
+  emit<Run, unknown, { readonly runKey: string; readonly trigger: Trigger; readonly stage: Stage; readonly shows: Run["shows"]; readonly openedIn: Run["openedIn"] }>(
     emitChecksFailSwarm,
     (after, _before, _detail, key) =>
       after.result === "Failed" && after.opened
@@ -342,7 +666,7 @@ const checksEmits = [
         : undefined,
     (msg, from) => ({ cell: from, key: (msg.runKey !== "" ? msg.runKey : "") as InstanceKey }),
   ),
-  emit<Run, void, { readonly runKey: string; readonly passed: boolean; readonly stage: Stage }>(
+  emit<Run, unknown, { readonly runKey: string; readonly passed: boolean; readonly stage: Stage }>(
     emitChecksFinalSwarm,
     (after, _before, _detail, key) =>
       after.trigger === "Merge" && (after.result === "Passed" || after.result === "Failed")
@@ -350,7 +674,7 @@ const checksEmits = [
         : undefined,
     (msg, from) => ({ cell: from, key: (msg.runKey !== "" ? msg.runKey : "") as InstanceKey }),
   ),
-  emit<Run, void, { readonly runKey: string; readonly stage: Stage; readonly trusted: boolean; readonly seconds: number; readonly kind: "BuildOutput" | "PackageStore" | "ProofResults"; readonly recorded: boolean; readonly digest: "Good"; readonly gb: number }>(
+  emit<Run, unknown, { readonly runKey: string; readonly stage: Stage; readonly trusted: boolean; readonly seconds: number; readonly kind: "BuildOutput" | "PackageStore" | "ProofResults"; readonly recorded: boolean; readonly digest: "Good"; readonly gb: number }>(
     emitChecksStoreCache,
     (after, before, _detail, key) => {
       const prev = before as Run
@@ -402,10 +726,10 @@ const checksAccepts = [
     (msg) => ({ event: { type: "stopWithItsWork", spent: Math.max(0, msg.spent ?? 0) }, detail: undefined }),
     () => checksSelf,
   ),
-  accept<ChecksEvent, unknown, void, HandInPayload>(
+  accept<ChecksEvent, unknown, HandInPayload, HandInPayload>(
     acceptChatHandInChecks,
     HandInPayload,
-    (msg) => ({ event: { type: "arrive", trigger: msg.trigger ?? "Push" }, detail: undefined }),
+    (msg) => ({ event: { type: "arrive", trigger: msg.trigger ?? "Push" }, detail: msg }),
     () => checksSelf,
   ),
 ]
@@ -425,15 +749,23 @@ const checksListeners = [
   },
 ]
 
-const requestLeasedRevision = (allowed: (source: SourceRevision) => boolean) => emit<Run, unknown, SourceRevision & { readonly org: OrgId; readonly project: ProjectId; readonly container: ContainerId }>(
+const requestLeasedRevision = (allowed: (source: SourceRevision) => boolean) => emit<Run, unknown, SourceRevision & { readonly org: OrgId; readonly project: ProjectId; readonly container: ContainerId; readonly runKey?: string }>(
   emitChecksBuildRevision,
-  (_accepted, _before, detail) => {
+  (_accepted, _before, detail, key) => {
     const found = Schema.decodeUnknownOption(SourceRevisionSchema)(detail)
     if (Option.isNone(found) || !allowed(found.value)) return undefined
     const revision = found.value
     const org = ids.parse("OrgId", revision.org)
     const project = ids.parse("ProjectId", revision.project)
-    return org === undefined || project === undefined ? undefined : { ...revision, org, project, container: ids.make("ContainerId") }
+    if (org === undefined || project === undefined) return undefined
+    const runKey = key as string
+    return {
+      ...revision,
+      org,
+      project,
+      container: ids.make("ContainerId"),
+      ...(runKey !== "" ? { runKey } : {}),
+    }
   },
   (revision) => ({
     cell: { kind: "container", org: revision.org, project: revision.project, container: revision.container },
@@ -450,18 +782,44 @@ const announceNativeMainPush = (allowed: (source: SourceRevision) => boolean) =>
   (_revision, from) => ({ cell: from, key: "" as InstanceKey }),
 )
 
+const announceThreadPush = emit<Run, unknown, { readonly thread: number; readonly threadId: string; readonly runKey: string; readonly sha?: string }>(
+  emitChecksReceiveThreadPush,
+  (after, _before, detail, key) => {
+    if (after.trigger !== "Push") return undefined
+    const threadId = threadFromDetailOrKey(key, detail)
+    const sha = detailField(detail, "sha")
+    return {
+      thread: threadNumberOf(threadId !== "" ? threadId : (key as string)),
+      threadId: threadId !== "" ? threadId : (key as string),
+      runKey: key as string,
+      ...(sha !== undefined ? { sha } : {}),
+    }
+  },
+  (_msg, from) => ({ cell: from, key: "" as InstanceKey }),
+)
+
 function checksArea(allowed?: (source: SourceRevision) => boolean): AreaModule<"checks"> {
   const managedHost = {
     ...checksHost,
-    lens: leasedChecksLens,
+    lens: checksLens,
     jobs: [{
       ...runStageJob,
       prepare: ({ key, detail }: { readonly key: InstanceKey; readonly detail: unknown }) => effect {
         const current = try currentRevision(key)
         const source = Schema.decodeUnknownOption(SourceRevisionSchema)(detail)
-        return (Option.isSome(source) && allowed?.(source.value)) || (Option.isSome(current) && allowed?.(current.value))
-          ? { kind: "skip" as const }
-          : { kind: "run" as const, input: undefined }
+        if ((Option.isSome(source) && allowed?.(source.value)) || (Option.isSome(current) && allowed?.(current.value))) {
+          return { kind: "skip" as const }
+        }
+        const stored = try readStoredDetail(key)
+        const thread = stored?.thread || threadFromDetailOrKey(key, detail)
+        const sha = stored?.sha ?? detailField(detail, "sha")
+        return {
+          kind: "run" as const,
+          input: {
+            ...(thread !== "" ? { thread } : {}),
+            ...(sha !== undefined ? { sha } : {}),
+          },
+        }
       },
     }, collectLeasedChecks, openFailureJob],
   }
@@ -469,7 +827,7 @@ function checksArea(allowed?: (source: SourceRevision) => boolean): AreaModule<"
     name: "checks",
     hosts: [allowed === undefined ? checksHost : managedHost],
     tools: readTool,
-    emits: allowed === undefined ? checksEmits : [...checksEmits, announceNativeMainPush(allowed), requestLeasedRevision(allowed)],
+    emits: allowed === undefined ? checksEmits : [...checksEmits, announceThreadPush, announceNativeMainPush(allowed), requestLeasedRevision(allowed)],
     accepts: allowed === undefined ? checksAccepts : [...checksAccepts, accept<ChecksEvent, unknown, RevisionChecks, RevisionChecks>(
       acceptContainersReportRevisionChecks,
       RevisionChecksSchema,

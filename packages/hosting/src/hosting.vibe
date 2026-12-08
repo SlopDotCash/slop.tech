@@ -1,6 +1,6 @@
 // spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Take it back"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Watch logs, requests, errors and cost"; spec/hosting/index.md, "Story: Wire and tool bindings for hosting"
-import { CellStore, RevisionChecksSchema, SourceRevisionSchema, accept, bindTools, defineArea, emit, host, shown, wholeState } from "@vc/kit"
-import type { Acting, AreaModule, CellRef, Endpoints, GenMachine, InstanceKey, Instant, Job, OrgId, ProjectId, RevisionChecks, SourceRevision } from "@vc/kit"
+import { CellStore, RevisionChecksSchema, SourceRevisionSchema, accept, bindTools, defineArea, emit, host, shown, threadNumberOf, wholeState } from "@vc/kit"
+import type { Acting, AreaModule, CellRef, Endpoints, GenMachine, InstanceKey, Instant, Job, Lens, OrgId, ProjectId, RevisionChecks, SourceRevision, WireInstance } from "@vc/kit"
 import {
   acceptApprovalsApproveHosting,
   acceptApprovalsRefuseHosting,
@@ -94,9 +94,32 @@ export interface HostingDeployInfo {
   readonly latestBackupId?: string
 }
 
+export interface DeployPreviewOptions {
+  readonly scriptName?: string
+  readonly html?: string
+  readonly bundle?: string
+}
+
+export interface PreviewRecord {
+  readonly thread: number
+  readonly threadId?: string
+  readonly scriptName: string
+  readonly sha?: string
+  readonly previewUrl: string
+  readonly state: "Live" | "Lapsed" | "Building" | "Failed"
+  readonly updatedAt: number
+}
+
+export interface HostingDetailRow {
+  readonly kind: "hosting_detail"
+  readonly previews: ReadonlyArray<PreviewRecord>
+  readonly release?: unknown
+}
+
 export service HostingProvider {
-  deployPreview(appKey: string, thread: number, version: number): WorkerUploadResult!HostingProviderError
-  deletePreview(appKey: string, thread: number): boolean!HostingProviderError
+  deployPreview(appKey: string, thread: number, version: number, options?: DeployPreviewOptions): WorkerUploadResult!HostingProviderError
+  deletePreview(appKey: string, thread: number, scriptNameOverride?: string): boolean!HostingProviderError
+  getPreviewDomain(): string!never
   deployProduction(appKey: string, version: number): WorkerUploadResult!HostingProviderError
   rollbackProduction(appKey: string, version: number): { readonly deploymentId: string; readonly versionId: string }!HostingProviderError
   setSecret(appKey: string, env: "preview" | "production", name: string, value: string): void!HostingProviderError
@@ -116,23 +139,156 @@ export service HostingProvider {
 type HostingDetail = {
   readonly org?: string
   readonly project?: string
+  readonly thread?: number
+  readonly threadId?: string
+  readonly sha?: string
+  readonly previewHtml?: string
+  readonly previewBundle?: string
   readonly source?: SourceRevision
   readonly checked?: RevisionChecks
   readonly authorizedRevision?: PublicationCandidate
   readonly publishedRevision?: true
 } | undefined
 
+schema StoredPreviewRow {
+  thread: number
+  threadId?: string
+  scriptName: string
+  sha?: string
+  previewUrl: string
+  state: "Live" | "Lapsed" | "Building" | "Failed"
+  updatedAt: number
+}
+const StoredPreviewRowJson = Schema.fromJsonString(StoredPreviewRow)
+
 const dayMs = 24 * 60 * 60 * 1000
 const hostingSelf: Role!! = Effect.succeed("Owner" as Role)
 
+const acceptChecksReceiveThreadPush: WireInstance & { readonly side: "Accept" } = {
+  name: "checksReceiveThreadPush",
+  side: "Accept",
+  from: "checks",
+  after: ["arrive"],
+  to: "hosting",
+  does: "push",
+  as: "Owner",
+  onRefused: "Drop",
+}
+
+function previewRowId(key: InstanceKey, thread: number): string {
+  const k = key as string
+  return k === "" ? String(thread) : `${k}:${thread}`
+}
+
+effect function readStoredPreview(key: InstanceKey, thread: number) {
+  const store = try CellStore
+  const [row] = store.rows<{ readonly body: string }>(
+    "select body from row where area = 'hosting' and kind = 'preview' and id = ?",
+    previewRowId(key, thread),
+  )
+  return row === undefined ? undefined : Option.getOrUndefined(Schema.decodeUnknownOption(StoredPreviewRowJson)(row.body))
+}
+
+effect function writeStoredPreview(key: InstanceKey, record: PreviewRecord) {
+  const store = try CellStore
+  store.run(
+    "insert into row (area, kind, id, body) values ('hosting', 'preview', ?, ?) on conflict (area, kind, id) do update set body = excluded.body",
+    previewRowId(key, record.thread),
+    JSON.stringify(record),
+  )
+}
+
+effect function readAllStoredPreviews(key: InstanceKey): ReadonlyArray<PreviewRecord>!never!CellStore {
+  const store = try CellStore
+  const k = key as string
+  const rows = store.rows<{ readonly id: string; readonly body: string }>(
+    "select id, body from row where area = 'hosting' and kind = 'preview'",
+  )
+  const out: Array<PreviewRecord> = []
+  for (const row of rows) {
+    const matches = k === "" ? /^\d+$/.test(row.id) : row.id.startsWith(`${k}:`)
+    if (!matches) continue
+    const decoded = Schema.decodeUnknownOption(StoredPreviewRowJson)(row.body)
+    if (Option.isSome(decoded)) out.push(decoded.value)
+  }
+  return out
+}
+
 const baseHostingLens = wholeState<App, App>(decodeState, initial)
-const hostingLens = {
+const hostingLens: Lens<App, App, HostingDetail> = {
   load: (key: InstanceKey) => baseHostingLens.load(key),
   write: (key: InstanceKey, accepted: App, detail: HostingDetail) => effect {
     try baseHostingLens.write(key, accepted, undefined)
     if (detail?.source !== undefined) {
       try recordMainRevision(key, accepted.pushed, detail.source)
     }
+    if (detail?.thread !== undefined) {
+      const existing = try readStoredPreview(key, detail.thread)
+      const currentState = accepted.previews[detail.thread]?.state
+      const state: PreviewRecord["state"] = currentState === "Live"
+        ? "Live"
+        : currentState === "Lapsed"
+          ? "Lapsed"
+          : "Building"
+      const scriptName = detail.checked?.outcome.kind === "passed"
+        ? detail.checked.outcome.artifact.scriptName
+        : (existing?.scriptName ?? previewScriptName(key || "app", detail.thread))
+      const previewUrl = existing?.previewUrl ?? ""
+      const nextThreadId = detail.threadId ?? existing?.threadId
+      const nextSha = detail.sha ?? detail.checked?.source.sha ?? existing?.sha
+      try writeStoredPreview(key, {
+        thread: detail.thread,
+        ...(nextThreadId !== undefined ? { threadId: nextThreadId } : {}),
+        scriptName,
+        ...(nextSha !== undefined ? { sha: nextSha } : {}),
+        previewUrl,
+        state,
+        updatedAt: Date.now(),
+      })
+    }
+    for (const thread of accepted.threads) {
+      if (accepted.previews[thread]?.state === "Lapsed") {
+        const existing = try readStoredPreview(key, thread)
+        if (existing !== undefined && existing.state !== "Lapsed") {
+          try writeStoredPreview(key, { ...existing, state: "Lapsed", updatedAt: Date.now() })
+        }
+      }
+    }
+  },
+  rows: (key: InstanceKey) => effect {
+    const app = try baseHostingLens.load(key)
+    const stored = try readAllStoredPreviews(key)
+    const byThread = new Map<number, PreviewRecord>()
+    for (const item of stored) {
+      const appPreview = app.previews[item.thread]
+      const reconciledState: PreviewRecord["state"] = appPreview?.state === "Lapsed"
+        ? "Lapsed"
+        : appPreview?.state === "Live" && item.state === "Building"
+          ? "Live"
+          : item.state
+      byThread.set(item.thread, { ...item, state: reconciledState })
+    }
+    for (const thread of app.threads) {
+      if (byThread.has(thread)) continue
+      const appPreview = app.previews[thread]
+      if (appPreview === undefined || appPreview.state === "NoPreview") continue
+      byThread.set(thread, {
+        thread,
+        scriptName: previewScriptName(key || "app", thread),
+        previewUrl: "",
+        state: appPreview.state === "Lapsed" ? "Lapsed" : "Live",
+        updatedAt: 0,
+      })
+    }
+    const previews = [...byThread.values()].sort((a, b) => a.thread - b.thread)
+    const release = try readRelease(key, app)
+    if (previews.length === 0 && release === undefined) return []
+    const row: HostingDetailRow = {
+      kind: "hosting_detail",
+      previews,
+      ...(release === undefined ? {} : { release }),
+    }
+    return [row]
   },
 }
 
@@ -197,8 +353,40 @@ function safeSlug(raw: string): string {
   return raw.replace(/[^a-z0-9-]/gi, "-").replace(/-+/g, "-").replace(/^-|-$/g, "").toLowerCase().slice(0, 32) || "app"
 }
 
+function singleDashSlug(raw: string, fallback: string, maxLen: number): string {
+  const cleaned = raw.toLowerCase().replace(/[^a-z0-9-]/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "")
+  return (cleaned || fallback).slice(0, maxLen).replace(/-+$/, "") || fallback
+}
+
+function orgSlugOf(cell: CellRef, fallbackKey: string): string {
+  if (cell.kind === "project") return singleDashSlug((cell.org as string).replace(/^org_/, ""), "org", 20)
+  return singleDashSlug(fallbackKey, "org", 20)
+}
+
+function projectSlugOf(cell: CellRef, fallbackKey: string): string {
+  if (cell.kind === "project") return singleDashSlug((cell.project as string).replace(/^prj_/, ""), "app", 20)
+  return singleDashSlug(fallbackKey, "app", 20)
+}
+
 export function previewScriptName(appKey: string, thread: number): string {
   return `${safeSlug(appKey)}-prev-${thread}`
+}
+
+export function previewScriptNameForCell(cell: CellRef, key: string, thread: number): string {
+  if (key.trim() !== "") return previewScriptName(key, thread)
+  if (cell.kind === "project") {
+    const orgPart = singleDashSlug((cell.org as string).replace(/^org_/, ""), "org", 12)
+    const projPart = singleDashSlug((cell.project as string).replace(/^prj_/, ""), "app", 12)
+    return `prev-${orgPart}-${projPart}-t${thread}`
+  }
+  return previewScriptName("app", thread)
+}
+
+export function previewUrlForCell(cell: CellRef, key: string, thread: number, previewDomain = "preview.slop.tech"): string {
+  const domain = previewDomain.trim().toLowerCase() || "preview.slop.tech"
+  const orgSlug = orgSlugOf(cell, key)
+  const projSlug = projectSlugOf(cell, key)
+  return `https://${orgSlug}--${projSlug}--t${thread}.${domain}`
 }
 
 export function productionScriptName(appKey: string): string {
@@ -236,14 +424,28 @@ export function buildPreviewHtml(version: number, appKey: string): string {
   return `<!doctype html><html><head><title>${safeAppKey} v${version}</title></head><body><h1>${safeAppKey} v${version}</h1></body></html>`
 }
 
+function configuredSecret(secrets: Readonly<Record<string, string>>, key: string): string {
+  const raw = secrets[key]?.trim() ?? ""
+  return raw === "" || raw === `twin-${key}` ? "" : raw
+}
+
 function cloudflareConfigFrom(secrets: Readonly<Record<string, string>>, endpoints: Endpoints): CloudflareConfig {
   return {
     apiUrl: endpoints.cloudflare,
-    accountId: secrets.CLOUDFLARE_ACCOUNT_ID ?? "acc_vibecloud",
-    zoneId: secrets.CLOUDFLARE_ZONE_ID ?? "zone_vibecloud",
-    dispatchNamespace: secrets.CLOUDFLARE_DISPATCH_NAMESPACE ?? "vibecloud-apps",
-    token: secrets.CLOUDFLARE_API_TOKEN ?? "",
-    namespace: secrets.TWIN_NAMESPACE,
+    accountId:
+      configuredSecret(secrets, "WFP_ACCOUNT_ID")
+      || configuredSecret(secrets, "CLOUDFLARE_ACCOUNT_ID")
+      || configuredSecret(secrets, "CF_ACCOUNT_ID")
+      || "acc_vibecloud",
+    zoneId: configuredSecret(secrets, "CLOUDFLARE_ZONE_ID") || secrets.CLOUDFLARE_ZONE_ID?.trim() || "zone_vibecloud",
+    dispatchNamespace: configuredSecret(secrets, "CLOUDFLARE_DISPATCH_NAMESPACE") || secrets.CLOUDFLARE_DISPATCH_NAMESPACE?.trim() || "vibecloud-apps",
+    token:
+      configuredSecret(secrets, "WFP_RUNTIME_TOKEN")
+      || configuredSecret(secrets, "CLOUDFLARE_API_TOKEN")
+      || secrets.WFP_RUNTIME_TOKEN?.trim()
+      || secrets.CLOUDFLARE_API_TOKEN?.trim()
+      || "",
+    namespace: configuredSecret(secrets, "TWIN_NAMESPACE") || undefined,
   }
 }
 
@@ -286,6 +488,7 @@ function getScopedProviderState(cf: CloudflareConfig, appKey: string): TrackedPr
 export function makeHostingProvider(secrets: Readonly<Record<string, string>>, endpoints: Endpoints): HostingProvider.Shape {
   const cf = cloudflareConfigFrom(secrets, endpoints)
   const rw = railwayConfigFrom(secrets, endpoints)
+  const previewDomain = configuredSecret(secrets, "SLOP_PREVIEW_DOMAIN") || configuredSecret(secrets, "PREVIEW_DOMAIN") || "preview.slop.tech"
   const runCf = <A>(work: () => Promise<A>) =>
     Effect.tryPromise({
       try: work,
@@ -293,18 +496,22 @@ export function makeHostingProvider(secrets: Readonly<Record<string, string>>, e
     })
 
   return {
-    deployPreview: (appKey, thread, version) =>
+    getPreviewDomain: () => Effect.succeed(previewDomain),
+    deployPreview: (appKey, thread, version, options) =>
       runCf(async () => {
+        const scriptName = options?.scriptName ?? previewScriptName(appKey, thread)
+        if (cf.apiUrl.trim() === "") {
+          return { scriptName, etag: `local-v${version}`, hasAssets: true }
+        }
         await ensureDispatchNamespace(cf)
-        const scriptName = previewScriptName(appKey, thread)
         const tracked = getScopedProviderState(cf, appKey)
         const oldTag = tracked.previewMigrationTags[thread] ?? (version > 1 ? `v${version - 1}` : undefined)
         const newTag = `v${version}`
         const result = await uploadDispatchWorker(cf, {
           scriptName,
           mainModule: "index.mjs",
-          modules: [{ name: "index.mjs", content: buildPreviewBundle(version, appKey, thread) }],
-          assets: [{ path: "/index.html", content: buildPreviewHtml(version, appKey), contentType: "text/html; charset=utf-8" }],
+          modules: [{ name: "index.mjs", content: options?.bundle ?? buildPreviewBundle(version, appKey, thread) }],
+          assets: [{ path: "/index.html", content: options?.html ?? buildPreviewHtml(version, appKey), contentType: "text/html; charset=utf-8" }],
           bindings: [
             { type: "durable_object_namespace", name: "APP_STATE", class_name: "AppState" },
             { type: "plain_text", name: "ENVIRONMENT", text: "preview" },
@@ -319,8 +526,11 @@ export function makeHostingProvider(secrets: Readonly<Record<string, string>>, e
         tracked.previewMigrationTags[thread] = result.migrationTag ?? newTag
         return result
       }),
-    deletePreview: (appKey, thread) =>
-      runCf(() => deleteDispatchWorker(cf, previewScriptName(appKey, thread))),
+    deletePreview: (appKey, thread, scriptNameOverride) =>
+      runCf(async () => {
+        if (cf.apiUrl.trim() === "") return false
+        return deleteDispatchWorker(cf, scriptNameOverride ?? previewScriptName(appKey, thread))
+      }),
     deployProduction: (appKey, version) =>
       runCf(async () => {
         await ensureDispatchNamespace(cf)
@@ -465,35 +675,151 @@ function hostingClock(state: App, last: Instant, now: Instant): { readonly event
   return next === undefined ? { events } : { events, next }
 }
 
-const hostingJobs = [
-  {
+schema DeployPreviewJobInput {
+  thread: number
+  threadId?: string
+  sha?: string
+  version: number
+  scriptName: string
+  uploadedAlready: boolean
+  previewHtml?: string
+  previewBundle?: string
+}
+
+schema ExpirePreviewJobInput {
+  entries: Array<{ readonly thread: number; readonly scriptName: string }>
+}
+
+function makeDeployPreviewJob(work?: PublicationWork): Job<HostingEvent, App, HostingProvider> {
+  return {
     name: "hosting_deploy_preview",
     when: (_accepted: App, event: HostingEvent) => event.type === "passChecks",
-    perform: (key: InstanceKey, accepted: App) =>
+    prepare: ({ cell, key, accepted, event, detail }) => effect {
+      const thread = event.type === "passChecks" ? event.thread : (accepted.threads[accepted.threads.length - 1] ?? 1)
+      const version = accepted.checked[thread] ?? accepted.pushed
+      const hostingDetail = detail as HostingDetail
+      const existing = try readStoredPreview(key, thread)
+      const uploadedScriptName = hostingDetail?.checked?.outcome.kind === "passed"
+        ? hostingDetail.checked.outcome.artifact.scriptName
+        : undefined
+      const scriptName = uploadedScriptName ?? previewScriptNameForCell(cell, key as string, thread)
+      const threadId = hostingDetail?.threadId ?? existing?.threadId
+      const sha = hostingDetail?.sha ?? hostingDetail?.checked?.source.sha ?? existing?.sha
+      return {
+        kind: "run" as const,
+        input: {
+          thread,
+          ...(threadId !== undefined ? { threadId } : {}),
+          ...(sha !== undefined ? { sha } : {}),
+          version,
+          scriptName,
+          uploadedAlready: uploadedScriptName !== undefined,
+          ...(hostingDetail?.previewHtml !== undefined ? { previewHtml: hostingDetail.previewHtml } : {}),
+          ...(hostingDetail?.previewBundle !== undefined ? { previewBundle: hostingDetail.previewBundle } : {}),
+        } satisfies DeployPreviewJobInput,
+      }
+    },
+    perform: (key: InstanceKey, _accepted: App, _idem, { cell, input }) =>
       effect {
+        const jobInput = Option.getOrUndefined(Schema.decodeUnknownOption(DeployPreviewJobInput)(input))
+        if (jobInput === undefined) return [] as ReadonlyArray<HostingEvent>
         const provider = try HostingProvider
-        const thread = accepted.threads[accepted.threads.length - 1] ?? 1
-        const version = accepted.checked[thread] ?? accepted.pushed
-        if (version > 0) {
-          provider.deployPreview(key || "app", thread, version) catch () => undefined
+        const domain = try provider.getPreviewDomain()
+        let state: PreviewRecord["state"] = "Live"
+        if (!jobInput.uploadedAlready && jobInput.version > 0) {
+          const uploaded = provider.deployPreview(
+            (key as string) || jobInput.scriptName,
+            jobInput.thread,
+            jobInput.version,
+            {
+              scriptName: jobInput.scriptName,
+              ...(jobInput.previewHtml !== undefined ? { html: jobInput.previewHtml } : {}),
+              ...(jobInput.previewBundle !== undefined ? { bundle: jobInput.previewBundle } : {}),
+            },
+          ) catch () => undefined
+          if (uploaded === undefined) state = "Failed"
         }
-        return [] as ReadonlyArray<HostingEvent>
-      },
-  },
-  {
-    name: "hosting_expire_preview",
-    when: (_accepted: App, event: HostingEvent) => event.type === "expirePreview",
-    perform: (key: InstanceKey, accepted: App) =>
-      effect {
-        const provider = try HostingProvider
-        for (const thread of accepted.threads) {
-          if (accepted.previews[thread]?.state === "Lapsed") {
-            provider.deletePreview(key || "app", thread) catch () => false
-          }
+        let previewUrl = previewUrlForCell(cell, key as string, jobInput.thread, domain)
+        if (state === "Live" && work?.registerPreview !== undefined && cell.kind === "project") {
+          const registered = work.registerPreview({
+            org: cell.org as string,
+            project: cell.project as string,
+            orgSlug: orgSlugOf(cell, key as string),
+            projectSlug: projectSlugOf(cell, key as string),
+            thread: jobInput.thread,
+            ...(jobInput.threadId !== undefined ? { threadId: jobInput.threadId } : {}),
+            scriptName: jobInput.scriptName,
+            ...(jobInput.sha !== undefined ? { sha: jobInput.sha } : {}),
+            previewDomain: domain,
+          }) catch () => undefined
+          if (registered !== undefined && registered !== "") previewUrl = registered
         }
-        return [] as ReadonlyArray<HostingEvent>
+        const record: PreviewRecord = {
+          thread: jobInput.thread,
+          ...(jobInput.threadId !== undefined ? { threadId: jobInput.threadId } : {}),
+          scriptName: jobInput.scriptName,
+          ...(jobInput.sha !== undefined ? { sha: jobInput.sha } : {}),
+          previewUrl,
+          state,
+          updatedAt: Date.now(),
+        }
+        return { events: [] as ReadonlyArray<HostingEvent>, result: record }
       },
+    complete: (key, _input, result) => effect {
+      const record = Schema.decodeUnknownOption(StoredPreviewRow)(result)
+      if (Option.isSome(record)) {
+        try writeStoredPreview(key, record.value)
+      }
+    },
+  }
+}
+
+const expirePreviewJob: Job<HostingEvent, App, HostingProvider> = {
+  name: "hosting_expire_preview",
+  when: (_accepted: App, event: HostingEvent) => event.type === "expirePreview",
+  prepare: ({ cell, key, accepted }) => effect {
+    const entries: Array<{ readonly thread: number; readonly scriptName: string }> = []
+    for (const thread of accepted.threads) {
+      if (accepted.previews[thread]?.state === "Lapsed") {
+        const stored = try readStoredPreview(key, thread)
+        entries.push({
+          thread,
+          scriptName: stored?.scriptName ?? previewScriptNameForCell(cell, key as string, thread),
+        })
+      }
+    }
+    return { kind: "run" as const, input: { entries } satisfies ExpirePreviewJobInput }
   },
+  perform: (key: InstanceKey, _accepted: App, _idem, { input }) =>
+    effect {
+      const decoded = Option.getOrUndefined(Schema.decodeUnknownOption(ExpirePreviewJobInput)(input))
+      const provider = try HostingProvider
+      for (const entry of decoded?.entries ?? []) {
+        provider.deletePreview((key as string) || "app", entry.thread, entry.scriptName) catch () => false
+      }
+      return [] as ReadonlyArray<HostingEvent>
+    },
+}
+
+const ensureReadyThreadPushedJob: Job<HostingEvent, App> = {
+  name: "hosting_ensure_thread_pushed",
+  when: (accepted, event) => event.type === "setReady" && event.on && !accepted.started.includes(event.thread),
+  prepare: ({ event }) => Effect.succeed(
+    event.type === "setReady"
+      ? { kind: "run" as const, input: event.thread }
+      : { kind: "skip" as const },
+  ),
+  perform: (_key, _accepted, _idem, { input }) => Effect.succeed(
+    typeof input === "number" && Number.isSafeInteger(input) && input > 0
+      ? [{ type: "push" as const, thread: input }]
+      : [],
+  ),
+}
+
+const hostingJobs = [
+  makeDeployPreviewJob(),
+  expirePreviewJob,
+  ensureReadyThreadPushedJob,
   {
     name: "hosting_deploy_production",
     when: (_accepted: App, event: HostingEvent) => event.type === "promote",
@@ -972,6 +1298,30 @@ schema ThreadWire { thread: number }
 schema BranchWire { branch: number }
 schema PreviewSweepBody { sweep: string; now: number; bucket: number; target: string }
 
+const ThreadPushWire = Schema.Struct({
+  thread: Schema.optional(Schema.Number),
+  threadId: Schema.optional(Schema.String),
+  runKey: Schema.optional(Schema.String),
+  sha: Schema.optional(Schema.String),
+})
+
+const ThreadChecksPassWire = Schema.Struct({
+  thread: Schema.optional(Schema.Number),
+  threadId: Schema.optional(Schema.String),
+  runKey: Schema.optional(Schema.String),
+  sha: Schema.optional(Schema.String),
+  checked: Schema.optional(RevisionChecksSchema),
+  previewHtml: Schema.optional(Schema.String),
+  previewBundle: Schema.optional(Schema.String),
+})
+
+function resolveThreadNumber(msg: { readonly thread?: number; readonly threadId?: string; readonly runKey?: string }): number {
+  if (typeof msg.thread === "number" && Number.isSafeInteger(msg.thread) && msg.thread > 0) return msg.thread
+  if (msg.threadId !== undefined && msg.threadId !== "") return threadNumberOf(msg.threadId)
+  if (msg.runKey !== undefined && msg.runKey !== "") return threadNumberOf(msg.runKey)
+  return 1
+}
+
 const hostingAccepts = [
   accept<HostingEvent, Role, HostingDetail, EmptyWire>(
     acceptBillingPauseHostingBuilds,
@@ -1015,10 +1365,23 @@ const hostingAccepts = [
     (msg) => ({ event: { type: "merge", thread: msg.thread }, detail: undefined }),
     () => hostingSelf,
   ),
-  accept<HostingEvent, Role, HostingDetail, ThreadWire>(
+  accept<HostingEvent, Role, HostingDetail, typeof ThreadChecksPassWire.Type>(
     acceptChecksPassHosting,
-    ThreadWire,
-    (msg) => ({ event: { type: "passChecks", thread: msg.thread }, detail: undefined }),
+    ThreadChecksPassWire,
+    (msg) => {
+      const thread = resolveThreadNumber(msg)
+      return {
+        event: { type: "passChecks", thread },
+        detail: {
+          thread,
+          ...(msg.threadId !== undefined ? { threadId: msg.threadId } : {}),
+          ...(msg.sha !== undefined ? { sha: msg.sha } : {}),
+          ...(msg.checked !== undefined ? { checked: msg.checked } : {}),
+          ...(msg.previewHtml !== undefined ? { previewHtml: msg.previewHtml } : {}),
+          ...(msg.previewBundle !== undefined ? { previewBundle: msg.previewBundle } : {}),
+        },
+      }
+    },
     () => hostingSelf,
   ),
   accept<HostingEvent, Role, HostingDetail, EmptyWire>(
@@ -1061,10 +1424,15 @@ const hostingArea = {
   listens: hostingListeners,
   webhooks: [],
   secrets: [
+    "WFP_RUNTIME_TOKEN",
+    "WFP_ACCOUNT_ID",
+    "CF_ACCOUNT_ID",
     "CLOUDFLARE_API_TOKEN",
     "CLOUDFLARE_ACCOUNT_ID",
     "CLOUDFLARE_ZONE_ID",
     "CLOUDFLARE_DISPATCH_NAMESPACE",
+    "SLOP_PREVIEW_DOMAIN",
+    "PREVIEW_DOMAIN",
     "RAILWAY_API_TOKEN",
     "RAILWAY_WORKSPACE_ID",
     "TWIN_NAMESPACE",
@@ -1077,18 +1445,38 @@ export const hosting: AreaModule<"hosting"> = defineArea(hostingArea)
 const CheckedMainWire = Schema.Struct({ checked: Schema.optional(RevisionChecksSchema) })
 
 export function hostingWithPublication(work?: PublicationWork): AreaModule<"hosting"> {
-  const legacyJobs = hostingHost.jobs.map((job) => job.name !== "hosting_deploy_production" ? job : {
-    ...job,
-    prepare: ({ detail }: { readonly detail: unknown }) => Effect.succeed(
-      Schema.is(Schema.Struct({ publishedRevision: Schema.Literal(true) }))(detail)
-        ? { kind: "skip" as const } : { kind: "run" as const, input: undefined },
-    ),
+  const legacyJobs = hostingHost.jobs.map((job) => {
+    if (job.name === "hosting_deploy_preview") return makeDeployPreviewJob(work)
+    if (job.name !== "hosting_deploy_production") return job
+    return {
+      ...job,
+      prepare: ({ detail }: { readonly detail: unknown }) => Effect.succeed(
+        Schema.is(Schema.Struct({ publishedRevision: Schema.Literal(true) }))(detail)
+          ? { kind: "skip" as const } : { kind: "run" as const, input: undefined },
+      ),
+    }
   })
   return defineArea({
   ...hostingArea,
   hosts: [{ ...hostingHost, jobs: [...legacyJobs, recordCheckedRevision, requireManagedApproval, publishManagedRevision(work)] }],
   accepts: [
     ...hostingAccepts.filter((rule) => rule.wire.name !== acceptChecksPassMainHosting.name),
+    accept<HostingEvent, Role, HostingDetail, typeof ThreadPushWire.Type>(
+      acceptChecksReceiveThreadPush,
+      ThreadPushWire,
+      (msg) => {
+        const thread = resolveThreadNumber(msg)
+        return {
+          event: { type: "push", thread },
+          detail: {
+            thread,
+            ...(msg.threadId !== undefined ? { threadId: msg.threadId } : {}),
+            ...(msg.sha !== undefined ? { sha: msg.sha } : {}),
+          },
+        }
+      },
+      () => hostingSelf,
+    ),
     accept<HostingEvent, Role, HostingDetail, SourceRevision>(
       acceptChecksReceiveMainPush,
       SourceRevisionSchema,

@@ -1,5 +1,5 @@
-import { accept, bindTools, defineArea, emit, host, ids, shown } from "@vc/kit"
-import type { Acting, CellRef, ContainerId, GenMachine, InstanceKey, Instant, Job, OrgId, ProjectId, ThreadId, ToolError } from "@vc/kit"
+import { CellStore, accept, bindTools, defineArea, emit, host, ids, shown, wholeState } from "@vc/kit"
+import type { Acting, CellRef, ContainerId, GenMachine, InstanceKey, Instant, Job, Lens, OrgId, ProjectId, ThreadId, ToolError } from "@vc/kit"
 import * as gen from "../gen/projects.effect.vibe"
 import type { Actor, Event, Project } from "../gen/projects.effect.vibe"
 import {
@@ -104,6 +104,69 @@ schema PurgeCronPayload {
   bucket: number
   target: string
   days?: number
+}
+
+schema StoredProjectMeta {
+  name: string
+  prompt?: string
+  createdAt: number
+}
+
+const StoredProjectMetaJson = Schema.fromJsonString(StoredProjectMeta)
+
+type ProjectDetail = {
+  readonly name?: string
+  readonly prompt?: string
+  readonly createdAt?: number
+} | undefined
+
+const baseProjectsLens = wholeState<Project, Project>(gen.decodeState, gen.initial)
+
+const projectsLens: Lens<Project, Project, ProjectDetail> = {
+  load: (key: InstanceKey) => baseProjectsLens.load(key),
+  write: (key: InstanceKey, accepted: Project, detail: ProjectDetail) => effect {
+    try baseProjectsLens.write(key, accepted, undefined)
+    if (detail === undefined && accepted.name === "") return
+    const store = try CellStore
+    const [existingRow] = store.rows<{ readonly body: string }>(
+      "select body from row where area = 'projects' and kind = 'meta' and id = ?",
+      key,
+    )
+    const existing = existingRow === undefined
+      ? undefined
+      : Option.getOrUndefined(Schema.decodeUnknownOption(StoredProjectMetaJson)(existingRow.body))
+    const nextName = accepted.name !== "" ? accepted.name : (detail?.name ?? existing?.name ?? "")
+    const nextPrompt = detail?.prompt ?? existing?.prompt
+    const nextCreatedAt = existing?.createdAt ?? detail?.createdAt ?? Date.now()
+    const body = {
+      name: nextName,
+      ...(nextPrompt !== undefined ? { prompt: nextPrompt } : {}),
+      createdAt: nextCreatedAt,
+    }
+    store.run(
+      "insert into row (area, kind, id, body) values ('projects', 'meta', ?, ?) on conflict (area, kind, id) do update set body = excluded.body",
+      key,
+      JSON.stringify(body),
+    )
+  },
+  rows: (key: InstanceKey) => effect {
+    const store = try CellStore
+    const [row] = store.rows<{ readonly body: string }>(
+      "select body from row where area = 'projects' and kind = 'meta' and id = ?",
+      key,
+    )
+    const meta = row === undefined
+      ? undefined
+      : Option.getOrUndefined(Schema.decodeUnknownOption(StoredProjectMetaJson)(row.body))
+    const state = try baseProjectsLens.load(key)
+    if (meta === undefined && state.name === "" && state.phase === "Absent") return []
+    return [{
+      kind: "project_meta" as const,
+      name: state.name !== "" ? state.name : (meta?.name ?? ""),
+      ...(meta?.prompt !== undefined ? { prompt: meta.prompt } : {}),
+      createdAt: meta?.createdAt ?? 0,
+    }]
+  },
 }
 
 function projectClock(state: Project, last: Instant, now: Instant): { readonly events: ReadonlyArray<Event>; readonly next?: Instant } {
@@ -219,7 +282,12 @@ const projectTools = bindTools(
       run: (acting, input, send) => effect {
         const actor = requireBuilder(acting)
         if (!gen.builds(actor)) throw { kind: "NotPermitted", needs: "Build" } satisfies ToolError
-        const stepped = try send(input.project as InstanceKey, { type: "create", origin: input.origin } satisfies Event, actor)
+        const detail: ProjectDetail = {
+          name: input.name?.trim() ?? "",
+          ...(input.prompt !== undefined ? { prompt: input.prompt } : {}),
+          createdAt: Date.now(),
+        }
+        const stepped = try send(input.project as InstanceKey, { type: "create", origin: input.origin } satisfies Event, actor, detail)
         return stepped.after
       },
     },
@@ -302,6 +370,7 @@ export const projects = defineArea({
   hosts: [
     host(projectsMachine(), {
       cell: "project",
+      lens: projectsLens,
       self: succeed("Sweeper" as Actor),
       reads: () => "Nothing",
       clock: projectClock,
@@ -460,6 +529,11 @@ export const projects = defineArea({
     "ARTIFACTS_TOKEN",
     "ARTIFACTS_NAMESPACE",
     "ARTIFACTS_WEBHOOK_SECRET",
+    "WFP_RUNTIME_TOKEN",
+    "WFP_ACCOUNT_ID",
+    "CLOUDFLARE_API_TOKEN",
+    "CLOUDFLARE_ACCOUNT_ID",
+    "CLOUDFLARE_DISPATCH_NAMESPACE",
     "GITHUB_INSTALLATION_TOKEN",
     "GITHUB_WEBHOOK_SECRET",
     "EXPORT_BUCKET",

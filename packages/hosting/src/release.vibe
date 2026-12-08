@@ -28,8 +28,21 @@ schema ProductionReceipt {
   url: string
 }
 
+export interface PreviewRouteTarget {
+  readonly org: string
+  readonly project: string
+  readonly orgSlug: string
+  readonly projectSlug: string
+  readonly thread: number
+  readonly threadId?: string
+  readonly scriptName: string
+  readonly sha?: string
+  readonly previewDomain?: string
+}
+
 export interface PublicationWork {
   readonly activate: (candidate: PublicationCandidate) => string!{ readonly retryable: boolean }
+  readonly registerPreview?: (target: PreviewRouteTarget) => string!{ readonly retryable: boolean }
 }
 
 const StoredRevision = Schema.fromJsonString(CheckedRevision)

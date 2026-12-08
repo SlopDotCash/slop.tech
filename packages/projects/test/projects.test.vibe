@@ -321,3 +321,57 @@ it.live(`Keep my work mine & Wire bindings: verifies Artifacts and GitHub HMAC w
     }, cells.close())
   } |> Effect.provide(%, fullTwinLayer(["artifacts", "github", "r2", "cloudflare", "clock"])),
 )
+
+it.live(`Start a project from a prompt: persists project_meta in projectsLens.rows and completes provisioning when R2/Cloudflare/Artifacts endpoints are empty (${startPrompt})`, () =>
+  effect {
+    const emptyEndpoints = {
+      stripe: "", boat: "", artifacts: "", github: "", cloudflare: "", railway: "",
+      telegram: "", webpush: "", appstore: "", play: "", runners: "", devices: "",
+      harness: "", oauth: "", clock: "", email: "", llm: "", turnstile: "", r2: "",
+    }
+    const offlineLayer = makeProjectsProviderLayer(
+      { WFP_RUNTIME_TOKEN: "wfp_tok", WFP_ACCOUNT_ID: "wfp_acc" },
+      emptyEndpoints,
+    )
+    const demo = { org: ids.make("OrgId"), project: ids.make("ProjectId") }
+    const localRepo = try (ProjectsProvider.use((p) => p.createArtifactsRepo(demo)) |> Effect.provide(%, offlineLayer))
+    try (ProjectsProvider.use((p) => p.ensureCacheNamespace(demo.project)) |> Effect.provide(%, offlineLayer))
+    try (ProjectsProvider.use((p) => p.preparePreviewEnvironment(demo.project)) |> Effect.provide(%, offlineLayer))
+    try (ProjectsProvider.use((p) => p.prepareFirstContainer(demo.project)) |> Effect.provide(%, offlineLayer))
+    try Effect.try(() => {
+      assert.strictEqual(localRepo.name, artifactsRepoName(demo))
+      assert.strictEqual(localRepo.defaultBranch, "main")
+    })
+
+    const cells = try inCells([projects], {
+      schedule: "eager",
+      namespace: `proj-meta-${ids.make("IdemKey")}`,
+      secrets: {
+        CF_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
+        WFP_RUNTIME_TOKEN: "wfp_live_token",
+        WFP_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
+        ARTIFACTS_NAMESPACE: "vibecloud",
+      },
+    })
+    try ensuring(effect {
+      const org: OrgId = ids.make("OrgId")
+      const project: ProjectId = ids.make("ProjectId")
+      const ref: CellRef = { kind: "project", org, project }
+      const dev = memberActing(org, "Developer")
+      try cells.transport(dev).tool(
+        "projects_create",
+        { org, project, origin: "Prompted", name: "Simple Todo", prompt: "a simple todo app" },
+        ids.make("IdemKey"),
+      )
+      const runtime = try cells.at(ref)
+      const frames = try (runtime.watch("projects", project as unknown as InstanceKey, staffActing()) |> Stream.take(%, 1) |> Stream.runCollect(%))
+      const metaRow = frames[0]?.rows?.[0] as { readonly kind?: string; readonly name?: string; readonly prompt?: string; readonly createdAt?: number } | undefined
+      try Effect.try(() => {
+        assert.strictEqual(metaRow?.kind, "project_meta")
+        assert.strictEqual(metaRow?.name, "Simple Todo")
+        assert.strictEqual(metaRow?.prompt, "a simple todo app")
+        assert.isAbove(metaRow?.createdAt ?? 0, 0)
+      })
+    }, cells.close())
+  } |> Effect.provide(%, fullTwinLayer(["artifacts", "github", "r2", "cloudflare", "clock"])),
+)
