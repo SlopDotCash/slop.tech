@@ -12,7 +12,7 @@ import { sendTo } from "./http.ts"
 import { generated, listedNames } from "./registry.ts"
 import { owner, stubCredentials } from "./stub.vibe"
 
-const hostingCellKinds: ReadonlyArray<CellKind> = ["org", "project", "thread", "container", "cache"]
+const hostingCellKinds: ReadonlyArray<CellKind> = ["org", "project", "container", "cache"]
 const allCellKinds: ReadonlyArray<CellKind> = ["org", "project", "thread", "container", "person", "cache", "platform"]
 
 type Handler = (request: Request) => Promise<Response>

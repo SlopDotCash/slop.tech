@@ -1,34 +1,8 @@
-// spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"
-import {
-  CellStore, accept, bindTools, defineArea, emit, host, wholeState,
-} from "@vc/kit"
-import type {
-  CellRef, GenMachine, InstanceKey, Job, OrgId, ProjectId, ThreadId,
-} from "@vc/kit"
+// spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/swarm/index.md, "Story: Wire and tool bindings for goals and swarm"
+import { CellStore, accept, bindTools, defineArea, emit, host, ids, wholeState } from "@vc/kit"
+import type { Acting, GenMachine, InstanceKey, Job, OrgId, ProjectId, ToolError } from "@vc/kit"
 import * as Swarm from "../gen/swarm.effect.vibe"
-import type { Actor, Event, Goal, Mine } from "../gen/swarm.effect.vibe"
-import { SwarmProviders, makeSwarmProviders } from "./providers.vibe"
-
-export interface GoalSnapshot {
-  readonly state: Goal
-  readonly activeCount: number
-  readonly readyForReview: number
-  readonly totalTasks: number
-  readonly canDispatch: boolean
-}
-
-export function goalSnapshotOf(state: Goal): GoalSnapshot {
-  const activeCount = state.running + state.retrying
-  const readyForReview = state.review + state.reviewPassed + state.reviewFailed + state.cantMerge
-  const totalTasks = state.blocked + state.ready + activeCount + readyForReview + state.waiting + state.stopped + state.merged + state.dropped
-  return {
-    state,
-    activeCount,
-    readyForReview,
-    totalTasks,
-    canDispatch: Swarm.canDispatch(state),
-  }
-}
+import type { Actor, Event, Goal, ReportedActivity, Stage } from "../gen/swarm.effect.vibe"
 
 const goalMachine: GenMachine<Goal, Event, Actor, Goal> = {
   module: "swarm",
@@ -41,20 +15,63 @@ const goalMachine: GenMachine<Goal, Event, Actor, Goal> = {
   decodeState: Swarm.decodeState,
 }
 
-const goalLens = wholeState<Goal, Goal>(Swarm.decodeState, Swarm.initial)
-
 effect function readGoalState(key: InstanceKey): Goal!! {
   const store = try Effect.serviceOption(CellStore)
   if (Option.isNone(store)) return Swarm.initial
-  const [row] = store.value.rows<{ readonly state: string }>(
-    "select state from machine where area = ? and key = ?",
-    "swarm",
-    key,
-  )
+  const [row] = store.value.rows<{ readonly state: string }>("select state from machine where area = ? and key = ?", "swarm", key)
   if (row === undefined) return Swarm.initial
-  const parsed = Swarm.parseState(Effect.try(() => JSON.parse(row.state) as unknown) catch () => undefined)
-  return parsed ?? Swarm.initial
+  return Swarm.parseState(Effect.try(() => JSON.parse(row.state) as unknown) catch () => undefined) ?? Swarm.initial
 }
+
+function tasksWhere(goal: Goal, keep: (task: number) => boolean): ReadonlyArray<number> {
+  return goal.numbers.filter(keep)
+}
+
+function taskRunKey(task: number, attempt: number): string {
+  return `task-${task}-${attempt}`
+}
+
+function mainRunKey(fix: number): string {
+  return `main-${fix}`
+}
+
+function changedTask(after: Goal, before: Goal, from: ReadonlyArray<Stage>, to: Stage): number | undefined {
+  return after.numbers.find((task) => from.includes(Swarm.taskAt(before, task).stage) && Swarm.taskAt(after, task).stage === to)
+}
+
+const swarmJobs: ReadonlyArray<Job<Event, Goal>> = [
+  {
+    name: "swarm_start_ready",
+    when: (accepted, event) =>
+      Swarm.anyStartable(accepted) &&
+      (event.type === "planGoal" || event.type === "merge" || event.type === "loseTask" || event.type === "pauseProject" || event.type === "recordChecks"),
+    perform: (_key, accepted) =>
+      Effect.succeed(tasksWhere(accepted, (task) => Swarm.startable(accepted, task))
+        .map((task) => ({ type: "start" as const, task, container: ids.make("ContainerId") as string }))),
+  },
+  {
+    name: "swarm_merge",
+    when: (_accepted, event) => event.type === "passChecks",
+    perform: (_key, accepted) =>
+      Effect.succeed(tasksWhere(accepted, (task) => Swarm.taskAt(accepted, task).stage === "Merging")
+        .map((task) => ({ type: "merge" as const, task }))),
+  },
+  {
+    name: "swarm_end_tasks",
+    when: (accepted) => (accepted.phase === "Stopped" || accepted.phase === "Failed") && Swarm.anyActive(accepted),
+    perform: (_key, accepted) =>
+      Effect.succeed(tasksWhere(accepted, (task) => Swarm.isActive(Swarm.taskAt(accepted, task).stage))
+        .map((task) => ({ type: "stopTask" as const, task }))),
+  },
+]
+
+const goalHost = host(goalMachine, {
+  cell: "project",
+  lens: wholeState<Goal, Goal>(Swarm.decodeState, Swarm.initial),
+  self: Effect.succeed("Platform" as Actor),
+  reads: () => "Nothing",
+  jobs: swarmJobs,
+})
 
 schema GoalAddress {
   org: string
@@ -62,209 +79,151 @@ schema GoalAddress {
   goal: string
 }
 
-schema MergeOrDropInput {
+schema ReportInput {
   org: string
   project: string
   goal: string
-  which: "Working" | "Retrying" | "Stuck" | "Unchecked" | "Passed" | "ChecksFailed" | "Conflicted"
-  unblocks: number
+  task: number
+  activity: "Reading" | "Writing" | "Commanding" | "Testing"
 }
 
-schema SteerTaskInput {
+schema HandInInput {
   org: string
   project: string
   goal: string
-  which: "Working" | "Retrying" | "Stuck" | "Unchecked" | "Passed" | "ChecksFailed" | "Conflicted"
+  task: number
 }
 
-schema AutoMergeInput {
-  org: string
-  project: string
-  goal: string
-  allowed: boolean
-}
-
-function goalAt(input: { readonly org: string; readonly project: string; readonly goal: string }) {
+function goalAt(input: GoalAddress) {
   return {
-    cell: {
-      kind: "project" as const,
-      org: input.org as OrgId,
-      project: input.project as ProjectId,
-    },
+    cell: { kind: "project" as const, org: input.org as OrgId, project: input.project as ProjectId },
     key: input.goal as InstanceKey,
   }
 }
 
-const swarmJobs: ReadonlyArray<Job<Event, Goal, SwarmProviders>> = [{
-  name: "schedule",
-  when: (_accepted, event) => event.type === "planGoal" || event.type === "dispatch",
-  perform: (key, accepted) => effect {
-    const providers = try SwarmProviders
-    const total = accepted.blocked + accepted.ready + accepted.running + accepted.retrying
-    try providers.decompose(key as string, Math.max(1, total))
-    if (accepted.running > 0) {
-      try providers.dispatchWorker("codex", `${key as string}-t${accepted.running}`, `swarm/${key as string}/${accepted.running}`)
-    }
-    return []
-  },
-}]
-
-const goalHost = host(goalMachine, {
-  cell: "project",
-  lens: goalLens,
-  self: Effect.succeed("Chat" as Actor),
-  reads: () => "Build",
-  jobs: swarmJobs,
-})
+effect function runOfTask(acting: Acting, goal: InstanceKey, task: number): Actor!ToolError {
+  const state = try readGoalState(goal)
+  const principal = acting.principal
+  if (principal.kind !== "run" || principal.container !== Swarm.taskAt(state, task).container) {
+    throw { kind: "NotPermitted", needs: "the run of this task's container" } satisfies ToolError
+  }
+  return "Run"
+}
 
 const swarmTools = bindTools(
   {
     readGoal: Swarm.toolReadGoal.instance,
-    retryTask: Swarm.toolRetryTask.instance,
-    mergeTask: Swarm.toolMergeTask.instance,
-    dropTask: Swarm.toolDropTask.instance,
-    steerTask: Swarm.toolSteerTask.instance,
-    rebase: Swarm.toolRebaseTask.instance,
-    stopGoal: Swarm.toolStopSwarmGoal.instance,
-    setAutoMerge: Swarm.toolSetSwarmAutoMerge.instance,
+    report: Swarm.toolReport.instance,
+    handIn: Swarm.toolHandIn.instance,
   },
   {
     readGoal: GoalAddress,
-    retryTask: GoalAddress,
-    mergeTask: MergeOrDropInput,
-    dropTask: MergeOrDropInput,
-    steerTask: SteerTaskInput,
-    rebase: GoalAddress,
-    stopGoal: GoalAddress,
-    setAutoMerge: AutoMergeInput,
+    report: ReportInput,
+    handIn: HandInInput,
   },
   {
     readGoal: {
       at: goalAt,
-      run: (_acting, input) => effect {
-        const state = try readGoalState(input.goal as InstanceKey)
-        return goalSnapshotOf(state)
+      run: (_acting, input) => readGoalState(input.goal as InstanceKey),
+    },
+    report: {
+      at: goalAt,
+      run: (acting, input, send) => effect {
+        const by = try runOfTask(acting, input.goal as InstanceKey, input.task)
+        const stepped = try send(input.goal as InstanceKey, { type: "report", task: input.task, activity: input.activity as ReportedActivity } satisfies Event, by)
+        return stepped.after as Goal
       },
     },
-    retryTask: {
+    handIn: {
       at: goalAt,
-      run: (_acting, input, send) =>
-        send(input.goal as InstanceKey, { type: "retryTask" }, "Person" as Actor)
-          |> Effect.map(%, ({ after }) => goalSnapshotOf(after as Goal)),
-    },
-    mergeTask: {
-      at: goalAt,
-      run: (_acting, input, send) =>
-        send(
-          input.goal as InstanceKey,
-          { type: "mergeTask", unblocks: input.unblocks, which: input.which as Mine },
-          "Person" as Actor,
-        ) |> Effect.map(%, ({ after }) => goalSnapshotOf(after as Goal)),
-    },
-    dropTask: {
-      at: goalAt,
-      run: (_acting, input, send) =>
-        send(
-          input.goal as InstanceKey,
-          { type: "dropTask", which: input.which as Mine, unblocks: input.unblocks },
-          "Person" as Actor,
-        ) |> Effect.map(%, ({ after }) => goalSnapshotOf(after as Goal)),
-    },
-    steerTask: {
-      at: goalAt,
-      run: (_acting, input, send) =>
-        send(
-          input.goal as InstanceKey,
-          { type: "steerTask", which: input.which as Mine },
-          "Person" as Actor,
-        ) |> Effect.map(%, ({ after }) => goalSnapshotOf(after as Goal)),
-    },
-    rebase: {
-      at: goalAt,
-      run: (_acting, input, send) =>
-        send(input.goal as InstanceKey, { type: "rebase" }, "Person" as Actor)
-          |> Effect.map(%, ({ after }) => goalSnapshotOf(after as Goal)),
-    },
-    stopGoal: {
-      at: goalAt,
-      run: (_acting, input, send) =>
-        send(input.goal as InstanceKey, { type: "stopGoal" }, "Person" as Actor)
-          |> Effect.map(%, ({ after }) => goalSnapshotOf(after as Goal)),
-    },
-    setAutoMerge: {
-      at: goalAt,
-      run: (_acting, input, send) =>
-        send(input.goal as InstanceKey, { type: "setAutoMerge", allowed: input.allowed }, "Person" as Actor)
-          |> Effect.map(%, ({ after }) => goalSnapshotOf(after as Goal)),
+      run: (acting, input, send) => effect {
+        const by = try runOfTask(acting, input.goal as InstanceKey, input.task)
+        const stepped = try send(input.goal as InstanceKey, { type: "handIn", task: input.task } satisfies Event, by)
+        return stepped.after as Goal
+      },
     },
   },
 )
 
-function threadOf(from: CellRef, thread: string): Extract<CellRef, { kind: "thread" }> {
-  const project = from as Extract<CellRef, { kind: "project" }>
-  return { kind: "thread", org: project.org, project: project.project, thread: thread as ThreadId }
-}
+const swarmEmits = [
+  emit<Goal, void, { readonly task: number; readonly container: string }>(
+    Swarm.emitSwarmStartPool.instance,
+    (after, before) => {
+      const task = changedTask(after, before as Goal, ["Waiting"], "Working")
+      return task === undefined ? undefined : { task, container: Swarm.taskAt(after, task).container }
+    },
+    (_msg, from) => ({ cell: from, key: (from.kind === "project" ? from.project : "") as InstanceKey }),
+  ),
+  emit<Goal, void, { readonly runKey: string; readonly trigger: "Push" | "Merge" }>(
+    Swarm.emitSwarmHandInChecks.instance,
+    (after, before) => {
+      const handedIn = changedTask(after, before as Goal, ["Working"], "Checking")
+      if (handedIn !== undefined) return { runKey: taskRunKey(handedIn, Swarm.taskAt(after, handedIn).repairs), trigger: "Push" }
+      return Swarm.allMerged(after) ? { runKey: mainRunKey(after.fixes), trigger: "Merge" } : undefined
+    },
+    (msg, from) => ({ cell: from, key: msg.runKey as InstanceKey }),
+  ),
+  emit<Goal, void, { readonly runKey: string; readonly spent: number }>(
+    Swarm.emitSwarmDiscardChecks.instance,
+    (after, before) => {
+      const task = changedTask(after, before as Goal, ["Checking", "Merging"], "Ended")
+      return task === undefined ? undefined : { runKey: taskRunKey(task, Swarm.taskAt(after, task).repairs), spent: 0 }
+    },
+    (msg, from) => ({ cell: from, key: msg.runKey as InstanceKey }),
+  ),
+]
 
 schema ToggleMsg { on: boolean }
 schema PauseMsg { paused: boolean }
-schema EmptyMsg { task?: string }
-schema ChecksFinalMsg { passed: boolean }
+schema RunMsg { runKey: string }
+schema FinalMsg { passed: boolean }
 
-const swarmEmits = [
-  emit<Goal, { readonly thread?: string } | undefined, { readonly thread: string }>(
-    Swarm.emitSwarmDispatchChat.instance,
-    (after, _before, detail, key) => ({ thread: detail?.thread ?? `${key as string}-t${after.running}` }),
-    (msg, from) => ({ cell: threadOf(from, msg.thread), key: msg.thread as InstanceKey }),
-  ),
-  emit<Goal, { readonly thread?: string } | undefined, { readonly thread: string }>(
-    Swarm.emitSwarmFinishChat.instance,
-    (_after, _before, detail, key) => ({ thread: detail?.thread ?? (key as string) }),
-    (msg, from) => ({ cell: threadOf(from, msg.thread), key: msg.thread as InstanceKey }),
-  ),
-]
+function taskOfRun(runKey: string): number {
+  const task = /^task-(\d+)-\d+$/.exec(runKey)
+  return task === null ? -1 : Number(task[1])
+}
+
+const platform = () => Effect.succeed("Platform" as Actor)
+const checksSender = () => Effect.succeed("Checks" as Actor)
 
 const swarmAccepts = [
   accept(
     Swarm.acceptIdentitySuspendSwarm.instance,
     ToggleMsg,
     (msg) => ({ event: { type: "setSuspended" as const, on: msg.on }, detail: undefined }),
-    () => Effect.succeed("VibeCloud" as Actor),
+    platform,
   ),
   accept(
     Swarm.acceptBillingPauseSwarm.instance,
     PauseMsg,
     (msg) => ({ event: { type: "pauseProject" as const, paused: msg.paused }, detail: undefined }),
-    () => Effect.succeed("VibeCloud" as Actor),
-  ),
-  accept(
-    Swarm.acceptProjectsMirrorSwarm.instance,
-    ToggleMsg,
-    (msg) => ({ event: { type: "setMirrored" as const, on: msg.on }, detail: undefined }),
-    () => Effect.succeed("Person" as Actor),
+    platform,
   ),
   accept(
     Swarm.acceptChecksPassSwarm.instance,
-    EmptyMsg,
-    () => ({ event: { type: "passTask" as const }, detail: undefined }),
-    () => Effect.succeed("Checks" as Actor),
+    RunMsg,
+    (msg) => ({ event: { type: "passChecks" as const, task: taskOfRun(msg.runKey) }, detail: undefined }),
+    checksSender,
   ),
   accept(
     Swarm.acceptChecksFailSwarm.instance,
-    EmptyMsg,
-    () => ({ event: { type: "failChecks" as const }, detail: undefined }),
-    () => Effect.succeed("Checks" as Actor),
+    RunMsg,
+    (msg) => ({ event: { type: "failChecks" as const, task: taskOfRun(msg.runKey) }, detail: undefined }),
+    checksSender,
   ),
   accept(
     Swarm.acceptChecksFinalSwarm.instance,
-    ChecksFinalMsg,
+    FinalMsg,
     (msg) => ({ event: { type: "recordChecks" as const, passed: msg.passed }, detail: undefined }),
-    () => Effect.succeed("Checks" as Actor),
+    checksSender,
   ),
 ]
 
-schema PlanOutside { tasks: number; startable: number; limit: number }
-schema AttemptOutside { attempt: "First" | "Second" }
-schema EmptyOutside { note?: string }
+schema PlannedTask { needs: ReadonlyArray<number> }
+schema PlanOutside { tasks: ReadonlyArray<PlannedTask> }
+schema StopOutside { why?: string }
+
+const builds = () => Effect.succeed("Builds" as Actor)
 
 export const swarm = defineArea({
   name: "swarm",
@@ -276,35 +235,20 @@ export const swarm = defineArea({
     {
       type: "swarm.plan",
       decode: PlanOutside,
-      event: (o: PlanOutside) => [{ event: { type: "planGoal" as const, tasks: o.tasks, startable: o.startable, limit: o.limit }, detail: undefined }],
-      sender: () => Effect.succeed("Chat" as Actor),
+      event: (plan: PlanOutside) => [
+        ...plan.tasks.map((task) => ({ event: { type: "planTask" as const, needs: [...task.needs] }, detail: undefined })),
+        { event: { type: "planGoal" as const }, detail: undefined },
+      ],
+      sender: builds,
     },
     {
-      type: "swarm.dispatch",
-      decode: EmptyOutside,
-      event: () => [{ event: { type: "dispatch" as const }, detail: undefined }],
-      sender: () => Effect.succeed("Chat" as Actor),
-    },
-    {
-      type: "swarm.handIn",
-      decode: AttemptOutside,
-      event: (o: AttemptOutside) => [{ event: { type: "handIn" as const, attempt: o.attempt }, detail: undefined }],
-      sender: () => Effect.succeed("Chat" as Actor),
-    },
-    {
-      type: "swarm.fail",
-      decode: AttemptOutside,
-      event: (o: AttemptOutside) => [{ event: { type: "failTask" as const, attempt: o.attempt }, detail: undefined }],
-      sender: () => Effect.succeed("Chat" as Actor),
-    },
-    {
-      type: "swarm.finish",
-      decode: EmptyOutside,
-      event: () => [{ event: { type: "finishGoal" as const }, detail: undefined }],
-      sender: () => Effect.succeed("Chat" as Actor),
+      type: "swarm.stop",
+      decode: StopOutside,
+      event: () => [{ event: { type: "stopGoal" as const }, detail: undefined }],
+      sender: builds,
     },
   ],
   webhooks: [],
-  secrets: ["LLM_API_KEY", "ARTIFACTS_TOKEN", "HARNESS_TOKEN"],
-  providers: makeSwarmProviders,
+  secrets: [],
+  providers: () => Layer.empty,
 })

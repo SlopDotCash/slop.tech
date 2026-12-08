@@ -1,5 +1,3 @@
 // spec/swarm/index.md, "Story: Give a goal and let it run"
-export { goalSnapshotOf, swarm } from "./swarm.vibe"
-export type { GoalSnapshot } from "./swarm.vibe"
-export { SwarmProviders, makeSwarmProviders } from "./providers.vibe"
-export type { PlannedDecomposition, WorkerLaunch } from "./providers.vibe"
+export { swarm } from "./swarm.vibe"
+export type { Goal } from "../gen/swarm.ts"

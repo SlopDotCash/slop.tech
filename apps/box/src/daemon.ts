@@ -1,7 +1,5 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { mkdirSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { Effect, Stream } from "effect";
 import { ids } from "@vc/kit";
 import type { ContainerId, LeaseId, OrgId, ProjectId } from "@vc/kit";
@@ -10,7 +8,6 @@ import { createBoxRunner } from "@vc/containers";
 import { authorizeRunRequest, mintRunToken, type ExpectedRunScope, type RunTokenClaims } from "./auth.ts";
 import { createEgressGuard, type EgressAuditEntry, type EgressGuard, type EgressPolicy } from "./egress.ts";
 import { runStreamingExec } from "./exec.ts";
-import { createHarnessManager, type HarnessManager, type HarnessSessionRecord } from "./harness.ts";
 import { programs } from "./programs.vibe";
 
 export const MAX_REQUEST_BODY_BYTES = 1_048_576;
@@ -32,7 +29,6 @@ export interface BoxDaemonConfig {
   readonly lease?: LeaseId;
   readonly runTokenSecret: string;
   readonly workspaceDir: string;
-  readonly volumesRoot?: string;
   readonly egressPolicy?: EgressPolicy;
   readonly controlUrl?: string;
   readonly controlHeartbeatPath?: string;
@@ -54,8 +50,6 @@ export interface BoxDaemonHandle {
   readonly emitHeartbeat: () => Promise<HeartbeatPayload>;
   /** @throws {never} */
   readonly egressLogs: () => ReadonlyArray<EgressAuditEntry>;
-  /** @throws {never} */
-  readonly harnessSessions: () => ReadonlyArray<HarnessSessionRecord>;
   readonly close: () => Promise<void>;
 }
 
@@ -65,9 +59,9 @@ interface DaemonRuntime {
   readonly startedAt: number;
   readonly maxBodyBytes: number;
   readonly egressGuard: EgressGuard;
-  readonly harness: HarnessManager;
   readonly expectedScope: ExpectedRunScope;
   readonly emitHeartbeat: () => Promise<HeartbeatPayload>;
+  readonly postToControl: (path: string, body: Record<string, unknown>) => Promise<number>;
   readonly requestShutdown: () => void;
   readonly getHeartbeatCount: () => number;
 }
@@ -112,14 +106,6 @@ function parseJsonBody(text: string): Record<string, unknown> | undefined {
     return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
       ? (parsed as Record<string, unknown>)
       : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function safeDecodeSegment(raw: string): string | undefined {
-  try {
-    return decodeURIComponent(raw);
   } catch {
     return undefined;
   }
@@ -295,34 +281,23 @@ async function handleAuthorizedRoute(
     return;
   }
 
-  if (method === "POST" && pathname === "/harness/launch") {
-    const vendor = strField(body, "vendor");
-    const personId = strField(body, "personId");
-    const accountSlot = body.accountSlot === "second" ? "second" : "first";
-    const launched = rt.harness.launch({
-      vendor,
-      personId,
-      accountSlot,
-      threadId: strField(body, "threadId") || undefined,
-      prompt: strField(body, "prompt") || undefined,
-      extraEnv: stringRecord(body.env),
+  if (method === "POST" && (pathname === "/task/report" || pathname === "/task/handIn")) {
+    const task = numField(body, "task");
+    if (task === undefined) {
+      writeJson(res, 400, { ok: false, error: "task number is required" });
+      return;
+    }
+    const tool = pathname === "/task/report" ? "swarm_report" : "swarm_handIn";
+    const activity = strField(body, "activity");
+    const status = await rt.postToControl(`/api/v1/tools/${tool}`, {
+      org: claims.org,
+      project: claims.project,
+      goal: strField(body, "goal"),
+      task,
+      ...(activity === "" ? {} : { activity }),
     });
-    if (!launched.ok) {
-      writeJson(res, launched.status, { ok: false, error: launched.error });
-      return;
-    }
-    writeJson(res, 201, { ok: true, session: launched.session });
-    return;
-  }
-
-  if (method === "DELETE" && pathname.startsWith("/harness/volume/")) {
-    const personId = safeDecodeSegment(pathname.slice("/harness/volume/".length));
-    if (personId === undefined) {
-      writeJson(res, 400, { ok: false, error: "invalid_person_id_encoding" });
-      return;
-    }
-    const wiped = rt.harness.wipePersonVolume(personId);
-    writeJson(res, wiped.ok ? 200 : 400, wiped);
+    const ok = status >= 200 && status < 300;
+    writeJson(res, ok ? 200 : 502, { ok, tool, controlStatus: status });
     return;
   }
 
@@ -354,7 +329,6 @@ async function handleDaemonRequest(rt: DaemonRuntime, req: IncomingMessage, res:
       uptimeMs: Math.max(0, rt.now() - rt.startedAt),
       egressMode: rt.egressGuard.policy.mode,
       heartbeats: rt.getHeartbeatCount(),
-      activeHarnessSessions: rt.harness.listSessions().filter((s) => s.status === "running").length,
     });
     return;
   }
@@ -388,17 +362,36 @@ export async function startBoxDaemon(config: BoxDaemonConfig): Promise<BoxDaemon
   const now = config.clock ?? (() => Date.now());
   const startedAt = now();
   mkdirSync(config.workspaceDir, { recursive: true });
-  const volumesRoot = config.volumesRoot ?? join(tmpdir(), `vc-box-volumes-${config.container}`);
-  mkdirSync(volumesRoot, { recursive: true });
 
   const egressGuard = createEgressGuard(config.egressPolicy ?? { mode: "open" }, now);
-  const harness = createHarnessManager(volumesRoot, config.org, now);
   const expectedScope: ExpectedRunScope = { org: config.org, project: config.project, container: config.container };
   const daemonLease = config.lease ?? ids.make("LeaseId");
   const maxBodyBytes = config.maxBodyBytes ?? MAX_REQUEST_BODY_BYTES;
   let heartbeatSeq = 0;
   const serverRef: { current?: Server } = {};
   let closing = false;
+
+  async function postToControl(path: string, body: Record<string, unknown>): Promise<number> {
+    const target = `${(config.controlUrl ?? "").replace(/\/+$/, "")}${path.startsWith("/") ? path : `/${path}`}`;
+    const runToken = await mintRunToken(
+      {
+        org: config.org,
+        project: config.project,
+        container: config.container,
+        lease: daemonLease,
+        trusted: true,
+        exp: now() + 60_000,
+      },
+      config.runTokenSecret,
+    );
+    return globalThis
+      .fetch(target, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${runToken}` },
+        body: JSON.stringify(body),
+      })
+      .then((res) => res.status, () => 0);
+  }
 
   async function emitHeartbeat(): Promise<HeartbeatPayload> {
     if (config.boatUrl !== undefined && config.sandboxId !== undefined) {
@@ -412,49 +405,22 @@ export async function startBoxDaemon(config: BoxDaemonConfig): Promise<BoxDaemon
       await Effect.runPromise(programs.containers.heartbeat.pipe(Stream.take(1), Stream.runDrain));
     }
     heartbeatSeq += 1;
-    let controlDelivered: boolean | undefined;
-    let controlStatus: number | undefined;
-    if (config.controlUrl !== undefined && config.controlUrl !== "") {
-      const path = config.controlHeartbeatPath ?? "/api/v1/tools/containers_readContainer";
-      const target = `${config.controlUrl.replace(/\/+$/, "")}${path.startsWith("/") ? path : `/${path}`}`;
-      const runToken = await mintRunToken(
-        {
-          org: config.org,
-          project: config.project,
-          container: config.container,
-          lease: daemonLease,
-          trusted: true,
-          exp: now() + 60_000,
-        },
-        config.runTokenSecret,
-      );
-      try {
-        const res = await globalThis.fetch(target, {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            authorization: `Bearer ${runToken}`,
-          },
-          body: JSON.stringify({
+    const controlStatus =
+      config.controlUrl === undefined || config.controlUrl === ""
+        ? undefined
+        : await postToControl(config.controlHeartbeatPath ?? "/api/v1/tools/containers_readContainer", {
             org: config.org,
             project: config.project,
             container: config.container,
-          }),
-        });
-        controlDelivered = res.ok;
-        controlStatus = res.status;
-      } catch {
-        controlDelivered = false;
-      }
-    }
+          });
     const payload: HeartbeatPayload = {
       org: config.org,
       project: config.project,
       container: config.container,
       seq: heartbeatSeq,
       at: new Date(now()).toISOString(),
-      ...(controlDelivered === undefined ? {} : { controlDelivered }),
-      ...(controlStatus === undefined ? {} : { controlStatus }),
+      ...(controlStatus === undefined ? {} : { controlDelivered: controlStatus >= 200 && controlStatus < 300 }),
+      ...(controlStatus === undefined || controlStatus === 0 ? {} : { controlStatus }),
     };
     if (config.onHeartbeat !== undefined) {
       await config.onHeartbeat(payload);
@@ -468,9 +434,9 @@ export async function startBoxDaemon(config: BoxDaemonConfig): Promise<BoxDaemon
     startedAt,
     maxBodyBytes,
     egressGuard,
-    harness,
     expectedScope,
     emitHeartbeat,
+    postToControl,
     requestShutdown: () => {
       if (!closing) {
         closing = true;
@@ -521,7 +487,6 @@ export async function startBoxDaemon(config: BoxDaemonConfig): Promise<BoxDaemon
     port: actualPort,
     emitHeartbeat,
     egressLogs: () => egressGuard.logs(),
-    harnessSessions: () => harness.listSessions(),
     close,
   };
 }

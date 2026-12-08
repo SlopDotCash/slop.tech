@@ -69,8 +69,8 @@ function toolFor(
       case "stopSharing": return { tool: "review_stopSharing", input: base, acting };
       case "setExpiry": return { tool: "review_setExpiry", input: base, acting };
       case "clearExpiry": return { tool: "review_clearExpiry", input: base, acting };
-      case "sendToAgent": return { tool: "review_sendToAgent", input: base, acting };
       case "markNoChangeNeeded": return { tool: "review_markNoChangeNeeded", input: base, acting };
+      case "sendToAgent":
       case "addEmail":
       case "approve":
       case "changeVerdict":

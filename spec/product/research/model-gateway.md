@@ -62,7 +62,7 @@ below.
 | Buyer key | `inf_` + 32 hex, sent as `Authorization: Bearer inf_...`; on `/anthropic` also accepted in `x-api-key` | https://www.surplusintelligence.ai/llms-full.txt (B1, Anthropic skin, whitelabel) |
 | Other keys | `inf_admin_...` management keys provision and read only (no inference, no money movement); `si_seller_...` seller keys | same |
 | Minting keys | Dashboard, or headless by wallet signature (SIWE). Payment per request without an account by x402 (USDC on Base) | same |
-| Streaming | SSE on chat completions; Anthropic SSE on `/anthropic/v1/messages`. Docs: "Streaming, tools and the usual parameters work" (documented, not exercised) | https://www.surplusintelligence.ai/llms-full.txt |
+| Streaming | SSE on chat completions, and Anthropic-format SSE on its Anthropic-compatible messages route. Docs: "Streaming, tools and the usual parameters work" (documented, not exercised) | https://www.surplusintelligence.ai/llms-full.txt |
 | Tools | Tools in any shape are normalized to one function-tool format (documented, not exercised) | https://www.surplusintelligence.ai/docs/reference/tool-format-normalization |
 | Cost of a streamed call | Send `stream_options: {include_usage: true}`. The cost header `x-si-buyer-cost-micro` is absent on streams; `GET /v1/requests/{id}` is the authoritative per-request record | https://www.surplusintelligence.ai/llms-full.txt |
 | Capabilities | Each catalog entry lists `supported_features` and `supported_parameters` | https://api.surplusintelligence.ai/v1/models |

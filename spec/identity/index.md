@@ -678,8 +678,7 @@ under a running turn. Each of their threads keeps its branch, with its
 uncommitted work as a commit, and waits for the remaining builders, who can
 continue it on their own account. A question on such a thread shows to every
 builder until one continues the thread; that builder then answers it and
-becomes the person the thread waits on
-([Chat](../chat/index.md#story-decide-what-waits-on-me)). Their git
+becomes the person the thread waits on. Their git
 credential no longer clones this organization's repositories.
 
 ```quint
@@ -891,7 +890,7 @@ without merging does, keeping its branch; it shows "Stopped: suspended" in
 Done, and its open questions end unanswered. Its machines are
 asleep. Suspension also drops what was waiting to start: a thread whose
 checks failed stays ready for review with Try again, and a queued thread
-waits for a member to start it ([Chat](../chat/)). Reinstating it restarts
+waits for a member to start it. Reinstating it restarts
 nothing; its members start what they need again.
 
 ```quint
@@ -1114,20 +1113,10 @@ pure val emitIdentityStopPool: W::Wire = {
   after: Set("suspend", "reinstate", "closeOrganization", "closeDormant", "restore"),
   to: "containers__pool", does: "setStopped", as: "", onRefused: W::Drop, machine: reflected
 }
-pure val emitIdentityHaltChat: W::Wire = {
-  name: "identityHaltChat", side: W::Emit, from: "identity",
-  after: Set("suspend", "closeOrganization", "closeDormant"),
-  to: "chat", does: "halt", as: "VibeCloud", onRefused: W::Drop, machine: reflected
-}
-pure val emitIdentityMemberLeftChat: W::Wire = {
-  name: "identityMemberLeftChat", side: W::Emit, from: "identity",
-  after: Set("remove", "adminRemove", "leave", "dismiss", "adminDismiss", "changeRole", "adminChangeRole", "deleteAccount"),
-  to: "chat", does: "loseStarter", as: "Person", onRefused: W::Drop, machine: reflected
-}
 pure val emitIdentitySuspendSwarm: W::Wire = {
   name: "identitySuspendSwarm", side: W::Emit, from: "identity",
   after: Set("suspend", "reinstate"), to: "swarm",
-  does: "setSuspended", as: "VibeCloud", onRefused: W::Drop, machine: reflected
+  does: "setSuspended", as: "Platform", onRefused: W::Drop, machine: reflected
 }
 pure val emitIdentityStopChecks: W::Wire = {
   name: "identityStopChecks", side: W::Emit, from: "identity",

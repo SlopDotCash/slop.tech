@@ -14,7 +14,7 @@ Why: [PRD, Design canvas and comments](../product/prd.md#design-canvas-and-comme
 > stories together, so that what the app looks like and what it is for never
 > drift apart.
 
-A send is a turn of the project's conversation ([Chat](../chat/)). When the
+A send is a turn of the project's conversation. When the
 model's answer comes back, the turn hands the design a change: the screens as
 they should now be, each with its page and its elements in page order, the
 stories with their steps and links, the ids it removes on purpose, and the

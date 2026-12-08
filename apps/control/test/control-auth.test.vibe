@@ -609,7 +609,6 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
 
     try promise(() => lists.project({ kind: "projects", op: "upsert", orgId: org, projectId: project, name: "Alpha v2", slug: "alpha", status: "active", seq: 2, updatedAt: now }))
     try promise(() => lists.project({ kind: "projects", op: "upsert", orgId: org, projectId: project, name: "Stale v1", slug: "alpha", status: "draft", seq: 1, updatedAt: now - 1000 }))
-    try promise(() => lists.project({ kind: "running", op: "upsert", orgId: org, projectId: project, containerId: container, status: "running", startedAt: now, seq: 1, updatedAt: now }))
     try promise(() => lists.project({ kind: "activity", op: "upsert", orgId: org, projectId: project, eventId: "ev_1", actor: owner, eventKind: "push", summary: "pushed main", occurredAt: now }))
     try promise(() => lists.project({ kind: "margins", op: "upsert", orgId: org, period: "2026-12", revenueCents: 10000, costCents: 3500, marginCents: 6500, seq: 1, updatedAt: now }))
     try promise(() => lists.project({ kind: "orphans", op: "upsert", orphanId: "orp_1", resourceKind: "worker", resourceRef: "preview-stale-1", orgId: org, status: "detected", detectedAt: now, seq: 1, updatedAt: now }))

@@ -252,14 +252,14 @@ export const Projector: Context.Service<"Projector", ProjectorShape> = projector
 export type Projector = "Projector"
 
 export interface Endpoints {
-  readonly stripe: string; readonly boat: string; readonly artifacts: string; readonly github: string
+  readonly stripe: string; readonly boat: string; readonly artifacts: string
   readonly cloudflare: string
-  readonly harness: string; readonly oauth: string; readonly clock: string
+  readonly oauth: string; readonly clock: string
   readonly email: string; readonly llm: string; readonly turnstile: string; readonly r2: string
 }
 export const unwiredEndpoints: Endpoints = {
-  stripe: "", boat: "", artifacts: "", github: "", cloudflare: "",
-  harness: "", oauth: "", clock: "",
+  stripe: "", boat: "", artifacts: "", cloudflare: "",
+  oauth: "", clock: "",
   email: "", llm: "", turnstile: "", r2: "",
 }
 

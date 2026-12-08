@@ -77,16 +77,6 @@ export function cacheObjectKey(runKey: string, stage: Stage): string {
 }
 
 /** @throws {never} */
-export function parseThreadNumber(runKey: string): number {
-  const match = /(?:^|[:/_-])(\d+)$/.exec(runKey);
-  if (match !== null) {
-    const parsed = Number(match[1]);
-    if (Number.isSafeInteger(parsed) && parsed > 0) return parsed;
-  }
-  return 1;
-}
-
-/** @throws {never} */
 export function isMainBranchRef(ref: string): boolean {
   return ref === "main" || ref === "refs/heads/main";
 }

@@ -176,35 +176,7 @@ async function showMargins(baseUrl: string, token: string | undefined, org: stri
   return { ok: true, data: { margins: sorted }, lines };
 }
 
-async function cleanupOrphans(
-  baseUrl: string,
-  token: string | undefined,
-  deleteId: string | undefined,
-  org: string | undefined,
-  project: string | undefined,
-  reason: string | undefined,
-): Promise<CommandResult> {
-  if (deleteId !== undefined && deleteId.trim() !== "") {
-    const response = await requestControl(baseUrl, token, "/api/v1/tools/containers_destroy", {
-      method: "POST",
-      idempotencyKey: `cli-staff-cleanup-${randomUUID()}`,
-      body: {
-        org: org?.trim() || "platform",
-        project: project?.trim() || "default",
-        container: deleteId.trim(),
-        id: deleteId.trim(),
-        ...(reason !== undefined ? { reason } : {}),
-      },
-    });
-    if (!response.ok) return { ok: false, message: response.message, exitCode: 1 };
-    if (!response.res.ok) return { ok: false, message: formatHttpFailure(response.res.status, response.res.json, `Delete orphan ${deleteId}`), exitCode: 1, data: response.res.json };
-    return {
-      ok: true,
-      data: { deleted: deleteId.trim(), result: response.res.json },
-      lines: [`deleted orphan ${deleteId.trim()}`],
-    };
-  }
-
+async function listOrphans(baseUrl: string, token: string | undefined): Promise<CommandResult> {
   const response = await requestControl(baseUrl, token, "/api/v1/lists/orphans");
   if (!response.ok) return { ok: false, message: response.message, exitCode: 1 };
   if (!response.res.ok) return { ok: false, message: formatHttpFailure(response.res.status, response.res.json, "List orphans"), exitCode: 1, data: response.res.json };
@@ -227,14 +199,12 @@ async function cleanupOrphans(
 export const staffCommand = defineCommand({
   name: "staff",
   summary: "Staff operator console: orgs, suspend/reinstate, margins, and orphan cleanup",
-  usage: "pnpm cli staff <orgs|suspend <org>|reinstate <org>|margins [--org <org>]|cleanup orphans> [--url <url>] [--token <token>] [--org <org>] [--project <project>] [--json]",
+  usage: "pnpm cli staff <orgs|suspend <org>|reinstate <org>|margins [--org <org>]|cleanup orphans> [--url <url>] [--token <token>] [--org <org>] [--json]",
   flags: {
     url: { kind: "string", short: "u", description: "Control API base URL (defaults to VC_CONTROL_URL or http://127.0.0.1:8787)" },
     token: { kind: "string", short: "t", description: "Staff Bearer token (defaults to VC_STAFF_TOKEN or VC_API_TOKEN)" },
-    org: { kind: "string", short: "o", description: "Target organization ID for margins or orphan cleanup" },
-    project: { kind: "string", short: "p", description: "Target project ID for orphan container cleanup" },
-    reason: { kind: "string", short: "r", description: "Optional audit reason for suspend, reinstate, or cleanup" },
-    delete: { kind: "string", description: "Orphan resource ID to delete at the provider for `cleanup orphans --delete <id>`" },
+    org: { kind: "string", short: "o", description: "Target organization ID for margins" },
+    reason: { kind: "string", short: "r", description: "Optional audit reason for suspend or reinstate" },
   },
   run: async ({ flags, positionals }) => {
     const baseUrl = resolveUrl(flags.url);
@@ -250,7 +220,7 @@ export const staffCommand = defineCommand({
     if (action === "margins") return showMargins(baseUrl, token, flags.org ?? sub);
     if (action === "cleanup") {
       if (sub === "orphans" || sub === undefined) {
-        return cleanupOrphans(baseUrl, token, flags.delete, flags.org, flags.project, flags.reason);
+        return listOrphans(baseUrl, token);
       }
       return { ok: false, message: `Unknown cleanup target "${sub}". Use "cleanup orphans".`, exitCode: 2 };
     }

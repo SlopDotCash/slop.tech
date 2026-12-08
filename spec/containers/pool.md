@@ -1,27 +1,26 @@
 # Container pool
 
-A project's warm spare: the one container kept awake for a thread that has
+A project's warm spare: the one container kept awake for a task that has
 not started yet. The spare is a container like any other, whose own life,
 billing and idle limit are in [Containers](./index.md), except that no member
 puts it to sleep, wakes it or deletes it: it leaves only as this spec says. Times are whole
-seconds. On screen the spare is the machine "Spare for the next thread", and
-no member sets how many spares a project keeps.
+seconds. No person sees the spare or sets how many spares a project keeps.
 Why: [PRD, Containers](../product/prd.md#containers).
 
-## Story: Start the next thread on a warm spare
+## Story: Start the next task on a warm spare
 
-> As a builder, I want a container kept warm while my project is active, so
-> that my next thread starts at once.
+> As a person building an app, I want a container kept warm while my project
+> is active, so that the build's next task starts at once.
 
-### A project is active while it started a thread less than the idle limit ago
+### A project is active while it started a task less than the idle limit ago
 
 The pool knows how many spares it holds, how long the spare has waited, how
-long ago the project last started a thread, counted up to the idle limit,
-whether that thread found a spare waiting, and whether the project is
+long ago the project last started a task, counted up to the idle limit,
+whether that task found a spare waiting, and whether the project is
 stopped, as [Containers](./index.md#stopping-or-resuming-a-project-is-the-platforms-own-step)
 says: while its organization is suspended, while it is paused at a cap, by
 an empty wallet or by a declined plan, and once it is deleted. A project that
-has started no thread yet is not active.
+has started no task yet is not active.
 
 ```quint
 import index as C from "./index"
@@ -33,14 +32,15 @@ pure val initial: Pool = { spares: 0, waited: 0, quiet: C::idleLimit, startedWar
 pure def active(p: Pool): bool = p.quiet < C::idleLimit
 ```
 
-### A thread that starts takes the spare when there is one
+### A task that starts takes the spare when there is one
 
-Starting a thread makes the project active from that second. No thread
+Starting a task makes the project active from that second, and the task
+takes the spare as its own container or is given a new one. No task
 starts while the project is stopped.
 
 ```quint
-pure def canStartThread(p: Pool): bool = not(p.stopped)
-pure def startThread(p: Pool): Pool = { ...p, spares: 0, waited: 0, quiet: 0, startedWarm: p.spares > 0 }
+pure def canStartTask(p: Pool): bool = not(p.stopped)
+pure def startTask(p: Pool): Pool = { ...p, spares: 0, waited: 0, quiet: 0, startedWarm: p.spares > 0 }
 ```
 
 ### Only an active project that is not stopped and has no spare is given one
@@ -59,7 +59,7 @@ pure def alwaysAtMostOneSpare(p: Pool): bool = 0 <= p.spares and p.spares <= 1
 ### An active project with no spare gets one
 
 Warming is the platform's own step: unless the project goes quiet or is
-stopped first, a spare is there for the next thread.
+stopped first, a spare is there for the next task.
 
 ```quint
 pure def leadsToSpare(p: Pool, later: Pool): bool =
@@ -69,7 +69,7 @@ pure def leadsToSpare(p: Pool, later: Pool): bool =
 pure val fair_warm = "weak"
 ```
 
-### A thread can start on the spare
+### A task can start on the spare
 
 ```quint
 pure def sometimesStartedWarm(p: Pool): bool = p.startedWarm
@@ -105,7 +105,7 @@ pure def sleepSpare(p: Pool): Pool = { ...p, spares: 0, waited: 0 }
 ### A spare at its idle limit is put to sleep
 
 The sweeper does not leave it awake: the next thing that happens to it is a
-thread or sleep.
+task or sleep.
 
 ```quint
 pure def leadsToSpareReclaimed(p: Pool, later: Pool): bool =
@@ -124,13 +124,13 @@ pure def alwaysWaitsWithinLimits(p: Pool): bool =
 
 ### The spare has waited no longer than the project has been quiet
 
-A spare is warmed only after the thread that made the project active.
+A spare is warmed only after the task that made the project active.
 
 ```quint
 pure def alwaysSpareYoungerThanQuiet(p: Pool): bool = p.spares > 0 implies p.waited <= p.quiet
 ```
 
-### The spare leaves only for a thread, once the project is no longer active, or when it is stopped
+### The spare leaves only for a task, once the project is no longer active, or when it is stopped
 
 ```quint
 pure def stepSpareIsNotTakenFromAnActiveProject(before: Pool, after: Pool): bool =
@@ -171,7 +171,7 @@ pure def sometimesStoppedWhileActive(p: Pool): bool = p.stopped and active(p) an
 ## Story: Wire and tool bindings for the container pool
 
 > As the control plane, I want the container pool's cross-area wires and read
-> tool declared beside its machine, so that thread starts and project stops
+> tool declared beside its machine, so that task starts and project stops
 > keep the warm spare in step.
 
 ### Container pool declares its cross-area wires and read tool
@@ -195,10 +195,9 @@ pure val acceptProjectsStopPool: W::Wire = {
   after: Set("remove", "removeWithOrganization", "deleteStoppedProduction", "restore", "restoreWithOrganization"),
   to: "containers__pool", does: "setStopped", as: "", onRefused: W::Drop, machine: reflected
 }
-pure val acceptChatStartThreadPool: W::Wire = {
-  name: "chatStartThreadPool", side: W::Accept, from: "chat",
-  after: Set("startThread", "chatStartThread"),
-  to: "containers__pool", does: "startThread", as: "", onRefused: W::Drop, machine: reflected
+pure val acceptSwarmStartPool: W::Wire = {
+  name: "swarmStartPool", side: W::Accept, from: "swarm",
+  after: Set("start"), to: "containers__pool", does: "startTask", as: "", onRefused: W::Drop, machine: reflected
 }
 
 pure val toolReadPool: T::Tool = {

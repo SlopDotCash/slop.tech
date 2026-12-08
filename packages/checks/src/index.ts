@@ -7,7 +7,6 @@ export {
   isMainBranchRef,
   lookupStageCache,
   orderedStages,
-  parseThreadNumber,
   runStageInBoat,
   stageDisplayNames,
   storeStageCache,

@@ -105,9 +105,6 @@ export const driver: Driver = {
     const state = active();
     const role = (by ?? "Owner") as Role;
     const acting = memberActing(state.org, role);
-    if (event.type === "hibernate") return runTool(state, "containers_hibernate", acting, key);
-    if (event.type === "wake") return runTool(state, "containers_wake", acting, key);
-    if (event.type === "destroy") return runTool(state, "containers_destroy", acting, key);
     if (event.type === "saveSnapshot" && (role === "Owner" || role === "Admin" || role === "Developer")) {
       return runTool(state, "containers_saveSnapshot", acting, key);
     }

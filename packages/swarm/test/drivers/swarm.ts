@@ -22,8 +22,8 @@ import {
 import { openDatabase, scratchDir, type Database } from "@vc/harness";
 import type { Driver, Options } from "../../gen/swarm.conformance.ts";
 import type { Event, Goal } from "../../gen/swarm.ts";
-import { swarm, type GoalSnapshot } from "../../src/index.ts";
-import { memberOf } from "../session.auth.vibe";
+import { swarm } from "../../src/index.ts";
+import { memberOf, runOf } from "../session.auth.vibe";
 
 interface Run {
   readonly db: Database;
@@ -55,35 +55,25 @@ function activeRun(): Run {
   return current;
 }
 
-function toolFor(run: Run, key: string, event: Event, by: unknown): { readonly tool: string; readonly input: unknown } | undefined {
-  if (by !== "Person") return undefined;
+function toolFor(run: Run, key: string, event: Event, by: unknown): { readonly tool: string; readonly input: unknown; readonly task: number } | undefined {
+  if (by !== "Run") return undefined;
   const base = { org: run.org, project: run.project, goal: key };
   switch (event.type) {
-    case "retryTask": return { tool: "swarm_retryTask", input: base };
-    case "mergeTask": return { tool: "swarm_mergeTask", input: { ...base, which: event.which, unblocks: event.unblocks } };
-    case "dropTask": return { tool: "swarm_dropTask", input: { ...base, which: event.which, unblocks: event.unblocks } };
-    case "steerTask": return { tool: "swarm_steerTask", input: { ...base, which: event.which } };
-    case "rebase": return { tool: "swarm_rebase", input: base };
-    case "stopGoal": return { tool: "swarm_stopGoal", input: base };
-    case "setAutoMerge": return { tool: "swarm_setAutoMerge", input: { ...base, allowed: event.allowed } };
-    case "addTask":
-    case "autoConflictWithMain":
-    case "autoMergeTask":
-    case "conflictWithMain":
-    case "dispatch":
+    case "report": return { tool: "swarm_report", input: { ...base, task: event.task, activity: event.activity }, task: event.task };
+    case "handIn": return { tool: "swarm_handIn", input: { ...base, task: event.task }, task: event.task };
+    case "conflict":
     case "failChecks":
-    case "failTask":
-    case "finishGoal":
-    case "handIn":
-    case "passTask":
+    case "loseTask":
+    case "merge":
+    case "passChecks":
     case "pauseProject":
     case "planGoal":
-    case "projectRuns":
+    case "planTask":
     case "recordChecks":
-    case "reopen":
-    case "setLimit":
-    case "setMirrored":
     case "setSuspended":
+    case "start":
+    case "stopGoal":
+    case "stopTask":
       return undefined;
   }
 }
@@ -100,18 +90,19 @@ async function readState(run: Run, key: string): Promise<Goal> {
     }),
   );
   if (reply.kind !== "done") throw new Error("swarm_readGoal failed");
-  return (reply.value as GoalSnapshot).state;
+  return reply.value as Goal;
 }
 
 async function dispatchEvent(run: Run, key: string, event: Event, by: unknown): Promise<"accepted" | "refused"> {
   const mapped = toolFor(run, key, event, by);
   if (mapped !== undefined) {
+    const container = (await readState(run, key)).tasks[mapped.task]?.container ?? "";
     run.seq += 1;
     const reply = await Effect.runPromise(
       run.runtime.command({
         kind: "tool",
         tool: mapped.tool,
-        acting: memberOf(run.org),
+        acting: runOf(run.org, run.project, container),
         input: mapped.input,
         idem: `cmd-${run.seq}` as IdemKey,
       }),

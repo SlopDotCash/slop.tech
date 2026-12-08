@@ -1,4 +1,3 @@
-import { generateKeyPairSync, sign } from "node:crypto";
 import { Effect } from "effect";
 import fs from "node:fs";
 import path from "node:path";
@@ -36,8 +35,6 @@ const smokeProbes: Readonly<Record<TwinName, SmokeProbe>> = {
   clock: { method: "GET", subPath: "/now" },
   cloudflare: { method: "GET", subPath: "/client/v4/accounts/acc_1/workers/dispatch/namespaces" },
   email: { method: "POST", subPath: "/client/v4/accounts/acc_1/email/send", body: {} },
-  github: { method: "GET", subPath: "/repos/acme/app" },
-  harness: { method: "GET", subPath: "/claude/api/oauth/usage" },
   llm: { method: "GET", subPath: "/openai/v1/models" },
   oauth: { method: "GET", subPath: "/google/.well-known/openid-configuration" },
   r2: { method: "GET", subPath: "/client/v4/accounts/acc_1/r2/buckets" },
@@ -60,46 +57,10 @@ function captureFilesUnder(capturesRoot: string): ReadonlyArray<{ readonly servi
   return found.sort((a, b) => a.filePath.localeCompare(b.filePath));
 }
 
-function signRs256Jwt(privateKeyPem: string, claims: Readonly<Record<string, unknown>>): string {
-  const head = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT" })).toString("base64url");
-  const body = Buffer.from(JSON.stringify(claims)).toString("base64url");
-  const sig = sign("RSA-SHA256", Buffer.from(`${head}.${body}`), privateKeyPem).toString("base64url");
-  return `${head}.${body}.${sig}`;
-}
-
-async function seedGithubParityToken(origin: string, namespace: string): Promise<string> {
-  const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
-  const publicPem = publicKey.export({ type: "spki", format: "pem" }).toString();
-  const privatePem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
-  const nsHeaders = { "content-type": "application/json", [NAMESPACE_HEADER]: namespace };
-  const appRes = await fetch(`${origin}/__control/github/app`, {
-    method: "POST",
-    headers: nsHeaders,
-    body: JSON.stringify({ id: 901, slug: "parity-app", name: "Parity App", public_key: publicPem, installations: [{ id: 9001, account: { login: "lalalune", type: "User" }, repository_selection: "all" }] }),
-  });
-  expect(appRes.status).toBe(201);
-  const repoRes = await fetch(`${origin}/__control/github/repo`, {
-    method: "POST",
-    headers: nsHeaders,
-    body: JSON.stringify({ owner: "lalalune", owner_type: "User", name: "vibecloud", default_branch: "main", auto_init: true }),
-  });
-  expect(repoRes.status).toBe(201);
-  const nowSec = Math.floor(Date.now() / 1000);
-  const jwt = signRs256Jwt(privatePem, { iat: nowSec - 30, exp: nowSec + 300, iss: "901" });
-  const tokRes = await fetch(`${origin}/github/app/installations/9001/access_tokens`, {
-    method: "POST",
-    headers: { authorization: `Bearer ${jwt}`, accept: "application/vnd.github+json", [NAMESPACE_HEADER]: namespace },
-  });
-  expect(tokRes.status).toBe(201);
-  const tokBody = (await tokRes.json()) as { readonly token: string };
-  return tokBody.token;
-}
-
 function replayTargetFor(
   service: string,
   fileName: string,
   capture: CapturedExchange,
-  githubToken: string,
   namespace: string,
 ): { readonly path: string; readonly headers: Record<string, string>; readonly body: unknown } {
   const parsed = new URL(capture.request.url);
@@ -115,12 +76,6 @@ function replayTargetFor(
   if (service === "oauth") {
     const provider = parsed.hostname.includes("apple") ? "apple" : "google";
     return { path: `/oauth/${provider}${parsed.pathname}${parsed.search}`, headers, body: capture.request.body };
-  }
-  if (service === "github") {
-    if (headers.authorization === "[REDACTED]") {
-      headers.authorization = fileName.includes("bad-credentials") ? "Bearer ghs_invalid_parity_check" : `Bearer ${githubToken}`;
-    }
-    return { path: `/github${parsed.pathname}${parsed.search}`, headers, body: capture.request.body };
   }
   if (service === "boat") {
     if (headers.authorization === "[REDACTED]") headers.authorization = "Bearer boat_parity_test";
@@ -287,14 +242,11 @@ describe(`Emulator parity and manifest verification (spec/containers/index.md, "
       const captured = loadManifest(repoRoot).entries.flatMap((entry) => (entry.capturesDir === undefined ? [] : [entry.service]));
       expect(captured.length).toBeGreaterThan(0);
       expect(captured.filter((service) => !committed.some((item) => item.service === service))).toEqual([]);
-      const githubParityNs = "parity-replay-github";
-      const githubToken = await seedGithubParityToken(origin, githubParityNs);
       for (const [index, item] of committed.entries()) {
         const raw: unknown = JSON.parse(fs.readFileSync(item.filePath, "utf8"));
         const validated = validateCapturedExchange(raw, item.filePath);
         expect(() => assertNoSecrets(validated)).not.toThrow();
-        const ns = item.service === "github" ? githubParityNs : `parity-replay-${item.service}-${index}`;
-        const target = replayTargetFor(item.service, path.basename(item.filePath), validated, githubToken, ns);
+        const target = replayTargetFor(item.service, path.basename(item.filePath), validated, `parity-replay-${item.service}-${index}`);
         const result = await verifyEmulatorParity({
           realCapture: validated,
           emulatorOrigin: origin,

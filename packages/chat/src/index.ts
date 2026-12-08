@@ -1,5 +1,0 @@
-// spec/chat/index.md, "Story: Talk to one chat per project"
-export { chat, groupOf, snapshotOf } from "./chat.vibe"
-export type { ThreadGroup, ThreadSnapshot } from "./chat.vibe"
-export { ChatProviders, makeChatProviders } from "./providers.vibe"
-export type { HarnessDispatch, LlmReply } from "./providers.vibe"

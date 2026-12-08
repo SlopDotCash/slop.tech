@@ -231,8 +231,8 @@ it.live(`${storyStale} — stale push supersedes, pause grace finishes or cuts o
           from: refB,
           to: refB,
           key: "run-pause" as InstanceKey,
-          body: { kind: "wire", wire: "chatHandInChecks", msg: { trigger: "Push" } },
-          cause: { cell: refB, area: "chat", key: "run-pause" as InstanceKey, seq: 1 },
+          body: { kind: "wire", wire: "swarmHandInChecks", msg: { trigger: "Push" } },
+          cause: { cell: refB, area: "swarm", key: "run-pause" as InstanceKey, seq: 1 },
         },
       })
       try rtB.command({
@@ -259,8 +259,8 @@ it.live(`${storyStale} — stale push supersedes, pause grace finishes or cuts o
           from: refB,
           to: refB,
           key: "run-stop" as InstanceKey,
-          body: { kind: "wire", wire: "chatHandInChecks", msg: { trigger: "Merge" } },
-          cause: { cell: refB, area: "chat", key: "run-stop" as InstanceKey, seq: 3 },
+          body: { kind: "wire", wire: "swarmHandInChecks", msg: { trigger: "Merge" } },
+          cause: { cell: refB, area: "swarm", key: "run-stop" as InstanceKey, seq: 3 },
         },
       })
       try rtB.command({
@@ -290,7 +290,7 @@ it.live(`${storyWires} — box.run executes full pipeline and conformance driver
     try same(try box.run(0), "failed")
     try same(try box.run(-3), "failed")
 
-    try same(checks.emits.length, 6)
+    try same(checks.emits.length, 5)
     try same(checks.accepts.length, 5)
     try same(checks.tools.length, 1)
 
@@ -306,12 +306,12 @@ it.live(`${storyWires} — box.run executes full pipeline and conformance driver
       assert.strictEqual(await driver.dispatch("k1", { type: "runStage", seconds: 10 }), "accepted")
       assert.strictEqual(await driver.dispatch("k1", { type: "runStage", seconds: 10 }), "accepted")
       assert.strictEqual(await driver.dispatch("k1", { type: "failStage", seconds: 5 }), "accepted")
-      assert.strictEqual(await driver.dispatch("k1", { type: "openInThread" }), "accepted")
+      assert.strictEqual(await driver.dispatch("k1", { type: "openFailure" }), "accepted")
       const obs = (await driver.observe("k1")) as Run
       assert.strictEqual(obs.result, "Failed")
       assert.strictEqual(obs.opened, true)
       assert.strictEqual(obs.shows, "TraceAndBrokenRule")
-      assert.strictEqual(obs.openedIn, "ProjectChatAndMergedThread")
+      assert.strictEqual(obs.openedIn, "Main")
       assert.strictEqual(await driver.receive!("k1", { type: "bogus" }), "refused")
     })
   },

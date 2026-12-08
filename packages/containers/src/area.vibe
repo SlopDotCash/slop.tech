@@ -1,5 +1,5 @@
-import { Permits, accept, bindTools, defineArea, emit, host } from "@vc/kit"
-import type { Acting, CellRef, ContainerId, GenMachine, InstanceKey, Instant, Job, OrgId, ProjectId, ToolError } from "@vc/kit"
+import { CellStore, Permits, accept, bindTools, defineArea, emit, host, wholeState } from "@vc/kit"
+import type { Acting, CellRef, ContainerId, GenMachine, InstanceKey, Instant, Job, Lens, OrgId, ProjectId, ToolError } from "@vc/kit"
 import * as gen from "../gen/containers.effect.vibe"
 import type { AtProvider, Container, Event, Role } from "../gen/containers.effect.vibe"
 import * as poolGen from "../gen/containers__pool.effect.vibe"
@@ -84,8 +84,24 @@ schema StopPoolMsg {
   stopped: boolean
 }
 
-schema StartThreadPoolMsg {
-  threadId?: string
+schema StartTaskPoolMsg {
+  task: number
+  container: string
+}
+
+const poolState = wholeState<Pool, Pool>(poolGen.decodeState, poolGen.initial)
+
+const poolLens: Lens<Pool, Pool, StartTaskPoolMsg | undefined> = {
+  load: poolState.load,
+  write: (key, accepted, started) => effect {
+    try poolState.write(key, accepted, undefined)
+    if (started !== undefined) {
+      (try CellStore).run(
+        "insert into row (area, kind, id, body) values ('containers', 'task', ?, ?) on conflict (area, kind, id) do nothing",
+        started.container, String(started.task),
+      )
+    }
+  },
 }
 
 schema BoatOutsidePayload {
@@ -255,10 +271,29 @@ const containerJobs: ReadonlyArray<Job<Event, Container, BoatProvider | Permits>
   },
 ]
 
-const poolJobs: ReadonlyArray<Job<PoolEvent, Pool, BoatProvider | Permits>> = [
+const poolJobs: ReadonlyArray<Job<PoolEvent, Pool, BoatProvider | Permits | CellStore>> = [
+  {
+    name: "pool_claim_task",
+    when: (_accepted, event) => event.type === "startTask",
+    perform: (_key, _accepted, _idem, cell) => effect {
+      const store = try CellStore
+      const boat = try BoatProvider
+      const where: Readonly<Record<string, string>> = cell.kind === "project" ? { org: cell.org as string, project: cell.project as string } : {}
+      for (const row of store.rows<{ readonly id: string; readonly body: string }>("select id, body from row where area = 'containers' and kind = 'task'")) {
+        try (try Permits).take("boatStart")
+        try boat.createSandbox({
+          name: `task-${row.id}`,
+          labels: { ...where, role: "task", task: row.body, container: row.id },
+          idempotencyKey: row.id,
+        })
+        store.run("update row set kind = 'claimed' where area = 'containers' and kind = 'task' and id = ?", row.id)
+      }
+      return []
+    },
+  },
   {
     name: "pool_warm_spare",
-    when: (accepted, event) => event.type === "startThread" && !accepted.stopped && accepted.spares === 0,
+    when: (accepted, event) => event.type === "startTask" && !accepted.stopped && accepted.spares === 0,
     perform: (key, _accepted, idem) => effect {
       try (try Permits).take("boatStart")
       const boat = try BoatProvider
@@ -276,17 +311,11 @@ const poolJobs: ReadonlyArray<Job<PoolEvent, Pool, BoatProvider | Permits>> = [
 const containerTools = bindTools(
   {
     readContainer: gen.toolReadContainer.instance,
-    hibernate: gen.toolHibernateContainer.instance,
-    wake: gen.toolWakeContainer.instance,
-    destroy: gen.toolDestroyContainer.instance,
     saveSnapshot: gen.toolSaveSnapshot.instance,
     readPool: poolGen.toolReadPool.instance,
   },
   {
     readContainer: ContainerKeyInput,
-    hibernate: ContainerKeyInput,
-    wake: ContainerKeyInput,
-    destroy: ContainerKeyInput,
     saveSnapshot: ContainerKeyInput,
     readPool: PoolKeyInput,
   },
@@ -303,33 +332,6 @@ const containerTools = bindTools(
         snapshotRetention: gen.snapshotRetention,
         trialAllowlist: TRIAL_OUTBOUND_ALLOWLIST,
       }),
-    },
-    hibernate: {
-      at: (input) => ({ cell: containerCellOf(input), key: input.container as InstanceKey }),
-      run: (acting, input, send) => effect {
-        const role = builderRole(acting)
-        if (role === undefined) throw { kind: "NotPermitted", needs: "Build" } satisfies ToolError
-        const stepped = try send(input.container as InstanceKey, { type: "hibernate" } satisfies Event, role)
-        return stepped.after
-      },
-    },
-    wake: {
-      at: (input) => ({ cell: containerCellOf(input), key: input.container as InstanceKey }),
-      run: (acting, input, send) => effect {
-        const role = builderRole(acting)
-        if (role === undefined) throw { kind: "NotPermitted", needs: "Build" } satisfies ToolError
-        const stepped = try send(input.container as InstanceKey, { type: "wake" } satisfies Event, role)
-        return stepped.after
-      },
-    },
-    destroy: {
-      at: (input) => ({ cell: containerCellOf(input), key: input.container as InstanceKey }),
-      run: (acting, input, send) => effect {
-        const role = builderRole(acting)
-        if (role === undefined) throw { kind: "NotPermitted", needs: "Build" } satisfies ToolError
-        const stepped = try send(input.container as InstanceKey, { type: "destroy" } satisfies Event, role)
-        return stepped.after
-      },
     },
     saveSnapshot: {
       at: (input) => ({ cell: containerCellOf(input), key: input.container as InstanceKey }),
@@ -373,6 +375,7 @@ export const containers = defineArea({
     }),
     host(poolMachine(), {
       cell: "project",
+      lens: poolLens,
       self: succeed(undefined as unknown),
       reads: () => "Nothing",
       clock: poolClock,
@@ -469,11 +472,11 @@ export const containers = defineArea({
       () => succeed(undefined as unknown),
     ),
     accept(
-      poolGen.acceptChatStartThreadPool.instance,
-      StartThreadPoolMsg,
-      () => ({
-        event: { type: "startThread" as const } satisfies PoolEvent,
-        detail: undefined,
+      poolGen.acceptSwarmStartPool.instance,
+      StartTaskPoolMsg,
+      (started) => ({
+        event: { type: "startTask" as const } satisfies PoolEvent,
+        detail: started,
       }),
       () => succeed(undefined as unknown),
     ),

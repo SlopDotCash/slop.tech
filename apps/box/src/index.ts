@@ -33,15 +33,6 @@ export {
   type ExecRequest,
 } from "./exec.ts";
 export {
-  createHarnessManager,
-  resolveIsolatedVolume,
-  sanitizeHarnessEnv,
-  type HarnessLaunchRequest,
-  type HarnessManager,
-  type HarnessSessionRecord,
-  type HarnessVendor,
-} from "./harness.ts";
-export {
   MAX_REQUEST_BODY_BYTES,
   startBoxDaemon,
   type BoxDaemonConfig,

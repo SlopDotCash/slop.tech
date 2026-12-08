@@ -347,9 +347,6 @@ importers:
       '@vc/cache':
         specifier: workspace:*
         version: link:../../packages/cache
-      '@vc/chat':
-        specifier: workspace:*
-        version: link:../../packages/chat
       '@vc/checks':
         specifier: workspace:*
         version: link:../../packages/checks
@@ -572,40 +569,6 @@ importers:
         version: 5.1.0(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/browser-playwright@5.1.0)(@vitest/ui@5.1.0)(happy-dom@21.0.4)(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
 
   packages/cache:
-    dependencies:
-      '@vc/kit':
-        specifier: workspace:*
-        version: link:../kit
-      effect:
-        specifier: 'catalog:'
-        version: 4.1.1
-      vibelang-runtime:
-        specifier: 'catalog:'
-        version: 0.0.13(@effect/platform-bun@4.1.1(effect@4.1.1))(@effect/platform-node@4.1.1(effect@4.1.1)(redis@6.4.0(@opentelemetry/api@1.10.0)))(effect@4.1.1)
-    devDependencies:
-      '@effect/vitest':
-        specifier: 'catalog:'
-        version: 4.1.1(effect@4.1.1)(vitest@5.1.0)
-      '@types/node':
-        specifier: 'catalog:'
-        version: 26.6.11
-      '@vc/harness':
-        specifier: workspace:*
-        version: link:../harness
-      '@vc/twins':
-        specifier: workspace:*
-        version: link:../twins
-      vibelang:
-        specifier: 'catalog:'
-        version: 0.0.13(@babel/core@7.29.17)(effect@4.1.1)(typescript@6.0.3)
-      vibestack:
-        specifier: https://github.com/lalalune/vibestack/releases/download/v0.3.5/vibestack-0.3.5.tgz
-        version: https://github.com/lalalune/vibestack/releases/download/v0.3.5/vibestack-0.3.5.tgz(@antithesishq/bombadil@0.7.10)(@effect/vitest@4.1.1(effect@4.1.1)(vitest@5.1.0))(@vitest/browser-playwright@5.1.0)(effect@4.1.1)(playwright@1.65.0)(vibelang-vite@0.0.13(vibelang@0.0.13(@babel/core@7.29.17)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1)))(vibelang@0.0.13(@babel/core@7.29.17)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vitest@5.1.0)(zod@4.6.7)
-      vitest:
-        specifier: 'catalog:'
-        version: 5.1.0(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/browser-playwright@5.1.0)(@vitest/ui@5.1.0)(happy-dom@21.0.4)(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
-
-  packages/chat:
     dependencies:
       '@vc/kit':
         specifier: workspace:*

@@ -193,10 +193,8 @@ pure def sendToAgent(r: Review, by: Actor): Review =
 
 ### A comment whose agent thread closes without merging is open again
 
-A thread closes without merging when the person closes it
-([Chat](../chat/index.md#the-person-can-close-a-thread-without-merging-it-and-everything-under-it-stops))
-or drops it from its goal ([Swarm](../swarm/index.md#story-give-a-goal-and-let-it-run)),
-whether it was working, retrying, waiting on them or ready for review. Steering
+A thread closes without merging when it is closed or dropped, whether it
+was working, retrying, waiting on them or ready for review. Steering
 the thread back to work does not close it, and the comment stays with the
 agent. VibeCloud takes it back from the agent when the thread closes, with no
 new version and no notice. The builder can then send it to an agent again or mark
@@ -405,31 +403,14 @@ pure def sometimesSubscriberHasNewVersions(r: Review): bool =
 ## Story: Wire and tool bindings for prototype and client review
 
 > As the control plane, I want review's cross-area wires and external tools
-> declared beside its machine, so that share links, client comments, verdicts
-> and agent threads are checked against the spec.
+> declared beside its machine, so that share links, client comments and
+> verdicts are checked against the spec.
 
 ### Review declares its cross-area wires and external tools
 
 ```quint
 import wire as W from "../kinds/wire"
 import tool as T from "../kinds/tool"
-
-pure val emitReviewSendChat: W::Wire = {
-  name: "reviewSendChat", side: W::Emit, from: "review",
-  after: Set("sendToAgent"), to: "chat",
-  does: "startThread", as: "Person", onRefused: W::Drop, machine: reflected
-}
-
-pure val acceptChatDiscardReview: W::Wire = {
-  name: "chatDiscardReview", side: W::Accept, from: "chat",
-  after: Set("discard", "halt"), to: "review",
-  does: "returnToOpen", as: "Platform", onRefused: W::Drop, machine: reflected
-}
-pure val acceptChatMergeReview: W::Wire = {
-  name: "chatMergeReview", side: W::Accept, from: "chat",
-  after: Set("mergeThread", "autoMergeThread", "mergeReady"), to: "review",
-  does: "publish", as: "Agent", onRefused: W::Drop, machine: reflected
-}
 
 pure val toolReadReview: T::Tool = {
   name: "readReview", fullName: "review_readReview", does: T::Reads, as: Set(),
@@ -449,10 +430,6 @@ pure val toolSetReviewExpiry: T::Tool = {
 }
 pure val toolClearReviewExpiry: T::Tool = {
   name: "clearExpiry", fullName: "review_clearExpiry", does: T::Sends("clearExpiry"),
-  as: Set("Builder"), needs: "Build", surfaces: Set(T::Web), machine: reflected
-}
-pure val toolSendCommentToAgent: T::Tool = {
-  name: "sendToAgent", fullName: "review_sendToAgent", does: T::Sends("sendToAgent"),
   as: Set("Builder"), needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolMarkNoChangeNeeded: T::Tool = {

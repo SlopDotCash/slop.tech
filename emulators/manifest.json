@@ -43,7 +43,7 @@
         "packages/twins/src/twin.vibe"
       ],
       "status": "unverified",
-      "contractHash": "a0ef1f2085dd8f302442f4c6c04fe66fb753b28d949d09b5957e559a6e3771b3",
+      "contractHash": "521a4c7d8b7496679354fc8f4cbc3ca920ad2913143ff2401775cdb1d90a6549",
       "notes": "Per-namespace deterministic virtual clock and shared /__control/* emulator runtime (mounted at /clock; health /clock/now)."
     },
     {
@@ -71,38 +71,6 @@
       "status": "unverified",
       "contractHash": "ff14e3c25eaae03f6868e07db961dc5f753c0a5d30429f15146972560d3acbd0",
       "notes": "Cloudflare Email Service outbound + Email Routing inbound (DMARC/SPF/DKIM, suppressions, rate limits, link/code extraction; mounted at /email)."
-    },
-    {
-      "service": "github",
-      "kind": "http",
-      "provider": "vibestack-custom",
-      "baseUrlEnv": "GITHUB_API_BASE_URL",
-      "docsUrl": "https://docs.github.com/en/rest",
-      "files": [
-        "packages/twins/src/github.vibe"
-      ],
-      "status": "verified",
-      "contractHash": "0ceca523452968454f1a24dad617c5222e16bca2dc727e14d093e104590e8d9d",
-      "notes": "GitHub REST, GitHub Apps, repository mirror, PR, and signed webhook delivery emulator (mounted at /github).",
-      "verifiedAt": "2026-12-06T11:42:25.669Z",
-      "verifiedEndpoints": [
-        "GET /repos/lalalune/vibecloud",
-        "GET /repos/lalalune/vibecloud/git/ref/heads/main"
-      ],
-      "capturesDir": "emulators/captures/github"
-    },
-    {
-      "service": "harness",
-      "kind": "http",
-      "provider": "vibestack-custom",
-      "baseUrlEnv": "HARNESS_BASE_URL",
-      "docsUrl": "https://modelcontextprotocol.io/specification",
-      "files": [
-        "packages/twins/src/harness.vibe"
-      ],
-      "status": "unverified",
-      "contractHash": "975bba42d6be1fa99e3922eda9f75f42bd055ad839b0d874025546a89ba91c23",
-      "notes": "Coding agent harness emulator covering agent dispatch, cloud handoff, heartbeats and usage limits (mounted at /harness)."
     },
     {
       "service": "llm",

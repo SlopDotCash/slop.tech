@@ -18,7 +18,6 @@ import {
   type Listener,
   type OrgId,
   type ProjectId,
-  type ThreadId,
 } from "@vc/kit"
 import type { Sender } from "../gen/_machine.ts"
 import {
@@ -39,7 +38,6 @@ import {
   emitBillingDeleteStoppedProjects,
   emitBillingEmptyWalletProjects,
   emitBillingFillWalletProjects,
-  emitBillingPauseChat,
   emitBillingPauseChecks,
   emitBillingPauseSwarm,
   emitBillingStopContainers,
@@ -390,10 +388,6 @@ function defaultProjectForOrg(org: OrgId): ProjectId {
   return `prj_${(org as string).replace(/^org_/, "")}` as ProjectId
 }
 
-function defaultThreadForOrg(org: OrgId): ThreadId {
-  return `thr_${(org as string).replace(/^org_/, "")}` as ThreadId
-}
-
 function defaultContainerForOrg(org: OrgId): ContainerId {
   return `ctr_${(org as string).replace(/^org_/, "")}` as ContainerId
 }
@@ -402,13 +396,6 @@ function projectTargetForOrg(from: CellRef, key?: InstanceKey) {
   const org = orgOf(from)
   const project = defaultProjectForOrg(org)
   return { cell: { kind: "project", org, project } as CellRef, key: key ?? ("" as InstanceKey) }
-}
-
-function threadTargetForOrg(from: CellRef) {
-  const org = orgOf(from)
-  const project = defaultProjectForOrg(org)
-  const thread = defaultThreadForOrg(org)
-  return { cell: { kind: "thread", org, project, thread } as CellRef, key: thread as unknown as InstanceKey }
 }
 
 function containerTargetForOrg(from: CellRef) {
@@ -462,11 +449,6 @@ const billingEmits = [
     emitBillingDeleteStoppedProjects.instance,
     (after: Wallet) => (after.productionDeleted ? { deleted: true } : undefined),
     (_msg, from) => projectTargetForOrg(from, defaultProjectForOrg(orgOf(from)) as unknown as InstanceKey),
-  ),
-  emit(
-    emitBillingPauseChat.instance,
-    (after: Wallet) => ({ paused: after.buildsPaused }),
-    (_msg, from) => threadTargetForOrg(from),
   ),
   emit(
     emitBillingPauseSwarm.instance,

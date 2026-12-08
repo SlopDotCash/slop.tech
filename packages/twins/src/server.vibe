@@ -702,9 +702,9 @@ effect function answer(state: State, request: HttpServerRequest.HttpServerReques
 function endpointsAt(base: string): Endpoints {
   const at = (name: keyof Endpoints) => `${base}/${name}`
   return {
-    stripe: at("stripe"), boat: at("boat"), artifacts: at("artifacts"), github: at("github"),
+    stripe: at("stripe"), boat: at("boat"), artifacts: at("artifacts"),
     cloudflare: at("cloudflare"),
-    harness: at("harness"), oauth: at("oauth"), clock: at("clock"),
+    oauth: at("oauth"), clock: at("clock"),
     email: at("email"), llm: at("llm"), turnstile: at("turnstile"), r2: at("r2"),
   }
 }

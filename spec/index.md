@@ -10,8 +10,7 @@ A project, from prompt to product:
 - [Web](./web/): what a person sees: Home, Sign in, Projects and a project's tabs
 - [Projects](./projects/): a project and its repository
 - [Design](./design/): one design document per project: screens, stories, comments and versions
-- [Chat](./chat/): one chat per project, its threads, and what is running
-- [Swarm](./swarm/): a goal split into parallel work
+- [Swarm](./swarm/): a build's goal split into tasks that run in parallel
 - [Review](./review/): a prototype a client can comment on
 
 What runs it:

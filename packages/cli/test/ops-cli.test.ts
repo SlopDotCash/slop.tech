@@ -371,7 +371,7 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
     expect(idempotent.code).toBe(0);
   });
 
-  it('staff: manages orgs, suspend/reinstate, margins (lowest first), and orphan cleanup (spec/identity/index.md, "Story: Suspend an organization"; spec/containers/index.md, "Story: Clean up after me")', async () => {
+  it('staff: manages orgs, suspend/reinstate, margins (lowest first), and the orphan list (spec/identity/index.md, "Story: Suspend an organization"; spec/containers/index.md, "Story: Clean up after me")', async () => {
     const server = await startServer((call, _req, res) => {
       if (call.headers.authorization !== "Bearer staff_secret") {
         sendJson(res, 403, { kind: "refused", why: { kind: "NotPermitted", needs: "Staff" } });
@@ -410,10 +410,6 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
         });
         return;
       }
-      if (call.method === "POST" && call.path === "/api/v1/tools/containers_destroy") {
-        sendJson(res, 200, { deleted: true, ...(call.json as Record<string, unknown>) });
-        return;
-      }
       sendJson(res, 404, { error: "not found" });
     });
 
@@ -449,10 +445,6 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
     expect(orphans.code).toBe(0);
     expect((orphans.json as { readonly data: { readonly orphans: readonly unknown[] } }).data.orphans).toHaveLength(1);
 
-    const deleted = await execCli(["staff", "cleanup", "orphans", "--delete", "sb_orphan_9", "--org", "org_01", "--project", "prj_01", "--url", server.url, "--token", "staff_secret", "--json"]);
-    expect(deleted.code).toBe(0);
-    const delCall = server.calls.find((c) => c.path === "/api/v1/tools/containers_destroy");
-    expect(delCall?.json).toEqual({ org: "org_01", project: "prj_01", container: "sb_orphan_9", id: "sb_orphan_9" });
   });
 
   it('ledger diff: lists what was added, removed, renamed and changed between two commits of spec/lock.json, and against the working tree (spec/system/index.md, "Story: Work runs only while the organization may pay for it")', async () => {

@@ -240,7 +240,7 @@
         "51f5d57740c1"
       ],
       "Story: Remove someone completely / Removing a member ends their sessions, containers, cloud boxes and cloud-box logins at once": [
-        "3403dd7f4ca8",
+        "3b9eafc3dc7e",
         "0489598052c8",
         "2c74b92ae8a1"
       ],
@@ -309,7 +309,7 @@
         "a830124a1784"
       ],
       "Story: Suspend an organization / Suspending an organization stops its sessions, containers and cloud boxes, and nothing new starts until it is reinstated": [
-        "ee1e73347aa1",
+        "45b9b8cce02d",
         "f4f464fddaea",
         "a830124a1784"
       ],
@@ -351,7 +351,7 @@
       ],
       "Story: Wire and tool bindings for identity / Identity declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "300ee5b12cc2",
+        "342a17a3e39f",
         "29deab72af11"
       ]
     },
@@ -546,7 +546,7 @@
       ],
       "Story: Wire and tool bindings for billing / Billing declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "3b394adb92cb",
+        "0cae6c6edf88",
         "29deab72af11"
       ]
     },
@@ -706,407 +706,156 @@
         "29deab72af11"
       ]
     },
-    "spec/chat/index.md": {
-      "@document": [
-        "547474d05233"
-      ],
-      "## Story: Talk to one chat per project": [
-        "56771275086a"
-      ],
-      "Story: Talk to one chat per project / A thread is not started, working, waiting on me, ready for review or done": [
-        "16bea7f4b792",
-        "91a01ae3092e"
-      ],
-      "Story: Talk to one chat per project / Only the person switches the composer between Plan and Build": [
-        "e3b0c44298fc",
-        "76f7e28dbadd",
-        "743a8cbb1a6f"
-      ],
-      "Story: Talk to one chat per project / In Plan the project chat starts no thread": [
-        "2a028ddf7865",
-        "20f503dedcd4",
-        "743a8cbb1a6f"
-      ],
-      "Story: Talk to one chat per project / A project has one goal open at most": [
-        "fcc68e93a864",
-        "601820216e5e",
-        "743a8cbb1a6f"
-      ],
-      "Story: Talk to one chat per project / In Build the project chat plans a message as a new goal only while no goal is open": [
-        "ee68c16a5729",
-        "252a54c0014e",
-        "544ffcc277a3"
-      ],
-      "Story: Talk to one chat per project / A Build message sent while a goal is open is added to it, or starts a new goal only after the person stops the open one": [
-        "3b175c22329f",
-        "f7ef731f9719",
-        "1987ba540789"
-      ],
-      "Story: Talk to one chat per project / The project chat or the person starts a thread, never an agent, and it starts working with one agent": [
-        "f90cbc8949f9",
-        "33ac33ca980a",
-        "544ffcc277a3"
-      ],
-      "Story: Talk to one chat per project / A thread goes to work only while its project has a free place under its parallel limit": [
-        "f99449432cda",
-        "ce8964c01eac",
-        "743a8cbb1a6f"
-      ],
-      "Story: Talk to one chat per project / The person can steer a thread that is working or ready for review, and it goes back to work": [
-        "75962713c926",
-        "3ee6dec8fb9f",
-        "4a63af3008eb"
-      ],
-      "Story: Talk to one chat per project / A thread is handed in for review only when nothing it started is still running": [
-        "053145fd9bae",
-        "9b32e2932fc9",
-        "743a8cbb1a6f"
-      ],
-      "Story: Talk to one chat per project / The person can close a thread without merging it, and everything under it stops": [
-        "83a0a938f43a",
-        "1c937dfee832",
-        "743a8cbb1a6f"
-      ],
-      "Story: Talk to one chat per project / Suspending the organization or deleting the project closes its working and waiting threads, and reinstating or restoring it starts nothing": [
-        "e9aed72294c8",
-        "039659da3e67",
-        "743a8cbb1a6f"
-      ],
-      "Story: Talk to one chat per project / A thread that is done stays done, and a started thread is never unstarted": [
-        "e3b0c44298fc",
-        "56d961f067ef",
-        "743a8cbb1a6f"
-      ],
-      "Story: Talk to one chat per project / A thread the person steered can be handed in for review": [
-        "e3b0c44298fc",
-        "0ac30a9384ca",
-        "743a8cbb1a6f"
-      ],
-      "## Story: See what is running": [
-        "93da1900290e"
-      ],
-      "Story: See what is running / A thread has one agent at most": [
-        "ab11f499058e",
-        "1ad717884622",
-        "743a8cbb1a6f"
-      ],
-      "Story: See what is running / The project chat puts an agent back once on a working thread whose agent ended by itself, never on one the person stopped": [
-        "b94917e5b9fc",
-        "bb8b2fa3fdf3",
-        "4a63af3008eb"
-      ],
-      "Story: See what is running / A working thread whose agent ends by itself a second time waits on the person to try again": [
-        "c4235345a859",
-        "a878035a5449",
-        "743a8cbb1a6f"
-      ],
-      "Story: See what is running / Only the agent on a working thread starts sub-agents and commands": [
-        "82f42fb94ed0",
-        "5ccb95e80eb5",
-        "1987ba540789"
-      ],
-      "Story: See what is running / Anything running can be stopped, and stopping the agent stops what it started": [
-        "a73e45f3c758",
-        "aafd79596943",
-        "743a8cbb1a6f"
-      ],
-      "Story: See what is running / A sub-agent or a command runs only under an agent": [
-        "e3b0c44298fc",
-        "ce4ee45db13e",
-        "743a8cbb1a6f"
-      ],
-      "Story: See what is running / Nothing runs under a thread that is not started, ready for review or done": [
-        "e3b0c44298fc",
-        "bc9ee28d0906",
-        "743a8cbb1a6f"
-      ],
-      "Story: See what is running / What is running is never counted below zero": [
-        "abbfeb813c11",
-        "c0da8a895c50",
-        "743a8cbb1a6f"
-      ],
-      "Story: See what is running / An agent, a sub-agent and a command can run under one thread at once": [
-        "e3b0c44298fc",
-        "6cfca9ae39a6",
-        "743a8cbb1a6f"
-      ],
-      "Story: See what is running / Everything under a working thread can be stopped while the thread stays open": [
-        "e3b0c44298fc",
-        "acfd8671f23f",
-        "743a8cbb1a6f"
-      ],
-      "## Story: Decide what waits on me": [
-        "f3d02e320ec3"
-      ],
-      "Story: Decide what waits on me / A thread stops only for a question, an approval or a try again, and only the person's answer sends it back to work": [
-        "44cb8852b4e5",
-        "085c400c957b",
-        "4a63af3008eb"
-      ],
-      "Story: Decide what waits on me / A waiting thread leaves waiting only by the person's answer or by being closed": [
-        "b2def286fbf0",
-        "a51c332663bb",
-        "743a8cbb1a6f"
-      ],
-      "Story: Decide what waits on me / A thread waits on the person exactly when it has a question, needs an approval or waits to try again": [
-        "e3b0c44298fc",
-        "4f87282aba58",
-        "743a8cbb1a6f"
-      ],
-      "Story: Decide what waits on me / A thread whose starter left waits for a builder to continue it on their own account": [
-        "7e34334ff99a",
-        "ad80314b36a6",
-        "743a8cbb1a6f"
-      ],
-      "Story: Decide what waits on me / A thread whose starter left can wait with a question for a builder to continue it": [
-        "e3b0c44298fc",
-        "436adfe6c395",
-        "743a8cbb1a6f"
-      ],
-      "Story: Decide what waits on me / Checks pass only on work that was handed in": [
-        "14889f7963b2",
-        "d2c312b20f75",
-        "4a63af3008eb"
-      ],
-      "Story: Decide what waits on me / Failing checks send a thread back to work, and an agent starts on it": [
-        "c6a38997de9c",
-        "9aa3c5a2554e",
-        "743a8cbb1a6f"
-      ],
-      "Story: Decide what waits on me / A thread marked Checks failed stays ready for review until its project has a free place, then goes back to work": [
-        "00f9f9af93dc",
-        "8f68665d0868",
-        "4a63af3008eb"
-      ],
-      "Story: Decide what waits on me / A thread whose checks failed can be handed in again and pass them": [
-        "e3b0c44298fc",
-        "cdf780bcb881",
-        "743a8cbb1a6f"
-      ],
-      "Story: Decide what waits on me / Only the person turns auto-merge on or off": [
-        "e3b0c44298fc",
-        "39ef338dd5e4",
-        "743a8cbb1a6f"
-      ],
-      "Story: Decide what waits on me / While the project is paused nothing new starts under its threads": [
-        "510078cc13ff",
-        "4f899306c87c",
-        "743a8cbb1a6f"
-      ],
-      "Story: Decide what waits on me / While the project is paused the person still merges a thread by hand, and auto-merge and Merge all ready wait until builds resume": [
-        "89ed8c4d2f8b",
-        "97946e2b54e2",
-        "743a8cbb1a6f"
-      ],
-      "Story: Decide what waits on me / The person merges a thread that is ready for review; the project chat only with auto-merge on and checks passed": [
-        "dfebba1b989f",
-        "8ac1336eba64",
-        "1987ba540789"
-      ],
-      "Story: Decide what waits on me / The person may merge a thread marked Checks failed": [
-        "a578b13d669e",
-        "7cd9ab39dd6f",
-        "743a8cbb1a6f"
-      ],
-      "Story: Decide what waits on me / Only the person turns the project's mirror to GitHub on or off": [
-        "73e19db566b2",
-        "df530069cbb6",
-        "743a8cbb1a6f"
-      ],
-      "Story: Decide what waits on me / In a project mirrored to GitHub the person merges on the thread's pull request there, and auto-merge and Merge all ready are off while the mirror is on": [
-        "0278fcda3aad",
-        "641531ebbd70",
-        "743a8cbb1a6f"
-      ],
-      "Story: Decide what waits on me / A thread whose merge conflicts with main stays ready for review, marked Can't merge, until its agent rebases it on request": [
-        "5512c4a02342",
-        "2c81fbd6e49a",
-        "4870c049d4d1"
-      ],
-      "Story: Decide what waits on me / A thread is merged without the person only from review, with auto-merge on, checks passed and no mirror to GitHub": [
-        "e3b0c44298fc",
-        "8d6c8cccbd74",
-        "743a8cbb1a6f"
-      ],
-      "Story: Decide what waits on me / A merged thread is done, and one merged without the person had passing checks": [
-        "e3b0c44298fc",
-        "02e1a674cd8e",
-        "743a8cbb1a6f"
-      ],
-      "Story: Decide what waits on me / A thread can wait on the person for an approval": [
-        "e3b0c44298fc",
-        "cbe6a75cacc6",
-        "743a8cbb1a6f"
-      ],
-      "Story: Decide what waits on me / A thread whose checks pass can merge without the person once auto-merge is on": [
-        "e3b0c44298fc",
-        "12e483da0bca",
-        "743a8cbb1a6f"
-      ],
-      "Story: Decide what waits on me / Merging all ready threads merges each ready, passed thread in order and stops at the first that cannot merge": [
-        "b823b22a58fb",
-        "c010d255d2ca",
-        "c35c251a71d6"
-      ],
-      "## Story: Wire and tool bindings for chat": [
-        "aee31ff1080c"
-      ],
-      "Story: Wire and tool bindings for chat / Chat declares its cross-area wires and external tools": [
-        "e3b0c44298fc",
-        "76ec8cf6b0fc",
-        "29deab72af11"
-      ]
-    },
     "spec/checks/index.md": {
       "@document": [
-        "a95f2117f631"
+        "c5ae6d699028"
       ],
       "## Story: Check every change": [
-        "0c90b0836feb"
+        "ff9bef73af7d"
       ],
       "Story: Check every change / A run takes a push or a merge through ten stages in order, and is running, passed, failed or cancelled": [
-        "6cab9bf177d4",
-        "7358c8459a25"
+        "87b929ddd118",
+        "c3e38ff7d2e2"
       ],
       "Story: Check every change / A stage runs only when every stage before it passed": [
         "4f7cf7f07589",
         "1726cac15e80",
-        "e37408147c63"
+        "6e6920005168"
       ],
       "Story: Check every change / A stage that fails ends the run where it stands": [
         "2dae5b4380e0",
         "6551c1b03125",
-        "e37408147c63"
+        "6e6920005168"
       ],
       "Story: Check every change / A run passes only when all ten stages passed": [
         "e3b0c44298fc",
         "b90891f7bcc9",
-        "e37408147c63"
+        "6e6920005168"
       ],
       "Story: Check every change / The position only advances, one stage at a time, and never past the last stage": [
         "e3b0c44298fc",
         "0b2d558ee760",
-        "e37408147c63"
+        "6e6920005168"
       ],
       "Story: Check every change / Every run ends: it passes, fails or is cancelled": [
         "33b3ee7c1536",
         "faee84d0adfc",
-        "e37408147c63"
+        "6e6920005168"
       ],
       "Story: Check every change / A run can pass all ten stages": [
         "e3b0c44298fc",
         "8f653cf888ad",
-        "e37408147c63"
+        "6e6920005168"
       ],
       "Story: Check every change / A run can fail at its proofs, with the six stages before them passed": [
         "e3b0c44298fc",
         "d331e38d4600",
-        "e37408147c63"
+        "6e6920005168"
       ],
-      "Story: Check every change / A failed run is opened once, at the stage that failed: a push's in its thread, a merge's in the project chat and on the merged thread": [
-        "a6d89d9f3bf4",
-        "e719235cd36d",
-        "9361addc6bb2"
+      "Story: Check every change / A failed run is opened once, at the stage that failed: a push's on its task, a merge's on main": [
+        "5ec3e91af146",
+        "bf84d4d2a842",
+        "ea05844d3b74"
       ],
       "Story: Check every change / A failure carries what its stage found": [
         "9989f6b477a3",
         "0a50ec56e0af",
-        "3b64713cfc1d"
+        "249c633276b7"
       ],
       "Story: Check every change / Every failed run is opened": [
         "c1ccfb9aabd6",
-        "a13ffb8dcfe3",
-        "e37408147c63"
+        "106f29f411d8",
+        "6e6920005168"
       ],
       "Story: Check every change / A run that failed at its proofs can be opened there": [
         "e3b0c44298fc",
-        "b30bc8ede720",
-        "e37408147c63"
+        "7ab387e9a324",
+        "6e6920005168"
       ],
-      "Story: Check every change / A failed run on main can be opened in the project chat": [
+      "Story: Check every change / A failed run on main can be opened on main": [
         "e3b0c44298fc",
-        "5c5468d66140",
-        "e37408147c63"
+        "9561b99df1c0",
+        "6e6920005168"
       ],
       "## Story: Stop paying for stale runs": [
-        "5d136791f0b3"
+        "f966e40945a0"
       ],
       "Story: Stop paying for stale runs / A newer push to the same branch, or a newer merge to main, cancels a run that is still running": [
         "2f559033ab4c",
         "3de233f128dd",
-        "e37408147c63"
+        "6e6920005168"
       ],
-      "Story: Stop paying for stale runs / Closing its thread, deleting its project or suspending its organization cancels a run that is still running": [
-        "3f46cea2d340",
+      "Story: Stop paying for stale runs / Ending its task, deleting its project or suspending its organization cancels a run that is still running": [
+        "2c42ab460fdc",
         "3da91929cfee",
-        "e37408147c63"
+        "6e6920005168"
       ],
       "Story: Stop paying for stale runs / At a pause, a stage already running finishes within 10 minutes and nothing new starts": [
         "f4898034df06",
         "e5b8983cf347",
-        "e37408147c63"
+        "6e6920005168"
       ],
       "Story: Stop paying for stale runs / Only a cancelled run has a stage cut off": [
         "e3b0c44298fc",
         "fd4694bddb05",
-        "e37408147c63"
+        "6e6920005168"
       ],
       "Story: Stop paying for stale runs / A stage whose inputs did not change is reused from the cache and bills nothing": [
         "d0e32032c477",
         "d41e3b653840",
-        "e37408147c63"
+        "6e6920005168"
       ],
       "Story: Stop paying for stale runs / A run on main reuses its model and proof results only when a trusted run wrote them": [
-        "22c6ac2d84f7",
+        "b1e5f8137f39",
         "bcd3efe1b04a",
-        "e37408147c63"
+        "6e6920005168"
       ],
       "Story: Stop paying for stale runs / Seconds are billed only for stages that really ran": [
         "bc1560c1e784",
         "c2b31db09a48",
-        "e37408147c63"
+        "6e6920005168"
       ],
       "Story: Stop paying for stale runs / A finished run never changes, except that a failed one is opened": [
-        "7eda429f7e73",
+        "9fd95b6f78c2",
         "e2f946665576",
-        "e37408147c63"
+        "6e6920005168"
       ],
       "Story: Stop paying for stale runs / Nothing happens to a passed or cancelled run": [
-        "b072a16fcf22",
-        "58b3b6807860",
-        "fa75cd0a4553"
+        "9218cbfc1c28",
+        "f7b91548ffd3",
+        "20ac065da176"
       ],
       "Story: Stop paying for stale runs / A run can be cancelled part way, with stages still to run": [
         "e3b0c44298fc",
         "ac61c2f863c2",
-        "e37408147c63"
+        "6e6920005168"
       ],
       "Story: Stop paying for stale runs / A cancel can cut a stage off, and can land before anything was billed": [
         "e3b0c44298fc",
         "7fa6fe5c8682",
-        "e37408147c63"
+        "6e6920005168"
       ],
       "Story: Stop paying for stale runs / A run whose inputs did not change passes and bills nothing": [
         "e3b0c44298fc",
         "75380b2c773f",
-        "e37408147c63"
+        "6e6920005168"
       ],
       "Story: Stop paying for stale runs / A push may reuse a model or proof result an ordinary run wrote": [
         "e3b0c44298fc",
         "d9b3826a37c4",
-        "e37408147c63"
+        "6e6920005168"
       ],
       "Story: Stop paying for stale runs / A run on main can reuse every stage when trusted runs wrote its results": [
         "e3b0c44298fc",
         "bf364cc8bfad",
-        "e37408147c63"
+        "6e6920005168"
       ],
       "## Story: Wire and tool bindings for checks": [
-        "a3364d028444"
+        "3cca0106acb2"
       ],
       "Story: Wire and tool bindings for checks / Checks declares its cross-area wires and read tool": [
         "e3b0c44298fc",
-        "d85a604ad67c",
+        "00853a420afd",
         "29deab72af11"
       ]
     },
@@ -1350,46 +1099,46 @@
       ],
       "Story: Wire and tool bindings for containers / Containers declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "1f09dbd10791",
+        "248c185c8e36",
         "29deab72af11"
       ]
     },
     "spec/containers/pool.md": {
       "@document": [
-        "04a3f8ea5180"
+        "6e7fa60285b8"
       ],
-      "## Story: Start the next thread on a warm spare": [
-        "743abf455919"
+      "## Story: Start the next task on a warm spare": [
+        "b38c98e95366"
       ],
-      "Story: Start the next thread on a warm spare / A project is active while it started a thread less than the idle limit ago": [
-        "40ab9ea396ed",
+      "Story: Start the next task on a warm spare / A project is active while it started a task less than the idle limit ago": [
+        "26683647d174",
         "9676529b161d",
         "262c5fcb7429"
       ],
-      "Story: Start the next thread on a warm spare / A thread that starts takes the spare when there is one": [
-        "473a16d6c2d9",
-        "77b9a9aa1704",
-        "2f30378ad84b"
+      "Story: Start the next task on a warm spare / A task that starts takes the spare when there is one": [
+        "2bc32e91a00b",
+        "095cb07cfaa9",
+        "0c16659e958e"
       ],
-      "Story: Start the next thread on a warm spare / Only an active project that is not stopped and has no spare is given one": [
+      "Story: Start the next task on a warm spare / Only an active project that is not stopped and has no spare is given one": [
         "e3b0c44298fc",
         "1b9c0ae7576e",
-        "2f30378ad84b"
+        "0c16659e958e"
       ],
-      "Story: Start the next thread on a warm spare / A project never keeps more than one spare": [
+      "Story: Start the next task on a warm spare / A project never keeps more than one spare": [
         "e3b0c44298fc",
         "6b04614507d0",
-        "2f30378ad84b"
+        "0c16659e958e"
       ],
-      "Story: Start the next thread on a warm spare / An active project with no spare gets one": [
-        "b5ecf6bea733",
+      "Story: Start the next task on a warm spare / An active project with no spare gets one": [
+        "683d98d481e2",
         "ce3f76a95859",
-        "2f30378ad84b"
+        "0c16659e958e"
       ],
-      "Story: Start the next thread on a warm spare / A thread can start on the spare": [
+      "Story: Start the next task on a warm spare / A task can start on the spare": [
         "e3b0c44298fc",
         "1239f2a58ad3",
-        "2f30378ad84b"
+        "0c16659e958e"
       ],
       "## Story: Let an unused spare sleep": [
         "5737ccced01b"
@@ -1397,59 +1146,59 @@
       "Story: Let an unused spare sleep / Time passing counts how long the project has been quiet and the spare has waited": [
         "310252563792",
         "08118b148364",
-        "1be0c1fce07a"
+        "ec001753bde5"
       ],
       "Story: Let an unused spare sleep / The sweeper puts the spare to sleep only at the idle limit": [
         "e3b0c44298fc",
         "0613933b9374",
-        "2f30378ad84b"
+        "0c16659e958e"
       ],
       "Story: Let an unused spare sleep / A spare at its idle limit is put to sleep": [
-        "fb3e0762e687",
+        "916c7982eb45",
         "a171783389b3",
-        "2f30378ad84b"
+        "0c16659e958e"
       ],
       "Story: Let an unused spare sleep / The waits never pass the idle limit, and only a spare waits": [
         "e3b0c44298fc",
         "8bc38178d1a8",
-        "2f30378ad84b"
+        "0c16659e958e"
       ],
       "Story: Let an unused spare sleep / The spare has waited no longer than the project has been quiet": [
-        "139bf776001a",
+        "ab3feffdc640",
         "5ebc7a1b0979",
-        "2f30378ad84b"
+        "0c16659e958e"
       ],
-      "Story: Let an unused spare sleep / The spare leaves only for a thread, once the project is no longer active, or when it is stopped": [
+      "Story: Let an unused spare sleep / The spare leaves only for a task, once the project is no longer active, or when it is stopped": [
         "e3b0c44298fc",
         "6f0603c5929c",
-        "2f30378ad84b"
+        "0c16659e958e"
       ],
       "Story: Let an unused spare sleep / A project that went quiet can be left with nothing warm": [
         "e3b0c44298fc",
         "31ed93399924",
-        "2f30378ad84b"
+        "0c16659e958e"
       ],
       "Story: Let an unused spare sleep / Stopping a project takes its spare at once": [
         "d15fb9364a2d",
         "bd165e39a62b",
-        "2f30378ad84b"
+        "0c16659e958e"
       ],
       "Story: Let an unused spare sleep / A stopped project keeps no spare": [
         "e3b0c44298fc",
         "d8dc849f1a34",
-        "2f30378ad84b"
+        "0c16659e958e"
       ],
       "Story: Let an unused spare sleep / A project can be stopped while it is still active": [
         "e3b0c44298fc",
         "ea3a13064430",
-        "2f30378ad84b"
+        "0c16659e958e"
       ],
       "## Story: Wire and tool bindings for the container pool": [
-        "73e01d7ef378"
+        "3fe6a2de68b7"
       ],
       "Story: Wire and tool bindings for the container pool / Container pool declares its cross-area wires and read tool": [
         "e3b0c44298fc",
-        "4a3b3f6cda81",
+        "fdca6fb08352",
         "29deab72af11"
       ]
     },
@@ -1543,7 +1292,7 @@
         "00fd8564ba5e"
       ],
       "## Story: Change the design and its stories together": [
-        "533e6ebfdad7"
+        "def9ec52e938"
       ],
       "Story: Change the design and its stories together / The design is its versions, the version it shows, what Redo would bring back, its comments and an id counter": [
         "9bd744fbf263",
@@ -1917,7 +1666,7 @@
     },
     "spec/index.md": {
       "@document": [
-        "6aa4d23f7fca"
+        "d0457975837a"
       ]
     },
     "spec/models/sizes.md": {
@@ -2225,7 +1974,7 @@
       ],
       "Story: Wire and tool bindings for projects / Projects declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "160692796aa2",
+        "afe91ce6c7b0",
         "29deab72af11"
       ]
     },
@@ -2299,7 +2048,7 @@
         "4c816b2bdd81"
       ],
       "Story: Comment and approve as a client / A comment whose agent thread closes without merging is open again": [
-        "b511e15501a2",
+        "05df35900527",
         "4c588e137e85",
         "4c816b2bdd81"
       ],
@@ -2359,205 +2108,164 @@
         "20820e6ccd3f"
       ],
       "## Story: Wire and tool bindings for prototype and client review": [
-        "9aefae950063"
+        "8f2475d80e12"
       ],
       "Story: Wire and tool bindings for prototype and client review / Review declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "c8139a7fa351",
-        "29deab72af11"
+        "85ed2a9c0580",
+        "1ae058725ca1"
       ]
     },
     "spec/swarm/index.md": {
       "@document": [
-        "2f66927e53eb"
+        "d71952c0cba3"
       ],
       "## Story: Give a goal and let it run": [
-        "6eb122a233be"
+        "05b848799bb5"
       ],
-      "Story: Give a goal and let it run / A goal counts its tasks as blocked, ready, running, retrying, ready for review, waiting on me, stopped, merged or dropped": [
-        "ce5f6a44c11d",
-        "7033ef6e0c4a",
-        "c43a5126c380"
+      "Story: Give a goal and let it run / A goal is a draft until it is planned, then runs until it is done, stopped or failed, and holds its tasks by number": [
+        "a452d84a2399",
+        "7746371c15be"
       ],
-      "Story: Give a goal and let it run / Planning splits a goal that had no tasks into tasks, at least one of which can start at once": [
-        "a7514a2028c6",
-        "1b417c5cf0be",
-        "e10f95d3f79e"
+      "Story: Give a goal and let it run / The build plans a draft's tasks one by one, each needing only tasks planned before it, then sets the goal running": [
+        "200f053f7910",
+        "023ed197040f",
+        "dc69e4a3f05e"
       ],
-      "Story: Give a goal and let it run / A failed task is retried once, then waits on me until I send it back for another try": [
-        "22a01388c778",
-        "aa6c1d7a7816",
-        "e10f95d3f79e"
+      "Story: Give a goal and let it run / A goal that is not running yet has started nothing": [
+        "acc071b00238",
+        "978db87602da",
+        "dc69e4a3f05e"
       ],
-      "Story: Give a goal and let it run / A task whose work is finished is handed in for review and gives up its place": [
+      "Story: Give a goal and let it run / Every task has a number below the count of tasks, and needs only tasks numbered before it": [
         "e3b0c44298fc",
-        "efe7ffe8ddd3",
-        "fe52b91e7e8c"
+        "be3d25307365",
+        "dc69e4a3f05e"
       ],
-      "Story: Give a goal and let it run / Failing checks send a task ready for review back to running when a place is free, and are not a failure": [
-        "c5e6e9a40683",
-        "1366ed32864a",
-        "e10f95d3f79e"
+      "Story: Give a goal and let it run / A task's helper says what it is doing in words of a fixed list, and only while the task works": [
+        "8a5dfb1c5f6d",
+        "2467d2827905",
+        "dc69e4a3f05e"
       ],
-      "Story: Give a goal and let it run / I merge a task that is ready for review; the chat only with auto-merge on, the task's checks passed and no mirror to GitHub": [
-        "eb8a9f9f194c",
-        "7f6a70283f26",
-        "70d6ac23ad31"
-      ],
-      "Story: Give a goal and let it run / Only I turn the project's mirror to GitHub on or off": [
-        "066a5b42b778",
-        "00daf1b871b0",
-        "e10f95d3f79e"
-      ],
-      "Story: Give a goal and let it run / In a project mirrored to GitHub I merge a task on its pull request there, and the chat merges nothing": [
-        "e1a58f0b455a",
-        "fda4b6c40c3e",
-        "70d6ac23ad31"
-      ],
-      "Story: Give a goal and let it run / A task whose merge conflicts with main stays ready for review, marked Can't merge, until I have it rebased": [
-        "eae32d68b0f4",
-        "6227d15126e2",
-        "6aefbf70317f"
-      ],
-      "Story: Give a goal and let it run / Merging a task, or my dropping one that has started and is not stopped, releases the tasks that depended on it": [
-        "06444b0b6c5a",
-        "232d3f76e65f",
-        "2708f1ce8b53"
-      ],
-      "Story: Give a goal and let it run / A place freed by dropping a running task goes to a ready one": [
+      "Story: Give a goal and let it run / A task whose work is finished is handed in by its helper, and its check run starts": [
         "e3b0c44298fc",
-        "156c1029f0fc",
-        "70d6ac23ad31"
+        "3a18bff2befb",
+        "dc69e4a3f05e"
       ],
-      "Story: Give a goal and let it run / I can steer a task that is ready for review back to running when a place is free": [
-        "31c62a5bc961",
-        "785809a3c07a",
-        "70d6ac23ad31"
+      "Story: Give a goal and let it run / A task whose checks pass is merged with nobody asked": [
+        "d3b8396facf3",
+        "ed41acbc68da",
+        "dc69e4a3f05e"
       ],
-      "Story: Give a goal and let it run / A goal is done only when no task is left and the checks pass on the result": [
+      "Story: Give a goal and let it run / A task that fails is repaired at most twice, and a third failure fails the goal": [
+        "7ebf90d7dc1d",
+        "d6784f653323",
+        "dc69e4a3f05e"
+      ],
+      "Story: Give a goal and let it run / A goal is done only when every task is merged and the checks on the result pass": [
+        "5893606c8e75",
+        "d794853bac08",
+        "15680e318b25"
+      ],
+      "Story: Give a goal and let it run / A task starts only after every task it needs is merged": [
         "e3b0c44298fc",
-        "e9d33888d821",
-        "e10f95d3f79e"
+        "ca32782f6681",
+        "dc69e4a3f05e"
       ],
-      "Story: Give a goal and let it run / The checks run on the result once no task is left, and adding a task discards what they said": [
-        "973a223dd9f2",
-        "c3f547cda912",
-        "e10f95d3f79e"
-      ],
-      "Story: Give a goal and let it run / While a goal runs, a blocked task has another ahead of it that is ready, running, ready for review or waiting on me": [
+      "Story: Give a goal and let it run / A merged task stays merged, no task is lost and a repair is never taken back": [
         "e3b0c44298fc",
-        "64ff7379b01f",
-        "e10f95d3f79e"
+        "944e484388e7",
+        "dc69e4a3f05e"
       ],
-      "Story: Give a goal and let it run / No task is lost: a merged or dropped task stays so, and no count is negative": [
-        "e3b0c44298fc",
-        "6886e610ebbd",
-        "e10f95d3f79e"
+      "Story: Give a goal and let it run / The build stops a goal, and slop.tech ends each task that was still at work": [
+        "faa6648ad749",
+        "8d078639e19c",
+        "dc69e4a3f05e"
       ],
-      "Story: Give a goal and let it run / A goal can finish with one task merged and another dropped": [
+      "Story: Give a goal and let it run / A goal that is done, stopped or failed never runs again": [
         "e3b0c44298fc",
-        "d48940655ef1",
-        "70d6ac23ad31"
+        "6fc23ed3731c",
+        "dc69e4a3f05e"
       ],
-      "Story: Give a goal and let it run / A goal whose tasks depend on one another can finish, the chat merging what auto-merge allows": [
+      "Story: Give a goal and let it run / Every task still at work in a stopped or failed goal is ended": [
         "e3b0c44298fc",
-        "90c8b785ee1f",
-        "70d6ac23ad31"
+        "0a04e0224a1b",
+        "dc69e4a3f05e"
+      ],
+      "Story: Give a goal and let it run / Suspending the organization stops its running goal, and reinstating it restarts nothing": [
+        "3cf1ca476b12",
+        "84aec170368c",
+        "dc69e4a3f05e"
+      ],
+      "Story: Give a goal and let it run / A goal can finish after a task was repaired": [
+        "e3b0c44298fc",
+        "8b8206a73356",
+        "dc69e4a3f05e"
+      ],
+      "Story: Give a goal and let it run / A goal can finish after the checks on its result sent it back for a fix": [
+        "e3b0c44298fc",
+        "5cb1acc6cf20",
+        "dc69e4a3f05e"
+      ],
+      "Story: Give a goal and let it run / A goal can fail once a task has failed three times": [
+        "e3b0c44298fc",
+        "a5902c7105c1",
+        "dc69e4a3f05e"
+      ],
+      "Story: Give a goal and let it run / A task whose helper ended can start again in a new container": [
+        "e3b0c44298fc",
+        "7e29ef5ae30b",
+        "dc69e4a3f05e"
+      ],
+      "Story: Give a goal and let it run / A goal whose tasks depend on one another can finish": [
+        "e3b0c44298fc",
+        "0575e1abc7e7",
+        "dc69e4a3f05e"
+      ],
+      "Story: Give a goal and let it run / A stopped goal ends what was at work and keeps what was merged": [
+        "e3b0c44298fc",
+        "77161332f392",
+        "dc69e4a3f05e"
+      ],
+      "Story: Give a goal and let it run / Suspending the organization can stop a goal while its tasks work": [
+        "e3b0c44298fc",
+        "e962fd2997ce",
+        "79c2d0052d38"
       ],
       "## Story: Work in parallel, always": [
-        "f6ca6c843daf"
+        "cb8ebc97eb6c"
       ],
-      "Story: Work in parallel, always / A project starts a task only while it runs fewer than its parallel limit, 8 unless the project sets another": [
-        "d54981a5335b",
-        "ef1b351ac079",
-        "86047c810f0e"
+      "Story: Work in parallel, always / slop.tech starts a task once every task it needs is merged, in a container of its own": [
+        "0ddfd5dd164d",
+        "bb890e17666b",
+        "5834d79fd646"
       ],
-      "Story: Work in parallel, always / A member who may build changes the parallel limit at any time, and it applies to the tasks that start from then on": [
-        "4370c1343cc2",
-        "83f9c9e7eb4f",
-        "e10f95d3f79e"
-      ],
-      "Story: Work in parallel, always / Tasks that already run go on when the limit is lowered below them": [
+      "Story: Work in parallel, always / A task that can start does not wait for another to finish": [
         "e3b0c44298fc",
-        "211812815c2d",
-        "e10f95d3f79e"
+        "2576c4a9b621",
+        "d4cbff10351c"
       ],
-      "Story: Work in parallel, always / VibeCloud tells a running goal how many places the rest of its project holds, which grows only into places that are free": [
+      "Story: Work in parallel, always / Tasks that need nothing work at the same time": [
         "e3b0c44298fc",
-        "16e5daf9115e",
-        "e10f95d3f79e"
+        "fb50bb40eef3",
+        "dc69e4a3f05e"
       ],
-      "Story: Work in parallel, always / Every ready task starts at once, up to the places that are free": [
-        "1e325896b54a",
-        "7fd03cdd0c6b",
-        "e10f95d3f79e"
+      "Story: Work in parallel, always / slop.tech pauses and resumes a project, and what runs goes on": [
+        "7f51dee1d8f0",
+        "182669605dd9",
+        "dc69e4a3f05e"
       ],
-      "Story: Work in parallel, always / A ready task does not wait while there is room for it": [
+      "Story: Work in parallel, always / A task can be merged while the project is paused": [
         "e3b0c44298fc",
-        "51ac717e6a61",
-        "3aa3206e4723"
-      ],
-      "Story: Work in parallel, always / Every task that has started has a branch of its own": [
-        "e3b0c44298fc",
-        "f40052ac38cb",
-        "e10f95d3f79e"
-      ],
-      "Story: Work in parallel, always / VibeCloud pauses and resumes a project, and what runs goes on": [
-        "5ded23c88e2d",
-        "7a7299aa91b6",
-        "e10f95d3f79e"
-      ],
-      "Story: Work in parallel, always / I can merge a task while the project is paused at its cap": [
-        "e3b0c44298fc",
-        "70a714dbb5a4",
-        "70d6ac23ad31"
-      ],
-      "Story: Work in parallel, always / I stop a goal, and its running tasks stop and keep their branches": [
-        "2781c9d94886",
-        "a43b954fbd7b",
-        "e10f95d3f79e"
-      ],
-      "Story: Work in parallel, always / Suspending the organization stops its running goal, and reinstating it restarts nothing": [
-        "4722a17a473a",
-        "e6eb51db5f63",
-        "e10f95d3f79e"
-      ],
-      "Story: Work in parallel, always / A task marked Checks failed stays ready for review after a suspension is lifted": [
-        "e3b0c44298fc",
-        "a54b180e8f2c",
-        "e10f95d3f79e"
-      ],
-      "Story: Work in parallel, always / No branch is deleted, whether the goal runs, is stopped or finishes": [
-        "e3b0c44298fc",
-        "519e3455ec11",
-        "e10f95d3f79e"
-      ],
-      "Story: Work in parallel, always / Tasks can wait for a place when eight are already running": [
-        "e3b0c44298fc",
-        "6c9ca24e95c3",
-        "e10f95d3f79e"
-      ],
-      "Story: Work in parallel, always / Under a lower limit, tasks can wait while the goal and the rest of the project hold every place": [
-        "e3b0c44298fc",
-        "ec00d27e24f2",
-        "e10f95d3f79e"
-      ],
-      "Story: Work in parallel, always / A stopped goal keeps the branches of the tasks it stopped": [
-        "e3b0c44298fc",
-        "4dc43f54dc7d",
-        "e10f95d3f79e"
-      ],
-      "Story: Work in parallel, always / I can still merge a finished task after stopping its goal": [
-        "e3b0c44298fc",
-        "c472dd60a0cc",
-        "70d6ac23ad31"
+        "3c7065ab4ac5",
+        "dc69e4a3f05e"
       ],
       "## Story: Wire and tool bindings for goals and swarm": [
-        "023400b64558"
+        "50ff12e7ddc6"
       ],
       "Story: Wire and tool bindings for goals and swarm / Swarm declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "16c49c24eae6",
+        "5713d847f12d",
         "29deab72af11"
       ]
     },

@@ -755,21 +755,6 @@ pure val toolReadContainer: T::Tool = {
   name: "readContainer", fullName: "containers_readContainer", does: T::Reads, as: Set(),
   needs: "Nothing", surfaces: Set(T::Web, T::Run), machine: reflected
 }
-pure val toolHibernateContainer: T::Tool = {
-  name: "hibernate", fullName: "containers_hibernate", does: T::Sends("hibernate"),
-  as: Set("Owner", "Admin", "Developer"), needs: "Build",
-  surfaces: Set(T::Web), machine: reflected
-}
-pure val toolWakeContainer: T::Tool = {
-  name: "wake", fullName: "containers_wake", does: T::Sends("wake"),
-  as: Set("Owner", "Admin", "Developer"), needs: "Build",
-  surfaces: Set(T::Web), machine: reflected
-}
-pure val toolDestroyContainer: T::Tool = {
-  name: "destroy", fullName: "containers_destroy", does: T::Sends("destroy"),
-  as: Set("Owner", "Admin", "Developer"), needs: "Build",
-  surfaces: Set(T::Web), machine: reflected
-}
 pure val toolSaveSnapshot: T::Tool = {
   name: "saveSnapshot", fullName: "containers_saveSnapshot", does: T::Sends("saveSnapshot"),
   as: Set("Owner", "Admin", "Developer"), needs: "Build",

@@ -1,4 +1,4 @@
-// spec/containers/pool.md, "Story: Start the next thread on a warm spare"; spec/containers/pool.md, "Story: Let an unused spare sleep"
+// spec/containers/pool.md, "Story: Start the next task on a warm spare"; spec/containers/pool.md, "Story: Let an unused spare sleep"
 import { Effect, Stream } from "effect";
 import { CellStore, Clock, Courier, ProviderInputs, cellsOf, ids, serveCell, unwiredEndpoints } from "@vc/kit";
 import type { Acting, CellRef, CellRuntime, Endpoints, Instant, InstanceKey, OrgId, Policies, ProjectId } from "@vc/kit";

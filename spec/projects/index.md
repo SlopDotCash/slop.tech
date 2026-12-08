@@ -578,21 +578,6 @@ pure val emitProjectsStopChecks: W::Wire = {
   after: Set("remove", "removeWithOrganization", "deleteStoppedProduction"),
   to: "checks", does: "stopWithItsWork", as: "", onRefused: W::Drop, machine: reflected
 }
-pure val emitProjectsHaltChat: W::Wire = {
-  name: "projectsHaltChat", side: W::Emit, from: "projects",
-  after: Set("remove", "removeWithOrganization", "deleteStoppedProduction"),
-  to: "chat", does: "halt", as: "VibeCloud", onRefused: W::Drop, machine: reflected
-}
-pure val emitProjectsMirrorChat: W::Wire = {
-  name: "projectsMirrorChat", side: W::Emit, from: "projects",
-  after: Set("startMirror", "stopMirror"), to: "chat",
-  does: "setMirrored", as: "Person", onRefused: W::Drop, machine: reflected
-}
-pure val emitProjectsMirrorSwarm: W::Wire = {
-  name: "projectsMirrorSwarm", side: W::Emit, from: "projects",
-  after: Set("startMirror", "stopMirror"), to: "swarm",
-  does: "setMirrored", as: "Person", onRefused: W::Drop, machine: reflected
-}
 pure val emitProjectsRestoreBilling: W::Wire = {
   name: "projectsRestoreBilling", side: W::Emit, from: "projects",
   after: Set("restore", "restoreWithOrganization"), to: "billing",
@@ -648,26 +633,6 @@ pure val toolRenameProject: T::Tool = {
   name: "rename", fullName: "projects_rename", does: T::Sends("rename"),
   as: Set("Owner", "Admin", "Developer"), needs: "Build",
   surfaces: Set(T::Web), machine: reflected
-}
-pure val toolCloneRepository: T::Tool = {
-  name: "cloneRepository", fullName: "projects_cloneRepository", does: T::Sends("cloneRepository"),
-  as: Set("Owner", "Admin", "Developer", "Billing"), needs: "Clone",
-  surfaces: Set(T::Web, T::Run), machine: reflected
-}
-pure val toolStartMirror: T::Tool = {
-  name: "startMirror", fullName: "projects_startMirror", does: T::Sends("startMirror"),
-  as: Set("Owner", "Admin", "Developer"), needs: "Build",
-  surfaces: Set(T::Web), machine: reflected
-}
-pure val toolStopMirror: T::Tool = {
-  name: "stopMirror", fullName: "projects_stopMirror", does: T::Sends("stopMirror"),
-  as: Set("Owner", "Admin", "Developer"), needs: "Build",
-  surfaces: Set(T::Web), machine: reflected
-}
-pure val toolExportProject: T::Tool = {
-  name: "exportProject", fullName: "projects_exportProject", does: T::Sends("exportProject"),
-  as: Set("Owner", "Admin", "Developer"), needs: "Build",
-  surfaces: Set(T::Web, T::Run), machine: reflected
 }
 pure val toolRemoveProject: T::Tool = {
   name: "remove", fullName: "projects_remove", does: T::Sends("remove"),

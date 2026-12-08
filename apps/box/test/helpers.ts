@@ -132,7 +132,7 @@ export function startControlSinkEffect(): Effect.Effect<LoopbackControlSink, Err
       }> = [];
       const srv = await listenLoopback((req, res) => {
         void readAllBytes(req).then((buf) => {
-          if (req.method === "POST" && req.url === "/api/v1/tools/containers_readContainer") {
+          if (req.method === "POST" && req.url?.startsWith("/api/v1/tools/") === true) {
             const parsed = JSON.parse(buf.toString("utf8")) as Record<string, unknown>;
             const authorization = typeof req.headers.authorization === "string" ? req.headers.authorization : "";
             received.push({ path: req.url, authorization, body: parsed });

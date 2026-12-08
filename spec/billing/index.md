@@ -819,15 +819,10 @@ pure val emitBillingDeleteStoppedProjects: W::Wire = {
   after: Set("passHours"), to: "projects",
   does: "deleteStoppedProduction", as: "Sweeper", onRefused: W::Drop, machine: reflected
 }
-pure val emitBillingPauseChat: W::Wire = {
-  name: "billingPauseChat", side: W::Emit, from: "billing",
-  after: Set("charge", "chargeFee", "declinePlan", "topUp", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
-  to: "chat", does: "setPaused", as: "VibeCloud", onRefused: W::Drop, machine: reflected
-}
 pure val emitBillingPauseSwarm: W::Wire = {
   name: "billingPauseSwarm", side: W::Emit, from: "billing",
   after: Set("charge", "chargeFee", "declinePlan", "topUp", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
-  to: "swarm", does: "pauseProject", as: "VibeCloud", onRefused: W::Drop, machine: reflected
+  to: "swarm", does: "pauseProject", as: "Platform", onRefused: W::Drop, machine: reflected
 }
 
 pure val acceptIdentityPurgeRefundsBilling: W::Wire = {

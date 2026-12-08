@@ -1,9 +1,11 @@
-// spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Close the organization"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/hosting/index.md, "Story: Publish and go back"; spec/checks/index.md, "Story: Check every change"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/review/index.md, "Story: Comment and approve as a client"; spec/cache/index.md, "Story: Never install twice"
+// spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Close the organization"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/hosting/index.md, "Story: Publish and go back"; spec/checks/index.md, "Story: Check every change"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/review/index.md, "Story: Comment and approve as a client"; spec/cache/index.md, "Story: Never install twice"
 import { assert, it } from "@effect/vitest"
 import { cellName, ids } from "@vc/kit"
 import type { CellRef, InstanceKey, Instant, OrgId, PersonId, Signal } from "@vc/kit"
 import { fullTwinLayer, inStack, openDatabase, scratchDir, sendHttp } from "@vc/harness"
 import { Twins } from "@vc/twins"
+import { BoatProvider, makeBoatProviderLayer } from "@vc/containers"
+import type { Goal } from "@vc/swarm"
 import { areas } from "../src/areas.vibe"
 import type { ReviewLinkBinding, ReviewLinks, StaffAccessRecord, StaffAudit } from "../src/edge.auth.vibe"
 import { d1ListsStore, listingMine } from "../src/lists.vibe"
@@ -107,7 +109,7 @@ const dayMs = 24 * 60 * 60 * 1000
 
 const j1Cite = `spec/projects/index.md, "Story: Start a project from a prompt"; spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Publish and go back"; spec/cache/index.md, "Story: Never install twice"`
 const j2Cite = `spec/projects/index.md, "Story: Start a project from a prompt"; spec/hosting/index.md, "Story: Publish and go back"`
-const j7Cite = `spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/chat/index.md, "Story: Talk to one chat per project"`
+const j7Cite = `spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Publish and go back"`
 const j8Cite = `spec/review/index.md, "Story: Comment and approve as a client"`
 const j11Cite = `spec/identity/index.md, "Story: Work as a team"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"`
 const j12Cite = `spec/billing/index.md, "Story: Watch each organization's margin"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"`
@@ -208,10 +210,8 @@ effect function openFullStack(tag: string) {
     EMAIL_WEBHOOK_SECRET: "whsec_email_twin",
     ARTIFACTS_API_TOKEN: "cf_twin_token",
     ARTIFACTS_WEBHOOK_SECRET: "whsec_artifacts_e2e",
-    GITHUB_WEBHOOK_SECRET: "whsec_github_e2e",
     R2_CACHE_BUCKET: cacheBucket,
     CACHE_BUCKET: cacheBucket,
-    EXPORT_BUCKET: cacheBucket,
     TWIN_NAMESPACE: namespace,
   }
 
@@ -427,42 +427,70 @@ it.live(`Journey 2: First app in the browser — prompt project, checked version
   },
 )
 
-it.live(`Journey 7: Swarm multi-task parallel goal — DAG plan, parallel tasks, single auto-retry, check-failure re-queue, and merge-all-ready (${j7Cite})`, () =>
+it.live(`Give a goal and let it run (${j7Cite})`, () =>
   effect {
     provide fullTwinLayer() {
       const env = try openFullStack("j7")
       const org = ids.make("OrgId")
       const project = ids.make("ProjectId")
-      const thread = ids.make("ThreadId")
       const owner = ids.make("PersonId")
       try env.seatMember(org, owner, "Owner")
-      const projRef: CellRef = { kind: "project", org, project }
-      const projRt = try env.stack.cells.at(projRef)
+      try expectStatus(try env.apiTool("projects_create", `session:${owner}`, { org, project, origin: "Prompted", name: "Tide Tables", prompt: "Tide tables for the harbour" }), 200, "j7 projects_create")
+      const projRt = try env.stack.cells.at({ kind: "project", org, project })
+      const base = { org, project, goal: "" }
+      const goal = effect {
+        const read = try env.apiTool("swarm_readGoal", `session:${owner}`, base)
+        return read.json.value as Goal
+      }
+      const stages = (g: Goal) => g.numbers.map((task) => g.tasks[task]?.stage)
+      const settleUntil = (done: (g: Goal) => boolean) => effect {
+        for (let round = 0; round < 40; round++) {
+          try env.stack.cells.settle()
+          const now = try goal
+          if (done(now)) return now
+        }
+        return try goal
+      }
+      const asRun = (task: number, g: Goal, tool: string, input: Record<string, unknown> = {}) =>
+        env.apiTool(tool, `run:${org}:${project}:${g.tasks[task]?.container ?? ""}`, { ...base, task, ...input })
+      const handIn = (task: number, g: Goal) => effect {
+        try expectStatus(try asRun(task, g, "swarm_report", { activity: "Testing" }), 200, `j7 report ${task}`)
+        try expectStatus(try asRun(task, g, "swarm_handIn"), 200, `j7 handIn ${task}`)
+      }
+      const boat = try Effect.try(() => makeBoatProviderLayer({ BOAT_API_KEY: "boat_twin_e2e_key" }, env.endpoints))
+      const taskSandboxes = BoatProvider.use((b) => b.listSandboxes())
+        |> Effect.provide(%, boat)
+        |> Effect.map(%, (all) => all.filter((s) => s.labels?.role === "task" && s.labels?.project === project).map((s) => s.labels?.container ?? "").sort())
 
-      try projRt.command({ kind: "outside", type: "swarm.plan", id: "j7-plan", body: { tasks: 3, startable: 2, limit: 8 } })
-      try projRt.command({ kind: "outside", type: "swarm.dispatch", id: "j7-d1", body: {} })
-      try projRt.command({ kind: "outside", type: "swarm.fail", id: "j7-f1", body: { attempt: "First" } })
-      try projRt.command({ kind: "outside", type: "swarm.handIn", id: "j7-h1", body: { attempt: "Second" } })
-      try env.stack.cells.settle()
+      try projRt.command({ kind: "outside", type: "swarm.plan", id: "j7-plan", body: { tasks: [{ needs: [] }, { needs: [] }] } })
+      const planned = try settleUntil((g) => stages(g).every((stage) => stage === "Working"))
+      try same([planned.phase, stages(planned)], ["Running", ["Working", "Working"]])
+      const containers = planned.numbers.map((task) => planned.tasks[task]?.container ?? "")
+      try same(try taskSandboxes, [...containers].sort())
 
-      const auto = try env.apiTool("swarm_setAutoMerge", `session:${owner}`, { org, project, goal: "", allowed: true })
-      try expectStatus(auto, 200, "j7 swarm_setAutoMerge")
-      const goalRead = try env.apiTool("swarm_readGoal", `session:${owner}`, { org, project, goal: "" })
-      try expectStatus(goalRead, 200, "j7 swarm_readGoal")
-      const gSnap = goalRead.json.value as { readonly totalTasks: number; readonly state: { readonly autoMerge: boolean } }
-      try same(gSnap.totalTasks, 3)
-      try same(gSnap.state.autoMerge, true)
+      try handIn(0, planned)
+      const first = try settleUntil((g) => g.tasks[0]?.stage === "Merged")
+      try same(stages(first), ["Merged", "Working"])
 
-      try expectStatus(try env.apiTool("chat_setMode", `session:${owner}`, { org, project, thread, mode: "Build" }), 200, "j7 chat_setMode")
-      try expectStatus(try env.apiTool("chat_startThread", `session:${owner}`, { org, project, thread, prompt: "Implement task 1" }), 200, "j7 chat_startThread")
-      try expectStatus(try env.apiTool("chat_setAutoMerge", `session:${owner}`, { org, project, thread, allowed: true }), 200, "j7 chat_setAutoMerge")
-      try expectStatus(try env.apiTool("swarm_stopGoal", `session:${owner}`, { org, project, goal: "" }), 200, "j7 swarm_stopGoal")
+      try expectStatus(try env.stack.fetchTwin("boat", "/__twin/fail", { method: "POST", body: { route: "/commands", status: 500, times: 1 } }), 200, "j7 script a failing check")
+      try handIn(1, first)
+      const repaired = try settleUntil((g) => g.tasks[1]?.repairs === 1 && g.tasks[1]?.stage === "Working")
+      try same([stages(repaired), repaired.tasks[1]?.container], [["Merged", "Working"], containers[1]])
+
+      try handIn(1, repaired)
+      const finished = try settleUntil((g) => g.phase === "Done")
+      try same(
+        [finished.phase, finished.checked, stages(finished), finished.numbers.map((task) => finished.tasks[task]?.repairs ?? 0).reduce((a, b) => a + b, 0)],
+        ["Done", true, ["Merged", "Merged"], 1],
+      )
+      const hosted = try env.apiTool("hosting_readHosting", `session:${owner}`, { org, project })
+      try check((hosted.json.value as { readonly app: { readonly preview: number } }).app.preview >= 1, "the merged goal's checked main becomes the preview")
       try env.stack.close()
     }
   },
 )
 
-it.live(`Journey 8: Client review — versioned prototype, share link /r/:link, anonymous open, pinned comment, send to agent, and client approval (${j8Cite})`, () =>
+it.live(`Journey 8: Client review — versioned prototype, share link /r/:link, anonymous open, pinned comment marked as needing no change, and client approval (${j8Cite})`, () =>
   effect {
     provide fullTwinLayer() {
       const env = try openFullStack("j8")
@@ -470,8 +498,6 @@ it.live(`Journey 8: Client review — versioned prototype, share link /r/:link, 
       const project = ids.make("ProjectId")
       const owner = ids.make("PersonId")
       try env.seatMember(org, owner, "Owner")
-      const projRef: CellRef = { kind: "project", org, project }
-      const threadRef: CellRef = { kind: "thread", org, project, thread: ids.make("ThreadId") }
       const reviewKey = "proto-1" as InstanceKey
 
       try expectStatus(try env.apiTool("review_share", `session:${owner}`, { org, project, review: reviewKey }), 200, "j8 share")
@@ -484,17 +510,14 @@ it.live(`Journey 8: Client review — versioned prototype, share link /r/:link, 
       try expectStatus(try env.apiTool("review_addEmail", client, { org, project, review: reviewKey, who: 1 }), 200, "j8 addEmail")
       try expectStatus(try env.apiTool("review_comment", client, { org, project, review: reviewKey, who: 1 }), 200, "j8 comment")
 
-      try expectStatus(try env.apiTool("review_sendToAgent", `session:${owner}`, { org, project, review: reviewKey, thread: "thr_fix_1" }), 200, "j8 sendToAgent")
-      const projRt = try env.stack.cells.at(projRef)
-      try projRt.command({ kind: "signal", signal: wireSignal(threadRef, projRef, reviewKey, "chatMergeReview", { merged: 1 }, 1) })
-      try env.stack.cells.settle()
+      try expectStatus(try env.apiTool("review_markNoChangeNeeded", `session:${owner}`, { org, project, review: reviewKey }), 200, "j8 markNoChangeNeeded")
 
-      try expectStatus(try env.apiTool("review_approve", client, { org, project, review: reviewKey, who: 1, onVersion: 2 }), 200, "j8 approve")
+      try expectStatus(try env.apiTool("review_approve", client, { org, project, review: reviewKey, who: 1, onVersion: 1 }), 200, "j8 approve")
       const summary = (try env.apiTool("review_readReview", `session:${owner}`, { org, project, review: reviewKey, who: 1 })).json.value as {
         readonly approved: boolean
         readonly state: { readonly version: number; readonly views: number }
       }
-      try same(summary.state.version, 2)
+      try same(summary.state.version, 1)
       try same(summary.approved, true)
       try check(summary.state.views >= 1, "anonymous non-member open must be counted")
       try env.stack.close()
@@ -555,7 +578,7 @@ it.live(`Journey 12: Staff Console — lowest-margin-first table, read-only supp
   },
 )
 
-it.live(`Journey 13: Leaving slop.tech — GitHub App mirror non-empty refusal + empty sync, export archive, 30-day delete/restore, and org close/purge (${j13Cite})`, () =>
+it.live(`Journey 13: Leaving slop.tech — 30-day delete/restore, and org close/purge (${j13Cite})`, () =>
   effect {
     provide fullTwinLayer() {
       const env = try openFullStack("j13")
@@ -565,15 +588,6 @@ it.live(`Journey 13: Leaving slop.tech — GitHub App mirror non-empty refusal +
       try env.seatMember(org, owner, "Owner")
 
       try expectStatus(try env.apiTool("projects_create", `session:${owner}`, { org, project, origin: "Prompted", name: "Exit App", prompt: "Portable app" }), 200, "j13 projects_create")
-
-      const refusedMirror = try env.apiTool("projects_startMirror", `session:${owner}`, { org, project, target: "HasHistory", repo: "tidewater/busy" })
-      try expectStatus(refusedMirror, 409, "j13 refusedMirror")
-
-      const okMirror = try env.apiTool("projects_startMirror", `session:${owner}`, { org, project, target: "EmptyRepository", repo: "tidewater/exit-app" })
-      try expectStatus(okMirror, 200, "j13 okMirror")
-
-      const exported = try env.apiTool("projects_exportProject", `session:${owner}`, { org, project })
-      try expectStatus(exported, 200, "j13 exportProject")
 
       try expectStatus(try env.apiTool("projects_remove", `session:${owner}`, { org, project }), 200, "j13 projects_remove")
       const restored = try env.apiTool("projects_restore", `session:${owner}`, { org, project })

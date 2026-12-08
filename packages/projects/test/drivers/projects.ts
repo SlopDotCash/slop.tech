@@ -109,18 +109,6 @@ export const driver: Driver = {
       if (event.type === "rename") {
         return runTool(state, "projects_rename", acting, { org: state.org, project: key, newName: event.newName });
       }
-      if (event.type === "cloneRepository") {
-        return runTool(state, "projects_cloneRepository", acting, { org: state.org, project: key });
-      }
-      if (event.type === "startMirror") {
-        return runTool(state, "projects_startMirror", acting, { org: state.org, project: key, target: event.target });
-      }
-      if (event.type === "stopMirror") {
-        return runTool(state, "projects_stopMirror", acting, { org: state.org, project: key });
-      }
-      if (event.type === "exportProject") {
-        return runTool(state, "projects_exportProject", acting, { org: state.org, project: key });
-      }
       if (event.type === "restore") {
         return runTool(state, "projects_restore", acting, { org: state.org, project: key });
       }

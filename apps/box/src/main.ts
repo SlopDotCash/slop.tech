@@ -31,7 +31,6 @@ export function configFromEnv(env: Readonly<Record<string, string | undefined>>)
     container,
     runTokenSecret: env.VC_BOX_SIGNING_MATERIAL ?? env.VC_RUN_SIGNING_MATERIAL ?? "dev-box-signing-material",
     workspaceDir: env.VC_WORKSPACE_DIR ?? join(tmpdir(), `vc-workspace-${container}`),
-    volumesRoot: env.VC_VOLUMES_ROOT,
     egressPolicy,
     controlUrl: env.VC_CONTROL_URL,
     cacheUrl: env.VC_CACHE_URL,

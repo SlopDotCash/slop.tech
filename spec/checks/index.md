@@ -1,21 +1,21 @@
 # Checks
 
-One run of the checks on one push to a thread's branch or one merge to
+One run of the checks on one hand-in of a task's branch or one merge to
 main: ten stages in a fixed order, each paid for by the second when it
 really runs. Times are whole seconds.
 Why: [PRD, Checks](../product/prd.md#checks).
 
 ## Story: Check every change
 
-> As a builder, I want every push to my thread's branch, and every merge to
+> As a person building an app, I want every hand-in of a task's branch, and every merge to
 > main, checked from restore to preview deploy, stopping at the first
 > failure, so that I know a change is sound before anyone sees it.
 
-On screen the checks of a thread sit under its Checks, and the stages are
+In Advanced mode the checks of a task sit under its step, and the stages are
 named Set up, Generate, Model, Simulate, Replay, Types, Proofs, Tests,
 Click-through and Deploy preview: restore is shown as Set up, page
 exploration as Click-through and preview deploy as Deploy preview. A run on
-main is shown as "main · " and the merged thread's title, with the trigger
+main is shown as "main · " and the merged task's step, with the trigger
 "merge". Main's checked version, which becomes the app's preview
 ([Hosting](../hosting/index.md#every-version-that-passed-its-checks-becomes-the-preview)), is
 a merge whose run on main passed.
@@ -24,8 +24,8 @@ a merge whose run on main passed.
 
 The stages are restore, generate, model, simulate, replay, types, proofs,
 tests, page exploration and preview deploy. A run arrives once, from a push
-to a thread's branch or from a merge to main, and every merge is checked as
-a push to a thread's branch is. It then starts running, before the first
+to a task's branch or from a merge to main, and every merge is checked as
+a push to a task's branch is. It then starts running, before the first
 stage. A run knows what started it, its position (how many stages have
 passed), how many of those were reused from the cache, how many seconds
 were billed, whether a cancel cut a stage off part way, whether it reused a
@@ -37,7 +37,7 @@ type Stage = Restore | Generate | Model | Simulate | Replay | Types | Proofs | T
 type Outcome = Running | Passed | Failed | Cancelled
 type Trigger = NotArrived | Push | Merge
 type Evidence = NoEvidence | ErrorOutput | TraceAndBrokenRule | UnprovedRule | FailingTest
-type Place = NotOpened | ItsThread | ProjectChatAndMergedThread
+type Place = NotOpened | ItsTask | Main
 type Run = {
   trigger: Trigger, position: int, result: Outcome, reused: int, billed: int, cutOff: bool,
   reusedUntrusted: bool, opened: bool, shows: Evidence, openedIn: Place, pausedGrace: bool
@@ -142,24 +142,21 @@ pure val eval_witness_sometimesPassed = (
 pure def sometimesFailedAtProofs(r: Run): bool = r.result == Failed and upNext(r) == Proofs
 ```
 
-### A failed run is opened once, at the stage that failed: a push's in its thread, a merge's in the project chat and on the merged thread
+### A failed run is opened once, at the stage that failed: a push's on its task, a merge's on main
 
-It is opened once and stays where it stopped, and its Checks open at the
-stage that failed. A failed run on a thread's branch opens in that thread. A
-failed run on main opens in the project chat and on the merged thread's
-strip. Only a failed run is opened. The thread records it as failed checks,
-and goes back to work once its project has a free place and is not paused;
-until then it waits as ready for review, marked Checks failed
-([Chat](../chat/index.md#a-thread-marked-checks-failed-stays-ready-for-review-until-its-project-has-a-free-place-then-goes-back-to-work)).
-A failure on main inside a goal makes the chat add a task to fix it
-([Goals and swarm](../swarm/index.md#the-checks-run-on-the-result-once-no-task-is-left-and-adding-a-task-discards-what-they-said));
-outside a goal it waits for the person.
+It is opened once and stays where it stopped, and its checks open at the
+stage that failed. A failed run on a task's branch opens on that task, which
+is repaired
+([Goals and swarm](../swarm/index.md#a-task-that-fails-is-repaired-at-most-twice-and-a-third-failure-fails-the-goal)).
+A failed run on main opens on main; inside a goal a task is added to fix it
+([Goals and swarm](../swarm/index.md#a-goal-is-done-only-when-every-task-is-merged-and-the-checks-on-the-result-pass)).
+Only a failed run is opened.
 
 ```quint
-pure def placeFor(t: Trigger): Place = if (t == Merge) ProjectChatAndMergedThread else ItsThread
+pure def placeFor(t: Trigger): Place = if (t == Merge) Main else ItsTask
 
-pure def canOpenInThread(r: Run): bool = r.result == Failed and not(r.opened)
-pure def openInThread(r: Run): Run =
+pure def canOpenFailure(r: Run): bool = r.result == Failed and not(r.opened)
+pure def openFailure(r: Run): Run =
   { ...r, opened: true, shows: carries(upNext(r)), openedIn: placeFor(r.trigger) }
 
 pure def alwaysOnlyAFailureIsOpened(r: Run): bool = r.opened implies r.result == Failed
@@ -193,7 +190,7 @@ that happens to it.
 ```quint
 pure def leadsToFailureOpened(r: Run, later: Run): bool = r.result == Failed implies later.opened
 
-pure val fair_openInThread = "weak"
+pure val fair_openFailure = "weak"
 pure val within_leadsToFailureOpened = 1
 ```
 
@@ -205,17 +202,17 @@ pure def sometimesOpenedAtProofs(r: Run): bool = r.opened and upNext(r) == Proof
 pure val eval_witness_sometimesOpenedAtProofs = (
   ("arrive", Push),
   ("runStage", 30), ("runStage", 30), ("runStage", 30), ("runStage", 30), ("runStage", 30),
-  ("runStage", 30), ("failStage", 30), "openInThread"
+  ("runStage", 30), ("failStage", 30), "openFailure"
 )
 ```
 
-### A failed run on main can be opened in the project chat
+### A failed run on main can be opened on main
 
 ```quint
 pure def sometimesMainFailureOpened(r: Run): bool = r.trigger == Merge and r.opened
 
 pure val eval_witness_sometimesMainFailureOpened = (
-  ("arrive", Merge), ("runStage", 30), ("failStage", 30), "openInThread"
+  ("arrive", Merge), ("runStage", 30), ("failStage", 30), "openFailure"
 )
 ```
 
@@ -226,10 +223,8 @@ pure val eval_witness_sometimesMainFailureOpened = (
 > pay only for checks that still matter.
 
 No person cancels or re-runs a run by hand; a newer push, a newer merge to
-main, closing its thread, deleting its project or suspending the
-organization cancels it. What is running lists a run without a Stop, and
-stopping the agent that pushed leaves it running
-([Chat](../chat/index.md#anything-running-can-be-stopped-and-stopping-the-agent-stops-what-it-started)).
+main, ending its task, deleting its project or suspending the organization
+cancels it.
 
 ### A newer push to the same branch, or a newer merge to main, cancels a run that is still running
 
@@ -245,17 +240,17 @@ pure def supersede(r: Run, spent: int): Run =
 pure val spentValues = Set(0, 1, 30)
 ```
 
-### Closing its thread, deleting its project or suspending its organization cancels a run that is still running
+### Ending its task, deleting its project or suspending its organization cancels a run that is still running
 
-Each of them stops the containers the run's stages execute in: closing a
-thread stops everything under it
-([Chat](../chat/index.md#the-person-can-close-a-thread-without-merging-it-and-everything-under-it-stops)),
+Each of them stops the containers the run's stages execute in: a task is
+ended when its goal stops or fails
+([Goals and swarm](../swarm/index.md#the-build-stops-a-goal-and-sloptech-ends-each-task-that-was-still-at-work)),
 deleting a project stops everything it runs
 ([Projects](../projects/index.md#an-owner-or-admin-deletes-an-active-project-which-stops-everything-it-runs-at-once-and-keeps-its-repository-its-data-and-its-mirror-setting)),
 closing the organization deletes each of its projects, and suspending it
 stops its containers
 ([Identity](../identity/index.md#suspending-an-organization-stops-its-sessions-containers-and-cloud-boxes-and-nothing-new-starts-until-it-is-reinstated)).
-A run on main has no thread to close. The run ends cancelled and is billed
+A run on main has no task to end. The run ends cancelled and is billed
 as a run a newer push cancelled: the stage cut off is billed for the
 seconds it had run, nothing after it is, and a cancel that lands before a
 stage has run for a second bills nothing. A stage result that arrives after
@@ -333,7 +328,7 @@ pure val weight_reuseStage = 3
 A run on main reuses its model and proofs stages only when the cache lets a
 check on a merged change restore them
 ([Cache](../cache/index.md#the-project-restores-its-own-entries-a-check-on-a-merged-change-only-trusted-ones-and-any-other-project-only-shared-ones));
-otherwise it runs them again. A push to a thread's branch may reuse what an
+otherwise it runs them again. A push to a task's branch may reuse what an
 ordinary run wrote, so an ordinary run cannot plant a pass that main is
 then judged by.
 
@@ -366,7 +361,7 @@ pure def stepBilledExactlyWhenAStageRan(before: Run, after: Run): bool =
 ### A finished run never changes, except that a failed one is opened
 
 A passed, failed or cancelled run bills nothing more, and no later push,
-merge, closed thread, deleted project or suspension touches it. Opening a
+merge, ended task, deleted project or suspension touches it. Opening a
 failed run changes nothing about it but that it is opened, where and with
 what.
 
@@ -381,7 +376,7 @@ pure def stepFinishedOnlyOpens(before: Run, after: Run): bool =
 ### Nothing happens to a passed or cancelled run
 
 No stage runs, fails or is reused in it, it does not arrive again, no push,
-merge, closed thread, deleted project or suspension cancels it and it is
+merge, ended task, deleted project or suspension cancels it and it is
 not opened, whatever state it is in, so a stage result that arrives late is
 not recorded.
 
@@ -392,7 +387,7 @@ pure def lawPassedOrCancelledTakesNoEvent(
   (r.result == Passed or r.result == Cancelled) implies
     not(canArrive(r, trigger) or canRunStage(r, seconds) or canFailStage(r, seconds) or
       canSupersede(r, spent) or canStopWithItsWork(r, spent) or canPauseRun(r, finished, seconds) or
-      canReuseStage(r, trustedResult) or canOpenInThread(r))
+      canReuseStage(r, trustedResult) or canOpenFailure(r))
 ```
 
 ### A run can be cancelled part way, with stages still to run
@@ -446,7 +441,7 @@ pure val eval_witness_sometimesMainFreeRerun = (
 
 > As the control plane, I want checks' cross-area wires and read tool declared
 > beside its machine, so that pushes, merges, pauses and stage outcomes reach
-> hosting, chat, swarm and cache reliably.
+> hosting, swarm and cache reliably.
 
 ### Checks declares its cross-area wires and read tool
 
@@ -459,19 +454,14 @@ pure val emitChecksPassMainHosting: W::Wire = {
   after: Set("runStage", "reuseStage", "pauseRun"), to: "hosting",
   does: "passMainChecks", as: "Owner", onRefused: W::Drop, machine: reflected
 }
-pure val emitChecksResultChat: W::Wire = {
-  name: "checksResultChat", side: W::Emit, from: "checks",
-  after: Set("runStage", "reuseStage", "failStage", "openInThread"), to: "chat",
-  does: "recordChecks", as: "Checks", onRefused: W::Drop, machine: reflected
-}
 pure val emitChecksPassSwarm: W::Wire = {
   name: "checksPassSwarm", side: W::Emit, from: "checks",
   after: Set("runStage", "reuseStage"), to: "swarm",
-  does: "passTask", as: "Checks", onRefused: W::Drop, machine: reflected
+  does: "passChecks", as: "Checks", onRefused: W::Drop, machine: reflected
 }
 pure val emitChecksFailSwarm: W::Wire = {
   name: "checksFailSwarm", side: W::Emit, from: "checks",
-  after: Set("failStage", "openInThread"), to: "swarm",
+  after: Set("openFailure"), to: "swarm",
   does: "failChecks", as: "Checks", onRefused: W::Drop, machine: reflected
 }
 pure val emitChecksFinalSwarm: W::Wire = {
@@ -500,14 +490,14 @@ pure val acceptProjectsStopChecks: W::Wire = {
   after: Set("remove", "removeWithOrganization", "deleteStoppedProduction"),
   to: "checks", does: "stopWithItsWork", as: "", onRefused: W::Drop, machine: reflected
 }
-pure val acceptChatDiscardChecks: W::Wire = {
-  name: "chatDiscardChecks", side: W::Accept, from: "chat",
-  after: Set("discard", "halt"), to: "checks",
+pure val acceptSwarmDiscardChecks: W::Wire = {
+  name: "swarmDiscardChecks", side: W::Accept, from: "swarm",
+  after: Set("stopTask"), to: "checks",
   does: "stopWithItsWork", as: "", onRefused: W::Drop, machine: reflected
 }
-pure val acceptChatHandInChecks: W::Wire = {
-  name: "chatHandInChecks", side: W::Accept, from: "chat",
-  after: Set("handIn", "mergeThread", "autoMergeThread", "mergeReady"), to: "checks",
+pure val acceptSwarmHandInChecks: W::Wire = {
+  name: "swarmHandInChecks", side: W::Accept, from: "swarm",
+  after: Set("handIn", "merge"), to: "checks",
   does: "arrive", as: "", onRefused: W::Drop, machine: reflected
 }
 

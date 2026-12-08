@@ -1,9 +1,9 @@
 // spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client"
 import {
-  CellStore, accept, bindTools, defineArea, emit, host, parseCellName, wholeState,
+  CellStore, bindTools, defineArea, host, parseCellName, wholeState,
 } from "@vc/kit"
 import type {
-  CellRef, GenMachine, Instant, InstanceKey, Job, OrgId, ProjectId, ThreadId,
+  GenMachine, Instant, InstanceKey, Job, OrgId, ProjectId,
 } from "@vc/kit"
 import * as Review from "../gen/review.effect.vibe"
 import type { Actor, Event, Outcome, Review as ReviewState } from "../gen/review.effect.vibe"
@@ -126,13 +126,6 @@ schema ReadReviewInput {
   who?: number
 }
 
-schema SendCommentInput {
-  org: string
-  project: string
-  review?: string
-  thread?: string
-}
-
 schema OpenLinkInput {
   org: string
   project: string
@@ -180,10 +173,6 @@ function reviewAt(input: { readonly org: string; readonly project: string; reado
     },
     key: reviewKey(input),
   }
-}
-
-interface ReviewDetail {
-  readonly thread?: string
 }
 
 const reviewJobs: ReadonlyArray<Job<Event, ReviewState, ReviewProviders>> = [{
@@ -239,7 +228,6 @@ const reviewTools = bindTools(
     stopSharing: Review.toolStopSharingReview.instance,
     setExpiry: Review.toolSetReviewExpiry.instance,
     clearExpiry: Review.toolClearReviewExpiry.instance,
-    sendToAgent: Review.toolSendCommentToAgent.instance,
     markNoChangeNeeded: Review.toolMarkNoChangeNeeded.instance,
     openLink: Review.toolOpenReviewLink.instance,
     joinReview: Review.toolJoinReview.instance,
@@ -256,7 +244,6 @@ const reviewTools = bindTools(
     stopSharing: ReviewAddress,
     setExpiry: ReviewAddress,
     clearExpiry: ReviewAddress,
-    sendToAgent: SendCommentInput,
     markNoChangeNeeded: ReviewAddress,
     openLink: OpenLinkInput,
     joinReview: JoinReviewInput,
@@ -303,16 +290,6 @@ const reviewTools = bindTools(
       run: (_acting, input, send) =>
         send(reviewKey(input), { type: "clearExpiry" }, "Builder" as Actor)
           |> Effect.map(%, ({ after }) => reviewSnapshotOf(after as ReviewState)),
-    },
-    sendToAgent: {
-      at: reviewAt,
-      run: (_acting, input, send) =>
-        send(
-          reviewKey(input),
-          { type: "sendToAgent" },
-          "Builder" as Actor,
-          { thread: input.thread } satisfies ReviewDetail,
-        ) |> Effect.map(%, ({ after }) => reviewSnapshotOf(after as ReviewState)),
     },
     markNoChangeNeeded: {
       at: reviewAt,
@@ -385,46 +362,12 @@ const reviewTools = bindTools(
   },
 )
 
-function threadOf(from: CellRef, thread: string): Extract<CellRef, { kind: "thread" }> {
-  const project = from as Extract<CellRef, { kind: "project" }>
-  return { kind: "thread", org: project.org, project: project.project, thread: thread as ThreadId }
-}
-
-schema DiscardMsg { thread?: string }
-schema PublishMsg { merged: number }
-
-const reviewEmits = [
-  emit<ReviewState, ReviewDetail | undefined, { readonly thread: string; readonly reviewKey: string }>(
-    Review.emitReviewSendChat.instance,
-    (after, _before, detail, key) => ({
-      thread: detail?.thread ?? `review-${key as string}-${after.sentComments}`,
-      reviewKey: key as string,
-    }),
-    (msg, from) => ({ cell: threadOf(from, msg.thread), key: msg.thread as InstanceKey }),
-  ),
-]
-
-const reviewAccepts = [
-  accept(
-    Review.acceptChatDiscardReview.instance,
-    DiscardMsg,
-    () => ({ event: { type: "returnToOpen" as const }, detail: undefined }),
-    () => Effect.succeed("Platform" as Actor),
-  ),
-  accept(
-    Review.acceptChatMergeReview.instance,
-    PublishMsg,
-    (msg) => ({ event: { type: "publish" as const, merged: msg.merged }, detail: undefined }),
-    () => Effect.succeed("Agent" as Actor),
-  ),
-]
-
 export const review = defineArea({
   name: "review",
   hosts: [reviewHost],
   tools: reviewTools,
-  emits: reviewEmits,
-  accepts: reviewAccepts,
+  emits: [],
+  accepts: [],
   listens: [],
   webhooks: [],
   secrets: ["CLOUDFLARE_ACCOUNT_ID", "EMAIL_API_TOKEN", "EMAIL_FROM"],

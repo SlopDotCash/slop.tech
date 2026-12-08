@@ -548,7 +548,7 @@ export function contractFor(name: string): Contract | undefined {
 
 export function realFrom(name: string, environment: Environment): { readonly real: Real } | { readonly skipped: string } {
   const contract = contracts[name]
-  if (contract === undefined) return { skipped: name === "harness" || name === "clock" ? `the ${name} twin has no real service to diff against` : `the ${name} twin has no contract journey yet` }
+  if (contract === undefined) return { skipped: name === "clock" ? `the ${name} twin has no real service to diff against` : `the ${name} twin has no contract journey yet` }
   const found = contract.credentials(environment)
   if (found === undefined) return { skipped: "no credentials in the environment" }
   if (typeof found === "string") return { skipped: found }

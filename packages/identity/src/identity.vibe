@@ -17,7 +17,6 @@ import {
   type OrgId,
   type PersonId,
   type ProjectId,
-  type ThreadId,
 } from "@vc/kit"
 import type { Sender } from "../gen/_machine.ts"
 import {
@@ -29,8 +28,6 @@ import {
   dormancyNoticeDays,
   emitIdentityDormancyNoticeBilling,
   emitIdentityDormantCloseBilling,
-  emitIdentityHaltChat,
-  emitIdentityMemberLeftChat,
   emitIdentityOrgClosedProjects,
   emitIdentityOrgRestoredProjects,
   emitIdentityPurgeRefundsBilling,
@@ -361,11 +358,6 @@ function defaultProjectForOrg(org: OrgId): ProjectId {
   return `prj_${suffix}` as ProjectId
 }
 
-function defaultThreadForOrg(org: OrgId): ThreadId {
-  const suffix = (org as string).replace(/^org_/, "")
-  return `thr_${suffix}` as ThreadId
-}
-
 function defaultContainerForOrg(org: OrgId): ContainerId {
   const suffix = (org as string).replace(/^org_/, "")
   return `ctr_${suffix}` as ContainerId
@@ -375,13 +367,6 @@ function projectTargetForOrg(from: CellRef, key?: InstanceKey) {
   const org = orgOf(from)
   const project = defaultProjectForOrg(org)
   return { cell: { kind: "project", org, project } as CellRef, key: key ?? ("" as InstanceKey) }
-}
-
-function threadTargetForOrg(from: CellRef) {
-  const org = orgOf(from)
-  const project = defaultProjectForOrg(org)
-  const thread = defaultThreadForOrg(org)
-  return { cell: { kind: "thread", org, project, thread } as CellRef, key: thread as unknown as InstanceKey }
 }
 
 function containerTargetForOrg(from: CellRef) {
@@ -423,16 +408,6 @@ const identityEmits = [
     emitIdentityStopPool.instance,
     (after: Org) => ({ stopped: isStopped(after) }),
     (_msg, from) => projectTargetForOrg(from, defaultProjectForOrg(orgOf(from)) as unknown as InstanceKey),
-  ),
-  emit(
-    emitIdentityHaltChat.instance,
-    (after: Org) => ({ why: after.suspended ? ("Suspended" as const) : ("Deleted" as const) }),
-    (_msg, from) => threadTargetForOrg(from),
-  ),
-  emit(
-    emitIdentityMemberLeftChat.instance,
-    (after: Org) => ({ watched: after.watched }),
-    (_msg, from) => threadTargetForOrg(from),
   ),
   emit(
     emitIdentitySuspendSwarm.instance,

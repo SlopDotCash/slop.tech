@@ -1,4 +1,4 @@
-// spec/containers/index.md, "Story: Start working in seconds"; spec/containers/index.md, "Story: Pay only for seconds that work"; spec/containers/index.md, "Story: Clean up after me"; spec/checks/index.md, "Story: Check every change"; spec/cache/index.md, "Story: Never install twice"; spec/cache/index.md, "Story: Keep my cache mine"; spec/hosting/index.md, "Story: Open the preview"
+// spec/containers/index.md, "Story: Start working in seconds"; spec/containers/index.md, "Story: Pay only for seconds that work"; spec/containers/index.md, "Story: Clean up after me"; spec/checks/index.md, "Story: Check every change"; spec/cache/index.md, "Story: Never install twice"; spec/cache/index.md, "Story: Keep my cache mine"; spec/hosting/index.md, "Story: Open the preview"; spec/swarm/index.md, "Story: Give a goal and let it run"
 import { assert, it } from "@effect/vitest"
 import { ids } from "@vc/kit"
 import {
@@ -29,11 +29,11 @@ const checkChange = `spec/checks/index.md, "Story: Check every change"`
 const neverInstall = `spec/cache/index.md, "Story: Never install twice"`
 const keepCacheMine = `spec/cache/index.md, "Story: Keep my cache mine"`
 const previewChange = `spec/hosting/index.md, "Story: Open the preview"`
+const runGoal = `spec/swarm/index.md, "Story: Give a goal and let it run"`
 
 it.live(`Start working in seconds: box daemon health, HMAC-SHA256 vc_run_ token auth, expiry, scope enforcement, and scoped Effect lifecycle (${startSeconds})`, () =>
   effect {
     const workspaceDir = makeTempDir("vc-box-auth-ws-")
-    const volumesRoot = makeTempDir("vc-box-auth-vol-")
     const org = ids.make("OrgId")
     const project = ids.make("ProjectId")
     const container = ids.make("ContainerId")
@@ -47,7 +47,6 @@ it.live(`Start working in seconds: box daemon health, HMAC-SHA256 vc_run_ token 
       VC_CONTAINER_ID: container,
       VC_BOX_SIGNING_MATERIAL: signingSecret,
       VC_WORKSPACE_DIR: workspaceDir,
-      VC_VOLUMES_ROOT: volumesRoot,
       VC_EGRESS_MODE: "open",
     })
     assert.strictEqual(cfg.org, org)
@@ -119,14 +118,12 @@ it.live(`Start working in seconds: box daemon health, HMAC-SHA256 vc_run_ token 
       assert.strictEqual(scopedHealth.body.ok, true)
     }, Effect.sync(() => {
       cleanupDir(workspaceDir)
-      cleanupDir(volumesRoot)
     }))
   })
 
-it.live(`Pay only for seconds that work: streaming NDJSON exec (stdout, stderr, exit code, cwd jail) and live heartbeat delivery to Control (${paySeconds})`, () =>
+it.live(`Pay only for seconds that work: streaming NDJSON exec (stdout, stderr, exit code, cwd jail) live heartbeat delivery to Control, and a task's report and hand-in reaching Control under its container's run token (${paySeconds}; ${runGoal})`, () =>
   effect {
     const workspaceDir = makeTempDir("vc-box-exec-ws-")
-    const volumesRoot = makeTempDir("vc-box-exec-vol-")
     const org = ids.make("OrgId")
     const project = ids.make("ProjectId")
     const container = ids.make("ContainerId")
@@ -143,7 +140,6 @@ it.live(`Pay only for seconds that work: streaming NDJSON exec (stdout, stderr, 
           container,
           runTokenSecret: signingSecret,
           workspaceDir,
-          volumesRoot,
           controlUrl: controlSink.url,
           clock: () => nowMs,
         })
@@ -213,18 +209,27 @@ it.live(`Pay only for seconds that work: streaming NDJSON exec (stdout, stderr, 
           assert.strictEqual(controlSink.received.length, 2)
           assert.strictEqual(controlSink.received[0]?.body.container, container)
           assert.isTrue(controlSink.received[0]?.authorization.startsWith("Bearer vc_run_"))
+
+          const reported = try httpJson(`${daemon.url}/task/report`, { method: "POST", token, body: { goal: "", task: 1, activity: "Testing" } })
+          const handedIn = try httpJson(`${daemon.url}/task/handIn`, { method: "POST", token, body: { goal: "", task: 1 } })
+          const unnumbered = try httpJson(`${daemon.url}/task/handIn`, { method: "POST", token, body: { goal: "" } })
+          assert.deepStrictEqual(
+            [reported.status, handedIn.status, unnumbered.status, controlSink.received.slice(2).map((r) => [r.path, r.body, r.authorization.startsWith("Bearer vc_run_")])],
+            [200, 200, 400, [
+              ["/api/v1/tools/swarm_report", { org, project, goal: "", task: 1, activity: "Testing" }, true],
+              ["/api/v1/tools/swarm_handIn", { org, project, goal: "", task: 1 }, true],
+            ]],
+          )
         }, closeDaemonEffect(daemon))
       }, controlSink.close())
     }, Effect.sync(() => {
       cleanupDir(workspaceDir)
-      cleanupDir(volumesRoot)
     }))
   })
 
 it.live(`Clean up after me: Trial outbound egress allowlist allows registries/GitHub/vendors, blocks arbitrary hosts with explicit stderr refusal + audit log, and shuts down cleanly (${cleanUp})`, () =>
   effect {
     const workspaceDir = makeTempDir("vc-box-egress-ws-")
-    const volumesRoot = makeTempDir("vc-box-egress-vol-")
     const org = ids.make("OrgId")
     const project = ids.make("ProjectId")
     const container = ids.make("ContainerId")
@@ -243,7 +248,6 @@ it.live(`Clean up after me: Trial outbound egress allowlist allows registries/Gi
         container,
         runTokenSecret: signingSecret,
         workspaceDir,
-        volumesRoot,
         egressPolicy: { mode: "allowlist" },
         clock: () => nowMs,
       })
@@ -303,14 +307,12 @@ it.live(`Clean up after me: Trial outbound egress allowlist allows registries/Gi
       }, closeDaemonEffect(daemon))
     }, Effect.sync(() => {
       cleanupDir(workspaceDir)
-      cleanupDir(volumesRoot)
     }))
   })
 
 it.live(`Check every change & Open the preview & Never install twice: real checks.run, hosting.buildPreview, and cache save/restore round-trip with SHA-256 verification (${checkChange}; ${previewChange}; ${neverInstall}; ${keepCacheMine})`, () =>
   effect {
     const workspaceDir = makeTempDir("vc-box-prog-ws-")
-    const volumesRoot = makeTempDir("vc-box-prog-vol-")
     const org = ids.make("OrgId")
     const project = ids.make("ProjectId")
     const container = ids.make("ContainerId")
@@ -327,7 +329,6 @@ it.live(`Check every change & Open the preview & Never install twice: real check
           container,
           runTokenSecret: signingSecret,
           workspaceDir,
-          volumesRoot,
           cacheUrl: cacheGw.url,
           clock: () => nowMs,
         })
@@ -405,15 +406,13 @@ it.live(`Check every change & Open the preview & Never install twice: real check
       }, cacheGw.close())
     }, Effect.sync(() => {
       cleanupDir(workspaceDir)
-      cleanupDir(volumesRoot)
     }))
   })
 
-it.live(`Keep my cache mine & Clean up after me: blocks cache SSRF/cross-tenant override, loopback/metadata trial egress, symlink escape, dangerous env, runaway output, oversized body, and bad URI encoding (${keepCacheMine}; ${cleanUp})`, () =>
+it.live(`Keep my cache mine & Clean up after me: blocks cache SSRF/cross-tenant override, loopback/metadata trial egress, symlink escape, dangerous env, runaway output and oversized body (${keepCacheMine}; ${cleanUp})`, () =>
   effect {
     const workspaceDir = makeTempDir("vc-box-hard-ws-")
     const outsideDir = makeTempDir("vc-box-hard-out-")
-    const volumesRoot = makeTempDir("vc-box-hard-vol-")
     const org = ids.make("OrgId")
     const otherOrg = ids.make("OrgId")
     const project = ids.make("ProjectId")
@@ -435,7 +434,6 @@ it.live(`Keep my cache mine & Clean up after me: blocks cache SSRF/cross-tenant 
           container,
           runTokenSecret: signingSecret,
           workspaceDir,
-          volumesRoot,
           cacheUrl: cacheGw.url,
           egressPolicy: { mode: "allowlist" },
           maxBodyBytes: 1024,
@@ -549,17 +547,10 @@ it.live(`Keep my cache mine & Clean up after me: blocks cache SSRF/cross-tenant 
           assert.strictEqual(tooLarge.status, 413)
           assert.strictEqual(tooLarge.body.error, "payload_too_large")
 
-          const badUri = try httpJson(`${daemon.url}/harness/volume/%E0%A4%A`, {
-            method: "DELETE",
-            token,
-          })
-          assert.strictEqual(badUri.status, 400)
-          assert.strictEqual(badUri.body.error, "invalid_person_id_encoding")
         }, closeDaemonEffect(daemon))
       }, cacheGw.close())
     }, Effect.sync(() => {
       cleanupDir(workspaceDir)
       cleanupDir(outsideDir)
-      cleanupDir(volumesRoot)
     }))
   })

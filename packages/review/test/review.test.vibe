@@ -1,7 +1,7 @@
 // spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client"; spec/review/index.md, "Story: Wire and tool bindings for prototype and client review"
 import { assert, it } from "@effect/vitest"
 import { ids } from "@vc/kit"
-import type { CellRef, InstanceKey, Reply, Signal } from "@vc/kit"
+import type { Reply } from "@vc/kit"
 import { inCells, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { review } from "../src/index.ts"
@@ -30,29 +30,15 @@ effect function done<T>(reply: Reply, label: string): T!unknown {
   return reply.value as T
 }
 
-function wireSignal(from: CellRef, to: CellRef, key: InstanceKey, wire: string, msg: unknown, seq: number): Signal {
-  return {
-    id: `sig:${wire}:${seq}`,
-    from,
-    to,
-    key,
-    body: { kind: "wire", wire, msg },
-    cause: { cell: from, area: "test", key, seq },
-  }
-}
-
-it.live(`Share a prototype and comment/approve as a client: share link, anonymous views, comments, sendToAgent, publish wire emailing subscribers via endpoints.email, verdict, and clock expiry (${storyShare}; ${storyComment}; ${storyWires})`, () => effect {
+it.live(`Share a prototype and comment/approve as a client: share link, anonymous views, comments emailing subscribers via endpoints.email, a comment marked as needing no change, verdict, and clock expiry (${storyShare}; ${storyComment}; ${storyWires})`, () => effect {
   provide startTwins(["clock", "email"]) {
     const { endpoints } = try Twins
     const cells = try inCells([review], { secrets: { EMAIL_API_TOKEN: "cf_twin_token", CLOUDFLARE_ACCOUNT_ID: "acct_vibecloud", EMAIL_FROM: "reviews@slop.tech" } })
     const org = ids.make("OrgId")
     const project = ids.make("ProjectId")
     const base = { org, project, review: "review" }
-    const key = "review" as InstanceKey
     const builder = cells.transport(memberOf(org))
     const client = cells.transport(reviewerOf(org))
-    const projectCell: CellRef = { kind: "project", org, project }
-    const threadCell: CellRef = { kind: "thread", org, project, thread: ids.make("ThreadId") }
 
     const shared = try done<ReviewSnapshot>(try builder.tool("review_share", { ...base, builderEmail: "builder@acme.dev" }, ids.make("IdemKey")), "share")
     try check(shared.linkOpens, "link is open")
@@ -66,19 +52,10 @@ it.live(`Share a prototype and comment/approve as a client: share link, anonymou
     const commented = try done<ReviewSnapshot>(try client.tool("review_comment", { ...base, who: 1 }, ids.make("IdemKey")), "comment")
     try same(commented.state.openComments, 1)
 
-    const sent = try done<ReviewSnapshot>(try builder.tool("review_sendToAgent", base, ids.make("IdemKey")), "sendToAgent")
-    try same(sent.state.sentComments, 1)
+    const settled = try done<ReviewSnapshot>(try builder.tool("review_markNoChangeNeeded", base, ids.make("IdemKey")), "markNoChangeNeeded")
+    try same(settled.state.openComments, 0)
 
-    const rt = try cells.at(projectCell)
-    try rt.command({ kind: "signal", signal: wireSignal(threadCell, projectCell, key, "chatMergeReview", { merged: 1 }, 1) })
-    try cells.deliverAll()
-
-    const pubSnap = try done<ReviewSnapshot>(try builder.tool("review_readReview", { ...base, who: 1 }, ids.make("IdemKey")), "readReview after publish")
-    try same(pubSnap.state.version, 2)
-    try same(pubSnap.state.resolvedComments, 1)
-    try same(pubSnap.newSince, 1)
-
-    const approved = try done<ReviewSnapshot>(try client.tool("review_approve", { ...base, who: 1, onVersion: 2 }, ids.make("IdemKey")), "approve")
+    const approved = try done<ReviewSnapshot>(try client.tool("review_approve", { ...base, who: 1, onVersion: 1 }, ids.make("IdemKey")), "approve")
     try check(approved.approved, "review approved")
     try cells.deliverAll()
 

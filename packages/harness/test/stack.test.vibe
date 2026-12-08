@@ -23,19 +23,6 @@ module node {
   }
 
   /** @throws {never} */
-  export function verifyGithubHmac(secret: string, headers: Headers, body: Uint8Array): { readonly ok: boolean; readonly orgId?: string; readonly event?: string } {
-    const sig = headers.get("x-hub-signature-256") ?? ""
-    const expected = `sha256=${hmacHex(secret, body)}`
-    if (!sameHex(sig, expected)) return { ok: false }
-    try {
-      const parsed = JSON.parse(Buffer.from(body).toString("utf8")) as { readonly orgId?: string; readonly action?: string }
-      return { ok: true, orgId: parsed.orgId, event: headers.get("x-github-event") ?? "push" }
-    } catch {
-      return { ok: false }
-    }
-  }
-
-  /** @throws {never} */
   export function verifyStripeHmac(secret: string, headers: Headers, body: Uint8Array): { readonly ok: boolean; readonly orgId?: string; readonly type?: string } {
     const headerVal = headers.get("stripe-signature") ?? ""
     const parts = Object.fromEntries(headerVal.split(",").map((p) => p.split("=") as [string, string]))
@@ -109,7 +96,7 @@ module node {
     }
   }
 }
-import { makeCacheProbe, makeControlProbe, makeDispatchProbe, verifyGithubHmac, verifyStripeHmac } from node
+import { makeCacheProbe, makeControlProbe, makeDispatchProbe, verifyStripeHmac } from node
 
 schema HookReceived { type: "HookReceived"; vendor: string; event: string }
 schema HookState { count: number; events: Array<string> }
@@ -140,15 +127,6 @@ const hooksArea = defineArea({
   ],
   webhooks: [
     {
-      vendor: "github",
-      verify: (headers, body) => effect {
-        const checked = verifyGithubHmac("whsec_github_twin", headers, body)
-        if (!checked.ok || checked.orgId === undefined) throw { kind: "Unsigned" as const }
-        const target: CellRef = { kind: "org", org: checked.orgId as OrgId }
-        return [{ cell: target, type: "vendor_hook", body: { vendor: "github", event: checked.event ?? "push" } }]
-      },
-    },
-    {
       vendor: "stripe",
       verify: (headers, body) => effect {
         const checked = verifyStripeHmac("whsec_stripe_twin", headers, body)
@@ -177,27 +155,20 @@ it.live(`Nothing is lost and nothing is taken twice: signed webhooks from twins 
     const stack = try inStack([hooksArea], { namespace: "ns-hooks-1" })
     const org = ids.make("OrgId")
 
-    const ghEmitted = try stack.http.post<{ readonly delivered: boolean; readonly status: number; readonly signature: string }>(
-      `${stack.twinsOrigin}/__control/github/webhook`,
-      { event: "push", payload: { orgId: org, action: "pushed" } },
-    )
-
     const stripePi = try stack.fetchTwin<{ readonly id: string }>("stripe", "/v1/payment_intents", {
       method: "POST",
       raw: `amount=1000&currency=usd&confirm=true&payment_method=pm_card_visa&metadata[orgId]=${encodeURIComponent(org)}`,
       headers: { authorization: "Bearer sk_test_hooks", "content-type": "application/x-www-form-urlencoded" },
     })
 
-    const unsigned = try stack.deliverWebhook("github", JSON.stringify({ orgId: org }), {
-      "x-github-event": "push",
-      "x-hub-signature-256": "sha256=deadbeef",
+    const unsigned = try stack.deliverWebhook("stripe", JSON.stringify({ type: "charge.succeeded", data: { object: { metadata: { orgId: org } } } }), {
+      "stripe-signature": "t=1,v1=deadbeef",
     })
     const unknownVendor = try stack.deliverWebhook("unknown-vendor", JSON.stringify({ orgId: org }))
 
-    const firstGhDelivery = stack.cells.webhookDeliveries().find((d) => d.vendor === "github" && d.status === 200)
-    const replayed = try stack.deliverWebhook("github", firstGhDelivery?.body ?? "", {
-      "x-github-event": "push",
-      "x-hub-signature-256": firstGhDelivery?.headers["x-hub-signature-256"] ?? "",
+    const firstDelivery = stack.cells.webhookDeliveries().find((d) => d.vendor === "stripe" && d.status === 200)
+    const replayed = try stack.deliverWebhook("stripe", firstDelivery?.body ?? "", {
+      "stripe-signature": firstDelivery?.headers["stripe-signature"] ?? "",
     })
 
     const state = try readHookState(stack, org)
@@ -205,7 +176,6 @@ it.live(`Nothing is lost and nothing is taken twice: signed webhooks from twins 
 
     try same(
       {
-        ghDelivered: [ghEmitted.status, ghEmitted.json.delivered, ghEmitted.json.status],
         stripeStatus: stripePi.status,
         unsignedStatus: unsigned.status,
         unknownStatus: unknownVendor.status,
@@ -214,17 +184,26 @@ it.live(`Nothing is lost and nothing is taken twice: signed webhooks from twins 
         events: state.events,
       },
       {
-        ghDelivered: [200, true, 200],
         stripeStatus: 200,
         unsignedStatus: 401,
         unknownStatus: 404,
         replayStatus: 200,
-        appliedCount: 3,
-        events: ["github:push", "stripe:charge.succeeded", "stripe:payment_intent.succeeded"],
+        appliedCount: 2,
+        events: ["stripe:charge.succeeded", "stripe:payment_intent.succeeded"],
       },
     )
   }
 })
+
+const paid = ["stripe:charge.succeeded", "stripe:payment_intent.succeeded"]
+
+effect function payIn(stack: Effect.Success<ReturnType<typeof inStack>>, org: OrgId) {
+  try stack.fetchTwin("stripe", "/v1/payment_intents", {
+    method: "POST",
+    raw: `amount=1000&currency=usd&confirm=true&payment_method=pm_card_visa&metadata[orgId]=${encodeURIComponent(org)}`,
+    headers: { authorization: "Bearer sk_test_hooks", "content-type": "application/x-www-form-urlencoded" },
+  })
+}
 
 it.live(`A message between cells is applied once: namespaces isolate virtual clocks, webhooks and resets across parallel stacks (spec/delivery/index.md, "Story: A message between cells is applied once")`, () => effect {
   provide fullTwinLayer() {
@@ -238,20 +217,14 @@ it.live(`A message between cells is applied once: namespaces isolate virtual clo
     const afterA = try stackA.now
     const afterB = try stackB.now
 
-    try stackA.http.post(`${stackA.twinsOrigin}/__control/github/webhook`, {
-      event: "pull_request",
-      payload: { orgId: orgA, action: "opened" },
-    })
+    try payIn(stackA, orgA)
     const stateA = try readHookState(stackA, orgA)
     const stateB = try readHookState(stackB, orgB)
     const bDeliveriesBefore = stackB.cells.webhookDeliveries().length
 
     try stackA.reset()
     const resetClockA = try stackA.now
-    try stackA.http.post(`${stackA.twinsOrigin}/__control/github/webhook`, {
-      event: "installation",
-      payload: { orgId: orgA, action: "created" },
-    })
+    try payIn(stackA, orgA)
     const afterResetStateA = try readHookState(stackA, orgA)
 
     try stackA.close()
@@ -269,10 +242,10 @@ it.live(`A message between cells is applied once: namespaces isolate virtual clo
       {
         clockIsolated: true,
         resetMovedClockBack: true,
-        aHeard: ["github:pull_request"],
+        aHeard: paid,
         bHeard: [],
         bDeliveries: 0,
-        aHeardAfterReset: ["github:pull_request", "github:installation"],
+        aHeardAfterReset: [...paid, ...paid],
       },
     )
   }

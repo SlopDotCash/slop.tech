@@ -1,17 +1,16 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"; spec/checks/index.md, "Story: Wire and tool bindings for checks"
 import { CellStore, accept, bindTools, defineArea, emit, host, wholeState } from "@vc/kit"
-import type { AreaModule, CellRef, Endpoints, GenMachine, InstanceKey, OrgId, ProjectId, ThreadId } from "@vc/kit"
+import type { AreaModule, CellRef, Endpoints, GenMachine, InstanceKey, OrgId, ProjectId } from "@vc/kit"
 import {
   acceptBillingPauseChecks,
-  acceptChatDiscardChecks,
-  acceptChatHandInChecks,
   acceptIdentityStopChecks,
   acceptProjectsStopChecks,
+  acceptSwarmDiscardChecks,
+  acceptSwarmHandInChecks,
   emitChecksFailSwarm,
   emitChecksFinalSwarm,
   emitChecksPassMainHosting,
   emitChecksPassSwarm,
-  emitChecksResultChat,
   emitChecksStoreCache,
   pauseGrace,
   stageAt,
@@ -29,7 +28,6 @@ import {
   isMainBranchRef,
   lookupStageCache,
   orderedStages,
-  parseThreadNumber,
   stageDisplayNames,
   stopBoatSandbox,
   storeStageCache,
@@ -73,6 +71,8 @@ schema RepoPushedBody {
 }
 
 const checksSelf = Effect.succeed("checks" as unknown)
+const goalKey = "" as InstanceKey
+const pushedKey = "" as InstanceKey
 
 function projectOrgOf(from: CellRef): OrgId {
   return from.kind === "project" || from.kind === "thread" || from.kind === "container" || from.kind === "org"
@@ -204,7 +204,7 @@ const openFailureJob = {
   name: "checks_open_failure",
   when: (accepted: Run, event: ChecksEvent) =>
     accepted.result === "Failed" && !accepted.opened && event.type === "failStage",
-  perform: () => Effect.succeed([{ type: "openInThread" as const }]),
+  perform: () => Effect.succeed([{ type: "openFailure" as const }]),
 }
 
 const checksHost = host<Run, ChecksEvent, unknown, Run, void, ChecksRunner>(checksMachine, {
@@ -243,50 +243,25 @@ const checksEmits = [
         : undefined,
     (_msg, from) => ({ cell: from, key: "" as InstanceKey }),
   ),
-  emit<Run, void, { readonly runKey: string; readonly trigger: Trigger; readonly passed: boolean; readonly stage: Stage; readonly shows: Run["shows"]; readonly openedIn: Run["openedIn"]; readonly billed: number; readonly reused: number }>(
-    emitChecksResultChat,
-    (after, _before, _detail, key) =>
-      after.result === "Passed" || (after.result === "Failed" && after.opened)
-        ? {
-          runKey: key,
-          trigger: after.trigger,
-          passed: after.result === "Passed",
-          stage: upNext(after),
-          shows: after.shows,
-          openedIn: after.openedIn,
-          billed: after.billed,
-          reused: after.reused,
-        }
-        : undefined,
-    (msg, from) => {
-      if (from.kind !== "project") return { cell: { kind: "platform" } as CellRef, key: "" as InstanceKey }
-      const thread = (msg.runKey.startsWith("thr_") ? msg.runKey : `thr_${(from.project as string).replace(/^prj_/, "")}`) as ThreadId
-      return { cell: { kind: "thread", org: from.org, project: from.project, thread } as CellRef, key: thread as unknown as InstanceKey }
-    },
-  ),
-  emit<Run, void, { readonly runKey: string; readonly thread: number }>(
+  emit<Run, void, { readonly runKey: string }>(
     emitChecksPassSwarm,
     (after, _before, _detail, key) =>
-      after.result === "Passed" && after.trigger === "Push"
-        ? { runKey: key, thread: parseThreadNumber(key) }
-        : undefined,
-    (msg, from) => ({ cell: from, key: (msg.runKey !== "" ? msg.runKey : "") as InstanceKey }),
+      after.result === "Passed" && after.trigger === "Push" && key !== pushedKey ? { runKey: key } : undefined,
+    (_msg, from) => ({ cell: from, key: goalKey }),
   ),
-  emit<Run, void, { readonly runKey: string; readonly trigger: Trigger; readonly stage: Stage; readonly shows: Run["shows"]; readonly openedIn: Run["openedIn"] }>(
+  emit<Run, void, { readonly runKey: string }>(
     emitChecksFailSwarm,
     (after, _before, _detail, key) =>
-      after.result === "Failed" && after.opened
-        ? { runKey: key, trigger: after.trigger, stage: upNext(after), shows: after.shows, openedIn: after.openedIn }
-        : undefined,
-    (msg, from) => ({ cell: from, key: (msg.runKey !== "" ? msg.runKey : "") as InstanceKey }),
+      after.result === "Failed" && after.opened && after.trigger === "Push" && key !== pushedKey ? { runKey: key } : undefined,
+    (_msg, from) => ({ cell: from, key: goalKey }),
   ),
-  emit<Run, void, { readonly runKey: string; readonly passed: boolean; readonly stage: Stage }>(
+  emit<Run, void, { readonly passed: boolean }>(
     emitChecksFinalSwarm,
     (after, _before, _detail, key) =>
-      after.trigger === "Merge" && (after.result === "Passed" || after.result === "Failed")
-        ? { runKey: key, passed: after.result === "Passed", stage: upNext(after) }
+      after.trigger === "Merge" && (after.result === "Passed" || after.result === "Failed") && key !== pushedKey
+        ? { passed: after.result === "Passed" }
         : undefined,
-    (msg, from) => ({ cell: from, key: (msg.runKey !== "" ? msg.runKey : "") as InstanceKey }),
+    (_msg, from) => ({ cell: from, key: goalKey }),
   ),
   emit<Run, void, { readonly runKey: string; readonly stage: Stage; readonly trusted: boolean; readonly seconds: number; readonly kind: "BuildOutput" | "PackageStore" | "ProofResults"; readonly recorded: boolean; readonly digest: "Good"; readonly gb: number }>(
     emitChecksStoreCache,
@@ -335,13 +310,13 @@ const checksAccepts = [
     () => checksSelf,
   ),
   accept<ChecksEvent, unknown, void, StopPayload>(
-    acceptChatDiscardChecks,
+    acceptSwarmDiscardChecks,
     StopPayload,
     (msg) => ({ event: { type: "stopWithItsWork", spent: Math.max(0, msg.spent ?? 0) }, detail: undefined }),
     () => checksSelf,
   ),
   accept<ChecksEvent, unknown, void, HandInPayload>(
-    acceptChatHandInChecks,
+    acceptSwarmHandInChecks,
     HandInPayload,
     (msg) => ({ event: { type: "arrive", trigger: msg.trigger ?? "Push" }, detail: undefined }),
     () => checksSelf,

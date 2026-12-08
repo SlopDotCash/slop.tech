@@ -1,4 +1,4 @@
-// spec/containers/index.md, "Story: Start working in seconds"; spec/containers/index.md, "Story: Pay only for seconds that work"; spec/containers/index.md, "Story: Clean up after me"; spec/containers/index.md, "Story: Wire and tool bindings for containers"; spec/containers/pool.md, "Story: Start the next thread on a warm spare"; spec/containers/pool.md, "Story: Let an unused spare sleep"; spec/containers/pool.md, "Story: Wire and tool bindings for the container pool"
+// spec/containers/index.md, "Story: Start working in seconds"; spec/containers/index.md, "Story: Pay only for seconds that work"; spec/containers/index.md, "Story: Clean up after me"; spec/containers/index.md, "Story: Wire and tool bindings for containers"; spec/containers/pool.md, "Story: Start the next task on a warm spare"; spec/containers/pool.md, "Story: Let an unused spare sleep"; spec/containers/pool.md, "Story: Wire and tool bindings for the container pool"
 import { assert, it } from "@effect/vitest"
 import { Clock, ProviderInputs, ids } from "@vc/kit"
 import type { CellRef, ContainerId, InstanceKey, OrgId, ProjectId } from "@vc/kit"
@@ -22,7 +22,7 @@ const startSeconds = `spec/containers/index.md, "Story: Start working in seconds
 const paySeconds = `spec/containers/index.md, "Story: Pay only for seconds that work"`
 const cleanUp = `spec/containers/index.md, "Story: Clean up after me"`
 const wireContainers = `spec/containers/index.md, "Story: Wire and tool bindings for containers"`
-const warmSpare = `spec/containers/pool.md, "Story: Start the next thread on a warm spare"`
+const warmSpare = `spec/containers/pool.md, "Story: Start the next task on a warm spare"`
 const spareSleep = `spec/containers/pool.md, "Story: Let an unused spare sleep"`
 const wirePool = `spec/containers/pool.md, "Story: Wire and tool bindings for the container pool"`
 
@@ -132,7 +132,7 @@ it.live(`Start working in seconds & Clean up after me: drives Boat sandbox lifec
   } |> Effect.provide(%, fullTwinLayer(["boat", "clock"])),
 )
 
-it.live(`Pay only for seconds that work & Wire bindings: enforces Boat HMAC webhooks, trial/stop wires, warm spare pool, role gating, and 24h orphan sweep (${paySeconds}; ${wireContainers}; ${warmSpare}; ${spareSleep}; ${wirePool})`, () =>
+it.live(`Pay only for seconds that work & Wire bindings: enforces Boat HMAC webhooks, trial/stop wires, warm spare pool, a task container claimed per started task, role gating, and 24h orphan sweep (${paySeconds}; ${wireContainers}; ${warmSpare}; ${spareSleep}; ${wirePool})`, () =>
   effect {
     const cells = try inCells([containers], { schedule: "eager", namespace: `cont-wires-${ids.make("IdemKey")}`, secrets: { BOAT_API_KEY: "boat_test_key" } })
     try ensuring(effect {
@@ -151,12 +151,12 @@ it.live(`Pay only for seconds that work & Wire bindings: enforces Boat HMAC webh
         assert.strictEqual(readP.kind, "done")
       })
 
-      const billingHibernate = cells.transport(billing).tool(
-        "containers_hibernate",
+      const billingSnapshot = cells.transport(billing).tool(
+        "containers_saveSnapshot",
         { org, project, container: containerId },
         ids.make("IdemKey"),
       ) |> Effect.map(%, () => "ok") catch (err) => err.kind
-      try Effect.try(() => assert.strictEqual(billingHibernate, "NotPermitted"))
+      try Effect.try(() => assert.strictEqual(billingSnapshot, "NotPermitted"))
 
       const cRuntime = try cells.at(containerRef)
       const trialAck = try cRuntime.command({
@@ -193,23 +193,28 @@ it.live(`Pay only for seconds that work & Wire bindings: enforces Boat HMAC webh
       })
 
       const pRuntime = try cells.at(projectRef)
-      const startThreadAck = try pRuntime.command({
+      const taskContainer = ids.make("ContainerId")
+      const startTaskAck = try pRuntime.command({
         kind: "signal",
         signal: {
-          id: `chat:thread:${ids.make("IdemKey")}`,
+          id: `swarm:task:${ids.make("IdemKey")}`,
           from: projectRef,
           to: projectRef,
           key: project as unknown as InstanceKey,
-          body: { kind: "wire", wire: "chatStartThreadPool", msg: { threadId: "thr_1" } },
-          cause: { cell: projectRef, area: "chat", key: "" as InstanceKey, seq: 1 },
+          body: { kind: "wire", wire: "swarmStartPool", msg: { task: 0, container: taskContainer } },
+          cause: { cell: projectRef, area: "swarm", key: "" as InstanceKey, seq: 1 },
         },
       })
-      try Effect.try(() => assert.strictEqual(startThreadAck.kind, "ack"))
+      try Effect.try(() => assert.strictEqual(startTaskAck.kind, "ack"))
       try cells.settle()
-      const poolAfterThread = try readPool(cells, projectRef, project)
+      const poolAfterTask = try readPool(cells, projectRef, project)
+      const boatLayer = try Effect.try(() => makeBoatProviderLayer({ BOAT_API_KEY: "boat_test_key" }, cells.endpoints))
+      const sandboxes = try (BoatProvider.use((boat) => boat.listSandboxes()) |> Effect.provide(%, boatLayer))
+      const taskSandboxes = sandboxes.filter((s) => s.labels?.project === project && s.labels?.role === "task").map((s) => s.labels)
       try Effect.try(() => {
-        assert.strictEqual(poolAfterThread.spares, 1)
-        assert.strictEqual(poolAfterThread.stopped, false)
+        assert.strictEqual(poolAfterTask.spares, 1)
+        assert.strictEqual(poolAfterTask.stopped, false)
+        assert.deepStrictEqual(taskSandboxes, [{ org, project, role: "task", task: "0", container: taskContainer }])
       })
 
       try cells.advance(600 * 1000)
@@ -301,7 +306,7 @@ it.live(`Pay only for seconds that work & Wire bindings: enforces Boat HMAC webh
   } |> Effect.provide(%, fullTwinLayer(["boat", "clock"])),
 )
 
-it.effect(`Clean up after me & Start the next thread on a warm spare: box defaults run cleanly and both conformance drivers verify pause grace, 14d snapshot sweep, trial egress, and warm spare transitions (${cleanUp}; ${warmSpare})`, () =>
+it.effect(`Clean up after me & Start the next task on a warm spare: box defaults run cleanly and both conformance drivers verify pause grace, 14d snapshot sweep, trial egress, and warm spare transitions (${cleanUp}; ${warmSpare})`, () =>
   effect {
     try (box.heartbeat |> Stream.take(%, 1) |> Stream.runDrain(%))
     try (box.exec(["echo", "noop"]) |> Stream.runDrain(%))
@@ -331,9 +336,9 @@ it.effect(`Clean up after me & Start the next thread on a warm spare: box defaul
     })
 
     try Effect.tryPromise(() => Promise.resolve(poolDriver.reset()))
-    const p1 = try Effect.tryPromise(() => Promise.resolve(poolDriver.dispatch("p1", { type: "startThread" })))
+    const p1 = try Effect.tryPromise(() => Promise.resolve(poolDriver.dispatch("p1", { type: "startTask" })))
     const p2 = try Effect.tryPromise(() => Promise.resolve(poolDriver.dispatch("p1", { type: "warm" })))
-    const p3 = try Effect.tryPromise(() => Promise.resolve(poolDriver.dispatch("p1", { type: "startThread" })))
+    const p3 = try Effect.tryPromise(() => Promise.resolve(poolDriver.dispatch("p1", { type: "startTask" })))
     const observedP = try Effect.tryPromise(() => Promise.resolve(poolDriver.observe("p1")))
     try Effect.try(() => {
       assert.deepStrictEqual([p1, p2, p3], ["accepted", "accepted", "accepted"])

@@ -235,7 +235,6 @@
         "@vc/containers#typecheck",
         "@vc/cache#typecheck",
         "@vc/checks#typecheck",
-        "@vc/chat#typecheck",
         "@vc/swarm#typecheck",
         "@vc/review#typecheck",
         "@vc/design#typecheck",

@@ -1,13 +1,11 @@
 import { accept, bindTools, defineArea, emit, host } from "@vc/kit"
-import type { Acting, CellRef, ContainerId, GenMachine, InstanceKey, Instant, Job, OrgId, ProjectId, ThreadId, ToolError } from "@vc/kit"
+import type { Acting, CellRef, ContainerId, GenMachine, InstanceKey, Instant, Job, OrgId, ProjectId, ToolError } from "@vc/kit"
 import * as gen from "../gen/projects.effect.vibe"
 import type { Actor, Event, Project } from "../gen/projects.effect.vibe"
 import {
   ProjectsProvider,
   makeProjectsProviderLayer,
-  mirrorRefusalMessage,
   verifyArtifactsWebhook,
-  verifyGitHubWebhook,
 } from "./providers.ts"
 
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -61,7 +59,6 @@ const CreateProjectInput = Schema.Struct({
   origin: gen.Schemas.Origin,
   name: Schema.optional(Schema.String),
   prompt: Schema.optional(Schema.String),
-  importRepo: Schema.optional(Schema.String),
 })
 
 schema RenameProjectInput {
@@ -69,13 +66,6 @@ schema RenameProjectInput {
   project: string
   newName: string
 }
-
-const StartMirrorInput = Schema.Struct({
-  org: Schema.String,
-  project: Schema.String,
-  target: gen.Schemas.Target,
-  repo: Schema.optional(Schema.String),
-})
 
 schema EmptyWireMsg {
   reason?: string
@@ -85,12 +75,6 @@ schema RepoPushedPayload {
   repo: string
   ref: string
   after: string
-}
-
-schema GitHubOutsidePayload {
-  repo: string
-  action?: string
-  ref?: string
 }
 
 schema PurgeCronPayload {
@@ -154,21 +138,11 @@ const projectJobs: ReadonlyArray<Job<Event, Project, ProjectsProvider>> = [
     },
   },
   {
-    name: "export_project_archive",
-    when: (_accepted, event) => event.type === "exportProject",
-    perform: (key) => effect {
-      const provider = try ProjectsProvider
-      try provider.uploadExportArchive(key as string)
-      return []
-    },
-  },
-  {
     name: "purge_project_resources",
     when: (_accepted, event) => event.type === "purge",
     perform: (key) => effect {
       const provider = try ProjectsProvider
       try provider.deleteArtifactsRepo(key as string)
-      try provider.deleteExportArchive(key as string)
       return []
     },
   },
@@ -179,10 +153,6 @@ const projectTools = bindTools(
     readProject: gen.toolReadProject.instance,
     create: gen.toolCreateProject.instance,
     rename: gen.toolRenameProject.instance,
-    cloneRepository: gen.toolCloneRepository.instance,
-    startMirror: gen.toolStartMirror.instance,
-    stopMirror: gen.toolStopMirror.instance,
-    exportProject: gen.toolExportProject.instance,
     remove: gen.toolRemoveProject.instance,
     restore: gen.toolRestoreProject.instance,
   },
@@ -190,10 +160,6 @@ const projectTools = bindTools(
     readProject: ProjectRefInput,
     create: CreateProjectInput,
     rename: RenameProjectInput,
-    cloneRepository: ProjectRefInput,
-    startMirror: StartMirrorInput,
-    stopMirror: ProjectRefInput,
-    exportProject: ProjectRefInput,
     remove: ProjectRefInput,
     restore: ProjectRefInput,
   },
@@ -222,46 +188,6 @@ const projectTools = bindTools(
         const actor = requireBuilder(acting)
         if (!gen.builds(actor)) throw { kind: "NotPermitted", needs: "Build" } satisfies ToolError
         const stepped = try send(input.project as InstanceKey, { type: "rename", newName: input.newName } satisfies Event, actor)
-        return stepped.after
-      },
-    },
-    cloneRepository: {
-      at: (input) => ({ cell: projectCellOf(input), key: input.project as InstanceKey }),
-      run: (acting, input, send) => effect {
-        const actor = actorFromActing(acting)
-        if (!gen.mayClone(actor)) throw { kind: "NotPermitted", needs: "Clone" } satisfies ToolError
-        const stepped = try send(input.project as InstanceKey, { type: "cloneRepository" } satisfies Event, actor)
-        return stepped.after
-      },
-    },
-    startMirror: {
-      at: (input) => ({ cell: projectCellOf(input), key: input.project as InstanceKey }),
-      run: (acting, input, send) => effect {
-        const actor = requireBuilder(acting)
-        if (!gen.builds(actor)) throw { kind: "NotPermitted", needs: "Build" } satisfies ToolError
-        if (!gen.takesMirror(input.target)) {
-          const reason = mirrorRefusalMessage(input.repo ?? input.project, input.target)
-          void reason
-        }
-        const stepped = try send(input.project as InstanceKey, { type: "startMirror", target: input.target } satisfies Event, actor)
-        return stepped.after
-      },
-    },
-    stopMirror: {
-      at: (input) => ({ cell: projectCellOf(input), key: input.project as InstanceKey }),
-      run: (acting, input, send) => effect {
-        const actor = requireBuilder(acting)
-        if (!gen.builds(actor)) throw { kind: "NotPermitted", needs: "Build" } satisfies ToolError
-        const stepped = try send(input.project as InstanceKey, { type: "stopMirror" } satisfies Event, actor)
-        return stepped.after
-      },
-    },
-    exportProject: {
-      at: (input) => ({ cell: projectCellOf(input), key: input.project as InstanceKey }),
-      run: (acting, input, send) => effect {
-        const actor = requireBuilder(acting)
-        if (!gen.builds(actor)) throw { kind: "NotPermitted", needs: "Build" } satisfies ToolError
-        const stepped = try send(input.project as InstanceKey, { type: "exportProject" } satisfies Event, actor)
         return stepped.after
       },
     },
@@ -325,29 +251,6 @@ export const projects = defineArea({
       (_msg, from) => sameProjectTarget(from, (from.kind === "project" ? from.project : "") as InstanceKey),
     ),
     emit(
-      gen.emitProjectsHaltChat.instance,
-      (_accepted: Project, _before: unknown, _detail: unknown, key: InstanceKey) => ({ why: "Deleted" as const, project: key as string }),
-      (_msg, from) => {
-        if (from.kind !== "project") return { cell: { kind: "platform" } as CellRef, key: "" as InstanceKey }
-        const thread = `thr_${(from.project as string).replace(/^prj_/, "")}` as ThreadId
-        return { cell: { kind: "thread", org: from.org, project: from.project, thread } as CellRef, key: thread as unknown as InstanceKey }
-      },
-    ),
-    emit(
-      gen.emitProjectsMirrorChat.instance,
-      (accepted: Project) => ({ on: accepted.mirrored }),
-      (_msg, from) => {
-        if (from.kind !== "project") return { cell: { kind: "platform" } as CellRef, key: "" as InstanceKey }
-        const thread = `thr_${(from.project as string).replace(/^prj_/, "")}` as ThreadId
-        return { cell: { kind: "thread", org: from.org, project: from.project, thread } as CellRef, key: thread as unknown as InstanceKey }
-      },
-    ),
-    emit(
-      gen.emitProjectsMirrorSwarm.instance,
-      (accepted: Project) => ({ on: accepted.mirrored }),
-      (_msg, from) => sameProjectTarget(from, "" as InstanceKey),
-    ),
-    emit(
       gen.emitProjectsRestoreBilling.instance,
       (_accepted: Project, _before: unknown, _detail: unknown, key: InstanceKey) => ({ project: key as string }),
       (_msg, from) => {
@@ -408,18 +311,6 @@ export const projects = defineArea({
       sender: () => succeed("Sweeper" as Actor),
     },
     {
-      type: "projects.github.push",
-      decode: GitHubOutsidePayload,
-      event: () => [],
-      sender: () => succeed("Sweeper" as Actor),
-    },
-    {
-      type: "projects.github.pull_request",
-      decode: GitHubOutsidePayload,
-      event: () => [],
-      sender: () => succeed("Sweeper" as Actor),
-    },
-    {
       type: "cron.projects_purge_30d",
       decode: PurgeCronPayload,
       event: (outside) => {
@@ -438,10 +329,6 @@ export const projects = defineArea({
       vendor: "artifacts",
       verify: verifyArtifactsWebhook,
     },
-    {
-      vendor: "github",
-      verify: verifyGitHubWebhook,
-    },
   ],
   secrets: [
     "CLOUDFLARE_ACCOUNT_ID",
@@ -449,9 +336,6 @@ export const projects = defineArea({
     "ARTIFACTS_API_TOKEN",
     "ARTIFACTS_NAMESPACE",
     "ARTIFACTS_WEBHOOK_SECRET",
-    "GITHUB_INSTALLATION_TOKEN",
-    "GITHUB_WEBHOOK_SECRET",
-    "EXPORT_BUCKET",
     "CACHE_BUCKET",
   ],
   providers: (secrets, endpoints) => makeProjectsProviderLayer(secrets, endpoints),
