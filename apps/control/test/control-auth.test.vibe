@@ -375,9 +375,17 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
     const userId = ((sessionInfo.body as { readonly user?: { readonly id?: string } })?.user?.id ?? "") as PersonId
     roster[userId] = "Owner"
 
+    const otherOrigins: ReadonlyArray<Record<string, string>> = [{}, { origin: "null" }, { origin: "https://untrusted.test" }]
+    const refusedOrigins = try promise(() => Promise.all(otherOrigins.map((headers) =>
+      httpCall(handler, `${base}/api/v1/tools/notes_add`, {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie, ...headers },
+        body: JSON.stringify({ org, project, text: "no verified origin" }),
+      }),
+    )))
     const calledWithSession = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_add`, {
       method: "POST",
-      headers: { "content-type": "application/json", cookie },
+      headers: { "content-type": "application/json", cookie, origin: base },
       body: JSON.stringify({ org, project, text: "signed in by real cookie" }),
     }))
 
@@ -450,6 +458,7 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
       assert.ok(magicUrl.includes("/auth/magic-link/verify"))
       assert.notStrictEqual(cookie, "")
       assert.notStrictEqual(userId, "")
+      assert.deepStrictEqual(refusedOrigins.map(({ status }) => status), [401, 401, 401])
       assert.strictEqual(calledWithSession.status, 200)
       assert.deepStrictEqual((calledWithSession.body as { readonly value?: { readonly notes: ReadonlyArray<string> } }).value, { notes: ["signed in by real cookie"] })
       assert.strictEqual(tsReplay.status, 403)
@@ -506,7 +515,7 @@ it.live(`Answer a support question & Comment and approve as a client: HMAC runTo
 
     const runOwn = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_jot`, {
       method: "POST",
-      headers: { authorization: `Bearer ${runTok}`, "content-type": "application/json" },
+      headers: { authorization: `Bearer ${runTok}`, "content-type": "application/json", cookie: "vc_review=expired-link" },
       body: JSON.stringify({ cell: cellName({ kind: "project", org, project }), text: "box output" }),
     }))
     const runOrgDenied = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_jot`, {
@@ -522,7 +531,7 @@ it.live(`Answer a support question & Comment and approve as a client: HMAC runTo
 
     const reviewCommentOk = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_remark`, {
       method: "POST",
-      headers: { authorization: "Bearer vc_rev_share-ok-1", "content-type": "application/json" },
+      headers: { authorization: "Bearer vc_rev_share-ok-1", "content-type": "application/json", cookie: "vc_review=expired-link" },
       body: JSON.stringify({ org, project, text: "looks sharp" }),
     }))
     const reviewBuildDenied = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_add`, {
@@ -948,7 +957,7 @@ it.live(`Step up for anything risky & Sign in and stay signed in: passkey step-u
     const idemA = "stepup-a"
     const firstAskA = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_publish`, {
       method: "POST",
-      headers: { "content-type": "application/json", cookie, "idempotency-key": idemA },
+      headers: { "content-type": "application/json", cookie, origin: base, "idempotency-key": idemA },
       body: JSON.stringify({ org, project, text: "deploy A" }),
     }))
     const askUrlA = ((firstAskA.body as { readonly why?: { readonly url?: string } })?.why?.url ?? "")
@@ -963,14 +972,14 @@ it.live(`Step up for anything risky & Sign in and stay signed in: passkey step-u
 
     const bypassWithPasskeyAt = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_publish`, {
       method: "POST",
-      headers: { "content-type": "application/json", cookie, "idempotency-key": idemA, "x-vibecloud-ask": askA },
+      headers: { "content-type": "application/json", cookie, origin: base, "idempotency-key": idemA, "x-vibecloud-ask": askA },
       body: JSON.stringify({ org, project, text: "deploy A" }),
     }))
 
     const idemB = "stepup-b"
     const firstAskB = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_seal`, {
       method: "POST",
-      headers: { "content-type": "application/json", cookie, "idempotency-key": idemB },
+      headers: { "content-type": "application/json", cookie, origin: base, "idempotency-key": idemB },
       body: JSON.stringify({ org, project, text: "seal B" }),
     }))
     const askUrlB = ((firstAskB.body as { readonly why?: { readonly url?: string } })?.why?.url ?? "")
@@ -998,12 +1007,12 @@ it.live(`Step up for anything risky & Sign in and stay signed in: passkey step-u
 
     const replayOnB = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_seal`, {
       method: "POST",
-      headers: { "content-type": "application/json", cookie: approvedCookie, "idempotency-key": idemB, "x-vibecloud-ask": askB },
+      headers: { "content-type": "application/json", cookie: approvedCookie, origin: base, "idempotency-key": idemB, "x-vibecloud-ask": askB },
       body: JSON.stringify({ org, project, text: "seal B" }),
     }))
     const approvedA = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_publish`, {
       method: "POST",
-      headers: { "content-type": "application/json", cookie: approvedCookie, "idempotency-key": idemA, "x-vibecloud-ask": askA },
+      headers: { "content-type": "application/json", cookie: approvedCookie, origin: base, "idempotency-key": idemA, "x-vibecloud-ask": askA },
       body: JSON.stringify({ org, project, text: "deploy A" }),
     }))
     const afterApproveNow = try clock.now
@@ -1054,7 +1063,7 @@ it.live(`Step up for anything risky & Sign in and stay signed in: passkey step-u
     const chunkedRes = try promise(() => postChunkedBytes(
       handler,
       `${base}/git/${org}/${project}.git/git-receive-pack`,
-      { cookie, "content-type": "application/x-git-receive-pack-request" },
+      { cookie, origin: base, "content-type": "application/x-git-receive-pack-request" },
       [600, 600],
     ))
 
@@ -1145,7 +1154,7 @@ it.live(`Start a project from a prompt: cold-start brand-new user signs in, crea
     const rootThread = `thr_${newProjectId.slice(4)}`
     const projectCreated = try promise(() => httpCall(handler, `${base}/api/v1/tools/projects_create`, {
       method: "POST",
-      headers: { "content-type": "application/json", cookie, "idempotency-key": "coldstart-create-todo" },
+      headers: { "content-type": "application/json", cookie: `${cookie}; vc_review=expired-link`, origin: base, "idempotency-key": "coldstart-create-todo" },
       body: JSON.stringify({
         org: createdOrg,
         project: newProjectId,
@@ -1157,7 +1166,7 @@ it.live(`Start a project from a prompt: cold-start brand-new user signs in, crea
 
     const threadStarted = try promise(() => httpCall(handler, `${base}/api/v1/tools/chat_startThread`, {
       method: "POST",
-      headers: { "content-type": "application/json", cookie, "idempotency-key": "coldstart-start-thread" },
+      headers: { "content-type": "application/json", cookie, origin: base, "idempotency-key": "coldstart-start-thread" },
       body: JSON.stringify({
         org: createdOrg,
         project: newProjectId,
