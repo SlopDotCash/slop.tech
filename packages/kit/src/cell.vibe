@@ -688,8 +688,14 @@ effect function onJobDone(r: Run, c: Extract<Command, { kind: "jobDone" }>) {
   const host = hostOf(r.cell, target.module)
   if (host !== undefined) {
     const complete = host.jobs.find((j) => j.name === target.job)?.complete
+    let detail: unknown = undefined
     if (complete !== undefined && c.result !== undefined) {
-      try inArea(target.module, complete(target.key, target.input, c.result))
+      const completed = try inArea(target.module, complete(target.key, target.input, c.result))
+      if (completed?.kind === "stale") {
+        try forget(row.id)
+        return ack
+      }
+      detail = completed?.kind === "accepted" ? completed.detail : undefined
       r.touched.push({ area: target.module, key: target.key })
     }
     const by = try host.self
@@ -698,7 +704,7 @@ effect function onJobDone(r: Run, c: Extract<Command, { kind: "jobDone" }>) {
       const event = (host.decodeEvent(raw) |> Effect.map(%, (value) => value as { readonly type: string })) catch () => undefined
       const why = event === undefined
         ? "not an event"
-        : (step(r, host, target.key, event, by, cause, undefined, false) |> Effect.map(%, () => undefined)) catch (error) => error
+        : (step(r, host, target.key, event, by, cause, detail, false) |> Effect.map(%, () => undefined)) catch (error) => error
       if (why !== undefined) try note("refused", `${row.id}:${i}`, { job: target.job, event: typeOf(raw), why })
     }
   }

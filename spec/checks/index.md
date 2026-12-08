@@ -74,6 +74,21 @@ pure def arrive(r: Run, trigger: Trigger): Run = { ...r, trigger: trigger }
 pure val fair_arrive = "weak"
 ```
 
+### The leased container reports results for the revision it actually checked
+
+The report belongs to one accepted push. Restoring dependencies and verifying
+the project happen on that commit. The final stage also needs the built
+artifact uploaded. A report from an earlier push leaves the current run alone.
+Accepting a report records the restore outcome immediately, then subsequent
+stage results advance the run in order.
+
+```quint
+pure def canReportRevisionChecks(r: Run, seconds: int, restored: bool): bool =
+  r.position == 0 and (if (restored) canRunStage(r, seconds) else canFailStage(r, seconds))
+pure def reportRevisionChecks(r: Run, seconds: int, restored: bool): Run =
+  if (restored) runStage(r, seconds) else failStage(r, seconds)
+```
+
 ### A stage runs only when every stage before it passed
 
 The stage at the run's position runs for some seconds, which are billed.
@@ -536,6 +551,11 @@ pure val emitChecksReceiveMainPush: W::Wire = {
   name: "checksReceiveMainPush", side: W::Emit, from: "checks",
   after: Set("arrive"), to: "hosting",
   does: "receiveMainPush", as: "Owner", onRefused: W::Drop, machine: reflected
+}
+pure val acceptContainersReportRevisionChecks: W::Wire = {
+  name: "containersReportRevisionChecks", side: W::Accept, from: "containers",
+  after: Set("endRun"), to: "checks",
+  does: "reportRevisionChecks", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val emitChecksPassHosting: W::Wire = {
   name: "checksPassHosting", side: W::Emit, from: "checks",

@@ -372,7 +372,7 @@ function allPktLines(bytes: Uint8Array): ReadonlyArray<Uint8Array> {
   return lines;
 }
 
-async function advertisedShaOf(config: GitEdgeConfig, repo: RepoRef, subject: string, ref: string): Promise<string | undefined> {
+export async function advertisedShaOf(config: GitEdgeConfig, repo: RepoRef, subject: string, ref: string): Promise<string | undefined> {
   const { remote, token } = await edgeUpstreamOf(config, repo, subject, "read");
   const response = await fetchWithoutRedirect(`${remote}/info/refs?service=git-upload-pack`, {
     headers: { authorization: `Bearer ${token.plaintext}` },

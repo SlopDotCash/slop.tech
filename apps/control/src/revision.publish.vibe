@@ -1,0 +1,59 @@
+// spec/hosting/index.md, "Story: Ship to production safely"
+import { d1ReleaseRouteStore } from "@vc/dispatch"
+import type { PublicationWork } from "@vc/hosting"
+import { ids } from "@vc/kit"
+import type { SourceRevision } from "@vc/kit"
+import type { D1DatabaseLike } from "./db.vibe"
+import { advertisedShaOf, type GitEdgeConfig } from "./git.platform.ts"
+
+export const SmokeTarget = Schema.Struct({
+  org: Schema.String,
+  project: Schema.String,
+  sha: Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/)),
+  hostname: Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]*\.slop\.tech$/)),
+})
+
+export type SmokeTarget = typeof SmokeTarget.Type
+
+export function smokeRevision(target: SmokeTarget, source: SourceRevision): boolean {
+  return source.org === target.org && source.project === target.project &&
+    source.sha === target.sha && source.ref === "refs/heads/main"
+}
+
+export function stagingPublication(target: SmokeTarget, git: GitEdgeConfig, database: D1DatabaseLike): PublicationWork {
+  return {
+    activate: (candidate) => effect {
+      const source = candidate.source
+      const org = ids.parse("OrgId", source.org)
+      const project = ids.parse("ProjectId", source.project)
+      if (org === undefined || project === undefined || !smokeRevision(target, source)) throw { retryable: false }
+      const liveSha = try Effect.tryPromise({
+        try: () => advertisedShaOf(git, { org, project }, `release:${project}`, source.ref),
+        catch: () => ({ retryable: true }),
+      })
+      if (liveSha !== source.sha) throw { retryable: false }
+      const active = try Effect.tryPromise({
+        try: async () => {
+          const routes = await d1ReleaseRouteStore(database)
+          const intent = {
+            id: source.id, sha: source.sha, generation: candidate.version,
+            route: { kind: "custom" as const, hostname: target.hostname },
+          }
+          await routes.reserve(intent)
+          return await routes.activate(intent, {
+            orgId: org,
+            projectId: project,
+            scriptName: candidate.artifact.scriptName,
+            customHostname: target.hostname,
+            env: "production",
+            status: "active",
+            deployedAt: Date.now(),
+          })
+        },
+        catch: () => ({ retryable: true }),
+      })
+      if (active?.scriptName !== candidate.artifact.scriptName || active.orgId !== org || active.projectId !== project) throw { retryable: false }
+      return `https://${target.hostname}`
+    },
+  }
+}

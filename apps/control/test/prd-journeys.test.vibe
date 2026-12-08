@@ -3,19 +3,21 @@ import { assert, it } from "@effect/vitest"
 import { billing, signStripePayload, type Wallet } from "@vc/billing"
 import { leasedChecks } from "@vc/checks"
 import { leasedContainers } from "@vc/containers"
-import { ensureDispatchNamespace, leasedHosting } from "@vc/hosting"
+import { ensureDispatchNamespace, hostingWithPublication } from "@vc/hosting"
 import { identity } from "@vc/identity"
-import { artifactsRepoName, cellName, ids } from "@vc/kit"
+import { artifactsRepoName, cellName, ids, verifiedFrom } from "@vc/kit"
 import type { CellRef, InstanceKey, Instant, OrgId, PersonId, Signal } from "@vc/kit"
 import { fullTwinLayer, inCells, inStack, openDatabase, scratchDir, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { areas } from "../src/areas.vibe"
+import { d1FromBridge } from "../src/db.vibe"
 import type { ReviewLinkBinding, ReviewLinks, StaffAccessRecord, StaffAudit } from "../src/edge.auth.vibe"
 import { memoryPermitStore } from "../src/git.vibe"
 import { serveLocal } from "../src/local.vibe"
 import { policiesFor } from "../src/policies.vibe"
 import { makeLeasedRevisionWork } from "../src/revision-work.vibe"
 import { buildRevision } from "../src/revision.build.vibe"
+import { stagingPublication } from "../src/revision.publish.vibe"
 import { sendTo, sseEvents } from "./http.ts"
 import { stubBoatRevision } from "./revision.fixture.ts"
 import { stubCredentials } from "./stub.vibe"
@@ -433,14 +435,22 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/system/index.md
       const { observations, restore } = try Effect.try(() => stubBoatRevision(sha, { accountId, name }))
       try ensuring(effect {
         try Effect.promise(() => ensureDispatchNamespace(dispatch))
-        const work = makeLeasedRevisionWork({
-          apiKey: "boat_fixture", endpoints: { ...endpoints, boat: "https://boat.example/api/v1" },
-        }, {
+        const git = {
           apiUrl: "https://api.cloudflare.com", accountId, namespace, token: "artifacts_fixture",
           permits: memoryPermitStore(), clock: { now: Effect.sync(() => Date.now() as Instant) },
-        }, dispatch)
+        }
+        const work = makeLeasedRevisionWork({
+          apiKey: "boat_fixture", endpoints: { ...endpoints, boat: "https://boat.example/api/v1" },
+        }, git, dispatch)
         const dir = scratchDir()
-        const cells = try inCells([leasedChecks, leasedContainers(work), billing, identity, leasedHosting], { dir, namespace, policy: policiesFor("20"), webhooks: false })
+        const hostname = "tenant-stage.slop.tech"
+        const routesDb = openDatabase(`${dir}/routes.db`)
+        const routes = d1FromBridge({
+          query: (op) => Promise.resolve(routesDb.rows<Record<string, unknown>>(op.sql, ...op.binds)),
+          batch: (ops) => Promise.resolve(ops.map((op) => routesDb.rows<Record<string, unknown>>(op.sql, ...op.binds))),
+        })
+        const hosting = hostingWithPublication(stagingPublication({ org, project, sha, hostname }, git, routes))
+        const cells = try inCells([leasedChecks, leasedContainers(work), billing, identity, hosting], { dir, namespace, policy: policiesFor("20"), webhooks: false })
         try ensuring(effect {
           const projectRef = { kind: "project" as const, org, project }
           const projectCell = try cells.at(projectRef)
@@ -462,7 +472,7 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/system/index.md
           try projectCell.command(push)
           try cells.settle()
           const state = openDatabase(dbPathFor(dir, projectRef))
-          const [stored] = state.rows<{ readonly body: string }>("select body from row where area = 'hosting' and kind = 'currentMainRevision' and id = ''")
+          const [stored] = state.rows<{ readonly body: string }>("select body from row where area = 'hosting' and kind = 'checkedCandidate' and id = ''")
           state.close()
           const current = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
             source: Schema.Struct({ id: Schema.String, sha: Schema.String }),
@@ -473,14 +483,43 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/system/index.md
             { created: 1, disposed: 1, current: { source: { id, sha }, version: 1 } },
           )
           try same(observations.tokens.map((token) => Schema.decodeUnknownSync(Schema.Struct({ repo: Schema.String, scope: Schema.String }))(token)), [{ repo: name, scope: "read" }])
-          try same(observations.commands.map((command) => command.env?.SLOP_SHA), [sha, undefined])
+          try same(observations.commands.map((command) => command.env?.SLOP_SHA), [sha, undefined, undefined, undefined, undefined, undefined])
           const scripts = try Effect.promise(() => sendHttp("GET", `${endpoints.cloudflare}/__control/scripts`, { namespace }))
           const uploaded = try Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ name: Schema.String })))(scripts.json)
           const tenant = uploaded.find((script) => script.name.startsWith(`tenant-${sha.slice(0, 12)}-`))
           if (tenant === undefined) return try Effect.die("Expected immutable worker for the checked out revision")
           const served = try Effect.promise(() => sendHttp("GET", `${endpoints.cloudflare}/__control/serve/${accountId}/${dispatch.dispatchNamespace}/${tenant.name}/`, { namespace }))
           try same([served.status, served.text], [200, "<h1>Built source</h1>"])
-        }, cells.close())
+          const person = ids.make("PersonId")
+          const principal = { kind: "session" as const, person, via: "web" as const }
+          const session = cells.transport({ principal: verifiedFrom(principal), org, role: "Owner" })
+          const release = { org, project, branch: 0, revisionId: id, sha }
+          const refused = try Effect.result(session.tool("hosting_requestApproval", { ...release, sha: "b".repeat(40) }, ids.make("IdemKey")))
+          try check(Result.isFailure(refused), "approval must match the exact checked commit")
+          try session.tool("hosting_requestApproval", release, ids.make("IdemKey"))
+          const stepUpKey = ids.make("IdemKey")
+          const challenge = try Effect.result(session.tool("hosting_approve", release, stepUpKey))
+          if (!Result.isFailure(challenge) || challenge.failure.kind !== "NeedsBrowser") return try Effect.die("Expected passkey challenge")
+          const ask = ids.parse("AskId", new URL(challenge.failure.url, "https://slop.test").pathname.split("/").at(-1))
+          if (ask === undefined) return try Effect.die("Invalid passkey challenge")
+          const passkey = cells.transport({
+            principal: verifiedFrom({ ...principal, passkey: { ask, at: try cells.clock.now } }), org, role: "Owner",
+          })
+          try passkey.tool("hosting_approve", release, stepUpKey)
+          try session.tool("hosting_promote", release, ids.make("IdemKey"))
+          const published = try session.tool("hosting_readHosting", { org, project }, ids.make("IdemKey"))
+          if (published.kind !== "done") return try Effect.die("Expected published Hosting frame")
+          const body = Schema.decodeUnknownSync(Schema.Struct({
+            release: Schema.Struct({ production: Schema.Struct({
+              revisionId: Schema.String, sha: Schema.String, version: Schema.Number,
+              url: Schema.String, status: Schema.String,
+            }) }),
+          }))(published.value)
+          try same(body.release.production, { revisionId: id, sha, version: 1, url: `https://${hostname}`, status: "live" })
+        }, effect {
+          routesDb.close()
+          try cells.close()
+        })
       }, Effect.sync(() => restore()))
     }
   },

@@ -23,6 +23,7 @@
     "@vc/containers": "workspace:*",
     "@vc/cache": "workspace:*",
     "@vc/checks": "workspace:*",
+    "@vc/dispatch": "workspace:*",
     "@vc/chat": "workspace:*",
     "@vc/handoff": "workspace:*",
     "@vc/agents": "workspace:*",

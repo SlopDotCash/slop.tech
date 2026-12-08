@@ -1,0 +1,90 @@
+// spec/checks/index.md, "Story: Check every change"
+import { BoatProvider } from "@vc/containers"
+import { RevisionBuildFailed, revisionToolPath } from "./revision.build.vibe"
+
+const CheckReport = Schema.fromJsonString(Schema.Struct({
+  ok: Schema.Boolean,
+  results: Schema.Array(Schema.Struct({ stage: Schema.String, ok: Schema.Boolean })),
+}))
+
+const stages = [
+  { timing: "generation", labels: ["model"] },
+  { timing: "simulation", labels: ["always", "sometimes"] },
+  { timing: "replay", labels: ["replay"] },
+  { timing: "types", labels: ["types"] },
+  { timing: "proof", labels: ["proof"] },
+  { timing: "tests", labels: ["tests"] },
+  { timing: "explore", labels: ["explore"] },
+] as const
+
+const verifier = "node /tmp/slop-verifier/node_modules/vibestack/dist/spec.js"
+
+const restoreCommand = [
+  "case $(uname -m) in x86_64) slop_arch=x64 ;; aarch64|arm64) slop_arch=arm64 ;; *) exit 1 ;; esac",
+  "slop_node=node-v26.13.0-linux-$slop_arch.tar.xz",
+  "slop_release=https://nodejs.org/dist/v26.13.0",
+  'slop_download=$(mktemp -d)',
+  '(cd "$slop_download"; curl --fail --silent --show-error --proto =https "$slop_release/$slop_node" -o "$slop_node"; curl --fail --silent --show-error --proto =https "$slop_release/SHASUMS256.txt" -o SHASUMS256.txt; grep -F "  $slop_node" SHASUMS256.txt | sha256sum --check --strict; mkdir -p /tmp/slop-runtime; tar --extract --xz --file "$slop_node" --strip-components=1 --directory /tmp/slop-runtime)',
+  'mkdir -p /tmp/slop-verifier; printf \'{"private":true}\' > /tmp/slop-verifier/package.json',
+  '(cd /tmp/slop-verifier; curl --fail --silent --show-error --location --proto =https --proto-redir =https https://github.com/lalalune/vibestack/releases/download/v0.3.5/vibestack-0.3.5.tgz -o vibestack.tgz; printf "%s  %s\\n" 8d3c59ed17df8034d257de78f762de6267e129df43a63ceffa2e0f84058e2c13 vibestack.tgz | sha256sum --check --strict; pnpm add --ignore-scripts ./vibestack.tgz)',
+  "pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile",
+  `${verifier} doctor --install`,
+  "rm -rf -- .spec-cache",
+].join("\n")
+
+export type CheckedRevision =
+  | { readonly kind: "checked"; readonly seconds: ReadonlyArray<number> }
+  | { readonly kind: "failed"; readonly seconds: ReadonlyArray<number>; readonly failedSeconds: number }
+
+export effect function elapsedSeconds(started: bigint): number!! {
+  const elapsed = (try Clock.monotonicTimeNanos) - started
+  return Math.min(600, Math.max(1, Math.ceil(Number(elapsed) / 1e9)))
+}
+
+effect function runCheck(sandboxId: string, command: string, timeoutSeconds: number) {
+  const started = try Clock.monotonicTimeNanos
+  const boat = try BoatProvider
+  const script = `set -eu\nexport PATH="${revisionToolPath}:$PATH"\n${command}`
+  const outcome = try (boat.execCommand({ sandboxId, command: script, cwd: ".slop-source", timeoutSeconds })
+    |> Effect.mapError(%, (error) => new RevisionBuildFailed({ retryable: error.retryable, stage: "build" })))
+  return { outcome, seconds: try elapsedSeconds(started) }
+}
+
+export effect function checkRevisionInSandbox(sandboxId: string): CheckedRevision!RevisionBuildFailed!BoatProvider {
+  const restore = try runCheck(sandboxId, restoreCommand, 150)
+  if (!restore.outcome.success || restore.outcome.exitCode !== 0) return { kind: "failed", seconds: [], failedSeconds: restore.seconds }
+  const generated = try runCheck(sandboxId, `${verifier} gen`, 60)
+  if (!generated.outcome.success || generated.outcome.exitCode !== 0) {
+    return { kind: "failed", seconds: [restore.seconds], failedSeconds: generated.seconds }
+  }
+
+  const checked = try runCheck(sandboxId, `${verifier} check --frozen --json --timings`, 300)
+  const lines = checked.outcome.stdout.trim().split("\n")
+  const report = Schema.decodeUnknownOption(CheckReport)(lines.at(-1))
+  const seconds = [restore.seconds, generated.seconds]
+  const timings = new Map<string, number>()
+  for (const line of checked.outcome.stderr.split("\n")) {
+    const [, type, duration] = /^\s+([a-z-]+)\s+([\d.]+)s\s*$/.exec(line) ?? []
+    const parsed = Number(duration)
+    if (type !== undefined && Number.isFinite(parsed) && parsed >= 0) timings.set(type, Math.min(600, Math.max(1, Math.ceil(parsed))))
+  }
+  if (Option.isNone(report)) return { kind: "failed", seconds, failedSeconds: checked.seconds }
+  for (const stage of stages) {
+    const rows = report.value.results.filter((result) => stage.labels.some((label) => label === result.stage))
+    if (stage.timing === "replay" && rows.length > 0 && rows.every((result) => result.ok)) {
+      const replay = try runCheck(sandboxId, `${verifier} conformance`, 60)
+      if (!replay.outcome.success || replay.outcome.exitCode !== 0) return { kind: "failed", seconds, failedSeconds: replay.seconds }
+      seconds.push(replay.seconds)
+      continue
+    }
+    const elapsed = timings.get(stage.timing)
+    if (elapsed === undefined || rows.length === 0 || rows.some((result) => !result.ok)) {
+      return { kind: "failed", seconds, failedSeconds: elapsed ?? checked.seconds }
+    }
+    seconds.push(elapsed)
+  }
+  if (!report.value.ok || !checked.outcome.success || checked.outcome.exitCode !== 0) {
+    return { kind: "failed", seconds, failedSeconds: checked.seconds }
+  }
+  return { kind: "checked", seconds }
+}

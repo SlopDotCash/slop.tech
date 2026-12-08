@@ -4,6 +4,7 @@ import { uploadRevision, type DispatchConfig } from "@vc/hosting"
 import { ids } from "@vc/kit"
 import { mintBuildRepoRead, type GitEdgeConfig } from "./git.platform.ts"
 import { buildRevisionInSandbox, checkoutRevisionInSandbox, type RevisionBuildConfig } from "./revision.build.vibe"
+import { checkRevisionInSandbox, elapsedSeconds } from "./revision.check.vibe"
 
 export function makeLeasedRevisionWork(
   config: RevisionBuildConfig,
@@ -48,8 +49,19 @@ export function makeLeasedRevisionWork(
     },
     build: (revision, sandboxId) => effect {
       provide provider {
-        const bundle = try buildRevisionInSandbox(config, sandboxId, revision)
-        return try uploadRevision(dispatch, bundle)
+        const checks = try checkRevisionInSandbox(sandboxId)
+        if (checks.kind === "failed") return { source: revision, outcome: checks }
+        const started = try Clock.monotonicTimeNanos
+        const bundle = buildRevisionInSandbox(config, sandboxId, revision, true) catch effect (failure) => {
+          if (failure.retryable) throw failure
+          return undefined
+        }
+        if (bundle === undefined) return { source: revision, outcome: { kind: "failed" as const, seconds: checks.seconds, failedSeconds: try elapsedSeconds(started) } }
+        const artifact = try uploadRevision(dispatch, bundle)
+        return {
+          source: revision,
+          outcome: { kind: "passed" as const, seconds: [...checks.seconds, try elapsedSeconds(started)], artifact },
+        }
       }
     },
     remove: (sandboxId) => effect {

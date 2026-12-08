@@ -28,6 +28,7 @@ const maxFiles = 1_000
 const maxBytes = 8 * 1024 * 1024
 const manifestPath = "/tmp/slop-dist.json"
 const sourcePath = ".slop-source"
+export const revisionToolPath = "/tmp/slop-runtime/bin"
 
 const checkoutCommand = [
   "set -eu",
@@ -67,6 +68,21 @@ fs.writeFileSync("${manifestPath}", JSON.stringify({sha, files}));
 SLOP_PACK`
 
 const buildCommand = ["set -eu", "rm -rf -- dist", "pnpm install --frozen-lockfile", "pnpm build", packCommand].join("\n")
+const restoredBuildCommand = [
+  "set -eu",
+  `export PATH="${revisionToolPath}:$PATH"`,
+  "git diff --quiet HEAD",
+  "rm -rf -- dist",
+  'if node -e \'process.exit(typeof require("./package.json").scripts?.build === "string" ? 0 : 1)\'; then',
+  "  pnpm build",
+  "else",
+  "  rm -rf -- apps/app/dist",
+  "  pnpm all build",
+  "  mv -- apps/app/dist dist",
+  "fi",
+  "git diff --quiet HEAD",
+  packCommand,
+].join("\n")
 
 export effect function checkoutRevisionInSandbox(sandboxId: string, revision: SourceRevision, source: BuildRepository): void!RevisionBuildFailed!BoatProvider {
   const boat = try BoatProvider
@@ -84,9 +100,15 @@ export effect function checkoutRevisionInSandbox(sandboxId: string, revision: So
   if (!checkout.success || checkout.exitCode !== 0) throw new RevisionBuildFailed({ retryable: checkout.timedOut, stage: "checkout" })
 }
 
-export effect function buildRevisionInSandbox(config: RevisionBuildConfig, sandboxId: string, revision: SourceRevision): BuiltRevision!RevisionBuildFailed!BoatProvider {
+export effect function buildRevisionInSandbox(
+  config: RevisionBuildConfig,
+  sandboxId: string,
+  revision: SourceRevision,
+  restored = false,
+): BuiltRevision!RevisionBuildFailed!BoatProvider {
   const boat = try BoatProvider
-  const built = try (boat.execCommand({ sandboxId, command: buildCommand, cwd: sourcePath, timeoutSeconds: 300 })
+  const command = restored ? restoredBuildCommand : buildCommand
+  const built = try (boat.execCommand({ sandboxId, command, cwd: sourcePath, timeoutSeconds: 300 })
     |> Effect.mapError(%, (cause) => new RevisionBuildFailed({ ...cause, stage: "build" })))
   if (!built.success || built.exitCode !== 0) throw new RevisionBuildFailed({ retryable: built.timedOut, stage: "build" })
   const raw = try Effect.tryPromise({

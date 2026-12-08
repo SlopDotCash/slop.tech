@@ -1504,6 +1504,11 @@
         "6cab9bf177d4",
         "7358c8459a25"
       ],
+      "Story: Check every change / The leased container reports results for the revision it actually checked": [
+        "6998824782fa",
+        "1972b965e96e",
+        "5970e40d4ae4"
+      ],
       "Story: Check every change / A stage runs only when every stage before it passed": [
         "4f7cf7f07589",
         "1726cac15e80",
@@ -1657,7 +1662,7 @@
       ],
       "Story: Wire and tool bindings for checks / Checks declares its cross-area wires and read tool": [
         "859efaf31999",
-        "fa3d4d564855",
+        "75e50944ba2b",
         "678a048cc563"
       ]
     },
@@ -1906,7 +1911,7 @@
       ],
       "Story: Wire and tool bindings for containers / Containers declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "ab329be85b99",
+        "1099ce2576f5",
         "678a048cc563"
       ]
     },
@@ -2370,6 +2375,11 @@
         "81eda7bc0946",
         "29c6c6920abb",
         "d1727077b569"
+      ],
+      "Story: Ship to production safely / Publishing a checked main revision waits for its route to be installed": [
+        "34a46861141f",
+        "a16756ce1c0b",
+        "51d87a56efd8"
       ],
       "Story: Ship to production safely / A deploy to production that fails leaves production on the version it ran and its database as it was, and spends its approval": [
         "5539ab3528f7",

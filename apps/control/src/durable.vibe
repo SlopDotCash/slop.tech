@@ -3,6 +3,9 @@ import * as Cloudflare from "@alchemy.run/cloudflare"
 import type { RawWebSocket } from "@alchemy.run/cloudflare"
 import type { FunctionContext } from "alchemy/Runtime/Function"
 import { RuntimeContext } from "alchemy/RuntimeContext"
+import { checksForRevision } from "@vc/checks"
+import { leasedContainers } from "@vc/containers"
+import { hostingWithPublication } from "@vc/hosting"
 import type { AreaModule, CellDef, CellKind, CellRef, CellRuntime, ClockShape, Command, CourierShape, Endpoints, Frame, InstanceKey, Acting, Policies, ProviderInputsShape, Reply, Signal, SqlDriver } from "@vc/kit"
 import { CellStore, Clock, Courier, ProviderInputs, cellName, cellsOf, parseCellName, serveCell } from "@vc/kit"
 import { Cells, firstFrame, sure } from "./cells.vibe"
@@ -14,6 +17,8 @@ import { Credentials, ReviewLinks, StaffAudit, viewerFromJson, viewerJson } from
 import { GitEdge, d1PermitStore, defaultPushBodyLimit, type GitEdgeConfig } from "./git.vibe"
 import { ListsService, d1ListsStore } from "./lists.vibe"
 import { boatPlans, policiesFor } from "./policies.vibe"
+import { SmokeTarget, smokeRevision, stagingPublication } from "./revision.publish.vibe"
+import { makeLeasedRevisionWork } from "./revision-work.vibe"
 import { dispatchQueue, dispatchScheduled, type QueueMessageLike } from "./scheduled.vibe"
 import { AuthService, edge } from "./worker.vibe"
 
@@ -79,6 +84,10 @@ const controlSecretNames: ReadonlyArray<string> = [
   "CF_ACCOUNT_ID",
   "CF_API_TOKEN",
   "CF_EMAIL_TOKEN",
+  "CLOUDFLARE_DISPATCH_NAMESPACE",
+  "VC_STAGING_TENANT_SMOKE",
+  "WFP_ACCOUNT_ID",
+  "WFP_RUNTIME_TOKEN",
   "EMAIL_FROM",
   "TURNSTILE_SECRET",
   "ARTIFACTS_NAMESPACE",
@@ -262,8 +271,33 @@ export function lower(def: CellDef<CellKind>, wired: Wiring, reach: Reach) {
 
 function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
   return Layer.unwrap(effect {
-    const defs = try Effect.orDie(Effect.try(() => cellsOf(areas)))
     const wired = try wiring(areas)
+    const { secrets, endpoints } = wired.inputs
+    const smoke = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({
+      target: SmokeTarget,
+      boatKey: Schema.NonEmptyString,
+    })))(secrets.VC_STAGING_TENANT_SMOKE)
+    const env = Option.getOrUndefined(try Effect.serviceOption(Cloudflare.Workers.WorkerEnvironment)) as Record<string, unknown> | undefined
+    const git = isD1Like(env?.DB) ? buildGitConfig(wired, env.DB) : undefined
+    const routes = env?.DISPATCH_ROUTES_DB
+    const { WFP_ACCOUNT_ID: accountId, WFP_RUNTIME_TOKEN: token, CLOUDFLARE_DISPATCH_NAMESPACE: dispatchNamespace } = secrets
+    const enabled = Option.isSome(smoke) && git !== undefined && isD1Like(routes) && accountId && token && dispatchNamespace
+    let active = areas
+    if (enabled) {
+      const { target, boatKey } = smoke.value
+      const build = makeLeasedRevisionWork(
+        { apiKey: boatKey, endpoints: { ...endpoints, boat: endpoints.boat || "https://boat.dev/api/v1" } },
+        git,
+        { apiUrl: endpoints.cloudflare || "https://api.cloudflare.com", accountId, dispatchNamespace, token },
+      )
+      active = areas.map((area) => {
+        if (area.name === "checks") return checksForRevision((source) => smokeRevision(target, source))
+        if (area.name === "containers") return leasedContainers(build)
+        if (area.name === "hosting") return hostingWithPublication(stagingPublication(target, git, routes))
+        return area
+      })
+    }
+    const defs = try Effect.orDie(Effect.try(() => cellsOf(active)))
     return Layer.mergeAll(
       OrgCell.make(lower(defs.org, wired, reach)),
       ProjectCell.make(lower(defs.project, wired, reach)),

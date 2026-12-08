@@ -418,6 +418,18 @@ pure val weight_approve = 4
 pure val weight_promote = 4
 ```
 
+### Publishing a checked main revision waits for its route to be installed
+
+The approved main revision is queued with its exact commit and artifact.
+Production changes after the runtime confirms that artifact is active.
+While it is queued, the version production already runs stays in place.
+
+```quint
+pure def canQueuePromotion(a: App, branch: int, by: Role): bool =
+  branch == 0 and mayApprove(by) and canPromote(a, branch)
+pure def queuePromotion(a: App, branch: int, by: Role): App = a
+```
+
 ### A deploy to production that fails leaves production on the version it ran and its database as it was, and spends its approval
 
 A version can fail to start, or its migration can fail. Production keeps

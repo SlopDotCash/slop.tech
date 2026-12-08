@@ -1,0 +1,165 @@
+// spec/hosting/index.md, "Story: Ship to production safely"
+import { CellStore, RevisionArtifactSchema, SourceRevisionSchema } from "@vc/kit"
+import type { InstanceKey, RevisionChecks, SourceRevision, ToolError } from "@vc/kit"
+import type { App } from "../gen/hosting.ts"
+
+schema CheckedRevision {
+  source: SourceRevisionSchema
+  version: number
+}
+
+schema Candidate {
+  source: SourceRevisionSchema
+  version: number
+  artifact: RevisionArtifactSchema
+}
+
+export type PublicationCandidate = typeof Candidate.Type
+
+schema ReleaseRef {
+  revisionId: string
+  sha: string
+  version: number
+}
+
+schema Activation {
+  release: ReleaseRef
+  status: "publishing" | "failed"
+}
+
+schema ProductionReceipt {
+  release: ReleaseRef
+  url: string
+}
+
+export interface PublicationWork {
+  readonly activate: (candidate: PublicationCandidate) => string!{ readonly retryable: boolean }
+}
+
+const StoredRevision = Schema.fromJsonString(CheckedRevision)
+const StoredCandidate = Schema.fromJsonString(Candidate)
+const StoredReleaseRef = Schema.fromJsonString(ReleaseRef)
+const StoredActivation = Schema.fromJsonString(Activation)
+const StoredProduction = Schema.fromJsonString(ProductionReceipt)
+
+export const decodeCandidate = Schema.decodeUnknownEffect(Candidate)
+
+type ReleaseKind = "currentMainRevision" | "checkedCandidate" | "passkeyApproval" | "activation" | "production"
+
+effect function stored(key: InstanceKey, kind: ReleaseKind) {
+  const store = try CellStore
+  const [row] = store.rows<{ readonly body: string }>("select body from row where area = 'hosting' and kind = ? and id = ?", kind, key)
+  return row?.body
+}
+
+effect function keep(key: InstanceKey, kind: ReleaseKind, value: unknown) {
+  const store = try CellStore
+  store.run(
+    "insert into row (area,kind,id,body) values ('hosting',?,?,?) on conflict (area,kind,id) do update set body = excluded.body",
+    kind, key, JSON.stringify(value),
+  )
+}
+
+function releaseRef(candidate: PublicationCandidate) {
+  return { revisionId: candidate.source.id, sha: candidate.source.sha, version: candidate.version }
+}
+
+function sameRelease(first: ReleaseRef, second: ReleaseRef) {
+  return first.revisionId === second.revisionId && first.sha === second.sha && first.version === second.version
+}
+
+export effect function currentMainRevision(key: InstanceKey) {
+  return Schema.decodeUnknownOption(StoredRevision)(try stored(key, "currentMainRevision"))
+}
+
+export effect function recordMainRevision(key: InstanceKey, version: number, source: SourceRevision) {
+  try keep(key, "currentMainRevision", { source, version })
+}
+
+export effect function checkedCandidate(key: InstanceKey, app: App, checked: RevisionChecks | undefined) {
+  if (checked === undefined || checked.outcome.kind !== "passed") return false
+  const current = try currentMainRevision(key)
+  if (Option.isNone(current) || current.value.source.id !== checked.source.id ||
+      current.value.source.sha !== checked.source.sha || current.value.version !== app.checked[0]) return false
+  try keep(key, "checkedCandidate", { ...current.value, artifact: checked.outcome.artifact })
+  return true
+}
+
+export effect function currentCandidate(key: InstanceKey, app: App) {
+  const candidate = Schema.decodeUnknownOption(StoredCandidate)(try stored(key, "checkedCandidate"))
+  return Option.isSome(candidate) && candidate.value.version === app.checked[0] ? candidate.value : undefined
+}
+
+export effect function requireCandidate(
+  key: InstanceKey,
+  app: App,
+  target: { readonly branch: number; readonly revisionId?: string; readonly sha?: string },
+): (PublicationCandidate | undefined)!ToolError!CellStore {
+  const main = try currentMainRevision(key)
+  if (target.revisionId === undefined && target.sha === undefined && (target.branch !== 0 || Option.isNone(main))) return undefined
+  const candidate = try currentCandidate(key, app)
+  if (target.branch !== 0 || candidate === undefined || target.revisionId !== candidate.source.id || target.sha !== candidate.source.sha) {
+    throw { kind: "NotAnInput" as const, issues: "Choose the current checked main revision" }
+  }
+  return candidate
+}
+
+export effect function approveCandidate(key: InstanceKey, candidate: PublicationCandidate) {
+  try keep(key, "passkeyApproval", releaseRef(candidate))
+}
+
+export effect function activationFor(key: InstanceKey, candidate: PublicationCandidate) {
+  const activation = Schema.decodeUnknownOption(StoredActivation)(try stored(key, "activation"))
+  return Option.isSome(activation) && sameRelease(activation.value.release, releaseRef(candidate)) ? activation.value.status : undefined
+}
+
+export effect function requestCandidate(key: InstanceKey, candidate: PublicationCandidate) {
+  if ((try activationFor(key, candidate)) === "failed") {
+    const store = try CellStore
+    store.run("delete from row where area = 'hosting' and kind = 'activation' and id = ?", key)
+  }
+}
+
+export effect function beginActivation(key: InstanceKey, candidate: PublicationCandidate): void!ToolError!CellStore {
+  const approval = Schema.decodeUnknownOption(StoredReleaseRef)(try stored(key, "passkeyApproval"))
+  const release = releaseRef(candidate)
+  if (Option.isNone(approval) || !sameRelease(approval.value, release)) {
+    throw { kind: "NotPermitted" as const, needs: "Passkey" }
+  }
+  if ((try activationFor(key, candidate)) === "publishing") {
+    throw { kind: "NotAnInput" as const, issues: "This revision is already publishing" }
+  }
+  try keep(key, "activation", { release, status: "publishing" })
+}
+
+export effect function finishActivation(key: InstanceKey, candidate: PublicationCandidate, url: string | undefined) {
+  const store = try CellStore
+  store.run("delete from row where area = 'hosting' and kind = 'passkeyApproval' and id = ?", key)
+  const release = releaseRef(candidate)
+  if (url === undefined) {
+    try keep(key, "activation", { release, status: "failed" })
+    return
+  }
+  store.run("delete from row where area = 'hosting' and kind = 'activation' and id = ?", key)
+  try keep(key, "production", { release, url })
+}
+
+export effect function readRelease(key: InstanceKey, app: App) {
+  const candidate = try currentCandidate(key, app)
+  const production = Schema.decodeUnknownOption(StoredProduction)(try stored(key, "production"))
+  const productionFields = Option.isNone(production) ? {} : {
+    production: { ...production.value.release, url: production.value.url, status: app.stopped ? "stopped" as const : "live" as const },
+  }
+  if (candidate === undefined || candidate.version <= app.production) return Option.isNone(production) ? undefined : productionFields
+  const release = releaseRef(candidate)
+  const activation = try activationFor(key, candidate)
+  const request = app.requests.find((record) => record.branch === 0 && record.version === candidate.version)
+  const passkey = Schema.decodeUnknownOption(StoredReleaseRef)(try stored(key, "passkeyApproval"))
+  const approved = request?.given && Option.isSome(passkey) && sameRelease(passkey.value, release)
+  const status = activation ?? (request === undefined ? undefined : approved ? "approved" as const : "requested" as const)
+  return {
+    ...productionFields,
+    candidate: { branch: 0 as const, ...release },
+    ...(status === undefined ? {} : { approval: { revisionId: release.revisionId, sha: release.sha, status } }),
+  }
+}
