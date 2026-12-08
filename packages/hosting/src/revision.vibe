@@ -53,7 +53,7 @@ function assetType(path: string): string {
 async function upload(config: DispatchConfig, build: BuiltRevision): Promise<UploadedRevision> {
   const { revision, assets } = build
   const sorted = [...assets].sort((a, b) => a.path.localeCompare(b.path, "en"))
-  const hashes = await Promise.all(sorted.map(async (file) => [file.path, await sha256Hex(file.content)]))
+  const hashes = await Promise.all(sorted.map(async (file) => [file.path, assetType(file.path), await sha256Hex(file.content)]))
   const content = `export default { async fetch(request, env) {
     const response = await env.ASSETS.fetch(request);
     const result = new Response(response.body, response);

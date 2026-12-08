@@ -200,14 +200,18 @@ it.live(`${storyShip} — upload distinct built content as immutable revision Wo
       try promise(() => ensureDispatchNamespace(config))
       const revision = { id: "push-1", org: "org_repo_owner", project: "prj_repo", ref: "refs/heads/main", sha: "1".repeat(40) }
       const index = "<!doctype html><h1>From this commit</h1>"
-      const build = { revision, assets: [{ path: "/index.html", content: new TextEncoder().encode(index) }] }
+      const bytes = new TextEncoder().encode(index)
+      const build = { revision, assets: [{ path: "/index.html", content: bytes }, { path: "/same.txt", content: bytes }] }
       const first = try uploadRevision(config, build)
       const repeated = try uploadRevision(config, build)
       const next = try uploadRevision(config, { ...build, revision: { ...revision, sha: "2".repeat(40) } })
       try same(first.scriptName, repeated.scriptName)
       try check(first.scriptName !== next.scriptName, "an older checked revision must retain its Worker")
-      const served = try promise(() => sendHttp("GET", `${endpoints.cloudflare}/__control/serve/${config.accountId}/${config.dispatchNamespace}/${first.scriptName}/`, { namespace }))
-      try same([served.status, served.text], [200, index])
+      const assetUrl = `${endpoints.cloudflare}/__control/serve/${config.accountId}/${config.dispatchNamespace}/${first.scriptName}`
+      const served = try promise(() => sendHttp("GET", `${assetUrl}/`, { namespace }))
+      const textAsset = try promise(() => sendHttp("GET", `${assetUrl}/same.txt`, { namespace }))
+      try same([served.status, served.text, served.headers["content-type"]], [200, index, "text/html"])
+      try same([textAsset.status, textAsset.text, textAsset.headers["content-type"]], [200, index, "text/plain"])
     }
   },
 )

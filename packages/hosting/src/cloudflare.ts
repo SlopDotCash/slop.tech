@@ -145,7 +145,11 @@ export async function uploadStaticAssets(
   const byHash = new Map<string, { readonly bytes: Uint8Array; readonly contentType: string }>();
   for (const asset of assets) {
     const bytes = toBytes(asset.content);
-    const hash = (await sha256Hex(bytes)).slice(0, 32);
+    const mime = toBytes(asset.contentType);
+    const identity = new Uint8Array(mime.byteLength + 1 + bytes.byteLength);
+    identity.set(mime);
+    identity.set(bytes, mime.byteLength + 1);
+    const hash = (await sha256Hex(identity)).slice(0, 32);
     const normalizedPath = asset.path.startsWith("/") ? asset.path : `/${asset.path}`;
     manifest[normalizedPath] = { hash, size: bytes.byteLength };
     byHash.set(hash, { bytes, contentType: asset.contentType });
