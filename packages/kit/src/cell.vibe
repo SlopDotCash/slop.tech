@@ -533,11 +533,17 @@ effect function onOutside(r: Run, c: Extract<Command, { kind: "outside" }>) {
       const events = listener.event(decoded.value)
       if (c.receipt !== undefined && events.length !== 1) return try fail({ kind: "NotAnInput", issues: "A receipt must identify one transition" })
       const key = c.key ?? ("" as InstanceKey)
-      for (const [i, each] of events.entries()) {
+      effect function applyOutside(each: { readonly event: unknown; readonly detail: unknown }) {
         const found = try decodedBy(hosts, each.event)
-        const why = found === undefined
-          ? "no machine here takes it"
-          : (step(r, found.host, key, found.event, by, cause, each.detail, true) |> Effect.map(%, () => undefined)) catch (error) => error
+        if (found === undefined) return "no machine here takes it"
+        return (step(r, found.host, key, found.event, by, cause, each.detail, true) |> Effect.map(%, () => undefined)) catch (error) => error
+      }
+      for (const [i, each] of events.entries()) {
+        const rejected = try applyOutside(each)
+        const fallback = c.receipt !== undefined && rejected !== undefined && typeof rejected !== "string" && rejected.kind === "Rejected"
+          ? listener.onRejected?.(decoded.value)
+          : undefined
+        const why = fallback === undefined ? rejected : try applyOutside(fallback)
         if (why !== undefined) {
           if (c.receipt !== undefined) return try fail(typeof why === "string" ? { kind: "NotAnInput", issues: why } : why)
           try note("refused", `${c.id}:${i}`, { type: c.type, event: typeOf(each.event), why })

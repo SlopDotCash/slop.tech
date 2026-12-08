@@ -633,6 +633,10 @@ const billingListens = [
       event: { type: "creditCheckout" as const, amount: o.amount },
       detail: { kind: "paidCheckout" as const, amount: o.amount, paymentIntent: o.paymentIntent },
     }],
+    onRejected: (o: Schema.Schema.Type<typeof WalletCheckoutPayment>) => ({
+      event: { type: "returnCheckoutPayment" as const },
+      detail: { kind: "paidCheckout" as const, amount: o.amount, paymentIntent: o.paymentIntent },
+    }),
     sender: () => succeed(ownerSender()),
   },
   {

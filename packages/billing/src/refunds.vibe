@@ -41,6 +41,22 @@ effect function ledger() {
   return store
 }
 
+function checkoutAllowed(db: SqlDriver): boolean {
+  const [closing] = db.rows(
+    "select key from machine where area = 'identity' and json_extract(state, '$.phase') is not 'Active' limit 1",
+  )
+  return closing === undefined
+}
+
+effect function scheduleRefund(db: SqlDriver, key: InstanceKey, amount: number, unresolved: number, legs: ReadonlyArray<Schema.Schema.Type<typeof Leg>>, createdAt: number): JobPlan!! {
+  const id = ids.make("IdemKey")
+  db.run("insert into billing_wallet_refund (id, wallet, amount, unresolved, status) values (?, ?, ?, ?, ?)", id, key, amount, unresolved, legs.length === 0 ? "review" : "pending")
+  for (const leg of legs) {
+    db.run("insert into billing_wallet_refund_leg (request_id, payment_intent, amount, status) values (?, ?, ?, 'pending')", id, leg.paymentIntent, leg.amount)
+  }
+  return legs.length === 0 ? skip : { kind: "run", input: { id, createdAt, legs } }
+}
+
 function summarize(db: SqlDriver, id: string) {
   db.run(`update billing_wallet_refund set status = case
     when unresolved > 0 or exists (select 1 from billing_wallet_refund_leg where request_id = ? and status = 'review') then 'review'
@@ -54,7 +70,7 @@ function isRefund(event: Event) {
 
 export const walletRefund: Job<Event, Wallet, StripeBilling> = {
   name: "refundCheckoutBalance",
-  when: (_after, event) => event.type === "creditCheckout" || event.type === "charge" || event.type === "chargeFee" || isRefund(event) || event.type === "recordRefundReceipt",
+  when: (_after, event) => event.type === "creditCheckout" || event.type === "charge" || event.type === "chargeFee" || isRefund(event) || event.type === "recordRefundReceipt" || event.type === "returnCheckoutPayment",
   prepare: (context) => effect {
     const { key, before, accepted, detail, event, now } = context
     if (event.type === "recordRefundReceipt") {
@@ -69,17 +85,18 @@ export const walletRefund: Job<Event, Wallet, StripeBilling> = {
       summarize(db, requestId)
       return skip
     }
-    if (event.type === "creditCheckout") {
+    if (event.type === "creditCheckout" || event.type === "returnCheckoutPayment") {
       const payment = Schema.decodeUnknownOption(PaidCheckout)(detail)
-      if (!Option.isSome(payment) || payment.value.amount !== event.amount || key !== "") {
+      if (!Option.isSome(payment) || key !== "" || (event.type === "creditCheckout" && payment.value.amount !== event.amount)) {
         throw { kind: "NotAnInput" as const, issues: "Missing original Checkout payment" }
       }
       const { paymentIntent, amount } = payment.value
       const db = try ledger()
+      if (event.type === "creditCheckout" && !checkoutAllowed(db)) throw { kind: "Rejected" as const, event: event.type }
       const [recorded] = db.rows("select payment_intent from billing_checkout_payment where payment_intent = ?", paymentIntent)
       if (recorded !== undefined) throw { kind: "NotAnInput" as const, issues: "Checkout payment is already recorded" }
-      db.run("insert into billing_checkout_payment (wallet, payment_intent, available) values (?, ?, ?)", key, paymentIntent, amount)
-      return skip
+      db.run("insert into billing_checkout_payment (wallet, payment_intent, available) values (?, ?, ?)", key, paymentIntent, event.type === "creditCheckout" ? amount : 0)
+      return event.type === "creditCheckout" ? skip : try scheduleRefund(db, key, amount, 0, [{ paymentIntent, amount }], now)
     }
     const prior = try orDie(decodeState(before))
     const spent = prior.balance - accepted.balance
@@ -106,12 +123,7 @@ export const walletRefund: Job<Event, Wallet, StripeBilling> = {
       if (remaining === 0) break
     }
     if (!isRefund(event)) return skip
-    const id = ids.make("IdemKey")
-    db.run("insert into billing_wallet_refund (id, wallet, amount, unresolved, status) values (?, ?, ?, ?, ?)", id, key, spent, remaining, legs.length === 0 ? "review" : "pending")
-    for (const leg of legs) {
-      db.run("insert into billing_wallet_refund_leg (request_id, payment_intent, amount, status) values (?, ?, ?, 'pending')", id, leg.paymentIntent, leg.amount)
-    }
-    return legs.length === 0 ? skip : { kind: "run" as const, input: { id, createdAt: now, legs } }
+    return try scheduleRefund(db, key, spent, remaining, legs, now)
   },
   perform: (_key, _accepted, _idem, { cell, input, now, lastAttempt }) => effect {
     if (cell.kind !== "org") throw { retryable: false }
@@ -160,8 +172,9 @@ export const walletRefund: Job<Event, Wallet, StripeBilling> = {
 export effect function walletRefundRows(key: InstanceKey) {
   const db = try CellStore
   const [present] = db.rows("select name from sqlite_master where type = 'table' and name = 'billing_wallet_refund'")
-  if (present === undefined) return [{ kind: "walletRefunds", refundableCents: 0 }]
+  const organizationActive = checkoutAllowed(db)
+  if (present === undefined) return [{ kind: "walletRefunds", refundableCents: 0, organizationActive }]
   const [balance] = db.rows<{ readonly total: number }>("select coalesce(sum(available), 0) as total from billing_checkout_payment where wallet = ?", key)
   const [latest] = db.rows<{ readonly amount: number; readonly status: RefundStatus }>("select amount, status from billing_wallet_refund where wallet = ? order by rowid desc limit 1", key)
-  return [{ kind: "walletRefunds", refundableCents: balance?.total ?? 0, latest }]
+  return [{ kind: "walletRefunds", refundableCents: balance?.total ?? 0, latest, organizationActive }]
 }

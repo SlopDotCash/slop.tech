@@ -415,9 +415,16 @@ both the cash and its payment allocations in one transaction. Retries pass
 the same request key to Stripe and never create a new request after the
 provider's idempotency window. A signed Stripe refund notice updates the
 matching request without changing wallet credit. Refunds with an ambiguous
-or failed provider result keep the reservation for review.
+or failed provider result keep the reservation for review. A deleted or
+purged organization cannot start Checkout or receive a wallet credit. If
+Stripe completes a Checkout after the organization closes, the wallet
+records a full return to that PaymentIntent rather than adding spendable
+credit. A later restore opens new Checkout sessions and leaves the earlier
+payment's return intact.
 
 ```quint
+pure def canReturnCheckoutPayment(w: Wallet, by: Role): bool = by == Owner
+pure def returnCheckoutPayment(w: Wallet, by: Role): Wallet = w
 pure def canRecordRefundReceipt(w: Wallet, by: Role): bool = by == Staff
 pure def recordRefundReceipt(w: Wallet, by: Role): Wallet = w
 pure def canRefund(w: Wallet, by: Role): bool = movesMoney(by) and w.balance > 0

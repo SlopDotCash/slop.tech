@@ -546,7 +546,7 @@ export function BillingScreen({ where }: { readonly where: Where }) {
               {walletCents === meter?.refunds?.refundableCents ? (
                 <WalletPayment where={where} disabled={busy} refundCents={walletCents} />
               ) : (
-                <p className="text-sm text-muted-foreground">Contact support to refund this balance.</p>
+                <p className="text-sm text-muted-foreground">This balance needs support review before a refund can be requested.</p>
               )}
             </div>
           ) : null}

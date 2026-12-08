@@ -135,7 +135,7 @@ const j7Cite = `spec/swarm/index.md, "Story: Give a goal and let it run"; spec/s
 const j8Cite = `spec/review/index.md, "Story: Comment and approve as a client"`
 const j9Cite = `spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "Story: Answer from anywhere"`
 const j10Cite = `spec/builds/index.md, "Story: Build for every screen"`
-const j11Cite = `spec/identity/index.md, "Story: Work as a team"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "A refund pays back only the paid balance, never trial credit or included usage"; spec/billing/index.md, "Story: Try before paying"; spec/keys/index.md, "Story: Redeem a key"; spec/hosting/index.md, "Story: Run a long-lived backend"`
+const j11Cite = `spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Close the organization"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "A refund pays back only the paid balance, never trial credit or included usage"; spec/billing/index.md, "Story: Try before paying"; spec/keys/index.md, "Story: Redeem a key"; spec/hosting/index.md, "Story: Run a long-lived backend"`
 const j12Cite = `spec/billing/index.md, "Story: Watch each organization's margin"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"; spec/keys/index.md, "Story: Issue and revoke keys"`
 const j13Cite = `spec/projects/index.md, "Story: Keep my work mine"; spec/identity/index.md, "Story: Close the organization"`
 
@@ -889,6 +889,13 @@ it.live(`Journey 11: Team, Billing and Data — 4 roles, Trial to Builder top-up
         try expectStatus(stripe, 200, "j11 paid Stripe Checkout Session")
         return stripe.json
       }
+      const refundOf = (checkout: unknown) => effect {
+        const { payment_intent } = try Schema.decodeUnknownEffect(Schema.Struct({ payment_intent: Schema.String }))(checkout)
+        const intent = try stripeGet(`payment_intents/${payment_intent}`)
+        const { latest_charge } = try Schema.decodeUnknownEffect(Schema.Struct({ latest_charge: Schema.String }))(intent.json)
+        const charge = try stripeGet(`charges/${latest_charge}`)
+        return try Schema.decodeUnknownEffect(Schema.Struct({ refunded: Schema.Boolean, amount_refunded: Schema.Number }))(charge.json)
+      }
       const stripe = try completeCheckout(checkoutUrl)
       const signedNotice = (raw: string) => effect {
         const now = Math.floor(env.stack.clockNow() / 1000)
@@ -958,7 +965,7 @@ it.live(`Journey 11: Team, Billing and Data — 4 roles, Trial to Builder top-up
       try env.stack.cells.settle()
       const readRefund = () => env.watchRows(orgRef, "billing", `session:${biller}`)
       try same(try readRefund(), [
-        { kind: "walletRefunds", refundableCents: 0, latest: { amount: beforeRefund.balance, status: "pending" } },
+        { kind: "walletRefunds", refundableCents: 0, organizationActive: true, latest: { amount: beforeRefund.balance, status: "pending" } },
       ])
       const afterRefund = try wallet()
       try same({ balance: afterRefund.balance, spent: afterRefund.spent, trial: afterRefund.trialCredit, included: afterRefund.included }, {
@@ -969,12 +976,7 @@ it.live(`Journey 11: Team, Billing and Data — 4 roles, Trial to Builder top-up
       try same(repeated.json.value, requested.json.value)
       try env.stack.advanceClock(2_000)
       try env.stack.cells.settle()
-      const originalPayment = try Schema.decodeUnknownEffect(Schema.Struct({ payment_intent: Schema.String }))(stripe)
-      const originalIntent = try stripeGet(`payment_intents/${originalPayment.payment_intent}`)
-      const originalChargeId = try Schema.decodeUnknownEffect(Schema.Struct({ latest_charge: Schema.String }))(originalIntent.json)
-      const originalCharge = try stripeGet(`charges/${originalChargeId.latest_charge}`)
-      const partial = try Schema.decodeUnknownEffect(Schema.Struct({ amount_refunded: Schema.Number, refunded: Schema.Boolean }))(originalCharge.json)
-      try same(partial, { refunded: false, amount_refunded: beforeRefund.balance })
+      try same(try refundOf(stripe), { refunded: false, amount_refunded: beforeRefund.balance })
       const captured = env.stack.cells.webhookDeliveries().find((item) => item.vendor === "stripe" && item.body.includes('"type":"refund.created"'))
       if (captured === undefined) return try Effect.die(new Error("j11 Stripe emitted no refund receipt"))
       const refundNotice = try Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({
@@ -994,7 +996,7 @@ it.live(`Journey 11: Team, Billing and Data — 4 roles, Trial to Builder top-up
       })
       try expectStatus(try signedNotice(failed), 200, "j11 out-of-order refund delivery")
       try same(try readRefund(), [
-        { kind: "walletRefunds", refundableCents: 0, latest: { amount: beforeRefund.balance, status: "succeeded" } },
+        { kind: "walletRefunds", refundableCents: 0, organizationActive: true, latest: { amount: beforeRefund.balance, status: "succeeded" } },
       ])
 
       const closingOrg = ids.make("OrgId")
@@ -1007,13 +1009,65 @@ it.live(`Journey 11: Team, Billing and Data — 4 roles, Trial to Builder top-up
       const paidAfterClose = try completeCheckout(closingUrl.checkoutUrl)
       try expectStatus(try webhook("evt_checkout_arrived_after_close", paidAfterClose), 200, "j11 closed wallet payment returned")
       try expectStatus(try webhook("evt_checkout_arrived_after_close_replay", paidAfterClose), 200, "j11 closed wallet refund replay")
-      const { payment_intent } = try Schema.decodeUnknownEffect(Schema.Struct({ payment_intent: Schema.String }))(paidAfterClose)
-      const intent = try stripeGet(`payment_intents/${payment_intent}`)
-      const { latest_charge } = try Schema.decodeUnknownEffect(Schema.Struct({ latest_charge: Schema.String }))(intent.json)
-      const charge = try stripeGet(`charges/${latest_charge}`)
-      const returned = try Schema.decodeUnknownEffect(Schema.Struct({ refunded: Schema.Boolean, amount_refunded: Schema.Number }))(charge.json)
-      try same(returned, { refunded: true, amount_refunded: 1000 })
+      try env.stack.cells.settle()
+      try same(try refundOf(paidAfterClose), { refunded: true, amount_refunded: 1000 })
       try same((try env.readMachineState<Wallet>(closingRef, "billing", "" as InstanceKey))?.balance, 0)
+
+      const phaseOrg = ids.make("OrgId")
+      const phaseRef: CellRef = { kind: "org", org: phaseOrg }
+      const phaseToken = `session:${owner}`
+      try env.seatMember(phaseOrg, owner, "Owner")
+      try env.stepMachine(phaseRef, "billing", "" as InstanceKey, [{ type: "makeOrganization", hadTrial: false }])
+      const phaseInput = { org: phaseOrg, amount: 1000 }
+      const openPhaseCheckout = (idem: string) => effect {
+        const checkout = try env.apiPasskeyTool("billing_topUp", owner, phaseInput, idem)
+        return (try Schema.decodeUnknownEffect(Schema.Struct({ checkoutUrl: Schema.String }))(checkout.json.value)).checkoutUrl
+      }
+      const beforeDeleteIdem = ids.make("IdemKey")
+      const beforeDelete = try openPhaseCheckout(beforeDeleteIdem)
+      try env.apiPasskeyTool("identity_closeOrganization", owner, { org: phaseOrg, key: owner })
+      try expectStatus(try env.apiTool("billing_topUp", phaseToken, phaseInput, beforeDeleteIdem), 409, "j11 deleted organization cannot start Checkout")
+      const paidWhileDeleted = try completeCheckout(beforeDelete)
+      try expectStatus(try env.stack.http.post(`${env.endpoints.stripe}/__twin/fail`, { route: "refunds", status: 503, times: 1 }, { namespace: "" }), 200, "j11 interrupt late Checkout refund")
+      try expectStatus(try webhook("evt_checkout_while_deleted", paidWhileDeleted), 200, "j11 deleted organization late payment receipt")
+      try env.stack.cells.settle()
+      try same(try env.watchRows(phaseRef, "billing", phaseToken), [
+        { kind: "walletRefunds", refundableCents: 0, organizationActive: false, latest: { amount: 1000, status: "pending" } },
+      ])
+      try expectStatus(try env.apiTool("identity_restore", phaseToken, { org: phaseOrg, key: owner }), 200, "j11 restore before Stripe refund retries")
+      try expectStatus(try webhook("evt_deleted_checkout_replayed_after_restore", paidWhileDeleted), 200, "j11 deleted Checkout replay after restore")
+      try same((try env.readMachineState<Wallet>(phaseRef, "billing", "" as InstanceKey))?.balance, 0)
+      try env.stack.advanceClock(2_000)
+      try env.stack.cells.settle()
+      try same(try refundOf(paidWhileDeleted), { refunded: true, amount_refunded: 1000 })
+      try same(try env.watchRows(phaseRef, "billing", phaseToken), [
+        { kind: "walletRefunds", refundableCents: 0, organizationActive: true, latest: { amount: 1000, status: "succeeded" } },
+      ])
+
+      const afterRestore = try openPhaseCheckout(ids.make("IdemKey"))
+      const paidWhileActive = try completeCheckout(afterRestore)
+      try expectStatus(try webhook("evt_checkout_after_restore", paidWhileActive), 200, "j11 new payment credits restored organization")
+      try same((try env.readMachineState<Wallet>(phaseRef, "billing", "" as InstanceKey))?.balance, 1000)
+      try env.apiPasskeyTool("billing_refund", owner, phaseInput)
+
+      const beforePurgeIdem = ids.make("IdemKey")
+      const beforePurge = try openPhaseCheckout(beforePurgeIdem)
+      try env.apiPasskeyTool("identity_closeOrganization", owner, { org: phaseOrg })
+      try env.stack.advanceClock(31 * dayMs)
+      try same((try env.readMachineState<{ readonly phase: string }>(phaseRef, "identity", "" as InstanceKey))?.phase, "Purged")
+      const afterPurgeIdem = ids.make("IdemKey")
+      const afterPurgeAsk = try env.apiTool("billing_topUp", phaseToken, phaseInput, afterPurgeIdem)
+      try expectStatus(afterPurgeAsk, 403, "j11 purged organization asks for Checkout approval")
+      const afterPurgeApproved = `passkey:${askIdFrom(afterPurgeAsk.json)}:${env.stack.clockNow()}:${owner}`
+      const afterPurge = try env.apiTool("billing_topUp", afterPurgeApproved, phaseInput, afterPurgeIdem)
+      try expectStatus(afterPurge, 409, "j11 purged organization cannot start fresh approved Checkout")
+      try same(afterPurge.json.why, { kind: "NotAnInput", issues: "Wallet is unavailable for Checkout" })
+      const paidAfterPurge = try completeCheckout(beforePurge)
+      try expectStatus(try webhook("evt_checkout_arrived_after_purge", paidAfterPurge), 200, "j11 record paid Checkout after empty wallet purge")
+      try expectStatus(try webhook("evt_checkout_arrived_after_purge_replay", paidAfterPurge), 200, "j11 replay after empty wallet purge")
+      try env.stack.cells.settle()
+      try same(try refundOf(paidAfterPurge), { refunded: true, amount_refunded: 1000 })
+      try same((try env.readMachineState<Wallet>(phaseRef, "billing", "" as InstanceKey))?.balance, 0)
       try env.stack.close()
     }
   },
