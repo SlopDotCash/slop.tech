@@ -7,6 +7,7 @@ import { acting, permits } from "./edge.auth.vibe"
 
 export const listKinds = [
   "projects",
+  "threads",
   "running",
   "waiting",
   "sections",
@@ -39,6 +40,21 @@ export type ListProjectionUpdate =
       readonly data?: Record<string, unknown>
     }
   | { readonly kind: "projects"; readonly op: "delete"; readonly orgId: OrgId; readonly projectId: ProjectId; readonly updatedAt: number }
+  | {
+      readonly kind: "threads"
+      readonly op: "upsert"
+      readonly orgId: OrgId
+      readonly projectId: ProjectId
+      readonly threadId: string
+      readonly title: string
+      readonly stage: string
+      readonly need: string
+      readonly mode: string
+      readonly seq: number
+      readonly updatedAt: number
+      readonly data?: Record<string, unknown>
+    }
+  | { readonly kind: "threads"; readonly op: "delete"; readonly orgId: OrgId; readonly projectId: ProjectId; readonly threadId: string; readonly updatedAt: number }
   | {
       readonly kind: "running"
       readonly op: "upsert"
@@ -173,6 +189,7 @@ export interface ListInvalidation {
 export interface ListsStore {
   readonly ensureSchema: () => Promise<void>
   readonly project: (update: ListProjectionUpdate) => Promise<void>
+  readonly syncProjectCounts: (orgId: OrgId, projectId: ProjectId, updatedAt: number, status?: string) => Promise<void>
   readonly query: (params: {
     readonly kind: ListKind
     readonly orgId?: OrgId
@@ -191,6 +208,7 @@ export service ListsService {
 
 const schemaStatements: ReadonlyArray<string> = [
   "CREATE TABLE IF NOT EXISTS lists_projects (org_id TEXT NOT NULL, project_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT NOT NULL, status TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, project_id))",
+  "CREATE TABLE IF NOT EXISTS lists_threads (org_id TEXT NOT NULL, project_id TEXT NOT NULL, thread_id TEXT NOT NULL, title TEXT NOT NULL, stage TEXT NOT NULL, need TEXT NOT NULL, mode TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, project_id, thread_id))",
   "CREATE TABLE IF NOT EXISTS lists_running (org_id TEXT NOT NULL, project_id TEXT NOT NULL, container_id TEXT NOT NULL, status TEXT NOT NULL, started_at INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, project_id, container_id))",
   "CREATE TABLE IF NOT EXISTS lists_waiting (org_id TEXT NOT NULL, project_id TEXT NOT NULL, ask_id TEXT NOT NULL, ask_kind TEXT NOT NULL, requested_by TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, ask_id))",
   "CREATE TABLE IF NOT EXISTS lists_sections (org_id TEXT NOT NULL, project_id TEXT NOT NULL, section_id TEXT NOT NULL, title TEXT NOT NULL, status TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, project_id, section_id))",
@@ -242,6 +260,16 @@ async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate)
     await db.prepare(
       "INSERT INTO lists_projects (org_id, project_id, name, slug, status, seq, updated_at, data_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (org_id, project_id) DO UPDATE SET name = excluded.name, slug = excluded.slug, status = excluded.status, seq = excluded.seq, updated_at = excluded.updated_at, data_json = excluded.data_json WHERE excluded.seq >= lists_projects.seq",
     ).bind(update.orgId, update.projectId, update.name, update.slug, update.status, update.seq, update.updatedAt, jsonOf(update.data)).run()
+    return
+  }
+  if (update.kind === "threads") {
+    if (update.op === "delete") {
+      await db.prepare("DELETE FROM lists_threads WHERE org_id = ? AND project_id = ? AND thread_id = ?").bind(update.orgId, update.projectId, update.threadId).run()
+      return
+    }
+    await db.prepare(
+      "INSERT INTO lists_threads (org_id, project_id, thread_id, title, stage, need, mode, seq, updated_at, data_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (org_id, project_id, thread_id) DO UPDATE SET title = excluded.title, stage = excluded.stage, need = excluded.need, mode = excluded.mode, seq = excluded.seq, updated_at = excluded.updated_at, data_json = excluded.data_json WHERE excluded.seq >= lists_threads.seq",
+    ).bind(update.orgId, update.projectId, update.threadId, update.title, update.stage, update.need, update.mode, update.seq, update.updatedAt, jsonOf(update.data)).run()
     return
   }
   if (update.kind === "running") {
@@ -434,6 +462,27 @@ export function d1ListsStore(db: D1DatabaseLike): ListsStore {
         notify({ kind: "waiting", scope: update.requestedBy, updatedAt })
       }
     },
+    syncProjectCounts: async (orgId, projectId, updatedAt, status) => {
+      await ensureSchema()
+      const existing = await db.prepare("SELECT status, data_json FROM lists_projects WHERE org_id = ? AND project_id = ?").bind(orgId, projectId).first<{ readonly status?: string; readonly data_json?: string }>()
+      if (existing === null) return
+      const runRow = await db.prepare("SELECT COUNT(*) as n FROM lists_running WHERE org_id = ? AND project_id = ?").bind(orgId, projectId).first<{ readonly n?: number }>()
+      const waitRow = await db.prepare("SELECT COUNT(*) as n FROM lists_waiting WHERE org_id = ? AND project_id = ?").bind(orgId, projectId).first<{ readonly n?: number }>()
+      let data: Record<string, unknown> = {}
+      if (typeof existing.data_json === "string" && existing.data_json !== "") {
+        try {
+          const parsed: unknown = JSON.parse(existing.data_json)
+          if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) data = parsed as Record<string, unknown>
+        } catch {
+          data = {}
+        }
+      }
+      const nextStatus = status ?? (typeof existing.status === "string" ? existing.status : "Active")
+      const nextData = { ...data, running: Number(runRow?.n ?? 0), waiting: Number(waitRow?.n ?? 0) }
+      await db.prepare("UPDATE lists_projects SET status = ?, updated_at = ?, data_json = ? WHERE org_id = ? AND project_id = ?")
+        .bind(nextStatus, updatedAt, JSON.stringify(nextData), orgId, projectId).run()
+      notify({ kind: "projects", scope: orgId, updatedAt })
+    },
     query: async ({ kind, orgId, projectId, personId, cell, limit, offset }) => {
       await ensureSchema()
       return queryListRows(db, kind, orgId, projectId, personId, cell, limit, offset)
@@ -465,6 +514,122 @@ export function d1ListsStore(db: D1DatabaseLike): ListsStore {
       })
     },
   }
+}
+
+export interface ThreadListProjection {
+  readonly orgId: OrgId
+  readonly projectId: ProjectId
+  readonly threadId: string
+  readonly title: string
+  readonly stage: string
+  readonly need: string
+  readonly mode: string
+  readonly agents: number
+  readonly seq: number
+  readonly updatedAt: number
+  readonly actor?: string
+  readonly eventKind?: string
+  readonly summary?: string
+  readonly requestedBy?: string
+  readonly data?: Record<string, unknown>
+}
+
+export async function projectThreadState(store: ListsStore, input: ThreadListProjection): Promise<void> {
+  await store.project({
+    kind: "threads",
+    op: "upsert",
+    orgId: input.orgId,
+    projectId: input.projectId,
+    threadId: input.threadId,
+    title: input.title,
+    stage: input.stage,
+    need: input.need,
+    mode: input.mode,
+    seq: input.seq,
+    updatedAt: input.updatedAt,
+    data: {
+      id: input.threadId,
+      title: input.title,
+      stage: input.stage,
+      need: input.need,
+      mode: input.mode,
+      ...(input.data ?? {}),
+    },
+  })
+  if (input.stage === "Working" && input.agents > 0) {
+    await store.project({
+      kind: "running",
+      op: "upsert",
+      orgId: input.orgId,
+      projectId: input.projectId,
+      containerId: input.threadId,
+      status: "running",
+      startedAt: input.updatedAt,
+      seq: input.seq,
+      updatedAt: input.updatedAt,
+      data: {
+        thread: input.threadId,
+        title: input.title,
+        harness: "Coordinator",
+        where: "Cloud",
+        ...(input.data ?? {}),
+      },
+    })
+  } else {
+    await store.project({
+      kind: "running",
+      op: "delete",
+      orgId: input.orgId,
+      projectId: input.projectId,
+      containerId: input.threadId,
+      updatedAt: input.updatedAt,
+    })
+  }
+  if (input.stage === "Waiting") {
+    await store.project({
+      kind: "waiting",
+      op: "upsert",
+      orgId: input.orgId,
+      projectId: input.projectId,
+      askId: input.threadId,
+      askKind: input.need || "Question",
+      requestedBy: input.requestedBy ?? input.actor ?? "member",
+      createdAt: input.updatedAt,
+      expiresAt: input.updatedAt + 24 * 60 * 60 * 1000,
+      seq: input.seq,
+      updatedAt: input.updatedAt,
+      data: {
+        id: input.threadId,
+        thread: input.threadId,
+        title: input.title,
+        project: input.projectId,
+        need: input.need || "Question",
+      },
+    })
+  } else {
+    await store.project({
+      kind: "waiting",
+      op: "delete",
+      orgId: input.orgId,
+      askId: input.threadId,
+      updatedAt: input.updatedAt,
+    })
+  }
+  if (input.eventKind !== undefined && input.summary !== undefined) {
+    await store.project({
+      kind: "activity",
+      op: "upsert",
+      orgId: input.orgId,
+      projectId: input.projectId,
+      eventId: `${input.eventKind}:${input.threadId}:${input.seq}:${input.updatedAt}`,
+      actor: input.actor ?? "member",
+      eventKind: input.eventKind,
+      summary: input.summary,
+      occurredAt: input.updatedAt,
+      data: { thread: input.threadId, title: input.title, stage: input.stage },
+    })
+  }
+  await store.syncProjectCounts(input.orgId, input.projectId, input.updatedAt)
 }
 
 export interface ListSubscription {

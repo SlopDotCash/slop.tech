@@ -6,7 +6,7 @@ import { Cells, sure } from "./cells.vibe"
 import { Credentials, MisnamedNeeds, acting, mayStepUp, misnamedNeeds, needsNothing, offers, permits, scoped } from "./edge.auth.vibe"
 import { absoluteUrl, digest, sessionTag, webHeaders } from "./edge.web.ts"
 import { handleGitDirectPushed, handleGitRepoToken, handleGitSmartHttp } from "./git.vibe"
-import { ListsService, authorizeListRead, handleGetList, parseListSubscription, type ListSubscription } from "./lists.vibe"
+import { ListsService, authorizeListRead, handleGetList, parseListSubscription, projectThreadState, type ListSubscription } from "./lists.vibe"
 
 export service AuthService {
   readonly handle: (request: globalThis.Request) => Promise<globalThis.Response>
@@ -168,14 +168,102 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const projectSlugOf = (text: string) =>
   text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32) || "project"
 
-effect function projectToolOutcome(name: string, validated: unknown, reply: Extract<Reply, { readonly kind: "done" }>) {
-  if (name !== "projects_create" && name !== "projects_rename" && name !== "projects_remove" && name !== "projects_restore") return
+const chatProjectedTools: ReadonlySet<string> = new Set([
+  "chat_startThread",
+  "chat_steer",
+  "chat_answer",
+  "chat_setMode",
+  "chat_mergeThread",
+  "chat_mergeReady",
+  "chat_discard",
+  "chat_stopAgent",
+  "chat_continueThread",
+])
+
+const approvalProjectedTools: ReadonlySet<string> = new Set([
+  "approvals_answer",
+  "approvals_approve",
+  "approvals_refuse",
+])
+
+function actorLabelOf(actingViewer: Acting): string {
+  if (actingViewer.principal.kind === "person" || actingViewer.principal.kind === "agent" || actingViewer.principal.kind === "staff") {
+    return actingViewer.principal.person
+  }
+  return actingViewer.principal.kind
+}
+
+effect function projectToolOutcome(name: string, validated: unknown, reply: Extract<Reply, { readonly kind: "done" }>, actingViewer: Acting) {
   const lists = try Effect.serviceOption(ListsService)
   if (Option.isNone(lists) || !isRecord(validated)) return
+  const now = try (try Clock).now
+  const actor = actorLabelOf(actingViewer)
+
+  if (chatProjectedTools.has(name)) {
+    const orgId = ids.parse("OrgId", validated.org)
+    const projectId = ids.parse("ProjectId", validated.project)
+    const threadId = typeof validated.thread === "string" ? validated.thread : ""
+    if (orgId === undefined || projectId === undefined || threadId === "") return
+    const value = isRecord(reply.value) ? reply.value : undefined
+    const state = isRecord(value?.state) ? value.state : undefined
+    const buildState = isRecord(value?.buildState) ? value.buildState : undefined
+    const title = typeof value?.title === "string" && value.title.trim() !== "" ? value.title : threadId
+    const stage = typeof state?.stage === "string" ? state.stage : "Working"
+    const need = typeof state?.need === "string" ? state.need : "NoNeed"
+    const mode = typeof state?.mode === "string" ? state.mode : "Build"
+    const agents = typeof state?.agents === "number" ? state.agents : (stage === "Working" ? 1 : 0)
+    const data: Record<string, unknown> = {
+      ...(typeof buildState?.phase === "string" ? { phase: buildState.phase } : {}),
+      ...(typeof buildState?.previewUrl === "string" ? { previewUrl: buildState.previewUrl } : {}),
+      ...(typeof buildState?.currentStep === "string" ? { currentStep: buildState.currentStep } : {}),
+    }
+    try promise(() => projectThreadState(lists.value.store, {
+      orgId,
+      projectId,
+      threadId,
+      title,
+      stage,
+      need,
+      mode,
+      agents,
+      seq: reply.seq,
+      updatedAt: now,
+      actor,
+      requestedBy: actor,
+      eventKind: name,
+      summary: `${name.replace(/^chat_/, "")} on ${title}`,
+      data,
+    }))
+    return
+  }
+
+  if (approvalProjectedTools.has(name)) {
+    const orgId = ids.parse("OrgId", validated.org)
+    const askId = typeof validated.ask === "string" ? validated.ask : typeof validated.askId === "string" ? validated.askId : ""
+    if (orgId === undefined || askId === "") return
+    try promise(() => lists.value.store.project({ kind: "waiting", op: "delete", orgId, askId, updatedAt: now }))
+    const projectId = ids.parse("ProjectId", validated.project)
+    if (projectId !== undefined) {
+      try promise(() => lists.value.store.project({
+        kind: "activity",
+        op: "upsert",
+        orgId,
+        projectId,
+        eventId: `${name}:${askId}:${reply.seq}:${now}`,
+        actor,
+        eventKind: name,
+        summary: `${name.replace(/^approvals_/, "")} ${askId}`,
+        occurredAt: now,
+      }))
+      try promise(() => lists.value.store.syncProjectCounts(orgId, projectId, now))
+    }
+    return
+  }
+
+  if (name !== "projects_create" && name !== "projects_rename" && name !== "projects_remove" && name !== "projects_restore") return
   const orgId = ids.parse("OrgId", validated.org)
   const projectId = ids.parse("ProjectId", validated.project)
   if (orgId === undefined || projectId === undefined) return
-  const now = try (try Clock).now
   const value = isRecord(reply.value) ? reply.value : undefined
   const phase = typeof value?.phase === "string" ? value.phase : "Provisioning"
   if (name === "projects_remove") {
@@ -204,6 +292,17 @@ effect function projectToolOutcome(name: string, validated: unknown, reply: Extr
         ...(typeof validated.origin === "string" ? { origin: validated.origin } : {}),
         ...(rawPrompt !== "" ? { prompt: rawPrompt } : {}),
       },
+    }))
+    try promise(() => lists.value.store.project({
+      kind: "activity",
+      op: "upsert",
+      orgId,
+      projectId,
+      eventId: `projects_create:${projectId}:${reply.seq}:${now}`,
+      actor,
+      eventKind: "projects_create",
+      summary: `Created project ${displayName}`,
+      occurredAt: now,
     }))
     return
   }
@@ -262,7 +361,7 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
   if (tool.instance.stepUp === "Passkey" && !mayStepUp(who.value)) return { status: 403, reply: refused({ kind: "NotPermitted", needs: "Passkey" }) }
   const reply = try (try Cells).command(at.cell, { kind: "tool", tool: name, acting: who.value, input: raw, idem })
   if (name === "billing_topUp" && reply.kind === "done") return try openWalletCheckout(at.cell, who.value, reply.value, idem, url)
-  if (reply.kind === "done") try projectToolOutcome(name, input.value, reply)
+  if (reply.kind === "done") try projectToolOutcome(name, input.value, reply, who.value)
   return { status: reply.kind === "refused" ? statusOf(reply.why) : 200, reply }
 }
 

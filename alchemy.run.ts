@@ -146,12 +146,20 @@ export default Alchemy.Stack(
       controlConfig.CF_EMAIL_TOKEN = Redacted.make(emailToken);
     }
     const revisionBoatKey = process.env.BOAT_API_KEY?.trim();
+    const llmApiKey = process.env.LLM_API_KEY?.trim() || process.env.ANTHROPIC_API_KEY?.trim();
+    const llmApiBaseUrl = process.env.LLM_API_BASE_URL?.trim();
     const artifactsToken = process.env.SLOP_ARTIFACTS_API_TOKEN?.trim();
     const wfpToken = process.env.SLOP_WFP_RUNTIME_TOKEN?.trim();
+    const previewDomain = process.env.SLOP_PREVIEW_DOMAIN?.trim().toLowerCase()
+      || (stageTarget.kind === "production" ? "preview.slop.tech" : stageTarget.kind === "staging" ? "preview-staging.slop.tech" : undefined);
     const smokeOrg = process.env.SLOP_STAGING_TENANT_SMOKE_ORG?.trim();
     const smokeProject = process.env.SLOP_STAGING_TENANT_SMOKE_PROJECT?.trim();
     const smokeSha = process.env.SLOP_STAGING_TENANT_SMOKE_SHA?.trim();
     delete controlConfig.VC_STAGING_TENANT_SMOKE;
+    if (revisionBoatKey) controlConfig.BOAT_API_KEY = Redacted.make(revisionBoatKey);
+    if (llmApiKey) controlConfig.LLM_API_KEY = Redacted.make(llmApiKey);
+    if (llmApiBaseUrl) controlConfig.LLM_API_BASE_URL = Redacted.make(llmApiBaseUrl);
+    if (previewDomain) controlConfig.PREVIEW_DOMAIN = Redacted.make(previewDomain);
     if (stageTarget.kind === "staging" && (smokeOrg || smokeProject || smokeSha)) {
       if (!smokeOrg || !/^org_[0-9A-HJKMNP-TV-Z]{26}$/.test(smokeOrg) ||
           !smokeProject || !/^prj_[0-9A-HJKMNP-TV-Z]{26}$/.test(smokeProject) ||
@@ -177,6 +185,8 @@ export default Alchemy.Stack(
       if (wfpToken) {
         controlConfig.WFP_RUNTIME_TOKEN = Redacted.make(wfpToken);
         controlConfig.WFP_ACCOUNT_ID = Redacted.make(accountId);
+        controlConfig.CLOUDFLARE_API_TOKEN = Redacted.make(wfpToken);
+        controlConfig.CLOUDFLARE_ACCOUNT_ID = Redacted.make(accountId);
       }
     }
     const cacheConfig = runtimeConfig("SLOP_CACHE_CONFIG", !ctx.dev);

@@ -15,7 +15,7 @@ import {
   makeChatProviders,
   validateAttachmentBatch,
 } from "../src/index.ts"
-import type { PromptAttachmentInput, ThreadSnapshot } from "../src/index.ts"
+import type { PromptAttachmentInput, ThreadBuildState, ThreadSnapshot, ThreadTurn } from "../src/index.ts"
 import { memberOf } from "./session.auth.vibe"
 
 const storyChat = `spec/chat/index.md, "Story: Talk to one chat per project"`
@@ -333,5 +333,164 @@ it.live(`Attach files to a prompt or message: images, HTML, PDFs, Markdown, and 
     const combinedPrompts = recorded.map((m) => m.prompt ?? "").join("\n---\n")
     try check(combinedPrompts.includes("mockup.png") && combinedPrompts.includes("landing.html") && combinedPrompts.includes("pricing.pdf") && combinedPrompts.includes("requirements.md") && combinedPrompts.includes("notes.txt") && combinedPrompts.includes("badge.svg"), "LLM prompt context includes every attached file")
     try check(combinedPrompts.includes("Yoga Studio") && combinedPrompts.includes("Class passes") && combinedPrompts.includes("Keep navigation minimal."), "LLM prompt context includes inline HTML, Markdown, and text content")
+  }
+})
+
+interface ChatMetaRow {
+  readonly kind: "chat_meta"
+  readonly title: string
+  readonly turns: ReadonlyArray<ThreadTurn>
+  readonly buildState: ThreadBuildState
+}
+
+it.live(`Talk to one chat per project: building a todo app streams immediate ack and buildState via threadLens rows, produces real diff and preview URL, applies follow-up steer, and merges cleanly (${storyChat}; ${storyRunning})`, () => effect {
+  provide startTwins(["clock", "llm", "artifacts", "boat", "harness"]) {
+    const { endpoints } = try Twins
+    const cells = try inCells([chat], {
+      secrets: {
+        LLM_API_KEY: "sk-ant-twin",
+        BOAT_API_KEY: "boat_twin_key",
+        ARTIFACTS_TOKEN: "cf_twin_token",
+        HARNESS_TOKEN: "twin-harness-token",
+        PREVIEW_DOMAIN: "preview-staging.slop.tech",
+      },
+    })
+    const org = ids.make("OrgId")
+    const project = ids.make("ProjectId")
+    const thread = ids.make("ThreadId")
+    const acting = memberOf(org)
+    const transport = cells.transport(acting)
+    const base = { org, project, thread }
+    const threadCell: CellRef = { kind: "thread", org, project, thread }
+    const key = thread as unknown as InstanceKey
+
+    const threadRt = try cells.at(threadCell)
+    const started = try done<ThreadSnapshot>(try threadRt.command({
+      kind: "tool",
+      tool: "chat_startThread",
+      acting,
+      input: {
+        ...base,
+        prompt: "a simple todo app",
+        mode: "build",
+        clientId: "msg-initial-1",
+      },
+      idem: ids.make("IdemKey"),
+    }), "startThread todo app")
+    try same(started.group, "Working")
+    try same(started.title, "Simple todo app")
+    try check(started.messages.length >= 2, "immediate user message and assistant ack persisted")
+    try same(started.messages[0]?.role, "user")
+    try same(started.messages[0]?.clientId, "msg-initial-1")
+    try same(started.messages[1]?.role, "assistant")
+    try same(started.messages[1]?.kind, "ack")
+
+    const initialFrames = try (transport.watch(threadCell, "chat", key) |> Stream.take(%, 1) |> Stream.runCollect(%))
+    const initialRow = (initialFrames[0]?.rows?.[0] as ChatMetaRow | undefined)
+    try check(initialRow?.kind === "chat_meta", "first SSE frame carries chat_meta row")
+    try same(initialRow?.title, "Simple todo app")
+    try same(initialRow?.buildState.phase, "provisioning")
+    try check((initialRow?.turns.length ?? 0) >= 2, "first SSE frame carries immediate user turn and ack")
+    try same(initialRow?.buildState.steps.length, 5)
+
+    try cells.deliverAll()
+
+    const built = try done<ThreadSnapshot>(try transport.tool("chat_readThread", base, ids.make("IdemKey")), "readThread after build")
+    try same(built.state.stage, "Review")
+    try same(built.group, "Ready for review")
+    try same(built.buildState.phase, "ready")
+    try check(built.buildState.steps.every((step) => step.status === "done"), "all 5 build steps completed")
+    try check((built.buildState.diffFiles?.length ?? 0) >= 3, "real todo app files generated")
+    try check((built.buildState.diff ?? "").includes("TodoItem"), "unified diff contains todo app implementation")
+    try check((built.buildState.previewUrl ?? "").startsWith("https://") && (built.buildState.previewUrl ?? "").endsWith(".preview-staging.slop.tech"), "preview URL uses configured preview domain")
+    try check(built.messages.some((m) => m.role === "assistant" && m.kind === "summary" && m.previewUrl !== undefined), "assistant summary turn carries preview URL")
+
+    const steered = try done<ThreadSnapshot>(try transport.tool("chat_steer", {
+      ...base,
+      note: "add due dates to every task",
+    }, ids.make("IdemKey")), "steer todo app")
+    try same(steered.state.steers, 1)
+    try cells.deliverAll()
+
+    const afterSteer = try done<ThreadSnapshot>(try transport.tool("chat_readThread", base, ids.make("IdemKey")), "readThread after steer")
+    try same(afterSteer.state.stage, "Review")
+    try check((afterSteer.buildState.diff ?? "").includes("dueDate"), "follow-up steer updates diff with due dates")
+
+    const merged = try done<ThreadSnapshot>(try transport.tool("chat_mergeThread", base, ids.make("IdemKey")), "mergeThread")
+    try same(merged.state.stage, "Done")
+    try same(merged.group, "Done")
+    try same(merged.buildState.phase, "done")
+    try check(merged.messages.some((m) => m.text.includes("Merged to main")), "merge appends merged summary turn")
+
+    const llmLog = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
+    const recorded = (llmLog.json as { readonly messages?: ReadonlyArray<unknown> }).messages ?? []
+    try check(recorded.length >= 2, "LLM twin received both initial build and follow-up steer requests")
+  }
+})
+
+it.live(`Decide what waits on me: Plan mode asks for confirmation before building, and terminal LLM errors surface cleanly as Waiting instead of hanging in Working (${storyChat}; ${storyDecide})`, () => effect {
+  provide startTwins(["clock", "llm", "artifacts", "harness"]) {
+    const { endpoints } = try Twins
+    const cells = try inCells([chat], {
+      secrets: { LLM_API_KEY: "sk-ant-twin", ARTIFACTS_TOKEN: "cf_twin_token", HARNESS_TOKEN: "twin-harness-token" },
+    })
+    const org = ids.make("OrgId")
+    const project = ids.make("ProjectId")
+    const acting = memberOf(org)
+    const transport = cells.transport(acting)
+
+    const planThread = ids.make("ThreadId")
+    const planBase = { org, project, thread: planThread }
+    try done<ThreadSnapshot>(try transport.tool("chat_startThread", {
+      ...planBase,
+      mode: "plan",
+      prompt: "a habit tracker app",
+    }, ids.make("IdemKey")), "startThread in Plan mode")
+    try cells.deliverAll()
+
+    const planned = try done<ThreadSnapshot>(try transport.tool("chat_readThread", planBase, ids.make("IdemKey")), "readThread after plan")
+    try same(planned.state.mode, "Plan")
+    try same(planned.state.stage, "Waiting")
+    try same(planned.state.need, "Question")
+    try same(planned.buildState.phase, "waiting")
+    try check(planned.messages.some((m) => m.role === "assistant" && m.kind === "question"), "plan mode posts assistant question turn")
+
+    try done<ThreadSnapshot>(try transport.tool("chat_setMode", { ...planBase, mode: "Build" }, ids.make("IdemKey")), "switch to Build mode")
+    try done<ThreadSnapshot>(try transport.tool("chat_answer", { ...planBase, answer: "Looks good, build it" }, ids.make("IdemKey")), "answer plan confirmation")
+    try cells.deliverAll()
+
+    const builtFromPlan = try done<ThreadSnapshot>(try transport.tool("chat_readThread", planBase, ids.make("IdemKey")), "readThread built from plan")
+    try same(builtFromPlan.state.stage, "Review")
+    try same(builtFromPlan.buildState.phase, "ready")
+    try check((builtFromPlan.buildState.diffFiles?.length ?? 0) > 0, "answering in Build mode generates app files")
+
+    const errThread = ids.make("ThreadId")
+    const errBase = { org, project, thread: errThread }
+    const twinOrigin = endpoints.llm.replace(/\/llm$/, "")
+    const armed = try Effect.tryPromise(() => sendHttp("POST", `${twinOrigin}/__control/fault`, {
+      body: { method: "POST", path: "/llm/anthropic/v1/messages", status: 400, count: 1 },
+    }))
+    try same(armed.status, 200)
+
+    try done<ThreadSnapshot>(try transport.tool("chat_startThread", {
+      ...errBase,
+      mode: "build",
+      prompt: "a weather dashboard",
+    }, ids.make("IdemKey")), "startThread under LLM 400 fault")
+    try cells.deliverAll()
+
+    const failed = try done<ThreadSnapshot>(try transport.tool("chat_readThread", errBase, ids.make("IdemKey")), "readThread after terminal LLM error")
+    try same(failed.state.stage, "Waiting")
+    try same(failed.state.need, "Question")
+    try same(failed.buildState.phase, "failed")
+    try check(failed.messages.some((m) => m.role === "assistant" && m.kind === "error"), "terminal LLM error appends assistant error turn")
+
+    try done<ThreadSnapshot>(try transport.tool("chat_answer", { ...errBase, answer: "Retry build" }, ids.make("IdemKey")), "retry after LLM error")
+    try cells.deliverAll()
+
+    const recovered = try done<ThreadSnapshot>(try transport.tool("chat_readThread", errBase, ids.make("IdemKey")), "readThread after retry")
+    try same(recovered.state.stage, "Review")
+    try same(recovered.buildState.phase, "ready")
+    try check((recovered.buildState.previewUrl ?? "").startsWith("https://"), "retry recovers with live preview URL")
   }
 })

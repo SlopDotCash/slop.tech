@@ -1,4 +1,4 @@
-// spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Answer a support question"; spec/identity/index.md, "Story: Close the organization"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "An approval is for one action"; spec/review/index.md, "Story: Comment and approve as a client"; spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/hosting/index.md, "Story: Preview every change"
+// spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Answer a support question"; spec/identity/index.md, "Story: Close the organization"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "An approval is for one action"; spec/review/index.md, "Story: Comment and approve as a client"; spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/hosting/index.md, "Story: Preview every change"
 import { assert, it } from "@effect/vitest"
 import { billing } from "@vc/billing"
 import { identity } from "@vc/identity"
@@ -1248,6 +1248,151 @@ it.live(`Start a project from a prompt: cold-start brand-new user signs in, crea
       assert.strictEqual(watchedThread.status, 200)
       const threadState = (watchedThread.frame as { readonly frame?: { readonly state?: { readonly stage?: string } } })?.frame?.state
       assert.strictEqual(threadState?.stage, "Working")
+    })
+  }
+})
+
+it.live(`Talk to one chat per project: creating a todo app streams chat_meta rows over /api/v1/watch and projects live threads, running, activity, and project counts into D1 lists through review and merge (spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting/index.md, "Story: Preview every change")`, () => effect {
+  provide startTwins(["clock", "email", "llm", "boat", "artifacts"]) {
+    const { endpoints } = try Twins
+    const clock = twinClock(endpoints.clock)
+    const mem = memoryD1()
+    const lists = d1ListsStore(mem.db)
+    const cells = try inCells(areas, {
+      policy: policiesFor("20"),
+      dir: scratchDir(),
+      secrets: {
+        LLM_API_KEY: "sk-ant-twin",
+        BOAT_API_KEY: "boat_twin_key",
+        ARTIFACTS_TOKEN: "cf_twin_token",
+        PREVIEW_DOMAIN: "preview-staging.slop.tech",
+      },
+    })
+    const bundle = productionAuthBundle({
+      db: mem.db,
+      clock,
+      endpoints,
+      secrets: { AUTH_SECRET: authSecret, VC_ORIGIN: base, CF_EMAIL_TOKEN: emailTwinToken, EMAIL_FROM: "auth@slop.test" },
+      cells: {
+        command: (ref, command) => effect {
+          return try (try cells.at(ref)).command(command)
+        },
+      },
+    })
+    const handler = try serveLocal(areas, {
+      at: cells.at,
+      settle: Effect.void,
+      clock,
+      credentials: bundle.credentials,
+      auth: bundle.auth,
+      lists,
+      membershipCeiling: bundle.membershipCeiling,
+    })
+
+    const email = "builder@vibecloud.test"
+    try promise(() => httpCall(handler, `${base}/auth/sign-in/magic-link`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email }),
+    }))
+    const inbox = try promise(() => twinJson(`${endpoints.email}/__twin/messages`))
+    const messages = try Schema.decodeUnknownEffect(Schema.Struct({
+      messages: Schema.Array(Schema.Struct({ to: Schema.Array(Schema.String), links: Schema.Array(Schema.String) })),
+    }))(inbox)
+    const link = messages.messages.find((m) => m.to.includes(email))?.links.find((item) => item.includes("/auth/magic-link/verify")) ?? ""
+    const signedIn = try promise(() => httpCall(handler, link))
+    const cookie = cookiePair(signedIn.setCookies.filter((value) => value.startsWith("__Host-better-auth.session_token=")))
+    const orgCreated = try promise(() => httpCall(handler, `${base}/auth/organization/create`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({ name: "Todo Cloud", slug: "todo-cloud" }),
+    }))
+    const orgBody = try Schema.decodeUnknownEffect(Schema.Struct({ id: Schema.String }))(orgCreated.body)
+    const createdOrg = ids.parse("OrgId", orgBody.id)
+
+    const projectId = ids.make("ProjectId")
+    const threadId = ids.make("ThreadId")
+    const created = try promise(() => httpCall(handler, `${base}/api/v1/tools/projects_create`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie, origin: base, "idempotency-key": "e2e-create-todo" },
+      body: JSON.stringify({ org: createdOrg, project: projectId, origin: "Prompted", name: "Simple Todo", prompt: "a simple todo app" }),
+    }))
+    const started = try promise(() => httpCall(handler, `${base}/api/v1/tools/chat_startThread`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie, origin: base, "idempotency-key": "e2e-start-todo" },
+      body: JSON.stringify({ org: createdOrg, project: projectId, thread: threadId, mode: "build", prompt: "a simple todo app" }),
+    }))
+
+    const threadSub = encodeURIComponent(`thread:${createdOrg}/${projectId}/${threadId}/chat/${threadId}`)
+    const watchedStart = try promise(async () => {
+      const opened = await openSse(handler, `${base}/api/v1/watch?sub=${threadSub}`, { cookie })
+      const frame = await opened.next()
+      await opened.close()
+      return { status: opened.status, frame: frame?.[1] }
+    })
+
+    const threadsWhileWorking = try promise(() => httpCall(handler, `${base}/api/v1/lists/threads?org=${createdOrg}&project=${projectId}`, { headers: { cookie } }))
+    const runningWhileWorking = try promise(() => httpCall(handler, `${base}/api/v1/lists/running?org=${createdOrg}`, { headers: { cookie } }))
+    const projectsWhileWorking = try promise(() => httpCall(handler, `${base}/api/v1/lists/projects?org=${createdOrg}`, { headers: { cookie } }))
+    const activityList = try promise(() => httpCall(handler, `${base}/api/v1/lists/activity?org=${createdOrg}&project=${projectId}`, { headers: { cookie } }))
+
+    try cells.deliverAll()
+
+    const watchedBuilt = try promise(async () => {
+      const opened = await openSse(handler, `${base}/api/v1/watch?sub=${threadSub}`, { cookie })
+      const frame = await opened.next()
+      await opened.close()
+      return { status: opened.status, frame: frame?.[1] }
+    })
+
+    const merged = try promise(() => httpCall(handler, `${base}/api/v1/tools/chat_mergeThread`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie, origin: base, "idempotency-key": "e2e-merge-todo" },
+      body: JSON.stringify({ org: createdOrg, project: projectId, thread: threadId }),
+    }))
+    const threadsAfterMerge = try promise(() => httpCall(handler, `${base}/api/v1/lists/threads?org=${createdOrg}&project=${projectId}`, { headers: { cookie } }))
+    const runningAfterMerge = try promise(() => httpCall(handler, `${base}/api/v1/lists/running?org=${createdOrg}`, { headers: { cookie } }))
+    const projectsAfterMerge = try promise(() => httpCall(handler, `${base}/api/v1/lists/projects?org=${createdOrg}`, { headers: { cookie } }))
+
+    try cells.close()
+    try Effect.try(() => mem.close())
+    try Effect.try(() => {
+      assert.strictEqual(created.status, 200)
+      assert.strictEqual(started.status, 200)
+      assert.strictEqual(watchedStart.status, 200)
+      const startFrame = (watchedStart.frame as { readonly frame?: { readonly state?: { readonly stage?: string }; readonly rows?: ReadonlyArray<Record<string, unknown>> } })?.frame
+      assert.strictEqual(startFrame?.state?.stage, "Working")
+      const startMeta = startFrame?.rows?.[0]
+      assert.strictEqual(startMeta?.kind, "chat_meta")
+      assert.strictEqual(startMeta?.title, "Simple todo app")
+      assert.isAtLeast(((startMeta?.turns as ReadonlyArray<unknown> | undefined) ?? []).length, 2)
+
+      assert.strictEqual(threadsWhileWorking.status, 200)
+      const threadItems = (threadsWhileWorking.body as { readonly items?: ReadonlyArray<Record<string, unknown>> }).items ?? []
+      assert.strictEqual(threadItems.length, 1)
+      assert.strictEqual(threadItems[0]?.thread_id, threadId)
+      assert.strictEqual(threadItems[0]?.stage, "Working")
+
+      const runningItems = (runningWhileWorking.body as { readonly items?: ReadonlyArray<Record<string, unknown>> }).items ?? []
+      assert.strictEqual(runningItems.length, 1)
+      const projectItems = (projectsWhileWorking.body as { readonly items?: ReadonlyArray<Record<string, unknown>> }).items ?? []
+      assert.strictEqual((projectItems[0]?.data as { readonly running?: number } | undefined)?.running, 1)
+      assert.isAtLeast(((activityList.body as { readonly items?: ReadonlyArray<unknown> }).items ?? []).length, 2)
+
+      const builtFrame = (watchedBuilt.frame as { readonly frame?: { readonly state?: { readonly stage?: string }; readonly rows?: ReadonlyArray<Record<string, unknown>> } })?.frame
+      assert.strictEqual(builtFrame?.state?.stage, "Review")
+      const builtMeta = builtFrame?.rows?.[0] as { readonly buildState?: { readonly phase?: string; readonly previewUrl?: string; readonly diffFiles?: ReadonlyArray<unknown> } } | undefined
+      assert.strictEqual(builtMeta?.buildState?.phase, "ready")
+      assert.isTrue((builtMeta?.buildState?.previewUrl ?? "").endsWith(".preview-staging.slop.tech"))
+      assert.isAtLeast((builtMeta?.buildState?.diffFiles ?? []).length, 3)
+
+      assert.strictEqual(merged.status, 200)
+      const mergedThreads = (threadsAfterMerge.body as { readonly items?: ReadonlyArray<Record<string, unknown>> }).items ?? []
+      assert.strictEqual(mergedThreads[0]?.stage, "Done")
+      const runningDone = (runningAfterMerge.body as { readonly items?: ReadonlyArray<Record<string, unknown>> }).items ?? []
+      assert.strictEqual(runningDone.length, 0)
+      const projectsDone = (projectsAfterMerge.body as { readonly items?: ReadonlyArray<Record<string, unknown>> }).items ?? []
+      assert.strictEqual((projectsDone[0]?.data as { readonly running?: number } | undefined)?.running, 0)
     })
   }
 })
