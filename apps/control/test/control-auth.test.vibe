@@ -11,9 +11,9 @@ import {
   d1Invites,
   d1ReviewLinks,
   d1StaffAudit,
-  d1Tombstones,
   dispatchQueue,
   dispatchScheduled,
+  dispatchSweep,
   ensureAuthSchema,
   listStaffAudit,
   makeAuth,
@@ -34,6 +34,7 @@ import { Cells } from "../src/cells.vibe"
 import { areas } from "../src/areas.vibe"
 import { welcome } from "../src/edge.auth.vibe"
 import { ListsService, listingMine } from "../src/lists.vibe"
+import { localCells } from "../src/local.vibe"
 import { projectedNow } from "../src/scheduled.vibe"
 import { memoryD1 } from "./d1.ts"
 import {
@@ -205,13 +206,12 @@ function cookiePair(setCookies: ReadonlyArray<string>): string {
   return setCookies.map((c) => c.split(";")[0] ?? "").filter((c) => c !== "").join("; ")
 }
 
-it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, delivers magic-link mail via Cloudflare Email twin, rate-limits per email, tombstones closed org slugs, wires social OAuth to the OAuth twin, and authenticates real session cookies on control routes (spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Delete a team")`, () => effect {
+it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, delivers magic-link mail via Cloudflare Email twin, rate-limits per email, makes no organization beside the teams identity keeps, wires social OAuth to the OAuth twin, and authenticates real session cookies on control routes (spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team")`, () => effect {
   provide startTwins(["clock", "email", "turnstile", "oauth"]) {
     const { endpoints } = try Twins
     const clock = twinClock(endpoints.clock)
     const mem = memoryD1()
     const cells = try inCells(stubAreas, { policy: policiesFor("20"), dir: scratchDir() })
-    const tombstones = d1Tombstones(mem.db)
     const auth = try makeAuth({
       database: mem.db as never,
       origin: base,
@@ -226,7 +226,6 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
         GOOGLE_CLIENT_ID: "vc-web",
         GOOGLE_CLIENT_SECRET: "GOCSPX-twin-google-client-secret",
       },
-      tombstones,
       emailRateLimit: { windowMs: 10 * 60_000, max: 3 },
     })
     try promise(() => ensureAuthSchema(auth, mem.db))
@@ -306,13 +305,7 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
       body: JSON.stringify({ email: "ada@vibecloud.test" }),
     }))
 
-    try promise(() => tombstones.add("closed-co", org, 1000))
-    const tombstonedOrg = try promise(() => httpCall(handler, `${base}/auth/organization/create`, {
-      method: "POST",
-      headers: { "content-type": "application/json", cookie },
-      body: JSON.stringify({ name: "Closed Co", slug: "closed-co" }),
-    }))
-    const freshOrg = try promise(() => httpCall(handler, `${base}/auth/organization/create`, {
+    const authOrg = try promise(() => httpCall(handler, `${base}/auth/organization/create`, {
       method: "POST",
       headers: { "content-type": "application/json", cookie },
       body: JSON.stringify({ name: "Fresh Co", slug: "fresh-co" }),
@@ -337,8 +330,7 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
       assert.deepStrictEqual((calledWithSession.body as { readonly value?: { readonly notes: ReadonlyArray<string> } }).value, { notes: ["signed in by real cookie"] })
       assert.strictEqual(tsReplay.status, 403)
       assert.deepStrictEqual([rate2.status, rate3.status, rate4.status], [200, 200, 429])
-      assert.strictEqual(tombstonedOrg.status, 400)
-      assert.strictEqual(freshOrg.status, 200)
+      assert.strictEqual(authOrg.status, 404)
       const socialUrl = (socialInit.body as { readonly url?: string })?.url ?? ""
       assert.ok(socialUrl.startsWith(`${endpoints.oauth}/google/o/oauth2/v2/auth`), `expected oauth twin url, got ${socialUrl}`)
     })
@@ -970,10 +962,52 @@ effect function wholeStack(tag: string) {
     return { watched: own?.watched, space: shared?.space, owners: shared?.owners, members: shared?.members, phase: shared?.phase, name: shared?.name }
   }
 
-  return { stack, handler, clock, endpoints, mail, account, signUp, mailsTo, toolAs, tool, status, list, stateOf, accountOf, placeOf }
+  effect function reservedFor(email: string) {
+    const row = try promise(() => db.prepare("SELECT person FROM invited_people WHERE email = ?").bind(email).first<{ readonly person: string }>())
+    return row === null ? undefined : row.person as PersonId
+  }
+
+  effect function gatewayAs(org: OrgId) {
+    const answered = try promise(() => httpCall(handler, `${base}/api/v1/gateway/chat/completions`, {
+      method: "POST",
+      headers: { authorization: `Bearer run:${org}:${ids.make("ProjectId")}:${ids.make("ContainerId")}`, "content-type": "application/json", "x-slop-call": ids.make("Call") },
+      body: JSON.stringify({ model: "Small", messages: [{ role: "user", content: "hi" }] }),
+    }))
+    return [answered.status, (answered.body as { readonly error?: { readonly code?: string } } | undefined)?.error?.code]
+  }
+
+  const cells = localCells({ at: stack.cells.at, settle: stack.cells.settle(), clock, credentials: stubCredentials })
+
+  effect function sweep(now: number) {
+    provide Cells = cells, ListsService = { store: lists } {
+      try dispatchSweep("thirty_day_purge", now)
+    }
+  }
+
+  effect function unused(org: OrgId, days: number) {
+    try commands.command({ kind: "org", org }, { kind: "outside", type: "cron.purge_30d", body: { days }, id: `unused:${org}:${ids.make("RunId")}` })
+    try stack.cells.settle()
+  }
+
+  effect function appleSays(type: string, org: OrgId) {
+    const signed = try promise(() => twinJson(`${endpoints.oauth.replace(/\/oauth\/?$/, "")}/__control/oauth/webhook`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ type }),
+    }))
+    const answered = try promise(() => httpCall(handler, `${base}/hooks/apple-s2s`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ org, payload: signed.payload }),
+    }))
+    try stack.cells.settle()
+    return answered.status
+  }
+
+  return { stack, handler, clock, endpoints, mail, account, signUp, mailsTo, toolAs, tool, status, list, stateOf, accountOf, placeOf, reservedFor, gatewayAs, sweep, unused, appleSays }
 }
 
-it.live(`Work as a team: signing up makes each person's own space and starts their Free month, an owner makes a named team, invites people by their address, mailed to them, who join when they accept and take no seat, an address with no account yet joins once its first sign-in makes the account and nobody else can accept for it, an owner renames the team and everyone in it sees the new name, removes one, a member leaves, the last owner cannot leave while others remain, nobody acts for someone else, any owner deletes or restores the team for everyone and nobody new is invited while it is deleted, only owners read the record and staff reads appear in it, and a suspended account changes nothing until reinstated (spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Leave or remove someone from a team"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Delete a team"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
+it.live(`Work as a team: signing up makes each person's own space and starts their Free month, an owner makes a named team where no one's own space is or will be, invites people by their address, mailed to them, reserving nobody for someone outside the team, who join when they accept and take no seat, an address with no account yet joins once its first sign-in makes the account and nobody else can accept for it, an owner renames the team and everyone in it sees the new name, removes one, a member leaves, the last owner cannot leave while others remain, nobody acts for someone else, any owner deletes or restores the team for everyone and nobody new is invited while it is deleted, only owners read and export the record and staff reads appear in it, a suspended account changes nothing and its run tokens reach no model until reinstated, and a team nobody uses is deleted after notice unless someone uses it (spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Leave or remove someone from a team"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Delete a team"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
   provide fullTwinLayer() {
     const env = try wholeStack("team")
     const [ada, bob, cy, fay] = [ids.make("PersonId"), ids.make("PersonId"), ids.make("PersonId"), ids.make("PersonId")]
@@ -990,6 +1024,17 @@ it.live(`Work as a team: signing up makes each person's own space and starts the
     const madeAgain = try env.status("identity_makeSpace", bob, { org: team, space: "Team", name: "Mine" })
     const ownAsTeam = try env.status("identity_makeSpace", bob, { org: spaceOf(bob), space: "Team", name: "Mine" })
     const notAnAddress = try env.status("identity_invite", ada, { org: team, email: "nobody" })
+    const eve = `eve-${team.toLowerCase()}@slop.test`
+    const outsiderInvites = try env.status("identity_invite", fay, { org: team, email: eve })
+    const reservedByOutsider = try env.reservedFor(eve)
+    const eveInvited = try env.status("identity_invite", ada, { org: team, email: eve })
+    const evesPerson = try env.reservedFor(eve)
+    const takenSpaces = [
+      evesPerson === undefined ? 0 : try env.status("identity_makeSpace", fay, { org: spaceOf(evesPerson), space: "Team", name: "Taken" }),
+      try env.status("identity_makeSpace", fay, { org: spaceOf(cy), space: "Team", name: "Taken" }),
+    ]
+    const eveSignsUp = try env.account(eve)
+    const evesOwn = try env.placeOf(spaceOf(eveSignsUp), eveSignsUp)
     const joined: Array<number> = []
     for (const person of [bob, cy]) {
       joined.push(try env.status("identity_invite", ada, { org: team, email: ` ${env.mail(person).toUpperCase()} ` }))
@@ -1051,15 +1096,41 @@ it.live(`Work as a team: signing up makes each person's own space and starts the
     const ownerRecord = try env.list(`session:${ada}`, "record", shared)
     const staffRecord = try env.list(`staff:${staff}`, "record", shared)
     const recordAfterStaff = try env.list(`session:${ada}`, "record", shared)
+    const exported = [
+      try env.status("identity_exportRecord", ada, { org: shared, key: ada }),
+      try env.status("identity_exportRecord", dee, { org: team, key: dee }),
+    ]
+    const recordAfterExport = try env.list(`session:${ada}`, "record", shared)
+    const working = try env.gatewayAs(spaceOf(bob))
     const teamSuspension = try env.toolAs(`staff:${staff}`, "identity_suspend", { person: ownerOfSpace(shared) })
     const suspended = try env.toolAs(`staff:${staff}`, "identity_suspend", { person: bob })
     const whileSuspended = [
       try env.status("projects_create", bob, { org: spaceOf(bob), project: ids.make("ProjectId"), origin: "Named", name: "Blocked" }),
       try env.status("identity_invite", bob, { org: shared, email: env.mail(cy) }),
       (try env.list(`session:${bob}`, "spaces")).status,
+      try env.status("identity_exportRecord", bob, { org: shared, key: bob }),
     ]
+    const cutOff = try env.gatewayAs(spaceOf(bob))
     const reinstated = try env.toolAs(`staff:${staff}`, "identity_reinstate", { person: bob })
     const afterReinstate = try env.status("projects_create", bob, { org: spaceOf(bob), project: ids.make("ProjectId"), origin: "Named", name: "Back" })
+    const workingAgain = try env.gatewayAs(spaceOf(bob))
+
+    const dormancyOf = (org: OrgId) => effect {
+      const shown = try env.stateOf<{ readonly dormantDays: number; readonly dormancyNoticed: boolean; readonly phase: string; readonly closedDormant: boolean }>({ kind: "org", org }, "identity", "~shared")
+      return [shown?.dormantDays, shown?.dormancyNoticed, shown?.phase, shown?.closedDormant]
+    }
+    try env.sweep(try env.clock.now)
+    const swept = [try dormancyOf(team), try dormancyOf(own)]
+    try env.unused(team, 364)
+    const noticed = try dormancyOf(team)
+    const noticeRecorded = (try env.list(`session:${ada}`, "record", team)).items.some((item) => `${item.area}:${item.what}` === "Team:sendDormancyNotice")
+    const keptBy = try env.status("identity_renameOrganization", ada, { org: team, key: ada, name: "Studio Two" })
+    const kept = try dormancyOf(team)
+    try env.unused(team, 365)
+    try env.unused(team, 30)
+    const closedUnused = try dormancyOf(team)
+    const memberSees = try env.placeOf(team, dee)
+    const restoredUnused = try env.status("identity_restore", ada, { org: team, key: ada })
 
     const placesOf = (listed: { readonly items: ReadonlyArray<Record<string, unknown>> }) =>
       listed.items.map((item) => [item.org, item.space, item.name, item.watched, item.phase]).sort()
@@ -1071,6 +1142,8 @@ it.live(`Work as a team: signing up makes each person's own space and starts the
       )
       assert.deepStrictEqual([ownPlace?.watched, ownPlace?.space, ownInvite], ["Owner", "Own", 409])
       assert.deepStrictEqual([nameless, made, madeAgain, ownAsTeam, notAnAddress], [409, 200, 409, 400, 400])
+      assert.deepStrictEqual([outsiderInvites, reservedByOutsider, eveInvited, evesPerson !== undefined], [403, undefined, 200, true])
+      assert.deepStrictEqual([takenSpaces, eveSignsUp, evesOwn.space, evesOwn.watched], [[409, 409], evesPerson, "Own", "Owner"])
       assert.deepStrictEqual(joined, [200, 200, 200, 200, 200, 200])
       assert.ok(![ada, bob, cy, fay].includes(dee))
       assert.deepStrictEqual([awaited, othersAccept, ...deeJoins], [200, 403, 200, 200])
@@ -1093,13 +1166,19 @@ it.live(`Work as a team: signing up makes each person's own space and starts the
       assert.deepStrictEqual([ownerRecord.status, staffRecord.status], [200, 200])
       assert.deepStrictEqual(ownerRecord.items.map((item) => `${item.area}:${item.what}`).sort(), ["People:acceptInvite", "People:changeRole", "People:invite", "People:invite", "Team:renameOrganization"])
       assert.ok(recordAfterStaff.items.some((item) => item.area === "Staff"))
-      assert.deepStrictEqual([teamSuspension.status, suspended.status, whileSuspended, reinstated.status, afterReinstate], [409, 200, [403, 403, 200], 200, 200])
+      assert.deepStrictEqual([exported, recordAfterExport.items.length], [[200, 403], recordAfterStaff.items.length])
+      assert.deepStrictEqual([teamSuspension.status, suspended.status, whileSuspended, reinstated.status, afterReinstate], [409, 200, [403, 403, 200, 200], 200, 200])
+      assert.deepStrictEqual([working, cutOff, workingAgain], [[503, "gateway_unconfigured"], [403, "team_may_not_work"], [503, "gateway_unconfigured"]])
+      assert.deepStrictEqual(swept, [[1, false, "Active", false], [0, false, "Active", false]])
+      assert.deepStrictEqual([noticed, noticeRecorded], [[365, true, "Active", false], true])
+      assert.deepStrictEqual([keptBy, kept], [200, [0, false, "Active", false]])
+      assert.deepStrictEqual([closedUnused, memberSees.phase, restoredUnused], [[0, false, "Deleted", true], "Deleted", 200])
     })
     try env.stack.close()
   }
 })
 
-it.live(`Keep my work mine & Delete my account: duplicating makes a private copy with the design and its stories and no versions, only the owner deletes and restores, and deleting the account is refused while it is a team's last owner, then leaves every team, deletes each project, cancels the plan and refuses the account afterwards (spec/projects/index.md, "Story: Keep my work mine"; spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Story: Work as a team")`, () => effect {
+it.live(`Keep my work mine & Delete my account: duplicating makes a private copy with the design and its stories and no versions, only the owner deletes and restores, and deleting the account, by the person or by Apple's notice, is refused while it is a team's last owner, then leaves every team, deletes each project, cancels the plan and refuses the account afterwards (spec/projects/index.md, "Story: Keep my work mine"; spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Story: Work as a team")`, () => effect {
   provide fullTwinLayer() {
     const env = try wholeStack("mine")
     const [ada, bob] = [ids.make("PersonId"), ids.make("PersonId")]
@@ -1149,6 +1228,7 @@ it.live(`Keep my work mine & Delete my account: duplicating makes a private copy
     const subscription = (try env.accountOf(ada))?.subscription ?? ""
     const signedIn = try env.status("identity_signIn", ada, { org, key: ada, door: "Google" })
     const lastOwnerGoes = try env.status("identity_deleteAccount", ada, { org, key: ada })
+    const appleDeletesLastOwner = try env.appleSays("account-delete", org)
     const handedOver = try env.status("identity_changeRole", ada, { org: ours, key: bob, role: "Owner" })
     const gone = try env.status("identity_deleteAccount", ada, { org, key: ada })
     try env.stack.deliverAll()
@@ -1169,7 +1249,7 @@ it.live(`Keep my work mine & Delete my account: duplicating makes a private copy
       assert.deepStrictEqual([checkout, paid.status < 400, subscription !== "", signedIn, gone], [200, true, true, 200, 200])
       assert.deepStrictEqual([closed?.closed, atStripe.json.status], [true, "canceled"])
       assert.deepStrictEqual(afterwards, ["Deleted", "Deleted"])
-      assert.deepStrictEqual([joining, lastOwnerGoes, handedOver], [[200, 200, 200, 200, 200, 200, 200, 200], 409, 200])
+      assert.deepStrictEqual([joining, lastOwnerGoes, appleDeletesLastOwner, handedOver], [[200, 200, 200, 200, 200, 200, 200, 200], 409, 409, 200])
       assert.deepStrictEqual(leftTeams.map((place) => [place.watched, place.owners, place.members]), [["Removed", 1, 0], ["Removed", 1, 0]])
       assert.strictEqual(deletedCreates, 403)
     })

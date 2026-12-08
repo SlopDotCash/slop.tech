@@ -201,10 +201,14 @@ as Staff and are in no space. Only an invite that is cancelled, expires, or
 lapses when the invited person deletes their account makes someone an
 outsider again.
 
-The space has a name, is open (active), deleted or purged, may be suspended,
-and counts the entries in its record. Its name, the count of its owners and
-members, whether it is open and its record are one for everyone in it. The person's account, once their first sign-in
-makes it, holds their passkeys and their Advanced switch. They are signed in
+The space has a name, is open (active), deleted or purged, and counts the
+entries in its record and how often an owner exported it. A team counts the
+days nobody has used it, whether its owners were told it will be deleted
+for that, the days since, and whether it was deleted for disuse. A person's
+own space may be suspended. Its name, the count of its owners and members,
+whether it is open or suspended, its record and its disuse are one for
+everyone in it. The person's account, once their first sign-in makes it,
+holds their passkeys and their Advanced switch. They are signed in
 on some number of devices, may have an emailed sign-in link waiting, and
 the account may be deleted.
 
@@ -218,7 +222,8 @@ type Phase = Active | Deleted | Purged
 type Org = {
   space: Space, name: str, maker: bool, owners: int, members: int,
   watched: Role, inviteDays: int, inviteForMe: bool,
-  phase: Phase, daysDeleted: int, suspended: bool, recorded: int,
+  phase: Phase, daysDeleted: int, suspended: bool, recorded: int, recordExports: int,
+  dormantDays: int, dormancyNoticed: bool, noticeDays: int, closedDormant: bool,
   hasAccount: bool, devices: int, linkSent: bool, linkMinutes: int,
   passkeys: int, advanced: bool, accountDeleted: bool
 }
@@ -226,7 +231,8 @@ type Org = {
 pure val initial: Org = {
   space: Team, name: "", maker: false, owners: 1, members: 0,
   watched: Outsider, inviteDays: 0, inviteForMe: false,
-  phase: Active, daysDeleted: 0, suspended: false, recorded: 0,
+  phase: Active, daysDeleted: 0, suspended: false, recorded: 0, recordExports: 0,
+  dormantDays: 0, dormancyNoticed: false, noticeDays: 0, closedDormant: false,
   hasAccount: false, devices: 0, linkSent: false, linkMinutes: 0,
   passkeys: 0, advanced: false, accountDeleted: false
 }
@@ -251,8 +257,10 @@ pure def stepNobodyBecomesAnOutsider(before: Org, after: Org): bool =
 The person who makes a space is its first owner. Their own space is made
 with their account and shown under their name; it holds no member and takes
 no invite, and only deleting the account closes it. A team is named by its
-maker in People, and a team is never nameless. Nothing is made in a
-suspended account.
+maker in People, and a team is never nameless. A team never takes the place
+of a person's own space: it is not made where an account's own space is,
+nor where the own space of an invited address that has no account yet will
+be. Nothing is made by a suspended account (While suspended).
 
 ```quint
 pure val spaceValues = Set(Own, Team)
@@ -260,7 +268,7 @@ pure val nameValues = Set("", "Studio", "Lab")
 
 pure def canMakeSpace(o: Org, space: Space, name: str, by: Role): bool =
   by == Outsider and o.watched == Outsider and not(o.maker) and o.owners == 1 and o.members == 0 and
-  o.phase == Active and not(o.suspended) and not(o.accountDeleted) and (space == Team implies name != "")
+  o.phase == Active and not(o.accountDeleted) and (space == Team implies name != "")
 pure def makeSpace(o: Org, space: Space, name: str, by: Role): Org =
   { ...o, space: space, name: name, maker: true, watched: Owner, hasAccount: true }
 
@@ -316,12 +324,12 @@ pure def lawNobodyElseMayAnything(permission: Permission): bool =
 
 ### Only an owner of a team changes who is in it
 
-Not in a space that is a person's own, deleted or suspended; the owner must
-hold their own place in the team.
+Not in a person's own space or a deleted team, and never by a suspended
+account (While suspended); the owner must hold their own place in the team.
 
 ```quint
 pure def runsTheTeam(o: Org): bool =
-  o.owners > 0 and o.space == Team and o.phase == Active and not(o.suspended)
+  o.owners > 0 and o.space == Team and o.phase == Active
 
 pure def lawOnlyOwnersManageMembers(role: Role): bool = may(role, ManageMembers) iff (role == Owner)
 ```
@@ -338,8 +346,9 @@ the invited address may Join: signed in as another address, the invite page
 reads "This invite is for <email>. You are signed in as <other>." with Sign
 out and no Join. Any other person joins the same way, as a member or an
 owner, and the model counts their accepted invite as admit, recorded as that
-acceptance. Nobody is invited, joins or accepts in a team that is deleted
-or suspended, and a deleted account is never invited.
+acceptance. Nobody is invited, joins or accepts in a team that is deleted,
+a suspended account does none of these, and a deleted account is never
+invited.
 
 ```quint
 pure val forMeValues = Set(true, false)
@@ -361,7 +370,7 @@ pure def invite(o: Org, forMe: bool, by: Role): Org =
 
 pure def canAcceptInvite(o: Org, by: Role): bool =
   by == Invited and o.watched == Invited and o.inviteForMe and o.space == Team and o.owners > 0 and
-  o.phase == Active and not(o.suspended) and o.inviteDays < inviteLifeDays and signedIn(o)
+  o.phase == Active and o.inviteDays < inviteLifeDays and signedIn(o)
 pure def acceptInvite(o: Org, by: Role): Org =
   { ...o, watched: Member, members: o.members + 1, inviteDays: 0, inviteForMe: false, recorded: o.recorded + 1 }
 
@@ -398,11 +407,11 @@ pure val eval_witness_sometimesInvitePending = ("invite", true, Owner)
 
 ### An owner cancels an invite that has not been accepted
 
-Not while the team is suspended. The invited person is an outsider again.
+Not by a suspended account. The invited person is an outsider again.
 
 ```quint
 pure def canCancelInvite(o: Org, by: Role): bool =
-  by == Owner and o.owners > 0 and o.watched == Invited and not(o.suspended)
+  by == Owner and o.owners > 0 and o.watched == Invited
 pure def cancelInvite(o: Org, by: Role): Org =
   { ...o, watched: Outsider, inviteDays: 0, inviteForMe: false, recorded: o.recorded + 1 }
 
@@ -469,8 +478,8 @@ pure def stepTheLastOwnerStays(before: Org, after: Org): bool =
 An owner renames it from People, beside its name, and everyone in it sees
 the new name. Renaming changes nothing but the name and adding one entry to
 the record, and nothing else changes the name once the space is made. Not
-to an empty name, not in a deleted or suspended team, and a person's own
-space is shown under their name and is not renamed.
+to an empty name, not in a deleted team, never by a suspended account, and
+a person's own space is shown under their name and is not renamed.
 
 ```quint
 pure def canRenameOrganization(o: Org, name: str, by: Role): bool = by == Owner and runsTheTeam(o) and name != ""
@@ -497,7 +506,8 @@ written by the area that does it:
 - People: an invite, its acceptance or cancellation, a change between owner
   and member, a removal, a leaving and the account deletion of someone in
   the team, written here. An invite that expires adds no entry.
-- Team: a rename, written here.
+- Team: a rename, and the notice that a team nobody uses will be deleted,
+  written here.
 - Staff: suspending, reinstating and opening the support view, written here.
 - Sharing: who may see or edit a project, written by
   [Review](../review/).
@@ -513,7 +523,8 @@ else adds one. Nothing ever takes an entry away.
 pure def recordedEvent(via: str): bool =
   via == "admit" or via == "invite" or via == "acceptInvite" or via == "cancelInvite" or via == "changeRole" or
   via == "remove" or via == "leave" or via == "dismiss" or
-  via == "suspend" or via == "reinstate" or via == "openSupportView" or via == "renameOrganization"
+  via == "suspend" or via == "reinstate" or via == "openSupportView" or via == "renameOrganization" or
+  via == "sendDormancyNotice"
 
 pure def addsToTheRecord(before: Org, via: str): bool =
   recordedEvent(via) or (via == "deleteAccount" and belongs(before.watched))
@@ -522,6 +533,30 @@ pure def stepEveryMembershipChangeIsRecorded(before: Org, via: str, after: Org):
   if (addsToTheRecord(before, via)) after.recorded == before.recorded + 1 else after.recorded == before.recorded
 
 pure def lawOnlyOwnersReadTheRecord(role: Role): bool = may(role, ReadRecord) iff (role == Owner)
+```
+
+### Only an owner exports the record, and exporting changes nothing else
+
+An owner exports the record of their own space or of a team, also while
+their account is suspended, since reading the record stays open, and until
+the space is purged. Exporting adds no entry to the record and changes
+nothing else.
+
+```quint
+pure def canExportRecord(o: Org, by: Role): bool = by == Owner and o.owners > 0 and o.phase != Purged
+pure def exportRecord(o: Org, by: Role): Org = { ...o, recordExports: o.recordExports + 1 }
+
+pure def alwaysRecordExportsNotNegative(o: Org): bool = o.recordExports >= 0
+
+pure def stepExportingTheRecordChangesNothingElse(before: Org, via: str, after: Org): bool =
+  via == "exportRecord" implies after == { ...before, recordExports: before.recordExports + 1 }
+
+pure def lawOnlyOwnersExportTheRecord(o: Org, by: Role): bool =
+  canExportRecord(o, by) implies (may(by, ReadRecord) and o.phase != Purged)
+
+pure def sometimesRecordExported(o: Org): bool = o.recordExports > 0 and o.recorded > 0
+
+pure val eval_witness_sometimesRecordExported = (("openSupportView", Staff), ("exportRecord", Owner))
 ```
 
 ### A team can have several owners and members
@@ -541,8 +576,8 @@ pure val eval_witness_sometimesOwnersAndMembers = (("admit", Owner, Owner), ("ad
 ### An owner removes someone from a team, and anyone but its last owner may leave
 
 Another person is dismissed, or the watched one is removed or leaves. Not
-in a deleted team, and nobody is removed while the team is suspended, but a
-person may still leave. A person's own space is never left. On screen,
+in a deleted team, and a suspended account removes nobody, but may still
+leave. A person's own space is never left. On screen,
 leaving takes them back to Projects.
 
 ```quint
@@ -603,8 +638,8 @@ Deleted, and one past its 30 days Purged.
 
 ### Only an owner deletes or restores a team
 
-Neither is possible while it is suspended, and a person's own space is
-neither: it closes only with the account. An owner restores a team only
+A suspended account does neither, and a person's own space is neither: it
+closes only with the account. An owner restores a team only
 while it is kept. Deleting ends a pending invite, as expiry does and with no
 entry in the record, and restoring brings none back.
 
@@ -619,8 +654,7 @@ pure def stepDeletingATeamEndsAPendingInvite(before: Org, via: str, after: Org):
   via == "closeOrganization" implies after.watched != Invited
 
 pure def canRestore(o: Org, by: Role): bool =
-  by == Owner and o.owners > 0 and o.space == Team and o.phase == Deleted and not(o.suspended) and
-  o.daysDeleted < retentionDays
+  by == Owner and o.owners > 0 and o.space == Team and o.phase == Deleted and o.daysDeleted < retentionDays
 pure def restore(o: Org, by: Role): Org = { ...o, phase: Active }
 ```
 
@@ -678,6 +712,63 @@ pure val eval_witness_sometimesPurged =
   (("closeOrganization", Owner), ("elapse", 30, Owner), ("purge", Owner))
 ```
 
+### A team nobody uses is deleted only after 365 days and 30 days of notice, then purged
+
+A team in which nobody is invited, joins, changes place, is removed or
+leaves, and which nobody renames or exports the record of, counts each day
+as unused, up to 365 (`dormancyLimit`). At 365 its record says it will be
+deleted in 30 days (`dormancyNoticeDays`); any of those changes before then
+keeps it and starts the count again. Once the 30 days pass unused, it is
+deleted as when an owner deletes it: for everyone in it, pending invites
+end, it is kept 30 days and an owner may restore it, then it is purged. A
+person's own space is never deleted for disuse: it closes only with the
+account.
+
+```quint
+pure val dormancyLimit = 365
+pure val dormancyNoticeDays = 30
+
+pure def atMost(a: int, b: int): int = if (a < b) a else b
+
+pure def canAgeDormant(o: Org, days: int): bool = o.space == Team and o.maker and o.phase == Active and days > 0
+pure def ageDormant(o: Org, days: int): Org = {
+  ...o,
+  dormantDays: atMost(o.dormantDays + days, dormancyLimit),
+  noticeDays: if (o.dormancyNoticed) atMost(o.noticeDays + days, dormancyNoticeDays) else 0
+}
+
+pure def canSendDormancyNotice(o: Org): bool =
+  o.space == Team and o.phase == Active and not(o.dormancyNoticed) and o.dormantDays >= dormancyLimit
+pure def sendDormancyNotice(o: Org): Org = { ...o, dormancyNoticed: true, noticeDays: 0, recorded: o.recorded + 1 }
+
+pure def canClearDormancy(o: Org): bool = o.space == Team and o.phase == Active and (o.dormantDays > 0 or o.dormancyNoticed)
+pure def clearDormancy(o: Org): Org = { ...o, dormantDays: 0, dormancyNoticed: false, noticeDays: 0 }
+
+pure def canCloseDormant(o: Org): bool =
+  o.space == Team and o.phase == Active and o.dormancyNoticed and o.noticeDays >= dormancyNoticeDays
+pure def closeDormant(o: Org): Org =
+  { ...closeOrganization(o, Owner), closedDormant: true, dormantDays: 0, dormancyNoticed: false, noticeDays: 0 }
+
+pure def alwaysDormancyWithinBounds(o: Org): bool =
+  0 <= o.dormantDays and o.dormantDays <= dormancyLimit and
+  0 <= o.noticeDays and o.noticeDays <= dormancyNoticeDays and
+  (not(o.dormancyNoticed) implies o.noticeDays == 0) and
+  (o.dormancyNoticed implies o.dormantDays >= dormancyLimit) and
+  ((o.dormantDays > 0 or o.dormancyNoticed or o.closedDormant) implies (o.space == Team and o.maker))
+
+pure def stepADormantTeamIsDeletedOnlyAfterNotice(before: Org, via: str, after: Org): bool =
+  via == "closeDormant" implies
+    (before.space == Team and before.dormancyNoticed and before.noticeDays >= dormancyNoticeDays and
+     after.phase == Deleted and after.watched != Invited)
+
+pure def sometimesClosedAfterDormancyNotice(o: Org): bool = o.closedDormant and o.phase == Purged
+
+pure val eval_witness_sometimesClosedAfterDormancyNotice = (
+  ("makeSpace", Team, "Studio", Outsider), ("ageDormant", 365, Owner), ("sendDormancyNotice", Owner), ("ageDormant", 30, Owner),
+  ("closeDormant", Owner), ("elapse", 30, Owner), ("purge", Owner)
+)
+```
+
 ## Story: Delete my account
 
 > As a person, I want to delete my account, so that nothing of mine stays.
@@ -724,7 +815,9 @@ pure def stepDeletingMyAccountEndsEverything(before: Org, via: str, after: Org):
 
 Name another owner first. An account already deleted cannot be deleted
 again. I delete it signed in, from my own space; each team I am in then
-deletes it there too, whether or not I signed in to that team.
+deletes it there too, whether or not I signed in to that team. Apple's
+notice that I deleted the Apple account I sign in with is refused the same
+way, and my account stays until I name another owner.
 
 ```quint
 pure def canDeleteAccount(o: Org): bool =
@@ -781,6 +874,8 @@ pure def suspend(o: Org, by: Role): Org = { ...o, suspended: true, recorded: o.r
 
 pure def canReinstate(o: Org, by: Role): bool = by == Staff and o.space == Own and o.suspended
 pure def reinstate(o: Org, by: Role): Org = { ...o, suspended: false, recorded: o.recorded + 1 }
+
+pure def alwaysOnlyAnOwnSpaceIsSuspended(o: Org): bool = o.suspended implies o.space == Own
 ```
 
 ### Suspending an account stops its work, and nothing new starts until it is reinstated
@@ -876,12 +971,12 @@ import tool as T from "../kinds/tool"
 
 pure val emitIdentityTeamClosed: W::Wire = {
   name: "identityTeamClosed", side: W::Emit, from: "identity",
-  after: Set("closeOrganization"), to: "identity",
+  after: Set("closeOrganization", "closeDormant"), to: "identity",
   does: "closeWithTeam", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 pure val acceptIdentityTeamClosed: W::Wire = {
   name: "identityTeamClosed", side: W::Accept, from: "identity",
-  after: Set("closeOrganization"), to: "identity",
+  after: Set("closeOrganization", "closeDormant"), to: "identity",
   does: "closeWithTeam", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 pure val emitIdentityStopContainers: W::Wire = {
@@ -1007,6 +1102,10 @@ pure val toolSuspend: T::Tool = {
 pure val toolReinstate: T::Tool = {
   name: "reinstate", fullName: "identity_reinstate", does: T::Sends("reinstate"),
   as: Set("Staff"), needs: "Nothing", surfaces: Set(T::Web), machine: reflected
+}
+pure val toolExportRecord: T::Tool = {
+  name: "exportRecord", fullName: "identity_exportRecord", does: T::Sends("exportRecord"),
+  as: Set("Owner"), needs: "ReadRecord", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolOpenSupportView: T::Tool = {
   name: "openSupportView", fullName: "identity_openSupportView", does: T::Sends("openSupportView"),

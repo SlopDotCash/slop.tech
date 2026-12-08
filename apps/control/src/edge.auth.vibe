@@ -1,8 +1,8 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Every person gets their own space at their first sign-in, which holds only them, and anyone signed in makes a team"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/identity/index.md, "Story: Answer a support question"; spec/review/index.md, "Story: Comment and approve as a client"
 import type { Acting, BoundTool, CellRef, ClockShape, Evidence, IdemKey, InstanceKey, Instant, OrgId, PersonId, Principal, ProjectId, Surface, Verified } from "@vc/kit"
-import { Clock, cellName, spaceOf, verifiedFrom } from "@vc/kit"
+import { Clock, cellName, ownerOfSpace, spaceOf, verifiedFrom } from "@vc/kit"
 import type { Permission } from "../gen/identity.effect.vibe"
-import { Schemas, belongs, may, parseState } from "../gen/identity.effect.vibe"
+import { Schemas, belongs, may, parseState, runsTheTeam } from "../gen/identity.effect.vibe"
 import { heldTask } from "@vc/containers"
 import { Cells } from "./cells.vibe"
 import { teamMayWork, wholeOrg } from "./policies.vibe"
@@ -47,6 +47,7 @@ export interface InviteMail {
 
 export service Invites {
   readonly personFor: (email: string) => PersonId!!
+  readonly held: (person: PersonId) => boolean!!
   readonly mail: (invite: InviteMail) => void!!
 }
 
@@ -119,6 +120,16 @@ function runReaches(run: Extract<Principal, { kind: "run" }>, cell: CellRef): bo
 effect function placeIn(org: OrgId, person: PersonId) {
   const frame = try (try Cells).read({ kind: "org", org }, identityArea, person as unknown as InstanceKey, edgeViewer)
   return parseState(frame?.state)
+}
+
+export effect function invitesInto(org: OrgId, person: PersonId) {
+  const place = try placeIn(org, person)
+  return place !== undefined && place.watched === "Owner" && runsTheTeam(place)
+}
+
+export effect function ownSpaceTaken(org: OrgId) {
+  const invites = try Effect.serviceOption(Invites)
+  return Option.isNone(invites) || (try invites.value.held(ownerOfSpace(org)))
 }
 
 effect function nowMs(): number!! {

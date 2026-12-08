@@ -162,6 +162,7 @@ export interface ListsStore {
   }) => Promise<ReadonlyArray<Record<string, unknown>>>
   readonly subscribe: (scope: string, kind: ListKind) => Stream.Stream<ListInvalidation>
   readonly accountClosed: (person: PersonId) => Promise<boolean>
+  readonly openTeams: () => Promise<ReadonlyArray<OrgId>>
 }
 
 export service ListsService {
@@ -441,6 +442,11 @@ export function d1ListsStore(db: D1DatabaseLike): ListsStore {
       await ensureSchema()
       const row = await db.prepare("SELECT account_deleted FROM lists_spaces WHERE person_id = ? AND org_id = ?").bind(person, spaceOf(person)).first()
       return row !== null && (row.account_deleted === 1 || row.account_deleted === true)
+    },
+    openTeams: async () => {
+      await ensureSchema()
+      const rows = await db.prepare("SELECT DISTINCT org_id FROM lists_spaces WHERE space = 'Team' AND phase != 'Purged' ORDER BY org_id").all()
+      return rows.results.flatMap((row) => ids.parse("OrgId", row.org_id) ?? [])
     },
     subscribe: (scope, kind) => {
       const key = `${scope}:${kind}`

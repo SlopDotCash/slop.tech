@@ -62,8 +62,9 @@ export function accept<Ev, By, Detail, Msg>(
   decode: AcceptRule<Ev, By, Detail, Msg>["decode"],
   event: AcceptRule<Ev, By, Detail, Msg>["event"],
   sender: AcceptRule<Ev, By, Detail, Msg>["sender"],
+  instances?: AcceptRule<Ev, By, Detail, Msg>["instances"],
 ): AcceptRule<Ev, By, Detail, Msg> {
-  return { wire, decode, event, sender }
+  return instances === undefined ? { wire, decode, event, sender } : { wire, decode, event, sender, instances }
 }
 
 /** @throws {never} */

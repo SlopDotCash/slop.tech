@@ -1,10 +1,11 @@
-// spec/models/index.md, "Story: Record every model call"; spec/models/index.md, "Story: Read a call's record"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Leave or remove someone from a team"; spec/system/index.md, "Story: Work runs only while the team may work"; spec/billing/index.md, "A Stripe event is taken once"
+// spec/identity/index.md, "Story: Suspend an account"; spec/models/index.md, "Story: Record every model call"; spec/models/index.md, "Story: Read a call's record"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Leave or remove someone from a team"; spec/system/index.md, "Story: Work runs only while the team may work"; spec/billing/index.md, "A Stripe event is taken once"
 import { assert, it } from "@effect/vitest"
 import { cellName, ids } from "@vc/kit"
 import type { CellRef, InstanceKey } from "@vc/kit"
 import { commands, runCli } from "@repo/cli"
 import { inCells, openDatabase, scratchDir, sendHttp, startWorkerHttpServer } from "@vc/harness"
 import { CallRecords, makeCallRecords, models } from "@vc/models"
+import { identity } from "@vc/identity"
 import { Twins, startTwins } from "@vc/twins"
 import { twinClock } from "../src/clock.vibe"
 import { MisnamedNeeds, edgeViewer, type StaffAccessRecord } from "../src/edge.auth.vibe"
@@ -180,28 +181,38 @@ it.live(`Leave or remove someone from a team: an owner removed from a team while
   }
 })
 
-it.live(`Work runs only while the team may work: a box works under its team's lease, and once the team is suspended it loses that lease within one quantum, is refused another, and its run token no longer reaches the model gateway (spec/system/index.md, "Story: Work runs only while the team may work")`, () => effect {
+it.live(`Work runs only while the team may work: a box works under its owner's lease, and once staff suspend the account it loses that lease within one quantum, is refused another, and its run token no longer reaches the model gateway, until the account is reinstated (spec/system/index.md, "Story: Work runs only while the team may work"; spec/identity/index.md, "Story: Suspend an account")`, () => effect {
   provide startTwins(["clock"]) {
-    const { handler, cells } = try served([...stubAreas, models])
+    const areas = [identity, ...stubAreas.filter((area) => area.name !== "identity"), models]
+    const { handler, cells } = try served(areas)
     const start = () => ask(handler, "/api/v1/tools/containers_start", { as: `session:${owner}`, body: { org, project, container } })
     const gateway = () => ask(handler, "/api/v1/gateway/chat/completions", { as: `run:${org}:${project}:${container}`, headers: { "x-slop-call": ids.make("Call") }, body: { model: "Small", messages: [{ role: "user", content: "hi" }] } })
+    const staffDoes = (tool: string) => ask(handler, `/api/v1/tools/${tool}`, { as: `staff:${member}`, body: { person: owner } })
     const codeOf = (answered: { readonly status: number; readonly body: unknown }) => [answered.status, (answered.body as { readonly error?: { readonly code?: string } }).error?.code]
     const asked = try start()
     const working = try start()
     const reaches = try gateway()
-    const suspended = try ask(handler, "/api/v1/tools/identity_suspend", { as: `staff:${owner}`, body: { org } })
+    const suspended = try staffDoes("identity_suspend")
     const cutOff = try gateway()
+    const refusedAtTheEdge = try start()
     try cells.advance(quantum * 60_000)
     const box = try firstFrame((try cells.at({ kind: "container", org, project, container })).watch("containers", "" as InstanceKey, edgeViewer))
-    const refused = try start()
+    const reinstated = try staffDoes("identity_reinstate")
+    const reachesAgain = try gateway()
+    try cells.advance(quantum * 60_000)
+    try start()
+    const workingAgain = try start()
     try Effect.try(() => {
       assert.deepStrictEqual([asked.status, kindOf(asked)], [409, "NoLease"])
       assert.deepStrictEqual([working.status, (working.body as { readonly value: unknown }).value], [200, { running: true }])
       assert.deepStrictEqual(codeOf(reaches), [503, "gateway_unconfigured"])
       assert.strictEqual(suspended.status, 200)
       assert.deepStrictEqual(codeOf(cutOff), [403, "team_may_not_work"])
+      assert.strictEqual(refusedAtTheEdge.status, 403)
       assert.deepStrictEqual(box?.state, { running: false })
-      assert.deepStrictEqual([refused.status, kindOf(refused)], [409, "NoLease"])
+      assert.strictEqual(reinstated.status, 200)
+      assert.deepStrictEqual(codeOf(reachesAgain), [503, "gateway_unconfigured"])
+      assert.deepStrictEqual([workingAgain.status, (workingAgain.body as { readonly value: unknown }).value], [200, { running: true }])
     })
   }
 })

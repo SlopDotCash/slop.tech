@@ -194,6 +194,14 @@ effect function instancesOf(_r: Run, area: string) {
   return (try rows<{ readonly key: string }>("select distinct key from log where area = ? order by key", area)).map((row) => row.key as InstanceKey)
 }
 
+effect function instancesFor(r: Run, wire: string, msg: unknown) {
+  const rule = r.cell.def.accepts.find((a) => a.wire.name === wire)
+  if (rule === undefined) return [] as ReadonlyArray<InstanceKey>
+  if (rule.instances === undefined) return try instancesOf(r, rule.wire.to)
+  const decoded = (decodeWith(rule.decode, msg) |> Effect.map(%, (value) => ({ value }))) catch () => undefined
+  return decoded === undefined ? [] as ReadonlyArray<InstanceKey> : try inArea(rule.wire.to, rule.instances(decoded.value))
+}
+
 effect function logged(r: Run, area: string, key: InstanceKey, event: unknown, by: unknown, cause: LogPosition) {
   const [last] = try rows<{ readonly seq: number | null }>("select max(seq) as seq from log where area = ? and key = ?", area, key)
   const seq = (last?.seq ?? 0) + 1
@@ -237,7 +245,7 @@ effect function step(r: Run, host: AnyHost, key: InstanceKey, event: { readonly 
       try signal(r, target.cell, target.key, body, here)
       continue
     }
-    const keys = target.key === everyInstance ? try instancesOf(r, rule.wire.to) : [target.key]
+    const keys = target.key === everyInstance ? try instancesFor(r, rule.wire.name, msg) : [target.key]
     for (const each of keys) {
       const outcome = try acceptWire(r, rule.wire.name, msg, each, here, `${r.cell.name}:${area}:${key}:${seq}:${rule.wire.name}${target.key === everyInstance ? `:${each}` : ""}`)
       if (outcome === "noLease") {
@@ -360,8 +368,7 @@ effect function onSignal(r: Run, s: Signal) {
   if (seen !== undefined) return ack
   const body = s.body
   if (body.kind === "wire" && s.key === everyInstance) {
-    const to = r.cell.def.accepts.find((a) => a.wire.name === body.wire)?.wire.to
-    for (const each of to === undefined ? [] : try instancesOf(r, to)) {
+    for (const each of try instancesFor(r, body.wire, body.msg)) {
       try acceptWire(r, body.wire, body.msg, each, s.cause, `${s.id}:${each}`)
     }
   } else if (body.kind === "wire") {

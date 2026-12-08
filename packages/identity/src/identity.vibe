@@ -57,6 +57,7 @@ import {
   toolChangeRole,
   toolCloseOrganization,
   toolDeleteAccount,
+  toolExportRecord,
   toolInvite,
   toolLeave,
   toolMakeSpace,
@@ -160,6 +161,7 @@ const recordedAs: Readonly<Partial<Record<Event["type"], "People" | "Team" | "St
   dismiss: "People",
   deleteAccount: "People",
   renameOrganization: "Team",
+  sendDormancyNotice: "Team",
   suspend: "Staff",
   reinstate: "Staff",
   openSupportView: "Staff",
@@ -170,7 +172,11 @@ const placeChanges: ReadonlySet<Event["type"]> = new Set([
   "closeWithTeam", "deleteAccount", "suspend", "reinstate",
 ])
 
-const teamChanges: ReadonlySet<Event["type"]> = new Set(["makeSpace", "renameOrganization", "closeOrganization", "restore", "purge"])
+const teamChanges: ReadonlySet<Event["type"]> = new Set(["makeSpace", "renameOrganization", "closeOrganization", "closeDormant", "restore", "purge"])
+
+const teamUses: ReadonlySet<Event["type"]> = new Set([
+  "admit", "invite", "acceptInvite", "cancelInvite", "changeRole", "remove", "leave", "dismiss", "renameOrganization", "exportRecord",
+])
 
 interface Kept { readonly state: unknown; readonly seq: number }
 
@@ -246,9 +252,16 @@ const recordJobs: ReadonlyArray<Job<Event, Org, Projector>> = Object.entries(rec
   },
 }))
 
+const usedJob: Job<Event, Org, never> = {
+  name: "identity_used",
+  when: (accepted, event) => teamUses.has(event.type) && accepted.space === "Team" && (accepted.dormantDays > 0 || accepted.dormancyNoticed),
+  perform: () => succeed([{ type: "clearDormancy" as const }]),
+}
+
 const identityJobs: ReadonlyArray<Job<Event, Org, IdentityProviders | Projector | CellStore>> = [
   placeJob,
   teamJob,
+  usedJob,
   ...recordJobs,
   {
     name: "sendMagicLink",
@@ -266,10 +279,16 @@ const identityJobs: ReadonlyArray<Job<Event, Org, IdentityProviders | Projector 
   },
 ]
 
-type Team = Pick<Org, "space" | "name" | "maker" | "owners" | "members" | "phase" | "recorded">
+type Team = Pick<Org,
+  "space" | "name" | "maker" | "owners" | "members" | "phase" | "suspended" | "recorded" | "recordExports"
+  | "dormantDays" | "dormancyNoticed" | "noticeDays" | "closedDormant">
 
 function teamOf(o: Org): Team {
-  return { space: o.space, name: o.name, maker: o.maker, owners: o.owners, members: o.members, phase: o.phase, recorded: o.recorded }
+  return {
+    space: o.space, name: o.name, maker: o.maker, owners: o.owners, members: o.members, phase: o.phase, suspended: o.suspended,
+    recorded: o.recorded, recordExports: o.recordExports,
+    dormantDays: o.dormantDays, dormancyNoticed: o.dormancyNoticed, noticeDays: o.noticeDays, closedDormant: o.closedDormant,
+  }
 }
 
 const sharedByTheTeam = lifted<Org, Team, Org, Org>({
@@ -418,6 +437,7 @@ const identityTools = bindTools(
     closeOrganization: toolCloseOrganization.instance,
     restore: toolRestoreOrganization.instance,
     deleteAccount: toolDeleteAccount.instance,
+    exportRecord: toolExportRecord.instance,
     suspend: toolSuspend.instance,
     reinstate: toolReinstate.instance,
     openSupportView: toolOpenSupportView.instance,
@@ -443,6 +463,7 @@ const identityTools = bindTools(
     closeOrganization: CloseOrgInput,
     restore: OrgKeyInput,
     deleteAccount: OrgKeyInput,
+    exportRecord: OrgKeyInput,
     suspend: AccountInput,
     reinstate: AccountInput,
     openSupportView: OrgKeyInput,
@@ -485,6 +506,7 @@ const identityTools = bindTools(
     closeOrganization: sending(toolCloseOrganization.instance, () => ({ type: "closeOrganization" })),
     restore: sending(toolRestoreOrganization.instance, () => ({ type: "restore" })),
     deleteAccount: sending(toolDeleteAccount.instance, () => ({ type: "deleteAccount" })),
+    exportRecord: sending(toolExportRecord.instance, () => ({ type: "exportRecord" })),
     suspend: ofAnAccount(toolSuspend.instance, { type: "suspend" }),
     reinstate: ofAnAccount(toolReinstate.instance, { type: "reinstate" }),
     openSupportView: sending(toolOpenSupportView.instance, () => ({ type: "openSupportView" })),
@@ -562,7 +584,13 @@ schema TeamWide {}
 const cronPurgeListener: Listener<Event, Sender<Role>, undefined, CronPurgeMsg> = {
   type: "cron.purge_30d",
   decode: CronPurgeMsg,
-  event: (o) => [{ event: { type: "elapse" as const, days: o.days ?? 1 }, detail: undefined }, { event: { type: "purge" as const }, detail: undefined }],
+  event: (o) => [
+    { event: { type: "elapse" as const, days: o.days ?? 1 }, detail: undefined },
+    { event: { type: "purge" as const }, detail: undefined },
+    { event: { type: "ageDormant" as const, days: o.days ?? 1 }, detail: undefined },
+    { event: { type: "sendDormancyNotice" as const }, detail: undefined },
+    { event: { type: "closeDormant" as const }, detail: undefined },
+  ],
   sender: () => succeed(staffSender()),
 }
 

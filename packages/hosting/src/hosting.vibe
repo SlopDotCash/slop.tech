@@ -404,6 +404,15 @@ const standingOfRoute: Readonly<Record<Exclude<Standing, "NoDomain">, DomainRout
 
 const domainAt = (host: string) => stateOf("hosting__domains", Domains.decodeState, Domains.initial, host)
 
+effect function domainKeysOf(app: string): ReadonlyArray<InstanceKey>!!(CellStore) {
+  const store = try CellStore
+  return store.rows<{ readonly key: string }>(
+    "select key from machine where area = ? and json_extract(state, '$.app') = ?",
+    "hosting__domains",
+    app,
+  ).map((row) => row.key as InstanceKey)
+}
+
 effect function domainsOf(app: string): ReadonlyArray<Domain>!! {
   const store = try Effect.serviceOption(CellStore)
   if (Option.isNone(store)) return []
@@ -736,6 +745,7 @@ const hostingAccepts = [
     ReleasedDomainApp,
     (msg) => ({ event: { type: "disconnect", app: msg.app }, detail: undefined }),
     () => Effect.succeed("Projects" as DomainSender),
+    (msg) => domainKeysOf(msg.app),
   ),
   accept<HostingEvent, HostingSender, void, BillingApp>(
     Hosting.acceptBillingPauseHosting.instance,

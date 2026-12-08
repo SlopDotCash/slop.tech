@@ -45,8 +45,16 @@ function scheduleForSweep(sweep: SweepKind): CronScheduleSpec {
   return controlSchedules.find((spec) => spec.sweep === sweep) ?? controlSchedules[0]!
 }
 
-function targetsForSweep(sweep: SweepKind, targets: ScheduledTargets): ReadonlyArray<CellRef> {
-  const orgs = targets.orgs ?? []
+effect function teamsToSweep(sweep: SweepKind): ReadonlyArray<OrgId>!! {
+  const lists = try Effect.serviceOption(ListsService)
+  if (sweep !== "thirty_day_purge" || Option.isNone(lists)) return []
+  return Effect.tryPromise(() => lists.value.store.openTeams()) catch effect (cause) => {
+    try (Effect.logWarning("the teams to sweep could not be read") |> Effect.annotateLogs(%, { cause: String(cause) }))
+    return [] as ReadonlyArray<OrgId>
+  }
+}
+
+function targetsForSweep(sweep: SweepKind, orgs: ReadonlyArray<OrgId>): ReadonlyArray<CellRef> {
   if (sweep === "daily_orphan_sweep") return [{ kind: "platform" }]
   if (sweep === "thirty_day_purge") return [{ kind: "platform" }, ...orgs.map((org): CellRef => ({ kind: "org", org }))]
   if (sweep === "cache_ttl_lru_sweep") {
@@ -63,7 +71,7 @@ export effect function dispatchSweep(
   const spec = scheduleForSweep(sweep)
   const cells = try Cells
   const bucket = Math.floor(now / spec.bucketMs)
-  const recipients = targetsForSweep(sweep, targets)
+  const recipients = targetsForSweep(sweep, targets.orgs ?? (try teamsToSweep(sweep)))
   const delivered: Array<{ readonly cell: string; readonly id: string }> = []
   for (const ref of recipients) {
     const name = cellName(ref)

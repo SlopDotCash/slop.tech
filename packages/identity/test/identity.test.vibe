@@ -24,7 +24,7 @@ function personActing(role: Acting["role"], org: OrgId, person: PersonId): Actin
   return { principal, org, role }
 }
 
-it.live(`Sign in, work as a team, delete a team, suspend and support: magic link emails through Email twin, Turnstile and OAuth twins verify via endpoints, invite/accept/role/suspend/reinstate work end-to-end, the owner deletes the team, and Apple S2S webhook delivers (spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Delete a team"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
+it.live(`Sign in, work as a team, delete a team, suspend and support: magic link emails through Email twin, Turnstile and OAuth twins verify via endpoints, invite/accept/role/export/suspend/reinstate work end-to-end, the owner deletes the team, and Apple S2S webhook delivers (spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Delete a team"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
   provide startTwins(["clock", "email", "turnstile", "oauth"]) {
     const twins = try Twins
     const env = try inCells([identity], {
@@ -94,6 +94,13 @@ it.live(`Sign in, work as a team, delete a team, suspend and support: magic link
       acting: owner,
       input: { org, key: ownerPerson, role: "Owner" },
       idem: "id-role-1" as IdemKey,
+    })
+    const exported = try rt.command({
+      kind: "tool",
+      tool: "identity_exportRecord",
+      acting: owner,
+      input: { org, key: ownerPerson },
+      idem: "id-exp-1" as IdemKey,
     })
     const support = try rt.command({
       kind: "tool",
@@ -195,6 +202,7 @@ it.live(`Sign in, work as a team, delete a team, suspend and support: magic link
       assert.strictEqual(invited.kind, "done")
       assert.strictEqual(accepted.kind, "done")
       assert.strictEqual(changed.kind, "done")
+      assert.strictEqual(exported.kind, "done")
       assert.strictEqual(support.kind, "done")
       assert.deepStrictEqual([madeOwn.kind, teamSuspended.kind, suspended.kind], ["done", "refused", "done"])
       assert.strictEqual(reinstated.kind, "done")

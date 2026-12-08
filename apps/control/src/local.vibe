@@ -21,7 +21,7 @@ export interface Local {
   readonly providerInputs?: ProviderInputsShape
 }
 
-function localCells(local: Local): Cells.Shape {
+export function localCells(local: Local): Cells.Shape {
   return {
     command: (ref, command) => effect {
       const reply = try (try local.at(ref)).command(command)

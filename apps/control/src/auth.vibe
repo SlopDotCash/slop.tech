@@ -2,10 +2,9 @@
 import { betterAuth, type BetterAuthOptions, type BetterAuthPlugin } from "better-auth"
 import { APIError, createAuthMiddleware, getSessionFromCtx } from "better-auth/api"
 import { getMigrations } from "better-auth/db/migration"
-import { genericOAuth, magicLink, organization, type GenericOAuthConfig } from "better-auth/plugins"
-import { memberAc, ownerAc } from "better-auth/plugins/organization/access"
+import { genericOAuth, magicLink, type GenericOAuthConfig } from "better-auth/plugins"
 import { passkey } from "@better-auth/passkey"
-import { ids, isReservedSlug } from "@vc/kit"
+import { ids } from "@vc/kit"
 import type { ClockShape, Endpoints, PersonId } from "@vc/kit"
 
 export interface EmailDeliveryConfig {
@@ -67,11 +66,6 @@ export interface EmailRateLimitConfig {
   readonly max: number
 }
 
-export interface SlugTombstones {
-  readonly has: (slug: string) => Promise<boolean>
-  readonly add: (slug: string, orgId: string, at: number) => Promise<void>
-}
-
 export interface AuthSetup {
   readonly database: BetterAuthOptions["database"]
   readonly origin: string
@@ -80,7 +74,6 @@ export interface AuthSetup {
   readonly sendMagicLink?: (mail: { readonly email: string; readonly url: string }) => Promise<void>
   readonly endpoints?: Partial<Endpoints>
   readonly secrets?: Readonly<Record<string, string>>
-  readonly tombstones?: SlugTombstones
   readonly emailRateLimit?: EmailRateLimitConfig
   readonly turnstile?: TurnstileConfig
   readonly social?: SocialOAuthSecrets
@@ -90,6 +83,7 @@ export interface AuthSetup {
 
 export interface Invitees {
   readonly personFor: (email: string) => Promise<PersonId>
+  readonly held: (person: PersonId) => Promise<boolean>
   readonly reserved: (email: string) => Promise<PersonId | undefined>
   readonly claimed: (email: string) => Promise<void>
 }
@@ -106,21 +100,34 @@ export function d1Invitees(db: AuthD1Database): Invitees {
     const row = await db.prepare("SELECT person FROM invited_people WHERE email = ?").bind(email).first<{ readonly person: string }>()
     return row === null ? undefined : (row.person as PersonId)
   }
+  const accountOf = async (email: string) =>
+    (await db.prepare('SELECT id FROM "user" WHERE email = ?').bind(email).first<{ readonly id: string }>())?.id as PersonId | undefined
+  const claimed = async (email: string) => {
+    await init()
+    await db.prepare("DELETE FROM invited_people WHERE email = ?").bind(email).run()
+  }
   return {
     personFor: async (email) => {
-      const account = await db.prepare('SELECT id FROM "user" WHERE email = ?').bind(email).first<{ readonly id: string }>()
-      if (account !== null) return account.id as PersonId
+      const account = await accountOf(email)
+      if (account !== undefined) return account
       await init()
       await db.prepare("INSERT OR IGNORE INTO invited_people (email, person) VALUES (?, ?)").bind(email, ids.make("PersonId")).run()
+      const madeMeanwhile = await accountOf(email)
+      if (madeMeanwhile !== undefined) {
+        await claimed(email)
+        return madeMeanwhile
+      }
       const held = await reserved(email)
       if (held === undefined) throw new Error(`no person is held for an invited address`)
       return held
     },
-    reserved,
-    claimed: async (email) => {
+    held: async (person) => {
       await init()
-      await db.prepare("DELETE FROM invited_people WHERE email = ?").bind(email).run()
+      const row = await db.prepare('SELECT 1 AS held FROM "user" WHERE id = ? UNION ALL SELECT 1 AS held FROM invited_people WHERE person = ? LIMIT 1').bind(person, person).first()
+      return row !== null
     },
+    reserved,
+    claimed,
   }
 }
 
@@ -142,77 +149,6 @@ export error AuthMisconfigured { cause: unknown }
 export const authPaths = {
   base: "/auth",
 } as const
-
-export const memberRoles = { owner: "Owner", member: "Member" } as const
-
-const orgRoles = { owner: ownerAc, member: memberAc }
-
-const slugPattern = /^(?=.{1,40}$)[a-z0-9]+(?:-[a-z0-9]+)*$/
-
-export function isSlug(text: string) {
-  return slugPattern.test(text)
-}
-
-export async function ensureTombstoneTable(db: AuthD1Database) {
-  await db.prepare(
-    "CREATE TABLE IF NOT EXISTS tombstoned_slugs (slug TEXT PRIMARY KEY, org_id TEXT NOT NULL, tombstoned_at INTEGER NOT NULL)",
-  ).run()
-}
-
-export function d1Tombstones(db: AuthD1Database): SlugTombstones {
-  let ready: Promise<void> | undefined = undefined
-  const init = () => (ready ??= ensureTombstoneTable(db))
-  return {
-    has: async (slug: string) => {
-      await init()
-      const row = await db.prepare("SELECT slug FROM tombstoned_slugs WHERE slug = ?").bind(slug).first<{ readonly slug: string }>()
-      return row !== null
-    },
-    add: async (slug: string, orgId: string, at: number) => {
-      await init()
-      await db.prepare(
-        "INSERT OR IGNORE INTO tombstoned_slugs (slug, org_id, tombstoned_at) VALUES (?, ?, ?)",
-      ).bind(slug, orgId, at).run()
-    },
-  }
-}
-
-export function memoryTombstones(): SlugTombstones {
-  const held = new Set<string>()
-  return {
-    has: (slug: string) => Promise.resolve(held.has(slug)),
-    add: (slug: string) => {
-      held.add(slug)
-      return Promise.resolve()
-    },
-  }
-}
-
-async function slugAllowed(slug: string | undefined, tombstones: SlugTombstones) {
-  if (slug === undefined) return undefined
-  if (!isSlug(slug)) {
-    throw new APIError("BAD_REQUEST", { message: "a slug is 1 to 40 lowercase letters, digits and single hyphens, and starts and ends with a letter or digit" })
-  }
-  if (isReservedSlug(slug)) {
-    throw new APIError("BAD_REQUEST", { message: `${slug} is an address slop.tech uses for its own pages, so no org may take it` })
-  }
-  if (await tombstones.has(slug)) {
-    throw new APIError("BAD_REQUEST", { message: `${slug} belonged to a closed organization and can never be reused` })
-  }
-  return undefined
-}
-
-function oneRole(role: string) {
-  if (Object.hasOwn(memberRoles, role)) return Promise.resolve(undefined)
-  return Promise.reject(new APIError("BAD_REQUEST", { message: "a member holds exactly one role: owner or member" }))
-}
-
-type StoredSlug = (organizationId: string) => Promise<string | undefined>
-
-async function slugNeverFreed(slug: string | undefined, organizationId: string, storedSlug: StoredSlug) {
-  if (slug === undefined || slug === (await storedSlug(organizationId))) return undefined
-  throw new APIError("BAD_REQUEST", { message: "an org's slug names its repositories and previews, so it is fixed when the org is created" })
-}
 
 effect function postJson(url: string, body: unknown, headers: Record<string, string>) {
   let req = HttpClientRequest.bodyText(HttpClientRequest.post(url), JSON.stringify(body), "application/json")
@@ -455,7 +391,7 @@ export const signInLimits = {
   "/sign-in/magic-link": { window: 10 * minuteS, max: 5 },
 } as const
 
-function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombstones, invitees: Invitees | undefined) {
+function options(setup: AuthSetup, invitees: Invitees | undefined) {
   const sendMagicLink = magicLinkSenderOf(setup)
   const turnstileCfg = setup.turnstile ?? turnstileConfigFrom(setup.endpoints, setup.secrets)
   const social = socialSecretsFrom(setup.secrets, setup.social)
@@ -488,44 +424,23 @@ function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombs
       passkey({ rpID: new URL(setup.origin).hostname, rpName: "slop.tech", origin: setup.origin }),
       passkeysNeedAPasskey(setup.clock),
       magicLink({ storeToken: "hashed", sendMagicLink: ({ email, url }) => sendMagicLink({ email, url }) }),
-      organization({
-        roles: orgRoles,
-        disableOrganizationDeletion: true,
-        organizationHooks: {
-          beforeCreateOrganization: ({ organization }) => slugAllowed(organization.slug, tombstones),
-          beforeUpdateOrganization: ({ organization, member }) => slugNeverFreed(organization.slug, member.organizationId, storedSlug),
-          beforeAddMember: ({ member }) => oneRole(member.role),
-          beforeUpdateMemberRole: ({ newRole }) => oneRole(newRole),
-          beforeCreateInvitation: ({ invitation }) => oneRole(invitation.role),
-        },
-      }),
       ...extraPlugins,
     ],
   } satisfies BetterAuthOptions
 }
 
 export effect function makeAuth(setup: AuthSetup) {
-  let created: ReturnType<typeof betterAuth<ReturnType<typeof options>>> | undefined = undefined
-  const tombstones = setup.tombstones ?? (isAuthD1(setup.database) ? d1Tombstones(setup.database) : memoryTombstones())
   const invitees = setup.invitees ?? (isAuthD1(setup.database) ? d1Invitees(setup.database) : undefined)
-  const storedSlug: StoredSlug = async (id) => {
-    const context = await created?.$context
-    const row = await context?.adapter.findOne<{ readonly slug?: string }>({ model: "organization", where: [{ field: "id", value: id }] })
-    return row?.slug
-  }
-  const instance = try Effect.try({
-    try: () => betterAuth(options(setup, storedSlug, tombstones, invitees)),
+  return try Effect.try({
+    try: () => betterAuth(options(setup, invitees)),
     catch: (cause) => new AuthMisconfigured({ cause }),
   })
-  created = instance
-  return instance
 }
 
 export async function ensureAuthSchema(auth: Auth, db?: AuthD1Database) {
   const migrations = await getMigrations(auth.options)
   await migrations.runMigrations()
   if (db === undefined) return
-  await ensureTombstoneTable(db)
   await ensureInviteeTable(db)
   await db.prepare("DROP TABLE IF EXISTS passkey_step_ups").run()
 }
@@ -535,6 +450,5 @@ export type Auth = Effect.Success<ReturnType<typeof makeAuth>>
 export async function forgetPerson(auth: Auth, person: string) {
   const context = await auth.$context
   await context.adapter.deleteMany({ model: "passkey", where: [{ field: "userId", value: person }] })
-  await context.adapter.deleteMany({ model: "member", where: [{ field: "userId", value: person }] })
   await context.internalAdapter.deleteUser(person)
 }

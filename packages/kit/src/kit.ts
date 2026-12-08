@@ -135,6 +135,7 @@ export interface AcceptRule<Ev, By, Detail, Msg> {
   readonly decode: Schema.Schema<Msg>
   /** @throws {never} */ readonly event: (msg: Msg) => { readonly event: Ev; readonly detail: Detail }
   readonly sender: (delivered: Verified<Extract<Principal, { kind: "service" }>>) => Effect.Effect<By>
+  readonly instances?: (msg: Msg) => Effect.Effect<ReadonlyArray<InstanceKey>, never, CellStore>
 }
 /** @throws {never} */
 export const accept: <Ev, By, Detail, Msg>(
@@ -142,6 +143,7 @@ export const accept: <Ev, By, Detail, Msg>(
   decode: Schema.Schema<Msg>,
   event: AcceptRule<Ev, By, Detail, Msg>["event"],
   sender: AcceptRule<Ev, By, Detail, Msg>["sender"],
+  instances?: AcceptRule<Ev, By, Detail, Msg>["instances"],
 ) => AcceptRule<Ev, By, Detail, Msg> = accepting
 
 export interface Listener<Ev, By, Detail, Outside> {
