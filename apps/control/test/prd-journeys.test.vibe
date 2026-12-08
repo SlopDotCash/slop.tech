@@ -319,7 +319,7 @@ interface ChangeShape {
 }
 
 function changeReply(summary: string, change: ChangeShape) {
-  return { kind: "tool_use", name: "change_design", input: { removed: [], comments: [], ...change, summary } }
+  return { kind: "tool_use", name: "change_design", input: { summary, removed: [], ...change } }
 }
 
 function keptChange(download: Download, edit: (html: string) => string): ChangeShape {
@@ -835,7 +835,7 @@ it.live(`Journey 13: Leaving slop.tech — a deleted project comes back within 3
   },
 )
 
-it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"): a project made from a prompt sends the prompt as its first message and it lands as one version naming the screen and story it added, and another person's project made from a prompt gets its own answer; a send with two element comments makes one call record, which staff can read, lands as one version touching the screen and the story, marks both comments done and uses one call; a failed call lands nothing and uses nothing, and a question back uses nothing (spec/chat/index.md, "Story: A send that changes nothing uses nothing"); a story edit whose answer saves another title than the person wrote is asked again once, for free, and lands with its design change as one version; a change the design refuses fails as overtaken and uses nothing; a send stopped while its calls are held and a waiting send cancelled use nothing (spec/chat/index.md, "Story: Stop or cancel a send"); a visitor on a review link cannot read the conversation; and the eleventh send on Free is refused before any call is made`, () =>
+it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"): a project made from a prompt sends the prompt as its first message and it lands as one version naming the screen and story it added, and another person's project made from a prompt gets its own answer; a send with two element comments makes one call record, which staff can read, lands as one version touching the screen and the story, marks both comments done and no other, even when the answer names another open comment and not its own, and uses one call, while a send carrying a comment that is not open is refused; a failed call lands nothing and uses nothing, and a question back uses nothing (spec/chat/index.md, "Story: A send that changes nothing uses nothing"); a story edit whose answer saves another title than the person wrote is asked again once, for free, and lands with its design change as one version, and a new story saved as a send lands with its design change as one version naming the id the design gave it; a change the design refuses fails as overtaken and uses nothing; a send stopped while its calls are held and a waiting send cancelled use nothing (spec/chat/index.md, "Story: Stop or cancel a send"); a visitor on a review link cannot read the conversation; and the eleventh send on Free is refused before any call is made`, () =>
   effect {
     provide fullTwinLayer() {
       const env = try openFullStack("chat")
@@ -859,7 +859,7 @@ it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"): a
       try env.stack.cells.settle()
       const started = try read<Conversation>("chat_readConversation", at)
       const firstDesign = try read<Download>("design_download", at)
-      const [, title, book] = firstDesign.doc.elements.map((e) => e.id)
+      const [page, title, book] = firstDesign.doc.elements.map((e) => e.id)
       const home = firstDesign.screens[0]?.id ?? 0
       const story = firstDesign.doc.stories[0]
       const step = story?.steps[0]?.id ?? 0
@@ -878,10 +878,12 @@ it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"): a
       try read<DocumentView>("design_comment", { ...at, element: title, text: "Call it Sunrise Yoga" })
       const commented = try read<DocumentView>("design_comment", { ...at, element: book, text: "Say book your class" })
       const comments = commented.comments.map((c) => c.id)
+      const unsent = (try read<DocumentView>("design_comment", { ...at, element: page, text: "Softer colours" })).comments.map((c) => c.id).filter((id) => !comments.includes(id))
+      const staleSend = try env.apiTool("chat_send", as, { ...at, size: "Medium", text: "", comments: [...comments, 999] })
       const byComments = try chatted(env, as, at, { comments }, [changeReply("Renamed the studio and the booking button on Home, and the booking story follows.", {
         screens: [{ id: home, name: "Home", html: (firstDesign.screens[0]?.html ?? "").replace("Yoga Studio", "Sunrise Yoga").replace("Book a class", "Book your class") }],
         stories: [{ id: story?.id, title: "Book a class", purpose: story?.purpose ?? "", behind: false, steps: [{ id: step, text: "Press Book your class", elements: [String(book)] }] }],
-        comments,
+        comments: unsent,
       })])
       const afterComments = try read<DocumentView>("design_readDocument", at)
       const commentCalls = try recordsOf(byComments)
@@ -907,14 +909,23 @@ it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"): a
       const afterEditCalls = try calls
       const editCalls = try recordsOf(storyEdit)
 
-      const overtaking = keptChange(afterEdit, (html) => html)
+      const newDraft = { title: "Cancel a class", purpose: "As a member I want to cancel a class so that my place is freed", steps: [{ text: "Press Cancel" }] }
+      const newStory = try chatted(env, as, at, { cause: "StoryEdit", draft: newDraft }, [changeReply("Added a cancel button and the story for cancelling a class.", {
+        ...keptChange(afterEdit, (html) => html.replace("</main>", `<button data-el="cancel">Cancel</button></main>`)),
+        stories: [...keptChange(afterEdit, (html) => html).stories, { title: newDraft.title, purpose: newDraft.purpose, behind: false, steps: [{ text: "Press Cancel", elements: ["cancel"] }] }],
+      })])
+      const afterNew = try read<Download>("design_download", at)
+      const added = afterNew.doc.stories.find((s) => s.title === newDraft.title)
+      const afterNewCalls = [(try read<DocumentView>("design_readDocument", at)).versions, try calls]
+
+      const overtaking = keptChange(afterNew, (html) => html)
       const overtaken = try chatted(env, as, at, { text: "Link the step to the footer" }, [changeReply("Linked the step to the footer.", {
         ...overtaking,
         stories: overtaking.stories.map((s) => ({ ...s, steps: s.steps.map((p) => ({ ...p, elements: [...p.elements, "999"] })) })),
       })])
       const afterOvertaken = [(try read<DocumentView>("design_readDocument", at)).versions, try calls]
 
-      try scripted(env, [changeReply("Never lands.", keptChange(afterEdit, (html) => html))])
+      try scripted(env, [changeReply("Never lands.", keptChange(afterNew, (html) => html))])
       env.flags.settling = false
       const running = try read<Conversation>("chat_send", { ...at, size: "Medium", text: "Make it purple" })
       const waiting = try read<Conversation>("chat_send", { ...at, size: "Medium", text: "Make it green" })
@@ -931,7 +942,7 @@ it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"): a
       const visitorReads = try env.apiTool("chat_readConversation", "review:chat-visitor", at)
 
       const polished: Array<string> = []
-      for (let n = 1; n <= 7; n++) {
+      for (let n = 1; n <= 6; n++) {
         const now = try read<Download>("design_download", at)
         polished.push((try chatted(env, as, at, { text: `Polish ${n}` }, [changeReply(`Polished the home screen, pass ${n}.`, keptChange(now, (html) => html.replace(/Sunrise Yoga[^<]*/, `Sunrise Yoga ${n}`)))])).phase)
       }
@@ -945,7 +956,8 @@ it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"): a
       try same([firstDesign.screens.map((s) => s.name), firstDesign.doc.elements.length, story?.title, afterPrompt], [["Home"], 3, "Book a class", 9])
       try same(otherDesign.screens.map((s) => s.name), ["Classes"])
       try same(shownTurn(byComments), { phase: "Applied", why: "NoReason", revision: 2, screens: [home], stories: [story?.id ?? 0] })
-      try same([afterComments.versions, afterComments.comments.map((c) => [c.state, c.turn]), commentCalls, afterCommentSend], [3, [["Done", 2], ["Done", 2]], ["Answered"], 8])
+      try same([staleSend.status, unsent.length], [400, 1])
+      try same([afterComments.versions, afterComments.comments.map((c) => [c.state, c.turn]), commentCalls, afterCommentSend], [3, [["Done", 2], ["Done", 2], ["Open", 0]], ["Answered"], 8])
       try same([staffRead.status, staffRead.json.call, staffRead.json.state?.phase, staffRead.json.state?.origin], [200, byComments.calls[0], "Answered", "Turn"])
       try same([shownTurn(failed), shownTurn(asked), asked.reply], [
         { phase: "Failed", why: "Busy", revision: -1, screens: [], stories: [] },
@@ -954,13 +966,16 @@ it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"): a
       ])
       try same(afterNothing, [3, 8, ["Failed"]])
       try same([shownTurn(storyEdit), storyEdit.repairs, editCalls, afterEdit.doc.stories[0]?.title, editedVersions, afterEditCalls], [{ phase: "Applied", why: "NoReason", revision: 3, screens: [home], stories: [story?.id ?? 0] }, 1, ["Answered", "Answered"], "Book a yoga class", 4, 7])
-      try same([shownTurn(overtaken), afterOvertaken], [{ phase: "Failed", why: "Overtaken", revision: -1, screens: [], stories: [story?.id ?? 0] }, [4, 7]])
+      try same([shownTurn(newStory), newStory.story, newStory.cause, afterNew.doc.stories.map((s) => s.title), added?.steps.map((p) => p.text), afterNewCalls], [
+        { phase: "Applied", why: "NoReason", revision: 4, screens: [home], stories: [added?.id ?? 0] }, 0, "StoryEdit", ["Book a yoga class", "Cancel a class"], ["Press Cancel"], [5, 6],
+      ])
+      try same([shownTurn(overtaken), afterOvertaken], [{ phase: "Failed", why: "Overtaken", revision: -1, screens: [], stories: [story?.id ?? 0, added?.id ?? 0] }, [5, 6]])
       try same([running.current.phase, waited, stopped.current.id, ended, afterStopCalls], [
         "Reserving", [running.current.id + 1], 0,
-        [[running.current.id + 1, "Cancelled", 0], [running.current.id, "Stopped", 0]], 7,
+        [[running.current.id + 1, "Cancelled", 0], [running.current.id, "Stopped", 0]], 6,
       ])
       try same(visitorReads.status, 403)
-      try same([polished, spentVersions], [Array.from({ length: 7 }, () => "Applied"), 11])
+      try same([polished, spentVersions], [Array.from({ length: 6 }, () => "Applied"), 11])
       try same([eleventh.id, eleventh.phase, eleventh.why, eleventh.calls, try calls, last.busy, last.queue.length], [16, "Failed", "OutOfCalls", [], 0, false, 0])
       try env.stack.close()
     }
