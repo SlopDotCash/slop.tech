@@ -102,13 +102,20 @@ export default Alchemy.Stack(
       productionDomains: ["slop.tech", "cache.slop.tech", productionControlDomain, productionCacheDomain],
     });
     const controlConfig = runtimeConfig("SLOP_CONTROL_CONFIG", !ctx.dev);
-    if (stageTarget.kind === "staging") {
-      const stripeKey = process.env.STRIPE_SECRET_KEY?.trim();
-      const stripeWebhookSecret = process.env.STRIPE_WEBHOOK_SECRET?.trim();
+    if (stageTarget.kind === "staging" || stageTarget.kind === "production") {
+      const deployKey = process.env.STRIPE_SECRET_KEY?.trim();
+      const deployWebhookSecret = process.env.STRIPE_WEBHOOK_SECRET?.trim();
+      const useDeploySecrets = Boolean(deployKey || deployWebhookSecret);
+      const configuredKey = controlConfig.STRIPE_SECRET_KEY;
+      const configuredWebhookSecret = controlConfig.STRIPE_WEBHOOK_SECRET;
+      const stripeKey = useDeploySecrets ? deployKey : configuredKey && Redacted.value(configuredKey).trim();
+      const stripeWebhookSecret = useDeploySecrets ? deployWebhookSecret : configuredWebhookSecret && Redacted.value(configuredWebhookSecret).trim();
       if (stripeKey || stripeWebhookSecret) {
-        if (!stripeKey || !stripeWebhookSecret) throw new Error("Set both STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET in the staging GitHub environment.");
-        if (!/^(sk|rk)_test_\S+$/.test(stripeKey)) throw new Error("STRIPE_SECRET_KEY must be a Stripe test secret or restricted key in staging.");
-        if (!/^whsec_\S+$/.test(stripeWebhookSecret)) throw new Error("STRIPE_WEBHOOK_SECRET must be a Stripe webhook signing secret in staging.");
+        const expectedMode = stageTarget.kind === "production" ? "live" : "test";
+        const keyPattern = stageTarget.kind === "production" ? /^(sk|rk)_live_\S+$/ : /^(sk|rk)_test_\S+$/;
+        if (!stripeKey || !stripeWebhookSecret) throw new Error(`Set both STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET in the ${stageTarget.kind} GitHub environment.`);
+        if (!keyPattern.test(stripeKey)) throw new Error(`STRIPE_SECRET_KEY must be a Stripe ${expectedMode} secret or restricted key in ${stageTarget.kind}.`);
+        if (!/^whsec_\S+$/.test(stripeWebhookSecret)) throw new Error(`STRIPE_WEBHOOK_SECRET must be a Stripe webhook signing secret in ${stageTarget.kind}.`);
         controlConfig.STRIPE_SECRET_KEY = Redacted.make(stripeKey);
         controlConfig.STRIPE_WEBHOOK_SECRET = Redacted.make(stripeWebhookSecret);
         if (controlConfig.VC_ENDPOINTS !== undefined) {
