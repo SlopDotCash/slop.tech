@@ -18,7 +18,7 @@ export type {
   WebhookResult,
   WorkerFetchHandler,
 } from "./http.ts";
-export { openDatabase, scratchDir } from "./sqlite.ts";
-export type { Database } from "./sqlite.ts";
+export { memorySql, openDatabase, scratchDir } from "./sqlite.ts";
+export type { Database, MemorySql, SqlStatement } from "./sqlite.ts";
 export { fullTwinLayer, inStack } from "./stack.vibe";
 export type { StackHttpClient, StackOptions, StackUrls } from "./stack.vibe";

@@ -3,45 +3,16 @@ import { assert, it } from "@effect/vitest"
 import { cellName, ids } from "@vc/kit"
 import type { CellRef } from "@vc/kit"
 import { commands, runCli } from "@repo/cli"
-import { areas, d1ListsStore, memoryPermitStore, mintStaffToken, productionCredentials, policiesFor, projectedNow, serveLocal, twinClock } from "@vc/control"
+import { areas, d1FromBridge, d1ListsStore, memoryPermitStore, mintStaffToken, productionCredentials, policiesFor, projectedNow, serveLocal, twinClock } from "@vc/control"
 import { mintRunToken } from "@vc/containers"
-import { fullTwinLayer, inCells, openDatabase, scratchDir, sendHttp, startWorkerHttpServer } from "@vc/harness"
+import { fullTwinLayer, inCells, memorySql, openDatabase, scratchDir, sendHttp, startWorkerHttpServer } from "@vc/harness"
 import { initial as orgInitial } from "@vc/identity"
 import { CallRecords, makeCallRecords } from "@vc/models"
-import { Twins } from "@vc/twins"
+import { DEFAULT_NAMESPACE, Twins } from "@vc/twins"
 
-module node {
-  import { DatabaseSync, type SQLInputValue } from "node:sqlite"
-  import { d1FromBridge, type D1DatabaseLike, type SqlOp } from "@vc/control"
-
-  function sqlInput(value: unknown): SQLInputValue {
-    if (value === null || value === undefined) return null
-    if (typeof value === "string" || typeof value === "number" || value instanceof Uint8Array) return value
-    if (typeof value === "boolean") return value ? 1 : 0
-    return JSON.stringify(value)
-  }
-
-  function sqlRun(db: DatabaseSync, op: SqlOp): ReadonlyArray<Record<string, unknown>> {
-    const statement = db.prepare(op.sql)
-    const binds = op.binds.map(sqlInput)
-    const lowered = op.sql.trim().toLowerCase()
-    if (lowered.startsWith("select") || lowered.includes(" returning ")) return statement.all(...binds)
-    statement.run(...binds)
-    return []
-  }
-
-  /** @throws {never} */
-  export function memoryD1(): D1DatabaseLike {
-    const raw = new DatabaseSync(":memory:")
-    return d1FromBridge({
-      query: (op) => Promise.resolve(sqlRun(raw, op)),
-      batch: (ops) => Promise.resolve(ops.map((op) => sqlRun(raw, op))),
-    })
-  }
-}
-import { memoryD1 } from node
 import {
   configFromEnv,
+  defaultWorkspaceDir,
   runBoxDaemon,
   PACKAGE_SOURCES,
 } from "../src/index.ts"
@@ -608,9 +579,15 @@ const fixtureReplies = [
   { kind: "tool_use", name: "run", input: { command: ["cat", "hello.txt"] } },
   { kind: "tool_use", name: "check", input: {} },
   { kind: "text", text: "hello.txt says hello." },
+  { kind: "tool_use", name: "check", input: {} },
+  { kind: "text", text: "The work is pushed now." },
+  { kind: "tool_use", name: "check", input: {} },
+  { kind: "text", text: "The checks pass now." },
 ]
 
 interface Seen { readonly phase: string; readonly tasks: Readonly<Record<string, { readonly stage: string; readonly repairs: number; readonly container: string }>> }
+
+interface Frame { readonly type: string; readonly cmd?: ReadonlyArray<string>; readonly at?: string; readonly exitCode?: number | null }
 
 effect function cli(argv: ReadonlyArray<string>) {
   const out: Array<string> = []
@@ -618,7 +595,7 @@ effect function cli(argv: ReadonlyArray<string>) {
   return Effect.try(() => JSON.parse(out.join("")) as { readonly data?: { readonly calls?: ReadonlyArray<Record<string, unknown>> } }) catch () => ({ data: undefined })
 }
 
-it.live(`A helper builds a task (${runGoal}; ${recordCalls})`, () =>
+it.live(`A helper builds a task: its refused push is handed in by a helper started again, and checks that fail once are repaired (${runGoal}; ${recordCalls})`, () =>
   effect {
     provide fullTwinLayer() {
       const { endpoints } = try Twins
@@ -630,6 +607,7 @@ it.live(`A helper builds a task (${runGoal}; ${recordCalls})`, () =>
       const staffSecret = "box-journey-staff-secret"
       const accountId = "00000000000000000000000000000001"
       const artifactsToken = "cf_twin_token"
+      const boatKey = { authorization: "Bearer boat_twin_box_key" }
       const dir = scratchDir()
       const orgRef: CellRef = { kind: "org", org }
       const projectRef: CellRef = { kind: "project", org, project }
@@ -644,15 +622,18 @@ it.live(`A helper builds a task (${runGoal}; ${recordCalls})`, () =>
         CALLS_BUCKET: "vc-calls",
         R2_API_TOKEN: "",
         ARTIFACTS_API_TOKEN: artifactsToken,
+        TWIN_NAMESPACE: DEFAULT_NAMESPACE,
       }
+      const pushLimit = (maxPushBytes: number) => promise(() => sendHttp("POST", `${endpoints.artifacts}/__twin/limits`, { body: { maxPushBytes } }))
       try promise(() => sendHttp("POST", `${endpoints.r2}/__twin/buckets`, { body: { name: "vc-calls" } }))
       try promise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, { body: { reset: true, replies: fixtureReplies } }))
       try promise(() => sendHttp("POST", `${endpoints.boat}/__twin/script`, { body: { accountEnv: { PATH: boxPath(), VC_TASK_BRIEF: fixtureBrief } } }))
       const artifacts = { authorization: `Bearer ${artifactsToken}` }
       try promise(() => sendHttp("POST", `${endpoints.artifacts}/client/v4/accounts/${accountId}/artifacts/namespaces`, { headers: artifacts, body: { namespace: "vibecloud" } }))
       try promise(() => sendHttp("POST", `${endpoints.artifacts}/client/v4/accounts/${accountId}/artifacts/namespaces/vibecloud/repos`, { headers: artifacts, body: { name: `${org}--${project}` } }))
+      try pushLimit(1)
 
-      const lists = d1ListsStore(memoryD1())
+      const lists = d1ListsStore(d1FromBridge(memorySql()))
       const cells = try inCells(areas, { policy: policiesFor("20"), secrets, projector: projectedNow(lists), dir })
       const clock = twinClock(endpoints.clock)
       const settling = try Semaphore.make(1)
@@ -679,23 +660,49 @@ it.live(`A helper builds a task (${runGoal}; ${recordCalls})`, () =>
         return Effect.try(() => JSON.parse(row?.state ?? "") as Seen) catch () => undefined
       }
       const taskSandboxes = effect {
-        const listed = try promise(() => sendHttp("GET", `${endpoints.boat}/sandboxes?label=role%3Dtask&label=project%3D${project}`, { headers: { authorization: "Bearer boat_twin_box_key" } }))
-        return ((listed.json as { readonly sandboxes?: ReadonlyArray<unknown> }).sandboxes ?? []).length
+        const listed = try promise(() => sendHttp("GET", `${endpoints.boat}/sandboxes?label=role%3Dtask&label=project%3D${project}`, { headers: boatKey }))
+        return (listed.json as { readonly sandboxes?: ReadonlyArray<{ readonly labels?: Readonly<Record<string, string>> }> }).sandboxes ?? []
+      }
+      const helperLogs = effect {
+        provide makeCallRecords(secrets, endpoints) {
+          const records = try CallRecords
+          const task = { org, project, trace: goal, task: 0 }
+          const runs = try records.helperRuns(task)
+          return try Effect.forEach(runs, (run) => effect {
+            const exec = (try records.getHelper({ ...task, ...run }, "exec")) ?? "[]"
+            const egress = (try records.getHelper({ ...task, ...run }, "egress")) ?? "[]"
+            return { attempt: run.attempt, exec, frames: try Effect.try(() => JSON.parse(exec) as ReadonlyArray<Frame>), egress: try Effect.try(() => JSON.parse(egress) as ReadonlyArray<{ readonly host: string; readonly allowed: boolean }>) }
+          })
+        }
       }
 
       try (try cells.at(projectRef)).command({ kind: "outside", type: "swarm.plan", id: "box-plan", body: { goal, tasks: [{ needs: [] }] } })
+      let stage: "refusing" | "starting again" | "repairing" = "refusing"
       let finished: Seen | undefined = undefined
       for (let round = 0; round < 1200 && finished === undefined; round++) {
         try settle
         const now = try seen
         if (now !== undefined && now.phase !== "Draft" && now.phase !== "Running") finished = now
-        else try sleep("250 millis")
+        else if (stage === "refusing" && (try helperLogs).length > 0) {
+          try pushLimit(64 * 1024 * 1024)
+          stage = "starting again"
+        } else if (stage === "starting again") {
+          const startedAgain = try Semaphore.withPermit(settling, effect {
+            try cells.advance(60_000)
+            const again = (try taskSandboxes).some((sandbox) => sandbox.labels?.launches === "2")
+            if (again) try promise(() => sendHttp("POST", `${endpoints.boat}/__twin/fail`, { body: { route: "/commands", status: 500 } }))
+            return again
+          })
+          if (startedAgain) stage = "repairing"
+        }
+        if (finished === undefined) try sleep("250 millis")
       }
       try settle
-      const left = try taskSandboxes
+      const left = (try taskSandboxes).length
 
       const task = finished?.tasks["0"]
-      const runToken = try promise(() => mintRunToken({ org, project, container: task?.container ?? "", lease: ids.make("LeaseId"), trusted: false, exp: Date.now() + 60_000 }, authSecret))
+      const at = try clock.now
+      const runToken = try promise(() => mintRunToken({ org, project, container: task?.container ?? "", lease: ids.make("LeaseId"), trusted: false, exp: at + 60_000 }, authSecret))
       const branch = try cloneBranch(`${control.url}/git/${org}/${project}.git`, runToken, `task/${goal}/0`)
 
       const projectDb = dbOf(projectRef)
@@ -706,35 +713,30 @@ it.live(`A helper builds a task (${runGoal}; ${recordCalls})`, () =>
         .map((event) => event.activity))
       projectDb.close()
 
-      const staffToken = try promise(() => mintStaffToken({ person: staff, exp: Date.now() + 60_000 }, staffSecret))
+      const staffToken = try promise(() => mintStaffToken({ person: staff, exp: at + 60_000 }, staffSecret))
       const listed = try cli(["calls", "list", "--trace", goal, "--reason", "follow a build", "--url", control.url, "--token", staffToken, "--json"])
       const twinSaw = try promise(() => sendHttp("GET", `${endpoints.llm}/__twin/usage`))
-      const place = { org, project, trace: goal, task: 0, attempt: 0 }
-      const kept = effect {
-        provide makeCallRecords(secrets, endpoints) {
-          const records = try CallRecords
-          return { exec: try records.getHelper(place, "exec"), egress: try records.getHelper(place, "egress") }
-        }
-      }
-      const log = try kept
+      const logs = (try helperLogs).toSorted((a, b) => (a.frames[0]?.at ?? "").localeCompare(b.frames[0]?.at ?? ""))
       try promise(() => control.close())
+      cleanupDir(defaultWorkspaceDir(task?.container ?? ""))
 
-      const egress = (Effect.try(() => JSON.parse(log.egress ?? "[]") as ReadonlyArray<{ readonly host: string; readonly allowed: boolean }>) catch () => [])
-      const frames = (Effect.try(() => JSON.parse(log.exec ?? "[]") as ReadonlyArray<{ readonly type: string; readonly cmd?: ReadonlyArray<string>; readonly data?: string }>) catch () => [])
-      const commandsRun = frames.flatMap((frame) => frame.type === "started" ? [(frame.cmd ?? []).filter((arg) => !arg.startsWith("user.")).join(" ")] : [])
+      const ended = logs.map((log) => [log.attempt, log.frames.findLast((frame) => frame.type === "exit")?.exitCode === 0])
+      const pushes = logs.flatMap((log) => log.frames.flatMap((frame) => frame.type === "started" && frame.cmd?.includes("push") === true ? [frame.cmd.filter((arg) => !arg.startsWith("user.")).join(" ")] : []))
+      const ran = logs.flatMap((log) => log.frames.flatMap((frame) => frame.type === "started" ? [(frame.cmd ?? []).join(" ")] : []))
       const calls = listed.data?.calls ?? []
       try Effect.try(() => {
-        assert.deepStrictEqual([finished?.phase, task?.stage, task?.repairs, left], ["Done", "Merged", 0, 0])
-        assert.deepStrictEqual(reported, ["Reading", "Writing", "Commanding", "Testing"])
-        assert.deepStrictEqual([branch.files, branch.subjects[0]], [["hello.txt"], "Task 0 of build-1"])
+        assert.deepStrictEqual([finished?.phase, task?.stage, task?.repairs, left], ["Done", "Merged", 1, 0])
+        assert.deepStrictEqual(reported, ["Reading", "Writing", "Commanding", "Testing", "Testing", "Testing"])
+        assert.deepStrictEqual([branch.files, branch.subjects], [["hello.txt"], [`Task 0 of ${goal}`, `Task 0 of ${goal}`, `Task 0 of ${goal}`]])
         assert.deepStrictEqual(
           [calls.length, [...new Set(calls.map((call) => [call.trace, call.size, call.phase].join(" ")))], (twinSaw.json as { readonly totals: { readonly requests: number } }).totals.requests],
           [fixtureReplies.length, [`${goal} Medium Answered`], fixtureReplies.length],
         )
-        assert.isAbove(egress.length, fixtureReplies.length)
-        assert.deepStrictEqual([...new Set(egress.map((entry) => `${entry.host} ${entry.allowed}`))], [`${new URL(control.url).hostname} true`])
-        assert.includeMembers(commandsRun, ["cat hello.txt", "pnpm check", `git -c -c push -q ${control.url}/git/${org}/${project}.git HEAD:refs/heads/task/${goal}/0`])
-        assert.isFalse((log.exec ?? "").includes("vc_run_"))
+        assert.deepStrictEqual(ended, [[0, false], [0, true], [1, true]])
+        assert.deepStrictEqual(pushes, Array.from({ length: 3 }, () => `git -c -c push -q ${control.url}/git/${org}/${project}.git HEAD:refs/heads/task/${goal}/0`))
+        assert.includeMembers(ran, ["cat hello.txt", "pnpm check"])
+        assert.deepStrictEqual([...new Set(logs.flatMap((log) => log.egress.map((entry) => `${entry.host} ${entry.allowed}`)))], [`${new URL(control.url).hostname} true`])
+        assert.isFalse(logs.some((log) => log.exec.includes("vc_run_")))
       })
     }
   }, 600_000)

@@ -1,9 +1,10 @@
-// spec/projects/index.md, "Story: Keep my work mine"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"
+// spec/projects/index.md, "Story: Keep my work mine"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/system/index.md, "Story: Work runs only while the team may work"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"
 import type { Evidence } from "@vc/kit"
 import { ids } from "@vc/kit"
+import { taskBranch } from "@vc/containers"
 import { Cells } from "./cells.vibe"
 import type { D1DatabaseLike } from "./db.vibe"
-import { acting, permits } from "./edge.auth.vibe"
+import { acting, permits, runTask, teamWorks } from "./edge.auth.vibe"
 import { webHeaders } from "./edge.web.ts"
 import {
   PushTooLarge,
@@ -202,8 +203,6 @@ function mapGitError(cause: unknown, fallback: string) {
   return HttpServerResponse.jsonUnsafe({ error: cause instanceof Error ? cause.message : fallback }, { status: 502 })
 }
 
-const isTaskRef = (ref: string) => ref.startsWith("refs/heads/task/")
-
 export effect function handleGitSmartHttp(
   request: HttpServerRequest.HttpServerRequest,
   url: URL,
@@ -225,10 +224,14 @@ export effect function handleGitSmartHttp(
   const needed = pushing ? "Build" : "Clone"
   const mode = pushing ? "write" : "read"
   const who = try Effect.option(acting(evidence, { kind: "project", org, project }, mode, "git"))
-  const helper = Option.isSome(who) && who.value.principal.kind === "run"
-  if (Option.isNone(who) || !(helper || permits(who.value, needed, mode))) {
+  const run = Option.isSome(who) && who.value.principal.kind === "run" ? who.value.principal : undefined
+  if (Option.isNone(who) || !(run !== undefined || permits(who.value, needed, mode))) {
     return HttpServerResponse.jsonUnsafe({ error: "forbidden", needs: needed }, { status: 403 })
   }
+  if (run !== undefined && !(try teamWorks(org))) return HttpServerResponse.jsonUnsafe({ error: "team_may_not_work" }, { status: 403 })
+  const held = run === undefined || !pushing ? undefined : try runTask(run)
+  if (run !== undefined && pushing && held === undefined) return HttpServerResponse.jsonUnsafe({ error: "this helper's container holds no task" }, { status: 403 })
+  const ownBranch = held === undefined ? undefined : `refs/heads/${taskBranch(held.goal, held.task)}`
 
   const config = gitSvc.value.config
   const limit = config.pushBodyLimit ?? defaultPushBodyLimit
@@ -265,8 +268,8 @@ export effect function handleGitSmartHttp(
   const outcome = try Effect.result(
     Effect.tryPromise({
       try: () => pushing && !route.advertise
-        ? helper
-          ? executePushProxy(config, repo, subject, route, headers, bytes ?? new Uint8Array(0), () => Promise.resolve(), isTaskRef)
+        ? ownBranch !== undefined
+          ? executePushProxy(config, repo, subject, route, headers, bytes ?? new Uint8Array(0), () => Promise.resolve(), (ref) => ref === ownBranch)
           : executePushProxy(config, repo, subject, route, headers, bytes ?? new Uint8Array(0), deliver)
         : executeReadProxy(config, repo, subject, route, request.method, headers, bytes),
       catch: (cause) => new GitUpstreamError({ cause }),

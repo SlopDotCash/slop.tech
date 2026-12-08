@@ -5,6 +5,11 @@ import { ids } from "@vc/kit";
 import { startBoxDaemon, type BoxDaemonConfig, type BoxDaemonHandle } from "./daemon.ts";
 
 /** @throws {never} */
+export function defaultWorkspaceDir(container: string): string {
+  return join(tmpdir(), `vc-workspace-${container}`);
+}
+
+/** @throws {never} */
 export function configFromEnv(env: Readonly<Record<string, string | undefined>>): BoxDaemonConfig {
   const org = ids.parse("OrgId", env.VC_ORG_ID) ?? ids.make("OrgId");
   const project = ids.parse("ProjectId", env.VC_PROJECT_ID) ?? ids.make("ProjectId");
@@ -17,7 +22,7 @@ export function configFromEnv(env: Readonly<Record<string, string | undefined>>)
     project,
     container,
     runTokenSecret: env.VC_BOX_SIGNING_MATERIAL ?? env.VC_RUN_SIGNING_MATERIAL ?? "dev-box-signing-material",
-    workspaceDir: env.VC_WORKSPACE_DIR ?? join(tmpdir(), `vc-workspace-${container}`),
+    workspaceDir: env.VC_WORKSPACE_DIR ?? defaultWorkspaceDir(container),
     controlUrl: env.VC_CONTROL_URL,
     cacheUrl: env.VC_CACHE_URL,
     cacheToken: env.VC_CACHE_AUTH,

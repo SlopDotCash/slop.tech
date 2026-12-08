@@ -27,6 +27,12 @@ export interface TaskLaunch {
 
 export const taskProgram = "vc-box task";
 
+const taskPidFile = ".vc-task.pid";
+
+export const taskRunning = `[ -f ${taskPidFile} ] && kill -0 "$(cat ${taskPidFile})" 2>/dev/null`;
+
+export const taskLaunchLimit = 3;
+
 export const taskTokenLifeMs = 6 * 60 * 60 * 1000;
 
 /** @throws {never} */
@@ -57,7 +63,7 @@ export async function taskLaunch(start: TaskStart, controlUrl: string, secret: s
     secret,
   );
   return {
-    command: taskProgram,
+    command: `if ${taskRunning}; then exit 0; fi; echo $$ > ${taskPidFile}; exec ${taskProgram}`,
     env: {
       VC_CONTROL_URL: controlUrl,
       VC_RUN_TOKEN: runToken,
@@ -66,7 +72,6 @@ export async function taskLaunch(start: TaskStart, controlUrl: string, secret: s
       VC_CONTAINER_ID: start.container,
       VC_GOAL: start.goal,
       VC_TASK: String(start.task),
-      VC_TRACE: start.goal,
       VC_BRANCH: taskBranch(start.goal, start.task),
     },
   };

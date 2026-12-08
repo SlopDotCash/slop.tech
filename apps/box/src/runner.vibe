@@ -8,13 +8,13 @@ export interface Helper {
   readonly runToken: string
   readonly org: string
   readonly project: string
+  readonly container: string
   readonly workspaceDir: string
 }
 
 export interface Brief {
   readonly goal: string
   readonly task: number
-  readonly trace: string
   readonly branch: string
   readonly text: string
 }
@@ -32,12 +32,21 @@ interface Attempt {
 
 interface Ran {
   readonly exitCode: number
+  readonly out: string
   readonly output: string
 }
 
 export error Unreachable { path: string }
 
 export error TaskEnded { status: number }
+
+export error GitFailed { step: string; exitCode: number; output: string }
+
+export error Refused { status: number }
+
+export error NoBrief { goal: string; task: number }
+
+export error NotHandedIn { repairs: number }
 
 schema ToolCall {
   id: string
@@ -60,7 +69,7 @@ schema WriteArgs { path: string; content: string }
 
 schema RunArgs { command: ReadonlyArray<string> }
 
-schema TaskView { stage: string; repairs: number }
+schema TaskView { stage: string; repairs: number; container: string }
 
 schema GoalReply { value: { phase: string; tasks: Record<string, TaskView> } }
 
@@ -73,6 +82,10 @@ export const checkCommand: ReadonlyArray<string> = ["pnpm", "check"]
 const resultLimit = 8000
 
 const outputLimit = 262144
+
+const frameLimit = 16384
+
+const logBudget = 4 * 1024 * 1024
 
 const helperName = "slop.tech helper"
 
@@ -134,8 +147,19 @@ function clipped(text: string): string {
   return text.length <= resultLimit ? text : `${text.slice(0, resultLimit)}\n[${text.length - resultLimit} characters cut]`
 }
 
-function said(frames: ReadonlyArray<ExecNdjsonFrame>): string {
-  return frames.map((frame) => frame.type === "stdout" || frame.type === "stderr" ? frame.data : "").join("")
+function said(frames: ReadonlyArray<ExecNdjsonFrame>, streams: ReadonlyArray<string>): string {
+  return frames.map((frame) => (frame.type === "stdout" || frame.type === "stderr") && streams.includes(frame.type) ? frame.data : "").join("")
+}
+
+function logged(frames: ReadonlyArray<ExecNdjsonFrame>): ReadonlyArray<ExecNdjsonFrame> {
+  const encoder = new TextEncoder()
+  let room = logBudget
+  return frames.toReversed().flatMap((frame): ReadonlyArray<ExecNdjsonFrame> => {
+    if (frame.type !== "stdout" && frame.type !== "stderr") return [frame]
+    const data = frame.data.length <= frameLimit ? frame.data : `${frame.data.slice(0, frameLimit)}\n[${frame.data.length - frameLimit} characters cut]`
+    room -= encoder.encode(data).byteLength
+    return room < 0 ? [] : [frame.type === "stdout" ? { type: "stdout" as const, data } : { type: "stderr" as const, data }]
+  }).toReversed()
 }
 
 effect function sent(attempt: Attempt, path: string, body: unknown, headers: Readonly<Record<string, string>> = {}) {
@@ -153,13 +177,17 @@ effect function sent(attempt: Attempt, path: string, body: unknown, headers: Rea
 
 effect function tool(attempt: Attempt, name: string, input: Record<string, unknown>) {
   const { helper, brief } = attempt
-  return try sent(attempt, `/api/v1/tools/${name}`, { org: helper.org, project: helper.project, goal: brief.goal, task: brief.task, ...input })
+  const path = `/api/v1/tools/${name}`
+  const answered = try (sent(attempt, path, { org: helper.org, project: helper.project, goal: brief.goal, task: brief.task, ...input })
+    |> Effect.flatMap(%, (reply) => reply.status >= 500 ? Effect.fail(new Unreachable({ path })) : Effect.succeed(reply))
+    |> Effect.retry(%, { schedule: Schedule.exponential("1 second"), times: 6 }))
+  if (answered.status >= 300) throw new TaskEnded({ status: answered.status })
+  return answered
 }
 
 effect function report(attempt: Attempt, activity: Activity) {
   if (attempt.said.activity === activity) return
-  const answered = try tool(attempt, "swarm_report", { activity })
-  if (answered.status >= 300) throw new TaskEnded({ status: answered.status })
+  try tool(attempt, "swarm_report", { activity })
   attempt.said.activity = activity
 }
 
@@ -175,7 +203,7 @@ effect function exec(attempt: Attempt, cmd: ReadonlyArray<string>, env: Readonly
       attempt.frames.push(frame)
     },
   ))
-  return { exitCode: ran.exitCode ?? 1, output: said(frames) }
+  return { exitCode: ran.exitCode ?? 1, out: said(frames, ["stdout"]), output: said(frames, ["stdout", "stderr"]) }
 }
 
 effect function git(attempt: Attempt, args: ReadonlyArray<string>) {
@@ -188,22 +216,36 @@ effect function git(attempt: Attempt, args: ReadonlyArray<string>) {
   return try exec(attempt, ["git", "-c", `user.name=${helperName}`, "-c", `user.email=${helperEmail}`, ...args], env, [attempt.helper.controlUrl])
 }
 
+effect function gitStep(attempt: Attempt, args: ReadonlyArray<string>) {
+  const ran = try git(attempt, args)
+  if (ran.exitCode !== 0) throw new GitFailed({ step: args[0] ?? "", exitCode: ran.exitCode, output: clipped(ran.output) })
+  return ran
+}
+
 effect function checkOut(attempt: Attempt) {
   const fs = try FileSystem.FileSystem
   const path = try Path.Path
-  if (try fs.exists(path.join(attempt.helper.workspaceDir, ".git"))) return
+  const own = `refs/heads/${attempt.brief.branch}`
+  const main = "refs/heads/main"
+  try fs.makeDirectory(attempt.helper.workspaceDir, { recursive: true })
+  if (!(try fs.exists(path.join(attempt.helper.workspaceDir, ".git")))) try gitStep(attempt, ["init", "-q"])
+  if ((try git(attempt, ["rev-parse", "--verify", "-q", own])).exitCode === 0) return
   const remote = remoteOf(attempt.helper)
-  try git(attempt, ["init", "-q"])
-  const own = try git(attempt, ["fetch", "-q", remote, `refs/heads/${attempt.brief.branch}`])
-  const base = own.exitCode === 0 ? own : try git(attempt, ["fetch", "-q", remote, "refs/heads/main"])
-  if (base.exitCode === 0) try git(attempt, ["checkout", "-q", "-B", attempt.brief.branch, "FETCH_HEAD"])
-  else try git(attempt, ["symbolic-ref", "HEAD", `refs/heads/${attempt.brief.branch}`])
+  const listed = try gitStep(attempt, ["ls-remote", remote, own, main])
+  const refs = new Set(listed.out.split("\n").map((line) => line.split("\t")[1] ?? ""))
+  const base = refs.has(own) ? own : refs.has(main) ? main : undefined
+  if (base === undefined) {
+    try gitStep(attempt, ["symbolic-ref", "HEAD", own])
+    return
+  }
+  try gitStep(attempt, ["fetch", "-q", remote, base])
+  try gitStep(attempt, ["checkout", "-q", "-B", attempt.brief.branch, "FETCH_HEAD"])
 }
 
 effect function handOver(attempt: Attempt) {
-  try git(attempt, ["add", "-A"])
-  try git(attempt, ["commit", "-q", "--allow-empty", "-m", `Task ${attempt.brief.task} of ${attempt.brief.goal}`])
-  try git(attempt, ["push", "-q", remoteOf(attempt.helper), `HEAD:refs/heads/${attempt.brief.branch}`])
+  try gitStep(attempt, ["add", "-A"])
+  try gitStep(attempt, ["commit", "-q", "--allow-empty", "-m", `Task ${attempt.brief.task} of ${attempt.brief.goal}`])
+  try gitStep(attempt, ["push", "-q", remoteOf(attempt.helper), `HEAD:refs/heads/${attempt.brief.branch}`])
 }
 
 effect function inside(attempt: Attempt, raw: string) {
@@ -263,34 +305,36 @@ effect function use(attempt: Attempt, called: ToolCall) {
 effect function ask(attempt: Attempt, messages: ReadonlyArray<unknown>) {
   const call = ids.make("Call")
   const body = { model: helperSize, stream: false, messages, tools: offered }
-  const headers = { "x-slop-call": call, "x-slop-trace": attempt.brief.trace }
+  const headers = { "x-slop-call": call, "x-slop-trace": attempt.brief.goal }
   const answered = try (sent(attempt, "/api/v1/gateway/chat/completions", body, headers)
     |> Effect.flatMap(%, (reply) => reply.status === 503 || reply.status === 502 ? Effect.fail(new Unreachable({ path: "gateway" })) : Effect.succeed(reply))
     |> Effect.retry(%, { schedule: Schedule.spaced("2 seconds"), times: 3 }))
-  if (answered.status >= 300) return undefined
+  if (answered.status >= 300) throw new Refused({ status: answered.status })
   const completion = Schema.decodeUnknownEffect(Schema.fromJsonString(Completion))(answered.text) catch () => undefined
-  return completion?.choices[0]?.message
+  const message = completion?.choices[0]?.message
+  if (message === undefined) throw new Refused({ status: answered.status })
+  return message
 }
 
 effect function work(attempt: Attempt) {
-  if (attempt.brief.text.trim() === "") return
+  if (attempt.brief.text.trim() === "") throw new NoBrief({ goal: attempt.brief.goal, task: attempt.brief.task })
   const asked = attempt.repairs === 0 ? attempt.brief.text : `${attempt.brief.text}\n\nThe checks did not pass on the work handed in. Run them, find what fails and fix it.`
   const messages: Array<unknown> = [{ role: "system", content: instructions }, { role: "user", content: asked }]
   for (let turn = 0; turn < helperTurns; turn++) {
-    const reply = ask(attempt, messages) catch () => undefined
-    const calls = reply?.tool_calls ?? []
-    if (reply === undefined || calls.length === 0) return
+    const reply = try ask(attempt, messages)
+    const calls = reply.tool_calls ?? []
+    if (calls.length === 0) return
     messages.push({ role: "assistant", content: reply.content ?? "", tool_calls: calls.map((called) => ({ id: called.id, type: "function", function: called.function })) })
     for (const called of calls) messages.push({ role: "tool", tool_call_id: called.id, content: try use(attempt, called) })
   }
 }
 
 effect function keepLog(attempt: Attempt) {
-  const body = { trace: attempt.brief.trace, task: attempt.brief.task, attempt: attempt.repairs, exec: attempt.frames, egress: attempt.guard.logs() }
+  const body = { attempt: attempt.repairs, exec: logged(attempt.frames), egress: attempt.guard.logs() }
   const kept = (sent(attempt, "/api/v1/gateway/helper-log", body)
     |> Effect.flatMap(%, (reply) => reply.status >= 500 ? Effect.fail(new Unreachable({ path: "helper-log" })) : Effect.succeed(reply))
     |> Effect.retry(%, { schedule: Schedule.spaced("2 seconds"), times: 3 })) catch () => undefined
-  if (kept === undefined || kept.status >= 300) try (Effect.logWarning("a helper's log was not kept") |> Effect.annotateLogs(%, { trace: attempt.brief.trace, task: attempt.brief.task }))
+  if (kept === undefined || kept.status >= 300) try (Effect.logWarning("a helper's log was not kept") |> Effect.annotateLogs(%, { goal: attempt.brief.goal, task: attempt.brief.task }))
 }
 
 function attemptOf(helper: Helper, brief: Brief, repairs: number): Attempt {
@@ -298,8 +342,7 @@ function attemptOf(helper: Helper, brief: Brief, repairs: number): Attempt {
 }
 
 effect function handIn(attempt: Attempt) {
-  const answered = try tool(attempt, "swarm_handIn", {})
-  if (answered.status >= 300) throw new TaskEnded({ status: answered.status })
+  try tool(attempt, "swarm_handIn", {})
 }
 
 effect function attempt(helper: Helper, brief: Brief, repairs: number) {
@@ -317,28 +360,30 @@ effect function attempt(helper: Helper, brief: Brief, repairs: number) {
 
 effect function standing(helper: Helper, brief: Brief) {
   const answered = try tool(attemptOf(helper, brief, 0), "swarm_readGoal", {})
-  const goal = Schema.decodeUnknownEffect(Schema.fromJsonString(GoalReply))(answered.text) catch () => undefined
-  if (goal === undefined) return undefined
+  const goal = Schema.decodeUnknownEffect(Schema.fromJsonString(GoalReply))(answered.text) catch effect () => { throw new TaskEnded({ status: answered.status }) }
   return { phase: goal.value.phase, task: goal.value.tasks[String(brief.task)] }
 }
 
 effect function next(helper: Helper, brief: Brief, done: number) {
   const seen = try standing(helper, brief)
-  if (seen === undefined || seen.task === undefined) return { kind: "wait" as const }
-  if (seen.phase !== "Running" || seen.task.stage === "Merged" || seen.task.stage === "Ended") return { kind: "finished" as const }
-  if (seen.task.stage === "Working" && seen.task.repairs > done) return { kind: "repair" as const, repairs: seen.task.repairs }
-  return { kind: "wait" as const }
+  const task = seen.task
+  if (seen.phase === "Draft" || task === undefined) return { kind: "wait" as const }
+  if (seen.phase !== "Running" || task.container !== helper.container || task.stage === "Merged" || task.stage === "Ended") return { kind: "finished" as const }
+  if (task.stage !== "Working") return { kind: "wait" as const }
+  if (task.repairs <= done) throw new NotHandedIn({ repairs: task.repairs })
+  return { kind: "work" as const, repairs: task.repairs }
 }
 
 export effect function helpTask(helper: Helper, brief: Brief) {
-  let done = 0
-  try attempt(helper, brief, done)
+  let done = -1
   while (true) {
-    const step = try (next(helper, brief, done)
-      |> Effect.flatMap(%, (seen) => seen.kind === "wait" ? Effect.fail(new Unreachable({ path: "swarm_readGoal" })) : Effect.succeed(seen))
-      |> Effect.retry(%, { schedule: Schedule.spaced("3 seconds"), while: (error) => error._tag === "Unreachable" }))
+    const step = try next(helper, brief, done)
     if (step.kind === "finished") return
+    if (step.kind === "wait") {
+      try sleep("3 seconds")
+      continue
+    }
+    try (attempt(helper, brief, step.repairs) |> Effect.catchTag(%, "TaskEnded", () => Effect.void))
     done = step.repairs
-    try attempt(helper, brief, done)
   }
 }

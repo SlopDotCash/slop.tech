@@ -39,4 +39,4 @@ export {
   type BoxDaemonHandle,
   type HeartbeatPayload,
 } from "./daemon.ts";
-export { configFromEnv, runBoxDaemon } from "./main.ts";
+export { configFromEnv, defaultWorkspaceDir, runBoxDaemon } from "./main.ts";

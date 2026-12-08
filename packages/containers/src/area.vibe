@@ -5,11 +5,15 @@ import type { AtProvider, Container, Event } from "../gen/containers.effect.vibe
 import * as poolGen from "../gen/containers__pool.effect.vibe"
 import type { Event as PoolEvent, Held, Pool } from "../gen/containers__pool.effect.vibe"
 import { BoatProvider, PACKAGE_SOURCES, makeBoatProviderLayer, snapshotNameOf, verifyBoatWebhook } from "./providers.ts"
+import type { BoatSandboxInfo } from "./providers.ts"
+import { taskLaunchLimit, taskRunning } from "./box.ts"
 
 const SECOND_MS = 1000
 const MINUTE_MS = 60 * SECOND_MS
 const TASK_TTL_SECONDS = 6 * 60 * 60
-const launchedLabel = "program"
+const launchesLabel = "launches"
+const checkedLabel = "checked"
+const HELPER_CHECK_SECONDS = 60
 
 export function sweepOrphanProviders(resources: ReadonlyArray<AtProvider>): ReadonlyArray<AtProvider> {
   return resources.map((resource) => gen.sweepProvider(resource))
@@ -102,6 +106,10 @@ effect function currentPool(key: InstanceKey, accepted: Pool): Pool!!CellStore {
   return poolGen.parseState(Effect.try(() => JSON.parse(row.state) as unknown) catch () => undefined) ?? accepted
 }
 
+export function heldTask(state: unknown, container: string): Held | undefined {
+  return poolGen.parseState(state)?.held.find((each) => each.container === container)
+}
+
 function taskLabels(cell: CellRef, held: Held): Readonly<Record<string, string>> {
   const where: Readonly<Record<string, string>> = cell.kind === "project" ? { org: cell.org as string, project: cell.project as string } : {}
   return { ...where, role: "task", goal: held.goal, task: String(held.task), container: held.container }
@@ -180,7 +188,7 @@ function poolClock(state: Pool, last: Instant, now: Instant): { readonly events:
     events.push({ type: "sleepSpare" })
   }
   const spareDue = state.spares > 0 ? now + Math.max(1, gen.idleLimit - state.waited) * SECOND_MS : undefined
-  const heldDue = state.held.length > 0 ? now + (TASK_TTL_SECONDS / 3) * SECOND_MS : undefined
+  const heldDue = state.held.length > 0 ? now + HELPER_CHECK_SECONDS * SECOND_MS : undefined
   const nextMs = spareDue === undefined ? heldDue : heldDue === undefined ? spareDue : Math.min(spareDue, heldDue)
   return nextMs === undefined ? { events } : { events, next: nextMs as Instant }
 }
@@ -261,20 +269,52 @@ effect function giveContainer(cell: CellRef, held: Held): boolean!{retryable: bo
   return true
 }
 
-effect function launchHeld(cell: CellRef, key: InstanceKey, held: ReadonlyArray<Held>): void!{retryable: boolean}!BoatProvider {
-  if (cell.kind !== "project" || held.length === 0) return
+effect function readied(sandbox: BoatSandboxInfo): boolean!{retryable: boolean}!BoatProvider {
+  if (sandbox.state === "ready") return true
+  if (sandbox.state !== "provisioning") return false
   const boat = try BoatProvider
+  for (let look = 0; look < 40; look++) {
+    try sleep("250 millis")
+    const now = try boat.getSandbox(sandbox.id)
+    if (now?.state === "ready") return true
+    if (now?.state !== "provisioning") return false
+  }
+  return false
+}
+
+effect function launchOne(cell: Extract<CellRef, { readonly kind: "project" }>, sandbox: BoatSandboxInfo, held: Held, now: number): (PoolEvent | undefined)!{retryable: boolean}!BoatProvider {
+  const boat = try BoatProvider
+  const launches = Number(sandbox.labels?.[launchesLabel] ?? "0")
+  const marked = (count: number) => boat.relabelSandbox(sandbox.id, { ...taskLabels(cell, held), [launchesLabel]: String(count), [checkedLabel]: String(now) }, TASK_TTL_SECONDS)
+  if (launches > 0 && now - Number(sandbox.labels?.[checkedLabel] ?? "0") < HELPER_CHECK_SECONDS * SECOND_MS) return undefined
+  if (!(try readied(sandbox))) return undefined
+  if (launches > 0 && (try boat.execCommand({ sandboxId: sandbox.id, command: taskRunning, timeoutSeconds: 10 })).exitCode === 0) {
+    try marked(launches)
+    return undefined
+  }
+  if (launches >= taskLaunchLimit) return { type: "loseTask", container: held.container }
+  const start = { org: cell.org as string, project: cell.project as string, container: held.container, goal: held.goal, task: held.task, lease: ids.make("LeaseId") as string }
+  if (try boat.launchTask(sandbox.id, start, now)) try marked(launches + 1)
+  return undefined
+}
+
+effect function launchHeld(cell: CellRef, present: ReadonlyArray<BoatSandboxInfo>, held: ReadonlyArray<Held>): ReadonlyArray<PoolEvent>!{retryable: boolean}!BoatProvider {
+  if (cell.kind !== "project" || held.length === 0) return []
   const clock = try Effect.serviceOption(CellClock)
   const now = Option.isSome(clock) ? (try clock.value.now) : Date.now()
   const byContainer = new Map(held.map((each) => [each.container, each] as const))
-  for (const sandbox of try boat.listSandboxes({ role: "task", project: key as string })) {
+  const lost: Array<PoolEvent> = []
+  for (const sandbox of present) {
     const each = byContainer.get(sandbox.labels?.container ?? "")
-    if (each === undefined || sandbox.labels?.[launchedLabel] !== undefined) continue
-    if (sandbox.state !== "provisioning" && sandbox.state !== "ready") continue
-    const start = { org: cell.org as string, project: cell.project as string, container: each.container, goal: each.goal, task: each.task, lease: ids.make("LeaseId") as string }
-    const started = try (boat.launchTask(sandbox.id, start, now) |> Effect.retry(%, { while: (error) => error.retryable, schedule: Schedule.spaced("250 millis"), times: 40 }))
-    if (started) try boat.relabelSandbox(sandbox.id, { ...taskLabels(cell, each), [launchedLabel]: "started" }, TASK_TTL_SECONDS)
+    if (each === undefined) continue
+    const step = launchOne(cell, sandbox, each, now) catch effect (error) => {
+      if (error.retryable) throw error
+      try (Effect.logWarning("a task's helper could not be launched") |> Effect.annotateLogs(%, { sandbox: sandbox.id, container: each.container }))
+      return undefined
+    }
+    if (step !== undefined) lost.push(step)
   }
+  return lost
 }
 
 const poolJobs: ReadonlyArray<Job<PoolEvent, Pool, BoatProvider | Permits | CellStore>> = [
@@ -302,8 +342,8 @@ const poolJobs: ReadonlyArray<Job<PoolEvent, Pool, BoatProvider | Permits | Cell
         }
         if (!given) lost.push({ type: "loseTask", container: each.container })
       }
-      try launchHeld(cell, key, pool.held.filter((each) => !lost.some((gone) => gone.type === "loseTask" && gone.container === each.container)))
-      return lost
+      const given = try boat.listSandboxes({ role: "task", project: key as string })
+      return [...lost, ...(try launchHeld(cell, given, pool.held.filter((each) => !lost.some((gone) => gone.type === "loseTask" && gone.container === each.container))))]
     },
   },
   {

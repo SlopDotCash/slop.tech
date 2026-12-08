@@ -3,7 +3,9 @@ import type { Acting, BoundTool, CellRef, Evidence, InstanceKey, OrgId, PersonId
 import { Clock, cellName, verifiedFrom } from "@vc/kit"
 import type { Permission } from "../gen/identity.effect.vibe"
 import { Schemas, may, parseState, seated } from "../gen/identity.effect.vibe"
+import { heldTask } from "@vc/containers"
 import { Cells } from "./cells.vibe"
+import { teamMayWork, wholeOrg } from "./policies.vibe"
 
 export service Credentials {
   readonly evidence: (request: HttpServerRequest.HttpServerRequest) => (Evidence | undefined)!!
@@ -177,6 +179,19 @@ export function platformActing(cell: CellRef, area: string, key: InstanceKey, or
     principal: verifiedFrom({ kind: "delivered", service: "platform", cause: { cell, area, key, seq: 0 } }),
     ...(org === undefined ? {} : { org }),
   }
+}
+
+export effect function teamWorks(org: OrgId) {
+  const cell: CellRef = { kind: "org", org }
+  const frame = try (try Cells).read(cell, "identity", wholeOrg, platformActing(cell, "identity", wholeOrg, org))
+  return teamMayWork(frame?.state)
+}
+
+export effect function runTask(run: { readonly org: OrgId; readonly project: ProjectId; readonly container: string }) {
+  const cell: CellRef = { kind: "project", org: run.org, project: run.project }
+  const key = run.project as string as InstanceKey
+  const frame = try (try Cells).read(cell, "containers__pool", key, platformActing(cell, "containers__pool", key, run.org))
+  return heldTask(frame?.state, run.container)
 }
 
 export function permits(who: Acting, needs: string, mode: AccessMode = "write"): boolean {

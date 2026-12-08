@@ -39,13 +39,19 @@ export interface AttemptPlace extends CallPlace {
 
 export type Part = "request" | "response"
 
-export interface HelperPlace {
+export interface HelperTask {
   readonly org: string
   readonly project: string
   readonly trace: string
   readonly task: number
-  readonly attempt: number
 }
+
+export interface HelperRun {
+  readonly attempt: number
+  readonly run: string
+}
+
+export interface HelperPlace extends HelperTask, HelperRun {}
 
 export type HelperPart = "exec" | "egress"
 
@@ -60,6 +66,7 @@ export service CallRecords {
   remove(place: CallPlace): void!Failure
   putHelper(place: HelperPlace, part: HelperPart, text: string): void!Failure
   getHelper(place: HelperPlace, part: HelperPart): (string | undefined)!Failure
+  helperRuns(place: HelperTask): ReadonlyArray<HelperRun>!Failure
 }
 
 export const callsBucket = "vc-calls"
@@ -115,8 +122,9 @@ export function makeCallRecords(secrets: Readonly<Record<string, string>>, endpo
   const objectAt = (key: string) => `${bucket}/${key}`
   const at = (place: AttemptPlace) => objectAt(`${folder(place)}${place.attempt}/record.json`)
   const wholeAt = (place: AttemptPlace, part: Part) => objectAt(`${folder(place)}${place.attempt}/${part}.json`)
+  const helperFolder = (place: HelperTask) => `calls/${[place.org, place.project, "traces", place.trace, `task-${place.task}`].map(encodeURIComponent).join("/")}/`
   const helperAt = (place: HelperPlace, part: HelperPart) =>
-    objectAt(`calls/${[place.org, place.project, "traces", place.trace, `task-${place.task}`, String(place.attempt)].map(encodeURIComponent).join("/")}/${part}.json`)
+    objectAt(`${helperFolder(place)}${place.attempt}/${place.run}/${part}.json`)
   effect function erased(key: string) {
     const response = try sent(HttpClientRequest.delete(objectAt(key)))
     if (response.status >= 300 && response.status !== 404) throw failed(response.status)
@@ -166,6 +174,15 @@ export function makeCallRecords(secrets: Readonly<Record<string, string>>, endpo
       if (response.status === 404) return undefined
       if (response.status >= 300) throw failed(response.status)
       return response.text catch effect () => { throw { retryable: true } }
+    },
+    helperRuns: (place) => effect {
+      const prefix = helperFolder(place)
+      const objects = new Set((try listed(prefix)).keys.map((key) => key.slice(prefix.length)))
+      const runs = [...objects].flatMap((name) => {
+        const found = /^(\d+)\/([^/]+)\/exec\.json$/.exec(name)
+        return found === null || !objects.has(`${found[1]}/${found[2]}/egress.json`) ? [] : [{ attempt: Number(found[1]), run: found[2] ?? "" }]
+      })
+      return runs.sort((a, b) => a.attempt - b.attempt)
     },
     remove: (place) => effect {
       let listing = try listed(folder(place))

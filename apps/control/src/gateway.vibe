@@ -4,9 +4,8 @@ import { Clock, ProviderInputs, ids } from "@vc/kit"
 import type { Call, CallPlace, Size, Tally } from "@vc/models"
 import { CallRecords, attemptOf, gatewayBase, gatewayBody, gatewayRequest, makeCallRecords, mayReadRecord, modelsMachine, parts, replyOf, sizeNamed, tallyEnd, tallyFeed, tallyStart, whole } from "@vc/models"
 import { Cells } from "./cells.vibe"
-import { Credentials, acting, platformActing } from "./edge.auth.vibe"
+import { Credentials, acting, platformActing, runTask, teamWorks } from "./edge.auth.vibe"
 import { ListsService } from "./lists.vibe"
-import { teamMayWork, wholeOrg } from "./policies.vibe"
 
 type Request = HttpServerRequest.HttpServerRequest
 type RunEvidence = Extract<Evidence, { readonly kind: "runToken" }>
@@ -74,12 +73,6 @@ effect function refusal(proxied: Proxied, size: Size) {
     return gatewayError(409, "call_mismatch", `The call ${proxied.call} was opened with another size, box or trace.`)
   }
   return gatewayError(503, "record_unavailable", `The call ${proxied.call} could not be recorded; try it again.`)
-}
-
-effect function teamWorks(org: OrgId) {
-  const cell: CellRef = { kind: "org", org }
-  const frame = try (try Cells).read(cell, "identity", wholeOrg, platformActing(cell, "identity", wholeOrg, org))
-  return teamMayWork(frame?.state)
 }
 
 effect function fetched(asked: HttpClientRequest.HttpClientRequest) {
@@ -197,8 +190,6 @@ export effect function readCall(request: Request, raw: string) {
 }
 
 const HelperLog = Schema.Struct({
-  trace: Schema.String,
-  task: Schema.Number,
   attempt: Schema.Number,
   exec: Schema.Array(Schema.Unknown),
   egress: Schema.Array(Schema.Unknown),
@@ -209,15 +200,17 @@ const helperLogLimit = 8 * 1024 * 1024
 export effect function keepHelperLog(request: Request) {
   const evidence = try (try Credentials).evidence(request)
   if (evidence === undefined || evidence.kind !== "runToken") return json({ error: "only a build helper's run token keeps a helper's log" }, 401)
-  const text = request.text catch () => ""
-  if (text.length > helperLogLimit) return json({ error: `a helper's log is at most ${helperLogLimit} characters` }, 413)
-  const log = Schema.decodeUnknownEffect(Schema.fromJsonString(HelperLog))(text) catch () => undefined
-  if (log === undefined || !tracePattern.test(log.trace) || !Number.isSafeInteger(log.task) || log.task < 0 || !Number.isSafeInteger(log.attempt) || log.attempt < 0) {
-    return json({ error: "the body is a helper's log: trace, task, attempt, exec frames and egress entries" }, 400)
+  const held = try runTask(evidence)
+  if (held === undefined) return json({ error: "this helper's container holds no task" }, 403)
+  const bytes = new Uint8Array(request.arrayBuffer catch () => new ArrayBuffer(0))
+  if (bytes.byteLength > helperLogLimit) return json({ error: `a helper's log is at most ${helperLogLimit} bytes` }, 413)
+  const log = Schema.decodeUnknownEffect(Schema.fromJsonString(HelperLog))(new TextDecoder().decode(bytes)) catch () => undefined
+  if (log === undefined || !Number.isSafeInteger(log.attempt) || log.attempt < 0) {
+    return json({ error: "the body is a helper's log: attempt, exec frames and egress entries" }, 400)
   }
   const inputs = try Effect.serviceOption(ProviderInputs)
   if (Option.isNone(inputs) || inputs.value.endpoints.r2 === "") return json({ error: "records are not configured" }, 503)
-  const place = { org: evidence.org, project: evidence.project, trace: log.trace, task: log.task, attempt: log.attempt }
+  const place = { org: evidence.org, project: evidence.project, trace: held.goal, task: held.task, attempt: log.attempt, run: evidence.lease }
   provide makeCallRecords(inputs.value.secrets, inputs.value.endpoints) {
     const records = try CallRecords
     const kept = effect {
