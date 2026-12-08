@@ -2,6 +2,7 @@ import { ArtifactsRepoReply, ArtifactsTokenReply, artifactsRepoName } from "@vc/
 import type { ClockShape, OrgId, ProjectId } from "@vc/kit";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import { fetchWithoutRedirect } from "./fetch.platform.ts";
 
 export interface PermitWindow {
   readonly limit: number;
@@ -261,7 +262,7 @@ async function permittedFetch(config: GitEdgeConfig, org: OrgId, subject: string
   ];
   const deferral = await config.permits.take(now, asks);
   if (deferral !== undefined) throw new RestDeferred(deferral);
-  const response = await fetch(url, init);
+  const response = await fetchWithoutRedirect(url, init);
   if (response.status === 429) {
     await response.body?.cancel().catch(() => undefined);
     throw new RestDeferred(await config.permits.hold(now, { allowance: "account", key: "account" }, retryAfterMsOf(response)));
@@ -272,7 +273,6 @@ async function permittedFetch(config: GitEdgeConfig, org: OrgId, subject: string
 async function artifactsRequest(config: GitEdgeConfig, repo: RepoRef, subject: string, url: string, init: RequestInit = {}): Promise<unknown> {
   const response = await permittedFetch(config, repo.org, subject, url, {
     ...init,
-    redirect: "error",
     headers: { authorization: `Bearer ${config.token}`, "content-type": "application/json" },
   });
   if (response.status === 404) throw new RepoMissing(repo);
@@ -374,9 +374,8 @@ function allPktLines(bytes: Uint8Array): ReadonlyArray<Uint8Array> {
 
 async function advertisedShaOf(config: GitEdgeConfig, repo: RepoRef, subject: string, ref: string): Promise<string | undefined> {
   const { remote, token } = await edgeUpstreamOf(config, repo, subject, "read");
-  const response = await fetch(`${remote}/info/refs?service=git-upload-pack`, {
+  const response = await fetchWithoutRedirect(`${remote}/info/refs?service=git-upload-pack`, {
     headers: { authorization: `Bearer ${token.plaintext}` },
-    redirect: "error",
   });
   if (response.status === 401 || response.status === 403 || response.status === 404) forgetRepo(config, repo);
   if (!response.ok) return undefined;
@@ -433,7 +432,7 @@ export async function executePushProxy(
     if (value !== null) upstreamHeaders.set(name, value);
   }
   const target = `${remote}/${route.service}`;
-  const upstream = await fetch(target, { method: "POST", headers: upstreamHeaders, redirect: "error", body: new Uint8Array(bodyBytes) });
+  const upstream = await fetchWithoutRedirect(target, { method: "POST", headers: upstreamHeaders, body: new Uint8Array(bodyBytes) });
   if (upstream.status === 401 || upstream.status === 403 || upstream.status === 404) forgetRepo(config, repo);
   if (!upstream.ok) return upstream;
   const reportBytes = new Uint8Array(await upstream.arrayBuffer());
@@ -472,10 +471,9 @@ export async function executeReadProxy(
     if (value !== null) upstreamHeaders.set(name, value);
   }
   const suffix = route.advertise ? `/info/refs?service=${route.service}` : `/${route.service}`;
-  const upstream = await fetch(`${remote}${suffix}`, {
+  const upstream = await fetchWithoutRedirect(`${remote}${suffix}`, {
     method,
     headers: upstreamHeaders,
-    redirect: "error",
     ...(bodyBytes !== undefined && !route.advertise ? { body: new Uint8Array(bodyBytes) } : {}),
   });
   if (upstream.status === 401 || upstream.status === 403 || upstream.status === 404) forgetRepo(config, repo);
