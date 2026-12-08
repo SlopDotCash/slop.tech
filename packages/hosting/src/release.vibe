@@ -3,16 +3,12 @@ import { CellStore, RevisionArtifactSchema, SourceRevisionSchema } from "@vc/kit
 import type { InstanceKey, RevisionChecks, SourceRevision, ToolError } from "@vc/kit"
 import type { App } from "../gen/hosting.ts"
 
-schema CheckedRevision {
-  source: SourceRevisionSchema
-  version: number
+const revisionFields = {
+  source: SourceRevisionSchema,
+  version: Schema.Int.check(Schema.isGreaterThan(0)),
 }
-
-schema Candidate {
-  source: SourceRevisionSchema
-  version: number
-  artifact: RevisionArtifactSchema
-}
+const CheckedRevision = Schema.Struct(revisionFields)
+const Candidate = Schema.Struct({ ...revisionFields, artifact: RevisionArtifactSchema })
 
 export type PublicationCandidate = typeof Candidate.Type
 

@@ -5,7 +5,7 @@ import { leasedChecks } from "@vc/checks"
 import { leasedContainers } from "@vc/containers"
 import { ensureDispatchNamespace, hostingWithPublication } from "@vc/hosting"
 import { identity } from "@vc/identity"
-import { artifactsRepoName, cellName, ids, verifiedFrom } from "@vc/kit"
+import { artifactsRepoName, cellName, ids } from "@vc/kit"
 import type { CellRef, InstanceKey, Instant, OrgId, PersonId, Signal } from "@vc/kit"
 import { fullTwinLayer, inCells, inStack, openDatabase, scratchDir, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
@@ -19,6 +19,7 @@ import { makeLeasedRevisionWork } from "../src/revision-work.vibe"
 import { buildRevision } from "../src/revision.build.vibe"
 import { stagingPublication } from "../src/revision.publish.vibe"
 import { sendTo, sseEvents } from "./http.ts"
+import { releaseOwner } from "./revision.auth.vibe"
 import { stubBoatRevision } from "./revision.fixture.ts"
 import { stubCredentials } from "./stub.vibe"
 
@@ -491,8 +492,7 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/system/index.md
           const served = try Effect.promise(() => sendHttp("GET", `${endpoints.cloudflare}/__control/serve/${accountId}/${dispatch.dispatchNamespace}/${tenant.name}/`, { namespace }))
           try same([served.status, served.text], [200, "<h1>Built source</h1>"])
           const person = ids.make("PersonId")
-          const principal = { kind: "session" as const, person, via: "web" as const }
-          const session = cells.transport({ principal: verifiedFrom(principal), org, role: "Owner" })
+          const session = cells.transport(releaseOwner(org, person))
           const release = { org, project, branch: 0, revisionId: id, sha }
           const refused = try Effect.result(session.tool("hosting_requestApproval", { ...release, sha: "b".repeat(40) }, ids.make("IdemKey")))
           try check(Result.isFailure(refused), "approval must match the exact checked commit")
@@ -502,9 +502,7 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/system/index.md
           if (!Result.isFailure(challenge) || challenge.failure.kind !== "NeedsBrowser") return try Effect.die("Expected passkey challenge")
           const ask = ids.parse("AskId", new URL(challenge.failure.url, "https://slop.test").pathname.split("/").at(-1))
           if (ask === undefined) return try Effect.die("Invalid passkey challenge")
-          const passkey = cells.transport({
-            principal: verifiedFrom({ ...principal, passkey: { ask, at: try cells.clock.now } }), org, role: "Owner",
-          })
+          const passkey = cells.transport(releaseOwner(org, person, { ask, at: try cells.clock.now }))
           try passkey.tool("hosting_approve", release, stepUpKey)
           try session.tool("hosting_promote", release, ids.make("IdemKey"))
           const published = try session.tool("hosting_readHosting", { org, project }, ids.make("IdemKey"))

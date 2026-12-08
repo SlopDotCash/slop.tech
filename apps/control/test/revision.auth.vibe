@@ -1,0 +1,11 @@
+// spec/approvals/index.md, "Story: Step up for anything risky"
+import { verifiedFrom } from "@vc/kit"
+import type { Acting, AskId, Instant, OrgId, PersonId } from "@vc/kit"
+
+export function releaseOwner(org: OrgId, person: PersonId, passkey?: { readonly ask: AskId; readonly at: Instant }): Acting {
+  return {
+    principal: verifiedFrom({ kind: "session", person, via: "web", ...(passkey === undefined ? {} : { passkey }) }),
+    org,
+    role: "Owner",
+  }
+}

@@ -13,14 +13,14 @@ export const SmokeTarget = Schema.Struct({
   hostname: Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]*\.slop\.tech$/)),
 })
 
-export type SmokeTarget = typeof SmokeTarget.Type
+export type SmokeTargetConfig = typeof SmokeTarget.Type
 
-export function smokeRevision(target: SmokeTarget, source: SourceRevision): boolean {
+export function smokeRevision(target: SmokeTargetConfig, source: SourceRevision): boolean {
   return source.org === target.org && source.project === target.project &&
     source.sha === target.sha && source.ref === "refs/heads/main"
 }
 
-export function stagingPublication(target: SmokeTarget, git: GitEdgeConfig, database: D1DatabaseLike): PublicationWork {
+export function stagingPublication(target: SmokeTargetConfig, git: GitEdgeConfig, database: D1DatabaseLike): PublicationWork {
   return {
     activate: (candidate) => effect {
       const source = candidate.source
