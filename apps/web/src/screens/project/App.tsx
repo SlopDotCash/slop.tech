@@ -5,7 +5,7 @@ import { type ReactNode, useState } from "react"
 import type { Account } from "../../../gen/billing.effect.vibe"
 import { costOf, type Work } from "../../../gen/billing__prices.ts"
 import { type Build, type Builds, type Rule, running } from "../../../gen/builds.ts"
-import { buildDetailOn, callsLeft, changesSince, dotOn, estimate, type Gate, heldFor, type Line, linesOf, minutesLeft, nameToUse, type Primary, seePlansFor, type StageSeen, stageSeen, storyRules, toldOf } from "../../../gen/web.effect.vibe"
+import { buildDetailOn, callsLeft, changesSince, type Doing, dotOn, estimate, type Gate, heldFor, type Line, linesOf, minutesLeft, nameToUse, previewOffered, type Primary, publishedOffered, rulesSaid, seePlansFor, type StageSeen, stageSeen, storyRules, toldOf } from "../../../gen/web.effect.vibe"
 import { type AppView, createApp, primaryNow, dismissBuild, goBack, NameRefused, publishApp, type Refusal, renameApp, republish, stopBuild, stopPublishing, updateApp } from "../../building.vibe"
 import { historyOf, type Shown } from "../../design.vibe"
 import { Icon } from "../../Icon.tsx"
@@ -33,7 +33,7 @@ const refusalSaid: Readonly<Record<Exclude<Refusal, "Free">, string>> = {
   LooksLikeABrand: "That address looks like a well-known brand's.",
 }
 
-const primarySaid: Readonly<Record<Primary, string>> = { CreateTheApp: "Create app", BuildingIt: "Building…", UpdateTheApp: "Update app", PublishIt: "Publish", OpenTheApp: "Open app" }
+const primarySaid: Readonly<Record<Exclude<Primary, "NoAction">, string>> = { CreateTheApp: "Create app", BuildingIt: "Building…", UpdateTheApp: "Update app", PublishIt: "Publish", OpenTheApp: "Open app" }
 
 const costSaid = (work: Work) => `${work === "CreateApp" ? "Create app" : "Update app"} · ${usesSaid(costOf(work, "Large"))}`
 
@@ -70,7 +70,7 @@ async function done(place: Place, program: AppEffect, said?: string): Promise<bo
 
 export function PrimaryAction({ place, view, account, shown, onOpen }: { readonly place: Place; readonly view: AppView; readonly account: Account | undefined; readonly shown: Shown | undefined; readonly onOpen: (dialog: AppDialog) => void }) {
   const primary = primaryNow(view)
-  if (primary === "CreateTheApp" && (shown?.view.doc.screens.length ?? 0) === 0) return null
+  if (primary === "NoAction" || (primary === "CreateTheApp" && (shown?.view.doc.screens.length ?? 0) === 0)) return null
   const dot = dotOn(primary) ? <Dot label="Something new to do" /> : null
   if (account !== undefined && seePlansFor(account, primary)) return <Button asChild size="sm"><Link to={to.place("pricing")}>See plans</Link></Button>
   if (primary === "OpenTheApp") return <Button asChild size="sm" variant="outline"><a href={`https://${addressesOf(view).published}`} target="_blank" rel="noreferrer"><Icon name="arrow" />Open app</a></Button>
@@ -88,7 +88,7 @@ export function BuildNotice({ place, view, onApp, onOpen }: { readonly place: Pl
     return (
       <Alert variant="ok" role="status" className="m-2 flex items-center gap-2">
         <span className="grow">Your preview is ready.</span>
-        <Button asChild size="sm" variant="outline"><a href={`https://${addressesOf(view).preview}`} target="_blank" rel="noreferrer">Open preview</a></Button>
+        {previewOffered(view.hosting.app) ? <Button asChild size="sm" variant="outline"><a href={`https://${addressesOf(view).preview}`} target="_blank" rel="noreferrer">Open preview</a></Button> : null}
         {dismiss}
       </Alert>
     )
@@ -121,17 +121,18 @@ function Stages({ build }: { readonly build: Build }) {
 }
 
 const keyed = (lines: ReadonlyArray<Line>) =>
-  lines.reduce<Array<{ readonly key: string; readonly line: Line }>>((all, line) => [...all, { key: `${String(line.checking)}-${line.story}-${all.filter((k) => k.line.story === line.story && k.line.checking === line.checking).length}`, line }], [])
+  lines.reduce<Array<{ readonly key: string; readonly line: Line }>>((all, line) => [...all, { key: `${line.story}-${all.filter((k) => k.line.story === line.story).length}`, line }], [])
+
+const doingSaid: Readonly<Record<Doing, string>> = { PlanningIt: "Planning", BuildingStory: "Building", CheckingIt: "Checking", TidyingUp: "Tidying up" }
+
+const lineSaid = (line: Line) => `${doingSaid[line.doing]} ${line.title === "" ? "the app as a whole" : `“${line.title}”`}${line.doing === "TidyingUp" ? ". Nothing for you to do." : ""}`
 
 function LineRow({ line }: { readonly line: Line }) {
   const fixing = line.state === "Repairing"
   return (
     <li data-state={line.state} className="flex items-start gap-2 text-sm">
       {line.state === "Done" ? <Icon name="check" /> : <span aria-hidden className={`mt-1.5 size-2 shrink-0 rounded-full ${line.state === "Waiting" ? "bg-muted-foreground/40" : fixing ? "bg-warn" : "bg-primary"}`} />}
-      <span className="flex grow flex-col">
-        <span>{line.title === "" ? "The app as a whole" : line.title}</span>
-        {fixing ? <span className="text-xs text-muted-foreground">Tidying up… Nothing for you to do.</span> : null}
-      </span>
+      <span className="grow">{lineSaid(line)}</span>
       <span className="text-xs text-muted-foreground">{fixing ? "Fixing a problem" : line.state}</span>
     </li>
   )
@@ -198,14 +199,21 @@ function Track({ place, view, canEdit }: { readonly place: Place; readonly view:
   return (
     <ol aria-label="Your app" className="grid gap-3 md:grid-cols-2">
       <Part title="Preview">
-        <a href={`https://${addresses.preview}`} target="_blank" rel="noreferrer" className="font-medium break-all">{addresses.preview}</a>
+        {previewOffered(app) ? <a href={`https://${addresses.preview}`} target="_blank" rel="noreferrer" className="font-medium break-all">{addresses.preview}</a> : <span className="font-medium break-all">{addresses.preview}</span>}
         <span className="text-sm text-muted-foreground">{`Version ${app.preview}`}</span>
-        {takenDown.preview !== "" ? <p className="text-sm">{`Taken down: ${takenDown.preview}. Only you can open it.`}</p> : null}
+        {takenDown.preview !== "" ? (
+          <>
+            <strong>Taken down</strong>
+            <p className="text-sm">{`${takenDown.preview}. It opens for nobody, you included, until our team puts it back.`}</p>
+          </>
+        ) : null}
         {building ? <p className="text-sm">A newer one is being built.</p> : view.build.outOfDate ? <p className="text-sm">The design has changed since.</p> : null}
-        <div className="flex flex-wrap gap-2">
-          <Button asChild size="sm" variant="outline"><a href={`https://${addresses.preview}`} target="_blank" rel="noreferrer" aria-label="Open the preview">Open</a></Button>
-          {canEdit ? <Button asChild size="sm" variant="outline"><Link to={to.share(place.project, "app")} aria-label="Share the preview">Share</Link></Button> : null}
-        </div>
+        {previewOffered(app) ? (
+          <div className="flex flex-wrap gap-2">
+            <Button asChild size="sm" variant="outline"><a href={`https://${addresses.preview}`} target="_blank" rel="noreferrer" aria-label="Open the preview">Open</a></Button>
+            {canEdit ? <Button asChild size="sm" variant="outline"><Link to={to.share(place.project, "app")} aria-label="Share the preview">Share</Link></Button> : null}
+          </div>
+        ) : null}
       </Part>
       <Part title="Published">
         {takenDown.published !== "" ? (
@@ -215,12 +223,13 @@ function Track({ place, view, canEdit }: { readonly place: Place; readonly view:
           </>
         ) : app.published > 0 && app.online ? (
           <>
-            <a href={`https://${addresses.published}`} target="_blank" rel="noreferrer" className="font-medium break-all">{addresses.published}</a>
+            {publishedOffered(app) ? <a href={`https://${addresses.published}`} target="_blank" rel="noreferrer" className="font-medium break-all">{addresses.published}</a> : <span className="font-medium break-all">{addresses.published}</span>}
             <span className="text-sm text-muted-foreground">{`Version ${app.published}`}</span>
+            {app.paused ? <p className="text-sm">Paused with your plan. It opens again once your plan is back.</p> : null}
             {app.published < app.preview ? <p className="text-sm">The preview is newer.</p> : null}
             <div className="flex flex-wrap gap-2">
               {canEdit && app.published < app.preview ? publish("primary") : null}
-              <Button asChild size="sm" variant="outline"><a href={`https://${addresses.published}`} target="_blank" rel="noreferrer" aria-label="Open the published app">Open</a></Button>
+              {publishedOffered(app) ? <Button asChild size="sm" variant="outline"><a href={`https://${addresses.published}`} target="_blank" rel="noreferrer" aria-label="Open the published app">Open</a></Button> : null}
               {canEdit ? <Button size="sm" variant="ghost" onClick={() => void stop()}>Stop publishing</Button> : null}
             </div>
           </>
@@ -261,22 +270,43 @@ function Details({ place, view, canEdit, onOpen }: { readonly place: Place; read
 
 const checkSaid: Readonly<Record<Rule["state"], string>> = { NotChecked: "not checked yet", Proved: "proved", Tested: "tested", Failing: "failing" }
 
-function Technical({ builds }: { readonly builds: Builds }) {
-  const build = builds.current
-  const rules = build.rules
+const countedSaid = (states: ReadonlyArray<Rule["state"]>) => {
   const counted = (["Proved", "Tested", "Failing", "NotChecked"] as const).flatMap((state) => {
-    const n = rules.filter((r) => r.state === state).length
+    const n = states.filter((s) => s === state).length
     return n === 0 ? [] : [`${n} ${checkSaid[state]}`]
   })
+  return counted.length === 0 ? "None" : counted.join(", ")
+}
+
+function Facts({ facts }: { readonly facts: ReadonlyArray<readonly [string, string]> }) {
+  return (
+    <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+      {facts.map(([term, value]) => <div key={term} className="contents"><dt className="text-muted-foreground">{term}</dt><dd className="break-all">{value}</dd></div>)}
+    </dl>
+  )
+}
+
+function Technical({ builds }: { readonly builds: Builds }) {
+  const build = builds.current
+  const steps = Object.entries(build.steps).map(([task, step]) => [`Step ${task}`, `${step.title === "" ? "the app as a whole" : step.title}: ${step.state}, ${step.activity}`] as const)
+  const stages: ReadonlyArray<readonly [string, ReadonlyArray<readonly [string, string]>]> = [
+    ["Planning", [["Call", build.call === "" ? "None yet" : `${build.call}${build.recorded ? ", recorded" : ", not recorded yet"}`], ["Stories asked", build.asked.length === 0 ? "None" : build.asked.join(", ")], ["Rules written", String(build.rules.length)]]],
+    ["Building", [["Steps", `${steps.length} planned, ${Object.values(build.steps).filter((s) => s.state === "Done").length} done`], ...steps, ["Repaired", build.repaired ? "Yes" : "No"]]],
+    ["Checking", [["Merged into main", build.merged ? "Yes" : "No"], ["Rules", countedSaid(build.rules.map((r) => r.state))]]],
+    ["Preview ready", [["Preview live", build.previewed ? "Yes" : "No"], ["Built from", builds.built < 0 ? "Not built yet" : `Version ${builds.built} of the design`]]],
+  ]
   return (
     <section data-advanced aria-label="Technical detail">
       <Disclosure summary="Technical detail" className="rounded-xl border border-border p-3">
-        <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
-          <dt className="text-muted-foreground">Build</dt><dd>{build.number === 0 ? "None yet" : `${build.number}, ${build.kind === "Create" ? "a first build" : "an update"}, ${build.stage}`}</dd>
-          <dt className="text-muted-foreground">Built from</dt><dd>{builds.built < 0 ? "Not built yet" : `Version ${builds.built} of the design`}</dd>
-          <dt className="text-muted-foreground">Steps</dt><dd>{`${Object.values(build.steps).filter((s) => s.state === "Done").length} of ${build.count} done`}</dd>
-          <dt className="text-muted-foreground">Rules</dt><dd>{counted.length === 0 ? "None yet" : counted.join(", ")}</dd>
-        </dl>
+        <div className="flex flex-col gap-3">
+          <Facts facts={[["Build", build.number === 0 ? "None yet" : `${build.number}, ${build.kind === "Create" ? "a first build" : "an update"}, ${build.stage}${build.why === "NoReason" ? "" : ` (${build.why})`}`]]} />
+          {stages.map(([name, facts], at) => (
+            <section key={name} aria-label={`${name} detail`} className="flex flex-col gap-1">
+              <h3 className="text-xs font-medium text-muted-foreground">{`${name} · ${build.number === 0 ? "Not started" : seenSaid[stageSeen(build, at)]}`}</h3>
+              <Facts facts={facts} />
+            </section>
+          ))}
+        </div>
       </Disclosure>
     </section>
   )
@@ -421,18 +451,20 @@ export function AppDialogs({ place, view, shown, account, viewer, name, open, on
     navigate(to.tab(place.project, "app"))
   }
   if (open === "create") {
-    const held = account !== undefined && heldFor(account, "CreateTheApp")
-    const run = (chosen: string) => createApp(place.org, place.project, chosen)
+    const granted = account !== undefined && heldFor(account, "CreateTheApp")
+    const held = view.name.name
+    const run = (chosen: string) => createApp(place.org, place.project, chosen, held)
     return (
       <Naming
         title="Create app"
-        start={view.name.name === "" ? slugOf(name) : view.name.name}
+        start={held === "" ? slugOf(name) : held}
         submit={costSaid("CreateApp")}
-        disabled={!held || (shown?.view.doc.screens.length ?? 0) === 0}
+        disabled={!granted || (shown?.view.doc.screens.length ?? 0) === 0}
         note={(
           <>
+            {held === "" ? null : <p className="text-sm text-muted-foreground">{`${held}.slop.tech is already this app's. Another address lets that one go.`}</p>}
             <p className="text-sm text-muted-foreground">It is built from your design and stories as they are now. The calls are set aside while it builds and used only when the preview is ready.</p>
-            {account !== undefined && !held ? <Short work="CreateApp" account={account} /> : null}
+            {account !== undefined && !granted ? <Short work="CreateApp" account={account} /> : null}
           </>
         )}
         runtime={place.runtime}
@@ -528,11 +560,13 @@ function StopBuild({ place, onClose }: { readonly place: Place; readonly onClose
 }
 
 export function StoryRules({ builds, story }: { readonly builds: Builds | undefined; readonly story: { readonly id: number; readonly title: string } }) {
-  const rules = builds === undefined ? [] : storyRules(builds, story.id)
+  if (builds === undefined) return null
+  const rules = storyRules(builds, story.id)
+  const said = rulesSaid(builds, story.id)
   return (
     <section data-advanced aria-label={`Rules of ${story.title}`} className="flex flex-col gap-2 border-t border-border pt-3">
       <h3 className="text-xs font-medium text-muted-foreground">Rules</h3>
-      {rules.length === 0 ? <p className="text-sm text-muted-foreground">No rules yet. They are written when the app is created.</p> : (
+      {said === "WrittenWhenCreated" ? <p className="text-sm text-muted-foreground">No rules yet. They are written when the app is created.</p> : said === "NoneInTheLastBuild" ? <p className="text-sm text-muted-foreground">The last build wrote no rules for this story.</p> : (
         <ul className="flex flex-col gap-2">
           {rules.map((rule) => (
             <li key={rule.quint} className="flex flex-col gap-1 text-sm">

@@ -563,3 +563,58 @@ lemma sendEnded_ensures(w: Web, project: string, turn: int, finish: chat_Phase, 
     }
   }
 }
+
+lemma lawALineIsTidiedUpExactlyWhileItIsFixed_ensures(b: builds_Build)
+  ensures (lawALineIsTidiedUpExactlyWhileItIsFixed(b) == true)
+{
+  forall l | l in linesOf(b) ensures l.doing.TidyingUp? == l.state.Repairing? {
+    LineIsKnown(b, l);
+  }
+}
+
+lemma lawALineSaysTheStageItIsIn_ensures(b: builds_Build)
+  ensures (lawALineSaysTheStageItIsIn(b) == true)
+{
+  forall l | l in linesOf(b) ensures l.doing.TidyingUp? || ((l.doing.PlanningIt? == (stageAt(b) == 0)) && (!(l.doing.CheckingIt?) || (stageAt(b) == 2))) {
+    LineIsKnown(b, l);
+  }
+}
+
+lemma LinesWhenChecking(b: builds_Build)
+  requires stageAt(b) == 2
+  ensures linesOf(b) == (var s_map := b.asked; seq(|s_map|, i_map requires 0 <= i_map < |s_map| => var s := s_map[i_map]; checkingLine(b, s))) + ProofLib.Filter((p: Line) => (!p.state.Done?), buildSteps(b))
+{
+}
+
+lemma StepIsKnown(b: builds_Build, l: Line)
+  requires l in buildSteps(b)
+  ensures l.doing == doingAs(l.state, BuildingStory)
+{
+  var k :| 0 <= k < |buildSteps(b)| && buildSteps(b)[k] == l;
+}
+
+lemma LineIsKnown(b: builds_Build, l: Line)
+  requires l in linesOf(b)
+  ensures (l.doing.PlanningIt? && !l.state.Repairing? && stageAt(b) == 0)
+    || (l.doing == doingAs(l.state, BuildingStory) && (stageAt(b) == 1 || stageAt(b) == 2))
+    || (l.doing == doingAs(l.state, CheckingIt) && stageAt(b) == 2)
+{
+  var at := stageAt(b);
+  if at == 0 {
+    var lines := seq(|b.asked|, i requires 0 <= i < |b.asked| => planningLine(b, b.asked[i]));
+    assert linesOf(b) == lines;
+    var k :| 0 <= k < |lines| && lines[k] == l;
+  } else if at == 1 {
+    StepIsKnown(b, l);
+  } else if at == 2 {
+    LinesWhenChecking(b);
+    if l in ProofLib.Filter((p: Line) => (!p.state.Done?), buildSteps(b)) {
+      ProofLib.FilterMember((p: Line) => (!p.state.Done?), buildSteps(b), l);
+      StepIsKnown(b, l);
+    } else {
+      var k :| 0 <= k < |b.asked| && l == checkingLine(b, b.asked[k]);
+    }
+  } else {
+    assert linesOf(b) == [];
+  }
+}

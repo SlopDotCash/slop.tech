@@ -1350,27 +1350,30 @@ with Open and Share; the published app its address, Publish while the
 preview is newer, "Go back to the previous version", which changes the app
 and not what its users saved, and Stop publishing, whose Undo publishes it
 again. A preview or published app staff took down says so, with the reason
-they gave. The app's name can be changed, after a warning that its old
+they gave, and offers nothing that opens it: a preview taken down answers
+nobody, its owner included. The app's name can be changed, after a warning that its old
 addresses stop working. The build's own rules are in [Builds](../builds/),
 what is published in [Hosting](../hosting/) and names in
 [Names](../hosting/names.md).
 
-### The project's one button is Building while a build runs, then Create app before the app was first built, Update app while the design differs from what was built, Publish while hosting would publish the preview, and otherwise Open app
+### The project's one button is Building while a build runs, then Create app before the app was first built, Update app while the design differs from what was built, Publish while hosting would publish the preview, Open app while the published app answers, and otherwise none
 
 Update app and Publish carry a dot. The first that holds, in that order,
-decides.
+decides. A published app that billing paused or staff took down answers
+nobody, so the top bar offers no button for it.
 
 ```quint
 import hosting as H from "../hosting"
 
-type Primary = CreateTheApp | BuildingIt | UpdateTheApp | PublishIt | OpenTheApp
+type Primary = CreateTheApp | BuildingIt | UpdateTheApp | PublishIt | OpenTheApp | NoAction
 
 pure def primaryOf(bs: Bu::Builds, outOfDate: bool, a: H::App): Primary =
   if (Bu::running(bs.current)) BuildingIt
   else if (bs.built < 0) CreateTheApp
   else if (outOfDate) UpdateTheApp
   else if (H::canPublish(a, H::Owner)) PublishIt
-  else OpenTheApp
+  else if (H::publishedAnswers(a)) OpenTheApp
+  else NoAction
 
 pure def dotOn(primary: Primary): bool = primary == UpdateTheApp or primary == PublishIt
 
@@ -1389,6 +1392,9 @@ pure def lawPublishOnlyWhatHostingTakes(bs: Bu::Builds, outOfDate: bool, a: H::A
 pure def lawADotOnlyWhenSomethingIsBehind(bs: Bu::Builds, outOfDate: bool, a: H::App): bool =
   dotOn(primaryOf(bs, outOfDate, a)) implies (outOfDate or H::canPublish(a, H::Owner))
 
+pure def lawOpenAppOnlyWhileItAnswers(bs: Bu::Builds, outOfDate: bool, a: H::App): bool =
+  primaryOf(bs, outOfDate, a) == OpenTheApp implies H::publishedAnswers(a)
+
 pure val unbuilt = { current: { ...planned, stage: Bu::NotStarted, number: 0, count: 0, held: false }, built: -1, marks: planned.marks, whole: "", app: "", next: 1, notice: false }
 pure val bsValues = Set(
   unbuilt,
@@ -1403,7 +1409,9 @@ pure val aValues = Set(
   { ...H::initial, preview: 1, live: 1 },
   { ...H::initial, preview: 2, live: 2, published: 1, online: true },
   { ...H::initial, preview: 1, live: 1, published: 1, online: true },
-  { ...H::initial, preview: 1, live: 1, published: 1, online: true, publishedDown: "it copies a shop" }
+  { ...H::initial, preview: 1, live: 1, published: 1, online: true, publishedDown: "it copies a shop" },
+  { ...H::initial, preview: 1, live: 1, published: 1, online: true, paused: true },
+  { ...H::initial, preview: 1, live: 1, previewDown: "it copies a shop" }
 )
 ```
 
@@ -1486,18 +1494,24 @@ pure val storyIdValues = Set(0, 2, 4)
 While planning, each story the build was asked to build is a line, done once
 its rules are written. While building, each step is a line. While checking,
 each story is a line, done once every rule of it is checked and being tidied
-up while one fails, followed by any step still being fixed. A line names only
-a story the build was made from, as the design titled it, or none, so nothing
+up while one fails, followed by any step still being fixed. Each line says
+what is being done to its story, in plain words: planning it, building it,
+checking it, or tidying it up while it is being fixed. A line names only a
+story the build was made from, as the design titled it, or none, so nothing
 a model wrote is shown.
 
 ```quint
 pure val taskNumbers: List[int] = List(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31)
 
-type Line = { story: int, title: str, state: Bu::StepState, activity: Bu::Activity, checking: bool }
+type Doing = PlanningIt | BuildingStory | CheckingIt | TidyingUp
+
+type Line = { story: int, title: str, state: Bu::StepState, doing: Doing }
+
+pure def doingAs(progress: Bu::StepState, doing: Doing): Doing = if (progress == Bu::Repairing) TidyingUp else doing
 
 pure def buildSteps(b: Bu::Build): List[Line] =
   taskNumbers.select(i => i < b.count).listMap(i =>
-    { story: Bu::taskOf(b, i).story, title: Bu::taskOf(b, i).title, state: Bu::taskOf(b, i).state, activity: Bu::taskOf(b, i).activity, checking: false })
+    { story: Bu::taskOf(b, i).story, title: Bu::taskOf(b, i).title, state: Bu::taskOf(b, i).state, doing: doingAs(Bu::taskOf(b, i).state, BuildingStory) })
 
 pure def rulesFor(b: Bu::Build, storyId: int): List[Bu::Rule] = b.rules.select(r => r.story == storyId)
 
@@ -1506,12 +1520,13 @@ pure def ruled(b: Bu::Build, storyId: int): bool = rulesFor(b, storyId).length()
 pure def allChecked(b: Bu::Build, storyId: int): bool = ruled(b, storyId) and rulesFor(b, storyId).every(r => r.state != Bu::NotChecked)
 
 pure def planningLine(b: Bu::Build, storyId: int): Line =
-  { story: storyId, title: Bu::markOf(b.marks, storyId).title, state: if (ruled(b, storyId)) Bu::Done else Bu::Working, activity: Bu::Writing, checking: false }
+  { story: storyId, title: Bu::markOf(b.marks, storyId).title, state: if (ruled(b, storyId)) Bu::Done else Bu::Working, doing: PlanningIt }
+
+pure def checkedState(b: Bu::Build, storyId: int): Bu::StepState =
+  if (rulesFor(b, storyId).some(r => r.state == Bu::Failing)) Bu::Repairing else if (allChecked(b, storyId)) Bu::Done else Bu::Working
 
 pure def checkingLine(b: Bu::Build, storyId: int): Line =
-  { story: storyId, title: Bu::markOf(b.marks, storyId).title,
-    state: if (rulesFor(b, storyId).some(r => r.state == Bu::Failing)) Bu::Repairing else if (allChecked(b, storyId)) Bu::Done else Bu::Working,
-    activity: Bu::Testing, checking: true }
+  { story: storyId, title: Bu::markOf(b.marks, storyId).title, state: checkedState(b, storyId), doing: doingAs(checkedState(b, storyId), CheckingIt) }
 
 pure def linesOf(b: Bu::Build): List[Line] =
   val at = stageAt(b)
@@ -1522,6 +1537,12 @@ pure def linesOf(b: Bu::Build): List[Line] =
 
 pure def lawAPlanningLineIsTitledAsItsStory(b: Bu::Build, storyId: int): bool =
   planningLine(b, storyId).title == Bu::markOf(b.marks, storyId).title and checkingLine(b, storyId).title == Bu::markOf(b.marks, storyId).title
+
+pure def lawALineIsTidiedUpExactlyWhileItIsFixed(b: Bu::Build): bool =
+  linesOf(b).every(l => (l.doing == TidyingUp) iff (l.state == Bu::Repairing))
+
+pure def lawALineSaysTheStageItIsIn(b: Bu::Build): bool =
+  linesOf(b).every(l => (l.doing == TidyingUp) or (((l.doing == PlanningIt) iff (stageAt(b) == 0)) and ((l.doing == CheckingIt) implies (stageAt(b) == 2))))
 ```
 
 ### The time left is worked out from the work still to do, the same way before a build starts and while it runs
@@ -1564,6 +1585,30 @@ pure def lawOnlyAFinishIsTold(bs: Bu::Builds): bool =
   toldOf(bs) != NothingTold implies (bs.notice and not(Bu::running(bs.current)))
 ```
 
+Otherwise the card says what the app needs next, as the project's button
+does, or whether its published app is up or paused. A published app staff
+took down shows that as its one status.
+
+```quint
+type CardSaid = SaysNothing | SaysBuilding | SaysFailed | SaysPreviewReady | SaysDesignChanged | SaysPublished | SaysPaused | SaysTakenDown
+
+pure def cardSaid(bs: Bu::Builds, outOfDate: bool, a: H::App): CardSaid =
+  if (H::isDown(a, H::ThePublished)) SaysTakenDown
+  else if (primaryOf(bs, outOfDate, a) == BuildingIt) SaysBuilding
+  else if (toldOf(bs) == BuildFailed) SaysFailed
+  else if (primaryOf(bs, outOfDate, a) == PublishIt) SaysPreviewReady
+  else if (primaryOf(bs, outOfDate, a) == UpdateTheApp) SaysDesignChanged
+  else if (H::publishedAnswers(a)) SaysPublished
+  else if (a.online and a.paused) SaysPaused
+  else SaysNothing
+
+pure def lawATakedownIsTheCardsOneStatus(bs: Bu::Builds, outOfDate: bool, a: H::App): bool =
+  H::isDown(a, H::ThePublished) iff cardSaid(bs, outOfDate, a) == SaysTakenDown
+
+pure def lawPublishedOnlyWhileItAnswers(bs: Bu::Builds, outOfDate: bool, a: H::App): bool =
+  cardSaid(bs, outOfDate, a) == SaysPublished implies H::publishedAnswers(a)
+```
+
 ### Update app lists the versions of the design made since the one the app was built from
 
 ```quint
@@ -1588,12 +1633,21 @@ pure val suggestionValues = Set("yoga-app")
 pure val freeValues = Set(true, false)
 ```
 
-### A preview or published app staff took down says so on App, with the reason they gave, and Go back is not offered for it
+### A preview or published app staff took down says so on App, with the reason they gave, and offers nothing that opens it and no Go back
+
+The preview's Open and Share, and the finished build's Open preview, are
+offered only while the preview answers; the published app's Open only while
+it answers.
 
 ```quint
 pure def downSaid(a: H::App, part: H::Part): str = if (part == H::ThePreview) a.previewDown else a.publishedDown
 
-pure def lawATakedownSaysWhy(a: H::App, part: H::Part): bool = H::isDown(a, part) iff downSaid(a, part) != ""
+pure def previewOffered(a: H::App): bool = H::previewAnswers(a)
+
+pure def publishedOffered(a: H::App): bool = H::publishedAnswers(a)
+
+pure def lawATakenDownPartIsNotOffered(a: H::App, part: H::Part): bool =
+  H::isDown(a, part) implies (downSaid(a, part) != "" and not(if (part == H::ThePreview) previewOffered(a) else publishedOffered(a)))
 
 pure def lawNoGoingBackFromATakedown(a: H::App): bool = H::isDown(a, H::ThePublished) implies not(H::canGoBack(a, H::Owner))
 ```
@@ -1662,12 +1716,26 @@ pure def lawEachStoryShowsItsRulesWithTheSwitchOn(p: Page): bool =
 ### With Advanced mode on, each story shows the rules its app's build wrote for it, each with its state and, on request, its formal model, and before any are written says so
 
 A rule is proved, tested, failing or not checked yet, as the checks found.
-The rules are those of the build now or last shown; Advanced mode shows them
-and changes none.
+Advanced mode shows them and changes none. Builds holds the rules of the
+build now or last shown, so a story that build did not plan, after an update
+of other stories or a build that ended early, shows none. Before the app was
+first built a story says its rules are written when the app is created;
+after, a story without rules says the last build wrote none for it, never
+that they wait for Create app.
 
 ```quint
+type RulesSaid = RulesShown | WrittenWhenCreated | NoneInTheLastBuild
+
 pure def storyRules(bs: Bu::Builds, storyId: int): List[Bu::Rule] = rulesFor(bs.current, storyId)
 
+pure def rulesSaid(bs: Bu::Builds, storyId: int): RulesSaid =
+  if (storyRules(bs, storyId).length() > 0) RulesShown
+  else if (bs.built < 0) WrittenWhenCreated
+  else NoneInTheLastBuild
+
 pure def lawAStoryShowsOnlyItsOwnRules(bs: Bu::Builds, storyId: int): bool = storyRules(bs, storyId).every(r => r.story == storyId)
+
+pure def lawCreateAppIsNamedOnlyBeforeTheFirstBuild(bs: Bu::Builds, storyId: int): bool =
+  rulesSaid(bs, storyId) == WrittenWhenCreated implies bs.built < 0
 
 ```

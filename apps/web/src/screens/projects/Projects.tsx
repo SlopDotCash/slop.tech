@@ -17,14 +17,14 @@ import { ids, type OrgId } from "@vc/kit"
 import { Stream } from "effect"
 import { useState } from "react"
 import { useMachine } from "../../../gen/web.react.ts"
-import { actionsOn, daysLeft, dotOn, enoughToStart, sharedAccess, type Shelf, teamsOf } from "../../../gen/web.effect.vibe"
+import { actionsOn, type CardSaid, daysLeft, dotOn, enoughToStart, sharedAccess, type Shelf, teamsOf } from "../../../gen/web.effect.vibe"
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
 import { mine, onShelf, type ProjectCard } from "../../lists.vibe"
 import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
 import { accountOf, spacesOf } from "../../account.vibe"
-import { appStatusSaid, appViewOf, primaryNow } from "../../building.vibe"
+import { cardSaidNow, cardViewOf, primaryNow } from "../../building.vibe"
 import { createProject, restoreProject, startKept } from "../../projects.vibe"
 import { to } from "../../routes.ts"
 import { attempt } from "../../run.ts"
@@ -139,11 +139,22 @@ function Tile({ runtime, card, now, owner, onOpen }: { readonly runtime: AppRunt
   )
 }
 
+const cardWords: Readonly<Record<CardSaid, string>> = {
+  SaysNothing: "",
+  SaysBuilding: "Building the app",
+  SaysFailed: "The build failed",
+  SaysPreviewReady: "Preview ready",
+  SaysDesignChanged: "The design changed since the app was built",
+  SaysPublished: "Published",
+  SaysPaused: "Paused",
+  SaysTakenDown: "Taken down",
+}
+
 function AppStatus({ runtime, card }: { readonly runtime: AppRuntime; readonly card: ProjectCard }) {
-  const app = useLive(runtime, `app/${card.org}/${card.project}`, () => appViewOf(card.org, card.project))
+  const app = useLive(runtime, `app-card/${card.org}/${card.project}`, () => cardViewOf(card.org, card.project))
   if (app.kind !== "value") return null
-  const said = appStatusSaid(app.value)
-  if (said === undefined) return null
+  const said = cardWords[cardSaidNow(app.value)]
+  if (said === "") return null
   return (
     <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
       {dotOn(primaryNow(app.value)) ? <span role="img" aria-label="Something new" className="size-2 rounded-full bg-primary" /> : null}

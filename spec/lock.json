@@ -2631,17 +2631,17 @@
         "b91182abf932"
       ],
       "## Story: Create the app, follow its build and publish it": [
-        "f10f4da90ed7"
+        "d52c98660536"
       ],
-      "Story: Create the app, follow its build and publish it / The project's one button is Building while a build runs, then Create app before the app was first built, Update app while the design differs from what was built, Publish while hosting would publish the preview, and otherwise Open app": [
-        "c3f8579ca259",
-        "220121635829",
-        "dbcca0f6cc92"
+      "Story: Create the app, follow its build and publish it / The project's one button is Building while a build runs, then Create app before the app was first built, Update app while the design differs from what was built, Publish while hosting would publish the preview, Open app while the published app answers, and otherwise none": [
+        "7f7f99a89e1a",
+        "49f173fe875c",
+        "b702f3d19c8b"
       ],
       "Story: Create the app, follow its build and publish it / On a plan that builds no app, Create app and Update app are See plans, and a build's button is filled only while billing would hold what it uses": [
         "084c7f186157",
         "f15d6537f730",
-        "c1163cefc7cf"
+        "262a02c8a478"
       ],
       "Story: Create the app, follow its build and publish it / A build shows four stages, Planning, Building, Checking and Preview ready: those before the current one done, the current one working or, for a build that failed, was stopped or was refused, where it stopped, and those after waiting": [
         "e3b0c44298fc",
@@ -2649,19 +2649,19 @@
         "e65ae1eea174"
       ],
       "Story: Create the app, follow its build and publish it / Under the current stage the build lists what its helpers are doing, each line named after a story or after none, and waiting, working, being tidied up or done": [
-        "e1395acd312c",
-        "2514a2cda74d",
+        "7e871acd50bd",
+        "1ad1c0409af1",
         "ad50cc1bcc06"
       ],
       "Story: Create the app, follow its build and publish it / The time left is worked out from the work still to do, the same way before a build starts and while it runs": [
         "e259df755d47",
         "0c06ef617937",
-        "c04e4f2cf4ef"
+        "a55d0525e6ed"
       ],
       "Story: Create the app, follow its build and publish it / A finished build is told in the project until the person dismisses it, and the project's card says whether its app is building or its preview is ready": [
-        "e3b0c44298fc",
-        "cde58fa99582",
-        "e65ae1eea174"
+        "68cc472d0393",
+        "1da890b2adbf",
+        "db5a99986fdb"
       ],
       "Story: Create the app, follow its build and publish it / Update app lists the versions of the design made since the one the app was built from": [
         "e3b0c44298fc",
@@ -2671,10 +2671,10 @@
         "e3b0c44298fc",
         "199f5164571e"
       ],
-      "Story: Create the app, follow its build and publish it / A preview or published app staff took down says so on App, with the reason they gave, and Go back is not offered for it": [
-        "e3b0c44298fc",
-        "cbb3ca1a8e70",
-        "634cc008becb"
+      "Story: Create the app, follow its build and publish it / A preview or published app staff took down says so on App, with the reason they gave, and offers nothing that opens it and no Go back": [
+        "a51aa888ac60",
+        "03516e6cde77",
+        "12c1babf1f12"
       ],
       "## Story: Choose what I see": [
         "eed7ad7f9c15"
@@ -2690,9 +2690,9 @@
         "b8a876c0f0f0"
       ],
       "Story: Choose what I see / With Advanced mode on, each story shows the rules its app's build wrote for it, each with its state and, on request, its formal model, and before any are written says so": [
-        "2e7450dc5f2f",
-        "9902635fa347",
-        "c04e4f2cf4ef"
+        "22ee5575e630",
+        "b1a94f7dd5d4",
+        "a55d0525e6ed"
       ]
     }
   },

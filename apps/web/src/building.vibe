@@ -2,7 +2,7 @@
 import { type InstanceKey, type OrgId, type ProjectId, Transport } from "@vc/kit"
 import { Schemas as BuildSchemas, toolCreate, toolDismiss, toolReadBuild, toolStop, toolUpdate } from "../gen/builds.effect.vibe"
 import { Schemas as HostingSchemas, toolGoBack, toolPublish, toolReadHosting, toolRepublish, toolStopPublishing } from "../gen/hosting.effect.vibe"
-import { primaryOf, toldOf } from "../gen/web.effect.vibe"
+import { cardSaid, primaryOf } from "../gen/web.effect.vibe"
 import { read } from "./lists.vibe"
 import { asked, Refused, subscribeInvalidation } from "./transport.vibe"
 
@@ -38,9 +38,12 @@ export type HostingView = typeof HostingShape.Type
 export type NameView = typeof NameShape.Type
 export type Refusal = typeof RefusalShape.Type
 
-export interface AppView {
+export interface CardView {
   readonly build: BuildView
   readonly hosting: HostingView
+}
+
+export interface AppView extends CardView {
   readonly name: NameView
 }
 
@@ -67,28 +70,27 @@ const changes = (org: OrgId, project: ProjectId) =>
 
 const buildNow = (org: OrgId, project: ProjectId) => read(toolReadBuild.instance.fullName, { org, project }, BuildShape)
 
-export effect function appNow(org: OrgId, project: ProjectId) {
-  const [build, hosting, name] = try Effect.all([
-    buildNow(org, project),
-    read(toolReadHosting.instance.fullName, { org, project }, HostingShape),
-    read("hosting_checkName", { org, project }, NameShape),
-  ], { concurrency: 3 })
+const hostingNow = (org: OrgId, project: ProjectId) => read(toolReadHosting.instance.fullName, { org, project }, HostingShape)
+
+effect function appNow(org: OrgId, project: ProjectId) {
+  const [build, hosting, name] = try Effect.all([buildNow(org, project), hostingNow(org, project), read("hosting_checkName", { org, project }, NameShape)], { concurrency: 3 })
   return { build, hosting, name } satisfies AppView
 }
 
-export const primaryNow = (view: AppView) => primaryOf(view.build.builds, view.build.outOfDate, view.hosting.app)
-
-export function appStatusSaid(view: AppView): string | undefined {
-  const primary = primaryNow(view)
-  if (primary === "BuildingIt") return "Building the app"
-  if (toldOf(view.build.builds) === "BuildFailed") return "The build failed"
-  if (primary === "PublishIt") return "Preview ready"
-  if (primary === "UpdateTheApp") return "The design changed since the app was built"
-  return view.hosting.app.online ? "Published" : undefined
+effect function cardNow(org: OrgId, project: ProjectId) {
+  const [build, hosting] = try Effect.all([buildNow(org, project), hostingNow(org, project)], { concurrency: 2 })
+  return { build, hosting } satisfies CardView
 }
 
-export const appViewOf = (org: OrgId, project: ProjectId) =>
-  Stream.concat(Stream.make(undefined), changes(org, project)) |> Stream.mapEffect(%, () => appNow(org, project))
+export const primaryNow = (view: CardView) => primaryOf(view.build.builds, view.build.outOfDate, view.hosting.app)
+
+export const cardSaidNow = (view: CardView) => cardSaid(view.build.builds, view.build.outOfDate, view.hosting.app)
+
+const latest = <E, R>(triggers: Stream.Stream<void, E, R>) => Stream.concat(Stream.make(undefined), triggers) |> Stream.buffer(%, { capacity: 1, strategy: "sliding" })
+
+export const appViewOf = (org: OrgId, project: ProjectId) => latest(changes(org, project)) |> Stream.mapEffect(%, () => appNow(org, project))
+
+export const cardViewOf = (org: OrgId, project: ProjectId) => latest(invalidations(["builds", "hosting"])) |> Stream.mapEffect(%, () => cardNow(org, project))
 
 effect function claimed(org: OrgId, project: ProjectId, fullName: string, name: string) {
   const reply = try asked(fullName, { org, project, name })
@@ -108,8 +110,8 @@ effect function named(org: OrgId, project: ProjectId, name: string) {
   if (Option.isNone(seen)) throw new Refused({ reason: "The address is yours, but the build did not start. Try again." })
 }
 
-export effect function createApp(org: OrgId, project: ProjectId, name: string) {
-  try claimed(org, project, "hosting_claimName", name)
+export effect function createApp(org: OrgId, project: ProjectId, name: string, held: string) {
+  try claimed(org, project, held === "" || held === name ? "hosting_claimName" : "hosting_renameApp", name)
   try named(org, project, name)
   try asked(toolCreate.instance.fullName, { org, project })
 }
