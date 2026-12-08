@@ -262,7 +262,7 @@ effect function openFullStack(tag: string, runner = false) {
     CALLS_BUCKET: callsBucket,
     GATEWAY_CHAT_KEY: "inf_twin_chat",
     TWIN_NAMESPACE: namespace,
-    ...(runnerServer === undefined ? {} : { AUTH_SECRET: runSecret, VC_ORIGIN: runnerServer.url, GATEWAY_BUILD_KEY: "inf_twin_build" }),
+    ...(runnerServer === undefined ? {} : { AUTH_SECRET: runSecret, VC_ORIGIN: runnerServer.url, GATEWAY_BUILD_KEY: "inf_twin_build", CF_EMAIL_TOKEN: "cf_twin_token" }),
   }
   try promise(() => sendHttp("POST", `${endpoints.r2}/__twin/buckets`, { body: { name: callsBucket } }))
 
@@ -606,7 +606,7 @@ const stopCite = `spec/builds/index.md, "Story: Stop a build"`
 
 interface CallSeen { readonly phase: string; readonly origin: string; readonly whose: string; readonly trace: string }
 
-it.live(`Create the app and watch it build (${buildsCite}): on Free, Create app is refused before any model is asked; on a paid plan it holds 25 calls, its one recorded planning call names a step per story, titled after the story, with each story's rules and formal models, each helper reads its brief and works under the build's trace for the person who pressed the button, a step whose checks fail is shown being tidied up and then done, the rules come out proved and tested, and the build reaches Preview ready using its 25 calls; a design change marks the app out of date, Update app builds only the changed story for 5 calls, and a build stopped before its calls are held uses none (${stopCite})`, () =>
+it.live(`Create the app and watch it build (${buildsCite}): Create app waits for the app's name; on Free it is refused before any model is asked; on a paid plan it holds 25 calls, and a plan with one step it may not take is refused whole, ends failed and gives the calls back; its one recorded planning call names a step per story, titled after the story, with each story's rules and formal models, each helper reads only its own task's brief and works under the build's trace for the person who pressed the button, a step whose checks fail is shown being tidied up and then done, the rules come out proved and tested, and the build reaches Preview ready using its 25 calls, with an email for each end; a design change marks the app out of date until it is undone, Update app builds only the changed story for 5 calls, and taking a story out is out of date too and is built by a step named after no story; a build stopped before its calls are held, stopped while it builds or whose project is deleted uses none and lets its machines go (${stopCite})`, () =>
   effect {
     provide fullTwinLayer() {
       const twins = try Twins
@@ -620,6 +620,7 @@ it.live(`Create the app and watch it build (${buildsCite}): on Free, Create app 
         const as = `session:${owner}`
         const at = { org, project }
         const projRef: CellRef = { kind: "project", org, project }
+        const address = `${owner}@tables.test`
         const read = <T>(name: string, body: unknown) => valueOf<T>(env, as, name, body)
         const calls = effect { return (try read<AccountView>("billing_readAccount", { person: owner })).calls }
         const shown = effect { return try read<BuildView>("builds_readBuild", at) }
@@ -637,18 +638,50 @@ it.live(`Create the app and watch it build (${buildsCite}): on Free, Create app 
           const events = try Effect.try(() => rows.map((row) => JSON.parse(row.event) as { readonly type: string; readonly number?: number; readonly task?: number; readonly progress?: string }))
           return events.filter((event) => event.type === "move" && event.number === number).map((event) => `${event.task} ${event.progress}`)
         }
-        const builtUntil = (number: number) => effect {
+        const kept = effect {
+          const state = try env.readMachineState<BuildView["builds"]>(projRef, "builds", "builds" as InstanceKey)
+          return { builds: state ?? (try shown).builds, outOfDate: false } satisfies BuildView
+        }
+        const until = (done: (view: BuildView) => boolean) => effect {
           for (let round = 0; round < 1200; round++) {
-            const now = try shown
-            if (now.builds.current.number === number && !["Planning", "Building", "Checking"].includes(now.builds.current.stage)) return now
+            try env.settle
+            const now = try kept
+            if (done(now)) return now
             try sleep("250 millis")
           }
+          return try kept
+        }
+        const builtUntil = (number: number) => effect {
+          try until((now) => now.builds.current.number === number && !["Planning", "Building", "Checking"].includes(now.builds.current.stage))
           return try shown
         }
         const containersOf = (goal: string) => effect {
           const state = try env.readMachineState<Goal>(projRef, "swarm", goal as InstanceKey)
           return state === undefined ? [] : state.numbers.map((task) => state.tasks[task]?.container ?? "")
         }
+        const boat = try Effect.try(() => makeBoatProviderLayer({ BOAT_API_KEY: "boat_twin_e2e_key" }, env.endpoints))
+        const taskSandboxes = BoatProvider.use((b) => b.listSandboxes({ role: "task", project }))
+          |> Effect.provide(%, boat)
+          |> Effect.map(%, (all) => all.map((sandbox) => sandbox.labels?.container ?? "").sort())
+        const goalEnded = (goal: string) => effect {
+          for (let round = 0; round < 400; round++) {
+            try env.settle
+            const state = try env.readMachineState<Goal>(projRef, "swarm", goal as InstanceKey)
+            const left = try taskSandboxes
+            if (state !== undefined && state.phase === "Stopped" && left.length === 0) return [state.phase, left]
+            try sleep("250 millis")
+          }
+          const state = try env.readMachineState<Goal>(projRef, "swarm", goal as InstanceKey)
+          return [state?.phase ?? "", try taskSandboxes]
+        }
+        const mails = effect {
+          const inbox = try promise(() => sendHttp<{ readonly messages?: ReadonlyArray<{ readonly subject: string }> }>("GET", `${env.endpoints.email}/__twin/messages?to=${encodeURIComponent(address)}`, { namespace: env.namespace }))
+          return (inbox.json.messages ?? []).map((message) => message.subject)
+        }
+        const gate = { open: (): void => undefined }
+        const held = () => new Promise<unknown>((resolve) => {
+          gate.open = () => resolve(undefined)
+        })
         const viewOf = (view: BuildView) => {
           const b = view.builds.current
           return {
@@ -682,18 +715,42 @@ it.live(`Create the app and watch it build (${buildsCite}): on Free, Create app 
         const cancelButton = design.doc.stories[1]?.steps[0]?.links[0] ?? 0
         const beforeBuild = try shown
 
+        const unnamed = (try env.apiTool("builds_create", as, at)).status
+        try expectStatus(try env.apiTool("hosting_claimName", as, { ...at, name: "tables" }), 200, "the app is named")
+        try env.settle
+        const named = (try shown).builds.app
+
         const freeCalls = try calls
         try read<unknown>("builds_create", at)
         try env.settle
         const onFree = [viewOf(try shown), try calls, try traced("build-1")]
 
+        const customer = try promise(() => sendHttp<{ readonly id: string }>("POST", `${env.endpoints.stripe}/v1/customers`, {
+          namespace: env.namespace,
+          raw: `email=${encodeURIComponent(address)}&name=Ada`,
+          headers: { authorization: "Bearer sk_test_twin", "content-type": "application/x-www-form-urlencoded" },
+        }))
         const monthStart = Math.floor(env.stack.clockNow() / 1000)
-        const subscription = { id: "sub_tables", customer: "cus_tables", status: "active", metadata: { person: owner }, items: { data: [{ current_period_start: monthStart, current_period_end: monthStart + 30 * 86400, price: { product: "slop_p20" } }] } }
+        const subscription = { id: "sub_tables", customer: customer.json.id, status: "active", metadata: { person: owner }, items: { data: [{ current_period_start: monthStart, current_period_end: monthStart + 30 * 86400, price: { product: "slop_p20" } }] } }
         const paid = JSON.stringify({ id: "evt_tables_created", type: "customer.subscription.created", api_version: stripeApiVersion, data: { object: subscription } })
         const signature = try Effect.promise(() => signStripePayload("whsec_stripe_twin", monthStart, paid))
         try expectStatus(try env.stack.deliverWebhook("stripe", paid, { "stripe-signature": signature }), 200, "the plan is paid")
         try env.settle
         const paidCalls = try calls
+
+        try scripted(env, [
+          { kind: "tool_use", name: "plan_app", input: { steps: [
+            { story: book, needs: [], brief: "Make booking a table work.", rules: [rule("Two bookings never take the same table at the same time", true)] },
+            { story: cancel, needs: [3], brief: "Make cancelling a booking work.", rules: [rule("A booking can be cancelled", false)] },
+          ] } },
+        ])
+        try read<unknown>("builds_create", at)
+        const unplanned = try builtUntil(2)
+        try env.settle
+        const unplannedCalls = try calls
+        const unplannedTrace = try traced("build-2")
+        const unplannedGoal = try env.readMachineState<Goal>(projRef, "swarm", "build-2" as InstanceKey)
+        const failedMails = try mails
 
         try scripted(env, [
           { kind: "tool_use", name: "plan_app", input: { steps: [
@@ -708,13 +765,23 @@ it.live(`Create the app and watch it build (${buildsCite}): on Free, Create app 
         beforeAsk.run = () => sendHttp("POST", `${env.endpoints.boat}/__twin/fail`, { namespace: env.namespace, body: { route: "/commands", status: 500, times: 1 } })
         try read<unknown>("builds_create", at)
         const holding = try calls
-        const created = try builtUntil(2)
+        const working = try until((now) => now.builds.current.number === 3 && Object.values(now.builds.current.steps).some((step) => step.state === "Working"))
+        const [firstHelper = ""] = try containersOf("build-3")
+        const asOther = (try env.apiTool("builds_readBrief", `run:${org}:${project}:${ids.make("ContainerId")}`, { ...at, goal: "build-3", task: 0 })).status
+        const asHolder = (try env.apiTool("builds_readBrief", `run:${org}:${project}:${firstHelper}`, { ...at, goal: "build-3", task: 0 })).json.value
+        const created = try builtUntil(3)
+        try env.settle
         const createdCalls = try calls
-        const createdTrace = try traced("build-2")
-        const createdMoves = try moves(2)
+        const createdTrace = try traced("build-3")
+        const createdMoves = try moves(3)
+        const readyMails = try mails
 
         try read<unknown>("design_editText", { ...at, element: cancelButton, words: "Cancel this booking" })
-        const changed = try shown
+        const changed = (try shown).outOfDate
+        try read<unknown>("design_undo", at)
+        const undone = (try shown).outOfDate
+        try read<unknown>("design_redo", at)
+        const redone = (try shown).outOfDate
         try scripted(env, [
           { kind: "tool_use", name: "plan_app", input: { steps: [
             { story: cancel, needs: [], brief: "Cancelling now says Cancel this booking.", rules: [rule("A booking can be cancelled", false)] },
@@ -722,37 +789,82 @@ it.live(`Create the app and watch it build (${buildsCite}): on Free, Create app 
           ...helper("cancel.txt", "cancel this booking\n", "Cancelling says so now."),
         ])
         try read<unknown>("builds_update", at)
-        const updated = try builtUntil(3)
+        const updated = try builtUntil(4)
         const updatedCalls = try calls
-        const updatedTrace = try traced("build-3")
+        const updatedTrace = try traced("build-4")
 
-        try read<unknown>("design_editText", { ...at, element: cancelButton, words: "Cancel it" })
+        try read<unknown>("design_deleteStory", { ...at, story: cancel })
+        const storyTakenOut = (try shown).outOfDate
+        try scripted(env, [
+          { kind: "tool_use", name: "plan_app", input: { steps: [
+            { story: 0, needs: [], brief: "Cancelling a booking was taken out of the design: take it out of the app.", rules: [] },
+          ] } },
+          ...helper("cancel.txt", "", "Cancelling is gone."),
+        ])
+        try read<unknown>("builds_update", at)
+        const trimmed = try builtUntil(5)
+        const trimmedCalls = try calls
+
+        try read<unknown>("design_editText", { ...at, element: design.doc.stories[0]?.steps[0]?.links[0] ?? 0, words: "Book now" })
         env.flags.settling = false
         try read<unknown>("builds_update", at)
         try read<unknown>("builds_stop", at)
         env.flags.settling = true
         try env.settle
-        const stopped = [viewOf(try shown), try calls, try traced("build-4")]
+        const stopped = [viewOf(try shown), try calls, try traced("build-6")]
 
-        dropWorkspaces([...(try containersOf("build-2")), ...(try containersOf("build-3"))])
+        const blocked = (number: number) => effect {
+          try scripted(env, [
+            { kind: "tool_use", name: "plan_app", input: { steps: [
+              { story: book, needs: [], brief: "Booking now says Book now.", rules: [rule("Two bookings never take the same table at the same time", true)] },
+            ] } },
+            ...helper("book.txt", "book now\n", "Booking says so now."),
+          ])
+          beforeAsk.skip = 1
+          beforeAsk.run = held
+          try read<unknown>("builds_update", at)
+          return try until((now) => now.builds.current.number === number && Object.values(now.builds.current.steps).some((step) => step.state === "Working"))
+        }
+        const whileBuilding = try blocked(7)
+        try read<unknown>("builds_stop", at)
+        try env.settle
+        const stoppedBuilding = [viewOf(try shown).stage, try calls]
+        gate.open()
+        const stoppedGoal = try goalEnded("build-7")
+
+        const beforeDelete = try blocked(8)
+        try expectStatus(try env.apiTool("projects_remove", as, at), 200, "the project is deleted mid-build")
+        try env.settle
+        const deleted = [(try kept).builds.current.stage, try calls]
+        gate.open()
+        const deletedGoal = try goalEnded("build-8")
+
+        const used: Array<string> = []
+        for (const goal of ["build-3", "build-4", "build-5", "build-7", "build-8"]) used.push(...(try containersOf(goal)))
+        dropWorkspaces(used)
         try env.closeRunner
         try promise(() => gateway.close())
         try env.stack.close()
 
         const bookRule = [book, "Two bookings never take the same table at the same time", true, true]
         const cancelRule = [cancel, "A booking can be cancelled", true, false]
-        try same([beforeBuild.outOfDate, beforeBuild.builds.current.stage], [false, "NotStarted"])
+        try same([beforeBuild.outOfDate, beforeBuild.builds.current.stage, unnamed, named], [false, "NotStarted", 409, "tables"])
         try same(onFree, [{ stage: "Refused", why: "NotOnPlan", kind: "Create", asked: [book, cancel], repaired: false, steps: [], rules: [], outOfDate: false }, freeCalls, []])
-        try same(holding, paidCalls - 25)
+        try same([viewOf(unplanned), unplannedCalls, unplannedTrace, unplannedGoal?.count ?? 0, failedMails], [
+          { stage: "Failed", why: "Unplanned", kind: "Create", asked: [book, cancel], repaired: false, steps: [], rules: [], outOfDate: false },
+          paidCalls, ["BuildPlan the person Answered"], 0, ["Your app could not be built"],
+        ])
+        try same([holding, working.builds.current.stage], [paidCalls - 25, "Building"])
+        try same([asOther, (asHolder as string).startsWith("Make booking a table work.")], [403, true])
         try same(viewOf(created), {
           stage: "PreviewReady", why: "NoReason", kind: "Create", asked: [book, cancel], repaired: true,
           steps: [["Book a table", "Done"], ["Cancel a booking", "Done"]],
           rules: [[...bookRule, "Proved"], [...cancelRule, "Tested"]],
           outOfDate: false,
         })
-        try same([createdCalls, createdTrace], [paidCalls - 25, ["BuildPlan the person Answered", ...Array.from({ length: 6 }, () => "Run the person Answered")]])
+        try same([createdCalls, createdTrace, readyMails], [paidCalls - 25, ["BuildPlan the person Answered", ...Array.from({ length: 6 }, () => "Run the person Answered")], ["Your app could not be built", "Your app is ready"]])
         try check(createdMoves.indexOf("0 Repairing") > createdMoves.indexOf("0 Working") && createdMoves.lastIndexOf("0 Done") > createdMoves.indexOf("0 Repairing"), `the first step is tidied up and then done: ${createdMoves.join(", ")}`)
-        try same(changed.outOfDate, true)
+        try same([changed, undone, redone], [true, false, true])
         try same(viewOf(updated), {
           stage: "PreviewReady", why: "NoReason", kind: "Update", asked: [cancel], repaired: false,
           steps: [["Cancel a booking", "Done"]],
@@ -760,7 +872,10 @@ it.live(`Create the app and watch it build (${buildsCite}): on Free, Create app 
           outOfDate: false,
         })
         try same([updatedCalls, updatedTrace], [paidCalls - 30, ["BuildPlan the person Answered", "Run the person Answered", "Run the person Answered"]])
-        try same(stopped, [{ stage: "Stopped", why: "NoReason", kind: "Update", asked: [cancel], repaired: false, steps: [], rules: [], outOfDate: true }, paidCalls - 30, []])
+        try same([storyTakenOut, viewOf(trimmed), trimmedCalls], [true, { stage: "PreviewReady", why: "NoReason", kind: "Update", asked: [], repaired: false, steps: [["", "Done"]], rules: [], outOfDate: false }, paidCalls - 35])
+        try same(stopped, [{ stage: "Stopped", why: "NoReason", kind: "Update", asked: [book], repaired: false, steps: [], rules: [], outOfDate: true }, paidCalls - 35, []])
+        try same([whileBuilding.builds.current.stage, stoppedBuilding, stoppedGoal], ["Building", ["Stopped", paidCalls - 35], ["Stopped", []]])
+        try same([beforeDelete.builds.current.stage, deleted, deletedGoal], ["Building", ["Stopped", paidCalls - 35], ["Stopped", []]])
       }
     }
   },

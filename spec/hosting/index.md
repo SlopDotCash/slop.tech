@@ -21,6 +21,9 @@ long-running service or a secret to set.
 
 ### An app has a preview, a published version and the one published before it, whether the published app is up, who may open the preview, and what billing or staff took down
 
+The app also knows the run whose checks made its newest preview, and the
+newest version uploaded to answer at the preview address.
+
 Who is asking is what they are to the project, its owner, someone who can
 edit or someone who can view, and what that may do is the permission table
 of [Identity](../identity/index.md#each-role-may-do-what-its-row-of-the-permission-table-says-and-nothing-else).
@@ -35,13 +38,13 @@ type Sender = Owner | Editor | Viewer | Outsider | Staff | Review | Billing | Pr
 type Audience = Invited | Anyone
 type Part = ThePreview | ThePublished
 type App = {
-  preview: int, published: int, previous: int, online: bool,
+  preview: int, passed: str, live: int, published: int, previous: int, online: bool,
   audience: Audience, epoch: int,
   paused: bool, previewDown: bool, publishedDown: bool, withdrawn: bool, gone: bool
 }
 
 pure val initial: App = {
-  preview: 0, published: 0, previous: 0, online: false,
+  preview: 0, passed: "", live: 0, published: 0, previous: 0, online: false,
   audience: Invited, epoch: 0,
   paused: false, previewDown: false, publishedDown: false, withdrawn: false, gone: false
 }
@@ -61,15 +64,34 @@ pure def lawMayBuildIsIdentitys(by: Sender): bool = mayBuild(by) iff I::may(role
 ### Every version that passed its checks becomes the preview
 
 A build's checks passing on main make the next version, and the preview
-moves to it at once. A preview staff took down stays down while new
-versions arrive.
+moves to it at once, naming the run that passed. A preview staff took down
+stays down while new versions arrive.
 
 ```quint
-pure def canPassMainChecks(a: App, by: Sender): bool = by == Owner
-pure def passMainChecks(a: App, by: Sender): App = { ...a, preview: a.preview + 1 }
+pure def canPassMainChecks(a: App, runKey: str, by: Sender): bool = by == Owner
+pure def passMainChecks(a: App, runKey: str, by: Sender): App = { ...a, preview: a.preview + 1, passed: runKey }
+
+pure val runKeyValues = Set("build-1/main-0")
 
 pure def stepOnlyAPassMovesThePreview(before: App, via: str, after: App): bool =
   (after.preview != before.preview) implies (via == "passMainChecks" and after.preview == before.preview + 1)
+```
+
+### A version goes live at the preview address once it is uploaded, and only a version that passed its checks
+
+The build whose run made the preview hears that it went live only then.
+
+```quint
+pure def canGoLive(a: App, upTo: int, by: Sender): bool = by == Owner and upTo >= 1 and upTo <= a.preview
+pure def goLive(a: App, upTo: int, by: Sender): App = { ...a, live: if (upTo > a.live) upTo else a.live }
+
+pure def alwaysOnlyAPassedVersionGoesLive(a: App): bool = 0 <= a.live and a.live <= a.preview
+
+pure val upToValues = Set(0, 1, 2)
+
+pure def sometimesLive(a: App): bool = a.live >= 1
+
+pure val eval_witness_sometimesLive = (("passMainChecks", "build-1/main-0", Owner), ("goLive", 1, Owner))
 ```
 
 ### The preview answers only while it has a version, its project is not deleted, and staff have not taken it down
@@ -109,7 +131,7 @@ pure def stepTheAudienceMovesOnlyForward(before: App, via: str, after: App): boo
 pure def sometimesAnyoneMayOpenThePreview(a: App): bool = mayOpenPreview(a, false)
 
 pure val eval_witness_sometimesAnyoneMayOpenThePreview =
-  (("passMainChecks", Owner), ("setAudience", Anyone, 1, Review))
+  (("passMainChecks", "build-1/main-0", Owner), ("setAudience", Anyone, 1, Review))
 ```
 
 ## Story: Publish and go back
@@ -209,7 +231,7 @@ pure def stepOnlyABuilderPublishes(before: App, via: str, after: App): bool =
 pure def sometimesWentBack(a: App): bool = a.online and a.published > 0 and a.published < a.preview and a.previous == 0
 
 pure val eval_witness_sometimesWentBack = (
-  ("passMainChecks", Owner), ("publish", Owner), ("passMainChecks", Owner), ("publish", Editor),
+  ("passMainChecks", "build-1/main-0", Owner), ("publish", Owner), ("passMainChecks", "build-1/main-0", Owner), ("publish", Editor),
   ("goBack", Editor)
 )
 ```
@@ -325,7 +347,7 @@ pure val acceptChecksPassMainHosting: W::Wire = {
 }
 pure val emitHostingReadyBuilds: W::Wire = {
   name: "hostingReadyBuilds", side: W::Emit, from: "hosting",
-  after: Set("passMainChecks"), to: "builds",
+  after: Set("goLive"), to: "builds",
   does: "ready", as: "Hosting", onRefused: W::Drop, machine: reflected
 }
 pure val emitHostingPromoteProjects: W::Wire = {

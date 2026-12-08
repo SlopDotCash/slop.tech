@@ -576,13 +576,13 @@ const fixtureBrief = "Add hello.txt saying hello, show it, and check the work."
 
 const plantedBuild = {
   current: {
-    number: 1, kind: "Create", who: "per_01J0000000000000000000000A", revision: 0, began: 0, stage: "Building", held: true,
+    number: 1, kind: "Create", who: "per_01J0000000000000000000000A", revision: 0, whole: "w1", began: 0, stage: "Building", held: true,
     marks: [{ story: 2, title: "Say hello", mark: "m" }], asked: [2], call: "call", recorded: true,
     steps: { 0: { story: 2, title: "Say hello", state: "Waiting", activity: "Idle" } }, count: 1,
     rules: [{ story: 2, text: "hello.txt says hello", quint: "pure def alwaysHello(s: State): bool = true", proves: false, state: "NotChecked" }],
     merged: false, previewed: false, repaired: false, why: "NoReason",
   },
-  built: -1, marks: [], next: 2, notice: false,
+  built: -1, whole: "", app: "tables", marks: [], next: 2, notice: false,
 }
 
 const fixtureReplies = [

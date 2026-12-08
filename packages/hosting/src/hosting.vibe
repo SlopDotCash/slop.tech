@@ -151,6 +151,7 @@ effect function converge<T, R>(wanted: T!!, write: (want: T) => void!HostingProv
   try write(want)
   const still = try wanted
   if (JSON.stringify(still) !== JSON.stringify(want)) throw new HostingProviderError({ retryable: true, message: "the cell moved on while it was written; writing again" })
+  return want
 }
 
 function builderOf(acting: Acting): "Owner" | "Editor" | undefined {
@@ -208,10 +209,10 @@ const hostingMachine: GenMachine<App, HostingEvent, HostingSender, App> = {
 const appNow = stateOf("hosting", Hosting.decodeState, Hosting.initial, "")
 
 effect function uploaded(cell: CellRef, part: keyof AppScripts, version: (app: App) => number) {
-  if (cell.kind !== "project") return
+  if (cell.kind !== "project") return 0
   const provider = try HostingProvider
   const scripts = try scriptsOf(cell.org, cell.project)
-  try converge(appNow |> Effect.map(%, version), (wanted) => wanted === 0 ? Effect.void : provider.upload(scripts[part], wanted))
+  return try converge(appNow |> Effect.map(%, version), (wanted) => wanted === 0 ? Effect.void : provider.upload(scripts[part], wanted))
 }
 
 effect function routed(cell: CellRef) {
@@ -255,9 +256,9 @@ const hostingJobs = [
     when: (_accepted: App, event: HostingEvent) => event.type === "passMainChecks",
     perform: (_key: InstanceKey, _accepted: App, _idem: unknown, cell: CellRef) =>
       retrying(effect {
-        try uploaded(cell, "preview", (app) => app.preview)
+        const upTo = try uploaded(cell, "preview", (app) => app.preview)
         try routed(cell)
-        return [] as ReadonlyArray<HostingEvent>
+        return upTo === 0 ? [] : [{ type: "goLive", upTo } satisfies HostingEvent]
       }),
   },
   {
@@ -273,7 +274,7 @@ const hostingJobs = [
   {
     name: "hosting_route",
     when: (_accepted: App, event: HostingEvent) =>
-      event.type !== "passMainChecks" && event.type !== "publish" && event.type !== "goBack" && event.type !== "forget",
+      event.type !== "passMainChecks" && event.type !== "goLive" && event.type !== "publish" && event.type !== "goBack" && event.type !== "forget",
     perform: (_key: InstanceKey, _accepted: App, _idem: unknown, cell: CellRef) =>
       retrying(effect {
         try routed(cell)
@@ -701,7 +702,21 @@ const hostingEmits = [
     (after) => ({ version: after.published }),
     (_msg, from) => ({ cell: from, key: "" as InstanceKey }),
   ),
-  emit(Hosting.emitHostingReadyBuilds.instance, () => ({}), (_msg, from) => ({ cell: from, key: "builds" as InstanceKey })),
+  emit<NamesProof, void, { readonly org: string; readonly project: string; readonly name: string }>(
+    Names.emitNamesNameBuilds.instance,
+    (after) => {
+      const app = after.touched.app ?? ""
+      const [org = "", project = ""] = app.split("/")
+      const name = Names.nameOf(after.names, app)
+      return org === "" || project === "" || name === "" ? undefined : { org, project, name }
+    },
+    (msg) => ({ cell: { kind: "project", org: msg.org as OrgId, project: msg.project as ProjectId }, key: "builds" as InstanceKey }),
+  ),
+  emit<App, void, { readonly runKey: string }>(
+    Hosting.emitHostingReadyBuilds.instance,
+    (after, before) => (after.live > (before as App).live && after.live === after.preview ? { runKey: after.passed } : undefined),
+    (_msg, from) => ({ cell: from, key: "builds" as InstanceKey }),
+  ),
 ]
 
 schema PassedRun { runKey?: string }
@@ -714,7 +729,7 @@ const hostingAccepts = [
   accept<HostingEvent, HostingSender, void, PassedRun>(
     Hosting.acceptChecksPassMainHosting.instance,
     PassedRun,
-    () => ({ event: { type: "passMainChecks" }, detail: undefined }),
+    (m) => ({ event: { type: "passMainChecks", runKey: m.runKey ?? "" }, detail: undefined }),
     () => Effect.succeed("Owner" as HostingSender),
   ),
   accept<HostingEvent, HostingSender, void, Withdrawn>(

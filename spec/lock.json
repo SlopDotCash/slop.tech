@@ -245,6 +245,11 @@
         "685c17c560b9",
         "4155ae581ee6"
       ],
+      "Story: Use calls / A build's end is told by email to the person who started it, at the address Stripe holds for them": [
+        "62c8f58ffbe2",
+        "02210f12cbb0",
+        "4155ae581ee6"
+      ],
       "Story: Use calls / At zero calls sending stops, and nothing made is hidden": [
         "82700de69b26",
         "02bf548ae939",
@@ -280,7 +285,7 @@
       ],
       "Story: Wire and tool bindings for billing / Billing declares its cross-area wires and tools": [
         "e3b0c44298fc",
-        "4b8b7b778c0c",
+        "21a51e07de32",
         "e42744123992"
       ]
     },
@@ -289,97 +294,102 @@
         "6337ceb93dac"
       ],
       "## Story: Create the app": [
-        "54ebe62bd54b"
+        "0614bbcf43e7"
       ],
-      "Story: Create the app / A project's builds are the build now or last shown, the version and stories the app was last built from, the next build's number, and whether a notice waits": [
-        "ee3dd27ec4a7",
-        "61596d762e73",
+      "Story: Create the app / A project's builds are the build now or last shown, the design and stories the app was last built from, the app's name, the next build's number, and whether a notice waits": [
+        "aa99fdcb7e71",
+        "1efa2db010da",
         "c3e11f8f1215"
       ],
       "Story: Create the app / Each build has a number of its own, and only a running build has started": [
         "e3b0c44298fc",
         "f857df22d0dd",
-        "c1b8bf9e6abe"
+        "e23e86b2d1f4"
       ],
       "Story: Create the app / A project has one build at a time": [
         "ab5dc774700e",
         "8b37380ed214",
-        "c1b8bf9e6abe"
+        "e23e86b2d1f4"
       ],
-      "Story: Create the app / Create app builds every story of the design, and is offered only before the app was first built": [
-        "d6b1a0d2ed3e",
-        "192fbb2fdc89",
-        "c1b8bf9e6abe"
+      "Story: Create the app / The app's name is the one Names says the project claimed": [
+        "f9329b693e98",
+        "2b9ec5e11716",
+        "e23e86b2d1f4"
       ],
-      "Story: Create the app / Update app builds only the stories that changed since the app was last built": [
-        "902474ffc7f0",
-        "bb46336f4a19",
-        "19f3b80b4041"
+      "Story: Create the app / Create app builds every story of the design, and is offered only before the app was first built and once it has its name": [
+        "83c47139b836",
+        "6bc0f45ea3a0",
+        "e23e86b2d1f4"
+      ],
+      "Story: Create the app / Update app is offered exactly when the app is out of date, and builds only what changed since the app was last built": [
+        "8acb8f33dfda",
+        "65dd6009a60a",
+        "ea1017b00fc2"
       ],
       "Story: Create the app / Create app holds 25 calls and Update app 5, which billing grants only on a plan that builds": [
         "39540a269492",
         "aa2011f5a7fd",
-        "954241aee808"
+        "35132d0e77be"
       ],
       "Story: Create the app / Nothing is planned or built before the calls are held": [
         "e3b0c44298fc",
         "1cb402ea0012",
-        "c1b8bf9e6abe"
+        "e23e86b2d1f4"
       ],
       "Story: Create the app / Planning is one recorded call, opened before the model is asked and recorded once, whatever became of the build": [
         "e3b0c44298fc",
         "57e378790201",
-        "c1b8bf9e6abe"
+        "e23e86b2d1f4"
       ],
-      "Story: Create the app / Planning writes the steps, each named after a story it was asked to build, and each story's rules and formal models": [
-        "5d00394b2f2e",
-        "d8e1f5a9ee4e",
-        "ca0e9eb8e4ba"
+      "Story: Create the app / Planning writes the steps, each named after a story it was asked to build or after none, and each story's rules and formal models": [
+        "68102a06005c",
+        "5f06c0b5d5a0",
+        "d19346e9fbbd"
       ],
       "Story: Create the app / A build whose planning fails ends failed and uses nothing": [
-        "2192290dc188",
+        "5631fdf1e97b",
         "3c163af4bebb",
-        "ca0e9eb8e4ba"
+        "d19346e9fbbd"
       ],
       "Story: Create the app / Progress is read from the state of the work: each step is waiting, working, being tidied up or done, with what its helper does from a fixed list": [
         "60830622019f",
         "3240d596797c",
-        "c1b8bf9e6abe"
+        "e23e86b2d1f4"
       ],
       "Story: Create the app / A step that fails is tidied up by the system, with no person and no extra calls": [
         "e4d5e9794762",
         "8e08faa56f47",
-        "c1b8bf9e6abe"
+        "e23e86b2d1f4"
       ],
       "Story: Create the app / Checks set each rule's state: proved, tested or failing": [
         "a28a549d49a5",
         "26b4b255a0d4",
-        "c1b8bf9e6abe"
+        "e23e86b2d1f4"
       ],
       "Story: Create the app / A build reaches Preview ready once its work is merged and checked and its preview went live, and only then uses its calls and becomes what the app was built from": [
-        "4ec60f3e9d3c",
-        "7d586ed0ea6a",
-        "c1b8bf9e6abe"
+        "1ad16b13ae2c",
+        "ca17479c9b77",
+        "e23e86b2d1f4"
       ],
-      "Story: Create the app / The app is out of date exactly when the design shows another version than the one it was last built from": [
-        "fd84ae2a57de",
-        "c092f8b68cd9",
-        "c1b8bf9e6abe"
+      "Story: Create the app / The app is out of date exactly when the design differs from the one it was last built from": [
+        "3bfbfa4827e3",
+        "cb4c2d08b297",
+        "e23e86b2d1f4"
       ],
       "Story: Create the app / A finish is noticed: the person gets an email and a notice in the project, until they dismiss it": [
-        "745cef5ded6c",
+        "fa3dc9af5cc7",
         "b31d6aee95c9",
-        "c1b8bf9e6abe"
+        "e23e86b2d1f4"
       ],
       "Story: Create the app / A build can be created, repaired and reach its preview, and the app updated": [
         "e3b0c44298fc",
-        "308024c51267",
-        "c1b8bf9e6abe"
+        "918f7381cc78",
+        "e23e86b2d1f4"
       ],
       "Story: Create the app / A build can fail, be refused or be stopped, and uses nothing": [
         "e3b0c44298fc",
-        "8fb72e18a2c9",
-        "a55f2951c28f"
+        "25a54af0f5fb",
+        "6fea005be590"
       ],
       "## Story: Stop a build": [
         "5e373a76df58"
@@ -387,14 +397,14 @@
       "Story: Stop a build / Stopping a build, or deleting its project, ends it, uses no calls and changes nothing": [
         "89a2fd251e8c",
         "27b4d3a054f2",
-        "c1b8bf9e6abe"
+        "e23e86b2d1f4"
       ],
       "## Story: Wire and tool bindings for builds": [
         "2997bab50809"
       ],
       "Story: Wire and tool bindings for builds / Builds declares its cross-area wires and tools": [
-        "94c98dc00bd1",
-        "2513f6f8f98f",
+        "a985c9700d32",
+        "aec71d1fc6cf",
         "e42744123992"
       ]
     },
@@ -1660,34 +1670,39 @@
         "b91551c0ff8d"
       ],
       "Story: Open the preview / An app has a preview, a published version and the one published before it, whether the published app is up, who may open the preview, and what billing or staff took down": [
-        "31cbcea01c48",
-        "f6110537128f",
+        "7f76d33b646d",
+        "c30acf3fa953",
         "6484cdf9a36c"
       ],
       "Story: Open the preview / Only a sender whose role may build publishes, as the permission table says": [
         "e3b0c44298fc",
         "f9d3f1d65ed1",
-        "91d034311aef"
+        "5b330617fc3b"
       ],
       "Story: Open the preview / Every version that passed its checks becomes the preview": [
-        "8e3b740c312f",
-        "6adf640f2ce1",
-        "7d8be5c0085d"
+        "477e26abb31c",
+        "422f48891a5f",
+        "349d18fee540"
+      ],
+      "Story: Open the preview / A version goes live at the preview address once it is uploaded, and only a version that passed its checks": [
+        "dfd8948fb0fb",
+        "dfeb32a6d84c",
+        "349d18fee540"
       ],
       "Story: Open the preview / The preview answers only while it has a version, its project is not deleted, and staff have not taken it down": [
         "e3b0c44298fc",
         "21bb008d88fb",
-        "7d8be5c0085d"
+        "349d18fee540"
       ],
       "Story: Open the preview / Who opens the preview is chosen in the Share dialog: only the people invited, or anyone with the link": [
         "f3820bfee638",
         "bd06ed08f0d6",
-        "1e6e0df278e0"
+        "acaeb8390980"
       ],
       "Story: Open the preview / A preview opens for anyone with the link": [
         "e3b0c44298fc",
-        "98f3a0b49a94",
-        "bb7410663d9b"
+        "222fadfd69dc",
+        "a18a4d5264ba"
       ],
       "## Story: Publish and go back": [
         "a170fe3e15eb"
@@ -1695,47 +1710,47 @@
       "Story: Publish and go back / Publish makes the preview the published app, in one press, by someone who may build": [
         "c18337cae645",
         "9ed0d56acd1a",
-        "7d8be5c0085d"
+        "349d18fee540"
       ],
       "Story: Publish and go back / The published app answers while it is online, its project is not deleted, and neither billing nor staff took it down": [
         "e3b0c44298fc",
         "3e6e4884dd19",
-        "7d8be5c0085d"
+        "349d18fee540"
       ],
       "Story: Publish and go back / The published app is behind whenever the preview is newer": [
         "c9a718a52a03",
         "246ab479848e",
-        "7d8be5c0085d"
+        "349d18fee540"
       ],
       "Story: Publish and go back / Only a version that passed its checks is ever published, the version kept to go back to is older than it, and the published app is up only with a version": [
         "e3b0c44298fc",
         "99fa5bf04e30",
-        "7d8be5c0085d"
+        "349d18fee540"
       ],
       "Story: Publish and go back / Go back makes the version published before live again, in one press": [
         "9f560390aca7",
         "7e2c7138441e",
-        "7d8be5c0085d"
+        "349d18fee540"
       ],
       "Story: Publish and go back / Stop publishing takes the published app offline, keeps its version, and publishing again brings that version back": [
         "7318cbcacf45",
         "14104f8b9a6f",
-        "7d8be5c0085d"
+        "349d18fee540"
       ],
       "Story: Publish and go back / Only a person who may build changes what is published": [
         "a930cd9cc766",
         "d2f0517c7158",
-        "7d8be5c0085d"
+        "349d18fee540"
       ],
       "Story: Publish and go back / A version is published, a newer one replaces it, and the person goes back": [
         "e3b0c44298fc",
-        "54736a41eafd",
-        "7d8be5c0085d"
+        "dda1230f2073",
+        "349d18fee540"
       ],
       "Story: Publish and go back / A published app is stopped and keeps its version": [
         "e3b0c44298fc",
         "5dde6c1c0462",
-        "7d8be5c0085d"
+        "349d18fee540"
       ],
       "## Story: Keep the app up": [
         "b1f8edc12cfd"
@@ -1743,29 +1758,29 @@
       "Story: Keep the app up / Billing pauses the published app once a cancelled plan's grace has ended, and resumes it on a new plan": [
         "66e61e59ddaf",
         "7e330eae255e",
-        "7d8be5c0085d"
+        "349d18fee540"
       ],
       "Story: Keep the app up / Deleting the project withdraws its preview and published app at once, and restoring it brings them back as they were": [
         "e9f1cb96d0cc",
         "55a84747b431",
-        "c18f2212620a"
+        "1869ef3447ab"
       ],
       "Story: Keep the app up / Purging the project takes its preview and published app away for good": [
         "8f78a3f12ab8",
         "b717a1b0289b",
-        "7d8be5c0085d"
+        "349d18fee540"
       ],
       "Story: Keep the app up / Staff take down a preview or a published app that breaks the rules, and only staff put it back": [
         "671e4442a92e",
         "f17693db7ad7",
-        "7d8be5c0085d"
+        "349d18fee540"
       ],
       "## Story: Wire and tool bindings for hosting": [
         "1c0564668dec"
       ],
       "Story: Wire and tool bindings for hosting / Hosting declares its cross-area wires and tools": [
         "e3b0c44298fc",
-        "e379ae1bf4e8",
+        "5896df4da9e1",
         "e42744123992"
       ]
     },
@@ -1819,8 +1834,8 @@
         "7269d79dc906"
       ],
       "Story: Wire and tool bindings for names / Names declares its tools": [
-        "8026258f354f",
-        "f61b926b065b",
+        "650d236ad992",
+        "d0c36edf7f97",
         "e42744123992"
       ]
     },

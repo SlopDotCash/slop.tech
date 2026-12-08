@@ -209,6 +209,8 @@ const org = "org_acme"
 
 const checkedApp: App = {
   preview: 2,
+  passed: "build-1/main-1",
+  live: 2,
   published: 1,
   previous: 0,
   online: true,

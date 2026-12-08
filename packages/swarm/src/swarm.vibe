@@ -75,6 +75,7 @@ const goalHost = host(goalMachine, {
   self: Effect.succeed("Platform" as Actor),
   reads: () => "Nothing",
   jobs: swarmJobs,
+  view: readGoalState,
 })
 
 schema GoalAddress {

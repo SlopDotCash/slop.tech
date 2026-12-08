@@ -122,7 +122,7 @@ pure def sometimesARenamedApp(n: Names): bool = n.claims.some(c => c.name == "sh
 ### Names declares its tools
 
 A claim or a rename runs on the platform but is asked for a project, by
-someone who may build in it.
+someone who may build in it, and the project's builds are told the name.
 
 ```quint
 import tool as T from "../kinds/tool"
@@ -132,6 +132,11 @@ pure val acceptProjectsReleaseNames: W::Wire = {
   name: "projectsReleaseNames", side: W::Accept, from: "projects",
   after: Set("purge"), to: "hosting__names",
   does: "release", as: "Projects", onRefused: W::Drop, machine: reflected
+}
+pure val emitNamesNameBuilds: W::Wire = {
+  name: "namesNameBuilds", side: W::Emit, from: "hosting__names",
+  after: Set("claim", "rename"), to: "builds",
+  does: "nameApp", as: "Names", onRefused: W::Drop, machine: reflected
 }
 
 pure val toolCheckName: T::Tool = {

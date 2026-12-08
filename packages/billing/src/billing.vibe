@@ -28,6 +28,7 @@ import {
   acceptBuildsCommitBilling,
   acceptBuildsReleaseBilling,
   acceptBuildsReserveBilling,
+  acceptBuildsTellBilling,
   acceptChatCommitBilling,
   acceptChatReleaseBilling,
   acceptChatReserveBilling,
@@ -136,6 +137,11 @@ const reminderText: Readonly<Record<number, { readonly subject: string; readonly
 
 const pastDueText = { subject: "Your slop.tech payment failed", text: "Your monthly payment failed. Your plan stays while Stripe tries again; update your card in Plan and billing." }
 
+const buildText = {
+  ready: { subject: "Your app is ready", text: "Your app is built and ready to try at its preview address. Open the project on slop.tech to see it." },
+  failed: { subject: "Your app could not be built", text: "Something went wrong. Try again: no calls were used, and your preview and published app are as they were." },
+}
+
 const projectedOn: ReadonlySet<Event["type"]> = new Set(["subscribed", "changed", "renewed", "newPeriod", "lapsed"])
 
 const billingJobs: ReadonlyArray<Job<Event, Account, BillingProviders | Projector>> = [
@@ -184,6 +190,17 @@ const billingJobs: ReadonlyArray<Job<Event, Account, BillingProviders | Projecto
       return []
     },
   },
+  ...([true, false] as const).map((ready) => ({
+    name: ready ? "billing_tell_ready" : "billing_tell_failed",
+    when: (_accepted: Account, event: Event) => event.type === "tell" && event.ready === ready,
+    perform: (_key: InstanceKey, accepted: Account, idem: string) => effect {
+      const providers = try BillingProviders
+      const to = try (providers.customerEmail(accepted.customer) |> Effect.mapError(%, retryableOf))
+      if (to === undefined) return [] as ReadonlyArray<Event>
+      try (providers.sendEmail({ to, ...(ready ? buildText.ready : buildText.failed), idempotencyKey: idem }) |> Effect.mapError(%, retryableOf))
+      return [] as ReadonlyArray<Event>
+    },
+  })),
   {
     name: "billing_close",
     when: (accepted, event) =>
@@ -557,6 +574,12 @@ export const billing = defineArea({
       acceptBuildsReleaseBilling.instance,
       SettleMessage,
       (m) => ({ event: { type: "release" as const, hold: m.hold } satisfies Event, detail: undefined }),
+      fromBuilds,
+    ),
+    accept(
+      acceptBuildsTellBilling.instance,
+      Schema.Struct({ ready: Schema.Boolean }),
+      (m) => ({ event: { type: "tell" as const, ready: m.ready } satisfies Event, detail: undefined }),
       fromBuilds,
     ),
     accept(

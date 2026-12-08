@@ -382,6 +382,18 @@ pure def stepOnlyFinishedWorkUsesCalls(before: Account, via: str, after: Account
   after.used > before.used implies (via == "commit" and after.used + after.held == before.used + before.held)
 ```
 
+### A build's end is told by email to the person who started it, at the address Stripe holds for them
+
+A build that reaches its preview or fails is told to the person whose calls
+it held. Only someone who has paid builds, so Stripe holds their address;
+an account with no Stripe customer, or a closed one, is told nothing.
+Telling changes nothing in the account.
+
+```quint
+pure def canTell(a: Account, ready: bool, by: Party): bool = by == Builds and a.customer != "" and not(a.closed)
+pure def tell(a: Account, ready: bool, by: Party): Account = a
+```
+
 ### At zero calls sending stops, and nothing made is hidden
 
 Running out of calls changes nothing a person made, shared or published:
@@ -574,6 +586,11 @@ pure val acceptBuildsReleaseBilling: W::Wire = {
   name: "buildsReleaseBilling", side: W::Accept, from: "builds",
   after: Set("decide", "giveUp", "finish", "stop"), to: "billing",
   does: "release", as: "Builds", onRefused: W::Drop, machine: reflected
+}
+pure val acceptBuildsTellBilling: W::Wire = {
+  name: "buildsTellBilling", side: W::Accept, from: "builds",
+  after: Set("giveUp", "ready", "finish"), to: "billing",
+  does: "tell", as: "Builds", onRefused: W::Drop, machine: reflected
 }
 
 pure val acceptIdentityClosedBilling: W::Wire = {

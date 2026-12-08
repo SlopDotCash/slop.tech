@@ -18,18 +18,18 @@ Why: [PRD, App builds and progress](../product/prd.md#app-builds-and-progress).
 > at its preview address without knowing what happens under it.
 
 Create app asks for the app's name, which the person claims for the project
-in [Names](../hosting/names.md) as they press it, and builds from the design
+in [Names](../hosting/names.md) before the build starts, and builds from the design
 and its stories as they are at that moment. The build shows four stages,
 Planning, Building, Checking and Preview ready, and under the current one
 a short live list of what the helpers are doing, named after the stories.
 It keeps going when the person leaves; opening the project shows it where
 it now is.
 
-### A project's builds are the build now or last shown, the version and stories the app was last built from, the next build's number, and whether a notice waits
+### A project's builds are the build now or last shown, the design and stories the app was last built from, the app's name, the next build's number, and whether a notice waits
 
 A build knows its number, whether it creates or updates the app, who
-pressed the button, the version of the design it was made from and when it
-began, its stage, whether its calls are held, each story it was made from
+pressed the button, the version of the design it was made from with a mark
+of the whole of it, when it began, its stage, whether its calls are held, each story it was made from
 with its title and a mark of what the story and its screens were, the
 stories it was asked to build, its planning call and whether that call was
 recorded, its steps by number and how many there are, the rules planning
@@ -42,13 +42,14 @@ first. The person presses Create app, Update app or Stop; billing answers
 whether the calls are held; the planner is the build's own work that asks
 the model; the swarm says how each step's work goes and how the whole
 ended; checks say what each rule's checks found; hosting says the preview
-went live; and projects stops the build of a deleted project.
+went live; names says the name the project claimed; and projects stops the
+build of a deleted project.
 
 ```quint
 import prices.* from "../billing/prices"
 import sizes.* from "../models/sizes"
 
-type Sender = Person | Projects | Billing | Planner | Swarm | Checks | Hosting
+type Sender = Person | Projects | Billing | Planner | Swarm | Checks | Hosting | Names
 type Kind = Create | Update
 type Stage = NotStarted | Planning | Building | Checking | PreviewReady | Failed | Stopped | Refused
 type StepState = Waiting | Working | Repairing | Done
@@ -60,11 +61,11 @@ type Mark = { story: int, title: str, mark: str }
 type Step = { story: int, title: str, state: StepState, activity: Activity }
 type Rule = { story: int, text: str, quint: str, proves: bool, state: Check }
 type Build = {
-  number: int, kind: Kind, who: str, revision: int, began: int, stage: Stage, held: bool,
+  number: int, kind: Kind, who: str, revision: int, whole: str, began: int, stage: Stage, held: bool,
   marks: List[Mark], asked: List[int], call: str, recorded: bool, steps: int -> Step, count: int,
   rules: List[Rule], merged: bool, previewed: bool, repaired: bool, why: Why
 }
-type Builds = { current: Build, built: int, marks: List[Mark], next: int, notice: bool }
+type Builds = { current: Build, built: int, marks: List[Mark], whole: str, app: str, next: int, notice: bool }
 
 pure val noMarks: List[Mark] = List()
 pure val noStories: List[int] = List()
@@ -72,11 +73,11 @@ pure val noRules: List[Rule] = List()
 pure val noMark: Mark = { story: 0, title: "", mark: "" }
 pure val noStep: Step = { story: 0, title: "", state: Waiting, activity: Idle }
 pure val noBuild: Build = {
-  number: 0, kind: Create, who: "", revision: -1, began: 0, stage: NotStarted, held: false,
+  number: 0, kind: Create, who: "", revision: -1, whole: "", began: 0, stage: NotStarted, held: false,
   marks: noMarks, asked: noStories, call: "", recorded: false, steps: Map(), count: 0,
   rules: noRules, merged: false, previewed: false, repaired: false, why: NoReason
 }
-pure val initial: Builds = { current: noBuild, built: -1, marks: noMarks, next: 1, notice: false }
+pure val initial: Builds = { current: noBuild, built: -1, marks: noMarks, whole: "", app: "", next: 1, notice: false }
 
 pure def running(b: Build): bool = b.stage == Planning or b.stage == Building or b.stage == Checking
 pure def isCurrent(bs: Builds, number: int): bool = number >= 1 and bs.current.number == number
@@ -94,6 +95,7 @@ pure val marksValues = Set(
   List({ story: 2, title: "Book a table", mark: "m1" }, { story: 4, title: "Cancel a booking", mark: "m1" })
 )
 pure val numberValues = Set(0, 1, 2)
+pure val wholeValues = Set("w1", "w2")
 ```
 
 ### Each build has a number of its own, and only a running build has started
@@ -117,49 +119,62 @@ pure def stepOneBuildAtATime(before: Builds, via: str, after: Builds): bool =
     ((via == "create" or via == "update") and not(running(before.current)) and after.current.number == before.next)
 ```
 
-### Create app builds every story of the design, and is offered only before the app was first built
+### The app's name is the one Names says the project claimed
 
-The design must have at least one story, each named once and titled.
+The person claims the name in Names before Create app starts; Names tells
+the project the name it claimed, and the new one when it is renamed.
+
+```quint
+pure def canNameApp(bs: Builds, app: str, by: Sender): bool = by == Names and app != ""
+pure def nameApp(bs: Builds, app: str, by: Sender): Builds = { ...bs, app: app }
+
+pure val appValues = Set("tables")
+```
+
+### Create app builds every story of the design, and is offered only before the app was first built and once it has its name
+
+The design must have at least one story, each named once and titled, and
+the app its name, so that what is built has an address.
 
 ```quint
 pure def wellMarked(marks: List[Mark]): bool =
   marks.length() >= 1 and marks.every(m => m.story >= 1 and m.title != "" and marks.select(n => n.story == m.story).length() == 1)
 
-pure def begun(kind: Kind, bs: Builds, who: str, revision: int, at: int, marks: List[Mark], asked: List[int]): Builds =
-  { ...bs, current: { ...noBuild, number: bs.next, kind: kind, who: who, revision: revision, began: at, stage: Planning, marks: marks, asked: asked },
+pure def begun(kind: Kind, bs: Builds, who: str, revision: int, whole: str, at: int, marks: List[Mark], asked: List[int]): Builds =
+  { ...bs, current: { ...noBuild, number: bs.next, kind: kind, who: who, revision: revision, whole: whole, began: at, stage: Planning, marks: marks, asked: asked },
     next: bs.next + 1, notice: false }
 
-pure def canCreate(bs: Builds, who: str, revision: int, at: int, marks: List[Mark], by: Sender): bool =
-  by == Person and not(running(bs.current)) and bs.built < 0 and who != "" and revision >= 0 and wellMarked(marks)
-pure def create(bs: Builds, who: str, revision: int, at: int, marks: List[Mark], by: Sender): Builds =
-  begun(Create, bs, who, revision, at, marks, storiesOf(marks))
+pure def canCreate(bs: Builds, who: str, revision: int, whole: str, at: int, marks: List[Mark], by: Sender): bool =
+  by == Person and not(running(bs.current)) and bs.built < 0 and bs.app != "" and who != "" and revision >= 0 and whole != "" and wellMarked(marks)
+pure def create(bs: Builds, who: str, revision: int, whole: str, at: int, marks: List[Mark], by: Sender): Builds =
+  begun(Create, bs, who, revision, whole, at, marks, storiesOf(marks))
 
 pure def stepCreateAsksForEveryStory(before: Builds, via: str, after: Builds): bool =
   via == "create" implies (after.current.kind == Create and after.current.asked == storiesOf(after.current.marks) and before.built < 0)
 ```
 
-### Update app builds only the stories that changed since the app was last built
+### Update app is offered exactly when the app is out of date, and builds only what changed since the app was last built
 
 A story changed when its title or its mark, which covers its steps and the
 screens they are linked to, is not what the last build that reached its
 preview was made from; a story added since has changed too. Update app is
-offered once the app was built and something changed, and its list names
-only what changed.
+offered whenever the app is out of date, and its list names only the
+stories that changed. What changed outside them, a story taken out or a
+screen no story links to, is built by steps named after no story.
 
 ```quint
 pure def changedSince(was: List[Mark], now: List[Mark]): List[int] =
   now.select(m => not(was.includes(m))).listMap(m => m.story)
 
-pure def canUpdate(bs: Builds, who: str, revision: int, at: int, marks: List[Mark], by: Sender): bool =
-  by == Person and not(running(bs.current)) and bs.built >= 0 and who != "" and revision >= 0 and wellMarked(marks) and
-  changedSince(bs.marks, marks).length() >= 1
-pure def update(bs: Builds, who: str, revision: int, at: int, marks: List[Mark], by: Sender): Builds =
-  begun(Update, bs, who, revision, at, marks, changedSince(bs.marks, marks))
+pure def canUpdate(bs: Builds, who: str, revision: int, whole: str, at: int, marks: List[Mark], by: Sender): bool =
+  by == Person and not(running(bs.current)) and outOfDate(bs, whole) and who != "" and revision >= 0 and wellMarked(marks)
+pure def update(bs: Builds, who: str, revision: int, whole: str, at: int, marks: List[Mark], by: Sender): Builds =
+  begun(Update, bs, who, revision, whole, at, marks, changedSince(bs.marks, marks))
 
 pure def stepAnUpdateAsksOnlyWhatChanged(before: Builds, via: str, after: Builds): bool =
   via == "update" implies
     (after.current.kind == Update and after.current.asked == changedSince(before.marks, after.current.marks) and
-     after.current.asked.length() >= 1 and before.built >= 0)
+     outOfDate(before, after.current.whole))
 ```
 
 ### Create app holds 25 calls and Update app 5, which billing grants only on a plan that builds
@@ -227,27 +242,28 @@ pure val responseValues = Set("{}")
 pure val endedValues = Set(1000)
 ```
 
-### Planning writes the steps, each named after a story it was asked to build, and each story's rules and formal models
+### Planning writes the steps, each named after a story it was asked to build or after none, and each story's rules and formal models
 
 A step needs only steps planned before it, and a build plans at most
 sixteen. The planner writes each step's brief for its helper, which is kept
 for the helper and never shown. A step's title is its story's title as the
-design has it, never what the model wrote; the rules start not checked
-yet. Planning ends, and building starts, once there is a step and every
-story the build was asked to build has at least one rule.
+design has it, never what the model wrote; a step that builds what lies
+outside the stories is named after none and has no rules. The rules start
+not checked yet. Planning ends, and building starts, once there is a step
+and every story the build was asked to build has at least one rule.
 
 ```quint
 pure val maxSteps = 16
 
-pure def fitRule(r: Rule, story: int): bool = r.story == story and r.text != "" and r.quint != "" and r.state == NotChecked
+pure def fitRule(r: Rule, story: int): bool = r.story == story and story >= 1 and r.text != "" and r.quint != "" and r.state == NotChecked
 
 pure def canPlanStep(bs: Builds, number: int, story: int, needs: Set[int], rules: List[Rule], brief: str, by: Sender): bool =
   by == Planner and planning(bs, number) and bs.current.call != "" and bs.current.count < maxSteps and
-  bs.current.asked.includes(story) and needs.forall(j => 0 <= j and j < bs.current.count) and
+  (story == 0 or bs.current.asked.includes(story)) and needs.forall(j => 0 <= j and j < bs.current.count) and
   rules.every(r => fitRule(r, story)) and brief != ""
 pure def planStep(bs: Builds, number: int, story: int, needs: Set[int], rules: List[Rule], brief: str, by: Sender): Builds =
   { ...bs, current: { ...bs.current,
-      steps: bs.current.steps.put(bs.current.count, { story: story, title: markOf(bs.current.marks, story).title, state: Waiting, activity: Idle }),
+      steps: bs.current.steps.put(bs.current.count, { story: story, title: if (story == 0) "" else markOf(bs.current.marks, story).title, state: Waiting, activity: Idle }),
       count: bs.current.count + 1, rules: bs.current.rules.concat(rules) } }
 
 pure def canGo(bs: Builds, number: int, by: Sender): bool =
@@ -276,7 +292,10 @@ pure val briefValues = Set("", "Build the booking screen")
 ### A build whose planning fails ends failed and uses nothing
 
 When the model cannot be reached or its plan is not whole, the build ends
-failed before anything was built.
+failed before anything was built: a plan with one step the build may not
+take is refused whole. A planning call that was opened and never recorded,
+because the work asking it was cut off, is recorded failed when that work
+starts again, and the build ends failed.
 
 ```quint
 pure def canGiveUp(bs: Builds, number: int, by: Sender): bool =
@@ -359,7 +378,9 @@ pure val resultValues = Set(Proved, Tested, Failing)
 ### A build reaches Preview ready once its work is merged and checked and its preview went live, and only then uses its calls and becomes what the app was built from
 
 The swarm says the work is merged and the checks on the result passed;
-hosting says the preview went live with it. Either may come first. The
+hosting says the preview went live with it, once it is uploaded, naming the
+build whose work it is, so a word about another build changes nothing.
+Either may come first. The
 build then uses the calls it held, and records the version of the design
 and the stories it was made from. A failed, stopped or refused build
 changes nothing the app was built from, so the preview and the published
@@ -367,11 +388,11 @@ app stay as they were.
 
 ```quint
 pure def readied(b: Build, bs: Builds): Builds =
-  { ...bs, current: { ...b, stage: PreviewReady }, built: b.revision, marks: b.marks, notice: true }
+  { ...bs, current: { ...b, stage: PreviewReady }, built: b.revision, marks: b.marks, whole: b.whole, notice: true }
 
-pure def canReady(bs: Builds, by: Sender): bool = by == Hosting
-pure def ready(bs: Builds, by: Sender): Builds =
-  if (not(bs.current.stage == Building or bs.current.stage == Checking)) bs
+pure def canReady(bs: Builds, number: int, by: Sender): bool = by == Hosting and number >= 1
+pure def ready(bs: Builds, number: int, by: Sender): Builds =
+  if (not(isCurrent(bs, number)) or not(bs.current.stage == Building or bs.current.stage == Checking)) bs
   else if (bs.current.merged) readied(bs.current, bs)
   else { ...bs, current: { ...bs.current, previewed: true } }
 
@@ -390,8 +411,8 @@ pure def givesBack(before: Builds, after: Builds): bool =
   (after.current.stage == Failed or after.current.stage == Stopped)
 
 pure def stepOnlyAReadyBuildChangesTheApp(before: Builds, after: Builds): bool =
-  (after.built != before.built or after.marks != before.marks) implies
-    (uses(before, after) and after.built == after.current.revision and after.marks == after.current.marks)
+  (after.built != before.built or after.marks != before.marks or after.whole != before.whole) implies
+    (uses(before, after) and after.built == after.current.revision and after.marks == after.current.marks and after.whole == after.current.whole)
 
 pure def stepAStoppedOrFailedBuildUsesNothing(before: Builds, after: Builds): bool =
   givesBack(before, after) implies (not(uses(before, after)) and after.built == before.built)
@@ -399,16 +420,18 @@ pure def stepAStoppedOrFailedBuildUsesNothing(before: Builds, after: Builds): bo
 pure val closeValues = Set(GoalDone, GoalFailed, GoalStopped)
 ```
 
-### The app is out of date exactly when the design shows another version than the one it was last built from
+### The app is out of date exactly when the design differs from the one it was last built from
 
-The design's version moves with every change, Undo and Redo included, so a
-change after the build marks the app out of date, and Update app builds it.
-Before the first build the app is not out of date: it is not built.
+Each build keeps a mark of the whole design it was made from: its screens,
+their elements and its stories. Any change after the build, a story taken
+out or a screen no story links to included, makes the design differ, and
+Update app builds it; an Undo back to what was built does not. Before the
+first build the app is not out of date: it is not built.
 
 ```quint
-pure def outOfDate(bs: Builds, shown: int): bool = bs.built >= 0 and shown != bs.built
+pure def outOfDate(bs: Builds, whole: str): bool = bs.built >= 0 and whole != bs.whole
 
-pure def lawOnlyABuiltAppIsOutOfDate(bs: Builds, shown: int): bool = outOfDate(bs, shown) implies bs.built >= 0
+pure def lawOnlyABuiltAppIsOutOfDate(bs: Builds, whole: str): bool = outOfDate(bs, whole) implies bs.built >= 0
 ```
 
 ### A finish is noticed: the person gets an email and a notice in the project, until they dismiss it
@@ -416,7 +439,7 @@ pure def lawOnlyABuiltAppIsOutOfDate(bs: Builds, shown: int): bool = outOfDate(b
 A build that reaches Preview ready or fails is told to the person who
 pressed the button, by email and by a banner in the project and a dot on
 its card. A failed build says "Something went wrong. Try again", never a
-stack trace, and is listed for staff.
+stack trace.
 
 ```quint
 pure def canDismiss(bs: Builds, by: Sender): bool = by == Person and bs.notice
@@ -437,20 +460,22 @@ pure val bookingRule: List[Rule] = List({ story: 2, text: "Two bookings never ov
 pure def sometimesPreviewReady(bs: Builds): bool = bs.current.stage == PreviewReady and bs.built >= 0
 
 pure val eval_witness_sometimesPreviewReady = (
-  ("create", "person_1", 3, 0, bookTable, Person),
+  ("nameApp", "tables", Names),
+  ("create", "person_1", 3, "w1", 0, bookTable, Person),
   ("decide", 1, true, NoReason, Billing),
   ("open", 1, "call_1", "{}", 0, Planner),
   ("planStep", 1, 2, Set(), bookingRule, "Build the booking screen", Planner),
   ("go", 1, Planner),
   ("move", 1, 0, Done, Idle, true, Swarm),
-  ("ready", Hosting),
+  ("ready", 1, Hosting),
   ("finish", 1, GoalDone, Swarm)
 )
 
 pure def sometimesRepairedThenReady(bs: Builds): bool = bs.current.stage == PreviewReady and bs.current.repaired
 
 pure val eval_witness_sometimesRepairedThenReady = (
-  ("create", "person_1", 3, 0, bookTable, Person),
+  ("nameApp", "tables", Names),
+  ("create", "person_1", 3, "w1", 0, bookTable, Person),
   ("decide", 1, true, NoReason, Billing),
   ("open", 1, "call_1", "{}", 0, Planner),
   ("planStep", 1, 2, Set(), bookingRule, "Build the booking screen", Planner),
@@ -459,28 +484,49 @@ pure val eval_witness_sometimesRepairedThenReady = (
   ("move", 1, 0, Repairing, Idle, false, Swarm),
   ("move", 1, 0, Done, Idle, true, Swarm),
   ("finish", 1, GoalDone, Swarm),
-  ("ready", Hosting)
+  ("ready", 1, Hosting)
 )
 
 pure def sometimesUpdated(bs: Builds): bool = bs.current.kind == Update and bs.current.stage == PreviewReady
 
 pure val eval_witness_sometimesUpdated = (
-  ("create", "person_1", 3, 0, bookTable, Person),
+  ("nameApp", "tables", Names),
+  ("create", "person_1", 3, "w1", 0, bookTable, Person),
   ("decide", 1, true, NoReason, Billing),
   ("open", 1, "call_1", "{}", 0, Planner),
   ("planStep", 1, 2, Set(), bookingRule, "Build the booking screen", Planner),
   ("go", 1, Planner),
   ("move", 1, 0, Done, Idle, true, Swarm),
   ("finish", 1, GoalDone, Swarm),
-  ("ready", Hosting),
-  ("update", "person_1", 5, 60000, bookTableChanged, Person),
+  ("ready", 1, Hosting),
+  ("update", "person_1", 5, "w2", 60000, bookTableChanged, Person),
   ("decide", 2, true, NoReason, Billing),
   ("open", 2, "call_1", "{}", 0, Planner),
   ("planStep", 2, 2, Set(), bookingRule, "Build the booking screen", Planner),
   ("go", 2, Planner),
   ("move", 2, 0, Done, Idle, true, Swarm),
-  ("ready", Hosting),
+  ("ready", 2, Hosting),
   ("finish", 2, GoalDone, Swarm)
+)
+
+pure def sometimesUpdatedOutsideTheStories(bs: Builds): bool =
+  bs.current.kind == Update and bs.current.asked.length() == 0 and bs.current.stage == Building
+
+pure val eval_witness_sometimesUpdatedOutsideTheStories = (
+  ("nameApp", "tables", Names),
+  ("create", "person_1", 3, "w1", 0, bookTable, Person),
+  ("decide", 1, true, NoReason, Billing),
+  ("open", 1, "call_1", "{}", 0, Planner),
+  ("planStep", 1, 2, Set(), bookingRule, "Build the booking screen", Planner),
+  ("go", 1, Planner),
+  ("move", 1, 0, Done, Idle, true, Swarm),
+  ("finish", 1, GoalDone, Swarm),
+  ("ready", 1, Hosting),
+  ("update", "person_1", 5, "w2", 60000, bookTable, Person),
+  ("decide", 2, true, NoReason, Billing),
+  ("open", 2, "call_1", "{}", 0, Planner),
+  ("planStep", 2, 0, Set(), noRules, "Take out what the design no longer has", Planner),
+  ("go", 2, Planner)
 )
 
 pure def sometimesRulesProved(bs: Builds): bool = bs.current.rules.some(r => r.state == Proved)
@@ -498,7 +544,8 @@ pure def sometimesRefused(bs: Builds): bool = bs.current.stage == Refused and bs
 pure def sometimesStoppedWhileBuilding(bs: Builds): bool = bs.current.stage == Stopped and bs.current.count >= 1
 
 pure val eval_witness_sometimesStoppedWhileBuilding = (
-  ("create", "person_1", 3, 0, bookTable, Person),
+  ("nameApp", "tables", Names),
+  ("create", "person_1", 3, "w1", 0, bookTable, Person),
   ("decide", 1, true, NoReason, Billing),
   ("open", 1, "call_1", "{}", 0, Planner),
   ("planStep", 1, 2, Set(), bookingRule, "Build the booking screen", Planner),
@@ -538,11 +585,12 @@ The planning call is opened in models before the gateway is asked and
 settled there once recorded. Each planned step becomes a task of the
 build's own goal in the swarm, the goal starts once every step is planned,
 and Stop stops it. The swarm reports each task's work and how the goal
-ended, checks what a run found of the rules, and hosting that the preview
-went live. Creating, updating, stopping and dismissing a notice need the
-right to build; reading a build needs the right to open the preview; a
-task's helper reads its brief with its run token; downloading the app's
-code needs the right to build.
+ended, checks what a run found of the rules, hosting that the preview
+went live, and names the name the project claimed. Billing, which holds
+the person's address with their plan, emails them how the build ended.
+Creating, updating, stopping and dismissing a notice need the right to
+build; reading a build needs the right to open the preview; a task's helper
+reads its brief with the run token of the container that holds the task.
 
 ```quint
 import tool as T from "../kinds/tool"
@@ -610,8 +658,18 @@ pure val acceptChecksRulesBuilds: W::Wire = {
 }
 pure val acceptHostingReadyBuilds: W::Wire = {
   name: "hostingReadyBuilds", side: W::Accept, from: "hosting",
-  after: Set("passMainChecks"), to: "builds",
+  after: Set("goLive"), to: "builds",
   does: "ready", as: "Hosting", onRefused: W::Drop, machine: reflected
+}
+pure val acceptNamesNameBuilds: W::Wire = {
+  name: "namesNameBuilds", side: W::Accept, from: "hosting__names",
+  after: Set("claim", "rename"), to: "builds",
+  does: "nameApp", as: "Names", onRefused: W::Drop, machine: reflected
+}
+pure val emitBuildsTellBilling: W::Wire = {
+  name: "buildsTellBilling", side: W::Emit, from: "builds",
+  after: Set("giveUp", "ready", "finish"), to: "billing",
+  does: "tell", as: "Builds", onRefused: W::Drop, machine: reflected
 }
 pure val acceptProjectsStopBuilds: W::Wire = {
   name: "projectsStopBuilds", side: W::Accept, from: "projects",
