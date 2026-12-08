@@ -259,7 +259,7 @@ effect function openFullStack(tag: string) {
   flags.deployedAt = stack.clockNow()
 
   const clock = { now: sync(() => stack.clockNow() as Instant) }
-  localHandler = try serveLocal(areas, {
+  const handler = try serveLocal(areas, {
     at: stack.cells.at,
     settle: stack.cells.settle(),
     clock,
@@ -268,6 +268,7 @@ effect function openFullStack(tag: string) {
     staffAudit,
     providerInputs: { secrets, endpoints },
   })
+  localHandler = handler
 
   effect function readMachineState<T>(ref: CellRef, area: string, key: InstanceKey) {
     const db = openDatabase(dbPathFor(dir, ref))
@@ -333,7 +334,7 @@ effect function openFullStack(tag: string) {
 
   effect function watchRows(ref: CellRef, area: string, asToken: string) {
     const sub = encodeURIComponent(`${cellName(ref)}/${area}/`)
-    const response = try promise(() => sendTo(controlProxy, `https://slop.tech/api/v1/watch?sub=${sub}`, {
+    const response = try promise(() => sendTo(handler, `https://slop.tech/api/v1/watch?sub=${sub}`, {
       method: "GET", headers: { authorization: `Bearer ${asToken}` },
     }, 1))
     try expectStatus(response, 200, "watch cell")

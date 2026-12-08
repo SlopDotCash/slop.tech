@@ -230,8 +230,8 @@ production is stopping or stopped, every screen of the organization says so,
 with a top-up. Billing opens Stripe Checkout for a top-up and shows whether
 a requested refund is pending, paid, or needs support review. Checkout does
 not enroll a saved payment method. Saved-card replacement and automatic
-top-up enrollment stay unavailable until Stripe supports a verified saved
-payment method for the organization.
+top-up enrollment require Slop to bind a verified Stripe payment method to
+the organization.
 
 ### Only an Owner or a Billing member tops up, refunds or changes a cap
 
@@ -402,8 +402,8 @@ each unspent amount to the Stripe payment that funded it. Purging an organizatio
 reserves its remaining paid balance for return to the original payments
 ([Identity](../identity/index.md#a-closed-organization-is-purged-after-30-days-with-a-final-invoice-and-its-paid-balance-refunded)),
 without anyone asking. The final invoice charges no new plan month: it lists
-the month to date, already paid, and shows the paid balance refunded to the
-card. Trial credit and the plan's included usage have no
+the month to date, already paid, and the status of the paid-balance refund.
+Trial credit and the plan's included usage have no
 cash value and stay as they were. A refund turns automatic top-up off, so the
 wallet does not refill straight away.
 
