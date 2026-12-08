@@ -1,6 +1,6 @@
 // spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Take it back"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Watch logs, requests, errors and cost"; spec/hosting/index.md, "Story: Wire and tool bindings for hosting"
-import { CellStore, SourceRevisionSchema, accept, bindTools, defineArea, emit, host, shown, wholeState } from "@vc/kit"
-import type { Acting, AreaModule, CellRef, Endpoints, GenMachine, InstanceKey, Instant, OrgId, ProjectId, SourceRevision } from "@vc/kit"
+import { CellStore, RevisionChecksSchema, SourceRevisionSchema, accept, bindTools, defineArea, emit, host, shown, wholeState } from "@vc/kit"
+import type { Acting, AreaModule, CellRef, Endpoints, GenMachine, InstanceKey, Instant, Job, OrgId, ProjectId, RevisionChecks, SourceRevision } from "@vc/kit"
 import {
   acceptApprovalsApproveHosting,
   acceptApprovalsRefuseHosting,
@@ -76,6 +76,11 @@ import {
   type ProvisionedService,
   type RailwayConfig,
 } from "./railway.ts"
+import {
+  activationFor, approveCandidate, beginActivation, checkedCandidate, currentMainRevision, decodeCandidate,
+  finishActivation, readRelease, recordMainRevision, requestCandidate, requireCandidate,
+  type PublicationCandidate, type PublicationWork,
+} from "./release.vibe"
 
 export error HostingProviderError { retryable: boolean; message: string }
 
@@ -108,7 +113,14 @@ export service HostingProvider {
   queryObservability(appKey: string): CloudflareObservabilityResult!HostingProviderError
 }
 
-type HostingDetail = { readonly org?: string; readonly project?: string; readonly source?: SourceRevision } | undefined
+type HostingDetail = {
+  readonly org?: string
+  readonly project?: string
+  readonly source?: SourceRevision
+  readonly checked?: RevisionChecks
+  readonly authorizedRevision?: PublicationCandidate
+  readonly publishedRevision?: true
+} | undefined
 
 const dayMs = 24 * 60 * 60 * 1000
 const hostingSelf: Role!! = Effect.succeed("Owner" as Role)
@@ -119,11 +131,7 @@ const hostingLens = {
   write: (key: InstanceKey, accepted: App, detail: HostingDetail) => effect {
     try baseHostingLens.write(key, accepted, undefined)
     if (detail?.source !== undefined) {
-      const store = try CellStore
-      store.run(
-        "INSERT INTO row (area, kind, id, body) VALUES ('hosting', 'currentMainRevision', ?, ?) ON CONFLICT (area, kind, id) DO UPDATE SET body = excluded.body",
-        key, JSON.stringify({ source: detail.source, version: accepted.pushed }),
-      )
+      try recordMainRevision(key, accepted.pushed, detail.source)
     }
   },
 }
@@ -140,6 +148,27 @@ effect function readHostingState(key: InstanceKey): App!! {
   const decoded = Effect.try(() => JSON.parse(row.state) as unknown) catch () => undefined
   if (decoded === undefined) return initial
   return decodeState(decoded) catch () => initial
+}
+
+effect function withReleaseStore<A, E>(operation: A!E!CellStore, onMissing: A!E): A!E {
+  const store = try Effect.serviceOption(CellStore)
+  if (Option.isNone(store)) return try onMissing
+  provide CellStore = store.value {
+    return try operation
+  }
+}
+
+effect function releaseCandidateFor(
+  key: InstanceKey,
+  input: { readonly branch: number; readonly revisionId?: string; readonly sha?: string },
+) {
+  const app = try readHostingState(key)
+  return try withReleaseStore(requireCandidate(key, app, input), effect {
+    if (input.revisionId !== undefined || input.sha !== undefined) {
+      throw { kind: "NotAnInput" as const, issues: "Release state is unavailable" }
+    }
+    return undefined
+  })
 }
 
 function roleOf(acting: Acting): Role {
@@ -550,6 +579,73 @@ const hostingJobs = [
   },
 ]
 
+const recordCheckedRevision: Job<HostingEvent, App> = {
+  name: "hosting_record_verified_main",
+  when: (_accepted, event) => event.type === "passMainChecks",
+  prepare: ({ key, accepted, detail }) => effect {
+    const report = Schema.decodeUnknownOption(Schema.Struct({ checked: RevisionChecksSchema }))(detail)
+    const checked = Option.isSome(report) ? report.value.checked : undefined
+    const managed = try currentMainRevision(key)
+    if (Option.isSome(managed) && !(try checkedCandidate(key, accepted, checked))) {
+      throw { kind: "NotAnInput" as const, issues: "Checks result is not for the current main revision" }
+    }
+    return { kind: "skip" as const }
+  },
+  perform: () => Effect.succeed([]),
+}
+
+const requireManagedApproval: Job<HostingEvent, App> = {
+  name: "hosting_verify_managed_approval",
+  when: (_accepted, event) => event.type === "approve" && event.branch === 0,
+  prepare: ({ key, detail }) => effect {
+    const main = try currentMainRevision(key)
+    const details = Schema.decodeUnknownOption(Schema.Struct({ authorizedRevision: Schema.Unknown }))(detail)
+    if (Option.isSome(main) && Option.isNone(details)) {
+      throw { kind: "NotPermitted" as const, needs: "Passkey" }
+    }
+    return { kind: "skip" as const }
+  },
+  perform: () => Effect.succeed([]),
+}
+
+const ActivationResult = Schema.Struct({ url: Schema.optional(Schema.String.check(Schema.isPattern(/^https:\/\//))) })
+
+function publishManagedRevision(work?: PublicationWork): Job<HostingEvent, App> {
+  return {
+    name: "hosting_publish_verified_main",
+    when: (_accepted, event) => event.type === "queuePromotion",
+    prepare: ({ key, detail }) => effect {
+      const decoded = Schema.decodeUnknownOption(Schema.Struct({ authorizedRevision: Schema.Unknown }))(detail)
+      if (work === undefined || Option.isNone(decoded)) throw { kind: "NotAnInput" as const, issues: "Tenant publication is unavailable" }
+      const candidate = try (decodeCandidate(decoded.value.authorizedRevision)
+        |> Effect.mapError(%, () => ({ kind: "NotAnInput" as const, issues: "Invalid release candidate" })))
+      try beginActivation(key, candidate)
+      return { kind: "run" as const, input: candidate }
+    },
+    perform: (_key, _accepted, _idem, { input, lastAttempt }) => effect {
+      if (work === undefined) throw { retryable: false }
+      const candidate = try (decodeCandidate(input) |> Effect.mapError(%, () => ({ retryable: false })))
+      const url = work.activate(candidate) catch effect (failure) => {
+        if (failure.retryable && !lastAttempt) throw failure
+        return undefined
+      }
+      return {
+        events: [{ type: url === undefined ? "failPromote" as const : "promote" as const, branch: 0 }],
+        result: { url },
+      }
+    },
+    complete: (key, input, raw) => effect {
+      const candidate = decodeCandidate(input) catch () => undefined
+      const result = Schema.decodeUnknownOption(ActivationResult)(raw)
+      if (candidate === undefined || Option.isNone(result) || (try activationFor(key, candidate)) !== "publishing") {
+        return { kind: "stale" as const }
+      }
+      try finishActivation(key, candidate, result.value.url)
+      return { kind: "accepted" as const, detail: { publishedRevision: true } }
+    },
+  }
+}
+
 const hostingHost = host<App, HostingEvent, Role, App, HostingDetail, HostingProvider>(hostingMachine, {
   cell: "project",
   lens: hostingLens,
@@ -562,7 +658,7 @@ const hostingHost = host<App, HostingEvent, Role, App, HostingDetail, HostingPro
 
 schema ProjectRefInput { org: string; project: string; key?: string }
 schema OpenPreviewInput { org: string; project: string; key?: string; thread: number }
-schema BranchInput { org: string; project: string; key?: string; branch: number }
+schema BranchInput { org: string; project: string; key?: string; branch: number; revisionId?: string; sha?: string }
 schema RollBackInput { org: string; project: string; key?: string; version: number }
 schema RestoreToCopyInput { org: string; project: string; key?: string; point: number }
 schema BuilderFeeInput { org: string; project: string; key?: string; fee: "PostgresFee" | "ServiceFee" }
@@ -573,6 +669,8 @@ const PasskeyApproveInput = Schema.Struct({
   project: shown(Schema.String),
   key: Schema.optional(Schema.String),
   branch: shown(Schema.Number),
+  revisionId: Schema.optional(shown(Schema.NonEmptyString)),
+  sha: Schema.optional(shown(Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/)))),
 })
 
 const PasskeySwapInInput = Schema.Struct({
@@ -652,9 +750,12 @@ const hostingTools = bindTools(
       at: projectAt,
       run: (_acting, input) =>
         effect {
-          const app = try readHostingState((input.key ?? "") as InstanceKey)
+          const key = (input.key ?? "") as InstanceKey
+          const app = try readHostingState(key)
+          const release = try withReleaseStore(readRelease(key, app), Effect.succeed(undefined))
           return {
             app,
+            ...(release === undefined ? {} : { release }),
             previewDays,
             logRetentionDays,
             quotes: {
@@ -685,18 +786,29 @@ const hostingTools = bindTools(
     },
     requestApproval: {
       at: projectAt,
-      run: (acting, input, send) =>
-        send(
-          (input.key ?? "") as InstanceKey,
+      run: (acting, input, send) => effect {
+        const key = (input.key ?? "") as InstanceKey
+        const candidate = try releaseCandidateFor(key, input)
+        const requested = try send(
+          key,
           { type: "requestApproval", branch: input.branch },
           roleOf(acting),
           { org: input.org, project: input.project },
-        ),
+        )
+        if (candidate !== undefined) try withReleaseStore(requestCandidate(key, candidate), Effect.void)
+        return requested
+      },
     },
     approve: {
       at: projectAt,
-      run: (acting, input, send) =>
-        send((input.key ?? "") as InstanceKey, { type: "approve", branch: input.branch }, roleOf(acting)),
+      run: (acting, input, send) => effect {
+        const key = (input.key ?? "") as InstanceKey
+        const candidate = try releaseCandidateFor(key, input)
+        const approved = try send(key, { type: "approve", branch: input.branch }, roleOf(acting),
+          candidate === undefined ? undefined : { authorizedRevision: candidate })
+        if (candidate !== undefined) try withReleaseStore(approveCandidate(key, candidate), Effect.void)
+        return approved
+      },
     },
     refuseApproval: {
       at: projectAt,
@@ -705,8 +817,13 @@ const hostingTools = bindTools(
     },
     promote: {
       at: projectAt,
-      run: (acting, input, send) =>
-        send((input.key ?? "") as InstanceKey, { type: "promote", branch: input.branch }, roleOf(acting)),
+      run: (acting, input, send) => effect {
+        const key = (input.key ?? "") as InstanceKey
+        const candidate = try releaseCandidateFor(key, input)
+        return candidate === undefined
+          ? try send(key, { type: "promote", branch: input.branch }, roleOf(acting))
+          : try send(key, { type: "queuePromotion", branch: input.branch }, roleOf(acting), { authorizedRevision: candidate })
+      },
     },
     rollBack: {
       at: projectAt,
@@ -935,7 +1052,7 @@ const hostingListeners = [
   },
 ]
 
-export const hosting: AreaModule<"hosting"> = defineArea({
+const hostingArea = {
   name: "hosting",
   hosts: [hostingHost],
   tools: hostingTools,
@@ -952,18 +1069,43 @@ export const hosting: AreaModule<"hosting"> = defineArea({
     "RAILWAY_WORKSPACE_ID",
     "TWIN_NAMESPACE",
   ],
-  providers: (secrets, endpoints) => Layer.succeed(HostingProvider, makeHostingProvider(secrets, endpoints)),
-})
+  providers: (secrets: Readonly<Record<string, string>>, endpoints: Endpoints) => Layer.succeed(HostingProvider, makeHostingProvider(secrets, endpoints)),
+} as const
 
-export const leasedHosting: AreaModule<"hosting"> = {
-  ...hosting,
-  accepts: [...hosting.accepts, accept<HostingEvent, Role, HostingDetail, SourceRevision>(
-    acceptChecksReceiveMainPush,
-    SourceRevisionSchema,
-    (source) => ({ event: { type: "receiveMainPush" }, detail: { source } }),
-    () => hostingSelf,
-  )],
+export const hosting: AreaModule<"hosting"> = defineArea(hostingArea)
+
+const CheckedMainWire = Schema.Struct({ checked: Schema.optional(RevisionChecksSchema) })
+
+export function hostingWithPublication(work?: PublicationWork): AreaModule<"hosting"> {
+  const legacyJobs = hostingHost.jobs.map((job) => job.name !== "hosting_deploy_production" ? job : {
+    ...job,
+    prepare: ({ detail }: { readonly detail: unknown }) => Effect.succeed(
+      Schema.is(Schema.Struct({ publishedRevision: Schema.Literal(true) }))(detail)
+        ? { kind: "skip" as const } : { kind: "run" as const, input: undefined },
+    ),
+  })
+  return defineArea({
+  ...hostingArea,
+  hosts: [{ ...hostingHost, jobs: [...legacyJobs, recordCheckedRevision, requireManagedApproval, publishManagedRevision(work)] }],
+  accepts: [
+    ...hostingAccepts.filter((rule) => rule.wire.name !== acceptChecksPassMainHosting.name),
+    accept<HostingEvent, Role, HostingDetail, SourceRevision>(
+      acceptChecksReceiveMainPush,
+      SourceRevisionSchema,
+      (source) => ({ event: { type: "receiveMainPush" }, detail: { source } }),
+      () => hostingSelf,
+    ),
+    accept<HostingEvent, Role, HostingDetail, typeof CheckedMainWire.Type>(
+      acceptChecksPassMainHosting,
+      CheckedMainWire,
+      (result) => ({ event: { type: "passMainChecks" }, detail: { checked: result.checked } }),
+      () => hostingSelf,
+    ),
+  ],
+  })
 }
+
+export const leasedHosting = hostingWithPublication()
 
 export const box = {
   buildPreview: (version: number): { readonly bundle: string }!! =>

@@ -1,15 +1,10 @@
 // spec/containers/index.md, "Story: Start working in seconds"; spec/system/index.md, "A box asks its organization for a lease, and the organization answers each ask"
-import { CellStore, Permits, SourceRevisionSchema } from "@vc/kit"
-import type { IdemKey, InstanceKey, Job, JobPlan, SourceRevision } from "@vc/kit"
+import { CellStore, Permits, RevisionChecksSchema, SourceRevisionSchema } from "@vc/kit"
+import type { IdemKey, InstanceKey, Job, JobPlan, RevisionChecks, SourceRevision } from "@vc/kit"
 import type { Container, Event } from "../gen/containers.effect.vibe"
 
 schema ProvisionedRevision {
   sandboxId: string
-}
-
-schema RevisionArtifact {
-  scriptName: string
-  etag: string
 }
 
 schema LeasedRevision {
@@ -20,7 +15,7 @@ const StoredRevision = Schema.fromJsonString(LeasedRevision)
 
 export interface LeasedRevisionWork {
   readonly provision: (source: SourceRevision, operation: IdemKey, lastAttempt: boolean) => ProvisionedRevision!{ readonly retryable: boolean }
-  readonly build: (source: SourceRevision, sandboxId: string) => RevisionArtifact!{ readonly retryable: boolean }
+  readonly build: (source: SourceRevision, sandboxId: string) => RevisionChecks!{ readonly retryable: boolean }
   readonly remove: (sandboxId: string) => void!{ readonly retryable: boolean }
 }
 
@@ -79,19 +74,20 @@ export function revisionJobs(work: LeasedRevisionWork): ReadonlyArray<Job<Event,
         const revision = try (Schema.decodeUnknownEffect(LeasedRevision)(input)
           |> Effect.mapError(%, () => ({ retryable: false })))
         try (try Permits).take("cloudflare")
-        const artifact = work.build(revision.source, revision.sandbox.sandboxId) catch effect (failure) => {
+        const checks = work.build(revision.source, revision.sandbox.sandboxId) catch effect (failure) => {
           if (failure.retryable && !lastAttempt) throw failure
-          return undefined
+          return { source: revision.source, outcome: { kind: "failed" as const, seconds: [], failedSeconds: 1 } }
         }
         const events = [{ type: "endRun" as const }, { type: "destroy" as const }]
-        return artifact === undefined ? events : { events, result: artifact }
+        return { events, result: checks }
       },
       complete: (key, _input, result) => effect {
-        const artifact = Schema.decodeUnknownOption(RevisionArtifact)(result)
-        if (Option.isSome(artifact)) {
+        const checks = Schema.decodeUnknownOption(RevisionChecksSchema)(result)
+        if (Option.isSome(checks)) {
           const store = try CellStore
-          store.run("INSERT OR IGNORE INTO row (area, kind, id, body) VALUES ('containers', 'revisionArtifact', ?, ?)",
-            key, JSON.stringify(artifact.value))
+          store.run("INSERT OR IGNORE INTO row (area, kind, id, body) VALUES ('containers', 'revisionChecks', ?, ?)",
+            key, JSON.stringify(checks.value))
+          return { kind: "accepted" as const, detail: checks.value }
         }
       },
     },

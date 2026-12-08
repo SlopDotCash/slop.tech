@@ -148,7 +148,24 @@ export default Alchemy.Stack(
     const revisionBoatKey = process.env.BOAT_API_KEY?.trim();
     const artifactsToken = process.env.SLOP_ARTIFACTS_API_TOKEN?.trim();
     const wfpToken = process.env.SLOP_WFP_RUNTIME_TOKEN?.trim();
-    if (revisionBoatKey) controlConfig.REVISION_BOAT_API_KEY = Redacted.make(revisionBoatKey);
+    const smokeOrg = process.env.SLOP_STAGING_TENANT_SMOKE_ORG?.trim();
+    const smokeProject = process.env.SLOP_STAGING_TENANT_SMOKE_PROJECT?.trim();
+    const smokeSha = process.env.SLOP_STAGING_TENANT_SMOKE_SHA?.trim();
+    delete controlConfig.VC_STAGING_TENANT_SMOKE;
+    if (stageTarget.kind === "staging" && (smokeOrg || smokeProject || smokeSha)) {
+      if (!smokeOrg || !/^org_[0-9A-HJKMNP-TV-Z]{26}$/.test(smokeOrg) ||
+          !smokeProject || !/^prj_[0-9A-HJKMNP-TV-Z]{26}$/.test(smokeProject) ||
+          !smokeSha || !/^[a-f0-9]{40}$/.test(smokeSha) || !exactHost) {
+        throw new Error("The staging tenant smoke requires its canonical organization, project, commit SHA and dispatch hostname.");
+      }
+      if (!revisionBoatKey || !artifactsToken || !wfpToken) {
+        throw new Error("The staging tenant smoke requires BOAT_API_KEY, SLOP_ARTIFACTS_API_TOKEN and SLOP_WFP_RUNTIME_TOKEN.");
+      }
+      controlConfig.VC_STAGING_TENANT_SMOKE = Redacted.make(JSON.stringify({
+        target: { org: smokeOrg, project: smokeProject, sha: smokeSha, hostname: exactHost },
+        boatKey: revisionBoatKey,
+      }));
+    }
     if (artifactsToken || wfpToken) {
       const accountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
       if (!accountId) throw new Error("Tenant publishing requires CLOUDFLARE_ACCOUNT_ID.");

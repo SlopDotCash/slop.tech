@@ -377,6 +377,9 @@ importers:
       '@vc/containers':
         specifier: workspace:*
         version: link:../../packages/containers
+      '@vc/dispatch':
+        specifier: workspace:*
+        version: link:../dispatch
       '@vc/handoff':
         specifier: workspace:*
         version: link:../../packages/handoff

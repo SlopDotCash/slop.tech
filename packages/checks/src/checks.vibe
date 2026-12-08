@@ -1,8 +1,9 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"; spec/checks/index.md, "Story: Wire and tool bindings for checks"
-import { CellStore, SourceRevisionSchema, accept, bindTools, defineArea, emit, host, ids, wholeState } from "@vc/kit"
-import type { AreaModule, CellRef, ContainerId, Endpoints, GenMachine, InstanceKey, OrgId, ProjectId, SourceRevision, ThreadId } from "@vc/kit"
+import { CellStore, RevisionChecksSchema, SourceRevisionSchema, accept, bindTools, defineArea, emit, host, ids, wholeState } from "@vc/kit"
+import type { AreaModule, CellRef, ContainerId, Endpoints, GenMachine, InstanceKey, Job, OrgId, ProjectId, RevisionChecks, SourceRevision, ThreadId } from "@vc/kit"
 import {
   acceptBillingPauseChecks,
+  acceptContainersReportRevisionChecks,
   acceptChatDiscardChecks,
   acceptChatHandInChecks,
   acceptIdentityStopChecks,
@@ -98,6 +99,25 @@ export function summarizeRun(run: Run): ChecksSummary {
 }
 
 const checksLens = wholeState<Run, Run>(decodeState, initial)
+const StoredSource = Schema.fromJsonString(SourceRevisionSchema)
+
+effect function currentRevision(key: InstanceKey) {
+  const store = try CellStore
+  const [row] = store.rows<{ readonly body: string }>("select body from row where area = 'checks' and kind = 'currentRevision' and id = ?", key)
+  return row === undefined ? Option.none() : Schema.decodeUnknownOption(StoredSource)(row.body)
+}
+
+const leasedChecksLens = {
+  load: checksLens.load,
+  write: (key: InstanceKey, accepted: Run, detail: unknown) => effect {
+    try checksLens.write(key, accepted, undefined)
+    const source = Schema.decodeUnknownOption(SourceRevisionSchema)(detail)
+    if (Option.isSome(source)) {
+      const store = try CellStore
+      store.run("insert into row (area,kind,id,body) values ('checks','currentRevision',?,?) on conflict (area,kind,id) do update set body = excluded.body", key, JSON.stringify(source.value))
+    }
+  },
+}
 
 effect function readChecksState(key: InstanceKey): Run!! {
   const store = try Effect.serviceOption(CellStore)
@@ -207,8 +227,37 @@ const runStageJob = {
 const openFailureJob = {
   name: "checks_open_failure",
   when: (accepted: Run, event: ChecksEvent) =>
-    accepted.result === "Failed" && !accepted.opened && event.type === "failStage",
+    accepted.result === "Failed" && !accepted.opened && (event.type === "failStage" || event.type === "reportRevisionChecks"),
   perform: () => Effect.succeed([{ type: "openInThread" as const }]),
+}
+
+const collectLeasedChecks: Job<ChecksEvent, Run> = {
+  name: "checks_collect_revision",
+  when: (_accepted, event) => event.type === "reportRevisionChecks",
+  prepare: ({ key, detail }) => effect {
+    const current = try currentRevision(key)
+    const report = Schema.decodeUnknownOption(RevisionChecksSchema)(detail)
+    if (Option.isNone(current) || Option.isNone(report) || current.value.id !== report.value.source.id || current.value.sha !== report.value.source.sha) {
+      throw { kind: "NotAnInput" as const, issues: "The check report belongs to an earlier revision" }
+    }
+    return { kind: "run" as const, input: report.value }
+  },
+  perform: (_key, _accepted, _idem, { input }) => effect {
+    const report = try (Schema.decodeUnknownEffect(RevisionChecksSchema)(input) |> Effect.mapError(%, () => ({ retryable: false })))
+    const events: Array<ChecksEvent> = report.outcome.seconds.slice(1).map((seconds) => ({ type: "runStage", seconds }))
+    if (report.outcome.kind === "failed" && report.outcome.seconds.length > 0) {
+      events.push({ type: "failStage", seconds: report.outcome.failedSeconds })
+    }
+    return { events, result: report }
+  },
+  complete: (key, _input, result) => effect {
+    const current = try currentRevision(key)
+    const report = Schema.decodeUnknownOption(RevisionChecksSchema)(result)
+    if (Option.isNone(current) || Option.isNone(report) || current.value.id !== report.value.source.id || current.value.sha !== report.value.source.sha) {
+      return { kind: "stale" as const }
+    }
+    return { kind: "accepted" as const, detail: report.value }
+  },
 }
 
 const checksHost = host<Run, ChecksEvent, unknown, Run, void, ChecksRunner>(checksMachine, {
@@ -247,12 +296,13 @@ const checksEmits = [
         : undefined,
     (_msg, from) => ({ cell: from, key: "" as InstanceKey }),
   ),
-  emit<Run, void, { readonly runKey: string; readonly billed: number; readonly reused: number }>(
+  emit<Run, unknown, { readonly runKey: string; readonly billed: number; readonly reused: number; readonly checked?: RevisionChecks }>(
     emitChecksPassMainHosting,
-    (after, _before, _detail, key) =>
-      after.result === "Passed" && after.trigger === "Merge"
-        ? { runKey: key, billed: after.billed, reused: after.reused }
-        : undefined,
+    (after, _before, detail, key) => {
+      if (after.result !== "Passed" || after.trigger !== "Merge") return undefined
+      const report = Schema.decodeUnknownOption(RevisionChecksSchema)(detail)
+      return { runKey: key, billed: after.billed, reused: after.reused, ...(Option.isSome(report) ? { checked: report.value } : {}) }
+    },
     (_msg, from) => ({ cell: from, key: "" as InstanceKey }),
   ),
   emit<Run, void, { readonly runKey: string; readonly trigger: Trigger; readonly passed: boolean; readonly stage: Stage; readonly shows: Run["shows"]; readonly openedIn: Run["openedIn"]; readonly billed: number; readonly reused: number }>(
@@ -375,11 +425,11 @@ const checksListeners = [
   },
 ]
 
-const requestLeasedRevision = emit<Run, unknown, SourceRevision & { readonly org: OrgId; readonly project: ProjectId; readonly container: ContainerId }>(
+const requestLeasedRevision = (allowed: (source: SourceRevision) => boolean) => emit<Run, unknown, SourceRevision & { readonly org: OrgId; readonly project: ProjectId; readonly container: ContainerId }>(
   emitChecksBuildRevision,
   (_accepted, _before, detail) => {
     const found = Schema.decodeUnknownOption(SourceRevisionSchema)(detail)
-    if (Option.isNone(found)) return undefined
+    if (Option.isNone(found) || !allowed(found.value)) return undefined
     const revision = found.value
     const org = ids.parse("OrgId", revision.org)
     const project = ids.parse("ProjectId", revision.project)
@@ -391,33 +441,45 @@ const requestLeasedRevision = emit<Run, unknown, SourceRevision & { readonly org
   }),
 )
 
-const announceNativeMainPush = emit<Run, unknown, SourceRevision>(
+const announceNativeMainPush = (allowed: (source: SourceRevision) => boolean) => emit<Run, unknown, SourceRevision>(
   emitChecksReceiveMainPush,
   (_accepted, _before, detail) => {
     const found = Schema.decodeUnknownOption(SourceRevisionSchema)(detail)
-    return Option.isSome(found) && found.value.ref === "refs/heads/main" ? found.value : undefined
+    return Option.isSome(found) && allowed(found.value) && found.value.ref === "refs/heads/main" ? found.value : undefined
   },
   (_revision, from) => ({ cell: from, key: "" as InstanceKey }),
 )
 
-function checksArea(leasedRevisions: boolean): AreaModule<"checks"> {
+function checksArea(allowed?: (source: SourceRevision) => boolean): AreaModule<"checks"> {
   const managedHost = {
     ...checksHost,
+    lens: leasedChecksLens,
     jobs: [{
       ...runStageJob,
-      prepare: ({ detail }: { readonly detail: unknown }) => succeed(
-        Schema.is(SourceRevisionSchema)(detail)
+      prepare: ({ key, detail }: { readonly key: InstanceKey; readonly detail: unknown }) => effect {
+        const current = try currentRevision(key)
+        const source = Schema.decodeUnknownOption(SourceRevisionSchema)(detail)
+        return (Option.isSome(source) && allowed?.(source.value)) || (Option.isSome(current) && allowed?.(current.value))
           ? { kind: "skip" as const }
-          : { kind: "run" as const, input: undefined },
-      ),
-    }, openFailureJob],
+          : { kind: "run" as const, input: undefined }
+      },
+    }, collectLeasedChecks, openFailureJob],
   }
   return defineArea({
     name: "checks",
-    hosts: [leasedRevisions ? managedHost : checksHost],
+    hosts: [allowed === undefined ? checksHost : managedHost],
     tools: readTool,
-    emits: leasedRevisions ? [...checksEmits, announceNativeMainPush, requestLeasedRevision] : checksEmits,
-    accepts: checksAccepts,
+    emits: allowed === undefined ? checksEmits : [...checksEmits, announceNativeMainPush(allowed), requestLeasedRevision(allowed)],
+    accepts: allowed === undefined ? checksAccepts : [...checksAccepts, accept<ChecksEvent, unknown, RevisionChecks, RevisionChecks>(
+      acceptContainersReportRevisionChecks,
+      RevisionChecksSchema,
+      (report) => {
+        const restored = report.outcome.seconds[0]
+        const seconds = restored ?? (report.outcome.kind === "failed" ? report.outcome.failedSeconds : 0)
+        return { event: { type: "reportRevisionChecks", seconds, restored: restored !== undefined }, detail: report }
+      },
+      () => checksSelf,
+    )],
     listens: checksListeners,
     webhooks: [],
     secrets: ["BOAT_API_KEY", "R2_TOKEN", "R2_ACCOUNT_ID", "R2_CACHE_BUCKET", "TWIN_NAMESPACE"],
@@ -425,8 +487,11 @@ function checksArea(leasedRevisions: boolean): AreaModule<"checks"> {
   })
 }
 
-export const checks = checksArea(false)
-export const leasedChecks = checksArea(true)
+export const checks = checksArea()
+export const leasedChecks = checksArea(() => true)
+export function checksForRevision(allowed: (source: SourceRevision) => boolean): AreaModule<"checks"> {
+  return checksArea(allowed)
+}
 
 export const box = {
   run: (version: number): ("passed" | "failed")!! =>

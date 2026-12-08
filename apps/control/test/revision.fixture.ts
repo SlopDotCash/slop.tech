@@ -15,6 +15,10 @@ export function stubBoatRevision(sha: string, repository?: { readonly accountId:
   const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const request = new Request(input, init);
     const { hostname, pathname: path } = new URL(request.url);
+    if (repository !== undefined && hostname === `${repository.accountId}.artifacts.cloudflare.net` && path.endsWith("/info/refs")) {
+      const line = `${observations.sha} refs/heads/main\n`;
+      return new Response(`${(line.length + 4).toString(16).padStart(4, "0")}${line}0000`);
+    }
     if (hostname === "api.cloudflare.com" && repository !== undefined && path.includes("/artifacts/")) {
       if (path.endsWith("/tokens")) {
         tokens.push(await request.json());
@@ -46,7 +50,15 @@ export function stubBoatRevision(sha: string, repository?: { readonly accountId:
       return Response.json({ sha: observations.sha, files: [{ path: "/index.html", content: btoa("<h1>Built source</h1>") }] });
     }
     if (path.endsWith("/commands")) {
-      commands.push(Schema.decodeUnknownSync(BoatCommand)(await request.json()));
+      const command = Schema.decodeUnknownSync(BoatCommand)(await request.json());
+      commands.push(command);
+      if (command.command.includes("check --frozen --json --timings")) {
+        const results = ["model", "always", "sometimes", "replay", "types", "proof", "tests", "explore"]
+          .map((stage) => ({ stage, ok: true }));
+        const stderr = ["generation", "simulation", "types", "proof", "tests", "explore"]
+          .map((phase) => `  ${phase} 0.05s`).join("\n");
+        return Response.json({ success: true, exitCode: 0, stdout: JSON.stringify({ ok: true, results }), stderr });
+      }
       return Response.json({ success: true, exitCode: 0 });
     }
     if (request.method === "DELETE") {

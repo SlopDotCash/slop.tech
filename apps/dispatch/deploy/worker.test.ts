@@ -68,6 +68,12 @@ test(`A release activates one checked revision and ignores an older build finish
   yield* stage(rolledBack);
   expect(yield* stage(rolledBack, previousRecord)).toEqual(previousRecord);
   expect(yield* stage(second, record)).toBeNull();
+  const wrongOwner = { ...second, id: "wrong-project", generation: 4 };
+  yield* stage(wrongOwner);
+  expect(yield* stage(wrongOwner, { ...record, projectId: "prj_other" })).toBeNull();
+  const next = { ...second, id: "same-project", generation: 5 };
+  yield* stage(next);
+  expect(yield* stage(next, record)).toEqual(record);
 }));
 
 test(`Isolated static ingress serves only its D1 production route and does not share browser credentials (spec/hosting/index.md, "Story: Use my own domain")`, Effect.gen(function* () {

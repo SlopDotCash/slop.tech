@@ -4,6 +4,7 @@ export {
   buildPreviewBundle,
   buildPreviewHtml,
   hosting,
+  hostingWithPublication,
   leasedHosting,
   HostingProvider,
   HostingProviderError,
@@ -11,6 +12,7 @@ export {
   previewScriptName,
   productionScriptName,
 } from "./hosting.vibe";
+export type { PublicationCandidate, PublicationWork } from "./release.vibe";
 export type { HostingDeployInfo } from "./hosting.vibe";
 export {
   checkCustomHostname,

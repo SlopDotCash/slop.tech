@@ -1,5 +1,5 @@
 export * from "./kit.ts";
-export { SourceRevisionSchema, type SourceRevision } from "./source-revision.ts";
+export { RevisionArtifactSchema, RevisionChecksSchema, SourceRevisionSchema, type RevisionChecks, type SourceRevision } from "./source-revision.ts";
 export { CloudflareEmailReply, cloudflareEmailAddress, cloudflareEmailOutcome, cloudflareEmailUrl } from "./email.vibe";
 export { Permits } from "./cell.vibe";
 export { isReservedSlug, reservedSlugs, type ReservedSlug } from "./slugs.ts";

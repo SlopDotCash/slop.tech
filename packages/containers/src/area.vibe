@@ -1,5 +1,5 @@
-import { Permits, SourceRevisionSchema, accept, bindTools, defineArea, emit, host } from "@vc/kit"
-import type { Acting, CellRef, ContainerId, GenMachine, InstanceKey, Instant, Job, OrgId, ProjectId, ToolError } from "@vc/kit"
+import { Permits, RevisionChecksSchema, SourceRevisionSchema, accept, bindTools, defineArea, emit, host } from "@vc/kit"
+import type { Acting, CellRef, ContainerId, GenMachine, InstanceKey, Instant, Job, OrgId, ProjectId, RevisionChecks, ToolError } from "@vc/kit"
 import * as gen from "../gen/containers.effect.vibe"
 import type { AtProvider, Container, Event, Role } from "../gen/containers.effect.vibe"
 import * as poolGen from "../gen/containers__pool.effect.vibe"
@@ -390,6 +390,17 @@ function containersArea(revisionWork?: LeasedRevisionWork) {
   ],
   tools: containerTools,
   emits: [
+    ...(revisionWork === undefined ? [] : [emit<Container, unknown, RevisionChecks>(
+      gen.emitContainersReportRevisionChecks.instance,
+      (_accepted, _before, detail) => {
+        const report = Schema.decodeUnknownOption(RevisionChecksSchema)(detail)
+        return Option.isSome(report) ? report.value : undefined
+      },
+      (_report, from) => ({
+        cell: from.kind === "container" ? { kind: "project", org: from.org, project: from.project } : from,
+        key: "" as InstanceKey,
+      }),
+    )]),
     emit(
       gen.emitContainersChargeBilling.instance,
       (accepted: Container, before: unknown) => {

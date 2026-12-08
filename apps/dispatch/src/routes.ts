@@ -44,7 +44,7 @@ export interface DispatchRouteDatabase extends D1DatabaseLike {
   readonly prepare: (query: string) => {
     readonly bind: (...values: ReadonlyArray<unknown>) => {
       readonly first: <T = Record<string, unknown>>() => Promise<T | null>
-      readonly run: () => Promise<{ readonly meta: { readonly changes: number } }>
+      readonly run: () => Promise<unknown>
     }
   }
 }
@@ -202,7 +202,13 @@ export async function d1ReleaseRouteStore(db: DispatchRouteDatabase): Promise<Re
       await db.prepare(`UPDATE dispatch_release_intent SET payload = ? WHERE route_key = ? AND release_id = ? AND sha = ? AND generation = ? AND ${latest} AND payload IS NULL`)
         .bind(JSON.stringify(record), ...release).run()
       const active = await db.prepare(
-        `INSERT INTO dispatch_routes (route_key, payload) SELECT route_key, payload FROM dispatch_release_intent WHERE route_key = ? AND release_id = ? AND sha = ? AND generation = ? AND ${latest} AND payload IS NOT NULL ON CONFLICT(route_key) DO UPDATE SET payload = excluded.payload RETURNING payload`,
+        `INSERT INTO dispatch_routes (route_key, payload)
+         SELECT route_key, payload FROM dispatch_release_intent
+         WHERE route_key = ? AND release_id = ? AND sha = ? AND generation = ? AND ${latest} AND payload IS NOT NULL
+         ON CONFLICT(route_key) DO UPDATE SET payload = excluded.payload
+         WHERE json_extract(dispatch_routes.payload, '$.orgId') = json_extract(excluded.payload, '$.orgId')
+           AND json_extract(dispatch_routes.payload, '$.projectId') = json_extract(excluded.payload, '$.projectId')
+         RETURNING payload`,
       ).bind(...release).first<{ readonly payload: string }>()
       return decodeRouteRecord(active?.payload)
     },
