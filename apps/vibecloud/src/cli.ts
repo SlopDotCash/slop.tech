@@ -257,7 +257,7 @@ async function handleGitCommands(cmd: string, rest: readonly string[], options: 
   printResult(options.io, jsonMode, pushed, [
     `Pushed ${pushed.org}/${pushed.project} (${pushed.branch} @ ${pushed.commitSha.slice(0, 7)})`,
     `Project: ${pushed.projectUrl}`,
-    `Preview: ${pushed.previewUrl}`,
+    ...(pushed.previewUrl === undefined ? [] : [`Preview: ${pushed.previewUrl}`]),
   ]);
   return 0;
 }

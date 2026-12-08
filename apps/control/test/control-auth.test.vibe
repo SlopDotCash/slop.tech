@@ -2,6 +2,7 @@
 import { assert, it } from "@effect/vitest"
 import { billing } from "@vc/billing"
 import { identity } from "@vc/identity"
+import { projects } from "@vc/projects"
 import { cellName, ids, type AskId, type CellRef, type Command, type OrgId, type PersonId } from "@vc/kit"
 import { inCells, scratchDir } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
@@ -586,23 +587,22 @@ it.live(`Answer a support question & Comment and approve as a client: HMAC runTo
   }
 })
 
-it.live(`Keep my work mine: production git edge enforces org roles, pkt-line rules, body limits, permit throttling, direct repo tokens, and delivers repo.pushed to ProjectCell (spec/projects/index.md, "Story: Keep my work mine"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else")`, () => effect {
-  provide startTwins(["clock", "artifacts"]) {
+it.live(`Keep my work mine: create a listed project through Control, then its git edge enforces org roles, pkt-line rules, body limits, permit throttling, direct repo tokens, and delivers repo.pushed to ProjectCell (spec/projects/index.md, "Story: Keep my work mine"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else")`, () => effect {
+  provide startTwins(["clock", "artifacts", "r2", "github", "cloudflare"]) {
     const { endpoints } = try Twins
     const clock = twinClock(endpoints.clock)
     const mem = memoryD1()
-    const cells = try inCells(stubAreas, { policy: policiesFor("20"), dir: scratchDir() })
     const accountId = "00000000000000000000000000000001"
     const namespace = "vibecloud"
     const artifactsToken = "cf_twin_token"
-    const repoSlug = `${org}--${project}`
+    const projectAreas = [...stubAreas, projects]
+    const cells = try inCells(projectAreas, {
+      policy: policiesFor("20"), dir: scratchDir(), webhooks: false,
+      secrets: { CF_ACCOUNT_ID: accountId, ARTIFACTS_TOKEN: artifactsToken, ARTIFACTS_NAMESPACE: namespace },
+    })
     try promise(() => twinJson(
       `${endpoints.artifacts}/client/v4/accounts/${accountId}/artifacts/namespaces`,
       { method: "POST", headers: { authorization: `Bearer ${artifactsToken}`, "content-type": "application/json" }, body: JSON.stringify({ namespace }) },
-    ))
-    try promise(() => twinJson(
-      `${endpoints.artifacts}/client/v4/accounts/${accountId}/artifacts/namespaces/${namespace}/repos`,
-      { method: "POST", headers: { authorization: `Bearer ${artifactsToken}`, "content-type": "application/json" }, body: JSON.stringify({ name: repoSlug }) },
     ))
 
     const pushedEvents: Array<Command> = []
@@ -617,8 +617,9 @@ it.live(`Keep my work mine: production git edge enforces org roles, pkt-line rul
       }
     }
 
-    const handler = try serveLocal(stubAreas, {
+    const handler = try serveLocal(projectAreas, {
       at: wrappedAt,
+      lists: d1ListsStore(mem.db),
       settle: cells.settle(),
       clock,
       credentials: stubCredentials,
@@ -633,6 +634,15 @@ it.live(`Keep my work mine: production git edge enforces org roles, pkt-line rul
       },
     })
 
+    const created = try promise(() => httpCall(handler, `${base}/api/v1/tools/projects_create`, {
+      method: "POST",
+      headers: { authorization: `Bearer session:${owner}`, "content-type": "application/json" },
+      body: JSON.stringify({ org, project, origin: "Named", name: "Native repository" }),
+    }))
+    try Effect.try(() => assert.strictEqual(created.status, 200, JSON.stringify(created.body)))
+    const projectList = try promise(() => httpCall(handler, `${base}/api/v1/lists/projects?org=${org}`, {
+      headers: { authorization: `Bearer session:${owner}` },
+    }))
     const unauth = try promise(() => httpCall(handler, `${base}/git/${org}/${project}.git/info/refs?service=git-upload-pack`))
     const billingPush = try promise(() => httpCall(handler, `${base}/git/${org}/${project}.git/info/refs?service=git-receive-pack`, {
       headers: { authorization: `Bearer session:${payer}` },
@@ -655,6 +665,11 @@ it.live(`Keep my work mine: production git edge enforces org roles, pkt-line rul
       body: "0000",
     }))
 
+    const repo = try promise(() => twinJson(
+      `${endpoints.artifacts}/client/v4/accounts/${accountId}/artifacts/namespaces/${namespace}/repos/${org}--${project}`,
+      { headers: { authorization: `Bearer ${artifactsToken}` } },
+    ))
+    try Effect.try(() => assert.strictEqual(repo.success, true, JSON.stringify(repo)))
     const gitResult = try promise(() => withHttpBridge(handler, async (origin) =>
       gitPushAndClone(`${origin}/git/${org}/${project}.git`, `session:${owner}`),
     ))
@@ -670,7 +685,7 @@ it.live(`Keep my work mine: production git edge enforces org roles, pkt-line rul
       body: JSON.stringify({ org, project, thread: "main", sha: gitResult.sha }),
     }))
 
-    const throttledHandler = try serveLocal(stubAreas, {
+    const throttledHandler = try serveLocal(projectAreas, {
       at: wrappedAt,
       settle: cells.settle(),
       clock,
@@ -703,6 +718,9 @@ it.live(`Keep my work mine: production git edge enforces org roles, pkt-line rul
 
     try Effect.try(() => mem.close())
     try Effect.try(() => {
+      assert.strictEqual(projectList.status, 200)
+      assert.include((projectList.body as { readonly items: ReadonlyArray<Record<string, unknown>> }).items[0],
+        { org_id: org, project_id: project, name: "Native repository" })
       assert.strictEqual(unauth.status, 401)
       assert.ok(unauth.headers["www-authenticate"]?.includes("Basic"))
       assert.strictEqual(billingPush.status, 403)
@@ -711,7 +729,10 @@ it.live(`Keep my work mine: production git edge enforces org roles, pkt-line rul
       assert.strictEqual(oversized.status, 413)
       assert.strictEqual(gitResult.clonedContent, "from production git edge\n")
       assert.ok(pushedEvents.length >= 1)
-      assert.strictEqual((pushedEvents[0] as { readonly type?: string }).type, "repo.pushed")
+      const accepted = pushedEvents[0]
+      if (accepted?.kind !== "outside") assert.fail("Native push did not reach the ProjectCell")
+      assert.strictEqual(accepted.type, "repo.pushed")
+      assert.include(accepted.body as Record<string, unknown>, { org, project, ref: "refs/heads/main", sha: gitResult.sha, via: "edge" })
       assert.strictEqual(directTok.status, 200)
       assert.ok(typeof (directTok.body as { readonly token?: string })?.token === "string")
       assert.strictEqual(directConfirm.status, 200)

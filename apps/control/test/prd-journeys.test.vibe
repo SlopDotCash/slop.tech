@@ -179,7 +179,7 @@ effect function openFullStack(tag: string) {
   const { endpoints } = try Twins
   const dir = scratchDir()
   const namespace = `e2e-${tag}-${ids.make("RunId")}`
-  const accountId = "acc_vibecloud"
+  const accountId = "00000000000000000000000000000001"
   const zoneId = "zone_vibecloud"
   const dispatchNamespace = "vibecloud-apps"
   const cacheBucket = "vibecloud-cache"
@@ -233,7 +233,8 @@ effect function openFullStack(tag: string) {
     TELEGRAM_BOT_TOKEN: "tg_twin_token",
     TELEGRAM_WEBHOOK_SECRET: "vc-telegram-webhook-secret",
     EMAIL_WEBHOOK_SECRET: "whsec_email_twin",
-    ARTIFACTS_API_TOKEN: "cf_twin_token",
+    ARTIFACTS_TOKEN: "cf_twin_token",
+    CF_ACCOUNT_ID: accountId,
     ARTIFACTS_WEBHOOK_SECRET: "whsec_artifacts_e2e",
     GITHUB_WEBHOOK_SECRET: "whsec_github_e2e",
     APPSTORE_WEBHOOK_SECRET: "whsec_appstore_e2e",

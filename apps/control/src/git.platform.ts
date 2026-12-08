@@ -1,5 +1,7 @@
+import { ArtifactsRepoReply, ArtifactsTokenReply, artifactsRepoName } from "@vc/kit";
 import type { ClockShape, OrgId, ProjectId } from "@vc/kit";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 
 export interface PermitWindow {
   readonly limit: number;
@@ -35,6 +37,7 @@ export interface PushedEvent {
   readonly org: OrgId;
   readonly project: ProjectId;
   readonly thread: string;
+  readonly ref: string;
   readonly sha: string;
   readonly via: "edge" | "direct";
 }
@@ -123,7 +126,8 @@ interface RepoToken {
 
 const remotesCache = new Map<string, string>();
 const edgeTokensCache = new Map<string, RepoToken>();
-const directTokensCache = new Map<string, Map<string, RepoToken>>();
+const directTokensCache = new Map<string, RepoToken>();
+const pendingTokens = new Map<string, Promise<RepoToken>>();
 
 /** @throws {never} */
 export function gitRouteOf(method: string, url: URL, rest: string): GitRoute | undefined {
@@ -145,9 +149,7 @@ export function isPushRoute(route: GitRoute): boolean {
 }
 
 /** @throws {never} */
-export function repoName(repo: RepoRef): string {
-  return `${repo.org}--${repo.project}`;
-}
+export const repoName = artifactsRepoName;
 
 /** @throws {never} */
 export function pushId(repo: RepoRef, ref: string, sha: string): string {
@@ -159,7 +161,7 @@ function threadOf(ref: string): string {
 }
 
 function pushedOf(repo: RepoRef, ref: string, sha: string, via: PushedEvent["via"]): PushedEvent {
-  return { id: pushId(repo, ref, sha), org: repo.org, project: repo.project, thread: threadOf(ref), sha, via };
+  return { id: pushId(repo, ref, sha), org: repo.org, project: repo.project, thread: threadOf(ref), ref, sha, via };
 }
 
 function concatBytes(chunks: ReadonlyArray<Uint8Array>): Uint8Array {
@@ -226,17 +228,21 @@ function refusalOf(read: ParsedCommands | undefined): string | undefined {
   return undefined;
 }
 
-function repoEndpoint(config: GitEdgeConfig, repo: RepoRef): string {
+function artifactsNamespace(config: GitEdgeConfig): string {
   const base = config.apiUrl.replace(/\/+$/, "");
-  return `${base}/client/v4/accounts/${encodeURIComponent(config.accountId)}/artifacts/namespaces/${encodeURIComponent(config.namespace)}/repos/${encodeURIComponent(repoName(repo))}`;
+  return `${base}/client/v4/accounts/${encodeURIComponent(config.accountId)}/artifacts/namespaces/${encodeURIComponent(config.namespace)}`;
+}
+
+function repoEndpoint(config: GitEdgeConfig, repo: RepoRef): string {
+  return `${artifactsNamespace(config)}/repos/${encodeURIComponent(repoName(repo))}`;
 }
 
 function forgetRepo(config: GitEdgeConfig, repo: RepoRef) {
   const url = repoEndpoint(config, repo);
   remotesCache.delete(url);
-  directTokensCache.delete(url);
-  edgeTokensCache.delete(`${url} read`);
-  edgeTokensCache.delete(`${url} write`);
+  for (const key of directTokensCache.keys()) if (key.startsWith(`${url} `)) directTokensCache.delete(key);
+  edgeTokensCache.delete(`${url} edge:read`);
+  edgeTokensCache.delete(`${url} edge:write`);
 }
 
 function retryAfterMsOf(response: Response): number {
@@ -263,58 +269,89 @@ async function permittedFetch(config: GitEdgeConfig, org: OrgId, subject: string
   return response;
 }
 
-async function artifactsRequest<T>(config: GitEdgeConfig, repo: RepoRef, subject: string, path: string, init: RequestInit = {}): Promise<T> {
-  const response = await permittedFetch(config, repo.org, subject, `${repoEndpoint(config, repo)}${path}`, {
+async function artifactsRequest(config: GitEdgeConfig, repo: RepoRef, subject: string, url: string, init: RequestInit = {}): Promise<unknown> {
+  const response = await permittedFetch(config, repo.org, subject, url, {
     ...init,
+    redirect: "error",
     headers: { authorization: `Bearer ${config.token}`, "content-type": "application/json" },
   });
   if (response.status === 404) throw new RepoMissing(repo);
-  const envelope = (await response.json()) as { readonly success: boolean; readonly result: T };
-  if (!envelope.success) throw new Error(`artifacts refused ${init.method ?? "GET"} ${path || "/"} for ${repoName(repo)}: ${response.status}`);
-  return envelope.result;
+  if (!response.ok) throw new Error(`artifacts refused ${init.method ?? "GET"} for ${repoName(repo)}: ${response.status}`);
+  return await response.json();
 }
 
 async function remoteOf(config: GitEdgeConfig, repo: RepoRef, subject: string): Promise<string> {
   const key = repoEndpoint(config, repo);
   const known = remotesCache.get(key);
   if (known !== undefined) return known;
-  const { remote } = await artifactsRequest<{ readonly remote: string }>(config, repo, subject, "");
-  remotesCache.set(key, remote);
-  return remote;
+  const { result } = Schema.decodeUnknownSync(ArtifactsRepoReply)(await artifactsRequest(config, repo, subject, repoEndpoint(config, repo)));
+  const remote = new URL(result.remote);
+  const api = new URL(config.apiUrl);
+  const native = api.hostname === "api.cloudflare.com";
+  const validRemote = native ? remote.origin === `https://${config.accountId.toLowerCase()}.artifacts.cloudflare.net`
+    : remote.origin === api.origin;
+  if (!validRemote || result.name !== repoName(repo) || remote.username !== "" || remote.password !== "" || remote.search !== "" || remote.hash !== "") {
+    throw new Error("artifacts returned an invalid repository remote");
+  }
+  remotesCache.set(key, remote.href);
+  return remote.href;
 }
 
 async function mintUpstreamToken(config: GitEdgeConfig, repo: RepoRef, subject: string, scope: "read" | "write", ttl: number): Promise<RepoToken> {
   try {
-    return await artifactsRequest<RepoToken>(config, repo, subject, "/tokens", { method: "POST", body: JSON.stringify({ scope, ttl }) });
+    const reply = await artifactsRequest(config, repo, subject, `${artifactsNamespace(config)}/tokens`, {
+      method: "POST",
+      body: JSON.stringify({ repo: repoName(repo), scope, ttl }),
+    });
+    const { result } = Schema.decodeUnknownSync(ArtifactsTokenReply)(reply);
+    if (result.scope !== scope || !Number.isFinite(Date.parse(result.expires_at))) {
+      throw new Error("artifacts returned an invalid repository token");
+    }
+    return { plaintext: result.plaintext, expiresAt: result.expires_at };
   } catch (error) {
     if (error instanceof RepoMissing) forgetRepo(config, repo);
     throw error;
   }
 }
 
+async function cachedToken(
+  cache: Map<string, RepoToken>,
+  key: string,
+  now: number,
+  margin: number,
+  mint: () => Promise<RepoToken>,
+): Promise<RepoToken> {
+  const held = cache.get(key);
+  if (held !== undefined && Date.parse(held.expiresAt) - now > margin) return held;
+  const pending = pendingTokens.get(key);
+  if (pending !== undefined) return pending;
+  const task = mint().then((token) => {
+    cache.set(key, token);
+    return token;
+  }).finally(() => pendingTokens.delete(key));
+  pendingTokens.set(key, task);
+  return task;
+}
+
 async function edgeUpstreamOf(config: GitEdgeConfig, repo: RepoRef, subject: string, scope: "read" | "write") {
   const now = await Effect.runPromise(config.clock.now);
   const remote = await remoteOf(config, repo, subject);
-  const key = `${repoEndpoint(config, repo)} ${scope}`;
-  const held = edgeTokensCache.get(key);
-  if (held !== undefined && Date.parse(held.expiresAt) - now > edgeTokenMarginMs) return { remote, token: held };
-  const token = await mintUpstreamToken(config, repo, subject, scope, edgeTokenTtl);
-  edgeTokensCache.set(key, token);
+  const key = `${repoEndpoint(config, repo)} edge:${scope}`;
+  const token = await cachedToken(edgeTokensCache, key, now, edgeTokenMarginMs, () => mintUpstreamToken(config, repo, subject, scope, edgeTokenTtl));
   return { remote, token };
+}
+
+export async function mintBuildRepoRead(config: GitEdgeConfig, repo: RepoRef, subject: string) {
+  const { remote, token } = await edgeUpstreamOf(config, repo, subject, "read");
+  return { remote, token: token.plaintext, expiresAt: token.expiresAt };
 }
 
 /** @throws {Error} */
 export async function mintDirectRepoToken(config: GitEdgeConfig, repo: RepoRef, holder: string) {
   const now = await Effect.runPromise(config.clock.now);
   const remote = await remoteOf(config, repo, holder);
-  const endpoint = repoEndpoint(config, repo);
-  const holders = directTokensCache.get(endpoint) ?? new Map<string, RepoToken>();
-  const held = holders.get(holder);
-  const token = held !== undefined && Date.parse(held.expiresAt) - now > directTokenLeftMs
-    ? held
-    : await mintUpstreamToken(config, repo, holder, "write", directTokenTtl);
-  holders.set(holder, token);
-  directTokensCache.set(endpoint, holders);
+  const key = `${repoEndpoint(config, repo)} holder:${holder}`;
+  const token = await cachedToken(directTokensCache, key, now, directTokenLeftMs, () => mintUpstreamToken(config, repo, holder, "write", directTokenTtl));
   return { remote, token: token.plaintext, expiresAt: token.expiresAt };
 }
 
@@ -338,7 +375,8 @@ function allPktLines(bytes: Uint8Array): ReadonlyArray<Uint8Array> {
 async function advertisedShaOf(config: GitEdgeConfig, repo: RepoRef, subject: string, ref: string): Promise<string | undefined> {
   const { remote, token } = await edgeUpstreamOf(config, repo, subject, "read");
   const response = await fetch(`${remote}/info/refs?service=git-upload-pack`, {
-    headers: { authorization: `Basic ${btoa(`x:${token.plaintext}`)}` },
+    headers: { authorization: `Bearer ${token.plaintext}` },
+    redirect: "error",
   });
   if (response.status === 401 || response.status === 403 || response.status === 404) forgetRepo(config, repo);
   if (!response.ok) return undefined;
@@ -389,13 +427,13 @@ export async function executePushProxy(
     return new Response(`${refusal}\n`, { status: 400, headers: { "content-type": "text/plain" } });
   }
   const { remote, token } = await edgeUpstreamOf(config, repo, subject, "write");
-  const upstreamHeaders = new Headers({ authorization: `Basic ${btoa(`x:${token.plaintext}`)}` });
+  const upstreamHeaders = new Headers({ authorization: `Bearer ${token.plaintext}` });
   for (const name of ["content-type", "accept", "git-protocol", "content-encoding", "user-agent"]) {
     const value = headers.get(name);
     if (value !== null) upstreamHeaders.set(name, value);
   }
   const target = `${remote}/${route.service}`;
-  const upstream = await fetch(target, { method: "POST", headers: upstreamHeaders, body: new Uint8Array(bodyBytes) });
+  const upstream = await fetch(target, { method: "POST", headers: upstreamHeaders, redirect: "error", body: new Uint8Array(bodyBytes) });
   if (upstream.status === 401 || upstream.status === 403 || upstream.status === 404) forgetRepo(config, repo);
   if (!upstream.ok) return upstream;
   const reportBytes = new Uint8Array(await upstream.arrayBuffer());
@@ -428,7 +466,7 @@ export async function executeReadProxy(
   bodyBytes: Uint8Array | undefined,
 ): Promise<Response> {
   const { remote, token } = await edgeUpstreamOf(config, repo, subject, isPushRoute(route) ? "write" : "read");
-  const upstreamHeaders = new Headers({ authorization: `Basic ${btoa(`x:${token.plaintext}`)}` });
+  const upstreamHeaders = new Headers({ authorization: `Bearer ${token.plaintext}` });
   for (const name of ["content-type", "accept", "git-protocol", "content-encoding", "user-agent"]) {
     const value = headers.get(name);
     if (value !== null) upstreamHeaders.set(name, value);
@@ -437,6 +475,7 @@ export async function executeReadProxy(
   const upstream = await fetch(`${remote}${suffix}`, {
     method,
     headers: upstreamHeaders,
+    redirect: "error",
     ...(bodyBytes !== undefined && !route.advertise ? { body: new Uint8Array(bodyBytes) } : {}),
   });
   if (upstream.status === 401 || upstream.status === 403 || upstream.status === 404) forgetRepo(config, repo);
