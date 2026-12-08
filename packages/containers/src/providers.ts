@@ -109,7 +109,7 @@ export interface BoatProviderShape {
   readonly listSandboxes: (labels?: Readonly<Record<string, string>>) => Effect.Effect<ReadonlyArray<BoatSandboxInfo>, { readonly retryable: boolean }>;
   readonly relabelSandbox: (sandboxId: string, labels: Readonly<Record<string, string>>, ttlSeconds: number) => Effect.Effect<boolean, { readonly retryable: boolean }>;
   readonly execCommand: (input: ExecCommandInput) => Effect.Effect<BoatCommandResult, { readonly retryable: boolean }>;
-  readonly launchTask: (sandboxId: string, start: TaskStart, now: number) => Effect.Effect<boolean, { readonly retryable: boolean }>;
+  readonly launchTask: (sandboxId: string, start: TaskStart, now: number) => Effect.Effect<void, { readonly retryable: boolean; readonly reason?: string }>;
   readonly getUsage: (sandboxId: string, sinceIso?: string, untilIso?: string) => Effect.Effect<BoatUsageResult, { readonly retryable: boolean }>;
   readonly saveSnapshot: (sandboxId: string, name: string) => Effect.Effect<{ readonly name: string }, { readonly retryable: boolean }>;
   readonly listSavedSnapshots: (olderThanDays?: number) => Effect.Effect<ReadonlyArray<BoatSavedSnapshotInfo>, { readonly retryable: boolean }>;
@@ -297,6 +297,10 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
   const runSecret = (secrets.AUTH_SECRET ?? "").trim();
   const network = machineNetwork(controlOrigin);
   const controlEnv: Readonly<Record<string, string>> = gatewayHostOf(controlOrigin) === undefined ? {} : { VC_CONTROL_URL: controlOrigin };
+  const launchUnwired = [
+    ...(runSecret === "" ? ["AUTH_SECRET missing"] : []),
+    ...(gatewayHostOf(controlOrigin) === undefined ? ["VC_ORIGIN missing or not a URL"] : []),
+  ];
   const baseHeaders: Record<string, string> = {
     "content-type": "application/json",
     ...(apiKey !== "" ? { authorization: `Bearer ${apiKey}` } : {}),
@@ -432,13 +436,13 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
       ),
 
     launchTask: (sandboxId, start, now) =>
-      runSecret === "" || gatewayHostOf(controlOrigin) === undefined
-        ? Effect.succeed(false)
+      launchUnwired.length > 0
+        ? Effect.fail({ retryable: false, reason: `a task's helper is not wired: ${launchUnwired.join(", ")}` })
         : Effect.promise(() => taskLaunch(start, controlOrigin, runSecret, now)).pipe(
             Effect.flatMap((launch) =>
               requestJson("POST", `/sandboxes/${encodeURIComponent(sandboxId)}/commands`, { command: launch.command, env: launch.env, detached: true }),
             ),
-            Effect.as(true),
+            Effect.asVoid,
           ),
 
     getUsage: (sandboxId, sinceIso, untilIso) => {

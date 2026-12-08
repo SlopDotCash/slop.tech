@@ -1,16 +1,5 @@
 export { programs } from "./programs.vibe";
-export {
-  authorizeRunRequest,
-  extractBearerToken,
-  fromBase64Url,
-  mintRunToken,
-  timingSafeEqual,
-  toBase64Url,
-  verifyRunToken,
-  type ExpectedRunScope,
-  type RunAuthOutcome,
-  type RunTokenClaims,
-} from "./auth.ts";
+export { authorizeRunRequest, extractBearerToken, type ExpectedRunScope, type RunAuthOutcome } from "./auth.ts";
 export {
   createEgressGuard,
   extractHostsFromCommand,

@@ -282,7 +282,7 @@ effect function readied(sandbox: BoatSandboxInfo): boolean!{retryable: boolean}!
   return false
 }
 
-effect function launchOne(cell: Extract<CellRef, { readonly kind: "project" }>, sandbox: BoatSandboxInfo, held: Held, now: number): (PoolEvent | undefined)!{retryable: boolean}!BoatProvider {
+effect function launchOne(cell: Extract<CellRef, { readonly kind: "project" }>, sandbox: BoatSandboxInfo, held: Held, now: number): (PoolEvent | undefined)!{retryable: boolean, reason?: string}!BoatProvider {
   const boat = try BoatProvider
   const launches = Number(sandbox.labels?.[launchesLabel] ?? "0")
   const marked = (count: number) => boat.relabelSandbox(sandbox.id, { ...taskLabels(cell, held), [launchesLabel]: String(count), [checkedLabel]: String(now) }, TASK_TTL_SECONDS)
@@ -293,8 +293,8 @@ effect function launchOne(cell: Extract<CellRef, { readonly kind: "project" }>, 
     return undefined
   }
   if (launches >= taskLaunchLimit) return { type: "loseTask", container: held.container }
-  const start = { org: cell.org as string, project: cell.project as string, container: held.container, goal: held.goal, task: held.task, lease: ids.make("LeaseId") as string }
-  if (try boat.launchTask(sandbox.id, start, now)) try marked(launches + 1)
+  try boat.launchTask(sandbox.id, { org: cell.org, project: cell.project, container: held.container as ContainerId, goal: held.goal, task: held.task, lease: ids.make("LeaseId") }, now)
+  try marked(launches + 1)
   return undefined
 }
 
@@ -309,7 +309,7 @@ effect function launchHeld(cell: CellRef, present: ReadonlyArray<BoatSandboxInfo
     if (each === undefined) continue
     const step = launchOne(cell, sandbox, each, now) catch effect (error) => {
       if (error.retryable) throw error
-      try (Effect.logWarning("a task's helper could not be launched") |> Effect.annotateLogs(%, { sandbox: sandbox.id, container: each.container }))
+      try (Effect.logWarning("a task's helper could not be launched") |> Effect.annotateLogs(%, { sandbox: sandbox.id, container: each.container, reason: error.reason ?? "Boat refused the launch" }))
       return undefined
     }
     if (step !== undefined) lost.push(step)

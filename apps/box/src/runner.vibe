@@ -229,17 +229,44 @@ effect function checkOut(attempt: Attempt) {
   const main = "refs/heads/main"
   try fs.makeDirectory(attempt.helper.workspaceDir, { recursive: true })
   if (!(try fs.exists(path.join(attempt.helper.workspaceDir, ".git")))) try gitStep(attempt, ["init", "-q"])
-  if ((try git(attempt, ["rev-parse", "--verify", "-q", own])).exitCode === 0) return
+  if ((try git(attempt, ["rev-parse", "--verify", "-q", own])).exitCode === 0) return "here" as const
   const remote = remoteOf(attempt.helper)
   const listed = try gitStep(attempt, ["ls-remote", remote, own, main])
   const refs = new Set(listed.out.split("\n").map((line) => line.split("\t")[1] ?? ""))
   const base = refs.has(own) ? own : refs.has(main) ? main : undefined
   if (base === undefined) {
     try gitStep(attempt, ["symbolic-ref", "HEAD", own])
-    return
+    return "fetched" as const
   }
   try gitStep(attempt, ["fetch", "-q", remote, base])
   try gitStep(attempt, ["checkout", "-q", "-B", attempt.brief.branch, "FETCH_HEAD"])
+  return "fetched" as const
+}
+
+effect function unmerged(attempt: Attempt) {
+  return (try gitStep(attempt, ["diff", "--name-only", "--diff-filter=U"])).out.split("\n").filter((file) => file !== "")
+}
+
+effect function mergeMain(attempt: Attempt) {
+  if ((try git(attempt, ["rev-parse", "-q", "--verify", "MERGE_HEAD"])).exitCode === 0) return try unmerged(attempt)
+  const remote = remoteOf(attempt.helper)
+  const main = "refs/heads/main"
+  if ((try gitStep(attempt, ["ls-remote", remote, main])).out.trim() === "") return []
+  try gitStep(attempt, ["fetch", "-q", remote, main])
+  const merged = try git(attempt, ["merge", "-q", "--no-edit", "FETCH_HEAD"])
+  if (merged.exitCode === 0) return []
+  const conflicted = try unmerged(attempt)
+  if (conflicted.length === 0) throw new GitFailed({ step: "merge", exitCode: merged.exitCode, output: clipped(merged.output) })
+  return conflicted
+}
+
+effect function asked(attempt: Attempt, from: "here" | "fetched") {
+  const { text } = attempt.brief
+  if (attempt.repairs === 0) return text
+  if (from === "fetched") return `${text}\n\nThis task was begun in another container, which was lost before its work was handed in. Whatever of that work reached the task's branch is checked out. Finish the task and run the checks.`
+  const conflicted = try mergeMain(attempt)
+  if (conflicted.length > 0) return `${text}\n\nThe work handed in came back. main is now merged into it and conflicts in ${conflicted.join(", ")}. Resolve those conflicts, then run the checks and fix what fails.`
+  return `${text}\n\nThe work handed in came back: its checks failed or it no longer merged with main. main is now merged into it. Run the checks, find what fails and fix it.`
 }
 
 effect function handOver(attempt: Attempt) {
@@ -316,10 +343,8 @@ effect function ask(attempt: Attempt, messages: ReadonlyArray<unknown>) {
   return message
 }
 
-effect function work(attempt: Attempt) {
-  if (attempt.brief.text.trim() === "") throw new NoBrief({ goal: attempt.brief.goal, task: attempt.brief.task })
-  const asked = attempt.repairs === 0 ? attempt.brief.text : `${attempt.brief.text}\n\nThe checks did not pass on the work handed in. Run them, find what fails and fix it.`
-  const messages: Array<unknown> = [{ role: "system", content: instructions }, { role: "user", content: asked }]
+effect function work(attempt: Attempt, task: string) {
+  const messages: Array<unknown> = [{ role: "system", content: instructions }, { role: "user", content: task }]
   for (let turn = 0; turn < helperTurns; turn++) {
     const reply = try ask(attempt, messages)
     const calls = reply.tool_calls ?? []
@@ -348,8 +373,9 @@ effect function handIn(attempt: Attempt) {
 effect function attempt(helper: Helper, brief: Brief, repairs: number) {
   const each = attemptOf(helper, brief, repairs)
   const built = effect {
-    try checkOut(each)
-    try work(each)
+    if (brief.text.trim() === "") throw new NoBrief({ goal: brief.goal, task: brief.task })
+    const from = try checkOut(each)
+    try work(each, try asked(each, from))
     try report(each, "Testing")
     try handOver(each)
   }

@@ -63,7 +63,7 @@ export service GitEdge {
 
 error GitUpstreamError { cause: unknown }
 
-error PushBodyLimitExceeded {}
+error BodyLimitExceeded {}
 
 const tooLargeResponse = (limit: number) =>
   HttpServerResponse.text(
@@ -71,18 +71,18 @@ const tooLargeResponse = (limit: number) =>
     { status: 413, headers: { connection: "close" } },
   )
 
-effect function readMeteredBody(request: HttpServerRequest.HttpServerRequest, limit: number): (Uint8Array | "tooLarge")!! {
+export effect function readMeteredBody(request: HttpServerRequest.HttpServerRequest, limit: number): (Uint8Array | "tooLarge")!! {
   const chunks: Array<Uint8Array> = []
   let seen = 0
   const outcome = try Effect.result(
     Stream.runForEach(request.stream, (chunk) => effect {
       seen += chunk.byteLength
-      if (seen > limit) throw new PushBodyLimitExceeded()
+      if (seen > limit) throw new BodyLimitExceeded()
       chunks.push(chunk)
     }),
   )
   if (Result.isFailure(outcome)) {
-    if (outcome.failure instanceof PushBodyLimitExceeded) return "tooLarge" as const
+    if (outcome.failure instanceof BodyLimitExceeded) return "tooLarge" as const
     return new Uint8Array(0)
   }
   const out = new Uint8Array(seen)
@@ -98,7 +98,7 @@ effect function drainBounded(request: HttpServerRequest.HttpServerRequest, maxBy
   let seen = 0
   Stream.runForEach(request.stream, (chunk) => effect {
     seen += chunk.byteLength
-    if (seen >= maxBytes) throw new PushBodyLimitExceeded()
+    if (seen >= maxBytes) throw new BodyLimitExceeded()
   }) catch () => undefined
 }
 

@@ -1,23 +1,32 @@
 import { Effect, Stream } from "effect";
+import { ids } from "@vc/kit";
+import type { ContainerId, LeaseId, OrgId, ProjectId } from "@vc/kit";
 
 const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+const runTokenPrefix = "vc_run_";
 
 export interface RunTokenClaims {
-  readonly org: string;
-  readonly project: string;
-  readonly container: string;
-  readonly lease: string;
+  readonly org: OrgId;
+  readonly project: ProjectId;
+  readonly container: ContainerId;
+  readonly lease: LeaseId;
   readonly trusted: boolean;
   readonly exp: number;
 }
 
+export type RunTokenCheck =
+  | { readonly valid: true; readonly claims: RunTokenClaims }
+  | { readonly valid: false; readonly reason: "unkeyed" | "malformed" | "signature" | "expired" };
+
 export interface TaskStart {
-  readonly org: string;
-  readonly project: string;
-  readonly container: string;
+  readonly org: OrgId;
+  readonly project: ProjectId;
+  readonly container: ContainerId;
   readonly goal: string;
   readonly task: number;
-  readonly lease: string;
+  readonly lease: LeaseId;
 }
 
 export interface TaskLaunch {
@@ -40,21 +49,66 @@ export function taskBranch(goal: string, task: number): string {
   return `task/${goal}/${task}`;
 }
 
-/** @throws {never} */
-export function toBase64Url(bytes: Uint8Array): string {
+function toBase64Url(bytes: Uint8Array): string {
   let binary = "";
   for (const byte of bytes) binary += String.fromCharCode(byte);
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-export async function signRun(secret: string, body: string): Promise<string> {
+function fromBase64Url(text: string): Uint8Array | undefined {
+  try {
+    return Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (text.length % 4)) % 4)), (char) => char.charCodeAt(0));
+  } catch {
+    return undefined;
+  }
+}
+
+function sameText(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+async function signRun(secret: string, body: string): Promise<string> {
   const key = await crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   return toBase64Url(new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(`run:${body}`))));
 }
 
 export async function mintRunToken(claims: RunTokenClaims, secret: string): Promise<string> {
   const body = toBase64Url(encoder.encode(JSON.stringify(claims)));
-  return `vc_run_${body}.${await signRun(secret, body)}`;
+  return `${runTokenPrefix}${body}.${await signRun(secret, body)}`;
+}
+
+function claimsOf(body: string): RunTokenClaims | undefined {
+  const decoded = fromBase64Url(body);
+  if (decoded === undefined) return undefined;
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(decoder.decode(decoded)) as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
+  const org = ids.parse("OrgId", parsed.org);
+  const project = ids.parse("ProjectId", parsed.project);
+  const container = ids.parse("ContainerId", parsed.container);
+  const lease = ids.parse("LeaseId", parsed.lease);
+  const { trusted, exp } = parsed;
+  if (org === undefined || project === undefined || container === undefined || lease === undefined) return undefined;
+  if (typeof trusted !== "boolean" || typeof exp !== "number" || !Number.isFinite(exp)) return undefined;
+  return { org, project, container, lease, trusted, exp };
+}
+
+export async function verifyRunToken(token: string, secret: string, now: number): Promise<RunTokenCheck> {
+  if (secret.trim() === "") return { valid: false, reason: "unkeyed" };
+  if (!token.startsWith(runTokenPrefix)) return { valid: false, reason: "malformed" };
+  const [body = "", sig = "", ...extra] = token.slice(runTokenPrefix.length).split(".");
+  if (extra.length > 0 || body === "" || sig === "") return { valid: false, reason: "malformed" };
+  if (!sameText(sig, await signRun(secret, body))) return { valid: false, reason: "signature" };
+  const claims = claimsOf(body);
+  if (claims === undefined) return { valid: false, reason: "malformed" };
+  if (claims.exp <= now) return { valid: false, reason: "expired" };
+  return { valid: true, claims };
 }
 
 export async function taskLaunch(start: TaskStart, controlUrl: string, secret: string, now: number): Promise<TaskLaunch> {

@@ -1,7 +1,7 @@
 // spec/containers/index.md, "Story: Start working in seconds"; spec/containers/index.md, "Story: Clean up after me"; spec/checks/index.md, "Story: Check every change"; spec/cache/index.md, "Story: Never install twice"; spec/cache/index.md, "Story: Keep my cache mine"; spec/hosting/index.md, "Story: Open the preview"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/models/index.md, "Story: Record every model call"
 import { assert, it } from "@effect/vitest"
 import { cellName, ids } from "@vc/kit"
-import type { CellRef } from "@vc/kit"
+import type { CellRef, ContainerId } from "@vc/kit"
 import { commands, runCli } from "@repo/cli"
 import { areas, d1FromBridge, d1ListsStore, memoryPermitStore, mintStaffToken, productionCredentials, policiesFor, projectedNow, serveLocal, twinClock } from "@vc/control"
 import { mintRunToken } from "@vc/containers"
@@ -585,7 +585,7 @@ const fixtureReplies = [
   { kind: "text", text: "The checks pass now." },
 ]
 
-interface Seen { readonly phase: string; readonly tasks: Readonly<Record<string, { readonly stage: string; readonly repairs: number; readonly container: string }>> }
+interface Seen { readonly phase: string; readonly tasks: Readonly<Record<string, { readonly stage: string; readonly repairs: number; readonly container: ContainerId }>> }
 
 interface Frame { readonly type: string; readonly cmd?: ReadonlyArray<string>; readonly at?: string; readonly exitCode?: number | null }
 
@@ -702,7 +702,7 @@ it.live(`A helper builds a task: its refused push is handed in by a helper start
 
       const task = finished?.tasks["0"]
       const at = try clock.now
-      const runToken = try promise(() => mintRunToken({ org, project, container: task?.container ?? "", lease: ids.make("LeaseId"), trusted: false, exp: at + 60_000 }, authSecret))
+      const runToken = try promise(() => mintRunToken({ org, project, container: task?.container ?? ids.make("ContainerId"), lease: ids.make("LeaseId"), trusted: false, exp: at + 60_000 }, authSecret))
       const branch = try cloneBranch(`${control.url}/git/${org}/${project}.git`, runToken, `task/${goal}/0`)
 
       const projectDb = dbOf(projectRef)

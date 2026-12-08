@@ -3,6 +3,7 @@ import { assert, it } from "@effect/vitest"
 import { cellName, ids, ownerOfSpace, spaceOf, type CellRef, type Command, type Instant, type OrgId, type PersonId } from "@vc/kit"
 import { fullTwinLayer, inCells, inStack, openDatabase, scratchDir, sendHttp } from "@vc/harness"
 import type { Account } from "@vc/billing"
+import { mintRunToken } from "@vc/containers"
 import { Twins, startTwins } from "@vc/twins"
 import {
   controlSchedules,
@@ -17,7 +18,6 @@ import {
   ensureAuthSchema,
   listStaffAudit,
   makeAuth,
-  mintRunToken,
   mintStaffToken,
   policiesFor,
   productionAuthBundle,

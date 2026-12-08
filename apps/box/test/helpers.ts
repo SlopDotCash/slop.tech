@@ -5,14 +5,13 @@ import { mkdtempSync, readdirSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Effect } from "effect";
+import { mintRunToken, type RunTokenClaims } from "@vc/containers";
 import {
-  mintRunToken,
   startBoxDaemon,
   type BoxDaemonConfig,
   type BoxDaemonHandle,
   type ExecNdjsonFrame,
   type HeartbeatPayload,
-  type RunTokenClaims,
 } from "../src/index.ts";
 
 const runFile = promisify(execFile);

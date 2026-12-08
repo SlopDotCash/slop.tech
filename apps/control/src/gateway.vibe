@@ -5,6 +5,7 @@ import type { Call, CallPlace, Size, Tally } from "@vc/models"
 import { CallRecords, attemptOf, gatewayBase, gatewayBody, gatewayRequest, makeCallRecords, mayReadRecord, modelsMachine, parts, replyOf, sizeNamed, tallyEnd, tallyFeed, tallyStart, whole } from "@vc/models"
 import { Cells } from "./cells.vibe"
 import { Credentials, acting, platformActing, runTask, teamWorks } from "./edge.auth.vibe"
+import { readMeteredBody } from "./git.vibe"
 import { ListsService } from "./lists.vibe"
 
 type Request = HttpServerRequest.HttpServerRequest
@@ -200,10 +201,11 @@ const helperLogLimit = 8 * 1024 * 1024
 export effect function keepHelperLog(request: Request) {
   const evidence = try (try Credentials).evidence(request)
   if (evidence === undefined || evidence.kind !== "runToken") return json({ error: "only a build helper's run token keeps a helper's log" }, 401)
+  if (!(try teamWorks(evidence.org))) return json({ error: "team_may_not_work" }, 403)
   const held = try runTask(evidence)
   if (held === undefined) return json({ error: "this helper's container holds no task" }, 403)
-  const bytes = new Uint8Array(request.arrayBuffer catch () => new ArrayBuffer(0))
-  if (bytes.byteLength > helperLogLimit) return json({ error: `a helper's log is at most ${helperLogLimit} bytes` }, 413)
+  const bytes = try readMeteredBody(request, helperLogLimit)
+  if (bytes === "tooLarge") return json({ error: `a helper's log is at most ${helperLogLimit} bytes` }, 413)
   const log = Schema.decodeUnknownEffect(Schema.fromJsonString(HelperLog))(new TextDecoder().decode(bytes)) catch () => undefined
   if (log === undefined || !Number.isSafeInteger(log.attempt) || log.attempt < 0) {
     return json({ error: "the body is a helper's log: attempt, exec frames and egress entries" }, 400)

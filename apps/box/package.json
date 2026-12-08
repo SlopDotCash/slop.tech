@@ -6,6 +6,9 @@
   "exports": {
     ".": "./src/index.ts"
   },
+  "bin": {
+    "vc-box": "./bin/vc-box"
+  },
   "scripts": {
     "typecheck": "vibelang --noEmit -p .",
     "test": "vitest run"
@@ -18,7 +21,8 @@
     "@vc/checks": "workspace:*",
     "@vc/cache": "workspace:*",
     "@vc/hosting": "workspace:*",
-    "@effect/platform-node": "catalog:"
+    "@effect/platform-node": "catalog:",
+    "vibelang": "catalog:"
   },
   "devDependencies": {
     "@effect/vitest": "catalog:",
@@ -29,7 +33,6 @@
     "@vc/identity": "workspace:*",
     "@vc/models": "workspace:*",
     "@vc/twins": "workspace:*",
-    "vibelang": "catalog:",
     "vibestack": "https://github.com/lalalune/vibestack/releases/download/v0.3.5/vibestack-0.3.5.tgz",
     "vitest": "catalog:"
   }
