@@ -19,7 +19,7 @@ import {
   Textarea,
   useToast,
 } from "@repo/ui"
-import type { InstanceKey, OrgId, ProjectId } from "@vc/kit"
+import { ids, type InstanceKey, type OrgId, type ProjectId } from "@vc/kit"
 import { Schema } from "effect"
 import { useState } from "react"
 import { AttachmentChips } from "../../AttachmentChips.tsx"
@@ -107,7 +107,11 @@ function NewProjectDialog({ where, open, onOpenChange, initialSource, onCreated 
     toast({ title: `Started ${outcome.name}`, variant: "success" })
     navigate(
       to.chat(where.org, outcome.id),
-      outcome.threadStarted && trimmedPrompt ? { kept: { sentTurn: { text: trimmedPrompt, attachments: [] } } } : {},
+      outcome.threadStarted && trimmedPrompt
+        ? { kept: { sentTurn: { text: trimmedPrompt, attachments: [] } } }
+        : trimmedPrompt || outcome.threadError
+          ? { kept: { ...(trimmedPrompt ? { prompt: trimmedPrompt } : {}), ...(outcome.threadError ? { threadError: outcome.threadError } : {}) } }
+          : {},
     )
   }
 
@@ -180,7 +184,7 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
   const canManage = may(role, "manage")
   const meter = valueOf(useFrame(where.runtime, meterOf(where.org), "missing"))
   const waiting = valueOf(useFrame(where.runtime, waitingOf(where.org, where.viewer.id)))?.waiting ?? []
-  const deleted = valueOf(useFrame(where.runtime, canManage ? deletedOf(where.org) : undefined, "missing"))?.deleted ?? []
+  const deleted = valueOf(useFrame(where.runtime, canManage && !ids.parse("OrgId", where.org) ? deletedOf(where.org) : undefined, "missing"))?.deleted ?? []
   const [quickPrompt, setQuickPrompt] = useState(() => loadHomeDraft().prompt)
   const [quickAttachments, setQuickAttachments] = useState<ReadonlyArray<PromptAttachment>>(() => loadHomeDraft().attachments)
   const [quickBusy, setQuickBusy] = useState(false)
@@ -220,7 +224,14 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
     clearHomeDraft()
     setCreatedLocal((prev) => [{ id: outcome.id, name: outcome.name, running: 1, waiting: 0 }, ...prev])
     toast({ title: `Started ${outcome.name}`, variant: "success" })
-    navigate(to.chat(where.org, outcome.id), sentTurn ? { kept: { sentTurn } } : carried.length > 0 ? { kept: { prompt: trimmed, attachments: carried } } : {})
+    navigate(
+      to.chat(where.org, outcome.id),
+      sentTurn
+        ? { kept: { sentTurn } }
+        : trimmed || carried.length > 0 || outcome.threadError
+          ? { kept: { ...(trimmed ? { prompt: trimmed } : {}), ...(carried.length > 0 ? { attachments: carried } : {}), ...(outcome.threadError ? { threadError: outcome.threadError } : {}) } }
+          : {},
+    )
   }
 
   const restoreProject = async (id: string, name: string) => {

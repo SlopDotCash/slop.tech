@@ -11,6 +11,7 @@ export interface Kept {
   readonly prompt?: string
   readonly attachments?: ReadonlyArray<PromptAttachment>
   readonly sentTurn?: SentTurn
+  readonly threadError?: string
 }
 
 export interface Here {
@@ -38,10 +39,12 @@ const keptOf = (state: unknown): Kept => {
   const prompt = typeof record.prompt === "string" ? record.prompt : undefined
   const attachments = Array.isArray(record.attachments) ? record.attachments.filter(isPromptAttachment) : undefined
   const sentTurn = sentTurnOf(record.sentTurn)
+  const threadError = typeof record.threadError === "string" && record.threadError.trim() !== "" ? record.threadError : undefined
   return {
     ...(prompt === undefined ? {} : { prompt }),
     ...(attachments !== undefined && attachments.length > 0 ? { attachments } : {}),
     ...(sentTurn === undefined ? {} : { sentTurn }),
+    ...(threadError === undefined ? {} : { threadError }),
   }
 }
 

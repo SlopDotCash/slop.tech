@@ -211,7 +211,14 @@ function FirstProject({ runtime, org, initialPrompt, initialAttachments, initial
       navigate(to.chat(org.id, outcome.id), { replace: true, kept: { sentTurn: { text, attachments } } })
       return
     }
-    navigate(to.chat(org.id, outcome.id), { replace: true, kept: { prompt: text, attachments } })
+    navigate(to.chat(org.id, outcome.id), {
+      replace: true,
+      kept: {
+        prompt: text,
+        attachments,
+        ...(outcome.threadError ? { threadError: outcome.threadError } : {}),
+      },
+    })
   }
 
   return (
@@ -360,7 +367,13 @@ export function Start({ runtime, viewer, agent, step, kept }: StartProps) {
       navigate(to.chat(org.id, outcome.id), { replace: true, kept: { sentTurn: { text, attachments } } })
       return
     }
-    navigate(to.chat(org.id, outcome.id), { replace: true, kept: effectiveKept })
+    navigate(to.chat(org.id, outcome.id), {
+      replace: true,
+      kept: {
+        ...effectiveKept,
+        ...(outcome.threadError ? { threadError: outcome.threadError } : {}),
+      },
+    })
   }
 
   const handleOrgCreated = async (org: OrgLink) => {

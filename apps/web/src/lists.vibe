@@ -1,12 +1,37 @@
-// spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/projects/index.md, "Story: Start a project from a prompt"
-import type { Frame } from "@vc/kit"
-import { type ListRef, Lists } from "./frames.vibe"
-import { defaultFetch } from "./shell/browser.ts"
-import { subscribeInvalidation } from "./transport.vibe"
+// spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"
+import { type Frame, ids, type OrgId } from "@vc/kit"
+import { type ListRef, Lists, type ProjectRow } from "./frames.vibe"
+import { defaultFetch, openBodyReader } from "./shell/browser.ts"
+import { notifyInvalidation, subscribeInvalidation } from "./transport.vibe"
 
 export interface HttpListsOptions {
   readonly baseUrl?: string
   readonly fetch?: typeof globalThis.fetch
+}
+
+const seededProjectsByOrg = new Map<string, ReadonlyArray<ProjectRow>>()
+
+export function seedProject(org: OrgId, project: ProjectRow) {
+  const existing = seededProjectsByOrg.get(org) ?? []
+  const next = [project, ...existing.filter((item) => item.id !== project.id)]
+  seededProjectsByOrg.set(org, next)
+  notifyInvalidation(`seed:projects:${org}`)
+}
+
+export function mergeSeededProjects(org: OrgId, serverProjects: ReadonlyArray<ProjectRow> | undefined): ReadonlyArray<ProjectRow> | undefined {
+  const seeded = seededProjectsByOrg.get(org)
+  if (!seeded || seeded.length === 0) return serverProjects
+  if (serverProjects === undefined) return seeded
+  const missing = seeded.filter((entry) => !serverProjects.some((item) => item.id === entry.id))
+  if (missing.length !== seeded.length) {
+    if (missing.length === 0) seededProjectsByOrg.delete(org)
+    else seededProjectsByOrg.set(org, missing)
+  }
+  return missing.length === 0 ? serverProjects : [...missing, ...serverProjects]
+}
+
+export function clearSeededProjects() {
+  seededProjectsByOrg.clear()
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -14,6 +39,22 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 const str = (value: unknown, fallback = ""): string => (typeof value === "string" ? value : fallback)
 const num = (value: unknown, fallback = 0): number => (typeof value === "number" && Number.isFinite(value) ? value : fallback)
+
+const elapsedMinutes = (explicit: unknown, epochMs: unknown): number => {
+  if (typeof explicit === "number" && Number.isFinite(explicit)) return Math.max(0, Math.floor(explicit))
+  if (typeof epochMs === "number" && Number.isFinite(epochMs) && epochMs > 0) {
+    return Math.max(0, Math.floor((Date.now() - epochMs) / 60_000))
+  }
+  return 0
+}
+
+const threadStateOf = (value: unknown): "unstarted" | "working" | "waiting" | "review" | "done" => {
+  if (value === "Unstarted" || value === "unstarted") return "unstarted"
+  if (value === "Waiting" || value === "waiting") return "waiting"
+  if (value === "Review" || value === "review") return "review"
+  if (value === "Done" || value === "done") return "done"
+  return "working"
+}
 
 const flattenItem = (raw: unknown): Record<string, unknown> => {
   if (!isRecord(raw)) return {}
@@ -39,11 +80,11 @@ const mapListItems = (kind: ListRef["kind"], items: ReadonlyArray<unknown>): Rec
       running: items.map((entry) => {
         const row = flattenItem(entry)
         return {
-          thread: str(row.thread ?? row.container_id ?? row.id),
+          thread: str(row.thread ?? row.thread_id ?? row.container_id ?? row.id),
           title: str(row.title ?? row.status ?? row.container_id),
           harness: str(row.harness, "Agent"),
           where: str(row.where, "Cloud box"),
-          minutes: num(row.minutes),
+          minutes: elapsedMinutes(row.minutes, row.started_at),
         }
       }),
     }
@@ -57,7 +98,28 @@ const mapListItems = (kind: ListRef["kind"], items: ReadonlyArray<unknown>): Rec
           id: str(row.id ?? row.ask_id),
           title: str(row.title ?? row.ask_kind ?? "Approval requested"),
           ...(project !== undefined ? { project } : {}),
-          minutesAgo: num(row.minutesAgo),
+          minutesAgo: elapsedMinutes(row.minutesAgo, row.created_at),
+        }
+      }),
+    }
+  }
+  if (kind === "threads") {
+    return {
+      threads: items.map((entry) => {
+        const row = flattenItem(entry)
+        const need = row.need === "Question" || row.need === "Approval" || row.need === "Retry" || row.need === "NoNeed"
+          ? row.need
+          : undefined
+        const mode = row.mode === "Plan" || row.mode === "Build" ? row.mode : undefined
+        const updatedAt = num(row.updated_at ?? row.updatedAt)
+        return {
+          id: str(row.thread_id ?? row.id),
+          project: str(row.project_id ?? row.project),
+          title: str(row.title) || "Thread",
+          state: threadStateOf(row.state ?? row.stage),
+          ...(need !== undefined ? { need } : {}),
+          ...(mode !== undefined ? { mode } : {}),
+          ...(updatedAt > 0 ? { updatedAt } : {}),
         }
       }),
     }
@@ -93,6 +155,10 @@ export function listUrl(baseUrl: string, list: ListRef): string {
       params.set("org", list.org)
       params.set("project", list.project)
       break
+    case "threads":
+      params.set("org", list.org)
+      params.set("project", list.project)
+      break
     case "waiting":
       params.set("org", list.org)
       params.set("person", list.person)
@@ -115,8 +181,49 @@ export function normalizeListEnvelope(kind: ListRef["kind"], raw: unknown, seq: 
   return { seq, state: raw }
 }
 
+const matchesInvalidation = (list: ListRef, topic: string): boolean => {
+  if (topic === `seed:projects:${list.org}`) return list.kind === "projects"
+  if (topic.startsWith("list:")) {
+    return topic.endsWith(`:${list.kind}`) && (topic.includes(`:${list.org}:`) || (list.kind === "waiting" && topic.includes(`:${list.person}:`)))
+  }
+  if (topic.startsWith("tool:")) {
+    const tool = topic.slice(5)
+    if (list.kind === "projects") return tool.startsWith("projects_") || tool.startsWith("chat_")
+    if (list.kind === "threads") return tool.startsWith("chat_")
+    if (list.kind === "running") return tool.startsWith("chat_") || tool.startsWith("containers_") || tool.startsWith("swarm_")
+    if (list.kind === "waiting") return tool.startsWith("chat_") || tool.startsWith("approvals_") || tool.startsWith("hosting_")
+    return tool.startsWith("prd_") || tool === "chat_mergeThread" || tool === "chat_mergeReady"
+  }
+  if (topic.startsWith("watch:")) {
+    const sub = topic.slice(6)
+    if (list.kind === "projects") return sub.startsWith(`project:${list.org}/`) && sub.includes("/projects/")
+    if (list.kind === "threads") return sub.startsWith(`thread:${list.org}/${list.project}/`) && sub.includes("/chat/")
+    if (list.kind === "running") {
+      return sub.startsWith(`thread:${list.org}/${list.project}/`)
+        || sub.startsWith(`container:${list.org}/${list.project}/`)
+        || (sub.startsWith(`project:${list.org}/${list.project}/`) && (sub.includes("/checks/") || sub.includes("/containers")))
+    }
+    if (list.kind === "waiting") return sub.includes("/chat/") || sub.includes("/approvals/")
+    return sub.startsWith(`project:${list.org}/${list.project}/prd/`)
+  }
+  return false
+}
+
+const listSseSub = (list: ListRef): string | undefined => {
+  if (ids.parse("OrgId", list.org) === undefined) return undefined
+  return `list:${list.org}:${list.kind}`
+}
+
+const emptyListState = (kind: ListRef["kind"]): Record<string, unknown> => ({ [kind]: [] })
+
+const applySeededProjects = (list: ListRef, frame: Frame): Frame => {
+  if (list.kind !== "projects" || !isRecord(frame.state) || !Array.isArray(frame.state.projects)) return frame
+  const merged = mergeSeededProjects(list.org, frame.state.projects as ReadonlyArray<ProjectRow>)
+  return { ...frame, state: { ...frame.state, projects: merged ?? frame.state.projects } }
+}
+
 export function makeHttpLists(options: HttpListsOptions = {}) {
-  const baseUrl = options.baseUrl ?? ""
+  const baseUrl = (options.baseUrl ?? "").replace(/\/+$/, "")
   const fetcher = options.fetch ?? defaultFetch
 
   return Layer.succeed(Lists, {
@@ -124,37 +231,126 @@ export function makeHttpLists(options: HttpListsOptions = {}) {
       Stream.callback<Frame, { readonly kind: "Forbidden" }>((queue) => effect {
         let closed = false
         let seq = 0
+        let lastFrame: Frame | undefined
+        let sseController: AbortController | undefined
         const url = listUrl(baseUrl, list)
-        const trigger = try Queue.unbounded<void>()
+        const trigger = try Queue.sliding<void>(1)
 
-        const load = effect {
-          const response = Effect.tryPromise({
-            try: () => fetcher(url, { method: "GET", credentials: "include", headers: { accept: "application/json" } }),
-            catch: () => "network" as const,
-          }) catch () => "network" as const
-          if (closed || response === "network") return
-          if (response.status === 401 || response.status === 403) {
-            try Queue.fail(queue, { kind: "Forbidden" as const })
-            return
-          }
-          if (!response.ok) return
-          const payload = Effect.tryPromise({
-            try: () => response.json(),
-            catch: () => undefined,
-          }) catch () => undefined
-          if (closed || payload === undefined) return
-          seq += 1
-          try Queue.offer(queue, normalizeListEnvelope(list.kind, payload, seq))
+        const emit = (frame: Frame) => effect {
+          lastFrame = frame
+          try Queue.offer(queue, applySeededProjects(list, frame))
         }
 
-        const unsub = subscribeInvalidation(() => {
-          if (!closed) Queue.offerUnsafe(trigger, undefined)
+        const load = effect {
+          for (let attempt = 0; attempt < 3 && !closed; attempt += 1) {
+            const response = Effect.tryPromise({
+              try: () => fetcher(url, { method: "GET", credentials: "include", headers: { accept: "application/json" } }),
+              catch: () => "network" as const,
+            }) catch () => "network" as const
+            if (closed) return
+            if (response === "network") {
+              if (attempt < 2) try Effect.sleep(Duration.millis(250 * (2 ** attempt)))
+              continue
+            }
+            if (response.status === 401 || response.status === 403) {
+              try Queue.fail(queue, { kind: "Forbidden" as const })
+              return
+            }
+            if (response.status === 404 && list.kind === "threads") {
+              seq += 1
+              try emit({ seq, state: emptyListState(list.kind) })
+              return
+            }
+            if (response.status >= 500 || response.status === 429) {
+              if (attempt < 2) try Effect.sleep(Duration.millis(250 * (2 ** attempt)))
+              continue
+            }
+            if (!response.ok) return
+            const payload = Effect.tryPromise({
+              try: () => response.json(),
+              catch: () => undefined,
+            }) catch () => undefined
+            if (closed || payload === undefined) return
+            seq += 1
+            try emit(normalizeListEnvelope(list.kind, payload, seq))
+            return
+          }
+        }
+
+        const unsub = subscribeInvalidation((topic) => {
+          if (closed) return
+          if (topic === `seed:projects:${list.org}` && list.kind === "projects" && lastFrame !== undefined) {
+            Queue.offerUnsafe(queue, applySeededProjects(list, { ...lastFrame, seq: lastFrame.seq + 1 }))
+          }
+          if (matchesInvalidation(list, topic)) Queue.offerUnsafe(trigger, undefined)
         })
+
+        const sseSub = listSseSub(list)
+        const sseFiber = sseSub === undefined
+          ? undefined
+          : try Effect.forkDetach(effect {
+            const sseUrl = `${baseUrl}/api/v1/watch?sub=${encodeURIComponent(sseSub)}`
+            let attempt = 0
+            while (!closed) {
+              sseController = new AbortController()
+              const res = Effect.tryPromise({
+                try: () => fetcher(sseUrl, {
+                  method: "GET",
+                  credentials: "include",
+                  headers: { accept: "text/event-stream" },
+                  signal: sseController?.signal,
+                }),
+                catch: () => "network" as const,
+              }) catch () => "network" as const
+              if (closed) break
+              if (res === "network") {
+                attempt += 1
+                if (attempt > 4) break
+                try Effect.sleep(Duration.millis(Math.min(8_000, 500 * (2 ** attempt))))
+                continue
+              }
+              if (res.status === 400 || res.status === 401 || res.status === 403 || res.status === 404) break
+              const reader = Effect.try(() => openBodyReader(res)) catch () => undefined
+              if (!res.ok || reader === undefined) {
+                attempt += 1
+                if (attempt > 4) break
+                try Effect.sleep(Duration.millis(Math.min(8_000, 500 * (2 ** attempt))))
+                continue
+              }
+              attempt = 0
+              const decoder = new TextDecoder()
+              let buffer = ""
+              let stopped = false
+              while (!closed) {
+                const chunk = Effect.tryPromise({ try: () => reader.read(), catch: () => "dropped" as const }) catch () => "dropped" as const
+                if (chunk === "dropped" || chunk.done) break
+                buffer += decoder.decode(chunk.value, { stream: true }).replace(/\r\n/g, "\n")
+                const blocks = buffer.split("\n\n")
+                buffer = blocks.pop() ?? ""
+                for (const block of blocks) {
+                  if (block.includes("event: forbidden")) {
+                    stopped = true
+                    break
+                  }
+                  if (block.includes("event: list_invalidated")) {
+                    Queue.offerUnsafe(trigger, undefined)
+                  }
+                }
+                if (stopped) break
+              }
+              Effect.tryPromise({ try: () => reader.cancel(), catch: () => undefined }) catch () => undefined
+              if (closed || stopped) break
+              attempt += 1
+              try Effect.sleep(Duration.millis(Math.min(8_000, 500 * (2 ** attempt))))
+            }
+          })
 
         const fiber = try Effect.forkDetach(effect {
           try load
           while (!closed) {
             try Queue.take(trigger)
+            if (closed) break
+            try Effect.sleep(Duration.millis(120))
             if (closed) break
             try load
           }
@@ -164,8 +360,10 @@ export function makeHttpLists(options: HttpListsOptions = {}) {
           effect {
             closed = true
             unsub()
+            sseController?.abort()
             try Queue.shutdown(trigger)
             try Fiber.interrupt(fiber)
+            if (sseFiber !== undefined) try Fiber.interrupt(sseFiber)
           },
         )
       }),

@@ -1,6 +1,7 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"
 import { ids, type OrgId, type ProjectId, type Reply, type ThreadId, type ToolError } from "@vc/kit"
 import { type PromptAttachment, toAttachmentInput } from "./attachments.ts"
+import { seedProject } from "./lists.vibe"
 import { attempt, type Outcome } from "./run.ts"
 import type { AppRuntime } from "./shell/watches.ts"
 import { callTool } from "./transport.vibe"
@@ -60,7 +61,7 @@ export interface CreateProjectRequest {
 }
 
 export type CreateProjectOutcome =
-  | { readonly ok: true; readonly id: ProjectId; readonly name: string; readonly threadStarted: boolean }
+  | { readonly ok: true; readonly id: ProjectId; readonly name: string; readonly threadStarted: boolean; readonly threadError?: string }
   | { readonly ok: false; readonly message: string }
 
 export async function createProjectAndThread(
@@ -92,6 +93,7 @@ export async function createProjectAndThread(
   if (failure !== undefined) return { ok: false, message: failure }
 
   let threadStarted = false
+  let threadError: string | undefined
   if (trimmedPrompt || attachments.length > 0) {
     const payload = attachments.map(toAttachmentInput)
     const started = await attempt(runtime, callTool("chat_startThread", {
@@ -103,6 +105,10 @@ export async function createProjectAndThread(
       ...(payload.length > 0 ? { attachments: payload } : {}),
     }))
     threadStarted = started.kind === "ok" && started.value.kind === "done"
+    if (!threadStarted) {
+      threadError = replyFailureMessage(started, "Your project was created, but the initial build thread could not start. Send your prompt below to try again.")
+    }
   }
-  return { ok: true, id: project, name: cleanName, threadStarted }
+  seedProject(request.org, { id: project, name: cleanName, running: threadStarted ? 1 : 0, waiting: 0 })
+  return { ok: true, id: project, name: cleanName, threadStarted, ...(threadError === undefined ? {} : { threadError }) }
 }

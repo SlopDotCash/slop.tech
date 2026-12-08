@@ -97,6 +97,13 @@ const listed: Readonly<Record<string, unknown>> = {
   "running:tidewater/fieldnotes": { running: [] },
   "running:tidewater/ledgerline": { running: [{ thread: "t2", title: "Monthly statements", harness: "Claude Code", where: "Cloud box", minutes: 41 }] },
   "running:portlab/tides": { running: [] },
+  "threads:tidewater/harbor": {
+    threads: [
+      { id: "t4", project: "harbor", title: "Class passes checkout", state: "review", mode: "Build" },
+      { id: "t5", project: "harbor", title: "Instructor schedule export", state: "working", mode: "Build" },
+      { id: "t6", project: "harbor", title: "Approve refund grace window", state: "waiting", need: "Question", mode: "Build" },
+    ],
+  },
   "sections:tidewater/harbor": {
     sections: [
       { id: "overview", title: "What this is", links: [] },
@@ -173,6 +180,7 @@ const listOf = (list: ListRef) => {
     case "projects": return `projects:${list.org}`
     case "running": return `running:${list.org}/${list.project}`
     case "sections": return `sections:${list.org}/${list.project}`
+    case "threads": return `threads:${list.org}/${list.project}`
     case "waiting": return `waiting:${list.person}`
   }
 }

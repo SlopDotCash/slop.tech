@@ -1,5 +1,5 @@
 // spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"
-import type { ProjectId } from "@vc/kit"
+import { ids, type ProjectId } from "@vc/kit"
 import { Alert, Dialog, DialogContent, DialogTitle, Skeleton } from "@repo/ui"
 import type { ReactNode } from "react"
 import type { ProjectRow, WaitingFrame, WaitRow } from "../frames.vibe"
@@ -36,12 +36,15 @@ function RunningList({ where, project }: { readonly where: Where; readonly proje
   if (live.value.running.length === 0) return <><p className="text-muted-foreground">Nothing is running in {project.name}</p>{machines}</>
   return (
     <>
-      {live.value.running.map((r) => (
-        <section key={r.thread} aria-label={r.title} className="flex flex-col gap-1 rounded-lg border border-border bg-card p-3">
-          <Link to={to.chat(where.org, project.id, r.thread)} className="truncate font-medium text-foreground">{r.title}</Link>
-          <span className="text-sm text-muted-foreground">{r.harness} · {r.where} · <span className="tabular-nums">{r.minutes}m</span></span>
-        </section>
-      ))}
+      {live.value.running.map((r) => {
+        const targetThread = ids.parse("ThreadId", r.thread) || !ids.parse("ProjectId", project.id) ? r.thread : undefined
+        return (
+          <section key={r.thread} aria-label={r.title} className="flex flex-col gap-1 rounded-lg border border-border bg-card p-3">
+            <Link to={to.chat(where.org, project.id, targetThread)} className="truncate font-medium text-foreground">{r.title}</Link>
+            <span className="text-sm text-muted-foreground">{r.harness} · {r.where} · <span className="tabular-nums">{r.minutes}m</span></span>
+          </section>
+        )
+      })}
       {machines}
     </>
   )
