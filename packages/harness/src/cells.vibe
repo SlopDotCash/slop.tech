@@ -106,6 +106,12 @@ effect function verifyWithAmbient<A, E>(run: A!E, defaultClock: ClockShape, defa
     |> Effect.provideService(%, ProviderInputs, Option.isSome(ambientInputs) ? ambientInputs.value : defaultInputs)) catch () => undefined
 }
 
+effect function pumpCounted(pumping: Map<string, number>, served: Live) {
+  const name = cellName(served.ref)
+  pumping.set(name, (pumping.get(name) ?? 0) + 1)
+  try ensuring(served.runtime.pump, sync(() => pumping.set(name, (pumping.get(name) ?? 1) - 1)))
+}
+
 export effect function inCells(areas: ReadonlyArray<AreaModule<string>>, options: CellsOptions = {}) {
   const { endpoints, webhookTo } = try Twins
   const namespace = options.namespace ?? DEFAULT_NAMESPACE
@@ -185,6 +191,9 @@ export effect function inCells(areas: ReadonlyArray<AreaModule<string>>, options
     for (const id of expected) arrivals.delete(id)
   }
 
+  const pumping = new Map<string, number>()
+  const pumpedElsewhere = (served: Live) => (pumping.get(cellName(served.ref)) ?? 0) > 0
+
   effect function settle() {
     if (manual) {
       for (const served of [...live.values()]) try pumpOnce(served)
@@ -193,13 +202,13 @@ export effect function inCells(areas: ReadonlyArray<AreaModule<string>>, options
     const maxRounds = Math.max(1, options.maxSettleRounds ?? 200)
     for (let round = 0; round < maxRounds; round++) {
       const busy: Live[] = []
-      for (const served of live.values()) if ((try dueIn(served)).length > 0) busy.push(served)
+      for (const served of live.values()) if (!pumpedElsewhere(served) && (try dueIn(served)).length > 0) busy.push(served)
       if (busy.length === 0) return
-      for (const served of busy) try served.runtime.pump
+      for (const served of busy) try pumpCounted(pumping, served)
     }
     const remaining: string[] = []
     for (const served of live.values()) {
-      const due = try dueIn(served)
+      const due = pumpedElsewhere(served) ? [] : try dueIn(served)
       if (due.length > 0) remaining.push(`${cellName(served.ref)}(${due.length})`)
     }
     if (remaining.length > 0) {

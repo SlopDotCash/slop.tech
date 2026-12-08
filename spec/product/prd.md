@@ -609,8 +609,10 @@ under it), `checks`, `containers`, `cache`. Prototype: `#project/app`.
     meanwhile show afterwards as Update app.
 13. Update app builds what has changed in the design and stories since the
     last build, and its list names only that.
-14. Each build records the version of the design it was made from. The app is
-    out of date exactly when the design has a later version.
+14. Each build records the version of the design it was made from and what
+    that design held. The app is out of date exactly when the design's
+    content differs from what was built: any change after the build makes it
+    out of date, and an Undo back to what was built does not.
 15. The planning stage writes the rules and formal models for each story, and
     Checking proves or tests them. Nobody writes them by hand, and they are
     seen only in Advanced mode.

@@ -57,11 +57,15 @@ pure def refusal(n: Names, name: str, project: str): Refusal =
 
 ### A project claims one free name
 
+A project may claim the name it already holds again: that changes nothing
+here, and its builds are told the name once more, so a project named
+before its builds kept the name learns it as Create app starts.
+
 ```quint
 pure def canClaim(n: Names, name: str, project: str, by: Sender): bool =
-  by == Person and project != "" and not(holds(n, project)) and refusal(n, name, project) == Free
+  by == Person and project != "" and (not(holds(n, project)) or nameOf(n, project) == name) and refusal(n, name, project) == Free
 pure def claim(n: Names, name: str, project: str, by: Sender): Names =
-  { ...n, claims: n.claims.append({ name: name, project: project }) }
+  if (holds(n, project)) n else { ...n, claims: n.claims.append({ name: name, project: project }) }
 ```
 
 ### Renaming an app gives it a free name and lets its old one go

@@ -1,6 +1,6 @@
 // spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/swarm/index.md, "Story: Wire and tool bindings for goals and swarm"
-import { CellStore, accept, bindTools, defineArea, emit, host, ids, wholeState } from "@vc/kit"
-import type { Acting, CellRef, GenMachine, InstanceKey, Job, OrgId, ProjectId, ToolError } from "@vc/kit"
+import { BoatRefused, CellStore, RepoRefused, accept, bindTools, boatOf, defineArea, dropOneOff, emit, host, ids, makeOneOff, openRepo, repoStoreOf, repoStoreSecrets, runIn, stateOf, taskBranch, wholeState } from "@vc/kit"
+import type { Acting, BoatAt, CellRef, Endpoints, GenMachine, InstanceKey, Job, OpenedRepo, OrgId, ProjectId, RepoAt, ToolError } from "@vc/kit"
 import * as Swarm from "../gen/swarm.effect.vibe"
 import type { Activity, Actor, Event, Goal, ReportedActivity, Stage, Task } from "../gen/swarm.effect.vibe"
 
@@ -43,7 +43,105 @@ function changedTask(after: Goal, before: Goal, from: ReadonlyArray<Stage>, to: 
   return after.numbers.find((task) => from.includes(Swarm.taskAt(before, task).stage) && Swarm.taskAt(after, task).stage === to)
 }
 
-const swarmJobs: ReadonlyArray<Job<Event, Goal>> = [
+export error MergeFailed { retryable: boolean; message: string }
+
+export service Merger {
+  merge(repo: RepoAt, goal: string, task: number): ("merged" | "conflict")!MergeFailed
+}
+
+const conflicted = 3
+
+const mergeScript = [
+  "git init -q merge && cd merge || exit 1",
+  "git config user.name 'slop.tech' && git config user.email 'merge@slop.tech' || exit 1",
+  "git fetch -q \"$REMOTE\" \"+refs/heads/$BRANCH:refs/remotes/task\" || exit 1",
+  "for try in 1 2 3 4 5; do",
+  "  heads=$(git ls-remote \"$REMOTE\" refs/heads/main) || exit 1",
+  "  if [ -n \"$heads\" ]; then",
+  "    git fetch -q \"$REMOTE\" \"+refs/heads/main:refs/remotes/main\" && git checkout -q -B main refs/remotes/main || exit 1",
+  "    if ! git merge -q --no-edit --allow-unrelated-histories -m \"$MESSAGE\" refs/remotes/task; then",
+  `      [ -n "$(git diff --name-only --diff-filter=U)" ] && exit ${conflicted}`,
+  "      exit 1",
+  "    fi",
+  "  else",
+  "    git checkout -q -B main refs/remotes/task || exit 1",
+  "  fi",
+  "  git push -q \"$REMOTE\" HEAD:refs/heads/main && exit 0",
+  "done",
+  "exit 1",
+].join("\n")
+
+function mergeFailed(retryable: boolean, message: string): MergeFailed {
+  return new MergeFailed({ retryable, message })
+}
+
+function boatFailed(cause: unknown): MergeFailed {
+  return mergeFailed(cause instanceof BoatRefused ? cause.retryable : true, String(cause))
+}
+
+effect function readyBox(boat: BoatAt, sandbox: string): void!MergeFailed {
+  let state = "provisioning"
+  for (let look = 0; look < 120 && state === "provisioning"; look++) {
+    state = try Effect.tryPromise({ try: () => stateOf(boat, sandbox), catch: boatFailed })
+    if (state === "provisioning") try sleep("250 millis")
+  }
+  if (state !== "ready") throw mergeFailed(true, `the merge machine is ${state}, not ready`)
+}
+
+effect function mergeInBox(boat: BoatAt, repo: RepoAt, goal: string, task: number, opened: OpenedRepo): ("merged" | "conflict")!MergeFailed {
+  const reaches = [new URL(opened.remote).hostname]
+  const sandbox = try Effect.tryPromise({
+    try: () => makeOneOff(boat, { name: `merge-${ids.make("IdemKey").slice(-12).toLowerCase()}`, ttlSeconds: 600, labels: { role: "merge", org: repo.org, project: repo.project, goal }, reaches }),
+    catch: boatFailed,
+  })
+  const ran = effect {
+    try readyBox(boat, sandbox)
+    return try Effect.tryPromise({
+      try: () => runIn(boat, sandbox, {
+        command: mergeScript,
+        env: { ...opened.env, REMOTE: opened.remote, BRANCH: taskBranch(goal, task), MESSAGE: `Merge task ${task} of ${goal}` },
+        reaches,
+        timeoutSeconds: 300,
+      }),
+      catch: boatFailed,
+    })
+  }
+  const result = try ensuring(ran, Effect.promise(() => dropOneOff(boat, sandbox)))
+  if (result.exitCode === 0) return "merged"
+  if (result.exitCode === conflicted) return "conflict"
+  throw mergeFailed(true, `the merge ended ${result.timedOut ? "timed out" : `with ${result.exitCode ?? "no exit code"}`}: ${result.output.slice(0, 2000)}`)
+}
+
+export function makeMerger(secrets: Readonly<Record<string, string>>, endpoints: Endpoints): Merger.Shape {
+  const wiring = repoStoreOf(secrets, endpoints)
+  const boat = boatOf(secrets, endpoints.boat)
+  return {
+    merge: (repo, goal, task) => effect {
+      if (wiring.kind === "unwired") throw mergeFailed(false, `merging is not wired: ${wiring.missing.join(", ")} missing`)
+      if (boat === undefined) throw mergeFailed(false, "merging is not wired: VC_ENDPOINTS.boat or BOAT_API_KEY missing")
+      const opened = try Effect.tryPromise({
+        try: () => openRepo(wiring.store, repo, "write"),
+        catch: (cause) => mergeFailed(cause instanceof RepoRefused ? cause.retryable : true, String(cause)),
+      })
+      return try mergeInBox(boat, repo, goal, task, opened)
+    },
+  }
+}
+
+effect function mergeTasks(goal: InstanceKey, cell: CellRef): ReadonlyArray<Event>!{ readonly retryable: boolean }!(Merger | CellStore) {
+  if (cell.kind !== "project") return []
+  const merger = try Merger
+  const now = try readGoalState(goal)
+  const merged: Array<Event> = []
+  for (const task of tasksWhere(now, (task) => Swarm.taskAt(now, task).stage === "Merging")) {
+    const outcome = try (merger.merge({ org: cell.org, project: cell.project }, goal, task) |> Effect.tapError(%, (failed) =>
+      Effect.logWarning("a passed task could not be merged into main") |> Effect.annotateLogs(%, { goal, task, reason: failed.message })) |> Effect.mapError(%, (failed) => ({ retryable: failed.retryable })))
+    merged.push(outcome === "merged" ? { type: "merge" as const, task } : { type: "conflict" as const, task })
+  }
+  return merged
+}
+
+const swarmJobs: ReadonlyArray<Job<Event, Goal, Merger | CellStore>> = [
   {
     name: "swarm_start_ready",
     when: (accepted, event) =>
@@ -56,9 +154,7 @@ const swarmJobs: ReadonlyArray<Job<Event, Goal>> = [
   {
     name: "swarm_merge",
     when: (_accepted, event) => event.type === "passChecks",
-    perform: (_key, accepted) =>
-      Effect.succeed(tasksWhere(accepted, (task) => Swarm.taskAt(accepted, task).stage === "Merging")
-        .map((task) => ({ type: "merge" as const, task }))),
+    perform: (key, _accepted, _idem, cell) => mergeTasks(key, cell),
   },
   {
     name: "swarm_end_tasks",
@@ -304,6 +400,6 @@ export const swarm = defineArea({
   accepts: swarmAccepts,
   listens: [],
   webhooks: [],
-  secrets: [],
-  providers: () => Layer.empty,
+  secrets: ["BOAT_API_KEY", ...repoStoreSecrets],
+  providers: (secrets, endpoints) => Layer.succeed(Merger, makeMerger(secrets, endpoints)),
 })

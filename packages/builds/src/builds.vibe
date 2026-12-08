@@ -1,6 +1,6 @@
 // spec/builds/index.md, "Story: Create the app"; spec/builds/index.md, "Story: Stop a build"; spec/builds/index.md, "Story: Wire and tool bindings for builds"
-import { CellStore, Clock, Peers, Progress, accept, ask, attemptOf, bindTools, defineArea, emit, functionTool, gatewayBase, host, ids, replyOf, shownBy } from "@vc/kit"
-import type { Acting, CellRef, GenMachine, InstanceKey, Job, Lens, OrgId, ProjectId, SendIn, Shown, SqlDriver, Tally, ToolError } from "@vc/kit"
+import { CellStore, Clock, Peers, Progress, Projector, accept, ask, attemptOf, bindTools, defineArea, emit, functionTool, gatewayBase, host, ids, replyOf, shownBy } from "@vc/kit"
+import type { Acting, CellRef, FailureRow, GenMachine, InstanceKey, Instant, Job, Lens, OrgId, ProjectId, SendIn, Shown, SqlDriver, Tally, ToolError } from "@vc/kit"
 import type { Sender as Signed } from "../gen/_machine.ts"
 import * as Builds from "../gen/builds.effect.vibe"
 import type { Build, Builds as State, Event, Mark, Rule, Sender } from "../gen/builds.effect.vibe"
@@ -227,7 +227,9 @@ function cutOff(state: State, at: number): ReadonlyArray<Event> {
   return planning && build.count === 0 ? [...record, { type: "giveUp", number: build.number }] : record
 }
 
-const buildsJobs: ReadonlyArray<Job<Event, Proof, BuildsGateway | CellStore | Clock | Progress>> = [
+const failingEvents: ReadonlyArray<Event["type"]> = ["giveUp", "finish", "expire"]
+
+const buildsJobs: ReadonlyArray<Job<Event, Proof, BuildsGateway | CellStore | Clock | Progress | Projector>> = [
   {
     name: "plan",
     when: (proof, event) => event.type === "decide" && Builds.planning(proof.state, event.number) && proof.state.current.call === "",
@@ -270,6 +272,19 @@ const buildsJobs: ReadonlyArray<Job<Event, Proof, BuildsGateway | CellStore | Cl
       const plan = answered && tally !== undefined ? planOf(tally) : undefined
       const planned = plan === undefined ? undefined : stepsOf(liveIn(store), build.number, plan)
       return planned === undefined ? [record, { type: "giveUp", number: build.number } satisfies Event] : [record, ...planned]
+    },
+  },
+  {
+    name: "builds_failed",
+    when: (proof, event) => failingEvents.includes(event.type) && proof.state.current.stage === "Failed",
+    perform: (_key, proof, _idem, cell) => effect {
+      const at = projectOf(cell)
+      const build = proof.state.current
+      if (at === undefined) return []
+      const trace = goalOf(build.number)
+      const row: FailureRow = { kind: "failures", op: "add", entry: `${at.org}/${at.project}/${trace}`, orgId: at.org, projectId: at.project, trace, why: build.why, who: build.who, at: try (try Clock).now }
+      try (try Projector).project(row)
+      return []
     },
   },
 ]
@@ -546,6 +561,14 @@ const buildsTools = bindTools(
   },
 )
 
+function buildsClock(state: State, last: Instant, now: Instant): { readonly events: ReadonlyArray<Event>; readonly next?: Instant } {
+  const build = state.current
+  if (!Builds.awaitingPreview(state, build.number)) return { events: [] }
+  if (build.waited === 0) return now > last ? { events: [{ type: "waitForPreview", number: build.number, now }] } : { events: [], next: (now + 1) as Instant }
+  const due = build.waited + Builds.previewWait
+  return now >= due ? { events: [{ type: "expire", number: build.number, now }] } : { events: [], next: due as Instant }
+}
+
 function withoutBodies(event: Event): Event {
   switch (event.type) {
     case "open": return { ...event, request: "" }
@@ -564,6 +587,7 @@ export const builds = defineArea({
       self: succeed(senderOf("Planner")),
       reads: () => "Preview",
       jobs: buildsJobs,
+      clock: buildsClock,
       redact: withoutBodies,
     }),
   ],

@@ -24,6 +24,11 @@ export type LeaseId = Brand<string, "LeaseId">
 export function repoName(repo: { readonly org: OrgId; readonly project: ProjectId }): string {
   return `${repo.org}--${repo.project}`
 }
+
+/** @throws {never} */
+export function taskBranch(goal: string, task: number): string {
+  return `task/${goal}/${task}`
+}
 export type Instant = Brand<number, "Instant">
 export type InstanceKey = Brand<string, "InstanceKey">
 export type IdemKey = Brand<string, "IdemKey">

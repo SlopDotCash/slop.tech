@@ -311,7 +311,7 @@ interface NamesProof { readonly names: NamesState; readonly touched: Touched }
 function touchedBy(before: NamesState, event: NamesEvent): Touched {
   switch (event.type) {
     case "claim":
-      return { names: [event.name], app: event.project }
+      return Names.holds(before, event.project) ? { names: [], app: event.project } : { names: [event.name], app: event.project }
     case "rename":
       return { names: [Names.nameOf(before, event.project), event.name], app: event.project }
     case "release":
@@ -358,7 +358,7 @@ function nameRoutes(names: NamesState, touched: Touched): ReadonlyArray<{ readon
 }
 
 const namesJobs = [
-  ...recordingJobs<NamesProof, NamesEvent>(["claim", "rename"], (accepted) => accepted.touched.app),
+  ...recordingJobs<NamesProof, NamesEvent>(["claim", "rename"], (accepted) => accepted.touched.names.length === 0 ? undefined : accepted.touched.app),
   {
     name: "hosting_names_route",
     when: (_accepted: NamesProof, event: NamesEvent) => event.type === "claim" || event.type === "rename" || event.type === "release",

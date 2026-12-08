@@ -21,6 +21,7 @@ export interface CacheProbe {
 
 export interface StageExecution {
   readonly passed: boolean;
+  readonly exitCode?: number;
   readonly seconds: number;
   readonly output: string;
   readonly sandboxId?: string;
@@ -187,6 +188,8 @@ export async function executeBoatCommand(
   sandboxId: string,
   stage: Stage,
   commandOverride?: string,
+  env: Readonly<Record<string, string>> = {},
+  egressTargets: ReadonlyArray<string> = [],
 ): Promise<StageExecution> {
   const started = Date.now();
   const command = commandOverride ?? commandForStage(stage, config.stageCommands);
@@ -196,7 +199,7 @@ export async function executeBoatCommand(
       authorization: `Bearer ${config.boatApiKey}`,
       "content-type": "application/json",
     }),
-    body: JSON.stringify({ command, timeoutSeconds: 60 }),
+    body: JSON.stringify({ command, timeoutSeconds: 60, env, egressTargets }),
   });
   const payload = (await response.json()) as {
     readonly ok?: boolean;
@@ -208,7 +211,7 @@ export async function executeBoatCommand(
   const elapsedSeconds = Math.max(1, Math.ceil((Date.now() - started) / 1000));
   const passed = response.ok && payload.ok === true && payload.success === true && payload.exitCode === 0;
   const output = [payload.stdout ?? "", payload.stderr ?? ""].filter((s) => s !== "").join("\n").trim();
-  return { passed, seconds: elapsedSeconds, output, sandboxId };
+  return { passed, ...(payload.exitCode === undefined ? {} : { exitCode: payload.exitCode }), seconds: elapsedSeconds, output, sandboxId };
 }
 
 export async function runStageInBoat(

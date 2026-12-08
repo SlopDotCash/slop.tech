@@ -2,7 +2,8 @@
 import { assert, it } from "@effect/vitest"
 import { ids } from "@vc/kit"
 import type { CellRef, InstanceKey, OrgId, ProjectId, Reply, Signal } from "@vc/kit"
-import { fullTwinLayer, inCells } from "@vc/harness"
+import { fullTwinLayer, inCells, makeRepo, onMain, pushBranch } from "@vc/harness"
+import { Twins } from "@vc/twins"
 import type { Goal } from "../gen/swarm.ts"
 import { swarm } from "../src/index.ts"
 import { memberOf, runOf } from "./session.auth.vibe"
@@ -24,13 +25,25 @@ function stagesOf(goal: Goal) {
   return goal.numbers.map((task) => goal.tasks[task]?.stage)
 }
 
-it.live(`Give a goal and let it run: tasks start, each in a container of its own, once their needs merge, only a task's run hands it in, checks merge or repair it, the final checks finish the goal, a lost container starts its task again, a task that needs one not planned before it is refused, and the project's next goal runs beside the finished one (${storyGoal}; ${storyParallel}; ${storyWires})`, () =>
+const accountId = "0123456789abcdef0123456789abcdef"
+
+it.live(`Give a goal and let it run: tasks start, each in a container of its own, once their needs merge, only a task's run hands it in, checks merge its branch into main in git or repair it, a branch that conflicts with main goes back to its helper, the final checks finish the goal, a lost container starts its task again, a task that needs one not planned before it is refused, and the project's next goal runs beside the finished one (${storyGoal}; ${storyParallel}; ${storyWires})`, () =>
   effect {
-    const cells = try inCells([swarm], { schedule: "eager", namespace: `swarm-${ids.make("IdemKey")}` })
+    const { endpoints } = try Twins
+    const store = { apiUrl: endpoints.artifacts.replace(/\/+$/, ""), accountId, namespace: "vibecloud", token: "cf_twin_token" }
+    const cells = try inCells([swarm], {
+      schedule: "eager",
+      namespace: `swarm-${ids.make("IdemKey")}`,
+      secrets: { BOAT_API_KEY: "boat_twin_swarm", ARTIFACTS_API_TOKEN: store.token, CLOUDFLARE_ACCOUNT_ID: accountId, ARTIFACTS_NAMESPACE: store.namespace },
+    })
     try ensuring(effect {
       const org: OrgId = ids.make("OrgId")
       const project: ProjectId = ids.make("ProjectId")
       const at: CellRef = { kind: "project", org, project }
+      const repo = { org, project }
+      try makeRepo(store, repo)
+      const pushed = (branch: string, files: Readonly<Record<string, string>>, fromMain: boolean) => pushBranch(store, repo, branch, files, fromMain)
+      const main = (path: string) => onMain(store, repo, path)
       const rt = try cells.at(at)
       let goal = "g1"
       const readOf = (key: string) => effect {
@@ -67,9 +80,10 @@ it.live(`Give a goal and let it run: tasks start, each in a container of its own
       try same(try asRun("swarm_handIn", { task: 0 }, first), "done")
       try same(stagesOf(try read), ["Checking", "Waiting"])
 
+      try pushed("task/g1/0", { "app.txt": "zero\n" }, false)
       try signal("checksPassSwarm", { runKey: "g1/task-0-0" })
       const second = try read
-      try same(stagesOf(second), ["Merged", "Working"])
+      try same([stagesOf(second), try main("app.txt")], [["Merged", "Working"], "zero\n"])
       const next = second.tasks[1]?.container ?? ""
       try same([ids.parse("ContainerId", first) !== undefined, ids.parse("ContainerId", next) !== undefined, first !== next], [true, true, true])
 
@@ -80,17 +94,24 @@ it.live(`Give a goal and let it run: tasks start, each in a container of its own
       try same(try asRun("swarm_handIn", { task: 1 }, next), "done")
       try signal("checksPassSwarm", { runKey: "g1/task-1-0" })
       try same(stagesOf(try read), ["Merged", "Checking"])
+      try pushed("task/g1/1", { "app.txt": "one\n" }, false)
       try signal("checksPassSwarm", { runKey: "g1/task-1-1" })
-      try same(stagesOf(try read), ["Merged", "Merged"])
+      const conflicted = try read
+      try same([stagesOf(conflicted), conflicted.tasks[1]?.repairs, conflicted.tasks[1]?.container, try main("app.txt")], [["Merged", "Working"], 2, next, "zero\n"])
+      try same(try asRun("swarm_handIn", { task: 1 }, next), "done")
+      try pushed("task/g1/1", { "app.txt": "zero\none\n" }, true)
+      try signal("checksPassSwarm", { runKey: "g1/task-1-2" })
+      try same([stagesOf(try read), try main("app.txt")], [["Merged", "Merged"], "zero\none\n"])
 
       try signal("checksFinalSwarm", { passed: false })
       const fixing = try read
       try same([fixing.phase, fixing.fixes, stagesOf(fixing)], ["Running", 1, ["Merged", "Merged", "Working"]])
       try same(try asRun("swarm_handIn", { task: 2 }, fixing.tasks[2]?.container ?? ""), "done")
+      try pushed("task/g1/2", { "fix.txt": "fixed\n" }, true)
       try signal("checksPassSwarm", { runKey: "g1/task-2-0" })
       try signal("checksFinalSwarm", { passed: true })
       const finished = try read
-      try same([finished.phase, finished.checked, stagesOf(finished)], ["Done", true, ["Merged", "Merged", "Merged"]])
+      try same([finished.phase, finished.checked, stagesOf(finished), try main("app.txt"), try main("fix.txt")], ["Done", true, ["Merged", "Merged", "Merged"], "zero\none\n", "fixed\n"])
 
       goal = "g2"
       try plan([[]])
@@ -102,6 +123,7 @@ it.live(`Give a goal and let it run: tasks start, each in a container of its own
       try same([nextGoal.phase, stagesOf(restarted), restarted.tasks[0]?.repairs, newContainer !== lostContainer && newContainer !== ""], ["Running", ["Working"], 1, true])
       try same(try asRun("swarm_handIn", { task: 0 }, lostContainer), "NotPermitted")
       try same(try asRun("swarm_handIn", { task: 0 }, newContainer), "done")
+      try pushed("task/g2/0", { "next.txt": "next\n" }, true)
       try signal("checksPassSwarm", { runKey: "g2/task-0-1" })
       try signal("checksFinalSwarm", { runKey: "g2/main-0", passed: true })
       try same([(try read).phase, (try readOf("g1")).phase], ["Done", "Done"])
@@ -122,5 +144,6 @@ it.live(`Give a goal and let it run: tasks start, each in a container of its own
       const halted = (suspended.kind === "done" ? suspended.value : undefined) as Goal
       try same([halted.phase, halted.suspended, stagesOf(halted)], ["Stopped", true, ["Ended", "Ended"]])
     }, cells.close())
-  } |> Effect.provide(%, fullTwinLayer(["clock"])),
+  } |> Effect.provide(%, fullTwinLayer(["clock", "boat", "artifacts"])),
+  120_000,
 )

@@ -230,7 +230,7 @@ effect function step(r: Run, host: AnyHost, key: InstanceKey, event: { readonly 
   const seq = try logged(r, area, key, host.redact(event), by, cause)
   if (host.clock !== undefined) {
     try run("insert into clock (area, key, last) values (?, ?, ?) on conflict (area, key) do nothing", area, key, r.now)
-    wake(r, area, key, host.clock(after, r.now as Instant, r.now as Instant).next)
+    wake(r, area, key, host.clock(try inArea(area, host.lens.load(key)), r.now as Instant, r.now as Instant).next)
   }
   const jobs = host.jobs.filter((job) => job.when(after, event))
   const startsWork = jobs.length > 0 && host.lease !== undefined && host.lease.gated.includes(event.type)

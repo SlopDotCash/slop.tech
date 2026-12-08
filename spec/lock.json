@@ -285,7 +285,7 @@
       ],
       "Story: Wire and tool bindings for billing / Billing declares its cross-area wires and tools": [
         "e3b0c44298fc",
-        "21a51e07de32",
+        "878948db9e6a",
         "e42744123992"
       ]
     },
@@ -297,99 +297,104 @@
         "0614bbcf43e7"
       ],
       "Story: Create the app / A project's builds are the build now or last shown, the design and stories the app was last built from, the app's name, the next build's number, and whether a notice waits": [
-        "aa99fdcb7e71",
-        "1efa2db010da",
+        "cb36e694b89e",
+        "c358fe67416e",
         "c3e11f8f1215"
       ],
       "Story: Create the app / Each build has a number of its own, and only a running build has started": [
         "e3b0c44298fc",
         "f857df22d0dd",
-        "e23e86b2d1f4"
+        "e65ae1eea174"
       ],
       "Story: Create the app / A project has one build at a time": [
         "ab5dc774700e",
         "8b37380ed214",
-        "e23e86b2d1f4"
+        "e65ae1eea174"
       ],
       "Story: Create the app / The app's name is the one Names says the project claimed": [
-        "f9329b693e98",
+        "673a66865df3",
         "2b9ec5e11716",
-        "e23e86b2d1f4"
+        "e65ae1eea174"
       ],
       "Story: Create the app / Create app builds every story of the design, and is offered only before the app was first built and once it has its name": [
         "83c47139b836",
         "6bc0f45ea3a0",
-        "e23e86b2d1f4"
+        "e65ae1eea174"
       ],
       "Story: Create the app / Update app is offered exactly when the app is out of date, and builds only what changed since the app was last built": [
         "8acb8f33dfda",
         "65dd6009a60a",
-        "ea1017b00fc2"
+        "12a56214fc0b"
       ],
       "Story: Create the app / Create app holds 25 calls and Update app 5, which billing grants only on a plan that builds": [
         "39540a269492",
         "aa2011f5a7fd",
-        "35132d0e77be"
+        "a3dca4eff87c"
       ],
       "Story: Create the app / Nothing is planned or built before the calls are held": [
         "e3b0c44298fc",
         "1cb402ea0012",
-        "e23e86b2d1f4"
+        "e65ae1eea174"
       ],
       "Story: Create the app / Planning is one recorded call, opened before the model is asked and recorded once, whatever became of the build": [
         "e3b0c44298fc",
         "57e378790201",
-        "e23e86b2d1f4"
+        "e65ae1eea174"
       ],
       "Story: Create the app / Planning writes the steps, each named after a story it was asked to build or after none, and each story's rules and formal models": [
         "68102a06005c",
         "5f06c0b5d5a0",
-        "d19346e9fbbd"
+        "759b1b10de3b"
       ],
       "Story: Create the app / A build whose planning fails ends failed and uses nothing": [
         "5631fdf1e97b",
         "3c163af4bebb",
-        "d19346e9fbbd"
+        "759b1b10de3b"
       ],
       "Story: Create the app / Progress is read from the state of the work: each step is waiting, working, being tidied up or done, with what its helper does from a fixed list": [
         "60830622019f",
         "3240d596797c",
-        "e23e86b2d1f4"
+        "e65ae1eea174"
       ],
       "Story: Create the app / A step that fails is tidied up by the system, with no person and no extra calls": [
         "e4d5e9794762",
         "8e08faa56f47",
-        "e23e86b2d1f4"
+        "e65ae1eea174"
       ],
       "Story: Create the app / Checks set each rule's state: proved, tested or failing": [
         "a28a549d49a5",
         "26b4b255a0d4",
-        "e23e86b2d1f4"
+        "e65ae1eea174"
       ],
       "Story: Create the app / A build reaches Preview ready once its work is merged and checked and its preview went live, and only then uses its calls and becomes what the app was built from": [
         "1ad16b13ae2c",
         "ca17479c9b77",
-        "e23e86b2d1f4"
+        "e65ae1eea174"
+      ],
+      "Story: Create the app / A build whose preview does not go live within half an hour of its work being checked ends failed": [
+        "a4c6acb0ce94",
+        "04c27efe3b31",
+        "e65ae1eea174"
       ],
       "Story: Create the app / The app is out of date exactly when the design differs from the one it was last built from": [
         "3bfbfa4827e3",
         "cb4c2d08b297",
-        "e23e86b2d1f4"
+        "e65ae1eea174"
       ],
       "Story: Create the app / A finish is noticed: the person gets an email and a notice in the project, until they dismiss it": [
-        "fa3dc9af5cc7",
+        "ead86b7626da",
         "b31d6aee95c9",
-        "e23e86b2d1f4"
+        "e65ae1eea174"
       ],
       "Story: Create the app / A build can be created, repaired and reach its preview, and the app updated": [
         "e3b0c44298fc",
         "918f7381cc78",
-        "e23e86b2d1f4"
+        "e65ae1eea174"
       ],
       "Story: Create the app / A build can fail, be refused or be stopped, and uses nothing": [
         "e3b0c44298fc",
         "25a54af0f5fb",
-        "6fea005be590"
+        "1d8a05325aeb"
       ],
       "## Story: Stop a build": [
         "5e373a76df58"
@@ -397,14 +402,14 @@
       "Story: Stop a build / Stopping a build, or deleting its project, ends it, uses no calls and changes nothing": [
         "89a2fd251e8c",
         "27b4d3a054f2",
-        "e23e86b2d1f4"
+        "e65ae1eea174"
       ],
       "## Story: Wire and tool bindings for builds": [
         "2997bab50809"
       ],
       "Story: Wire and tool bindings for builds / Builds declares its cross-area wires and tools": [
-        "a985c9700d32",
-        "aec71d1fc6cf",
+        "ac7b51a2e9bc",
+        "9bef5f6da658",
         "e42744123992"
       ]
     },
@@ -1801,8 +1806,8 @@
         "a50d35f77d90"
       ],
       "Story: Name my app / A project claims one free name": [
-        "e3b0c44298fc",
-        "49fd2228852a",
+        "4eed2e83deae",
+        "57e9d7696768",
         "4c1e64d30447"
       ],
       "Story: Name my app / Renaming an app gives it a free name and lets its old one go": [

@@ -72,7 +72,7 @@ lemma NamesKeptStayApart(n: Names, project: string)
 lemma claim_ensures(n: Names, name: string, project: string, by_: Sender)
   ensures (inv(n) ==> canClaim(n, name, project, by_) ==> alwaysANameIsOneAppsAlone(claim(n, name, project, by_)))
 {
-  if inv(n) && canClaim(n, name, project, by_) {
+  if inv(n) && canClaim(n, name, project, by_) && !holds(n, project) {
     NamesRuleMeansDistinct(n);
     var x := Claim(name, project);
     var after := claim(n, name, project, by_);

@@ -1,9 +1,9 @@
 // spec/swarm/index.md, "Story: Give a goal and let it run"
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
 import * as NodeServices from "@effect/platform-node/NodeServices"
-import { taskBranch } from "@vc/containers"
 import { defaultWorkspaceDir } from "./main.ts"
 import { helpTask } from "./runner.vibe"
+import { taskBranch } from "@vc/kit"
 
 export effect function main() {
   const goal = try Config.String("VC_GOAL")

@@ -1,6 +1,6 @@
-// spec/projects/index.md, "Story: Start a project from a prompt"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Watch each person's margin"; spec/billing/index.md, "Story: Keep published apps up after cancelling"; spec/models/index.md, "Only staff read a record, and each reading is recorded"; spec/review/index.md, "Story: Share the design"
+// spec/projects/index.md, "Story: Start a project from a prompt"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Watch each person's margin"; spec/billing/index.md, "Story: Keep published apps up after cancelling"; spec/models/index.md, "Only staff read a record, and each reading is recorded"; spec/review/index.md, "Story: Share the design"; spec/builds/index.md, "A finish is noticed: the person gets an email and a notice in the project, until they dismiss it"
 import type { CellRef, CellRuntime, Command, ContainerId, CourierShape, Evidence, InstanceKey, OrgId, PersonId, ProjectId, Signal } from "@vc/kit"
-import { ProviderInputs, everyProject, ids, ownerOfSpace, recordAreas, spaceOf, type MineRow, type RecordRow, type ReportRow, type ShareCan, type SharedPart, type SharesRow, type SpaceRow } from "@vc/kit"
+import { ProviderInputs, everyProject, ids, ownerOfSpace, recordAreas, spaceOf, type MineRow, type RecordRow, type FailureRow, type ReportRow, type ShareCan, type SharedPart, type SharesRow, type SpaceRow } from "@vc/kit"
 import { callRates, marginOf } from "@vc/billing"
 import { CallRecords, makeCallRecords, mayReadRecord } from "@vc/models"
 import { Cells, firstFrame } from "./cells.vibe"
@@ -23,10 +23,11 @@ export const listKinds = [
   "shared",
   "grantees",
   "reports",
+  "failures",
 ] as const
 export type ListKind = (typeof listKinds)[number]
 
-const staffOnlyKinds: ReadonlySet<ListKind> = new Set(["orphans", "margins", "cells", "orgs", "calls", "reports"])
+const staffOnlyKinds: ReadonlySet<ListKind> = new Set(["orphans", "margins", "cells", "orgs", "calls", "reports", "failures"])
 
 export function isListKind(value: string): value is ListKind {
   return (listKinds as ReadonlyArray<string>).includes(value)
@@ -38,6 +39,7 @@ export type ListProjectionUpdate =
   | SpaceRow
   | SharesRow
   | ReportRow
+  | FailureRow
   | RecordRow
   | {
       readonly kind: "projects"
@@ -232,6 +234,8 @@ const schemaStatements: ReadonlyArray<string> = [
   "CREATE INDEX IF NOT EXISTS lists_share_grants_grantee ON lists_share_grants (grantee)",
   "CREATE TABLE IF NOT EXISTS lists_reports (entry TEXT PRIMARY KEY, org_id TEXT NOT NULL, project_id TEXT NOT NULL, part TEXT NOT NULL, why TEXT NOT NULL, who TEXT NOT NULL, at INTEGER NOT NULL)",
   "CREATE INDEX IF NOT EXISTS lists_reports_at ON lists_reports (at)",
+  "CREATE TABLE IF NOT EXISTS lists_failures (entry TEXT PRIMARY KEY, org_id TEXT NOT NULL, project_id TEXT NOT NULL, trace TEXT NOT NULL, why TEXT NOT NULL, who TEXT NOT NULL, at INTEGER NOT NULL)",
+  "CREATE INDEX IF NOT EXISTS lists_failures_at ON lists_failures (at)",
   "CREATE TABLE IF NOT EXISTS lists_held_deletions (person_id TEXT PRIMARY KEY, cell TEXT NOT NULL, type TEXT NOT NULL, body TEXT NOT NULL)",
 ]
 
@@ -247,6 +251,7 @@ async function scopesOfUpdate(db: D1DatabaseLike, update: ListProjectionUpdate):
     || update.kind === "orgs"
     || update.kind === "calls"
     || update.kind === "reports"
+    || update.kind === "failures"
   ) {
     return ["platform"]
   }
@@ -310,6 +315,11 @@ async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate)
   if (update.kind === "reports") {
     await db.prepare("INSERT OR IGNORE INTO lists_reports (entry, org_id, project_id, part, why, who, at) VALUES (?, ?, ?, ?, ?, ?, ?)")
       .bind(update.entry, update.orgId, update.projectId, update.part, update.why, update.who, update.at).run()
+    return
+  }
+  if (update.kind === "failures") {
+    await db.prepare("INSERT OR IGNORE INTO lists_failures (entry, org_id, project_id, trace, why, who, at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .bind(update.entry, update.orgId, update.projectId, update.trace, update.why, update.who, update.at).run()
     return
   }
   if (update.kind === "projects") {
@@ -446,6 +456,12 @@ async function queryListRows(
       : db.prepare("SELECT entry, org_id AS org, project_id AS project, part, why, who, at FROM lists_reports WHERE org_id = ? ORDER BY at DESC, entry LIMIT ? OFFSET ?").bind(orgId, limit, offset)
     return (await stmt.all()).results
   }
+  if (kind === "failures") {
+    const stmt = orgId === undefined
+      ? db.prepare("SELECT entry, org_id AS org, project_id AS project, trace, why, who, at FROM lists_failures ORDER BY at DESC, entry LIMIT ? OFFSET ?").bind(limit, offset)
+      : db.prepare("SELECT entry, org_id AS org, project_id AS project, trace, why, who, at FROM lists_failures WHERE org_id = ? ORDER BY at DESC, entry LIMIT ? OFFSET ?").bind(orgId, limit, offset)
+    return (await stmt.all()).results
+  }
   if (kind === "record") {
     if (orgId === undefined) return []
     const stmt = area === undefined
@@ -538,7 +554,7 @@ export function d1ListsStore(db: D1DatabaseLike): ListsStore {
       await ensureSchema()
       const before = update.kind === "shares" ? await sharedWith(db, update) : []
       await applyProjection(db, update)
-      const updatedAt = update.kind === "activity" ? update.occurredAt : update.kind === "mine" ? update.changedAt : update.kind === "calls" ? Math.max(update.openedAt, update.ended) : update.kind === "margins" ? update.endsAt : update.kind === "record" || update.kind === "reports" ? update.at : update.kind === "spaces" || update.kind === "shares" ? Date.now() : update.updatedAt
+      const updatedAt = update.kind === "activity" ? update.occurredAt : update.kind === "mine" ? update.changedAt : update.kind === "calls" ? Math.max(update.openedAt, update.ended) : update.kind === "margins" ? update.endsAt : update.kind === "record" || update.kind === "reports" || update.kind === "failures" ? update.at : update.kind === "spaces" || update.kind === "shares" ? Date.now() : update.updatedAt
       const kind = update.kind === "shares" ? "shared" : update.kind
       for (const scope of new Set([...before, ...await scopesOfUpdate(db, update)])) notify({ kind, scope, updatedAt })
       if (update.kind === "mine") {
@@ -567,6 +583,7 @@ export function d1ListsStore(db: D1DatabaseLike): ListsStore {
       await ensureSchema()
       await db.batch([
         db.prepare("DELETE FROM lists_reports WHERE project_id IN (SELECT project_id FROM lists_mine_projects WHERE state = 'Purged')"),
+        db.prepare("DELETE FROM lists_failures WHERE project_id IN (SELECT project_id FROM lists_mine_projects WHERE state = 'Purged')"),
         db.prepare("DELETE FROM lists_shares WHERE (org_id, project_id) IN (SELECT org_id, project_id FROM lists_mine_projects WHERE state = 'Purged') OR org_id IN (SELECT org_id FROM lists_spaces WHERE phase = 'Purged')"),
         db.prepare("DELETE FROM lists_share_grants WHERE (org_id, project_id) IN (SELECT org_id, project_id FROM lists_mine_projects WHERE state = 'Purged') OR org_id IN (SELECT org_id FROM lists_spaces WHERE phase = 'Purged') OR grantee IN (SELECT org_id FROM lists_spaces WHERE space = 'Team' AND phase = 'Purged') OR grantee IN (SELECT person_id FROM lists_spaces WHERE space = 'Own' AND phase = 'Purged' AND account_deleted = 1)"),
         db.prepare("DELETE FROM lists_record WHERE at < ? OR org_id IN (SELECT org_id FROM lists_spaces WHERE phase = 'Purged')").bind(now - recordKeptMs),

@@ -1,5 +1,5 @@
 import { Effect, Stream } from "effect";
-import { ids } from "@vc/kit";
+import { ids, taskBranch } from "@vc/kit";
 import type { ContainerId, LeaseId, OrgId, ProjectId } from "@vc/kit";
 
 const encoder = new TextEncoder();
@@ -43,11 +43,6 @@ export const taskRunning = `[ -f ${taskPidFile} ] && kill -0 "$(cat ${taskPidFil
 export const taskLaunchLimit = 3;
 
 export const taskTokenLifeMs = 6 * 60 * 60 * 1000;
-
-/** @throws {never} */
-export function taskBranch(goal: string, task: number): string {
-  return `task/${goal}/${task}`;
-}
 
 function toBase64Url(bytes: Uint8Array): string {
   let binary = "";

@@ -34,7 +34,8 @@ with its title and a mark of what the story and its screens were, the
 stories it was asked to build, its planning call and whether that call was
 recorded, its steps by number and how many there are, the rules planning
 wrote, whether its work is merged and checked and whether its preview went
-live, whether a step had to be tidied up, and why it ended. A step names
+live or since when it waits for it, whether a step had to be tidied up,
+and why it ended. A step names
 its story and is titled after it, and is waiting, working, being tidied up or done, with what its
 helper is doing. A rule names its story, its sentence, its formal model,
 whether a proof or a test checks it, and its state. Nothing is built at
@@ -63,7 +64,7 @@ type Rule = { story: int, text: str, quint: str, proves: bool, state: Check }
 type Build = {
   number: int, kind: Kind, who: str, revision: int, whole: str, began: int, stage: Stage, held: bool,
   marks: List[Mark], asked: List[int], call: str, recorded: bool, steps: int -> Step, count: int,
-  rules: List[Rule], merged: bool, previewed: bool, repaired: bool, why: Why
+  rules: List[Rule], merged: bool, previewed: bool, waited: int, repaired: bool, why: Why
 }
 type Builds = { current: Build, built: int, marks: List[Mark], whole: str, app: str, next: int, notice: bool }
 
@@ -75,7 +76,7 @@ pure val noStep: Step = { story: 0, title: "", state: Waiting, activity: Idle }
 pure val noBuild: Build = {
   number: 0, kind: Create, who: "", revision: -1, whole: "", began: 0, stage: NotStarted, held: false,
   marks: noMarks, asked: noStories, call: "", recorded: false, steps: Map(), count: 0,
-  rules: noRules, merged: false, previewed: false, repaired: false, why: NoReason
+  rules: noRules, merged: false, previewed: false, waited: 0, repaired: false, why: NoReason
 }
 pure val initial: Builds = { current: noBuild, built: -1, marks: noMarks, whole: "", app: "", next: 1, notice: false }
 
@@ -122,7 +123,8 @@ pure def stepOneBuildAtATime(before: Builds, via: str, after: Builds): bool =
 ### The app's name is the one Names says the project claimed
 
 The person claims the name in Names before Create app starts; Names tells
-the project the name it claimed, and the new one when it is renamed.
+the project the name it claimed, the same name again when the project
+claims the name it already holds, and the new one when it is renamed.
 
 ```quint
 pure def canNameApp(bs: Builds, app: str, by: Sender): bool = by == Names and app != ""
@@ -420,6 +422,45 @@ pure def stepAStoppedOrFailedBuildUsesNothing(before: Builds, after: Builds): bo
 pure val closeValues = Set(GoalDone, GoalFailed, GoalStopped)
 ```
 
+### A build whose preview does not go live within half an hour of its work being checked ends failed
+
+Hosting may never say the preview went live: its upload keeps being
+refused, or it is not set up. Once the work is merged and checked,
+slop.tech notes when the build began waiting for its preview; when half an
+hour has passed with no word from hosting, the build ends failed, uses no
+calls and leaves the preview and the published app as they were, like any
+failed build.
+
+```quint
+pure val previewWait = 1800000
+
+pure def awaitingPreview(bs: Builds, number: int): bool =
+  isCurrent(bs, number) and bs.current.stage == Checking and bs.current.merged and not(bs.current.previewed)
+
+pure def canWaitForPreview(bs: Builds, number: int, now: int, by: Sender): bool =
+  by == Planner and awaitingPreview(bs, number) and bs.current.waited == 0 and now > 0
+pure def waitForPreview(bs: Builds, number: int, now: int, by: Sender): Builds =
+  { ...bs, current: { ...bs.current, waited: now } }
+
+pure def canExpire(bs: Builds, number: int, now: int, by: Sender): bool =
+  by == Planner and awaitingPreview(bs, number) and bs.current.waited > 0 and now >= bs.current.waited + previewWait
+pure def expire(bs: Builds, number: int, now: int, by: Sender): Builds =
+  { ...bs, current: { ...bs.current, stage: Failed, why: Broken }, notice: true }
+
+pure val eval_witness_canExpire = (
+  ("nameApp", "tables", Names),
+  ("create", "person_1", 3, "w1", 0, List({ story: 2, title: "Book a table", mark: "m1" }), Person),
+  ("decide", 1, true, NoReason, Billing),
+  ("open", 1, "call_1", "{}", 0, Planner),
+  ("planStep", 1, 2, Set(), List({ story: 2, text: "Two bookings never overlap", quint: "pure def alwaysNoOverlap(s: State): bool = true", proves: true, state: NotChecked }), "Build the booking screen", Planner),
+  ("go", 1, Planner),
+  ("move", 1, 0, Done, Idle, true, Swarm),
+  ("finish", 1, GoalDone, Swarm),
+  ("waitForPreview", 1, 60000, Planner),
+  ("expire", 1, 1860000, Planner)
+)
+```
+
 ### The app is out of date exactly when the design differs from the one it was last built from
 
 Each build keeps a mark of the whole design it was made from: its screens,
@@ -439,7 +480,7 @@ pure def lawOnlyABuiltAppIsOutOfDate(bs: Builds, whole: str): bool = outOfDate(b
 A build that reaches Preview ready or fails is told to the person who
 pressed the button, by email and by a banner in the project and a dot on
 its card. A failed build says "Something went wrong. Try again", never a
-stack trace.
+stack trace, and is listed for staff with its trace.
 
 ```quint
 pure def canDismiss(bs: Builds, by: Sender): bool = by == Person and bs.notice
@@ -580,7 +621,8 @@ pure def stop(bs: Builds, by: Sender): Builds = { ...bs, current: { ...bs.curren
 
 A build holds its calls on the plan of the person who pressed the button
 as it starts, uses them once its preview is ready, and gives them back when
-it fails or is stopped; a late yes for a stopped build is given back too.
+it fails, its preview never goes live or it is stopped; a late yes for a
+stopped build is given back too.
 The planning call is opened in models before the gateway is asked and
 settled there once recorded. Each planned step becomes a task of the
 build's own goal in the swarm, the goal starts once every step is planned,
@@ -613,7 +655,7 @@ pure val emitBuildsCommitBilling: W::Wire = {
 }
 pure val emitBuildsReleaseBilling: W::Wire = {
   name: "buildsReleaseBilling", side: W::Emit, from: "builds",
-  after: Set("decide", "giveUp", "finish", "stop"), to: "billing",
+  after: Set("decide", "giveUp", "finish", "expire", "stop"), to: "billing",
   does: "release", as: "Builds", onRefused: W::Drop, machine: reflected
 }
 pure val emitBuildsAskModels: W::Wire = {
@@ -668,7 +710,7 @@ pure val acceptNamesNameBuilds: W::Wire = {
 }
 pure val emitBuildsTellBilling: W::Wire = {
   name: "buildsTellBilling", side: W::Emit, from: "builds",
-  after: Set("giveUp", "ready", "finish"), to: "billing",
+  after: Set("giveUp", "ready", "finish", "expire"), to: "billing",
   does: "tell", as: "Builds", onRefused: W::Drop, machine: reflected
 }
 pure val acceptProjectsStopBuilds: W::Wire = {

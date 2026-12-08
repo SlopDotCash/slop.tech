@@ -584,12 +584,12 @@ pure val acceptBuildsCommitBilling: W::Wire = {
 }
 pure val acceptBuildsReleaseBilling: W::Wire = {
   name: "buildsReleaseBilling", side: W::Accept, from: "builds",
-  after: Set("decide", "giveUp", "finish", "stop"), to: "billing",
+  after: Set("decide", "giveUp", "finish", "expire", "stop"), to: "billing",
   does: "release", as: "Builds", onRefused: W::Drop, machine: reflected
 }
 pure val acceptBuildsTellBilling: W::Wire = {
   name: "buildsTellBilling", side: W::Accept, from: "builds",
-  after: Set("giveUp", "ready", "finish"), to: "billing",
+  after: Set("giveUp", "ready", "finish", "expire"), to: "billing",
   does: "tell", as: "Builds", onRefused: W::Drop, machine: reflected
 }
 
