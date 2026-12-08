@@ -218,6 +218,15 @@ function makeServer(options: ServerOptions = {}) {
       const body: Record<string, unknown> = typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : {}
       toolCalls.push({ tool, input: body })
 
+      if (tool === "hosting_readHosting") {
+        return jsonResponse({ kind: "done", seq: 1, value: {
+          app: { production: 12, shipped: [11, 12], previews: { 1: { state: "Live" } } },
+          previewDays: 7,
+          logRetentionDays: 90,
+          quotes: {},
+        } })
+      }
+
       if (tool === "review_openLink") {
         if (body.link === "ended") return jsonResponse({ kind: "refused", why: { kind: "Rejected", event: tool } }, 409)
         return jsonResponse({
@@ -393,6 +402,7 @@ it(`Ship screen covers all 6 targets (Web, PWA, iOS, Android, macOS, Windows), d
   await web.shows("Before v12 migration")
   await web.shows("14,200")
   await web.shows("Production publishing is unavailable")
+  assert.deepStrictEqual(web.server.toolCalls.find(({ tool }) => tool === "hosting_readHosting")?.input, { org: "tidewater", project: "harbor" })
   assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent?.startsWith("Deploy")))
 
   clickByText("Roll back")
