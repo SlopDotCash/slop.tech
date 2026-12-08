@@ -1,9 +1,9 @@
 // spec/delivery/index.md, "Story: A message between cells is applied once"; spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"; spec/system/index.md, "A box asks its team for a lease, and the team answers each ask"
 import type {
   Acting, CellDef, CellKind, CellRef, CellRuntime, Command, Frame, IdemKey, InstanceKey, Instant, LogPosition,
-  Policies, Principal, ProjectorShape, Reply, ServiceName, Signal, SqlValue, ToolError, Verified,
+  Policies, Principal, ProjectorShape, Reply, ServiceName, Signal, SqlDriver, SqlValue, ToolError, Verified,
 } from "./kit.ts"
-import { CellStore, Clock, Courier, CurrentArea, Progress, Projector, ProviderInputs } from "./services.ts"
+import { CellStore, Clock, Courier, CurrentArea, Peers, Progress, Projector, ProviderInputs } from "./services.ts"
 import type { CellStore as Store } from "./services.ts"
 import { atomically, cellSchema, decodeWith, fromJson, toJson } from "./store.ts"
 import { cellName, everyInstance, ids, sameCell } from "./ids.ts"
@@ -104,6 +104,15 @@ function inArea<A, E, R>(area: string, program: A!E!R) {
 
 function hostOf(cell: Cell, module: string): AnyHost | undefined {
   return cell.def.hosts.find((h) => h.module === module)
+}
+
+function peersOn(hosts: ReadonlyArray<AnyHost>, store: SqlDriver) {
+  return {
+    copy: (area: string, key: InstanceKey) => {
+      const copy = hosts.find((h) => h.module === area)?.copy
+      return copy === undefined ? Effect.succeed(undefined as unknown) : Effect.provideService(inArea(area, copy(key)), CellStore, store)
+    },
+  }
 }
 
 function hostsOfArea(cell: Cell, area: string): ReadonlyArray<AnyHost> {
@@ -425,7 +434,7 @@ effect function onTool(r: Run, c: ToolCommand): Reply!ToolError!Store {
     first.stepped ??= stepped
     return { before: stepped.before, after: stepped.after }
   }, CellStore, store)
-  const value = try bound.handler.run(c.acting, input, send)
+  const value = try (bound.handler.run(c.acting, input, send) |> Effect.provideService(%, Peers, peersOn(r.cell.def.hosts, store)))
   const reply: Reply = { kind: "done", value, before: first.stepped?.before, after: first.stepped?.after, seq: first.stepped?.seq ?? 0 }
   try run("insert into commands (key, result, at) values (?, ?, ?)", key, toJson(reply), r.now)
   return { ...reply, value: revealed(value) }
@@ -821,6 +830,7 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
       |> Effect.provideService(%, Projector, projector)
       |> Effect.provideService(%, CellStore, store)
       |> Effect.provideService(%, Clock, clock)
+      |> Effect.provideService(%, Peers, peersOn(def.hosts, store))
       |> Effect.provideService(%, Progress, { report: (events) => command({ kind: "jobProgress", job: row.id, events }) |> Effect.asVoid(%) })
       |> Effect.provideService(%, ProviderInputs, definedByArea(job) ? inputs : { secrets: {}, endpoints: inputs.endpoints })
     const outcome = try Effect.promise((signal) => Effect.runPromiseExit(performed, { signal }))

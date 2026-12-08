@@ -589,7 +589,6 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new pe
       const org = try env.signUp(owner)
       try expectStatus(try env.apiTool("projects_create", `session:${owner}`, { org, project, origin: "Prompted", name: "Plan App", prompt: "An app to keep up" }), 200, "j11 projects_create")
       const projRef: CellRef = { kind: "project", org, project }
-      const personRef: CellRef = { kind: "person", person: owner }
       const app = `${org}/${project}`
       const form = { "content-type": "application/x-www-form-urlencoded" }
       const stripeKey = { ...form, authorization: "Bearer sk_test_twin" }

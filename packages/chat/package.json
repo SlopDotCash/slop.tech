@@ -14,9 +14,7 @@
   "dependencies": {
     "effect": "catalog:",
     "vibelang-runtime": "catalog:",
-    "@vc/design": "workspace:*",
-    "@vc/kit": "workspace:*",
-    "@vc/models": "workspace:*"
+    "@vc/kit": "workspace:*"
   },
   "devDependencies": {
     "@effect/vitest": "catalog:",

@@ -7,7 +7,7 @@ import { cellName as naming, everyInstance as anyKey, everyProject as allProject
 import { lifted as lifting, wholeState as whole } from "./lens.vibe"
 import { verifiedFrom as verifying } from "./principal.ts"
 import { remoteMachine as remote } from "./remote.vibe"
-import { CellStore as storeTag, Clock as clockTag, Courier as courierTag, Progress as progressTag, Projector as projectorTag, ProviderInputs as inputsTag, Transport as transportTag } from "./services.ts"
+import { CellStore as storeTag, Clock as clockTag, Courier as courierTag, Peers as peersTag, Progress as progressTag, Projector as projectorTag, ProviderInputs as inputsTag, Transport as transportTag } from "./services.ts"
 import { cellSchema as schema } from "./store.ts"
 
 type Brand<T, B extends string> = T & { readonly __brand: B }
@@ -194,7 +194,7 @@ export type ToolError =
   | { readonly kind: "NotPermitted"; readonly needs: string }
   | { readonly kind: "NoLease" }
 
-export interface Host<S, Ev extends { readonly type: string }, By, Proof, Detail, R = Permits | ProviderInputs | Projector | CellStore | Progress | Clock> {
+export interface Host<S, Ev extends { readonly type: string }, By, Proof, Detail, R = Permits | ProviderInputs | Projector | CellStore | Progress | Clock | Peers> {
   readonly module: string
   readonly cell: CellKind
   readonly lens: Lens<S, Proof, Detail>
@@ -244,7 +244,7 @@ export interface AreaModule<Name extends string> {
   readonly providers: (secrets: Readonly<Record<string, string>>, endpoints: Endpoints) => Layer.Any
 }
 export interface AreaDraft<Name extends string, R> extends Omit<AreaModule<Name>, "hosts" | "providers"> {
-  readonly hosts: ReadonlyArray<Host<any, any, any, any, any, NoInfer<R> | Permits | Projector | CellStore | Progress | Clock>>
+  readonly hosts: ReadonlyArray<Host<any, any, any, any, any, NoInfer<R> | Permits | Projector | CellStore | Progress | Clock | Peers>>
   readonly providers: (secrets: Readonly<Record<string, string>>, endpoints: Endpoints) => Layer.Layer<R, unknown, Permits>
 }
 /** @throws {never} */
@@ -268,6 +268,12 @@ export interface ProgressShape {
 }
 export const Progress: Context.Service<"Progress", ProgressShape> = progressTag
 export type Progress = "Progress"
+
+export interface PeersShape {
+  readonly copy: (area: string, key: InstanceKey) => Effect.Effect<unknown>
+}
+export const Peers: Context.Service<"Peers", PeersShape> = peersTag
+export type Peers = "Peers"
 
 export interface Endpoints {
   readonly stripe: string; readonly boat: string; readonly artifacts: string

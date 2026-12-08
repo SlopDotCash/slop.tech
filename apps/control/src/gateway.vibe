@@ -1,8 +1,8 @@
 // spec/models/index.md, "Story: Record every model call"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/system/index.md, "Story: Work runs only while the team may work"; spec/models/index.md, "Story: Read a call's record"; spec/identity/index.md, "Story: Answer a support question"
-import type { Acting, CellRef, Endpoints, Evidence, IdemKey, InstanceKey, OrgId, ProjectId } from "@vc/kit"
-import { Clock, ProviderInputs, ids } from "@vc/kit"
-import type { Call, CallPlace, Size, Tally } from "@vc/models"
-import { CallRecords, attemptOf, gatewayBase, gatewayBody, gatewayRequest, makeCallRecords, mayReadRecord, modelsMachine, parts, replyOf, sizeNamed, tallyEnd, tallyFeed, tallyStart, whole } from "@vc/models"
+import type { Acting, CellRef, Endpoints, Evidence, IdemKey, InstanceKey, OrgId, ProjectId, Tally } from "@vc/kit"
+import { Clock, ProviderInputs, attemptOf, gatewayBase, gatewayBody, gatewayRequest, ids, replyOf, tallyEnd, tallyFeed, tallyStart } from "@vc/kit"
+import type { Call, CallPlace, Size } from "@vc/models"
+import { CallRecords, makeCallRecords, mayReadRecord, modelOf, modelsMachine, parts, sizeNamed, whole } from "@vc/models"
 import { Cells } from "./cells.vibe"
 import { Credentials, acting, platformActing, runTask, teamWorks } from "./edge.auth.vibe"
 import { readMeteredBody } from "./git.vibe"
@@ -115,7 +115,7 @@ export effect function proxyCompletion(request: Request) {
   const key = Option.isNone(inputs) ? "" : inputs.value.secrets.GATEWAY_BUILD_KEY ?? ""
   if (Option.isNone(inputs) || key === "" || inputs.value.endpoints.r2 === "") return gatewayError(503, "gateway_unconfigured", "The gateway is not configured.")
   const proxied = proxiedFor(evidence, call, trace)
-  const sent = gatewayBody(size, body)
+  const sent = gatewayBody(modelOf(size), body)
   const opened = try command(proxied, "models_open", { size, whose: proxied.whose, trace, request: sent }, try (try Clock).now)
   if (opened === undefined) return try refusal(proxied, size)
   const answering: Answering = { ...proxied, tally: try Ref.make(tallyStart), settled: try Ref.make(false) }

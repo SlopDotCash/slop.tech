@@ -628,15 +628,9 @@ importers:
 
   packages/chat:
     dependencies:
-      '@vc/design':
-        specifier: workspace:*
-        version: link:../design
       '@vc/kit':
         specifier: workspace:*
         version: link:../kit
-      '@vc/models':
-        specifier: workspace:*
-        version: link:../models
       effect:
         specifier: 'catalog:'
         version: 4.1.1

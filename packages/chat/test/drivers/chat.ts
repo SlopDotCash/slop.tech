@@ -59,11 +59,8 @@ function activeRun(): Run {
 
 function toolFor(run: Run, event: Event): { readonly tool: string; readonly input: unknown } | undefined {
   const base = { org: run.org, project: run.project };
-  switch (event.type) {
-    case "stop": return { tool: "chat_stop", input: { ...base, turn: event.turn } };
-    case "cancel": return { tool: "chat_cancel", input: { ...base, turn: event.turn } };
-    default: return undefined;
-  }
+  if (event.type === "stop" || event.type === "cancel") return { tool: `chat_${event.type}`, input: { ...base, turn: event.turn } };
+  return undefined;
 }
 
 function inStore<A>(run: Run, effect: Effect.Effect<A, unknown, CellStore>): Promise<A> {

@@ -186,12 +186,21 @@ pure val endedValues = Set(1000)
 
 ### An answer that drops an id is asked again once, for free, and a second such answer fails the turn
 
-The design refuses a change that drops an id it did not name as removed. The
-helper asks once more, saying what was wrong, at no further cost; if that
-answer is refused too, the turn fails and uses nothing. A waiting send has
-not been asked yet, so it has had no repair.
+The design refuses a change that drops an id it did not name as removed, so
+the chat checks each answer against the design the helper was shown: every
+id the change keeps is one that design has, every id that design has is
+kept or named as removed, and no id is kept twice. For an answer that fails
+the check, or carries no change, the helper asks once more, saying what was
+wrong, at no further cost; if that answer is refused too, the turn fails and
+uses nothing. A waiting send has not been asked yet, so it has had no
+repair.
 
 ```quint
+pure val noIdSeen: Set[int] = Set()
+pure def fitsShown(shown: List[int], kept: List[int], removed: List[int]): bool =
+  kept.every(i => shown.includes(i)) and shown.every(i => kept.includes(i) or removed.includes(i)) and
+  kept.foldl(noIdSeen, (seen, x) => seen.union(Set(x))).size() == kept.length()
+
 pure def canRepair(c: Conversation, turn: int, by: Sender): bool = by == Helper and runs(c, turn, Asked) and c.current.repairs == 0
 pure def repair(c: Conversation, turn: int, by: Sender): Conversation = { ...c, current: { ...c.current, repairs: 1 } }
 
@@ -230,7 +239,8 @@ pure val storiesValues = Set(noIds, List(2))
 ### An applied turn uses its calls and names exactly one version
 
 The design answers with the version the change landed as, or that it
-refused it because the design changed under it; then the turn fails and
+refused it, because the design changed under it or the change breaks a rule
+of the design's that the chat's check does not see; then the turn fails and
 uses nothing. Only a turn that landed names a version: neither the running
 turn nor a waiting one names any.
 

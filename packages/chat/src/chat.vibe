@@ -1,19 +1,16 @@
 // spec/chat/index.md, "Story: Design by chatting"; spec/chat/index.md, "Story: Stop or cancel a send"; spec/chat/index.md, "Story: A send that changes nothing uses nothing"; spec/chat/index.md, "Story: Wire and tool bindings for chat"
-import { CellStore, Clock, Progress, accept, bindTools, defineArea, emit, host } from "@vc/kit"
-import type { Acting, CellRef, GenMachine, InstanceKey, Job, Lens, OrgId, ProjectId, SendIn, SqlDriver, ToolError } from "@vc/kit"
-import { DesignChange, shownDesign, touchedBy } from "@vc/design"
-import type { ShownDesign } from "@vc/design"
-import { ask, attemptOf, gatewayBase, replyOf, whole } from "@vc/models"
-import type { Tally } from "@vc/models"
+import { CellStore, Clock, Peers, Progress, accept, ask, attemptOf, bindTools, defineArea, emit, gatewayBase, host, replyOf } from "@vc/kit"
+import type { Acting, CellRef, GenMachine, InstanceKey, Job, Lens, OrgId, PeersShape, ProjectId, SendIn, SqlDriver, Tally, ToolError } from "@vc/kit"
 import type { Sender as Signed } from "../gen/_machine.ts"
 import * as Chat from "../gen/chat.effect.vibe"
 import type { Conversation, Event, Sender, Turn, Why } from "../gen/chat.effect.vibe"
-import { Schemas as SizeSchemas } from "../gen/models__sizes.effect.vibe"
+import { Schemas as SizeSchemas, modelOf } from "../gen/models__sizes.effect.vibe"
 import { senderOf } from "./sender.auth.vibe"
 
 const area = "chat"
 export const chatKey = "chat" as InstanceKey
 const progressEvery = 500
+const designKey = "design" as InstanceKey
 
 export interface Proof {
   readonly state: Conversation
@@ -101,6 +98,75 @@ function turnIn(c: Conversation, id: number): Turn | undefined {
   return [...c.done, c.current, ...c.queue].find((t) => t.id === id)
 }
 
+const ShownDesign = Schema.Struct({
+  doc: Schema.Struct({
+    elements: Schema.Array(Schema.Struct({ id: Schema.Number, screen: Schema.Number })),
+    stories: Schema.Array(Schema.Struct({
+      id: Schema.Number,
+      title: Schema.String,
+      purpose: Schema.String,
+      behind: Schema.Boolean,
+      steps: Schema.Array(Schema.Struct({ id: Schema.Number, text: Schema.String, links: Schema.Array(Schema.Number) })),
+    })),
+  }),
+  screens: Schema.Array(Schema.Struct({ id: Schema.Number, name: Schema.String, html: Schema.String })),
+  comments: Schema.Array(Schema.Struct({ id: Schema.Number, element: Schema.Number, text: Schema.String })),
+})
+type Shown = typeof ShownDesign.Type
+
+const noDesign: Shown = { doc: { elements: [], stories: [] }, screens: [], comments: [] }
+
+effect function shownBy(peers: PeersShape): Shown!never {
+  const copy = try peers.copy("design", designKey)
+  return Option.getOrElse(Schema.decodeUnknownOption(ShownDesign)(copy), () => noDesign)
+}
+
+const Kept = Schema.Int.check(Schema.isGreaterThan(0)).annotate({ description: "An id the design already gave, as the design now shows it" })
+const StepScreen = Schema.String.annotate({
+  description: "The name of the screen in this change whose data-el names `elements` uses; needed only when that name is on more than one screen",
+})
+const StepElements = Schema.Array(Schema.String).annotate({
+  description: "The elements that carry out the step: an element's id, or a data-el name used on its screen in this change, which links every element with that name there",
+})
+const ScreenHtml = Schema.String.annotate({
+  description: "The whole page. Every element a step or comment can point at has data-el: its id if it is kept, or a name of your choosing if it is new; a name is new on each screen and for each element that has it",
+})
+const Removed = Schema.Array(Kept).annotate({
+  description: "Every id the change drops on purpose; an id that is neither kept nor named here makes the design refuse the change",
+})
+const StoryBehind = Schema.Boolean.annotate({
+  description: "True while the design does not yet do what the story says; false when this change brings the design up to date with it",
+})
+
+schema ChangeStep {
+  readonly id?: Kept
+  readonly text: string
+  readonly screen?: StepScreen
+  readonly elements: StepElements
+}
+
+schema ChangeStory {
+  readonly id?: Kept
+  readonly title: string
+  readonly purpose: string
+  readonly behind: StoryBehind
+  readonly steps: ReadonlyArray<ChangeStep>
+}
+
+schema ChangeScreen {
+  readonly id?: Kept
+  readonly name: string
+  readonly html: ScreenHtml
+}
+
+schema DesignChange {
+  readonly screens: ReadonlyArray<ChangeScreen>
+  readonly stories: ReadonlyArray<ChangeStory>
+  readonly removed: Removed
+  readonly comments: ReadonlyArray<Kept>
+  readonly summary: string
+}
+
 const instructions = [
   "You design apps for people who do not write code, on slop.tech.",
   "The design is a set of screens, each a whole HTML page, and the stories the app serves, each made of steps linked to the elements that carry them out.",
@@ -112,19 +178,18 @@ const instructions = [
   "Write the summary in plain words for the person: what changed, by screen and story. Never show code, HTML or your reasoning.",
 ].join("\n")
 
-function documentOf(shown: ShownDesign): string {
-  const doc = shown.state.doc
+function documentOf(shown: Shown): string {
   return JSON.stringify({
     screens: shown.screens,
-    stories: doc.stories.map((s) => ({ id: s.id, title: s.title, purpose: s.purpose, behind: s.behind, steps: s.steps.map((p) => ({ id: p.id, text: p.text, elements: p.links })) })),
+    stories: shown.doc.stories.map((s) => ({ id: s.id, title: s.title, purpose: s.purpose, behind: s.behind, steps: s.steps.map((p) => ({ id: p.id, text: p.text, elements: p.links })) })),
   })
 }
 
-function askedFor(turn: Turn, shown: ShownDesign, draft: StoryDraft | undefined): string {
-  const comments = shown.state.comments
+function askedFor(turn: Turn, shown: Shown, draft: StoryDraft | undefined): string {
+  const comments = shown.comments
     .filter((c) => turn.comments.includes(c.id))
     .map((c) => `- on element ${c.element}: ${c.text}`)
-  const story = shown.state.doc.stories.find((s) => s.id === turn.story)
+  const story = shown.doc.stories.find((s) => s.id === turn.story)
   const lines = [
     turn.text,
     comments.length === 0 ? "" : `Comments to carry out:\n${comments.join("\n")}`,
@@ -150,7 +215,7 @@ const changeTool = {
   },
 }
 
-function promptFor(c: Conversation, turn: Turn, shown: ShownDesign, draft: StoryDraft | undefined): ReadonlyArray<Readonly<Record<string, unknown>>> {
+function promptFor(c: Conversation, turn: Turn, shown: Shown, draft: StoryDraft | undefined): ReadonlyArray<Readonly<Record<string, unknown>>> {
   const before = c.done.filter((t) => t.id < turn.id && t.text !== "").flatMap((t) => [
     { role: "user", content: t.text },
     ...(t.reply === "" ? [] : [{ role: "assistant", content: t.reply }]),
@@ -188,7 +253,44 @@ function parsed(text: string): unknown {
   return Option.getOrElse(decodeJson(text), () => ({}))
 }
 
-function judged(asked: Asked, turn: Turn, shown: ShownDesign): Outcome {
+const plain = (html: string) => html.replace(/\s+/g, " ").trim()
+
+function sameStory(was: Shown["doc"]["stories"][number], story: ChangeStory): boolean {
+  return was.title === story.title && was.purpose === story.purpose && was.behind === story.behind && was.steps.length === story.steps.length &&
+    was.steps.every((step, i) => step.id === story.steps[i]?.id && step.text === story.steps[i]?.text && step.links.map(String).join() === story.steps[i]?.elements.join())
+}
+
+function touchedBy(shown: Shown, change: DesignChange): { readonly screens: Array<number>; readonly stories: Array<number> } {
+  const screens = change.screens.flatMap((screen, i) => {
+    const was = shown.screens.find((s) => s.id === screen.id)
+    return was !== undefined && was.name === screen.name && plain(was.html) === plain(screen.html) ? [] : [screen.id ?? -(i + 1)]
+  })
+  const stories = change.stories.flatMap((story, i) => {
+    const was = shown.doc.stories.find((s) => s.id === story.id)
+    return was !== undefined && sameStory(was, story) ? [] : [story.id ?? -(i + 1)]
+  })
+  return {
+    screens: [...screens, ...shown.screens.filter((s) => change.removed.includes(s.id)).map((s) => s.id)],
+    stories: [...stories, ...shown.doc.stories.filter((s) => change.removed.includes(s.id)).map((s) => s.id)],
+  }
+}
+
+const elementIds = (html: string) => Array.from(html.matchAll(/data-el\s*=\s*["']?([1-9][0-9]*)["'\s>]/g), (found) => Number(found[1]))
+
+function fits(shown: Shown, change: DesignChange): boolean {
+  const had = [
+    ...shown.screens.map((s) => s.id),
+    ...shown.doc.elements.map((e) => e.id),
+    ...shown.doc.stories.flatMap((s) => [s.id, ...s.steps.map((p) => p.id)]),
+  ]
+  const kept = [
+    ...change.screens.flatMap((s) => [...(s.id === undefined ? [] : [s.id]), ...elementIds(s.html)]),
+    ...change.stories.flatMap((s) => [...(s.id === undefined ? [] : [s.id]), ...s.steps.flatMap((p) => (p.id === undefined ? [] : [p.id]))]),
+  ]
+  return Chat.fitsShown(had, kept, [...change.removed])
+}
+
+function judged(asked: Asked, turn: Turn, shown: Shown): Outcome {
   const tally = asked.tally
   if (asked.stopped) return { kind: "stopped" }
   if (tally === undefined) return { kind: "failed", why: "Unreachable" }
@@ -199,8 +301,8 @@ function judged(asked: Asked, turn: Turn, shown: ShownDesign): Outcome {
   if (called === undefined) return said === "" ? { kind: "refused", why: "The answer had neither a change nor a question." } : { kind: "askBack", reply: said }
   const change = decodeChange(called.arguments)
   if (Option.isNone(change)) return { kind: "refused", why: "change_design was not called with a whole change." }
-  const touched = touchedBy(shown, turn.id, change.value)
-  if (!touched.fits) return { kind: "refused", why: "The design refused the change: it drops an id it does not name as removed, names an id the design does not have, or uses an id twice." }
+  const touched = touchedBy(shown, change.value)
+  if (!fits(shown, change.value)) return { kind: "refused", why: "The design refused the change: it drops an id it does not name as removed, names an id the design does not have, or uses an id twice." }
   if (!Chat.within(turn, [...touched.screens], [...touched.stories])) return { kind: "refused", why: "The change goes past what was asked: change only the commented elements, and save the story being edited with it." }
   const reply = change.value.summary.trim() !== "" ? change.value.summary.trim() : said !== "" ? said : "Changed the design."
   return { kind: "answer", change: change.value, reply, screens: touched.screens, stories: touched.stories }
@@ -224,7 +326,7 @@ effect function asking(turn: Turn, n: number, body: Readonly<Record<string, unkn
     shown = said
     try progress.report([{ type: "progress", turn: turn.id, reply: said } satisfies Event])
   }
-  const asked = (ask(reach.base, reach.key, attemptOf(call, 1), turn.modelSize, body, watch) |> Effect.map(%, (value) => ({ ...value, reached: true }))) catch () => undefined
+  const asked = (ask(reach.base, reach.key, attemptOf(call, 1), modelOf(turn.modelSize), body, watch) |> Effect.map(%, (value) => ({ ...value, reached: true }))) catch () => undefined
   const ended = try clock.now
   const stopped = !Chat.runs(conversationIn(store), turn.id, "Asked")
   const tally = asked?.tally
@@ -234,8 +336,8 @@ effect function asking(turn: Turn, n: number, body: Readonly<Record<string, unkn
     turn: turn.id,
     call,
     ending,
-    request: whole(body),
-    response: tally === undefined ? "{}" : whole(replyOf(tally)),
+    request: JSON.stringify(body),
+    response: tally === undefined ? "{}" : JSON.stringify(replyOf(tally)),
     input: tally?.usage.input ?? 0,
     output: tally?.usage.output ?? 0,
     cached: tally?.usage.cached ?? 0,
@@ -268,7 +370,7 @@ function ending(turn: Turn, outcome: Outcome): ReadonlyArray<Event> {
   }
 }
 
-const chatJobs: ReadonlyArray<Job<Event, Proof, ChatGateway | CellStore | Clock | Progress>> = [
+const chatJobs: ReadonlyArray<Job<Event, Proof, ChatGateway | CellStore | Clock | Progress | Peers>> = [
   {
     name: "ask",
     when: (proof, event) => event.type === "decide" && event.granted && Chat.runs(proof.state, event.turn, "Asked"),
@@ -277,7 +379,7 @@ const chatJobs: ReadonlyArray<Job<Event, Proof, ChatGateway | CellStore | Clock 
       const reach = try (try ChatGateway).reach()
       if (reach.base === "" || reach.key === "" || !reach.kept) return [{ type: "giveUp", turn: turn.id, why: "Unreachable" } satisfies Event]
       const store = try CellStore
-      const shown = try shownDesign(store)
+      const shown = try shownBy(try Peers)
       const body = { messages: promptFor(proof.state, turn, shown, draftOf(store, turn.id)), tools: [changeTool], tool_choice: "auto" }
       const first = try asking(turn, 1, body, reach)
       const firstOutcome = judged(first, turn, shown)
@@ -428,9 +530,9 @@ const onProject = (input: { readonly org: string; readonly project: string }) =>
 
 const notAPerson: ToolError = { kind: "NotPermitted", needs: "Build" }
 
-function scopeOf(shown: ShownDesign, comments: ReadonlyArray<number>): Array<number> {
-  const elements = shown.state.comments.filter((c) => comments.includes(c.id)).map((c) => c.element)
-  const screens = shown.state.doc.elements.filter((e) => elements.includes(e.id)).map((e) => e.screen)
+function scopeOf(shown: Shown, comments: ReadonlyArray<number>): Array<number> {
+  const elements = shown.comments.filter((c) => comments.includes(c.id)).map((c) => c.element)
+  const screens = shown.doc.elements.filter((e) => elements.includes(e.id)).map((e) => e.screen)
   return [...new Set(screens)]
 }
 
@@ -457,7 +559,7 @@ const chatTools = bindTools(
       at: onProject,
       run: (acting, input, send) => effect {
         const who = try personOf(acting)
-        const store = Option.getOrUndefined(try Effect.serviceOption(CellStore))
+        const peers = Option.getOrUndefined(try Effect.serviceOption(Peers))
         const comments = [...new Set(input.comments ?? [])]
         const cause = input.cause ?? "Message"
         const event: Event = {
@@ -468,7 +570,7 @@ const chatTools = bindTools(
           cause,
           story: cause === "Message" ? 0 : input.story ?? 0,
           comments,
-          scope: store === undefined ? [] : scopeOf(try shownDesign(store), comments),
+          scope: peers === undefined ? [] : scopeOf(try shownBy(peers), comments),
         }
         return try stepped(send, event, cause === "StoryEdit" && input.draft !== undefined ? { draft: input.draft } : undefined)
       },

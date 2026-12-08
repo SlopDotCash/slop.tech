@@ -273,7 +273,6 @@ function appCell(app: string): { readonly cell: CellRef; readonly key: InstanceK
 }
 
 const ChatHold = Schema.Struct({ org: Schema.String, project: Schema.String, turn: Schema.Number, hold: Schema.String, size: SizeSchemas.Size })
-type ChatHold = typeof ChatHold.Type
 
 const ReserveMessage = Schema.Struct({ ...ChatHold.fields, who: Schema.String })
 
@@ -480,7 +479,7 @@ export const billing = defineArea({
     accept(
       acceptChatReserveBilling.instance,
       ReserveMessage,
-      (m) => ({ event: { type: "reserve" as const, hold: m.hold, work: "Send" as const, modelSize: m.size } satisfies Event, detail: { org: m.org, project: m.project, turn: m.turn, hold: m.hold, size: m.size } satisfies ChatHold }),
+      (m) => ({ event: { type: "reserve" as const, hold: m.hold, work: "Send" as const, modelSize: m.size } satisfies Event, detail: { org: m.org, project: m.project, turn: m.turn, hold: m.hold, size: m.size } satisfies typeof ChatHold.Type }),
       fromChat,
     ),
     accept(
