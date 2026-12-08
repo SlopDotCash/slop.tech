@@ -1,4 +1,4 @@
-import { accept, bindTools, defineArea, emit, host, shown } from "@vc/kit"
+import { accept, bindTools, defineArea, emit, host, ids, shown } from "@vc/kit"
 import type { Acting, CellRef, ContainerId, GenMachine, InstanceKey, Instant, Job, OrgId, ProjectId, ThreadId, ToolError } from "@vc/kit"
 import * as gen from "../gen/projects.effect.vibe"
 import type { Actor, Event, Project } from "../gen/projects.effect.vibe"
@@ -56,8 +56,8 @@ schema ProjectRefInput {
 }
 
 const CreateProjectInput = Schema.Struct({
-  org: Schema.String,
-  project: Schema.String,
+  org: Schema.String.check(Schema.makeFilter((value) => ids.parse("OrgId", value) !== undefined)),
+  project: Schema.String.check(Schema.makeFilter((value) => ids.parse("ProjectId", value) !== undefined)),
   origin: gen.Schemas.Origin,
   name: Schema.optional(Schema.String),
   prompt: Schema.optional(Schema.String),
@@ -125,9 +125,10 @@ const projectJobs: ReadonlyArray<Job<Event, Project, ProjectsProvider>> = [
   {
     name: "provision_step_1_repo",
     when: (accepted, event) => event.type === "create" && accepted.phase === "Provisioning" && accepted.provisioned === 0,
-    perform: (key) => effect {
+    perform: (_key, _accepted, _idem, { cell }) => effect {
+      if (cell.kind !== "project") throw { retryable: false }
       const provider = try ProjectsProvider
-      try provider.createArtifactsRepo(key as string)
+      try provider.createArtifactsRepo(cell)
       return [{ type: "provision" as const }]
     },
   },
@@ -170,9 +171,10 @@ const projectJobs: ReadonlyArray<Job<Event, Project, ProjectsProvider>> = [
   {
     name: "purge_project_resources",
     when: (_accepted, event) => event.type === "purge",
-    perform: (key) => effect {
+    perform: (key, _accepted, _idem, { cell }) => effect {
+      if (cell.kind !== "project") throw { retryable: false }
       const provider = try ProjectsProvider
-      try provider.deleteArtifactsRepo(key as string)
+      try provider.deleteArtifactsRepo(cell)
       try provider.deleteExportArchive(key as string)
       return []
     },

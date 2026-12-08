@@ -1,5 +1,5 @@
-import { Context, Effect, Layer, Option } from "effect";
-import { Clock, ProviderInputs } from "@vc/kit";
+import { Context, Effect, Layer, Option, Schema } from "effect";
+import { ArtifactsRepoReply, ArtifactsTokenReply, artifactsRepoName, Clock, ProviderInputs } from "@vc/kit";
 import type { CellRef, Endpoints, OrgId, ProjectId } from "@vc/kit";
 import type { Target } from "../gen/projects.ts";
 
@@ -32,10 +32,12 @@ export interface ProjectExportBundle {
   readonly r2Key: string;
 }
 
+type ProjectRepository = Pick<Extract<CellRef, { readonly kind: "project" }>, "org" | "project">;
+
 export interface ProjectsProviderShape {
-  readonly createArtifactsRepo: (projectKey: string) => Effect.Effect<ArtifactsRepoInfo, { readonly retryable: boolean }>;
-  readonly deleteArtifactsRepo: (projectKey: string) => Effect.Effect<void, { readonly retryable: boolean }>;
-  readonly mintRepoToken: (projectKey: string, scope: "read" | "write", ttlSeconds?: number) => Effect.Effect<MintedRepoToken, { readonly retryable: boolean }>;
+  readonly createArtifactsRepo: (repo: ProjectRepository) => Effect.Effect<ArtifactsRepoInfo, { readonly retryable: boolean }>;
+  readonly deleteArtifactsRepo: (repo: ProjectRepository) => Effect.Effect<void, { readonly retryable: boolean }>;
+  readonly mintRepoToken: (repo: ProjectRepository, scope: "read" | "write", ttlSeconds?: number) => Effect.Effect<MintedRepoToken, { readonly retryable: boolean }>;
   readonly ensureCacheNamespace: (projectKey: string) => Effect.Effect<void, { readonly retryable: boolean }>;
   readonly preparePreviewEnvironment: (projectKey: string) => Effect.Effect<void, { readonly retryable: boolean }>;
   readonly prepareFirstContainer: (projectKey: string) => Effect.Effect<void, { readonly retryable: boolean }>;
@@ -293,9 +295,9 @@ export function makeProjectsProviderLayer(secrets: Readonly<Record<string, strin
   const r2Base = trimSlash(endpoints.r2);
   const cfBase = trimSlash(endpoints.cloudflare);
 
-  const accountId = secrets.CLOUDFLARE_ACCOUNT_ID ?? "0123456789abcdef0123456789abcdef";
+  const accountId = secrets.CF_ACCOUNT_ID ?? secrets.CLOUDFLARE_ACCOUNT_ID ?? "0123456789abcdef0123456789abcdef";
   const artifactsNs = secrets.ARTIFACTS_NAMESPACE ?? "vibecloud";
-  const artifactsToken = secrets.ARTIFACTS_API_TOKEN ?? secrets.CLOUDFLARE_API_TOKEN ?? "";
+  const artifactsToken = secrets.ARTIFACTS_TOKEN ?? secrets.ARTIFACTS_API_TOKEN ?? secrets.CLOUDFLARE_API_TOKEN ?? "";
   const githubToken = secrets.GITHUB_INSTALLATION_TOKEN ?? "";
   const exportBucket = secrets.EXPORT_BUCKET ?? "vc-exports";
   const cacheBucket = secrets.CACHE_BUCKET ?? "vc-cache";
@@ -310,98 +312,67 @@ export function makeProjectsProviderLayer(secrets: Readonly<Record<string, strin
     ...(githubToken !== "" ? { authorization: `Bearer ${githubToken}` } : {}),
   };
 
-  async function ensureArtifactsNamespace(): Promise<void> {
-    await globalThis.fetch(`${artifactsBase}/client/v4/accounts/${accountId}/artifacts/namespaces`, {
-      method: "POST",
-      headers: artifactsHeaders,
-      body: JSON.stringify({ namespace: artifactsNs }),
+  const artifactsAccount = `${artifactsBase}/client/v4/accounts/${encodeURIComponent(accountId)}/artifacts/namespaces`;
+  const artifactsNamespace = `${artifactsAccount}/${encodeURIComponent(artifactsNs)}`;
+  const repoEndpoint = (name: string) => `${artifactsNamespace}/repos/${encodeURIComponent(name)}`;
+  const providerFailure = (error: unknown) => ({
+    retryable: typeof error === "object" && error !== null && "retryable" in error ? error.retryable === true : true,
+  });
+  const artRequest = (url: string, method: string, body?: unknown) => globalThis.fetch(url, {
+    method,
+    headers: artifactsHeaders,
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  function requireSuccess(response: Response) {
+    if (!response.ok) throw Object.assign(new Error(`artifacts request failed (${response.status})`), {
+      retryable: response.status >= 500 || response.status === 429,
     });
   }
 
   const shape: ProjectsProviderShape = {
-    createArtifactsRepo: (projectKey) =>
+    createArtifactsRepo: (repo) =>
       Effect.tryPromise({
         try: async () => {
-          const name = sanitizeRepoName(projectKey);
-          await ensureArtifactsNamespace();
-          const url = `${artifactsBase}/client/v4/accounts/${accountId}/artifacts/namespaces/${artifactsNs}/repos`;
-          const response = await globalThis.fetch(url, {
-            method: "POST",
-            headers: artifactsHeaders,
-            body: JSON.stringify({ name, description: `slop.tech project ${projectKey}` }),
+          const name = artifactsRepoName(repo);
+          const create = () => artRequest(`${artifactsNamespace}/repos`, "POST", { name, default_branch: "main" });
+          let response = await create();
+          if (response.status === 404 && /^http:\/\/(?:127\.0\.0\.1|localhost)(?=[:/]|$)/.test(artifactsBase)) {
+            const namespace = await artRequest(artifactsAccount, "POST", { namespace: artifactsNs });
+            if (namespace.status !== 409) requireSuccess(namespace);
+            response = await create();
+          }
+          if (response.status === 409) response = await artRequest(repoEndpoint(name), "GET");
+          requireSuccess(response);
+          const { result } = Schema.decodeUnknownSync(ArtifactsRepoReply)(await response.json());
+          if (result.name !== name) throw new Error("artifacts returned a different repository");
+          return { id: result.id, name, cloneUrl: result.remote, defaultBranch: result.default_branch };
+        },
+        catch: providerFailure,
+      }),
+
+    deleteArtifactsRepo: (repo) =>
+      Effect.tryPromise({
+        try: async () => {
+          const response = await artRequest(repoEndpoint(artifactsRepoName(repo)), "DELETE");
+          if (response.status !== 404) requireSuccess(response);
+        },
+        catch: providerFailure,
+      }),
+
+    mintRepoToken: (repo, scope, ttlSeconds = 3600) =>
+      Effect.tryPromise({
+        try: async () => {
+          const response = await artRequest(`${artifactsNamespace}/tokens`, "POST", {
+            repo: artifactsRepoName(repo), scope, ttl: ttlSeconds,
           });
-          if (response.status === 409) {
-            return {
-              id: name,
-              name,
-              cloneUrl: `${artifactsBase}/${accountId}/${artifactsNs}/${name}.git`,
-              defaultBranch: "main",
-            };
+          requireSuccess(response);
+          const { result } = Schema.decodeUnknownSync(ArtifactsTokenReply)(await response.json());
+          if (result.scope !== scope || !Number.isFinite(Date.parse(result.expires_at))) {
+            throw new Error("artifacts returned an invalid repository token");
           }
-          if (!response.ok) {
-            throw Object.assign(new Error(`artifacts create repo failed (${response.status})`), { retryable: response.status >= 500 || response.status === 429 });
-          }
-          const data = parseJsonSafe(await response.text());
-          const result = (typeof data.result === "object" && data.result !== null ? data.result : {}) as Record<string, unknown>;
-          return {
-            id: str(result.id, name),
-            name: str(result.name, name),
-            cloneUrl: str(result.clone_url, `${artifactsBase}/${accountId}/${artifactsNs}/${name}.git`),
-            defaultBranch: str(result.default_branch, "main"),
-          };
+          return { id: result.id, plaintext: result.plaintext, scope, expiresAt: result.expires_at };
         },
-        catch: (error) => {
-          const retryable = typeof error === "object" && error !== null && "retryable" in error ? Boolean((error as { readonly retryable?: unknown }).retryable) : true;
-          return { retryable };
-        },
-      }),
-
-    deleteArtifactsRepo: (projectKey) =>
-      Effect.tryPromise({
-        try: async () => {
-          const name = sanitizeRepoName(projectKey);
-          const response = await globalThis.fetch(
-            `${artifactsBase}/client/v4/accounts/${accountId}/artifacts/namespaces/${artifactsNs}/repos/${encodeURIComponent(name)}`,
-            { method: "DELETE", headers: artifactsHeaders },
-          );
-          if (!response.ok && response.status !== 404) {
-            throw Object.assign(new Error(`artifacts delete repo failed (${response.status})`), { retryable: response.status >= 500 || response.status === 429 });
-          }
-        },
-        catch: (error) => {
-          const retryable = typeof error === "object" && error !== null && "retryable" in error ? Boolean((error as { readonly retryable?: unknown }).retryable) : true;
-          return { retryable };
-        },
-      }),
-
-    mintRepoToken: (projectKey, scope, ttlSeconds = 3600) =>
-      Effect.tryPromise({
-        try: async () => {
-          const name = sanitizeRepoName(projectKey);
-          const response = await globalThis.fetch(
-            `${artifactsBase}/client/v4/accounts/${accountId}/artifacts/namespaces/${artifactsNs}/repos/${encodeURIComponent(name)}/tokens`,
-            {
-              method: "POST",
-              headers: artifactsHeaders,
-              body: JSON.stringify({ scope, ttl: ttlSeconds }),
-            },
-          );
-          if (!response.ok) {
-            throw Object.assign(new Error(`artifacts mint token failed (${response.status})`), { retryable: response.status >= 500 || response.status === 429 });
-          }
-          const data = parseJsonSafe(await response.text());
-          const result = (typeof data.result === "object" && data.result !== null ? data.result : {}) as Record<string, unknown>;
-          return {
-            id: str(result.id),
-            plaintext: str(result.plaintext),
-            scope,
-            expiresAt: str(result.expires_at, str(result.expiresAt)),
-          };
-        },
-        catch: (error) => {
-          const retryable = typeof error === "object" && error !== null && "retryable" in error ? Boolean((error as { readonly retryable?: unknown }).retryable) : true;
-          return { retryable };
-        },
+        catch: providerFailure,
       }),
 
     ensureCacheNamespace: (projectKey) =>

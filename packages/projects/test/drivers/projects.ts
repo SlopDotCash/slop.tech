@@ -10,8 +10,7 @@ import { memberActing, outsiderActing, staffActing } from "../helpers.auth.ts";
 
 interface DriverState {
   readonly org: OrgId;
-  readonly project: ProjectId;
-  readonly ref: CellRef;
+  readonly keys: Map<string, ProjectId>;
   readonly db: Database;
   readonly runtime: CellRuntime;
   readonly viewer: Acting;
@@ -35,6 +34,14 @@ let current: DriverState | undefined;
 function active(): DriverState {
   if (current === undefined) throw new Error("projects conformance driver was not reset");
   return current;
+}
+
+function keyOf(state: DriverState, key: string): ProjectId {
+  const held = state.keys.get(key);
+  if (held !== undefined) return held;
+  const project = ids.make("ProjectId");
+  state.keys.set(key, project);
+  return project;
 }
 
 function readRowState(db: Database, key: string): Project {
@@ -98,11 +105,12 @@ export const driver: Driver = {
         Effect.provideService(ProviderInputs, { secrets: {}, endpoints: dummyEndpoints }),
       ),
     );
-    current = { org, project, ref, db, runtime, viewer: staffActing() };
+    current = { org, keys: new Map(), db, runtime, viewer: staffActing() };
   },
 
-  async dispatch(key, event, by) {
+  async dispatch(rawKey, event, by) {
     const state = active();
+    const key = keyOf(state, rawKey);
     const actor = (by ?? "Developer") as Actor;
     const acting = actingForActor(state.org, actor);
 
@@ -132,8 +140,9 @@ export const driver: Driver = {
     return stepDirect(state.db, key, event, actor);
   },
 
-  async observe(key): Promise<Project> {
+  async observe(rawKey): Promise<Project> {
     const state = active();
+    const key = keyOf(state, rawKey);
     const frames = await Effect.runPromise(
       state.runtime.watch("projects", key as InstanceKey, state.viewer).pipe(
         Stream.take(1),

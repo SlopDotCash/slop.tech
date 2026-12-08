@@ -1,6 +1,6 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "Story: Wire and tool bindings for projects"
 import { assert, it } from "@effect/vitest"
-import { Clock, ProviderInputs, ids } from "@vc/kit"
+import { Clock, ProviderInputs, artifactsRepoName, ids } from "@vc/kit"
 import type { AskId, CellRef, Instant, InstanceKey, OrgId, ProjectId } from "@vc/kit"
 import { fullTwinLayer, inCells, sendHttp, toWebHeaders } from "@vc/harness"
 import {
@@ -80,10 +80,11 @@ it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 ste
         ),
       )
 
-      const repo = try (ProjectsProvider.use((p) => p.createArtifactsRepo("demo-app")) |> Effect.provide(%, providerLayer))
-      try Effect.try(() => assert.strictEqual(repo.name, "demo-app"))
+      const demo = { org: ids.make("OrgId"), project: ids.make("ProjectId") }
+      const repo = try (ProjectsProvider.use((p) => p.createArtifactsRepo(demo)) |> Effect.provide(%, providerLayer))
+      try Effect.try(() => assert.strictEqual(repo.name, artifactsRepoName(demo)))
 
-      const minted = try (ProjectsProvider.use((p) => p.mintRepoToken("demo-app", "read")) |> Effect.provide(%, providerLayer))
+      const minted = try (ProjectsProvider.use((p) => p.mintRepoToken(demo, "read")) |> Effect.provide(%, providerLayer))
       try Effect.try(() => assert.isAbove(minted.plaintext.length, 0))
 
       const bundle = try (ProjectsProvider.use((p) => p.uploadExportArchive("demo-app", ["DATABASE_URL", "OPENAI_API_KEY"], ["postgres"])) |> Effect.provide(%, providerLayer))
