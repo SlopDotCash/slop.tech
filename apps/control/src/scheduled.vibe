@@ -2,7 +2,7 @@
 import type { CellRef, OrgId, ProjectorShape } from "@vc/kit"
 import { MarginRow } from "@vc/billing"
 import { CallIndexRow } from "@vc/models"
-import { MineRow, RecordRow, SharesRow, SpaceRow, cellName } from "@vc/kit"
+import { MineRow, RecordRow, ReportRow, SharesRow, SpaceRow, cellName } from "@vc/kit"
 import { Cells } from "./cells.vibe"
 import { ListsService, carryOutHeldDeletions, eraseLogsOfPurged, type ListProjectionUpdate, type ListsStore } from "./lists.vibe"
 
@@ -116,7 +116,7 @@ export function isQueueBinding(value: unknown): value is QueueBinding {
   return typeof value === "object" && value !== null && "send" in value && typeof value.send === "function"
 }
 
-const ProjectedRow = Schema.Union([CallIndexRow, MarginRow, SpaceRow, RecordRow, MineRow, SharesRow])
+const ProjectedRow = Schema.Union([CallIndexRow, MarginRow, SpaceRow, RecordRow, MineRow, SharesRow, ReportRow])
 
 function projectorOver(send: (update: ListProjectionUpdate) => Promise<void>): ProjectorShape {
   return {

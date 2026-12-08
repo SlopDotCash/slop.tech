@@ -9,6 +9,7 @@ import { verifiedFrom as verifying } from "./principal.ts"
 import { remoteMachine as remote } from "./remote.vibe"
 import { CellStore as storeTag, Clock as clockTag, Courier as courierTag, Peers as peersTag, Progress as progressTag, Projector as projectorTag, ProviderInputs as inputsTag, Transport as transportTag } from "./services.ts"
 import { cellSchema as schema } from "./store.ts"
+import type { SharedPart } from "./rows.ts"
 
 type Brand<T, B extends string> = T & { readonly __brand: B }
 export type OrgId = Brand<string, "OrgId">
@@ -79,6 +80,7 @@ export interface Acting {
   readonly org?: OrgId
   readonly role?: "Owner" | "Editor" | "Viewer" | "Member" | "Invited" | "Staff"
   readonly suspended?: boolean
+  readonly opens?: ReadonlyArray<SharedPart>
 }
 
 export interface LogPosition { readonly cell: CellRef; readonly area: string; readonly key: InstanceKey; readonly seq: number }

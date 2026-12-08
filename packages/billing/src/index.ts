@@ -25,3 +25,4 @@ export {
   type Party,
   type Plan,
 } from "./billing.vibe";
+export { isPaid } from "../gen/billing__prices.effect.vibe";

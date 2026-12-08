@@ -1,6 +1,6 @@
 // spec/review/index.md, "Story: Share the design"; spec/review/index.md, "Story: Take down what breaks the rules"; spec/review/index.md, "Story: Wire and tool bindings for sharing"
-import { CellStore, Projector, bindTools, defineArea, host, ids, wholeState } from "@vc/kit"
-import type { Acting, CellRef, GenMachine, InstanceKey, Job, OrgId, ProjectId, SharesRow, ToolError } from "@vc/kit"
+import { CellStore, Clock, Projector, bindTools, defineArea, host, ids, wholeState } from "@vc/kit"
+import type { Acting, CellRef, GenMachine, InstanceKey, Job, Lens, OrgId, ProjectId, ReportRow, SharesRow, ToolError } from "@vc/kit"
 import * as Review from "../gen/review.effect.vibe"
 import type { Event, Part, Sender, Share, Sharing } from "../gen/review.effect.vibe"
 
@@ -29,11 +29,17 @@ export function sharesRow(org: string, project: string, seq: number, sharing: Sh
   }
 }
 
-const reviewMachine: GenMachine<Sharing, Event, Sender, Sharing> = {
+interface Accepted {
+  readonly state: Sharing
+  readonly event: Event
+}
+
+const reviewMachine: GenMachine<Sharing, Event, Sender, Accepted> = {
   module: "review",
   initial: Review.initial,
   apply: (current, event, by) =>
     Review.apply(current, event, by as never)
+      |> Effect.map(%, (state) => ({ state, event }))
       |> Effect.mapError(%, () => ({ kind: "Rejected" as const })),
   decodeEvent: Review.decodeEvent,
   decodeState: Review.decodeState,
@@ -52,7 +58,7 @@ effect function kept(key: InstanceKey) {
   return state === undefined ? undefined : { state, seq: row.seq }
 }
 
-const sharesJob: Job<Event, Sharing, CellStore | Projector> = {
+const sharesJob: Job<Event, Accepted, CellStore | Projector> = {
   name: "review_shares",
   when: () => true,
   perform: (key, _accepted, _idem, cell) => effect {
@@ -63,12 +69,31 @@ const sharesJob: Job<Event, Sharing, CellStore | Projector> = {
   },
 }
 
-const reviewHost = host<Sharing, Event, Sender, Sharing, void, CellStore | Projector>(reviewMachine, {
+const reportsJob: Job<Event, Accepted, Clock | Projector> = {
+  name: "review_reports",
+  when: (_accepted, event) => event.type === "report",
+  perform: (_key, accepted, idem, cell, who) => effect {
+    const event = accepted.event
+    if (cell.kind !== "project" || event.type !== "report") return []
+    const at = try (try Clock).now
+    try (try Projector).project({ kind: "reports", op: "add", entry: idem, orgId: cell.org, projectId: cell.project, part: event.part, why: event.why, who, at } satisfies ReportRow)
+    return []
+  },
+}
+
+const keptWhole = wholeState<Sharing, Sharing>(Review.decodeState, Review.initial)
+
+const sharingLens: Lens<Sharing, Accepted, void> = {
+  load: keptWhole.load,
+  write: (key, accepted, detail) => keptWhole.write(key, accepted.state, detail),
+}
+
+const reviewHost = host<Sharing, Event, Sender, Accepted, void, CellStore | Clock | Projector>(reviewMachine, {
   cell: "project",
-  lens: wholeState<Sharing, Sharing>(Review.decodeState, Review.initial),
+  lens: sharingLens,
   self: Effect.succeed("Staff" as Sender),
   reads: () => "Build",
-  jobs: [sharesJob],
+  jobs: [sharesJob, reportsJob],
 })
 
 function senderOf(acting: Acting): Sender | undefined {
@@ -112,7 +137,7 @@ effect function step(send: SendIn, acting: Acting, input: { readonly project: st
   const by = senderOf(acting)
   if (by === undefined) throw notPermitted(needs)
   const { after } = try send(sharingKey(input.project), event, by)
-  return after as Sharing
+  return (after as Accepted).state
 }
 
 effect function readSharing(key: InstanceKey) {
@@ -175,6 +200,7 @@ const reviewTools = bindTools(
     report: {
       at: sharingAt,
       run: (acting, input, send) => effect {
+        if (!(acting.opens ?? []).includes(input.part)) throw notPermitted("Comment")
         try step(send, acting, input, { type: "report", part: input.part, why: input.why.trim() }, "Comment")
         return { reported: true }
       },

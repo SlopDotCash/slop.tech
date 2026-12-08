@@ -1,0 +1,80 @@
+// spec/review/index.md, "Story: Share the design"
+import type { Acting, CellRef, CellRuntime, Frame, PersonId } from "@vc/kit"
+import { presenceArea } from "./edge.auth.vibe"
+import type { ListsStore } from "./lists.vibe"
+
+export type Here =
+  | { readonly kind: "Person"; readonly person: PersonId; readonly name: string }
+  | { readonly kind: "Visitor"; readonly name: string }
+
+type Arrival =
+  | { readonly key: string; readonly kind: "Person"; readonly person: PersonId }
+  | { readonly key: string; readonly kind: "Visitor"; readonly name: string }
+
+function arrivalOf(viewer: Acting): Arrival | undefined {
+  const principal = viewer.principal
+  if (principal.kind === "person") return { key: `person:${principal.person}`, kind: "Person", person: principal.person }
+  if (principal.kind !== "reviewer" || principal.name === undefined || principal.name === "") return undefined
+  return { key: `visitor:${principal.link}:${principal.name}`, kind: "Visitor", name: principal.name }
+}
+
+const byKindThenName = (a: Here, b: Here) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name)
+
+export function present(ref: CellRef, runtime: CellRuntime, lists: () => ListsStore | undefined): CellRuntime {
+  if (ref.kind !== "project") return runtime
+  const watching = new Map<string, { readonly arrival: Arrival; readonly watches: number }>()
+  const names = new Map<PersonId, string>()
+  let hub: PubSub.PubSub<number> | undefined = undefined
+  let seq = 0
+
+  const changes = effect {
+    if (hub !== undefined) return hub
+    const made = try PubSub.unbounded<number>()
+    hub ??= made
+    return hub
+  }
+
+  effect function moved(arrival: Arrival, by: number) {
+    const watches = (watching.get(arrival.key)?.watches ?? 0) + by
+    if (watches > 0) watching.set(arrival.key, { arrival, watches })
+    else watching.delete(arrival.key)
+    if (watches === 1 || watches === 0) {
+      seq += 1
+      try PubSub.publish(try changes, seq)
+    }
+  }
+
+  effect function frame() {
+    const arrivals = [...watching.values()].map((entry) => entry.arrival)
+    const unnamed = arrivals.flatMap((arrival) => arrival.kind === "Person" && !names.has(arrival.person) ? [arrival.person] : [])
+    const store = lists()
+    if (unnamed.length > 0 && store !== undefined) {
+      const named = Effect.tryPromise(() => store.named(unnamed)) catch () => []
+      for (const each of named) if (each.kind === "Person") names.set(each.id as PersonId, each.name === "" ? each.address : each.name)
+    }
+    const here = arrivals.map((arrival): Here => arrival.kind === "Person"
+      ? { kind: "Person", person: arrival.person, name: names.get(arrival.person) ?? "" }
+      : { kind: "Visitor", name: arrival.name })
+    return { seq, state: here.sort(byKindThenName) } satisfies Frame
+  }
+
+  const presence = Stream.unwrap(effect {
+    const subscription = try PubSub.subscribe(try changes)
+    const current = try frame()
+    const later = Stream.fromSubscription(subscription) |> Stream.mapEffect(%, () => frame())
+    return Stream.concat(Stream.succeed(current), later)
+  })
+
+  return {
+    ...runtime,
+    watch: (area, key, viewer) => {
+      const watched = area === presenceArea ? presence : runtime.watch(area, key, viewer)
+      const arrival = arrivalOf(viewer)
+      if (arrival === undefined) return watched
+      return Stream.unwrap(effect {
+        try moved(arrival, 1)
+        return watched |> Stream.ensuring(%, moved(arrival, -1))
+      })
+    },
+  }
+}

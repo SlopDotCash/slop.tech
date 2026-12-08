@@ -32,6 +32,7 @@ import { Cells, firstFrame } from "../src/cells.vibe"
 import { areas } from "../src/areas.vibe"
 import { edgeViewer, welcome } from "../src/edge.auth.vibe"
 import { ListsService, listingMine, toOwnProjects } from "../src/lists.vibe"
+import { present } from "../src/presence.vibe"
 import { localCells } from "../src/local.vibe"
 import { projectedNow } from "../src/scheduled.vibe"
 import { memoryD1 } from "./d1.ts"
@@ -859,18 +860,20 @@ effect function wholeStack(tag: string) {
     secrets,
     projector: projectedNow(lists),
     relay: (deliver) => toOwnProjects(() => lists, deliver),
-    around: (ref, runtime, _clock, command) => listingMine(ref, runtime, () => lists, {
+    around: (ref, runtime, _clock, command) => present(ref, listingMine(ref, runtime, () => lists, {
       command,
       read: (to, area, key) => effect { return (try firstFrame((try stack.cells.at(to)).watch(area, key, edgeViewer)))?.state },
       forgetSignIns: () => succeed(true),
-    }),
+    }), () => lists),
   })
   const clock = { now: sync(() => stack.clockNow() as Instant) }
   const mailing = { CF_EMAIL_TOKEN: emailTwinToken, CF_ACCOUNT_ID: "00000000000000000000000000000001", EMAIL_FROM: "slop.tech <auth@slop.test>" }
   const auth = try makeAuth({ database: db as never, origin: base, secret: authSecret, clock, endpoints, secrets: mailing })
   try promise(() => ensureAuthSchema(auth, db))
   const invites = d1Invites(db, endpoints, mailing)
-  const handler = try serveLocal(areas, { at: stack.cells.at, settle: stack.cells.settle(), clock, credentials: stubCredentials, lists, shares: d1Shares(db), staffAudit: d1StaffAudit(db), invites, providerInputs: { secrets, endpoints } })
+  const served = { at: stack.cells.at, settle: stack.cells.settle(), clock, lists, shares: d1Shares(db), staffAudit: d1StaffAudit(db), invites, providerInputs: { secrets, endpoints } }
+  const handler = try serveLocal(areas, { ...served, credentials: stubCredentials })
+  const production = try serveLocal(areas, { ...served, credentials: productionCredentials({ auth: () => Promise.resolve(auth), clock, secret: authSecret, staffSecret }) })
   const commands = { command: (ref: CellRef, command: Command) => effect { return try (try stack.cells.at(ref)).command(command) } }
   const mail = (person: PersonId) => `${person.toLowerCase()}@slop.test`
 
@@ -976,7 +979,7 @@ effect function wholeStack(tag: string) {
 
   const recordOf = (org: OrgId) => promise(() => lists.query({ kind: "record", orgId: org, limit: 200, offset: 0 }))
 
-  return { stack, handler, clock, endpoints, lists, mail, account, signUp, mailsTo, toolAs, tool, status, list, stateOf, accountOf, placeOf, reservedFor, gatewayAs, sweep, unused, appleSays, recordOf }
+  return { stack, handler, production, clock, endpoints, lists, mail, account, signUp, mailsTo, toolAs, tool, status, list, stateOf, accountOf, placeOf, reservedFor, gatewayAs, sweep, unused, appleSays, recordOf }
 }
 
 it.live(`Work as a team: signing up makes each person's own space and starts their Free month, an owner makes a named team where no one's own space is or will be, invites people by their address, mailed to them, reserving nobody for someone outside the team, who join when they accept and take no seat, its owners and members see who is in it with their addresses and nobody else does, an address with no account yet joins once its first sign-in makes the account and nobody else can accept for it, an owner renames the team and everyone in it sees the new name, removes one, a member leaves, the last owner cannot leave while others remain, nobody acts for someone else, any owner deletes or restores the team for everyone and nobody new is invited while it is deleted, only owners read and export the record, which says who acted, shows staff reads, also behind more than the newest 50 entries when read by area, and forgets entries after 12 months or with their purged space, a suspended account changes nothing, each project it owns stops its pool, its container and its goals, and its run tokens reach no model until reinstated, when they go on again, and a team nobody uses is deleted after notice unless someone uses it (spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Leave or remove someone from a team"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Delete a team"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
@@ -1293,7 +1296,7 @@ it.live(`Keep my work mine & Delete my account: duplicating makes a private copy
   }
 })
 
-it.live(`Share the design: a project is private until shared, a link visitor reads, gives a name before commenting and uses no call, a link switched off and on keeps its address, a person nobody invited is refused, an editor invited by address on Free reads and comments and is refused a chat send until they take a plan, and a team invited to view gives a member added later the same access, listed as shared with them, until they are removed (spec/review/index.md, "Story: Share the design"; spec/design/index.md, "Story: Comment on an element")`, () => effect {
+it.live(`Share the design & Take down what breaks the rules: a project is private until shared, a link visitor reads, gives a name of at most 60 characters before commenting, uses no call and reaches only what the design shows, never another project or team, also through the production review token, and reports only the part they opened, which staff then list, a link switched off and on keeps its address, a person nobody invited is refused, an editor invited by address on Free reads and comments and is refused a chat send until they take a plan, the Share dialog names each invitee, a pending address and a team with its people, a team invited to view gives a member added later the same access, listed as shared with them, until they are removed, the project shows who has it open now, and a deleted project opens to nobody but its owner until it is restored (spec/review/index.md, "Story: Share the design"; spec/review/index.md, "Story: Take down what breaks the rules"; spec/design/index.md, "Story: Comment on an element")`, () => effect {
   provide fullTwinLayer() {
     const env = try wholeStack("share")
     const [ada, bea, cal, dan] = [ids.make("PersonId"), ids.make("PersonId"), ids.make("PersonId"), ids.make("PersonId")]
@@ -1322,15 +1325,16 @@ it.live(`Share the design: a project is private until shared, a link visitor rea
     const comment = { ...at, element: 3, text: "Make the title bigger" }
     const send = { ...at, size: "Medium", text: "Make it purple" }
 
-    effect function visit(link: string, name: string, tool: string, input: unknown) {
-      const answered = try promise(() => httpCall(env.handler, `${base}/api/v1/tools/${tool}`, {
+    effect function visitWith(handler: (request: Request) => Promise<Response>, authorization: string, name: string, tool: string, input: unknown) {
+      const answered = try promise(() => httpCall(handler, `${base}/api/v1/tools/${tool}`, {
         method: "POST",
-        headers: { authorization: `Bearer review:${link}`, "content-type": "application/json", ...(name === "" ? {} : { "x-reviewer-name": name }) },
+        headers: { authorization, "content-type": "application/json", ...(name === "" ? {} : { "x-reviewer-name": name }) },
         body: JSON.stringify(input),
       }))
       try env.stack.cells.settle()
       return answered.status
     }
+    const visit = (link: string, name: string, tool: string, input: unknown) => visitWith(env.handler, `Bearer review:${link}`, name, tool, input)
     effect function designLink(audience: string) {
       const chosen = try env.tool("review_choose", ada, { ...at, part: "Design", audience })
       return [chosen.status, (chosen.body as { readonly value?: { readonly design: { readonly link: string } } }).value?.design.link ?? ""] as const
@@ -1339,6 +1343,12 @@ it.live(`Share the design: a project is private until shared, a link visitor rea
       const listed = try env.list(`session:${person}`, "shared")
       return [listed.status, listed.items.map((item) => [item.project, item.owner, item.access])]
     }
+    const granteesAs = (person: PersonId) => effect {
+      const listed = try env.list(`session:${person}`, "grantees", org, `&project=${project}`)
+      return [listed.status, listed.items.map(({ part, can, kind, name, address, account, needsPlan, members }) => [part, can, kind, name, address ?? "", account ?? false, needsPlan ?? false, members ?? 0]).sort((a, b) => String(a[4]).localeCompare(String(b[4])) || String(a[3]).localeCompare(String(b[3])))]
+    }
+    const presenceOf = (event: readonly [string, Record<string, unknown>] | undefined) =>
+      ((event?.[1].frame as { readonly state?: ReadonlyArray<{ readonly name: string }> } | undefined)?.state ?? []).map((here) => here.name).sort()
 
     const privately = [try env.status("design_readDocument", bea, at), try visit("no-such-link", "Sam", "design_readDocument", at)]
     const [opened, link] = try designLink("Anyone")
@@ -1349,10 +1359,22 @@ it.live(`Share the design: a project is private until shared, a link visitor rea
       try visit(link, "Sam", "design_comment", comment),
       try visit(link, "Sam", "chat_send", send),
       try visit(link, "Sam", "hosting_readHosting", at),
+      try visit(link, "Sam", "swarm_readGoal", { ...at, goal: "build-1" }),
+      try visit(link, "Sam", "projects_readProject", at),
+      try visit(link, "Sam", "design_readDocument", { org, project: ids.make("ProjectId") }),
+      try visit(link, "Sam", "design_readDocument", { org: ids.make("OrgId"), project }),
+      try visit(link, "Sam", "review_report", { ...at, part: "AppPreview", why: "It copies a shop" }),
       try visit(link, "Sam", "review_report", { ...at, part: "Design", why: "It copies a shop" }),
+    ]
+    const throughProduction = [
+      try visitWith(env.production, `Bearer vc_rev_${link}`, "Lee", "design_comment", comment),
+      try visitWith(env.production, `Bearer vc_rev_${link}`, "L".repeat(61), "design_comment", comment),
+      try visitWith(env.production, `Bearer vc_rev_${link}`, "Lee", "design_readDocument", { org, project: ids.make("ProjectId") }),
     ]
     const usedAfter = (try env.accountOf(ada))?.used
     const commented = ((try env.tool("design_readDocument", ada, at)).body as { readonly value: { readonly comments: ReadonlyArray<{ readonly author: string; readonly visitor: boolean }> } }).value.comments
+    const reports = try env.list(`staff:${ids.make("PersonId")}`, "reports")
+    const reportsByOwner = try env.list(`session:${ada}`, "reports")
     const [closedStatus, closedLink] = try designLink("OnlyMe")
     const whileOff = try visit(link, "Sam", "design_readDocument", at)
     const [reopenedStatus, reopenedLink] = try designLink("Anyone")
@@ -1362,8 +1384,11 @@ it.live(`Share the design: a project is private until shared, a link visitor rea
     const byLinkOnceInvited = try visit(link, "Sam", "design_readDocument", at)
     const unlisted = try env.status("design_readDocument", dan, at)
     const inviteBea = try env.status("review_invite", ada, { ...at, part: "Design", email: ` ${env.mail(bea).toUpperCase()} `, can: "CanEdit" })
+    const newcomer = `newcomer-${project.toLowerCase()}@slop.test`
+    const inviteNewcomer = try env.status("review_invite", ada, { ...at, part: "Design", email: newcomer, can: "CanView" })
     const beaMailed = (try env.mailsTo(env.mail(bea))).some((mailed) => mailed.includes("#signin?for="))
     const beaOnFree = [try env.status("design_readDocument", bea, at), try env.status("design_comment", bea, comment), try env.status("chat_send", bea, send)]
+    const namedOnFree = [try granteesAs(ada), (try granteesAs(bea))[0], (try granteesAs(dan))[0]]
     try env.status("billing_startCheckout", bea, { person: bea, plan: "P20" })
     const paid = try env.stack.http.post((try env.accountOf(bea))?.checkout ?? "", undefined, { raw: "card=4242424242424242", headers: { "content-type": "application/x-www-form-urlencoded" } })
     try env.stack.cells.settle()
@@ -1379,22 +1404,57 @@ it.live(`Share the design: a project is private until shared, a link visitor rea
       try env.status("identity_acceptInvite", cal, { org: team, key: cal }),
     ]
     const calIn = [try env.status("design_readDocument", cal, at), try env.status("design_comment", cal, comment), try env.status("chat_send", cal, send), try sharedWith(cal)]
+    const named = try granteesAs(ada)
+
+    const watchSub = `${base}/api/v1/watch?sub=${encodeURIComponent(`${cellName({ kind: "project", org, project })}/presence/here`)}`
+    const adaHere = try promise(() => openSse(env.handler, watchSub, { authorization: `Bearer session:${ada}` }))
+    const adaAlone = presenceOf(try promise(() => adaHere.next()))
+    const calHere = try promise(() => openSse(env.handler, watchSub, { authorization: `Bearer session:${cal}` }))
+    const calSees = presenceOf(try promise(() => calHere.next()))
+    const adaSeesCal = presenceOf(try promise(() => adaHere.next()))
+    try promise(() => calHere.close())
+    const adaSeesCalLeave = presenceOf(try promise(() => adaHere.next()))
+    try promise(() => adaHere.close())
+    const danHere = try promise(() => openSse(env.handler, watchSub, { authorization: `Bearer session:${dan}` }))
+    try promise(() => danHere.close())
+
+    try designLink("Anyone")
+    const removed = try env.status("projects_remove", ada, at)
+    const whileDeleted = [try visit(link, "Sam", "design_readDocument", at), try env.status("design_readDocument", cal, at), try sharedWith(cal), try env.status("design_readDocument", ada, at)]
+    const restored = try env.status("projects_restore", ada, at)
+    const afterRestore = [try visit(link, "Sam", "design_readDocument", at), try env.status("design_readDocument", cal, at), try sharedWith(cal)]
+
     const calRemoved = try env.status("identity_remove", ada, { org: team, key: cal })
     const calOut = [try env.status("design_readDocument", cal, at), try sharedWith(cal)]
     const strangerTeam = try env.status("review_invite", ada, { ...at, part: "Design", grantee: ids.make("OrgId"), can: "CanView" })
 
+    const [adaName, beaAddress, calName] = [env.mail(ada), env.mail(bea), env.mail(cal)]
     try Effect.try(() => {
       assert.deepStrictEqual([created, privately], [200, [403, 403]])
       assert.deepStrictEqual([opened, link !== ""], [200, true])
-      assert.deepStrictEqual(visiting, [200, 409, 200, 403, 403, 200])
+      assert.deepStrictEqual(visiting, [200, 409, 200, 403, 403, 403, 200, 403, 403, 403, 200])
+      assert.deepStrictEqual(throughProduction, [200, 409, 403])
       assert.deepStrictEqual([usedBefore, usedAfter], [0, 0])
-      assert.deepStrictEqual(commented.map((c) => [c.author, c.visitor]), [["Sam", true]])
+      assert.deepStrictEqual(commented.map((c) => [c.author, c.visitor]), [["Sam", true], ["Lee", true]])
+      assert.deepStrictEqual([reports.status, reports.items.map(({ org: o, project: p, part, why, who }) => [o, p, part, why, who]), reportsByOwner.status], [200, [[org, project, "Design", "It copies a shop", `reviewer:${link}`]], 403])
       assert.deepStrictEqual([closedStatus, closedLink, whileOff, reopenedStatus, reopenedLink, whileOn], [200, link, 403, 200, link, 200])
       assert.deepStrictEqual([invitedStatus, byLinkOnceInvited, unlisted], [200, 403, 403])
-      assert.deepStrictEqual([inviteBea, beaMailed, beaOnFree], [200, true, [200, 200, 403]])
+      assert.deepStrictEqual([inviteBea, inviteNewcomer, beaMailed, beaOnFree], [200, 200, true, [200, 200, 403]])
+      assert.deepStrictEqual(namedOnFree, [
+        [200, [["Design", "CanView", "Person", "", newcomer, false, false, 0], ["Design", "CanEdit", "Person", beaAddress, beaAddress, true, true, 0]]],
+        403,
+        403,
+      ])
       assert.deepStrictEqual(beaOnAPlan, [true, "P20", 200])
       assert.deepStrictEqual([teamMade, teamInvited, notYetIn], [200, 200, [403, [200, []]]])
-      assert.deepStrictEqual([joined, calIn], [[200, 200, 200], [200, 200, 403, [200, [[project, env.mail(ada), "CanView"]]]]])
+      assert.deepStrictEqual([joined, calIn], [[200, 200, 200], [200, 200, 403, [200, [[project, adaName, "CanView"]]]]])
+      assert.deepStrictEqual(named, [200, [
+        ["Design", "CanView", "Team", "Crew", "", false, false, 2],
+        ["Design", "CanView", "Person", "", newcomer, false, false, 0],
+        ["Design", "CanEdit", "Person", beaAddress, beaAddress, true, false, 0],
+      ]])
+      assert.deepStrictEqual([adaHere.status, adaAlone, calHere.status, calSees, adaSeesCal, adaSeesCalLeave, danHere.status], [200, [adaName], 200, [adaName, calName].sort(), [adaName, calName].sort(), [adaName], 403])
+      assert.deepStrictEqual([removed, whileDeleted, restored, afterRestore], [200, [403, 403, [200, []], 200], 200, [200, 200, [200, [[project, adaName, "CanView"]]]]])
       assert.deepStrictEqual([calRemoved, calOut, strangerTeam], [200, [403, [200, []]], 409])
     })
     try env.stack.close()

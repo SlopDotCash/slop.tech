@@ -116,10 +116,12 @@ pure def lawAnEditorWithoutAPlanOnlyViews(s: Sharing, part: Part, who: Set[str])
 
 ### The owner chooses who may open each part, and choosing for one part leaves the other as it was
 
-Who may open a part is the owner's to choose, as who is in a team is a team
-owner's. Choosing Only me keeps the people and teams invited, who open the
-part again once it is set to People I invite or Anyone with the link. A
-part staff took down keeps its choice until they put it back.
+Only the owner chooses among Only me, People I invite and Anyone with the
+link, as who is in a team is a team owner's; an invitation, the owner's or
+an editor's, opens a part set to Only me to the people invited, as below.
+Choosing Only me keeps the people and teams invited, who open the part
+again once it is set to People I invite or Anyone with the link. A part
+staff took down keeps its choice until they put it back.
 
 ```quint
 pure def canChoose(s: Sharing, part: Part, audience: Audience, link: str, by: Sender): bool =
@@ -137,7 +139,7 @@ pure def stepOnePartAtATime(before: Sharing, after: Sharing): bool =
   sameShare(before.design, after.design) or sameShare(before.preview, after.preview)
 ```
 
-### A part's link is made the first time the part is chosen, and stays the same however often it is switched off and on
+### A part's link is made the first time the part is chosen or someone is invited to it, and stays the same however often it is switched off and on
 
 The link of a part is its own and never another project's or part's: the
 shell makes it at random.
@@ -155,8 +157,9 @@ pure def alwaysAnyoneHasALink(s: Sharing): bool =
 ### The owner invites a person or a team to view either part or to edit the design; someone who can edit invites only viewers
 
 Inviting someone already invited changes what they can do. Inviting to a
-part set to Only me sets it to People I invite. Someone who can edit cannot
-make anyone an editor, nor make an editor a viewer.
+part set to Only me sets it to People I invite, whether the owner or someone
+who can edit invites. Someone who can edit cannot make anyone an editor, nor
+make an editor a viewer.
 
 ```quint
 pure def grantable(p: Share, part: Part, grantee: str, can: Can, link: str): bool =
@@ -231,9 +234,12 @@ A shared design and a shared app preview each carry "Report this page".
 
 ### Anyone who opens a shared part may report it to staff, saying what is wrong
 
+Who reports is a viewer, an editor or a visitor of a link, never the owner;
+the control plane lets them report only a part they open themselves.
+
 ```quint
 pure def canReport(s: Sharing, part: Part, why: str, by: Sender): bool =
-  (by == Viewer or by == Visitor) and why != "" and shareOf(s, part).audience != OnlyMe
+  (by == Viewer or by == Editor or by == Visitor) and why != "" and shareOf(s, part).audience != OnlyMe
 pure def report(s: Sharing, part: Part, why: str, by: Sender): Sharing =
   val p = shareOf(s, part)
   withShare(part, { ...p, reports: p.reports + 1 }, s)
@@ -281,8 +287,9 @@ Choosing who may open a part needs the owner's power over who is in. An
 invitation names an email address or a team, which the control plane turns
 into the grantee before it reaches the machine; inviting and removing need
 the right to build, and the owner and someone who can edit each have their
-own pair of tools, since only the owner makes editors. Reporting needs the right to comment, which everyone who
-opens a part holds. Staff take down and put back.
+own pair of tools, since only the owner makes editors. Reporting needs the
+right to comment, which everyone who opens a part holds. Staff take down and
+put back.
 
 ```quint
 import tool as T from "../kinds/tool"
@@ -313,7 +320,7 @@ pure val toolUninviteViewer: T::Tool = {
 }
 pure val toolReport: T::Tool = {
   name: "report", fullName: "review_report", does: T::Sends("report"),
-  as: Set("Viewer", "Visitor"), needs: "Comment", surfaces: Set(T::Web), machine: reflected
+  as: Set("Viewer", "Editor", "Visitor"), needs: "Comment", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolTakeDown: T::Tool = {
   name: "takeDown", fullName: "review_takeDown", does: T::Sends("takeDown"),

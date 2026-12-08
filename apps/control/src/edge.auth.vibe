@@ -1,8 +1,8 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Every person gets their own space at their first sign-in, which holds only them, and anyone signed in makes a team"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/identity/index.md, "Story: Answer a support question"; spec/review/index.md, "Story: Share the design"
 import type { Acting, BoundTool, CellRef, ClockShape, Evidence, IdemKey, InstanceKey, Instant, OrgId, PersonId, Principal, ProjectId, SharedPart, Surface, Verified } from "@vc/kit"
 import { Clock, cellName, ids, ownerOfSpace, spaceOf, verifiedFrom } from "@vc/kit"
-import { Schemas as BillingSchemas } from "@vc/billing"
-import { accessTo, decodeSharing, linkAccess, sharingKey, type Access, type Part, type Sharing } from "@vc/review"
+import { Schemas as BillingSchemas, isPaid } from "@vc/billing"
+import { accessTo, decodeSharing, linkAccess, sharesRow, sharingKey, type Access, type Part, type Sharing } from "@vc/review"
 import type { Permission } from "../gen/identity.effect.vibe"
 import { Schemas, belongs, may, parseState, runsTheTeam } from "../gen/identity.effect.vibe"
 import { heldTask } from "@vc/containers"
@@ -157,19 +157,45 @@ type ProjectCell = Extract<CellRef, { kind: "project" }>
 
 const accessRank: Record<Access, number> = { Closed: 0, Views: 1, Edits: 2 }
 
-function partsOf(area: string | undefined): ReadonlyArray<Part> {
-  if (area?.startsWith("hosting") === true) return ["AppPreview"]
-  if (area?.startsWith("review") === true) return ["Design", "AppPreview"]
-  return ["Design"]
+const everyPart: ReadonlyArray<Part> = ["Design", "AppPreview"]
+
+export const presenceArea = "presence"
+
+const shownIn: Readonly<Record<string, ReadonlyArray<Part>>> = {
+  design: ["Design"],
+  hosting: ["AppPreview"],
+  projects: everyPart,
+  review: everyPart,
+  [presenceArea]: everyPart,
+}
+
+function shownParts(area: string | undefined): ReadonlyArray<Part> {
+  return shownIn[(area ?? "").split("_")[0] ?? ""] ?? []
 }
 
 function widest(accesses: ReadonlyArray<Access>): Access {
   return accesses.reduce((best, each) => accessRank[each] > accessRank[best] ? each : best, "Closed" as Access)
 }
 
+schema ProjectPhase {
+  phase: string
+}
+
+effect function opensAtAll(cell: ProjectCell) {
+  const frame = try (try Cells).read(cell, "projects", cell.project as unknown as InstanceKey, edgeViewer)
+  const project = Schema.decodeUnknownOption(ProjectPhase)(frame?.state)
+  return Option.isSome(project) && project.value.phase === "Active"
+}
+
 effect function sharingOf(cell: ProjectCell) {
   const frame = try (try Cells).read(cell, "review", sharingKey(cell.project), edgeViewer)
   return decodeSharing(frame?.state) catch () => undefined
+}
+
+export effect function grantsOf(cell: ProjectCell) {
+  const sharing = try sharingOf(cell)
+  if (sharing === undefined) return []
+  return sharesRow(cell.org, cell.project, 0, sharing).parts.flatMap(({ part, grants }) => grants.map((grant) => ({ part, ...grant })))
 }
 
 function teamGrantees(sharing: Sharing): ReadonlyArray<OrgId> {
@@ -191,16 +217,21 @@ effect function planOf(person: PersonId) {
   return Option.isSome(held) ? held.value.plan : "Free"
 }
 
+export effect function paysToEdit(person: PersonId): boolean!!(Cells) {
+  return isPaid(try planOf(person))
+}
+
 effect function sharedRole(cell: ProjectCell, person: PersonId, area: string | undefined) {
   const sharing = try sharingOf(cell)
-  if (sharing === undefined) return undefined
+  if (sharing === undefined || !(try opensAtAll(cell))) return undefined
   const who = [person as string, ...(try teamsHolding(sharing, person))]
   const plan = try planOf(person)
-  return match (widest(partsOf(area).map((part) => accessTo(sharing, part, who, plan)))) {
-    when "Edits": "Editor" as const;
-    when "Views": "Viewer" as const;
-    when "Closed": undefined;
-  }
+  const access = new Map(everyPart.map((part) => [part, accessTo(sharing, part, who, plan)] as const))
+  const opens = everyPart.filter((part) => access.get(part) !== "Closed")
+  const shown = shownParts(area)
+  const reach = widest((shown.length === 0 ? ["Design" as const] : shown).map((part) => access.get(part) ?? "Closed"))
+  if (reach === "Edits") return { role: "Editor" as const, opens }
+  return reach === "Views" && shown.length > 0 ? { role: "Viewer" as const, opens } : undefined
 }
 
 effect function member(principal: Verified, cell: CellRef, person: PersonId, mode: AccessMode, area?: string): Acting!OutsideTenant!Cells {
@@ -220,7 +251,7 @@ effect function member(principal: Verified, cell: CellRef, person: PersonId, mod
   if (cell.kind === "project") {
     const shared = try sharedRole(cell, person, area)
     if (shared === undefined) throw outside
-    return { principal, org, role: shared, ...suspended }
+    return { principal, org, ...shared, ...suspended }
   }
   if (cell.kind !== "org") throw outside
   const role = (try placeIn(org, person))?.watched
@@ -235,10 +266,10 @@ effect function visitorActing(principal: Verified, cell: CellRef, link: string, 
   const registry = try Effect.serviceOption(Shares)
   if (Option.isNone(registry)) throw outside
   const binding = try registry.value.resolve(link)
-  if (binding === undefined || binding.org !== cell.org || binding.project !== cell.project || !partsOf(area).includes(binding.part)) throw outside
+  if (binding === undefined || binding.org !== cell.org || binding.project !== cell.project || !shownParts(area).includes(binding.part)) throw outside
   const sharing = try sharingOf(cell)
-  if (sharing === undefined || linkAccess(sharing, binding.part, link) === "Closed") throw outside
-  return { principal, org: cell.org, role: "Viewer" }
+  if (sharing === undefined || linkAccess(sharing, binding.part, link) === "Closed" || !(try opensAtAll(cell))) throw outside
+  return { principal, org: cell.org, role: "Viewer", opens: [binding.part] }
 }
 
 export effect function recordStaffSupportAccess(person: PersonId, org: OrgId, cell: string, area?: string, why?: string): void!! {

@@ -1,4 +1,4 @@
-// spec/system/index.md, "Story: Work runs only while the team may work"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Sign in and stay signed in"
+// spec/system/index.md, "Story: Work runs only while the team may work"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/review/index.md, "Story: Share the design"
 import * as Cloudflare from "@alchemy.run/cloudflare"
 import type { RawWebSocket } from "@alchemy.run/cloudflare"
 import type { FunctionContext } from "alchemy/Runtime/Function"
@@ -14,6 +14,7 @@ import { Credentials, Invites, Shares, StaffAudit, edgeViewer, viewerFromJson, w
 import { GitEdge, d1PermitStore, defaultPushBodyLimit, type GitEdgeConfig } from "./git.vibe"
 import { ListsService, d1ListsStore, listingMine, toOwnProjects, type ListsStore, type Reaching } from "./lists.vibe"
 import { boatPlans, policiesFor } from "./policies.vibe"
+import { present } from "./presence.vibe"
 import { dispatchQueue, dispatchScheduled, isQueueBinding, projectedNow, queued, type QueueMessageLike } from "./scheduled.vibe"
 import { AuthService, edge } from "./worker.vibe"
 
@@ -217,7 +218,7 @@ export function lower(def: CellDef<CellKind>, wired: Wiring, reach: Reach) {
         const ref = try cellRef(name)
         try sure(() => store.run("create table if not exists cell (name text primary key)"))
         try sure(() => store.run("insert or ignore into cell (name) values (?)", name))
-        const runtime = listingMine(ref, try served(ref, store), () => reach.lists, reaching(reach))
+        const runtime = present(ref, listingMine(ref, try served(ref, store), () => reach.lists, reaching(reach)), () => reach.lists)
         running = runtime
         for (const { socket, watch } of watching(state.raw)) try follow(runtime, socket, watch)
         return runtime
@@ -247,11 +248,11 @@ export function lower(def: CellDef<CellKind>, wired: Wiring, reach: Reach) {
           if (name === undefined || watch === undefined) return HttpServerResponse.empty({ status: 400 })
           const live = try made(name)
           const runtime = try readable(name)
-          const opened = try Effect.exit(Stream.runHead(runtime.watch(watch.area, watch.key, watch.viewer)))
-          if (Exit.isFailure(opened)) return HttpServerResponse.empty({ status: 403 })
+          const opened = live ? undefined : try Effect.exit(Stream.runHead(runtime.watch(watch.area, watch.key, watch.viewer)))
+          if (opened !== undefined && Exit.isFailure(opened)) return HttpServerResponse.empty({ status: 403 })
           const [response, socket] = try Cloudflare.upgrade({ tags: [`${watch.area}/${watch.key}`] })
           remember(socket.ws, watch)
-          const head = Option.getOrUndefined(opened.value)
+          const head = opened === undefined ? undefined : Option.getOrUndefined(opened.value)
           if (live) try follow(runtime, socket.ws, watch)
           else if (head !== undefined) try sure(() => say(socket.ws, JSON.stringify(head)))
           return response

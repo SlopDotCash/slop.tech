@@ -50,6 +50,10 @@ export type MineRow = typeof MineRow.Type
 export const SharedPart = Schema.Literals(["Design", "AppPreview"])
 export type SharedPart = typeof SharedPart.Type
 
+export const ShareAudience = Schema.Literals(["OnlyMe", "Invited", "Anyone"])
+export const ShareCan = Schema.Literals(["CanView", "CanEdit"])
+export type ShareCan = typeof ShareCan.Type
+
 export const SharesRow = Schema.Struct({
   kind: Schema.Literal("shares"),
   op: Schema.Literal("project"),
@@ -58,10 +62,23 @@ export const SharesRow = Schema.Struct({
   seq: Schema.Number,
   parts: Schema.Array(Schema.Struct({
     part: SharedPart,
-    audience: Schema.String,
+    audience: ShareAudience,
     link: Schema.String,
     takenDown: Schema.String,
-    grants: Schema.Array(Schema.Struct({ grantee: Schema.String, can: Schema.String })),
+    grants: Schema.Array(Schema.Struct({ grantee: Schema.String, can: ShareCan })),
   })),
 })
 export type SharesRow = typeof SharesRow.Type
+
+export const ReportRow = Schema.Struct({
+  kind: Schema.Literal("reports"),
+  op: Schema.Literal("add"),
+  entry: Schema.String,
+  orgId: Schema.String,
+  projectId: Schema.String,
+  part: SharedPart,
+  why: Schema.String,
+  who: Schema.String,
+  at: Schema.Number,
+})
+export type ReportRow = typeof ReportRow.Type
