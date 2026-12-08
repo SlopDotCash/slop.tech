@@ -329,7 +329,7 @@ pure val eval_witness_sometimesGone = (("withdraw", Projects), ("forget", Projec
 
 ### Staff take down a preview or a published app that breaks the rules, saying why, and only staff put it back
 
-The maker is told why on the App tab, and cannot put it back. A published
+The owner is told why by email and on the App tab, and cannot put it back. A published
 app taken down shows the takedown as its one status. A preview taken down
 here answers nobody, its owner included; the staff console sends this for a
 reported preview, and Review's takedown of the App preview part only for a

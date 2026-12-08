@@ -3,7 +3,7 @@ import type { Acting, AreaModule, BoundTool, CellRef, Clock, Evidence, IdemKey, 
 import { ProviderInputs, cellName, ids, parseCellName, spaceOf } from "@vc/kit"
 import { makeWebRequest } from "./auth.platform.ts"
 import { Cells, sure } from "./cells.vibe"
-import { Credentials, Invites, MisnamedNeeds, acting, addressOf, belongsTo, invitesInto, misnamedNeeds, needsNothing, offers, orgOf, ownSpaceTaken, permits, readByReasonOnly } from "./edge.auth.vibe"
+import { Credentials, Invites, MisnamedNeeds, TakedownNotice, acting, addressOf, belongsTo, invitesInto, misnamedNeeds, needsNothing, offers, orgOf, ownSpaceTaken, permits, readByReasonOnly } from "./edge.auth.vibe"
 import { absoluteUrl, digest, webHeaders } from "./edge.web.ts"
 import { keepHelperLog, proxyCompletion, readCall } from "./gateway.vibe"
 import { handleGitDirectPushed, handleGitRepoToken, handleGitSmartHttp } from "./git.vibe"
@@ -145,6 +145,16 @@ effect function invited(raw: unknown, email: string | undefined, origin: string,
     |> Effect.catchCause(%, (cause) => Effect.logWarning("an invite was recorded and its mail was not sent") |> Effect.annotateLogs(%, { org: space, cause: Cause.pretty(cause) })))
 }
 
+const takedownTools: ReadonlySet<string> = new Set(["hosting_takeDown", "review_takeDown"])
+
+effect function toldWhy(input: unknown, origin: string, idem: IdemKey) {
+  const invites = try Effect.serviceOption(Invites)
+  const notice = Schema.decodeUnknownOption(TakedownNotice)(input)
+  if (Option.isNone(invites) || Option.isNone(notice)) return
+  try (invites.value.mailTakedown({ notice: notice.value, origin, idem })
+    |> Effect.catchCause(%, (cause) => Effect.logWarning("a takedown was recorded and its mail to the owner was not sent") |> Effect.annotateLogs(%, { org: notice.value.org, project: notice.value.project, cause: Cause.pretty(cause) })))
+}
+
 effect function call(tools: ReadonlyArray<BoundTool>, name: string, asked: unknown, evidence: Evidence, idem: IdemKey, origin: string) {
   const tool = tools.find((t) => t.instance.fullName === name)
   if (tool === undefined) return { status: 404, reply: refused({ kind: "NotAnInput", issues: `no tool named ${name}` }) }
@@ -164,6 +174,7 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, asked: unkno
   if (raw === undefined) return refusedHere(name === "identity_invite" ? "invite" : "share")
   const reply = try (try Cells).command(at.cell, { kind: "tool", tool: name, acting: who.value, input: raw, idem })
   if (reply.kind === "done" && asking.email !== undefined) try invited(raw, asking.email, origin, idem)
+  if (reply.kind === "done" && takedownTools.has(name)) try toldWhy(raw, origin, idem)
   return { status: reply.kind === "refused" ? statusOf(reply.why) : 200, reply }
 }
 

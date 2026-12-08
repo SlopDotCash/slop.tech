@@ -296,7 +296,7 @@ async function applyShares(db: D1DatabaseLike, update: SharesRow) {
 }
 
 const sharedSql = `SELECT g.org_id AS org, g.project_id AS project, p.name, p.changed_at AS changedAt, p.state,
-  CASE WHEN instr(COALESCE(u.name, ''), '@') > 0 THEN '' ELSE COALESCE(u.name, '') END AS owner,
+  CASE WHEN instr(COALESCE(u.name, ''), '@') > 0 THEN substr(u.name, 1, instr(u.name, '@') - 1) ELSE COALESCE(u.name, '') END AS owner,
   CASE WHEN MAX(g.part = 'Design' AND g.can = 'CanEdit') = 1 THEN 'CanEdit' ELSE 'CanView' END AS access
 FROM lists_share_grants g
 JOIN lists_shares sh ON sh.org_id = g.org_id AND sh.project_id = g.project_id AND sh.part = g.part AND sh.audience != 'OnlyMe' AND sh.taken_down = ''

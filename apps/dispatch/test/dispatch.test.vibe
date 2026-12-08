@@ -522,7 +522,7 @@ it.live(`Use a domain I own: a connected domain shows Setting up until its recor
   )
 })
 
-it.live(`Open the preview: a visitor of a preview for the people invited is sent to slop.tech for a pass, comes back with one bound to their browser and is served, a replayed pass, one for another address and one from before the audience changed are refused, two pages sent for a pass at once each come back with theirs, opening a page checks again with slop.tech once the kept pass is ten minutes old while a page already open keeps its requests and form posts served for twelve hours and is then asked to reload, a request that is not opening a page is never sent away for a pass, a pass made after a change the address has not heard of yet is good, the app never sees the pass, not even once the preview is open to anyone, and the app's cookies come back host-only (spec/hosting/index.md, "Story: Open the preview")`, () => effect {
+it.live(`Open the preview: a visitor of a preview for the people invited is sent to slop.tech for a pass, comes back with one bound to their browser and is served, a replayed pass, a malformed one, one for another address and one from before the audience changed are refused, two pages sent for a pass at once each come back with theirs, opening a page checks again with slop.tech once the kept pass is ten minutes old while a page already open keeps its requests and form posts served for twelve hours and is then asked to reload, a request that is not opening a page is never sent away for a pass, a pass made after a change the address has not heard of yet is good, the app never sees the pass, not even once the preview is open to anyone, and the app's cookies come back host-only (spec/hosting/index.md, "Story: Open the preview")`, () => effect {
   const store = memoryRouteStore()
   const shop = try named(store, "shop", "prj_shop", { ...checkedApp, epoch: 3 })
   const dispatcher = makeCookieDispatcher()
@@ -573,6 +573,7 @@ it.live(`Open the preview: a visitor of a preview for the people invited is sent
   const otherHost = try visit(ticket(try passFor(second.digest, 3, "other--preview.slop.tech")), second.nonce)
   const posted = try visit("/menu", "", "POST")
   const unwired = try visit("/menu", "", "GET", { ...env, PREVIEW_PASS_SECRET: undefined })
+  const malformed = [try visit(ticket("A.B"), second.nonce), try visit("/menu", `${passCookie}=A.x`)]
 
   store.put(routeKeys.app(appKey(org, "prj_shop")), appRoute(org, "prj_shop", { ...checkedApp, epoch: 4 }, try scriptsOf("prj_shop")))
   const keptAfterChange = try visit("/menu", kept)
@@ -598,6 +599,7 @@ it.live(`Open the preview: a visitor of a preview for the people invited is sent
       fetchedWithoutPass: [fetchedWithoutPass.status, setCookies(fetchedWithoutPass).length],
       raced: [racedB.status, racedB.headers.get("location"), racedA.status, racedA.headers.get("location")],
       refused: [replayedAfterUse.status, replayedElsewhere.status, otherHost.status, posted.status, unwired.status],
+      malformed: malformed.map((answered) => [answered.status, new URL(answered.headers.get("location") ?? "https://nowhere.invalid/").pathname]),
       afterChange: [keptAfterChange.status, olderEpoch.status],
       ahead: [newerEpoch.status, keptNewer.startsWith(`${passCookie}=`), servedAhead.status],
       open: [keptBehindAnyone.status, ticketWhileOpen.status, ticketWhileOpen.headers.get("location"), setCookies(ticketWhileOpen).some((cookie) => cookie.startsWith(`${passCookie}=`))],
@@ -612,6 +614,7 @@ it.live(`Open the preview: a visitor of a preview for the people invited is sent
       fetchedWithoutPass: [403, 0],
       raced: [302, "/b", 302, "/a"],
       refused: [403, 403, 403, 403, 403],
+      malformed: [[403, "/"], [302, "/api/v1/preview-ticket"]],
       afterChange: [302, 403],
       ahead: [302, true, 200],
       open: [200, 302, "/menu?day=1", false],

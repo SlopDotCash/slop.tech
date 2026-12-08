@@ -46,10 +46,21 @@ export interface InviteMail {
   readonly idem: string
 }
 
+export const TakenDownPart = Schema.Literals(["ThePreview", "ThePublished", "Design", "AppPreview"])
+
+export const TakedownNotice = Schema.Struct({ org: Schema.String, project: Schema.String, part: TakenDownPart, why: Schema.String })
+
+export interface TakedownMail {
+  readonly notice: typeof TakedownNotice.Type
+  readonly origin: string
+  readonly idem: string
+}
+
 export service Invites {
   readonly personFor: (email: string) => PersonId!!
   readonly held: (person: PersonId) => boolean!!
   readonly mail: (invite: InviteMail) => void!!
+  readonly mailTakedown: (takedown: TakedownMail) => void!!
 }
 
 const addressPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/

@@ -955,10 +955,14 @@ effect function wholeStack(tag: string) {
     return spaceOf(person)
   }
 
-  effect function mailsTo(email: string) {
+  effect function inboxOf(email: string) {
     const inbox = try promise(() => twinJson(`${endpoints.email}/__twin/messages`))
-    const messages = (inbox.messages ?? []) as ReadonlyArray<{ readonly to: ReadonlyArray<string>; readonly links: ReadonlyArray<string> }>
-    return messages.filter((message) => message.to.includes(email)).flatMap((message) => message.links)
+    const messages = (inbox.messages ?? []) as ReadonlyArray<{ readonly to: ReadonlyArray<string>; readonly subject: string; readonly text: string; readonly links: ReadonlyArray<string> }>
+    return messages.filter((message) => message.to.includes(email))
+  }
+
+  effect function mailsTo(email: string) {
+    return (try inboxOf(email)).flatMap((message) => message.links)
   }
 
   effect function toolAs(credential: string, name: string, input: unknown) {
@@ -1052,7 +1056,7 @@ effect function wholeStack(tag: string) {
     return counted?.n ?? 0
   }
 
-  return { stack, handler, production, preview, appSeen, sharesKept, clock, endpoints, lists, mail, account, signUp, mailsTo, toolAs, tool, status, list, stateOf, accountOf, placeOf, reservedFor, gatewayAs, sweep, unused, appleSays, recordOf }
+  return { stack, handler, production, preview, appSeen, sharesKept, clock, endpoints, lists, mail, account, signUp, inboxOf, mailsTo, toolAs, tool, status, list, stateOf, accountOf, placeOf, reservedFor, gatewayAs, sweep, unused, appleSays, recordOf }
 }
 
 it.live(`Work as a team: signing up makes each person's own space and starts their Free month, an owner makes a named team where no one's own space is or will be, invites people by their address, mailed to them, reserving nobody for someone outside the team, who join when they accept and take no seat, its owners and members see who is in it with their addresses and nobody else does, an address with no account yet joins once its first sign-in makes the account and nobody else can accept for it, an owner renames the team and everyone in it sees the new name, removes one, a member leaves, the last owner cannot leave while others remain, nobody acts for someone else, any owner deletes or restores the team for everyone and nobody new is invited while it is deleted, only owners read and export the record, which says who acted, shows staff reads, also behind more than the newest 50 entries when read by area, and forgets entries after 12 months or with their purged space, a suspended account changes nothing, each project it owns stops its pool, its container and its goals, and its run tokens reach no model until reinstated, when they go on again, and a team nobody uses is deleted after notice unless someone uses it (spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Leave or remove someone from a team"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Delete a team"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
@@ -1371,7 +1375,7 @@ it.live(`Keep my work mine & Delete my account: duplicating makes a private copy
   }
 })
 
-it.live(`Share the design & Take down what breaks the rules: a project is private until shared, a link visitor reads, gives a name of at most 60 characters before commenting, uses no call and reaches only what the design shows, never another project or team, also through the production review token, and reports only the part they opened, which staff then list, a link switched off and on keeps its address, a person nobody invited is refused, an editor invited by address on Free reads and comments and is refused a chat send until they take a plan, the Share dialog names each invitee, a pending address and a team with its people, a team invited to view gives a member added later the same access, listed as shared with them, until they are removed, the project shows who has it open now and never someone whose watch was refused, by address only to its owner and never with anyone's account to a link visitor, staff take the design down so that neither the link nor a team opens it and it leaves Shared with me while its owner still opens it, then put it back, and take the app preview down so that even an editor of the design no longer reaches it, and a deleted project opens to nobody but its owner until it is restored, a team deleted ends the access that came through it, Shared with me names an owner by the name they gave and never by address, an invite-only preview sends a visitor to slop.tech for a pass that only the owner and those invited get, once and bound to their browser, the app never sees it, a change to who is invited makes kept passes no good, a change from a tenant's address is refused, staff take the preview down with a reason of at most 500 characters that the owner reads and put it back, and a preview open to anyone gets a pass naming no one without signing in (spec/review/index.md, "Story: Share the design"; spec/review/index.md, "Story: Take down what breaks the rules"; spec/design/index.md, "Story: Comment on an element"; spec/hosting/index.md, "Story: Open the preview")`, () => effect {
+it.live(`Share the design & Take down what breaks the rules: a project is private until shared, a link visitor reads, gives a name of at most 60 characters before commenting, uses no call and reaches only what the design shows, never another project or team, also through the production review token, and reports only the part they opened, which staff then list, a link switched off and on keeps its address, a person nobody invited is refused, an editor invited by address on Free reads and comments and is refused a chat send until they take a plan, the Share dialog names each invitee, a pending address and a team with its people, a team invited to view gives a member added later the same access, listed as shared with them, until they are removed, the project shows who has it open now and never someone whose watch was refused, by address only to its owner and never with anyone's account to a link visitor, staff take the design down so that neither the link nor a team opens it and it leaves Shared with me while its owner still opens it, then put it back, and take the app preview down so that even an editor of the design no longer reaches it, and a deleted project opens to nobody but its owner until it is restored, a team deleted ends the access that came through it, Shared with me names an owner by the name they gave, or by their address without its domain, an invite-only preview sends a visitor to slop.tech for a pass that only the owner and those invited get, once and bound to their browser, the app never sees it, a change to who is invited makes kept passes no good, a change from a tenant's address is refused, staff take the preview down with a reason of at most 500 characters that the owner reads and is emailed, as for each takedown, and put it back, and a preview open to anyone gets a pass naming no one without signing in (spec/review/index.md, "Story: Share the design"; spec/review/index.md, "Story: Take down what breaks the rules"; spec/design/index.md, "Story: Comment on an element"; spec/hosting/index.md, "Story: Open the preview")`, () => effect {
   provide fullTwinLayer() {
     const env = try wholeStack("share")
     const [ada, bea, cal, dan] = [ids.make("PersonId"), ids.make("PersonId"), ids.make("PersonId"), ids.make("PersonId")]
@@ -1586,6 +1590,8 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
     ]
     const danSeesBeas = try sharedWith(dan)
 
+    const adaToldWhy = (try env.inboxOf(env.mail(ada))).filter((mailed) => mailed.subject.endsWith("was taken down")).map((mailed) => [mailed.subject, mailed.text.split("\n")[2], mailed.links])
+
     const [adaName, beaAddress, calName] = ["Ada Lovelace", env.mail(bea), env.mail(cal)]
     try Effect.try(() => {
       assert.deepStrictEqual([created, privately], [200, [403, 403]])
@@ -1618,13 +1624,18 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
       assert.deepStrictEqual([removed, whileDeleted, restored, afterRestore], [200, [403, 403, [200, []], 200], 200, [200, 200, [200, [[project, adaName, "CanView"]]]]])
       assert.deepStrictEqual([calRemoved, calOut, strangerTeam], [200, [403, [200, []]], 409])
       assert.deepStrictEqual([calBack, teamDeleted, calAfterTeam], [[200, 200, 200], 200, [403, [200, []]]])
-      assert.deepStrictEqual([beaShares, danSeesBeas], [[200, 200], [200, [[beaAt.project, "", "CanView"]]]])
+      assert.deepStrictEqual([beaShares, danSeesBeas], [[200, 200], [200, [[beaAt.project, bea.toLowerCase(), "CanView"]]]])
       assert.deepStrictEqual([appNamed, visitor.status, new URL(sentTo).pathname, new URL(sentTo).searchParams.get("back"), nonce !== ""], [200, 302, "/api/v1/preview-ticket", "/menu", true])
       assert.deepStrictEqual([signedOut.status, signedOut.headers.location?.startsWith("/signin?next="), danTicket.status, beaTicket.status, adaTicket.status], [302, true, 403, 302, 302])
       assert.deepStrictEqual([exchanged.status, exchanged.headers.location, served.status, seenWhenServed, replayed.status], [302, "/menu", 200, ["theme=dark"], 403])
       assert.deepStrictEqual(origins, [403, 403, 200])
       assert.deepStrictEqual([previewChosen, keptAfterChange, afterChange], [200, 302, [302, 403]])
       assert.deepStrictEqual([ownerTakesDown, reasonTooLong, previewTakenDown, ownerTold, whileTakenDown, previewReinstated, afterReinstated], [409, 400, 200, { preview: "It copies a shop", published: "" }, [410, 404], 200, 302])
+      assert.deepStrictEqual(adaToldWhy, [
+        ["The app preview of Yoga was taken down", "Why: It copies a shop", [`${base}/p/${project}/app`]],
+        ["The shared link to the design of Yoga was taken down", "Why: It copies a shop", [`${base}/p/${project}/design`]],
+        ["The shared link to the app preview of Yoga was taken down", "Why: It copies a shop", [`${base}/p/${project}/app`]],
+      ])
       assert.deepStrictEqual([anyoneOpens, invitedAgain], [[200, 302, { host: "yoga--preview.slop.tech", person: "" }, 302, "/menu", 200, 1], 200])
     })
     try env.stack.close()
