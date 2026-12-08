@@ -1,6 +1,7 @@
 export interface DispatchDomains {
   readonly previewDomain: string
   readonly prodDomain: string
+  readonly exactHost?: string
 }
 
 export const DEFAULT_DOMAINS: DispatchDomains = {
@@ -61,6 +62,7 @@ export function parseDispatchHost(rawHost: string, domains: DispatchDomains = DE
   if (!normalized.ok) return { kind: "invalid", host: rawHost, reason: normalized.reason }
 
   const host = normalized.host
+  if (domains.exactHost !== undefined) return { kind: "custom", host }
   const previewDomain = domains.previewDomain.trim().toLowerCase()
   const prodDomain = domains.prodDomain.trim().toLowerCase()
 

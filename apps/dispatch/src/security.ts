@@ -101,10 +101,14 @@ export function sanitizeForwardHeaders(incoming: Headers, verifiedHost: string, 
 }
 
 /** @throws {never} */
-export function sanitizeForwardRequest(request: Request, verifiedHost: string, env: RouteEnv): Request {
+export function sanitizeForwardRequest(request: Request, verifiedHost: string, env: RouteEnv, isolated = false): Request {
   const parsedUrl = new URL(request.url)
   const proto = parsedUrl.protocol.replace(/:$/, "") || "https"
   const headers = sanitizeForwardHeaders(request.headers, verifiedHost, proto, env)
+  if (isolated) {
+    headers.delete("cookie")
+    headers.delete("authorization")
+  }
   const hasBody = request.method !== "GET" && request.method !== "HEAD" && request.body !== null
   return new Request(request.url, {
     method: request.method,
@@ -112,6 +116,15 @@ export function sanitizeForwardRequest(request: Request, verifiedHost: string, e
     ...(hasBody ? { body: request.body, duplex: "half" } : {}),
     redirect: "manual",
   })
+}
+
+/** @throws {never} */
+export function isolatedStaticResponse(response: Response): Response {
+  if (response.status < 200) return new Response(null, { status: 502, headers: { "x-robots-tag": "noindex" } })
+  const output = new Response(response.body, response)
+  output.headers.delete("set-cookie")
+  output.headers.set("x-robots-tag", "noindex")
+  return output
 }
 
 /** @throws {never} */

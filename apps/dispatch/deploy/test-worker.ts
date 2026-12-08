@@ -94,15 +94,19 @@ export default {
     }
 
     const testHost = request.headers.get("x-test-host");
+    const testHostHeader = request.headers.get("x-test-host-header");
+    const ingressHost = request.headers.get("x-test-ingress-host");
     const storeMode = request.headers.get("x-test-store") ?? "kv";
     const headers = new Headers(request.headers);
     headers.delete("x-test-host");
+    headers.delete("x-test-host-header");
     headers.delete("x-test-store");
+    headers.delete("x-test-ingress-host");
     const targetUrl =
       testHost !== null && testHost !== ""
         ? `https://${testHost}${url.pathname}${url.search}`
         : request.url;
-    if (testHost !== null && testHost !== "") headers.set("host", testHost);
+    if (testHost !== null && testHost !== "") headers.set("host", testHostHeader ?? testHost);
     const rewritten = new Request(targetUrl, {
       method: request.method,
       headers,
@@ -128,6 +132,7 @@ export default {
         }),
       },
       ROUTE_STORE: routeStore,
+      ...(ingressHost === null ? {} : { DISPATCH_INGRESS_HOST: ingressHost, ROUTES: env.ROUTES, ROUTES_DB: env.ROUTES_DB }),
       METERING_SINK: telemetry,
     };
 
