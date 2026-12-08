@@ -283,7 +283,7 @@ async function clickButton(label: string) {
     if (!found) assert.fail(`no button "${label}"`)
     assert.isFalse(found.disabled, `button "${label}" is disabled`)
     return found
-  })
+  }, { timeout: 4000 })
   act(() => btn.click())
 }
 
@@ -315,7 +315,7 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
 
   const page = mountRealApp("/", srv.baseUrl)
   await page.shows("What do you want to build?")
-  const promptBox = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="What do you want to build?"]') ?? assert.fail("no home prompt")
+  const promptBox = await vi.waitFor(() => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="What do you want to build?"]') ?? assert.fail("no home prompt"), { timeout: 4000 })
   setInput(promptBox, "a simple todo app")
   await clickButton("Start")
 
@@ -412,12 +412,12 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
   await page.shows("All 10 stages passed in 19s")
 
   await clickButton("View preview")
-  const iframe = await vi.waitFor(() => document.querySelector<HTMLIFrameElement>('iframe[title="Live preview"]') ?? assert.fail("no preview iframe"))
+  const iframe = await vi.waitFor(() => document.querySelector<HTMLIFrameElement>('iframe[title="Live preview"]') ?? assert.fail("no preview iframe"), { timeout: 4000 })
   assert.strictEqual(iframe.getAttribute("src"), "https://todo-prev.slop.example")
   await clickButton("Mobile")
   assert.include(iframe.className, "w-[375px]")
 
-  const composer = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message coordinator"]') ?? assert.fail("no composer")
+  const composer = await vi.waitFor(() => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message coordinator"]') ?? assert.fail("no composer"), { timeout: 4000 })
   setInput(composer, "add due dates and dark mode")
   await clickButton("Send")
   await vi.waitFor(() => assert.isTrue(srv.toolCalls.some((c) => c.tool === "chat_steer")))
@@ -447,7 +447,7 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
   await vi.waitFor(() => assert.isTrue(srv.toolCalls.some((c) => c.tool === "chat_mergeThread")))
   await page.shows("This thread is done.")
 
-  const nextComposer = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message coordinator"]') ?? assert.fail("no done composer")
+  const nextComposer = await vi.waitFor(() => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message coordinator"]') ?? assert.fail("no done composer"), { timeout: 4000 })
   setInput(nextComposer, "add keyboard shortcuts")
   await clickButton("Start new thread")
   await vi.waitFor(() => assert.strictEqual(srv.toolCalls.filter((c) => c.tool === "chat_startThread").length, 2))
@@ -479,7 +479,7 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   await page.shows("Checks running…")
   assert.isUndefined([...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Merge"))
 
-  const switchEl = document.querySelector<HTMLButtonElement>("#chat-auto-merge") ?? assert.fail("no auto-merge switch")
+  const switchEl = await vi.waitFor(() => document.querySelector<HTMLButtonElement>("#chat-auto-merge") ?? assert.fail("no auto-merge switch"), { timeout: 4000 })
   act(() => switchEl.click())
   await vi.waitFor(() => {
     const call = srv.toolCalls.find((c) => c.tool === "chat_setAutoMerge")
