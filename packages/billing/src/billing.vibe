@@ -96,11 +96,12 @@ export schema MarginRow {
   readonly period: number
   readonly plan: string
   readonly revenueCents: number
+  readonly startsAt: number
   readonly endsAt: number
 }
 
 export function marginRow(person: string, a: Account): MarginRow {
-  return { kind: "margins", op: "upsert", personId: person, period: a.period, plan: a.plan, revenueCents: priceOf(a.plan), endsAt: a.periodEnds }
+  return { kind: "margins", op: "upsert", personId: person, period: a.period, plan: a.plan, revenueCents: priceOf(a.plan), startsAt: a.periodStarts, endsAt: a.periodEnds }
 }
 
 export const callRates: ReadonlyArray<{ readonly size: Size; readonly input: number; readonly output: number; readonly cached: number }> = sizes.map((size) => ({ size, ...rateOf(size) }))
@@ -263,6 +264,7 @@ const StripeFields = Schema.Struct({
   sub: Schema.String,
   customer: Schema.optional(Schema.String),
   plan: Schema.optional(PriceSchemas.PaidPlan),
+  starts: Schema.optional(Schema.Number),
   ends: Schema.optional(Schema.Number),
   ending: Schema.optional(Schema.Boolean),
   at: Schema.optional(Schema.Number),
@@ -287,9 +289,9 @@ const stripeListener = (
 })
 
 const subscribedBy = (m: StripeMsg): Event | undefined =>
-  m.paidFor !== true || m.plan === undefined || m.customer === undefined || m.ends === undefined
+  m.paidFor !== true || m.plan === undefined || m.customer === undefined || m.starts === undefined || m.ends === undefined
     ? undefined
-    : { type: "subscribed", eventId: m.eventId, sub: m.sub, customer: m.customer, plan: m.plan, ends: m.ends }
+    : { type: "subscribed", eventId: m.eventId, sub: m.sub, customer: m.customer, plan: m.plan, starts: m.starts, ends: m.ends }
 
 const billingListens = [
   stripeListener("customer.subscription.created", (m) => [subscribedBy(m)]),
@@ -319,7 +321,7 @@ interface StripeSubscription {
   readonly cancel_at_period_end?: boolean
   readonly ended_at?: number | null
   readonly metadata?: { readonly person?: string }
-  readonly items?: { readonly data?: ReadonlyArray<{ readonly current_period_end?: number; readonly price?: { readonly product?: string } }> }
+  readonly items?: { readonly data?: ReadonlyArray<{ readonly current_period_start?: number; readonly current_period_end?: number; readonly price?: { readonly product?: string } }> }
 }
 interface StripeInvoiceLine {
   readonly period?: { readonly end?: number }
@@ -351,6 +353,7 @@ function subscriptionBody(eventId: string, o: StripeSubscription): { readonly pe
       sub: o.id,
       customer: o.customer,
       plan: planOf(item?.price?.product),
+      starts: seconds(item?.current_period_start),
       ends: seconds(item?.current_period_end),
       ending: o.cancel_at_period_end ?? false,
       at: seconds(o.ended_at ?? item?.current_period_end),
@@ -359,9 +362,9 @@ function subscriptionBody(eventId: string, o: StripeSubscription): { readonly pe
   }
 }
 
-function invoiceBody(type: string, eventId: string, o: StripeInvoice): { readonly person?: string; readonly msg?: StripeMsg } {
+function invoiceBody(eventId: string, o: StripeInvoice): { readonly person?: string; readonly msg?: StripeMsg } {
   const of = o.parent?.subscription_details
-  if (of?.subscription === undefined || (type === "invoice.paid" && o.billing_reason !== "subscription_cycle")) return {}
+  if (of?.subscription === undefined || o.billing_reason !== "subscription_cycle") return {}
   const lines = o.lines?.data ?? []
   const line = lines.find((each) => each.parent?.subscription_item_details?.proration !== true) ?? lines[0]
   return { person: of.metadata?.person, msg: { eventId, sub: of.subscription, plan: planOf(line?.pricing?.price_details?.product), ends: seconds(line?.period?.end) } }
@@ -371,7 +374,7 @@ function stripeBody(event: StripeEvent): { readonly person?: string; readonly ms
   const object = event.data?.object
   if (object === undefined || typeof event.type !== "string" || typeof event.id !== "string") return {}
   if (event.type.startsWith("customer.subscription.")) return subscriptionBody(event.id, object)
-  if (event.type.startsWith("invoice.")) return invoiceBody(event.type, event.id, object)
+  if (event.type.startsWith("invoice.")) return invoiceBody(event.id, object)
   return {}
 }
 

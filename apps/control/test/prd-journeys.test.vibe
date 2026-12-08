@@ -542,7 +542,7 @@ interface AccountView {
   readonly calls: number
 }
 
-it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new person is on Free with 10 calls at Medium only, a subscription Stripe says ended before it began is never taken, Free gives 10 calls again in its second month, a second Checkout closes the first so only one is paid, Checkout gives 300 calls at every size, a Stripe event delivered twice changes nothing, the published app answers, the paid month renews with its calls back, a failed payment keeps the plan while Stripe retries, a larger plan in the portal takes effect at once, cancelling in the portal lapses the plan at the end of the paid month while the app keeps answering, 30 days later the person's published app is paused and refused, and a new plan resumes it (${j11Cite})`, () =>
+it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new person is on Free with 10 calls at Medium only, a subscription Stripe says ended before it began is never taken, Free gives 10 calls again in its second month, a second Checkout closes the first so only one is paid, a Checkout Stripe no longer finds gives way to a new one, Checkout gives 300 calls at every size, a Stripe event delivered twice changes nothing, the published app answers, the paid month renews with its calls back, a failed payment for anything but the month changes nothing, a failed monthly payment keeps the plan while Stripe retries, a larger plan in the portal takes effect at once, cancelling in the portal lapses the plan at the end of the paid month while the app keeps answering, 30 days later the person's published app is paused and refused, and a new plan resumes it (${j11Cite})`, () =>
   effect {
     provide fullTwinLayer() {
       const env = try openFullStack("j11")
@@ -597,8 +597,9 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new pe
       const freeLarge = try reserved(free.account, "Large")
       const freeMedium = try reserved(free.account, "Medium")
 
-      const monthEnd = Math.floor(env.stack.clockNow() / 1000) + 30 * 86400
-      const early = { id: "sub_early", customer: "cus_early", status: "active", metadata: { person: owner }, items: { data: [{ current_period_end: monthEnd, price: { product: "slop_p20" } }] } }
+      const monthStart = Math.floor(env.stack.clockNow() / 1000)
+      const monthEnd = monthStart + 30 * 86400
+      const early = { id: "sub_early", customer: "cus_early", status: "active", metadata: { person: owner }, items: { data: [{ current_period_start: monthStart, current_period_end: monthEnd, price: { product: "slop_p20" } }] } }
       try fromStripe("evt_early_deleted", "customer.subscription.deleted", { ...early, status: "canceled", ended_at: monthEnd })
       try fromStripe("evt_early_created", "customer.subscription.created", early)
       const endedFirst = try account()
@@ -607,6 +608,8 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new pe
       const secondFree = try account()
 
       const abandoned = try opened("P20")
+      const replaced = try opened("P20")
+      try expectStatus(try env.stack.fetchTwin("stripe", "/__twin/fail", { method: "POST", body: { route: `checkout/sessions/${(try account()).account.session}`, status: 404, times: 1 } }), 200, "j11 Stripe no longer finds the open Checkout")
       const checkoutUrl = try opened("P20")
       const abandonedPaid = try pay(abandoned)
       const firstPaid = try pay(checkoutUrl)
@@ -633,6 +636,8 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new pe
       try env.stack.fetchTwin("stripe", "/__twin/advance-billing-cycle", { method: "POST", body: {} })
       try env.stack.cells.settle()
       const renewed = try account()
+      try fromStripe("evt_upgrade_failed", "invoice.payment_failed", { billing_reason: "subscription_update", parent: { subscription_details: { subscription: renewed.account.subscription, metadata: { person: owner } } }, lines: { data: [] } })
+      const upgradeFailed = try account()
 
       const failing = try env.stack.fetchTwin<{ readonly id: string }>("stripe", "/v1/payment_methods/pm_card_chargeCustomerFail/attach", { method: "POST", raw: `customer=${renewed.account.customer}`, headers: stripeKey })
       try env.stack.fetchTwin("stripe", `/v1/subscriptions/${renewed.account.subscription}`, { method: "POST", raw: `default_payment_method=${failing.json.id}`, headers: stripeKey })
@@ -687,6 +692,7 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new pe
       )
       try same(twice, subscribed)
       try same(refusal(live), [200, "answers"])
+      try same([checkoutUrl !== replaced, upgradeFailed.account.pastDue], [true, false])
       try same([spent.calls, renewed.account.plan, renewed.account.period, renewed.calls, renewed.account.periodEnds > spent.account.periodEnds], [200, "P20", spent.account.period + 1, 300, true])
       try same([failed.account.plan, failed.account.pastDue, failed.account.period, failed.calls], ["P20", true, renewed.account.period, 300])
       try same([larger.account.plan, larger.account.next, larger.calls], ["P200", "P200", 4900])

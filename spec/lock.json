@@ -165,57 +165,57 @@
         "797d735e40d7"
       ],
       "## Story: Choose a plan": [
-        "dd03fc0a0574"
+        "d175e8c5ee46"
       ],
       "Story: Choose a plan / An account holds its plan, its Stripe subscription, its month, and the calls used and held in it": [
-        "b5f0600290a9",
-        "9f0ef6fa2bc2",
-        "9775df9266e1"
+        "2bb9b7f1c83e",
+        "4b59ddb1f912",
+        "ab2424bc3608"
       ],
       "Story: Choose a plan / A person starts their first paid plan on Stripe's Checkout": [
         "4974220ebc55",
         "c2797f1a9b5b",
-        "22970b7b6f82"
+        "ef0b3383aca6"
       ],
       "Story: Choose a plan / Changing the plan or the card, cancelling and reading receipts happen in Stripe's portal": [
         "5fb64b5f9886",
         "aec5f2c47bc5",
-        "22970b7b6f82"
+        "ef0b3383aca6"
       ],
       "Story: Choose a plan / A person's plan is whatever their Stripe subscription says, and an event that matches no subscription leaves the plan as it is": [
         "b0da5928ba9d",
-        "42948b2537e0",
-        "02093a5737ad"
+        "fc76b6a76509",
+        "6f92c23e7598"
       ],
       "Story: Choose a plan / A larger plan takes effect at once, and a smaller one at the end of the paid month": [
         "2ae307405a2a",
         "eb0cad9a271b",
-        "37f258163236"
+        "a188d55398cd"
       ],
       "Story: Choose a plan / Calls return to the plan's full number each month, and unused calls do not carry over": [
-        "3630dac87bcf",
-        "b9189bb8c560",
-        "1f67766f642b"
+        "0773d5e7ef5d",
+        "80379933bb55",
+        "dbb25d613fbd"
       ],
       "Story: Choose a plan / A failed monthly payment keeps the plan while Stripe retries": [
         "1d32a021d448",
         "9f2a6ca79d27",
-        "2d00794b04f2"
+        "5860deedb2eb"
       ],
       "Story: Choose a plan / When a subscription ends, the plan lapses to Free with Free's month": [
         "9fe69d9f83ca",
-        "cf303da14b3b",
-        "0fb3c8b2490b"
+        "c94b4f0f7b41",
+        "e3c3f973c658"
       ],
       "Story: Choose a plan / A Stripe event is taken once": [
         "8da0e342c4ef",
-        "0282046eb54d",
-        "22970b7b6f82"
+        "43be321e40de",
+        "ef0b3383aca6"
       ],
       "Story: Choose a plan / Only Stripe's events change the plan, and only a new month starts the calls again": [
         "e3b0c44298fc",
-        "b3cf53b33368",
-        "2432578098f4"
+        "698fe0b77177",
+        "fbb6365a5fa4"
       ],
       "## Story: Use calls": [
         "770ee9f569e4"
@@ -223,22 +223,22 @@
       "Story: Use calls / A send or a build holds its calls before it starts, only if the plan allows it and they are left": [
         "e9e753f65f31",
         "a035c6a5fdd2",
-        "22970b7b6f82"
+        "ef0b3383aca6"
       ],
       "Story: Use calls / Calls held and used this month never come to more than the plan gives": [
         "e3b0c44298fc",
         "75adda6c3142",
-        "22970b7b6f82"
+        "ef0b3383aca6"
       ],
       "Story: Use calls / Finished work uses what it held, and failed or stopped work gives it back at no cost": [
         "d5dc21965cf0",
         "4e10fa7051c7",
-        "22970b7b6f82"
+        "ef0b3383aca6"
       ],
       "Story: Use calls / At zero calls sending stops, and nothing made is hidden": [
         "82700de69b26",
         "02bf548ae939",
-        "2299db814b57"
+        "bfe4d00291d9"
       ],
       "## Story: Keep published apps up after cancelling": [
         "8b57b95bd88a"
@@ -246,23 +246,23 @@
       "Story: Keep published apps up after cancelling / After a paid plan lapses, a reminder goes by email at once, at 14 days left and at 3 days left": [
         "e3b0c44298fc",
         "8f240c2b681e",
-        "22970b7b6f82"
+        "ef0b3383aca6"
       ],
       "Story: Keep published apps up after cancelling / Published apps are paused 30 days after the paid month ends, after the three reminders, and never while a paid plan runs": [
         "6834e902b212",
-        "b001f624ad12",
-        "a3c04fad3adf"
+        "9fec19a34798",
+        "2a81147283c5"
       ],
       "Story: Keep published apps up after cancelling / The apps paused are each of the person's own published apps, and a new plan resumes the same ones": [
         "0cd368ee95aa",
-        "86237029828a",
-        "22970b7b6f82"
+        "8baacbb34c7d",
+        "ef0b3383aca6"
       ],
       "## Story: Watch each person's margin": [
         "05b3c831e9ff"
       ],
       "Story: Watch each person's margin / Staff see each person's plan revenue against their calls' cost, lowest margin first": [
-        "bd637de7830e",
+        "ecffa066d1d3",
         "bdc6cd147b61"
       ],
       "## Story: Wire and tool bindings for billing": [
@@ -2213,12 +2213,12 @@
         "d2766f3fa9fb",
         "a555e5122e9f"
       ],
-      "Story: Work runs only while the team may work / The organization has stopped exactly when it may not work, since a minute that has passed": [
+      "Story: Work runs only while the team may work / The team has stopped exactly when it may not work, since a minute that has passed": [
         "2cdf7cb047dd",
         "01a790107be9",
         "a555e5122e9f"
       ],
-      "Story: Work runs only while the team may work / Once the organization may not work, every lease and every grant in flight ends within one quantum": [
+      "Story: Work runs only while the team may work / Once the team may not work, every lease and every grant in flight ends within one quantum": [
         "e3b0c44298fc",
         "e3d2b867f1bc",
         "a555e5122e9f"

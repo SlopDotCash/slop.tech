@@ -15,7 +15,7 @@ const liveLease = `spec/system/index.md, "A box starts, wakes or takes a run onl
 const awakeHeld = `spec/system/index.md, "Every awake box holds a live lease"`
 const timePasses = `spec/system/index.md, "Time passes a minute at a time, never past a lease a box is still awake on"`
 const startSeconds = `spec/containers/index.md, "Story: Start working in seconds"`
-const stopsWithinQuantum = `spec/system/index.md, "Once the organization may not work, every lease and every grant in flight ends within one quantum"`
+const stopsWithinQuantum = `spec/system/index.md, "Once the team may not work, every lease and every grant in flight ends within one quantum"`
 
 effect function check(condition: boolean, message: string) {
   try Effect.try(() => assert.isTrue(condition, message))

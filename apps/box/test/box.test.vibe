@@ -23,7 +23,6 @@ import {
 } from "./helpers.ts"
 
 const startSeconds = `spec/containers/index.md, "Story: Start working in seconds"`
-const paySeconds = `spec/containers/index.md, "Story: Clean up after me"`
 const cleanUp = `spec/containers/index.md, "Story: Clean up after me"`
 const checkChange = `spec/checks/index.md, "Story: Check every change"`
 const neverInstall = `spec/cache/index.md, "Story: Never install twice"`
@@ -118,7 +117,7 @@ it.live(`Start working in seconds: box daemon health, HMAC-SHA256 vc_run_ token 
     }))
   })
 
-it.live(`Clean up after me: streaming NDJSON exec (stdout, stderr, exit code, cwd jail) live heartbeat delivery to Control, and a task's report and hand-in reaching Control under its container's run token (${paySeconds}; ${runGoal})`, () =>
+it.live(`Clean up after me: streaming NDJSON exec (stdout, stderr, exit code, cwd jail) live heartbeat delivery to Control, and a task's report and hand-in reaching Control under its container's run token (${cleanUp}; ${runGoal})`, () =>
   effect {
     const workspaceDir = makeTempDir("vc-box-exec-ws-")
     const org = ids.make("OrgId")

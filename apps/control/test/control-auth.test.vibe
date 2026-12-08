@@ -596,7 +596,7 @@ it.live(`Keep my work mine: production git edge enforces org roles, pkt-line rul
   }
 })
 
-it.live(`Start a project from a prompt & Watch each person's margin: D1 Lists read models project every table idempotently, list each person's plan revenue against the cost of the calls recorded in that month, a deleted project's calls included, lowest margin first for staff, enforce tenancy and roles on GET /api/v1/lists/:kind, give each person only their own projects on /api/v1/lists/mine, and stream list invalidations on /api/v1/watch (spec/projects/index.md, "Story: Start a project from a prompt"; spec/billing/index.md, "Story: Watch each person's margin"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
+it.live(`Start a project from a prompt & Watch each person's margin: D1 Lists read models project every table idempotently, list each person's plan revenue against the cost of the calls recorded in that month, a deleted project's calls included and a paid month that began before the Free month ended carrying the calls made since, lowest margin first for staff, enforce tenancy and roles on GET /api/v1/lists/:kind, give each person only their own projects on /api/v1/lists/mine, and stream list invalidations on /api/v1/watch (spec/projects/index.md, "Story: Start a project from a prompt"; spec/billing/index.md, "Story: Watch each person's margin"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
   provide startTwins(["clock"]) {
     const { endpoints } = try Twins
     const clock = twinClock(endpoints.clock)
@@ -610,8 +610,13 @@ it.live(`Start a project from a prompt & Watch each person's margin: D1 Lists re
     try promise(() => lists.project({ kind: "projects", op: "upsert", orgId: org, projectId: project, name: "Stale v1", slug: "alpha", status: "draft", seq: 1, updatedAt: now - 1000 }))
     try promise(() => lists.project({ kind: "activity", op: "upsert", orgId: org, projectId: project, eventId: "ev_1", actor: owner, eventKind: "push", summary: "pushed main", occurredAt: now }))
     const loser = ids.make("PersonId")
-    try promise(() => lists.project({ kind: "margins", op: "upsert", personId: owner, period: 1, plan: "P20", revenueCents: 2000, endsAt: now + 1000 }))
-    try promise(() => lists.project({ kind: "margins", op: "upsert", personId: loser, period: 1, plan: "Free", revenueCents: 0, endsAt: now + 1000 }))
+    const convert = ids.make("PersonId")
+    try promise(() => lists.project({ kind: "margins", op: "upsert", personId: owner, period: 1, plan: "P20", revenueCents: 2000, startsAt: now - 1000, endsAt: now + 1000 }))
+    try promise(() => lists.project({ kind: "margins", op: "upsert", personId: loser, period: 1, plan: "Free", revenueCents: 0, startsAt: now - 1000, endsAt: now + 1000 }))
+    try promise(() => lists.project({ kind: "margins", op: "upsert", personId: convert, period: 0, plan: "Free", revenueCents: 0, startsAt: now - 5000, endsAt: now + 30 * 86_400_000 }))
+    try promise(() => lists.project({ kind: "margins", op: "upsert", personId: convert, period: 1, plan: "P20", revenueCents: 2000, startsAt: now - 3000, endsAt: now + 31 * 86_400_000 }))
+    try promise(() => lists.project({ kind: "calls", op: "upsert", orgId: org, projectId: project, callId: "call_on_free", trace: "t4", phase: "Answered", size: "Medium", whose: convert, origin: "Turn", attempts: 1, input: 1_000_000, output: 0, cached: 0, openedAt: now - 4000, ended: now - 3990, kept: true, seq: 1 }))
+    try promise(() => lists.project({ kind: "calls", op: "upsert", orgId: org, projectId: project, callId: "call_on_p20", trace: "t5", phase: "Answered", size: "Large", whose: convert, origin: "Turn", attempts: 1, input: 1_000_000, output: 0, cached: 0, openedAt: now - 2000, ended: now - 1990, kept: true, seq: 1 }))
     try promise(() => lists.project({ kind: "calls", op: "upsert", orgId: org, projectId: project, callId: "call_margin", trace: "t1", phase: "Answered", size: "Large", whose: loser, origin: "Turn", attempts: 1, input: 1_000_000, output: 100_000, cached: 0, openedAt: now, ended: now + 10, kept: true, seq: 1 }))
     try promise(() => lists.project({ kind: "calls", op: "upsert", orgId: org, projectId: project, callId: "call_deleted", trace: "t2", phase: "Answered", size: "Medium", whose: loser, origin: "Turn", attempts: 1, input: 1_000_000, output: 0, cached: 0, openedAt: now - 10, ended: now, kept: true, seq: 1 }))
     try promise(() => lists.project({ kind: "calls", op: "forget", orgId: org, projectId: project, callId: "call_deleted", trace: "", phase: "Forgotten", size: "Tiny", whose: "", origin: "", attempts: 0, input: 0, output: 0, cached: 0, openedAt: 0, ended: 0, kept: false, seq: 2 }))
@@ -689,6 +694,8 @@ it.live(`Start a project from a prompt & Watch each person's margin: D1 Lists re
       assert.deepStrictEqual([devMargins.status, billingMargins.status, ownerMargins.status, staffMarginsAll.status, staffMarginsOrg.status], [403, 403, 403, 200, 200])
       assert.deepStrictEqual(marginRows, [
         { person: loser, revenueCents: 0, costCents: 1050, marginCents: -1050 },
+        { person: convert, revenueCents: 0, costCents: 300, marginCents: -300 },
+        { person: convert, revenueCents: 2000, costCents: 500, marginCents: 1500 },
         { person: owner, revenueCents: 2000, costCents: 0, marginCents: 2000 },
       ])
       assert.deepStrictEqual([ownerActivity.status, devActivity.status, billingActivity.status, billingProjects.status], [200, 403, 403, 403])

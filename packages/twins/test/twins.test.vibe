@@ -439,7 +439,7 @@ it.live(`Start working in seconds: the boat twin starts, runs, meters, stops and
   }
 })
 
-it.live(`Choose a plan: the stripe twin tops up through Checkout, charges off-session, declines on cue and refunds with signed webhooks (spec/billing/index.md, "Story: Choose a plan")`, () => effect {
+it.live(`Choose a plan: the stripe twin answers only test keys, replays an idempotent Checkout, serves its hosted page to pay on and signs every webhook, and takes the one-off payments a domain is bought with, which save a card, charge it off-session, decline on cue and refund (spec/billing/index.md, "Story: Choose a plan")`, () => effect {
   provide startTwins(["stripe"]) {
     try scoped(effect {
       const { endpoints, webhookTo } = try Twins

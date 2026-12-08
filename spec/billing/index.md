@@ -16,13 +16,13 @@ milliseconds. Why: [PRD, Plans and payments](../product/prd.md#plans-and-payment
 Plan and billing shows the plan, the calls left this month as a whole
 number, the day they return, and Change plan and Cancel, which open the
 portal. A paid plan's month follows its Stripe subscription; Free's month
-starts the first time the person uses their account. A subscription counts
+starts the day the person signs up. A subscription counts
 once Stripe says it is active or trialing: a Checkout whose payment is not
 done yet gives nothing.
 
 ### An account holds its plan, its Stripe subscription, its month, and the calls used and held in it
 
-It also holds the plan that takes effect at the next month, whether the
+The month is known by its number and by when it began and ends. It also holds the plan that takes effect at the next month, whether the
 subscription ends at the end of the paid month or its payment is past due,
 the Stripe customer, the plan a Checkout was started for, the Checkout
 session still open and the addresses of the last Checkout and portal
@@ -42,7 +42,7 @@ type Party = Person | Chat | Builds | Stripe | Platform
 type Hold = { id: str, quarters: int, period: int, by: Party }
 type Account = {
   plan: Plan, next: Plan, subscription: str, customer: str, ending: bool, pastDue: bool,
-  period: int, periodEnds: int, used: int, held: int, holds: List[Hold],
+  period: int, periodStarts: int, periodEnds: int, used: int, held: int, holds: List[Hold],
   asked: Plan, session: str, checkout: str, portal: str,
   lapsedAt: int, reminded: int, appsPaused: bool, paused: List[str],
   ended: Set[str], taken: Set[str]
@@ -51,7 +51,7 @@ type Account = {
 pure val noHold: Hold = { id: "", quarters: 0, period: -1, by: Platform }
 pure val initial: Account = {
   plan: Free, next: Free, subscription: "", customer: "", ending: false, pastDue: false,
-  period: 0, periodEnds: 0, used: 0, held: 0, holds: List(),
+  period: 0, periodStarts: 0, periodEnds: 0, used: 0, held: 0, holds: List(),
   asked: Free, session: "", checkout: "", portal: "",
   lapsedAt: -1, reminded: 0, appsPaused: false, paused: List(),
   ended: Set(), taken: Set()
@@ -61,6 +61,7 @@ pure val day = 86400000
 pure val eventIdValues = Set("evt_1", "evt_2", "evt_3")
 pure val subValues = Set("sub_1", "sub_2")
 pure val customerValues = Set("cus_1")
+pure val startsValues = Set(0, 5184000000)
 pure val endsValues = Set(2592000000, 5184000000, 7776000000)
 pure val nowValues = Set(0, 2592000000, 5184000000, 7776000000, 10368000000)
 pure val atValues = Set(2592000000, 5184000000)
@@ -118,14 +119,14 @@ they have a subscription.
 pure def fresh(a: Account, eventId: str): bool = eventId != "" and not(a.taken.contains(eventId))
 pure def matches(a: Account, sub: str): bool = sub != "" and sub == a.subscription
 
-pure def newMonth(plan: Plan, ends: int, a: Account): Account =
-  { ...a, plan: plan, next: plan, period: a.period + 1, periodEnds: ends, used: 0, held: 0 }
+pure def newMonth(plan: Plan, starts: int, ends: int, a: Account): Account =
+  { ...a, plan: plan, next: plan, period: a.period + 1, periodStarts: starts, periodEnds: ends, used: 0, held: 0 }
 
-pure def canSubscribed(a: Account, eventId: str, sub: str, customer: str, plan: Plan, ends: int, by: Party): bool =
+pure def canSubscribed(a: Account, eventId: str, sub: str, customer: str, plan: Plan, starts: int, ends: int, by: Party): bool =
   by == Stripe and fresh(a, eventId) and sub != "" and a.subscription == "" and not(a.ended.contains(sub)) and
-  customer != "" and isPaid(plan)
-pure def subscribed(a: Account, eventId: str, sub: str, customer: str, plan: Plan, ends: int, by: Party): Account =
-  { ...newMonth(plan, ends, a), subscription: sub, customer: customer, ending: false, pastDue: false,
+  customer != "" and isPaid(plan) and starts < ends
+pure def subscribed(a: Account, eventId: str, sub: str, customer: str, plan: Plan, starts: int, ends: int, by: Party): Account =
+  { ...newMonth(plan, starts, ends, a), subscription: sub, customer: customer, ending: false, pastDue: false,
     asked: Free, session: "", checkout: "", lapsedAt: -1, reminded: 0, appsPaused: false, taken: a.taken.union(Set(eventId)) }
 
 pure def alwaysPaidExactlyWhileSubscribed(a: Account): bool = (a.subscription != "") iff isPaid(a.plan)
@@ -152,23 +153,26 @@ pure def changed(a: Account, eventId: str, sub: str, plan: Plan, ending: bool, b
 
 ### Calls return to the plan's full number each month, and unused calls do not carry over
 
-A paid month begins when Stripe is paid for it, with the plan Stripe
-charged for. Free's first month begins the first time the account is used
-and keeps what was held before it began; after that, Free's month begins
-again on its own once the last one ended. What a month began holding is
-left behind with it: work that held calls in an earlier month settles
-without counting in this one.
+A paid month begins when Stripe says, with the plan Stripe charged for: a
+renewed month where the paid one ended. Free's first month begins the day
+the person signs up and keeps what was held before it began; after that,
+Free's month begins again on its own once the last one ended, and a lapsed
+plan's Free month when the subscription ended. A month begins before it
+ends. What a month began holding is left behind with it: work that held
+calls in an earlier month settles without counting in this one.
 
 ```quint
 pure def canRenewed(a: Account, eventId: str, sub: str, plan: Plan, ends: int, by: Party): bool =
   by == Stripe and fresh(a, eventId) and matches(a, sub) and isPaid(plan) and ends > a.periodEnds
 pure def renewed(a: Account, eventId: str, sub: str, plan: Plan, ends: int, by: Party): Account =
-  { ...newMonth(plan, ends, a), pastDue: false, taken: a.taken.union(Set(eventId)) }
+  { ...newMonth(plan, a.periodEnds, ends, a), pastDue: false, taken: a.taken.union(Set(eventId)) }
 
 pure def canNewPeriod(a: Account, now: int, ends: int, by: Party): bool =
   by == Platform and a.subscription == "" and now >= a.periodEnds and ends > now
 pure def newPeriod(a: Account, now: int, ends: int, by: Party): Account =
-  if (a.periodEnds == 0) { ...a, periodEnds: ends } else newMonth(Free, ends, a)
+  if (a.periodEnds == 0) { ...a, periodStarts: now, periodEnds: ends } else newMonth(Free, now, ends, a)
+
+pure def alwaysAMonthBeginsBeforeItEnds(a: Account): bool = a.periodStarts <= a.periodEnds
 
 pure def stepFreesFirstMonthKeepsWhatWasHeld(before: Account, via: str, after: Account): bool =
   (via == "newPeriod" and before.periodEnds == 0) implies
@@ -206,7 +210,7 @@ before saying it began.
 pure def canLapsed(a: Account, eventId: str, sub: str, at: int, ends: int, by: Party): bool =
   by == Stripe and fresh(a, eventId) and matches(a, sub) and at >= 0 and ends > at
 pure def lapsed(a: Account, eventId: str, sub: str, at: int, ends: int, by: Party): Account =
-  { ...newMonth(Free, ends, a), subscription: "", ending: false, pastDue: false,
+  { ...newMonth(Free, at, ends, a), subscription: "", ending: false, pastDue: false,
     lapsedAt: at, reminded: 0, ended: a.ended.union(Set(sub)), taken: a.taken.union(Set(eventId)) }
 
 pure def canEndedFirst(a: Account, eventId: str, sub: str, by: Party): bool =
@@ -214,8 +218,8 @@ pure def canEndedFirst(a: Account, eventId: str, sub: str, by: Party): bool =
 pure def endedFirst(a: Account, eventId: str, sub: str, by: Party): Account =
   { ...a, ended: a.ended.union(Set(sub)), taken: a.taken.union(Set(eventId)) }
 
-pure def lawAnEndedSubscriptionIsNeverTakenAgain(a: Account, eventId: str, sub: str, customer: str, plan: Plan, ends: int): bool =
-  a.ended.contains(sub) implies not(canSubscribed(a, eventId, sub, customer, plan, ends, Stripe))
+pure def lawAnEndedSubscriptionIsNeverTakenAgain(a: Account, eventId: str, sub: str, customer: str, plan: Plan, starts: int, ends: int): bool =
+  a.ended.contains(sub) implies not(canSubscribed(a, eventId, sub, customer, plan, starts, ends, Stripe))
 ```
 
 ### A Stripe event is taken once
@@ -227,9 +231,9 @@ taken again changes nothing.
 pure def isStripes(via: str): bool =
   via == "subscribed" or via == "changed" or via == "renewed" or via == "pastDue" or via == "lapsed" or via == "endedFirst"
 
-pure def lawATakenEventChangesNothing(a: Account, eventId: str, sub: str, customer: str, plan: Plan, ends: int, at: int): bool =
+pure def lawATakenEventChangesNothing(a: Account, eventId: str, sub: str, customer: str, plan: Plan, starts: int, ends: int, at: int): bool =
   a.taken.contains(eventId) implies
-    not(canSubscribed(a, eventId, sub, customer, plan, ends, Stripe) or canChanged(a, eventId, sub, plan, false, Stripe) or
+    not(canSubscribed(a, eventId, sub, customer, plan, starts, ends, Stripe) or canChanged(a, eventId, sub, plan, false, Stripe) or
         canRenewed(a, eventId, sub, plan, ends, Stripe) or canPastDue(a, eventId, sub, Stripe) or
         canLapsed(a, eventId, sub, at, ends, Stripe) or canEndedFirst(a, eventId, sub, Stripe))
 
@@ -251,16 +255,16 @@ pure def sometimesADowngradeWaits(a: Account): bool = isPaid(a.next) and allowan
 pure def sometimesPastDue(a: Account): bool = a.pastDue and isPaid(a.plan)
 
 pure val eval_witness_sometimesOnAPaidPlan = (
-  ("subscribed", "evt_1", "sub_1", "cus_1", P20, 2592000000, Stripe),
+  ("subscribed", "evt_1", "sub_1", "cus_1", P20, 0, 2592000000, Stripe),
   ("reserve", "call_1", Send, Large, Chat), ("commit", "call_1", Chat)
 )
 pure val eval_witness_sometimesMovedUp = (
-  ("subscribed", "evt_1", "sub_1", "cus_1", P20, 2592000000, Stripe),
+  ("subscribed", "evt_1", "sub_1", "cus_1", P20, 0, 2592000000, Stripe),
   ("reserve", "call_1", Send, Medium, Chat), ("commit", "call_1", Chat),
   ("changed", "evt_2", "sub_1", P200, false, Stripe)
 )
 pure val eval_witness_sometimesADowngradeWaits = (
-  ("subscribed", "evt_1", "sub_1", "cus_1", P100, 2592000000, Stripe),
+  ("subscribed", "evt_1", "sub_1", "cus_1", P100, 0, 2592000000, Stripe),
   ("changed", "evt_2", "sub_1", P20, false, Stripe)
 )
 ```
@@ -392,7 +396,7 @@ pure def alwaysPausedOnlyAfterALapse(a: Account): bool =
 pure def sometimesAppsPaused(a: Account): bool = a.appsPaused and a.paused.length() > 0
 
 pure val eval_witness_sometimesAppsPaused = (
-  ("subscribed", "evt_1", "sub_1", "cus_1", P20, 2592000000, Stripe),
+  ("subscribed", "evt_1", "sub_1", "cus_1", P20, 0, 2592000000, Stripe),
   ("lapsed", "evt_2", "sub_1", 2592000000, 5184000000, Stripe),
   ("remind", 2592000000, Platform), ("remind", 5184000000, Platform), ("remind", 5184000000, Platform),
   ("graceEnded", 5184000000, Platform), ("pauseApp", "org_1/prj_1", Platform)
@@ -421,11 +425,11 @@ pure def sometimesResumedOnANewPlan(a: Account): bool =
   isPaid(a.plan) and a.lapsedAt == -1 and a.period == 3 and a.paused.length() == 0
 
 pure val eval_witness_sometimesResumedOnANewPlan = (
-  ("subscribed", "evt_1", "sub_1", "cus_1", P20, 2592000000, Stripe),
+  ("subscribed", "evt_1", "sub_1", "cus_1", P20, 0, 2592000000, Stripe),
   ("lapsed", "evt_2", "sub_1", 2592000000, 5184000000, Stripe),
   ("remind", 2592000000, Platform), ("remind", 5184000000, Platform), ("remind", 5184000000, Platform),
   ("graceEnded", 5184000000, Platform), ("pauseApp", "org_1/prj_1", Platform),
-  ("subscribed", "evt_3", "sub_2", "cus_1", P20, 7776000000, Stripe), ("resumeApp", "org_1/prj_1", Platform)
+  ("subscribed", "evt_3", "sub_2", "cus_1", P20, 5184000000, 7776000000, Stripe), ("resumeApp", "org_1/prj_1", Platform)
 )
 ```
 
@@ -438,7 +442,8 @@ pure val eval_witness_sometimesResumedOnANewPlan = (
 ### Staff see each person's plan revenue against their calls' cost, lowest margin first
 
 Revenue is the price of the plan the person paid for that month. Cost is
-every call recorded for the person that month, priced by
+every call recorded for the person that month, from when the month began
+until the next one began or, for the latest, until it ends, priced by
 [Plans](./prices.md#a-call-costs-its-input-output-and-cached-tokens-at-its-sizes-rate-in-millionths-of-a-cent).
 Only staff read the list.
 

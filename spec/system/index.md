@@ -209,7 +209,7 @@ pure def alwaysNoLeaseReachesPastAQuantum(s: System): bool = and {
 }
 ```
 
-### The organization has stopped exactly when it may not work, since a minute that has passed
+### The team has stopped exactly when it may not work, since a minute that has passed
 
 The clock starts at minute zero, so a stop is always at a minute that
 has already come.
@@ -222,7 +222,7 @@ pure def alwaysStoppedExactlyWhenItMayNotWork(s: System): bool = and {
 }
 ```
 
-### Once the organization may not work, every lease and every grant in flight ends within one quantum
+### Once the team may not work, every lease and every grant in flight ends within one quantum
 
 ```quint
 pure def alwaysLeasesEndWithinAQuantumOfAStop(s: System): bool =

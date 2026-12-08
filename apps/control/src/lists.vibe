@@ -58,6 +58,7 @@ export type ListProjectionUpdate =
       readonly period: number
       readonly plan: string
       readonly revenueCents: number
+      readonly startsAt: number
       readonly endsAt: number
     }
   | {
@@ -168,7 +169,7 @@ const schemaStatements: ReadonlyArray<string> = [
   "CREATE TABLE IF NOT EXISTS lists_projects (org_id TEXT NOT NULL, project_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT NOT NULL, status TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, project_id))",
   "CREATE TABLE IF NOT EXISTS lists_activity (org_id TEXT NOT NULL, project_id TEXT NOT NULL, event_id TEXT NOT NULL, actor TEXT NOT NULL, event_kind TEXT NOT NULL, summary TEXT NOT NULL, occurred_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, event_id))",
   "DROP TABLE IF EXISTS lists_margins",
-  "CREATE TABLE IF NOT EXISTS lists_plans (person_id TEXT NOT NULL, period INTEGER NOT NULL, plan TEXT NOT NULL, revenue_cents INTEGER NOT NULL, ends_at INTEGER NOT NULL, PRIMARY KEY (person_id, period))",
+  "CREATE TABLE IF NOT EXISTS lists_plans (person_id TEXT NOT NULL, period INTEGER NOT NULL, plan TEXT NOT NULL, revenue_cents INTEGER NOT NULL, starts_at INTEGER NOT NULL, ends_at INTEGER NOT NULL, PRIMARY KEY (person_id, period))",
   "CREATE TABLE IF NOT EXISTS lists_orphans (orphan_id TEXT PRIMARY KEY, resource_kind TEXT NOT NULL, resource_ref TEXT NOT NULL, org_id TEXT, status TEXT NOT NULL, detected_at INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL)",
   "CREATE TABLE IF NOT EXISTS lists_cells (cell_name TEXT PRIMARY KEY, cell_kind TEXT NOT NULL, org_id TEXT, status TEXT NOT NULL, machines INTEGER NOT NULL DEFAULT 0, outbox_pending INTEGER NOT NULL DEFAULT 0, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL)",
   "CREATE TABLE IF NOT EXISTS lists_orgs (org_id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT NOT NULL, status TEXT NOT NULL, suspended INTEGER NOT NULL DEFAULT 0, balance_cents INTEGER NOT NULL DEFAULT 0, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL)",
@@ -239,8 +240,8 @@ async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate)
   }
   if (update.kind === "margins") {
     await db.prepare(
-      "INSERT INTO lists_plans (person_id, period, plan, revenue_cents, ends_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (person_id, period) DO UPDATE SET plan = excluded.plan, revenue_cents = max(lists_plans.revenue_cents, excluded.revenue_cents), ends_at = excluded.ends_at",
-    ).bind(update.personId, update.period, update.plan, update.revenueCents, update.endsAt).run()
+      "INSERT INTO lists_plans (person_id, period, plan, revenue_cents, starts_at, ends_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (person_id, period) DO UPDATE SET plan = excluded.plan, revenue_cents = max(lists_plans.revenue_cents, excluded.revenue_cents), starts_at = excluded.starts_at, ends_at = excluded.ends_at",
+    ).bind(update.personId, update.period, update.plan, update.revenueCents, update.startsAt, update.endsAt).run()
     return
   }
   if (update.kind === "cells") {
@@ -306,12 +307,12 @@ const usageOf = (part: string) => `COALESCE(json_extract(c.data_json, '$.usage.$
 const millionthsOfCall = `CASE c.size ${callRates.map((r) => `WHEN '${r.size}' THEN ${usageOf("input")} * ${r.input} + ${usageOf("output")} * ${r.output} + ${usageOf("cached")} * ${r.cached}`).join(" ")} ELSE 0 END`
 
 const marginsSql = (months: string) => `SELECT * FROM (
-  SELECT m.person_id, m.period, m.plan, m.revenue_cents, m.ends_at, (COALESCE(SUM(${millionthsOfCall}), 0) + 999999) / 1000000 AS cost_cents
+  SELECT m.person_id, m.period, m.plan, m.revenue_cents, m.starts_at, m.ends_at, (COALESCE(SUM(${millionthsOfCall}), 0) + 999999) / 1000000 AS cost_cents
   FROM (
-    SELECT p.person_id, p.period, p.plan, p.revenue_cents, p.ends_at,
-      COALESCE((SELECT q.ends_at FROM lists_plans q WHERE q.person_id = p.person_id AND q.period < p.period ORDER BY q.period DESC LIMIT 1), 0) AS starts_at
+    SELECT p.person_id, p.period, p.plan, p.revenue_cents, p.starts_at, p.ends_at,
+      COALESCE((SELECT q.starts_at FROM lists_plans q WHERE q.person_id = p.person_id AND q.period > p.period ORDER BY q.period ASC LIMIT 1), p.ends_at) AS until_at
     FROM lists_plans p ${months}
-  ) m LEFT JOIN lists_calls c ON c.whose = m.person_id AND c.opened_at > m.starts_at AND c.opened_at <= m.ends_at
+  ) m LEFT JOIN lists_calls c ON c.whose = m.person_id AND c.opened_at >= m.starts_at AND c.opened_at < m.until_at
   GROUP BY m.person_id, m.period
 ) ORDER BY revenue_cents - cost_cents ASC, ends_at DESC`
 
@@ -356,7 +357,7 @@ async function queryListRows(
     const rows = await db.prepare(`${marginsSql(months)} LIMIT ? OFFSET ?`).bind(...(personId === undefined ? [] : [personId]), limit, offset).all()
     return rows.results.map((row) => {
       const margin = { revenue: Number(row.revenue_cents), cost: Number(row.cost_cents) }
-      return { person: String(row.person_id), period: Number(row.period), plan: String(row.plan), endsAt: Number(row.ends_at), revenueCents: margin.revenue, costCents: margin.cost, marginCents: marginOf(margin) }
+      return { person: String(row.person_id), period: Number(row.period), plan: String(row.plan), startsAt: Number(row.starts_at), endsAt: Number(row.ends_at), revenueCents: margin.revenue, costCents: margin.cost, marginCents: marginOf(margin) }
     })
   }
   if (kind === "cells") {

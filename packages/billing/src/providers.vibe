@@ -79,26 +79,39 @@ export function billingProvidersLayer(
         return { status: response.status, json }
       }
 
+      function failed(path: string, status: number) {
+        return new BillingProviderError({ message: `stripe ${path} failed (${status})`, retryable: status >= 500 || status === 429 })
+      }
+
       effect function stripe<T>(method: "GET" | "POST", path: string, fields: Readonly<Record<string, string | number | undefined>> = {}, idempotencyKey?: string): T!BillingProviderError {
         const { status, json } = try answered(method, path, fields, idempotencyKey)
-        if (status >= 400) {
-          throw new BillingProviderError({ message: `stripe ${path} failed (${status})`, retryable: status >= 500 || status === 429 })
-        }
+        if (status >= 400) throw failed(path, status)
+        return json as T
+      }
+
+      effect function found<T>(path: string): (T | undefined)!BillingProviderError {
+        const { status, json } = try answered("GET", path, {})
+        if (status === 404) return undefined
+        if (status >= 400) throw failed(path, status)
         return json as T
       }
 
       effect function ensureProduct(plan: PaidPlan) {
         const product = lookupKeyOf(plan)
-        const found = try answered("GET", `/v1/products/${encodeURIComponent(product)}`, {})
-        if (found.status === 404) try stripe("POST", "/v1/products", { id: product, name: planNames[plan] }, `product-${product}`)
-        else if (found.status >= 400) throw new BillingProviderError({ message: `stripe product ${product} failed (${found.status})`, retryable: found.status >= 500 || found.status === 429 })
+        const existing = try found(`/v1/products/${encodeURIComponent(product)}`)
+        if (existing === undefined) try stripe("POST", "/v1/products", { id: product, name: planNames[plan] }, `product-${product}`)
         return product
+      }
+
+      effect function checkoutStatus(session: string) {
+        const read = try found<{ readonly status?: string }>(`/v1/checkout/sessions/${encodeURIComponent(session)}`)
+        return read?.status
       }
 
       effect function planPrice(plan: PaidPlan) {
         const lookupKey = lookupKeyOf(plan)
-        const found = try stripe<{ readonly data?: ReadonlyArray<{ readonly id: string }> }>("GET", `/v1/prices?active=true&lookup_keys[]=${encodeURIComponent(lookupKey)}`)
-        const existing = found.data?.[0]?.id
+        const listed = try stripe<{ readonly data?: ReadonlyArray<{ readonly id: string }> }>("GET", `/v1/prices?active=true&lookup_keys[]=${encodeURIComponent(lookupKey)}`)
+        const existing = listed.data?.[0]?.id
         if (existing !== undefined) return existing
         const product = try ensureProduct(plan)
         const made = try stripe<{ readonly id: string }>("POST", "/v1/prices", {
@@ -138,14 +151,13 @@ export function billingProvidersLayer(
       return {
         planPrice,
         effect closeCheckout(session) {
-          const found = try stripe<{ readonly status?: string }>("GET", `/v1/checkout/sessions/${encodeURIComponent(session)}`)
-          if (found.status === "complete") return false
-          if (found.status !== "open") return true
+          const status = try checkoutStatus(session)
+          if (status === "complete") return false
+          if (status !== "open") return true
           const closed = try answered("POST", `/v1/checkout/sessions/${encodeURIComponent(session)}/expire`, {})
           if (closed.status < 400) return true
-          if (closed.status >= 500 || closed.status === 429) throw new BillingProviderError({ message: "stripe checkout expire failed", retryable: true })
-          const again = try stripe<{ readonly status?: string }>("GET", `/v1/checkout/sessions/${encodeURIComponent(session)}`)
-          return again.status !== "complete"
+          if (closed.status >= 500 || closed.status === 429) throw failed("checkout expire", closed.status)
+          return (try checkoutStatus(session)) !== "complete"
         },
         effect openCheckout(input) {
           const session = try stripe<{ readonly id: string; readonly url: string }>("POST", "/v1/checkout/sessions", {
@@ -171,8 +183,8 @@ export function billingProvidersLayer(
           return session.url
         },
         effect customerEmail(customer) {
-          const found = try stripe<{ readonly email?: string | null }>("GET", `/v1/customers/${encodeURIComponent(customer)}`)
-          return typeof found.email === "string" && found.email !== "" ? found.email : undefined
+          const read = try found<{ readonly email?: string | null }>(`/v1/customers/${encodeURIComponent(customer)}`)
+          return typeof read?.email === "string" && read.email !== "" ? read.email : undefined
         },
         effect sendEmail(mail) {
           if (emailBase === "" || emailToken === "") throw new BillingProviderError({ message: "email is not configured", retryable: false })
