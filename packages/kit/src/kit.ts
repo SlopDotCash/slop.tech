@@ -147,6 +147,7 @@ export interface Listener<Ev, By, Detail, Outside> {
   readonly type: string
   readonly decode: Schema.Schema<Outside>
   /** @throws {never} */ readonly event: (o: Outside) => ReadonlyArray<{ readonly event: Ev; readonly detail: Detail }>
+  /** @throws {never} */ readonly onRejected?: (o: Outside) => { readonly event: Ev; readonly detail: Detail }
   readonly sender: (delivered: Verified<Extract<Principal, { kind: "service" }>>) => Effect.Effect<By>
 }
 
@@ -211,12 +212,29 @@ export interface Host<S, Ev extends { readonly type: string }, By, Proof, Detail
 export interface JobContext {
   readonly cell: CellRef
   readonly input?: unknown
+  readonly now: Instant
+  readonly lastAttempt: boolean
 }
+
+export interface JobPreparation<Ev, Proof> {
+  readonly cell: CellRef
+  readonly key: InstanceKey
+  readonly before: unknown
+  readonly accepted: Proof
+  readonly event: Ev
+  readonly detail: unknown
+  readonly now: Instant
+}
+
+export type JobPlan = { readonly kind: "skip" } | { readonly kind: "run"; readonly input: unknown }
+export type JobOutcome<Ev> = ReadonlyArray<Ev> | { readonly events: ReadonlyArray<Ev>; readonly result: unknown }
 
 export interface Job<Ev, Proof, R = never> {
   readonly name: string
   /** @throws {never} */ readonly when: (accepted: Proof, event: Ev) => boolean
-  readonly perform: (key: InstanceKey, accepted: Proof, idem: IdemKey, context: JobContext) => Effect.Effect<ReadonlyArray<Ev>, { readonly retryable: boolean }, R>
+  readonly prepare?: (context: JobPreparation<Ev, Proof>) => Effect.Effect<JobPlan, ToolError, CellStore>
+  readonly perform: (key: InstanceKey, accepted: Proof, idem: IdemKey, context: JobContext) => Effect.Effect<JobOutcome<Ev>, { readonly retryable: boolean }, R>
+  readonly complete?: (key: InstanceKey, input: unknown, result: unknown) => Effect.Effect<void, never, CellStore>
 }
 
 export interface GenMachine<S, Ev, By, Proof> {
@@ -282,7 +300,7 @@ export type Command =
   | { readonly kind: "signal"; readonly signal: Signal }
   | { readonly kind: "outside"; readonly type: string; readonly body: unknown; readonly id: string; readonly receipt?: string; readonly key?: InstanceKey }
   | { readonly kind: "alarm"; readonly now: Instant }
-  | { readonly kind: "jobDone"; readonly job: string; readonly events: ReadonlyArray<unknown> }
+  | { readonly kind: "jobDone"; readonly job: string; readonly events: ReadonlyArray<unknown>; readonly result?: unknown }
 
 export interface Signal {
   readonly id: string

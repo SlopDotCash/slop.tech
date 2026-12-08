@@ -22,10 +22,17 @@ export schema Stop {
   readonly leftMinutes: number
 }
 
+schema WalletRefund {
+  readonly kind: "walletRefunds"
+  readonly refundableCents: number
+  readonly latest?: { readonly amount: number; readonly status: "pending" | "succeeded" | "review" }
+}
+
 export schema MeterFrame {
   readonly spentCents: number
   readonly capCents: number
   readonly balanceCents?: number
+  readonly refunds?: WalletRefund
   readonly month: string
   readonly trialDaysLeft?: number
   readonly stop?: Stop
@@ -110,7 +117,7 @@ const seatedRole = (value: unknown): "Owner" | "Admin" | "Developer" | "Billing"
 
 const currentMonthName = () => new Intl.DateTimeFormat("en-US", { month: "long" }).format(new Date())
 
-export function normalizeCellState<A>(watch: Watch<A>, raw: unknown): unknown {
+export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: ReadonlyArray<unknown>): unknown {
   if ("list" in watch || !isRecord(raw)) return raw
   if (watch.area === "identity" && watch.schema === (OrgFrame as unknown)) {
     if (typeof raw.name === "string" && typeof raw.role === "string") return raw
@@ -134,6 +141,7 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown): unknown {
         spentCents: raw.spent,
         capCents: raw.cap,
         ...(typeof raw.balance === "number" ? { balanceCents: raw.balance } : {}),
+        refunds: rows?.find((row) => isRecord(row) && row.kind === "walletRefunds"),
         month: typeof raw.month === "string" ? raw.month : currentMonthName(),
         ...(trialDaysLeft !== undefined ? { trialDaysLeft } : {}),
         ...(stop !== undefined ? { stop } : {}),
@@ -171,5 +179,5 @@ export function watched<A>(watch: Watch<A>) {
   const decode = Schema.decodeUnknownEffect(watch.schema)
   return framesOf(watch)
     |> Stream.mapError(%, (error: unknown) => (forbidden(error) ? new Forbidden() : new WatchFailed({ cause: error })))
-    |> Stream.mapEffect(%, (frame) => decode(normalizeCellState(watch, frame.state)))
+    |> Stream.mapEffect(%, (frame) => decode(normalizeCellState(watch, frame.state, frame.rows)))
 }

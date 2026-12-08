@@ -1,5 +1,5 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/projects/index.md, "Story: Keep my work mine"
-import { StripeBilling, WalletCheckoutIntent, WalletCheckoutPayment, stripeBillingLayer } from "@vc/billing"
+import { StripeBilling, WalletCheckoutIntent, stripeBillingLayer } from "@vc/billing"
 import { type Acting, type AreaModule, type BoundTool, type CellRef, Clock, type Evidence, type IdemKey, type InstanceKey, type PersonId, ProviderInputs, type Reply, type ReservedSlug, type Surface, type ToolError, cellName, ids, parseCellName } from "@vc/kit"
 import { makeWebRequest } from "./auth.platform.ts"
 import { Cells, sure } from "./cells.vibe"
@@ -115,6 +115,7 @@ effect function manifest(tools: ReadonlyArray<BoundTool>) {
 }
 
 schema CheckoutWallet { readonly made: boolean; readonly dormantClosed: boolean }
+schema CheckoutWalletStatus { readonly kind: "walletRefunds"; readonly organizationActive: boolean }
 
 const checkoutApprovalMs = 15 * 60_000
 
@@ -133,7 +134,8 @@ effect function openWalletCheckout(cell: CellRef, viewer: Acting, value: unknown
   }
   const frame = try (try Cells).read(cell, "billing", "" as InstanceKey, viewer)
   const wallet = try Effect.option(Schema.decodeUnknownEffect(CheckoutWallet)(frame?.state))
-  if (Option.isNone(wallet) || !wallet.value.made || wallet.value.dormantClosed) {
+  const status = Schema.decodeUnknownOption(CheckoutWalletStatus)(frame?.rows?.[0])
+  if (Option.isNone(wallet) || !wallet.value.made || wallet.value.dormantClosed || Option.isNone(status) || !status.value.organizationActive) {
     return { status: 409, reply: refused({ kind: "NotAnInput", issues: "Wallet is unavailable for Checkout" }) }
   }
   const origin = config.value.secrets.VC_ORIGIN ?? originOf(url)
@@ -471,20 +473,6 @@ effect function watch(edge: Edge) {
   return HttpServerResponse.stream(events, { contentType: "text/event-stream", headers: { "cache-control": "no-cache" } })
 }
 
-effect function returnCheckoutPayment(raw: unknown, receipt: string) {
-  const payment = Schema.decodeUnknownOption(WalletCheckoutPayment)(raw)
-  const config = try Effect.serviceOption(ProviderInputs)
-  if (Option.isNone(payment) || Option.isNone(config)) return false
-  const idempotencyKey = try promise(() => digest("stripe-rejected-wallet-payment", receipt))
-  const refund = try Effect.result(Effect.provide(effect {
-    const stripe = try StripeBilling
-    return try stripe.createRefund({ paymentIntent: payment.value.paymentIntent, idempotencyKey })
-  }, stripeBillingLayer(config.value.secrets, config.value.endpoints)))
-  return refund._tag === "Success"
-    ? refund.success.status === "succeeded" || refund.success.status === "pending"
-    : refund.failure.code === "charge_already_refunded"
-}
-
 effect function hook(edge: Edge, matched: ReadonlyArray<string>) {
   const vendor = matched[1] ?? ""
   const owner = edge.hooks.get(vendor)
@@ -495,12 +483,10 @@ effect function hook(edge: Edge, matched: ReadonlyArray<string>) {
   const delivery = try promise(() => digest(vendor, bytes))
   for (const [index, event] of events.entries()) {
     const receipt = event.receipt === undefined ? undefined : `${vendor}/${event.receipt}`
-    const reply = try (try Cells).command(event.cell, { kind: "outside", type: event.type, body: event.body, id: receipt ?? `${delivery}/${index}`, receipt })
-    if (reply.kind === "refused") {
-      const refund = vendor === "stripe" && event.type === "stripe.checkout.session.completed" && receipt !== undefined
-        && reply.why.kind === "Rejected" && reply.why.event === "creditCheckout" && (try returnCheckoutPayment(event.body, receipt))
-      if (!refund) return json({ error: "event was not applied" }, 409)
-    }
+    const reply = try (try Cells).command(event.cell, {
+      kind: "outside", type: event.type, body: event.body, id: receipt ?? `${delivery}/${index}`, receipt,
+    })
+    if (reply.kind === "refused") return json({ error: "event was not applied" }, 409)
   }
   return json({ accepted: events.length })
 }

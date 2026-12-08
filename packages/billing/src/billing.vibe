@@ -9,13 +9,13 @@ import {
   host,
   ids,
   shown,
+  wholeState,
   type Acting,
   type CellRef,
   type ContainerId,
   type GenMachine,
   type Instant,
   type InstanceKey,
-  type Job,
   type Listener,
   type OrgId,
   type ProjectId,
@@ -108,7 +108,8 @@ import {
   type Meter,
 } from "../gen/billing__prices.effect.vibe"
 import { decodeUtf8, signStripePayload, verifyStripeSignature } from "./crypto.ts"
-import { StripeBilling, stripeBillingLayer, stripeLivemode, walletCheckoutPurpose } from "./providers.vibe"
+import { StripeBilling, StripePaymentIntentId, stripeBillingLayer, stripeLivemode, walletCheckoutPurpose } from "./providers.vibe"
+import { RefundAmount, StripeRefundNotice, walletRefund, walletRefundRows } from "./refunds.vibe"
 import { ownerSender, roleOfActing, staffSender } from "./sender.auth.ts"
 
 const hourMs = 60 * 60 * 1000
@@ -195,50 +196,13 @@ function billingClock(state: Wallet, last: Instant, now: Instant): { readonly ev
   return next === undefined ? { events } : { events, next }
 }
 
-const billingJobs: ReadonlyArray<Job<Event, Wallet, StripeBilling>> = [
-  {
-    name: "autoTopUpCharge",
-    when: (accepted, event) =>
-      (event.type === "charge" || event.type === "chargeFee" || event.type === "passDays")
-      && accepted.made
-      && accepted.autoTopUp
-      && accepted.card > 0
-      && funds(accepted) < autoTopUpBelow,
-    perform: (key, accepted, idem) => effect {
-      const stripe = try StripeBilling
-      const pm = accepted.card === 9999 ? "pm_card_visa_chargeDeclined" : "pm_card_visa"
-      const result = try (stripe.chargePaymentIntent({
-        customer: `cus_${key || "org"}`,
-        amount: autoTopUpAmount,
-        paymentMethod: pm,
-        orgId: key || "org",
-        offSession: true,
-        idempotencyKey: idem,
-      }) |> Effect.result(%))
-      if (result._tag === "Failure") {
-        if (result.failure.declined) return [{ type: "declineAutomaticTopUp" as const }]
-        throw { retryable: result.failure.retryable }
-      }
-      return [{ type: "topUpAutomatically" as const }]
-    },
-  },
-  {
-    name: "refundPaidBalance",
-    when: (_accepted, event) => event.type === "refund" || event.type === "refundAtPurge" || event.type === "closeDormantAndRefund",
-    perform: (_key, _accepted, idem) => effect {
-      const stripe = try StripeBilling
-      try (stripe.createRefund({ idempotencyKey: idem }) |> Effect.mapError(%, (err) => ({ retryable: err.retryable })))
-      return []
-    },
-  },
-]
-
 export const billingHost = host(billingMachine, {
   cell: "org",
   self: succeed(staffSender()),
   reads: billingReads,
   clock: billingClock,
-  jobs: billingJobs,
+  lens: { ...wholeState<Wallet, Wallet>(decodeState, initial), rows: walletRefundRows },
+  jobs: [walletRefund],
 })
 
 schema OrgKeyInput {
@@ -271,7 +235,6 @@ schema CapInput {
 }
 
 const TopUpAmount = Schema.Int.check(Schema.isGreaterThanOrEqualTo(minimumTopUp), Schema.isLessThanOrEqualTo(99_999_999))
-const StripePaymentIntentId = Schema.String.check(Schema.isPattern(/^pi_[a-zA-Z0-9_]+$/))
 
 export const WalletCheckoutPayment = Schema.Struct({ amount: TopUpAmount, paymentIntent: StripePaymentIntentId })
 
@@ -289,7 +252,7 @@ export const WalletCheckoutIntent = Schema.Struct({
 
 export class RefundInput extends Schema.Class<RefundInput>("RefundInput")({
   org: shown(Schema.String),
-  key: Schema.optional(Schema.String),
+  amount: shown(RefundAmount),
 }) {}
 
 const keyOf = (key: string | undefined): InstanceKey => (key && key !== "" ? key : defaultKey) as InstanceKey
@@ -360,22 +323,22 @@ const billingTools = bindTools(
     },
     chooseAutoTopUp: {
       at: (i) => orgCell(i.org, i.key),
-      run: (acting, i, send) =>
-        send(keyOf(i.key), { type: "chooseAutoTopUp" as const, wanted: i.wanted }, roleOfActing(acting)).pipe(
-          Effect.map((r) => r.after),
-        ),
+      run: (acting, i, send) => effect {
+        if (i.wanted) throw { kind: "NotAnInput" as const, issues: "Automatic top-up requires a saved Stripe payment method" }
+        const result = try send(keyOf(i.key), { type: "chooseAutoTopUp" as const, wanted: false }, roleOfActing(acting))
+        return result.after
+      },
     },
     replaceCard: {
       at: (i) => orgCell(i.org, i.key),
-      run: (acting, i, send) =>
-        send(keyOf(i.key), { type: "replaceCard" as const, card: i.card }, roleOfActing(acting)).pipe(
-          Effect.map((r) => r.after),
-        ),
+      run: () => Effect.fail({ kind: "NotAnInput" as const, issues: "Saved Stripe payment methods are unavailable" }),
     },
     refund: {
-      at: (i) => orgCell(i.org, i.key),
-      run: (acting, i, send) =>
-        send(keyOf(i.key), { type: "refund" as const }, roleOfActing(acting)).pipe(Effect.map((r) => r.after)),
+      at: (i) => orgCell(i.org),
+      run: (acting, i, send) => effect {
+        try send(defaultKey, { type: "refund" as const }, roleOfActing(acting), { kind: "requestedRefund", amount: i.amount })
+        return { kind: "refundRequested" as const, amount: i.amount }
+      },
     },
     changeCap: {
       at: (i) => orgCell(i.org, i.key),
@@ -660,23 +623,45 @@ const cronGraceListener: Listener<Event, Sender<Role>, undefined, CronGraceMsg> 
   sender: () => succeed(staffSender()),
 }
 
+const StripeWalletRefundReceipt = Schema.Struct({ ...StripeRefundNotice.fields, observedAt: Schema.Int })
+
 const billingListens = [
   {
     type: "stripe.checkout.session.completed",
     decode: WalletCheckoutPayment,
-    event: (o: { readonly amount: number }) => [{ event: { type: "creditCheckout" as const, amount: o.amount }, detail: undefined }],
+    event: (o: Schema.Schema.Type<typeof WalletCheckoutPayment>) => [{
+      event: { type: "creditCheckout" as const, amount: o.amount },
+      detail: { kind: "paidCheckout" as const, amount: o.amount, paymentIntent: o.paymentIntent },
+    }],
+    onRejected: (o: Schema.Schema.Type<typeof WalletCheckoutPayment>) => ({
+      event: { type: "returnCheckoutPayment" as const },
+      detail: { kind: "paidCheckout" as const, amount: o.amount, paymentIntent: o.paymentIntent },
+    }),
     sender: () => succeed(ownerSender()),
+  },
+  {
+    type: "stripe.wallet_refund_receipt",
+    decode: StripeWalletRefundReceipt,
+    event: (refund: Schema.Schema.Type<typeof StripeWalletRefundReceipt>) => [{
+      event: { type: "recordRefundReceipt" as const },
+      detail: {
+        requestId: refund.metadata.walletRefund, paymentIntent: refund.payment_intent, amount: refund.amount,
+        observedAt: refund.observedAt, refundId: refund.id, status: refund.status === "succeeded" ? "succeeded" : "review",
+      },
+    }],
+    sender: () => succeed(staffSender()),
   },
   stripeListener("stripe.payment_intent.payment_failed", (o) => [{ event: { type: "declineTopUp" as const, amount: o.amount ?? minimumTopUp }, detail: undefined }], true),
   stripeListener("stripe.invoice.paid", () => [{ event: { type: "payPlan" as const }, detail: undefined }], false),
   stripeListener("stripe.invoice.payment_failed", () => [{ event: { type: "declinePlan" as const }, detail: undefined }], false),
-  stripeListener("stripe.setup_intent.succeeded", (o) => [{ event: { type: "replaceCard" as const, card: o.card ?? 1 }, detail: undefined }], true),
   stripeListener("billing.makeOrganization", (o) => [{ event: { type: "makeOrganization" as const, hadTrial: o.hadTrial ?? false }, detail: undefined }], false),
   cronCycleListener,
   cronGraceListener,
 ]
 
 const StripeNotice = Schema.fromJsonString(Schema.Struct({
+  id: Schema.optional(Schema.String.check(Schema.isPattern(/^evt_[a-zA-Z0-9_]+$/))),
+  created: Schema.optional(Schema.Int),
   type: Schema.String,
   livemode: Schema.Boolean,
   data: Schema.Struct({ object: Schema.Unknown }),
@@ -697,7 +682,6 @@ const PaidCheckout = Schema.Struct({
 schema StripeResourceMetadata {
   readonly orgId?: string
   readonly org?: string
-  readonly card?: string
 }
 
 schema StripeResource {
@@ -705,7 +689,7 @@ schema StripeResource {
   readonly metadata?: StripeResourceMetadata
 }
 
-const stripeResourceEvents = new Set(["payment_intent.payment_failed", "invoice.paid", "invoice.payment_failed", "setup_intent.succeeded"])
+const stripeResourceEvents = new Set(["payment_intent.payment_failed", "invoice.paid", "invoice.payment_failed"])
 
 const stripeWebhook = {
   vendor: "stripe",
@@ -734,19 +718,28 @@ const stripeWebhook = {
         receipt: `stripe:wallet-top-up:${paid.id}`,
       }]
     }
+    if (notice.type === "refund.created" || notice.type === "refund.updated" || notice.type === "refund.failed") {
+      const refund = Schema.decodeUnknownEffect(StripeRefundNotice)(notice.data.object) catch () => undefined
+      const org = refund === undefined ? undefined : ids.parse("OrgId", refund.metadata.orgId)
+      if (refund === undefined || org === undefined || notice.id === undefined || notice.created === undefined) return []
+      return [{
+        cell: { kind: "org", org } as CellRef,
+        type: "stripe.wallet_refund_receipt",
+        body: { ...refund, observedAt: notice.created },
+        receipt: `stripe:wallet-refund:${notice.id}`,
+      }]
+    }
     if (!stripeResourceEvents.has(notice.type)) return []
     const obj = Schema.decodeUnknownEffect(StripeResource)(notice.data.object) catch () => undefined
     const rawOrg = obj?.metadata?.orgId ?? obj?.metadata?.org
     const org = rawOrg !== undefined ? ids.parse("OrgId", rawOrg) : undefined
     if (org === undefined) return []
     const amount = obj?.amount
-    const card = obj?.metadata?.card !== undefined ? Number(obj.metadata.card) : undefined
     return [{
       cell: { kind: "org", org } as CellRef,
       type: `stripe.${notice.type}`,
       body: {
         ...(amount !== undefined ? { amount } : {}),
-        ...(card !== undefined && Number.isSafeInteger(card) ? { card } : {}),
       },
     }]
   },

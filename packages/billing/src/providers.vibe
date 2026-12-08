@@ -40,11 +40,16 @@ export interface StripeSubscription {
   readonly status: string
 }
 
-export interface StripeRefund {
-  readonly id: string
-  readonly status: string
-  readonly amount: number
-}
+export const StripePaymentIntentId = Schema.String.check(Schema.isPattern(/^pi_[a-zA-Z0-9_]+$/))
+export const StripeRefundId = Schema.String.check(Schema.isPattern(/^re_[a-zA-Z0-9_]+$/))
+
+const RefundReceipt = Schema.Struct({
+  id: StripeRefundId,
+  status: Schema.String,
+  amount: Schema.Int,
+  payment_intent: StripePaymentIntentId,
+})
+export type StripeRefund = Schema.Schema.Type<typeof RefundReceipt>
 
 export interface StripeInvoice {
   readonly id: string
@@ -80,7 +85,7 @@ export service StripeBilling {
     readonly orgId: string
     readonly idempotencyKey?: string
   }): StripeSubscription!StripeProviderError
-  createRefund(input: { readonly paymentIntent?: string; readonly amount?: number; readonly idempotencyKey?: string }): StripeRefund!StripeProviderError
+  createRefund(input: { readonly paymentIntent: string; readonly amount?: number; readonly correlation?: { readonly orgId: string; readonly requestId: string }; readonly idempotencyKey: string }): StripeRefund!StripeProviderError
   listInvoices(customer?: string): ReadonlyArray<StripeInvoice>!StripeProviderError
 }
 
@@ -135,7 +140,7 @@ export function stripeBillingLayer(
           throw new StripeProviderError({
             message: `stripe ${path} failed (${res.status})`,
             status: res.status,
-            retryable: !declined && res.status >= 500,
+            retryable: !declined && (res.status >= 500 || res.status === 409 || res.status === 429),
             declined,
             code,
           })
@@ -230,14 +235,22 @@ export function stripeBillingLayer(
           )
         },
         effect createRefund(input) {
-          return try postForm<StripeRefund>(
+          if (stripeLivemode(apiKey) === undefined) {
+            throw new StripeProviderError({ message: "stripe API key not configured", status: 503, retryable: false })
+          }
+          const reply = try postForm<unknown>(
             "/v1/refunds",
             {
               payment_intent: input.paymentIntent,
               amount: input.amount,
+              "metadata[orgId]": input.correlation?.orgId,
+              "metadata[walletRefund]": input.correlation?.requestId,
             },
             input.idempotencyKey,
           )
+          return Schema.decodeUnknownEffect(RefundReceipt)(reply) catch effect () => {
+            throw new StripeProviderError({ message: "invalid stripe refund receipt", status: 502, retryable: true })
+          }
         },
         effect listInvoices(customer) {
           const query = customer !== undefined && customer !== "" ? `?customer=${encodeURIComponent(customer)}` : ""

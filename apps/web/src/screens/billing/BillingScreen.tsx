@@ -1,4 +1,4 @@
-// spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "A top-up is at least $10"; spec/identity/index.md, "A person without a passkey adds one when a step asks for it, and the step goes on"; spec/keys/index.md, "Story: Redeem a key"
+// spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "A top-up is at least $10"; spec/billing/index.md, "A refund pays back only the paid balance, never trial credit or included usage"; spec/identity/index.md, "A person without a passkey adds one when a step asks for it, and the step goes on"; spec/keys/index.md, "Story: Redeem a key"
 import {
   Badge,
   Button,
@@ -16,7 +16,6 @@ import {
   Progress,
   Select,
   SelectOption,
-  Switch,
   Table,
   TableBody,
   TableCell,
@@ -70,10 +69,6 @@ const BillingDetailSchema = Schema.Struct({
   planCentsPerSeat: Schema.Number,
   seats: Schema.Number,
   includedCents: Schema.Number,
-  cardLabel: Schema.optional(Schema.String),
-  autoTopUpOn: Schema.Boolean,
-  autoTopUpAmountCents: Schema.Number,
-  autoTopUpBelowCents: Schema.Number,
   lines: Schema.Array(UsageLineSchema),
   projectCaps: Schema.Array(ProjectSpendSchema),
   invoices: Schema.Array(InvoiceSchema),
@@ -86,15 +81,15 @@ type ProjectSpend = Schema.Schema.Type<typeof ProjectSpendSchema>
 type InvoiceRow = Schema.Schema.Type<typeof InvoiceSchema>
 type DealKey = Schema.Schema.Type<typeof DealKeySchema>
 
-interface CheckoutRequest {
+interface WalletRequest {
   readonly amount: number
   readonly idem: IdemKey
 }
 
-type CheckoutAttempt =
+type WalletAttempt =
   | { readonly kind: "draft" }
-  | { readonly kind: "retry"; readonly request: CheckoutRequest }
-  | { readonly kind: "enroll" | "passkey"; readonly request: CheckoutRequest; readonly ask: AskId }
+  | { readonly kind: "retry"; readonly request: WalletRequest }
+  | { readonly kind: "enroll" | "passkey"; readonly request: WalletRequest; readonly ask: AskId }
 
 const checkoutUrlOf = Schema.decodeUnknownOption(Schema.Struct({ checkoutUrl: Schema.String }))
 
@@ -108,7 +103,7 @@ const stripeCheckoutUrl = (value: unknown): string | undefined => {
   return url.origin === checkoutHost && !url.username && !url.password ? url.href : undefined
 }
 
-const checkoutAsk = (href: string) => {
+const approvalAsk = (href: string) => {
   const prefix = "/approve/"
   if (!href.startsWith(prefix) || !URL.canParse(href, checkoutHost)) return undefined
   const url = new URL(href, checkoutHost)
@@ -306,91 +301,119 @@ function ProjectCapsAndInvoices({
   )
 }
 
-function WalletTopUp({ where, disabled }: { readonly where: Where; readonly disabled: boolean }) {
+const refundOf = Schema.decodeUnknownOption(Schema.Struct({ kind: Schema.Literal("refundRequested"), amount: Schema.Number }))
+
+function WalletPayment({ where, disabled, refundCents }: {
+  readonly where: Where
+  readonly disabled: boolean
+  readonly refundCents?: number
+}) {
   const { toast } = useToast()
   const [busy, setBusy] = useState(false)
-  const [topUpOpen, setTopUpOpen] = useState(false)
+  const [open, setOpen] = useState(false)
   const [topUpDollars, setTopUpDollars] = useState("25")
-  const [checkout, setCheckout] = useState<CheckoutAttempt>({ kind: "draft" })
+  const [payment, setPayment] = useState<WalletAttempt>({ kind: "draft" })
 
-  const openCheckout = async (request: CheckoutRequest, ask?: AskId) => {
-    const outcome = await attempt(where.runtime, callTool("billing_topUp", { org: where.org, amount: request.amount }, request.idem, ask === undefined ? { kind: "inline" } : { kind: "approved", ask }))
+  const isRefund = refundCents !== undefined
+  const send = async (request: WalletRequest, ask?: AskId) => {
+    const outcome = await attempt(where.runtime, callTool(isRefund ? "billing_refund" : "billing_topUp", { org: where.org, amount: request.amount }, request.idem, ask === undefined ? { kind: "inline" } : { kind: "approved", ask }))
     const reply = outcome.kind === "ok" ? outcome.value : undefined
     if (reply?.kind === "refused" && reply.why.kind === "NotAnInput" && reply.why.issues === "Wallet Checkout approval expired") {
-      setCheckout({ kind: "draft" })
+      setPayment({ kind: "draft" })
       toast({ title: "Checkout approval expired. Approve this top-up again.", variant: "warning" })
       return
     }
     if (reply?.kind === "refused" && reply.why.kind === "NeedsBrowser") {
-      const approval = checkoutAsk(reply.why.url)
+      const approval = approvalAsk(reply.why.url)
       if (approval !== undefined) {
         const held = await attempt(where.runtime, hasPasskey())
         if (held.kind === "failed") {
-          setCheckout({ kind: "retry", request })
+          setPayment({ kind: "retry", request })
           toast({ title: held.error?.reason ?? "Could not check your passkeys.", variant: "danger" })
           return
         }
-        setCheckout({ kind: held.value ? "passkey" : "enroll", request, ask: approval })
+        setPayment({ kind: held.value ? "passkey" : "enroll", request, ask: approval })
         return
       }
     }
+    if (isRefund) {
+      const received = reply?.kind === "done" ? refundOf(reply.value) : undefined
+      if (received?._tag === "Some" && received.value.amount === request.amount) {
+        setPayment({ kind: "draft" })
+        setOpen(false)
+        toast({ title: "Refund requested", variant: "info" })
+      } else if (reply?.kind === "refused" && reply.why.kind === "NotAnInput") {
+        setPayment({ kind: "draft" })
+        toast({ title: reply.why.issues, variant: "warning" })
+      } else {
+        setPayment({ kind: "retry", request })
+        toast({ title: "Could not request a refund. Try again.", variant: "danger" })
+      }
+      return
+    }
     const url = reply?.kind === "done" ? stripeCheckoutUrl(reply.value) : undefined
     if (url === undefined) {
-      setCheckout({ kind: "retry", request })
+      setPayment({ kind: "retry", request })
       toast({ title: "Could not open Stripe Checkout. Try again.", variant: "danger" })
       return
     }
     browserRedirect(url)
   }
 
-  const submitTopUp = async () => {
+  const submitPayment = async () => {
     if (busy) return
-    if (checkout.kind === "enroll") {
+    if (payment.kind === "enroll") {
       setBusy(true)
       const outcome = await attempt(where.runtime, registerPasskey())
-      if (outcome.kind === "ok") setCheckout({ ...checkout, kind: "passkey" })
+      if (outcome.kind === "ok") setPayment({ ...payment, kind: "passkey" })
       else toast({ title: outcome.error?.reason ?? "Could not add the passkey.", variant: "danger" })
       setBusy(false)
       return
     }
-    if (checkout.kind === "passkey") {
+    if (payment.kind === "passkey") {
       setBusy(true)
-      const outcome = await attempt(where.runtime, verifyStepUp({ ask: checkout.ask, person: where.viewer.id }))
-      if (outcome.kind === "ok") await openCheckout(checkout.request, checkout.ask)
+      const outcome = await attempt(where.runtime, verifyStepUp({ ask: payment.ask, person: where.viewer.id }))
+      if (outcome.kind === "ok") await send(payment.request, payment.ask)
       else toast({ title: outcome.error?.reason ?? "Passkey verification failed.", variant: "danger" })
       setBusy(false)
       return
     }
     const parts = topUpAmount.exec(topUpDollars.trim())
-    const cents = parts === null ? NaN : Number(parts[1]) * 100 + Number((parts[2] ?? "").padEnd(2, "0"))
-    if (!Number.isSafeInteger(cents) || cents < 1000 || cents > 99_999_999) {
+    const cents = refundCents ?? (parts === null ? NaN : Number(parts[1]) * 100 + Number((parts[2] ?? "").padEnd(2, "0")))
+    if (!Number.isSafeInteger(cents) || (!isRefund && (cents < 1000 || cents > 99_999_999))) {
       toast({ title: "Enter an amount from $10 to $999,999.99", variant: "warning" })
       return
     }
-    const request = checkout.kind === "retry" && checkout.request.amount === cents ? checkout.request : { amount: cents, idem: ids.make("IdemKey") }
+    const request = payment.kind === "retry" && payment.request.amount === cents ? payment.request : { amount: cents, idem: ids.make("IdemKey") }
     setBusy(true)
-    await openCheckout(request)
+    await send(request)
     setBusy(false)
   }
 
   return (
-    <Dialog open={topUpOpen} onOpenChange={(open) => {
+    <Dialog open={open} onOpenChange={(next) => {
       if (busy) return
-      setTopUpOpen(open)
-      if (!open) setCheckout({ kind: "draft" })
+      setOpen(next)
+      if (!next) setPayment({ kind: "draft" })
     }}>
-      <DialogTrigger asChild><Button size="sm" disabled={disabled}>Top up</Button></DialogTrigger>
+      <DialogTrigger asChild><Button size="sm" variant={isRefund ? "ghost" : "primary"} disabled={disabled}>{isRefund ? "Request refund" : "Top up"}</Button></DialogTrigger>
       <DialogContent>
-        <DialogTitle>Top up wallet</DialogTitle>
-        <form className="flex flex-col gap-4" onSubmit={(e) => { e.preventDefault(); void submitTopUp() }}>
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="topup-amount">Amount (USD)</Label>
-            <Input id="topup-amount" inputMode="decimal" required value={topUpDollars} readOnly={checkout.kind === "passkey" || checkout.kind === "enroll"} onChange={(e) => setTopUpDollars(e.target.value)} />
-          </div>
+        <DialogTitle>{isRefund ? "Refund wallet balance" : "Top up wallet"}</DialogTitle>
+        <form className="flex flex-col gap-4" onSubmit={(event) => { event.preventDefault(); void submitPayment() }}>
+          {isRefund ? (
+            <p className="text-sm text-muted-foreground">
+              Stripe will return {usd(payment.kind === "draft" ? refundCents : payment.request.amount)} to the payment methods used for your top-ups.
+            </p>
+          ) : (
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="topup-amount">Amount (USD)</Label>
+              <Input id="topup-amount" inputMode="decimal" required value={topUpDollars} readOnly={payment.kind === "passkey" || payment.kind === "enroll"} onChange={(event) => setTopUpDollars(event.target.value)} />
+            </div>
+          )}
           <CardFooter>
             <DialogClose asChild><Button variant="ghost" disabled={busy}>Cancel</Button></DialogClose>
             <Button type="submit" disabled={busy} loading={busy}>
-              {checkout.kind === "enroll" ? "Add a passkey to approve this" : checkout.kind === "passkey" ? "Approve with passkey" : "Continue to Stripe"}
+              {payment.kind === "enroll" ? "Add a passkey to approve this" : payment.kind === "passkey" ? "Approve with passkey" : isRefund ? "Continue to approval" : "Continue to Stripe"}
             </Button>
           </CardFooter>
         </form>
@@ -410,10 +433,8 @@ export function BillingScreen({ where }: { readonly where: Where }) {
 
   const [capDialog, setCapDialog] = useState<{ readonly open: boolean; readonly projectId?: string; readonly label: string }>({ open: false, label: "" })
   const [capDollarsDraft, setCapDollarsDraft] = useState("100")
-  const [refundOpen, setRefundOpen] = useState(false)
   const [keyCode, setKeyCode] = useState("")
   const [selectedMonth, setSelectedMonth] = useState("")
-  const [autoTopUpOverride, setAutoTopUpOverride] = useState<boolean | undefined>(undefined)
   const [orgCapOverride, setOrgCapOverride] = useState<number | undefined>(undefined)
   const [projectCapOverrides, setProjectCapOverrides] = useState<Readonly<Record<string, number>>>({})
   const [redeemedKey, setRedeemedKey] = useState<string | undefined>(undefined)
@@ -428,7 +449,7 @@ export function BillingScreen({ where }: { readonly where: Where }) {
   const capCents = orgCapOverride ?? meter?.capCents ?? 5000
   const month = meter?.month ?? "This month"
   const walletCents = meter?.balanceCents
-  const autoTopUpOn = autoTopUpOverride ?? detail?.autoTopUpOn ?? false
+  const latestRefund = meter?.refunds?.latest
   const lines = detail?.lines ?? []
   const invoices = detail?.invoices ?? []
   const projectCaps = detail?.projectCaps ?? (where.projects ?? []).map((p) => ({ id: p.id, name: p.name, spentCents: 0, capCents: 5000 }))
@@ -517,38 +538,27 @@ export function BillingScreen({ where }: { readonly where: Where }) {
               <strong className="text-3xl font-semibold tracking-tight tabular-nums" aria-label="Wallet balance">{walletCents === undefined ? "—" : usd(walletCents)}</strong>
             </div>
             {canTopUp ? (
-              <WalletTopUp where={where} disabled={busy} />
+              <WalletPayment where={where} disabled={busy} />
             ) : null}
           </div>
-          <div className="flex items-center justify-between gap-3 border-t border-border pt-3">
-            <div className="flex flex-col">
-              <Label htmlFor="billing-auto-top-up">Auto top-up</Label>
-              <span className="text-xs text-muted-foreground">
-                Add {dollars(detail?.autoTopUpAmountCents ?? 2500)} when below {dollars(detail?.autoTopUpBelowCents ?? 1000)}
-              </span>
+          {canTopUp && walletCents !== undefined && walletCents > 0 ? (
+            <div className="flex items-center justify-between gap-3 border-t border-border pt-3">
+              {walletCents === meter?.refunds?.refundableCents ? (
+                <WalletPayment where={where} disabled={busy} refundCents={walletCents} />
+              ) : (
+                <p className="text-sm text-muted-foreground">This balance needs support review before a refund can be requested.</p>
+              )}
             </div>
-            <Switch
-              id="billing-auto-top-up"
-              checked={autoTopUpOn}
-              disabled={!canTopUp || busy}
-              onCheckedChange={(checked) => void runBilling("billing_chooseAutoTopUp", { wanted: checked }, checked ? "Auto top-up enabled" : "Auto top-up disabled", () => setAutoTopUpOverride(checked))}
-            />
-          </div>
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-xs text-muted-foreground">
-            <span>{detail?.cardLabel ?? "No payment card on file"}</span>
-            {canTopUp && detail?.cardLabel ? (
-              <div className="flex gap-2">
-                <Button size="sm" variant="ghost" disabled={busy} onClick={() => void runBilling("billing_replaceCard", {}, "Opened card replacement checkout")}>
-                  Replace card
-                </Button>
-                {walletCents !== undefined && walletCents > 0 ? (
-                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => setRefundOpen(true)}>
-                    Request refund
-                  </Button>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
+          ) : null}
+          {latestRefund === undefined ? null : (
+            <p className="text-sm text-muted-foreground" role="status">
+              {latestRefund.status === "succeeded"
+                ? `Stripe refunded ${usd(latestRefund.amount)}.`
+                : latestRefund.status === "pending"
+                  ? `Refund pending for ${usd(latestRefund.amount)}.`
+                  : `Your ${usd(latestRefund.amount)} refund needs support review.`}
+            </p>
+          )}
         </Card>
       </div>
 
@@ -597,27 +607,6 @@ export function BillingScreen({ where }: { readonly where: Where }) {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={refundOpen} onOpenChange={setRefundOpen}>
-        <DialogContent>
-          <DialogTitle>Refund wallet balance</DialogTitle>
-          <p className="text-sm text-muted-foreground">
-            {walletCents === undefined ? "Your wallet balance" : usd(walletCents)} will be refunded to {detail?.cardLabel ?? "your card"} and auto top-up will turn off.
-          </p>
-          <CardFooter>
-            <DialogClose asChild><Button variant="ghost">Cancel</Button></DialogClose>
-            <Button
-              variant="destructive"
-              disabled={busy}
-              onClick={() => void runBilling("billing_refund", { amountCents: walletCents }, "Refund requested", () => {
-                setAutoTopUpOverride(false)
-                setRefundOpen(false)
-              })}
-            >
-              Confirm refund
-            </Button>
-          </CardFooter>
-        </DialogContent>
-      </Dialog>
     </div>
   )
 }
