@@ -147,7 +147,7 @@ export default Alchemy.Stack(
     }
     const revisionBoatKey = process.env.BOAT_API_KEY?.trim();
     const llmApiKey = process.env.LLM_API_KEY?.trim() || process.env.ANTHROPIC_API_KEY?.trim();
-    const llmApiBaseUrl = process.env.LLM_API_BASE_URL?.trim();
+    const llmApiBaseUrl = process.env.LLM_API_BASE_URL?.trim() || (llmApiKey ? "https://api.anthropic.com" : undefined);
     const artifactsToken = process.env.SLOP_ARTIFACTS_API_TOKEN?.trim();
     const wfpToken = process.env.SLOP_WFP_RUNTIME_TOKEN?.trim();
     const previewDomain = process.env.SLOP_PREVIEW_DOMAIN?.trim().toLowerCase()
@@ -159,7 +159,10 @@ export default Alchemy.Stack(
     if (revisionBoatKey) controlConfig.BOAT_API_KEY = Redacted.make(revisionBoatKey);
     if (llmApiKey) controlConfig.LLM_API_KEY = Redacted.make(llmApiKey);
     if (llmApiBaseUrl) controlConfig.LLM_API_BASE_URL = Redacted.make(llmApiBaseUrl);
-    if (previewDomain) controlConfig.PREVIEW_DOMAIN = Redacted.make(previewDomain);
+    if (previewDomain) {
+      controlConfig.PREVIEW_DOMAIN = Redacted.make(previewDomain);
+      controlConfig.SLOP_PREVIEW_DOMAIN = Redacted.make(previewDomain);
+    }
     if (stageTarget.kind === "staging" && (smokeOrg || smokeProject || smokeSha)) {
       if (!smokeOrg || !/^org_[0-9A-HJKMNP-TV-Z]{26}$/.test(smokeOrg) ||
           !smokeProject || !/^prj_[0-9A-HJKMNP-TV-Z]{26}$/.test(smokeProject) ||
@@ -239,6 +242,7 @@ export default Alchemy.Stack(
       routes: dispatchRoutes,
       routesDb: dispatchRoutesDb,
       exactHost,
+      ...(previewDomain ? { previewDomain } : {}),
       env: { USAGE_ANALYTICS: dispatchUsage },
     }).pipe(Alchemy.AdoptPolicy.adopt(true));
 

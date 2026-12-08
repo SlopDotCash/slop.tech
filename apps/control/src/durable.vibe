@@ -94,6 +94,7 @@ const controlSecretNames: ReadonlyArray<string> = [
   "LLM_API_KEY",
   "LLM_API_BASE_URL",
   "PREVIEW_DOMAIN",
+  "SLOP_PREVIEW_DOMAIN",
   "EMAIL_FROM",
   "TURNSTILE_SECRET",
   "ARTIFACTS_NAMESPACE",

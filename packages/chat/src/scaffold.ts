@@ -533,14 +533,17 @@ export function computeUnifiedDiff(
   return { diffFiles, diff, diffSummary }
 }
 
-function dnsSlug(raw: string): string {
-  return raw.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").replace(/--+/g, "-").slice(0, 32) || "app"
+function singleDashSlug(raw: string, fallback: string, maxLen: number): string {
+  const cleaned = raw.toLowerCase().replace(/[^a-z0-9-]/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "")
+  return (cleaned || fallback).slice(0, maxLen).replace(/-+$/, "") || fallback
 }
 
 /** @throws {never} */
 export function previewUrlFor(org: string, project: string, threadNum: number, previewDomain: string): string {
   const domain = previewDomain.trim().toLowerCase() || "preview.slop.tech"
-  return `https://${dnsSlug(org)}--${dnsSlug(project)}--t${threadNum}.${domain}`
+  const orgSlug = singleDashSlug(org.replace(/^org_/, ""), "org", 20)
+  const projectSlug = singleDashSlug(project.replace(/^prj_/, ""), "app", 20)
+  return `https://${orgSlug}--${projectSlug}--t${threadNum}.${domain}`
 }
 
 /** @throws {never} */

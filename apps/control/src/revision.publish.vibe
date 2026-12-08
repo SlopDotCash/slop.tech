@@ -1,6 +1,6 @@
 // spec/hosting/index.md, "Story: Ship to production safely"
-import { d1ReleaseRouteStore } from "@vc/dispatch"
-import type { PublicationWork } from "@vc/hosting"
+import { d1PreviewRouteStore, d1ReleaseRouteStore } from "@vc/dispatch"
+import type { PreviewRouteTarget, PublicationWork } from "@vc/hosting"
 import { ids } from "@vc/kit"
 import type { SourceRevision } from "@vc/kit"
 import type { D1DatabaseLike } from "./db.vibe"
@@ -20,8 +20,31 @@ export function smokeRevision(target: SmokeTargetConfig, source: SourceRevision)
     source.sha === target.sha && source.ref === "refs/heads/main"
 }
 
+function makeRegisterPreview(database: D1DatabaseLike) {
+  return (target: PreviewRouteTarget) => effect {
+    const domain = (target.previewDomain ?? "preview.slop.tech").trim().toLowerCase() || "preview.slop.tech"
+    try Effect.tryPromise({
+      try: async () => {
+        const store = await d1PreviewRouteStore(database)
+        await store.setPreview(target.orgSlug, target.projectSlug, String(target.thread), {
+          orgId: target.org,
+          projectId: target.project,
+          scriptName: target.scriptName,
+          env: "preview",
+          status: "active",
+          threadId: target.threadId ?? String(target.thread),
+          deployedAt: Date.now(),
+        })
+      },
+      catch: () => ({ retryable: true }),
+    })
+    return `https://${target.orgSlug}--${target.projectSlug}--t${target.thread}.${domain}`
+  }
+}
+
 export function stagingPublication(target: SmokeTargetConfig, git: GitEdgeConfig, database: D1DatabaseLike): PublicationWork {
   return {
+    registerPreview: makeRegisterPreview(database),
     activate: (candidate) => effect {
       const source = candidate.source
       const org = ids.parse("OrgId", source.org)
@@ -69,6 +92,7 @@ export function tenantPublication(
   prodDomain = "slop.tech",
 ): PublicationWork {
   return {
+    registerPreview: makeRegisterPreview(database),
     activate: (candidate) => effect {
       const source = candidate.source
       if (smoke !== undefined && smokeRevision(smoke, source)) {

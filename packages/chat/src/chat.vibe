@@ -1,6 +1,6 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/chat/index.md, "Story: Attach files to a prompt or message"
 import {
-  CellStore, accept, bindTools, defineArea, emit, host, wholeState,
+  CellStore, accept, bindTools, defineArea, emit, host, threadNumberOf, wholeState,
 } from "@vc/kit"
 import type {
   Acting, CellRef, GenMachine, InstanceKey, Job, OrgId, ProjectId, SendIn, ThreadId,
@@ -386,6 +386,8 @@ interface ThreadDetail {
   readonly mergedComments?: number
   readonly person?: string
   readonly ask?: string
+  readonly sha?: string
+  readonly previewUrl?: string
 }
 
 function actorFor(acting: Acting): Actor {
@@ -409,19 +411,6 @@ function baseDetail(acting: Acting, input: { readonly org: string; readonly proj
     thread: input.thread,
     ...(person === undefined ? {} : { person }),
   }
-}
-
-function threadNumberOf(key: string): number {
-  const digits = /(\d+)$/.exec(key)
-  if (digits !== null) {
-    const parsed = Number.parseInt(digits[1] ?? "1", 10)
-    if (Number.isSafeInteger(parsed) && parsed > 0) return parsed
-  }
-  let hash = 0
-  for (let i = 0; i < key.length; i += 1) {
-    hash = ((hash * 31) + key.charCodeAt(i)) % 999_983
-  }
-  return hash + 1
 }
 
 interface CoordinateJobInput {
@@ -768,6 +757,13 @@ const chatJobs: ReadonlyArray<Job<Event, Thread, ChatProviders>> = [
         previewUrl: result.previewUrl,
         ...(result.diffSummary === "" ? {} : { diffSummary: result.diffSummary }),
       })
+      return {
+        kind: "accepted" as const,
+        detail: {
+          ...(current.sha === undefined ? {} : { sha: current.sha }),
+          previewUrl: result.previewUrl,
+        } satisfies ThreadDetail,
+      }
     },
   },
   {
@@ -1213,9 +1209,15 @@ const chatEmits = [
     (_after, _before, _detail, key) => ({ thread: key as string, spent: 0 }),
     (msg, from) => ({ cell: projectOf(from), key: msg.thread as InstanceKey }),
   ),
-  emit<Thread, ThreadDetail | undefined, { readonly thread: string; readonly trigger: "Push" | "Merge"; readonly merged: boolean }>(
+  emit<Thread, ThreadDetail | undefined, { readonly thread: string; readonly trigger: "Push" | "Merge"; readonly merged: boolean; readonly sha?: string; readonly previewUrl?: string }>(
     Chat.emitChatHandInChecks.instance,
-    (after, _before, _detail, key) => ({ thread: key as string, trigger: after.merged ? ("Merge" as const) : ("Push" as const), merged: after.merged }),
+    (after, _before, detail, key) => ({
+      thread: key as string,
+      trigger: after.merged ? ("Merge" as const) : ("Push" as const),
+      merged: after.merged,
+      ...(detail?.sha === undefined ? {} : { sha: detail.sha }),
+      ...(detail?.previewUrl === undefined ? {} : { previewUrl: detail.previewUrl }),
+    }),
     (msg, from) => ({ cell: projectOf(from), key: msg.thread as InstanceKey }),
   ),
   emit<Thread, ThreadDetail | undefined, { readonly thread: string }>(

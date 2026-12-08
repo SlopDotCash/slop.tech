@@ -1,5 +1,5 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Preview every change"; spec/containers/index.md, "Story: Start working in seconds"; spec/projects/index.md, "Story: Start a project from a prompt"
-import { ids, type InstanceKey, type OrgId, type ProjectId, type ThreadId } from "@vc/kit"
+import { ids, threadNumberOf, type InstanceKey, type OrgId, type ProjectId, type ThreadId } from "@vc/kit"
 import { Schema } from "effect"
 import { type PromptAttachment, toAttachmentInput } from "../../attachments.ts"
 import {
@@ -276,8 +276,9 @@ export const resolvePreview = (
   checksState: ChecksCellFrame | undefined,
   hostingState: HostingCellFrame | undefined,
 ): ResolvedPreview => {
-  const hostingMatch = hostingState?.previews.find((p) => p.threadId === active.id)
-    ?? hostingState?.previews[hostingState.previews.length - 1]
+  const activeThreadNum = threadNumberOf(active.id)
+  const hostingMatch = hostingState?.previews.find((p) => p.threadId === active.id || p.thread === activeThreadNum)
+    ?? hostingState?.previews.find((p) => p.threadId === undefined)
   if (hostingMatch) {
     const url = normalizePreviewUrl(hostingMatch.previewUrl)
     return { url, displayUrl: url ? stripProtocol(url) : undefined, state: hostingMatch.state }
