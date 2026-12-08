@@ -1,6 +1,6 @@
 // spec/delivery/index.md, "Story: A message between cells is applied once"; spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"; spec/system/index.md, "A box asks its organization for a lease, and the organization answers each ask"
 import type {
-  Acting, AskId, CellDef, CellKind, CellRef, CellRuntime, Command, Frame, IdemKey, InstanceKey, Instant, LogPosition,
+  Acting, AskId, CellDef, CellKind, CellRef, CellRuntime, Command, Frame, IdemKey, InstanceKey, Instant, JobPlan, LogPosition,
   Policies, Principal, Reply, ServiceName, Signal, SqlValue, ToolError, Verified,
 } from "./kit.ts"
 import { CellStore, Clock, Courier, CurrentArea, ProviderInputs } from "./services.ts"
@@ -30,7 +30,7 @@ export interface OutboxRow {
   readonly attempts: number
 }
 
-interface JobTarget { readonly module: string; readonly key: InstanceKey; readonly job: string; readonly lease?: { readonly id: string; readonly since: number } }
+interface JobTarget { readonly module: string; readonly key: InstanceKey; readonly job: string; readonly input?: unknown; readonly lease?: { readonly id: string; readonly since: number } }
 
 interface Cell {
   readonly def: AnyDef
@@ -211,18 +211,28 @@ effect function step(r: Run, host: AnyHost, key: InstanceKey, event: { readonly 
     try fail({ kind: "NoLease" })
   }
   const after = host.apply(before, event, by) catch effect () => { try fail({ kind: "Rejected", event: event.type }) }
+  const jobs = host.jobs.filter((job) => job.when(after, event))
+  const planned: Array<{ readonly name: string; readonly input?: unknown }> = []
+  for (const job of jobs) {
+    const prepare = job.prepare
+    const plan: JobPlan = prepare === undefined ? { kind: "run", input: undefined }
+      : try inArea(area, prepare({ cell: r.cell.ref, key, before, accepted: after, event, detail, now: r.now as Instant }))
+    if (plan.kind === "run") planned.push({ name: job.name, input: plan.input })
+  }
   try inArea(area, host.lens.write(key, after, detail))
   const seq = try logged(r, area, key, host.redact(event), by, cause)
   if (host.clock !== undefined) {
     try run("insert into clock (area, key, last) values (?, ?, ?) on conflict (area, key) do nothing", area, key, r.now)
     wake(r, area, key, host.clock(after, r.now as Instant, r.now as Instant).next)
   }
-  const jobs = host.jobs.filter((job) => job.when(after, event))
-  const startsWork = jobs.length > 0 && host.lease !== undefined && host.lease.gated.includes(event.type)
+  const startsWork = planned.length > 0 && host.lease !== undefined && host.lease.gated.includes(event.type)
   const lease = startsWork ? (try liveLease(r))?.id ?? "" : undefined
-  for (const job of jobs) {
+  for (const job of planned) {
     const id = try nextId(r.cell)
-    const target: JobTarget = lease === undefined ? { module: area, key, job: job.name } : { module: area, key, job: job.name, lease: { id: lease, since: r.now } }
+    const target: JobTarget = {
+      module: area, key, job: job.name, input: job.input,
+      ...(lease === undefined ? {} : { lease: { id: lease, since: r.now } }),
+    }
     try run("insert into outbox (id, kind, target, body, due, attempts) values (?, 'job', ?, ?, ?, 0)", id, toJson(target), toJson(after), r.now)
   }
   r.touched.push({ area, key })
@@ -671,6 +681,11 @@ effect function onJobDone(r: Run, c: Extract<Command, { kind: "jobDone" }>) {
   const target = fromJson(row.target) as JobTarget
   const host = hostOf(r.cell, target.module)
   if (host !== undefined) {
+    const complete = host.jobs.find((j) => j.name === target.job)?.complete
+    if (complete !== undefined && c.result !== undefined) {
+      try inArea(target.module, complete(target.key, target.input, c.result))
+      r.touched.push({ area: target.module, key: target.key })
+    }
     const by = try host.self
     const cause = position(r.cell, "~job", row.id, 0)
     for (const [i, raw] of c.events.entries()) {
@@ -909,20 +924,26 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
 
   effect function performJob(row: OutboxRow) {
     const target = fromJson(row.target) as JobTarget
+    const jobRef = { module: target.module, key: target.key, job: target.job }
     const job = def.hosts.find((h) => h.module === target.module)?.jobs.find((j) => j.name === target.job)
-    if (job === undefined) return try drop(row, { job: target, why: "no such job here" })
+    if (job === undefined) return try drop(row, { job: jobRef, why: "no such job here" })
     if (try settle(try clock.now, (r) => unleased(r, row, target))) return
     const permitted = permitsFor(row.id)
-    const performed = job.perform(target.key, fromJson(row.body), row.id as IdemKey, { cell: ref })
+    const performed = job.perform(target.key, fromJson(row.body), row.id as IdemKey, { cell: ref, input: target.input, now: (try clock.now) as Instant, lastAttempt: row.attempts + 1 >= jobAttempts })
       |> Effect.provideService(%, Permits, permitted.permits)
       |> Effect.provideService(%, ProviderInputs, definedByArea(job) ? inputs : { secrets: {}, endpoints: inputs.endpoints })
     const outcome = try Effect.promise((signal) => Effect.runPromiseExit(performed, { signal }))
-    if (Exit.isSuccess(outcome)) return try command({ kind: "jobDone", job: row.id, events: outcome.value })
+    if (Exit.isSuccess(outcome)) {
+      const done = outcome.value
+      return try command("events" in done
+        ? { kind: "jobDone", job: row.id, events: done.events, result: done.result }
+        : { kind: "jobDone", job: row.id, events: done })
+    }
     if (permitted.attempt.asked) return
     const failure = Cause.findErrorOption(outcome.cause)
     if (Option.isSome(failure) && failure.value.retryable && row.attempts + 1 < jobAttempts) return try retry(row)
     const attempts = row.attempts + 1
-    try drop(row, Option.isSome(failure) ? { job: target, attempts } : { job: target, attempts, died: defectName(outcome.cause) })
+    try drop(row, Option.isSome(failure) ? { job: jobRef, attempts } : { job: jobRef, attempts, died: defectName(outcome.cause) })
   }
 
   effect function deliverRow(row: OutboxRow) {
