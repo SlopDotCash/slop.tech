@@ -7,9 +7,7 @@ export {
   isMainBranchRef,
   lookupStageCache,
   orderedStages,
-  runStageInBoat,
   stageDisplayNames,
   storeStageCache,
-  verifyArtifactsReachable,
 } from "./providers.ts";
 export type { CacheProbe, ChecksProviderConfig, StageExecution } from "./providers.ts";

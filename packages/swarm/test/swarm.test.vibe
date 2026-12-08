@@ -2,7 +2,7 @@
 import { assert, it } from "@effect/vitest"
 import { ids } from "@vc/kit"
 import type { CellRef, InstanceKey, OrgId, ProjectId, Reply, Signal } from "@vc/kit"
-import { fullTwinLayer, inCells, makeRepo, onMain, pushBranch } from "@vc/harness"
+import { fullTwinLayer, inCells, makeRepo, onMain, pushBranch, sendHttp } from "@vc/harness"
 import { Twins } from "@vc/twins"
 import type { Goal } from "../gen/swarm.ts"
 import { swarm } from "../src/index.ts"
@@ -27,14 +27,15 @@ function stagesOf(goal: Goal) {
 
 const accountId = "0123456789abcdef0123456789abcdef"
 
-it.live(`Give a goal and let it run: tasks start, each in a container of its own, once their needs merge, only a task's run hands it in, checks merge its branch into main in git or repair it, a branch that conflicts with main goes back to its helper, the final checks finish the goal, a lost container starts its task again, a task that needs one not planned before it is refused, and the project's next goal runs beside the finished one (${storyGoal}; ${storyParallel}; ${storyWires})`, () =>
+it.live(`Give a goal and let it run: tasks start, each in a container of its own, once their needs merge, only a task's run hands it in, checks merge its branch into main in git or repair it, a branch that conflicts with main goes back to its helper, a merge that cannot be made once its retries run out goes back too and a third such failure fails the goal, the final checks finish the goal, a lost container starts its task again, a task that needs one not planned before it is refused, and the project's next goal runs beside the finished one (${storyGoal}; ${storyParallel}; ${storyWires})`, () =>
   effect {
     const { endpoints } = try Twins
     const store = { apiUrl: endpoints.artifacts.replace(/\/+$/, ""), accountId, namespace: "vibecloud", token: "cf_twin_token" }
+    const namespace = `swarm-${ids.make("IdemKey")}`
     const cells = try inCells([swarm], {
       schedule: "eager",
-      namespace: `swarm-${ids.make("IdemKey")}`,
-      secrets: { BOAT_API_KEY: "boat_twin_swarm", ARTIFACTS_API_TOKEN: store.token, CLOUDFLARE_ACCOUNT_ID: accountId, ARTIFACTS_NAMESPACE: store.namespace },
+      namespace,
+      secrets: { BOAT_API_KEY: "boat_twin_swarm", TWIN_NAMESPACE: namespace, ARTIFACTS_API_TOKEN: store.token, CLOUDFLARE_ACCOUNT_ID: accountId, ARTIFACTS_NAMESPACE: store.namespace },
     })
     try ensuring(effect {
       const org: OrgId = ids.make("OrgId")
@@ -132,6 +133,32 @@ it.live(`Give a goal and let it run: tasks start, each in a container of its own
       try plan([[2]])
       const refused = try read
       try same([refused.phase, refused.count], ["Draft", 0])
+
+      goal = "g4"
+      try plan([[]])
+      const unmergeable = (try read).tasks[0]?.container ?? ""
+      const refuseMerge = (status: number, times: number) => effect {
+        const armed = try Effect.tryPromise(() => sendHttp("POST", `${endpoints.boat}/__twin/fail`, { namespace, body: { route: "/sandboxes", status, times } }))
+        try same(armed.status, 200)
+      }
+      const handInFailingMerge = (attempt: number, status: number, times: number) => effect {
+        try same(try asRun("swarm_handIn", { task: 0 }, unmergeable), "done")
+        try pushed("task/g4/0", { "late.txt": `attempt ${attempt}\n` }, true)
+        try refuseMerge(status, times)
+        try signal("checksPassSwarm", { runKey: `g4/task-0-${attempt}` })
+      }
+      try handInFailingMerge(0, 503, 8)
+      const retrying = try read
+      for (let wait = 0; wait < 8; wait++) try cells.advance(70_000)
+      const outage = try read
+      try handInFailingMerge(1, 403, 1)
+      const refusedOnce = try read
+      try handInFailingMerge(2, 403, 1)
+      const gaveUp = try read
+      try same(
+        [stagesOf(retrying), [stagesOf(outage), outage.tasks[0]?.repairs, outage.tasks[0]?.container], [stagesOf(refusedOnce), refusedOnce.tasks[0]?.repairs], [gaveUp.phase, stagesOf(gaveUp)], try main("late.txt")],
+        [["Merging"], [["Working"], 1, unmergeable], [["Working"], 2], ["Failed", ["Ended"]], undefined],
+      )
 
       const otherProject: ProjectId = ids.make("ProjectId")
       const other: CellRef = { kind: "project", org, project: otherProject }

@@ -45,16 +45,28 @@ export function repoStoreOf(secrets: Readonly<Record<string, string>>, endpoints
   return { kind: "wired", store: { apiUrl: endpoints.artifacts.replace(/\/+$/, ""), accountId, namespace: secrets.ARTIFACTS_NAMESPACE ?? "vibecloud", token } }
 }
 
+function namespacesUrl(store: RepoStore): string {
+  return `${store.apiUrl}/client/v4/accounts/${encodeURIComponent(store.accountId)}/artifacts/namespaces`
+}
+
+function reposUrl(store: RepoStore): string {
+  return `${namespacesUrl(store)}/${encodeURIComponent(store.namespace)}/repos`
+}
+
 function repoUrl(store: RepoStore, repo: RepoAt): string {
-  return `${store.apiUrl}/client/v4/accounts/${encodeURIComponent(store.accountId)}/artifacts/namespaces/${encodeURIComponent(store.namespace)}/repos/${encodeURIComponent(repoName(repo))}`
+  return `${reposUrl(store)}/${encodeURIComponent(repoName(repo))}`
 }
 
 function refusedBy(status: number, what: string): RepoRefused {
   return new RepoRefused(`the repository store refused ${what} (${status})`, status >= 500 || status === 408 || status === 429)
 }
 
+function sent(store: RepoStore, url: string, init: RequestInit = {}): Promise<Response> {
+  return fetch(url, { ...init, headers: { authorization: `Bearer ${store.token}`, "content-type": "application/json" } })
+}
+
 async function asked<T>(store: RepoStore, url: string, what: string, init: RequestInit = {}): Promise<T> {
-  const response = await fetch(url, { ...init, headers: { authorization: `Bearer ${store.token}`, "content-type": "application/json" } })
+  const response = await sent(store, url, init)
   if (!response.ok) throw refusedBy(response.status, what)
   const envelope = (await response.json()) as { readonly success?: boolean; readonly result?: T }
   if (envelope.success !== true || envelope.result === undefined) throw refusedBy(response.status, what)
@@ -87,4 +99,21 @@ export async function readRepoFile(store: RepoStore, repo: RepoAt, ref: string, 
   if (response.status === 404) return undefined
   if (!response.ok) throw refusedBy(response.status, `reading ${path} of ${repoName(repo)}`)
   return await response.text()
+}
+
+/** @throws {RepoRefused} */
+export async function makeRepo(store: RepoStore, repo: RepoAt): Promise<void> {
+  const space = await sent(store, namespacesUrl(store), { method: "POST", body: JSON.stringify({ namespace: store.namespace }) })
+  await space.body?.cancel()
+  if (!space.ok && space.status !== 409) throw refusedBy(space.status, `making the namespace ${store.namespace}`)
+  const made = await sent(store, reposUrl(store), { method: "POST", body: JSON.stringify({ name: repoName(repo), description: `slop.tech project ${repoName(repo)}` }) })
+  await made.body?.cancel()
+  if (!made.ok && made.status !== 409) throw refusedBy(made.status, `making ${repoName(repo)}`)
+}
+
+/** @throws {RepoRefused} */
+export async function dropRepo(store: RepoStore, repo: RepoAt): Promise<void> {
+  const dropped = await sent(store, repoUrl(store, repo), { method: "DELETE" })
+  await dropped.body?.cancel()
+  if (!dropped.ok && dropped.status !== 404) throw refusedBy(dropped.status, `deleting ${repoName(repo)}`)
 }

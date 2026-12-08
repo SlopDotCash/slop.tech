@@ -708,7 +708,7 @@
         "cfedbbb1f671"
       ],
       "Story: Check every change / Every run ends: it passes, fails or is cancelled": [
-        "33b3ee7c1536",
+        "02994bcf0232",
         "faee84d0adfc",
         "cfedbbb1f671"
       ],
@@ -2201,7 +2201,7 @@
         "037f8543ba0d"
       ],
       "Story: Give a goal and let it run / A task that fails is repaired at most twice, and a third failure fails the goal": [
-        "fb9c83de9a7d",
+        "2d8955e0384a",
         "d76e7b4640d9",
         "d44766a194f0"
       ],

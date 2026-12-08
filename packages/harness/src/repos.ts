@@ -4,25 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { Effect } from "effect";
-import { openRepo, readRepoFile, repoName, type RepoAt, type RepoStore } from "@vc/kit";
+import { makeRepo as madeRepo, openRepo, readRepoFile, type RepoAt, type RepoStore } from "@vc/kit";
 
 const run = promisify(execFile);
-
-async function rest(store: RepoStore, path: string, body: unknown): Promise<number> {
-  const response = await fetch(`${store.apiUrl}/client/v4/accounts/${store.accountId}/artifacts/namespaces${path}`, {
-    method: "POST",
-    headers: { authorization: `Bearer ${store.token}`, "content-type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  await response.body?.cancel();
-  return response.status;
-}
-
-async function madeRepo(store: RepoStore, repo: RepoAt): Promise<void> {
-  await rest(store, "", { namespace: store.namespace });
-  const made = await rest(store, `/${store.namespace}/repos`, { name: repoName(repo) });
-  if (made !== 200 && made !== 201) throw new Error(`the repository was not made: ${made}`);
-}
 
 async function pushedBranch(store: RepoStore, repo: RepoAt, branch: string, files: Readonly<Record<string, string>>, onMain: boolean): Promise<void> {
   const opened = await openRepo(store, repo, "write");

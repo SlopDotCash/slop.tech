@@ -114,7 +114,9 @@ pure def stepPositionOnlyAdvances(before: Run, after: Run): bool =
 
 The runner does not leave a running run waiting. It ends within eleven
 events, because the first is its arrival and each one after it passes a
-stage or ends the run.
+stage or ends the run. A stage the runner still cannot start once its
+retries run out, because no machine or copy of the work can be had, ends
+the run cancelled, as if its work were stopped, and bills nothing for it.
 
 ```quint
 pure def leadsToEnded(r: Run, later: Run): bool = later.result != Running

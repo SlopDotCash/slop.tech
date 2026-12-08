@@ -58,7 +58,7 @@ effect function callReadChecks(
   return (reply as Extract<Reply, { kind: "done" }>).value as ChecksSummary
 }
 
-it.live(`${storyCheck} — push runs all 10 stages in Boat and stores cache`, () =>
+it.live(`${storyCheck} — push runs all 10 stages in Boat and stores cache, and a run whose stage no machine can be had for ends cancelled and billed nothing`, () =>
   effect {
     provide twinsLayer {
       const { endpoints } = try Twins
@@ -79,6 +79,19 @@ it.live(`${storyCheck} — push runs all 10 stages in Boat and stores cache`, ()
       const project = ids.make("ProjectId")
       const ref: CellRef = { kind: "project", org, project }
       const runtime = try cells.at(ref)
+
+      const stranded = ids.make("ProjectId")
+      const armed = try Effect.tryPromise(() => sendHttp("POST", `${endpoints.boat}/__twin/fail`, { namespace, body: { route: "/sandboxes", status: 403, times: 1 } }))
+      try same(armed.status, 200)
+      try (try cells.at({ kind: "project", org, project: stranded })).command({
+        kind: "outside",
+        type: "repo.pushed",
+        id: "push-stranded",
+        body: { id: "push-stranded", org, project: stranded, thread: "refs/heads/thread-1", sha: "d".repeat(40), via: "edge" },
+      })
+      try cells.settle()
+      const strandedRun = (try callReadChecks(cells, org, stranded)).run
+      try same([strandedRun.result, strandedRun.position, strandedRun.billed, strandedRun.cutOff], ["Cancelled", 0, 0, false])
 
       try runtime.command({
         kind: "outside",
@@ -113,10 +126,7 @@ it.live(`${storyStale} — push reuses untrusted cache while main merge requires
       try ensureR2Bucket(endpoints.r2, bucket, namespace)
 
       const config = {
-        boatUrl: endpoints.boat,
         r2Url: endpoints.r2,
-        artifactsUrl: endpoints.artifacts,
-        boatApiKey: "boat_twin_cache_key",
         r2Token: "",
         r2AccountId: "acc_checks",
         r2Bucket: bucket,

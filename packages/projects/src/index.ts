@@ -6,7 +6,5 @@ export {
   sanitizeRepoName,
   verifyArtifactsSignature,
   verifyArtifactsWebhook,
-  type ArtifactsRepoInfo,
-  type MintedRepoToken,
   type ProjectsProviderShape,
 } from "./providers.ts";

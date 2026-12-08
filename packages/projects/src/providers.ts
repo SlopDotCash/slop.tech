@@ -1,27 +1,12 @@
 import { Context, Effect, Layer, Option } from "effect";
-import { Clock, ProviderInputs } from "@vc/kit";
-import type { CellRef, Endpoints, OrgId, ProjectId } from "@vc/kit";
+import { Clock, ProviderInputs, RepoRefused, dropRepo, makeRepo, repoStoreOf } from "@vc/kit";
+import type { CellRef, Endpoints, OrgId, ProjectId, RepoAt, RepoStore } from "@vc/kit";
 
 const encoder = new TextEncoder();
 
-export interface ArtifactsRepoInfo {
-  readonly id: string;
-  readonly name: string;
-  readonly cloneUrl: string;
-  readonly defaultBranch: string;
-}
-
-export interface MintedRepoToken {
-  readonly id: string;
-  readonly plaintext: string;
-  readonly scope: "read" | "write";
-  readonly expiresAt: string;
-}
-
 export interface ProjectsProviderShape {
-  readonly createArtifactsRepo: (name: string) => Effect.Effect<ArtifactsRepoInfo, { readonly retryable: boolean }>;
-  readonly deleteArtifactsRepo: (name: string) => Effect.Effect<void, { readonly retryable: boolean }>;
-  readonly mintRepoToken: (name: string, scope: "read" | "write", ttlSeconds?: number) => Effect.Effect<MintedRepoToken, { readonly retryable: boolean }>;
+  readonly createArtifactsRepo: (repo: RepoAt) => Effect.Effect<void, { readonly retryable: boolean }>;
+  readonly deleteArtifactsRepo: (repo: RepoAt) => Effect.Effect<void, { readonly retryable: boolean }>;
   readonly ensureCacheNamespace: (projectKey: string) => Effect.Effect<void, { readonly retryable: boolean }>;
   readonly preparePreviewEnvironment: (projectKey: string) => Effect.Effect<void, { readonly retryable: boolean }>;
   readonly prepareFirstContainer: (projectKey: string) => Effect.Effect<void, { readonly retryable: boolean }>;
@@ -150,120 +135,22 @@ function trimSlash(url: string): string {
   return url.replace(/\/+$/, "");
 }
 
-function parseJsonSafe(text: string): Record<string, unknown> {
-  if (text.trim() === "") return {};
-  try {
-    return JSON.parse(text) as Record<string, unknown>;
-  } catch {
-    return {};
-  }
-}
-
 export function makeProjectsProviderLayer(secrets: Readonly<Record<string, string>>, endpoints: Endpoints): Layer.Layer<ProjectsProvider> {
-  const artifactsBase = trimSlash(endpoints.artifacts);
   const r2Base = trimSlash(endpoints.r2);
   const cfBase = trimSlash(endpoints.cloudflare);
-
-  const accountId = secrets.CLOUDFLARE_ACCOUNT_ID ?? "0123456789abcdef0123456789abcdef";
-  const artifactsNs = secrets.ARTIFACTS_NAMESPACE ?? "vibecloud";
-  const artifactsToken = secrets.ARTIFACTS_API_TOKEN ?? secrets.CLOUDFLARE_API_TOKEN ?? "";
+  const wiring = repoStoreOf(secrets, endpoints);
+  const accountId = secrets.CLOUDFLARE_ACCOUNT_ID ?? "";
   const cacheBucket = secrets.CACHE_BUCKET ?? "vc-cache";
+  const cloudflareToken = secrets.CLOUDFLARE_API_TOKEN ?? "";
 
-  const artifactsHeaders: Record<string, string> = {
-    "content-type": "application/json",
-    ...(artifactsToken !== "" ? { authorization: `Bearer ${artifactsToken}` } : {}),
-  };
-
-  async function ensureArtifactsNamespace(): Promise<void> {
-    await globalThis.fetch(`${artifactsBase}/client/v4/accounts/${accountId}/artifacts/namespaces`, {
-      method: "POST",
-      headers: artifactsHeaders,
-      body: JSON.stringify({ namespace: artifactsNs }),
-    });
-  }
+  const inStore = (work: (store: RepoStore) => Promise<void>): Effect.Effect<void, { readonly retryable: boolean }> =>
+    wiring.kind === "unwired"
+      ? Effect.fail({ retryable: false })
+      : Effect.tryPromise({ try: () => work(wiring.store), catch: (cause) => ({ retryable: cause instanceof RepoRefused ? cause.retryable : true }) });
 
   const shape: ProjectsProviderShape = {
-    createArtifactsRepo: (name) =>
-      Effect.tryPromise({
-        try: async () => {
-          await ensureArtifactsNamespace();
-          const url = `${artifactsBase}/client/v4/accounts/${accountId}/artifacts/namespaces/${artifactsNs}/repos`;
-          const response = await globalThis.fetch(url, {
-            method: "POST",
-            headers: artifactsHeaders,
-            body: JSON.stringify({ name, description: `slop.tech project ${name}` }),
-          });
-          if (response.status === 409) {
-            return {
-              id: name,
-              name,
-              cloneUrl: `${artifactsBase}/${accountId}/${artifactsNs}/${name}.git`,
-              defaultBranch: "main",
-            };
-          }
-          if (!response.ok) {
-            throw Object.assign(new Error(`artifacts create repo failed (${response.status})`), { retryable: response.status >= 500 || response.status === 429 });
-          }
-          const data = parseJsonSafe(await response.text());
-          const result = (typeof data.result === "object" && data.result !== null ? data.result : {}) as Record<string, unknown>;
-          return {
-            id: str(result.id, name),
-            name: str(result.name, name),
-            cloneUrl: str(result.clone_url, `${artifactsBase}/${accountId}/${artifactsNs}/${name}.git`),
-            defaultBranch: str(result.default_branch, "main"),
-          };
-        },
-        catch: (error) => {
-          const retryable = typeof error === "object" && error !== null && "retryable" in error ? Boolean((error as { readonly retryable?: unknown }).retryable) : true;
-          return { retryable };
-        },
-      }),
-
-    deleteArtifactsRepo: (name) =>
-      Effect.tryPromise({
-        try: async () => {
-          const response = await globalThis.fetch(
-            `${artifactsBase}/client/v4/accounts/${accountId}/artifacts/namespaces/${artifactsNs}/repos/${encodeURIComponent(name)}`,
-            { method: "DELETE", headers: artifactsHeaders },
-          );
-          if (!response.ok && response.status !== 404) {
-            throw Object.assign(new Error(`artifacts delete repo failed (${response.status})`), { retryable: response.status >= 500 || response.status === 429 });
-          }
-        },
-        catch: (error) => {
-          const retryable = typeof error === "object" && error !== null && "retryable" in error ? Boolean((error as { readonly retryable?: unknown }).retryable) : true;
-          return { retryable };
-        },
-      }),
-
-    mintRepoToken: (name, scope, ttlSeconds = 3600) =>
-      Effect.tryPromise({
-        try: async () => {
-          const response = await globalThis.fetch(
-            `${artifactsBase}/client/v4/accounts/${accountId}/artifacts/namespaces/${artifactsNs}/repos/${encodeURIComponent(name)}/tokens`,
-            {
-              method: "POST",
-              headers: artifactsHeaders,
-              body: JSON.stringify({ scope, ttl: ttlSeconds }),
-            },
-          );
-          if (!response.ok) {
-            throw Object.assign(new Error(`artifacts mint token failed (${response.status})`), { retryable: response.status >= 500 || response.status === 429 });
-          }
-          const data = parseJsonSafe(await response.text());
-          const result = (typeof data.result === "object" && data.result !== null ? data.result : {}) as Record<string, unknown>;
-          return {
-            id: str(result.id),
-            plaintext: str(result.plaintext),
-            scope,
-            expiresAt: str(result.expires_at, str(result.expiresAt)),
-          };
-        },
-        catch: (error) => {
-          const retryable = typeof error === "object" && error !== null && "retryable" in error ? Boolean((error as { readonly retryable?: unknown }).retryable) : true;
-          return { retryable };
-        },
-      }),
+    createArtifactsRepo: (repo) => inStore((store) => makeRepo(store, repo)),
+    deleteArtifactsRepo: (repo) => inStore((store) => dropRepo(store, repo)),
 
     ensureCacheNamespace: (projectKey) =>
       Effect.tryPromise({
@@ -283,7 +170,7 @@ export function makeProjectsProviderLayer(secrets: Readonly<Record<string, strin
         try: async () => {
           await globalThis.fetch(`${cfBase}/client/v4/accounts/${accountId}/workers/scripts`, {
             method: "GET",
-            headers: artifactsHeaders,
+            headers: { "content-type": "application/json", ...(cloudflareToken === "" ? {} : { authorization: `Bearer ${cloudflareToken}` }) },
           });
           void projectKey;
         },

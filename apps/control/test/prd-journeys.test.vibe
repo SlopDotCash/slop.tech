@@ -573,7 +573,7 @@ it.live(`Give a goal and let it run (${j7Cite})`, () =>
       const first = try settleUntil((g) => g.tasks[0]?.stage === "Merged")
       try same(stages(first), ["Merged", "Working"])
 
-      try expectStatus(try env.stack.fetchTwin("boat", "/__twin/fail", { method: "POST", body: { route: "/commands", status: 500, times: 1 } }), 200, "j7 script a failing check")
+      try expectStatus(try env.stack.fetchTwin("boat", "/__twin/fail", { method: "POST", body: { route: "/commands", status: 403, times: 1 } }), 200, "j7 a check Boat refuses to run is cut off")
       try handIn(1, first)
       const repaired = try settleUntil((g) => g.tasks[1]?.repairs === 1 && g.tasks[1]?.stage === "Working")
       try same([stages(repaired), repaired.tasks[1]?.container], [["Merged", "Working"], containers[1]])
@@ -771,7 +771,7 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
           ...helper("cancel.txt", "cancel\n", "Cancelling works."),
         ])
         beforeAsk.skip = 2
-        beforeAsk.run = () => sendHttp("POST", `${env.endpoints.boat}/__twin/fail`, { namespace: env.namespace, body: { route: "/commands", status: 500, times: 1 } })
+        beforeAsk.run = () => sendHttp("POST", `${env.endpoints.boat}/__twin/fail`, { namespace: env.namespace, body: { route: "/commands", status: 403, times: 1 } })
         try read<unknown>("builds_create", at)
         const holding = try calls
         const working = try until((now) => now.builds.current.number === 3 && Object.values(now.builds.current.steps).some((step) => step.state === "Working"))

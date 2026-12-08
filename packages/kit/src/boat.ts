@@ -1,12 +1,13 @@
 export interface BoatAt {
   readonly url: string
   readonly apiKey: string
+  readonly namespace?: string
 }
 
 export interface BoatOneOff {
   readonly name: string
   readonly labels: Readonly<Record<string, string>>
-  readonly reaches: ReadonlyArray<string>
+  readonly reaches?: ReadonlyArray<string>
   readonly ttlSeconds: number
 }
 
@@ -34,13 +35,14 @@ export class BoatRefused extends Error {
 /** @throws {never} */
 export function boatOf(secrets: Readonly<Record<string, string>>, url: string): BoatAt | undefined {
   const apiKey = secrets.BOAT_API_KEY ?? ""
-  return url === "" || apiKey === "" ? undefined : { url: url.replace(/\/+$/, ""), apiKey }
+  const namespace = secrets.TWIN_NAMESPACE ?? ""
+  return url === "" || apiKey === "" ? undefined : { url: url.replace(/\/+$/, ""), apiKey, ...(namespace === "" ? {} : { namespace }) }
 }
 
 async function asked(boat: BoatAt, method: string, path: string, what: string, body?: unknown, headers: Readonly<Record<string, string>> = {}): Promise<Record<string, unknown>> {
   const response = await fetch(`${boat.url}${path}`, {
     method,
-    headers: { authorization: `Bearer ${boat.apiKey}`, "content-type": "application/json", ...headers },
+    headers: { authorization: `Bearer ${boat.apiKey}`, "content-type": "application/json", ...(boat.namespace === undefined ? {} : { "x-vibestack-namespace": boat.namespace }), ...headers },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   })
   const text = await response.text()
@@ -60,7 +62,7 @@ export async function makeOneOff(boat: BoatAt, oneOff: BoatOneOff): Promise<stri
     type: "default",
     ttlSeconds: oneOff.ttlSeconds,
     labels: oneOff.labels,
-    network: { mode: "allowlist", allow: [...oneOff.reaches] },
+    ...(oneOff.reaches === undefined ? {} : { network: { mode: "allowlist", allow: [...oneOff.reaches] } }),
   }))
   if (typeof made.id !== "string" || made.id === "") throw new BoatRefused("Boat made a machine with no id", true)
   return made.id

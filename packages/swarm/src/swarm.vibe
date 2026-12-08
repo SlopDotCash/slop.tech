@@ -1,5 +1,5 @@
 // spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/swarm/index.md, "Story: Wire and tool bindings for goals and swarm"
-import { BoatRefused, CellStore, RepoRefused, accept, bindTools, boatOf, defineArea, dropOneOff, emit, host, ids, makeOneOff, openRepo, repoStoreOf, repoStoreSecrets, runIn, stateOf, taskBranch, wholeState } from "@vc/kit"
+import { BoatRefused, CellStore, RepoRefused, accept, bindTools, boatOf, defineArea, dropOneOff, emit, host, ids, makeOneOff, openRepo, readied, repoStoreOf, repoStoreSecrets, runIn, taskBranch, wholeState } from "@vc/kit"
 import type { Acting, BoatAt, CellRef, Endpoints, GenMachine, InstanceKey, Job, OpenedRepo, OrgId, ProjectId, RepoAt, ToolError } from "@vc/kit"
 import * as Swarm from "../gen/swarm.effect.vibe"
 import type { Activity, Actor, Event, Goal, ReportedActivity, Stage, Task } from "../gen/swarm.effect.vibe"
@@ -79,15 +79,6 @@ function boatFailed(cause: unknown): MergeFailed {
   return mergeFailed(cause instanceof BoatRefused ? cause.retryable : true, String(cause))
 }
 
-effect function readyBox(boat: BoatAt, sandbox: string): void!MergeFailed {
-  let state = "provisioning"
-  for (let look = 0; look < 120 && state === "provisioning"; look++) {
-    state = try Effect.tryPromise({ try: () => stateOf(boat, sandbox), catch: boatFailed })
-    if (state === "provisioning") try sleep("250 millis")
-  }
-  if (state !== "ready") throw mergeFailed(true, `the merge machine is ${state}, not ready`)
-}
-
 effect function mergeInBox(boat: BoatAt, repo: RepoAt, goal: string, task: number, opened: OpenedRepo): ("merged" | "conflict")!MergeFailed {
   const reaches = [new URL(opened.remote).hostname]
   const sandbox = try Effect.tryPromise({
@@ -95,7 +86,8 @@ effect function mergeInBox(boat: BoatAt, repo: RepoAt, goal: string, task: numbe
     catch: boatFailed,
   })
   const ran = effect {
-    try readyBox(boat, sandbox)
+    const state = try (readied(boat, sandbox) |> Effect.mapError(%, boatFailed))
+    if (state !== "ready") throw mergeFailed(true, `the merge machine is ${state}, not ready`)
     return try Effect.tryPromise({
       try: () => runIn(boat, sandbox, {
         command: mergeScript,
@@ -155,6 +147,7 @@ const swarmJobs: ReadonlyArray<Job<Event, Goal, Merger | CellStore>> = [
     name: "swarm_merge",
     when: (_accepted, event) => event.type === "passChecks",
     perform: (key, _accepted, _idem, cell) => mergeTasks(key, cell),
+    giveUp: (_key, accepted) => tasksWhere(accepted, (task) => Swarm.taskAt(accepted, task).stage === "Merging").map((task) => ({ type: "conflict" as const, task })),
   },
   {
     name: "swarm_end_tasks",
@@ -400,6 +393,6 @@ export const swarm = defineArea({
   accepts: swarmAccepts,
   listens: [],
   webhooks: [],
-  secrets: ["BOAT_API_KEY", ...repoStoreSecrets],
+  secrets: ["BOAT_API_KEY", "TWIN_NAMESPACE", ...repoStoreSecrets],
   providers: (secrets, endpoints) => Layer.succeed(Merger, makeMerger(secrets, endpoints)),
 })

@@ -4,7 +4,7 @@ import type { RawWebSocket } from "@alchemy.run/cloudflare"
 import type { FunctionContext } from "alchemy/Runtime/Function"
 import { RuntimeContext } from "alchemy/RuntimeContext"
 import type { AreaModule, CellDef, CellKind, CellRef, CellRuntime, ClockShape, Command, CourierShape, Endpoints, Frame, InstanceKey, Acting, PersonId, Policies, ProjectorShape, ProviderInputsShape, Reply, Signal, SqlDriver } from "@vc/kit"
-import { CellStore, Clock, Courier, Projector, ProviderInputs, cellName, cellsOf, parseCellName, serveCell, unwiredEndpoints } from "@vc/kit"
+import { CellStore, Clock, Courier, Projector, ProviderInputs, cellName, cellsOf, parseCellName, repoStoreOf, repoStoreSecrets, serveCell, unwiredEndpoints } from "@vc/kit"
 import { Cells, firstFrame, sure } from "./cells.vibe"
 import { followed, systemClock, twinClock, twinPollMs } from "./clock.vibe"
 import { d1FromBridge, isD1Like, type D1DatabaseLike, type SqlOp } from "./db.vibe"
@@ -76,8 +76,7 @@ const controlSecretNames: ReadonlyArray<string> = [
   "CF_EMAIL_TOKEN",
   "EMAIL_FROM",
   "TURNSTILE_SECRET",
-  "ARTIFACTS_NAMESPACE",
-  "ARTIFACTS_TOKEN",
+  ...repoStoreSecrets,
   "PUSH_BODY_LIMIT",
   "GOOGLE_CLIENT_ID",
   "GOOGLE_CLIENT_SECRET",
@@ -318,15 +317,11 @@ function resolveDatabase(env: Record<string, unknown> | undefined, namespaces: N
 }
 
 function buildGitConfig(wired: Wiring, db: D1DatabaseLike): GitEdgeConfig | undefined {
-  const apiUrl = wired.inputs.endpoints.artifacts
-  const token = wired.inputs.secrets.ARTIFACTS_TOKEN ?? wired.inputs.secrets.CF_API_TOKEN ?? ""
-  if (apiUrl === "" || token === "") return undefined
+  const store = repoStoreOf(wired.inputs.secrets, wired.inputs.endpoints)
+  if (store.kind === "unwired") return undefined
   const limitRaw = Number(wired.inputs.secrets.PUSH_BODY_LIMIT ?? "")
   return {
-    apiUrl,
-    accountId: wired.inputs.secrets.CF_ACCOUNT_ID ?? "00000000000000000000000000000001",
-    namespace: wired.inputs.secrets.ARTIFACTS_NAMESPACE ?? "vibecloud",
-    token,
+    ...store.store,
     pushBodyLimit: Number.isFinite(limitRaw) && limitRaw > 0 ? limitRaw : defaultPushBodyLimit,
     permits: d1PermitStore(db),
     clock: wired.clock,

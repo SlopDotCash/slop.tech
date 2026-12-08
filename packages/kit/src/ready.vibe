@@ -1,0 +1,11 @@
+import { BoatRefused, stateOf } from "./boat.ts"
+import type { BoatAt } from "./boat.ts"
+
+export effect function readied(boat: BoatAt, sandbox: string): string!BoatRefused {
+  let state = "provisioning"
+  for (let look = 0; look < 1200 && state === "provisioning"; look++) {
+    state = try Effect.tryPromise({ try: () => stateOf(boat, sandbox), catch: (cause) => cause instanceof BoatRefused ? cause : new BoatRefused(String(cause), true) })
+    if (state === "provisioning") try sleep("25 millis")
+  }
+  return state
+}

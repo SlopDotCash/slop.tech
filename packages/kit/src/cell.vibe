@@ -839,7 +839,10 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
     const failure = Cause.findErrorOption(outcome.cause)
     if (Option.isSome(failure) && failure.value.retryable && row.attempts + 1 < jobAttempts) return try retry(row)
     const attempts = row.attempts + 1
-    try drop(row, Option.isSome(failure) ? { job: target, attempts } : { job: target, attempts, died: defectName(outcome.cause) })
+    const why = Option.isSome(failure) ? { job: target, attempts } : { job: target, attempts, died: defectName(outcome.cause) }
+    if (job.giveUp === undefined) return try drop(row, why)
+    try settle(try clock.now, () => note("stuck", row.id, why))
+    try command({ kind: "jobDone", job: row.id, events: job.giveUp(target.key, fromJson(row.body)) })
   }
 
   effect function deliverRow(row: OutboxRow) {

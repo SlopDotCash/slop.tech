@@ -151,8 +151,9 @@ pure def merge(g: Goal, task: int, by: Actor): Goal =
 ### A task that fails is repaired at most twice, and a third failure fails the goal
 
 A task fails when its checks fail or are cut off before they finish, when
-its merge conflicts with main, or when its container is lost before it is
-handed in. A failed check or a conflict
+its merge conflicts with main or still cannot be made once its retries run
+out, or when its container is lost before it is handed in. A failed check
+or a merge that failed
 puts the helper back to work on the task in its container; a lost container
 leaves the task waiting to start again in a new one. Repair needs no
 person and spends nothing the person sees. A task that has been repaired

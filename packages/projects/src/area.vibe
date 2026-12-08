@@ -1,4 +1,4 @@
-import { CellStore, Clock, Projector, accept, bindTools, defineArea, emit, everyInstance, host, ids, repoName, spaceOf } from "@vc/kit"
+import { CellStore, Clock, Projector, accept, bindTools, defineArea, emit, everyInstance, host, ids, repoStoreSecrets, spaceOf } from "@vc/kit"
 import type { Acting, CellRef, ContainerId, GenMachine, InstanceKey, Instant, Job, MineRow, OrgId, ProjectId, ToolError } from "@vc/kit"
 import * as gen from "../gen/projects.effect.vibe"
 import type { Actor, Event, Project } from "../gen/projects.effect.vibe"
@@ -148,7 +148,7 @@ const projectJobs: ReadonlyArray<Job<Event, Project, ProjectsProvider | CellStor
     perform: (_key, _accepted, _idem, cell) => effect {
       if (cell.kind !== "project") return []
       const provider = try ProjectsProvider
-      try provider.createArtifactsRepo(repoName(cell))
+      try provider.createArtifactsRepo(cell)
       return [{ type: "provision" as const }]
     },
   },
@@ -185,7 +185,7 @@ const projectJobs: ReadonlyArray<Job<Event, Project, ProjectsProvider | CellStor
     perform: (_key, _accepted, _idem, cell) => effect {
       if (cell.kind !== "project") return []
       const provider = try ProjectsProvider
-      try provider.deleteArtifactsRepo(repoName(cell))
+      try provider.deleteArtifactsRepo(cell)
       return []
     },
   },
@@ -414,13 +414,6 @@ export const projects = defineArea({
       verify: verifyArtifactsWebhook,
     },
   ],
-  secrets: [
-    "CLOUDFLARE_ACCOUNT_ID",
-    "CLOUDFLARE_API_TOKEN",
-    "ARTIFACTS_API_TOKEN",
-    "ARTIFACTS_NAMESPACE",
-    "ARTIFACTS_WEBHOOK_SECRET",
-    "CACHE_BUCKET",
-  ],
+  secrets: [...repoStoreSecrets, "ARTIFACTS_WEBHOOK_SECRET", "CACHE_BUCKET"],
   providers: (secrets, endpoints) => makeProjectsProviderLayer(secrets, endpoints),
 })
