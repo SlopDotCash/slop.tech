@@ -706,9 +706,9 @@ it.live(`Journey 12: Staff Console — lowest-margin-first table, read-only supp
       try expectStatus(support, 200, "j12 identity_openSupportView")
       try check(env.staffLog.length >= 1, "staff support view must record audit entry")
 
-      try expectStatus(try env.apiTool("identity_suspend", `staff:${staff}`, { org, key: owner }), 200, "j12 identity_suspend")
+      try expectStatus(try env.apiTool("identity_suspend", `staff:${staff}`, { person: owner }), 200, "j12 identity_suspend")
 
-      try expectStatus(try env.apiTool("identity_reinstate", `staff:${staff}`, { org, key: owner }), 200, "j12 identity_reinstate")
+      try expectStatus(try env.apiTool("identity_reinstate", `staff:${staff}`, { person: owner }), 200, "j12 identity_reinstate")
       try env.stack.close()
     }
   },

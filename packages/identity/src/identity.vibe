@@ -37,12 +37,10 @@ import {
   decodeEvent,
   decodeState,
   acceptIdentityTeamClosed,
-  acceptIdentityTeamRestored,
   belongs,
   changesTheSpace,
   emitIdentityClosedBilling,
   emitIdentityTeamClosed,
-  emitIdentityTeamRestored,
   emitIdentityStopChecks,
   emitIdentityStopContainers,
   emitIdentityStopPool,
@@ -169,21 +167,35 @@ const recordedAs: Readonly<Partial<Record<Event["type"], "People" | "Team" | "St
 
 const placeChanges: ReadonlySet<Event["type"]> = new Set([
   "makeSpace", "invite", "acceptInvite", "cancelInvite", "expireInvite", "changeRole", "remove", "leave",
-  "closeOrganization", "closeWithTeam", "restore", "restoreWithTeam", "purge", "deleteAccount", "suspend", "reinstate",
+  "closeWithTeam", "deleteAccount", "suspend", "reinstate",
 ])
 
-effect function stateRow(key: string): unknown!! {
+const teamChanges: ReadonlySet<Event["type"]> = new Set(["makeSpace", "renameOrganization", "closeOrganization", "restore", "purge"])
+
+interface Kept { readonly state: unknown; readonly seq: number }
+
+effect function stateRow(key: string): Kept!! {
   const store = try Effect.serviceOption(CellStore)
-  if (Option.isNone(store)) return undefined
-  const [row] = store.value.rows<{ readonly state: string }>("select state from machine where area = 'identity' and key = ?", key)
-  return row === undefined ? undefined : (Effect.try(() => JSON.parse(row.state) as unknown) catch () => undefined)
+  if (Option.isNone(store)) return { state: undefined, seq: 0 }
+  const [row] = store.value.rows<{ readonly state: string; readonly seq: number }>("select state, seq from machine where area = 'identity' and key = ?", key)
+  if (row === undefined) return { state: undefined, seq: 0 }
+  const state = Effect.try(() => JSON.parse(row.state) as unknown) catch () => undefined
+  return { state, seq: row.seq }
 }
 
-effect function placeNow(key: InstanceKey, accepted: Org): Org!! {
+effect function placeNow(key: InstanceKey, accepted: Org) {
   const own = try stateRow(key)
   const shared = try stateRow("~shared")
-  const merged = { ...initial, ...accepted, ...(typeof own === "object" ? own : {}), ...(typeof shared === "object" ? shared : {}) }
-  return decodeState(merged) catch () => accepted
+  const merged = { ...initial, ...accepted, ...(typeof own.state === "object" ? own.state : {}), ...(typeof shared.state === "object" ? shared.state : {}) }
+  const place = decodeState(merged) catch () => accepted
+  return { place, seq: own.seq + shared.seq }
+}
+
+effect function peopleIn(): ReadonlyArray<PersonId>!! {
+  const store = try Effect.serviceOption(CellStore)
+  if (Option.isNone(store)) return []
+  return store.value.rows<{ readonly key: string }>("select distinct key from machine where area = 'identity'")
+    .flatMap((row) => ids.parse("PersonId", row.key) ?? [])
 }
 
 effect function nowMs(): number!! {
@@ -195,17 +207,30 @@ effect function projected(row: unknown): void!{ readonly retryable: boolean }!Pr
   try (try Projector).project(row)
 }
 
+effect function placeOf(person: PersonId, org: OrgId, accepted: Org) {
+  const { place, seq } = try placeNow(person as unknown as InstanceKey, accepted)
+  try projected({
+    kind: "spaces", op: "upsert", personId: person, orgId: org, space: place.space, name: place.name, watched: place.watched,
+    phase: place.phase, suspended: place.suspended, accountDeleted: place.accountDeleted, seq,
+  } satisfies SpaceRow)
+}
+
 const placeJob: Job<Event, Org, Projector | CellStore> = {
   name: "identity_place",
   when: (_accepted, event) => placeChanges.has(event.type),
   perform: (key, accepted, _idem, cell) => effect {
     const person = ids.parse("PersonId", key)
-    if (cell.kind !== "org" || person === undefined) return []
-    const o = try placeNow(key, accepted)
-    try projected({
-      kind: "spaces", op: "upsert", personId: person, orgId: cell.org, space: o.space, watched: o.watched,
-      phase: o.phase, suspended: o.suspended, accountDeleted: o.accountDeleted,
-    } satisfies SpaceRow)
+    if (cell.kind === "org" && person !== undefined) try placeOf(person, cell.org, accepted)
+    return []
+  },
+}
+
+const teamJob: Job<Event, Org, Projector | CellStore> = {
+  name: "identity_team",
+  when: (_accepted, event) => teamChanges.has(event.type),
+  perform: (_key, accepted, _idem, cell) => effect {
+    if (cell.kind !== "org") return []
+    for (const person of try peopleIn()) try placeOf(person, cell.org, accepted)
     return []
   },
 }
@@ -223,6 +248,7 @@ const recordJobs: ReadonlyArray<Job<Event, Org, Projector>> = Object.entries(rec
 
 const identityJobs: ReadonlyArray<Job<Event, Org, IdentityProviders | Projector | CellStore>> = [
   placeJob,
+  teamJob,
   ...recordJobs,
   {
     name: "sendMagicLink",
@@ -240,10 +266,10 @@ const identityJobs: ReadonlyArray<Job<Event, Org, IdentityProviders | Projector 
   },
 ]
 
-type Team = Pick<Org, "space" | "maker" | "owners" | "members" | "recorded">
+type Team = Pick<Org, "space" | "name" | "maker" | "owners" | "members" | "phase" | "recorded">
 
 function teamOf(o: Org): Team {
-  return { space: o.space, maker: o.maker, owners: o.owners, members: o.members, recorded: o.recorded }
+  return { space: o.space, name: o.name, maker: o.maker, owners: o.owners, members: o.members, phase: o.phase, recorded: o.recorded }
 }
 
 const sharedByTheTeam = lifted<Org, Team, Org, Org>({
@@ -276,14 +302,26 @@ const SignInInput = Schema.Struct({
 
 schema InviteInput {
   readonly org: string
+  readonly email: string
   readonly key?: string
-  readonly forMe?: boolean
 }
 
 const MakeSpaceInput = Schema.Struct({
   org: Schema.String,
   space: Schemas.Space,
+  name: Schema.optional(Schema.String),
 })
+
+schema RenameInput {
+  readonly org: string
+  readonly key?: string
+  readonly name: string
+}
+
+schema AccountInput {
+  readonly person: string
+  readonly reason?: string
+}
 
 schema AdvancedInput {
   readonly org: string
@@ -345,6 +383,19 @@ effect function spaceMade(acting: Acting, input: { readonly org: string; readonl
   return acting.principal.person as unknown as InstanceKey
 }
 
+function ofAnAccount(tool: ToolInstance, event: Event) {
+  return {
+    at: (input: AccountInput) => orgCell(spaceOf(input.person as PersonId), input.person),
+    run: (acting: Acting, input: AccountInput, send: Send) => effect {
+      const person = ids.parse("PersonId", input.person)
+      if (person === undefined) throw { kind: "NotAnInput" as const, issues: "an account is named by its person id" }
+      const key = person as unknown as InstanceKey
+      const by = try admitted(tool, acting, key, event)
+      return (try send(key, event, by)).after
+    },
+  }
+}
+
 const identityTools = bindTools(
   {
     readOrg: toolReadOrg.instance,
@@ -388,12 +439,12 @@ const identityTools = bindTools(
     changeRole: RoleChangeInput,
     remove: OrgKeyInput,
     leave: OrgKeyInput,
-    renameOrganization: OrgKeyInput,
+    renameOrganization: RenameInput,
     closeOrganization: CloseOrgInput,
     restore: OrgKeyInput,
     deleteAccount: OrgKeyInput,
-    suspend: OrgKeyInput,
-    reinstate: OrgKeyInput,
+    suspend: AccountInput,
+    reinstate: AccountInput,
     openSupportView: OrgKeyInput,
   },
   {
@@ -410,23 +461,32 @@ const identityTools = bindTools(
       at: (i) => ({ cell: { kind: "org", org: i.org as OrgId } as CellRef, key: defaultKey }),
       run: (acting, i, send) => effect {
         const key = try spaceMade(acting, i)
-        const asked: Event = { type: "makeSpace", space: i.space }
+        const asked: Event = { type: "makeSpace", space: i.space, name: (i.name ?? "").trim() }
         const by = try admitted(toolMakeSpace.instance, acting, key, asked)
         return (try send(key, asked, by)).after
       },
     },
-    invite: sending(toolInvite.instance, (i: InviteInput) => ({ type: "invite", forMe: i.forMe ?? true })),
+    invite: {
+      at: (i) => orgCell(i.org, i.key),
+      run: (acting, i, send) => effect {
+        if (i.key === undefined || ids.parse("PersonId", i.key) === undefined) throw { kind: "NotAnInput" as const, issues: "an invite names the address it goes to, and the edge finds whose it is" }
+        const key = keyOf(i.key)
+        const asked: Event = { type: "invite", forMe: true }
+        const by = try admitted(toolInvite.instance, acting, key, asked)
+        return (try send(key, asked, by)).after
+      },
+    },
     acceptInvite: sending(toolAcceptInvite.instance, () => ({ type: "acceptInvite" })),
     cancelInvite: sending(toolCancelInvite.instance, () => ({ type: "cancelInvite" })),
     changeRole: sending(toolChangeRole.instance, (i: typeof RoleChangeInput.Type) => ({ type: "changeRole", role: i.role })),
     remove: sending(toolRemoveMember.instance, () => ({ type: "remove" })),
     leave: sending(toolLeave.instance, () => ({ type: "leave" })),
-    renameOrganization: sending(toolRenameOrganization.instance, () => ({ type: "renameOrganization" })),
+    renameOrganization: sending(toolRenameOrganization.instance, (i: RenameInput) => ({ type: "renameOrganization", name: i.name.trim() })),
     closeOrganization: sending(toolCloseOrganization.instance, () => ({ type: "closeOrganization" })),
     restore: sending(toolRestoreOrganization.instance, () => ({ type: "restore" })),
     deleteAccount: sending(toolDeleteAccount.instance, () => ({ type: "deleteAccount" })),
-    suspend: sending(toolSuspend.instance, () => ({ type: "suspend" })),
-    reinstate: sending(toolReinstate.instance, () => ({ type: "reinstate" })),
+    suspend: ofAnAccount(toolSuspend.instance, { type: "suspend" }),
+    reinstate: ofAnAccount(toolReinstate.instance, { type: "reinstate" }),
     openSupportView: sending(toolOpenSupportView.instance, () => ({ type: "openSupportView" })),
   },
 )
@@ -464,7 +524,6 @@ function isStopped(state: Org): boolean {
 
 const identityEmits = [
   emit(emitIdentityTeamClosed.instance, () => ({}), (_msg, from) => ({ cell: from, key: everyInstance })),
-  emit(emitIdentityTeamRestored.instance, () => ({}), (_msg, from) => ({ cell: from, key: everyInstance })),
   emit(
     emitIdentityStopContainers.instance,
     (after: Org) => ({ stopped: isStopped(after), halted: isStopped(after) }),
@@ -529,7 +588,6 @@ const identityListens = [cronPurgeListener, appleS2sListener, accountClosedListe
 
 const identityAccepts = [
   accept(acceptIdentityTeamClosed.instance, TeamWide, () => ({ event: { type: "closeWithTeam" as const }, detail: undefined }), () => succeed(ownerSender())),
-  accept(acceptIdentityTeamRestored.instance, TeamWide, () => ({ event: { type: "restoreWithTeam" as const }, detail: undefined }), () => succeed(ownerSender())),
 ]
 
 const appleS2sWebhook = {

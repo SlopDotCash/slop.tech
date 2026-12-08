@@ -1,6 +1,6 @@
 // spec/system/index.md, "Story: Work runs only while the team may work"; spec/identity/index.md, "Story: Work as a team"
 import { assert, it } from "@effect/vitest"
-import { cellsOf, ids, type CellKind, type CellRef, type IdemKey } from "@vc/kit"
+import { cellsOf, ids, spaceOf, type CellKind, type CellRef, type IdemKey } from "@vc/kit"
 import { inCells, scratchDir } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { areas } from "../src/areas.vibe"
@@ -88,11 +88,11 @@ it.live(`Work runs only while the team may work: every area with a spec composes
     const listedTools = try ask(handler, "/api/v1/tools")
     const manifestTools = ((listedTools.body as { readonly tools?: ReadonlyArray<{ readonly name: string; readonly inputSchema?: { readonly type?: string } }> }).tools ?? [])
 
-    const org = ids.make("OrgId")
+    const person = ids.make("PersonId")
+    const org = spaceOf(person)
     const project = ids.make("ProjectId")
     const thread = ids.make("ThreadId")
     const container = ids.make("ContainerId")
-    const person = ids.make("PersonId")
     const cellRefs: ReadonlyArray<CellRef> = [
       { kind: "org", org },
       { kind: "project", org, project },
@@ -112,6 +112,13 @@ it.live(`Work runs only while the team may work: every area with a spec composes
     const orgRt = try cells.at({ kind: "org", org })
     const staffActing = { principal: ({ kind: "staff", person } as unknown as { readonly kind: "staff"; readonly person: typeof person } & never), org, role: "Staff" as const }
     const ownerActing = { principal: ({ kind: "person", person, via: "web" } as unknown as { readonly kind: "person"; readonly person: typeof person; readonly via: "web" } & never), org, role: "Owner" as const }
+    const madeOwn = try orgRt.command({
+      kind: "tool",
+      tool: "identity_makeSpace",
+      acting: { principal: ownerActing.principal },
+      input: { org, space: "Own" },
+      idem: "comp-own-1" as IdemKey,
+    })
     const signedIn = try orgRt.command({
       kind: "tool",
       tool: "identity_signIn",
@@ -123,21 +130,21 @@ it.live(`Work runs only while the team may work: every area with a spec composes
       kind: "tool",
       tool: "identity_suspend",
       acting: staffActing,
-      input: { org },
+      input: { person },
       idem: "comp-susp-1" as IdemKey,
     })
     const reinstated = try orgRt.command({
       kind: "tool",
       tool: "identity_reinstate",
       acting: staffActing,
-      input: { org },
+      input: { person },
       idem: "comp-rein-1" as IdemKey,
     })
     try cells.settle()
 
     const staffSuspendHttp = try ask(handler, "/api/v1/tools/identity_suspend", {
       as: `staff:${owner}`,
-      body: { org },
+      body: { person },
     })
     const staffNonStaffWriteHttp = try ask(handler, "/api/v1/tools/billing_startCheckout", {
       as: `staff:${owner}`,
@@ -167,7 +174,7 @@ it.live(`Work runs only while the team may work: every area with a spec composes
       assert.deepStrictEqual(manifestTools.map((t) => t.name).sort(), listedNames(gen.tools))
       assert.ok(manifestTools.every((t) => t.inputSchema?.type === "object"), "every tool inputSchema must be object")
       assert.deepStrictEqual(bootedCells, allCellKinds)
-      assert.strictEqual(signedIn.kind, "done")
+      assert.deepStrictEqual([madeOwn.kind, signedIn.kind], ["done", "done"])
       assert.strictEqual(suspended.kind, "done")
       assert.strictEqual(reinstated.kind, "done")
       assert.strictEqual(staffSuspendHttp.status, 200)

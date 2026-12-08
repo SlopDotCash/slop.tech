@@ -201,7 +201,7 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     }
     if (path.startsWith("/api/v1/tools/") && method === "POST") return tool(decodeURIComponent(path.slice("/api/v1/tools/".length)), body, headers.get("idempotency-key") ?? "")
     if (who === undefined) return json({ error: "unauthorized" }, 401)
-    if (path === "/api/v1/lists/spaces") return json({ kind: "spaces", person: who.id, items: [{ org: who.org, space: "Own", watched: "Owner", phase: "Active", suspended: false }], limit: 50, offset: 0 })
+    if (path === "/api/v1/lists/spaces") return json({ kind: "spaces", person: who.id, items: [{ org: who.org, space: "Own", name: "", watched: "Owner", phase: "Active", suspended: false }], limit: 50, offset: 0 })
     if (path === "/api/v1/lists/mine") {
       const status = failing.shift()
       if (status !== undefined) return json({ error: "unavailable" }, status)

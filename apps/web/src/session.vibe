@@ -74,7 +74,7 @@ const decodeSpaces = (raw: unknown, own: string): ReadonlyArray<OrgLink> => {
   for (const item of list) {
     if (!isRecord(item) || item.watched === "Invited") continue
     const id = ids.parse("OrgId", item.org)
-    if (id !== undefined) orgs.push({ id, name: item.space === "Own" ? own : "Team" })
+    if (id !== undefined && (item.space === "Own" || typeof item.name === "string")) orgs.push({ id, name: item.space === "Own" ? own : String(item.name) })
   }
   return orgs
 }

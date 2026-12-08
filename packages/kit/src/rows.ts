@@ -25,9 +25,11 @@ export const SpaceRow = Schema.Struct({
   personId: Schema.String,
   orgId: Schema.String,
   space: Schema.String,
+  name: Schema.String,
   watched: Schema.String,
   phase: Schema.String,
   suspended: Schema.Boolean,
   accountDeleted: Schema.Boolean,
+  seq: Schema.Number,
 })
 export type SpaceRow = typeof SpaceRow.Type

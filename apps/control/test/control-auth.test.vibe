@@ -1,6 +1,6 @@
 // spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Leave or remove someone from a team"; spec/identity/index.md, "Story: Delete my account"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Answer a support question"; spec/identity/index.md, "Story: Delete a team"; spec/review/index.md, "Story: Comment and approve as a client"; spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/billing/index.md, "Story: Watch each person's margin"
 import { assert, it } from "@effect/vitest"
-import { cellName, ids, spaceOf, type CellRef, type Command, type Instant, type OrgId, type PersonId } from "@vc/kit"
+import { cellName, ids, ownerOfSpace, spaceOf, type CellRef, type Command, type Instant, type OrgId, type PersonId } from "@vc/kit"
 import { fullTwinLayer, inCells, inStack, openDatabase, scratchDir, sendHttp } from "@vc/harness"
 import type { Account } from "@vc/billing"
 import { Twins, startTwins } from "@vc/twins"
@@ -8,6 +8,7 @@ import {
   controlSchedules,
   d1ListsStore,
   d1PermitStore,
+  d1Invites,
   d1ReviewLinks,
   d1StaffAudit,
   d1Tombstones,
@@ -903,13 +904,31 @@ effect function wholeStack(tag: string) {
     around: (ref, runtime, clock, command) => listingMine(ref, runtime, () => lists, clock, { command, forgetSignIns: () => succeed(undefined) }),
   })
   const clock = { now: sync(() => stack.clockNow() as Instant) }
-  const handler = try serveLocal(areas, { at: stack.cells.at, settle: stack.cells.settle(), clock, credentials: stubCredentials, lists, staffAudit: d1StaffAudit(db), providerInputs: { secrets, endpoints } })
+  const mailing = { CF_EMAIL_TOKEN: emailTwinToken, CF_ACCOUNT_ID: "00000000000000000000000000000001", EMAIL_FROM: "slop.tech <auth@slop.test>" }
+  const auth = try makeAuth({ database: db as never, origin: base, secret: authSecret, clock, endpoints, secrets: mailing })
+  try promise(() => ensureAuthSchema(auth, db))
+  const invites = d1Invites(db, endpoints, mailing)
+  const handler = try serveLocal(areas, { at: stack.cells.at, settle: stack.cells.settle(), clock, credentials: stubCredentials, lists, staffAudit: d1StaffAudit(db), invites, providerInputs: { secrets, endpoints } })
   const commands = { command: (ref: CellRef, command: Command) => effect { return try (try stack.cells.at(ref)).command(command) } }
+  const mail = (person: PersonId) => `${person.toLowerCase()}@slop.test`
+
+  effect function account(email: string, person?: PersonId) {
+    const made = try promise(async () => (await auth.$context).internalAdapter.createUser({ ...(person === undefined ? {} : { id: person }), email, name: email, emailVerified: true }, { method: "magic-link" }))
+    const id = made.id as PersonId
+    try welcome(commands, clock, id)
+    try stack.cells.settle()
+    return id
+  }
 
   effect function signUp(person: PersonId) {
-    try welcome(commands, clock, person)
-    try stack.cells.settle()
+    try account(mail(person), person)
     return spaceOf(person)
+  }
+
+  effect function mailsTo(email: string) {
+    const inbox = try promise(() => twinJson(`${endpoints.email}/__twin/messages`))
+    const messages = (inbox.messages ?? []) as ReadonlyArray<{ readonly to: ReadonlyArray<string>; readonly links: ReadonlyArray<string> }>
+    return messages.filter((message) => message.to.includes(email)).flatMap((message) => message.links)
   }
 
   effect function toolAs(credential: string, name: string, input: unknown) {
@@ -946,36 +965,47 @@ effect function wholeStack(tag: string) {
 
   const accountOf = (person: PersonId) => stateOf<Account>({ kind: "person", person }, "billing", "")
   const placeOf = (org: OrgId, person: PersonId) => effect {
-    const shared = try stateOf<{ readonly space: string; readonly owners: number; readonly members: number }>({ kind: "org", org }, "identity", "~shared")
+    const shared = try stateOf<{ readonly space: string; readonly owners: number; readonly members: number; readonly phase: string; readonly name: string }>({ kind: "org", org }, "identity", "~shared")
     const own = try stateOf<{ readonly watched: string }>({ kind: "org", org }, "identity", person)
-    return { watched: own?.watched, space: shared?.space, owners: shared?.owners, members: shared?.members }
+    return { watched: own?.watched, space: shared?.space, owners: shared?.owners, members: shared?.members, phase: shared?.phase, name: shared?.name }
   }
 
-  return { stack, handler, clock, endpoints, signUp, toolAs, tool, status, list, stateOf, accountOf, placeOf }
+  return { stack, handler, clock, endpoints, mail, account, signUp, mailsTo, toolAs, tool, status, list, stateOf, accountOf, placeOf }
 }
 
-it.live(`Work as a team: signing up makes each person's own space and starts their Free month, an owner makes a team, adds people by email, who join when they accept and take no seat, removes one, a member leaves, the last owner cannot leave while others remain, nobody acts for someone else, any owner deletes or restores the team for everyone, only owners read the record and staff reads appear in it, and a suspended account changes nothing until reinstated (spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Leave or remove someone from a team"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Delete a team"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
+it.live(`Work as a team: signing up makes each person's own space and starts their Free month, an owner makes a named team, invites people by their address, mailed to them, who join when they accept and take no seat, an address with no account yet joins once its first sign-in makes the account and nobody else can accept for it, an owner renames the team and everyone in it sees the new name, removes one, a member leaves, the last owner cannot leave while others remain, nobody acts for someone else, any owner deletes or restores the team for everyone and nobody new is invited while it is deleted, only owners read the record and staff reads appear in it, and a suspended account changes nothing until reinstated (spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Leave or remove someone from a team"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Delete a team"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
   provide fullTwinLayer() {
     const env = try wholeStack("team")
-    const [ada, bob, cy] = [ids.make("PersonId"), ids.make("PersonId"), ids.make("PersonId")]
+    const [ada, bob, cy, fay] = [ids.make("PersonId"), ids.make("PersonId"), ids.make("PersonId"), ids.make("PersonId")]
     const signedUpAt = try env.clock.now
     const own = try env.signUp(ada)
-    try env.signUp(bob)
-    try env.signUp(cy)
+    for (const person of [bob, cy, fay]) try env.signUp(person)
     const freshAccount = try env.accountOf(ada)
     const ownPlace = try env.placeOf(own, ada)
-    const ownInvite = try env.status("identity_invite", ada, { org: own, key: bob, forMe: true })
+    const ownInvite = try env.status("identity_invite", ada, { org: own, email: env.mail(bob) })
 
     const team = ids.make("OrgId")
-    const made = try env.status("identity_makeSpace", ada, { org: team, space: "Team" })
-    const madeAgain = try env.status("identity_makeSpace", bob, { org: team, space: "Team" })
-    const ownAsTeam = try env.status("identity_makeSpace", bob, { org: spaceOf(bob), space: "Team" })
+    const nameless = try env.status("identity_makeSpace", ada, { org: ids.make("OrgId"), space: "Team" })
+    const made = try env.status("identity_makeSpace", ada, { org: team, space: "Team", name: "Studio" })
+    const madeAgain = try env.status("identity_makeSpace", bob, { org: team, space: "Team", name: "Mine" })
+    const ownAsTeam = try env.status("identity_makeSpace", bob, { org: spaceOf(bob), space: "Team", name: "Mine" })
+    const notAnAddress = try env.status("identity_invite", ada, { org: team, email: "nobody" })
     const joined: Array<number> = []
     for (const person of [bob, cy]) {
-      joined.push(try env.status("identity_invite", ada, { org: team, key: person, forMe: true }))
+      joined.push(try env.status("identity_invite", ada, { org: team, email: ` ${env.mail(person).toUpperCase()} ` }))
       joined.push(try env.status("identity_signIn", person, { org: team, key: person, door: "Google" }))
       joined.push(try env.status("identity_acceptInvite", person, { org: team, key: person }))
     }
+    const newcomer = `dee-${team.toLowerCase()}@slop.test`
+    const awaited = try env.status("identity_invite", ada, { org: team, email: newcomer })
+    const dee = try env.account(newcomer)
+    const othersAccept = try env.status("identity_acceptInvite", cy, { org: team, key: dee })
+    const deeJoins = [
+      try env.status("identity_signIn", dee, { org: team, key: dee, door: "Google" }),
+      try env.status("identity_acceptInvite", dee, { org: team, key: dee }),
+    ]
+    const mailed: Array<boolean> = []
+    for (const email of [env.mail(bob), env.mail(cy), newcomer]) mailed.push((try env.mailsTo(email)).some((link) => link.includes(`#signin?invite=${team}`)))
     const full = try env.placeOf(team, ada)
     const strangers = [
       try env.status("identity_deleteAccount", cy, { org: team, key: bob }),
@@ -996,33 +1026,43 @@ it.live(`Work as a team: signing up makes each person's own space and starts the
 
     const shared = ids.make("OrgId")
     const sharing = [
-      try env.status("identity_makeSpace", ada, { org: shared, space: "Team" }),
-      try env.status("identity_invite", ada, { org: shared, key: bob, forMe: true }),
+      try env.status("identity_makeSpace", ada, { org: shared, space: "Team", name: "Shared" }),
+      try env.status("identity_invite", ada, { org: shared, email: env.mail(bob) }),
       try env.status("identity_signIn", bob, { org: shared, key: bob, door: "Google" }),
       try env.status("identity_acceptInvite", bob, { org: shared, key: bob }),
       try env.status("identity_changeRole", ada, { org: shared, key: bob, role: "Owner" }),
-      try env.status("identity_invite", ada, { org: shared, key: cy, forMe: true }),
+      try env.status("identity_invite", ada, { org: shared, email: env.mail(cy) }),
     ]
     const closedByBob = try env.status("identity_closeOrganization", bob, { org: shared, key: bob })
     const afterClose = [try env.placeOf(shared, ada), try env.placeOf(shared, cy)]
-    const adaPhase = (try env.stateOf<{ readonly phase: string }>({ kind: "org", org: shared }, "identity", ada))?.phase
-    const inviteInDeleted = try env.status("identity_invite", ada, { org: shared, key: cy, forMe: true })
+    const inviteInDeleted = try env.status("identity_invite", ada, { org: shared, email: env.mail(cy) })
+    const neverSeenInDeleted = try env.status("identity_invite", ada, { org: shared, email: env.mail(fay) })
+    const fayAccepts = try env.status("identity_acceptInvite", fay, { org: shared, key: fay })
+    const fayPlace = try env.placeOf(shared, fay)
+    const renamedWhileDeleted = try env.status("identity_renameOrganization", ada, { org: shared, key: ada, name: "Lab" })
+    const bobsWhileDeleted = try env.list(`session:${bob}`, "spaces")
     const restoredByAda = try env.status("identity_restore", ada, { org: shared, key: ada })
-    const bobPhase = (try env.stateOf<{ readonly phase: string }>({ kind: "org", org: shared }, "identity", bob))?.phase
+    const restored = try env.placeOf(shared, bob)
 
-    const renamed = try env.status("identity_renameOrganization", ada, { org: shared, key: ada })
+    const emptyName = try env.status("identity_renameOrganization", ada, { org: shared, key: ada, name: " " })
+    const renamed = try env.status("identity_renameOrganization", ada, { org: shared, key: ada, name: "Lab" })
+    const bobsAfterRename = try env.list(`session:${bob}`, "spaces")
     const staff = ids.make("PersonId")
     const ownerRecord = try env.list(`session:${ada}`, "record", shared)
     const staffRecord = try env.list(`staff:${staff}`, "record", shared)
     const recordAfterStaff = try env.list(`session:${ada}`, "record", shared)
-    const suspended = try env.toolAs(`staff:${staff}`, "identity_suspend", { org: spaceOf(bob), key: bob })
+    const teamSuspension = try env.toolAs(`staff:${staff}`, "identity_suspend", { person: ownerOfSpace(shared) })
+    const suspended = try env.toolAs(`staff:${staff}`, "identity_suspend", { person: bob })
     const whileSuspended = [
       try env.status("projects_create", bob, { org: spaceOf(bob), project: ids.make("ProjectId"), origin: "Named", name: "Blocked" }),
-      try env.status("identity_invite", bob, { org: shared, key: cy, forMe: true }),
+      try env.status("identity_invite", bob, { org: shared, email: env.mail(cy) }),
       (try env.list(`session:${bob}`, "spaces")).status,
     ]
-    const reinstated = try env.toolAs(`staff:${staff}`, "identity_reinstate", { org: spaceOf(bob), key: bob })
+    const reinstated = try env.toolAs(`staff:${staff}`, "identity_reinstate", { person: bob })
     const afterReinstate = try env.status("projects_create", bob, { org: spaceOf(bob), project: ids.make("ProjectId"), origin: "Named", name: "Back" })
+
+    const placesOf = (listed: { readonly items: ReadonlyArray<Record<string, unknown>> }) =>
+      listed.items.map((item) => [item.org, item.space, item.name, item.watched, item.phase]).sort()
 
     try Effect.try(() => {
       assert.deepStrictEqual(
@@ -1030,22 +1070,30 @@ it.live(`Work as a team: signing up makes each person's own space and starts the
         ["Free", true, 30 * 86_400_000],
       )
       assert.deepStrictEqual([ownPlace?.watched, ownPlace?.space, ownInvite], ["Owner", "Own", 409])
-      assert.deepStrictEqual([made, madeAgain, ownAsTeam], [200, 409, 400])
+      assert.deepStrictEqual([nameless, made, madeAgain, ownAsTeam, notAnAddress], [409, 200, 409, 400, 400])
       assert.deepStrictEqual(joined, [200, 200, 200, 200, 200, 200])
-      assert.deepStrictEqual([full?.owners, full?.members], [1, 2])
+      assert.ok(![ada, bob, cy, fay].includes(dee))
+      assert.deepStrictEqual([awaited, othersAccept, ...deeJoins], [200, 403, 200, 200])
+      assert.deepStrictEqual(mailed, [true, true, true])
+      assert.deepStrictEqual([full?.owners, full?.members, full?.name], [1, 3, "Studio"])
       assert.deepStrictEqual([lastOwnerLeaves, memberRemoves, removed, left], [409, 403, 200, 200])
-      assert.deepStrictEqual([...after.map((place) => place.watched), after[2]?.members], ["Removed", "Removed", "Owner", 0])
+      assert.deepStrictEqual([...after.map((place) => place.watched), after[2]?.members], ["Removed", "Removed", "Owner", 1])
       assert.deepStrictEqual(laterAccount, freshAccount)
       assert.deepStrictEqual([created, memberReads], [200, 403])
       assert.deepStrictEqual(strangers, [403, 403, 403, 403])
-      assert.deepStrictEqual(bobsSpaces.items.map((item) => [item.org, item.space, item.watched]).sort(), [[spaceOf(bob), "Own", "Owner"], [team, "Team", "Member"]].sort())
+      assert.deepStrictEqual(placesOf(bobsSpaces), [[spaceOf(bob), "Own", "", "Owner", "Active"], [team, "Team", "Studio", "Member", "Active"]].sort())
       assert.deepStrictEqual([...sharing, closedByBob], [200, 200, 200, 200, 200, 200, 200])
-      assert.deepStrictEqual([adaPhase, afterClose[0]?.watched, afterClose[1]?.watched !== "Invited", inviteInDeleted], ["Deleted", "Owner", true, 409])
-      assert.deepStrictEqual([restoredByAda, bobPhase], [200, "Active"])
-      assert.deepStrictEqual([renamed, ownerRecord.status, staffRecord.status], [200, 200, 200])
+      assert.deepStrictEqual([afterClose[0]?.phase, afterClose[0]?.watched, afterClose[1]?.watched, inviteInDeleted], ["Deleted", "Owner", "Outsider", 409])
+      assert.deepStrictEqual([neverSeenInDeleted, fayAccepts, fayPlace.watched, fayPlace.members], [409, 403, undefined, 0])
+      assert.deepStrictEqual(renamedWhileDeleted, 409)
+      assert.deepStrictEqual(placesOf(bobsWhileDeleted), [[spaceOf(bob), "Own", "", "Owner", "Active"], [shared, "Team", "Shared", "Owner", "Deleted"]].sort())
+      assert.deepStrictEqual([restoredByAda, restored.phase], [200, "Active"])
+      assert.deepStrictEqual([emptyName, renamed], [409, 200])
+      assert.deepStrictEqual(placesOf(bobsAfterRename), [[spaceOf(bob), "Own", "", "Owner", "Active"], [shared, "Team", "Lab", "Owner", "Active"]].sort())
+      assert.deepStrictEqual([ownerRecord.status, staffRecord.status], [200, 200])
       assert.deepStrictEqual(ownerRecord.items.map((item) => `${item.area}:${item.what}`).sort(), ["People:acceptInvite", "People:changeRole", "People:invite", "People:invite", "Team:renameOrganization"])
       assert.ok(recordAfterStaff.items.some((item) => item.area === "Staff"))
-      assert.deepStrictEqual([suspended.status, whileSuspended, reinstated.status, afterReinstate], [200, [403, 403, 200], 200, 200])
+      assert.deepStrictEqual([teamSuspension.status, suspended.status, whileSuspended, reinstated.status, afterReinstate], [409, 200, [403, 403, 200], 200, 200])
     })
     try env.stack.close()
   }
@@ -1084,12 +1132,12 @@ it.live(`Keep my work mine & Delete my account: duplicating makes a private copy
     const back = (try projectOf(project))?.phase
     const [theirs, ours] = [ids.make("OrgId"), ids.make("OrgId")]
     const joining = [
-      try env.status("identity_makeSpace", bob, { org: theirs, space: "Team" }),
-      try env.status("identity_invite", bob, { org: theirs, key: ada, forMe: true }),
+      try env.status("identity_makeSpace", bob, { org: theirs, space: "Team", name: "Theirs" }),
+      try env.status("identity_invite", bob, { org: theirs, email: env.mail(ada) }),
       try env.status("identity_signIn", ada, { org: theirs, key: ada, door: "Google" }),
       try env.status("identity_acceptInvite", ada, { org: theirs, key: ada }),
-      try env.status("identity_makeSpace", ada, { org: ours, space: "Team" }),
-      try env.status("identity_invite", ada, { org: ours, key: bob, forMe: true }),
+      try env.status("identity_makeSpace", ada, { org: ours, space: "Team", name: "Ours" }),
+      try env.status("identity_invite", ada, { org: ours, email: env.mail(bob) }),
       try env.status("identity_signIn", bob, { org: ours, key: bob, door: "Google" }),
       try env.status("identity_acceptInvite", bob, { org: ours, key: bob }),
     ]
@@ -1114,7 +1162,7 @@ it.live(`Keep my work mine & Delete my account: duplicating makes a private copy
     try Effect.try(() => {
       assert.deepStrictEqual([created, storied, fresh?.phase, duplicated.status], [200, 200, "Active", 200])
       assert.deepStrictEqual(original, { versions: 2, undoable: true, stories: ["Book a class"] })
-      assert.deepStrictEqual([copied?.name, copied?.phase, copied?.copied, copiedDocument], ["Copy of Yoga", "Active", true, { versions: 2, undoable: false, stories: ["Book a class"] }])
+      assert.deepStrictEqual([copied?.name, copied?.phase, copied?.copied, copiedDocument], ["Copy of Yoga", "Active", true, { versions: 1, undoable: false, stories: ["Book a class"] }])
       const listed = (mine.body as { readonly items: ReadonlyArray<{ readonly project: string; readonly access: string }> }).items
       assert.deepStrictEqual(listed.map((item) => [item.project, item.access]).sort(), [[project, "Owner"], [copy, "Owner"]].sort())
       assert.deepStrictEqual([othersCopy, othersRemove, removed, deleted, othersRestore, restored, back], [403, 403, 200, "Deleted", 403, 200, "Active"])

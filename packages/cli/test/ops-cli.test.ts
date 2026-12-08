@@ -422,12 +422,12 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
     expect(orgs.code).toBe(0);
     expect((orgs.json as { readonly data: { readonly orgs: readonly unknown[] } }).data.orgs).toHaveLength(2);
 
-    const suspended = await execCli(["staff", "suspend", "org_02", "--reason", "abuse", "--url", server.url, "--token", "staff_secret", "--json"]);
+    const suspended = await execCli(["staff", "suspend", "person_02", "--reason", "abuse", "--url", server.url, "--token", "staff_secret", "--json"]);
     expect(suspended.code).toBe(0);
     const suspendCall = server.calls.find((c) => c.path === "/api/v1/tools/identity_suspend");
-    expect(suspendCall?.json).toEqual({ org: "org_02", reason: "abuse" });
+    expect(suspendCall?.json).toEqual({ person: "person_02", reason: "abuse" });
 
-    const reinstated = await execCli(["staff", "reinstate", "org_02", "--reason", "verified", "--url", server.url, "--token", "staff_secret", "--json"]);
+    const reinstated = await execCli(["staff", "reinstate", "person_02", "--reason", "verified", "--url", server.url, "--token", "staff_secret", "--json"]);
     expect(reinstated.code).toBe(0);
 
     const margins = await execCli(["staff", "margins", "--person", "person_01", "--url", server.url, "--token", "staff_secret", "--json"]);

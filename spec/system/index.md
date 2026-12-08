@@ -2,8 +2,9 @@
 
 A team's work is done by containers, each working only on a lease its team
 granted. The parts are the machines their own areas define, used here under
-names: the team ([Identity](../identity/)) and two containers of one project
-([Containers](../containers/)). This spec says what neither can say alone: a
+names: the team, which is the space that owns the project, a person's own
+space that staff may suspend ([Identity](../identity/)), and two containers
+of one project ([Containers](../containers/)). This spec says what neither can say alone: a
 container works only on a lease its team granted, a lease lasts one
 quantum, and once the team may no longer work, every lease ends within one
 quantum. Messages between the cells are repeated and reordered, never lost.
@@ -51,7 +52,7 @@ pure val quantum = 10
 pure val noBox: Box = { until: 0, asking: false }
 pure val noMsg: Msg = { kind: Refuse, box: -1, until: 0, at: 0 }
 pure val initial: System = {
-  org: I::initial, c0: C::initial, c1: C::initial, box0: noBox, box1: noBox, now: 0, net: List(),
+  org: I::makeSpace(I::initial, I::Own, "", I::Outsider), c0: C::initial, c1: C::initial, box0: noBox, box1: noBox, now: 0, net: List(),
   stoppedSince: -1, stops: 0
 }
 pure val iValues = Set(0, 1)

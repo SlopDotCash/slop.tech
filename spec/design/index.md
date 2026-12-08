@@ -52,6 +52,7 @@ type Design = { revisions: List[Revision], cursor: int, doc: Doc, redo: List[int
 
 pure val emptyDoc: Doc = { screens: List(), elements: List(), stories: List() }
 pure val started: Revision = { why: Started, parent: -1 }
+pure val copied: Revision = { why: Copied, parent: -1 }
 pure val initial: Design = { revisions: List(started), cursor: 0, doc: emptyDoc, redo: List(), comments: List(), nextId: 1, turns: List() }
 
 pure def shown(d: Design): Revision = d.revisions.nthOr(d.cursor, started)
@@ -77,16 +78,19 @@ pure def alwaysTheCursorIsAVersion(d: Design): bool =
 
 ### Every change is exactly one version, and no version is ever lost
 
-A send, a direct edit, a story edit, a delete, a restore and a copy each add
-one version after every other and make it the one shown; a new change also
+A send, a direct edit, a story edit, a delete and a restore each add one
+version after every other and make it the one shown; a new change also
 empties Redo. Undo and Redo only move the cursor, and comments and a refused
 turn add no version. No step removes or rewrites a version, so the versions
-Redo would have brought back stay in Version history.
+Redo would have brought back stay in Version history. Seeding a copy is the
+one exception: it takes the place of the empty version the copy began with,
+which nobody changed, so a copy's history begins at the copy ([Start a copy
+of a design](#story-start-a-copy-of-a-design)).
 
 ```quint
 pure val changes: Set[str] = Set(
   "applyTurn", "editText", "renameScreen", "moveScreen", "deleteScreen", "deleteElement",
-  "saveStory", "deleteStory", "moveStory", "restore", "seedFrom"
+  "saveStory", "deleteStory", "moveStory", "restore"
 )
 
 pure def addedOneVersion(before: Design, after: Design): bool =
@@ -95,7 +99,9 @@ pure def addedOneVersion(before: Design, after: Design): bool =
   after.cursor == before.revisions.length() and after.redo.length() == 0
 
 pure def stepEveryChangeIsExactlyOneVersion(before: Design, via: str, after: Design): bool =
-  if (changes.contains(via)) addedOneVersion(before, after) else after.revisions == before.revisions
+  if (changes.contains(via)) addedOneVersion(before, after)
+  else if (via == "seedFrom") before.revisions == List(started) and after.revisions == List(copied) and after.cursor == 0
+  else after.revisions == before.revisions
 ```
 
 ### A link has both its ends, and every element is on a screen of its document
@@ -593,15 +599,16 @@ pure def sometimesRestored(d: Design): bool = shown(d).why == Restored and d.rev
 
 ### A copy is seeded once, into a design nobody has changed, as a version Undo cannot take back
 
-The copy keeps the ids it was given, and its counter starts past all of
+The copy's history holds the copy and nothing before it. The copy keeps the
+ids it was given, and its counter starts past all of
 them, so the copy's own new ids are never ones it already has.
 
 ```quint
 pure def canSeedFrom(d: Design, copy: Doc, counter: int, by: Sender): bool =
-  by == Projects and d.revisions.length() == 1 and d.nextId == 1 and counter >= 1 and idsBelow(copy, counter) and whole(copy) and
+  by == Projects and d.revisions == List(started) and d.nextId == 1 and counter >= 1 and idsBelow(copy, counter) and whole(copy) and
   distinct(idList(copy))
 pure def seedFrom(d: Design, copy: Doc, counter: int, by: Sender): Design =
-  { ...d, revisions: d.revisions.append({ why: Copied, parent: -1 }), cursor: d.revisions.length(), doc: copy, redo: List(), nextId: counter }
+  { ...d, revisions: List(copied), cursor: 0, doc: copy, redo: List(), nextId: counter }
 
 pure val copyValues = Set(
   { screens: List({ id: 1, name: "Home", page: "p1" }), elements: List({ id: 2, screen: 1, inside: noIds }),

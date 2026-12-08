@@ -121,22 +121,22 @@ async function listOrgs(baseUrl: string, token: string | undefined): Promise<Com
   return { ok: true, data: { orgs }, lines };
 }
 
-async function toggleOrg(baseUrl: string, token: string | undefined, action: "suspend" | "reinstate", org: string | undefined, reason: string | undefined): Promise<CommandResult> {
-  if (org === undefined || org.trim() === "") {
-    return { ok: false, message: `Usage: pnpm cli staff ${action} <org> [--reason <text>]`, exitCode: 2 };
+async function toggleAccount(baseUrl: string, token: string | undefined, action: "suspend" | "reinstate", person: string | undefined, reason: string | undefined): Promise<CommandResult> {
+  if (person === undefined || person.trim() === "") {
+    return { ok: false, message: `Usage: pnpm cli staff ${action} <person> [--reason <text>]`, exitCode: 2 };
   }
   const tool = action === "suspend" ? "identity_suspend" : "identity_reinstate";
   const response = await requestControl(baseUrl, token, `/api/v1/tools/${tool}`, {
     method: "POST",
     idempotencyKey: `cli-staff-${action}-${randomUUID()}`,
-    body: { org, ...(reason !== undefined ? { reason } : {}) },
+    body: { person, ...(reason !== undefined ? { reason } : {}) },
   });
   if (!response.ok) return { ok: false, message: response.message, exitCode: 1 };
-  if (!response.res.ok) return { ok: false, message: formatHttpFailure(response.res.status, response.res.json, `${action} ${org}`), exitCode: 1, data: response.res.json };
+  if (!response.res.ok) return { ok: false, message: formatHttpFailure(response.res.status, response.res.json, `${action} ${person}`), exitCode: 1, data: response.res.json };
   return {
     ok: true,
-    data: { action, org, result: response.res.json },
-    lines: [`${action === "suspend" ? "suspended" : "reinstated"} ${org}`],
+    data: { action, person, result: response.res.json },
+    lines: [`${action === "suspend" ? "suspended" : "reinstated"} ${person}`],
   };
 }
 
@@ -181,8 +181,8 @@ async function listOrphans(baseUrl: string, token: string | undefined): Promise<
 
 export const staffCommand = defineCommand({
   name: "staff",
-  summary: "Staff operator console: orgs, suspend/reinstate, margins, and orphan listing",
-  usage: "pnpm cli staff <orgs|suspend <org>|reinstate <org>|margins [--person <person>]|cleanup orphans> [--url <url>] [--token <token>] [--person <person>] [--json]",
+  summary: "Staff operator console: orgs, suspend/reinstate an account, margins, and orphan listing",
+  usage: "pnpm cli staff <orgs|suspend <person>|reinstate <person>|margins [--person <person>]|cleanup orphans> [--url <url>] [--token <token>] [--person <person>] [--json]",
   flags: {
     url: { kind: "string", short: "u", description: "Control API base URL (defaults to VC_CONTROL_URL or http://127.0.0.1:8787)" },
     token: { kind: "string", short: "t", description: "Staff Bearer token (defaults to VC_STAFF_TOKEN or VC_API_TOKEN)" },
@@ -198,8 +198,8 @@ export const staffCommand = defineCommand({
     const [action, sub] = positionals;
 
     if (action === "orgs") return listOrgs(baseUrl, token);
-    if (action === "suspend") return toggleOrg(baseUrl, token, "suspend", sub, flags.reason);
-    if (action === "reinstate") return toggleOrg(baseUrl, token, "reinstate", sub, flags.reason);
+    if (action === "suspend") return toggleAccount(baseUrl, token, "suspend", sub, flags.reason);
+    if (action === "reinstate") return toggleAccount(baseUrl, token, "reinstate", sub, flags.reason);
     if (action === "margins") return showMargins(baseUrl, token, flags.person ?? sub);
     if (action === "cleanup") {
       if (sub === "orphans" || sub === undefined) {
@@ -210,7 +210,7 @@ export const staffCommand = defineCommand({
 
     return {
       ok: false,
-      message: "Usage: pnpm cli staff <orgs|suspend <org>|reinstate <org>|margins|cleanup orphans>",
+      message: "Usage: pnpm cli staff <orgs|suspend <person>|reinstate <person>|margins|cleanup orphans>",
       exitCode: 2,
     };
   },

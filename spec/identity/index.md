@@ -201,8 +201,9 @@ as Staff and are in no space. Only an invite that is cancelled, expires, or
 lapses when the invited person deletes their account makes someone an
 outsider again.
 
-The space is open (active), deleted or purged, may be suspended, and counts
-the entries in its record. The person's account, once their first sign-in
+The space has a name, is open (active), deleted or purged, may be suspended,
+and counts the entries in its record. Its name, the count of its owners and
+members, whether it is open and its record are one for everyone in it. The person's account, once their first sign-in
 makes it, holds their passkeys and their Advanced switch. They are signed in
 on some number of devices, may have an emailed sign-in link waiting, and
 the account may be deleted.
@@ -215,7 +216,7 @@ type Door = Passkey | Google | Apple
 type Space = Own | Team
 type Phase = Active | Deleted | Purged
 type Org = {
-  space: Space, maker: bool, owners: int, members: int,
+  space: Space, name: str, maker: bool, owners: int, members: int,
   watched: Role, inviteDays: int, inviteForMe: bool,
   phase: Phase, daysDeleted: int, suspended: bool, recorded: int,
   hasAccount: bool, devices: int, linkSent: bool, linkMinutes: int,
@@ -223,7 +224,7 @@ type Org = {
 }
 
 pure val initial: Org = {
-  space: Team, maker: false, owners: 1, members: 0,
+  space: Team, name: "", maker: false, owners: 1, members: 0,
   watched: Outsider, inviteDays: 0, inviteForMe: false,
   phase: Active, daysDeleted: 0, suspended: false, recorded: 0,
   hasAccount: false, devices: 0, linkSent: false, linkMinutes: 0,
@@ -248,18 +249,20 @@ pure def stepNobodyBecomesAnOutsider(before: Org, after: Org): bool =
 ### Every person gets their own space at their first sign-in, which holds only them, and anyone signed in makes a team
 
 The person who makes a space is its first owner. Their own space is made
-with their account and named after them; it holds no member and takes no
-invite, and only deleting the account closes it. A team is named by its
-maker in People. Nothing is made in a suspended account.
+with their account and shown under their name; it holds no member and takes
+no invite, and only deleting the account closes it. A team is named by its
+maker in People, and a team is never nameless. Nothing is made in a
+suspended account.
 
 ```quint
 pure val spaceValues = Set(Own, Team)
+pure val nameValues = Set("", "Studio", "Lab")
 
-pure def canMakeSpace(o: Org, space: Space, by: Role): bool =
+pure def canMakeSpace(o: Org, space: Space, name: str, by: Role): bool =
   by == Outsider and o.watched == Outsider and not(o.maker) and o.owners == 1 and o.members == 0 and
-  o.phase == Active and not(o.suspended) and not(o.accountDeleted)
-pure def makeSpace(o: Org, space: Space, by: Role): Org =
-  { ...o, space: space, maker: true, watched: Owner, hasAccount: true }
+  o.phase == Active and not(o.suspended) and not(o.accountDeleted) and (space == Team implies name != "")
+pure def makeSpace(o: Org, space: Space, name: str, by: Role): Org =
+  { ...o, space: space, name: name, maker: true, watched: Owner, hasAccount: true }
 
 pure def alwaysAnOwnSpaceHoldsOnlyItsOwner(o: Org): bool =
   o.space == Own implies
@@ -267,7 +270,7 @@ pure def alwaysAnOwnSpaceHoldsOnlyItsOwner(o: Org): bool =
 
 pure def sometimesOwnSpace(o: Org): bool = o.space == Own and o.watched == Owner
 
-pure val eval_witness_sometimesOwnSpace = ("makeSpace", Own, Outsider)
+pure val eval_witness_sometimesOwnSpace = ("makeSpace", Own, "", Outsider)
 ```
 
 ### Each role may do what its row of the permission table says, and nothing else
@@ -325,9 +328,12 @@ pure def lawOnlyOwnersManageMembers(role: Role): bool = may(role, ManageMembers)
 
 ### An owner adds a person to a team by email, and they join when they accept
 
-The watched person is invited, also back after removal, and joins as a
-member when they accept, which they do signed in: an invitee without an
-account makes it by signing in first. Only an account whose verified email is
+The owner types the address, and the invite is mailed to it. It is for the
+account whose verified email that address is; when no account has it yet,
+it is for the account the first sign-in with that address makes. The
+watched person is invited, also back after removal, and joins as a member
+when they accept, which they do signed in: an invitee without an account
+makes it by signing in first. Only an account whose verified email is
 the invited address may Join: signed in as another address, the invite page
 reads "This invite is for <email>. You are signed in as <other>." with Sign
 out and no Join. Any other person joins the same way, as a member or an
@@ -460,19 +466,27 @@ pure def stepTheLastOwnerStays(before: Org, after: Org): bool =
 
 ### A team is named by its maker, and only an owner renames it
 
-An owner renames it from People, beside its name. Renaming changes nothing
-but adding one entry to the record. Not in a deleted or suspended team, and
-a person's own space is named after them and is not renamed.
+An owner renames it from People, beside its name, and everyone in it sees
+the new name. Renaming changes nothing but the name and adding one entry to
+the record, and nothing else changes the name once the space is made. Not
+to an empty name, not in a deleted or suspended team, and a person's own
+space is shown under their name and is not renamed.
 
 ```quint
-pure def canRenameOrganization(o: Org, by: Role): bool = by == Owner and runsTheTeam(o)
-pure def renameOrganization(o: Org, by: Role): Org = { ...o, recorded: o.recorded + 1 }
+pure def canRenameOrganization(o: Org, name: str, by: Role): bool = by == Owner and runsTheTeam(o) and name != ""
+pure def renameOrganization(o: Org, name: str, by: Role): Org = { ...o, name: name, recorded: o.recorded + 1 }
 
 pure def lawOnlyAnOwnerRenamesTheOrganization(role: Role): bool =
   may(role, RenameOrganization) iff (role == Owner)
 
-pure def stepRenamingOnlyAddsItsEntry(before: Org, via: str, after: Org): bool =
-  via == "renameOrganization" implies after == { ...before, recorded: before.recorded + 1 }
+pure def stepRenamingChangesOnlyTheName(before: Org, via: str, after: Org): bool =
+  (via == "renameOrganization" implies after == { ...before, name: after.name, recorded: before.recorded + 1 }) and
+  (after.name != before.name implies (via == "renameOrganization" or via == "makeSpace"))
+
+pure def sometimesRenamed(o: Org): bool = o.space == Team and o.name == "Lab" and o.recorded == 1
+
+pure val eval_witness_sometimesRenamed =
+  (("makeSpace", Team, "Studio", Outsider), ("renameOrganization", "Lab", Owner))
 ```
 
 ### Every change to who is in a team, and every staff action, is recorded once, and only an owner reads the record
@@ -553,7 +567,7 @@ pure def dismiss(o: Org, role: Role, by: Role): Org =
   val vacated = adjust(role, -1, o)
   { ...vacated, recorded: o.recorded + 1 }
 
-pure val eval_witness_canLeave = (("makeSpace", Team, Outsider), ("leave", Owner))
+pure val eval_witness_canLeave = (("makeSpace", Team, "Studio", Outsider), ("leave", Owner))
 ```
 
 ### Removing someone from a team, or deleting the team, ends the access that came through it and nothing else
@@ -612,25 +626,23 @@ pure def restore(o: Org, by: Role): Org = { ...o, phase: Active }
 
 ### Deleting or restoring a team does so for everyone in it at once
 
-When an owner deletes the team, it is deleted for every person in it: no
-other owner invites or renames in it, every pending invite ends as above,
-and any owner may restore it while it is kept and still has an owner.
-Restoring brings it back for everyone, and no ended invite comes back.
+Whether a team is open is one for everyone in it, so when an owner deletes
+the team it is deleted for every person in it at once, those who were never
+in it included: nobody invites, renames, is invited or accepts in it, every
+pending invite ends as above, and the 30 days it is kept start for
+everyone. Any owner may restore it while it is kept and still has an owner;
+restoring brings it back for everyone, and no ended invite comes back.
 
 ```quint
-pure def canCloseWithTeam(o: Org, by: Role): bool = by == Owner and o.space == Team and o.phase == Active
+pure def canCloseWithTeam(o: Org, by: Role): bool = by == Owner and o.space == Team and o.phase != Purged
 pure def closeWithTeam(o: Org, by: Role): Org = closeOrganization(o, by)
 
-pure def canRestoreWithTeam(o: Org, by: Role): bool =
-  by == Owner and o.owners > 0 and o.space == Team and o.phase == Deleted and o.daysDeleted < retentionDays
-pure def restoreWithTeam(o: Org, by: Role): Org = { ...o, phase: Active }
-
 pure def stepATeamIsDeletedForEveryoneWithoutAnInvite(before: Org, via: str, after: Org): bool =
-  (via == "closeWithTeam" implies (after.phase == Deleted and after.watched != Invited)) and
-  (via == "restoreWithTeam" implies after.phase == Active)
+  (via == "closeWithTeam" implies (after.phase == Deleted and after.daysDeleted == 0 and after.watched != Invited)) and
+  (via == "restore" implies after.phase == Active)
 
-pure val eval_witness_canRestoreWithTeam =
-  (("invite", true, Owner), ("closeWithTeam", Owner), ("restoreWithTeam", Owner))
+pure val eval_witness_canCloseWithTeam =
+  (("invite", true, Owner), ("closeOrganization", Owner), ("closeWithTeam", Owner))
 ```
 
 ### A deleted space is kept 30 days, then purged for good
@@ -748,10 +760,10 @@ pure def sometimesOwnSpaceClosedWithTheAccount(o: Org): bool =
   o.accountDeleted and o.space == Own and o.phase == Deleted
 
 pure val eval_witness_sometimesLastOwnerDeletedTheirAccount =
-  (("makeSpace", Team, Outsider), ("signIn", Google, Owner), ("deleteAccount", Owner))
+  (("makeSpace", Team, "Studio", Outsider), ("signIn", Google, Owner), ("deleteAccount", Owner))
 
 pure val eval_witness_sometimesOwnSpaceClosedWithTheAccount =
-  (("makeSpace", Own, Outsider), ("signIn", Google, Owner), ("deleteAccount", Owner))
+  (("makeSpace", Own, "", Outsider), ("signIn", Google, Owner), ("deleteAccount", Owner))
 ```
 
 ## Story: Suspend an account
@@ -761,13 +773,13 @@ pure val eval_witness_sometimesOwnSpaceClosedWithTheAccount =
 
 ### Only staff suspend or reinstate an account
 
-Staff suspend the person's own space; what it runs stops.
+Staff suspend the person's own space, never a team; what it runs stops.
 
 ```quint
-pure def canSuspend(o: Org, by: Role): bool = by == Staff and not(o.suspended)
+pure def canSuspend(o: Org, by: Role): bool = by == Staff and o.space == Own and not(o.suspended)
 pure def suspend(o: Org, by: Role): Org = { ...o, suspended: true, recorded: o.recorded + 1 }
 
-pure def canReinstate(o: Org, by: Role): bool = by == Staff and o.suspended
+pure def canReinstate(o: Org, by: Role): bool = by == Staff and o.space == Own and o.suspended
 pure def reinstate(o: Org, by: Role): Org = { ...o, suspended: false, recorded: o.recorded + 1 }
 ```
 
@@ -816,7 +828,7 @@ pure def lawNothingAnEditorDoesStaysOpenWhileSuspended(permission: Permission): 
 ```quint
 pure def sometimesSuspended(o: Org): bool = o.suspended
 
-pure val eval_witness_sometimesSuspended = ("suspend", Staff)
+pure val eval_witness_sometimesSuspended = (("makeSpace", Own, "", Outsider), ("suspend", Staff))
 ```
 
 ## Story: Answer a support question
@@ -871,16 +883,6 @@ pure val acceptIdentityTeamClosed: W::Wire = {
   name: "identityTeamClosed", side: W::Accept, from: "identity",
   after: Set("closeOrganization"), to: "identity",
   does: "closeWithTeam", as: "Owner", onRefused: W::Drop, machine: reflected
-}
-pure val emitIdentityTeamRestored: W::Wire = {
-  name: "identityTeamRestored", side: W::Emit, from: "identity",
-  after: Set("restore"), to: "identity",
-  does: "restoreWithTeam", as: "Owner", onRefused: W::Drop, machine: reflected
-}
-pure val acceptIdentityTeamRestored: W::Wire = {
-  name: "identityTeamRestored", side: W::Accept, from: "identity",
-  after: Set("restore"), to: "identity",
-  does: "restoreWithTeam", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 pure val emitIdentityStopContainers: W::Wire = {
   name: "identityStopContainers", side: W::Emit, from: "identity",

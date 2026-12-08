@@ -161,14 +161,16 @@ const designLens: Lens<DesignState, DesignState, DesignDetail | undefined> = {
     const missing = accepted.doc.screens.filter((s) => !holdsPage(store, s.page))
     if (missing.length > 0) return try die(new Error(`the design shows pages it does not hold: ${missing.map((s) => s.page).join(", ")}`))
     const shown = try keepDoc(store, accepted.doc)
-    const kept = (try headOf(store, key))?.revisions.length ?? 0
+    const before = (try headOf(store, key))?.revisions
+    const begunAgain = before !== undefined && before[0]?.why !== accepted.revisions[0]?.why
+    const kept = begunAgain ? 0 : before?.length ?? 0
     for (let index = kept; index < accepted.revisions.length; index += 1) {
       const fresh = index === accepted.cursor
       if (!fresh && index !== 0) return try die(new Error(`version ${index} of the design has no document to keep`))
       const entry: StoredRevision = fresh
         ? { index, doc: shown, who: detail?.who ?? "", note: detail?.note ?? "" }
         : { index, doc: try keepDoc(store, Design.initial.doc), who: "", note: "" }
-      store.run("insert into row (area, kind, id, body) values (?, 'revision', ?, ?) on conflict (area, kind, id) do nothing", area, revisionId(key, index), try json(entry))
+      store.run("insert into row (area, kind, id, body) values (?, 'revision', ?, ?) on conflict (area, kind, id) do update set body = excluded.body", area, revisionId(key, index), try json(entry))
     }
     const head: Head = { revisions: accepted.revisions, cursor: accepted.cursor, shown, redo: accepted.redo, comments: accepted.comments, nextId: accepted.nextId, turns: accepted.turns }
     store.run(

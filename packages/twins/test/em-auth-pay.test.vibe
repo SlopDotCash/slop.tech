@@ -288,14 +288,14 @@ it.live(`Choose a plan: stripe emulator covers products, prices and their lookup
 
       try promise(() => http("POST", `${origin}/__control/webhooks`, { headers: nsA, body: { twin: "stripe", url: inbox.url } }))
 
-      const prod = try postForm("/v1/products", { name: "VibeCloud Team Seat", description: "Monthly builder seat" })
+      const prod = try postForm("/v1/products", { name: "slop.tech plan", description: "Monthly plan" })
       const prods = try getApi("/v1/products")
       const price = try postForm("/v1/prices", {
         product: String(prod.json.id),
         currency: "usd",
         unit_amount: "2000",
         "recurring[interval]": "month",
-        nickname: "Team Seat Monthly",
+        nickname: "Plan Monthly",
       })
       const prices = try getApi(`/v1/prices?product=${String(prod.json.id)}`)
       const coupon = try postForm("/v1/coupons", { id: "LAUNCH25", percent_off: "25", duration: "once", name: "Launch 25% off" })
@@ -425,14 +425,14 @@ it.live(`Choose a plan: stripe emulator covers products, prices and their lookup
 
       try same(
         {
-          seats: [updatedSub.json.items.data[0].quantity, updatedReplay.headers["idempotent-replayed"], updatedConflict.status],
+          quantity: [updatedSub.json.items.data[0].quantity, updatedReplay.headers["idempotent-replayed"], updatedConflict.status],
           cycle2: [cycle2.json.processed[0].status, inv2.json.status, inv2.json.subtotal, inv2.json.total],
           cycle3: [cycle3.json.processed[0].status, subPastDue.json.status],
           recovered: [paidInv3.status, paidInv3.json.paid, subRecovered.json.status],
           canceled: [canceled.status, canceled.json.status],
         },
         {
-          seats: [3, "true", 400],
+          quantity: [3, "true", 400],
           cycle2: ["active", "paid", 6000, 6000],
           cycle3: ["past_due", "past_due"],
           recovered: [200, true, "active"],

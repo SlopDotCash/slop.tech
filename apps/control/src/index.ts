@@ -28,6 +28,7 @@ export {
 export { Cells } from "./cells.vibe";
 export { systemClock, twinClock } from "./clock.vibe";
 export {
+  d1Invites,
   d1ReviewLinks,
   d1StaffAudit,
   ensureReviewLinksTable,
@@ -50,6 +51,7 @@ export { CacheCell, ContainerCell, OrgCell, PersonCell, PlatformCell, ProjectCel
 export { productionAuthBundle, productionControlWorker } from "./production.vibe";
 export {
   Credentials,
+  Invites,
   OutsideTenant,
   ReviewLinks,
   StaffAudit,

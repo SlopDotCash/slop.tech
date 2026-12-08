@@ -218,6 +218,7 @@ async function seedControl(
   controlUrl: string,
   token: string | undefined,
   orgSlug: string,
+  orgName: string,
   steps: SeedStep[],
 ): Promise<
   | {
@@ -242,7 +243,7 @@ async function seedControl(
   const own = await ownSpaceOf(controlUrl, authHeaders, steps);
   if (!own.ok) return own;
   const team = seededId("org_", own.org, orgSlug);
-  const made = await callControlTool(controlUrl, token, "identity_makeSpace", { org: team, space: "Team" }, steps);
+  const made = await callControlTool(controlUrl, token, "identity_makeSpace", { org: team, space: "Team", name: orgName }, steps);
   if (!made.ok) return made;
 
   const memberSpecs = [
@@ -256,7 +257,7 @@ async function seedControl(
       controlUrl,
       token,
       "identity_invite",
-      { org: team, key: member.email, forMe: true },
+      { org: team, email: member.email },
       steps,
     );
     if (!mRes.ok) return mRes;
@@ -315,7 +316,7 @@ export const seedCommand = defineCommand({
       return { ok: false, message: twinsResult.message, exitCode: 1, data: { steps } };
     }
 
-    const controlResult = await seedControl(controlUrl, token, orgSlug, steps);
+    const controlResult = await seedControl(controlUrl, token, orgSlug, orgName, steps);
     if (!controlResult.ok) {
       return { ok: false, message: controlResult.message, exitCode: 1, data: { twins: twinsResult.state, steps } };
     }

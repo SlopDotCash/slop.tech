@@ -1,6 +1,6 @@
 // spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Delete a team"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question"
 import { assert, it } from "@effect/vitest"
-import { Clock, ProviderInputs, ids, type Acting, type CellRef, type IdemKey, type OrgId, type PersonId } from "@vc/kit"
+import { Clock, ProviderInputs, ids, spaceOf, type Acting, type CellRef, type IdemKey, type OrgId, type PersonId } from "@vc/kit"
 import { inCells, scratchDir } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { makeHeaders } from "../src/codec.ts"
@@ -78,7 +78,7 @@ it.live(`Sign in, work as a team, delete a team, suspend and support: magic link
       kind: "tool",
       tool: "identity_invite",
       acting: owner,
-      input: { org, key: ownerPerson, forMe: true },
+      input: { org, key: ownerPerson, email: "ada@slop.test" },
       idem: "id-inv-1" as IdemKey,
     })
     const accepted = try rt.command({
@@ -102,18 +102,33 @@ it.live(`Sign in, work as a team, delete a team, suspend and support: magic link
       input: { org, key: ownerPerson },
       idem: "id-sup-1" as IdemKey,
     })
-    const suspended = try rt.command({
+    const ownRt = try env.at({ kind: "org", org: spaceOf(ownerPerson) })
+    const madeOwn = try ownRt.command({
+      kind: "tool",
+      tool: "identity_makeSpace",
+      acting: { principal: owner.principal },
+      input: { org: spaceOf(ownerPerson), space: "Own" },
+      idem: "id-own-1" as IdemKey,
+    })
+    const teamSuspended = try rt.command({
       kind: "tool",
       tool: "identity_suspend",
       acting: staff,
-      input: { org, key: ownerPerson },
+      input: { person: ownerPerson },
+      idem: "id-susp-0" as IdemKey,
+    })
+    const suspended = try ownRt.command({
+      kind: "tool",
+      tool: "identity_suspend",
+      acting: staff,
+      input: { person: ownerPerson },
       idem: "id-susp-1" as IdemKey,
     })
-    const reinstated = try rt.command({
+    const reinstated = try ownRt.command({
       kind: "tool",
       tool: "identity_reinstate",
       acting: staff,
-      input: { org, key: ownerPerson },
+      input: { person: ownerPerson },
       idem: "id-rein-1" as IdemKey,
     })
     const closed = try rt.command({
@@ -181,7 +196,7 @@ it.live(`Sign in, work as a team, delete a team, suspend and support: magic link
       assert.strictEqual(accepted.kind, "done")
       assert.strictEqual(changed.kind, "done")
       assert.strictEqual(support.kind, "done")
-      assert.strictEqual(suspended.kind, "done")
+      assert.deepStrictEqual([madeOwn.kind, teamSuspended.kind, suspended.kind], ["done", "refused", "done"])
       assert.strictEqual(reinstated.kind, "done")
       assert.strictEqual((reinstated.kind === "done" ? (reinstated.value as Org).suspended : true), false)
       assert.strictEqual(closed.kind, "done")

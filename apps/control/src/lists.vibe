@@ -187,7 +187,7 @@ const schemaStatements: ReadonlyArray<string> = [
   "CREATE INDEX IF NOT EXISTS lists_calls_call ON lists_calls (call_id)",
   "CREATE INDEX IF NOT EXISTS lists_calls_trace ON lists_calls (trace)",
   "CREATE INDEX IF NOT EXISTS lists_calls_whose ON lists_calls (whose, opened_at)",
-  "CREATE TABLE IF NOT EXISTS lists_spaces (person_id TEXT NOT NULL, org_id TEXT NOT NULL, space TEXT NOT NULL, watched TEXT NOT NULL, phase TEXT NOT NULL, suspended INTEGER NOT NULL, account_deleted INTEGER NOT NULL, PRIMARY KEY (person_id, org_id))",
+  "CREATE TABLE IF NOT EXISTS lists_spaces (person_id TEXT NOT NULL, org_id TEXT NOT NULL, space TEXT NOT NULL, name TEXT NOT NULL, watched TEXT NOT NULL, phase TEXT NOT NULL, suspended INTEGER NOT NULL, account_deleted INTEGER NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (person_id, org_id))",
   "CREATE TABLE IF NOT EXISTS lists_record (org_id TEXT NOT NULL, entry TEXT NOT NULL, area TEXT NOT NULL, what TEXT NOT NULL, about TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (org_id, entry))",
 ]
 
@@ -282,8 +282,8 @@ async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate)
   }
   if (update.kind === "spaces") {
     await db.prepare(
-      "INSERT INTO lists_spaces (person_id, org_id, space, watched, phase, suspended, account_deleted) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (person_id, org_id) DO UPDATE SET space = excluded.space, watched = excluded.watched, phase = excluded.phase, suspended = excluded.suspended, account_deleted = excluded.account_deleted",
-    ).bind(update.personId, update.orgId, update.space, update.watched, update.phase, update.suspended ? 1 : 0, update.accountDeleted ? 1 : 0).run()
+      "INSERT INTO lists_spaces (person_id, org_id, space, name, watched, phase, suspended, account_deleted, seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (person_id, org_id) DO UPDATE SET space = excluded.space, name = excluded.name, watched = excluded.watched, phase = excluded.phase, suspended = excluded.suspended, account_deleted = excluded.account_deleted, seq = excluded.seq WHERE excluded.seq >= lists_spaces.seq",
+    ).bind(update.personId, update.orgId, update.space, update.name, update.watched, update.phase, update.suspended ? 1 : 0, update.accountDeleted ? 1 : 0, update.seq).run()
     return
   }
   if (update.kind === "record") {
@@ -344,7 +344,7 @@ async function queryListRows(
   if (kind === "spaces") {
     if (personId === undefined) return []
     const rows = await db.prepare(
-      "SELECT org_id AS org, space, watched, phase, suspended FROM lists_spaces WHERE person_id = ? AND account_deleted = 0 AND watched IN ('Owner', 'Member', 'Invited') AND phase != 'Purged' ORDER BY space, org_id LIMIT ? OFFSET ?",
+      "SELECT org_id AS org, space, name, watched, phase, suspended FROM lists_spaces WHERE person_id = ? AND account_deleted = 0 AND watched IN ('Owner', 'Member', 'Invited') AND phase != 'Purged' ORDER BY space, org_id LIMIT ? OFFSET ?",
     ).bind(personId, limit, offset).all()
     return rows.results.map((row) => ({ ...row, suspended: row.suspended === 1 || row.suspended === true }))
   }
@@ -518,9 +518,23 @@ export interface Reaching {
   readonly forgetSignIns: (person: PersonId) => void!!
 }
 
+const listPage = 500
+
+async function everyRow(store: ListsStore, person: PersonId, kind: "mine" | "spaces") {
+  const rows: Array<Record<string, unknown>> = []
+  for (;;) {
+    const page = await store.query({ kind, personId: person, limit: listPage, offset: rows.length })
+    rows.push(...page)
+    if (page.length < listPage) return rows
+  }
+}
+
 effect function listed(store: ListsStore | undefined, person: PersonId, kind: "mine" | "spaces") {
-  if (store === undefined) return undefined
-  const rows = try Effect.exit(Effect.tryPromise(() => store.query({ kind, personId: person, limit: 1000, offset: 0 })))
+  if (store === undefined) {
+    try (Effect.logWarning("a person's list could not be read: the lists store is not ready") |> Effect.annotateLogs(%, { person, kind }))
+    return undefined
+  }
+  const rows = try Effect.exit(Effect.tryPromise(() => everyRow(store, person, kind)))
   if (Exit.isSuccess(rows)) return rows.value
   try (Effect.logWarning("a person's list could not be read") |> Effect.annotateLogs(%, { person, kind, cause: Cause.pretty(rows.cause) }))
   return undefined
@@ -633,11 +647,12 @@ export function listingMine(ref: CellRef, runtime: CellRuntime, lists: () => Lis
   }
 }
 
-export effect function lastOwnerOfATeam(person: PersonId): boolean!!(Cells) {
+export effect function keptByATeam(person: PersonId): boolean!!(Cells) {
   const svc = try Effect.serviceOption(ListsService)
-  if (Option.isNone(svc)) return false
+  const teams = try teamsOf(person, () => Option.getOrUndefined(svc)?.store)
+  if (teams === undefined) return true
   const cells = try Cells
-  for (const org of (try teamsOf(person, () => svc.value.store)) ?? []) {
+  for (const org of teams) {
     const frame = try cells.read({ kind: "org", org }, "identity", person as unknown as InstanceKey, edgeViewer)
     const place = parseState(frame?.state)
     if (place !== undefined && lastOwnerOfOthers(place)) return true

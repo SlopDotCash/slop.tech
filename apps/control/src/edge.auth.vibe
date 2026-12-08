@@ -38,6 +38,25 @@ export service StaffAudit {
   readonly record: (entry: StaffAccessRecord) => void!!
 }
 
+export interface InviteMail {
+  readonly email: string
+  readonly org: OrgId
+  readonly origin: string
+  readonly idem: string
+}
+
+export service Invites {
+  readonly personFor: (email: string) => PersonId!!
+  readonly mail: (invite: InviteMail) => void!!
+}
+
+const addressPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+
+export function addressOf(raw: unknown): string | undefined {
+  const email = typeof raw === "object" && raw !== null && "email" in raw && typeof raw.email === "string" ? raw.email.trim().toLowerCase() : ""
+  return addressPattern.test(email) ? email : undefined
+}
+
 export type AccessMode = "write" | "read"
 
 export error OutsideTenant { cell: string }
