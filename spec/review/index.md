@@ -283,9 +283,30 @@ pure val eval_witness_sometimesReportedAndDown =
 
 ## Story: Wire and tool bindings for sharing
 
-> As the control plane, I want sharing's tools declared beside its machine,
-> so that every choice, invitation, report and takedown is checked against
-> the spec.
+> As the control plane, I want sharing's wire and tools declared beside its
+> machine, so that every choice, invitation, report and takedown is checked
+> against the spec, and the app preview opens to exactly the people chosen.
+
+### Every change to who may open the parts tells hosting whether the app preview opens to anyone
+
+The preview answers to anyone only while its part is set to Anyone with the
+link and staff have not taken it down; otherwise slop.tech gives a pass to
+it only to the owner and to the people the part opens to. Every change but
+a report is told, because inviting or removing an editor of the design
+changes who opens the preview too, and each change makes the passes given
+before it no good.
+
+```quint
+import wire as W from "../kinds/wire"
+
+pure def previewOpensToAnyone(s: Sharing): bool = s.preview.audience == Anyone and s.preview.takenDown == ""
+
+pure val emitReviewAudienceHosting: W::Wire = {
+  name: "reviewAudienceHosting", side: W::Emit, from: "review",
+  after: Set("choose", "invite", "inviteViewer", "uninvite", "uninviteViewer", "takeDown", "putBack"),
+  to: "hosting", does: "setAudience", as: "Review", onRefused: W::Drop, machine: reflected
+}
+```
 
 ### Sharing declares its tools
 

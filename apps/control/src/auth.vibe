@@ -146,6 +146,8 @@ function invitedAccounts(invitees: Invitees | undefined): NonNullable<BetterAuth
 
 export error AuthMisconfigured { cause: unknown }
 
+export const sessionCookiePrefix = "__Host-slop"
+
 export const authPaths = {
   base: "/auth",
 } as const
@@ -412,6 +414,9 @@ function options(setup: AuthSetup, invitees: Invitees | undefined) {
     trustedOrigins: [setup.origin],
     rateLimit: { enabled: true, storage: "database", customRules: signInLimits },
     advanced: {
+      useSecureCookies: false,
+      cookiePrefix: sessionCookiePrefix,
+      defaultCookieAttributes: { secure: true, path: "/", sameSite: "lax", httpOnly: true },
       ipAddress: { ipAddressHeaders: ["cf-connecting-ip"] },
       database: { generateId: ({ model }) => ids.make(model === "user" ? "PersonId" : model) },
     },

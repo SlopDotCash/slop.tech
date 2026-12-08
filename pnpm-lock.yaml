@@ -383,6 +383,9 @@ importers:
       '@vc/design':
         specifier: workspace:*
         version: link:../../packages/design
+      '@vc/dispatch':
+        specifier: workspace:*
+        version: link:../dispatch
       '@vc/hosting':
         specifier: workspace:*
         version: link:../../packages/hosting
@@ -432,9 +435,6 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11
-      '@vc/dispatch':
-        specifier: workspace:*
-        version: link:../dispatch
       '@vc/harness':
         specifier: workspace:*
         version: link:../../packages/harness

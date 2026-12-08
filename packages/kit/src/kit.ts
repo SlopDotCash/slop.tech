@@ -131,7 +131,7 @@ export interface WireInstance {
 
 export interface EmitRule<Proof, Detail, Msg> {
   readonly wire: WireInstance & { readonly side: "Emit" }
-  /** @throws {never} */ readonly payload: (accepted: Proof, before: unknown, detail: Detail, key: InstanceKey, from: CellRef) => Msg | undefined
+  /** @throws {never} */ readonly payload: (accepted: Proof, before: unknown, detail: Detail, key: InstanceKey, from: CellRef, seq: number) => Msg | undefined
   /** @throws {never} */ readonly to: (msg: Msg, from: CellRef) => { readonly cell: CellRef; readonly key: InstanceKey }
   readonly carries: boolean
 }

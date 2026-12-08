@@ -91,14 +91,15 @@ const openWatch = (watched: URL, headers: Record<string, string>, signal: AbortS
   });
 });
 
-test("Work as a team: in local workerd the control Worker answers its routes, refuses a caller that has not signed in, and a signed-in member's tool call reaches each of the seven cells, which keeps it in its own SQLite (spec/identity/index.md, \"Story: Work as a team\")", Effect.gen(function* () {
+test("Work as a team: in local workerd the control Worker answers its routes, refuses a caller that has not signed in and a change sent from a tenant app's address, and a signed-in member's tool call reaches each of the seven cells, which keeps it in its own SQLite (spec/identity/index.md, \"Story: Work as a team\")", Effect.gen(function* () {
   const { control: url, stub } = yield* urls;
   expect(url).toMatch(/^http:\/\/(?:localhost|127\.0\.0\.1):/);
   const health = yield* Effect.promise(() => fetch(`${url}/api/v1/health`));
   expect({ status: health.status, body: yield* Effect.promise(() => health.json()) }).toEqual({ status: 200, body: { ok: true } });
   const unknown = yield* Effect.promise(() => fetch(`${url}/api/v1/nothing`));
   const anonymous = yield* Effect.promise(() => fetch(`${url}/api/v1/tools/notes_jot`, { method: "POST", body: "{}" }));
-  expect([unknown.status, anonymous.status]).toEqual([404, 401]);
+  const fromTenant = yield* Effect.promise(() => fetch(`${url}/api/v1/tools/notes_jot`, { method: "POST", headers: { origin: "https://shop.slop.tech" }, body: "{}" }));
+  expect([unknown.status, anonymous.status, fromTenant.status]).toEqual([404, 401, 403]);
 
   const jotted = [];
   for (const cell of everyCell) {
@@ -168,12 +169,14 @@ test("Work as a team: in workerd a member's web session open in two tabs watches
     .filter(holdsTables);
   const orgCells = () => cellsOf("OrgCell");
   const projectCells = () => cellsOf("ProjectCell");
+  const billing = yield* status(watchOf(url, projectNotes), `session:${payer}`);
+  const stranger = yield* status(watchOf(url, projectNotes), `session:${outsider}`);
   const before = orgCells();
   const projectsBefore = projectCells();
   const neverMade = Array.from({ length: 8 }, () => ids.make("OrgId"));
   const forged = [yield* status(watchOf(url, ...neverMade.map((made) => `${cellName({ kind: "org", org: made })}/identity/${outsider}`)), `session:${outsider}`)];
   for (const made of neverMade.slice(0, 2)) forged.push((yield* call(url, "notes_add", { org: made, project, text: "forged" }, as(`session:${outsider}`))).status);
-  expect([yield* status(watchOf(url, projectNotes), `session:${payer}`), forged, orgCells()]).toEqual([403, [403, 403, 403], before]);
+  expect([billing, stranger, forged, orgCells()]).toEqual([403, 403, [403, 403, 403], before]);
 
   const invented = `${cellName({ kind: "project", org, project: ids.make("ProjectId") })}/notes/${notesKey}`;
   const watching = new AbortController();

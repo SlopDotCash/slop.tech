@@ -94,9 +94,20 @@ export function present(ref: CellRef, runtime: CellRuntime, lists: () => ListsSt
       const watched = area === presenceArea ? presence(viewer) : runtime.watch(area, key, viewer)
       const arrival = arrivalOf(viewer)
       if (arrival === undefined) return watched
-      return Stream.unwrap(effect {
-        try moved(arrival, 1)
-        return watched |> Stream.ensuring(%, moved(arrival, -1))
+      if (area === presenceArea) {
+        return Stream.unwrap(effect {
+          try moved(arrival, 1)
+          return watched |> Stream.ensuring(%, moved(arrival, -1))
+        })
+      }
+      return Stream.suspend(() => {
+        const arrived = { yes: false }
+        const arrive = effect {
+          if (arrived.yes) return
+          arrived.yes = true
+          try moved(arrival, 1)
+        }
+        return watched |> Stream.tap(%, () => arrive) |> Stream.ensuring(%, Effect.suspend(() => arrived.yes ? moved(arrival, -1) : Effect.void))
       })
     },
   }

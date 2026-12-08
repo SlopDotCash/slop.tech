@@ -244,7 +244,7 @@ effect function step(r: Run, host: AnyHost, key: InstanceKey, event: { readonly 
   const here = position(r.cell, area, key, seq)
   for (const rule of r.cell.def.emits) {
     if (rule.wire.from !== area || !rule.wire.after.includes(event.type)) continue
-    const made = rule.payload(after, before, detail, key, r.cell.ref)
+    const made = rule.payload(after, before, detail, key, r.cell.ref, seq)
     if (made === undefined) continue
     const target = rule.to(made, r.cell.ref)
     const copy = rule.carries ? hostOf(r.cell, rule.wire.to)?.copy : undefined

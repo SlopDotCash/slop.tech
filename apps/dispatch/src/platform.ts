@@ -38,6 +38,8 @@ export interface DispatchEnv {
   readonly METERING_TOKEN?: string
   readonly METERING_SINK?: MeteringSink
   readonly DOMAIN?: string
+  readonly CONTROL_ORIGIN?: string
+  readonly PREVIEW_PASS_SECRET?: string
   readonly CLOCK_NOW?: () => number
 }
 
@@ -49,6 +51,11 @@ export interface ExecutionContextLike {
 /** @throws {never} */
 export function domainFromEnv(env: DispatchEnv): string {
   return env.DOMAIN !== undefined && env.DOMAIN !== "" ? env.DOMAIN : DEFAULT_DOMAIN
+}
+
+/** @throws {never} */
+export function controlFromEnv(env: DispatchEnv): string {
+  return env.CONTROL_ORIGIN !== undefined && env.CONTROL_ORIGIN !== "" ? env.CONTROL_ORIGIN : `https://${domainFromEnv(env)}`
 }
 
 /** @throws {never} */

@@ -82,6 +82,7 @@ async function readAs<A>(store: RouteStore, schema: Schema.Codec<A>, key: string
 
 export type Resolved =
   | { readonly kind: "serve"; readonly org: string; readonly project: string; readonly script: string; readonly env: RouteEnv }
+  | { readonly kind: "invited"; readonly org: string; readonly project: string; readonly script: string; readonly env: RouteEnv; readonly epoch: number }
   | { readonly kind: "refuse"; readonly org?: string; readonly project?: string; readonly refusal: RefusalSpec }
 
 const notFound: Resolved = {
@@ -117,10 +118,8 @@ function servePublished(app: AppRoute): Resolved {
 function servePreview(app: AppRoute): Resolved {
   if (app.preview === "") return refuse(app, { status: 404, code: "no_preview", title: "No Preview Yet", detail: "This app has no preview yet." })
   if (app.previewDown) return refuse(app, { status: 410, code: "taken_down", title: "Taken Down", detail: "This preview was taken down for breaking the rules." })
-  if (app.audience === "Invited") {
-    return refuse(app, { status: 403, code: "preview_private", title: "This Preview Is Private", detail: "Only the people invited can open this preview. Ask the person who shared it for access." })
-  }
-  return { kind: "serve", org: app.org, project: app.project, script: app.preview, env: "preview" }
+  const served = { org: app.org, project: app.project, script: app.preview, env: "preview" as const }
+  return app.audience === "Invited" ? { kind: "invited", ...served, epoch: app.epoch } : { kind: "serve", ...served }
 }
 
 async function appNamed(store: RouteStore, name: string): Promise<AppRoute | undefined> {

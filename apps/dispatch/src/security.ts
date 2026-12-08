@@ -24,6 +24,7 @@ const STRIPPED_COOKIES = new Set([
 ])
 
 const STRIPPED_COOKIE_PREFIXES = [
+  "__host-slop",
   "vc_internal_",
   "better-auth.",
   "__secure-better-auth.",
@@ -63,10 +64,37 @@ export function filterCookieHeader(rawCookie: string): string | undefined {
     if (trimmed === "") continue
     const eq = trimmed.indexOf("=")
     const name = (eq < 0 ? trimmed : trimmed.slice(0, eq)).trim().toLowerCase()
-    if (STRIPPED_COOKIES.has(name) || STRIPPED_COOKIE_PREFIXES.some((prefix) => name.startsWith(prefix))) continue
+    if (isPlatformCookie(name)) continue
     kept.push(trimmed)
   }
   return kept.length > 0 ? kept.join("; ") : undefined
+}
+
+/** @throws {never} */
+function isPlatformCookie(name: string): boolean {
+  const lower = name.trim().toLowerCase()
+  return STRIPPED_COOKIES.has(lower) || STRIPPED_COOKIE_PREFIXES.some((prefix) => lower.startsWith(prefix))
+}
+
+/** @throws {never} */
+function hostOnly(setCookie: string): string | undefined {
+  const [pair = "", ...attributes] = setCookie.split(";")
+  const eq = pair.indexOf("=")
+  if (eq <= 0 || isPlatformCookie(pair.slice(0, eq))) return undefined
+  return [pair, ...attributes.filter((attribute) => attribute.trim().split("=")[0]?.trim().toLowerCase() !== "domain")].join(";")
+}
+
+/** @throws {never} */
+export function hostOnlyCookies(response: Response): Response {
+  const set = response.status === 101 ? [] : response.headers.getSetCookie()
+  if (set.length === 0) return response
+  const headers = new Headers(response.headers)
+  headers.delete("set-cookie")
+  for (const cookie of set) {
+    const kept = hostOnly(cookie)
+    if (kept !== undefined) headers.append("set-cookie", kept)
+  }
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
 }
 
 /** @throws {never} */

@@ -1,4 +1,4 @@
-// spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Leave or remove someone from a team"; spec/identity/index.md, "Story: Delete my account"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Answer a support question"; spec/identity/index.md, "Story: Delete a team"; spec/review/index.md, "Story: Share the design"; spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/billing/index.md, "Story: Watch each person's margin"
+// spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Leave or remove someone from a team"; spec/identity/index.md, "Story: Delete my account"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Answer a support question"; spec/identity/index.md, "Story: Delete a team"; spec/review/index.md, "Story: Share the design"; spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/billing/index.md, "Story: Watch each person's margin"; spec/hosting/index.md, "Story: Open the preview"
 import { assert, it } from "@effect/vitest"
 import { cellName, ids, ownerOfSpace, recordRow, spaceOf, type CellRef, type Command, type ContainerId, type Instant, type InstanceKey, type OrgId, type PersonId } from "@vc/kit"
 import { fullTwinLayer, inCells, inStack, openDatabase, scratchDir, sendHttp } from "@vc/harness"
@@ -55,8 +55,48 @@ module node {
   import { tmpdir } from "node:os"
   import path from "node:path"
   import { promisify } from "node:util"
+  import { handleDispatch, type DispatchEnv } from "@vc/dispatch"
 
   const runFile = promisify(execFile)
+
+  export interface PreviewWiring {
+    readonly cloudflare: string
+    readonly namespace: string
+    readonly account: string
+    readonly scripts: string
+    readonly routes: string
+    readonly secret: string
+    readonly control: string
+    readonly now: () => number
+    readonly seen: Array<string | null>
+  }
+
+  /** @throws {never} */
+  export function previewDispatch(wiring: PreviewWiring): (request: Request) => Promise<Response> {
+    const twin = (path: string, init: RequestInit = {}) =>
+      fetch(`${wiring.cloudflare}${path}`, { ...init, headers: { ...Object.fromEntries(new Headers(init.headers).entries()), "x-vibestack-namespace": wiring.namespace } })
+    const env: DispatchEnv = {
+      DISPATCHER: {
+        get: (script) => ({
+          fetch: async (request) => {
+            wiring.seen.push(request.headers.get("cookie"))
+            const served = await twin(`/__control/serve/${encodeURIComponent(wiring.account)}/${encodeURIComponent(wiring.scripts)}/${encodeURIComponent(script)}${new URL(request.url).pathname}`, { method: request.method })
+            return new Response(await served.text(), { status: served.status, headers: { "content-type": served.headers.get("content-type") ?? "text/plain" } })
+          },
+        }),
+      },
+      ROUTES: {
+        get: async (key) => {
+          const found = await twin(`/client/v4/accounts/${encodeURIComponent(wiring.account)}/storage/kv/namespaces/${encodeURIComponent(wiring.routes)}/values/${encodeURIComponent(key)}`, { headers: { authorization: "Bearer cf_twin_token" } })
+          return found.ok ? found.text() : null
+        },
+      },
+      CONTROL_ORIGIN: wiring.control,
+      PREVIEW_PASS_SECRET: wiring.secret,
+      CLOCK_NOW: wiring.now,
+    }
+    return (request) => handleDispatch(request, env)
+  }
 
   export async function httpCall(
     handler: (request: Request) => Promise<Response>,
@@ -193,12 +233,13 @@ module node {
     return { status: res.status, connection: res.headers.get("connection") }
   }
 }
-import { authHandleGet, gitPushAndClone, httpCall, openSse, pktLine, postChunkedBytes, twinJson, withHttpBridge } from node
+import { authHandleGet, gitPushAndClone, httpCall, openSse, pktLine, postChunkedBytes, previewDispatch, twinJson, withHttpBridge } from node
 
 const base = "https://vibecloud.test"
 const authSecret = "test-control-auth-secret-0123456789abcdef0123456789abcdef"
 const staffSecret = "test-control-staff-secret-0123456789abcdef0123456789abcdef"
 const emailTwinToken = "cf_twin_token"
+const previewPassSecret = "test-preview-pass-secret-0123456789abcdef"
 
 function cookiePair(setCookies: ReadonlyArray<string>): string {
   return setCookies.map((c) => c.split(";")[0] ?? "").filter((c) => c !== "").join("; ")
@@ -843,12 +884,18 @@ effect function wholeStack(tag: string) {
   const [accountId, bucket] = ["acc_vibecloud", "vibecloud-cache"]
   try promise(() => sendHttp("POST", `${endpoints.cloudflare}/__control/zones`, { namespace, body: { id: "zone_vibecloud", name: "slop.tech", account: accountId } }))
   try promise(() => sendHttp("POST", `${endpoints.r2}/__control/buckets`, { namespace, body: { account: accountId, name: bucket } }))
+  const routesMade = try promise(() => sendHttp("POST", `${endpoints.cloudflare}/client/v4/accounts/${accountId}/storage/kv/namespaces`, { namespace, headers: { authorization: "Bearer cf_twin_token" }, body: { title: "DispatchRoutes" } }))
+  const routes = (routesMade.json as { readonly result: { readonly id: string } }).result.id
+  const scripts = "vibecloud-apps"
   const secrets = {
     STRIPE_SECRET_KEY: "sk_test_twin",
     STRIPE_WEBHOOK_SECRET: "whsec_stripe_twin",
     CLOUDFLARE_API_TOKEN: "cf_twin_token",
     CLOUDFLARE_ACCOUNT_ID: accountId,
     CLOUDFLARE_ZONE_ID: "zone_vibecloud",
+    CLOUDFLARE_DISPATCH_NAMESPACE: scripts,
+    CLOUDFLARE_ROUTES_NAMESPACE: routes,
+    PREVIEW_PASS_SECRET: previewPassSecret,
     ARTIFACTS_API_TOKEN: "cf_twin_token",
     CACHE_BUCKET: bucket,
     TWIN_NAMESPACE: namespace,
@@ -979,7 +1026,15 @@ effect function wholeStack(tag: string) {
 
   const recordOf = (org: OrgId) => promise(() => lists.query({ kind: "record", orgId: org, limit: 200, offset: 0 }))
 
-  return { stack, handler, production, clock, endpoints, lists, mail, account, signUp, mailsTo, toolAs, tool, status, list, stateOf, accountOf, placeOf, reservedFor, gatewayAs, sweep, unused, appleSays, recordOf }
+  const appSeen: Array<string | null> = []
+  const preview = previewDispatch({ cloudflare: endpoints.cloudflare, namespace, account: accountId, scripts, routes, secret: previewPassSecret, control: base, now: () => stack.clockNow(), seen: appSeen })
+
+  effect function sharesKept(org: OrgId) {
+    const counted = try promise(() => db.prepare("SELECT (SELECT COUNT(*) FROM lists_shares WHERE org_id = ?) + (SELECT COUNT(*) FROM lists_share_grants WHERE org_id = ?) AS n").bind(org, org).first<{ readonly n: number }>())
+    return counted?.n ?? 0
+  }
+
+  return { stack, handler, production, preview, appSeen, sharesKept, clock, endpoints, lists, mail, account, signUp, mailsTo, toolAs, tool, status, list, stateOf, accountOf, placeOf, reservedFor, gatewayAs, sweep, unused, appleSays, recordOf }
 }
 
 it.live(`Work as a team: signing up makes each person's own space and starts their Free month, an owner makes a named team where no one's own space is or will be, invites people by their address, mailed to them, reserving nobody for someone outside the team, who join when they accept and take no seat, its owners and members see who is in it with their addresses and nobody else does, an address with no account yet joins once its first sign-in makes the account and nobody else can accept for it, an owner renames the team and everyone in it sees the new name, removes one, a member leaves, the last owner cannot leave while others remain, nobody acts for someone else, any owner deletes or restores the team for everyone and nobody new is invited while it is deleted, only owners read and export the record, which says who acted, shows staff reads, also behind more than the newest 50 entries when read by area, and forgets entries after 12 months or with their purged space, a suspended account changes nothing, each project it owns stops its pool, its container and its goals, and its run tokens reach no model until reinstated, when they go on again, and a team nobody uses is deleted after notice unless someone uses it (spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Leave or remove someone from a team"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Delete a team"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
@@ -1203,7 +1258,7 @@ it.live(`Work as a team: signing up makes each person's own space and starts the
   }
 })
 
-it.live(`Keep my work mine & Delete my account: duplicating makes a private copy with the design and its stories and no versions, only the owner downloads the design and its stories, only the owner deletes and restores, and deleting the account is refused to the person while they are a team's last owner, Apple's notice of it waits until another owner is named, then leaves every team, deletes each project, cancels the plan and refuses the account afterwards, and 30 days later its own space is purged and its record gone (spec/projects/index.md, "Story: Keep my work mine"; spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Story: Work as a team")`, () => effect {
+it.live(`Keep my work mine & Delete my account: duplicating makes a private copy with the design and its stories and no versions, only the owner downloads the design and its stories, only the owner deletes and restores, and deleting the account is refused to the person while they are a team's last owner, Apple's notice of it waits until another owner is named, then leaves every team, deletes each project, cancels the plan and refuses the account afterwards, and 30 days later its own space is purged, its record gone and its projects' sharing forgotten (spec/projects/index.md, "Story: Keep my work mine"; spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Story: Work as a team")`, () => effect {
   provide fullTwinLayer() {
     const env = try wholeStack("mine")
     const [ada, bob] = [ids.make("PersonId"), ids.make("PersonId")]
@@ -1236,6 +1291,8 @@ it.live(`Keep my work mine & Delete my account: duplicating makes a private copy
     const othersRestore = try env.status("projects_restore", bob, at)
     const restored = try env.status("projects_restore", ada, at)
     const back = (try projectOf(project))?.phase
+    const sharedBeforeDeleting = try env.status("review_invite", ada, { ...at, part: "Design", email: env.mail(bob), can: "CanView" })
+    const sharesBeforePurge = try env.sharesKept(org)
     const [theirs, ours] = [ids.make("OrgId"), ids.make("OrgId")]
     const joining = [
       try env.status("identity_makeSpace", bob, { org: theirs, space: "Team", name: "Theirs" }),
@@ -1273,7 +1330,7 @@ it.live(`Keep my work mine & Delete my account: duplicating makes a private copy
     try env.stack.advanceClock(30 * 86_400_000)
     try env.sweep(try env.clock.now)
     try env.sweep((try env.clock.now) + 86_400_000)
-    const ownGone = [(try env.placeOf(org, ada)).phase, (try env.recordOf(org)).length]
+    const ownGone = [(try env.placeOf(org, ada)).phase, (try env.recordOf(org)).length, try env.sharesKept(org)]
 
     try Effect.try(() => {
       assert.deepStrictEqual([created, storied, fresh?.phase, duplicated.status], [200, 200, "Active", 200])
@@ -1290,13 +1347,13 @@ it.live(`Keep my work mine & Delete my account: duplicating makes a private copy
       assert.deepStrictEqual([joining, lastOwnerGoes, appleDeletesLastOwner, keptWhileHeld, handedOver], [[200, 200, 200, 200, 200, 200, 200, 200], 409, 202, 200, 200])
       assert.deepStrictEqual(leftTeams.map((place) => [place.watched, place.owners, place.members]), [["Removed", 1, 0], ["Removed", 1, 0]])
       assert.strictEqual(deletedCreates, 403)
-      assert.deepStrictEqual([ownRecordKept, ownGone], [true, ["Purged", 0]])
+      assert.deepStrictEqual([sharedBeforeDeleting, sharesBeforePurge > 0, ownRecordKept, ownGone], [200, true, true, ["Purged", 0, 0]])
     })
     try env.stack.close()
   }
 })
 
-it.live(`Share the design & Take down what breaks the rules: a project is private until shared, a link visitor reads, gives a name of at most 60 characters before commenting, uses no call and reaches only what the design shows, never another project or team, also through the production review token, and reports only the part they opened, which staff then list, a link switched off and on keeps its address, a person nobody invited is refused, an editor invited by address on Free reads and comments and is refused a chat send until they take a plan, the Share dialog names each invitee, a pending address and a team with its people, a team invited to view gives a member added later the same access, listed as shared with them, until they are removed, the project shows who has it open now, by address only to its owner and never with anyone's account to a link visitor, staff take the design down so that neither the link nor a team opens it and it leaves Shared with me while its owner still opens it, then put it back, and take the app preview down so that even an editor of the design no longer reaches it, and a deleted project opens to nobody but its owner until it is restored (spec/review/index.md, "Story: Share the design"; spec/review/index.md, "Story: Take down what breaks the rules"; spec/design/index.md, "Story: Comment on an element")`, () => effect {
+it.live(`Share the design & Take down what breaks the rules: a project is private until shared, a link visitor reads, gives a name of at most 60 characters before commenting, uses no call and reaches only what the design shows, never another project or team, also through the production review token, and reports only the part they opened, which staff then list, a link switched off and on keeps its address, a person nobody invited is refused, an editor invited by address on Free reads and comments and is refused a chat send until they take a plan, the Share dialog names each invitee, a pending address and a team with its people, a team invited to view gives a member added later the same access, listed as shared with them, until they are removed, the project shows who has it open now, by address only to its owner and never with anyone's account to a link visitor, staff take the design down so that neither the link nor a team opens it and it leaves Shared with me while its owner still opens it, then put it back, and take the app preview down so that even an editor of the design no longer reaches it, and a deleted project opens to nobody but its owner until it is restored, a team deleted ends the access that came through it, Shared with me names an owner by the name they gave and never by address, an invite-only preview sends a visitor to slop.tech for a pass that only the owner and those invited get, once and bound to their browser, the app never sees it, a change to who is invited makes kept passes no good, a change from a tenant's address is refused, and staff take the preview down with the reason the owner reads and put it back (spec/review/index.md, "Story: Share the design"; spec/review/index.md, "Story: Take down what breaks the rules"; spec/design/index.md, "Story: Comment on an element"; spec/hosting/index.md, "Story: Open the preview")`, () => effect {
   provide fullTwinLayer() {
     const env = try wholeStack("share")
     const [ada, bea, cal, dan] = [ids.make("PersonId"), ids.make("PersonId"), ids.make("PersonId"), ids.make("PersonId")]
@@ -1395,6 +1452,48 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
     try env.stack.cells.settle()
     const beaOnAPlan = [paid.status < 400, (try env.accountOf(bea))?.plan, try env.status("chat_send", bea, send)]
 
+    const projectRef: CellRef = { kind: "project", org, project }
+    const appNamed = try env.status("hosting_claimName", ada, { ...at, name: "yoga" })
+    try (try env.stack.cells.at(projectRef)).command({ kind: "signal", signal: {
+      id: `sig:checksPassMainHosting:${project}`,
+      from: projectRef,
+      to: projectRef,
+      key: "" as InstanceKey,
+      body: { kind: "wire", wire: "checksPassMainHosting", msg: { runKey: "" } },
+      cause: { cell: projectRef, area: "checks", key: "" as InstanceKey, seq: 1 },
+    } })
+    try env.stack.cells.settle()
+    const previewAt = "https://yoga--preview.slop.tech"
+    const openPreview = (path: string, cookie = "") => promise(() => httpCall(env.preview, `${previewAt}${path}`, { headers: cookie === "" ? {} : { cookie } }))
+    const jarOf = (answered: { readonly setCookies: ReadonlyArray<string> }) => cookiePair(answered.setCookies.filter((cookie) => !/^[^=]+=;/.test(cookie)))
+    const ticketAs = (authorization: string, sentTo: string) => promise(() => httpCall(env.handler, sentTo, { headers: authorization === "" ? {} : { authorization } }))
+    const visitor = try openPreview("/menu")
+    const sentTo = visitor.headers.location ?? ""
+    const nonce = jarOf(visitor)
+    const [signedOut, danTicket, beaTicket, adaTicket] = [try ticketAs("", sentTo), try ticketAs(`Bearer session:${dan}`, sentTo), try ticketAs(`Bearer session:${bea}`, sentTo), try ticketAs(`Bearer session:${ada}`, sentTo)]
+    const backWith = (beaTicket.headers.location ?? "").slice(previewAt.length)
+    const exchanged = try openPreview(backWith, nonce)
+    const kept = jarOf(exchanged)
+    const served = try openPreview("/menu", `${kept}; theme=dark`)
+    const replayed = try openPreview(backWith, kept)
+    const fromOrigin = (origin: string) => promise(() => httpCall(env.handler, `${base}/api/v1/tools/design_readDocument`, {
+      method: "POST",
+      headers: { authorization: `Bearer session:${ada}`, "content-type": "application/json", origin },
+      body: JSON.stringify(at),
+    }))
+    const origins = [(try fromOrigin(previewAt)).status, (try fromOrigin("https://yoga.slop.tech")).status, (try fromOrigin(base)).status]
+    const previewChosen = (try env.tool("review_choose", ada, { ...at, part: "AppPreview", audience: "Invited" })).status
+    const keptAfterChange = (try openPreview("/menu", kept)).status
+    const sentAgain = (try openPreview("/menu")).headers.location ?? ""
+    const afterChange = [(try ticketAs(`Bearer session:${bea}`, sentAgain)).status, (try ticketAs(`Bearer session:${dan}`, sentAgain)).status]
+    const previewStaff = `staff:${ids.make("PersonId")}`
+    const ownerTakesDown = try env.status("hosting_takeDown", ada, { ...at, part: "ThePreview", why: "mine" })
+    const previewTakenDown = (try env.toolAs(previewStaff, "hosting_takeDown", { ...at, part: "ThePreview", why: "It copies a shop" })).status
+    const ownerTold = ((try env.tool("hosting_readHosting", ada, at)).body as { readonly value: { readonly takenDown: unknown } }).value.takenDown
+    const whileTakenDown = [(try openPreview("/menu")).status, (try ticketAs(`Bearer session:${ada}`, sentTo)).status]
+    const previewReinstated = (try env.toolAs(previewStaff, "hosting_reinstate", { ...at, part: "ThePreview" })).status
+    const afterReinstated = (try openPreview("/menu")).status
+
     const team = ids.make("OrgId")
     const teamMade = try env.status("identity_makeSpace", ada, { org: team, space: "Team", name: "Crew" })
     const teamInvited = try env.status("review_invite", ada, { ...at, part: "Design", grantee: team, can: "CanView" })
@@ -1444,6 +1543,19 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
     const calRemoved = try env.status("identity_remove", ada, { org: team, key: cal })
     const calOut = [try env.status("design_readDocument", cal, at), try sharedWith(cal)]
     const strangerTeam = try env.status("review_invite", ada, { ...at, part: "Design", grantee: ids.make("OrgId"), can: "CanView" })
+    const calBack = [
+      try env.status("identity_invite", ada, { org: team, email: env.mail(cal) }),
+      try env.status("identity_acceptInvite", cal, { org: team, key: cal }),
+      try env.status("design_readDocument", cal, at),
+    ]
+    const teamDeleted = try env.status("identity_closeOrganization", ada, { org: team, key: ada })
+    const calAfterTeam = [try env.status("design_readDocument", cal, at), try sharedWith(cal)]
+    const beaAt = { org: spaceOf(bea), project: ids.make("ProjectId") }
+    const beaShares = [
+      try env.status("projects_create", bea, { ...beaAt, origin: "Named", name: "Pottery" }),
+      try env.status("review_invite", bea, { ...beaAt, part: "Design", email: env.mail(dan), can: "CanView" }),
+    ]
+    const danSeesBeas = try sharedWith(dan)
 
     const [adaName, beaAddress, calName] = ["Ada Lovelace", env.mail(bea), env.mail(cal)]
     try Effect.try(() => {
@@ -1476,6 +1588,14 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
       assert.deepStrictEqual([takenDown, whileDown, putBack, afterPutBack], [200, [403, 403, [200, []], 200], 200, [200, 200, [200, [[project, adaName, "CanView"]]]]])
       assert.deepStrictEqual([removed, whileDeleted, restored, afterRestore], [200, [403, 403, [200, []], 200], 200, [200, 200, [200, [[project, adaName, "CanView"]]]]])
       assert.deepStrictEqual([calRemoved, calOut, strangerTeam], [200, [403, [200, []]], 409])
+      assert.deepStrictEqual([calBack, teamDeleted, calAfterTeam], [[200, 200, 200], 200, [403, [200, []]]])
+      assert.deepStrictEqual([beaShares, danSeesBeas], [[200, 200], [200, [[beaAt.project, "", "CanView"]]]])
+      assert.deepStrictEqual([appNamed, visitor.status, new URL(sentTo).pathname, new URL(sentTo).searchParams.get("back"), nonce !== ""], [200, 302, "/api/v1/preview-ticket", "/menu", true])
+      assert.deepStrictEqual([signedOut.status, signedOut.headers.location?.startsWith("/signin?next="), danTicket.status, beaTicket.status, adaTicket.status], [302, true, 403, 302, 302])
+      assert.deepStrictEqual([exchanged.status, exchanged.headers.location, served.status, env.appSeen, replayed.status], [302, "/menu", 200, ["theme=dark"], 403])
+      assert.deepStrictEqual(origins, [403, 403, 200])
+      assert.deepStrictEqual([previewChosen, keptAfterChange, afterChange], [200, 302, [302, 403]])
+      assert.deepStrictEqual([ownerTakesDown, previewTakenDown, ownerTold, whileTakenDown, previewReinstated, afterReinstated], [409, 200, { preview: "It copies a shop", published: "" }, [410, 404], 200, 302])
     })
     try env.stack.close()
   }

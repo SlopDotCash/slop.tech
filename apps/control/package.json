@@ -28,6 +28,7 @@
     "@vc/models": "workspace:*",
     "@vc/chat": "workspace:*",
     "@vc/builds": "workspace:*",
+    "@vc/dispatch": "workspace:*",
     "better-auth": "catalog:",
     "@better-auth/passkey": "catalog:"
   },
@@ -38,7 +39,6 @@
     "vibestack": "https://github.com/lalalune/vibestack/releases/download/v0.3.5/vibestack-0.3.5.tgz",
     "vitest": "catalog:",
     "@repo/cli": "workspace:*",
-    "@vc/dispatch": "workspace:*",
     "@vc/harness": "workspace:*",
     "@vc/twins": "workspace:*",
     "@alchemy.run/cloudflare": "catalog:",

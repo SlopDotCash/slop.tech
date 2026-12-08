@@ -1,5 +1,5 @@
 // spec/review/index.md, "Story: Share the design"; spec/review/index.md, "Story: Take down what breaks the rules"; spec/review/index.md, "Story: Wire and tool bindings for sharing"
-import { CellStore, Clock, Projector, bindTools, defineArea, host, ids, wholeState } from "@vc/kit"
+import { CellStore, Clock, Projector, bindTools, defineArea, emit, host, ids, wholeState } from "@vc/kit"
 import type { Acting, CellRef, GenMachine, InstanceKey, Job, Lens, OrgId, ProjectId, ReportRow, SharesRow, ToolError } from "@vc/kit"
 import * as Review from "../gen/review.effect.vibe"
 import type { Event, Part, Sender, Share, Sharing } from "../gen/review.effect.vibe"
@@ -214,11 +214,19 @@ const reviewTools = bindTools(
   },
 )
 
+const reviewEmits = [
+  emit<Accepted, void, { readonly anyone: boolean; readonly epoch: number }>(
+    Review.emitReviewAudienceHosting.instance,
+    (accepted, _before, _detail, _key, _from, seq) => ({ anyone: Review.previewOpensToAnyone(accepted.state), epoch: seq }),
+    (_msg, from) => ({ cell: from, key: "" as InstanceKey }),
+  ),
+]
+
 export const review = defineArea({
   name: "review",
   hosts: [reviewHost],
   tools: reviewTools,
-  emits: [],
+  emits: reviewEmits,
   accepts: [],
   listens: [],
   webhooks: [],

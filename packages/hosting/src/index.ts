@@ -3,6 +3,7 @@ export {
   addressOf,
   appBundle,
   appKey,
+  appOfName,
   appRoute,
   box,
   domainTarget,
@@ -11,6 +12,7 @@ export {
   HostingProviderError,
   makeHostingProvider,
   platformDomain,
+  previewOf,
   recordFor,
   routeKeys,
 } from "./hosting.vibe";

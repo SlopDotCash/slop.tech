@@ -105,11 +105,20 @@ pure def previewAnswers(a: App): bool = a.preview > 0 and not(a.previewDown) and
 
 ### Who opens the preview is chosen in the Share dialog: only the people invited, or anyone with the link
 
-Each change of the App preview part reaches hosting with a newer epoch, so a
-change delivered late or twice is refused, and a pass to the preview made
-under an older epoch is no longer good. Someone invited is decided by
-[Review](../review/index.md); this machine only says whether an invitation
-is needed.
+Each change of who may open the project's parts reaches hosting with a newer
+epoch, so a change delivered late or twice is refused, and a pass to the
+preview made under an older epoch is no longer good. Someone invited is
+decided by [Review](../review/index.md); this machine only says whether an
+invitation is needed.
+
+A visitor of a preview that needs an invitation is sent to slop.tech, which
+signs them in once and, if they are the owner or invited, sends them back
+with a pass. The pass names the preview's address, the person and the epoch,
+is good for one minute, and works once, only in the browser that was sent
+for it; the preview address turns it into a pass of its own kept for an hour
+while the epoch holds. Anyone else sees a plain page saying the preview is
+private. The app never sees the pass, slop.tech's own sign-in, or a cookie
+it could set for slop.tech as a whole.
 
 ```quint
 pure val epochValues = Set(1, 2, 3)
@@ -308,18 +317,20 @@ pure def sometimesGone(a: App): bool = a.gone
 pure val eval_witness_sometimesGone = (("withdraw", Projects), ("forget", Projects))
 ```
 
-### Staff take down a preview or a published app that breaks the rules, and only staff put it back
+### Staff take down a preview or a published app that breaks the rules, saying why, and only staff put it back
 
-The maker is told why, and cannot put it back. A published app taken down
-shows the takedown as its one status.
+The maker is told why on the App tab, and cannot put it back. A published
+app taken down shows the takedown as its one status.
 
 ```quint
 pure def isDown(a: App, part: Part): bool = if (part == ThePreview) a.previewDown else a.publishedDown
 pure def withDown(part: Part, down: bool, a: App): App =
   if (part == ThePreview) { ...a, previewDown: down } else { ...a, publishedDown: down }
 
-pure def canTakeDown(a: App, part: Part, by: Sender): bool = by == Staff and not(isDown(a, part))
-pure def takeDown(a: App, part: Part, by: Sender): App = withDown(part, true, a)
+pure val whyValues = Set("it copies a shop", "")
+
+pure def canTakeDown(a: App, part: Part, why: str, by: Sender): bool = by == Staff and why != "" and not(isDown(a, part))
+pure def takeDown(a: App, part: Part, why: str, by: Sender): App = withDown(part, true, a)
 
 pure def canReinstate(a: App, part: Part, by: Sender): bool = by == Staff and isDown(a, part)
 pure def reinstate(a: App, part: Part, by: Sender): App = withDown(part, false, a)
@@ -373,6 +384,11 @@ pure val acceptProjectsBringBackHosting: W::Wire = {
   after: Set("restore"),
   to: "hosting", does: "bringBack", as: "Projects", onRefused: W::Drop, machine: reflected
 }
+pure val acceptReviewAudienceHosting: W::Wire = {
+  name: "reviewAudienceHosting", side: W::Accept, from: "review",
+  after: Set("choose", "invite", "inviteViewer", "uninvite", "uninviteViewer", "takeDown", "putBack"),
+  to: "hosting", does: "setAudience", as: "Review", onRefused: W::Drop, machine: reflected
+}
 pure val acceptBillingPauseHosting: W::Wire = {
   name: "billingPauseHosting", side: W::Accept, from: "billing",
   after: Set("pauseApp"), to: "hosting", does: "pausePublished", as: "Billing", onRefused: W::Drop, machine: reflected
@@ -404,6 +420,16 @@ pure val toolStopPublishing: T::Tool = {
 pure val toolRepublish: T::Tool = {
   name: "republish", fullName: "hosting_republish", does: T::Sends("republish"),
   as: Set("Owner", "Editor"), needs: "Build",
+  surfaces: Set(T::Web), machine: reflected
+}
+pure val toolTakeDown: T::Tool = {
+  name: "takeDown", fullName: "hosting_takeDown", does: T::Sends("takeDown"),
+  as: Set("Staff"), needs: "Nothing",
+  surfaces: Set(T::Web), machine: reflected
+}
+pure val toolReinstate: T::Tool = {
+  name: "reinstate", fullName: "hosting_reinstate", does: T::Sends("reinstate"),
+  as: Set("Staff"), needs: "Nothing",
   surfaces: Set(T::Web), machine: reflected
 }
 ```

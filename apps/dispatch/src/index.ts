@@ -34,8 +34,25 @@ export {
   type RouteStore,
 } from "./routes.ts"
 export {
+  cookieOf,
+  keepPass,
+  keptLifeMs,
+  mintPass,
+  nonceCookie,
+  nonceDigest,
+  openKept,
+  passCookie,
+  passLifeMs,
+  pathBack,
+  ticketPath,
+  ticketRoute,
+  type KeptPass,
+  type PreviewPass,
+} from "./pass.ts"
+export {
   escapeHtml,
   filterCookieHeader,
+  hostOnlyCookies,
   isWebSocketUpgrade,
   refusalResponse,
   sanitizeForwardHeaders,

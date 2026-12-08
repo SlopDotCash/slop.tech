@@ -2,7 +2,7 @@
 import { CellStore, Clock, Projector, accept, bindTools, defineArea, emit, host, recordRow, wholeState } from "@vc/kit"
 import type { Acting, AreaModule, CellRef, Endpoints, GenMachine, InstanceKey, Instant, Lens, OrgId, ProjectId } from "@vc/kit"
 import * as Hosting from "../gen/hosting.effect.vibe"
-import type { App, Event as HostingEvent, Sender as HostingSender } from "../gen/hosting.effect.vibe"
+import type { App, Event as HostingEvent, Part, Sender as HostingSender } from "../gen/hosting.effect.vibe"
 import * as Names from "../gen/hosting__names.effect.vibe"
 import type { Event as NamesEvent, Names as NamesState, Refusal, Sender as NamesSender } from "../gen/hosting__names.effect.vibe"
 import * as Domains from "../gen/hosting__domains.effect.vibe"
@@ -177,6 +177,16 @@ function domainSenderOf(acting: Acting): DomainSender {
   return projectSenderOf(acting)
 }
 
+export function appOfName(raw: unknown, name: string): string | undefined {
+  const names = Schema.decodeUnknownOption(Names.Schemas.Names)(raw)
+  return Option.isSome(names) ? names.value.claims.find((claim) => claim.name === name)?.project : undefined
+}
+
+export function previewOf(raw: unknown): { readonly answers: boolean; readonly epoch: number } | undefined {
+  const app = Schema.decodeUnknownOption(Hosting.Schemas.App)(raw)
+  return Option.isSome(app) ? { answers: Hosting.previewAnswers(app.value), epoch: app.value.epoch } : undefined
+}
+
 export function appRoute(org: string, project: string, app: App, scripts: AppScripts): AppRoute {
   const publishedState = app.published === 0 || app.withdrawn ? "none"
     : app.publishedDown ? "down"
@@ -207,6 +217,15 @@ const hostingMachine: GenMachine<App, HostingEvent, HostingSender, App> = {
 }
 
 const appNow = stateOf("hosting", Hosting.decodeState, Hosting.initial, "")
+
+effect function takenDownFor(app: App) {
+  const store = try Effect.serviceOption(CellStore)
+  const rows = Option.isNone(store) ? [] : store.value.rows<{ readonly part: string; readonly why: string }>(
+    "select json_extract(event, '$.part') as part, json_extract(event, '$.why') as why from log where area = 'hosting' and key = '' and json_extract(event, '$.type') = 'takeDown' order by seq desc",
+  )
+  const why = (part: Part) => Hosting.isDown(app, part) ? rows.find((row) => row.part === part)?.why ?? "" : ""
+  return { preview: why("ThePreview"), published: why("ThePublished") }
+}
 
 effect function uploaded(cell: CellRef, part: keyof AppScripts, version: (app: App) => number) {
   if (cell.kind !== "project") return 0
@@ -522,6 +541,8 @@ const domainsHost = host<Domain, DomainEvent, DomainSender, Domain, void, Hostin
 })
 
 schema ProjectInput { org: string; project: string }
+const PartInput = Schema.Struct({ org: Schema.String, project: Schema.String, part: Hosting.Schemas.Part })
+const TakeDownInput = Schema.Struct({ ...PartInput.fields, why: Schema.String })
 schema NameInput { org: string; project: string; name?: string }
 schema ClaimInput { org: string; project: string; name: string }
 schema ReservedInput { name: string }
@@ -572,6 +593,8 @@ const hostingTools = bindTools(
     goBack: Hosting.toolGoBack.instance,
     stopPublishing: Hosting.toolStopPublishing.instance,
     republish: Hosting.toolRepublish.instance,
+    takeDown: Hosting.toolTakeDown.instance,
+    reinstate: Hosting.toolReinstate.instance,
     checkName: Names.toolCheckName.instance,
     claimName: Names.toolClaimName.instance,
     renameApp: Names.toolRenameApp.instance,
@@ -587,6 +610,8 @@ const hostingTools = bindTools(
     goBack: ProjectInput,
     stopPublishing: ProjectInput,
     republish: ProjectInput,
+    takeDown: TakeDownInput,
+    reinstate: PartInput,
     checkName: NameInput,
     claimName: ClaimInput,
     renameApp: ClaimInput,
@@ -608,6 +633,7 @@ const hostingTools = bindTools(
             mayGoBack: Hosting.mayGoBack(app),
             previewAnswers: Hosting.previewAnswers(app),
             publishedAnswers: Hosting.publishedAnswers(app),
+            takenDown: try takenDownFor(app),
           }
         },
     },
@@ -615,6 +641,11 @@ const hostingTools = bindTools(
     goBack: { at: projectAt, run: (acting, _input, send) => send("" as InstanceKey, { type: "goBack" }, hostingSenderOf(acting)) },
     stopPublishing: { at: projectAt, run: (acting, _input, send) => send("" as InstanceKey, { type: "stopPublishing" }, hostingSenderOf(acting)) },
     republish: { at: projectAt, run: (acting, _input, send) => send("" as InstanceKey, { type: "republish" }, hostingSenderOf(acting)) },
+    takeDown: {
+      at: projectAt,
+      run: (acting, input, send) => send("" as InstanceKey, { type: "takeDown", part: input.part, why: input.why.trim() }, hostingSenderOf(acting)),
+    },
+    reinstate: { at: projectAt, run: (acting, input, send) => send("" as InstanceKey, { type: "reinstate", part: input.part }, hostingSenderOf(acting)) },
     checkName: {
       at: platformAt,
       whose: (input) => projectAt(input).cell,
@@ -720,6 +751,7 @@ const hostingEmits = [
 ]
 
 schema PassedRun { runKey?: string }
+schema ChosenAudience { anyone: boolean; epoch: number }
 schema BillingApp { app: string }
 schema Withdrawn {}
 schema ReleasedApp { project: string }
@@ -762,6 +794,12 @@ const hostingAccepts = [
     (msg) => ({ event: { type: "disconnect", app: msg.app }, detail: undefined }),
     () => Effect.succeed("Projects" as DomainSender),
     (msg) => domainKeysOf(msg.app),
+  ),
+  accept<HostingEvent, HostingSender, void, ChosenAudience>(
+    Hosting.acceptReviewAudienceHosting.instance,
+    ChosenAudience,
+    (m) => ({ event: { type: "setAudience", audience: m.anyone ? "Anyone" : "Invited", epoch: m.epoch }, detail: undefined }),
+    () => Effect.succeed("Review" as HostingSender),
   ),
   accept<HostingEvent, HostingSender, void, BillingApp>(
     Hosting.acceptBillingPauseHosting.instance,

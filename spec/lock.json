@@ -1700,7 +1700,7 @@
         "349d18fee540"
       ],
       "Story: Open the preview / Who opens the preview is chosen in the Share dialog: only the people invited, or anyone with the link": [
-        "f3820bfee638",
+        "50cab769b8dc",
         "bd06ed08f0d6",
         "acaeb8390980"
       ],
@@ -1775,9 +1775,9 @@
         "b717a1b0289b",
         "349d18fee540"
       ],
-      "Story: Keep the app up / Staff take down a preview or a published app that breaks the rules, and only staff put it back": [
-        "671e4442a92e",
-        "f17693db7ad7",
+      "Story: Keep the app up / Staff take down a preview or a published app that breaks the rules, saying why, and only staff put it back": [
+        "ef7fc4ed4584",
+        "393161bcbb10",
         "349d18fee540"
       ],
       "## Story: Wire and tool bindings for hosting": [
@@ -1785,7 +1785,7 @@
       ],
       "Story: Wire and tool bindings for hosting / Hosting declares its cross-area wires and tools": [
         "e3b0c44298fc",
-        "5896df4da9e1",
+        "5d0e388469d2",
         "e42744123992"
       ]
     },
@@ -2151,7 +2151,12 @@
         "760654e1ae4a"
       ],
       "## Story: Wire and tool bindings for sharing": [
-        "b3cc2d104582"
+        "2975192971f2"
+      ],
+      "Story: Wire and tool bindings for sharing / Every change to who may open the parts tells hosting whether the app preview opens to anyone": [
+        "96f4222b68cf",
+        "8c952efc742c",
+        "f0f05ffb8e1e"
       ],
       "Story: Wire and tool bindings for sharing / Sharing declares its tools": [
         "3663c8257766",

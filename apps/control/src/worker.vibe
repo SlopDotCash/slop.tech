@@ -1,12 +1,13 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/projects/index.md, "Story: Keep my work mine"
 import type { Acting, AreaModule, BoundTool, CellRef, Clock, Evidence, IdemKey, InstanceKey, OrgId, Reply, ReservedSlug, ToolError } from "@vc/kit"
-import { cellName, ids, parseCellName, spaceOf } from "@vc/kit"
+import { ProviderInputs, cellName, ids, parseCellName, spaceOf } from "@vc/kit"
 import { makeWebRequest } from "./auth.platform.ts"
 import { Cells, sure } from "./cells.vibe"
 import { Credentials, Invites, MisnamedNeeds, acting, addressOf, belongsTo, invitesInto, misnamedNeeds, needsNothing, offers, orgOf, ownSpaceTaken, permits, readByReasonOnly } from "./edge.auth.vibe"
 import { absoluteUrl, digest, webHeaders } from "./edge.web.ts"
 import { keepHelperLog, proxyCompletion, readCall } from "./gateway.vibe"
 import { handleGitDirectPushed, handleGitRepoToken, handleGitSmartHttp } from "./git.vibe"
+import { previewTicket } from "./preview.auth.vibe"
 import { ListsService, authorizeListRead, handleGetList, holdDeletion, keptByATeam, parseListSubscription, type ListSubscription } from "./lists.vibe"
 
 export service AuthService {
@@ -355,6 +356,7 @@ export const routes: ReadonlyArray<Route> = [
   { method: "POST", under: "api", path: /^\/v1\/git\/repo-token$/, answer: (edge) => gitRepoTokenRoute(edge) },
   { method: "POST", under: "api", path: /^\/v1\/git\/pushed$/, answer: (edge) => gitDirectPushedRoute(edge) },
   { method: "GET", under: "api", path: /^\/v1\/watch$/, answer: (edge) => watch(edge) },
+  { method: "GET", under: "api", path: /^\/v1\/preview-ticket$/, answer: (edge) => previewTicket(edge.request, edge.url) },
   { method: "*", under: "auth", path: /^(?:\/.*)?$/, answer: (edge) => forwardAuth(edge) },
   { method: "GET", under: "git", path: /^\/([^/]+)\/([^/]+)\.git(\/.*)$/, answer: (edge, matched) => gitSmartRoute(edge, matched) },
   { method: "POST", under: "git", path: /^\/([^/]+)\/([^/]+)\.git(\/.*)$/, answer: (edge, matched) => gitSmartRoute(edge, matched) },
@@ -382,11 +384,22 @@ function sharedVendors(areas: ReadonlyArray<AreaModule<string>>): ReadonlyArray<
   return [...owners].filter(([, names]) => names.length > 1).map(([vendor, names]) => `${vendor} is claimed by ${names.join(", ")}`)
 }
 
+const safeMethods: ReadonlySet<string> = new Set(["GET", "HEAD", "OPTIONS"])
+
+effect function fromElsewhere(request: Request, url: URL) {
+  const origin = request.headers.origin
+  if (safeMethods.has(request.method) || origin === undefined) return false
+  const inputs = try Effect.serviceOption(ProviderInputs)
+  const configured = Option.isNone(inputs) ? undefined : inputs.value.secrets.VC_ORIGIN
+  return origin !== url.origin && origin !== configured
+}
+
 function served(tools: ReadonlyArray<BoundTool>, hooks: ReadonlyMap<string, Webhook>, hosts: ReadonlyArray<AnyHost>) {
   return effect {
     const request = try HttpServerRequest.HttpServerRequest
     const url = absoluteUrl(request.originalUrl) ?? Option.getOrUndefined(HttpServerRequest.toURL(request))
     if (url === undefined) return json({ error: "not a URL" }, 400)
+    if (try fromElsewhere(request, url)) return json({ error: "cross_origin", detail: "slop.tech accepts changes only from its own pages" }, 403)
     const allowed: Array<string> = []
     const [, first, rest = ""] = /^\/([^/]*)(\/.*)?$/.exec(url.pathname) ?? []
     for (const route of routes) {
