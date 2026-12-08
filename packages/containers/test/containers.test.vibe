@@ -132,7 +132,7 @@ it.live(`Start working in seconds & Clean up after me: drives Boat sandbox lifec
   } |> Effect.provide(%, fullTwinLayer(["boat", "clock"])),
 )
 
-it.live(`Pay only for seconds that work & Wire bindings: enforces Boat HMAC webhooks, trial/stop wires, warm spare pool, a task container claimed per started task, role gating, and 24h orphan sweep (${paySeconds}; ${wireContainers}; ${warmSpare}; ${spareSleep}; ${wirePool})`, () =>
+it.live(`Pay only for seconds that work & Wire bindings: enforces Boat HMAC webhooks, trial/stop wires, warm spare pool, a task container per started task that takes the spare and is deleted when let go, role gating, and 24h orphan sweep (${paySeconds}; ${wireContainers}; ${warmSpare}; ${spareSleep}; ${wirePool})`, () =>
   effect {
     const cells = try inCells([containers], { schedule: "eager", namespace: `cont-wires-${ids.make("IdemKey")}`, secrets: { BOAT_API_KEY: "boat_test_key" } })
     try ensuring(effect {
@@ -193,28 +193,52 @@ it.live(`Pay only for seconds that work & Wire bindings: enforces Boat HMAC webh
       })
 
       const pRuntime = try cells.at(projectRef)
-      const taskContainer = ids.make("ContainerId")
-      const startTaskAck = try pRuntime.command({
-        kind: "signal",
-        signal: {
-          id: `swarm:task:${ids.make("IdemKey")}`,
-          from: projectRef,
-          to: projectRef,
-          key: project as unknown as InstanceKey,
-          body: { kind: "wire", wire: "swarmStartPool", msg: { task: 0, container: taskContainer } },
-          cause: { cell: projectRef, area: "swarm", key: "" as InstanceKey, seq: 1 },
-        },
-      })
-      try Effect.try(() => assert.strictEqual(startTaskAck.kind, "ack"))
-      try cells.settle()
-      const poolAfterTask = try readPool(cells, projectRef, project)
+      const fromSwarm = (wire: string, msg: unknown) => effect {
+        const ack = try pRuntime.command({
+          kind: "signal",
+          signal: {
+            id: `swarm:${wire}:${ids.make("IdemKey")}`,
+            from: projectRef,
+            to: projectRef,
+            key: project as unknown as InstanceKey,
+            body: { kind: "wire", wire, msg },
+            cause: { cell: projectRef, area: "swarm", key: "g1" as InstanceKey, seq: 1 },
+          },
+        })
+        try Effect.try(() => assert.strictEqual(ack.kind, "ack"))
+        try cells.settle()
+      }
       const boatLayer = try Effect.try(() => makeBoatProviderLayer({ BOAT_API_KEY: "boat_test_key" }, cells.endpoints))
-      const sandboxes = try (BoatProvider.use((boat) => boat.listSandboxes()) |> Effect.provide(%, boatLayer))
-      const taskSandboxes = sandboxes.filter((s) => s.labels?.project === project && s.labels?.role === "task").map((s) => s.labels)
+      const sandboxesOf = (role: string) =>
+        BoatProvider.use((boat) => boat.listSandboxes({ role, project }))
+          |> Effect.provide(%, boatLayer)
+          |> Effect.map(%, (all) => all.map((s) => ({ id: s.id, labels: s.labels })))
+      const firstTask = ids.make("ContainerId")
+      const secondTask = ids.make("ContainerId")
+      try fromSwarm("swarmStartPool", { container: firstTask, goal: "g1", task: 0 })
+      const poolAfterTask = try readPool(cells, projectRef, project)
+      const spares = try sandboxesOf("spare")
       try Effect.try(() => {
-        assert.strictEqual(poolAfterTask.spares, 1)
-        assert.strictEqual(poolAfterTask.stopped, false)
-        assert.deepStrictEqual(taskSandboxes, [{ org, project, role: "task", task: "0", container: taskContainer }])
+        assert.deepStrictEqual([poolAfterTask.spares, poolAfterTask.stopped, poolAfterTask.spare !== ""], [1, false, true])
+        assert.deepStrictEqual(spares.map((s) => s.id), [poolAfterTask.spare])
+      })
+      try fromSwarm("swarmStartPool", { container: secondTask, goal: "g1", task: 1 })
+      const tasks = try sandboxesOf("task")
+      try Effect.try(() => assert.deepStrictEqual(
+        tasks.map((s) => s.labels).sort((a, b) => (a?.task ?? "").localeCompare(b?.task ?? "")),
+        [
+          { org, project, role: "task", goal: "g1", task: "0", container: firstTask },
+          { org, project, role: "task", goal: "g1", task: "1", container: secondTask },
+        ],
+      ))
+      try Effect.try(() => assert.strictEqual(tasks.find((s) => s.labels?.container === secondTask)?.id, poolAfterTask.spare))
+      try fromSwarm("swarmReleasePool", { container: firstTask })
+      try fromSwarm("swarmReleasePool", { container: firstTask })
+      const left = try sandboxesOf("task")
+      const poolAfterRelease = try readPool(cells, projectRef, project)
+      try Effect.try(() => {
+        assert.deepStrictEqual(left.map((s) => s.labels?.container), [secondTask])
+        assert.deepStrictEqual(poolAfterRelease.held.map((h) => h.container), [secondTask])
       })
 
       try cells.advance(600 * 1000)
@@ -289,6 +313,27 @@ it.live(`Pay only for seconds that work & Wire bindings: enforces Boat HMAC webh
         assert.strictEqual(signedRes.accepted, 1)
       })
 
+      const lostTask = tasks.find((s) => s.labels?.container === secondTask)
+      const lostBody = JSON.stringify({
+        type: "sandbox.archived",
+        sandboxId: lostTask?.id,
+        sandbox: { id: lostTask?.id, state: "archived", labels: lostTask?.labels },
+      })
+      const lostSig = try Effect.tryPromise(() => hmacSha256Hex(boatSecret, `del_boat_2.${timestamp}.${lostBody}`))
+      const lostRes = try (
+        cells.receiveWebhook(
+          "boat",
+          try Effect.try(() => toWebHeaders({ "x-ascii-delivery": "del_boat_2", "x-ascii-timestamp": timestamp, "x-ascii-signature": `v1=${lostSig}` })),
+          lostBody,
+        )
+          |> Effect.provideService(%, ProviderInputs, boatInputs)
+          |> Effect.provideService(%, Clock, cells.clock)
+      )
+      try cells.settle()
+      const poolAfterLoss = try readPool(cells, projectRef, project)
+      const afterLoss = try sandboxesOf("task")
+      try Effect.try(() => assert.deepStrictEqual([lostRes.status, poolAfterLoss.held, afterLoss], [200, [], []]))
+
       const swept = try Effect.try(() => sweepOrphanProviders([
         { provider: "boat", owned: true, running: true, hours: 48, cents: 200, listed: false },
         { provider: "boat", owned: false, running: true, hours: 12, cents: 50, listed: false },
@@ -336,14 +381,17 @@ it.effect(`Clean up after me & Start the next task on a warm spare: box defaults
     })
 
     try Effect.tryPromise(() => Promise.resolve(poolDriver.reset()))
-    const p1 = try Effect.tryPromise(() => Promise.resolve(poolDriver.dispatch("p1", { type: "startTask" })))
-    const p2 = try Effect.tryPromise(() => Promise.resolve(poolDriver.dispatch("p1", { type: "warm" })))
-    const p3 = try Effect.tryPromise(() => Promise.resolve(poolDriver.dispatch("p1", { type: "startTask" })))
+    const p1 = try Effect.tryPromise(() => Promise.resolve(poolDriver.dispatch("p1", { type: "startTask", container: "ctr_a", goal: "g1", task: 0 })))
+    const p2 = try Effect.tryPromise(() => Promise.resolve(poolDriver.dispatch("p1", { type: "warm", spare: "bx_a" })))
+    const p3 = try Effect.tryPromise(() => Promise.resolve(poolDriver.dispatch("p1", { type: "startTask", container: "ctr_b", goal: "g1", task: 1 })))
+    const p4 = try Effect.tryPromise(() => Promise.resolve(poolDriver.dispatch("p1", { type: "startTask", container: "ctr_b", goal: "g1", task: 1 })))
+    const p5 = try Effect.tryPromise(() => Promise.resolve(poolDriver.dispatch("p1", { type: "letGo", container: "ctr_a" })))
     const observedP = try Effect.tryPromise(() => Promise.resolve(poolDriver.observe("p1")))
     try Effect.try(() => {
-      assert.deepStrictEqual([p1, p2, p3], ["accepted", "accepted", "accepted"])
+      assert.deepStrictEqual([p1, p2, p3, p4, p5], ["accepted", "accepted", "accepted", "refused", "accepted"])
       assert.strictEqual(observedP.startedWarm, true)
       assert.strictEqual(observedP.spares, 0)
+      assert.deepStrictEqual(observedP.held, [{ container: "ctr_b", goal: "g1", task: 1, spare: "bx_a" }])
     })
   },
 )

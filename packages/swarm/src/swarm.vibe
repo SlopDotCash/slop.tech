@@ -1,6 +1,6 @@
 // spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/swarm/index.md, "Story: Wire and tool bindings for goals and swarm"
 import { CellStore, accept, bindTools, defineArea, emit, host, ids, wholeState } from "@vc/kit"
-import type { Acting, GenMachine, InstanceKey, Job, OrgId, ProjectId, ToolError } from "@vc/kit"
+import type { Acting, CellRef, GenMachine, InstanceKey, Job, OrgId, ProjectId, ToolError } from "@vc/kit"
 import * as Swarm from "../gen/swarm.effect.vibe"
 import type { Actor, Event, Goal, ReportedActivity, Stage } from "../gen/swarm.effect.vibe"
 
@@ -27,12 +27,16 @@ function tasksWhere(goal: Goal, keep: (task: number) => boolean): ReadonlyArray<
   return goal.numbers.filter(keep)
 }
 
-function taskRunKey(task: number, attempt: number): string {
-  return `task-${task}-${attempt}`
+function taskRunKey(goal: InstanceKey, task: number, attempt: number): InstanceKey {
+  return `${goal}/task-${task}-${attempt}` as InstanceKey
 }
 
-function mainRunKey(fix: number): string {
-  return `main-${fix}`
+function mainRunKey(goal: InstanceKey, fix: number): InstanceKey {
+  return `${goal}/main-${fix}` as InstanceKey
+}
+
+function projectKey(from: CellRef): InstanceKey {
+  return (from.kind === "project" ? from.project : "") as InstanceKey
 }
 
 function changedTask(after: Goal, before: Goal, from: ReadonlyArray<Stage>, to: Stage): number | undefined {
@@ -146,30 +150,39 @@ const swarmTools = bindTools(
 )
 
 const swarmEmits = [
-  emit<Goal, void, { readonly task: number; readonly container: string }>(
+  emit<Goal, void, { readonly container: string; readonly goal: string; readonly task: number }>(
     Swarm.emitSwarmStartPool.instance,
-    (after, before) => {
+    (after, before, _detail, goal) => {
       const task = changedTask(after, before as Goal, ["Waiting"], "Working")
-      return task === undefined ? undefined : { task, container: Swarm.taskAt(after, task).container }
+      return task === undefined ? undefined : { container: Swarm.taskAt(after, task).container, goal, task }
     },
-    (_msg, from) => ({ cell: from, key: (from.kind === "project" ? from.project : "") as InstanceKey }),
+    (_msg, from) => ({ cell: from, key: projectKey(from) }),
   ),
-  emit<Goal, void, { readonly runKey: string; readonly trigger: "Push" | "Merge" }>(
+  emit<Goal, void, { readonly container: string }>(
+    Swarm.emitSwarmReleasePool.instance,
+    (after, before) => {
+      const task = changedTask(after, before as Goal, ["Working", "Checking", "Merging"], "Merged") ??
+        changedTask(after, before as Goal, ["Working", "Checking", "Merging"], "Ended")
+      return task === undefined ? undefined : { container: Swarm.taskAt(after, task).container }
+    },
+    (_msg, from) => ({ cell: from, key: projectKey(from) }),
+  ),
+  emit<Goal, void, { readonly runKey: InstanceKey; readonly trigger: "Push" | "Merge" }>(
     Swarm.emitSwarmHandInChecks.instance,
-    (after, before) => {
+    (after, before, _detail, goal) => {
       const handedIn = changedTask(after, before as Goal, ["Working"], "Checking")
-      if (handedIn !== undefined) return { runKey: taskRunKey(handedIn, Swarm.taskAt(after, handedIn).repairs), trigger: "Push" }
-      return Swarm.allMerged(after) ? { runKey: mainRunKey(after.fixes), trigger: "Merge" } : undefined
+      if (handedIn !== undefined) return { runKey: taskRunKey(goal, handedIn, Swarm.taskAt(after, handedIn).repairs), trigger: "Push" }
+      return Swarm.allMerged(after) ? { runKey: mainRunKey(goal, after.fixes), trigger: "Merge" } : undefined
     },
-    (msg, from) => ({ cell: from, key: msg.runKey as InstanceKey }),
+    (msg, from) => ({ cell: from, key: msg.runKey }),
   ),
-  emit<Goal, void, { readonly runKey: string; readonly spent: number }>(
+  emit<Goal, void, { readonly runKey: InstanceKey; readonly spent: number }>(
     Swarm.emitSwarmDiscardChecks.instance,
-    (after, before) => {
+    (after, before, _detail, goal) => {
       const task = changedTask(after, before as Goal, ["Checking", "Merging"], "Ended")
-      return task === undefined ? undefined : { runKey: taskRunKey(task, Swarm.taskAt(after, task).repairs), spent: 0 }
+      return task === undefined ? undefined : { runKey: taskRunKey(goal, task, Swarm.taskAt(after, task).repairs), spent: 0 }
     },
-    (msg, from) => ({ cell: from, key: msg.runKey as InstanceKey }),
+    (msg, from) => ({ cell: from, key: msg.runKey }),
   ),
 ]
 
@@ -177,9 +190,10 @@ schema ToggleMsg { on: boolean }
 schema PauseMsg { paused: boolean }
 schema RunMsg { runKey: string }
 schema FinalMsg { passed: boolean }
+schema LostMsg { task: number }
 
 function taskOfRun(runKey: string): number {
-  const task = /^task-(\d+)-\d+$/.exec(runKey)
+  const task = /\/task-(\d+)-\d+$/.exec(runKey)
   return task === null ? -1 : Number(task[1])
 }
 
@@ -217,11 +231,24 @@ const swarmAccepts = [
     (msg) => ({ event: { type: "recordChecks" as const, passed: msg.passed }, detail: undefined }),
     checksSender,
   ),
+  accept(
+    Swarm.acceptContainersLoseSwarm.instance,
+    LostMsg,
+    (msg) => ({ event: { type: "loseTask" as const, task: msg.task }, detail: undefined }),
+    platform,
+  ),
 ]
 
 schema PlannedTask { needs: ReadonlyArray<number> }
-schema PlanOutside { tasks: ReadonlyArray<PlannedTask> }
-schema StopOutside { why?: string }
+schema PlanFields { goal: string; tasks: ReadonlyArray<PlannedTask> }
+schema StopOutside { goal: string; why?: string }
+
+function wholePlan(plan: PlanFields): boolean {
+  return plan.goal !== "" && plan.tasks.length >= 1 &&
+    plan.tasks.every((task, count) => Swarm.canPlanTask({ ...Swarm.initial, count }, [...task.needs], "Builds"))
+}
+
+const PlanOutside = PlanFields.check(Schema.makeFilter(wholePlan, { description: "a named goal whose every task needs only tasks planned before it, at most sixteen" }))
 
 const builds = () => Effect.succeed("Builds" as Actor)
 
@@ -235,16 +262,16 @@ export const swarm = defineArea({
     {
       type: "swarm.plan",
       decode: PlanOutside,
-      event: (plan: PlanOutside) => [
-        ...plan.tasks.map((task) => ({ event: { type: "planTask" as const, needs: [...task.needs] }, detail: undefined })),
-        { event: { type: "planGoal" as const }, detail: undefined },
+      event: (plan: PlanFields) => [
+        ...plan.tasks.map((task) => ({ event: { type: "planTask" as const, needs: [...task.needs] }, detail: undefined, key: plan.goal as InstanceKey })),
+        { event: { type: "planGoal" as const }, detail: undefined, key: plan.goal as InstanceKey },
       ],
       sender: builds,
     },
     {
       type: "swarm.stop",
       decode: StopOutside,
-      event: () => [{ event: { type: "stopGoal" as const }, detail: undefined }],
+      event: (stop: StopOutside) => [{ event: { type: "stopGoal" as const }, detail: undefined, key: stop.goal as InstanceKey }],
       sender: builds,
     },
   ],

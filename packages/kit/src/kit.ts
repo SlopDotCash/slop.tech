@@ -139,7 +139,7 @@ export const accept: <Ev, By, Detail, Msg>(
 export interface Listener<Ev, By, Detail, Outside> {
   readonly type: string
   readonly decode: Schema.Schema<Outside>
-  /** @throws {never} */ readonly event: (o: Outside) => ReadonlyArray<{ readonly event: Ev; readonly detail: Detail }>
+  /** @throws {never} */ readonly event: (o: Outside) => ReadonlyArray<{ readonly event: Ev; readonly detail: Detail; readonly key?: InstanceKey }>
   readonly sender: (delivered: Verified<Extract<Principal, { kind: "service" }>>) => Effect.Effect<By>
 }
 

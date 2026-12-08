@@ -456,17 +456,17 @@ pure val emitChecksPassMainHosting: W::Wire = {
 }
 pure val emitChecksPassSwarm: W::Wire = {
   name: "checksPassSwarm", side: W::Emit, from: "checks",
-  after: Set("runStage", "reuseStage"), to: "swarm",
+  after: Set("runStage", "reuseStage", "pauseRun"), to: "swarm",
   does: "passChecks", as: "Checks", onRefused: W::Drop, machine: reflected
 }
 pure val emitChecksFailSwarm: W::Wire = {
   name: "checksFailSwarm", side: W::Emit, from: "checks",
-  after: Set("openFailure"), to: "swarm",
+  after: Set("openFailure", "supersede", "stopWithItsWork", "pauseRun"), to: "swarm",
   does: "failChecks", as: "Checks", onRefused: W::Drop, machine: reflected
 }
 pure val emitChecksFinalSwarm: W::Wire = {
   name: "checksFinalSwarm", side: W::Emit, from: "checks",
-  after: Set("runStage", "reuseStage", "failStage"), to: "swarm",
+  after: Set("runStage", "reuseStage", "failStage", "supersede", "stopWithItsWork", "pauseRun"), to: "swarm",
   does: "recordChecks", as: "Checks", onRefused: W::Drop, machine: reflected
 }
 pure val emitChecksStoreCache: W::Wire = {

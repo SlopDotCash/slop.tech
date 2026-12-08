@@ -1,11 +1,12 @@
 # Container pool
 
-A project's warm spare: the one container kept awake for a task that has
-not started yet. The spare is a container like any other, whose own life,
-billing and idle limit are in [Containers](./index.md), except that no member
-puts it to sleep, wakes it or deletes it: it leaves only as this spec says. Times are whole
-seconds. No person sees the spare or sets how many spares a project keeps.
-Why: [PRD, Containers](../product/prd.md#containers).
+A project's warm spare, the one container kept awake for a task that has
+not started yet, and the containers its started tasks hold. The spare is a
+container like any other, whose own life, billing and idle limit are in
+[Containers](./index.md), except that no member puts it to sleep, wakes it
+or deletes it: it leaves only as this spec says. Times are whole seconds. No
+person sees the spare or a task's container, or sets how many spares a
+project keeps. Why: [PRD, App builds and progress](../product/prd.md#app-builds-and-progress).
 
 ## Story: Start the next task on a warm spare
 
@@ -14,46 +15,100 @@ Why: [PRD, Containers](../product/prd.md#containers).
 
 ### A project is active while it started a task less than the idle limit ago
 
-The pool knows how many spares it holds, how long the spare has waited, how
-long ago the project last started a task, counted up to the idle limit,
-whether that task found a spare waiting, and whether the project is
-stopped, as [Containers](./index.md#stopping-or-resuming-a-project-is-the-platforms-own-step)
+The pool knows how many spares it holds and which container the spare is,
+how long the spare has waited, how long ago the project last started a task,
+counted up to the idle limit, whether that task found a spare waiting, and
+whether the project is stopped, as [Containers](./index.md#stopping-or-resuming-a-project-is-the-platforms-own-step)
 says: while its organization is suspended, while it is paused at a cap, by
-an empty wallet or by a declined plan, and once it is deleted. A project that
-has started no task yet is not active.
+an empty wallet or by a declined plan, and once it is deleted. For each
+container a started task holds, it knows the goal and the task that hold it
+and the spare it was, if it was one. A project that has started no task yet
+is not active.
 
 ```quint
 import index as C from "./index"
 
-type Pool = { spares: int, waited: int, quiet: int, startedWarm: bool, stopped: bool }
+type Held = { container: str, goal: str, task: int, spare: str }
+type Pool = {
+  spares: int, spare: str, waited: int, quiet: int, startedWarm: bool, stopped: bool, held: List[Held]
+}
 
-pure val initial: Pool = { spares: 0, waited: 0, quiet: C::idleLimit, startedWarm: false, stopped: false }
+pure val initial: Pool = {
+  spares: 0, spare: "", waited: 0, quiet: C::idleLimit, startedWarm: false, stopped: false, held: List()
+}
+
+pure def holds(p: Pool, container: str): bool = p.held.some(h => h.container == container)
 
 pure def active(p: Pool): bool = p.quiet < C::idleLimit
 ```
 
 ### A task that starts takes the spare when there is one
 
-Starting a task makes the project active from that second, and the task
-takes the spare as its own container or is given a new one. No task
-starts while the project is stopped.
+Starting a task makes the project active from that second, and the task's
+container is the spare, when one waits, or a new one. A container is held
+by one task at a time. No task starts while the project is stopped.
 
 ```quint
-pure def canStartTask(p: Pool): bool = not(p.stopped)
-pure def startTask(p: Pool): Pool = { ...p, spares: 0, waited: 0, quiet: 0, startedWarm: p.spares > 0 }
+pure val containerValues = Set("ctr_a", "ctr_b")
+pure val spareValues = Set("bx_a", "bx_b")
+pure val goalValues = Set("g1")
+pure val taskValues = Set(0, 1)
+
+pure def canStartTask(p: Pool, container: str, goal: str, task: int): bool =
+  not(p.stopped) and container != "" and not(holds(p, container))
+pure def startTask(p: Pool, container: str, goal: str, task: int): Pool =
+  { ...p, spares: 0, spare: "", waited: 0, quiet: 0, startedWarm: p.spares > 0,
+    held: p.held.append({ container: container, goal: goal, task: task, spare: if (p.spares > 0) p.spare else "" }) }
 ```
 
 ### Only an active project that is not stopped and has no spare is given one
 
 ```quint
-pure def canWarm(p: Pool): bool = active(p) and p.spares == 0 and not(p.stopped)
-pure def warm(p: Pool): Pool = { ...p, spares: 1, waited: 0 }
+pure def canWarm(p: Pool, spare: str): bool = active(p) and p.spares == 0 and not(p.stopped) and spare != ""
+pure def warm(p: Pool, spare: str): Pool = { ...p, spares: 1, spare: spare, waited: 0 }
 ```
 
 ### A project never keeps more than one spare
 
+While it keeps one, it knows which container the spare is.
+
 ```quint
-pure def alwaysAtMostOneSpare(p: Pool): bool = 0 <= p.spares and p.spares <= 1
+pure def alwaysAtMostOneSpare(p: Pool): bool =
+  0 <= p.spares and p.spares <= 1 and (p.spares > 0 iff p.spare != "")
+```
+
+### A task's container is let go once its task is merged or ended
+
+When the swarm merges or ends a task, the pool lets its container go and the
+container is deleted. A container that could not be made, or that the
+machines' provider lost, is let go the same way and its task is started
+again in a new one, as [Goals and swarm](../swarm/index.md#a-task-that-fails-is-repaired-at-most-twice-and-a-third-failure-fails-the-goal)
+says.
+
+```quint
+pure def without(p: Pool, container: str): Pool = { ...p, held: p.held.select(h => h.container != container) }
+
+pure def canLetGo(p: Pool, container: str): bool = holds(p, container)
+pure def letGo(p: Pool, container: str): Pool = without(p, container)
+
+pure def canLoseTask(p: Pool, container: str): bool = holds(p, container)
+pure def loseTask(p: Pool, container: str): Pool = without(p, container)
+```
+
+### Only a started task holds a container
+
+```quint
+pure def alwaysHeldContainersAreNamed(p: Pool): bool = p.held.every(h => h.container != "")
+```
+
+### A task's container can be let go
+
+```quint
+pure def sometimesLetGo(p: Pool): bool = p.startedWarm and p.held.length() == 0
+
+pure val eval_witness_sometimesLetGo =
+  (("startTask", "ctr_a", "g1", 0), ("warm", "bx_a"), ("startTask", "ctr_b", "g1", 1), ("letGo", "ctr_a"),
+   ("loseTask", "ctr_b"))
 ```
 
 ### An active project with no spare gets one
@@ -99,7 +154,7 @@ pure def elapse(p: Pool, seconds: int): Pool =
 
 ```quint
 pure def canSleepSpare(p: Pool): bool = p.spares > 0 and p.waited >= C::idleLimit
-pure def sleepSpare(p: Pool): Pool = { ...p, spares: 0, waited: 0 }
+pure def sleepSpare(p: Pool): Pool = { ...p, spares: 0, spare: "", waited: 0 }
 ```
 
 ### A spare at its idle limit is put to sleep
@@ -153,7 +208,7 @@ it is active.
 ```quint
 pure def canSetStopped(p: Pool, stopped: bool): bool = stopped != p.stopped
 pure def setStopped(p: Pool, stopped: bool): Pool =
-  if (stopped) { ...p, stopped: true, spares: 0, waited: 0 } else { ...p, stopped: false }
+  if (stopped) { ...p, stopped: true, spares: 0, spare: "", waited: 0 } else { ...p, stopped: false }
 ```
 
 ### A stopped project keeps no spare
@@ -171,8 +226,8 @@ pure def sometimesStoppedWhileActive(p: Pool): bool = p.stopped and active(p) an
 ## Story: Wire and tool bindings for the container pool
 
 > As the control plane, I want the container pool's cross-area wires and read
-> tool declared beside its machine, so that task starts and project stops
-> keep the warm spare in step.
+> tool declared beside its machine, so that task starts, task ends and project
+> stops keep the warm spare and the tasks' containers in step.
 
 ### Container pool declares its cross-area wires and read tool
 
@@ -198,6 +253,15 @@ pure val acceptProjectsStopPool: W::Wire = {
 pure val acceptSwarmStartPool: W::Wire = {
   name: "swarmStartPool", side: W::Accept, from: "swarm",
   after: Set("start"), to: "containers__pool", does: "startTask", as: "", onRefused: W::Drop, machine: reflected
+}
+pure val acceptSwarmReleasePool: W::Wire = {
+  name: "swarmReleasePool", side: W::Accept, from: "swarm",
+  after: Set("merge", "stopTask", "failChecks", "conflict"), to: "containers__pool", does: "letGo", as: "",
+  onRefused: W::Drop, machine: reflected
+}
+pure val emitContainersLoseSwarm: W::Wire = {
+  name: "containersLoseSwarm", side: W::Emit, from: "containers__pool",
+  after: Set("loseTask"), to: "swarm", does: "loseTask", as: "Platform", onRefused: W::Drop, machine: reflected
 }
 
 pure val toolReadPool: T::Tool = {

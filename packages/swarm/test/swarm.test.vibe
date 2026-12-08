@@ -15,16 +15,16 @@ effect function same(actual: unknown, expected: unknown) {
   try Effect.try(() => assert.deepStrictEqual(actual, expected))
 }
 
-function wireSignal(from: CellRef, to: CellRef, wire: string, msg: unknown): Signal {
+function wireSignal(from: CellRef, to: CellRef, key: string, wire: string, msg: unknown): Signal {
   const id = ids.make("IdemKey")
-  return { id: `sig:${wire}:${id}`, from, to, key: "" as InstanceKey, body: { kind: "wire", wire, msg }, cause: { cell: from, area: "test", key: "" as InstanceKey, seq: 1 } }
+  return { id: `sig:${wire}:${id}`, from, to, key: key as InstanceKey, body: { kind: "wire", wire, msg }, cause: { cell: from, area: "test", key: "" as InstanceKey, seq: 1 } }
 }
 
 function stagesOf(goal: Goal) {
   return goal.numbers.map((task) => goal.tasks[task]?.stage)
 }
 
-it.live(`Give a goal and let it run: tasks start, each in a container of its own, once their needs merge, only a task's run hands it in, checks merge or repair it, and the final checks finish the goal (${storyGoal}; ${storyParallel}; ${storyWires})`, () =>
+it.live(`Give a goal and let it run: tasks start, each in a container of its own, once their needs merge, only a task's run hands it in, checks merge or repair it, the final checks finish the goal, a lost container starts its task again, a plan is refused whole, and the project's next goal runs beside the finished one (${storyGoal}; ${storyParallel}; ${storyWires})`, () =>
   effect {
     const cells = try inCells([swarm], { schedule: "eager", namespace: `swarm-${ids.make("IdemKey")}` })
     try ensuring(effect {
@@ -32,24 +32,27 @@ it.live(`Give a goal and let it run: tasks start, each in a container of its own
       const project: ProjectId = ids.make("ProjectId")
       const at: CellRef = { kind: "project", org, project }
       const rt = try cells.at(at)
-      const base = { org, project, goal: "" }
-      const read = effect {
-        const reply: Reply = try cells.transport(memberOf(org)).tool("swarm_readGoal", base, ids.make("IdemKey"))
+      let goal = "g1"
+      const readOf = (key: string) => effect {
+        const reply: Reply = try cells.transport(memberOf(org)).tool("swarm_readGoal", { org, project, goal: key }, ids.make("IdemKey"))
         try same(reply.kind, "done")
         return (reply.kind === "done" ? reply.value : undefined) as Goal
       }
+      const read = effect {
+        return try readOf(goal)
+      }
       const signal = (wire: string, msg: unknown) => effect {
-        try rt.command({ kind: "signal", signal: wireSignal(at, at, wire, msg) })
+        try rt.command({ kind: "signal", signal: wireSignal(at, at, goal, wire, msg) })
         try cells.settle()
       }
       const asRun = (tool: string, input: Record<string, unknown>, container: string) => effect {
-        const outcome = cells.transport(runOf(org, project, container)).tool(tool, { ...base, ...input }, ids.make("IdemKey"))
+        const outcome = cells.transport(runOf(org, project, container)).tool(tool, { org, project, goal, ...input }, ids.make("IdemKey"))
           |> Effect.map(%, (reply) => reply.kind as string)
           catch (error) => error.kind
         return outcome
       }
 
-      try rt.command({ kind: "outside", type: "swarm.plan", id: "plan-1", body: { tasks: [{ needs: [] }, { needs: [0] }] } })
+      try rt.command({ kind: "outside", type: "swarm.plan", id: "plan-1", body: { goal, tasks: [{ needs: [] }, { needs: [0] }] } })
       try cells.settle()
       const planned = try read
       try same([planned.phase, stagesOf(planned)], ["Running", ["Working", "Waiting"]])
@@ -60,18 +63,18 @@ it.live(`Give a goal and let it run: tasks start, each in a container of its own
       try same(try asRun("swarm_handIn", { task: 0 }, first), "done")
       try same(stagesOf(try read), ["Checking", "Waiting"])
 
-      try signal("checksPassSwarm", { runKey: "task-0-0" })
+      try signal("checksPassSwarm", { runKey: "g1/task-0-0" })
       const second = try read
       try same(stagesOf(second), ["Merged", "Working"])
       const next = second.tasks[1]?.container ?? ""
       try same([ids.parse("ContainerId", first) !== undefined, ids.parse("ContainerId", next) !== undefined, first !== next], [true, true, true])
 
       try same(try asRun("swarm_handIn", { task: 1 }, next), "done")
-      try signal("checksFailSwarm", { runKey: "task-1-0" })
+      try signal("checksFailSwarm", { runKey: "g1/task-1-0" })
       const repaired = try read
       try same([stagesOf(repaired), repaired.tasks[1]?.repairs, repaired.tasks[1]?.container], [["Merged", "Working"], 1, next])
       try same(try asRun("swarm_handIn", { task: 1 }, next), "done")
-      try signal("checksPassSwarm", { runKey: "task-1-1" })
+      try signal("checksPassSwarm", { runKey: "g1/task-1-1" })
       try same(stagesOf(try read), ["Merged", "Merged"])
 
       try signal("checksFinalSwarm", { passed: false })
@@ -79,19 +82,40 @@ it.live(`Give a goal and let it run: tasks start, each in a container of its own
       try same([fixing.phase, fixing.fixes, stagesOf(fixing)], ["Running", 1, ["Merged", "Merged", "Working"]])
       try signal("billingPauseSwarm", { paused: true })
       try same(try asRun("swarm_handIn", { task: 2 }, fixing.tasks[2]?.container ?? ""), "done")
-      try signal("checksPassSwarm", { runKey: "task-2-0" })
+      try signal("checksPassSwarm", { runKey: "g1/task-2-0" })
       try signal("checksFinalSwarm", { passed: true })
       const finished = try read
       try same([finished.phase, finished.checked, stagesOf(finished)], ["Done", true, ["Merged", "Merged", "Merged"]])
 
+      goal = "g2"
+      try rt.command({ kind: "outside", type: "swarm.plan", id: "plan-g2", body: { goal, tasks: [{ needs: [] }] } })
+      try cells.settle()
+      const nextGoal = try read
+      const lostContainer = nextGoal.tasks[0]?.container ?? ""
+      try signal("containersLoseSwarm", { task: 0 })
+      const restarted = try read
+      const newContainer = restarted.tasks[0]?.container ?? ""
+      try same([nextGoal.phase, stagesOf(restarted), restarted.tasks[0]?.repairs, newContainer !== lostContainer && newContainer !== ""], ["Running", ["Working"], 1, true])
+      try same(try asRun("swarm_handIn", { task: 0 }, lostContainer), "NotPermitted")
+      try same(try asRun("swarm_handIn", { task: 0 }, newContainer), "done")
+      try signal("checksPassSwarm", { runKey: "g2/task-0-1" })
+      try signal("checksFinalSwarm", { runKey: "g2/main-0", passed: true })
+      try same([(try read).phase, (try readOf("g1")).phase], ["Done", "Done"])
+
+      goal = "g3"
+      try rt.command({ kind: "outside", type: "swarm.plan", id: "plan-g3", body: { goal, tasks: [{ needs: [] }, { needs: [2] }, { needs: [] }] } })
+      try cells.settle()
+      const refused = try read
+      try same([refused.phase, refused.count], ["Draft", 0])
+
       const otherProject: ProjectId = ids.make("ProjectId")
       const other: CellRef = { kind: "project", org, project: otherProject }
       const otherRt = try cells.at(other)
-      try otherRt.command({ kind: "outside", type: "swarm.plan", id: "plan-2", body: { tasks: [{ needs: [] }, { needs: [] }] } })
+      try otherRt.command({ kind: "outside", type: "swarm.plan", id: "plan-2", body: { goal: "g1", tasks: [{ needs: [] }, { needs: [] }] } })
       try cells.settle()
-      try otherRt.command({ kind: "signal", signal: wireSignal({ kind: "org", org }, other, "identitySuspendSwarm", { on: true }) })
+      try otherRt.command({ kind: "signal", signal: wireSignal({ kind: "org", org }, other, "g1", "identitySuspendSwarm", { on: true }) })
       try cells.settle()
-      const suspended = try cells.transport(memberOf(org)).tool("swarm_readGoal", { org, project: otherProject, goal: "" }, ids.make("IdemKey"))
+      const suspended = try cells.transport(memberOf(org)).tool("swarm_readGoal", { org, project: otherProject, goal: "g1" }, ids.make("IdemKey"))
       const halted = (suspended.kind === "done" ? suspended.value : undefined) as Goal
       try same([halted.phase, halted.suspended, stagesOf(halted)], ["Stopped", true, ["Ended", "Ended"]])
     }, cells.close())

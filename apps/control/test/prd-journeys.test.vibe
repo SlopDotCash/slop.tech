@@ -437,7 +437,7 @@ it.live(`Give a goal and let it run (${j7Cite})`, () =>
       try env.seatMember(org, owner, "Owner")
       try expectStatus(try env.apiTool("projects_create", `session:${owner}`, { org, project, origin: "Prompted", name: "Tide Tables", prompt: "Tide tables for the harbour" }), 200, "j7 projects_create")
       const projRt = try env.stack.cells.at({ kind: "project", org, project })
-      const base = { org, project, goal: "" }
+      let base = { org, project, goal: "build-1" }
       const goal = effect {
         const read = try env.apiTool("swarm_readGoal", `session:${owner}`, base)
         return read.json.value as Goal
@@ -458,11 +458,11 @@ it.live(`Give a goal and let it run (${j7Cite})`, () =>
         try expectStatus(try asRun(task, g, "swarm_handIn"), 200, `j7 handIn ${task}`)
       }
       const boat = try Effect.try(() => makeBoatProviderLayer({ BOAT_API_KEY: "boat_twin_e2e_key" }, env.endpoints))
-      const taskSandboxes = BoatProvider.use((b) => b.listSandboxes())
+      const taskSandboxes = BoatProvider.use((b) => b.listSandboxes({ role: "task", project }))
         |> Effect.provide(%, boat)
-        |> Effect.map(%, (all) => all.filter((s) => s.labels?.role === "task" && s.labels?.project === project).map((s) => s.labels?.container ?? "").sort())
+        |> Effect.map(%, (all) => all.map((s) => s.labels?.container ?? "").sort())
 
-      try projRt.command({ kind: "outside", type: "swarm.plan", id: "j7-plan", body: { tasks: [{ needs: [] }, { needs: [] }] } })
+      try projRt.command({ kind: "outside", type: "swarm.plan", id: "j7-plan", body: { goal: base.goal, tasks: [{ needs: [] }, { needs: [] }] } })
       const planned = try settleUntil((g) => stages(g).every((stage) => stage === "Working"))
       try same([planned.phase, stages(planned)], ["Running", ["Working", "Working"]])
       const containers = planned.numbers.map((task) => planned.tasks[task]?.container ?? "")
@@ -485,6 +485,17 @@ it.live(`Give a goal and let it run (${j7Cite})`, () =>
       )
       const hosted = try env.apiTool("hosting_readHosting", `session:${owner}`, { org, project })
       try check((hosted.json.value as { readonly app: { readonly preview: number } }).app.preview >= 1, "the merged goal's checked main becomes the preview")
+      try env.stack.cells.settle()
+      try same(try taskSandboxes, [])
+
+      base = { org, project, goal: "build-2" }
+      try projRt.command({ kind: "outside", type: "swarm.plan", id: "j7-plan-2", body: { goal: base.goal, tasks: [{ needs: [] }, { needs: [] }] } })
+      const again = try settleUntil((g) => stages(g).every((stage) => stage === "Working"))
+      try same(try taskSandboxes, again.numbers.map((task) => again.tasks[task]?.container ?? "").sort())
+      try projRt.command({ kind: "outside", type: "swarm.stop", id: "j7-stop-2", body: { goal: base.goal } })
+      const stopped = try settleUntil((g) => stages(g).every((stage) => stage === "Ended"))
+      try env.stack.cells.settle()
+      try same([stopped.phase, stages(stopped), try taskSandboxes], ["Stopped", ["Ended", "Ended"], []])
       try env.stack.close()
     }
   },

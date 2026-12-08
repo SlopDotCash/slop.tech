@@ -111,7 +111,8 @@ export interface BoatProviderShape {
   readonly resumeSandbox: (sandboxId: string) => Effect.Effect<void, { readonly retryable: boolean }>;
   readonly deleteSandbox: (sandboxId: string) => Effect.Effect<void, { readonly retryable: boolean }>;
   readonly getSandbox: (sandboxId: string) => Effect.Effect<BoatSandboxInfo | undefined, { readonly retryable: boolean }>;
-  readonly listSandboxes: () => Effect.Effect<ReadonlyArray<BoatSandboxInfo>, { readonly retryable: boolean }>;
+  readonly listSandboxes: (labels?: Readonly<Record<string, string>>) => Effect.Effect<ReadonlyArray<BoatSandboxInfo>, { readonly retryable: boolean }>;
+  readonly relabelSandbox: (sandboxId: string, labels: Readonly<Record<string, string>>, ttlSeconds: number) => Effect.Effect<boolean, { readonly retryable: boolean }>;
   readonly execCommand: (input: ExecCommandInput) => Effect.Effect<BoatCommandResult, { readonly retryable: boolean }>;
   readonly getUsage: (sandboxId: string, sinceIso?: string, untilIso?: string) => Effect.Effect<BoatUsageResult, { readonly retryable: boolean }>;
   readonly saveSnapshot: (sandboxId: string, name: string) => Effect.Effect<{ readonly name: string }, { readonly retryable: boolean }>;
@@ -200,6 +201,10 @@ function parseBoatWebhookEvents(rawBody: Uint8Array): ReadonlyArray<{ readonly c
   const org = typeof labels.org === "string" ? labels.org : "";
   const project = typeof labels.project === "string" ? labels.project : "";
   const container = typeof labels.container === "string" ? labels.container : sandboxId;
+  if (labels.role === "task" && org !== "" && project !== "") {
+    const gone = eventType === "sandbox.deleted" || eventType === "sandbox.archived" || eventType === "sandbox.error";
+    return gone ? [{ cell: { kind: "project", org: org as OrgId, project: project as ProjectId }, type: "boat.task.lost", body: { project, container } }] : [];
+  }
   const cell: CellRef =
     org !== "" && project !== "" && container !== ""
       ? { kind: "container", org: org as OrgId, project: project as ProjectId, container: container as ContainerId }
@@ -380,9 +385,14 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
         Effect.map(({ status, data }) => (status === 404 ? undefined : parseSandbox(data))),
       ),
 
-    listSandboxes: () =>
-      requestJson("GET", "/sandboxes").pipe(
+    listSandboxes: (labels) =>
+      requestJson("GET", `/sandboxes?${new URLSearchParams([["limit", "200"], ...Object.entries(labels ?? {}).map(([k, v]): [string, string] => ["label", `${k}=${v}`])]).toString()}`).pipe(
         Effect.map(({ data }) => (Array.isArray(data.sandboxes) ? data.sandboxes.map(parseSandbox) : [])),
+      ),
+
+    relabelSandbox: (sandboxId, labels, ttlSeconds) =>
+      requestJson("PATCH", `/sandboxes/${encodeURIComponent(sandboxId)}`, { labels, ttlSeconds }, undefined, [404]).pipe(
+        Effect.map(({ status }) => status !== 404),
       ),
 
     execCommand: (input) =>

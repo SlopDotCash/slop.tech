@@ -446,7 +446,7 @@ effect function onOutside(r: Run, c: Extract<Command, { kind: "outside" }>) {
         const found = try decodedBy(hosts, each.event)
         const why = found === undefined
           ? "no machine here takes it"
-          : (step(r, found.host, "" as InstanceKey, found.event, by, cause, each.detail, true) |> Effect.map(%, () => undefined)) catch (error) => error
+          : (step(r, found.host, each.key ?? ("" as InstanceKey), found.event, by, cause, each.detail, true) |> Effect.map(%, () => undefined)) catch (error) => error
         if (why !== undefined) try note("refused", `${c.id}:${i}`, { type: c.type, event: typeOf(each.event), why })
       }
     }

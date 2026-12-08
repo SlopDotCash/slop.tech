@@ -71,8 +71,19 @@ schema RepoPushedBody {
 }
 
 const checksSelf = Effect.succeed("checks" as unknown)
-const goalKey = "" as InstanceKey
-const pushedKey = "" as InstanceKey
+
+function goalOfRun(runKey: InstanceKey): InstanceKey | undefined {
+  const slash = runKey.lastIndexOf("/")
+  return slash > 0 ? (runKey.slice(0, slash) as InstanceKey) : undefined
+}
+
+function toGoal(runKey: InstanceKey, from: CellRef) {
+  return { cell: from, key: goalOfRun(runKey) ?? ("" as InstanceKey) }
+}
+
+function ended(run: Run): boolean {
+  return run.result === "Passed" || run.result === "Failed" || run.result === "Cancelled"
+}
 
 function projectOrgOf(from: CellRef): OrgId {
   return from.kind === "project" || from.kind === "thread" || from.kind === "container" || from.kind === "org"
@@ -243,25 +254,28 @@ const checksEmits = [
         : undefined,
     (_msg, from) => ({ cell: from, key: "" as InstanceKey }),
   ),
-  emit<Run, void, { readonly runKey: string }>(
+  emit<Run, void, { readonly runKey: InstanceKey }>(
     emitChecksPassSwarm,
     (after, _before, _detail, key) =>
-      after.result === "Passed" && after.trigger === "Push" && key !== pushedKey ? { runKey: key } : undefined,
-    (_msg, from) => ({ cell: from, key: goalKey }),
+      after.result === "Passed" && after.trigger === "Push" && goalOfRun(key) !== undefined ? { runKey: key } : undefined,
+    (msg, from) => toGoal(msg.runKey, from),
   ),
-  emit<Run, void, { readonly runKey: string }>(
+  emit<Run, void, { readonly runKey: InstanceKey }>(
     emitChecksFailSwarm,
     (after, _before, _detail, key) =>
-      after.result === "Failed" && after.opened && after.trigger === "Push" && key !== pushedKey ? { runKey: key } : undefined,
-    (_msg, from) => ({ cell: from, key: goalKey }),
+      after.trigger === "Push" && goalOfRun(key) !== undefined &&
+        ((after.result === "Failed" && after.opened) || after.result === "Cancelled")
+        ? { runKey: key }
+        : undefined,
+    (msg, from) => toGoal(msg.runKey, from),
   ),
-  emit<Run, void, { readonly passed: boolean }>(
+  emit<Run, void, { readonly runKey: InstanceKey; readonly passed: boolean }>(
     emitChecksFinalSwarm,
     (after, _before, _detail, key) =>
-      after.trigger === "Merge" && (after.result === "Passed" || after.result === "Failed") && key !== pushedKey
-        ? { passed: after.result === "Passed" }
+      after.trigger === "Merge" && ended(after) && goalOfRun(key) !== undefined
+        ? { runKey: key, passed: after.result === "Passed" }
         : undefined,
-    (_msg, from) => ({ cell: from, key: goalKey }),
+    (msg, from) => toGoal(msg.runKey, from),
   ),
   emit<Run, void, { readonly runKey: string; readonly stage: Stage; readonly trusted: boolean; readonly seconds: number; readonly kind: "BuildOutput" | "PackageStore" | "ProofResults"; readonly recorded: boolean; readonly digest: "Good"; readonly gb: number }>(
     emitChecksStoreCache,

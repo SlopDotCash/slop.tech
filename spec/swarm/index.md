@@ -1,9 +1,10 @@
 # Goals and swarm
 
 The parallel work under one build: a goal is split into tasks, every task
-that can start starts at once, each in its own container on its own branch
-with its own check run, and the result is merged and checked with nobody
-watching. Nobody merges, steers, retries or drops a task by hand: a task
+that can start starts at once, each in its own container with its own check
+run, and the result is merged and checked with nobody watching. Each build
+gives its goal a name of its own, so a project's next build is a new goal
+beside the finished ones. Nobody merges, steers, retries or drops a task by hand: a task
 whose checks pass is merged, and a task that fails is repaired a fixed
 number of times before the goal fails. Why:
 [PRD, App builds and progress](../product/prd.md#app-builds-and-progress).
@@ -145,10 +146,11 @@ pure def merge(g: Goal, task: int, by: Actor): Goal =
 
 ### A task that fails is repaired at most twice, and a third failure fails the goal
 
-A task fails when its checks fail, when its merge conflicts with main, or
-when its helper ends without handing it in. A failed check or a conflict
-puts the helper back to work on the task in its container; a helper that
-ended leaves the task waiting to start again in a new one. Repair needs no
+A task fails when its checks fail or are cut off before they finish, when
+its merge conflicts with main, or when its container is lost before it is
+handed in. A failed check or a conflict
+puts the helper back to work on the task in its container; a lost container
+leaves the task waiting to start again in a new one. Repair needs no
 person and spends nothing the person sees. A task that has been repaired
 twice and fails again fails the goal, and the task ends there.
 
@@ -183,7 +185,7 @@ pure def alwaysRepairsAreLimited(g: Goal): bool =
 ### A goal is done only when every task is merged and the checks on the result pass
 
 The checks on the result are those of main after the goal's last merge.
-When they fail, a task to fix what they found is added, needing nothing,
+When they fail or are cut off, a task to fix what they found is added, needing nothing,
 and the result is checked again once it is merged; a third failure of the
 result fails the goal.
 
@@ -228,7 +230,8 @@ pure def stepMergedStaysMerged(before: Goal, after: Goal): bool =
 
 A stopped goal runs nothing again. Each task that was working, being
 checked or being merged is ended, its container let go and its check run
-discarded; tasks already merged stay merged and the others keep waiting.
+discarded; tasks already merged stay merged and the others keep waiting. A
+merged task's container is let go as soon as it is merged.
 
 ```quint
 pure def canStopGoal(g: Goal, by: Actor): bool = by == Builds and g.phase == Running
@@ -312,7 +315,7 @@ pure val eval_witness_sometimesFailed =
    ("failChecks", 0, Checks))
 ```
 
-### A task whose helper ended can start again in a new container
+### A task whose container was lost can start again in a new one
 
 ```quint
 pure def sometimesStartedAgain(g: Goal): bool =
@@ -366,9 +369,9 @@ pure val eval_witness_sometimesSuspendedWhileWorking =
 
 ### slop.tech starts a task once every task it needs is merged, in a container of its own
 
-Each task that starts is given a container from the project's
-[pool](../containers/pool.md) and a branch of its own, named after the goal
-and the task. Nothing starts while the project is paused.
+Each task that starts is given a container of its own from the project's
+[pool](../containers/pool.md), and each hand-in of it is checked in a check
+run of its own. Nothing starts while the project is paused.
 
 ```quint
 pure def startable(g: Goal, task: int): bool =
@@ -409,8 +412,8 @@ pure val eval_witness_sometimesInParallel =
 
 ### slop.tech pauses and resumes a project, and what runs goes on
 
-While the project is paused nothing is planned and no task starts; a task
-already at work goes on, is checked and is merged.
+While the project is paused no goal is set running and no task starts; a
+task already at work goes on, is checked and is merged.
 
 ```quint
 pure def canPauseProject(g: Goal, paused: bool, by: Actor): bool = by == Platform and paused != g.paused
@@ -455,6 +458,15 @@ pure val emitSwarmDiscardChecks: W::Wire = {
   after: Set("stopTask"), to: "checks",
   does: "stopWithItsWork", as: "", onRefused: W::Drop, machine: reflected
 }
+pure val emitSwarmReleasePool: W::Wire = {
+  name: "swarmReleasePool", side: W::Emit, from: "swarm",
+  after: Set("merge", "stopTask", "failChecks", "conflict"), to: "containers__pool", does: "letGo", as: "",
+  onRefused: W::Drop, machine: reflected
+}
+pure val acceptContainersLoseSwarm: W::Wire = {
+  name: "containersLoseSwarm", side: W::Accept, from: "containers__pool",
+  after: Set("loseTask"), to: "swarm", does: "loseTask", as: "Platform", onRefused: W::Drop, machine: reflected
+}
 
 pure val acceptIdentitySuspendSwarm: W::Wire = {
   name: "identitySuspendSwarm", side: W::Accept, from: "identity",
@@ -468,17 +480,17 @@ pure val acceptBillingPauseSwarm: W::Wire = {
 }
 pure val acceptChecksPassSwarm: W::Wire = {
   name: "checksPassSwarm", side: W::Accept, from: "checks",
-  after: Set("runStage", "reuseStage"), to: "swarm",
+  after: Set("runStage", "reuseStage", "pauseRun"), to: "swarm",
   does: "passChecks", as: "Checks", onRefused: W::Drop, machine: reflected
 }
 pure val acceptChecksFailSwarm: W::Wire = {
   name: "checksFailSwarm", side: W::Accept, from: "checks",
-  after: Set("openFailure"), to: "swarm",
+  after: Set("openFailure", "supersede", "stopWithItsWork", "pauseRun"), to: "swarm",
   does: "failChecks", as: "Checks", onRefused: W::Drop, machine: reflected
 }
 pure val acceptChecksFinalSwarm: W::Wire = {
   name: "checksFinalSwarm", side: W::Accept, from: "checks",
-  after: Set("runStage", "reuseStage", "failStage"), to: "swarm",
+  after: Set("runStage", "reuseStage", "failStage", "supersede", "stopWithItsWork", "pauseRun"), to: "swarm",
   does: "recordChecks", as: "Checks", onRefused: W::Drop, machine: reflected
 }
 

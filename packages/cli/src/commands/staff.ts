@@ -198,7 +198,7 @@ async function listOrphans(baseUrl: string, token: string | undefined): Promise<
 
 export const staffCommand = defineCommand({
   name: "staff",
-  summary: "Staff operator console: orgs, suspend/reinstate, margins, and orphan cleanup",
+  summary: "Staff operator console: orgs, suspend/reinstate, margins, and orphan listing",
   usage: "pnpm cli staff <orgs|suspend <org>|reinstate <org>|margins [--org <org>]|cleanup orphans> [--url <url>] [--token <token>] [--org <org>] [--json]",
   flags: {
     url: { kind: "string", short: "u", description: "Control API base URL (defaults to VC_CONTROL_URL or http://127.0.0.1:8787)" },
