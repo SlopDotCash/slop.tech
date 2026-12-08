@@ -157,7 +157,7 @@ element keeps its place in its screen's page, so the stored page and the ids
 stay in step.
 
 ```quint
-type Change = { doc: Doc, removed: Set[int], fresh: int, comments: Set[int] }
+type Change = { doc: Doc, removed: Set[int], fresh: int, comments: Set[int], base: int }
 
 pure def placeholder(id: int, fresh: int): bool = id < 0 and 0 - id <= fresh
 pure def idOf(id: int, start: int): int = if (id < 0) start - id - 1 else id
@@ -179,9 +179,12 @@ pure val noneSeen: Set[int] = Set()
 pure def distinct(ids: List[int]): bool = ids.foldl(noneSeen, (seen, x) => seen.union(Set(x))).size() == ids.length()
 ```
 
-### A turn lands only once, keeps every id it does not name as removed, and invents no id
+### A turn lands only once, on the version it was made from, keeps every id it does not name as removed, and invents no id
 
-The design refuses the whole change when it drops an id it did not name as
+A change names the version of the design it was made from. The design
+refuses the whole change when that is no longer the version shown, because
+someone edited, undid, redid or restored meanwhile, so a turn never replaces
+work it did not see. It refuses it too when it drops an id it did not name as
 removed, names an id the document does not have, links a step to an element
 it does not have, puts an element on a screen it does not have, or uses an id
 twice. Each turn lands or is refused at most once, so a turn delivered twice
@@ -204,7 +207,7 @@ pure def validChange(cur: Doc, c: Change): bool =
   c.fresh >= 0 and knows(cur, c) and keepsOrRemoves(cur, c) and whole(c.doc) and distinct(idList(c.doc))
 
 pure def canApplyTurn(d: Design, turn: int, change: Change, by: Sender): bool =
-  by == Chat and not(d.turns.includes(turn)) and validChange(shownDoc(d), change)
+  by == Chat and not(d.turns.includes(turn)) and change.base == d.cursor and validChange(shownDoc(d), change)
 
 pure def applyTurn(d: Design, turn: int, change: Change, by: Sender): Design =
   { ...withVersion(Sent, landed(change.doc, d.nextId), d),
@@ -223,16 +226,16 @@ pure val changeValues = Set(
       elements: List({ id: -2, screen: -1, inside: noIds }, { id: -3, screen: -1, inside: List(-2) }),
       stories: List({ id: -4, title: "Book a table", purpose: "As a diner I want a table so that I can eat", behind: false,
         steps: List({ id: -5, text: "Choose a time", links: List(-3) }) }) },
-    removed: Set(), fresh: 5, comments: Set(1) },
+    removed: Set(), fresh: 5, comments: Set(1), base: 0 },
   { doc: { screens: List({ id: 1, name: "Home", page: "p1" }, { id: -1, name: "Done", page: "p2" }),
       elements: List({ id: 2, screen: 1, inside: noIds }, { id: 3, screen: 1, inside: List(2) }, { id: -2, screen: -1, inside: noIds }),
       stories: List({ id: 4, title: "Book a table", purpose: "As a diner I want a table so that I can eat", behind: false,
         steps: List({ id: 5, text: "Choose a time", links: List(3) }, { id: -3, text: "See it worked", links: List(-2) }) }) },
-    removed: Set(), fresh: 3, comments: Set(1, 2) },
+    removed: Set(), fresh: 3, comments: Set(1, 2), base: 1 },
   { doc: { screens: List({ id: 1, name: "Home", page: "p2" }), elements: List({ id: 2, screen: 1, inside: noIds }), stories: List() },
-    removed: Set(3, 4, 5), fresh: 0, comments: Set() },
+    removed: Set(3, 4, 5), fresh: 0, comments: Set(), base: 1 },
   { doc: { screens: List({ id: 1, name: "Home", page: "p2" }), elements: List({ id: 2, screen: 1, inside: noIds }), stories: List() },
-    removed: Set(4, 5), fresh: 0, comments: Set() }
+    removed: Set(4, 5), fresh: 0, comments: Set(), base: 1 }
 )
 ```
 
@@ -250,13 +253,13 @@ pure val eval_witness_sometimesACommentWasSentAndDone = (
       elements: List({ id: -2, screen: -1, inside: noIds }, { id: -3, screen: -1, inside: List(-2) }),
       stories: List({ id: -4, title: "Book a table", purpose: "As a diner I want a table so that I can eat", behind: false,
         steps: List({ id: -5, text: "Choose a time", links: List(-3) }) }) },
-    removed: Set(), fresh: 5, comments: Set(1) }, Chat),
+    removed: Set(), fresh: 5, comments: Set(1), base: 0 }, Chat),
   ("comment", 3, "Bigger", "ana", Person),
   ("applyTurn", 2, { doc: { screens: List({ id: 1, name: "Home", page: "p1" }, { id: -1, name: "Done", page: "p2" }),
       elements: List({ id: 2, screen: 1, inside: noIds }, { id: 3, screen: 1, inside: List(2) }, { id: -2, screen: -1, inside: noIds }),
       stories: List({ id: 4, title: "Book a table", purpose: "As a diner I want a table so that I can eat", behind: false,
         steps: List({ id: 5, text: "Choose a time", links: List(3) }, { id: -3, text: "See it worked", links: List(-2) }) }) },
-    removed: Set(), fresh: 3, comments: Set(1, 2) }, Chat)
+    removed: Set(), fresh: 3, comments: Set(1, 2), base: 1 }, Chat)
 )
 ```
 
@@ -367,7 +370,7 @@ pure val eval_witness_sometimesADeleteTookAStoryWithIt = (
       elements: List({ id: -2, screen: -1, inside: noIds }, { id: -3, screen: -1, inside: List(-2) }),
       stories: List({ id: -4, title: "Book a table", purpose: "As a diner I want a table so that I can eat", behind: false,
         steps: List({ id: -5, text: "Choose a time", links: List(-3) }) }) },
-    removed: Set(), fresh: 5, comments: Set(1) }, Chat),
+    removed: Set(), fresh: 5, comments: Set(1), base: 0 }, Chat),
   ("deleteElement", 2, "p2", Person)
 )
 ```
@@ -438,7 +441,7 @@ pure val eval_witness_sometimesALinkedNewStepIsAheadOfTheDesign = (
       elements: List({ id: -2, screen: -1, inside: noIds }, { id: -3, screen: -1, inside: List(-2) }),
       stories: List({ id: -4, title: "Book a table", purpose: "As a diner I want a table so that I can eat", behind: false,
         steps: List({ id: -5, text: "Choose a time", links: List(-3) }) }) },
-    removed: Set(), fresh: 5, comments: Set(1) }, Chat),
+    removed: Set(), fresh: 5, comments: Set(1), base: 0 }, Chat),
   ("saveStory", { story: { id: -1, title: "Pay", purpose: "As a diner I want to pay so that I can leave", behind: false,
       steps: List({ id: -2, text: "Pay", links: List(2) }) }, fresh: 2 }, Person)
 )

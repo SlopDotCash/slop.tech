@@ -1,62 +1,11 @@
 // spec/design/index.md, "A change names what it keeps by id and gives what is new a placeholder, which the design turns into the next ids"; spec/design/index.md, "Story: Start a copy of a design"
 import type { Change, Doc, Element, Event, Screen, Story } from "../gen/design.effect.vibe"
 import { Schemas } from "../gen/design.effect.vibe"
+import { keptId, sanitise, scan } from "@vc/kit"
+import type { ChangeStep, DesignChange, TurnMessage } from "@vc/kit"
 import { sha256 } from "./digest.ts"
-import { sanitise, scan } from "./page.ts"
 
 export const Id = Schema.Int.check(Schema.isGreaterThan(0)).annotate({ description: "An id the design already gave, as readDocument shows it" })
-const Ids = Schema.Array(Id)
-const StepScreen = Schema.String.annotate({
-  description: "The name of the screen in this change whose data-el names `elements` uses; needed only when that name is on more than one screen",
-})
-const StepElements = Schema.Array(Schema.String).annotate({
-  description: "The elements that carry out the step: an element's id, or a data-el name used on its screen in this change, which links every element with that name there",
-})
-const ScreenHtml = Schema.String.annotate({
-  description: "The whole page. Every element a step or comment can point at has data-el: its id if it is kept, or a name of your choosing if it is new; a name is new on each screen and for each element that has it",
-})
-const Removed = Schema.Array(Id).annotate({
-  description: "Every id the change drops on purpose; an id that is neither kept nor named here makes the design refuse the change",
-})
-
-const StoryBehind = Schema.Boolean.annotate({
-  description: "True while the design does not yet do what the story says; false when this change brings the design up to date with it",
-})
-
-export schema ChangeStep {
-  readonly id?: Id
-  readonly text: string
-  readonly screen?: StepScreen
-  readonly elements: StepElements
-}
-
-export schema ChangeStory {
-  readonly id?: Id
-  readonly title: string
-  readonly purpose: string
-  readonly behind: StoryBehind
-  readonly steps: ReadonlyArray<ChangeStep>
-}
-
-export schema ChangeScreen {
-  readonly id?: Id
-  readonly name: string
-  readonly html: ScreenHtml
-}
-
-export schema DesignChange {
-  readonly screens: ReadonlyArray<ChangeScreen>
-  readonly stories: ReadonlyArray<ChangeStory>
-  readonly removed: Removed
-  readonly comments: Ids
-  readonly summary: string
-}
-
-export schema TurnMessage {
-  readonly turn: number
-  readonly who: string
-  readonly change: DesignChange
-}
 
 export schema RejectionMessage {
   readonly turn: number
@@ -87,10 +36,6 @@ export function pageOf(html: string): Pages {
   return { page, pages: { [page]: clean } }
 }
 
-function known(token: string): number | undefined {
-  return /^[1-9][0-9]*$/.test(token) ? Number(token) : undefined
-}
-
 function distinctIds(ids: ReadonlyArray<number>): Array<number> {
   return [...new Set(ids)]
 }
@@ -100,7 +45,7 @@ interface Named {
   readonly tokens: ReadonlyMap<string, ReadonlyArray<number>>
 }
 
-export function changeOf(change: DesignChange): { readonly change: Change; readonly pages: Readonly<Record<string, string>> } {
+export function changeOf(change: DesignChange, base: number): { readonly change: Change; readonly pages: Readonly<Record<string, string>> } {
   let fresh = 0
   const next = () => {
     fresh += 1
@@ -116,16 +61,16 @@ export function changeOf(change: DesignChange): { readonly change: Change; reado
     Object.assign(pages, stored)
     screens.push({ id, name: each.name, page })
     const found = scan(stored[page] ?? "")
-    const ids = found.map((f) => known(f.token) ?? next())
+    const ids = found.map((f) => keptId(f.token) ?? next())
     const tokens = new Map<string, Array<number>>()
     found.forEach((f, i) => {
       elements.push({ id: ids[i], screen: id, inside: distinctIds(f.inside.map((j) => ids[j])) })
-      if (known(f.token) === undefined && f.token !== "") tokens.set(f.token, [...(tokens.get(f.token) ?? []), ids[i]])
+      if (keptId(f.token) === undefined && f.token !== "") tokens.set(f.token, [...(tokens.get(f.token) ?? []), ids[i]])
     })
     named.push({ name: each.name, tokens })
   }
   const linked = (step: ChangeStep, token: string): ReadonlyArray<number> => {
-    const id = known(token)
+    const id = keptId(token)
     if (id !== undefined) return [id]
     const on = step.screen === undefined ? named.filter((s) => s.tokens.has(token)) : named.filter((s) => s.name === step.screen).slice(0, 1)
     return (on.length === 1 ? on[0].tokens.get(token) : undefined) ?? [next()]
@@ -138,11 +83,11 @@ export function changeOf(change: DesignChange): { readonly change: Change; reado
     steps: story.steps.map((step) => ({ id: step.id ?? next(), text: step.text, links: distinctIds(step.elements.flatMap((token) => linked(step, token))) })),
   }))
   const doc: Doc = { screens, elements, stories }
-  return { change: { doc, removed: distinctIds(change.removed), fresh, comments: distinctIds(change.comments) }, pages }
+  return { change: { doc, removed: distinctIds(change.removed), fresh, comments: distinctIds(change.comments), base }, pages }
 }
 
 export function turnEvent(message: TurnMessage): { readonly event: Event; readonly detail: DesignDetail } {
-  const { change, pages } = changeOf(message.change)
+  const { change, pages } = changeOf(message.change, message.base)
   return {
     event: { type: "applyTurn", turn: message.turn, change },
     detail: { pages, who: message.who, note: message.change.summary },

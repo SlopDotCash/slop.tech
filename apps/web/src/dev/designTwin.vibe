@@ -84,7 +84,7 @@ export function landTurn(d: TwinDesign, pages: Pages, turn: unknown, at: number)
   const parsed = turnOf(turn)
   if (Option.isNone(parsed)) return undefined
   const change = parsed.value
-  const { change: landing, pages: fresh } = changeOf(change)
+  const { change: landing, pages: fresh } = changeOf(change, d.state.cursor)
   return stepped(d, pages, { type: "applyTurn", turn: d.state.turns.length + 1, change: landing }, "Chat", { pages: fresh, who: "Chat", note: change.summary, at })
 }
 

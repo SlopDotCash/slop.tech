@@ -134,7 +134,7 @@ it.live(`A turn, a delete, undo, redo and restore move the design and its storie
       return try member.tool(tool, { ...base, ...input }, ids.make("IdemKey"))
     }
 
-    try turn({ turn: 1, who: "Chat", change: firstTurn })
+    try turn({ turn: 1, who: "Chat", base: 0, change: firstTurn })
     const first = try read("after the first turn")
     try same({ version: first.version, versions: first.versions, doc: outline(first) }, { version: 1, versions: 2, doc: landed })
     const drawn = try screenOf("the drawn screen")
@@ -146,11 +146,11 @@ it.live(`A turn, a delete, undo, redo and restore move the design and its storie
     const byRun = (cells.transport(runOf(org, project)).tool("design_comment", { ...base, element: 3, text: "From a build" }, ids.make("IdemKey")) |> Effect.map(%, (reply) => reply.kind === "done" ? "done" : reply)) catch (error) => error
     try same(byRun, { kind: "Rejected", event: "comment" })
 
-    try turn({ turn: 2, who: "Chat", change: { screens: [], stories: [], removed: [], comments: [], summary: "Dropped everything" } })
+    try turn({ turn: 2, who: "Chat", base: 1, change: { screens: [], stories: [], removed: [], comments: [], summary: "Dropped everything" } })
     const refused = try read("after a turn that drops ids it did not name")
     try same({ version: refused.version, versions: refused.versions, doc: outline(refused) }, { version: 1, versions: 2, doc: landed })
 
-    try turn({ turn: 3, who: "Chat", change: keeping(first, drawn, drawn.html.replace(">Shop<", ">Shop now<"), [1], "Made the title bigger") })
+    try turn({ turn: 3, who: "Chat", base: 1, change: keeping(first, drawn, drawn.html.replace(">Shop<", ">Shop now<"), [1], "Made the title bigger") })
     const sent = try read("after the turn that sends the comment")
     try same({ version: sent.version, versions: sent.versions, doc: outline(sent), comment: sent.comments[0]?.state, by: sent.comments[0]?.turn }, { version: 2, versions: 3, doc: landed, comment: "Done", by: 3 })
     try same((try screenOf("the retitled screen")).elements[1]?.words, "Shop now")
@@ -197,7 +197,7 @@ it.live(`A turn, a delete, undo, redo and restore move the design and its storie
     })
 
     const home = try screenOf("the home screen before the second drawing")
-    try turn({ turn: 4, who: "Chat", change: {
+    const drawing: DesignChange = {
       screens: [
         { id: 1, name: "Home", html: home.html },
         { name: "Cart", html: `<div data-el="box"><span data-el="note">x</div><button data-el="back">Back</button><svg><a><animate attributeName="href" values="javascript:alert(1)"/><set attributeName="href" to="javascript:alert(2)"/><text>go</text></a></svg>` },
@@ -213,7 +213,11 @@ it.live(`A turn, a delete, undo, redo and restore move the design and its storie
       removed: [],
       comments: [],
       summary: "Drew the cart and the payment",
-    } })
+    }
+    try turn({ turn: 4, who: "Chat", base: 6, change: drawing })
+    const overtaken = try read("after a turn made from the version before the story edit")
+    try same([overtaken.version, overtaken.versions, overtaken.doc.stories], [7, 8, saved.doc.stories])
+    try turn({ turn: 5, who: "Chat", base: 7, change: drawing })
     const drawnAgain = try read("after the second drawing")
     try same({ version: drawnAgain.version, screens: outline(drawnAgain).screens, elements: drawnAgain.doc.elements.filter((e) => e.screen !== 1), behind: drawnAgain.doc.stories[0]?.behind, story: drawnAgain.doc.stories[1] }, {
       version: 8,

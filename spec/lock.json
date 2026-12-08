@@ -226,8 +226,8 @@
         "770ee9f569e4"
       ],
       "Story: Use calls / A send or a build holds its calls before it starts, only if the plan allows it and they are left": [
-        "e9e753f65f31",
-        "ce274469f0ca",
+        "76e656a061f8",
+        "fc033008bb75",
         "4155ae581ee6"
       ],
       "Story: Use calls / Calls held and used this month never come to more than the plan gives": [
@@ -236,14 +236,14 @@
         "4155ae581ee6"
       ],
       "Story: Use calls / Finished work uses what it held, and failed or stopped work gives it back at no cost": [
-        "d5dc21965cf0",
-        "4e10fa7051c7",
+        "a32b401dd049",
+        "685c17c560b9",
         "4155ae581ee6"
       ],
       "Story: Use calls / At zero calls sending stops, and nothing made is hidden": [
         "82700de69b26",
         "02bf548ae939",
-        "1a7abcdbffa0"
+        "1fd1ae41d52c"
       ],
       "## Story: Keep published apps up after cancelling": [
         "8b57b95bd88a"
@@ -275,7 +275,7 @@
       ],
       "Story: Wire and tool bindings for billing / Billing declares its cross-area wires and tools": [
         "e3b0c44298fc",
-        "ddf4572a7140",
+        "6ab908b8af5e",
         "e42744123992"
       ]
     },
@@ -432,6 +432,113 @@
       "Story: Wire and tool bindings for cache / Cache declares its cross-area wires and external tools": [
         "e3b0c44298fc",
         "978b58535094",
+        "e42744123992"
+      ]
+    },
+    "spec/chat/index.md": {
+      "@document": [
+        "7d054f1e9a84"
+      ],
+      "## Story: Design by chatting": [
+        "3f637c861fd8"
+      ],
+      "Story: Design by chatting / A conversation is its finished turns, the turn running now, the turns waiting, and the next turn's number": [
+        "6c15ee5dd24c",
+        "89532340489f",
+        "c3e11f8f1215"
+      ],
+      "Story: Design by chatting / One send runs at a time, and the rest wait in order": [
+        "5814ab2155cb",
+        "c4d97b987787",
+        "084cae7e25b5"
+      ],
+      "Story: Design by chatting / A send is a message, a story edit or a story update, and says something": [
+        "6fcf67e32069",
+        "0bb26c872e73",
+        "084cae7e25b5"
+      ],
+      "Story: Design by chatting / The prompt a project was made from is sent once, and waits behind any send made before it": [
+        "7137c697bb20",
+        "afe6fe0ad463",
+        "95bdd5fd3dae"
+      ],
+      "Story: Design by chatting / The conversation keeps every turn for the project's life": [
+        "f9ac4237e813",
+        "9ef2f5bd30bc",
+        "084cae7e25b5"
+      ],
+      "Story: Design by chatting / A send holds its calls before the helper is asked, and is refused at once when billing says no": [
+        "9c8c04b4efe0",
+        "a24249d1c404",
+        "084cae7e25b5"
+      ],
+      "Story: Design by chatting / While the helper writes, the reply so far is shown": [
+        "e3b0c44298fc",
+        "40126d5fed08",
+        "084cae7e25b5"
+      ],
+      "Story: Design by chatting / The helper opens each call before it asks, and a send opens its first call and at most its one repair": [
+        "971cb6e7d795",
+        "171b1c3e6ad8",
+        "084cae7e25b5"
+      ],
+      "Story: Design by chatting / Every call the helper opened is recorded once, whatever became of its turn": [
+        "18f6ab9a5b65",
+        "74ef8a0e7875",
+        "084cae7e25b5"
+      ],
+      "Story: Design by chatting / An answer the chat refuses is asked again once, for free, and a second refused answer fails the turn": [
+        "832b84b2f296",
+        "267ccb9a2687",
+        "084cae7e25b5"
+      ],
+      "Story: Design by chatting / A comment-only send changes only the screens its comments are on and the stories linked there, and a story send touches its story": [
+        "3169cfebfa24",
+        "dd93759f5c93",
+        "084cae7e25b5"
+      ],
+      "Story: Design by chatting / The helper's change goes to the design as the turn's one change, carrying exactly the turn's comments": [
+        "29bc15bf9896",
+        "2cee4a41a243",
+        "b18010179878"
+      ],
+      "Story: Design by chatting / An applied turn uses its calls and names exactly one version": [
+        "d785f21f22b7",
+        "d023d6a9c3c8",
+        "b18010179878"
+      ],
+      "## Story: Stop or cancel a send": [
+        "a7c2977f4d3c"
+      ],
+      "Story: Stop or cancel a send / A waiting send can be cancelled until it starts": [
+        "e3b0c44298fc",
+        "74a98ed2b88f",
+        "084cae7e25b5"
+      ],
+      "Story: Stop or cancel a send / Stopping a send before its change lands leaves the project as it was and uses no call": [
+        "0cc61d69ff31",
+        "4ed6c2384e12",
+        "084cae7e25b5"
+      ],
+      "## Story: A send that changes nothing uses nothing": [
+        "da4ff7885053"
+      ],
+      "Story: A send that changes nothing uses nothing / A reply that only asks a question changes nothing and gives its calls back": [
+        "e3b0c44298fc",
+        "c2d0a9b39c41",
+        "084cae7e25b5"
+      ],
+      "Story: A send that changes nothing uses nothing / A send fails when the helper cannot be reached or is busy, or its repaired answer is refused again, and then it gives its calls back": [
+        "12ab78493790",
+        "bfb59bae5dfa",
+        "084cae7e25b5"
+      ],
+      "## Story: Wire and tool bindings for chat": [
+        "6de7739d5060"
+      ],
+      "Story: Wire and tool bindings for chat / Chat declares its cross-area wires and tools": [
+        "322af61819b1",
+        "0dd84978b428",
         "e42744123992"
       ]
     },
@@ -988,42 +1095,42 @@
       "Story: Change the design and its stories together / The design is its versions, the version it shows, what Redo would bring back, its comments and an id counter": [
         "9bd744fbf263",
         "a78a5302e833",
-        "e71b7552a187"
+        "bbeff52a5c05"
       ],
       "Story: Change the design and its stories together / The cursor always points at a version, and the id counter starts at 1": [
         "e3b0c44298fc",
         "99de1a4c4921",
-        "6a2dda87db0c"
+        "b91182abf932"
       ],
       "Story: Change the design and its stories together / Every change is exactly one version, and no version is ever lost": [
         "50ca6807fa23",
         "c0081c10c072",
-        "6a2dda87db0c"
+        "b91182abf932"
       ],
       "Story: Change the design and its stories together / A link has both its ends, and every element is on a screen of its document": [
         "03953efecd16",
         "48912d5c865b",
-        "01da5c97eeec"
+        "a266c1f3fb14"
       ],
       "Story: Change the design and its stories together / Ids come only from the counter, which never goes back, so an id never changes and is never used again": [
         "a782c42b2d68",
         "466b2e552308",
-        "7ba04c00d812"
+        "9bca06d74627"
       ],
       "Story: Change the design and its stories together / A change names what it keeps by id and gives what is new a placeholder, which the design turns into the next ids": [
         "d1e71546f9b4",
-        "7159088ffa88",
+        "da65ad0b97b7",
         "7ef9f1d9a05e"
       ],
-      "Story: Change the design and its stories together / A turn lands only once, keeps every id it does not name as removed, and invents no id": [
-        "9c9bc15b8a35",
-        "e43d66774eff",
-        "6a2dda87db0c"
+      "Story: Change the design and its stories together / A turn lands only once, on the version it was made from, keeps every id it does not name as removed, and invents no id": [
+        "d4b4f5e81b1f",
+        "e8892364d1a5",
+        "b91182abf932"
       ],
       "Story: Change the design and its stories together / A comment can ride a turn and be marked done when it lands": [
         "16e7835e33a0",
-        "0afdfe42a92d",
-        "6a2dda87db0c"
+        "d30eb09f012d",
+        "b91182abf932"
       ],
       "## Story: Edit the design by hand": [
         "7275d3a077db"
@@ -1031,12 +1138,12 @@
       "Story: Edit the design by hand / Edit text gives an element's screen its new page, keeping every element and link": [
         "e3b0c44298fc",
         "9fa4564998b3",
-        "6a2dda87db0c"
+        "b91182abf932"
       ],
       "Story: Edit the design by hand / A screen can be renamed to a new name, and moved one place along the strip": [
         "9a3bdb42b438",
         "a66ccb5de8af",
-        "6a2dda87db0c"
+        "b91182abf932"
       ],
       "## Story: Delete an element and its story follows": [
         "2b424f20febc"
@@ -1044,30 +1151,30 @@
       "Story: Delete an element and its story follows / What a delete empties goes in the same version: its links, a step whose every element is gone, and a story with no step left": [
         "e39b105ab4f9",
         "ac7aa509f0c8",
-        "6a2dda87db0c"
+        "b91182abf932"
       ],
       "Story: Delete an element and its story follows / Deleting an element removes it and every element inside it, and its screen gets the page without them": [
         "e3b0c44298fc",
         "f2f8504a893a",
-        "3f16e123bfcc"
+        "e7d297f7b965"
       ],
       "Story: Delete an element and its story follows / Deleting a screen removes it and every element on it": [
         "e3b0c44298fc",
-        "c1057179349f",
-        "16dc2b39b8f0"
+        "8d868596aaa6",
+        "8b3b4c96ede3"
       ],
       "## Story: Write a story by hand": [
         "578a56bfd6a9"
       ],
       "Story: Write a story by hand / Saving a story by hand is one version, and marks it as ahead of the design while a step is new or not in the design yet": [
         "e3b0c44298fc",
-        "b8ccb033522f",
-        "6a2dda87db0c"
+        "7a2aef4580e5",
+        "b91182abf932"
       ],
       "Story: Write a story by hand / A story can be deleted, and moved one place in the list": [
         "e3b0c44298fc",
         "f813af9ea7e6",
-        "38af2db30f8a"
+        "901adcb7b10b"
       ],
       "## Story: Comment on an element": [
         "9810accabe5d"
@@ -1075,17 +1182,17 @@
       "Story: Comment on an element / A comment is made on an element the document shows, with words": [
         "e3b0c44298fc",
         "5d88e808ae5e",
-        "6a2dda87db0c"
+        "b91182abf932"
       ],
       "Story: Comment on an element / An open comment can be reworded or dismissed": [
         "e3b0c44298fc",
         "1c91b545b9d7",
-        "6a2dda87db0c"
+        "b91182abf932"
       ],
       "Story: Comment on an element / A comment leaves the queue only when the turn that lands carries it or someone dismissed it": [
         "1b1f6d06d2da",
         "0861bf01dce2",
-        "6a2dda87db0c"
+        "b91182abf932"
       ],
       "## Story: Undo, redo and restore": [
         "6f2efdee2a88"
@@ -1093,17 +1200,17 @@
       "Story: Undo, redo and restore / Undo shows the version the shown one was made from, and Redo brings back the one undone last": [
         "e3b0c44298fc",
         "9f74c34a6fab",
-        "fedbb39259e3"
+        "8377ab47b62c"
       ],
       "Story: Undo, redo and restore / Undoing and then redoing a version gives back exactly the design there was": [
         "bffd3b60f764",
         "8f6870b59c8d",
-        "6a2dda87db0c"
+        "b91182abf932"
       ],
       "Story: Undo, redo and restore / A restore is a new version holding an earlier version's document, so it loses nothing and Undo takes it back": [
         "bc02755a2469",
         "f561ae2a1898",
-        "6a2dda87db0c"
+        "b91182abf932"
       ],
       "## Story: Start a copy of a design": [
         "45ea8b2bafb5"
@@ -1111,14 +1218,14 @@
       "Story: Start a copy of a design / A copy is seeded once, into a design nobody has changed, as a version Undo cannot take back": [
         "7f8865142dab",
         "112b1f629e40",
-        "6a2dda87db0c"
+        "b91182abf932"
       ],
       "## Story: Reach the design from the web": [
         "5315c1d1bde3"
       ],
       "Story: Reach the design from the web / The design offers its reads and direct edits as tools": [
-        "305a509c5cda",
-        "23685e9fb934",
+        "44621264cda3",
+        "ceff1a83373d",
         "e42744123992"
       ]
     },
@@ -1600,7 +1707,7 @@
     },
     "spec/index.md": {
       "@document": [
-        "0b8e1e583ca3"
+        "acc50bed3343"
       ]
     },
     "spec/models/index.md": {
@@ -1626,13 +1733,13 @@
         "94d7aa518433"
       ],
       "Story: Record every model call / Opening a call starts its record, and opening it again is a retry of the same record": [
-        "3234cd165b62",
-        "ecae0579d80b",
+        "3a76c5fad9d8",
+        "11a7be1d1247",
         "cd23f745ac3a"
       ],
       "Story: Record every model call / A call is settled answered, failed or stopped, with the usage the gateway reported": [
-        "8a7b35f5a0da",
-        "a91c6f1be45a",
+        "772882af3498",
+        "0bb24a20b33a",
         "4e18f6366d12"
       ],
       "Story: Record every model call / A call nobody settles in ten minutes is lost": [
@@ -1716,8 +1823,8 @@
         "709262dcbccb"
       ],
       "Story: Tools for models / Models declares its tools": [
-        "7d22c5c70fab",
-        "ef3abf3c8efd",
+        "c1a3bd5c8c8a",
+        "55593d4d31ba",
         "e42744123992"
       ]
     },
@@ -1831,7 +1938,7 @@
       ],
       "Story: Wire and tool bindings for projects / Projects declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "fdf86d403024",
+        "995285c7e4c0",
         "e42744123992"
       ]
     },
@@ -2234,12 +2341,12 @@
       "Story: Find and manage my projects / A prompt typed on Home is kept until it makes a project or the person lets it go": [
         "5c095bb28d54",
         "ceb6d0675c14",
-        "4c4a1678a1d6"
+        "767b01376f36"
       ],
       "Story: Find and manage my projects / A kept prompt makes one project, under the address chosen for it before it is asked for": [
         "77a051d52cdd",
         "b079e1fa18e0",
-        "4c4a1678a1d6"
+        "767b01376f36"
       ],
       "## Story: Work on the design on its canvas": [
         "8352befdded5"
@@ -2247,52 +2354,52 @@
       "Story: Work on the design on its canvas / The page keeps the prompt it is making into a project and, for the project open, the mode, the screen and part picked, the last position of the design's log it shows, and whether a change waits for the server": [
         "ef2d8df2f742",
         "849fe21ef5c5",
-        "6a2dda87db0c"
+        "b91182abf932"
       ],
       "Story: Work on the design on its canvas / The page never shows a project's design at an earlier position of its log than the one it shows, so the design never goes back": [
         "b896cbeffccf",
         "09d95fedc225",
-        "4c4a1678a1d6"
+        "767b01376f36"
       ],
       "Story: Work on the design on its canvas / Switching mode or screen, or picking a part, starts no change": [
         "326990dc5928",
         "4f8b90bf02d0",
-        "4c4a1678a1d6"
+        "767b01376f36"
       ],
       "Story: Work on the design on its canvas / Only Comment picks a part": [
         "d899b9eb3e97",
         "273d109f8a75",
-        "4c4a1678a1d6"
+        "767b01376f36"
       ],
       "Story: Work on the design on its canvas / One change at a time: a change starts only on the project shown, while no other waits, and its answer ends the wait": [
         "b5144b13b6ec",
         "cc2f8052f3e2",
-        "4c4a1678a1d6"
+        "767b01376f36"
       ],
       "Story: Work on the design on its canvas / On a phone the project shows the chat or the tab's canvas, one at a time": [
         "2c0abd6b809a",
         "37983841bfe2",
-        "4c4a1678a1d6"
+        "767b01376f36"
       ],
       "Story: Work on the design on its canvas / The canvas shows the screen picked, or the first screen when that one is gone, and a picked part only while that screen has it": [
         "e3b0c44298fc",
         "0f2484c12c68",
-        "f33b26a1da9d"
+        "30a1620e13f2"
       ],
       "Story: Work on the design on its canvas / A part belongs to each story step linked to it or to a part it is inside": [
         "cb4473355efb",
         "72961891f7aa",
-        "6a2dda87db0c"
+        "b91182abf932"
       ],
       "Story: Work on the design on its canvas / The composer's chips are the open comments in the order they were made, and a chip whose part was deleted says so": [
         "aea99ec8e064",
         "39e2bbbdbe64",
-        "6a2dda87db0c"
+        "b91182abf932"
       ],
       "Story: Work on the design on its canvas / A delete says which steps and stories went with it": [
         "81221125be77",
         "348ebe3fa6c7",
-        "6a2dda87db0c"
+        "b91182abf932"
       ],
       "## Story: Write the stories and link them to the design": [
         "b636c9a449e6"
@@ -2300,42 +2407,42 @@
       "Story: Write the stories and link them to the design / One story at a time is written as a draft of its title, sentence and steps, and a draft with changes is not set aside for another": [
         "1934350e4435",
         "00e709288d8d",
-        "4c4a1678a1d6"
+        "767b01376f36"
       ],
       "Story: Write the stories and link them to the design / Every edit makes the draft one with changes": [
         "1f59073b6b39",
         "1938c92dc16b",
-        "f2ac08a02480"
+        "e6505a685aff"
       ],
       "Story: Write the stories and link them to the design / A draft with changes is left only by saving it or setting it aside, or by opening another project": [
         "5691431e244d",
         "10e2166ceb7f",
-        "4c4a1678a1d6"
+        "767b01376f36"
       ],
       "Story: Write the stories and link them to the design / A step of the draft is linked by picking parts in Design, each pick adding the part or taking it away": [
         "66a276e0d3b6",
         "cd266053d402",
-        "a572ed2f86c5"
+        "05d8c04755ee"
       ],
       "Story: Write the stories and link them to the design / A step lights the parts linked to it, and each part it lights names that step when picked": [
         "d84db459ed5b",
         "e8312a62e137",
-        "92bdcad63ee6"
+        "70c9dfbbad8a"
       ],
       "Story: Write the stories and link them to the design / Save only is what a draft offers when a step it keeps is new or has no part, or its story is already ahead of the design": [
         "fc526eea0ea4",
         "7cb67a03fa6d",
-        "74080f0b0c28"
+        "011a7776c513"
       ],
       "Story: Write the stories and link them to the design / A draft saves what the design still holds, and as new what went while it was open": [
         "c206b856f38c",
         "26f11589829b",
-        "fe2ce20a622e"
+        "58aa9d4cb23e"
       ],
       "Story: Write the stories and link them to the design / A screen is reached when a chain of clicks from the first screen leads to it, and Stories flags a story with a part on a screen nothing leads to": [
         "f415c31638c5",
         "c51e04513095",
-        "38af2db30f8a"
+        "901adcb7b10b"
       ]
     }
   },

@@ -17,7 +17,7 @@ it was sent at and why it was sent: a message, a story saved as a send
 ("Save and update design"), or a story saved earlier that the design has not
 caught up with ("Update design"). The sender's calls are held on their own
 plan before the helper is asked; billing answers yes, or no because the plan
-does not send at that size or too few calls are left. The helper's answer is
+does not send at that size, too few calls are left or the account is closed. The helper's answer is
 a change the [design](../design/) takes whole as one version or refuses
 whole. The reply streams while the helper writes, and ends as a plain
 summary that links the screens and stories it touched; it never shows code
@@ -43,7 +43,7 @@ import sizes.* from "../models/sizes"
 type Sender = Person | Projects | Billing | Design | Helper
 type Cause = Message | StoryEdit | StoryUpdate
 type Phase = Queued | Reserving | Asked | Applying | Applied | AskedBack | Failed | Stopped | Cancelled
-type Why = NoReason | OutOfCalls | NotOnPlan | Unreachable | Busy | Malformed | DroppedIds | OutOfScope | NotAsWritten | Overtaken
+type Why = NoReason | OutOfCalls | NotOnPlan | Closed | Unreachable | Busy | Malformed | DroppedIds | OutOfScope | NotAsWritten | Overtaken
 type Turn = {
   id: int, who: str, text: str, modelSize: Size, cause: Cause, story: int, comments: List[int], scope: List[int],
   phase: Phase, revision: int, repairs: int, calls: List[str], reply: str, screens: List[int], stories: List[int], why: Why
@@ -113,12 +113,12 @@ pure def send(c: Conversation, who: str, text: str, modelSize: Size, cause: Caus
   queued({ ...noTurn, id: c.next, who: who, text: text, modelSize: modelSize, cause: cause, story: story, comments: comments, scope: scope }, c)
 ```
 
-### The prompt a project was made from is sent once, as its first message
+### The prompt a project was made from is sent once, and waits behind any send made before it
 
 It is sent at Medium, by the person who made the project, as soon as the
-project is made, so it is the first message. It is sent only once; a send
-someone makes before the prompt arrives is not lost, and the prompt waits
-behind it like any other send.
+project is made, so it is usually the first message. It is sent only once; a
+send someone makes before the prompt arrives is not lost, and the prompt
+waits behind it like any other send.
 
 ```quint
 pure def canPrompt(c: Conversation, who: str, text: str, by: Sender): bool =
@@ -144,20 +144,20 @@ pure def stepTheConversationIsKept(before: Conversation, after: Conversation): b
 ### A send holds its calls before the helper is asked, and is refused at once when billing says no
 
 The helper is asked only once billing has held the calls. A no, because the
-plan does not send at that size or too few calls are left, ends the turn
-before any model is asked; the next send starts. A yes that comes for a
+plan does not send at that size, too few calls are left or the account is
+closed, ends the turn before any model is asked, saying which; the next send starts. A yes that comes for a
 turn that is no longer waiting for it, because it was stopped, changes
 nothing here, and the calls it held are given back.
 
 ```quint
 pure def canDecide(c: Conversation, turn: int, granted: bool, refusal: Why, by: Sender): bool =
-  by == Billing and turn >= 1 and turn < c.next and (granted or refusal == OutOfCalls or refusal == NotOnPlan)
+  by == Billing and turn >= 1 and turn < c.next and (granted or refusal == OutOfCalls or refusal == NotOnPlan or refusal == Closed)
 pure def decide(c: Conversation, turn: int, granted: bool, refusal: Why, by: Sender): Conversation =
   if (not(runs(c, turn, Reserving))) c
   else if (granted) { ...c, current: { ...c.current, phase: Asked } }
   else movedOn({ ...c.current, phase: Failed, why: refusal }, c)
 
-pure val refusalValues = Set(OutOfCalls, NotOnPlan, NoReason)
+pure val refusalValues = Set(OutOfCalls, NotOnPlan, Closed, NoReason)
 ```
 
 ### While the helper writes, the reply so far is shown
@@ -256,19 +256,21 @@ pure def alwaysOneFreeRepairAtMost(c: Conversation): bool =
   c.current.repairs >= 0 and c.current.repairs <= 1 and c.queue.every(t => t.repairs == 0)
 ```
 
-### A comment-only send changes only the screens its comments are on, and a story send touches its story
+### A comment-only send changes only the screens its comments are on and the stories linked there, and a story send touches its story
 
-A send of comments and no words is about those elements: what it changes
-is on screens the design already has and its comments are on, with the
-steps that need it. A story edit or update brings its own story into the
-design, and a story edit of a new story adds it. A screen or story the
-change adds has no id yet, and the shell names it by a number below one
-until the design gives it one.
+A send of comments and no words is about those elements. Its scope is
+the screens its comments are on and the stories with a step linked to an
+element on one of them; the design gives screens and stories ids from one
+counter, so one list holds both. What a comment-only send changes is
+screens and stories the design already has, in its scope: it adds none. A
+story edit or update brings its own story into the design, and a story edit
+of a new story adds it. A screen or story the change adds has no id yet, and
+the shell names it by a number below one until the design gives it one.
 
 ```quint
 pure def commentOnly(t: Turn): bool = t.cause == Message and t.text == "" and t.comments.length() > 0
 pure def within(t: Turn, screens: List[int], stories: List[int]): bool =
-  (commentOnly(t) implies screens.every(s => s >= 1 and t.scope.includes(s))) and
+  (commentOnly(t) implies (screens.every(s => s >= 1 and t.scope.includes(s)) and stories.every(s => s >= 1 and t.scope.includes(s)))) and
   (t.cause != Message implies (if (t.story >= 1) stories.includes(t.story) else stories.some(s => s < 1)))
 
 pure def alwaysALandingTurnStaysInItsScope(c: Conversation): bool =
@@ -277,17 +279,18 @@ pure def alwaysALandingTurnStaysInItsScope(c: Conversation): bool =
 
 ### The helper's change goes to the design as the turn's one change, carrying exactly the turn's comments
 
-The comments the change carries are the ones the send took from the
-composer, whatever the helper named, so landing marks those done and no
-other.
+The change names the version of the design the helper was shown, and the
+comments it carries are the ones the send took from the composer, whatever
+the helper named, so landing marks those done and no other.
 
 ```quint
-pure def canAnswer(c: Conversation, turn: int, change: str, reply: str, screens: List[int], stories: List[int], comments: List[int], by: Sender): bool =
-  by == Helper and runs(c, turn, Asked) and reply != "" and within(c.current, screens, stories) and comments == c.current.comments
-pure def answer(c: Conversation, turn: int, change: str, reply: str, screens: List[int], stories: List[int], comments: List[int], by: Sender): Conversation =
+pure def canAnswer(c: Conversation, turn: int, change: str, base: int, reply: str, screens: List[int], stories: List[int], comments: List[int], by: Sender): bool =
+  by == Helper and runs(c, turn, Asked) and base >= 0 and reply != "" and within(c.current, screens, stories) and comments == c.current.comments
+pure def answer(c: Conversation, turn: int, change: str, base: int, reply: str, screens: List[int], stories: List[int], comments: List[int], by: Sender): Conversation =
   { ...c, current: { ...c.current, phase: Applying, reply: reply, screens: screens, stories: stories } }
 
 pure val changeValues = Set("{}")
+pure val baseValues = Set(0)
 pure val screensValues = Set(noIds, List(1), List(1, 5), List(-1), List(6))
 pure val storiesValues = Set(noIds, List(2), List(-1), List(7))
 ```
@@ -297,9 +300,11 @@ pure val storiesValues = Set(noIds, List(2), List(-1), List(7))
 The design answers with the version the change landed as and the ids it
 gave the screens and stories the change added, which the turn then names
 in place of the numbers it held for them; or it answers that it refused the
-change, because the design changed under it or the change breaks a rule of
-the design's that the chat's check does not see; then the turn fails and
-uses nothing. Only a turn that landed names a version: neither the running
+change, because the version shown is no longer the one the helper was shown
+(someone edited, undid, redid or restored the design meanwhile) or the change
+breaks a rule of the design's that the chat's check does not see; then the
+turn fails as overtaken and uses nothing, and the design keeps what was
+done meanwhile. Only a turn that landed names a version: neither the running
 turn nor a waiting one names any.
 
 ```quint
@@ -335,10 +340,10 @@ pure val eval_witness_sometimesTwoSendsLanded = (
   ("send", "person_1", "Add a booking screen", Medium, Message, 0, noIds, noIds, Person),
   ("send", "person_1", "Add a booking screen", Medium, Message, 0, noIds, noIds, Person),
   ("decide", 1, true, NoReason, Billing),
-  ("answer", 1, "{}", "Added a booking screen", List(1), noIds, noIds, Helper),
+  ("answer", 1, "{}", 0, "Added a booking screen", List(1), noIds, noIds, Helper),
   ("land", 1, 1, noIds, noIds, Design),
   ("decide", 2, true, NoReason, Billing),
-  ("answer", 2, "{}", "Added a booking screen", List(1), noIds, noIds, Helper),
+  ("answer", 2, "{}", 0, "Added a booking screen", List(1), noIds, noIds, Helper),
   ("land", 2, 1, noIds, noIds, Design)
 )
 
@@ -349,7 +354,7 @@ pure def sometimesStartedFromThePrompt(c: Conversation): bool = c.prompted and c
 pure val eval_witness_sometimesStartedFromThePrompt = (
   ("prompt", "person_1", "Add a booking screen", Projects),
   ("decide", 1, true, NoReason, Billing),
-  ("answer", 1, "{}", "Added a booking screen", List(-1), List(-1), noIds, Helper),
+  ("answer", 1, "{}", 0, "Added a booking screen", List(-1), List(-1), noIds, Helper),
   ("land", 1, 1, List(6), List(7), Design)
 )
 
@@ -359,7 +364,7 @@ pure def sometimesACommentOnlySendLanded(c: Conversation): bool =
 pure val eval_witness_sometimesACommentOnlySendLanded = (
   ("send", "person_1", "", Medium, Message, 0, List(3, 4), List(1), Person),
   ("decide", 1, true, NoReason, Billing),
-  ("answer", 1, "{}", "Added a booking screen", List(1), noIds, List(3, 4), Helper),
+  ("answer", 1, "{}", 0, "Added a booking screen", List(1), noIds, List(3, 4), Helper),
   ("land", 1, 1, noIds, noIds, Design)
 )
 
@@ -369,7 +374,7 @@ pure def sometimesAStoryEditLanded(c: Conversation): bool =
 pure val eval_witness_sometimesAStoryEditLanded = (
   ("send", "person_1", "", Medium, StoryEdit, 2, noIds, noIds, Person),
   ("decide", 1, true, NoReason, Billing),
-  ("answer", 1, "{}", "Added a booking screen", List(1), List(2), noIds, Helper),
+  ("answer", 1, "{}", 0, "Added a booking screen", List(1), List(2), noIds, Helper),
   ("land", 1, 1, noIds, noIds, Design)
 )
 
@@ -379,7 +384,7 @@ pure def sometimesANewStoryLanded(c: Conversation): bool =
 pure val eval_witness_sometimesANewStoryLanded = (
   ("send", "person_1", "", Medium, StoryEdit, 0, noIds, noIds, Person),
   ("decide", 1, true, NoReason, Billing),
-  ("answer", 1, "{}", "Added a booking screen", List(1), List(-1), noIds, Helper),
+  ("answer", 1, "{}", 0, "Added a booking screen", List(1), List(-1), noIds, Helper),
   ("land", 1, 1, noIds, List(7), Design)
 )
 
@@ -390,7 +395,7 @@ pure val eval_witness_sometimesRepairedThenLanded = (
   ("decide", 1, true, NoReason, Billing),
   ("open", 1, "call_1", "{}", 0, Helper),
   ("repair", 1, Helper),
-  ("answer", 1, "{}", "Added a booking screen", List(1), noIds, noIds, Helper),
+  ("answer", 1, "{}", 0, "Added a booking screen", List(1), noIds, noIds, Helper),
   ("land", 1, 1, noIds, noIds, Design)
 )
 
@@ -399,7 +404,7 @@ pure def sometimesOvertaken(c: Conversation): bool = c.done.some(t => t.phase ==
 pure val eval_witness_sometimesOvertaken = (
   ("send", "person_1", "Add a booking screen", Medium, Message, 0, noIds, noIds, Person),
   ("decide", 1, true, NoReason, Billing),
-  ("answer", 1, "{}", "Added a booking screen", List(1), noIds, noIds, Helper),
+  ("answer", 1, "{}", 0, "Added a booking screen", List(1), noIds, noIds, Helper),
   ("land", 1, -1, noIds, noIds, Design)
 )
 ```

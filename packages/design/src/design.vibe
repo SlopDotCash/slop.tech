@@ -1,12 +1,11 @@
 // spec/design/index.md, "Story: Change the design and its stories together"; spec/design/index.md, "Story: Edit the design by hand"; spec/design/index.md, "Story: Delete an element and its story follows"; spec/design/index.md, "Story: Write a story by hand"; spec/design/index.md, "Story: Comment on an element"; spec/design/index.md, "Story: Undo, redo and restore"; spec/design/index.md, "Story: Reach the design from the web"
-import { CellStore, accept, bindTools, defineArea, emit, host } from "@vc/kit"
+import { CellStore, TurnMessage, accept, bindTools, defineArea, describe, emit, host, stamp, withWords, without, wordsOf } from "@vc/kit"
 import type { AcceptRule, Acting, GenMachine, InstanceKey, Lens, OrgId, ProjectId, SendIn, SqlDriver, ToolError, WireInstance } from "@vc/kit"
 import * as Design from "../gen/design.effect.vibe"
 import type { Comment, Design as DesignState, Doc, Event, Screen, Sender, Why } from "../gen/design.effect.vibe"
-import { Id, RejectionMessage, SeedMessage, TurnMessage, pageOf, rejectionEvent, seedEvent, turnEvent } from "./change.vibe"
+import { Id, RejectionMessage, SeedMessage, pageOf, rejectionEvent, seedEvent, turnEvent } from "./change.vibe"
 import type { DesignDetail } from "./change.vibe"
 import { sha256 } from "./digest.ts"
-import { describe, stamp, withWords, without, wordsOf } from "./page.ts"
 
 const area = "design"
 export const designKey = "design" as InstanceKey
@@ -234,6 +233,7 @@ effect function shownToPeers(key: InstanceKey) {
     doc: state.doc,
     screens: state.doc.screens.map((s) => ({ id: s.id, name: s.name, html: htmlOf(store, state.doc, s) })),
     comments: state.comments.filter((c) => c.state === "Open").map((c) => ({ id: c.id, element: c.element, text: c.text })),
+    version: state.cursor,
   }
 }
 

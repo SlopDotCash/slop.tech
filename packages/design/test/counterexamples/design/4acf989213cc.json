@@ -52,7 +52,8 @@
           "fresh": 5,
           "comments": [
             1
-          ]
+          ],
+          "base": 0
         },
         "by": "Chat"
       }
