@@ -33,6 +33,7 @@ export interface ControlTwin {
   readonly stripe: (url: string) => string
   readonly signInElsewhere: (email: string, userAgent: string) => void
   readonly staffRead: (email: string, what: string, about: string) => void
+  readonly published: (email: string, times: number) => void
   readonly teams: () => ReadonlyArray<Team>
 }
 
@@ -47,7 +48,7 @@ const storageKey = "slop.control-twin"
 const restore = (storage: Storage | undefined): Kept => {
   const raw = storage?.getItem(storageKey)
   const parsed = raw ? parseJson(raw) : undefined
-  const fresh: Kept = { person: undefined, people: [], signedIn: false, here: "", projects: [], replies: {}, designs: {}, pages: {}, teams: [], accounts: {}, advanced: {}, devices: {}, staffReads: {} }
+  const fresh: Kept = { person: undefined, people: [], signedIn: false, here: "", projects: [], replies: {}, designs: {}, pages: {}, teams: [], accounts: {}, advanced: {}, devices: {}, record: {}, passkeys: {}, passkeyAt: {} }
   return isRecord(parsed) ? { ...fresh, ...(parsed as unknown as Partial<Kept>) } : fresh
 }
 
@@ -74,7 +75,7 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
 
   const clock = { now, next, save, tell }
   const { billingTool, stripe, billingFrame } = makeBillingTwin(kept, clock)
-  const { someone, addDevice, teamTool, lists, revoke, identityFrame } = makePeopleTwin(kept, clock)
+  const { someone, addDevice, teamTool, lists, revoke, identityFrame, passkeyOptions, passkeyOf, passkeyChange, passkeySignedIn } = makePeopleTwin(kept, clock)
 
   const signIn = (email: string) => {
     const who = someone(email)
@@ -149,6 +150,7 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     if (tool.startsWith("identity_")) {
       if (!teamTool(tool, input, who)) return undefined
       for (const each of kept.people) tell(`list:${each.id}:spaces`, `event: list_invalidated\ndata: ${JSON.stringify({ kind: "spaces", updatedAt: now() })}\n\n`)
+      for (const team of kept.teams) tell(`list:${team.org}:members`, `event: list_invalidated\ndata: ${JSON.stringify({ kind: "members", updatedAt: now() })}\n\n`)
       return { value: null, seq: next() }
     }
     if (text(input.org) !== who.org) return undefined
@@ -200,6 +202,7 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
 
   const watching = (sub: string, who: Person, signal: AbortSignal | undefined): Response | undefined => {
     if (sub === `list:${who.id}:mine` || sub === `list:${who.id}:spaces` || sub === `list:${who.org}:record`) return watch(sub, signal)
+    if (kept.teams.some((t) => sub === `list:${t.org}:members` && (t.owners.includes(who.id) || t.members.includes(who.id)))) return watch(sub, signal)
     const first = billingFrame(sub, who) ?? identityFrame(sub, who)
     if (first !== undefined) return watch(sub, signal, first)
     const watched = kept.projects.find((p) => p.org === who.org && p.phase !== "Deleted" && designSub(p) === sub)
@@ -218,7 +221,16 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
       signIn(`${text(isRecord(body) ? body.provider : "someone")}@example.com`)
       return json({ url: text(isRecord(body) ? body.callbackURL : "/projects"), redirect: true })
     }
-    if (path === "/auth/passkey/generate-authenticate-options") return json({ message: "There is no passkey on this device yet." }, 400)
+    if (path === "/auth/passkey/generate-authenticate-options") {
+      return Object.values(kept.passkeys).some((keys) => keys.length > 0) ? json({ challenge: "Y2hhbGxlbmdl", rpId: "slop.localhost", allowCredentials: [] }) : json({ message: "There is no passkey on this device yet." }, 400)
+    }
+    if (path === "/auth/passkey/verify-authentication" && method === "POST") {
+      const owner = passkeyOf(text(isRecord(body) && isRecord(body.response) ? body.response.id : ""))
+      if (owner === undefined) return json({ message: "That passkey is not known here." }, 401)
+      signIn(owner.email)
+      passkeySignedIn(kept.here)
+      return json({ session: { token: kept.here } })
+    }
     if (path === "/auth/sign-out" && method === "POST") {
       if (who !== undefined) kept.devices[who.id] = (kept.devices[who.id] ?? []).filter((d) => d.token !== kept.here)
       kept.signedIn = false
@@ -227,7 +239,8 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     }
     if (path.startsWith("/api/v1/tools/") && method === "POST") return tool(decodeURIComponent(path.slice("/api/v1/tools/".length)), body, headers.get("idempotency-key") ?? "")
     if (who === undefined) return json({ error: "unauthorized" }, 401)
-    if (method === "POST") return revoke(path, body, who) ?? json({ error: "not found" }, 404)
+    if (path === "/auth/passkey/generate-register-options") return passkeyOptions(who)
+    if (method === "POST") return passkeyChange(path, body, who) ?? revoke(path, body, who) ?? json({ error: "not found" }, 404)
     if (path === "/api/v1/lists/mine") {
       const status = failing.shift()
       if (status !== undefined) return json({ error: "unavailable" }, status)
@@ -277,7 +290,14 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     },
     staffRead: (email, what, about) => {
       const p = someone(email)
-      kept.staffReads[p.id] = [...(kept.staffReads[p.id] ?? []), { entry: ids.make("IdemKey"), area: "Staff", who: `staff:${ids.make("PersonId")}`, what, about, at: now() }]
+      kept.record[p.id] = [...(kept.record[p.id] ?? []), { entry: ids.make("IdemKey"), area: "Staff", who: `staff:${ids.make("PersonId")}`, what, about, at: now() }]
+      save()
+      tell(`list:${p.org}:record`, `event: list_invalidated\ndata: ${JSON.stringify({ kind: "record", updatedAt: now() })}\n\n`)
+    },
+    published: (email, times) => {
+      const p = someone(email)
+      const at = now()
+      kept.record[p.id] = [...(kept.record[p.id] ?? []), ...Array.from({ length: times }, (_, n) => ({ entry: ids.make("IdemKey"), area: "Publishing" as const, who: `person:${p.id}`, what: "publish", about: "shop", at: at + n + 1 }))]
       save()
       tell(`list:${p.org}:record`, `event: list_invalidated\ndata: ${JSON.stringify({ kind: "record", updatedAt: now() })}\n\n`)
     },

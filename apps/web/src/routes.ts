@@ -24,7 +24,7 @@ export type Place = keyof typeof places
 
 export type Route =
   | { readonly kind: "home" }
-  | { readonly kind: "signin"; readonly invite: string | undefined; readonly plan: PaidPlan | undefined }
+  | { readonly kind: "signin"; readonly invite: string | undefined; readonly invitedAs: string | undefined; readonly plan: PaidPlan | undefined }
   | { readonly kind: "projects"; readonly shelf: Shelf; readonly team: string | undefined }
   | { readonly kind: "project"; readonly project: string; readonly pane: Pane }
   | { readonly kind: "place"; readonly place: Place; readonly plan: PaidPlan | undefined }
@@ -33,7 +33,7 @@ export type Route =
 export const to = {
   home: "/",
   signin: "/signin",
-  invite: (org: string) => `/signin?invite=${encodeURIComponent(org)}`,
+  invite: (org: string, invitedAs?: string) => `/signin?invite=${encodeURIComponent(org)}${invitedAs === undefined ? "" : `&for=${encodeURIComponent(invitedAs)}`}`,
   choose: (plan: PaidPlan) => `/signin?plan=${plan}`,
   chosen: (plan: PaidPlan) => `/pricing?plan=${plan}`,
   projects: "/projects",
@@ -68,7 +68,7 @@ export function match(pathname: string, search = ""): Route {
   const segments = pathname.split("/").filter(Boolean).map(decodeSegment)
   const [first, second, third, ...rest] = segments
   if (segments.length === 0) return { kind: "home" }
-  if (first === "signin" && second === undefined) return { kind: "signin", invite: param(search, "invite"), plan: planIn(search) }
+  if (first === "signin" && second === undefined) return { kind: "signin", invite: param(search, "invite"), invitedAs: param(search, "for"), plan: planIn(search) }
   if (first === "projects" && (second === undefined || (second === "deleted" && third === undefined))) {
     return { kind: "projects", shelf: second === "deleted" ? "DeletedProjects" : "MyProjects", team: second === undefined ? param(search, "team") : undefined }
   }

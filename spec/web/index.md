@@ -674,8 +674,9 @@ app and Update app use. Plan and billing shows the plan, the calls left of the
 plan's number and the day they return, and a waiting change: a plan that ends
 or moves at the end of the paid month, or a payment that failed, with Keep
 my plan beside a plan that ends or moves. Change plan opens Pricing. Card and
-receipts, Keep my plan and Cancel plan open Stripe's portal: Cancel plan asks
-once in its dialog, then the person confirms it in the portal. Choosing a paid
+receipts and Keep my plan open Stripe's portal. Cancel plan takes two clicks
+and no visit to Stripe: it asks once in its dialog, says what stays, and its
+confirmation cancels the plan at the end of the paid month. Choosing a paid
 plan with none yet opens the Checkout the platform opened for it; back from
 Stripe, the new calls are shown. A signed-out person who chooses a paid plan
 signs in and comes back to Pricing with that plan ready to go on to its
@@ -747,6 +748,9 @@ pure val planValues = Set(Pr::Free, Pr::P20, Pr::P200)
 
 ### Plan and billing offers the card and receipts to a Stripe customer, Cancel plan only while a paid plan runs and is not already ending, and Keep my plan while it ends or moves
 
+Card and receipts and Keep my plan open Stripe's portal; Cancel plan is one
+Billing takes from the page itself.
+
 ```quint
 type BillingAction = SeePlans | CardAndReceipts | CancelPlan | KeepPlan
 
@@ -755,7 +759,7 @@ pure def offered(account: B::Account, offer: BillingAction): bool =
   match offer {
     | SeePlans => true
     | CardAndReceipts => account.customer != ""
-    | CancelPlan => runs and not(account.ending)
+    | CancelPlan => runs and not(account.ending) and not(account.closed)
     | KeepPlan => runs and (account.ending or account.next != account.plan)
   }
 
@@ -763,7 +767,10 @@ pure def billingOffers(account: B::Account): Set[BillingAction] =
   Set(SeePlans, CardAndReceipts, CancelPlan, KeepPlan).filter(offer => offered(account, offer))
 
 pure def lawEveryPortalActionHasThePortal(account: B::Account): bool =
-  (billingOffers(account).contains(CardAndReceipts) or billingOffers(account).contains(CancelPlan) or billingOffers(account).contains(KeepPlan)) implies B::canOpenPortal(account, B::Person)
+  (billingOffers(account).contains(CardAndReceipts) or billingOffers(account).contains(KeepPlan)) implies B::canOpenPortal(account, B::Person)
+
+pure def lawCancelPlanIsOneBillingTakes(account: B::Account): bool =
+  billingOffers(account).contains(CancelPlan) implies B::canCancelPlan(account, B::Person)
 
 pure def lawKeepOnlyWhatIsChanging(account: B::Account): bool =
   billingOffers(account).contains(KeepPlan) implies (account.ending or account.next != account.plan)
@@ -781,9 +788,11 @@ pure def lawCancelOnlyWhileAPaidPlanRuns(account: B::Account): bool =
 
 People lists the person's teams, each with its owners, members and the
 addresses invited, and New team. A team has no seats and adding a person is
-free. An invite is mailed to the address typed; its link opens Sign in with
-the invitation, which asks a signed-out person to sign in with that address,
-and offers a signed-in one Join while the invite waits for them. The account
+free. An invite is mailed to the address typed; its link carries that
+address and opens Sign in with the invitation, which asks a signed-out person
+to sign in with it, offers a signed-in one Join while the invite waits for
+them, and, signed in with another address, names the address it is for and
+offers Sign out. The account
 menu's "Show the projects of" lists Just me and each team, only when the
 person has a team; choosing a team opens Projects for it, which lists what is
 shared with the team once a project can be shared with one ([Sharing](../review/))
@@ -911,11 +920,12 @@ pure def lawADeletedTeamIsNeitherJoinedNorIn(ms: List[Membership], org: str): bo
 > shows me only what I asked for and I stay in charge of my account.
 
 Settings has the theme (System, Light or Dark, kept on the device), the
-Advanced switch, each device signed in with Sign out on every one but this
+Advanced switch, the passkey (Add a passkey on this device, or Remove one
+added), each device signed in with Sign out on every one but this
 and "Sign out everywhere else", Download a copy of the design and stories of
 every project the person owns, each time slop.tech support opened their
-records with when and what they read, and Delete account, which says what
-goes and asks once. Help
+records with when and what they read, newest first and read a page at a
+time, and Delete account, which says what goes and asks once. Help
 answers in plain words and offers a way to write to a person. Privacy says
 what is kept, why, where it travels, who reads it and how to delete it.
 

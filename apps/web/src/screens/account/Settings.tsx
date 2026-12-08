@@ -1,9 +1,8 @@
 // spec/web/index.md, "Story: Choose what I see"; spec/web/index.md, "The page learns whether the person's Advanced switch is on from their account, and forgets it when they sign out"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Story: Answer a support question"
 import { Button, Label, Skeleton, Switch, useToast } from "@repo/ui"
-import { Option } from "effect"
 import { type ReactNode, useCallback, useState } from "react"
 import { useMachine } from "../../../gen/web.react.ts"
-import { copyOf, deleteAccount, devicesOf, setAdvanced, staffReadsOf } from "../../account.vibe"
+import { copyOf, deleteAccount, devicesOf, passkeysOf, setAdvanced, staffReadsOf } from "../../account.vibe"
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
 import { useLive } from "../../live.ts"
@@ -11,7 +10,7 @@ import { navigate } from "../../location.ts"
 import { to } from "../../routes.ts"
 import { attempt, type Outcome } from "../../run.ts"
 import type { AppRuntime } from "../../runtime.vibe"
-import { signOutDevice, signOutOthers, type Viewer } from "../../session.vibe"
+import { addPasskey, removePasskey, signOutDevice, signOutOthers, type Viewer } from "../../session.vibe"
 import { AdvancedFailed, LoadFailed } from "../../shell/Notices.tsx"
 import { chooseTheme, readTheme, type Theme, themes } from "../../shell/theme.ts"
 import { FormDialog } from "../projects/ProjectDialogs.tsx"
@@ -72,6 +71,33 @@ function AdvancedSwitch({ runtime, viewer }: { readonly runtime: AppRuntime; rea
   )
 }
 
+function Passkeys({ runtime, viewer }: { readonly runtime: AppRuntime; readonly viewer: Viewer }) {
+  const { toast } = useToast()
+  const live = useLive(runtime, `passkeys/${viewer.id}`, () => passkeysOf())
+  const [busy, setBusy] = useState(false)
+  const change = async (asked: Promise<Outcome<void, { readonly reason?: string } | undefined>>, done: string) => {
+    setBusy(true)
+    const outcome = await asked
+    setBusy(false)
+    toast(outcome.kind === "failed" ? { title: outcome.error?.reason ?? "Your passkey did not change. Try again.", variant: "danger" } : { title: done, variant: "success" })
+  }
+  if (live.kind === "failed") return <LoadFailed why={live.error} retry={live.retry} subject="Your passkey" />
+  if (live.kind === "waiting") return <Skeleton className="h-16 rounded-xl" />
+  return (
+    <ul aria-label="Passkey" className={list}>
+      {live.value.length === 0 ? (
+        <Row label="Passkey" note="Sign in with your fingerprint or face instead of a link.">
+          <Button size="sm" variant="outline" loading={busy} disabled={busy} onClick={() => void change(attempt(runtime, addPasskey()), "Passkey added. You can sign in with it on this device")}><Icon name="key" />Add a passkey</Button>
+        </Row>
+      ) : live.value.map((key) => (
+        <Row key={key.id} label="Passkey" note={key.added > 0 ? `Added ${dayText(key.added)}` : "Added"}>
+          <Button size="sm" variant="outline" aria-label={live.value.length === 1 ? "Remove the passkey" : `Remove the passkey added ${dayText(key.added)}`} loading={busy} disabled={busy} onClick={() => void change(attempt(runtime, removePasskey(key.id)), "Passkey removed")}>Remove</Button>
+        </Row>
+      ))}
+    </ul>
+  )
+}
+
 function Devices({ runtime, viewer }: { readonly runtime: AppRuntime; readonly viewer: Viewer }) {
   const { toast } = useToast()
   const live = useLive(runtime, `devices/${viewer.device}`, () => devicesOf(viewer.device))
@@ -125,10 +151,10 @@ function DownloadCopy({ runtime, viewer }: { readonly runtime: AppRuntime; reado
   const [copy, setCopy] = useState<{ readonly value: unknown } | undefined>(undefined)
   const download = async () => {
     setBusy(true)
-    const outcome = await attempt(runtime, copyOf(viewer.id))
+    const outcome = await attempt(runtime, copyOf(viewer.id, viewer.email))
     setBusy(false)
-    if (outcome.kind === "failed" || Option.isNone(outcome.value)) return toast({ title: "The copy did not download. Try again.", variant: "danger" })
-    setCopy({ value: outcome.value.value })
+    if (outcome.kind === "failed") return toast({ title: "The copy did not download. Try again.", variant: "danger" })
+    setCopy({ value: outcome.value })
   }
   return (
     <>
@@ -173,6 +199,7 @@ export function Settings({ runtime, viewer }: { readonly runtime: AppRuntime; re
       <AdvancedFailed runtime={runtime} />
       <section aria-labelledby="signing-in" className="flex flex-col gap-3">
         <h2 id="signing-in" className="text-lg font-semibold tracking-tight">Signing in</h2>
+        <Passkeys runtime={runtime} viewer={viewer} />
         <Devices runtime={runtime} viewer={viewer} />
       </section>
       <section aria-labelledby="your-work" className="flex flex-col gap-3">

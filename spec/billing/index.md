@@ -107,6 +107,25 @@ pure def canPortalOpened(a: Account, url: str, by: Party): bool = by == Platform
 pure def portalOpened(a: Account, url: str, by: Party): Account = { ...a, portal: url }
 ```
 
+### A person cancels their paid plan from Plan and billing, and Stripe ends it at the end of the paid month
+
+Cancel plan and its one confirmation ask Stripe to end the subscription at
+the end of the paid month, with no visit to Stripe's page. Only a running
+subscription that is not already ending is cancelled, and asking changes neither the
+plan nor its calls: the plan ends when Stripe's event says so, as every
+other change does.
+
+```quint
+pure def canCancelPlan(a: Account, by: Party): bool =
+  by == Person and a.subscription != "" and a.customer != "" and not(a.ending) and not(a.closed)
+pure def cancelPlan(a: Account, by: Party): Account = a
+
+pure def stepCancellingLeavesThePlanToStripe(before: Account, via: str, after: Account): bool =
+  via == "cancelPlan" implies
+    (after.plan == before.plan and after.next == before.next and after.ending == before.ending and
+     after.subscription == before.subscription and after.used == before.used and after.held == before.held)
+```
+
 ### A person's plan is whatever their Stripe subscription says, and an event that matches no subscription leaves the plan as it is
 
 A new subscription is taken only while the account has none, never one
@@ -497,8 +516,8 @@ pure def lawLowestMarginFirstOrdersByMargin(m: Margin, m1: Margin, m2: Margin): 
 ## Story: Wire and tool bindings for billing
 
 > As the control plane, I want billing's wires and tools declared beside
-> the account, so that pausing apps, opening Checkout and the portal, and
-> reading the account are checked against the spec.
+> the account, so that pausing apps, opening Checkout and the portal, cancelling
+> the plan and reading the account are checked against the spec.
 
 ### Billing declares its cross-area wires and tools
 
@@ -552,6 +571,10 @@ pure val toolStartCheckout: T::Tool = {
 }
 pure val toolOpenPortal: T::Tool = {
   name: "openPortal", fullName: "billing_openPortal", does: T::Sends("openPortal"),
+  as: Set("Person"), needs: "Nothing", surfaces: Set(T::Web), machine: reflected
+}
+pure val toolCancelPlan: T::Tool = {
+  name: "cancelPlan", fullName: "billing_cancelPlan", does: T::Sends("cancelPlan"),
   as: Set("Person"), needs: "Nothing", surfaces: Set(T::Web), machine: reflected
 }
 ```

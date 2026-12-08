@@ -5,7 +5,7 @@ import type { Web } from "../gen/web.effect.vibe"
 import { awayLayer } from "./account.vibe"
 import { designViews } from "./design.vibe"
 import { makeHttpLists } from "./lists.vibe"
-import { makeHttpSession } from "./session.vibe"
+import { type HttpSessionOptions, makeHttpSession } from "./session.vibe"
 import { type HttpOptions, makeHttpTransport } from "./transport.vibe"
 
 const machineKey = "slop.web"
@@ -38,7 +38,7 @@ export const workspaceMachine = Layer.effect(Machine, effect {
 export const toWorkspace = (input: unknown) => Machine.use((machine) => machine.receive(input))
 export const workspaceNow = Machine.use((machine) => machine.get())
 
-export type AppOptions = HttpOptions & { readonly storage: () => Storage; readonly redirect?: (url: string) => void }
+export type AppOptions = HttpOptions & Pick<HttpSessionOptions, "getAssertion" | "makeCredential"> & { readonly storage: () => Storage; readonly redirect?: (url: string) => void }
 
 export function appLayer(options: AppOptions) {
   return Layer.mergeAll(

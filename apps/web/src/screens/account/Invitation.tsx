@@ -12,7 +12,7 @@ import type { AppRuntime } from "../../runtime.vibe"
 import { signOut, type Viewer } from "../../session.vibe"
 import { LoadFailed } from "../../shell/Notices.tsx"
 
-export function Invitation({ runtime, viewer, org }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly org: string }) {
+export function Invitation({ runtime, viewer, org, invitedAs }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly org: string; readonly invitedAs: string | undefined }) {
   const { toast } = useToast()
   const live = useLive(runtime, `spaces/${viewer.id}`, () => spacesOf(viewer.id))
   const [busy, setBusy] = useState(false)
@@ -30,7 +30,7 @@ export function Invitation({ runtime, viewer, org }: { readonly runtime: AppRunt
   }
   const signOutFirst = async () => {
     await runtime.runPromise(signOut())
-    navigate(to.invite(org), { replace: true })
+    navigate(to.invite(org, invitedAs), { replace: true })
   }
   return (
     <div className="mx-auto flex max-w-md flex-col gap-4 pt-2 sm:pt-12">
@@ -51,10 +51,16 @@ export function Invitation({ runtime, viewer, org }: { readonly runtime: AppRunt
           <p className="text-muted-foreground">An owner deleted the team, so there is nothing to join.</p>
           <div><Button asChild variant="outline"><Link to={to.projects}>Open Projects</Link></Button></div>
         </>
+      ) : invitedAs !== undefined && invitedAs.toLowerCase() === viewer.email.toLowerCase() ? (
+        <>
+          <h1 className="text-2xl font-semibold tracking-tight">This invitation is no longer waiting</h1>
+          <p className="text-muted-foreground">An owner cancelled it, or it expired after 7 days. Ask an owner of the team to add you again.</p>
+          <div><Button asChild variant="outline"><Link to={to.projects}>Open Projects</Link></Button></div>
+        </>
       ) : (
         <>
-          <h1 className="text-2xl font-semibold tracking-tight">This invitation is not for {viewer.email}</h1>
-          <p className="text-muted-foreground">It was sent to another address, or it was cancelled. Sign out, then sign in with the address it was sent to.</p>
+          <h1 className="text-2xl font-semibold tracking-tight">{invitedAs === undefined ? `This invitation is not for ${viewer.email}` : `This invitation is for ${invitedAs}`}</h1>
+          <p className="text-muted-foreground">{invitedAs === undefined ? "It was sent to another address, or it was cancelled. Sign out, then sign in with the address it was sent to." : `You are signed in as ${viewer.email}. Sign out, then sign in with ${invitedAs} to join the team.`}</p>
           <div><Button variant="outline" onClick={() => void signOutFirst()}>Sign out</Button></div>
         </>
       )}

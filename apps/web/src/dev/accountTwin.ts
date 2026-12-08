@@ -1,6 +1,6 @@
 // spec/web/index.md, "Story: Choose a plan and know what is left"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Story: Choose what I see"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Work as a team"
 import { ids, type RecordRow, spaceOf } from "@vc/kit"
-import { type Account, canOpenPortal, canStartCheckout, canSubscribed, initial as noAccount, left, opened, openPortal, portalOpened, startCheckout, subscribed } from "../../gen/billing.ts"
+import { type Account, canCancelPlan, canChanged, canOpenPortal, canStartCheckout, canSubscribed, changed, initial as noAccount, left, opened, openPortal, portalOpened, startCheckout, subscribed } from "../../gen/billing.ts"
 import { allowanceOf, type PaidPlan, shownCalls } from "../../gen/billing__prices.ts"
 import type { Phase, Role } from "../../gen/identity.ts"
 import { memberActions, teamActions } from "../../gen/web.ts"
@@ -28,7 +28,12 @@ export interface Device {
   readonly updatedAt: number
 }
 
-export type StaffRead = Omit<RecordRow, "kind" | "op" | "orgId">
+export type RecordEntry = Omit<RecordRow, "kind" | "op" | "orgId">
+
+export interface Passkey {
+  readonly id: string
+  readonly createdAt: number
+}
 
 export interface AccountKept {
   person: Person | undefined
@@ -41,7 +46,9 @@ export interface AccountKept {
   accounts: Record<string, Account>
   advanced: Record<string, boolean>
   devices: Record<string, Array<Device>>
-  staffReads: Record<string, Array<StaffRead>>
+  record: Record<string, Array<RecordEntry>>
+  passkeys: Record<string, Array<Passkey>>
+  passkeyAt: Record<string, number>
 }
 
 export interface TwinClock {
@@ -95,6 +102,14 @@ export function makeBillingTwin(kept: AccountKept, { now, next, save, tell }: Tw
       const session = `cs_${ids.make("IdemKey").slice(-12)}`
       later(() => setAccount(who.id, opened(accountOf(who.id), session, `http://slop.localhost/__stripe/checkout/${session}`, "Platform")))
       return { value: viewOf(accountOf(who.id)), seq: next() }
+    }
+    if (tool === "billing_cancelPlan" && canCancelPlan(a, "Person")) {
+      const eventId = `evt_${ids.make("IdemKey").slice(-12)}`
+      later(() => {
+        const now = accountOf(who.id)
+        if (canChanged(now, eventId, now.subscription, now.plan, true, "Stripe")) setAccount(who.id, changed(now, eventId, now.subscription, now.plan, true, "Stripe"))
+      })
+      return { value: viewOf(a), seq: next() }
     }
     if (tool === "billing_openPortal" && canOpenPortal(a, "Person")) {
       setAccount(who.id, openPortal(a, "Person"))
@@ -251,14 +266,50 @@ export function makePeopleTwin(kept: AccountKept, { now, next, save, tell }: Twi
     }
     if (path === "/api/v1/lists/record") {
       if (org !== who.org) return json({ error: "forbidden" }, 403)
-      return json({ kind: "record", org, items: [...(kept.staffReads[who.id] ?? [])].reverse() })
+      const area = url.searchParams.get("area")
+      const limit = Math.min(200, Number(url.searchParams.get("limit") ?? "50") || 50)
+      const offset = Number(url.searchParams.get("offset") ?? "0") || 0
+      const entries = (kept.record[who.id] ?? []).filter((entry) => area === null || entry.area === area).toSorted((a, b) => b.at - a.at)
+      return json({ kind: "record", org, items: entries.slice(offset, offset + limit), limit, offset })
     }
-    if (path === "/api/v1/export") {
-      const mine = kept.projects.filter((p) => p.org === who.org && p.phase !== "Deleted")
-      return json({ person: who.email, projects: mine.map((p) => ({ name: p.name, design: kept.designs[p.project]?.state.doc ?? null })) })
-    }
+    if (path === "/auth/passkey/list-user-passkeys") return json(kept.passkeys[who.id] ?? [])
     if (path === "/auth/list-sessions") return json((kept.devices[who.id] ?? []).map((d) => ({ token: d.token, userAgent: d.userAgent, updatedAt: d.updatedAt })))
     return undefined
+  }
+
+  const freshPasskey = () => now() - (kept.passkeyAt[kept.here] ?? -Infinity) <= 5 * 60 * 1000
+
+  const needsAFreshPasskey = (who: Person) => (kept.passkeys[who.id] ?? []).length > 0 && !freshPasskey()
+
+  const refusedWithoutAPasskey = () => json({ message: "adding or removing a passkey needs a passkey you already have, presented in the last five minutes" }, 403)
+
+  const passkeyOptions = (who: Person): Response => {
+    if (needsAFreshPasskey(who)) return refusedWithoutAPasskey()
+    return json({ challenge: "Y2hhbGxlbmdl", rp: { id: "slop.localhost", name: "slop.tech" }, user: { id: "dXNlcg", name: who.email, displayName: who.name }, pubKeyCredParams: [{ type: "public-key", alg: -7 }], excludeCredentials: (kept.passkeys[who.id] ?? []).map((key) => ({ id: key.id, type: "public-key" })) })
+  }
+
+  const passkeyOf = (id: string) => kept.people.find((p) => (kept.passkeys[p.id] ?? []).some((key) => key.id === id)) ?? (kept.person !== undefined && (kept.passkeys[kept.person.id] ?? []).some((key) => key.id === id) ? kept.person : undefined)
+
+  const passkeyChange = (path: string, body: unknown, who: Person): Response | undefined => {
+    const response = isRecord(body) && isRecord(body.response) ? body.response : {}
+    if (path === "/auth/passkey/verify-registration") {
+      if (needsAFreshPasskey(who) || text(response.id) === "") return refusedWithoutAPasskey()
+      kept.passkeys[who.id] = [...(kept.passkeys[who.id] ?? []), { id: text(response.id), createdAt: now() }]
+      save()
+      return json({ id: text(response.id) })
+    }
+    if (path === "/auth/passkey/delete-passkey") {
+      if (needsAFreshPasskey(who)) return refusedWithoutAPasskey()
+      kept.passkeys[who.id] = (kept.passkeys[who.id] ?? []).filter((key) => key.id !== text(isRecord(body) ? body.id : ""))
+      save()
+      return json({ status: true })
+    }
+    return undefined
+  }
+
+  const passkeySignedIn = (here: string) => {
+    kept.passkeyAt[here] = now()
+    save()
   }
 
   const revoke = (path: string, body: unknown, who: Person): Response | undefined => {
@@ -278,5 +329,5 @@ export function makePeopleTwin(kept: AccountKept, { now, next, save, tell }: Twi
 
   const identityFrame = (sub: string, who: Person) => (sub === identitySub(who) ? frameEvent(next(), { advanced: kept.advanced[who.id] === true }) : undefined)
 
-  return { someone, addDevice, teamTool, lists, revoke, identityFrame }
+  return { someone, addDevice, teamTool, lists, revoke, identityFrame, passkeyOptions, passkeyOf, passkeyChange, passkeySignedIn }
 }

@@ -46,7 +46,7 @@ const answers: ReadonlyArray<readonly [string, string]> = [
   ["What happens when my calls run out?", "Sending stops until they return, on the same day each month. Everything you made stays open, shareable and downloadable, and published apps keep running."],
   ["Do I pay for the people I work with?", "No. There are no seats and no charge per person. Anyone you invite can look and comment for free. Someone who wants to edit uses their own plan."],
   ["Do unused calls carry over?", "No. Each month starts again at your plan's full number."],
-  ["How do I cancel?", "In Plan and billing, press Cancel plan, then confirm it on Stripe's page. There is nobody to talk to. Your plan runs to the end of the month you paid for."],
+  ["How do I cancel?", "In Plan and billing, press Cancel plan and confirm. There is nobody to talk to. Your plan runs to the end of the month you paid for."],
 ]
 
 const usesText = (weight: number) => (weight >= quarters ? (weight === quarters ? "1 call a message" : `${weight / quarters} calls a message`) : `${quarters / weight} messages a call`)

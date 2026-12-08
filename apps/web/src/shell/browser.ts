@@ -24,6 +24,11 @@ export const requestPasskeyAssertion = (options: CredentialRequestOptions): Prom
     ? navigator.credentials.get(options)
     : Promise.resolve(null)
 
+export const requestPasskeyCreation = (options: CredentialCreationOptions): Promise<Credential | null> =>
+  typeof navigator !== "undefined" && navigator.credentials?.create
+    ? navigator.credentials.create(options)
+    : Promise.resolve(null)
+
 export const openBodyReader = (response: Response): ReadableStreamDefaultReader<Uint8Array> | undefined =>
   response.body?.getReader()
 

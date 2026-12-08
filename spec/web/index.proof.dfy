@@ -401,6 +401,12 @@ lemma lawCancelOnlyWhileAPaidPlanRuns_ensures(account: billing_Account)
   OffersHold(account, CancelPlan);
 }
 
+lemma lawCancelPlanIsOneBillingTakes_ensures(account: billing_Account)
+  ensures (lawCancelPlanIsOneBillingTakes(account) == true)
+{
+  OffersHold(account, CancelPlan);
+}
+
 lemma lawKeepOnlyWhatIsChanging_ensures(account: billing_Account)
   ensures (lawKeepOnlyWhatIsChanging(account) == true)
 {

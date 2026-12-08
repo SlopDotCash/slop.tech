@@ -29,6 +29,7 @@ export service BillingProviders {
   customerEmail(customer: string): (string | undefined)!BillingProviderError
   sendEmail(mail: Mail): void!BillingProviderError
   cancelSubscription(subscription: string): void!BillingProviderError
+  endAtPeriodEnd(input: { readonly subscription: string; readonly idempotencyKey: string }): void!BillingProviderError
 }
 
 export const stripeApiVersion = "2025-03-31.basil"
@@ -188,6 +189,9 @@ export function billingProvidersLayer(
         effect cancelSubscription(subscription) {
           const { status } = try answered("DELETE", `/v1/subscriptions/${encodeURIComponent(subscription)}`, {}, `cancel-${subscription}`)
           if (status >= 400 && status !== 404) throw failed("subscription cancel", status)
+        },
+        effect endAtPeriodEnd(input) {
+          try stripe<unknown>("POST", `/v1/subscriptions/${encodeURIComponent(input.subscription)}`, { cancel_at_period_end: "true" }, input.idempotencyKey)
         },
         effect customerEmail(customer) {
           const read = try found<{ readonly email?: string | null }>(`/v1/customers/${encodeURIComponent(customer)}`)

@@ -54,11 +54,12 @@ function AccountPlace({ runtime, viewer, place }: { readonly runtime: AppRuntime
 
 function Page({ runtime, viewer, route }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly route: Route }) {
   const invite = route.kind === "signin" ? route.invite : undefined
+  const invitedAs = route.kind === "signin" ? route.invitedAs : undefined
   const plan = route.kind === "signin" ? route.plan : undefined
-  const back = invite !== undefined ? to.invite(invite) : plan !== undefined ? to.chosen(plan) : undefined
+  const back = invite !== undefined ? to.invite(invite, invitedAs) : plan !== undefined ? to.chosen(plan) : undefined
   const signIn = (
     <PublicLayout viewer={undefined} signingIn>
-      <SignIn runtime={runtime} invite={invite} plan={plan} back={back} onEntered={() => navigate(back ?? to.projects, { replace: true })} />
+      <SignIn runtime={runtime} invite={invite} invitedAs={invitedAs} plan={plan} back={back} onEntered={() => navigate(back ?? to.projects, { replace: true })} />
     </PublicLayout>
   )
   switch (route.kind) {
@@ -66,7 +67,7 @@ function Page({ runtime, viewer, route }: { readonly runtime: AppRuntime; readon
       return <PublicLayout viewer={viewer}><Home runtime={runtime} viewer={viewer} /></PublicLayout>
     case "signin":
       if (viewer === undefined) return signIn
-      return route.invite === undefined ? <Redirect runtime={runtime} to={back ?? to.projects} /> : <Shell runtime={runtime} viewer={viewer}><Invitation runtime={runtime} viewer={viewer} org={route.invite} /></Shell>
+      return route.invite === undefined ? <Redirect runtime={runtime} to={back ?? to.projects} /> : <Shell runtime={runtime} viewer={viewer}><Invitation runtime={runtime} viewer={viewer} org={route.invite} invitedAs={route.invitedAs} /></Shell>
     case "projects":
       return viewer ? <Shell runtime={runtime} viewer={viewer}><Projects runtime={runtime} viewer={viewer} shelf={route.shelf} team={route.team} /></Shell> : signIn
     case "project":

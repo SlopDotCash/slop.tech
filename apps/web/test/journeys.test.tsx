@@ -35,11 +35,17 @@ afterEach(async () => {
 
 const wait = { timeout: 4000 }
 
+const bytes = () => new Uint8Array([1, 2, 3]).buffer
+
+const makePasskey = () => Promise.resolve({ id: "pk_1", rawId: bytes(), type: "public-key", response: { clientDataJSON: bytes(), attestationObject: bytes(), getTransports: () => ["internal"] } } as unknown as Credential)
+
+const presentPasskey = () => Promise.resolve({ id: "pk_1", rawId: bytes(), type: "public-key", response: { authenticatorData: bytes(), clientDataJSON: bytes(), signature: bytes(), userHandle: null } } as unknown as Credential)
+
 function open(twin: ControlTwin, at: string, redirect?: (url: string) => void) {
   const heard = (error: unknown) => {
     errors.push(String(error))
   }
-  const runtime = appRuntime({ fetch: twin.fetch, initialBackoffMs: 10, maxBackoffMs: 25, storage: () => window.localStorage, ...(redirect === undefined ? {} : { redirect }) })
+  const runtime = appRuntime({ fetch: twin.fetch, initialBackoffMs: 10, maxBackoffMs: 25, storage: () => window.localStorage, getAssertion: presentPasskey, makeCredential: makePasskey, ...(redirect === undefined ? {} : { redirect }) })
   navigate(at, { replace: true })
   const host = document.createElement("div")
   document.body.append(host)
@@ -202,7 +208,7 @@ it('Choose a plan (spec/web/index.md, "Story: Choose a plan and know what is lef
   await shows("Never uses a call")
   await shows("4 messages a call")
   await shows("25 calls each time")
-  await shows("In Plan and billing, press Cancel plan, then confirm it on Stripe's page.")
+  await shows("In Plan and billing, press Cancel plan and confirm.")
   await click("a", "Choose $20")
   await vi.waitFor(() => assert.strictEqual(address(), "/signin?plan=P20"), wait)
   await shows("Then you go on to pay for $20 a month on Stripe's page.")
@@ -228,20 +234,25 @@ it('Choose a plan (spec/web/index.md, "Story: Choose a plan and know what is lef
   await shows("calls left of 300")
   await click("button", "Card and receipts")
   await vi.waitFor(() => assert.lengthOf(left, 2), wait)
-  await click("button", "Cancel plan")
-  await shows("Your projects, designs, stories and versions all stay.")
-  await click('button[type="submit"]', "Cancel plan")
-  await vi.waitFor(() => assert.lengthOf(left, 3), wait)
-  assert.deepStrictEqual(left.slice(1).map((url) => [url.startsWith("http://slop.localhost/__stripe/portal/"), twin.stripe(url)]), [[true, "/plan"], [true, "/plan"]])
   await click("a", "Change plan")
   await lands("/pricing")
   await shows("Move to $100")
   await click("button", "Move to Free")
-  await shows("Stripe's page opens next. Press Cancel plan there to confirm.")
+  await shows("Your projects, designs, stories and versions all stay.")
+  await click('[role="dialog"] button', "Keep my plan")
+  await hides("Cancel your plan?")
+  act(() => navigate("/billing"))
+  await click("button", "Cancel plan")
+  await shows("Your projects, designs, stories and versions all stay.")
   await click('button[type="submit"]', "Cancel plan")
-  await vi.waitFor(() => assert.lengthOf(left, 4), wait)
-  assert.match(left[3] ?? "", /^http:\/\/slop\.localhost\/__stripe\/portal\//)
-  assert.deepStrictEqual(twin.tools(), ["billing_startCheckout", "billing_openPortal", "billing_openPortal", "billing_openPortal"])
+  await shows("Your plan is cancelled. You keep the $20 plan until")
+  await shows("Your plan ends on")
+  await hides("Cancel your plan?")
+  assert.isUndefined([...document.querySelectorAll("main button")].find((button) => button.textContent?.trim() === "Cancel plan"))
+  await click("button", "Keep my plan")
+  await vi.waitFor(() => assert.lengthOf(left, 3), wait)
+  assert.deepStrictEqual(left.slice(1).map((url) => [url.startsWith("http://slop.localhost/__stripe/portal/"), twin.stripe(url)]), [[true, "/plan"], [true, "/plan"]])
+  assert.deepStrictEqual(twin.tools(), ["billing_startCheckout", "billing_openPortal", "billing_cancelPlan", "billing_openPortal"])
 }, 30_000)
 
 const peopleIn = (team: string) => [...document.querySelectorAll(`ul[aria-label="People in ${team}"] li`)].map((li) => li.textContent?.replace(/\s+/g, " ").trim())
@@ -268,9 +279,10 @@ it('Make a team (spec/web/index.md, "Story: Work with my teams"; spec/identity/i
   await mara()
 
   await twin.fetch("/auth/sign-out", { method: "POST", body: "{}" })
-  const invited = open(twin, `/#signin?invite=${org}`)
+  const invited = open(twin, `/#signin?invite=${org}&for=ada%40example.com`)
   await lands("/signin")
   await shows("You are invited to a team")
+  await shows("Sign in with ada@example.com, then join the team.")
   await signInByLink(twin, "ada@example.com")
   await invited()
   const ada = open(twin, `/signin?invite=${org}`)
@@ -298,6 +310,16 @@ it('Make a team (spec/web/index.md, "Story: Work with my teams"; spec/identity/i
   await vi.waitFor(() => assert.strictEqual(`${window.location.pathname}${window.location.search}`, `/projects?team=${org}`), wait)
   await shows("Nothing is shared with Studio yet")
   await again()
+
+  await enter(twin, "dee@example.com")
+  const stranger = open(twin, `/#signin?invite=${org}&for=bo%40example.com`)
+  await shows("This invitation is for bo@example.com")
+  await shows("You are signed in as dee@example.com. Sign out, then sign in with bo@example.com to join the team.")
+  await stranger()
+  await enter(twin, "cy@example.com")
+  const cancelled = open(twin, `/signin?invite=${org}&for=cy%40example.com`)
+  await shows("This invitation is no longer waiting")
+  await cancelled()
 
   await enter(twin, "ada@example.com")
   const left = open(twin, "/people")
@@ -342,8 +364,24 @@ it('Choose what I see (spec/web/index.md, "Story: Choose what I see"; spec/web/i
 
   twin.signInElsewhere("mara@example.com", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1")
   twin.staffRead("mara@example.com", "openSupportView", "per_staff")
+  twin.published("mara@example.com", 60)
+  const saved: Array<Blob> = []
+  vi.spyOn(URL, "createObjectURL").mockImplementation((blob) => {
+    if (blob instanceof Blob) saved.push(blob)
+    return "blob:copy"
+  })
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined)
   const settings = open(twin, "/settings")
   await shows("Opened your account to answer a support question")
+  await click("button", "Download")
+  await vi.waitFor(() => assert.lengthOf(saved, 1), wait)
+  const copy = JSON.parse(await (saved[0] ?? new Blob()).text()) as { readonly person: string; readonly projects: ReadonlyArray<{ readonly name: string; readonly design: { readonly doc: { readonly stories: ReadonlyArray<{ readonly title: string }> } } }> }
+  assert.deepStrictEqual([copy.person, copy.projects.map((p) => p.design.doc.stories.map((story) => story.title))], ["mara@example.com", [["Join"]]])
+  await click("button", "Add a passkey")
+  await shows("Passkey added. You can sign in with it on this device")
+  await click("button", "Remove the passkey")
+  await shows("Passkey removed")
+  await find("button", "Add a passkey")
   twin.staffRead("mara@example.com", "read", "slop.tech support read models in your space: To answer your question about a build")
   await shows("slop.tech support read models in your space: To answer your question about a build")
   assert.lengthOf([...document.querySelectorAll('ul[aria-label="Who has opened your records"] li')].filter((li) => li.textContent?.startsWith("slop.tech support,")), 2)

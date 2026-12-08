@@ -4,7 +4,7 @@ import { useState } from "react"
 import type { Account } from "../../../gen/billing.effect.vibe"
 import { callsOf } from "../../../gen/billing__prices.ts"
 import { billingOffers, callsLeft } from "../../../gen/web.effect.vibe"
-import { accountOf, openPortal } from "../../account.vibe"
+import { accountOf, cancelPlan, openPortal } from "../../account.vibe"
 import { Link } from "../../Link.tsx"
 import { useLive } from "../../live.ts"
 import { to } from "../../routes.ts"
@@ -36,13 +36,23 @@ function usePortal(runtime: AppRuntime, viewer: Viewer) {
 }
 
 export function CancelPlan({ runtime, viewer, account, onClose }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly account: Account; readonly onClose: () => void }) {
-  const portal = usePortal(runtime, viewer)
+  const { toast } = useToast()
+  const [busy, setBusy] = useState(false)
+  const [problem, setProblem] = useState<string | undefined>(undefined)
+  const until = account.periodEnds > 0 ? dayText(account.periodEnds) : "the end of the month you paid for"
+  const submit = async () => {
+    setBusy(true)
+    const outcome = await attempt(runtime, cancelPlan(viewer.id))
+    setBusy(false)
+    if (outcome.kind === "failed") return setProblem(outcome.error?.reason ?? "Your plan is not cancelled. Try again.")
+    onClose()
+    toast({ title: `Your plan is cancelled. You keep ${planName(account.plan)} until ${until}`, variant: "success" })
+  }
   return (
-    <FormDialog title="Cancel your plan?" open busy={portal.busy} problem={undefined} submit="Cancel plan" dismiss="Keep my plan" destructive onClose={onClose} onSubmit={() => void portal.open()}>
+    <FormDialog title="Cancel your plan?" open busy={busy} problem={problem} submit="Cancel plan" dismiss="Keep my plan" destructive onClose={onClose} onSubmit={() => void submit()}>
       <ul className="flex list-disc flex-col gap-1 pl-5 text-sm">
-        <li>You keep {planName(account.plan)} until {account.periodEnds > 0 ? dayText(account.periodEnds) : "the end of the month you paid for"}. After that you're on Free, with {count(callsOf("Free"))} calls a month.</li>
+        <li>You keep {planName(account.plan)} until {until}. After that you're on Free, with {count(callsOf("Free"))} calls a month.</li>
         <li>Your projects, designs, stories and versions all stay.</li>
-        <li>Stripe's page opens next. Press Cancel plan there to confirm.</li>
       </ul>
     </FormDialog>
   )

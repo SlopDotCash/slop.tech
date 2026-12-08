@@ -1,10 +1,10 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Watch each person's margin"; spec/billing/index.md, "Story: Keep published apps up after cancelling"; spec/models/index.md, "Only staff read a record, and each reading is recorded"
 import type { CellRef, CellRuntime, Command, ContainerId, CourierShape, Evidence, InstanceKey, OrgId, PersonId, ProjectId, Signal } from "@vc/kit"
-import { ProviderInputs, everyProject, ids, ownerOfSpace, spaceOf, type MineRow, type RecordRow, type SpaceRow } from "@vc/kit"
+import { ProviderInputs, everyProject, ids, ownerOfSpace, recordAreas, spaceOf, type MineRow, type RecordRow, type SpaceRow } from "@vc/kit"
 import { callRates, marginOf } from "@vc/billing"
 import { CallRecords, makeCallRecords, mayReadRecord } from "@vc/models"
 import { Cells, firstFrame } from "./cells.vibe"
-import { lastOwnerOfOthers, parseState } from "../gen/identity.effect.vibe"
+import { belongs, lastOwnerOfOthers, parseState } from "../gen/identity.effect.vibe"
 import type { D1DatabaseLike } from "./db.vibe"
 import { acting, edgeViewer, permits } from "./edge.auth.vibe"
 
@@ -19,6 +19,7 @@ export const listKinds = [
   "calls",
   "spaces",
   "record",
+  "members",
 ] as const
 export type ListKind = (typeof listKinds)[number]
 
@@ -148,6 +149,7 @@ export interface ListsStore {
     readonly projectId?: ProjectId
     readonly personId?: PersonId
     readonly cell?: string
+    readonly area?: string
     readonly limit: number
     readonly offset: number
   }) => Promise<ReadonlyArray<Record<string, unknown>>>
@@ -203,6 +205,8 @@ const schemaStatements: ReadonlyArray<string> = [
   "CREATE TABLE IF NOT EXISTS lists_spaces (person_id TEXT NOT NULL, org_id TEXT NOT NULL, space TEXT NOT NULL, name TEXT NOT NULL, watched TEXT NOT NULL, phase TEXT NOT NULL, suspended INTEGER NOT NULL, account_deleted INTEGER NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (person_id, org_id))",
   "CREATE TABLE IF NOT EXISTS lists_record (org_id TEXT NOT NULL, entry TEXT NOT NULL, area TEXT NOT NULL, who TEXT NOT NULL, what TEXT NOT NULL, about TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (org_id, entry))",
   "CREATE INDEX IF NOT EXISTS lists_record_at ON lists_record (at)",
+  "CREATE INDEX IF NOT EXISTS lists_record_area ON lists_record (org_id, area, at)",
+  "CREATE INDEX IF NOT EXISTS lists_spaces_org ON lists_spaces (org_id)",
   "CREATE TABLE IF NOT EXISTS lists_helper_logs (org_id TEXT NOT NULL, project_id TEXT NOT NULL, PRIMARY KEY (org_id, project_id))",
   "CREATE TABLE IF NOT EXISTS lists_held_deletions (person_id TEXT PRIMARY KEY, cell TEXT NOT NULL, type TEXT NOT NULL, body TEXT NOT NULL)",
 ]
@@ -346,6 +350,7 @@ async function queryListRows(
   projectId: ProjectId | undefined,
   personId: PersonId | undefined,
   cell: string | undefined,
+  area: string | undefined,
   limit: number,
   offset: number,
 ): Promise<ReadonlyArray<Record<string, unknown>>> {
@@ -366,7 +371,16 @@ async function queryListRows(
   }
   if (kind === "record") {
     if (orgId === undefined) return []
-    return (await db.prepare("SELECT entry, area, who, what, about, at FROM lists_record WHERE org_id = ? ORDER BY at DESC, entry LIMIT ? OFFSET ?").bind(orgId, limit, offset).all()).results
+    const stmt = area === undefined
+      ? db.prepare("SELECT entry, area, who, what, about, at FROM lists_record WHERE org_id = ? ORDER BY at DESC, entry LIMIT ? OFFSET ?").bind(orgId, limit, offset)
+      : db.prepare("SELECT entry, area, who, what, about, at FROM lists_record WHERE org_id = ? AND area = ? ORDER BY at DESC, entry LIMIT ? OFFSET ?").bind(orgId, area, limit, offset)
+    return (await stmt.all()).results
+  }
+  if (kind === "members") {
+    if (orgId === undefined) return []
+    return (await db.prepare(
+      "SELECT s.person_id AS key, s.watched, COALESCE(u.name, '') AS name, COALESCE(u.email, i.email, '') AS email FROM lists_spaces s LEFT JOIN \"user\" u ON u.id = s.person_id LEFT JOIN invited_people i ON i.person = s.person_id WHERE s.org_id = ? AND s.space = 'Team' AND s.phase = 'Active' AND s.account_deleted = 0 AND s.watched IN ('Owner', 'Member', 'Invited') ORDER BY CASE s.watched WHEN 'Owner' THEN 0 WHEN 'Member' THEN 1 ELSE 2 END, email, s.person_id LIMIT ? OFFSET ?",
+    ).bind(orgId, limit, offset).all()).results
   }
   if (kind === "calls") {
     const filters = ([["org_id", orgId], ["project_id", projectId], ["call_id", call], ["trace", trace]] as const)
@@ -448,10 +462,11 @@ export function d1ListsStore(db: D1DatabaseLike): ListsStore {
       await applyProjection(db, update)
       const updatedAt = update.kind === "activity" ? update.occurredAt : update.kind === "mine" ? update.changedAt : update.kind === "calls" ? Math.max(update.openedAt, update.ended) : update.kind === "margins" ? update.endsAt : update.kind === "record" ? update.at : update.kind === "spaces" ? Date.now() : update.updatedAt
       for (const scope of await scopesOfUpdate(db, update)) notify({ kind: update.kind, scope, updatedAt })
+      if (update.kind === "spaces") notify({ kind: "members", scope: update.orgId, updatedAt })
     },
-    query: async ({ kind, call, trace, orgId, projectId, personId, cell, limit, offset }) => {
+    query: async ({ kind, call, trace, orgId, projectId, personId, cell, area, limit, offset }) => {
       await ensureSchema()
-      return queryListRows(db, kind, call, trace, orgId, projectId, personId, cell, limit, offset)
+      return queryListRows(db, kind, call, trace, orgId, projectId, personId, cell, area, limit, offset)
     },
     accountClosed: async (person) => {
       await ensureSchema()
@@ -793,6 +808,7 @@ export effect function authorizeListRead(evidence: Evidence, kind: ListKind, org
   if (org === undefined) return false
   const who = try Effect.option(acting(evidence, { kind: "org", org }, "read", `lists:${kind}`))
   if (Option.isNone(who)) return false
+  if (kind === "members") return who.value.role !== undefined && belongs(who.value.role)
   const needed = kind === "activity" || kind === "record" ? "ReadRecord" : "Build"
   return permits(who.value, needed, "read")
 }
@@ -824,6 +840,11 @@ export effect function handleGetList(
   if (rawKind === "margins" && rawPerson !== null && rawPerson !== "" && marginsOf === undefined) {
     return HttpServerResponse.jsonUnsafe({ error: "invalid person query parameter" }, { status: 400 })
   }
+  const rawArea = url.searchParams.get("area") ?? undefined
+  const area = recordAreas.find((each) => each === rawArea)
+  if (rawArea !== undefined && (rawKind !== "record" || area === undefined)) {
+    return HttpServerResponse.jsonUnsafe({ error: `area filters only the record, by one of ${recordAreas.join(", ")}` }, { status: 400 })
+  }
   const allowsPlatform = staffOnlyKinds.has(rawKind)
   if (!allowsPlatform && !personalKinds.has(rawKind) && org === undefined) {
     return HttpServerResponse.jsonUnsafe({ error: "org query parameter is required" }, { status: 400 })
@@ -838,7 +859,7 @@ export effect function handleGetList(
   const rawOffset = Number(url.searchParams.get("offset") ?? "0")
   const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, Math.floor(rawLimit)) : 50
   const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0
-  const items = try promise(() => svc.value.store.query({ kind: rawKind, call: rawCall, trace: rawTrace, orgId: org, projectId: project, personId: person ?? marginsOf, cell: rawCell, limit, offset }))
+  const items = try promise(() => svc.value.store.query({ kind: rawKind, call: rawCall, trace: rawTrace, orgId: org, projectId: project, personId: person ?? marginsOf, cell: rawCell, area, limit, offset }))
   if (rawKind === "calls") {
     const orgs = new Set(items.flatMap((row) => {
       const read = ids.parse("OrgId", row.org_id)
@@ -850,6 +871,7 @@ export effect function handleGetList(
     kind: rawKind,
     ...(org !== undefined ? { org } : {}),
     ...(person !== undefined ? { person } : {}),
+    ...(area !== undefined ? { area } : {}),
     items,
     limit,
     offset,

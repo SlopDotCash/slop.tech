@@ -93,7 +93,7 @@ const screenOf = (doc: Design.Doc, element: number) => {
   return on === undefined ? undefined : doc.screens.find((s) => s.id === on.screen)
 }
 
-export const reads = new Set(["design_readDocument", "design_readScreen", "design_readHistory", "design_readVersion"])
+export const reads = new Set(["design_readDocument", "design_readScreen", "design_readHistory", "design_readVersion", "design_download"])
 
 interface StepInput {
   readonly id?: number
@@ -168,6 +168,8 @@ export function designTool(tool: string, input: Readonly<Record<string, unknown>
       return person({ type: "dismissComment", id: count(input.comment) })
     case "design_readHistory":
       return { value: historyOf(d), seq: 0 }
+    case "design_download":
+      return { value: { doc, next: d.state.nextId, pages: Object.fromEntries(doc.screens.map((s) => [s.page, pages[s.page] ?? ""] as const)), screens: doc.screens.map((s) => ({ id: s.id, name: s.name, html: htmlOf(pages, doc, s) })) }, seq: 0 }
     case "design_readVersion": {
       const kept = d.versions[count(input.version)]
       if (kept === undefined) return undefined

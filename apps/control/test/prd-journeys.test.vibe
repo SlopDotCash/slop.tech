@@ -596,7 +596,7 @@ interface AccountView {
   readonly calls: number
 }
 
-it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new person is on Free with 10 calls at Medium only, a subscription Stripe says ended before it began is never taken, Free gives 10 calls again in its second month, a second Checkout closes the first so only one is paid, a Checkout Stripe no longer finds gives way to a new one, Checkout gives 300 calls at every size, a Stripe event delivered twice changes nothing, the published app answers, the paid month renews with its calls back, a failed payment for anything but the month changes nothing, a failed monthly payment keeps the plan while Stripe retries, a larger plan in the portal takes effect at once, cancelling in the portal lapses the plan at the end of the paid month while the app keeps answering, 30 days later the person's published app is paused and refused, and a new plan resumes it (${j11Cite})`, () =>
+it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new person is on Free with 10 calls at Medium only, a subscription Stripe says ended before it began is never taken, Free gives 10 calls again in its second month, a second Checkout closes the first so only one is paid, a Checkout Stripe no longer finds gives way to a new one, Checkout gives 300 calls at every size, a Stripe event delivered twice changes nothing, the published app answers, the paid month renews with its calls back, a failed payment for anything but the month changes nothing, a failed monthly payment keeps the plan while Stripe retries, a larger plan in the portal takes effect at once, cancelling from Plan and billing asks Stripe to end the plan at the end of the paid month, once, while the app keeps answering, 30 days later the person's published app is paused and refused, and a new plan resumes it (${j11Cite})`, () =>
   effect {
     provide fullTwinLayer() {
       const env = try openFullStack("j11")
@@ -714,10 +714,10 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new pe
       try env.stack.cells.settle()
       const larger = try account()
 
-      const cancelled = try env.stack.http.post(portal, undefined, { raw: "action=cancel", headers: form })
-      try check(cancelled.status === 303, `j11 cancelled in the portal: ${cancelled.status}`)
+      try expectStatus(try env.apiTool("billing_cancelPlan", `session:${owner}`, { person: owner }), 200, "j11 cancelPlan")
       try env.stack.cells.settle()
       const ending = try account()
+      const cancelledTwice = (try env.apiTool("billing_cancelPlan", `session:${owner}`, { person: owner })).status
 
       try env.stack.advanceClock(31 * dayMs)
       try env.stack.fetchTwin("stripe", "/__twin/advance-billing-cycle", { method: "POST", body: {} })
@@ -754,7 +754,7 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new pe
       try same([spent.calls, renewed.account.plan, renewed.account.period, renewed.calls, renewed.account.periodEnds > spent.account.periodEnds], [297, "P20", spent.account.period + 1, 300, true])
       try same([failed.account.plan, failed.account.pastDue, failed.account.period, failed.calls], ["P20", true, renewed.account.period, 300])
       try same([lastLarge, larger.account.plan, larger.account.next, larger.calls], [["Applied", "NoReason", 297], "P200", "P200", 4997])
-      try same([ending.account.plan, ending.account.ending], ["P200", true])
+      try same([ending.account.plan, ending.account.ending, cancelledTwice], ["P200", true, 409])
       try same([lapsed.account.plan, lapsed.account.subscription, lapsed.account.lapsedAt >= 0, lapsed.account.appsPaused, lapsed.account.ended.length], ["Free", "", true, false, 2])
       try same(refusal(stillLive), [200, "answers"])
       try same([otherLapsed?.plan, otherLapsed?.appsPaused, otherLapsed?.paused], ["Free", true, []])

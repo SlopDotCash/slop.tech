@@ -48,6 +48,7 @@ import {
   newPeriod,
   remind,
   reminderDue,
+  toolCancelPlan,
   toolOpenPortal,
   toolReadAccount,
   toolStartCheckout,
@@ -159,6 +160,15 @@ const billingJobs: ReadonlyArray<Job<Event, Account, BillingProviders | Projecto
     },
   },
   {
+    name: "billing_cancel",
+    when: (_accepted, event) => event.type === "cancelPlan",
+    perform: (_key, accepted, idem) => effect {
+      const providers = try BillingProviders
+      try (providers.endAtPeriodEnd({ subscription: accepted.subscription, idempotencyKey: idem }) |> Effect.mapError(%, retryableOf))
+      return []
+    },
+  },
+  {
     name: "billing_mail",
     when: (_accepted, event) => event.type === "remind" || event.type === "pastDue",
     perform: (_key, accepted, idem) => effect {
@@ -243,11 +253,13 @@ const billingTools = bindTools(
     readAccount: toolReadAccount.instance,
     startCheckout: toolStartCheckout.instance,
     openPortal: toolOpenPortal.instance,
+    cancelPlan: toolCancelPlan.instance,
   },
   {
     readAccount: PersonInput,
     startCheckout: CheckoutInput,
     openPortal: PersonInput,
+    cancelPlan: PersonInput,
   },
   {
     readAccount: {
@@ -263,6 +275,11 @@ const billingTools = bindTools(
       at: personCell,
       run: (_acting, _input, send) =>
         send(account, { type: "openPortal" as const }, senderOf("Person")) |> Effect.map(%, (r) => accountView(r.after as Account)),
+    },
+    cancelPlan: {
+      at: personCell,
+      run: (_acting, _input, send) =>
+        send(account, { type: "cancelPlan" as const }, senderOf("Person")) |> Effect.map(%, (r) => accountView(r.after as Account)),
     },
   },
 )

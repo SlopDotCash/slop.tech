@@ -18,10 +18,10 @@ type Step =
   | { readonly kind: "busy" }
   | { readonly kind: "sent"; readonly email: string }
 
-export function SignIn({ runtime, invite, plan, back, onEntered }: { readonly runtime: AppRuntime; readonly invite: string | undefined; readonly plan: PaidPlan | undefined; readonly back: string | undefined; readonly onEntered: () => void }) {
+export function SignIn({ runtime, invite, invitedAs, plan, back, onEntered }: { readonly runtime: AppRuntime; readonly invite: string | undefined; readonly invitedAs: string | undefined; readonly plan: PaidPlan | undefined; readonly back: string | undefined; readonly onEntered: () => void }) {
   const kept = useMachine(runtime).state?.kept ?? ""
   const [step, setStep] = useState<Step>({ kind: "choose" })
-  const [email, setEmail] = useState("")
+  const [email, setEmail] = useState(invitedAs ?? "")
   const [typo, setTypo] = useState(false)
   const enter = async (door: Door) => {
     setStep({ kind: "busy" })
@@ -34,7 +34,7 @@ export function SignIn({ runtime, invite, plan, back, onEntered }: { readonly ru
   return (
     <div className="mx-auto flex max-w-sm flex-col gap-8 pt-2 sm:pt-12">
       <h1 className="text-2xl font-semibold tracking-tight">{invite === undefined ? "Sign in" : "You are invited to a team"}</h1>
-      {invite !== undefined ? <p className="text-muted-foreground">Sign in with the address the invitation was sent to, then join the team. Joining is free.</p>
+      {invite !== undefined ? <p className="text-muted-foreground">Sign in with {invitedAs ?? "the address the invitation was sent to"}, then join the team. Joining is free.</p>
         : plan !== undefined ? <p className="text-muted-foreground">Then you go on to pay for {priceText(plan)} a month on Stripe's page.</p> : null}
       <Said text={kept} />
       {step.kind === "sent" ? (

@@ -1,6 +1,7 @@
 // spec/web/index.md, "Story: Choose a plan and know what is left"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Story: Choose what I see"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Work as a team"
 import { ids, type InstanceKey, type PersonId, RecordRow, spaceOf, Transport } from "@vc/kit"
-import { Schemas as BillingSchemas, toolOpenPortal, toolReadAccount, toolStartCheckout } from "../gen/billing.effect.vibe"
+import { Schemas as BillingSchemas, toolCancelPlan, toolOpenPortal, toolReadAccount, toolStartCheckout } from "../gen/billing.effect.vibe"
+import { toolDownload } from "../gen/design.effect.vibe"
 import type { PaidPlan } from "../gen/billing__prices.ts"
 import {
   Schemas as IdentitySchemas,
@@ -17,7 +18,7 @@ import {
   toolSetAdvanced,
 } from "../gen/identity.effect.vibe"
 import { canForgetAdvanced, canKnowAdvanced, checkoutFor, Machine, type Membership } from "../gen/web.effect.vibe"
-import { listed, read } from "./lists.vibe"
+import { listed, mine, read } from "./lists.vibe"
 import { signOut, viewer } from "./session.vibe"
 import { browserRedirect } from "./shell/browser.ts"
 import { asked, Refused } from "./transport.vibe"
@@ -67,6 +68,10 @@ export effect function openPortal(person: PersonId) {
   try leaveFor(person, (view) => view.account.portal)
 }
 
+export effect function cancelPlan(person: PersonId) {
+  try asked(toolCancelPlan.instance.fullName, { person })
+}
+
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null
 
 const itemsOf = (payload: unknown): ReadonlyArray<unknown> => (isRecord(payload) && Array.isArray(payload.items) ? payload.items : Array.isArray(payload) ? payload : [])
@@ -102,7 +107,8 @@ const memberOf = (item: unknown): ReadonlyArray<Member> => {
   return watched === undefined ? [] : [{ key: item.key, email: item.email, name: typeof item.name === "string" && item.name !== "" ? item.name : item.email, watched }]
 }
 
-export const membersOf = (org: string) => listed(`/api/v1/lists/members?org=${encodeURIComponent(org)}`, { areas: teamChanges }) |> Stream.map(%, (payload) => itemsOf(payload).flatMap(memberOf))
+export const membersOf = (org: string) =>
+  listed(`/api/v1/lists/members?org=${encodeURIComponent(org)}&limit=200`, { sub: `list:${org}:members`, areas: teamChanges }) |> Stream.map(%, (payload) => itemsOf(payload).flatMap(memberOf))
 
 export effect function makeTeam(name: string) {
   const org = ids.make("OrgId")
@@ -223,7 +229,36 @@ const staffReadOf = (item: unknown): ReadonlyArray<StaffRead> => {
   return [{ entry, why: what === "read" ? about : staffDid[what] ?? what, at }]
 }
 
-export const staffReadsOf = (person: PersonId) =>
-  listed(`/api/v1/lists/record?org=${encodeURIComponent(spaceOf(person))}`, { sub: `list:${spaceOf(person)}:record`, areas: [] }) |> Stream.map(%, (payload) => itemsOf(payload).flatMap(staffReadOf))
+const staffPage = 200
 
-export const copyOf = (person: PersonId) => listed(`/api/v1/export?person=${encodeURIComponent(person)}`, { areas: [] }) |> Stream.runHead(%)
+const staffReadsAt = (org: string, offset: number) => `/api/v1/lists/record?org=${encodeURIComponent(org)}&area=Staff&limit=${staffPage}&offset=${offset}`
+
+effect function everyStaffRead(org: string, first: ReadonlyArray<unknown>) {
+  const all = [...first]
+  let page = first
+  while (page.length === staffPage) {
+    const next = try (listed(staffReadsAt(org, all.length), { areas: [] }) |> Stream.runHead(%))
+    page = Option.isSome(next) ? itemsOf(next.value) : []
+    all.push(...page)
+  }
+  return all.flatMap(staffReadOf)
+}
+
+export const staffReadsOf = (person: PersonId) =>
+  listed(staffReadsAt(spaceOf(person), 0), { sub: `list:${spaceOf(person)}:record`, areas: [] }) |> Stream.mapEffect(%, (payload) => everyStaffRead(spaceOf(person), itemsOf(payload)))
+
+export effect function copyOf(person: PersonId, email: string) {
+  const listedNow = try (mine(person) |> Stream.runHead(%))
+  const own = Option.isSome(listedNow) ? listedNow.value.cards.filter((card) => card.org === spaceOf(person) && card.phase !== "Deleted") : []
+  const projects = try Effect.forEach(own, (card) => read(toolDownload.instance.fullName, { org: card.org, project: card.project }, Schema.Unknown) |> Effect.map(%, (design) => ({ name: card.name, design })))
+  return { person: email, projects }
+}
+
+export interface Passkey {
+  readonly id: string
+  readonly added: number
+}
+
+const passkeyOf = (item: unknown): ReadonlyArray<Passkey> => (isRecord(item) && typeof item.id === "string" ? [{ id: item.id, added: timeOf(item.createdAt) }] : [])
+
+export const passkeysOf = () => listed("/auth/passkey/list-user-passkeys", { areas: ["passkeys"] }) |> Stream.map(%, (payload) => itemsOf(payload).flatMap(passkeyOf))
