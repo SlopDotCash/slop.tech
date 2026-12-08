@@ -175,7 +175,7 @@ export function makeHttpTransport(options: HttpTransportOptions = {}) {
               continue
             }
 
-            if (response.status === 401 || response.status === 403) {
+            if (response.status === 400 || response.status === 401 || response.status === 403 || response.status === 404) {
               try Queue.fail(queue, { kind: "Forbidden" as const })
               break
             }
@@ -214,6 +214,11 @@ export function makeHttpTransport(options: HttpTransportOptions = {}) {
                   forbidden = true
                   try Queue.fail(queue, { kind: "Forbidden" as const })
                   break
+                }
+                if (item.event === "list_invalidated") {
+                  const decoded = Effect.try(() => JSON.parse(item.data) as unknown) catch () => undefined
+                  const topic = isRecord(decoded) && typeof decoded.sub === "string" ? `list:${decoded.sub}` : `list:${sub}`
+                  notifyInvalidation(topic)
                 }
                 if (item.event === "frame") {
                   const decoded = Effect.try(() => JSON.parse(item.data) as unknown) catch () => undefined

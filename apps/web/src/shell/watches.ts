@@ -1,6 +1,6 @@
 import type { InstanceKey, OrgId, PersonId, ProjectId, Transport } from "@vc/kit"
 import { Cause, Effect, type ManagedRuntime, Option, Schema, Stream } from "effect"
-import { addressOf, Forbidden, type Lists, MeterFrame, nameOf, OrgFrame, PrdFrame, ProjectsFrame, RunningFrame, type Watch, WaitingFrame, watched } from "../frames.vibe"
+import { addressOf, Forbidden, type Lists, MeterFrame, nameOf, OrgFrame, PrdFrame, ProjectsFrame, RunningFrame, ThreadsFrame, type Watch, WaitingFrame, watched } from "../frames.vibe"
 import { useLive } from "../live.ts"
 import type { AliasFacts } from "../routes.ts"
 import type { Session } from "../session.vibe"
@@ -14,6 +14,7 @@ export const meterOf = (org: OrgId) => ({ schema: MeterFrame, cell: { kind: "org
 export const projectsOf = (org: OrgId) => ({ schema: ProjectsFrame, list: { kind: "projects", org } }) satisfies Watch<ProjectsFrame>
 export const waitingOf = (org: OrgId, person: PersonId) => ({ schema: WaitingFrame, list: { kind: "waiting", org, person } }) satisfies Watch<WaitingFrame>
 export const runningOf = (org: OrgId, project: ProjectId) => ({ schema: RunningFrame, list: { kind: "running", org, project } }) satisfies Watch<RunningFrame>
+export const threadsOf = (org: OrgId, project: ProjectId) => ({ schema: ThreadsFrame, list: { kind: "threads", org, project } }) satisfies Watch<ThreadsFrame>
 export const prdOf = (org: OrgId, project: ProjectId) => ({ schema: PrdFrame, list: { kind: "sections", org, project } }) satisfies Watch<PrdFrame>
 
 export type Trouble = "missing" | "refused" | "broken"
