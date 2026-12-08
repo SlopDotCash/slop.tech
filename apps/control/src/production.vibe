@@ -1,7 +1,7 @@
 // spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"
 import type { AreaModule } from "@vc/kit"
 import { makeJsonWebResponse } from "./auth.platform.ts"
-import { AuthMisconfigured, ensureAuthSchema, makeAuth, type Auth } from "./auth.vibe"
+import { AuthMisconfigured, ensureAuthSchema, forgetPerson, makeAuth, type Auth } from "./auth.vibe"
 import { d1ReviewLinks, d1StaffAudit, productionCredentials } from "./credentials.auth.vibe"
 import { controlWorker, type AuthWorkerBundle, type AuthWorkerDeps } from "./durable.vibe"
 import { nobody } from "./edge.auth.vibe"
@@ -66,7 +66,7 @@ export function productionAuthBundle(deps: AuthWorkerDeps): AuthWorkerBundle {
     reviewLinks,
   })
 
-  return { auth, credentials, reviewLinks, staffAudit }
+  return { auth, credentials, reviewLinks, staffAudit, forget: async (person) => forgetPerson(await getAuth(), person) }
 }
 
 export function productionControlWorker(areas: ReadonlyArray<AreaModule<string>>) {

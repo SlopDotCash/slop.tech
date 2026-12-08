@@ -116,7 +116,7 @@ it.live(`Work runs only while the team may work: every area with a spec composes
       kind: "tool",
       tool: "identity_signIn",
       acting: ownerActing,
-      input: { org, door: "Google" },
+      input: { org, key: person, door: "Google" },
       idem: "comp-signin-1" as IdemKey,
     })
     const suspended = try orgRt.command({

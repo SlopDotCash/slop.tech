@@ -1,5 +1,5 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Every person gets their own space at their first sign-in, which holds only them, and anyone signed in makes a team"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/identity/index.md, "Story: Answer a support question"; spec/review/index.md, "Story: Comment and approve as a client"
-import type { Acting, BoundTool, CellRef, ClockShape, Evidence, IdemKey, InstanceKey, OrgId, PersonId, Principal, ProjectId, Surface, Verified } from "@vc/kit"
+import type { Acting, BoundTool, CellRef, ClockShape, Evidence, IdemKey, InstanceKey, Instant, OrgId, PersonId, Principal, ProjectId, Surface, Verified } from "@vc/kit"
 import { Clock, cellName, spaceOf, verifiedFrom } from "@vc/kit"
 import type { Permission } from "../gen/identity.effect.vibe"
 import { Schemas, belongs, may, parseState } from "../gen/identity.effect.vibe"
@@ -97,13 +97,31 @@ function runReaches(run: Extract<Principal, { kind: "run" }>, cell: CellRef): bo
   }
 }
 
-effect function roleOf(org: OrgId, person: PersonId) {
+effect function placeIn(org: OrgId, person: PersonId) {
   const frame = try (try Cells).read({ kind: "org", org }, identityArea, person as unknown as InstanceKey, edgeViewer)
-  return parseState(frame?.state)?.watched
+  return parseState(frame?.state)
+}
+
+effect function nowMs(): number!! {
+  const clock = try Effect.serviceOption(Clock)
+  if (Option.isSome(clock)) return try clock.value.now
+  return Date.now()
+}
+
+effect function ownAccount(person: PersonId) {
+  const own = try placeIn(spaceOf(person), person)
+  if (own?.space === "Own") return own
+  const cells = try Cells
+  const clock: ClockShape = { now: nowMs() |> Effect.map(%, (at) => at as Instant) }
+  try welcome(cells, clock, person)
+  return try placeIn(spaceOf(person), person)
 }
 
 effect function member(principal: Verified, cell: CellRef, person: PersonId, mode: AccessMode): Acting!OutsideTenant!Cells {
   const outside = new OutsideTenant({ cell: cellName(cell) })
+  const account = try ownAccount(person)
+  if (account?.accountDeleted === true) throw outside
+  const suspended = account?.suspended === true ? { suspended: true } : {}
   if (cell.kind === "person") {
     if (cell.person !== person) throw outside
     return { principal, role: "Owner" }
@@ -111,18 +129,13 @@ effect function member(principal: Verified, cell: CellRef, person: PersonId, mod
   if (cell.kind === "cache" && cell.scope === "public") return { principal }
   const org = orgOf(cell)
   if (org === undefined) throw outside
-  if (org === spaceOf(person)) return { principal, org, role: "Owner" }
+  if (account?.suspended === true && mode === "write" && cell.kind !== "org") throw outside
+  if (org === spaceOf(person)) return { principal, org, role: "Owner", ...suspended }
   if (cell.kind !== "org") throw outside
-  const role = try roleOf(org, person)
-  if (role !== undefined && (belongs(role) || role === "Invited")) return { principal, org, role }
+  const role = (try placeIn(org, person))?.watched
+  if (role !== undefined && (belongs(role) || role === "Invited")) return { principal, org, role, ...suspended }
   if (mode === "read") throw outside
-  return { principal, org }
-}
-
-effect function nowMs(): number!! {
-  const clock = try Effect.serviceOption(Clock)
-  if (Option.isSome(clock)) return try clock.value.now
-  return Date.now()
+  return { principal, org, ...suspended }
 }
 
 effect function reviewerActing(principal: Verified, cell: CellRef, link: string): Acting!OutsideTenant {

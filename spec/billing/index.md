@@ -90,7 +90,7 @@ pure def canStartCheckout(a: Account, plan: Plan, by: Party): bool =
 pure def startCheckout(a: Account, plan: Plan, by: Party): Account = { ...a, asked: plan, checkout: "" }
 
 pure def canOpened(a: Account, session: str, url: str, by: Party): bool =
-  by == Platform and isPaid(a.asked) and session != "" and url != ""
+  by == Platform and isPaid(a.asked) and session != "" and url != "" and not(a.closed)
 pure def opened(a: Account, session: str, url: str, by: Party): Account = { ...a, session: session, checkout: url }
 ```
 
@@ -274,13 +274,15 @@ pure val eval_witness_sometimesADowngradeWaits = (
 
 Deleting a person's account
 ([Identity](../identity/index.md#story-delete-my-account)) closes their
-account here: the platform tells Stripe to cancel the subscription now, and
-Stripe's event that it ended lapses the plan as any ending does. A closed
-account holds no new calls, opens no Checkout and begins no Free month.
+account here: the platform tells Stripe to cancel the subscription now and
+to expire a Checkout still open, and Stripe's event that it ended lapses the
+plan as any ending does. A closed account holds no new calls, opens no
+Checkout and begins no Free month; a subscription Stripe starts for it anyway
+is cancelled at once.
 
 ```quint
 pure def canCloseAccount(a: Account, by: Party): bool = by == Platform and not(a.closed)
-pure def closeAccount(a: Account, by: Party): Account = { ...a, closed: true, session: "", checkout: "" }
+pure def closeAccount(a: Account, by: Party): Account = { ...a, closed: true, checkout: "" }
 
 pure def stepAClosedAccountStaysClosed(before: Account, after: Account): bool = before.closed implies after.closed
 

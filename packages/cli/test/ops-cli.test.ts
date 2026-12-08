@@ -247,7 +247,7 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
     expect(sqliteReplayBad.code).toBe(1);
   });
 
-  it('seed: resets and seeds twins and control demo org, members and projects (spec/billing/index.md, "Story: Choose a plan")', async () => {
+  it('seed: resets and seeds twins, a demo team with invited people, and projects in the token\'s own space, the same ones on every run (spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Work as a team")', async () => {
     let nsExists = false;
     const twins = await startServer((call, _req, res) => {
       if (call.method === "POST" && call.path === "/__control/reset") {
@@ -277,6 +277,9 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
       sendJson(res, 404, { error: `unexpected twin route ${call.method} ${call.path}` });
     });
 
+    const ownSpace = "org_01JDW000000000000000000001";
+    const teams = new Set<string>();
+    const created: Array<{ readonly org: string; readonly project: string }> = [];
     const control = await startServer((call, _req, res) => {
       if (call.path === "/api/v1/health") {
         sendJson(res, 200, { ok: true });
@@ -286,8 +289,15 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
         sendJson(res, 401, { error: "unauthorized" });
         return;
       }
-      if (call.method === "POST" && call.path === "/api/v1/tools/identity_signIn") {
-        sendJson(res, 200, { orgId: "org_acme_01", slug: "acme-builders" });
+      if (call.method === "GET" && call.path === "/api/v1/lists/spaces") {
+        sendJson(res, 200, { items: [{ org: ownSpace, space: "Own", watched: "Owner", phase: "Active", suspended: 0 }] });
+        return;
+      }
+      if (call.method === "POST" && call.path === "/api/v1/tools/identity_makeSpace") {
+        const org = (call.json as { readonly org: string }).org;
+        const fresh = !teams.has(org);
+        teams.add(org);
+        sendJson(res, fresh ? 200 : 409, fresh ? { kind: "done" } : { kind: "refused", why: { kind: "Rejected", event: "makeSpace" } });
         return;
       }
       if (call.method === "POST" && call.path === "/api/v1/tools/identity_invite") {
@@ -295,7 +305,8 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
         return;
       }
       if (call.method === "POST" && call.path === "/api/v1/tools/projects_create") {
-        sendJson(res, 200, { projectId: "prj_01", ...(call.json as Record<string, unknown>) });
+        created.push(call.json as { readonly org: string; readonly project: string });
+        sendJson(res, 200, { projectId: (call.json as { readonly project: string }).project, ...(call.json as Record<string, unknown>) });
         return;
       }
       sendJson(res, 404, { error: `unexpected control route ${call.method} ${call.path}` });
@@ -350,6 +361,9 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
       "--json",
     ]);
     expect(idempotent.code).toBe(0);
+    expect(teams.size).toBe(1);
+    expect(created.every((project) => project.org === ownSpace && /^prj_[0-9A-HJKMNP-TV-Z]{26}$/.test(project.project))).toBe(true);
+    expect(new Set(created.map((project) => project.project)).size).toBe(2);
   });
 
   it(`staff: manages orgs, suspend/reinstate, each person's margins (lowest first), and the orphan list (spec/identity/index.md, "Story: Suspend an account"; spec/billing/index.md, "Story: Watch each person's margin"; spec/containers/index.md, "Story: Clean up after me")`, async () => {

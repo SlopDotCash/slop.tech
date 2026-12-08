@@ -185,7 +185,6 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     const path = url.pathname
     const who = person()
     if (path === "/auth/get-session") return json(who ? { user: { id: who.id, name: who.name, email: who.email }, session: {} } : null)
-    if (path === "/auth/organization/list") return json(who ? [{ id: who.org, name: `${who.name}'s projects` }] : [])
     if (path === "/auth/sign-in/magic-link" && method === "POST") {
       links.add(text(isRecord(body) ? body.email : ""))
       return json({ status: true })
@@ -202,6 +201,7 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     }
     if (path.startsWith("/api/v1/tools/") && method === "POST") return tool(decodeURIComponent(path.slice("/api/v1/tools/".length)), body, headers.get("idempotency-key") ?? "")
     if (who === undefined) return json({ error: "unauthorized" }, 401)
+    if (path === "/api/v1/lists/spaces") return json({ kind: "spaces", person: who.id, items: [{ org: who.org, space: "Own", watched: "Owner", phase: "Active", suspended: false }], limit: 50, offset: 0 })
     if (path === "/api/v1/lists/mine") {
       const status = failing.shift()
       if (status !== undefined) return json({ error: "unavailable" }, status)

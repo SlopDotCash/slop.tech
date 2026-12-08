@@ -57,14 +57,12 @@ schema RenameProjectInput {
   newName: string
 }
 
-schema DuplicateProjectInput {
-  org: string
-  project: string
-  copy: string
-}
-
 schema EmptyWireMsg {
   reason?: string
+}
+
+schema AccountClosedMsg {
+  project: string
 }
 
 schema CopyMessage {
@@ -176,7 +174,7 @@ const projectTools = bindTools(
     readProject: ProjectRefInput,
     create: CreateProjectInput,
     rename: RenameProjectInput,
-    duplicate: DuplicateProjectInput,
+    duplicate: ProjectRefInput,
     remove: ProjectRefInput,
     restore: ProjectRefInput,
   },
@@ -210,10 +208,8 @@ const projectTools = bindTools(
       at: projectAt,
       run: (acting, input, send) => effect {
         const actor = try stepAs(acting, "Build", gen.builds)
-        const copy = ids.parse("ProjectId", input.copy)
-        if (acting.principal.kind !== "person" || copy === undefined || copy === input.project) {
-          throw { kind: "NotAnInput", issues: "a copy needs a person and a new project id" } satisfies ToolError
-        }
+        if (acting.principal.kind !== "person") throw { kind: "NotAnInput", issues: "a copy is made by a person" } satisfies ToolError
+        const copy = ids.make("ProjectId")
         const org = spaceOf(acting.principal.person)
         const named = try send(input.project as InstanceKey, { type: "duplicate" } satisfies Event, actor, {
           copy: { org, project: copy, name: "" },
@@ -294,6 +290,7 @@ export const projects = defineArea({
       (_msg, from) => sameProjectTarget(from, (from.kind === "project" ? from.project : "") as InstanceKey),
     ),
     emit(gen.emitProjectsWithdrawHosting.instance, () => ({}), (_msg, from) => hereAt(from, "" as InstanceKey)),
+    emit(gen.emitProjectsForgetHosting.instance, () => ({}), (_msg, from) => hereAt(from, "" as InstanceKey)),
     emit(gen.emitProjectsBringBackHosting.instance, () => ({}), (_msg, from) => hereAt(from, "" as InstanceKey)),
     emit(
       gen.emitProjectsCopyProjects.instance,
@@ -311,6 +308,11 @@ export const projects = defineArea({
     ),
     emit(gen.emitProjectsPurgeModels.instance, () => ({}), (_msg, from) => hereAt(from, everyInstance)),
     emit(
+      gen.emitProjectsReleaseDomains.instance,
+      (_accepted: Project, _before: unknown, _detail: unknown, key: InstanceKey, from: CellRef) => ({ app: from.kind === "project" ? `${from.org}/${key}` : key as string }),
+      () => ({ cell: { kind: "platform" } as CellRef, key: everyInstance }),
+    ),
+    emit(
       gen.emitProjectsReleaseNames.instance,
       (_accepted: Project, _before: unknown, _detail: unknown, key: InstanceKey, from: CellRef) => ({ project: from.kind === "project" ? `${from.org}/${key}` : key as string }),
       (_msg) => ({ cell: { kind: "platform" } as CellRef, key: "" as InstanceKey }),
@@ -324,18 +326,6 @@ export const projects = defineArea({
       () => succeed("Owner" as Actor),
     ),
     accept(
-      gen.acceptIdentityOrgClosedProjects.instance,
-      EmptyWireMsg,
-      () => ({ event: { type: "removeWithOrganization" as const } satisfies Event, detail: undefined }),
-      () => succeed("Owner" as Actor),
-    ),
-    accept(
-      gen.acceptIdentityOrgRestoredProjects.instance,
-      EmptyWireMsg,
-      () => ({ event: { type: "restoreWithOrganization" as const } satisfies Event, detail: undefined }),
-      () => succeed("Owner" as Actor),
-    ),
-    accept(
       gen.acceptHostingPromoteProjects.instance,
       EmptyWireMsg,
       () => ({ event: { type: "deploy" as const } satisfies Event, detail: undefined }),
@@ -343,6 +333,12 @@ export const projects = defineArea({
     ),
   ],
   listens: [
+    {
+      type: "projects.accountClosed",
+      decode: AccountClosedMsg,
+      event: (closed) => [{ event: { type: "removeWithOrganization" } satisfies Event, detail: undefined, key: closed.project as InstanceKey }],
+      sender: () => succeed("Owner" as Actor),
+    },
     {
       type: "projects.repo.pushed",
       decode: RepoPushedPayload,

@@ -29,7 +29,7 @@ example.com, which needs a part before it such as www.
 
 ```quint
 import identity as I from "../identity"
-type Sender = Owner | Editor | Viewer | Outsider | Staff | Platform
+type Sender = Owner | Editor | Viewer | Outsider | Staff | Platform | Projects
 type Standing = NoDomain | SettingUp | Active | NeedsAttention | Disconnecting
 type Problem = NoProblem | RecordMissing | RecordWrong | DomainRefused
 type Domain = { host: str, app: str, standing: Standing, problem: Problem, checks: int }
@@ -133,11 +133,13 @@ pure def whatToDo(p: Problem): str =
 
 ### Disconnecting a domain stops the app answering on it, and the domain is gone once the Platform has let it go
 
-Only the app that holds the domain disconnects it.
+Only the app that holds the domain disconnects it: its owner, or
+[Projects](../projects/index.md#after-30-days-the-sweeper-purges-a-deleted-project-its-records-go-with-it-and-a-purged-project-is-gone-for-ever)
+when the project is purged, so the domain can be connected to another app.
 
 ```quint
 pure def canDisconnect(d: Domain, app: str, by: Sender): bool =
-  mayManage(by) and d.app == app and (d.standing == SettingUp or d.standing == Active or d.standing == NeedsAttention)
+  (mayManage(by) or by == Projects) and d.app == app and (d.standing == SettingUp or d.standing == Active or d.standing == NeedsAttention)
 pure def disconnect(d: Domain, app: str, by: Sender): Domain = { ...d, standing: Disconnecting, problem: NoProblem }
 
 pure def canLetGo(d: Domain, by: Sender): bool = by == Platform and d.standing == Disconnecting
@@ -170,13 +172,20 @@ pure def sometimesNeedsAttention(d: Domain): bool = d.standing == NeedsAttention
 
 ## Story: Wire and tool bindings for domains
 
-> As the control plane, I want the domain tools declared beside their
-> machine, so that connecting is checked against the spec.
+> As the control plane, I want the domain tools and wires declared beside
+> their machine, so that connecting is checked against the spec.
 
 ### Domains declares its tools
 
 ```quint
+import wire as W from "../kinds/wire"
 import tool as T from "../kinds/tool"
+
+pure val acceptProjectsReleaseDomains: W::Wire = {
+  name: "projectsReleaseDomains", side: W::Accept, from: "projects",
+  after: Set("purge"), to: "hosting__domains",
+  does: "disconnect", as: "Projects", onRefused: W::Drop, machine: reflected
+}
 
 pure val toolReadDomain: T::Tool = {
   name: "readDomain", fullName: "hosting_readDomain", does: T::Reads, as: Set(),

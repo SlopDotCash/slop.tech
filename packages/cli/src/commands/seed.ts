@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { defineCommand, type CommandResult } from "../runner.ts";
 
 interface HttpCallResult {
@@ -181,8 +181,9 @@ async function callControlTool(
     json: input,
   });
   if (!res.ok) return res;
-  steps.push({ step: `control:${toolName}`, target: "control", ok: res.res.ok, status: res.res.status });
-  if (!res.res.ok) {
+  const seeded = res.res.ok || res.res.status === 409;
+  steps.push({ step: `control:${toolName}`, target: "control", ok: seeded, status: res.res.status });
+  if (!seeded) {
     const rec = asRecord(res.res.json);
     const detail = typeof rec?.error === "string" ? `: ${rec.error}` : "";
     return { ok: false, message: `Control tool "${toolName}" failed (HTTP ${String(res.res.status)})${detail}.` };
@@ -190,17 +191,40 @@ async function callControlTool(
   return { ok: true, body: res.res.json };
 }
 
+const crockford = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+function seededId(prefix: "org_" | "prj_", ...parts: readonly string[]): string {
+  const digest = createHash("sha256").update(parts.join("/")).digest();
+  return prefix + Array.from(digest.subarray(0, 26), (byte) => crockford[byte % 32]).join("");
+}
+
+async function ownSpaceOf(
+  controlUrl: string,
+  headers: Readonly<Record<string, string>>,
+  steps: SeedStep[],
+): Promise<{ readonly ok: true; readonly org: string } | { readonly ok: false; readonly message: string }> {
+  const spaces = await callHttp(`${controlUrl}/api/v1/lists/spaces`, { headers });
+  if (!spaces.ok) return spaces;
+  steps.push({ step: "control:spaces", target: "control", ok: spaces.res.ok, status: spaces.res.status });
+  const items = asRecord(spaces.res.json)?.items;
+  const own = Array.isArray(items) ? items.map(asRecord).find((item) => item?.space === "Own") : undefined;
+  if (!spaces.res.ok || typeof own?.org !== "string") {
+    return { ok: false, message: `The token's account has no own space at ${controlUrl} (HTTP ${String(spaces.res.status)}); sign in once with it, then seed again.` };
+  }
+  return { ok: true, org: own.org };
+}
+
 async function seedControl(
   controlUrl: string,
   token: string | undefined,
   orgSlug: string,
-  orgName: string,
   steps: SeedStep[],
 ): Promise<
   | {
       readonly ok: true;
       readonly seeded: {
-        readonly org: unknown;
+        readonly own: string;
+        readonly team: string;
         readonly members: readonly unknown[];
         readonly projects: readonly unknown[];
       };
@@ -215,20 +239,11 @@ async function seedControl(
     return { ok: false, message: `Control health check failed at ${controlUrl} (HTTP ${String(health.res.status)}).` };
   }
 
-  const orgRes = await callControlTool(
-    controlUrl,
-    token,
-    "identity_signIn",
-    { org: orgSlug, door: "Google" },
-    steps,
-  );
-  if (!orgRes.ok) return orgRes;
-  const orgBody = asRecord(orgRes.body);
-  const orgId = typeof orgBody?.orgId === "string"
-    ? orgBody.orgId
-    : typeof orgBody?.id === "string"
-      ? orgBody.id
-      : orgSlug;
+  const own = await ownSpaceOf(controlUrl, authHeaders, steps);
+  if (!own.ok) return own;
+  const team = seededId("org_", own.org, orgSlug);
+  const made = await callControlTool(controlUrl, token, "identity_makeSpace", { org: team, space: "Team" }, steps);
+  if (!made.ok) return made;
 
   const memberSpecs = [
     { email: `ben@${orgSlug}.demo`, name: "Ben Hopper" },
@@ -241,7 +256,7 @@ async function seedControl(
       controlUrl,
       token,
       "identity_invite",
-      { org: orgId, key: member.email, forMe: true },
+      { org: team, key: member.email, forMe: true },
       steps,
     );
     if (!mRes.ok) return mRes;
@@ -249,8 +264,8 @@ async function seedControl(
   }
 
   const projectSpecs = [
-    { slug: "recipe-box", name: "Recipe Box", defaultBranch: "main" },
-    { slug: "field-notes", name: "Field Notes", defaultBranch: "main" },
+    { slug: "recipe-box", name: "Recipe Box" },
+    { slug: "field-notes", name: "Field Notes" },
   ] as const;
   const projects: unknown[] = [];
   for (const project of projectSpecs) {
@@ -258,26 +273,19 @@ async function seedControl(
       controlUrl,
       token,
       "projects_create",
-      { org: orgId, project: project.slug, origin: "Named", name: project.name },
+      { org: own.org, project: seededId("prj_", own.org, orgSlug, project.slug), origin: "Named", name: project.name },
       steps,
     );
     if (!pRes.ok) return pRes;
     projects.push(pRes.body ?? project);
   }
 
-  return {
-    ok: true,
-    seeded: {
-      org: orgRes.body ?? { id: orgId, slug: orgSlug, name: orgName },
-      members,
-      projects,
-    },
-  };
+  return { ok: true, seeded: { own: own.org, team, members, projects } };
 }
 
 export const seedCommand = defineCommand({
   name: "seed",
-  summary: "Seed a local slop.tech dev/twin environment with demo org, members, projects, and twin state",
+  summary: "Seed a local slop.tech dev/twin environment: a demo team with invited people, projects in the token's own space, and twin state",
   usage: "pnpm cli seed [--control-url <url>] [--twins-url <url>] [--token <token>] [--org <name>] [--namespace <ns>] [--reset] [--json]",
   flags: {
     "control-url": { kind: "string", description: "Control API base URL (defaults to VC_CONTROL_URL or http://127.0.0.1:8787)" },
@@ -307,7 +315,7 @@ export const seedCommand = defineCommand({
       return { ok: false, message: twinsResult.message, exitCode: 1, data: { steps } };
     }
 
-    const controlResult = await seedControl(controlUrl, token, orgSlug, orgName, steps);
+    const controlResult = await seedControl(controlUrl, token, orgSlug, steps);
     if (!controlResult.ok) {
       return { ok: false, message: controlResult.message, exitCode: 1, data: { twins: twinsResult.state, steps } };
     }

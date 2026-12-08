@@ -1,12 +1,17 @@
 // spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Leave or remove someone from a team"; spec/identity/index.md, "Story: Delete a team"; spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question"
 import {
+  accept,
   bindTools,
+  CellStore,
   Clock,
   defineArea,
   emit,
+  everyInstance,
   host,
   lifted,
+  Projector,
   ProviderInputs,
+  recordRow,
   type Acting,
   type CellRef,
   type ContainerId,
@@ -18,7 +23,11 @@ import {
   type OrgId,
   type PersonId,
   type ProjectId,
+  type SpaceRow,
+  type ToolError,
+  type ToolInstance,
   ids,
+  ownerOfSpace,
   spaceOf,
 } from "@vc/kit"
 import type { Sender } from "../gen/_machine.ts"
@@ -27,10 +36,13 @@ import {
   apply,
   decodeEvent,
   decodeState,
+  acceptIdentityTeamClosed,
+  acceptIdentityTeamRestored,
   belongs,
+  changesTheSpace,
   emitIdentityClosedBilling,
-  emitIdentityOrgClosedProjects,
-  emitIdentityOrgRestoredProjects,
+  emitIdentityTeamClosed,
+  emitIdentityTeamRestored,
   emitIdentityStopChecks,
   emitIdentityStopContainers,
   emitIdentityStopPool,
@@ -72,7 +84,7 @@ import {
 } from "../gen/identity.effect.vibe"
 import { verifyAppleS2sJwt } from "./codec.ts"
 import { IdentityProviders, identityProvidersLayer } from "./providers.vibe"
-import { invitedSender, ownerSender, roleOfActing, staffSender } from "./sender.auth.ts"
+import { ownerSender, roleOfActing, staffSender } from "./sender.auth.ts"
 
 const minuteMs = 60 * 1000
 const dayMs = 24 * 60 * 60 * 1000
@@ -139,7 +151,79 @@ function identityClock(state: Org, last: Instant, now: Instant): { readonly even
   return next === undefined ? { events } : { events, next }
 }
 
-const identityJobs: ReadonlyArray<Job<Event, Org, IdentityProviders>> = [
+const recordedAs: Readonly<Partial<Record<Event["type"], "People" | "Team" | "Staff">>> = {
+  admit: "People",
+  invite: "People",
+  acceptInvite: "People",
+  cancelInvite: "People",
+  changeRole: "People",
+  remove: "People",
+  leave: "People",
+  dismiss: "People",
+  deleteAccount: "People",
+  renameOrganization: "Team",
+  suspend: "Staff",
+  reinstate: "Staff",
+  openSupportView: "Staff",
+}
+
+const placeChanges: ReadonlySet<Event["type"]> = new Set([
+  "makeSpace", "invite", "acceptInvite", "cancelInvite", "expireInvite", "changeRole", "remove", "leave",
+  "closeOrganization", "closeWithTeam", "restore", "restoreWithTeam", "purge", "deleteAccount", "suspend", "reinstate",
+])
+
+effect function stateRow(key: string): unknown!! {
+  const store = try Effect.serviceOption(CellStore)
+  if (Option.isNone(store)) return undefined
+  const [row] = store.value.rows<{ readonly state: string }>("select state from machine where area = 'identity' and key = ?", key)
+  return row === undefined ? undefined : (Effect.try(() => JSON.parse(row.state) as unknown) catch () => undefined)
+}
+
+effect function placeNow(key: InstanceKey, accepted: Org): Org!! {
+  const own = try stateRow(key)
+  const shared = try stateRow("~shared")
+  const merged = { ...initial, ...accepted, ...(typeof own === "object" ? own : {}), ...(typeof shared === "object" ? shared : {}) }
+  return decodeState(merged) catch () => accepted
+}
+
+effect function nowMs(): number!! {
+  const clock = try Effect.serviceOption(Clock)
+  return Option.isSome(clock) ? (try clock.value.now) : Date.now()
+}
+
+effect function projected(row: unknown): void!{ readonly retryable: boolean }!Projector {
+  try (try Projector).project(row)
+}
+
+const placeJob: Job<Event, Org, Projector | CellStore> = {
+  name: "identity_place",
+  when: (_accepted, event) => placeChanges.has(event.type),
+  perform: (key, accepted, _idem, cell) => effect {
+    const person = ids.parse("PersonId", key)
+    if (cell.kind !== "org" || person === undefined) return []
+    const o = try placeNow(key, accepted)
+    try projected({
+      kind: "spaces", op: "upsert", personId: person, orgId: cell.org, space: o.space, watched: o.watched,
+      phase: o.phase, suspended: o.suspended, accountDeleted: o.accountDeleted,
+    } satisfies SpaceRow)
+    return []
+  },
+}
+
+const recordJobs: ReadonlyArray<Job<Event, Org, Projector>> = Object.entries(recordedAs).map(([type, area]) => ({
+  name: `identity_record_${type}`,
+  when: (_accepted: Org, event: Event) => event.type === type,
+  perform: (key: InstanceKey, _accepted: Org, idem: string, cell: CellRef) => effect {
+    if (cell.kind !== "org" || area === undefined) return [] as ReadonlyArray<Event>
+    const at = try nowMs()
+    try projected(recordRow({ orgId: cell.org, entry: idem, area, what: type, about: key, at }))
+    return [] as ReadonlyArray<Event>
+  },
+}))
+
+const identityJobs: ReadonlyArray<Job<Event, Org, IdentityProviders | Projector | CellStore>> = [
+  placeJob,
+  ...recordJobs,
   {
     name: "sendMagicLink",
     when: (_accepted, event) => event.type === "sendLink",
@@ -222,11 +306,34 @@ schema CloseOrgInput {
 const keyOf = (key: string | undefined): InstanceKey => (key && key !== "" ? key : defaultKey) as InstanceKey
 const orgCell = (org: string, key?: string) => ({ cell: { kind: "org", org: org as OrgId } as CellRef, key: keyOf(key) })
 
-function simpleSendTool(event: Event) {
+type Send = (key: InstanceKey, event: Event, by: Sender<Role>) => { readonly before: unknown; readonly after: unknown }!ToolError
+
+const selfOnly: ReadonlySet<string> = new Set([
+  "signIn", "sendLink", "signInByLink", "signOut", "signOutOthers", "addPasskey", "removePasskey", "setAdvanced",
+  "acceptInvite", "leave", "deleteAccount",
+])
+
+function roleNameOf(acting: Acting): string {
+  return acting.principal.kind === "staff" || acting.role === "Staff" ? "Staff" : acting.role ?? "Outsider"
+}
+
+effect function admitted(tool: ToolInstance, acting: Acting, key: InstanceKey, event: Event): Sender<Role>!ToolError {
+  const refused: ToolError = { kind: "NotPermitted", needs: tool.needs }
+  if (!tool.as.includes(roleNameOf(acting))) throw refused
+  if (selfOnly.has(tool.name) && !(acting.principal.kind === "person" && (acting.principal.person as string) === (key as string))) throw refused
+  if (acting.suspended === true && changesTheSpace(event.type)) throw refused
+  return roleOfActing(acting)
+}
+
+function sending<I extends { readonly org: string; readonly key?: string }>(tool: ToolInstance, event: (input: I) => Event) {
   return {
-    at: (input: OrgKeyInput) => orgCell(input.org, input.key),
-    run: (acting: Acting, input: OrgKeyInput, send: (k: InstanceKey, ev: Event, by: Sender<Role>) => { readonly before: unknown; readonly after: unknown }!({ readonly kind: "Rejected"; readonly event: string } | { readonly kind: "NotAnInput"; readonly issues: string } | { readonly kind: "NotPermitted"; readonly needs: string } | { readonly kind: "NoLease" })) =>
-      send(keyOf(input.key), event, roleOfActing(acting)).pipe(Effect.map((r) => r.after)),
+    at: (input: I) => orgCell(input.org, input.key),
+    run: (acting: Acting, input: I, send: Send) => effect {
+      const key = keyOf(input.key)
+      const asked = event(input)
+      const by = try admitted(tool, acting, key, asked)
+      return (try send(key, asked, by)).after
+    },
   }
 }
 
@@ -291,59 +398,38 @@ const identityTools = bindTools(
   },
   {
     readOrg: { at: (i) => orgCell(i.org, i.key), run: () => succeed({ ok: true }) },
-    signIn: {
-      at: (i) => orgCell(i.org, i.key),
-      run: (acting, i, send) => send(keyOf(i.key), { type: "signIn", door: i.door }, roleOfActing(acting)).pipe(Effect.map((r) => r.after)),
-    },
-    sendLink: simpleSendTool({ type: "sendLink" }),
-    signInByLink: simpleSendTool({ type: "signInByLink" }),
-    signOut: simpleSendTool({ type: "signOut" }),
-    signOutOthers: simpleSendTool({ type: "signOutOthers" }),
-    addPasskey: simpleSendTool({ type: "addPasskey" }),
-    removePasskey: simpleSendTool({ type: "removePasskey" }),
-    setAdvanced: {
-      at: (i) => orgCell(i.org, i.key),
-      run: (acting, i, send) => send(keyOf(i.key), { type: "setAdvanced", on: i.on }, roleOfActing(acting)).pipe(Effect.map((r) => r.after)),
-    },
+    signIn: sending(toolSignIn.instance, (i: typeof SignInInput.Type) => ({ type: "signIn", door: i.door })),
+    sendLink: sending(toolSendLink.instance, () => ({ type: "sendLink" })),
+    signInByLink: sending(toolSignInByLink.instance, () => ({ type: "signInByLink" })),
+    signOut: sending(toolSignOut.instance, () => ({ type: "signOut" })),
+    signOutOthers: sending(toolSignOutOthers.instance, () => ({ type: "signOutOthers" })),
+    addPasskey: sending(toolAddPasskey.instance, () => ({ type: "addPasskey" })),
+    removePasskey: sending(toolRemovePasskey.instance, () => ({ type: "removePasskey" })),
+    setAdvanced: sending(toolSetAdvanced.instance, (i: AdvancedInput) => ({ type: "setAdvanced", on: i.on })),
     makeSpace: {
       at: (i) => ({ cell: { kind: "org", org: i.org as OrgId } as CellRef, key: defaultKey }),
       run: (acting, i, send) => effect {
         const key = try spaceMade(acting, i)
-        const made = try send(key, { type: "makeSpace", space: i.space }, roleOfActing(acting))
-        return made.after
+        const asked: Event = { type: "makeSpace", space: i.space }
+        const by = try admitted(toolMakeSpace.instance, acting, key, asked)
+        return (try send(key, asked, by)).after
       },
     },
-    invite: {
-      at: (i) => orgCell(i.org, i.key),
-      run: (acting, i, send) => send(keyOf(i.key), { type: "invite", forMe: i.forMe ?? true }, roleOfActing(acting)).pipe(Effect.map((r) => r.after)),
-    },
-    acceptInvite: {
-      at: (i) => orgCell(i.org, i.key),
-      run: (_acting, i, send) => send(keyOf(i.key), { type: "acceptInvite" }, invitedSender()).pipe(Effect.map((r) => r.after)),
-    },
-    cancelInvite: simpleSendTool({ type: "cancelInvite" }),
-    changeRole: {
-      at: (i) => orgCell(i.org, i.key),
-      run: (acting, i, send) => send(keyOf(i.key), { type: "changeRole", role: i.role }, roleOfActing(acting)).pipe(Effect.map((r) => r.after)),
-    },
-    remove: simpleSendTool({ type: "remove" }),
-    leave: simpleSendTool({ type: "leave" }),
-    renameOrganization: simpleSendTool({ type: "renameOrganization" }),
-    closeOrganization: {
-      at: (i) => orgCell(i.org, i.key),
-      run: (acting, i, send) => send(keyOf(i.key), { type: "closeOrganization" }, roleOfActing(acting)).pipe(Effect.map((r) => r.after)),
-    },
-    restore: simpleSendTool({ type: "restore" }),
-    deleteAccount: {
-      at: (i) => orgCell(i.org, i.key),
-      run: (acting, i, send) => send(keyOf(i.key), { type: "deleteAccount" }, roleOfActing(acting)).pipe(Effect.map((r) => r.after)),
-    },
-    suspend: simpleSendTool({ type: "suspend" }),
-    reinstate: simpleSendTool({ type: "reinstate" }),
-    openSupportView: simpleSendTool({ type: "openSupportView" }),
+    invite: sending(toolInvite.instance, (i: InviteInput) => ({ type: "invite", forMe: i.forMe ?? true })),
+    acceptInvite: sending(toolAcceptInvite.instance, () => ({ type: "acceptInvite" })),
+    cancelInvite: sending(toolCancelInvite.instance, () => ({ type: "cancelInvite" })),
+    changeRole: sending(toolChangeRole.instance, (i: typeof RoleChangeInput.Type) => ({ type: "changeRole", role: i.role })),
+    remove: sending(toolRemoveMember.instance, () => ({ type: "remove" })),
+    leave: sending(toolLeave.instance, () => ({ type: "leave" })),
+    renameOrganization: sending(toolRenameOrganization.instance, () => ({ type: "renameOrganization" })),
+    closeOrganization: sending(toolCloseOrganization.instance, () => ({ type: "closeOrganization" })),
+    restore: sending(toolRestoreOrganization.instance, () => ({ type: "restore" })),
+    deleteAccount: sending(toolDeleteAccount.instance, () => ({ type: "deleteAccount" })),
+    suspend: sending(toolSuspend.instance, () => ({ type: "suspend" })),
+    reinstate: sending(toolReinstate.instance, () => ({ type: "reinstate" })),
+    openSupportView: sending(toolOpenSupportView.instance, () => ({ type: "openSupportView" })),
   },
 )
-
 
 function orgOf(from: CellRef): OrgId {
   return from.kind === "org" ? from.org : ("org_00000000000000000000000000" as OrgId)
@@ -377,16 +463,8 @@ function isStopped(state: Org): boolean {
 }
 
 const identityEmits = [
-  emit(
-    emitIdentityOrgClosedProjects.instance,
-    (after: Org) => ({ phase: after.phase }),
-    (_msg, from) => projectTargetForOrg(from, defaultProjectForOrg(orgOf(from)) as unknown as InstanceKey),
-  ),
-  emit(
-    emitIdentityOrgRestoredProjects.instance,
-    (after: Org) => ({ phase: after.phase }),
-    (_msg, from) => projectTargetForOrg(from, defaultProjectForOrg(orgOf(from)) as unknown as InstanceKey),
-  ),
+  emit(emitIdentityTeamClosed.instance, () => ({}), (_msg, from) => ({ cell: from, key: everyInstance })),
+  emit(emitIdentityTeamRestored.instance, () => ({}), (_msg, from) => ({ cell: from, key: everyInstance })),
   emit(
     emitIdentityStopContainers.instance,
     (after: Org) => ({ stopped: isStopped(after), halted: isStopped(after) }),
@@ -409,16 +487,18 @@ const identityEmits = [
   ),
   emit(
     emitIdentityClosedBilling.instance,
-    (_after: Org, _before: unknown, _detail: unknown, key: InstanceKey) => {
+    (_after: Org, _before: unknown, _detail: unknown, key: InstanceKey, from: CellRef) => {
       const person = ids.parse("PersonId", key)
-      return person === undefined ? undefined : { person }
+      return person === undefined || from.kind !== "org" || from.org !== spaceOf(person) ? undefined : { person }
     },
     (msg) => ({ cell: { kind: "person", person: msg.person } as CellRef, key: "" as InstanceKey }),
   ),
 ]
 
 schema CronPurgeMsg { readonly days?: number }
-schema AppleS2sEventMsg { readonly action: string }
+schema AppleS2sEventMsg { readonly action: string; readonly person: string }
+schema AccountClosedMsg { readonly person: string }
+schema TeamWide {}
 
 const cronPurgeListener: Listener<Event, Sender<Role>, undefined, CronPurgeMsg> = {
   type: "cron.purge_30d",
@@ -430,11 +510,27 @@ const cronPurgeListener: Listener<Event, Sender<Role>, undefined, CronPurgeMsg> 
 const appleS2sListener: Listener<Event, Sender<Role>, undefined, AppleS2sEventMsg> = {
   type: "apple.s2s",
   decode: AppleS2sEventMsg,
-  event: (o) => (o.action === "account-delete" ? [{ event: { type: "deleteAccount" as const }, detail: undefined }] : [{ event: { type: "signOut" as const }, detail: undefined }]),
+  event: (o) => [{
+    event: o.action === "account-delete" ? { type: "deleteAccount" as const } : { type: "signOut" as const },
+    detail: undefined,
+    key: o.person as InstanceKey,
+  }],
   sender: () => succeed(ownerSender()),
 }
 
-const identityListens = [cronPurgeListener, appleS2sListener]
+const accountClosedListener: Listener<Event, Sender<Role>, undefined, AccountClosedMsg> = {
+  type: "identity.accountClosed",
+  decode: AccountClosedMsg,
+  event: (o) => [{ event: { type: "deleteAccount" as const }, detail: undefined, key: o.person as InstanceKey }],
+  sender: () => succeed(ownerSender()),
+}
+
+const identityListens = [cronPurgeListener, appleS2sListener, accountClosedListener]
+
+const identityAccepts = [
+  accept(acceptIdentityTeamClosed.instance, TeamWide, () => ({ event: { type: "closeWithTeam" as const }, detail: undefined }), () => succeed(ownerSender())),
+  accept(acceptIdentityTeamRestored.instance, TeamWide, () => ({ event: { type: "restoreWithTeam" as const }, detail: undefined }), () => succeed(ownerSender())),
+]
 
 const appleS2sWebhook = {
   vendor: "apple-s2s",
@@ -450,7 +546,7 @@ const appleS2sWebhook = {
     return [{
       cell: { kind: "org", org: verified.org } as CellRef,
       type: "apple.s2s",
-      body: { action: verified.action },
+      body: { action: verified.action, person: ownerOfSpace(verified.org) },
     }]
   },
 }
@@ -460,7 +556,7 @@ export const identity = defineArea({
   hosts: [identityHost],
   tools: identityTools,
   emits: identityEmits,
-  accepts: [],
+  accepts: identityAccepts,
   listens: identityListens,
   webhooks: [appleS2sWebhook],
   secrets: ["CF_ACCOUNT_ID", "CF_EMAIL_TOKEN", "CF_API_TOKEN", "EMAIL_FROM", "TURNSTILE_SECRET"],

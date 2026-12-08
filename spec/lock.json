@@ -174,7 +174,7 @@
       ],
       "Story: Choose a plan / A person starts their first paid plan on Stripe's Checkout": [
         "4974220ebc55",
-        "510f8ca6e832",
+        "b3decac5210e",
         "4155ae581ee6"
       ],
       "Story: Choose a plan / Changing the plan or the card, cancelling and reading receipts happen in Stripe's portal": [
@@ -218,8 +218,8 @@
         "70c9290ddbd6"
       ],
       "Story: Choose a plan / Deleting the account cancels its subscription at once, and nothing new is held, bought or begun": [
-        "a0283cb2edbe",
-        "d8af42aa7a2d",
+        "c8f39900bd5b",
+        "59888c6ad2ad",
         "4155ae581ee6"
       ],
       "## Story: Use calls": [
@@ -1257,6 +1257,11 @@
         "a27ceed306f6",
         "a738d881aa06"
       ],
+      "Story: Delete a team / Deleting or restoring a team does so for everyone in it at once": [
+        "bc64ae557124",
+        "719140d494a7",
+        "690e8e74d2eb"
+      ],
       "Story: Delete a team / A deleted space is kept 30 days, then purged for good": [
         "cd70d4a2b4b0",
         "a9a117ca9d34",
@@ -1271,13 +1276,13 @@
         "de59d5aa9263"
       ],
       "Story: Delete my account / Deleting my account leaves every team, closes my own space with its projects, cancels my plan and signs me out everywhere": [
-        "a1f8f29abfac",
+        "edee32bc4675",
         "627f45890b50",
         "56a98ef52218"
       ],
       "Story: Delete my account / Deleting my account is refused while I am the last owner of a team that has other members": [
-        "81030c85e3b3",
-        "2fba5674da99",
+        "594f50484fe8",
+        "054d6d4c641a",
         "c5cf50a02253"
       ],
       "Story: Delete my account / Deleting an account is recorded in each team it left": [
@@ -1309,7 +1314,7 @@
         "c68dbac87385"
       ],
       "Story: Suspend an account / While suspended, a person only signs in, reads, downloads and pays": [
-        "76d939fba4f0",
+        "e66e76fb1da1",
         "6bb70d98c2c3",
         "639dc681bc69"
       ],
@@ -1336,7 +1341,7 @@
       ],
       "Story: Wire and tool bindings for identity / Identity declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "d5a10c302b9e",
+        "6b625fe2153b",
         "e42744123992"
       ]
     },
@@ -1349,66 +1354,66 @@
       ],
       "Story: Use a domain I own / Each domain is held by at most one app: which app, where it stands, and what needs doing when it needs attention": [
         "300c67f1ba80",
-        "ab3551925d9c",
+        "86e42c967200",
         "c68dbac87385"
       ],
       "Story: Use a domain I own / Only a sender whose role may manage domains connects or disconnects one, as the permission table says": [
         "e3b0c44298fc",
         "5f98c20ec4d9",
-        "b0321cb92810"
+        "3dbad477d85e"
       ],
       "Story: Use a domain I own / Connecting a domain no app holds shows its one record and waits until the record is seen": [
         "737253b8ad5c",
         "1eac584d9a41",
-        "410584f7076b"
+        "40f2e7755437"
       ],
       "Story: Use a domain I own / Only the app that holds a domain lets it go, and nothing else changes which app holds it": [
         "e3b0c44298fc",
         "399a7ade1bc6",
-        "410584f7076b"
+        "40f2e7755437"
       ],
       "Story: Use a domain I own / A domain becomes Active only once the Platform has seen its record": [
         "e3b0c44298fc",
         "885edfcd5079",
-        "410584f7076b"
+        "40f2e7755437"
       ],
       "Story: Use a domain I own / The Platform looks again at every connected domain: every minute for an hour after it is connected or a problem is found, then every hour; every hour while it is Active; and every minute while it is disconnecting, until it is let go": [
         "00e89c7a91e4",
         "c2441540e726",
-        "410584f7076b"
+        "40f2e7755437"
       ],
       "Story: Use a domain I own / A domain whose record goes missing or wrong needs attention, and says what to do": [
         "6c38f3d5a273",
         "1d90e5d3fc3d",
-        "6a80285562e7"
+        "2d498e5619fd"
       ],
       "Story: Use a domain I own / Disconnecting a domain stops the app answering on it, and the domain is gone once the Platform has let it go": [
-        "be530c0e69aa",
-        "34f8807f218f",
-        "410584f7076b"
+        "6375527c2f99",
+        "d29b2ccde504",
+        "40f2e7755437"
       ],
       "Story: Use a domain I own / The published app answers on a domain only while it is Active": [
         "e3b0c44298fc",
         "ea756298b857",
-        "410584f7076b"
+        "40f2e7755437"
       ],
       "Story: Use a domain I own / A domain has a name and an app exactly while it is connected, and a problem exactly while it needs attention": [
         "e3b0c44298fc",
         "3572a3dedabf",
-        "410584f7076b"
+        "40f2e7755437"
       ],
       "Story: Use a domain I own / A connected domain becomes Active": [
         "e3b0c44298fc",
         "abecdb4dadbe",
-        "410584f7076b"
+        "40f2e7755437"
       ],
       "## Story: Wire and tool bindings for domains": [
-        "19586e9d5938"
+        "ef40cf341402"
       ],
       "Story: Wire and tool bindings for domains / Domains declares its tools": [
         "e3b0c44298fc",
-        "53fb3a62bb56",
-        "019f3def6d9c"
+        "a46101ae1e12",
+        "e42744123992"
       ]
     },
     "spec/hosting/index.md": {
@@ -1419,34 +1424,34 @@
         "b91551c0ff8d"
       ],
       "Story: Open the preview / An app has a preview, a published version and the one published before it, whether the published app is up, who may open the preview, and what billing or staff took down": [
-        "16aec9ca6a4e",
-        "9b21c64938a4",
+        "31cbcea01c48",
+        "f6110537128f",
         "c68dbac87385"
       ],
       "Story: Open the preview / Only a sender whose role may build publishes, as the permission table says": [
         "e3b0c44298fc",
         "f9d3f1d65ed1",
-        "77b5211fb972"
+        "4effe6436489"
       ],
       "Story: Open the preview / Every version that passed its checks becomes the preview": [
         "8e3b740c312f",
         "6adf640f2ce1",
-        "421eaf2da5cb"
+        "543e3ca46adc"
       ],
       "Story: Open the preview / The preview answers only while it has a version, its project is not deleted, and staff have not taken it down": [
         "e3b0c44298fc",
         "21bb008d88fb",
-        "421eaf2da5cb"
+        "543e3ca46adc"
       ],
       "Story: Open the preview / Who opens the preview is chosen in the Share dialog: only the people invited, or anyone with the link": [
         "f3820bfee638",
         "bd06ed08f0d6",
-        "9b39d17c0aa7"
+        "eb5cd8abc7bc"
       ],
       "Story: Open the preview / A preview opens for anyone with the link": [
         "e3b0c44298fc",
         "98f3a0b49a94",
-        "90d005edb0b7"
+        "6f1d8e2122fa"
       ],
       "## Story: Publish and go back": [
         "a170fe3e15eb"
@@ -1454,47 +1459,47 @@
       "Story: Publish and go back / Publish makes the preview the published app, in one press, by someone who may build": [
         "c18337cae645",
         "9ed0d56acd1a",
-        "421eaf2da5cb"
+        "543e3ca46adc"
       ],
       "Story: Publish and go back / The published app answers while it is online, its project is not deleted, and neither billing nor staff took it down": [
         "e3b0c44298fc",
         "3e6e4884dd19",
-        "421eaf2da5cb"
+        "543e3ca46adc"
       ],
       "Story: Publish and go back / The published app is behind whenever the preview is newer": [
         "c9a718a52a03",
         "246ab479848e",
-        "421eaf2da5cb"
+        "543e3ca46adc"
       ],
       "Story: Publish and go back / Only a version that passed its checks is ever published, the version kept to go back to is older than it, and the published app is up only with a version": [
         "e3b0c44298fc",
         "99fa5bf04e30",
-        "421eaf2da5cb"
+        "543e3ca46adc"
       ],
       "Story: Publish and go back / Go back makes the version published before live again, in one press": [
         "9f560390aca7",
         "7e2c7138441e",
-        "421eaf2da5cb"
+        "543e3ca46adc"
       ],
       "Story: Publish and go back / Stop publishing takes the published app offline, keeps its version, and publishing again brings that version back": [
         "7318cbcacf45",
         "14104f8b9a6f",
-        "421eaf2da5cb"
+        "543e3ca46adc"
       ],
       "Story: Publish and go back / Only a person who may build changes what is published": [
         "a930cd9cc766",
         "d2f0517c7158",
-        "421eaf2da5cb"
+        "543e3ca46adc"
       ],
       "Story: Publish and go back / A version is published, a newer one replaces it, and the person goes back": [
         "e3b0c44298fc",
         "54736a41eafd",
-        "421eaf2da5cb"
+        "543e3ca46adc"
       ],
       "Story: Publish and go back / A published app is stopped and keeps its version": [
         "e3b0c44298fc",
         "5dde6c1c0462",
-        "421eaf2da5cb"
+        "543e3ca46adc"
       ],
       "## Story: Keep the app up": [
         "b1f8edc12cfd"
@@ -1502,24 +1507,29 @@
       "Story: Keep the app up / Billing pauses the published app once a cancelled plan's grace has ended, and resumes it on a new plan": [
         "66e61e59ddaf",
         "7e330eae255e",
-        "421eaf2da5cb"
+        "543e3ca46adc"
       ],
       "Story: Keep the app up / Deleting the project withdraws its preview and published app at once, and restoring it brings them back as they were": [
         "e9f1cb96d0cc",
-        "b0f4db12600f",
-        "6cdd770d8052"
+        "55a84747b431",
+        "0ff593d57288"
+      ],
+      "Story: Keep the app up / Purging the project takes its preview and published app away for good": [
+        "8f78a3f12ab8",
+        "b717a1b0289b",
+        "543e3ca46adc"
       ],
       "Story: Keep the app up / Staff take down a preview or a published app that breaks the rules, and only staff put it back": [
         "671e4442a92e",
         "f17693db7ad7",
-        "421eaf2da5cb"
+        "543e3ca46adc"
       ],
       "## Story: Wire and tool bindings for hosting": [
         "1c0564668dec"
       ],
       "Story: Wire and tool bindings for hosting / Hosting declares its cross-area wires and tools": [
         "e3b0c44298fc",
-        "563e59a1c7b7",
+        "26e6cb4787fe",
         "e42744123992"
       ]
     },
@@ -1797,7 +1807,7 @@
         "11c77af9fc16"
       ],
       "Story: Keep my work mine / After 30 days the sweeper purges a deleted project, its records go with it, and a purged project is gone for ever": [
-        "a196ea9a7bca",
+        "9dc2f6089c8c",
         "71fb6bf2ef6e",
         "c0b7a15198fc"
       ],
@@ -1811,7 +1821,7 @@
       ],
       "Story: Wire and tool bindings for projects / Projects declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "c81d2c82f43f",
+        "343905bb9f79",
         "e42744123992"
       ]
     },

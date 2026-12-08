@@ -476,3 +476,10 @@ export async function ensureAuthSchema(auth: Auth, db?: AuthD1Database) {
 }
 
 export type Auth = Effect.Success<ReturnType<typeof makeAuth>>
+
+export async function forgetPerson(auth: Auth, person: string) {
+  const context = await auth.$context
+  await context.adapter.deleteMany({ model: "passkey", where: [{ field: "userId", value: person }] })
+  await context.adapter.deleteMany({ model: "member", where: [{ field: "userId", value: person }] })
+  await context.internalAdapter.deleteUser(person)
+}

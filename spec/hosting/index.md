@@ -27,7 +27,7 @@ of [Identity](../identity/index.md#each-role-may-do-what-its-row-of-the-permissi
 Checks deliver a passed run as the Owner. The sharing of the App preview
 part is Review's, Billing pauses the published app, Staff take a preview or
 a published app down, and Projects withdraws both while the project is
-deleted.
+deleted and takes them away for good when it is purged.
 
 ```quint
 import identity as I from "../identity"
@@ -37,13 +37,13 @@ type Part = ThePreview | ThePublished
 type App = {
   preview: int, published: int, previous: int, online: bool,
   audience: Audience, epoch: int,
-  paused: bool, previewDown: bool, publishedDown: bool, withdrawn: bool
+  paused: bool, previewDown: bool, publishedDown: bool, withdrawn: bool, gone: bool
 }
 
 pure val initial: App = {
   preview: 0, published: 0, previous: 0, online: false,
   audience: Invited, epoch: 0,
-  paused: false, previewDown: false, publishedDown: false, withdrawn: false
+  paused: false, previewDown: false, publishedDown: false, withdrawn: false, gone: false
 }
 
 pure def roleOf(by: Sender): I::Role =
@@ -253,7 +253,7 @@ addresses.
 pure def canWithdraw(a: App, by: Sender): bool = by == Projects and not(a.withdrawn)
 pure def withdraw(a: App, by: Sender): App = { ...a, withdrawn: true }
 
-pure def canBringBack(a: App, by: Sender): bool = by == Projects and a.withdrawn
+pure def canBringBack(a: App, by: Sender): bool = by == Projects and a.withdrawn and not(a.gone)
 pure def bringBack(a: App, by: Sender): App = { ...a, withdrawn: false }
 
 pure def alwaysAWithdrawnAppAnswersNothing(a: App): bool =
@@ -263,6 +263,24 @@ pure def stepOnlyProjectsWithdraws(before: App, via: str, after: App): bool =
   after.withdrawn != before.withdrawn implies (via == "withdraw" or via == "bringBack")
 
 pure def sometimesWithdrawnWhilePublished(a: App): bool = a.withdrawn and a.online
+```
+
+### Purging the project takes its preview and published app away for good
+
+Both stop for good and their addresses go: what ran them is deleted, and
+nothing brings them back.
+
+```quint
+pure def canForget(a: App, by: Sender): bool = by == Projects and a.withdrawn and not(a.gone)
+pure def forget(a: App, by: Sender): App = { ...a, gone: true }
+
+pure def alwaysAGoneAppStaysWithdrawn(a: App): bool = a.gone implies a.withdrawn
+
+pure def stepAGoneAppNeverComesBack(before: App, after: App): bool = before.gone implies after.gone
+
+pure def sometimesGone(a: App): bool = a.gone
+
+pure val eval_witness_sometimesGone = (("withdraw", Projects), ("forget", Projects))
 ```
 
 ### Staff take down a preview or a published app that breaks the rules, and only staff put it back
@@ -314,6 +332,11 @@ pure val acceptProjectsWithdrawHosting: W::Wire = {
   name: "projectsWithdrawHosting", side: W::Accept, from: "projects",
   after: Set("remove", "removeWithOrganization"),
   to: "hosting", does: "withdraw", as: "Projects", onRefused: W::Drop, machine: reflected
+}
+pure val acceptProjectsForgetHosting: W::Wire = {
+  name: "projectsForgetHosting", side: W::Accept, from: "projects",
+  after: Set("purge"),
+  to: "hosting", does: "forget", as: "Projects", onRefused: W::Drop, machine: reflected
 }
 pure val acceptProjectsBringBackHosting: W::Wire = {
   name: "projectsBringBackHosting", side: W::Accept, from: "projects",

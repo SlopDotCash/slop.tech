@@ -610,6 +610,29 @@ pure def canRestore(o: Org, by: Role): bool =
 pure def restore(o: Org, by: Role): Org = { ...o, phase: Active }
 ```
 
+### Deleting or restoring a team does so for everyone in it at once
+
+When an owner deletes the team, it is deleted for every person in it: no
+other owner invites or renames in it, every pending invite ends as above,
+and any owner may restore it while it is kept and still has an owner.
+Restoring brings it back for everyone, and no ended invite comes back.
+
+```quint
+pure def canCloseWithTeam(o: Org, by: Role): bool = by == Owner and o.space == Team and o.phase == Active
+pure def closeWithTeam(o: Org, by: Role): Org = closeOrganization(o, by)
+
+pure def canRestoreWithTeam(o: Org, by: Role): bool =
+  by == Owner and o.owners > 0 and o.space == Team and o.phase == Deleted and o.daysDeleted < retentionDays
+pure def restoreWithTeam(o: Org, by: Role): Org = { ...o, phase: Active }
+
+pure def stepATeamIsDeletedForEveryoneWithoutAnInvite(before: Org, via: str, after: Org): bool =
+  (via == "closeWithTeam" implies (after.phase == Deleted and after.watched != Invited)) and
+  (via == "restoreWithTeam" implies after.phase == Active)
+
+pure val eval_witness_canRestoreWithTeam =
+  (("invite", true, Owner), ("closeWithTeam", Owner), ("restoreWithTeam", Owner))
+```
+
 ### A deleted space is kept 30 days, then purged for good
 
 Its data is kept 30 days and a team can be restored in that time. A purged
@@ -657,7 +680,8 @@ cancelled ([Billing](../billing/)); a domain I bought stays mine to
 transfer. Every device I am signed in on is signed out, my passkeys and my
 Advanced switch go, and an emailed link I asked for stops working. A deleted
 account stays deleted: it is in no space and holds no invite, passkey or
-signed-in device again. I delete it while signed in. On screen this is
+signed-in device again, and a later sign-in by the same Google, Apple or
+email makes a new, empty account. I delete it while signed in. On screen this is
 Settings › Delete my account, confirmed by typing my email.
 
 ```quint
@@ -687,10 +711,12 @@ pure def stepDeletingMyAccountEndsEverything(before: Org, via: str, after: Org):
 ### Deleting my account is refused while I am the last owner of a team that has other members
 
 Name another owner first. An account already deleted cannot be deleted
-again.
+again. I delete it signed in, from my own space; each team I am in then
+deletes it there too, whether or not I signed in to that team.
 
 ```quint
-pure def canDeleteAccount(o: Org): bool = signedIn(o) and not(lastOwnerOfOthers(o))
+pure def canDeleteAccount(o: Org): bool =
+  not(o.accountDeleted) and (signedIn(o) or o.space == Team) and not(lastOwnerOfOthers(o))
 
 pure def stepTheLastOwnerKeepsTheirAccount(before: Org, via: str, after: Org): bool =
   via == "deleteAccount" implies not(lastOwnerOfOthers(before))
@@ -764,7 +790,9 @@ pure def stepSuspendingStopsWork(before: Org, via: str, after: Org): bool =
 
 Every other change is refused until staff reinstate the account: making a
 space or a team, invites and every other change to who is in a team,
-renaming, deleting and restoring a team. Nothing a person who can edit may
+renaming, deleting and restoring a team, and every change to a project. The
+suspension is kept with the account in the person's own space and holds in
+every team they are in. Nothing a person who can edit may
 do stays open. A person may still leave a team and delete their account:
 both concern only them.
 
@@ -834,15 +862,25 @@ pure val eval_witness_sometimesStaffLooked = ("openSupportView", Staff)
 import wire as W from "../kinds/wire"
 import tool as T from "../kinds/tool"
 
-pure val emitIdentityOrgClosedProjects: W::Wire = {
-  name: "identityOrgClosedProjects", side: W::Emit, from: "identity",
-  after: Set("closeOrganization", "deleteAccount"), to: "projects",
-  does: "removeWithOrganization", as: "Owner", onRefused: W::Drop, machine: reflected
+pure val emitIdentityTeamClosed: W::Wire = {
+  name: "identityTeamClosed", side: W::Emit, from: "identity",
+  after: Set("closeOrganization"), to: "identity",
+  does: "closeWithTeam", as: "Owner", onRefused: W::Drop, machine: reflected
 }
-pure val emitIdentityOrgRestoredProjects: W::Wire = {
-  name: "identityOrgRestoredProjects", side: W::Emit, from: "identity",
-  after: Set("restore"), to: "projects",
-  does: "restoreWithOrganization", as: "Owner", onRefused: W::Drop, machine: reflected
+pure val acceptIdentityTeamClosed: W::Wire = {
+  name: "identityTeamClosed", side: W::Accept, from: "identity",
+  after: Set("closeOrganization"), to: "identity",
+  does: "closeWithTeam", as: "Owner", onRefused: W::Drop, machine: reflected
+}
+pure val emitIdentityTeamRestored: W::Wire = {
+  name: "identityTeamRestored", side: W::Emit, from: "identity",
+  after: Set("restore"), to: "identity",
+  does: "restoreWithTeam", as: "Owner", onRefused: W::Drop, machine: reflected
+}
+pure val acceptIdentityTeamRestored: W::Wire = {
+  name: "identityTeamRestored", side: W::Accept, from: "identity",
+  after: Set("restore"), to: "identity",
+  does: "restoreWithTeam", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 pure val emitIdentityStopContainers: W::Wire = {
   name: "identityStopContainers", side: W::Emit, from: "identity",
@@ -876,27 +914,27 @@ pure val toolReadOrg: T::Tool = {
 }
 pure val toolSignIn: T::Tool = {
   name: "signIn", fullName: "identity_signIn", does: T::Sends("signIn"),
-  as: Set("Owner", "Member", "Invited", "Outsider"),
+  as: Set("Owner", "Member", "Invited"),
   needs: "Nothing", surfaces: Set(T::Web, T::Run), machine: reflected
 }
 pure val toolSendLink: T::Tool = {
   name: "sendLink", fullName: "identity_sendLink", does: T::Sends("sendLink"),
-  as: Set("Owner", "Member", "Invited", "Outsider"),
+  as: Set("Owner", "Member", "Invited"),
   needs: "Nothing", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolSignInByLink: T::Tool = {
   name: "signInByLink", fullName: "identity_signInByLink", does: T::Sends("signInByLink"),
-  as: Set("Owner", "Member", "Invited", "Outsider"),
+  as: Set("Owner", "Member", "Invited"),
   needs: "Nothing", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolSignOut: T::Tool = {
   name: "signOut", fullName: "identity_signOut", does: T::Sends("signOut"),
-  as: Set("Owner", "Member", "Invited", "Outsider"),
+  as: Set("Owner", "Member", "Invited"),
   needs: "Nothing", surfaces: Set(T::Web, T::Run), machine: reflected
 }
 pure val toolSignOutOthers: T::Tool = {
   name: "signOutOthers", fullName: "identity_signOutOthers", does: T::Sends("signOutOthers"),
-  as: Set("Owner", "Member", "Invited", "Outsider"),
+  as: Set("Owner", "Member", "Invited"),
   needs: "Nothing", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolAddPasskey: T::Tool = {
@@ -957,7 +995,7 @@ pure val toolRestoreOrganization: T::Tool = {
 }
 pure val toolDeleteAccount: T::Tool = {
   name: "deleteAccount", fullName: "identity_deleteAccount", does: T::Sends("deleteAccount"),
-  as: Set("Owner", "Member", "Outsider"),
+  as: Set("Owner", "Member"),
   needs: "Nothing", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolSuspend: T::Tool = {

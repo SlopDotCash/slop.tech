@@ -1,0 +1,33 @@
+import { Schema } from "effect"
+
+export const recordAreas = ["People", "Team", "Staff", "Sharing", "Publishing", "Plan"] as const
+
+export const RecordRow = Schema.Struct({
+  kind: Schema.Literal("record"),
+  op: Schema.Literal("add"),
+  orgId: Schema.String,
+  entry: Schema.String,
+  area: Schema.Literals(recordAreas),
+  what: Schema.String,
+  about: Schema.String,
+  at: Schema.Number,
+})
+export type RecordRow = typeof RecordRow.Type
+
+/** @throws {never} */
+export function recordRow(entry: Omit<RecordRow, "kind" | "op">): RecordRow {
+  return { kind: "record", op: "add", ...entry }
+}
+
+export const SpaceRow = Schema.Struct({
+  kind: Schema.Literal("spaces"),
+  op: Schema.Literal("upsert"),
+  personId: Schema.String,
+  orgId: Schema.String,
+  space: Schema.String,
+  watched: Schema.String,
+  phase: Schema.String,
+  suspended: Schema.Boolean,
+  accountDeleted: Schema.Boolean,
+})
+export type SpaceRow = typeof SpaceRow.Type

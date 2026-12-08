@@ -218,6 +218,7 @@ const checkedApp: App = {
   previewDown: false,
   publishedDown: false,
   withdrawn: false,
+  gone: false,
 }
 
 effect function scriptsOf(project: string) {

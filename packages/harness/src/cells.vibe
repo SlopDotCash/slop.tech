@@ -1,6 +1,6 @@
 // spec/delivery/index.md, "Story: A message between cells is applied once"
 import { CellStore, Clock, Courier, Projector, ProviderInputs, cellName, cellsOf, serveCell } from "@vc/kit"
-import type { Acting, AreaModule, BoundTool, CellRef, CellRuntime, ClockShape, IdemKey, Instant, Policies, ProjectorShape, ProviderInputsShape, Reply, Signal, ToolError, TransportShape } from "@vc/kit"
+import type { Acting, AreaModule, BoundTool, CellRef, CellRuntime, ClockShape, Command, IdemKey, Instant, Policies, ProjectorShape, ProviderInputsShape, Reply, Signal, ToolError, TransportShape } from "@vc/kit"
 import { DEFAULT_NAMESPACE, NAMESPACE_HEADER, Twins } from "@vc/twins"
 import { openDatabase, scratchDir } from "./sqlite.ts"
 import type { Database } from "./sqlite.ts"
@@ -40,7 +40,7 @@ export interface CellsOptions {
   readonly secrets?: Readonly<Record<string, string>>
   readonly webhooks?: boolean
   readonly maxSettleRounds?: number
-  readonly around?: (ref: CellRef, runtime: CellRuntime, clock: ClockShape, deliver: (signal: Signal) => boolean!!) => CellRuntime
+  readonly around?: (ref: CellRef, runtime: CellRuntime, clock: ClockShape, command: (to: CellRef, command: Command) => boolean!!) => CellRuntime
   readonly projector?: ProjectorShape
 }
 
@@ -155,7 +155,8 @@ export effect function inCells(areas: ReadonlyArray<AreaModule<string>>, options
       |> Effect.provideService(%, Clock, clock)
       |> Effect.provideService(%, ProviderInputs, { secrets, endpoints })
     const served = try (options.projector === undefined ? serving : Effect.provideService(serving, Projector, options.projector))
-    const runtime = options.around?.(ref, served, clock, (signal) => courier.deliver(signal) |> Effect.map(%, () => true) |> Effect.catch(%, () => succeed(false))) ?? served
+    const reach = (to: CellRef, command: Command) => cell(to) |> Effect.flatMap(%, (other) => other.runtime.command(command)) |> Effect.map(%, (reply) => reply.kind !== "refused")
+    const runtime = options.around?.(ref, served, clock, reach) ?? served
     const opened: Live = { ref, db, runtime, pumps: new Set() }
     live.set(cellName(ref), opened)
     return opened

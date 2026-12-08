@@ -48,14 +48,14 @@ it.live(`Sign in, work as a team, delete a team, suspend and support: magic link
       kind: "tool",
       tool: "identity_signIn",
       acting: owner,
-      input: { org, door: "Google" },
+      input: { org, key: ownerPerson, door: "Google" },
       idem: "id-signin-1" as IdemKey,
     })
     const sentLink = try rt.command({
       kind: "tool",
       tool: "identity_sendLink",
       acting: owner,
-      input: { org },
+      input: { org, key: ownerPerson },
       idem: "id-sendlink-1" as IdemKey,
     })
     try env.settle()
@@ -64,63 +64,63 @@ it.live(`Sign in, work as a team, delete a team, suspend and support: magic link
       kind: "tool",
       tool: "identity_signInByLink",
       acting: owner,
-      input: { org },
+      input: { org, key: ownerPerson },
       idem: "id-linkin-1" as IdemKey,
     })
     const passkeyAdded = try rt.command({
       kind: "tool",
       tool: "identity_addPasskey",
       acting: owner,
-      input: { org },
+      input: { org, key: ownerPerson },
       idem: "id-pk-1" as IdemKey,
     })
     const invited = try rt.command({
       kind: "tool",
       tool: "identity_invite",
       acting: owner,
-      input: { org, forMe: true },
+      input: { org, key: ownerPerson, forMe: true },
       idem: "id-inv-1" as IdemKey,
     })
     const accepted = try rt.command({
       kind: "tool",
       tool: "identity_acceptInvite",
-      acting: owner,
-      input: { org },
+      acting: personActing("Invited", org, ownerPerson),
+      input: { org, key: ownerPerson },
       idem: "id-acc-1" as IdemKey,
     })
     const changed = try rt.command({
       kind: "tool",
       tool: "identity_changeRole",
       acting: owner,
-      input: { org, role: "Owner" },
+      input: { org, key: ownerPerson, role: "Owner" },
       idem: "id-role-1" as IdemKey,
     })
     const support = try rt.command({
       kind: "tool",
       tool: "identity_openSupportView",
       acting: staff,
-      input: { org },
+      input: { org, key: ownerPerson },
       idem: "id-sup-1" as IdemKey,
     })
     const suspended = try rt.command({
       kind: "tool",
       tool: "identity_suspend",
       acting: staff,
-      input: { org },
+      input: { org, key: ownerPerson },
       idem: "id-susp-1" as IdemKey,
     })
     const reinstated = try rt.command({
       kind: "tool",
       tool: "identity_reinstate",
       acting: staff,
-      input: { org },
+      input: { org, key: ownerPerson },
       idem: "id-rein-1" as IdemKey,
     })
     const closed = try rt.command({
       kind: "tool",
       tool: "identity_closeOrganization",
       acting: owner,
-      input: { org, reason: "winding down" },
+      input: { org, key: ownerPerson, reason: "winding down" },
       idem: "id-close-1" as IdemKey,
     })
 

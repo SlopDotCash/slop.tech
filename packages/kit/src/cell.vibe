@@ -359,7 +359,12 @@ effect function onSignal(r: Run, s: Signal) {
   const [seen] = try rows<{ readonly id: string }>("select id from inbox where id = ?", s.id)
   if (seen !== undefined) return ack
   const body = s.body
-  if (body.kind === "wire") {
+  if (body.kind === "wire" && s.key === everyInstance) {
+    const to = r.cell.def.accepts.find((a) => a.wire.name === body.wire)?.wire.to
+    for (const each of to === undefined ? [] : try instancesOf(r, to)) {
+      try acceptWire(r, body.wire, body.msg, each, s.cause, `${s.id}:${each}`)
+    }
+  } else if (body.kind === "wire") {
     const outcome = try acceptWire(r, body.wire, body.msg, s.key, s.cause, s.id)
     if (outcome === "noLease") {
       try ask(r)

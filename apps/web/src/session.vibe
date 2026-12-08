@@ -68,13 +68,13 @@ const toBase64Url = (buffer: ArrayBuffer): string => {
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
 }
 
-const decodeOrgs = (raw: unknown): ReadonlyArray<OrgLink> => {
-  const list = Array.isArray(raw) ? raw : isRecord(raw) && Array.isArray(raw.organizations) ? raw.organizations : []
+const decodeSpaces = (raw: unknown, own: string): ReadonlyArray<OrgLink> => {
+  const list = isRecord(raw) && Array.isArray(raw.items) ? raw.items : []
   const orgs: Array<OrgLink> = []
   for (const item of list) {
-    if (!isRecord(item)) continue
-    const id = ids.parse("OrgId", item.id)
-    if (id !== undefined) orgs.push({ id, name: typeof item.name === "string" ? item.name : id })
+    if (!isRecord(item) || item.watched === "Invited") continue
+    const id = ids.parse("OrgId", item.org)
+    if (id !== undefined) orgs.push({ id, name: item.space === "Own" ? own : "Team" })
   }
   return orgs
 }
@@ -84,7 +84,7 @@ const decodeViewer = (sessionPayload: unknown, orgsPayload: unknown): Viewer | u
   const user = isRecord(sessionPayload.user) ? sessionPayload.user : undefined
   if (user === undefined || typeof user.id !== "string" || typeof user.email !== "string") return undefined
   const name = typeof user.name === "string" && user.name.length > 0 ? user.name : user.email
-  return { id: user.id as PersonId, name, email: user.email, orgs: decodeOrgs(orgsPayload) }
+  return { id: user.id as PersonId, name, email: user.email, orgs: decodeSpaces(orgsPayload, name) }
 }
 
 const errorReason = (raw: unknown, fallback: string): string => {
@@ -136,7 +136,7 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
   const fetchViewer = effect {
     const sess = jsonReq("/auth/get-session") catch () => ({ ok: false, status: 0, body: undefined })
     if (!sess.ok) return undefined
-    const orgs = jsonReq("/auth/organization/list") catch () => ({ ok: false, status: 0, body: [] })
+    const orgs = jsonReq("/api/v1/lists/spaces") catch () => ({ ok: false, status: 0, body: {} })
     return decodeViewer(sess.body, orgs.ok ? orgs.body : [])
   }
 

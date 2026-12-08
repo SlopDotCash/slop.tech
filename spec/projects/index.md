@@ -324,9 +324,12 @@ pure def stepOnlyTheOwnerBringsItBack(before: Project, via: str, after: Project)
 ### After 30 days the sweeper purges a deleted project, its records go with it, and a purged project is gone for ever
 
 The purge forgets the project's model calls
-([Models](../models/index.md#a-deleted-projects-calls-are-forgotten)) and
-lets its app's name go ([Hosting](../hosting/names.md#a-purged-projects-name-is-released)).
-A domain bought for it stays the person's.
+([Models](../models/index.md#a-deleted-projects-calls-are-forgotten)), lets
+its app's name go ([Hosting](../hosting/names.md#a-purged-projects-name-is-released))
+and its app's two addresses stop for good, and disconnects its domain
+([Domains](../hosting/domains.md#disconnecting-a-domain-stops-the-app-answering-on-it-and-the-domain-is-gone-once-the-platform-has-let-it-go)),
+which the person can then connect to another of their apps. A domain bought
+for it stays the person's.
 
 ```quint
 pure def canPurge(p: Project, by: Actor): bool =
@@ -393,6 +396,11 @@ pure val emitProjectsWithdrawHosting: W::Wire = {
   after: Set("remove", "removeWithOrganization"),
   to: "hosting", does: "withdraw", as: "Projects", onRefused: W::Drop, machine: reflected
 }
+pure val emitProjectsForgetHosting: W::Wire = {
+  name: "projectsForgetHosting", side: W::Emit, from: "projects",
+  after: Set("purge"),
+  to: "hosting", does: "forget", as: "Projects", onRefused: W::Drop, machine: reflected
+}
 pure val emitProjectsBringBackHosting: W::Wire = {
   name: "projectsBringBackHosting", side: W::Emit, from: "projects",
   after: Set("restore", "restoreWithOrganization"),
@@ -423,17 +431,12 @@ pure val emitProjectsReleaseNames: W::Wire = {
   after: Set("purge"), to: "hosting__names",
   does: "release", as: "Projects", onRefused: W::Drop, machine: reflected
 }
+pure val emitProjectsReleaseDomains: W::Wire = {
+  name: "projectsReleaseDomains", side: W::Emit, from: "projects",
+  after: Set("purge"), to: "hosting__domains",
+  does: "disconnect", as: "Projects", onRefused: W::Drop, machine: reflected
+}
 
-pure val acceptIdentityOrgClosedProjects: W::Wire = {
-  name: "identityOrgClosedProjects", side: W::Accept, from: "identity",
-  after: Set("closeOrganization", "deleteAccount"), to: "projects",
-  does: "removeWithOrganization", as: "Owner", onRefused: W::Drop, machine: reflected
-}
-pure val acceptIdentityOrgRestoredProjects: W::Wire = {
-  name: "identityOrgRestoredProjects", side: W::Accept, from: "identity",
-  after: Set("restore"), to: "projects",
-  does: "restoreWithOrganization", as: "Owner", onRefused: W::Drop, machine: reflected
-}
 pure val acceptHostingPromoteProjects: W::Wire = {
   name: "hostingPromoteProjects", side: W::Accept, from: "hosting",
   after: Set("publish"), to: "projects",

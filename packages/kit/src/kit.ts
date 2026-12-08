@@ -72,6 +72,7 @@ export interface Acting {
   readonly principal: Verified
   readonly org?: OrgId
   readonly role?: "Owner" | "Editor" | "Viewer" | "Member" | "Invited" | "Staff"
+  readonly suspended?: boolean
 }
 
 export interface LogPosition { readonly cell: CellRef; readonly area: string; readonly key: InstanceKey; readonly seq: number }

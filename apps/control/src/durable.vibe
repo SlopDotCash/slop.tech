@@ -12,7 +12,7 @@ import type { Watching } from "./durable.platform.ts"
 import { hangUp, messages, remember, say, socketOf, sqlDriver, watchRequest, watching } from "./durable.platform.ts"
 import { Credentials, ReviewLinks, StaffAudit, viewerFromJson, welcome } from "./edge.auth.vibe"
 import { GitEdge, d1PermitStore, defaultPushBodyLimit, type GitEdgeConfig } from "./git.vibe"
-import { ListsService, d1ListsStore, listingMine, type ListsStore } from "./lists.vibe"
+import { ListsService, d1ListsStore, listingMine, type ListsStore, type Reaching } from "./lists.vibe"
 import { boatPlans, policiesFor } from "./policies.vibe"
 import { dispatchQueue, dispatchScheduled, isQueueBinding, projectedNow, queued, type QueueMessageLike } from "./scheduled.vibe"
 import { AuthService, edge } from "./worker.vibe"
@@ -48,6 +48,7 @@ export interface AuthWorkerBundle {
   readonly credentials: Credentials.Shape
   readonly reviewLinks: ReviewLinks.Shape
   readonly staffAudit: StaffAudit.Shape
+  readonly forget: (person: PersonId) => Promise<void>
 }
 
 export type AuthWorkerFactory = (deps: AuthWorkerDeps) => AuthWorkerBundle
@@ -98,7 +99,7 @@ effect function cellNamespaces() {
 
 type Namespaces = Effect.Success<ReturnType<typeof cellNamespaces>>
 
-interface Reach { namespaces: Namespaces | undefined; lists: ListsStore | undefined }
+interface Reach { namespaces: Namespaces | undefined; lists: ListsStore | undefined; forget: ((person: PersonId) => Promise<void>) | undefined }
 
 effect function wiring(areas: ReadonlyArray<AreaModule<string>>) {
   const configured = try Effect.orDie(Config.option(Config.String("VC_ENDPOINTS")))
@@ -122,6 +123,25 @@ effect function wiring(areas: ReadonlyArray<AreaModule<string>>) {
 effect function stubOf(namespaces: Namespaces, ref: CellRef) {
   const name = try sure(() => cellName(ref))
   return { name, stub: try sure(() => namespaces[ref.kind].getByName(name)) }
+}
+
+function reaching(reach: Reach): Reaching {
+  return {
+    command: (to, command) => effect {
+      const namespaces = reach.namespaces
+      if (namespaces === undefined) return false
+      const { name, stub } = try stubOf(namespaces, to)
+      const reply = try stub.command(name, command)
+      return reply.kind !== "refused"
+    },
+    forgetSignIns: (person) => effect {
+      const forget = reach.forget
+      if (forget === undefined) return
+      Effect.tryPromise(() => forget(person)) catch effect (cause) => {
+        try (Effect.logWarning("a deleted account's sign-ins could not be removed yet") |> Effect.annotateLogs(%, { person, cause: String(cause) }))
+      }
+    },
+  }
 }
 
 function courierOver(reach: Reach): CourierShape {
@@ -186,7 +206,7 @@ export function lower(def: CellDef<CellKind>, wired: Wiring, reach: Reach) {
         const ref = try cellRef(name)
         try sure(() => store.run("create table if not exists cell (name text primary key)"))
         try sure(() => store.run("insert or ignore into cell (name) values (?)", name))
-        const runtime = listingMine(ref, try served(ref, store), () => reach.lists, time.clock, (signal) => courier.deliver(signal) |> Effect.map(%, () => true) |> Effect.catch(%, () => succeed(false)))
+        const runtime = listingMine(ref, try served(ref, store), () => reach.lists, time.clock, reaching(reach))
         running = runtime
         for (const { socket, watch } of watching(state.raw)) try follow(runtime, socket, watch)
         return runtime
@@ -306,7 +326,7 @@ export function controlWorker(
   credentials: Credentials.Shape,
   makeAuthBundle?: AuthWorkerFactory,
 ) {
-  const reach: Reach = { namespaces: undefined, lists: undefined }
+  const reach: Reach = { namespaces: undefined, lists: undefined, forget: undefined }
   return Effect.flatMap(Effect.orDie(Effect.mapError(edge(areas), (refused) => new Error(refused._tag === "MisnamedNeeds" ? refused.tools : refused.vendors))), (app) => Effect.provide(effect {
     const namespaces = try cellNamespaces()
     reach.namespaces = namespaces
@@ -345,9 +365,14 @@ export function controlWorker(
         clock: wired.clock,
         endpoints: wired.inputs.endpoints,
         secrets: wired.inputs.secrets,
-        welcome: (person) => Effect.runPromise(Effect.asVoid(welcome(cells, wired.clock, person))),
+        welcome: (person) => Effect.runPromise(
+          welcome(cells, wired.clock, person)
+            |> Effect.asVoid(%)
+            |> Effect.catchCause(%, (cause) => Effect.logWarning("welcome did not finish; the edge makes the own space on the next request") |> Effect.annotateLogs(%, { person, cause: Cause.pretty(cause) })),
+        ),
       })
     const resolvedCredentials = authBundle?.credentials ?? credentials
+    if (authBundle !== undefined) reach.forget = authBundle.forget
 
     const runtimeCtx = Option.getOrUndefined(try Effect.serviceOption(RuntimeContext)) as unknown as FunctionContext | undefined
     if (runtimeCtx !== undefined && typeof runtimeCtx.listen === "function") {

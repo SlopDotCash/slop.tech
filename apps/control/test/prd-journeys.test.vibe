@@ -114,7 +114,7 @@ const j7Cite = `spec/swarm/index.md, "Story: Give a goal and let it run"; spec/s
 const j8Cite = `spec/review/index.md, "Story: Comment and approve as a client"`
 const j11Cite = `spec/billing/index.md, "Story: Choose a plan"; spec/billing/index.md, "Story: Use calls"; spec/billing/index.md, "Story: Keep published apps up after cancelling"; spec/hosting/index.md, "Billing pauses the published app once a cancelled plan's grace has ended, and resumes it on a new plan"`
 const j12Cite = `spec/billing/index.md, "Story: Watch each person's margin"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question"`
-const j13Cite = `spec/projects/index.md, "Story: Keep my work mine"; spec/identity/index.md, "Story: Delete my account"`
+const j13Cite = `spec/projects/index.md, "Story: Keep my work mine"; spec/identity/index.md, "Story: Delete my account"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/index.md, "Purging the project takes its preview and published app away for good"`
 
 effect function check(condition: boolean, message: string) {
   try Effect.try(() => assert.isTrue(condition, message))
@@ -224,7 +224,7 @@ effect function openFullStack(tag: string) {
     dispatch: dispatchWorker,
     cache: cacheWorker,
     secrets,
-    around: (ref, runtime, clock, deliver) => listingMine(ref, runtime, () => lists, clock, deliver),
+    around: (ref, runtime, clock, command) => listingMine(ref, runtime, () => lists, clock, { command, forgetSignIns: () => succeed(undefined) }),
   })
 
   const clock = { now: sync(() => stack.clockNow() as Instant) }
@@ -730,6 +730,9 @@ it.live(`Journey 13: Leaving slop.tech — a deleted project comes back within 3
 
       try expectStatus(try env.apiTool("projects_create", `session:${owner}`, { org, project, origin: "Prompted", name: "Exit App", prompt: "Portable app" }), 200, "j13 projects_create")
       try expectStatus(try env.apiTool("hosting_claimName", `session:${owner}`, { org, project, name: "exit-app" }), 200, "j13 hosting_claimName")
+      const host = "www.exit-app.example"
+      const connected = (answered: { readonly json: { readonly value?: unknown } }) => (answered.json.value as { readonly connected?: boolean } | undefined)?.connected
+      const domainMine = try env.apiTool("hosting_connectDomain", `session:${owner}`, { org, project, host })
       try expectStatus(try env.apiTool("projects_remove", `session:${owner}`, { org, project }), 200, "j13 projects_remove")
       try env.stack.advanceClock(10 * dayMs)
       try expectStatus(try env.apiTool("projects_restore", `session:${owner}`, { org, project }), 200, "j13 projects_restore")
@@ -740,14 +743,17 @@ it.live(`Journey 13: Leaving slop.tech — a deleted project comes back within 3
       try env.stack.cells.settle()
       const deleted = try phaseOf
       const nameTaken = try env.apiTool("hosting_claimName", `session:${next}`, { org: nextOrg, project: ids.make("ProjectId"), name: "exit-app" })
+      const domainTaken = try env.apiTool("hosting_connectDomain", `session:${next}`, { org: nextOrg, project: ids.make("ProjectId"), host })
       try env.stack.advanceClock(31 * dayMs)
       try env.stack.cells.settle()
       const purged = try phaseOf
       const laterProject = ids.make("ProjectId")
       try expectStatus(try env.apiTool("projects_create", `session:${next}`, { org: nextOrg, project: laterProject, origin: "Prompted", name: "Next App", prompt: "Another app" }), 200, "j13 next projects_create")
       const nameFree = try env.apiTool("hosting_claimName", `session:${next}`, { org: nextOrg, project: laterProject, name: "exit-app" })
+      const domainFree = try env.apiTool("hosting_connectDomain", `session:${next}`, { org: nextOrg, project: laterProject, host })
       const refusal = (answered: { readonly json: { readonly value?: unknown } }) => (answered.json.value as { readonly refusal?: string } | undefined)?.refusal
       try same([restored, deleted, purged, refusal(nameTaken), refusal(nameFree)], ["Active", "Deleted", "Purged", "Taken", "Free"])
+      try same([connected(domainMine), connected(domainTaken), connected(domainFree)], [true, false, true])
       try env.stack.close()
     }
   },
