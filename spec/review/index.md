@@ -25,7 +25,9 @@ and comments on elements; they cannot edit, send or see the conversation.
 Someone who can edit may do everything in the project but delete it, change
 who can edit it, or connect or buy its domain; the owner and they may
 download a copy of the design and its stories. Viewing and commenting never
-use anyone's calls. The project's top bar shows who has it open now.
+use anyone's calls. The project's top bar shows who has it open now: to
+the owner and editors by name, or by address when they gave none, and to
+anyone else only by the names people gave themselves.
 
 ### Each part says who may open it, its link, who is invited to it as a viewer or an editor, and what staff took down
 
@@ -100,12 +102,14 @@ plan and as a viewer without one. Without a paid plan of their own the
 editor views the design and comments on it, and sees one line saying what a
 plan adds; nobody is charged for inviting anyone, or for anything an
 invited person does. Only the design is shared to edit: whoever opens the
-app preview without editing the design only views it.
+app preview without editing the design only views it. A part staff took
+down opens to none of them, editors of the design included.
 
 ```quint
 pure def accessTo(s: Sharing, part: Part, who: Set[str], plan: Pr::Plan): Access =
   val design = invitedAs(s.design, who)
-  if (design == Edits) (if (Pr::isPaid(plan)) Edits else Views)
+  if (shareOf(s, part).takenDown != "") Closed
+  else if (design == Edits) (if (Pr::isPaid(plan)) Edits else Views)
   else if (part == Design) design
   else if (invitedAs(s.preview, who) == Closed) Closed
   else Views
@@ -117,8 +121,11 @@ pure def lawAnEditorWithoutAPlanOnlyViews(s: Sharing, part: Part, who: Set[str])
 ### The owner chooses who may open each part, and choosing for one part leaves the other as it was
 
 Only the owner chooses among Only me, People I invite and Anyone with the
-link, as who is in a team is a team owner's; an invitation, the owner's or
-an editor's, opens a part set to Only me to the people invited, as below.
+link; someone who can edit sees the choice in the Share dialog and does not
+change it, since turning the link on opens the owner's work to people
+nobody invited, and Only me would close it to the editors themselves. An
+invitation, the owner's or an editor's, opens a part set to Only me to the
+people invited, as below.
 Choosing Only me keeps the people and teams invited, who open the part
 again once it is set to People I invite or Anyone with the link. A part
 staff took down keeps its choice until they put it back.
@@ -260,8 +267,8 @@ pure def canPutBack(s: Sharing, part: Part, by: Sender): bool = by == Staff and 
 pure def putBack(s: Sharing, part: Part, by: Sender): Sharing =
   withShare(part, { ...shareOf(s, part), takenDown: "" }, s)
 
-pure def lawATakenDownPartOpensToNobody(s: Sharing, part: Part, who: Set[str], link: str): bool =
-  shareOf(s, part).takenDown != "" implies (invitedAs(shareOf(s, part), who) == Closed and linkAccess(s, part, link) == Closed)
+pure def lawATakenDownPartOpensToNobody(s: Sharing, part: Part, who: Set[str], link: str, plan: Pr::Plan): bool =
+  shareOf(s, part).takenDown != "" implies (accessTo(s, part, who, plan) == Closed and linkAccess(s, part, link) == Closed)
 ```
 
 ### A reported design can be taken down

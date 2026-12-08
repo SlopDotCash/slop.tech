@@ -567,6 +567,8 @@ export function d1ListsStore(db: D1DatabaseLike): ListsStore {
       await ensureSchema()
       await db.batch([
         db.prepare("DELETE FROM lists_reports WHERE project_id IN (SELECT project_id FROM lists_mine_projects WHERE state = 'Purged')"),
+        db.prepare("DELETE FROM lists_shares WHERE (org_id, project_id) IN (SELECT org_id, project_id FROM lists_mine_projects WHERE state = 'Purged') OR org_id IN (SELECT org_id FROM lists_spaces WHERE phase = 'Purged')"),
+        db.prepare("DELETE FROM lists_share_grants WHERE (org_id, project_id) IN (SELECT org_id, project_id FROM lists_mine_projects WHERE state = 'Purged') OR org_id IN (SELECT org_id FROM lists_spaces WHERE phase = 'Purged') OR grantee IN (SELECT org_id FROM lists_spaces WHERE space = 'Team' AND phase = 'Purged') OR grantee IN (SELECT person_id FROM lists_spaces WHERE space = 'Own' AND phase = 'Purged' AND account_deleted = 1)"),
         db.prepare("DELETE FROM lists_record WHERE at < ? OR org_id IN (SELECT org_id FROM lists_spaces WHERE phase = 'Purged')").bind(now - recordKeptMs),
         db.prepare("DELETE FROM lists_mine_projects WHERE org_id IN (SELECT org_id FROM lists_spaces WHERE phase = 'Purged') AND project_id NOT IN (SELECT project_id FROM lists_helper_logs)"),
         db.prepare("DELETE FROM lists_spaces WHERE person_id IN (SELECT person_id FROM lists_spaces WHERE space = 'Own' AND phase = 'Purged' AND account_deleted = 1)"),

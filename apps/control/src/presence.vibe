@@ -5,7 +5,13 @@ import type { ListsStore } from "./lists.vibe"
 
 export type Here =
   | { readonly kind: "Person"; readonly person: PersonId; readonly name: string }
+  | { readonly kind: "Someone"; readonly name: string }
   | { readonly kind: "Visitor"; readonly name: string }
+
+interface Account {
+  readonly name: string
+  readonly address: string
+}
 
 type Arrival =
   | { readonly key: string; readonly kind: "Person"; readonly person: PersonId }
@@ -20,10 +26,23 @@ function arrivalOf(viewer: Acting): Arrival | undefined {
 
 const byKindThenName = (a: Here, b: Here) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name)
 
+const seesAccounts = (viewer: Acting) => viewer.role === "Owner" || viewer.role === "Editor" || viewer.role === "Staff"
+
+function shown(arrival: Arrival, account: Account | undefined, accounts: boolean): Here {
+  if (arrival.kind === "Visitor") return { kind: "Visitor", name: arrival.name }
+  const name = account?.name ?? ""
+  if (accounts) return { kind: "Person", person: arrival.person, name: name === "" ? account?.address ?? "" : name }
+  return { kind: "Someone", name: name.includes("@") ? "" : name }
+}
+
+effect function asked(store: ListsStore, people: ReadonlyArray<string>) {
+  return Effect.tryPromise(() => store.named(people)) catch () => []
+}
+
 export function present(ref: CellRef, runtime: CellRuntime, lists: () => ListsStore | undefined): CellRuntime {
   if (ref.kind !== "project") return runtime
   const watching = new Map<string, { readonly arrival: Arrival; readonly watches: number }>()
-  const names = new Map<PersonId, string>()
+  let accounts: { readonly seq: number; readonly of: ReadonlyMap<string, Account> } = { seq: -1, of: new Map() }
   let hub: PubSub.PubSub<number> | undefined = undefined
   let seq = 0
 
@@ -44,31 +63,35 @@ export function present(ref: CellRef, runtime: CellRuntime, lists: () => ListsSt
     }
   }
 
-  effect function frame() {
-    const arrivals = [...watching.values()].map((entry) => entry.arrival)
-    const unnamed = arrivals.flatMap((arrival) => arrival.kind === "Person" && !names.has(arrival.person) ? [arrival.person] : [])
+  effect function accountsNow(arrivals: ReadonlyArray<Arrival>) {
+    if (accounts.seq === seq) return accounts.of
+    const at = seq
+    const people = arrivals.flatMap((arrival) => arrival.kind === "Person" ? [arrival.person as string] : [])
     const store = lists()
-    if (unnamed.length > 0 && store !== undefined) {
-      const named = Effect.tryPromise(() => store.named(unnamed)) catch () => []
-      for (const each of named) if (each.kind === "Person") names.set(each.id as PersonId, each.name === "" ? each.address : each.name)
-    }
-    const here = arrivals.map((arrival): Here => arrival.kind === "Person"
-      ? { kind: "Person", person: arrival.person, name: names.get(arrival.person) ?? "" }
-      : { kind: "Visitor", name: arrival.name })
+    const named = store === undefined || people.length === 0 ? [] : (try asked(store, people))
+    const of = new Map(named.flatMap((each) => each.kind === "Person" ? [[each.id, { name: each.name, address: each.address }] as const] : []))
+    accounts = { seq: at, of }
+    return of
+  }
+
+  effect function frame(viewer: Acting) {
+    const arrivals = [...watching.values()].map((entry) => entry.arrival)
+    const known = try accountsNow(arrivals)
+    const here = arrivals.map((arrival) => shown(arrival, arrival.kind === "Person" ? known.get(arrival.person) : undefined, seesAccounts(viewer)))
     return { seq, state: here.sort(byKindThenName) } satisfies Frame
   }
 
-  const presence = Stream.unwrap(effect {
+  const presence = (viewer: Acting) => Stream.unwrap(effect {
     const subscription = try PubSub.subscribe(try changes)
-    const current = try frame()
-    const later = Stream.fromSubscription(subscription) |> Stream.mapEffect(%, () => frame())
+    const current = try frame(viewer)
+    const later = Stream.fromSubscription(subscription) |> Stream.mapEffect(%, () => frame(viewer))
     return Stream.concat(Stream.succeed(current), later)
   })
 
   return {
     ...runtime,
     watch: (area, key, viewer) => {
-      const watched = area === presenceArea ? presence : runtime.watch(area, key, viewer)
+      const watched = area === presenceArea ? presence(viewer) : runtime.watch(area, key, viewer)
       const arrival = arrivalOf(viewer)
       if (arrival === undefined) return watched
       return Stream.unwrap(effect {

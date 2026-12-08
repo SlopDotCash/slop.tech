@@ -877,16 +877,16 @@ effect function wholeStack(tag: string) {
   const commands = { command: (ref: CellRef, command: Command) => effect { return try (try stack.cells.at(ref)).command(command) } }
   const mail = (person: PersonId) => `${person.toLowerCase()}@slop.test`
 
-  effect function account(email: string, person?: PersonId) {
-    const made = try promise(async () => (await auth.$context).internalAdapter.createUser({ ...(person === undefined ? {} : { id: person }), email, name: email, emailVerified: true }, { method: "magic-link" }))
+  effect function account(email: string, person?: PersonId, name = email) {
+    const made = try promise(async () => (await auth.$context).internalAdapter.createUser({ ...(person === undefined ? {} : { id: person }), email, name, emailVerified: true }, { method: "magic-link" }))
     const id = made.id as PersonId
     try welcome(commands, clock, id)
     try stack.cells.settle()
     return id
   }
 
-  effect function signUp(person: PersonId) {
-    try account(mail(person), person)
+  effect function signUp(person: PersonId, name = mail(person)) {
+    try account(mail(person), person, name)
     return spaceOf(person)
   }
 
@@ -1296,11 +1296,11 @@ it.live(`Keep my work mine & Delete my account: duplicating makes a private copy
   }
 })
 
-it.live(`Share the design & Take down what breaks the rules: a project is private until shared, a link visitor reads, gives a name of at most 60 characters before commenting, uses no call and reaches only what the design shows, never another project or team, also through the production review token, and reports only the part they opened, which staff then list, a link switched off and on keeps its address, a person nobody invited is refused, an editor invited by address on Free reads and comments and is refused a chat send until they take a plan, the Share dialog names each invitee, a pending address and a team with its people, a team invited to view gives a member added later the same access, listed as shared with them, until they are removed, the project shows who has it open now, and a deleted project opens to nobody but its owner until it is restored (spec/review/index.md, "Story: Share the design"; spec/review/index.md, "Story: Take down what breaks the rules"; spec/design/index.md, "Story: Comment on an element")`, () => effect {
+it.live(`Share the design & Take down what breaks the rules: a project is private until shared, a link visitor reads, gives a name of at most 60 characters before commenting, uses no call and reaches only what the design shows, never another project or team, also through the production review token, and reports only the part they opened, which staff then list, a link switched off and on keeps its address, a person nobody invited is refused, an editor invited by address on Free reads and comments and is refused a chat send until they take a plan, the Share dialog names each invitee, a pending address and a team with its people, a team invited to view gives a member added later the same access, listed as shared with them, until they are removed, the project shows who has it open now, by address only to its owner and never with anyone's account to a link visitor, staff take the design down so that neither the link nor a team opens it and it leaves Shared with me while its owner still opens it, then put it back, and take the app preview down so that even an editor of the design no longer reaches it, and a deleted project opens to nobody but its owner until it is restored (spec/review/index.md, "Story: Share the design"; spec/review/index.md, "Story: Take down what breaks the rules"; spec/design/index.md, "Story: Comment on an element")`, () => effect {
   provide fullTwinLayer() {
     const env = try wholeStack("share")
     const [ada, bea, cal, dan] = [ids.make("PersonId"), ids.make("PersonId"), ids.make("PersonId"), ids.make("PersonId")]
-    const org = try env.signUp(ada)
+    const org = try env.signUp(ada, "Ada Lovelace")
     for (const person of [bea, cal, dan]) try env.signUp(person)
     const project = ids.make("ProjectId")
     const at = { org, project }
@@ -1347,8 +1347,9 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
       const listed = try env.list(`session:${person}`, "grantees", org, `&project=${project}`)
       return [listed.status, listed.items.map(({ part, can, kind, name, address, account, needsPlan, members }) => [part, can, kind, name, address ?? "", account ?? false, needsPlan ?? false, members ?? 0]).sort((a, b) => String(a[4]).localeCompare(String(b[4])) || String(a[3]).localeCompare(String(b[3])))]
     }
-    const presenceOf = (event: readonly [string, Record<string, unknown>] | undefined) =>
-      ((event?.[1].frame as { readonly state?: ReadonlyArray<{ readonly name: string }> } | undefined)?.state ?? []).map((here) => here.name).sort()
+    const hereIn = (event: readonly [string, Record<string, unknown>] | undefined) =>
+      (event?.[1].frame as { readonly state?: ReadonlyArray<Record<string, unknown>> } | undefined)?.state ?? []
+    const presenceOf = (event: readonly [string, Record<string, unknown>] | undefined) => hereIn(event).map((here) => String(here.name)).sort()
 
     const privately = [try env.status("design_readDocument", bea, at), try visit("no-such-link", "Sam", "design_readDocument", at)]
     const [opened, link] = try designLink("Anyone")
@@ -1406,19 +1407,35 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
     const calIn = [try env.status("design_readDocument", cal, at), try env.status("design_comment", cal, comment), try env.status("chat_send", cal, send), try sharedWith(cal)]
     const named = try granteesAs(ada)
 
+    try designLink("Anyone")
     const watchSub = `${base}/api/v1/watch?sub=${encodeURIComponent(`${cellName({ kind: "project", org, project })}/presence/here`)}`
     const adaHere = try promise(() => openSse(env.handler, watchSub, { authorization: `Bearer session:${ada}` }))
     const adaAlone = presenceOf(try promise(() => adaHere.next()))
     const calHere = try promise(() => openSse(env.handler, watchSub, { authorization: `Bearer session:${cal}` }))
-    const calSees = presenceOf(try promise(() => calHere.next()))
+    const calSees = hereIn(try promise(() => calHere.next()))
     const adaSeesCal = presenceOf(try promise(() => adaHere.next()))
+    const samHere = try promise(() => openSse(env.handler, watchSub, { authorization: `Bearer review:${link}`, "x-reviewer-name": "Sam" }))
+    const samSees = hereIn(try promise(() => samHere.next()))
+    const adaSeesSam = presenceOf(try promise(() => adaHere.next()))
+    try promise(() => samHere.close())
+    const adaSeesSamLeave = presenceOf(try promise(() => adaHere.next()))
     try promise(() => calHere.close())
     const adaSeesCalLeave = presenceOf(try promise(() => adaHere.next()))
     try promise(() => adaHere.close())
     const danHere = try promise(() => openSse(env.handler, watchSub, { authorization: `Bearer session:${dan}` }))
     try promise(() => danHere.close())
 
-    try designLink("Anyone")
+    const staff = `staff:${ids.make("PersonId")}`
+    const takenDown = (try env.toolAs(staff, "review_takeDown", { ...at, part: "Design", why: "It copies a shop" })).status
+    const whileDown = [try visit(link, "Sam", "design_readDocument", at), try env.status("design_readDocument", cal, at), try sharedWith(cal), try env.status("design_readDocument", ada, at)]
+    const putBack = (try env.toolAs(staff, "review_putBack", { ...at, part: "Design" })).status
+    const afterPutBack = [try visit(link, "Sam", "design_readDocument", at), try env.status("design_readDocument", cal, at), try sharedWith(cal)]
+    const editorBefore = try env.status("hosting_readHosting", bea, at)
+    const previewDown = (try env.toolAs(staff, "review_takeDown", { ...at, part: "AppPreview", why: "It copies a shop" })).status
+    const editorWhilePreviewDown = [try env.status("hosting_readHosting", bea, at), try env.status("design_readDocument", bea, at), try env.status("hosting_readHosting", ada, at)]
+    const previewBack = (try env.toolAs(staff, "review_putBack", { ...at, part: "AppPreview" })).status
+    const editorAfter = try env.status("hosting_readHosting", bea, at)
+
     const removed = try env.status("projects_remove", ada, at)
     const whileDeleted = [try visit(link, "Sam", "design_readDocument", at), try env.status("design_readDocument", cal, at), try sharedWith(cal), try env.status("design_readDocument", ada, at)]
     const restored = try env.status("projects_restore", ada, at)
@@ -1428,7 +1445,7 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
     const calOut = [try env.status("design_readDocument", cal, at), try sharedWith(cal)]
     const strangerTeam = try env.status("review_invite", ada, { ...at, part: "Design", grantee: ids.make("OrgId"), can: "CanView" })
 
-    const [adaName, beaAddress, calName] = [env.mail(ada), env.mail(bea), env.mail(cal)]
+    const [adaName, beaAddress, calName] = ["Ada Lovelace", env.mail(bea), env.mail(cal)]
     try Effect.try(() => {
       assert.deepStrictEqual([created, privately], [200, [403, 403]])
       assert.deepStrictEqual([opened, link !== ""], [200, true])
@@ -1453,7 +1470,10 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
         ["Design", "CanView", "Person", "", newcomer, false, false, 0],
         ["Design", "CanEdit", "Person", beaAddress, beaAddress, true, false, 0],
       ]])
-      assert.deepStrictEqual([adaHere.status, adaAlone, calHere.status, calSees, adaSeesCal, adaSeesCalLeave, danHere.status], [200, [adaName], 200, [adaName, calName].sort(), [adaName, calName].sort(), [adaName], 403])
+      assert.deepStrictEqual([adaHere.status, adaAlone, calHere.status, calSees, adaSeesCal], [200, [adaName], 200, [{ kind: "Someone", name: "" }, { kind: "Someone", name: adaName }], [adaName, calName]])
+      assert.deepStrictEqual([samHere.status, samSees, adaSeesSam, adaSeesSamLeave, adaSeesCalLeave, danHere.status], [200, [{ kind: "Someone", name: "" }, { kind: "Someone", name: adaName }, { kind: "Visitor", name: "Sam" }], [adaName, "Sam", calName], [adaName, calName], [adaName], 403])
+      assert.deepStrictEqual([editorBefore, previewDown, editorWhilePreviewDown, previewBack, editorAfter], [200, 200, [403, 200, 200], 200, 200])
+      assert.deepStrictEqual([takenDown, whileDown, putBack, afterPutBack], [200, [403, 403, [200, []], 200], 200, [200, 200, [200, [[project, adaName, "CanView"]]]]])
       assert.deepStrictEqual([removed, whileDeleted, restored, afterRestore], [200, [403, 403, [200, []], 200], 200, [200, 200, [200, [[project, adaName, "CanView"]]]]])
       assert.deepStrictEqual([calRemoved, calOut, strangerTeam], [200, [403, [200, []]], 409])
     })

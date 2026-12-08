@@ -143,10 +143,8 @@ effect function step(send: SendIn, acting: Acting, input: { readonly project: st
 effect function readSharing(key: InstanceKey) {
   const store = try Effect.serviceOption(CellStore)
   if (Option.isNone(store)) return Review.initial
-  const [row] = store.value.rows<{ readonly state: string }>("select state from machine where area = 'review' and key = ?", key)
-  if (row === undefined) return Review.initial
-  const raw = Effect.try(() => JSON.parse(row.state) as unknown) catch () => undefined
-  return Review.decodeState(raw) catch () => Review.initial
+  const now = try (kept(key) |> Effect.provideService(%, CellStore, store.value))
+  return now?.state ?? Review.initial
 }
 
 const reviewTools = bindTools(

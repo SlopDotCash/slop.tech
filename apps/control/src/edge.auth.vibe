@@ -2,7 +2,7 @@
 import type { Acting, BoundTool, CellRef, ClockShape, Evidence, IdemKey, InstanceKey, Instant, OrgId, PersonId, Principal, ProjectId, SharedPart, Surface, Verified } from "@vc/kit"
 import { Clock, cellName, ids, ownerOfSpace, spaceOf, verifiedFrom } from "@vc/kit"
 import { Schemas as BillingSchemas, isPaid } from "@vc/billing"
-import { accessTo, decodeSharing, linkAccess, sharesRow, sharingKey, type Access, type Part, type Sharing } from "@vc/review"
+import { accessTo, decodeSharing, invitedAs, linkAccess, sharesRow, sharingKey, type Access, type Part, type Sharing } from "@vc/review"
 import type { Permission } from "../gen/identity.effect.vibe"
 import { Schemas, belongs, may, parseState, runsTheTeam } from "../gen/identity.effect.vibe"
 import { heldTask } from "@vc/containers"
@@ -204,11 +204,8 @@ function teamGrantees(sharing: Sharing): ReadonlyArray<OrgId> {
 }
 
 effect function teamsHolding(sharing: Sharing, person: PersonId) {
-  const teams: Array<string> = []
-  for (const team of teamGrantees(sharing)) {
-    if (try belongsTo(team, person)) teams.push(team)
-  }
-  return teams
+  const held = try Effect.forEach(teamGrantees(sharing), (team) => belongsTo(team, person) |> Effect.map(%, (yes) => yes ? [team as string] : []), { concurrency: "unbounded" })
+  return held.flat()
 }
 
 effect function planOf(person: PersonId) {
@@ -225,7 +222,7 @@ effect function sharedRole(cell: ProjectCell, person: PersonId, area: string | u
   const sharing = try sharingOf(cell)
   if (sharing === undefined || !(try opensAtAll(cell))) return undefined
   const who = [person as string, ...(try teamsHolding(sharing, person))]
-  const plan = try planOf(person)
+  const plan = invitedAs(sharing.design, who) === "Edits" ? try planOf(person) : "Free"
   const access = new Map(everyPart.map((part) => [part, accessTo(sharing, part, who, plan)] as const))
   const opens = everyPart.filter((part) => access.get(part) !== "Closed")
   const shown = shownParts(area)
