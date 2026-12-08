@@ -182,6 +182,11 @@
         "aec5f2c47bc5",
         "4155ae581ee6"
       ],
+      "Story: Choose a plan / A person cancels their paid plan from Plan and billing, and Stripe ends it at the end of the paid month": [
+        "07b00891bdfa",
+        "44e4b1f6faf5",
+        "4155ae581ee6"
+      ],
       "Story: Choose a plan / A person's plan is whatever their Stripe subscription says, and an event that matches no subscription leaves the plan as it is": [
         "b0da5928ba9d",
         "fc76b6a76509",
@@ -271,11 +276,11 @@
         "bdc6cd147b61"
       ],
       "## Story: Wire and tool bindings for billing": [
-        "3647723158b7"
+        "20cd2e0d299d"
       ],
       "Story: Wire and tool bindings for billing / Billing declares its cross-area wires and tools": [
         "e3b0c44298fc",
-        "6ab908b8af5e",
+        "c61295994d30",
         "e42744123992"
       ]
     },
@@ -2308,25 +2313,25 @@
     },
     "spec/web/index.md": {
       "@document": [
-        "ed34bd120bee"
+        "a976ce9a8d77"
       ],
       "## Story: Find and manage my projects": [
-        "0fb87e80de24"
+        "384c86ef55e8"
       ],
       "Story: Find and manage my projects / A card shows its project's name, when it last changed and where it is in its life": [
         "1cabe5db4462",
-        "784e9bfc7794",
+        "7158cb0c9e09",
         "38aff40632b8"
       ],
       "Story: Find and manage my projects / My projects lists the live projects and Deleted the deleted ones, each most recently changed first": [
         "0d53d36e8cfe",
         "0e6f21f033ec",
-        "3d41cfa1d89c"
+        "05695b9666bd"
       ],
-      "Story: Find and manage my projects / The owner may rename or delete a live project and restore a deleted one, someone who can edit may rename it, and someone who can view has no card menu": [
-        "41eeb74796b4",
-        "9d89f7e7e426",
-        "3d41cfa1d89c"
+      "Story: Find and manage my projects / The owner may rename, duplicate or delete a live project and restore a deleted one, someone who can edit may rename or duplicate it, and someone who can view has no card menu": [
+        "c198e334409a",
+        "b091bd49086b",
+        "05695b9666bd"
       ],
       "Story: Find and manage my projects / A deleted project says how many of its 30 days are left, from 30 down to 1": [
         "e3b0c44298fc",
@@ -2341,50 +2346,50 @@
       "Story: Find and manage my projects / A prompt typed on Home is kept until it makes a project or the person lets it go": [
         "5c095bb28d54",
         "ceb6d0675c14",
-        "767b01376f36"
+        "44a023a92b6b"
       ],
       "Story: Find and manage my projects / A kept prompt makes one project, under the address chosen for it before it is asked for": [
         "77a051d52cdd",
         "b079e1fa18e0",
-        "767b01376f36"
+        "44a023a92b6b"
       ],
       "## Story: Work on the design on its canvas": [
         "8352befdded5"
       ],
       "Story: Work on the design on its canvas / The page keeps the prompt it is making into a project and, for the project open, the mode, the screen and part picked, the last position of the design's log it shows, and whether a change waits for the server": [
-        "ef2d8df2f742",
-        "849fe21ef5c5",
+        "1ac9f8e2cd87",
+        "8bd919358534",
         "b91182abf932"
       ],
       "Story: Work on the design on its canvas / The page never shows a project's design at an earlier position of its log than the one it shows, so the design never goes back": [
         "b896cbeffccf",
         "09d95fedc225",
-        "767b01376f36"
+        "44a023a92b6b"
       ],
       "Story: Work on the design on its canvas / Switching mode or screen, or picking a part, starts no change": [
         "326990dc5928",
         "4f8b90bf02d0",
-        "767b01376f36"
+        "44a023a92b6b"
       ],
       "Story: Work on the design on its canvas / Only Comment picks a part": [
         "d899b9eb3e97",
         "273d109f8a75",
-        "767b01376f36"
+        "44a023a92b6b"
       ],
       "Story: Work on the design on its canvas / One change at a time: a change starts only on the project shown, while no other waits, and its answer ends the wait": [
         "b5144b13b6ec",
         "cc2f8052f3e2",
-        "767b01376f36"
+        "44a023a92b6b"
       ],
       "Story: Work on the design on its canvas / On a phone the project shows the chat or the tab's canvas, one at a time": [
         "2c0abd6b809a",
         "37983841bfe2",
-        "767b01376f36"
+        "44a023a92b6b"
       ],
       "Story: Work on the design on its canvas / The canvas shows the screen picked, or the first screen when that one is gone, and a picked part only while that screen has it": [
         "e3b0c44298fc",
-        "0f2484c12c68",
-        "30a1620e13f2"
+        "78b2f4adc93a",
+        "ec747a6aa47b"
       ],
       "Story: Work on the design on its canvas / A part belongs to each story step linked to it or to a part it is inside": [
         "cb4473355efb",
@@ -2407,42 +2412,101 @@
       "Story: Write the stories and link them to the design / One story at a time is written as a draft of its title, sentence and steps, and a draft with changes is not set aside for another": [
         "1934350e4435",
         "00e709288d8d",
-        "767b01376f36"
+        "44a023a92b6b"
       ],
       "Story: Write the stories and link them to the design / Every edit makes the draft one with changes": [
         "1f59073b6b39",
-        "1938c92dc16b",
-        "e6505a685aff"
+        "490847fde7bb",
+        "61286a97ed84"
       ],
       "Story: Write the stories and link them to the design / A draft with changes is left only by saving it or setting it aside, or by opening another project": [
         "5691431e244d",
         "10e2166ceb7f",
-        "767b01376f36"
+        "44a023a92b6b"
       ],
       "Story: Write the stories and link them to the design / A step of the draft is linked by picking parts in Design, each pick adding the part or taking it away": [
         "66a276e0d3b6",
         "cd266053d402",
-        "05d8c04755ee"
+        "b887292e9988"
       ],
       "Story: Write the stories and link them to the design / A step lights the parts linked to it, and each part it lights names that step when picked": [
         "d84db459ed5b",
         "e8312a62e137",
-        "70c9dfbbad8a"
+        "3678f033d3a6"
       ],
       "Story: Write the stories and link them to the design / Save only is what a draft offers when a step it keeps is new or has no part, or its story is already ahead of the design": [
         "fc526eea0ea4",
         "7cb67a03fa6d",
-        "011a7776c513"
+        "901d1759ae4f"
       ],
       "Story: Write the stories and link them to the design / A draft saves what the design still holds, and as new what went while it was open": [
         "c206b856f38c",
         "26f11589829b",
-        "58aa9d4cb23e"
+        "a8dccdb0d229"
       ],
       "Story: Write the stories and link them to the design / A screen is reached when a chain of clicks from the first screen leads to it, and Stories flags a story with a part on a screen nothing leads to": [
         "f415c31638c5",
         "c51e04513095",
         "901adcb7b10b"
+      ],
+      "## Story: Choose a plan and know what is left": [
+        "b8a9da1d6af0"
+      ],
+      "Story: Choose a plan and know what is left / The calls left are shown as a whole number, never below zero and never above what the plan gives": [
+        "e3b0c44298fc",
+        "9a3185da1f80",
+        "4155ae581ee6"
+      ],
+      "Story: Choose a plan and know what is left / A plan's button asks a signed-out person to sign in, takes a person with no subscription to Stripe's Checkout and one with a subscription to Stripe's portal": [
+        "c8284308b8f3",
+        "32e9f291688c",
+        "c74d259c51b1"
+      ],
+      "Story: Choose a plan and know what is left / Plan and billing offers the card and receipts to a Stripe customer, Cancel plan only while a paid plan runs and is not already ending, and Keep my plan while it ends or moves": [
+        "f52da8ee0fb1",
+        "65f8f78bca07",
+        "1ee84135b45b"
+      ],
+      "## Story: Work with my teams": [
+        "1d891e843a5c"
+      ],
+      "Story: Work with my teams / A team offers its owner Rename, Add and Delete, offers Leave to anyone in it but the last owner of others, and offers Join to someone invited": [
+        "e3b0c44298fc",
+        "55039042971e",
+        "ebf1cad96d3a"
+      ],
+      "Story: Work with my teams / An owner removes a member or makes them an owner, removes another owner while one stays, and cancels an invite": [
+        "e3b0c44298fc",
+        "e5c8e2cf73a8",
+        "d180b5b6c270"
+      ],
+      "Story: Work with my teams / The account menu offers Just me and each team the person is in, and only when they have a team": [
+        "fbe433c12b34",
+        "ac9a789ee521",
+        "6484cdf9a36c"
+      ],
+      "Story: Work with my teams / An invitation joins the team only while it waits for the person signed in, and otherwise says the team was deleted or the invitation is not for them": [
+        "e3b0c44298fc",
+        "8054d94b34d0",
+        "9a835b0b36a0"
+      ],
+      "Story: Work with my teams / A deleted team leaves People and the account menu, and its invitation says it was deleted": [
+        "1d15d840ff26",
+        "e41b0e02fc98",
+        "2f9ef432288f"
+      ],
+      "## Story: Choose what I see": [
+        "eed7ad7f9c15"
+      ],
+      "Story: Choose what I see / The page learns whether the person's Advanced switch is on from their account, and forgets it when they sign out": [
+        "fbeee63b16df",
+        "a1aa008d5164",
+        "44a023a92b6b"
+      ],
+      "Story: Choose what I see / With Advanced mode off, no advanced detail is shown, from a menu or from an address typed by hand": [
+        "6ddd44309061",
+        "0dc8cd6fe92d",
+        "44a023a92b6b"
       ]
     }
   },
