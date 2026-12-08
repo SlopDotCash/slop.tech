@@ -3,11 +3,14 @@ import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
 import { App } from "./App.tsx"
 import { appRuntime } from "./runtime.vibe"
+import { applyTheme, readTheme } from "./shell/theme.ts"
 import "./main.css"
 
 const twin = import.meta.env.DEV
   ? (await import("./dev/control.ts")).makeControlTwin({ storage: localStorage, firstTurn: (await import("./dev/sample.ts")).sampleDesign })
   : undefined
-const runtime = appRuntime({ ...(twin ? { fetch: twin.fetch } : {}), storage: () => localStorage })
+const runtime = appRuntime({ ...(twin ? { fetch: twin.fetch, redirect: (url: string) => window.location.assign(twin.stripe(url)) } : {}), storage: () => localStorage })
+
+applyTheme(readTheme(localStorage))
 
 createRoot(document.getElementById("root")!).render(<StrictMode><App runtime={runtime} /></StrictMode>)

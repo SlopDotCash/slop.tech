@@ -1,5 +1,5 @@
 // spec/web/index.md, "Story: Find and manage my projects"; spec/projects/index.md, "Story: Keep my work mine"
-import { ids, type OrgId, type PersonId, type ProjectId } from "@vc/kit"
+import { ids, type OrgId, type PersonId, type ProjectId, type ToolError, Transport } from "@vc/kit"
 import { type Card, Schemas, type Shelf, shelved } from "../gen/web.effect.vibe"
 import { defaultFetch } from "./shell/browser.ts"
 import { type Forbidden, type HttpOptions, setConnectionState, sseEvents, subscribeInvalidation } from "./transport.vibe"
@@ -20,13 +20,27 @@ export interface Listed {
 
 export service Lists {
   readonly mine: (person: PersonId, project?: ProjectId) => Stream.Stream<Listed, NotLoaded>
+  readonly listed: (path: string) => Stream.Stream<unknown, NotLoaded>
 }
 
 export const mine = (person: PersonId, project?: ProjectId) => Stream.unwrap(Lists.use((lists) => succeed(lists.mine(person, project))))
 
+export const listed = (path: string) => Stream.unwrap(Lists.use((lists) => succeed(lists.listed(path))))
+
 export const onShelf = (cards: ReadonlyArray<ProjectCard>, shelf: Shelf): ReadonlyArray<ProjectCard> => {
   const byProject = new Map<string, ProjectCard>(cards.map((card) => [card.project, card]))
   return shelved([...cards], shelf).flatMap((card) => byProject.get(card.project) ?? [])
+}
+
+const unreadable: NotLoaded = { kind: "Unavailable", status: 502 }
+
+const notLoadedOf = (why: ToolError): NotLoaded => (why.kind === "NotPermitted" ? { kind: "Forbidden" } : unreadable)
+
+export effect function read<A>(fullName: string, input: unknown, shape: Schema.Decoder<A>) {
+  const transport = try Transport
+  const reply = try Effect.mapError(transport.tool(fullName, input, ids.make("IdemKey")), notLoadedOf)
+  if (reply.kind === "refused") throw notLoadedOf(reply.why)
+  return try Effect.mapError(Schema.decodeUnknownEffect(shape)(reply.kind === "done" ? reply.value : undefined), () => unreadable)
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null
@@ -48,48 +62,52 @@ export function makeHttpLists(options: HttpOptions = {}) {
   const baseUrl = (options.baseUrl ?? "").replace(/\/+$/, "")
   const fetcher = options.fetch ?? defaultFetch
 
+  const reloading = <A>(path: string, decode: (payload: unknown, readAt: number) => A, sub?: string) =>
+    Stream.callback<A, NotLoaded>((queue) => effect {
+      const trigger = try Queue.unbounded<void>()
+      const load = effect {
+        const response = Effect.tryPromise({
+          try: () => fetcher(`${baseUrl}${path}`, { method: "GET", credentials: "include", headers: { accept: "application/json" } }),
+          catch: () => "network" as const,
+        }) catch () => "network" as const
+        if (response === "network") {
+          setConnectionState("reconnecting")
+          try Effect.sleep(Duration.seconds(2))
+          try Queue.offer(trigger, undefined)
+          return
+        }
+        if (response.status === 401 || response.status === 403) {
+          try Queue.fail(queue, { kind: "Forbidden" as const })
+          return
+        }
+        const payload = Effect.tryPromise({ try: () => response.json(), catch: () => undefined }) catch () => undefined
+        if (!response.ok || payload === undefined) {
+          try Queue.fail(queue, { kind: "Unavailable" as const, status: response.status })
+          return
+        }
+        setConnectionState("connected")
+        try Queue.offer(queue, decode(payload, try Clock.currentTimeMillis))
+      }
+      const unsubscribe = subscribeInvalidation(() => Queue.offerUnsafe(trigger, undefined))
+      const changes = sub === undefined ? Stream.empty : sseEvents(`${baseUrl}/api/v1/watch?sub=${encodeURIComponent(sub)}`, options)
+      const watcher = try Effect.forkDetach(Effect.ignore(Stream.runForEach(changes, (item) => item.event === "list_invalidated" ? Queue.offer(trigger, undefined) : Effect.void)))
+      const loader = try Effect.forkDetach(effect {
+        try load
+        while (true) {
+          try Queue.take(trigger)
+          try load
+        }
+      })
+      try Effect.addFinalizer(() => effect {
+        unsubscribe()
+        try Fiber.interrupt(loader)
+        try Fiber.interrupt(watcher)
+      })
+    })
+
   return Layer.succeed(Lists, {
     mine: (person: PersonId, project?: ProjectId) =>
-      Stream.callback<Listed, NotLoaded>((queue) => effect {
-        const trigger = try Queue.unbounded<void>()
-        const load = effect {
-          const response = Effect.tryPromise({
-            try: () => fetcher(`${baseUrl}/api/v1/lists/mine?${project === undefined ? "limit=200" : `project=${project}`}`, { method: "GET", credentials: "include", headers: { accept: "application/json" } }),
-            catch: () => "network" as const,
-          }) catch () => "network" as const
-          if (response === "network") {
-            setConnectionState("reconnecting")
-            try Effect.sleep(Duration.seconds(2))
-            try Queue.offer(trigger, undefined)
-            return
-          }
-          if (response.status === 401 || response.status === 403) {
-            try Queue.fail(queue, { kind: "Forbidden" as const })
-            return
-          }
-          const payload = Effect.tryPromise({ try: () => response.json(), catch: () => undefined }) catch () => undefined
-          if (!response.ok || payload === undefined) {
-            try Queue.fail(queue, { kind: "Unavailable" as const, status: response.status })
-            return
-          }
-          setConnectionState("connected")
-          try Queue.offer(queue, { cards: cardsOf(payload), readAt: try Clock.currentTimeMillis })
-        }
-        const unsubscribe = subscribeInvalidation(() => Queue.offerUnsafe(trigger, undefined))
-        const changes = sseEvents(`${baseUrl}/api/v1/watch?sub=${encodeURIComponent(`list:${person}:mine`)}`, options)
-        const watcher = try Effect.forkDetach(Effect.ignore(Stream.runForEach(changes, (item) => item.event === "list_invalidated" ? Queue.offer(trigger, undefined) : Effect.void)))
-        const loader = try Effect.forkDetach(effect {
-          try load
-          while (true) {
-            try Queue.take(trigger)
-            try load
-          }
-        })
-        try Effect.addFinalizer(() => effect {
-          unsubscribe()
-          try Fiber.interrupt(loader)
-          try Fiber.interrupt(watcher)
-        })
-      }),
+      reloading(`/api/v1/lists/mine?${project === undefined ? "limit=200" : `project=${project}`}`, (payload, readAt) => ({ cards: cardsOf(payload), readAt }), `list:${person}:mine`),
+    listed: (path: string) => reloading(path, (payload) => payload),
   })
 }

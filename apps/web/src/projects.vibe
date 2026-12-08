@@ -1,7 +1,7 @@
 // spec/web/index.md, "Story: Find and manage my projects"; spec/projects/index.md, "Story: Start a project from a prompt"
 import { type IdemKey, ids, type OrgId, type ProjectId } from "@vc/kit"
 import { asked } from "./transport.vibe"
-import { toolCreateProject, toolRemoveProject, toolRenameProject, toolRestoreProject } from "../gen/projects.ts"
+import { toolCreateProject, toolDuplicateProject, toolRemoveProject, toolRenameProject, toolRestoreProject } from "../gen/projects.ts"
 import { Machine, originOf } from "../gen/web.effect.vibe"
 
 const idemFor = (project: ProjectId): IdemKey => ids.parse("IdemKey", `idemkey_${project.slice(-26)}`) ?? ids.make("IdemKey")
@@ -20,6 +20,14 @@ export effect function createProject(org: OrgId, project: ProjectId, prompt: str
 
 export effect function renameProject(org: OrgId, project: ProjectId, newName: string) {
   try asked(toolRenameProject.fullName, { org, project, newName }, ids.make("IdemKey"))
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null
+
+export effect function duplicateProject(org: OrgId, project: ProjectId, name: string) {
+  const reply = try asked(toolDuplicateProject.fullName, { org, project }, ids.make("IdemKey"))
+  const copy = isRecord(reply.value) ? ids.parse("ProjectId", reply.value.project) : undefined
+  return { project: copy, name: isRecord(reply.value) && typeof reply.value.name === "string" ? reply.value.name : `Copy of ${name}` }
 }
 
 export effect function deleteProject(org: OrgId, project: ProjectId) {

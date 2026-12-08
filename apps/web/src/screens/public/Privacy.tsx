@@ -1,0 +1,36 @@
+// spec/web/index.md, "Story: Choose what I see"
+import { Button } from "@repo/ui"
+import { Link } from "../../Link.tsx"
+import { to } from "../../routes.ts"
+import type { Viewer } from "../../session.vibe"
+
+const sections: ReadonlyArray<readonly [string, string]> = [
+  ["What we keep", "Every message you send, the design and stories that went to the model with it, and everything the model sent back, with how long it took and what it used. The same for every call made while your app is being built, and a record of each build."],
+  ["Why", "To explain a result when you ask why it came out as it did, to repair failures, to measure what a plan really costs, and to make slop.tech better."],
+  ["Where it travels", "Each message passes through surplusintelligence.ai, a marketplace that sends it on to a trusted model provider, asking for your content to be kept from whoever sells the capacity. We do not promise that no provider keeps anything: the marketplace does not offer that promise today."],
+  ["Who can read it", "You read your own conversations and versions. Our staff read records only to help you, or to look into a failure or abuse. Each reading is itself recorded, and you can see the list in Settings. Records are never sold."],
+  ["What is masked", "Anything that looks like a card number or a secret key is masked in the copy we store."],
+  ["How long we keep it", "Records are kept while their project exists. Our own system records are kept for 30 days."],
+  ["How to delete it", "Delete a project and its records go when its 30 days in Deleted end. Delete your account, in Settings, and all of them go."],
+  ["What we never hold", "Card numbers stay with Stripe. There is no password: you sign in with Google, Apple, a passkey or a link by email."],
+]
+
+export function Privacy({ viewer }: { readonly viewer: Viewer | undefined }) {
+  return (
+    <div className="mx-auto flex w-full max-w-2xl flex-col gap-8">
+      <h1 className="text-3xl font-semibold tracking-tight">Privacy</h1>
+      {sections.map(([head, text]) => (
+        <section key={head} className="flex flex-col gap-2">
+          <h2 className="text-lg font-semibold tracking-tight">{head}</h2>
+          <p className="text-muted-foreground">{text}</p>
+        </section>
+      ))}
+      {viewer === undefined ? null : (
+        <div className="flex flex-wrap gap-2">
+          <Button asChild size="sm" variant="outline"><Link to={to.projects}>Projects</Link></Button>
+          <Button asChild size="sm" variant="outline"><Link to={to.place("settings")}>Settings</Link></Button>
+        </div>
+      )}
+    </div>
+  )
+}

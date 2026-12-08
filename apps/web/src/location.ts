@@ -11,12 +11,12 @@ const listeners = new Set<() => void>()
 let here: Here | undefined
 
 function read(): Here {
-  const to = canonical(window.location.pathname)
+  const to = canonical(window.location.pathname, window.location.hash)
   if (to !== undefined) window.history.replaceState(null, "", to)
   const { pathname, search } = window.location
   const state: unknown = window.history.state
   const notice = typeof state === "object" && state !== null && "notice" in state && typeof state.notice === "string" ? state.notice : undefined
-  return { href: `${pathname}${search}`, route: match(pathname), notice }
+  return { href: `${pathname}${search}`, route: match(pathname, search), notice }
 }
 
 function changed() {

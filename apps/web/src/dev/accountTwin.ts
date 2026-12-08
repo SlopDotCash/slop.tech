@@ -1,0 +1,285 @@
+// spec/web/index.md, "Story: Choose a plan and know what is left"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Story: Choose what I see"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Work as a team"
+import { ids, spaceOf } from "@vc/kit"
+import { type Account, canOpenPortal, canStartCheckout, canSubscribed, initial as noAccount, left, opened, openPortal, portalOpened, startCheckout, subscribed } from "../../gen/billing.ts"
+import { allowanceOf, type PaidPlan, shownCalls } from "../../gen/billing__prices.ts"
+import type { Role } from "../../gen/identity.ts"
+import { memberActions, teamActions } from "../../gen/web.ts"
+import type { Done } from "./designTwin.vibe"
+
+export interface Person {
+  readonly id: string
+  readonly name: string
+  readonly email: string
+  readonly org: string
+}
+
+export interface Team {
+  readonly org: string
+  name: string
+  owners: Array<string>
+  members: Array<string>
+  invited: Array<string>
+}
+
+export interface Device {
+  readonly token: string
+  readonly userAgent: string
+  readonly updatedAt: number
+}
+
+export interface StaffRead {
+  readonly entry: number
+  readonly who: string
+  readonly about: string
+  readonly at: number
+}
+
+export interface AccountKept {
+  person: Person | undefined
+  people: Array<Person>
+  signedIn: boolean
+  here: string
+  projects: Array<{ readonly org: string; readonly project: string; readonly name: string; readonly phase: string }>
+  designs: Record<string, { readonly state: { readonly doc: unknown } }>
+  teams: Array<Team>
+  accounts: Record<string, Account>
+  advanced: Record<string, boolean>
+  devices: Record<string, Array<Device>>
+  staffReads: Record<string, Array<StaffRead>>
+}
+
+export interface TwinClock {
+  readonly now: () => number
+  readonly next: () => number
+  readonly save: () => void
+  readonly tell: (sub: string, text: string) => void
+}
+
+export const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
+
+export const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null
+
+export const text = (value: unknown) => (typeof value === "string" ? value : "")
+
+export const frameEvent = (seq: number, state: unknown = {}) => `event: frame\ndata: ${JSON.stringify({ frame: { seq, state } })}\n\n`
+
+const month = 30 * 24 * 60 * 60 * 1000
+
+const nameOf = (email: string) => {
+  const local = email.split("@")[0] ?? email
+  return local.charAt(0).toUpperCase() + local.slice(1)
+}
+
+export function makeBillingTwin(kept: AccountKept, { now, next, save, tell }: TwinClock) {
+  const accountOf = (id: string) => (kept.accounts[id] ??= noAccount)
+
+  const billingSub = (id: string) => `person:${id}/billing/`
+
+  const viewOf = (a: Account) => ({ account: a, calls: shownCalls(left(a)), allowance: shownCalls(allowanceOf(a.plan)) })
+
+  const setAccount = (id: string, a: Account) => {
+    kept.accounts[id] = a
+    save()
+    tell(billingSub(id), frameEvent(next(), a))
+  }
+
+  const later = (job: () => void) => {
+    void Promise.resolve().then(job)
+  }
+
+  const isPaidPlan = (plan: string): plan is PaidPlan => plan === "P20" || plan === "P100" || plan === "P200"
+
+  const billingTool = (tool: string, input: Record<string, unknown>, who: Person): Done | undefined => {
+    if (text(input.person) !== who.id) return undefined
+    const a = accountOf(who.id)
+    const plan = text(input.plan)
+    if (tool === "billing_readAccount") return { value: viewOf(a), seq: 0 }
+    if (tool === "billing_startCheckout" && isPaidPlan(plan) && canStartCheckout(a, plan, "Person")) {
+      setAccount(who.id, startCheckout(a, plan, "Person"))
+      const session = `cs_${ids.make("IdemKey").slice(-12)}`
+      later(() => setAccount(who.id, opened(accountOf(who.id), session, `http://slop.localhost/__stripe/checkout/${session}`, "Platform")))
+      return { value: viewOf(accountOf(who.id)), seq: next() }
+    }
+    if (tool === "billing_openPortal" && canOpenPortal(a, "Person")) {
+      setAccount(who.id, openPortal(a, "Person"))
+      later(() => setAccount(who.id, portalOpened(accountOf(who.id), `http://slop.localhost/__stripe/portal/${ids.make("IdemKey").slice(-12)}`, "Platform")))
+      return { value: viewOf(accountOf(who.id)), seq: next() }
+    }
+    return undefined
+  }
+
+  const stripe = (url: string): string => {
+    const id = Object.keys(kept.accounts).find((each) => kept.accounts[each]?.checkout === url)
+    const a = id === undefined ? undefined : kept.accounts[id]
+    if (id !== undefined && a !== undefined) {
+      const eventId = `evt_${ids.make("IdemKey").slice(-12)}`
+      const sub = `sub_${ids.make("IdemKey").slice(-12)}`
+      const customer = `cus_${id.slice(-12)}`
+      if (canSubscribed(a, eventId, sub, customer, a.asked, now(), now() + month, "Stripe")) setAccount(id, subscribed(a, eventId, sub, customer, a.asked, now(), now() + month, "Stripe"))
+      return "/plan?checkout=done"
+    }
+    return url.startsWith("http://slop.localhost/__stripe/portal/") ? "/plan" : url
+  }
+
+  const billingFrame = (sub: string, who: Person) => (sub === billingSub(who.id) ? frameEvent(next(), accountOf(who.id)) : undefined)
+
+  return { billingTool, stripe, billingFrame }
+}
+
+export function makePeopleTwin(kept: AccountKept, { now, next, save, tell }: TwinClock) {
+  const someone = (email: string): Person => {
+    const known = kept.people.find((p) => p.email === email) ?? (kept.person?.email === email ? kept.person : undefined)
+    if (known !== undefined) return known
+    const id = ids.make("PersonId")
+    const made = { id, name: nameOf(email), email, org: spaceOf(id) }
+    kept.people.push(made)
+    return made
+  }
+
+  const addDevice = (who: Person, userAgent: string) => {
+    const token = `session_${ids.make("IdemKey").slice(-12)}`
+    kept.devices[who.id] = [...(kept.devices[who.id] ?? []), { token, userAgent, updatedAt: now() }]
+    return token
+  }
+
+  const live = (org: string) => kept.teams.find((t) => t.org === org)
+
+  const roleIn = (t: Team, who: Person): Role =>
+    t.owners.includes(who.id) ? "Owner" : t.members.includes(who.id) ? "Member" : t.invited.includes(who.email) ? "Invited" : "Outsider"
+
+  const viewIn = (t: Team, who: Person) => ({ role: roleIn(t, who), owners: t.owners.length, members: t.members.length })
+
+  const roleOfKey = (t: Team, key: string): Role =>
+    t.owners.includes(key) ? "Owner" : t.members.includes(key) ? "Member" : t.invited.some((email) => `invite:${email}` === key) ? "Invited" : "Outsider"
+
+  const identitySub = (who: Person) => `org:${who.org}/identity/${who.id}`
+
+  const without = (list: Array<string>, item: string) => list.filter((each) => each !== item)
+
+  const lastOwnerOfOthers = (who: Person) => kept.teams.some((t) => t.owners.length === 1 && t.owners[0] === who.id && t.members.length > 0)
+
+  const teamTool = (tool: string, input: Record<string, unknown>, who: Person): boolean => {
+    const org = text(input.org)
+    const key = text(input.key)
+    if (tool === "identity_makeSpace") {
+      if (text(input.space) !== "Team" || ids.parse("OrgId", org) === undefined || live(org) !== undefined || org === who.org) return false
+      kept.teams.push({ org, name: text(input.name) || "Team", owners: [who.id], members: [], invited: [] })
+      return true
+    }
+    if (tool === "identity_setAdvanced") {
+      if (org !== who.org || key !== who.id || typeof input.on !== "boolean") return false
+      kept.advanced[who.id] = input.on
+      tell(identitySub(who), frameEvent(next(), { advanced: input.on }))
+      return true
+    }
+    if (tool === "identity_deleteAccount") {
+      if (org !== who.org || key !== who.id || lastOwnerOfOthers(who)) return false
+      kept.teams = kept.teams.flatMap((t) => (t.owners.includes(who.id) && t.owners.length === 1 ? [] : [{ ...t, owners: without(t.owners, who.id), members: without(t.members, who.id), invited: without(t.invited, who.email) }]))
+      kept.projects = kept.projects.filter((p) => p.org !== who.org)
+      kept.people = kept.people.filter((p) => p.id !== who.id)
+      kept.person = undefined
+      kept.signedIn = false
+      return true
+    }
+    const t = live(org)
+    if (t === undefined) return false
+    const can = teamActions(viewIn(t, who))
+    const mine = roleIn(t, who)
+    if (tool === "identity_renameOrganization") {
+      if (!can.includes("RenameTeam") || text(input.name) === "") return false
+      t.name = text(input.name)
+      return true
+    }
+    if (tool === "identity_closeOrganization") {
+      if (!can.includes("DeleteTeam")) return false
+      kept.teams = kept.teams.filter((each) => each.org !== org)
+      return true
+    }
+    if (tool === "identity_invite") {
+      const email = text(input.email).toLowerCase()
+      const already = t.invited.includes(email) || kept.people.some((p) => p.email === email && roleIn(t, p) !== "Outsider")
+      if (!can.includes("AddPerson") || email === "" || already) return false
+      t.invited.push(email)
+      return true
+    }
+    if (tool === "identity_acceptInvite") {
+      if (!can.includes("JoinTeam") || key !== who.id) return false
+      t.invited = without(t.invited, who.email)
+      t.members.push(who.id)
+      return true
+    }
+    if (tool === "identity_leave") {
+      if (!can.includes("LeaveTeam") || key !== who.id) return false
+      t.owners = without(t.owners, who.id)
+      t.members = without(t.members, who.id)
+      return true
+    }
+    const acts = memberActions(mine, roleOfKey(t, key), t.owners.length)
+    if (tool === "identity_cancelInvite" && acts.includes("CancelInvite")) {
+      t.invited = t.invited.filter((email) => `invite:${email}` !== key)
+      return true
+    }
+    if (tool === "identity_remove" && acts.includes("RemoveMember") && key !== who.id) {
+      t.owners = without(t.owners, key)
+      t.members = without(t.members, key)
+      return true
+    }
+    if (tool === "identity_changeRole" && acts.includes("MakeOwner") && text(input.role) === "Owner") {
+      t.members = without(t.members, key)
+      t.owners.push(key)
+      return true
+    }
+    return false
+  }
+
+  const spaceRow = (org: string, space: "Own" | "Team", name: string, watched: Role) => ({ org, space, name, watched, phase: "Active", suspended: false })
+
+  const memberRow = (key: string, watched: Role) => {
+    const p = kept.people.find((each) => each.id === key) ?? (kept.person?.id === key ? kept.person : undefined)
+    return { key, name: p?.name ?? "", email: p?.email ?? "", watched }
+  }
+
+  const lists = (url: URL, who: Person): Response | undefined => {
+    const path = url.pathname
+    const org = url.searchParams.get("org") ?? ""
+    if (path === "/api/v1/lists/spaces") {
+      const teams = kept.teams.flatMap((t) => (roleIn(t, who) === "Outsider" ? [] : [spaceRow(t.org, "Team", t.name, roleIn(t, who))]))
+      return json({ kind: "spaces", person: who.id, items: [spaceRow(who.org, "Own", "", "Owner"), ...teams], limit: 50, offset: 0 })
+    }
+    if (path === "/api/v1/lists/members") {
+      const t = live(org)
+      if (t === undefined || (roleIn(t, who) !== "Owner" && roleIn(t, who) !== "Member")) return json({ error: "forbidden" }, 403)
+      const items = [...t.owners.map((key) => memberRow(key, "Owner")), ...t.members.map((key) => memberRow(key, "Member")), ...t.invited.map((email) => ({ key: `invite:${email}`, name: "", email, watched: "Invited" }))]
+      return json({ kind: "members", org, items })
+    }
+    if (path === "/api/v1/lists/record") {
+      if (org !== who.org) return json({ error: "forbidden" }, 403)
+      return json({ kind: "record", org, items: (kept.staffReads[who.id] ?? []).map((read) => ({ ...read, area: "Staff", what: "openSupportView" })) })
+    }
+    if (path === "/api/v1/export") {
+      const mine = kept.projects.filter((p) => p.org === who.org && p.phase !== "Deleted")
+      return json({ person: who.email, projects: mine.map((p) => ({ name: p.name, design: kept.designs[p.project]?.state.doc ?? null })) })
+    }
+    if (path === "/auth/list-sessions") return json((kept.devices[who.id] ?? []).map((d) => ({ token: d.token, userAgent: d.userAgent, updatedAt: d.updatedAt })))
+    return undefined
+  }
+
+  const revoke = (path: string, body: unknown, who: Person): Response | undefined => {
+    if (path === "/auth/revoke-session") {
+      const token = text(isRecord(body) ? body.token : "")
+      kept.devices[who.id] = (kept.devices[who.id] ?? []).filter((d) => d.token !== token || d.token === kept.here)
+      save()
+      return json({ status: true })
+    }
+    if (path === "/auth/revoke-other-sessions") {
+      kept.devices[who.id] = (kept.devices[who.id] ?? []).filter((d) => d.token === kept.here)
+      save()
+      return json({ status: true })
+    }
+    return undefined
+  }
+
+  const identityFrame = (sub: string, who: Person) => (sub === identitySub(who) ? frameEvent(next(), { advanced: kept.advanced[who.id] === true }) : undefined)
+
+  return { someone, addDevice, teamTool, lists, revoke, identityFrame }
+}

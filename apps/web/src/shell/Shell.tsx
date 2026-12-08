@@ -1,12 +1,15 @@
-// spec/web/index.md, "Story: Find and manage my projects"; spec/identity/index.md, "Story: Sign in and stay signed in"
+// spec/web/index.md, "Story: Find and manage my projects"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/web/index.md, "Story: Choose a plan and know what is left"; spec/web/index.md, "Story: Work with my teams"
 import { Badge, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@repo/ui"
 import { type ReactNode, useSyncExternalStore } from "react"
+import { callsLeft, switcherOf, teamsOf } from "../../gen/web.effect.vibe"
+import { accountOf, signOutHere, spacesOf } from "../account.vibe"
 import { Icon } from "../Icon.tsx"
 import { Link } from "../Link.tsx"
+import { useLive } from "../live.ts"
 import { navigate } from "../location.ts"
-import { to } from "../routes.ts"
+import { type Place, to } from "../routes.ts"
 import type { AppRuntime } from "../runtime.vibe"
-import { signOut, type Viewer } from "../session.vibe"
+import type { Viewer } from "../session.vibe"
 import { connectionState, subscribeConnection } from "../transport.vibe"
 
 function Connection() {
@@ -24,9 +27,26 @@ function Avatar({ name }: { readonly name: string }) {
   return <span aria-hidden className="inline-flex size-7 shrink-0 items-center justify-center rounded-full bg-accent text-xs font-semibold text-accent-foreground">{initials}</span>
 }
 
+const accountPlaces: ReadonlyArray<readonly [Place, string]> = [["billing", "Plan and billing"], ["people", "People"], ["settings", "Settings"], ["help", "Help"]]
+
+function CallsLeft({ runtime, viewer }: { readonly runtime: AppRuntime; readonly viewer: Viewer }) {
+  const live = useLive(runtime, `account/${viewer.id}`, () => accountOf(viewer.id))
+  if (live.kind !== "value") return null
+  const left = callsLeft(live.value.account)
+  return (
+    <Link to={to.place("billing")} className="hidden rounded-md px-2 py-1 text-sm whitespace-nowrap text-muted-foreground no-underline tabular-nums hover:bg-muted hover:text-foreground sm:block">
+      {left === 1 ? "1 call left" : `${left.toLocaleString("en-US")} calls left`}
+    </Link>
+  )
+}
+
 function AccountMenu({ runtime, viewer }: { readonly runtime: AppRuntime; readonly viewer: Viewer }) {
+  const spaces = useLive(runtime, "spaces", spacesOf)
+  const memberships = spaces.kind === "value" ? spaces.value : []
+  const teams = teamsOf([...memberships])
+  const switcher = switcherOf([...memberships])
   const leave = async () => {
-    await runtime.runPromise(signOut())
+    await runtime.runPromise(signOutHere())
     navigate(to.home)
   }
   return (
@@ -39,6 +59,19 @@ function AccountMenu({ runtime, viewer }: { readonly runtime: AppRuntime; readon
           <span className="block font-medium text-foreground">{viewer.name}</span>
           <span className="block truncate text-xs text-muted-foreground">{viewer.email}</span>
         </DropdownMenuLabel>
+        <DropdownMenuSeparator />
+        {switcher.length > 0 ? (
+          <>
+            <DropdownMenuLabel>Show the projects of</DropdownMenuLabel>
+            {switcher.map((org) => (
+              <DropdownMenuItem key={org} onSelect={() => navigate(to.team(org))}>
+                {org === "" ? "Just me" : teams.find((team) => team.org === org)?.name}
+              </DropdownMenuItem>
+            ))}
+            <DropdownMenuSeparator />
+          </>
+        ) : null}
+        {accountPlaces.map(([place, label]) => <DropdownMenuItem key={place} onSelect={() => navigate(to.place(place))}>{label}</DropdownMenuItem>)}
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={() => void leave()}>Sign out</DropdownMenuItem>
       </DropdownMenuContent>
@@ -70,6 +103,7 @@ export function Shell({ runtime, viewer, title, center, actions, full = false, c
         <div className="ml-auto flex shrink-0 items-center gap-2">
           {actions}
           <Connection />
+          <CallsLeft runtime={runtime} viewer={viewer} />
           <AccountMenu runtime={runtime} viewer={viewer} />
         </div>
       </header>

@@ -12,13 +12,14 @@ interface FormDialogProps {
   readonly busy: boolean
   readonly problem: string | undefined
   readonly submit: string
+  readonly dismiss?: string
   readonly destructive?: boolean
   readonly onClose: () => void
   readonly onSubmit: () => void
   readonly children?: ReactNode
 }
 
-export function FormDialog({ title, open, busy, problem, submit, destructive = false, onClose, onSubmit, children }: FormDialogProps) {
+export function FormDialog({ title, open, busy, problem, submit, dismiss = "Cancel", destructive = false, onClose, onSubmit, children }: FormDialogProps) {
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? undefined : onClose())}>
       <DialogContent>
@@ -33,7 +34,7 @@ export function FormDialog({ title, open, busy, problem, submit, destructive = f
           {problem ? <Alert variant="destructive">{problem}</Alert> : null}
           {children}
           <div className="flex justify-end gap-2">
-            <DialogClose asChild><Button type="button" variant="ghost">Cancel</Button></DialogClose>
+            <DialogClose asChild><Button type="button" variant="ghost">{dismiss}</Button></DialogClose>
             <Button type="submit" variant={destructive ? "destructive" : "primary"} loading={busy} disabled={busy}>{submit}</Button>
           </div>
         </form>

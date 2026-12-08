@@ -2,6 +2,7 @@
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import { decodeState, initial, Machine, machineOver } from "../gen/web.effect.vibe"
 import type { Web } from "../gen/web.effect.vibe"
+import { awayLayer } from "./account.vibe"
 import { designViews } from "./design.vibe"
 import { makeHttpLists } from "./lists.vibe"
 import { makeHttpSession } from "./session.vibe"
@@ -37,9 +38,12 @@ export const workspaceMachine = Layer.effect(Machine, effect {
 export const toWorkspace = (input: unknown) => Machine.use((machine) => machine.receive(input))
 export const workspaceNow = Machine.use((machine) => machine.get())
 
-export function appLayer(options: HttpOptions & { readonly storage: () => Storage }) {
+export type AppOptions = HttpOptions & { readonly storage: () => Storage; readonly redirect?: (url: string) => void }
+
+export function appLayer(options: AppOptions) {
   return Layer.mergeAll(
     makeHttpSession(options),
+    awayLayer(options.redirect),
     makeHttpTransport(options),
     makeHttpLists(options),
     designViews,
@@ -47,8 +51,10 @@ export function appLayer(options: HttpOptions & { readonly storage: () => Storag
   )
 }
 
-export function appRuntime(options: HttpOptions & { readonly storage: () => Storage }) {
+export function appRuntime(options: AppOptions) {
   return ManagedRuntime.make(appLayer(options))
 }
 
 export type AppRuntime = ReturnType<typeof appRuntime>
+
+export type AppServices = Layer.Success<ReturnType<typeof appLayer>>

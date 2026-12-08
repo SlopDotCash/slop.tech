@@ -1,4 +1,4 @@
-// spec/web/index.md, "Story: Find and manage my projects"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"
+// spec/web/index.md, "Story: Find and manage my projects"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/web/index.md, "Story: Work with my teams"
 import {
   Alert,
   Button,
@@ -23,6 +23,7 @@ import { Link } from "../../Link.tsx"
 import { mine, onShelf, type ProjectCard } from "../../lists.vibe"
 import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
+import { spacesOf } from "../../account.vibe"
 import { createProject, restoreProject, startKept } from "../../projects.vibe"
 import { to } from "../../routes.ts"
 import { attempt } from "../../run.ts"
@@ -31,6 +32,7 @@ import type { Viewer } from "../../session.vibe"
 import { LoadFailed, Notice } from "../../shell/Notices.tsx"
 import { Said } from "../public/Said.tsx"
 import { DeleteProject, FormDialog, RenameProject } from "./ProjectDialogs.tsx"
+import { useDuplicate } from "./useDuplicate.ts"
 
 const minute = 60_000
 
@@ -93,6 +95,7 @@ function RestoreButton({ runtime, card }: { readonly runtime: AppRuntime; readon
 }
 
 function Tile({ runtime, card, now, onOpen }: { readonly runtime: AppRuntime; readonly card: ProjectCard; readonly now: number; readonly onOpen: (open: Open) => void }) {
+  const duplicate = useDuplicate(runtime)
   const actions = actionsOn(card.access, card.phase)
   const menu = actions.filter((action) => action !== "Restore")
   const where = card.phase === "Deleted" ? `Gone for good in ${daysText(daysLeft(card.changedAt, now))}` : card.phase === "Provisioning" ? "Setting up" : `Changed ${agoText(card.changedAt, now)}`
@@ -112,8 +115,12 @@ function Tile({ runtime, card, now, onOpen }: { readonly runtime: AppRuntime; re
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
                 {menu.map((action) => (
-                  <DropdownMenuItem key={action} variant={action === "Delete" ? "destructive" : "default"} onSelect={() => onOpen(action === "Delete" ? { kind: "delete", card } : { kind: "rename", card })}>
-                    {action === "Delete" ? "Delete" : "Rename"}
+                  <DropdownMenuItem
+                    key={action}
+                    variant={action === "Delete" ? "destructive" : "default"}
+                    onSelect={() => (action === "Duplicate" ? void duplicate(card) : onOpen(action === "Delete" ? { kind: "delete", card } : { kind: "rename", card }))}
+                  >
+                    {action}
                   </DropdownMenuItem>
                 ))}
               </DropdownMenuContent>
@@ -159,7 +166,28 @@ const shelves: ReadonlyArray<readonly [Shelf, string, string]> = [
   ["DeletedProjects", "Deleted", to.deleted],
 ]
 
-export function Projects({ runtime, viewer, shelf }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly shelf: Shelf }) {
+function TeamProjects({ runtime, team }: { readonly runtime: AppRuntime; readonly team: string }) {
+  const live = useLive(runtime, "spaces", spacesOf)
+  const name = live.kind === "value" ? live.value.find((space) => space.org === team && space.team)?.name : undefined
+  return (
+    <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
+      <h1 className="text-2xl font-semibold tracking-tight">{name === undefined ? "Projects" : `Projects of ${name}`}</h1>
+      {live.kind === "failed" ? <LoadFailed why={live.error} retry={live.retry} subject="Your teams" /> : null}
+      {live.kind === "waiting" ? <Skeleton className="h-28 rounded-xl" /> : (
+        <EmptyState title={name === undefined ? "You are not in this team" : `Nothing is shared with ${name} yet`}>
+          <p className="text-sm text-muted-foreground">Projects shared with the team show here. A new project is private wherever you make it.</p>
+          <Button asChild variant="outline"><Link to={to.projects}>Show my projects</Link></Button>
+        </EmptyState>
+      )}
+    </div>
+  )
+}
+
+export function Projects({ runtime, viewer, shelf, team }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly shelf: Shelf; readonly team: string | undefined }) {
+  return team === undefined ? <MyProjects runtime={runtime} viewer={viewer} shelf={shelf} /> : <TeamProjects runtime={runtime} team={team} />
+}
+
+function MyProjects({ runtime, viewer, shelf }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly shelf: Shelf }) {
   const org = viewer.orgs[0]?.id
   const kept = useMachine(runtime).state?.kept ?? ""
   const live = useLive(runtime, `mine/${viewer.id}`, () => mine(viewer.id))

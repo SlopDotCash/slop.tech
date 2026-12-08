@@ -1,4 +1,4 @@
-// spec/web/index.md, "Story: Find and manage my projects"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/web/index.md, "Story: Work on the design on its canvas"; spec/web/index.md, "Story: Write the stories and link them to the design"; spec/design/index.md, "Story: Write a story by hand"; spec/design/index.md, "Story: Edit the design by hand"; spec/design/index.md, "Story: Delete an element and its story follows"; spec/design/index.md, "Story: Undo, redo and restore"; spec/design/index.md, "Story: Comment on an element"
+// spec/web/index.md, "Story: Find and manage my projects"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/web/index.md, "Story: Choose a plan and know what is left"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Story: Choose what I see"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Leave or remove someone from a team"; spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/web/index.md, "Story: Work on the design on its canvas"; spec/web/index.md, "Story: Write the stories and link them to the design"; spec/design/index.md, "Story: Write a story by hand"; spec/design/index.md, "Story: Edit the design by hand"; spec/design/index.md, "Story: Delete an element and its story follows"; spec/design/index.md, "Story: Undo, redo and restore"; spec/design/index.md, "Story: Comment on an element"
 // @vitest-environment happy-dom
 import { assert, it } from "@effect/vitest"
 import { act } from "react"
@@ -35,11 +35,11 @@ afterEach(async () => {
 
 const wait = { timeout: 4000 }
 
-function open(twin: ControlTwin, at: string) {
+function open(twin: ControlTwin, at: string, redirect?: (url: string) => void) {
   const heard = (error: unknown) => {
     errors.push(String(error))
   }
-  const runtime = appRuntime({ fetch: twin.fetch, initialBackoffMs: 10, maxBackoffMs: 25, storage: () => window.localStorage })
+  const runtime = appRuntime({ fetch: twin.fetch, initialBackoffMs: 10, maxBackoffMs: 25, storage: () => window.localStorage, ...(redirect === undefined ? {} : { redirect }) })
   navigate(at, { replace: true })
   const host = document.createElement("div")
   document.body.append(host)
@@ -156,7 +156,11 @@ it('Keep my projects in order (spec/web/index.md, "Story: Find and manage my pro
   await hides("Gone for good in 30 days")
   await click("a", "My projects")
   await vi.waitFor(() => assert.deepStrictEqual(cardNames(), ["Recipe cards", first.name]), wait)
-  assert.deepStrictEqual(twin.tools(), ["projects_create", "projects_create", "projects_rename", "projects_rename", "projects_remove", "projects_restore"])
+  await click("button", "Recipe cards, more")
+  await click('button[role="menuitem"]', "Duplicate")
+  await shows("Made Copy of Recipe cards")
+  await vi.waitFor(() => assert.deepStrictEqual(cardNames(), ["Copy of Recipe cards", "Recipe cards", first.name]), wait)
+  assert.deepStrictEqual(twin.tools(), ["projects_create", "projects_create", "projects_rename", "projects_rename", "projects_remove", "projects_restore", "projects_duplicate"])
 
   twin.failNextList(503)
   act(() => navigate(`/p/${first.project}/design`))
@@ -173,7 +177,168 @@ it('Keep my projects in order (spec/web/index.md, "Story: Find and manage my pro
   await click("button", "Let it go and start this one")
   await lands(/^\/p\/prj_[0-9A-Z]{26}\/design$/)
   await shows("A recipe swap for my book")
-  assert.strictEqual(twin.projects().length, 3)
+  assert.strictEqual(twin.projects().length, 4)
+}, 30_000)
+
+async function enter(twin: ControlTwin, email: string) {
+  await twin.fetch("/auth/sign-out", { method: "POST", body: "{}" })
+  await twin.fetch("/auth/sign-in/magic-link", { method: "POST", body: JSON.stringify({ email }) })
+  twin.openLink(email)
+}
+
+const signInByLink = async (twin: ControlTwin, email: string) => {
+  await type('input[aria-label="Email"]', email)
+  await click("button", "Email me a link")
+  await shows("Check your email")
+  twin.openLink(email)
+}
+
+it('Choose a plan (spec/web/index.md, "Story: Choose a plan and know what is left"; spec/billing/index.md, "Story: Choose a plan"; spec/billing/prices.md, "Story: Know what a plan gives")', async () => {
+  const twin = makeControlTwin()
+  const left: Array<string> = []
+  const signedOut = open(twin, "/pricing")
+  await shows("Never uses a call")
+  await shows("4 messages a call")
+  await shows("25 calls each time")
+  await click("a", "Choose $20")
+  await lands("/signin")
+  await signInByLink(twin, "mara@example.com")
+  await signedOut()
+
+  open(twin, "/pricing", (url) => left.push(url))
+  await shows("10 calls left")
+  await shows("Your plan")
+  await click("button", "Choose $20")
+  await vi.waitFor(() => assert.lengthOf(left, 1), wait)
+  assert.match(left[0] ?? "", /^http:\/\/slop\.localhost\/__stripe\/checkout\/cs_/)
+  const back = twin.stripe(left[0] ?? "")
+  assert.strictEqual(back, "/plan?checkout=done")
+  act(() => navigate(back))
+  await lands("/billing")
+  await shows("300 calls left")
+  await shows("calls left of 300")
+  await click("button", "Card and receipts")
+  await vi.waitFor(() => assert.lengthOf(left, 2), wait)
+  await click("button", "Cancel plan")
+  await shows("Your projects, designs, stories and versions all stay.")
+  await click('button[type="submit"]', "Cancel plan")
+  await vi.waitFor(() => assert.lengthOf(left, 3), wait)
+  assert.deepStrictEqual(left.slice(1).map((url) => [url.startsWith("http://slop.localhost/__stripe/portal/"), twin.stripe(url)]), [[true, "/plan"], [true, "/plan"]])
+  await click("a", "Change plan")
+  await lands("/pricing")
+  await shows("Move to $100")
+  assert.deepStrictEqual(twin.tools(), ["billing_startCheckout", "billing_openPortal", "billing_openPortal"])
+}, 30_000)
+
+const peopleIn = (team: string) => [...document.querySelectorAll(`ul[aria-label="People in ${team}"] li`)].map((li) => li.textContent?.replace(/\s+/g, " ").trim())
+
+it('Make a team (spec/web/index.md, "Story: Work with my teams"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Leave or remove someone from a team")', async () => {
+  const twin = makeControlTwin()
+  await enter(twin, "mara@example.com")
+  const mara = open(twin, "/people")
+  await shows("No teams yet")
+  await click("button", "New team")
+  await type("#team-name", "Studio")
+  await click('button[type="submit"]', "Make team")
+  await shows("Made Studio. Add people by email")
+  for (const email of ["ada@example.com", "bo@example.com", "cy@example.com"]) {
+    await type('input[aria-label="Add someone to Studio by email"]', email)
+    await click("button", "Add to Studio")
+    await shows(`Invited ${email} to Studio`)
+  }
+  await click("button", "Cancel the invite to cy@example.com")
+  await click('button[type="submit"]', "Cancel invite")
+  await shows("Cancelled the invite to cy@example.com")
+  await vi.waitFor(() => assert.deepStrictEqual(peopleIn("Studio"), ["Mara (you)mara@example.comOwner", "ada@example.comInvited", "bo@example.comInvited"]), wait)
+  const org = twin.teams()[0]?.org ?? assert.fail("no team was made")
+  await mara()
+
+  await twin.fetch("/auth/sign-out", { method: "POST", body: "{}" })
+  const invited = open(twin, `/#signin?invite=${org}`)
+  await lands("/signin")
+  await shows("You are invited to a team")
+  await signInByLink(twin, "ada@example.com")
+  await invited()
+  const ada = open(twin, `/signin?invite=${org}`)
+  await click("button", "Join Studio")
+  await lands("/people")
+  await shows("You joined Studio")
+  await ada()
+
+  await enter(twin, "bo@example.com")
+  const bo = open(twin, `/signin?invite=${org}`)
+  await click("button", "Join Studio")
+  await shows("You joined Studio")
+  await bo()
+
+  await enter(twin, "mara@example.com")
+  const again = open(twin, "/people")
+  await vi.waitFor(() => assert.deepStrictEqual(peopleIn("Studio"), ["Mara (you)mara@example.comOwner", "Adaada@example.com", "Bobo@example.com"]), wait)
+  assert.isNull(document.querySelector('button[aria-label="Leave Studio"]'))
+  await click("button", "Bo, in Studio")
+  await click('[role="menuitem"]', "Remove from team")
+  await click('button[type="submit"]', "Remove")
+  await shows("Removed Bo from Studio")
+  await click("button", "Mara, your account")
+  await click('[role="menuitem"]', "Studio")
+  await vi.waitFor(() => assert.strictEqual(`${window.location.pathname}${window.location.search}`, `/projects?team=${org}`), wait)
+  await shows("Nothing is shared with Studio yet")
+  await again()
+
+  await enter(twin, "ada@example.com")
+  open(twin, "/people")
+  await click("button", "Leave Studio")
+  await click('button[type="submit"]', "Leave team")
+  await shows("You left Studio")
+  await shows("No teams yet")
+  const [studio] = twin.teams()
+  assert.deepStrictEqual({ name: studio?.name, owners: studio?.owners.length, members: studio?.members, invited: studio?.invited }, { name: "Studio", owners: 1, members: [], invited: [] })
+}, 30_000)
+
+it('Choose what I see (spec/web/index.md, "Story: Choose what I see"; spec/web/index.md, "With Advanced mode off, no advanced page is reached, from a menu or from an address typed by hand"; spec/identity/index.md, "Story: Delete my account")', async () => {
+  const { twin, close, at } = await startShop("mara@example.com")
+  const rules = at.replace(/design$/, "rules")
+  await shows("A small shop that sells house")
+  act(() => navigate(rules))
+  await lands(at.replace(/design$/, "stories"))
+  await shows("Rules show with Advanced mode on, in Settings")
+  await click("button", "A small shop that sells house, project menu")
+  await find('[role="menuitem"]', "Version history")
+  assert.isNull(document.querySelector("[data-advanced]"))
+  await close()
+
+  twin.signInElsewhere("mara@example.com", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1")
+  twin.staffRead("mara@example.com", "Sam at slop.tech", "To answer your question about a build")
+  const settings = open(twin, "/settings")
+  await shows("To answer your question about a build")
+  await shows("Safari on iPhone")
+  await click("button", "Sign out on Safari on iPhone")
+  await shows("Signed out on Safari on iPhone")
+  await vi.waitFor(() => assert.notInclude(document.querySelector('ul[aria-label="Devices"]')?.textContent ?? "", "Safari on iPhone"), wait)
+  await click("button", "Dark")
+  assert.deepStrictEqual({ dark: document.documentElement.classList.contains("dark"), kept: window.localStorage.getItem("slop.theme") }, { dark: true, kept: "Dark" })
+  const advanced = await find<HTMLButtonElement>('button[role="switch"]', "")
+  await vi.waitFor(() => assert.isFalse(advanced.disabled), wait)
+  act(() => advanced.click())
+  await shows("Advanced mode is on. Each project's menu now has Rules")
+  await vi.waitFor(() => assert.strictEqual(advanced.getAttribute("aria-checked"), "true"), wait)
+  act(() => navigate(rules))
+  await shows("No rules yet. They are written when the app is created.")
+  await shows("Join")
+  await click("button", "A small shop that sells house, project menu")
+  await click('[role="menuitem"]', "Rules")
+  await lands(rules)
+  await settings()
+
+  const back = open(twin, "/settings")
+  await click("button", "Delete account")
+  await shows("This cannot be undone.")
+  await click('button[type="submit"]', "Delete my account")
+  await lands("/")
+  await shows("Your account is deleted")
+  assert.deepStrictEqual(twin.projects(), [])
+  await back()
+  document.documentElement.classList.remove("dark")
 }, 30_000)
 
 const shop = {
@@ -392,7 +557,7 @@ it('Edit a story without spending a call (spec/web/index.md, "Story: Write the s
 
   const row = (await stepRow("Get a welcome email")).querySelector("button") ?? assert.fail("the step is not in the design")
   act(() => row.focus())
-  await vi.waitFor(() => assert.include(document.querySelector('aside[aria-label="Where the step is in the design"] iframe')?.getAttribute("srcdoc") ?? "", "data-slop-lit"), wait)
+  await vi.waitFor(() => assert.include(document.querySelector('section[aria-label="Where the step is in the design"] iframe')?.getAttribute("srcdoc") ?? "", "data-slop-lit"), wait)
   await click('[aria-label="Chat or Stories"] button', "Chat")
   await vi.waitFor(() => assert.strictEqual(sideShown(), "Chat"), wait)
   act(() => row.click())

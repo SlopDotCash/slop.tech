@@ -1,0 +1,176 @@
+// spec/web/index.md, "Story: Choose what I see"; spec/web/index.md, "The page learns whether the person's Advanced switch is on from their account, and forgets it when they sign out"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Story: Answer a support question"
+import { Button, Label, Skeleton, Switch, useToast } from "@repo/ui"
+import { Option } from "effect"
+import { type ReactNode, useState } from "react"
+import { useMachine } from "../../../gen/web.react.ts"
+import { copyOf, deleteAccount, devicesOf, setAdvanced, staffReadsOf } from "../../account.vibe"
+import { Icon } from "../../Icon.tsx"
+import { Link } from "../../Link.tsx"
+import { useLive } from "../../live.ts"
+import { navigate } from "../../location.ts"
+import { to } from "../../routes.ts"
+import { attempt, type Outcome } from "../../run.ts"
+import type { AppRuntime } from "../../runtime.vibe"
+import { signOutDevice, signOutOthers, type Viewer } from "../../session.vibe"
+import { LoadFailed } from "../../shell/Notices.tsx"
+import { chooseTheme, readTheme, type Theme, themes } from "../../shell/theme.ts"
+import { FormDialog } from "../projects/ProjectDialogs.tsx"
+import { dayText } from "./words.ts"
+
+function Row({ label, note, children }: { readonly label: ReactNode; readonly note?: ReactNode; readonly children?: ReactNode }) {
+  return (
+    <li className="flex flex-wrap items-center gap-3 p-4">
+      <span className="flex min-w-0 grow flex-col">
+        <span className="truncate">{label}</span>
+        {note === undefined ? null : <span className="text-sm text-muted-foreground">{note}</span>}
+      </span>
+      {children}
+    </li>
+  )
+}
+
+const list = "flex flex-col divide-y divide-border rounded-xl border border-border bg-card"
+
+function ThemePicker() {
+  const [theme, setTheme] = useState<Theme>(() => readTheme(window.localStorage))
+  return (
+    <div role="group" aria-label="Theme" className="flex gap-1 rounded-lg bg-muted p-0.5">
+      {themes.map((each) => (
+        <button
+          key={each}
+          type="button"
+          aria-pressed={theme === each}
+          onClick={() => {
+            chooseTheme(window.localStorage, each)
+            setTheme(each)
+          }}
+          className="rounded-md px-3 py-1 text-sm text-muted-foreground aria-pressed:bg-background aria-pressed:font-medium aria-pressed:text-foreground aria-pressed:shadow-sm"
+        >
+          {each}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+function AdvancedSwitch({ runtime, viewer }: { readonly runtime: AppRuntime; readonly viewer: Viewer }) {
+  const { toast } = useToast()
+  const gate = useMachine(runtime).state?.gate ?? "Unread"
+  const [busy, setBusy] = useState(false)
+  const flip = async (on: boolean) => {
+    setBusy(true)
+    const outcome = await attempt(runtime, setAdvanced(viewer.id, on))
+    setBusy(false)
+    toast(outcome.kind === "failed"
+      ? { title: outcome.error?.reason ?? "Advanced mode did not change. Try again.", variant: "danger" }
+      : { title: on ? "Advanced mode is on. Each project's menu now has Rules" : "Advanced mode is off", variant: "success" })
+  }
+  return (
+    <Row label={<Label htmlFor="advanced-switch">Advanced mode</Label>} note="Shows the rules behind each story. Most people never need it.">
+      <Switch id="advanced-switch" checked={gate === "On"} disabled={gate === "Unread" || busy} onCheckedChange={(on) => void flip(on)} />
+    </Row>
+  )
+}
+
+function Devices({ runtime, viewer }: { readonly runtime: AppRuntime; readonly viewer: Viewer }) {
+  const { toast } = useToast()
+  const live = useLive(runtime, `devices/${viewer.device}`, () => devicesOf(viewer.device))
+  const out = async (asked: Promise<Outcome<void, unknown>>, done: string) => {
+    const ended = await asked
+    toast(ended.kind === "failed" ? { title: "Still signed in there. Try again.", variant: "danger" } : { title: done, variant: "success" })
+  }
+  if (live.kind === "failed") return <LoadFailed why={live.error} retry={live.retry} subject="Your devices" />
+  if (live.kind === "waiting") return <Skeleton className="h-16 rounded-xl" />
+  const others = live.value.filter((device) => !device.here)
+  return (
+    <ul aria-label="Devices" className={list}>
+      <Row label={viewer.email} note="You sign in with Google, Apple, a passkey or a link sent to this address." />
+      {live.value.map((device) => (
+        <Row key={device.token} label={device.name} note={device.here ? "This device" : device.seen > 0 ? `Last used ${dayText(device.seen)}` : undefined}>
+          {device.here ? null : <Button size="sm" variant="outline" aria-label={`Sign out on ${device.name}`} onClick={() => void out(attempt(runtime, signOutDevice(device.token)), `Signed out on ${device.name}`)}>Sign out</Button>}
+        </Row>
+      ))}
+      {others.length > 1 ? <li className="p-4"><Button size="sm" variant="outline" onClick={() => void out(attempt(runtime, signOutOthers()), "Signed out everywhere else")}>Sign out everywhere else</Button></li> : null}
+    </ul>
+  )
+}
+
+function StaffReads({ runtime, viewer }: { readonly runtime: AppRuntime; readonly viewer: Viewer }) {
+  const live = useLive(runtime, `staff/${viewer.id}`, () => staffReadsOf(viewer.id))
+  if (live.kind === "failed") return <LoadFailed why={live.error} retry={live.retry} subject="Who has opened your records" />
+  if (live.kind === "waiting") return <Skeleton className="h-16 rounded-xl" />
+  return (
+    <ul aria-label="Who has opened your records" className={list}>
+      {live.value.length === 0 ? <Row label="Nobody at slop.tech has opened your records." note={<Link to={to.place("privacy")}>What we keep</Link>} /> : live.value.map((read) => (
+        <Row key={read.entry} label={`${read.who}, ${dayText(read.at)}`} note={read.why} />
+      ))}
+    </ul>
+  )
+}
+
+function DownloadCopy({ runtime, viewer }: { readonly runtime: AppRuntime; readonly viewer: Viewer }) {
+  const { toast } = useToast()
+  const [busy, setBusy] = useState(false)
+  const download = async () => {
+    setBusy(true)
+    const outcome = await attempt(runtime, copyOf(viewer.id))
+    setBusy(false)
+    if (outcome.kind === "failed" || Option.isNone(outcome.value)) return toast({ title: "The copy did not download. Try again.", variant: "danger" })
+    const link = document.createElement("a")
+    link.href = URL.createObjectURL(new Blob([JSON.stringify(outcome.value.value, null, 2)], { type: "application/json" }))
+    link.download = "slop.tech copy.json"
+    link.click()
+    URL.revokeObjectURL(link.href)
+  }
+  return <Button size="sm" variant="outline" loading={busy} disabled={busy} onClick={() => void download()}><Icon name="download" />Download</Button>
+}
+
+function DeleteAccount({ runtime, viewer, onClose }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly onClose: () => void }) {
+  const { toast } = useToast()
+  const [busy, setBusy] = useState(false)
+  const [problem, setProblem] = useState<string | undefined>(undefined)
+  const submit = async () => {
+    setBusy(true)
+    const outcome = await attempt(runtime, deleteAccount(viewer.id))
+    setBusy(false)
+    if (outcome.kind === "failed") return setProblem("Your account is still here. If you are the last owner of a team with other people in it, make one of them an owner in People, or delete the team, first.")
+    navigate(to.home)
+    toast({ title: "Your account is deleted", variant: "success" })
+  }
+  return (
+    <FormDialog title="Delete your account?" open busy={busy} problem={problem} submit="Delete my account" dismiss="Keep my account" destructive onClose={onClose} onSubmit={() => void submit()}>
+      <ul className="flex list-disc flex-col gap-1 pl-5 text-sm">
+        <li>Your projects, with every version and conversation, and everything we recorded are deleted.</li>
+        <li>A paid plan is cancelled.</li>
+        <li>This cannot be undone. Signing in again later starts a new, empty account.</li>
+      </ul>
+    </FormDialog>
+  )
+}
+
+export function Settings({ runtime, viewer }: { readonly runtime: AppRuntime; readonly viewer: Viewer }) {
+  const [deleting, setDeleting] = useState(false)
+  return (
+    <div className="mx-auto flex w-full max-w-2xl flex-col gap-8">
+      <h1 className="text-2xl font-semibold tracking-tight">Settings</h1>
+      <ul aria-label="What you see" className={list}>
+        <Row label="Theme"><ThemePicker /></Row>
+        <AdvancedSwitch runtime={runtime} viewer={viewer} />
+      </ul>
+      <section aria-labelledby="signing-in" className="flex flex-col gap-3">
+        <h2 id="signing-in" className="text-lg font-semibold tracking-tight">Signing in</h2>
+        <Devices runtime={runtime} viewer={viewer} />
+      </section>
+      <section aria-labelledby="your-work" className="flex flex-col gap-3">
+        <h2 id="your-work" className="text-lg font-semibold tracking-tight">Your work</h2>
+        <ul className={list}>
+          <Row label="Download a copy" note="The design and stories of every project you own."><DownloadCopy runtime={runtime} viewer={viewer} /></Row>
+        </ul>
+        <h3 className="font-medium">Who has opened your records</h3>
+        <StaffReads runtime={runtime} viewer={viewer} />
+      </section>
+      <div><Button variant="ghost" className="text-destructive" onClick={() => setDeleting(true)}>Delete account</Button></div>
+      {deleting ? <DeleteAccount runtime={runtime} viewer={viewer} onClose={() => setDeleting(false)} /> : null}
+    </div>
+  )
+}

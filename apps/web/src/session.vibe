@@ -1,6 +1,7 @@
 // spec/identity/index.md, "Story: Sign in and stay signed in"
 import { ids, spaceOf, type OrgId, type PersonId } from "@vc/kit"
 import { browserRedirect, defaultFetch, requestPasskeyAssertion } from "./shell/browser.ts"
+import { invalidated } from "./transport.vibe"
 
 export interface OrgLink {
   readonly id: OrgId
@@ -11,6 +12,7 @@ export interface Viewer {
   readonly id: PersonId
   readonly name: string
   readonly email: string
+  readonly device: string
   readonly orgs: ReadonlyArray<OrgLink>
 }
 
@@ -27,13 +29,25 @@ export error SignInRefused { reason: string }
 
 export service Session {
   readonly viewer: Stream.Stream<Viewer | undefined>
-  signIn(door: Door): Entry!SignInRefused
+  signIn(door: Door, back?: string): Entry!SignInRefused
   signOut(): void!!
+  signOutDevice(token: string): void!SignInRefused
+  signOutOthers(): void!SignInRefused
 }
 
-export effect function signIn(door: Door) {
+export effect function signIn(door: Door, back?: string) {
   const session = try Session
-  return try session.signIn(door)
+  return try session.signIn(door, back)
+}
+
+export effect function signOutDevice(token: string) {
+  const session = try Session
+  try session.signOutDevice(token)
+}
+
+export effect function signOutOthers() {
+  const session = try Session
+  try session.signOutOthers()
 }
 
 export effect function signOut() {
@@ -85,7 +99,8 @@ const decodeViewer = (sessionPayload: unknown, orgsPayload: unknown): Viewer | u
   const id = isRecord(user) ? ids.parse("PersonId", user.id) : undefined
   if (user === undefined || id === undefined || typeof user.email !== "string") return undefined
   const name = typeof user.name === "string" && user.name.length > 0 ? user.name : user.email
-  return { id, name, email: user.email, orgs: [{ id: spaceOf(id), name }, ...decodeTeams(orgsPayload)] }
+  const device = isRecord(sessionPayload.session) && typeof sessionPayload.session.token === "string" ? sessionPayload.session.token : ""
+  return { id, name, email: user.email, device, orgs: [{ id: spaceOf(id), name }, ...decodeTeams(orgsPayload)] }
 }
 
 const errorReason = (raw: unknown, fallback: string): string => {
@@ -159,8 +174,8 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
 
     return {
       viewer: viewerStream,
-      effect signIn(door: Door) {
-        const callbackURL = "/projects"
+      effect signIn(door: Door, back?: string) {
+        const callbackURL = back ?? "/projects"
         if (door.kind === "email") {
           const res = try jsonReq("/auth/sign-in/magic-link", {
             method: "POST",
@@ -230,6 +245,16 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
         jsonReq("/auth/sign-out", { method: "POST", body: "{}" }) catch () => undefined
         loaded = true
         try SubscriptionRef.set(ref, undefined)
+      },
+      effect signOutDevice(token: string) {
+        const res = try jsonReq("/auth/revoke-session", { method: "POST", body: JSON.stringify({ token }) })
+        if (!res.ok) throw new SignInRefused({ reason: errorReason(res.body, "That device is still signed in. Try again.") })
+        invalidated()
+      },
+      effect signOutOthers() {
+        const res = try jsonReq("/auth/revoke-other-sessions", { method: "POST", body: "{}" })
+        if (!res.ok) throw new SignInRefused({ reason: errorReason(res.body, "The other devices are still signed in. Try again.") })
+        invalidated()
       },
     }
   })

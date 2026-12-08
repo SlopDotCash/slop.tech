@@ -1,18 +1,25 @@
 # Web
 
-What a person sees in the browser: Home with its one prompt box, Sign in,
-the grid of projects, and a project with its Design, Stories and App tabs and
-its Version history.
+What a person sees in the browser: Home with its one prompt box, Pricing,
+Sign in, Privacy, the grid of projects, a project with its Design, Stories and
+App tabs and its Version history, and the places of the account menu: Plan and
+billing, People, Settings and Help.
 There is no sidebar: one top bar on every signed-in page, with the logo back
-to Projects and the account menu. The rules of the projects themselves are in
-[Projects](../projects/), those of the design and its stories in
-[Design](../design/); who may do what is in [Identity](../identity/).
+to Projects, the calls left, and the account menu. The rules of the projects
+themselves are in [Projects](../projects/), those of the design and its
+stories in [Design](../design/); who may do what, teams and the Advanced
+switch are in [Identity](../identity/), and plans and calls in
+[Billing](../billing/).
 Why: [PRD, Product map](../product/prd.md#product-map),
 [Projects](../product/prd.md#projects),
 [Workspace and chat](../product/prd.md#workspace-and-chat),
 [Design canvas and comments](../product/prd.md#design-canvas-and-comments),
-[Stories and links](../product/prd.md#stories-and-links) and
-[Revisions and undo](../product/prd.md#revisions-and-undo).
+[Stories and links](../product/prd.md#stories-and-links),
+[Revisions and undo](../product/prd.md#revisions-and-undo),
+[Sharing and teams](../product/prd.md#sharing-and-teams),
+[Plans and payments](../product/prd.md#plans-and-payments),
+[Identity](../product/prd.md#identity) and
+[Advanced mode](../product/prd.md#advanced-mode).
 
 ## Story: Find and manage my projects
 
@@ -21,7 +28,8 @@ Why: [PRD, Product map](../product/prd.md#product-map),
 > glance and keep it in order.
 
 Projects is the first page after sign-in. New project asks only what to
-make, and the name comes from it; a card's menu renames or deletes its project;
+make, and the name comes from it; a card's menu renames, duplicates or deletes
+its project, and a copy is a new private project of the person who made it;
 Delete asks once; Deleted lists what was deleted, each with Restore. A prompt
 typed on Home before sign-in is kept through sign-in and makes the person's
 first project, with nothing asked again.
@@ -36,7 +44,7 @@ view.
 import projects as P from "../projects"
 
 type Access = Owner | Editor | Viewer
-type CardAction = Rename | Delete | Restore
+type CardAction = Rename | Duplicate | Delete | Restore
 type Shelf = MyProjects | DeletedProjects
 type Card = { org: str, project: str, name: str, changedAt: int, phase: P::Phase, access: Access }
 ```
@@ -74,14 +82,14 @@ pure val menu: Card = { org: "org_1", project: "prj_4", name: "Menu", changedAt:
 pure val cardsValues = Set(List(), List(yoga), List(yoga, menu), List(menu, shop, yoga, cafe), List(cafe, yoga, shop, menu))
 ```
 
-### The owner may rename or delete a live project and restore a deleted one, someone who can edit may rename it, and someone who can view has no card menu
+### The owner may rename, duplicate or delete a live project and restore a deleted one, someone who can edit may rename or duplicate it, and someone who can view has no card menu
 
 A project still being set up offers nothing yet. A deleted project offers
-only Restore.
+only Restore. The project name's menu offers the same.
 
 ```quint
 pure def actionsOn(access: Access, phase: P::Phase): Set[CardAction] =
-  if (phase == P::Active) (if (access == Owner) Set(Rename, Delete) else if (access == Editor) Set(Rename) else Set())
+  if (phase == P::Active) (if (access == Owner) Set(Rename, Duplicate, Delete) else if (access == Editor) Set(Rename, Duplicate) else Set())
   else if (phase == P::Deleted) (if (access == Owner) Set(Restore) else Set())
   else Set()
 
@@ -177,8 +185,10 @@ server says so. The design's own rules are in [Design](../design/).
 ### The page keeps the prompt it is making into a project and, for the project open, the mode, the screen and part picked, the last position of the design's log it shows, and whether a change waits for the server
 
 It also keeps the story step whose parts the canvas lights, whether a phone
-shows the chat or the canvas, and the story being written
-([Write the stories and link them to the design](#story-write-the-stories-and-link-them-to-the-design)).
+shows the chat or the canvas, the story being written
+([Write the stories and link them to the design](#story-write-the-stories-and-link-them-to-the-design)),
+and whether the person's Advanced switch is known to be on or off
+([Choose what I see](#story-choose-what-i-see)).
 Only the kept prompt and whether the person ever switched to Comment outlast
 the tab; the rest belongs to the tab it is open in. A screen, part or step of
 0 is none.
@@ -188,11 +198,12 @@ import design as D from "../design"
 
 type Mode = Use | Comment
 type Side = Chat | Canvas
+type Gate = Unread | Off | On
 type Draft = { story: int, title: str, purpose: str, steps: List[D::Step], fresh: int, dirty: bool, linking: int }
 type Web = {
   kept: str, making: str, switched: bool,
   project: str, seq: int, mode: Mode, screen: int, picked: int, waiting: bool,
-  lit: int, side: Side, drafting: bool, draft: Draft
+  lit: int, side: Side, drafting: bool, draft: Draft, gate: Gate
 }
 
 pure val noDraft: Draft = { story: 0, title: "", purpose: "", steps: List(), fresh: 0, dirty: false, linking: 0 }
@@ -200,7 +211,7 @@ pure val noDraft: Draft = { story: 0, title: "", purpose: "", steps: List(), fre
 pure val initial: Web = {
   kept: "", making: "", switched: false,
   project: "", seq: 0, mode: Use, screen: 0, picked: 0, waiting: false,
-  lit: 0, side: Canvas, drafting: false, draft: noDraft
+  lit: 0, side: Canvas, drafting: false, draft: noDraft, gate: Unread
 }
 
 pure def alwaysAPositionOfTheLog(w: Web): bool = w.seq >= 0 and w.screen >= 0 and w.picked >= 0
@@ -314,7 +325,7 @@ pure def screenShown(doc: D::Doc, w: Web): int =
 pure def pickedIn(doc: D::Doc, w: Web): int =
   if (doc.elements.some(e => e.id == w.picked and e.screen == screenShown(doc, w))) w.picked else 0
 
-pure val wValues = Set(initial, { ...initial, screen: 6, mode: Comment, switched: true, picked: 3 })
+pure val wValues = Set(initial, { ...initial, screen: 6, mode: Comment, switched: true, picked: 3, gate: On })
 pure val joinDoc: D::Doc = {
   screens: List({ id: 1, name: "Home", page: "p1" }, { id: 6, name: "Sign up", page: "p2" }),
   elements: List({ id: 2, screen: 1, inside: List() }, { id: 3, screen: 1, inside: List(2) }, { id: 7, screen: 6, inside: List() }),
@@ -498,6 +509,8 @@ pure def stepAnEditLeavesChanges(before: Web, via: str, after: Web): bool = edit
 
 pure val stepIdValues = Set(-1, 5)
 pure val priorValues = Set(0, -1, 5)
+pure val atValues = Set(0, 1, 2)
+pure val targetValues = Set(0, 1, 2)
 ```
 
 ### A draft with changes is left only by saving it or setting it aside, or by opening another project
@@ -646,4 +659,266 @@ pure def lawTheFirstScreenIsReached(doc: D::Doc, leads: List[Lead]): bool =
   doc.screens.length() > 0 implies not(unreached(doc, leads).includes(doc.screens.nthOr(0, D::noScreen).id))
 
 pure val leadsValues = Set(List(), List({ from: 1, to: 6 }), List({ from: 6, to: 1 }))
+```
+
+## Story: Choose a plan and know what is left
+
+> As a person, I want to see how many calls I have left wherever I am,
+> compare the four plans, pay for one on Stripe's page and come back to my
+> new calls, so that I always know what I can still do and what more costs.
+
+The top bar of every signed-in page says "N calls left", a whole number, and
+leads to Plan and billing. Pricing shows the four plans by their price, the
+calls each gives a month, what one message at each size uses and what Create
+app and Update app use. Plan and billing shows the plan, the calls left of the
+plan's number and the day they return, and a waiting change: a plan that ends
+or moves at the end of the paid month, or a payment that failed. Change plan
+opens Pricing; Card and receipts and Cancel plan open Stripe's portal, and
+Cancel plan takes one press there and one in its dialog. Choosing a paid plan
+with none yet opens the Checkout the platform opened for it; back from
+Stripe, the new calls are shown. The account's rules are in
+[Billing](../billing/).
+
+### The calls left are shown as a whole number, never below zero and never above what the plan gives
+
+```quint
+import billing as B from "../billing"
+import prices as Pr from "../billing/prices"
+
+pure def callsLeft(account: B::Account): int = Pr::shownCalls(B::left(account))
+
+pure def lawCallsLeftAreWithinThePlan(account: B::Account): bool =
+  (account.used >= 0 and account.held >= 0) implies (0 <= callsLeft(account) and callsLeft(account) <= Pr::callsOf(account.plan))
+
+pure val accountValues = Set(
+  B::initial,
+  { ...B::initial, used: 7, held: 4 },
+  { ...B::initial, used: 50 },
+  { ...B::initial, plan: Pr::P20, subscription: "sub_1", customer: "cus_1", used: 3 },
+  { ...B::initial, plan: Pr::P100, subscription: "sub_1", customer: "cus_1", ending: true },
+  { ...B::initial, customer: "cus_1" },
+  { ...B::initial, closed: true }
+)
+```
+
+### A plan's button asks a signed-out person to sign in, takes a person with no subscription to Stripe's Checkout and one with a subscription to Stripe's portal
+
+The card of the person's own plan says so and offers nothing. A chosen plan
+goes to the Checkout opened for it, never to an earlier one.
+
+```quint
+type PlanChoice = SignInFirst | Yours | Checkout | Portal | NoChoice
+
+pure def choiceOn(account: B::Account, signedIn: bool, plan: Pr::Plan): PlanChoice =
+  if (not(signedIn)) SignInFirst
+  else if (account.closed) NoChoice
+  else if (plan == account.plan) Yours
+  else if (account.subscription == "") (if (Pr::isPaid(plan)) Checkout else NoChoice)
+  else if (account.customer != "") Portal
+  else NoChoice
+
+pure def checkoutFor(account: B::Account, plan: Pr::Plan): str =
+  if (account.asked == plan and account.checkout != "") account.checkout else ""
+
+pure def lawCheckoutOnlyWhereBillingStartsOne(account: B::Account, plan: Pr::Plan): bool =
+  choiceOn(account, true, plan) == Checkout implies B::canStartCheckout(account, plan, B::Person)
+
+pure def lawThePortalOnlyForACustomer(account: B::Account, plan: Pr::Plan): bool =
+  choiceOn(account, true, plan) == Portal implies B::canOpenPortal(account, B::Person)
+
+pure def lawACheckoutIsForThePlanChosen(account: B::Account, plan: Pr::Plan): bool =
+  checkoutFor(account, plan) != "" implies account.asked == plan
+
+pure val planValues = Set(Pr::Free, Pr::P20, Pr::P200)
+```
+
+### Plan and billing offers the card and receipts to a Stripe customer, and Cancel plan only while a paid plan runs and is not already ending
+
+```quint
+type BillingAction = SeePlans | CardAndReceipts | CancelPlan
+
+pure def billingOffers(account: B::Account): Set[BillingAction] =
+  val card = if (account.customer != "") Set(CardAndReceipts) else Set()
+  val cancel = if (account.subscription != "" and account.customer != "" and not(account.ending)) Set(CancelPlan) else Set()
+  Set(SeePlans).union(card).union(cancel)
+
+pure def lawEveryPortalActionHasThePortal(account: B::Account): bool =
+  (billingOffers(account).contains(CardAndReceipts) or billingOffers(account).contains(CancelPlan)) implies B::canOpenPortal(account, B::Person)
+
+pure def lawCancelOnlyWhileAPaidPlanRuns(account: B::Account): bool =
+  billingOffers(account).contains(CancelPlan) implies (account.subscription != "" and not(account.ending))
+```
+
+## Story: Work with my teams
+
+> As a person who works with others, I want People to list my teams and who
+> is in each, make a team, add people by email, remove them, leave a team and
+> delete one, and choose in the account menu whose projects Projects lists,
+> so that sharing with a group is one step and costs nothing.
+
+People lists the person's teams, each with its owners, members and the
+addresses invited, and New team. A team has no seats and adding a person is
+free. An invite is mailed to the address typed; its link opens Sign in with
+the invitation, which asks a signed-out person to sign in with that address,
+and offers a signed-in one Join while the invite waits for them. The account
+menu's "Show the projects of" lists Just me and each team, only when the
+person has a team; choosing a team makes Projects list what is shared with
+it. A new project is private wherever it is made. Who may change a team is
+in [Identity](../identity/#story-work-as-a-team).
+
+### A team offers its owner Rename, Add and Delete, offers Leave to anyone in it but the last owner of others, and offers Join to someone invited
+
+```quint
+import identity as I from "../identity"
+
+type TeamAction = RenameTeam | AddPerson | DeleteTeam | LeaveTeam | JoinTeam
+type TeamView = { role: I::Role, owners: int, members: int }
+
+pure def asOrg(t: TeamView): I::Org = { ...I::initial, space: I::Team, owners: t.owners, members: t.members, watched: t.role }
+
+pure def teamActions(t: TeamView): Set[TeamAction] =
+  val o = asOrg(t)
+  val runs = if (I::may(t.role, I::ManageMembers) and I::runsTheTeam(o)) Set(RenameTeam, AddPerson, DeleteTeam) else Set()
+  val leaves = if (I::canLeave(o)) Set(LeaveTeam) else Set()
+  val joins = if (t.role == I::Invited) Set(JoinTeam) else Set()
+  runs.union(leaves).union(joins)
+
+pure def lawOnlyAnOwnerRunsATeam(t: TeamView): bool =
+  (teamActions(t).contains(RenameTeam) or teamActions(t).contains(AddPerson) or teamActions(t).contains(DeleteTeam)) implies t.role == I::Owner
+
+pure def lawTheLastOwnerOfOthersIsNotOfferedLeave(t: TeamView): bool =
+  I::lastOwnerOfOthers(asOrg(t)) implies not(teamActions(t).contains(LeaveTeam))
+
+pure val tValues = Set(
+  { role: I::Owner, owners: 1, members: 0 },
+  { role: I::Owner, owners: 1, members: 2 },
+  { role: I::Owner, owners: 2, members: 1 },
+  { role: I::Member, owners: 1, members: 1 },
+  { role: I::Invited, owners: 1, members: 0 }
+)
+```
+
+### An owner removes a member or makes them an owner, removes another owner while one stays, and cancels an invite
+
+```quint
+type MemberAction = RemoveMember | MakeOwner | CancelInvite
+
+pure def memberActions(me: I::Role, them: I::Role, owners: int): Set[MemberAction] =
+  if (not(I::may(me, I::ManageMembers))) Set()
+  else if (them == I::Member) Set(RemoveMember, MakeOwner)
+  else if (them == I::Owner and owners > 1) Set(RemoveMember)
+  else if (them == I::Invited) Set(CancelInvite)
+  else Set()
+
+pure def lawOnlyAnOwnerChangesSomeoneElse(me: I::Role, them: I::Role, owners: int): bool =
+  memberActions(me, them, owners).size() > 0 implies me == I::Owner
+
+pure def lawTheLastOwnerIsNeverRemoved(me: I::Role, owners: int): bool =
+  owners <= 1 implies not(memberActions(me, I::Owner, owners).contains(RemoveMember))
+
+pure val ownersValues = Set(0, 1, 2)
+```
+
+### The account menu offers Just me and each team the person is in, and only when they have a team
+
+A space is the person's own or a team, with their place in it.
+
+```quint
+type Membership = { org: str, team: bool, name: str, watched: I::Role }
+
+pure def teamsOf(ms: List[Membership]): List[Membership] = ms.select(m => m.team and I::belongs(m.watched))
+
+pure def switcherOf(ms: List[Membership]): List[str] =
+  if (teamsOf(ms).length() == 0) List() else List("").concat(teamsOf(ms).listMap(m => m.org))
+
+pure def lawTheSwitcherListsOnlyMyTeams(ms: List[Membership]): bool =
+  switcherOf(ms).every(org => org == "" or teamsOf(ms).some(m => m.org == org))
+
+pure val own: Membership = { org: "org_1", team: false, name: "", watched: I::Owner }
+pure val studio: Membership = { org: "org_2", team: true, name: "Studio", watched: I::Member }
+pure val asked: Membership = { org: "org_3", team: true, name: "Shop", watched: I::Invited }
+pure val msValues = Set(List(), List(own), List(own, studio), List(own, studio, asked), List(own, asked))
+```
+
+### An invitation joins the team only while it waits for the person signed in, and otherwise says it is not for them
+
+```quint
+type InviteSeen = JoinIt | AlreadyIn | NotForThisAddress
+
+pure def inviteSeen(ms: List[Membership], org: str): InviteSeen =
+  if (ms.some(m => m.org == org and m.team and m.watched == I::Invited)) JoinIt
+  else if (ms.some(m => m.org == org and m.team and I::belongs(m.watched))) AlreadyIn
+  else NotForThisAddress
+
+pure def lawJoinOnlyAWaitingInvite(ms: List[Membership], org: str): bool =
+  inviteSeen(ms, org) == JoinIt implies ms.some(m => m.org == org and m.watched == I::Invited)
+
+pure val orgValues = Set("org_1", "org_2", "org_3")
+```
+
+## Story: Choose what I see
+
+> As a person, I want Settings to hold my theme, my Advanced switch, the
+> devices I am signed in on, a download of everything I own, the times staff
+> read my records and the way to delete my account, so that the product
+> shows me only what I asked for and I stay in charge of my account.
+
+Settings has the theme (System, Light or Dark, kept on the device), the
+Advanced switch, each device signed in with Sign out on every one but this
+and "Sign out everywhere else", Download a copy of the design and stories of
+every project the person owns, each time staff opened their records with who,
+when and why, and Delete account, which says what goes and asks once. Help
+answers in plain words and offers a way to write to a person. Privacy says
+what is kept, why, where it travels, who reads it and how to delete it.
+
+### The page learns whether the person's Advanced switch is on from their account, and forgets it when they sign out
+
+Until it has learned it, the switch is unread.
+
+```quint
+pure def gateOf(on: bool): Gate = if (on) On else Off
+
+pure def canKnowAdvanced(w: Web, on: bool): bool = w.gate != gateOf(on)
+pure def knowAdvanced(w: Web, on: bool): Web = { ...w, gate: gateOf(on) }
+
+pure def canForgetAdvanced(w: Web): bool = w.gate != Unread
+pure def forgetAdvanced(w: Web): Web = { ...w, gate: Unread }
+
+pure def stepOnlyTheAccountMovesTheGate(before: Web, via: str, after: Web): bool =
+  after.gate != before.gate implies (via == "knowAdvanced" or via == "forgetAdvanced")
+
+pure def sometimesTheGateOpen(w: Web): bool = w.gate == On
+
+pure val eval_witness_sometimesTheGateOpen = ("knowAdvanced", true)
+```
+
+### With Advanced mode off, no advanced page is reached, from a menu or from an address typed by hand
+
+A project's Rules page, each story's rules, is advanced. An advanced address
+waits while the switch is unread, and goes back to Stories with a notice once
+it is known to be off. The project name's menu lists Version history, and
+Rules only while the switch is on.
+
+```quint
+type Page = DesignPage | StoriesPage | AppPage | HistoryPage | RulesPage
+type Arrival = ShowPage | WaitForGate | SendBack
+
+pure def advancedPage(p: Page): bool = p == RulesPage
+
+pure def arrive(gate: Gate, p: Page): Arrival =
+  if (not(advancedPage(p)) or gate == On) ShowPage else if (gate == Unread) WaitForGate else SendBack
+
+pure def menuPages(gate: Gate): List[Page] = if (gate == On) List(HistoryPage, RulesPage) else List(HistoryPage)
+
+pure def lawAnAdvancedPageOnlyWithTheSwitchOn(gate: Gate, p: Page): bool =
+  (arrive(gate, p) == ShowPage and advancedPage(p)) implies gate == On
+
+pure def lawAnAdvancedAddressGoesBackWithTheSwitchOff(p: Page): bool =
+  advancedPage(p) implies arrive(Off, p) == SendBack
+
+pure def lawNoAdvancedMenuItemWithTheSwitchOff(gate: Gate): bool =
+  gate != On implies menuPages(gate).every(p => not(advancedPage(p)))
+
+pure def lawAnOrdinaryPageNeverWaits(gate: Gate, p: Page): bool =
+  not(advancedPage(p)) implies arrive(gate, p) == ShowPage
 ```

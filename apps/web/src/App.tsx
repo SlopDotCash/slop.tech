@@ -1,13 +1,21 @@
-// spec/web/index.md, "Story: Find and manage my projects"; spec/identity/index.md, "Story: Sign in and stay signed in"
+// spec/web/index.md, "Story: Find and manage my projects"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/web/index.md, "Story: Choose a plan and know what is left"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Story: Choose what I see"
 import { EmptyState, Skeleton, Toaster, ToastProvider } from "@repo/ui"
+import { learnAdvanced } from "./account.vibe"
 import { Link } from "./Link.tsx"
 import { useLive } from "./live.ts"
 import { navigate, useHere } from "./location.ts"
-import { type Route, titleOf, to } from "./routes.ts"
+import { type Place, type Route, titleOf, to } from "./routes.ts"
 import type { AppRuntime } from "./runtime.vibe"
+import { Billing } from "./screens/account/Billing.tsx"
+import { Help } from "./screens/account/Help.tsx"
+import { Invitation } from "./screens/account/Invitation.tsx"
+import { People } from "./screens/account/People.tsx"
+import { Settings } from "./screens/account/Settings.tsx"
 import { ProjectFrame } from "./screens/project/ProjectFrame.tsx"
 import { Projects } from "./screens/projects/Projects.tsx"
 import { Home } from "./screens/public/Home.tsx"
+import { Pricing } from "./screens/public/Pricing.tsx"
+import { Privacy } from "./screens/public/Privacy.tsx"
 import { PublicLayout } from "./screens/public/PublicLayout.tsx"
 import { SignIn } from "./screens/public/SignIn.tsx"
 import { type Viewer, viewer as viewerStream } from "./session.vibe"
@@ -28,17 +36,44 @@ function Loading() {
   )
 }
 
+function AccountPlace({ runtime, viewer, place }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly place: Exclude<Place, "pricing" | "privacy"> }) {
+  switch (place) {
+    case "billing":
+      return <Billing runtime={runtime} viewer={viewer} />
+    case "people":
+      return <People runtime={runtime} viewer={viewer} />
+    case "settings":
+      return <Settings runtime={runtime} viewer={viewer} />
+    case "help":
+      return <Help viewer={viewer} />
+    default: {
+      const _exhaustive: never = place
+      return _exhaustive
+    }
+  }
+}
+
 function Page({ runtime, viewer, route }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly route: Route }) {
-  const signIn = <PublicLayout viewer={undefined} signingIn><SignIn runtime={runtime} onEntered={() => navigate(to.projects, { replace: true })} /></PublicLayout>
+  const invite = route.kind === "signin" ? route.invite : undefined
+  const signIn = (
+    <PublicLayout viewer={undefined} signingIn>
+      <SignIn runtime={runtime} invite={invite} onEntered={() => navigate(invite === undefined ? to.projects : to.invite(invite), { replace: true })} />
+    </PublicLayout>
+  )
   switch (route.kind) {
     case "home":
       return <PublicLayout viewer={viewer}><Home runtime={runtime} viewer={viewer} /></PublicLayout>
     case "signin":
-      return viewer ? <Redirect runtime={runtime} to={to.projects} /> : signIn
+      if (viewer === undefined) return signIn
+      return route.invite === undefined ? <Redirect runtime={runtime} to={to.projects} /> : <Shell runtime={runtime} viewer={viewer}><Invitation runtime={runtime} viewer={viewer} org={route.invite} /></Shell>
     case "projects":
-      return viewer ? <Shell runtime={runtime} viewer={viewer}><Projects runtime={runtime} viewer={viewer} shelf={route.shelf} /></Shell> : signIn
+      return viewer ? <Shell runtime={runtime} viewer={viewer}><Projects runtime={runtime} viewer={viewer} shelf={route.shelf} team={route.team} /></Shell> : signIn
     case "project":
       return viewer ? <ProjectFrame key={route.project} runtime={runtime} viewer={viewer} project={route.project} pane={route.pane} /> : signIn
+    case "place":
+      if (route.place === "pricing") return viewer ? <Shell runtime={runtime} viewer={viewer}><Pricing runtime={runtime} viewer={viewer} /></Shell> : <PublicLayout viewer={viewer}><Pricing runtime={runtime} viewer={viewer} /></PublicLayout>
+      if (route.place === "privacy") return <PublicLayout viewer={viewer}><Privacy viewer={viewer} /></PublicLayout>
+      return viewer ? <Shell runtime={runtime} viewer={viewer}><AccountPlace runtime={runtime} viewer={viewer} place={route.place} /></Shell> : signIn
     case "notFound":
       return viewer ? <Redirect runtime={runtime} to={to.projects} notice="Page not found" /> : (
         <PublicLayout viewer={viewer}>
@@ -55,6 +90,11 @@ function Page({ runtime, viewer, route }: { readonly runtime: AppRuntime; readon
   }
 }
 
+function LearnAdvanced({ runtime, viewer }: { readonly runtime: AppRuntime; readonly viewer: Viewer }) {
+  useLive(runtime, `advanced/${viewer.id}`, () => learnAdvanced(viewer.id))
+  return null
+}
+
 export function App({ runtime }: { readonly runtime: AppRuntime }) {
   const { route } = useHere()
   const viewer = useLive(runtime, "viewer", () => viewerStream)
@@ -62,6 +102,7 @@ export function App({ runtime }: { readonly runtime: AppRuntime }) {
   return (
     <ToastProvider>
       <title>{title ? `${title} · slop.tech` : "slop.tech"}</title>
+      {viewer.kind === "value" && viewer.value !== undefined ? <LearnAdvanced key={viewer.value.id} runtime={runtime} viewer={viewer.value} /> : null}
       {viewer.kind === "waiting" ? <Loading /> : <Page runtime={runtime} viewer={viewer.kind === "value" ? viewer.value : undefined} route={route} />}
       <Toaster position="bottom-center" />
     </ToastProvider>

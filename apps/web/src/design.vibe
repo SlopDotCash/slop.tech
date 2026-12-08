@@ -1,5 +1,5 @@
 // spec/web/index.md, "Story: Work on the design on its canvas"; spec/web/index.md, "The page never shows a project's design at an earlier position of its log than the one it shows, so the design never goes back"; spec/web/index.md, "One change at a time: a change starts only on the project shown, while no other waits, and its answer ends the wait"; spec/web/index.md, "Story: Write the stories and link them to the design"; spec/web/index.md, "A screen is reached when a chain of clicks from the first screen leads to it, and Stories flags a story with a part on a screen nothing leads to"; spec/design/index.md, "Story: Reach the design from the web"; spec/design/index.md, "Story: Write a story by hand"; spec/design/index.md, "Story: Undo, redo and restore"
-import { ids, type InstanceKey, type OrgId, type ProjectId, type ToolError, Transport } from "@vc/kit"
+import { type InstanceKey, type OrgId, type ProjectId, Transport } from "@vc/kit"
 import {
   Schemas,
   toolComment,
@@ -23,7 +23,7 @@ import {
 } from "../gen/design.effect.vibe"
 import type { Doc } from "../gen/design.effect.vibe"
 import { type Draft, keptLinks, keptStep, keptStory, type Lead, Machine, oldStep } from "../gen/web.effect.vibe"
-import type { NotLoaded } from "./lists.vibe"
+import { type NotLoaded, read } from "./lists.vibe"
 import { asked, Refused } from "./transport.vibe"
 
 const designKey = "design" as InstanceKey
@@ -77,17 +77,6 @@ export service DesignViews {
 }
 
 export const designViews = Layer.effect(DesignViews, sync(() => ({ answered: new Set<(shown: Shown) => void>(), latest: new Map<ProjectId, Shown>(), screens: new Map<string, ScreenView>() })))
-
-const unreadable: NotLoaded = { kind: "Unavailable", status: 502 }
-
-const notLoadedOf = (why: ToolError): NotLoaded => (why.kind === "NotPermitted" ? { kind: "Forbidden" } : unreadable)
-
-effect function read<A>(fullName: string, input: unknown, shape: Schema.Decoder<A>) {
-  const transport = try Transport
-  const reply = try Effect.mapError(transport.tool(fullName, input, ids.make("IdemKey")), notLoadedOf)
-  if (reply.kind === "refused") throw notLoadedOf(reply.why)
-  return try Effect.mapError(Schema.decodeUnknownEffect(shape)(reply.kind === "done" ? reply.value : undefined), () => unreadable)
-}
 
 effect function viewOf(value: unknown) {
   return try Effect.mapError(Schema.decodeUnknownEffect(DocumentShape)(value), () => new Refused({ reason: "The design came back in a shape this page does not know. Reload and try again." }))

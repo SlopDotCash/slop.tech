@@ -8,21 +8,36 @@ export const tabs = [
 
 export type Tab = (typeof tabs)[number][0]
 
-export type Pane = Tab | "history"
+export type Pane = Tab | "history" | "rules"
+
+const places = {
+  pricing: "Pricing",
+  billing: "Plan and billing",
+  people: "People",
+  settings: "Settings",
+  help: "Help",
+  privacy: "Privacy",
+} as const
+
+export type Place = keyof typeof places
 
 export type Route =
   | { readonly kind: "home" }
-  | { readonly kind: "signin" }
-  | { readonly kind: "projects"; readonly shelf: Shelf }
+  | { readonly kind: "signin"; readonly invite: string | undefined }
+  | { readonly kind: "projects"; readonly shelf: Shelf; readonly team: string | undefined }
   | { readonly kind: "project"; readonly project: string; readonly pane: Pane }
+  | { readonly kind: "place"; readonly place: Place }
   | { readonly kind: "notFound" }
 
 export const to = {
   home: "/",
   signin: "/signin",
+  invite: (org: string) => `/signin?invite=${encodeURIComponent(org)}`,
   projects: "/projects",
+  team: (org: string) => (org === "" ? "/projects" : `/projects?team=${encodeURIComponent(org)}`),
   deleted: "/projects/deleted",
   tab: (project: string, pane: Pane) => `/p/${encodeURIComponent(project)}/${pane}`,
+  place: (place: Place) => `/${place}`,
 } as const
 
 const decodeSegment = (segment: string) => {
@@ -33,32 +48,40 @@ const decodeSegment = (segment: string) => {
   }
 }
 
-const isPane = (segment: string | undefined): segment is Pane => segment === "history" || tabs.some(([tab]) => tab === segment)
+const isPane = (segment: string | undefined): segment is Pane => segment === "history" || segment === "rules" || tabs.some(([tab]) => tab === segment)
 
-export function match(pathname: string): Route {
+const isPlace = (segment: string | undefined): segment is Place => segment !== undefined && Object.hasOwn(places, segment)
+
+const param = (search: string, name: string) => new URLSearchParams(search).get(name) || undefined
+
+export function match(pathname: string, search = ""): Route {
   const segments = pathname.split("/").filter(Boolean).map(decodeSegment)
   const [first, second, third, ...rest] = segments
   if (segments.length === 0) return { kind: "home" }
-  if (first === "signin" && second === undefined) return { kind: "signin" }
+  if (first === "signin" && second === undefined) return { kind: "signin", invite: param(search, "invite") }
   if (first === "projects" && (second === undefined || (second === "deleted" && third === undefined))) {
-    return { kind: "projects", shelf: second === "deleted" ? "DeletedProjects" : "MyProjects" }
+    return { kind: "projects", shelf: second === "deleted" ? "DeletedProjects" : "MyProjects", team: second === undefined ? param(search, "team") : undefined }
   }
+  if (isPlace(first) && second === undefined) return { kind: "place", place: first }
   if (first === "p" && second !== undefined && isPane(third) && rest.length === 0) return { kind: "project", project: second, pane: third }
   return { kind: "notFound" }
 }
 
-export function canonical(pathname: string): string | undefined {
+export function canonical(pathname: string, hash = ""): string | undefined {
   const segments = pathname.split("/").filter(Boolean)
+  if (segments.length === 0 && hash.startsWith("#signin")) return `/signin${hash.slice("#signin".length)}`
+  if (segments.length === 1 && segments[0] === "plan") return to.place("billing")
   if (segments.length === 2 && segments[0] === "p") return to.tab(decodeSegment(segments[1] ?? ""), "design")
   return undefined
 }
 
-export const paneTitle = (pane: Pane): string => pane === "history" ? "Version history" : tabs.find(([tab]) => tab === pane)?.[1] ?? "Project"
+export const paneTitle = (pane: Pane): string => pane === "history" ? "Version history" : pane === "rules" ? "Rules" : tabs.find(([tab]) => tab === pane)?.[1] ?? "Project"
 
 export function titleOf(route: Route): string {
   if (route.kind === "signin") return "Sign in"
   if (route.kind === "projects") return route.shelf === "DeletedProjects" ? "Deleted projects" : "Projects"
   if (route.kind === "project") return paneTitle(route.pane)
+  if (route.kind === "place") return places[route.place]
   if (route.kind === "notFound") return "Not found"
   return ""
 }

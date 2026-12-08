@@ -234,6 +234,7 @@ lemma addStep_ensures(w: Web, prior: int)
   ensures (inv(w) ==> canAddStep(w, prior) ==> stepSwitchedOnce(w, addStep(w, prior)))
   ensures (inv(w) ==> canAddStep(w, prior) ==> stepAnEditLeavesChanges(w, "addStep", addStep(w, prior)))
   ensures (inv(w) ==> canAddStep(w, prior) ==> stepADraftWithChangesLeavesOnlyBySaveOrDiscard(w, "addStep", addStep(w, prior)))
+  ensures (inv(w) ==> canAddStep(w, prior) ==> stepOnlyTheAccountMovesTheGate(w, "addStep", addStep(w, prior)))
 {
   if inv(w) && canAddStep(w, prior) {
     var n := w.draft.fresh_ + 1;
@@ -263,6 +264,7 @@ lemma removeStep_ensures(w: Web, stepId: int)
   ensures (inv(w) ==> canRemoveStep(w, stepId) ==> stepSwitchedOnce(w, removeStep(w, stepId)))
   ensures (inv(w) ==> canRemoveStep(w, stepId) ==> stepAnEditLeavesChanges(w, "removeStep", removeStep(w, stepId)))
   ensures (inv(w) ==> canRemoveStep(w, stepId) ==> stepADraftWithChangesLeavesOnlyBySaveOrDiscard(w, "removeStep", removeStep(w, stepId)))
+  ensures (inv(w) ==> canRemoveStep(w, stepId) ==> stepOnlyTheAccountMovesTheGate(w, "removeStep", removeStep(w, stepId)))
 {
   if inv(w) && canRemoveStep(w, stepId) {
     RemovedIs(w, stepId);
@@ -384,5 +386,30 @@ lemma lawTheFirstScreenIsReached_ensures(doc: design_Doc, leads: seq<Lead>)
     forall i | 0 <= i < |kept| ensures kept[i].id != first {
       ProofLib.FilterMember((s: design_Screen) => !((s.id in reached)), doc.screens, kept[i]);
     }
+  }
+}
+
+lemma lawCancelOnlyWhileAPaidPlanRuns_ensures(account: billing_Account)
+  ensures (lawCancelOnlyWhileAPaidPlanRuns(account) == true)
+{
+  var card := (if (account.customer != "") then [CardAndReceipts] else []);
+  var cancel := (if (((account.subscription != "") && (account.customer != "")) && !(account.ending)) then [CancelPlan] else []);
+  var first := [SeePlans] + Std.Collections.Seq.Filter((set_x: BillingAction) => !((set_x in [SeePlans])), card);
+  ProofLib.FilterMember((set_x: BillingAction) => !((set_x in [SeePlans])), card, CancelPlan);
+  ProofLib.FilterMember((set_x: BillingAction) => !((set_x in first)), cancel, CancelPlan);
+}
+
+lemma lawOnlyAnOwnerRunsATeam_ensures(t: TeamView)
+  ensures (lawOnlyAnOwnerRunsATeam(t) == true)
+{
+  var o := asOrg(t);
+  var runs := (if (identity_may(t.role, ManageMembers) && identity_runsTheTeam(o)) then [RenameTeam, AddPerson, DeleteTeam] else []);
+  var leaves := (if identity_canLeave(o) then [LeaveTeam] else []);
+  var joins := (if t.role.Invited? then [JoinTeam] else []);
+  forall x: TeamAction | x == RenameTeam || x == AddPerson || x == DeleteTeam
+    ensures x in teamActions(t) ==> x in runs
+  {
+    ProofLib.FilterMember((set_x: TeamAction) => !((set_x in runs)), leaves, x);
+    ProofLib.FilterMember((set_x: TeamAction) => !((set_x in (runs + Std.Collections.Seq.Filter((set_x: TeamAction) => !((set_x in runs)), leaves)))), joins, x);
   }
 }

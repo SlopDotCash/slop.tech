@@ -1,4 +1,4 @@
-// spec/web/index.md, "Story: Find and manage my projects"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/web/index.md, "Story: Work on the design on its canvas"
+// spec/web/index.md, "Story: Find and manage my projects"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/web/index.md, "Story: Work on the design on its canvas"; spec/web/index.md, "With Advanced mode off, no advanced page is reached, from a menu or from an address typed by hand"
 import { actions, always } from "@antithesishq/bombadil"
 import { type ActionTemplate, extract } from "@antithesishq/bombadil/browser"
 
@@ -45,6 +45,24 @@ const canvasState = extract((state) => {
   const sandbox = frame.getAttribute("sandbox") ?? ""
   return !sandbox.includes("allow-same-origin") && frame.contentDocument === null
 })
+
+const advancedState = extract((state) => {
+  const shown = state.document.querySelector("[data-advanced]") !== null
+  let kept: unknown
+  try {
+    kept = JSON.parse(state.window.localStorage.getItem("slop.control-twin") ?? "null")
+  } catch {
+    kept = null
+  }
+  if (typeof kept !== "object" || kept === null || !("person" in kept) || !("advanced" in kept)) return { on: false, shown }
+  const person = kept.person
+  const advanced = kept.advanced
+  const id = typeof person === "object" && person !== null && "id" in person ? person.id : undefined
+  const on = typeof id === "string" && typeof advanced === "object" && advanced !== null && id in advanced && Reflect.get(advanced, id) === true
+  return { on, shown }
+})
+
+export const noAdvancedPageWithTheSwitchOff = always(() => advancedState.current.on || !advancedState.current.shown)
 
 export const noNavigationRail = always(() => !railState.current)
 export const validRouteAndDocumentTitle = always(() => routeState.current)

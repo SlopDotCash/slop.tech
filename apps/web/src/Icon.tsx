@@ -22,6 +22,10 @@ const paths = {
   story: "M6 4h12v16l-6-4-6 4z",
   design: "M4 5h16v12H4zM9 21h6M12 17v4",
   app: "M12 3l7 7h-4v6H9v-6H5zM5 20h14",
+  check: "M5 12l5 5L19 7",
+  download: "M12 4v11M7 10l5 5 5-5M5 20h14",
+  people: "M9 11a4 4 0 100-8 4 4 0 000 8zM3 21a6 6 0 0112 0M16 3.5a4 4 0 010 7.5M18 21a6 6 0 00-3-5.2",
+  rules: "M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01",
 } as const
 
 export type IconName = keyof typeof paths

@@ -40,6 +40,10 @@ export function subscribeConnection(listener: () => void) {
 
 const invalidationListeners = new Set<() => void>()
 
+export function invalidated() {
+  for (const listener of [...invalidationListeners]) listener()
+}
+
 export function subscribeInvalidation(listener: () => void) {
   invalidationListeners.add(listener)
   return () => {
@@ -165,7 +169,7 @@ export function makeHttpTransport(options: HttpOptions = {}) {
       })
       const raw = Effect.tryPromise({ try: () => response.json(), catch: () => undefined }) catch () => undefined
       const reply = decodeReply(raw, fullName, response.status)
-      if (reply.kind === "done") for (const listener of [...invalidationListeners]) listener()
+      if (reply.kind === "done") invalidated()
       return reply
     },
     watch: (cell: CellRef, area: string, key: InstanceKey) => {

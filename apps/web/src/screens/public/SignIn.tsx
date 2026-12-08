@@ -1,9 +1,10 @@
-// spec/identity/index.md, "Story: Sign in and stay signed in"; spec/web/index.md, "A prompt typed on Home is kept until it makes a project or the person lets it go"
+// spec/identity/index.md, "Story: Sign in and stay signed in"; spec/web/index.md, "A prompt typed on Home is kept until it makes a project or the person lets it go"; spec/web/index.md, "Story: Work with my teams"
 import { Alert, Button, Input } from "@repo/ui"
 import { useState } from "react"
 import { useMachine } from "../../../gen/web.react.ts"
 import { Icon } from "../../Icon.tsx"
 import { attempt } from "../../run.ts"
+import { to } from "../../routes.ts"
 import type { AppRuntime } from "../../runtime.vibe"
 import { type Door, type Provider, signIn } from "../../session.vibe"
 import { Said } from "./Said.tsx"
@@ -16,14 +17,14 @@ type Step =
   | { readonly kind: "busy" }
   | { readonly kind: "sent"; readonly email: string }
 
-export function SignIn({ runtime, onEntered }: { readonly runtime: AppRuntime; readonly onEntered: () => void }) {
+export function SignIn({ runtime, invite, onEntered }: { readonly runtime: AppRuntime; readonly invite: string | undefined; readonly onEntered: () => void }) {
   const kept = useMachine(runtime).state?.kept ?? ""
   const [step, setStep] = useState<Step>({ kind: "choose" })
   const [email, setEmail] = useState("")
   const [typo, setTypo] = useState(false)
   const enter = async (door: Door) => {
     setStep({ kind: "busy" })
-    const outcome = await attempt(runtime, signIn(door))
+    const outcome = await attempt(runtime, signIn(door, invite === undefined ? undefined : to.invite(invite)))
     if (outcome.kind === "failed") return setStep({ kind: "choose", note: outcome.error?.reason ?? "Sign-in did not finish. Try again." })
     if (outcome.value.kind === "linkSent") return setStep({ kind: "sent", email: outcome.value.email })
     onEntered()
@@ -31,7 +32,8 @@ export function SignIn({ runtime, onEntered }: { readonly runtime: AppRuntime; r
   const busy = step.kind === "busy"
   return (
     <div className="mx-auto flex max-w-sm flex-col gap-8 pt-2 sm:pt-12">
-      <h1 className="text-2xl font-semibold tracking-tight">Sign in</h1>
+      <h1 className="text-2xl font-semibold tracking-tight">{invite === undefined ? "Sign in" : "You are invited to a team"}</h1>
+      {invite === undefined ? null : <p className="text-muted-foreground">Sign in with the address the invitation was sent to, then join the team. Joining is free.</p>}
       <Said text={kept} />
       {step.kind === "sent" ? (
         <div role="status" className="flex flex-col gap-2">
