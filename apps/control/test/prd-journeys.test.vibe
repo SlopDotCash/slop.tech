@@ -1,14 +1,20 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Close the organization"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/keys/index.md, "Story: Redeem a key"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Take it back"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/checks/index.md, "Story: Check every change"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/review/index.md, "Story: Comment and approve as a client"; spec/handoff/index.md, "Story: Start on my computer, continue in the browser"; spec/agents/index.md, "Story: Keep working when a limit hits"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "Story: Answer from anywhere"; spec/builds/index.md, "Story: Build for every screen"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own"; spec/cache/index.md, "Story: Never install twice"
 import { assert, it } from "@effect/vitest"
-import { signStripePayload, type Wallet } from "@vc/billing"
-import { cellName, ids } from "@vc/kit"
+import { billing, signStripePayload, type Wallet } from "@vc/billing"
+import { leasedChecks } from "@vc/checks"
+import { leasedContainers } from "@vc/containers"
+import { ensureDispatchNamespace, leasedHosting } from "@vc/hosting"
+import { identity } from "@vc/identity"
+import { artifactsRepoName, cellName, ids } from "@vc/kit"
 import type { CellRef, InstanceKey, Instant, OrgId, PersonId, Signal } from "@vc/kit"
-import { fullTwinLayer, inStack, openDatabase, scratchDir, sendHttp } from "@vc/harness"
+import { fullTwinLayer, inCells, inStack, openDatabase, scratchDir, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { areas } from "../src/areas.vibe"
 import type { ReviewLinkBinding, ReviewLinks, StaffAccessRecord, StaffAudit } from "../src/edge.auth.vibe"
+import { memoryPermitStore } from "../src/git.vibe"
 import { serveLocal } from "../src/local.vibe"
 import { policiesFor } from "../src/policies.vibe"
+import { makeLeasedRevisionWork } from "../src/revision-work.vibe"
 import { buildRevision } from "../src/revision.build.vibe"
 import { sendTo, sseEvents } from "./http.ts"
 import { stubBoatRevision } from "./revision.fixture.ts"
@@ -373,6 +379,7 @@ effect function openFullStack(tag: string) {
 }
 
 const revisionTwinLayer = startTwins(["boat"])
+const leasedRevisionTwins = startTwins(["clock", "cloudflare"])
 
 it.live(`spec/checks/index.md, "Story: Check every change" — build the confirmed Git commit and reject a different artifact revision`, () =>
   effect {
@@ -404,6 +411,77 @@ it.live(`spec/checks/index.md, "Story: Check every change" — build the confirm
         },
         Effect.sync(() => restore()),
       )
+    }
+  },
+)
+
+it.live(`spec/checks/index.md, "Story: Check every change"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/hosting/index.md, "A verified update to main is checked, and main's checked version is its newest update whose run passed" — prepare the pushed revision only under the organization's build lease`, () =>
+  effect {
+    provide leasedRevisionTwins {
+      const { endpoints } = try Twins
+      const org = ids.make("OrgId")
+      const project = ids.make("ProjectId")
+      const sha = "a".repeat(40)
+      const repo = { org, project }
+      const name = artifactsRepoName(repo)
+      const accountId = "00000000000000000000000000000001"
+      const namespace = `lease-${ids.make("RunId")}`
+      const dispatch = {
+        apiUrl: endpoints.cloudflare, accountId, namespace, token: "cf_twin_token",
+        dispatchNamespace: "vibecloud-tenants-test",
+      }
+      const { observations, restore } = try Effect.try(() => stubBoatRevision(sha, { accountId, name }))
+      try ensuring(effect {
+        try Effect.promise(() => ensureDispatchNamespace(dispatch))
+        const work = makeLeasedRevisionWork({
+          apiKey: "boat_fixture", endpoints: { ...endpoints, boat: "https://boat.example/api/v1" },
+        }, {
+          apiUrl: "https://api.cloudflare.com", accountId, namespace, token: "artifacts_fixture",
+          permits: memoryPermitStore(), clock: { now: Effect.sync(() => Date.now() as Instant) },
+        }, dispatch)
+        const dir = scratchDir()
+        const cells = try inCells([leasedChecks, leasedContainers(work), billing, identity, leasedHosting], { dir, namespace, policy: policiesFor("20"), webhooks: false })
+        try ensuring(effect {
+          const projectRef = { kind: "project" as const, org, project }
+          const projectCell = try cells.at(projectRef)
+          const id = "verified-push"
+          const push = {
+            kind: "outside" as const, type: "repo.pushed", id,
+            body: { id, org, project, thread: "main", ref: "refs/heads/main", sha, via: "edge" },
+          }
+          try projectCell.command(push)
+          try cells.settle()
+          try cells.advance(2_000)
+          try same(observations.created, 0)
+          const wallet = try cells.at({ kind: "org", org })
+          try wallet.command({
+            kind: "outside", type: "billing.makeOrganization", id: "create-wallet",
+            body: { hadTrial: false },
+          })
+          for (let attempt = 0; attempt < 3 && observations.disposed === 0; attempt += 1) try cells.advance(5 * 60_000)
+          try projectCell.command(push)
+          try cells.settle()
+          const state = openDatabase(dbPathFor(dir, projectRef))
+          const [stored] = state.rows<{ readonly body: string }>("select body from row where area = 'hosting' and kind = 'currentMainRevision' and id = ''")
+          state.close()
+          const current = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
+            source: Schema.Struct({ id: Schema.String, sha: Schema.String }),
+            version: Schema.Number,
+          })))(stored?.body)
+          try same(
+            { created: observations.created, disposed: observations.disposed, current },
+            { created: 1, disposed: 1, current: { source: { id, sha }, version: 1 } },
+          )
+          try same(observations.tokens.map((token) => Schema.decodeUnknownSync(Schema.Struct({ repo: Schema.String, scope: Schema.String }))(token)), [{ repo: name, scope: "read" }])
+          try same(observations.commands.map((command) => command.env?.SLOP_SHA), [sha, undefined])
+          const scripts = try Effect.promise(() => sendHttp("GET", `${endpoints.cloudflare}/__control/scripts`, { namespace }))
+          const uploaded = try Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ name: Schema.String })))(scripts.json)
+          const tenant = uploaded.find((script) => script.name.startsWith(`tenant-${sha.slice(0, 12)}-`))
+          if (tenant === undefined) return try Effect.die("Expected immutable worker for the checked out revision")
+          const served = try Effect.promise(() => sendHttp("GET", `${endpoints.cloudflare}/__control/serve/${accountId}/${dispatch.dispatchNamespace}/${tenant.name}/`, { namespace }))
+          try same([served.status, served.text], [200, "<h1>Built source</h1>"])
+        }, cells.close())
+      }, Effect.sync(() => restore()))
     }
   },
 )

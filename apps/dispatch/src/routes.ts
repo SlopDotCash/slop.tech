@@ -62,6 +62,7 @@ export interface ReleaseIntent {
   readonly id: string
   readonly route: ReleaseRoute
   readonly sha: string
+  readonly generation: number
 }
 
 export interface ReleaseRouteStore {
@@ -177,19 +178,31 @@ function publicRouteKey(route: ReleaseRoute): string {
 export async function d1ReleaseRouteStore(db: DispatchRouteDatabase): Promise<ReleaseRouteStore> {
   await db.prepare("CREATE TABLE IF NOT EXISTS dispatch_routes (route_key TEXT PRIMARY KEY, payload TEXT NOT NULL)").bind().run()
   await db.prepare("CREATE TABLE IF NOT EXISTS dispatch_release_intent (ordinal INTEGER PRIMARY KEY AUTOINCREMENT, route_key TEXT NOT NULL, release_id TEXT NOT NULL, sha TEXT NOT NULL, payload TEXT, UNIQUE (route_key, release_id))").bind().run()
-  const latest = "ordinal = (SELECT MAX(ordinal) FROM dispatch_release_intent WHERE route_key = ?)"
+  const columns = await db.prepare("SELECT name FROM pragma_table_info('dispatch_release_intent') WHERE name = 'generation'").bind().first()
+  if (columns === null) {
+    try {
+      await db.prepare("ALTER TABLE dispatch_release_intent ADD COLUMN generation INTEGER").bind().run()
+    } catch (error) {
+      const installed = await db.prepare("SELECT name FROM pragma_table_info('dispatch_release_intent') WHERE name = 'generation'").bind().first()
+      if (installed === null) throw error
+    }
+  }
+  await db.prepare("UPDATE dispatch_release_intent SET generation = ordinal WHERE generation IS NULL").bind().run()
+  await db.prepare("CREATE UNIQUE INDEX IF NOT EXISTS dispatch_route_generation ON dispatch_release_intent (route_key, generation)").bind().run()
+  const latest = "generation = (SELECT MAX(generation) FROM dispatch_release_intent WHERE route_key = ?)"
   return {
     async reserve(intent) {
-      await db.prepare("INSERT INTO dispatch_release_intent (route_key, release_id, sha) VALUES (?, ?, ?) ON CONFLICT(route_key, release_id) DO NOTHING")
-        .bind(publicRouteKey(intent.route), intent.id, intent.sha).run()
+      if (!Number.isSafeInteger(intent.generation) || intent.generation < 1) throw new Error("A release generation must be a positive integer")
+      await db.prepare("INSERT INTO dispatch_release_intent (route_key, release_id, sha, generation) VALUES (?, ?, ?, ?) ON CONFLICT(route_key, release_id) DO NOTHING")
+        .bind(publicRouteKey(intent.route), intent.id, intent.sha, intent.generation).run()
     },
     async activate(intent, record) {
       const key = publicRouteKey(intent.route)
-      const release = [key, intent.id, intent.sha, key]
-      await db.prepare(`UPDATE dispatch_release_intent SET payload = ? WHERE route_key = ? AND release_id = ? AND sha = ? AND ${latest} AND payload IS NULL`)
+      const release = [key, intent.id, intent.sha, intent.generation, key]
+      await db.prepare(`UPDATE dispatch_release_intent SET payload = ? WHERE route_key = ? AND release_id = ? AND sha = ? AND generation = ? AND ${latest} AND payload IS NULL`)
         .bind(JSON.stringify(record), ...release).run()
       const active = await db.prepare(
-        `INSERT INTO dispatch_routes (route_key, payload) SELECT route_key, payload FROM dispatch_release_intent WHERE route_key = ? AND release_id = ? AND sha = ? AND ${latest} AND payload IS NOT NULL ON CONFLICT(route_key) DO UPDATE SET payload = excluded.payload RETURNING payload`,
+        `INSERT INTO dispatch_routes (route_key, payload) SELECT route_key, payload FROM dispatch_release_intent WHERE route_key = ? AND release_id = ? AND sha = ? AND generation = ? AND ${latest} AND payload IS NOT NULL ON CONFLICT(route_key) DO UPDATE SET payload = excluded.payload RETURNING payload`,
       ).bind(...release).first<{ readonly payload: string }>()
       return decodeRouteRecord(active?.payload)
     },

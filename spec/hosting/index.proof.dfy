@@ -34,7 +34,7 @@ lemma PassChecksRequests(a: App, thread: int)
   }
 }
 
-// spec/hosting/index.md, "A merge to main is checked as a push is, and main's checked version is its newest merge whose run passed"
+// spec/hosting/index.md, "A verified update to main is checked, and main's checked version is its newest update whose run passed"
 lemma PassMainChecksRequests(a: App)
   ensures forall x :: x in passMainChecks(a).requests <==> (x in a.requests && x.branch != 0)
 {
@@ -149,7 +149,7 @@ lemma passChecks_ensures(a: App, thread: int)
   }
 }
 
-// spec/hosting/index.md, "A merge to main is checked as a push is, and main's checked version is its newest merge whose run passed"
+// spec/hosting/index.md, "A verified update to main is checked, and main's checked version is its newest update whose run passed"
 lemma passMainChecks_ensures(a: App)
   ensures (inv(a) ==> canPassMainChecks(a) ==> alwaysDeploysAreInThePast(passMainChecks(a)))
   ensures (inv(a) ==> canPassMainChecks(a) ==> alwaysEachThreadKeepsItsPreview(passMainChecks(a)))
@@ -521,6 +521,55 @@ lemma merge_ensures(a: App, thread: int)
     SoundAfterOpenRequests(a, l);
     OpenRequestsKeepsTheAsked(l);
     assert merge(a, thread) == l.(requests := openRequests(l));
+  }
+}
+
+// spec/hosting/index.md, "A verified update to main is checked, and main's checked version is its newest update whose run passed"
+lemma receiveMainPush_ensures(a: App)
+  ensures (inv(a) ==> canReceiveMainPush(a) ==> alwaysDeploysAreInThePast(receiveMainPush(a)))
+  ensures (inv(a) ==> canReceiveMainPush(a) ==> alwaysEachThreadKeepsItsPreview(receiveMainPush(a)))
+  ensures (inv(a) ==> canReceiveMainPush(a) ==> alwaysFailedDeploysAreCounted(receiveMainPush(a)))
+  ensures (inv(a) ==> canReceiveMainPush(a) ==> alwaysCantMergeIsUnmerged(receiveMainPush(a)))
+  ensures (inv(a) ==> canReceiveMainPush(a) ==> alwaysApprovalIsSound(receiveMainPush(a)))
+  ensures (inv(a) ==> canReceiveMainPush(a) ==> alwaysVersionsAreOrdered(receiveMainPush(a)))
+  ensures (inv(a) ==> canReceiveMainPush(a) ==> alwaysShippedPassedChecks(receiveMainPush(a)))
+  ensures (inv(a) ==> canReceiveMainPush(a) ==> alwaysStoppedProductionIsPausedWithNothingToApprove(receiveMainPush(a)))
+  ensures (inv(a) ==> canReceiveMainPush(a) ==> alwaysShippedBeforeData(receiveMainPush(a)))
+  ensures (inv(a) ==> canReceiveMainPush(a) ==> alwaysFixedFeesAcceptedFirst(receiveMainPush(a)))
+  ensures (inv(a) ==> canReceiveMainPush(a) ==> alwaysDomainHasItsName(receiveMainPush(a)))
+  ensures (inv(a) ==> canReceiveMainPush(a) ==> alwaysLogsAndObservabilityAreSound(receiveMainPush(a)))
+  ensures (inv(a) ==> canReceiveMainPush(a) ==> stepAPassClosesOnlyItsOwnRequest(a, "receiveMainPush", receiveMainPush(a)))
+  ensures (inv(a) ==> canReceiveMainPush(a) ==> stepOnlyARebaseClearsCantMerge(a, "receiveMainPush", receiveMainPush(a)))
+  ensures (inv(a) ==> canReceiveMainPush(a) ==> stepPreviewExpiresOnlyWhenStale(a, receiveMainPush(a)))
+  ensures (inv(a) ==> canReceiveMainPush(a) ==> stepDeployRevives(a, receiveMainPush(a)))
+  ensures (inv(a) ==> canReceiveMainPush(a) ==> stepPreviewsStay(a, receiveMainPush(a)))
+  ensures (inv(a) ==> canReceiveMainPush(a) ==> stepADeployLeavesOtherThreadsAlone(a, "receiveMainPush", receiveMainPush(a)))
+  ensures (inv(a) ==> canReceiveMainPush(a) ==> stepApprovalLastsADay(a, "receiveMainPush", receiveMainPush(a)))
+  ensures (inv(a) ==> canReceiveMainPush(a) ==> stepAFailedDeployChangesNothingButSpendsItsApproval(a, "receiveMainPush", receiveMainPush(a)))
+  ensures (inv(a) ==> canReceiveMainPush(a) ==> stepAConflictMarksItsThread(a, "receiveMainPush", receiveMainPush(a)))
+  ensures (inv(a) ==> canReceiveMainPush(a) ==> stepDeployMergesItsThread(a, "receiveMainPush", receiveMainPush(a)))
+  ensures (inv(a) ==> canReceiveMainPush(a) ==> stepProductionNeedsApproval(a, receiveMainPush(a)))
+  ensures (inv(a) ==> canReceiveMainPush(a) ==> stepOnlyAReleaseJoinsTheVersionsRun(a, receiveMainPush(a)))
+  ensures (inv(a) ==> canReceiveMainPush(a) ==> stepVersionsOnlyGrow(a, receiveMainPush(a)))
+  ensures (inv(a) ==> canReceiveMainPush(a) ==> stepDeploysRollbacksAndSecretsAreRecorded(a, "receiveMainPush", receiveMainPush(a)))
+  ensures (inv(a) ==> canReceiveMainPush(a) ==> stepRestoresAndDomainsAreRecorded(a, "receiveMainPush", receiveMainPush(a)))
+  ensures (inv(a) ==> canReceiveMainPush(a) ==> stepOnlyRecordedChangesAddAnEntry(a, "receiveMainPush", receiveMainPush(a)))
+  ensures (inv(a) ==> canReceiveMainPush(a) ==> stepNothingStartsWhileStoppedOrPaused(a, "receiveMainPush", receiveMainPush(a)))
+  ensures (inv(a) ==> canReceiveMainPush(a) ==> stepShippedIsKept(a, receiveMainPush(a)))
+  ensures (inv(a) ==> canReceiveMainPush(a) ==> stepRestorePointBeforeEveryChange(a, "receiveMainPush", receiveMainPush(a)))
+  ensures (inv(a) ==> canReceiveMainPush(a) ==> stepOnlyASwapTakesTheDatabaseBack(a, "receiveMainPush", receiveMainPush(a)))
+  ensures (inv(a) ==> canReceiveMainPush(a) ==> stepRollbackKeepsTheDatabase(a, receiveMainPush(a)))
+  ensures (inv(a) ==> canReceiveMainPush(a) ==> stepPostgresOnlyWhenAsked(a, "receiveMainPush", receiveMainPush(a)))
+  ensures (inv(a) ==> canReceiveMainPush(a) ==> stepSecretsStayInTheirEnvironment(a, "receiveMainPush", receiveMainPush(a)))
+  ensures (inv(a) ==> canReceiveMainPush(a) ==> stepARemovedDomainStopsAndEndsItsFee(a, "receiveMainPush", receiveMainPush(a)))
+  ensures (inv(a) ==> canReceiveMainPush(a) ==> stepOnlyARemovedDomainEndsItsFee(a, "receiveMainPush", receiveMainPush(a)))
+  ensures (inv(a) ==> canReceiveMainPush(a) ==> stepDomainServesAfterItsRecord(a, "receiveMainPush", receiveMainPush(a)))
+  ensures (inv(a) ==> canReceiveMainPush(a) ==> stepLogsKeptSevenDays(a, receiveMainPush(a)))
+{
+  if inv(a) && canReceiveMainPush(a) {
+    var received := a.(pushed := (a.pushed + 1), newest := a.newest[0 := (a.pushed + 1)]);
+    SoundAfterOpenRequests(a, received);
+    assert receiveMainPush(a) == received.(requests := openRequests(received));
   }
 }
 

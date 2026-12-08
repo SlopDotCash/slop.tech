@@ -1,13 +1,6 @@
 // spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"
+import type { SourceRevision } from "@vc/kit"
 import { sha256Hex, uploadDispatchWorker, type DispatchConfig } from "./cloudflare.ts"
-
-export interface SourceRevision {
-  readonly id: string
-  readonly org: string
-  readonly project: string
-  readonly ref: string
-  readonly sha: string
-}
 
 export interface RevisionAsset {
   readonly path: string

@@ -1,0 +1,61 @@
+// spec/checks/index.md, "Story: Check every change"; spec/system/index.md, "A box asks its organization for a lease, and the organization answers each ask"
+import { BoatProvider, makeBoatProviderLayer, type LeasedRevisionWork } from "@vc/containers"
+import { uploadRevision, type DispatchConfig } from "@vc/hosting"
+import { ids } from "@vc/kit"
+import { mintBuildRepoRead, type GitEdgeConfig } from "./git.platform.ts"
+import { buildRevisionInSandbox, checkoutRevisionInSandbox, type RevisionBuildConfig } from "./revision.build.vibe"
+
+export function makeLeasedRevisionWork(
+  config: RevisionBuildConfig,
+  git: GitEdgeConfig,
+  dispatch: DispatchConfig,
+): LeasedRevisionWork {
+  const provider = makeBoatProviderLayer({ BOAT_API_KEY: config.apiKey }, config.endpoints)
+  return {
+    provision: (revision, operation, lastAttempt) => effect {
+      const org = ids.parse("OrgId", revision.org)
+      const project = ids.parse("ProjectId", revision.project)
+      if (org === undefined || project === undefined) throw { retryable: false }
+      provide provider {
+        const boat = try BoatProvider
+        const sandbox = try boat.createSandbox({
+          name: `build-${revision.sha.slice(0, 12)}`,
+          noEnv: true,
+          ttlSeconds: 540,
+          idempotencyKey: operation,
+        })
+        const checked = try Effect.result(effect {
+          let ready = sandbox.state === "ready"
+          for (let attempt = 0; attempt < 45 && !ready; attempt += 1) {
+            try sleep("1 second")
+            const current = try boat.getSandbox(sandbox.id)
+            ready = current?.state === "ready"
+          }
+          if (!ready) throw { retryable: true }
+          const source = try Effect.tryPromise({
+            try: () => mintBuildRepoRead(git, { org, project }, `build:${project}`),
+            catch: () => ({ retryable: true }),
+          })
+          try checkoutRevisionInSandbox(sandbox.id, revision, source)
+          return { sandboxId: sandbox.id }
+        })
+        if (Result.isFailure(checked)) {
+          if (lastAttempt || !checked.failure.retryable) boat.deleteSandbox(sandbox.id) catch () => undefined
+          throw checked.failure
+        }
+        return checked.success
+      }
+    },
+    build: (revision, sandboxId) => effect {
+      provide provider {
+        const bundle = try buildRevisionInSandbox(config, sandboxId, revision)
+        return try uploadRevision(dispatch, bundle)
+      }
+    },
+    remove: (sandboxId) => effect {
+      provide provider {
+        try (try BoatProvider).deleteSandbox(sandboxId)
+      }
+    },
+  }
+}

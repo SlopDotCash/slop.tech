@@ -1,0 +1,113 @@
+// spec/containers/index.md, "Story: Start working in seconds"; spec/system/index.md, "A box asks its organization for a lease, and the organization answers each ask"
+import { CellStore, Permits, SourceRevisionSchema } from "@vc/kit"
+import type { IdemKey, InstanceKey, Job, JobPlan, SourceRevision } from "@vc/kit"
+import type { Container, Event } from "../gen/containers.effect.vibe"
+
+schema ProvisionedRevision {
+  sandboxId: string
+}
+
+schema RevisionArtifact {
+  scriptName: string
+  etag: string
+}
+
+schema LeasedRevision {
+  source: SourceRevisionSchema
+  sandbox: ProvisionedRevision
+}
+const StoredRevision = Schema.fromJsonString(LeasedRevision)
+
+export interface LeasedRevisionWork {
+  readonly provision: (source: SourceRevision, operation: IdemKey, lastAttempt: boolean) => ProvisionedRevision!{ readonly retryable: boolean }
+  readonly build: (source: SourceRevision, sandboxId: string) => RevisionArtifact!{ readonly retryable: boolean }
+  readonly remove: (sandboxId: string) => void!{ readonly retryable: boolean }
+}
+
+effect function storedRevision(key: InstanceKey) {
+  const store = try CellStore
+  const [row] = store.rows<{ readonly body: string }>("SELECT body FROM row WHERE area = 'containers' AND kind = 'leasedRevision' AND id = ?", key)
+  return row === undefined ? Option.none() : Schema.decodeUnknownOption(StoredRevision)(row.body)
+}
+
+export effect function legacyContainerJob(key: InstanceKey, detail: unknown): JobPlan!never!CellStore {
+  const held = try storedRevision(key)
+  return Schema.is(SourceRevisionSchema)(detail) || Option.isSome(held) ? { kind: "skip" } : { kind: "run", input: undefined }
+}
+
+export function revisionJobs(work: LeasedRevisionWork): ReadonlyArray<Job<Event, Container, Permits>> {
+  return [
+    {
+      name: "boat_provision_revision",
+      when: (_accepted, event) => event.type === "provision",
+      prepare: ({ cell, detail }) => effect {
+        const source = Schema.decodeUnknownOption(SourceRevisionSchema)(detail)
+        if (cell.kind !== "container" || Option.isNone(source) || cell.org !== source.value.org || cell.project !== source.value.project) {
+          return { kind: "skip" as const }
+        }
+        return { kind: "run" as const, input: source.value }
+      },
+      perform: (_key, _accepted, idem, { input, lastAttempt }) => effect {
+        const source = try (Schema.decodeUnknownEffect(SourceRevisionSchema)(input)
+          |> Effect.mapError(%, () => ({ retryable: false })))
+        try (try Permits).take("boatStart")
+        const sandbox = work.provision(source, idem, lastAttempt) catch effect (failure) => {
+          if (failure.retryable && !lastAttempt) throw failure
+          return undefined
+        }
+        if (sandbox === undefined) return [{ type: "destroy" as const }]
+        return { events: [{ type: "restore" as const }, { type: "startRun" as const }], result: sandbox }
+      },
+      complete: (key, input, result) => effect {
+        const source = Schema.decodeUnknownOption(SourceRevisionSchema)(input)
+        const sandbox = Schema.decodeUnknownOption(ProvisionedRevision)(result)
+        if (Option.isSome(source) && Option.isSome(sandbox)) {
+          const store = try CellStore
+          store.run("INSERT OR IGNORE INTO row (area, kind, id, body) VALUES ('containers', 'leasedRevision', ?, ?)",
+            key, JSON.stringify({ source: source.value, sandbox: sandbox.value }))
+        }
+      },
+    },
+    {
+      name: "boat_build_revision",
+      when: (_accepted, event) => event.type === "startRun",
+      prepare: ({ key }) => effect {
+        const revision = try storedRevision(key)
+        return Option.isNone(revision) ? { kind: "skip" as const } : { kind: "run" as const, input: revision.value }
+      },
+      perform: (_key, _accepted, _idem, { input, lastAttempt }) => effect {
+        const revision = try (Schema.decodeUnknownEffect(LeasedRevision)(input)
+          |> Effect.mapError(%, () => ({ retryable: false })))
+        try (try Permits).take("cloudflare")
+        const artifact = work.build(revision.source, revision.sandbox.sandboxId) catch effect (failure) => {
+          if (failure.retryable && !lastAttempt) throw failure
+          return undefined
+        }
+        const events = [{ type: "endRun" as const }, { type: "destroy" as const }]
+        return artifact === undefined ? events : { events, result: artifact }
+      },
+      complete: (key, _input, result) => effect {
+        const artifact = Schema.decodeUnknownOption(RevisionArtifact)(result)
+        if (Option.isSome(artifact)) {
+          const store = try CellStore
+          store.run("INSERT OR IGNORE INTO row (area, kind, id, body) VALUES ('containers', 'revisionArtifact', ?, ?)",
+            key, JSON.stringify(artifact.value))
+        }
+      },
+    },
+    {
+      name: "boat_remove_revision",
+      when: (_accepted, event) => event.type === "destroy" || event.type === "sweep" || event.type === "sleepStopped" || event.type === "sleepIdle",
+      prepare: ({ key }) => effect {
+        const revision = try storedRevision(key)
+        return Option.isNone(revision) ? { kind: "skip" as const } : { kind: "run" as const, input: revision.value.sandbox }
+      },
+      perform: (_key, _accepted, _idem, { input }) => effect {
+        const sandbox = try (Schema.decodeUnknownEffect(ProvisionedRevision)(input)
+          |> Effect.mapError(%, () => ({ retryable: false })))
+        try work.remove(sandbox.sandboxId)
+        return []
+      },
+    },
+  ]
+}

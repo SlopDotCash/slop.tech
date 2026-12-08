@@ -28,9 +28,12 @@ export function policiesFor(plan: BoatPlan): Policies {
       quantumMs: quantum * minute * secondMs,
       renewAtFraction: 1 / 2,
       mayWork: (read, project) => effect {
-        const wallet = walletOf(try read("billing", project as unknown as InstanceKey))
+        const funded = walletOf(try read("billing", wholeOrg))
+        const projectWallet = walletOf(try read("billing", project as unknown as InstanceKey))
+        const wallet = funded?.made ? funded : projectWallet
         const org = orgOf(try read("identity", wholeOrg))
-        return wallet !== undefined && org !== undefined && mayWork(wallet, org)
+        const underProjectCap = projectWallet === undefined || !projectWallet.made || projectWallet.projectSpent < projectWallet.projectCap
+        return underProjectCap && wallet !== undefined && org !== undefined && mayWork(wallet, org)
       },
     },
     permits: {

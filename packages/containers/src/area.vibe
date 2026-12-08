@@ -1,10 +1,11 @@
-import { Permits, accept, bindTools, defineArea, emit, host } from "@vc/kit"
+import { Permits, SourceRevisionSchema, accept, bindTools, defineArea, emit, host } from "@vc/kit"
 import type { Acting, CellRef, ContainerId, GenMachine, InstanceKey, Instant, Job, OrgId, ProjectId, ToolError } from "@vc/kit"
 import * as gen from "../gen/containers.effect.vibe"
 import type { AtProvider, Container, Event, Role } from "../gen/containers.effect.vibe"
 import * as poolGen from "../gen/containers__pool.effect.vibe"
 import type { Event as PoolEvent, Pool } from "../gen/containers__pool.effect.vibe"
 import { BoatProvider, TRIAL_OUTBOUND_ALLOWLIST, makeBoatProviderLayer, snapshotNameOf, verifyBoatWebhook } from "./providers.ts"
+import { legacyContainerJob, revisionJobs, type LeasedRevisionWork } from "./revision-jobs.vibe"
 
 const SECOND_MS = 1000
 const MINUTE_MS = 60 * SECOND_MS
@@ -351,7 +352,15 @@ const containerTools = bindTools(
   },
 )
 
-export const containers = defineArea({
+function containersArea(revisionWork?: LeasedRevisionWork) {
+  const jobs = revisionWork === undefined ? containerJobs : [
+    ...containerJobs.map((job): Job<Event, Container, BoatProvider | Permits> => ({
+      ...job,
+      prepare: ({ key, detail }) => legacyContainerJob(key, detail),
+    })),
+    ...revisionJobs(revisionWork),
+  ]
+  return defineArea({
   name: "containers",
   hosts: [
     host(containersMachine(), {
@@ -359,7 +368,7 @@ export const containers = defineArea({
       self: succeed("Owner" as Role),
       reads: () => "Nothing",
       clock: containerClock,
-      jobs: containerJobs,
+      jobs,
       lease: {
         gated: ["provision", "startRun", "wake", "makeSpare"],
         onEnd: (state: Container): ReadonlyArray<Event> => {
@@ -405,6 +414,12 @@ export const containers = defineArea({
     ),
   ],
   accepts: [
+    ...(revisionWork === undefined ? [] : [accept(
+      gen.acceptChecksBuildRevision.instance,
+      SourceRevisionSchema,
+      (source) => ({ event: { type: "provision" } satisfies Event, detail: source }),
+      () => succeed("Owner" as Role),
+    )]),
     accept(
       gen.acceptIdentityStopContainers.instance,
       StopContainersMsg,
@@ -518,4 +533,8 @@ export const containers = defineArea({
   ],
   secrets: ["BOAT_API_KEY", "BOAT_WEBHOOK_SECRET"],
   providers: (secrets, endpoints) => makeBoatProviderLayer(secrets, endpoints),
-})
+  })
+}
+
+export const containers = containersArea()
+export const leasedContainers = (work: LeasedRevisionWork) => containersArea(work)

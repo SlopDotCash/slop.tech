@@ -1,6 +1,6 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"; spec/checks/index.md, "Story: Wire and tool bindings for checks"
-import { CellStore, accept, bindTools, defineArea, emit, host, wholeState } from "@vc/kit"
-import type { AreaModule, CellRef, Endpoints, GenMachine, InstanceKey, OrgId, ProjectId, ThreadId } from "@vc/kit"
+import { CellStore, SourceRevisionSchema, accept, bindTools, defineArea, emit, host, ids, wholeState } from "@vc/kit"
+import type { AreaModule, CellRef, ContainerId, Endpoints, GenMachine, InstanceKey, OrgId, ProjectId, SourceRevision, ThreadId } from "@vc/kit"
 import {
   acceptBillingPauseChecks,
   acceptChatDiscardChecks,
@@ -8,9 +8,11 @@ import {
   acceptIdentityStopChecks,
   acceptProjectsStopChecks,
   emitChecksFailSwarm,
+  emitChecksBuildRevision,
   emitChecksFinalSwarm,
   emitChecksPassHosting,
   emitChecksPassMainHosting,
+  emitChecksReceiveMainPush,
   emitChecksPassSwarm,
   emitChecksResultChat,
   emitChecksStoreCache,
@@ -69,6 +71,7 @@ schema RepoPushedBody {
   org: string
   project: string
   thread: string
+  ref?: string
   sha: string
   via: "edge" | "direct"
 }
@@ -365,24 +368,65 @@ const checksListeners = [
       const trigger: Trigger = isMainBranchRef(pushed.thread) ? "Merge" : "Push"
       return [
         { event: { type: "supersede" as const, spent: 0 }, detail: undefined },
-        { event: { type: "arrive" as const, trigger }, detail: undefined },
+        { event: { type: "arrive" as const, trigger }, detail: pushed },
       ]
     },
     sender: () => checksSelf,
   },
 ]
 
-export const checks: AreaModule<"checks"> = defineArea({
-  name: "checks",
-  hosts: [checksHost],
-  tools: readTool,
-  emits: checksEmits,
-  accepts: checksAccepts,
-  listens: checksListeners,
-  webhooks: [],
-  secrets: ["BOAT_API_KEY", "R2_TOKEN", "R2_ACCOUNT_ID", "R2_CACHE_BUCKET", "TWIN_NAMESPACE"],
-  providers: (secrets, endpoints) => Layer.succeed(ChecksRunner, makeChecksRunner(secrets, endpoints)),
-})
+const requestLeasedRevision = emit<Run, unknown, SourceRevision & { readonly org: OrgId; readonly project: ProjectId; readonly container: ContainerId }>(
+  emitChecksBuildRevision,
+  (_accepted, _before, detail) => {
+    const found = Schema.decodeUnknownOption(SourceRevisionSchema)(detail)
+    if (Option.isNone(found)) return undefined
+    const revision = found.value
+    const org = ids.parse("OrgId", revision.org)
+    const project = ids.parse("ProjectId", revision.project)
+    return org === undefined || project === undefined ? undefined : { ...revision, org, project, container: ids.make("ContainerId") }
+  },
+  (revision) => ({
+    cell: { kind: "container", org: revision.org, project: revision.project, container: revision.container },
+    key: revision.container as unknown as InstanceKey,
+  }),
+)
+
+const announceNativeMainPush = emit<Run, unknown, SourceRevision>(
+  emitChecksReceiveMainPush,
+  (_accepted, _before, detail) => {
+    const found = Schema.decodeUnknownOption(SourceRevisionSchema)(detail)
+    return Option.isSome(found) && found.value.ref === "refs/heads/main" ? found.value : undefined
+  },
+  (_revision, from) => ({ cell: from, key: "" as InstanceKey }),
+)
+
+function checksArea(leasedRevisions: boolean): AreaModule<"checks"> {
+  const managedHost = {
+    ...checksHost,
+    jobs: [{
+      ...runStageJob,
+      prepare: ({ detail }: { readonly detail: unknown }) => succeed(
+        Schema.is(SourceRevisionSchema)(detail)
+          ? { kind: "skip" as const }
+          : { kind: "run" as const, input: undefined },
+      ),
+    }, openFailureJob],
+  }
+  return defineArea({
+    name: "checks",
+    hosts: [leasedRevisions ? managedHost : checksHost],
+    tools: readTool,
+    emits: leasedRevisions ? [...checksEmits, announceNativeMainPush, requestLeasedRevision] : checksEmits,
+    accepts: checksAccepts,
+    listens: checksListeners,
+    webhooks: [],
+    secrets: ["BOAT_API_KEY", "R2_TOKEN", "R2_ACCOUNT_ID", "R2_CACHE_BUCKET", "TWIN_NAMESPACE"],
+    providers: (secrets, endpoints) => Layer.succeed(ChecksRunner, makeChecksRunner(secrets, endpoints)),
+  })
+}
+
+export const checks = checksArea(false)
+export const leasedChecks = checksArea(true)
 
 export const box = {
   run: (version: number): ("passed" | "failed")!! =>
