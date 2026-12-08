@@ -26,7 +26,7 @@ export function memoryD1(failQuery?: (operation: SqlOp) => boolean): { readonly 
     return runOp(raw, op);
   };
   const db = d1FromBridge({
-    query: async (op) => run(op),
+    query: (op) => Promise.resolve().then(() => run(op)),
     batch: (ops) => {
       raw.exec("BEGIN");
       try {
