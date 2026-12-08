@@ -308,13 +308,15 @@ pure val eval_witness_sometimesClosedOnAPaidPlan = (
 The chat holds what a send uses at its size, and a build what Create app or
 Update app uses. A send at a size Free does not allow, a build on Free, or
 work that would use more than the month has left is refused and holds
-nothing; the one who asked is told either way.
+nothing, as is anything asked of a closed account; the one who asked is
+told either way.
 
 ```quint
-pure def grants(a: Account, work: Work, modelSize: Size): bool = allowed(a.plan, work, modelSize) and costOf(work, modelSize) <= left(a)
+pure def grants(a: Account, work: Work, modelSize: Size): bool =
+  not(a.closed) and allowed(a.plan, work, modelSize) and costOf(work, modelSize) <= left(a)
 
 pure def canReserve(a: Account, hold: str, work: Work, modelSize: Size, by: Party): bool =
-  (by == Chat or by == Builds) and hold != "" and not(holding(a, hold)) and not(a.closed)
+  (by == Chat or by == Builds) and hold != "" and not(holding(a, hold))
 pure def reserve(a: Account, hold: str, work: Work, modelSize: Size, by: Party): Account =
   if (grants(a, work, modelSize))
     { ...a, held: a.held + costOf(work, modelSize),

@@ -443,6 +443,7 @@ interface LlmWorld {
   readonly overloads: Array<OverloadRule>
   readonly allowedKeys: Set<string>
   readonly storedResponses: Map<string, Json>
+  readonly replays: Map<string, ScriptedLlmReply | undefined>
   readonly recorded: Array<RecordedCall>
   readonly totals: TokenMeter
   readonly byVendor: Map<string, TokenMeter>
@@ -471,6 +472,7 @@ function makeLlmWorld(controls: Controls): LlmWorld {
     overloads: [],
     allowedKeys: new Set<string>(Object.values(llmTwinKeys)),
     storedResponses: new Map(),
+    replays: new Map(),
     recorded: [],
     totals: emptyMeter(),
     byVendor: new Map(),
@@ -899,8 +901,13 @@ effect function handleOpenAiChat(world: LlmWorld, vendor: "openai" | "xai" | "me
     inputText += `\n${text}`
     if (asString(msg?.role) === "user") lastUserText = text
   }
-  const resolved = resolveScripted(world, vendor, fullPath, model, inputText.trim(), tools)
+  const replayKey = vendor === "gateway" ? header(request, "idempotency-key") : undefined
+  const replayAt = replayKey === undefined || replayKey === "" ? undefined : `${bearer(request) ?? ""}\n${replayKey}`
+  const resolved = replayAt !== undefined && world.replays.has(replayAt)
+    ? { kind: "reply" as const, scripted: world.replays.get(replayAt) }
+    : resolveScripted(world, vendor, fullPath, model, inputText.trim(), tools)
   if (resolved.kind === "unmatched") return try unmatchedResponse(resolved.message, resolved.requestSummary, resolved.availableRules)
+  if (replayAt !== undefined && resolved.scripted?.kind !== "error") world.replays.set(replayAt, resolved.scripted)
   if (resolved.scripted?.kind === "error") {
     const code = resolved.scripted.code ?? (resolved.scripted.status === 429 ? "rate_limit_exceeded" : "server_error")
     if (resolved.scripted.inBody === true) {

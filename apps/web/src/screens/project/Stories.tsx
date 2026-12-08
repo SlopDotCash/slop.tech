@@ -174,7 +174,7 @@ function Peek({ shown, step, onOpen }: { readonly shown: Shown; readonly step: n
   const view = shown.screens.find((s) => s.id === screenOfStep(doc, step))
   if (view === undefined) return null
   return (
-    <section aria-label="Where the step is in the design" className="hidden shrink-0 items-end gap-3 border-b border-border p-3 md:order-first md:flex lg:order-none lg:w-80 lg:flex-col lg:items-stretch lg:gap-2 lg:border-b-0 lg:border-l lg:p-4">
+    <aside aria-label="Where the step is in the design" className="hidden shrink-0 items-end gap-3 border-b border-border p-3 md:order-first md:flex lg:order-none lg:w-80 lg:flex-col lg:items-stretch lg:gap-2 lg:border-b-0 lg:border-l lg:p-4">
       <button type="button" aria-label={`Open the ${view.name} screen in Design`} onClick={() => onOpen(step)} className="relative block h-36 w-56 shrink-0 overflow-hidden rounded-lg border border-border bg-background lg:h-96 lg:w-full">
         <iframe
           tabIndex={-1}
@@ -185,7 +185,7 @@ function Peek({ shown, step, onOpen }: { readonly shown: Shown; readonly step: n
         />
       </button>
       <p className="text-xs text-muted-foreground">{view.name}</p>
-    </section>
+    </aside>
   )
 }
 

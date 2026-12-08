@@ -367,8 +367,9 @@ pure def lawEachReadingIsRecorded(readings: List[Reading], r: Reader, who: str, 
 ### Models declares its tools
 
 The proxy opens and settles a build helper's call; nothing else may. The
-chat opens and settles each call a turn's helper made, in one go once the
-call has ended. A project's purge forgets each of its calls.
+chat opens each call a turn's helper makes before the gateway is asked, and
+settles it once the call has ended, so a call whose answer never comes is
+lost after ten minutes. A project's purge forgets each of its calls.
 
 ```quint
 import tool as T from "../kinds/tool"
@@ -382,7 +383,7 @@ pure val acceptProjectsPurgeModels: W::Wire = {
 
 pure val acceptChatAskModels: W::Wire = {
   name: "chatAskModels", side: W::Accept, from: "chat",
-  after: Set("record"), to: "models",
+  after: Set("open"), to: "models",
   does: "openAsked", as: "Chat", onRefused: W::Drop, machine: reflected
 }
 pure val acceptChatSettleModels: W::Wire = {

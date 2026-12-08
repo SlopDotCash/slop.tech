@@ -184,7 +184,15 @@ export function usedTools(tally: Tally): boolean {
 
 const unwatched = (_tally: Tally): void!{ readonly retryable: boolean } => Effect.void
 
+const answerWithin = "8 minutes"
+
 export effect function ask(base: string, key: string, attempt: string, model: string, body: Readonly<Record<string, unknown>>, seen: (tally: Tally) => void!{ readonly retryable: boolean } = unwatched): Asked!{ readonly retryable: boolean } {
+  const answered = try Effect.timeoutOption(streamed(base, key, attempt, model, body, seen), answerWithin)
+  if (Option.isNone(answered)) throw { retryable: true }
+  return answered.value
+}
+
+effect function streamed(base: string, key: string, attempt: string, model: string, body: Readonly<Record<string, unknown>>, seen: (tally: Tally) => void!{ readonly retryable: boolean }): Asked!{ readonly retryable: boolean } {
   provide FetchHttpClient.layer {
     const response = HttpClient.execute(gatewayRequest(base, key, attempt, gatewayBody(model, body))) catch effect () => { throw { retryable: true } }
     const decoder = new TextDecoder()

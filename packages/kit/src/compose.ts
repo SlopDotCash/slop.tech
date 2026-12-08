@@ -28,7 +28,7 @@ export function listenerArea(listener: AnyListener): string | undefined {
 /** @throws {never} */
 export function host<S, Ev extends { readonly type: string }, By, Proof, Detail = void, R = never>(
   gen: GenMachine<S, Ev, By, Proof>,
-  options: Pick<Host<S, Ev, By, Proof, Detail, R>, "cell" | "self" | "reads"> & Partial<Pick<Host<S, Ev, By, Proof, Detail, R>, "lens" | "clock" | "jobs" | "lease" | "redact" | "copy">>,
+  options: Pick<Host<S, Ev, By, Proof, Detail, R>, "cell" | "self" | "reads"> & Partial<Pick<Host<S, Ev, By, Proof, Detail, R>, "lens" | "clock" | "jobs" | "lease" | "redact" | "copy" | "view">>,
 ): Host<S, Ev, By, Proof, Detail, R> {
   return {
     module: gen.module,
@@ -43,6 +43,7 @@ export function host<S, Ev extends { readonly type: string }, By, Proof, Detail 
     ...(options.lease === undefined ? {} : { lease: options.lease }),
     redact: options.redact ?? ((event) => event),
     ...(options.copy === undefined ? {} : { copy: options.copy }),
+    ...(options.view === undefined ? {} : { view: options.view }),
   }
 }
 

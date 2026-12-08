@@ -108,9 +108,9 @@ function hostOf(cell: Cell, module: string): AnyHost | undefined {
 
 function peersOn(hosts: ReadonlyArray<AnyHost>, store: SqlDriver) {
   return {
-    copy: (area: string, key: InstanceKey) => {
-      const copy = hosts.find((h) => h.module === area)?.copy
-      return copy === undefined ? Effect.succeed(undefined as unknown) : Effect.provideService(inArea(area, copy(key)), CellStore, store)
+    view: (area: string, key: InstanceKey) => {
+      const view = hosts.find((h) => h.module === area)?.view
+      return view === undefined ? Effect.succeed(undefined as unknown) : Effect.provideService(inArea(area, view(key)), CellStore, store)
     },
   }
 }

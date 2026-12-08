@@ -214,6 +214,7 @@ const designHost = host<DesignState, Event, Sender, DesignState, DesignDetail | 
   self: Effect.succeed("Person" as Sender),
   reads: (_key, viewer) => (visiting(viewer) ? "Build" : "Nothing"),
   copy: carried,
+  view: shownToPeers,
 })
 
 effect function carried(key: InstanceKey) {
@@ -223,6 +224,14 @@ effect function carried(key: InstanceKey) {
     doc: state.doc,
     next: state.nextId,
     pages: Object.fromEntries(state.doc.screens.map((s) => [s.page, pageBody(store, s.page) ?? ""] as const)),
+  }
+}
+
+effect function shownToPeers(key: InstanceKey) {
+  const store = try CellStore
+  const state = try stored(store, key)
+  return {
+    doc: state.doc,
     screens: state.doc.screens.map((s) => ({ id: s.id, name: s.name, html: htmlOf(store, state.doc, s) })),
     comments: state.comments.filter((c) => c.state === "Open").map((c) => ({ id: c.id, element: c.element, text: c.text })),
   }
@@ -681,14 +690,20 @@ export function acceptSeed(wire: WireInstance & { readonly side: "Accept" }): Ac
   return accept(wire, SeedMessage, seedEvent, () => Effect.succeed("Projects" as Sender))
 }
 
+function settled(after: DesignState, before: DesignState) {
+  const landed = after.revisions.length > before.revisions.length
+  const added = (ids: ReadonlyArray<{ readonly id: number }>) => (landed ? ids.filter((each) => each.id >= before.nextId).map((each) => each.id) : [])
+  return { turn: Design.lastTurn(after), revision: landed ? after.cursor : -1, screens: added(after.doc.screens), stories: added(after.doc.stories) }
+}
+
 export const design = defineArea({
   name: area,
   hosts: [designHost],
   tools: designTools,
   emits: [
-    emit<DesignState, DesignDetail | undefined, { readonly turn: number; readonly revision: number }>(
+    emit<DesignState, DesignDetail | undefined, { readonly turn: number; readonly revision: number; readonly screens: ReadonlyArray<number>; readonly stories: ReadonlyArray<number> }>(
       Design.emitDesignSettleChat.instance,
-      (after, before) => ({ turn: Design.lastTurn(after), revision: after.revisions.length > (before as DesignState).revisions.length ? after.cursor : -1 }),
+      (after, before) => settled(after, before as DesignState),
       (_msg, from) => ({ cell: from, key: "chat" as InstanceKey }),
     ),
   ],

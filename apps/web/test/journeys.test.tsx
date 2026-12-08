@@ -392,7 +392,7 @@ it('Edit a story without spending a call (spec/web/index.md, "Story: Write the s
 
   const row = (await stepRow("Get a welcome email")).querySelector("button") ?? assert.fail("the step is not in the design")
   act(() => row.focus())
-  await vi.waitFor(() => assert.include(document.querySelector('section[aria-label="Where the step is in the design"] iframe')?.getAttribute("srcdoc") ?? "", "data-slop-lit"), wait)
+  await vi.waitFor(() => assert.include(document.querySelector('aside[aria-label="Where the step is in the design"] iframe')?.getAttribute("srcdoc") ?? "", "data-slop-lit"), wait)
   await click('[aria-label="Chat or Stories"] button', "Chat")
   await vi.waitFor(() => assert.strictEqual(sideShown(), "Chat"), wait)
   act(() => row.click())

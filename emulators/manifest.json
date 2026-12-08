@@ -82,8 +82,8 @@
         "packages/twins/src/llm.vibe"
       ],
       "status": "unverified",
-      "contractHash": "eb3654c737655ea712c980ca6e0a460ba2724cad7c93f28a7af76e8599a547c0",
-      "notes": "Deterministic LLM emulator covering Anthropic Messages, OpenAI Responses/Chat, Gemini generateContent, the model gateway's OpenAI-compatible chat completions and model list at its root (/v1), SSE streaming, token usage, and strict QA mode (mounted at /llm)."
+      "contractHash": "deff0979c926e8b357425816bc9194e4f39b3b65316ff60c6e528c749007c9f5",
+      "notes": "Deterministic LLM emulator covering Anthropic Messages, OpenAI Responses/Chat, Gemini generateContent, the model gateway's OpenAI-compatible chat completions (an Idempotency-Key replays its first answer per key) and model list at its root (/v1), SSE streaming, token usage, and strict QA mode (mounted at /llm)."
     },
     {
       "service": "oauth",

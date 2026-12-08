@@ -210,6 +210,7 @@ export interface Host<S, Ev extends { readonly type: string }, By, Proof, Detail
   }
   /** @throws {never} */ readonly redact: (event: Ev) => Ev
   readonly copy?: (key: InstanceKey) => Effect.Effect<object, never, CellStore>
+  readonly view?: (key: InstanceKey) => Effect.Effect<object, never, CellStore>
 }
 
 export interface Job<Ev, Proof, R = never> {
@@ -229,7 +230,7 @@ export interface GenMachine<S, Ev, By, Proof> {
 /** @throws {never} */
 export const host: <S, Ev extends { readonly type: string }, By, Proof, Detail = void, R = never>(
   gen: GenMachine<S, Ev, By, Proof>,
-  options: Pick<Host<S, Ev, By, Proof, Detail, R>, "cell" | "self" | "reads"> & Partial<Pick<Host<S, Ev, By, Proof, Detail, R>, "lens" | "clock" | "jobs" | "lease" | "redact" | "copy">>,
+  options: Pick<Host<S, Ev, By, Proof, Detail, R>, "cell" | "self" | "reads"> & Partial<Pick<Host<S, Ev, By, Proof, Detail, R>, "lens" | "clock" | "jobs" | "lease" | "redact" | "copy" | "view">>,
 ) => Host<S, Ev, By, Proof, Detail, R> = hosting
 
 export interface AreaModule<Name extends string> {
@@ -270,7 +271,7 @@ export const Progress: Context.Service<"Progress", ProgressShape> = progressTag
 export type Progress = "Progress"
 
 export interface PeersShape {
-  readonly copy: (area: string, key: InstanceKey) => Effect.Effect<unknown>
+  readonly view: (area: string, key: InstanceKey) => Effect.Effect<unknown>
 }
 export const Peers: Context.Service<"Peers", PeersShape> = peersTag
 export type Peers = "Peers"

@@ -835,7 +835,7 @@ it.live(`Journey 13: Leaving slop.tech — a deleted project comes back within 3
   },
 )
 
-it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"): a project made from a prompt sends the prompt as its first message and it lands as one version; a send with two element comments makes one call record, lands as one version touching the screen and the story, marks both comments done and uses one call; a failed call lands nothing and uses nothing, and a question back uses nothing (spec/chat/index.md, "Story: A send that changes nothing uses nothing"); a story edit sent as an update lands with its design change as one version; and the eleventh send on Free is refused before any call is made`, () =>
+it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"): a project made from a prompt sends the prompt as its first message and it lands as one version naming the screen and story it added, and another person's project made from a prompt gets its own answer; a send with two element comments makes one call record, which staff can read, lands as one version touching the screen and the story, marks both comments done and uses one call; a failed call lands nothing and uses nothing, and a question back uses nothing (spec/chat/index.md, "Story: A send that changes nothing uses nothing"); a story edit whose answer saves another title than the person wrote is asked again once, for free, and lands with its design change as one version; a change the design refuses fails as overtaken and uses nothing; a send stopped while its calls are held and a waiting send cancelled use nothing (spec/chat/index.md, "Story: Stop or cancel a send"); a visitor on a review link cannot read the conversation; and the eleventh send on Free is refused before any call is made`, () =>
   effect {
     provide fullTwinLayer() {
       const env = try openFullStack("chat")
@@ -847,7 +847,8 @@ it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"): a
       const projRef: CellRef = { kind: "project", org, project }
       const read = <T>(name: string, body: unknown) => valueOf<T>(env, as, name, body)
       const calls = effect { return (try read<AccountView>("billing_readAccount", { person: owner })).calls }
-      const recordOf = (call: string) => env.readMachineState<{ readonly phase: string; readonly origin: string }>(projRef, "models", call as InstanceKey)
+      const recordOf = (call: string | undefined) => env.readMachineState<{ readonly phase: string; readonly origin: string }>(projRef, "models", (call ?? "") as InstanceKey)
+      const recordsOf = (turn: Turn) => Effect.forEach(turn.calls, (call) => recordOf(call) |> Effect.map(%, (r) => r?.phase))
       const prompt = "A booking app for a yoga studio"
 
       try scripted(env, [changeReply("Made a home screen and a story for booking a class.", {
@@ -864,6 +865,16 @@ it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"): a
       const step = story?.steps[0]?.id ?? 0
       const afterPrompt = try calls
 
+      const other = ids.make("PersonId")
+      const otherAt = { org: try env.signUp(other), project: ids.make("ProjectId") }
+      try scripted(env, [changeReply("Made a class list.", {
+        screens: [{ name: "Classes", html: `<main data-el="list"><h1>Classes</h1></main>` }],
+        stories: [],
+      })])
+      try expectStatus(try env.apiTool("projects_create", `session:${other}`, { ...otherAt, origin: "Prompted", name: "Gym", prompt: "A class list for a gym" }), 200, "chat other projects_create")
+      try env.stack.cells.settle()
+      const otherDesign = try valueOf<Download>(env, `session:${other}`, "design_download", otherAt)
+
       try read<DocumentView>("design_comment", { ...at, element: title, text: "Call it Sunrise Yoga" })
       const commented = try read<DocumentView>("design_comment", { ...at, element: book, text: "Say book your class" })
       const comments = commented.comments.map((c) => c.id)
@@ -873,22 +884,51 @@ it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"): a
         comments,
       })])
       const afterComments = try read<DocumentView>("design_readDocument", at)
-      const commentCalls = [try recordOf("turn-2-1"), try recordOf("turn-2-2")].map((r) => r?.phase)
+      const commentCalls = try recordsOf(byComments)
       const afterCommentSend = try calls
+      const staffRead = try env.stack.fetchControl<{ readonly call?: string; readonly state?: { readonly phase?: string; readonly origin?: string } }>(
+        `/api/v1/calls/${byComments.calls[0] ?? ""}?reason=${encodeURIComponent("explain a send")}`,
+        { headers: { authorization: `Bearer staff:${ids.make("PersonId")}` } },
+      )
 
       const failed = try chatted(env, as, at, { text: "Add a schedule screen" }, [{ kind: "error", status: 500, message: "upstream down" }])
       const asked = try chatted(env, as, at, { text: "Add a schedule" }, [{ kind: "text", text: "Which days should the schedule show?" }])
-      const afterNothing = [(try read<DocumentView>("design_readDocument", at)).versions, try calls, (try recordOf("turn-3-1"))?.phase]
+      const afterNothing = [(try read<DocumentView>("design_readDocument", at)).versions, try calls, try recordsOf(failed)]
 
       const edited = try read<Download>("design_download", at)
       const draft = { title: "Book a yoga class", purpose: story?.purpose ?? "", steps: [{ id: step, text: "Press Book your class" }] }
-      const storyEdit = try chatted(env, as, at, { text: "Save my story and match the screen", cause: "StoryEdit", story: story?.id, draft }, [changeReply("Saved the story and named the button after it.", {
+      const savedAs = (savedTitle: string) => changeReply("Saved the story and named the button after it.", {
         ...keptChange(edited, (html) => html.replace("Book your class", "Book a yoga class")),
-        stories: [{ id: story?.id, title: draft.title, purpose: draft.purpose, behind: false, steps: [{ id: step, text: "Press Book your class", elements: [String(book)] }] }],
-      })])
+        stories: [{ id: story?.id, title: savedTitle, purpose: draft.purpose, behind: false, steps: [{ id: step, text: "Press Book your class", elements: [String(book)] }] }],
+      })
+      const storyEdit = try chatted(env, as, at, { text: "Save my story and match the screen", cause: "StoryEdit", story: story?.id, draft }, [savedAs("Book a class"), savedAs(draft.title)])
       const afterEdit = try read<Download>("design_download", at)
       const editedVersions = (try read<DocumentView>("design_readDocument", at)).versions
       const afterEditCalls = try calls
+      const editCalls = try recordsOf(storyEdit)
+
+      const overtaking = keptChange(afterEdit, (html) => html)
+      const overtaken = try chatted(env, as, at, { text: "Link the step to the footer" }, [changeReply("Linked the step to the footer.", {
+        ...overtaking,
+        stories: overtaking.stories.map((s) => ({ ...s, steps: s.steps.map((p) => ({ ...p, elements: [...p.elements, "999"] })) })),
+      })])
+      const afterOvertaken = [(try read<DocumentView>("design_readDocument", at)).versions, try calls]
+
+      try scripted(env, [changeReply("Never lands.", keptChange(afterEdit, (html) => html))])
+      env.flags.settling = false
+      const running = try read<Conversation>("chat_send", { ...at, size: "Medium", text: "Make it purple" })
+      const waiting = try read<Conversation>("chat_send", { ...at, size: "Medium", text: "Make it green" })
+      const waited = waiting.queue.map((t) => t.id)
+      try read<Conversation>("chat_cancel", { ...at, turn: waiting.queue[0]?.id ?? 0 })
+      const stopped = try read<Conversation>("chat_stop", { ...at, turn: running.current.id })
+      env.flags.settling = true
+      try env.stack.cells.settle()
+      const afterStop = try read<Conversation>("chat_readConversation", at)
+      const ended = afterStop.done.slice(-2).map((t) => [t.id, t.phase, t.calls.length])
+      const afterStopCalls = try calls
+
+      env.reviewMap.set("chat-visitor", { link: "chat-visitor", org, project, name: "Ines Ortega", active: true })
+      const visitorReads = try env.apiTool("chat_readConversation", "review:chat-visitor", at)
 
       const polished: Array<string> = []
       for (let n = 1; n <= 7; n++) {
@@ -901,18 +941,27 @@ it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"): a
       const last = try read<Conversation>("chat_readConversation", at)
 
       try same(started.done.map((t) => [t.id, t.text, t.cause, t.phase, t.revision]), [[1, prompt, "Message", "Applied", 1]])
+      try same(shownTurn(started.done[0] as Turn), { phase: "Applied", why: "NoReason", revision: 1, screens: [home], stories: [story?.id ?? 0] })
       try same([firstDesign.screens.map((s) => s.name), firstDesign.doc.elements.length, story?.title, afterPrompt], [["Home"], 3, "Book a class", 9])
+      try same(otherDesign.screens.map((s) => s.name), ["Classes"])
       try same(shownTurn(byComments), { phase: "Applied", why: "NoReason", revision: 2, screens: [home], stories: [story?.id ?? 0] })
-      try same([afterComments.versions, afterComments.comments.map((c) => [c.state, c.turn]), commentCalls, afterCommentSend], [3, [["Done", 2], ["Done", 2]], ["Answered", undefined], 8])
+      try same([afterComments.versions, afterComments.comments.map((c) => [c.state, c.turn]), commentCalls, afterCommentSend], [3, [["Done", 2], ["Done", 2]], ["Answered"], 8])
+      try same([staffRead.status, staffRead.json.call, staffRead.json.state?.phase, staffRead.json.state?.origin], [200, byComments.calls[0], "Answered", "Turn"])
       try same([shownTurn(failed), shownTurn(asked), asked.reply], [
         { phase: "Failed", why: "Busy", revision: -1, screens: [], stories: [] },
         { phase: "AskedBack", why: "NoReason", revision: -1, screens: [], stories: [] },
         "Which days should the schedule show?",
       ])
-      try same(afterNothing, [3, 8, "Failed"])
-      try same([shownTurn(storyEdit), afterEdit.doc.stories[0]?.title, editedVersions, afterEditCalls], [{ phase: "Applied", why: "NoReason", revision: 3, screens: [home], stories: [story?.id ?? 0] }, "Book a yoga class", 4, 7])
+      try same(afterNothing, [3, 8, ["Failed"]])
+      try same([shownTurn(storyEdit), storyEdit.repairs, editCalls, afterEdit.doc.stories[0]?.title, editedVersions, afterEditCalls], [{ phase: "Applied", why: "NoReason", revision: 3, screens: [home], stories: [story?.id ?? 0] }, 1, ["Answered", "Answered"], "Book a yoga class", 4, 7])
+      try same([shownTurn(overtaken), afterOvertaken], [{ phase: "Failed", why: "Overtaken", revision: -1, screens: [], stories: [story?.id ?? 0] }, [4, 7]])
+      try same([running.current.phase, waited, stopped.current.id, ended, afterStopCalls], [
+        "Reserving", [running.current.id + 1], 0,
+        [[running.current.id + 1, "Cancelled", 0], [running.current.id, "Stopped", 0]], 7,
+      ])
+      try same(visitorReads.status, 403)
       try same([polished, spentVersions], [Array.from({ length: 7 }, () => "Applied"), 11])
-      try same([eleventh.id, eleventh.phase, eleventh.why, try recordOf(`turn-${eleventh.id}-1`), try calls, last.busy, last.queue.length], [13, "Failed", "OutOfCalls", undefined, 0, false, 0])
+      try same([eleventh.id, eleventh.phase, eleventh.why, eleventh.calls, try calls, last.busy, last.queue.length], [16, "Failed", "OutOfCalls", [], 0, false, 0])
       try env.stack.close()
     }
   },
