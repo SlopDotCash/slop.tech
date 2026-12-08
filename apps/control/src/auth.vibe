@@ -64,8 +64,6 @@ export interface SocialOAuthSecrets {
   readonly githubClientSecret?: string
   readonly googleClientId?: string
   readonly googleClientSecret?: string
-  readonly appleClientId?: string
-  readonly appleClientSecret?: string
 }
 
 export interface EmailRateLimitConfig {
@@ -266,8 +264,6 @@ function socialSecretsFrom(secrets?: Readonly<Record<string, string>>, override?
     githubClientSecret: override?.githubClientSecret ?? secrets?.GITHUB_CLIENT_SECRET,
     googleClientId: override?.googleClientId ?? secrets?.GOOGLE_CLIENT_ID,
     googleClientSecret: override?.googleClientSecret ?? secrets?.GOOGLE_CLIENT_SECRET,
-    appleClientId: override?.appleClientId ?? secrets?.APPLE_CLIENT_ID,
-    appleClientSecret: override?.appleClientSecret ?? secrets?.APPLE_CLIENT_SECRET,
   }
 }
 
@@ -482,18 +478,6 @@ function buildGenericOAuthConfigs(oauthBase: string, social: SocialOAuthSecrets)
       pkce: true,
     })
   }
-  if (social.appleClientId && social.appleClientSecret) {
-    configs.push({
-      providerId: "apple",
-      clientId: social.appleClientId,
-      clientSecret: social.appleClientSecret,
-      discoveryUrl: `${base}/apple/.well-known/openid-configuration`,
-      authorizationUrl: `${base}/apple/auth/authorize`,
-      tokenUrl: `${base}/apple/auth/token`,
-      scopes: ["openid", "name", "email"],
-      pkce: true,
-    })
-  }
   return configs
 }
 
@@ -504,9 +488,6 @@ function nativeSocialProviders(social: SocialOAuthSecrets): BetterAuthOptions["s
   }
   if (social.googleClientId && social.googleClientSecret) {
     providers.google = { clientId: social.googleClientId, clientSecret: social.googleClientSecret }
-  }
-  if (social.appleClientId && social.appleClientSecret) {
-    providers.apple = { clientId: social.appleClientId, clientSecret: social.appleClientSecret }
   }
   return Object.keys(providers).length > 0 ? providers : undefined
 }

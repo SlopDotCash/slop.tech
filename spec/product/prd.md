@@ -600,13 +600,13 @@ Stories: [Answer from anywhere](../approvals/index.md#story-answer-from-anywhere
 
 Spec: [identity](../identity/). Prototype: `#signin`, `#team`, `#prefs`.
 
-- Sign in with a passkey, GitHub, Google, Apple or an emailed link. The
-  first sign-in by GitHub, Google, Apple or an emailed link makes the
+- Sign in with a passkey, GitHub, Google or an emailed link. The
+  first sign-in by GitHub, Google or an emailed link makes the
   account; a passkey signs in only to an account that holds one. Signing up by GitHub,
-  Google, Apple or email adds no passkey; a person without one adds it when a
+  Google or email adds no passkey; a person without one adds it when a
   step asks for it, and the step goes on. An emailed link works once and
   expires after 15 minutes. A deleted account is never signed in to again: a
-  sign-in by GitHub, Google, Apple or an emailed link whose identity belonged
+  sign-in by GitHub, Google or an emailed link whose identity belonged
   to a deleted account makes a new, empty account, and nothing of the deleted
   one carries over to it.
 - Each device holds its own sign-in. Your account lists them, and signs out
