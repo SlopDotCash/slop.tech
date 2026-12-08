@@ -219,7 +219,7 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
       return SubscriptionRef.changes(ref)
     })
 
-    const passkeySignIn = effect {
+    const presentedPasskey = effect {
       const challengeRes = try jsonReq("/auth/passkey/generate-authenticate-options", { method: "GET" })
       if (!challengeRes.ok || !isRecord(challengeRes.body) || typeof challengeRes.body.challenge !== "string") {
         throw new SignInRefused({ reason: errorReason(challengeRes.body, "Passkey sign-in is unavailable.") })
@@ -253,6 +253,11 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
       }
       const who = try fetchViewer
       if (who === undefined) throw new SignInRefused({ reason: "Session could not be established." })
+      return who
+    }
+
+    const passkeySignIn = effect {
+      const who = try presentedPasskey
       loaded = true
       try SubscriptionRef.set(ref, who)
       return { kind: "signedIn", viewer: who } satisfies Entry
@@ -262,10 +267,17 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
       const first = try change
       if (first.ok) return try done(first.body)
       if (first.status !== 403) throw new SignInRefused({ reason: errorReason(first.body, "Your passkey did not change. Try again.") })
-      const was = (try SubscriptionRef.get(ref))?.device
-      const now = try passkeySignIn
-      if (was !== undefined && was !== "" && now.kind === "signedIn" && now.viewer.device !== was) {
-        jsonReq("/auth/revoke-session", { method: "POST", body: JSON.stringify({ token: was }) }) catch () => undefined
+      const was = try SubscriptionRef.get(ref)
+      const now = try presentedPasskey
+      loaded = true
+      if (was !== undefined && now.id !== was.id) {
+        jsonReq("/auth/sign-out", { method: "POST", body: "{}" }) catch () => undefined
+        try SubscriptionRef.set(ref, undefined)
+        throw new SignInRefused({ reason: "That passkey belongs to another account, so nothing changed and this device is signed out. Sign in again with your own." })
+      }
+      try SubscriptionRef.set(ref, now)
+      if (was !== undefined && was.device !== "" && now.device !== was.device) {
+        jsonReq("/auth/revoke-session", { method: "POST", body: JSON.stringify({ token: was.device }) }) catch () => undefined
         invalidated("sessions")
       }
       const again = try change

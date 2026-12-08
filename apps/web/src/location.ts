@@ -13,10 +13,10 @@ let here: Here | undefined
 function read(): Here {
   const to = canonical(window.location.pathname, window.location.hash)
   if (to !== undefined) window.history.replaceState(null, "", to)
-  const { pathname, search } = window.location
+  const { pathname, search, hash } = window.location
   const state: unknown = window.history.state
   const notice = typeof state === "object" && state !== null && "notice" in state && typeof state.notice === "string" ? state.notice : undefined
-  return { href: `${pathname}${search}`, route: match(pathname, search), notice }
+  return { href: `${pathname}${search}`, route: match(pathname, search, hash), notice }
 }
 
 function changed() {

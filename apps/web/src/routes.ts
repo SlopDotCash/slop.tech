@@ -33,7 +33,7 @@ export type Route =
 export const to = {
   home: "/",
   signin: "/signin",
-  invite: (org: string, invitedAs?: string) => `/signin?invite=${encodeURIComponent(org)}${invitedAs === undefined ? "" : `&for=${encodeURIComponent(invitedAs)}`}`,
+  invite: (org: string, invitedAs?: string) => `/signin?invite=${encodeURIComponent(org)}${invitedAs === undefined ? "" : `#for=${encodeURIComponent(invitedAs)}`}`,
   choose: (plan: PaidPlan) => `/signin?plan=${plan}`,
   chosen: (plan: PaidPlan) => `/pricing?plan=${plan}`,
   projects: "/projects",
@@ -64,11 +64,11 @@ const planIn = (search: string) => {
   return isPaidPlan(plan) ? plan : undefined
 }
 
-export function match(pathname: string, search = ""): Route {
+export function match(pathname: string, search = "", hash = ""): Route {
   const segments = pathname.split("/").filter(Boolean).map(decodeSegment)
   const [first, second, third, ...rest] = segments
   if (segments.length === 0) return { kind: "home" }
-  if (first === "signin" && second === undefined) return { kind: "signin", invite: param(search, "invite"), invitedAs: param(search, "for"), plan: planIn(search) }
+  if (first === "signin" && second === undefined) return { kind: "signin", invite: param(search, "invite"), invitedAs: param(hash.slice(1), "for"), plan: planIn(search) }
   if (first === "projects" && (second === undefined || (second === "deleted" && third === undefined))) {
     return { kind: "projects", shelf: second === "deleted" ? "DeletedProjects" : "MyProjects", team: second === undefined ? param(search, "team") : undefined }
   }
@@ -79,7 +79,13 @@ export function match(pathname: string, search = ""): Route {
 
 export function canonical(pathname: string, hash = ""): string | undefined {
   const segments = pathname.split("/").filter(Boolean)
-  if (segments.length === 0 && hash.startsWith("#signin")) return `/signin${hash.slice("#signin".length)}`
+  if (segments.length === 0 && hash.startsWith("#signin")) {
+    const query = new URLSearchParams(hash.slice("#signin".length))
+    const invitedAs = query.get("for")
+    query.delete("for")
+    const rest = query.toString()
+    return `/signin${rest ? `?${rest}` : ""}${invitedAs ? `#for=${encodeURIComponent(invitedAs)}` : ""}`
+  }
   if (segments.length === 1 && segments[0] === "plan") return to.place("billing")
   if (segments.length === 2 && segments[0] === "p") return to.tab(decodeSegment(segments[1] ?? ""), "design")
   return undefined

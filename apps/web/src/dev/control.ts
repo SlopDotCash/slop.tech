@@ -32,7 +32,8 @@ export interface ControlTwin {
   readonly land: (project: string, turn: unknown) => void
   readonly stripe: (url: string) => string
   readonly signInElsewhere: (email: string, userAgent: string) => void
-  readonly staffRead: (email: string, what: string, about: string) => void
+  readonly staffRead: (email: string, what: string, about: string, times?: number) => void
+  readonly passkey: (email: string, id: string) => void
   readonly published: (email: string, times: number) => void
   readonly teams: () => ReadonlyArray<Team>
 }
@@ -288,9 +289,10 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
       addDevice(someone(email), userAgent)
       save()
     },
-    staffRead: (email, what, about) => {
+    staffRead: (email, what, about, times = 1) => {
       const p = someone(email)
-      kept.record[p.id] = [...(kept.record[p.id] ?? []), { entry: ids.make("IdemKey"), area: "Staff", who: `staff:${ids.make("PersonId")}`, what, about, at: now() }]
+      const at = now()
+      kept.record[p.id] = [...(kept.record[p.id] ?? []), ...Array.from({ length: times }, (_, n) => ({ entry: ids.make("IdemKey"), area: "Staff" as const, who: `staff:${ids.make("PersonId")}`, what, about, at: at + n }))]
       save()
       tell(`list:${p.org}:record`, `event: list_invalidated\ndata: ${JSON.stringify({ kind: "record", updatedAt: now() })}\n\n`)
     },
@@ -300,6 +302,11 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
       kept.record[p.id] = [...(kept.record[p.id] ?? []), ...Array.from({ length: times }, (_, n) => ({ entry: ids.make("IdemKey"), area: "Publishing" as const, who: `person:${p.id}`, what: "publish", about: "shop", at: at + n + 1 }))]
       save()
       tell(`list:${p.org}:record`, `event: list_invalidated\ndata: ${JSON.stringify({ kind: "record", updatedAt: now() })}\n\n`)
+    },
+    passkey: (email, id) => {
+      const p = someone(email)
+      kept.passkeys[p.id] = [...(kept.passkeys[p.id] ?? []), { id, createdAt: now() }]
+      save()
     },
     teams: () => kept.teams,
   }

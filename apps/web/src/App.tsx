@@ -56,10 +56,10 @@ function Page({ runtime, viewer, route }: { readonly runtime: AppRuntime; readon
   const invite = route.kind === "signin" ? route.invite : undefined
   const invitedAs = route.kind === "signin" ? route.invitedAs : undefined
   const plan = route.kind === "signin" ? route.plan : undefined
-  const back = invite !== undefined ? to.invite(invite, invitedAs) : plan !== undefined ? to.chosen(plan) : undefined
+  const back = invite !== undefined ? to.invite(invite) : plan !== undefined ? to.chosen(plan) : undefined
   const signIn = (
     <PublicLayout viewer={undefined} signingIn>
-      <SignIn runtime={runtime} invite={invite} invitedAs={invitedAs} plan={plan} back={back} onEntered={() => navigate(back ?? to.projects, { replace: true })} />
+      <SignIn runtime={runtime} invite={invite} invitedAs={invitedAs} plan={plan} back={back} onEntered={() => navigate(invite !== undefined ? to.invite(invite, invitedAs) : back ?? to.projects, { replace: true })} />
     </PublicLayout>
   )
   switch (route.kind) {

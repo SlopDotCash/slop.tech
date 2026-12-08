@@ -39,7 +39,9 @@ const bytes = () => new Uint8Array([1, 2, 3]).buffer
 
 const makePasskey = () => Promise.resolve({ id: "pk_1", rawId: bytes(), type: "public-key", response: { clientDataJSON: bytes(), attestationObject: bytes(), getTransports: () => ["internal"] } } as unknown as Credential)
 
-const presentPasskey = () => Promise.resolve({ id: "pk_1", rawId: bytes(), type: "public-key", response: { authenticatorData: bytes(), clientDataJSON: bytes(), signature: bytes(), userHandle: null } } as unknown as Credential)
+let presented = "pk_1"
+
+const presentPasskey = () => Promise.resolve({ id: presented, rawId: bytes(), type: "public-key", response: { authenticatorData: bytes(), clientDataJSON: bytes(), signature: bytes(), userHandle: null } } as unknown as Credential)
 
 function open(twin: ControlTwin, at: string, redirect?: (url: string) => void) {
   const heard = (error: unknown) => {
@@ -245,7 +247,7 @@ it('Choose a plan (spec/web/index.md, "Story: Choose a plan and know what is lef
   await click("button", "Cancel plan")
   await shows("Your projects, designs, stories and versions all stay.")
   await click('button[type="submit"]', "Cancel plan")
-  await shows("Your plan is cancelled. You keep the $20 plan until")
+  await shows("Asked Stripe to end the $20 plan at the end of the month you paid for. This page shows the day once Stripe confirms.")
   await shows("Your plan ends on")
   await hides("Cancel your plan?")
   assert.isUndefined([...document.querySelectorAll("main button")].find((button) => button.textContent?.trim() === "Cancel plan"))
@@ -281,9 +283,10 @@ it('Make a team (spec/web/index.md, "Story: Work with my teams"; spec/identity/i
   await twin.fetch("/auth/sign-out", { method: "POST", body: "{}" })
   const invited = open(twin, `/#signin?invite=${org}&for=ada%40example.com`)
   await lands("/signin")
+  assert.deepStrictEqual([window.location.search, window.location.hash], [`?invite=${org}`, "#for=ada%40example.com"])
   await shows("You are invited to a team")
   await shows("Sign in with ada@example.com, then join the team.")
-  await signInByLink(twin, "ada@example.com")
+  assert.strictEqual(await signInByLink(twin, "ada@example.com"), `/signin?invite=${org}`)
   await invited()
   const ada = open(twin, `/signin?invite=${org}`)
   await click("button", "Join Studio")
@@ -317,7 +320,7 @@ it('Make a team (spec/web/index.md, "Story: Work with my teams"; spec/identity/i
   await shows("You are signed in as dee@example.com. Sign out, then sign in with bo@example.com to join the team.")
   await stranger()
   await enter(twin, "cy@example.com")
-  const cancelled = open(twin, `/signin?invite=${org}&for=cy%40example.com`)
+  const cancelled = open(twin, `/signin?invite=${org}#for=cy%40example.com`)
   await shows("This invitation is no longer waiting")
   await cancelled()
 
@@ -379,12 +382,21 @@ it('Choose what I see (spec/web/index.md, "Story: Choose what I see"; spec/web/i
   assert.deepStrictEqual([copy.person, copy.projects.map((p) => p.design.doc.stories.map((story) => story.title))], ["mara@example.com", [["Join"]]])
   await click("button", "Add a passkey")
   await shows("Passkey added. You can sign in with it on this device")
+  twin.passkey("ada@example.com", "pk_ada")
+  presented = "pk_ada"
+  await click("button", "Remove the passkey")
+  await shows("That passkey belongs to another account, so nothing changed and this device is signed out.")
+  await find("button", "Email me a link")
+  presented = "pk_1"
+  await settings()
+  await enter(twin, "mara@example.com")
+  const mine = open(twin, "/settings")
   await click("button", "Remove the passkey")
   await shows("Passkey removed")
   await find("button", "Add a passkey")
-  twin.staffRead("mara@example.com", "read", "slop.tech support read models in your space: To answer your question about a build")
+  twin.staffRead("mara@example.com", "read", "slop.tech support read models in your space: To answer your question about a build", 205)
   await shows("slop.tech support read models in your space: To answer your question about a build")
-  assert.lengthOf([...document.querySelectorAll('ul[aria-label="Who has opened your records"] li')].filter((li) => li.textContent?.startsWith("slop.tech support,")), 2)
+  await vi.waitFor(() => assert.lengthOf([...document.querySelectorAll('ul[aria-label="Who has opened your records"] li')].filter((li) => li.textContent?.startsWith("slop.tech support,")), 206), wait)
   await shows("Safari on iPhone")
   await click("button", "Sign out on Safari on iPhone")
   await shows("Signed out on Safari on iPhone")
@@ -409,7 +421,7 @@ it('Choose what I see (spec/web/index.md, "Story: Choose what I see"; spec/web/i
   act(() => navigate(stories))
   await find("article", "Join")
   assert.isNull(document.querySelector("[data-advanced]"))
-  await settings()
+  await mine()
 
   const back = open(twin, "/settings")
   await click("button", "Delete account")

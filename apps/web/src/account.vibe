@@ -241,7 +241,7 @@ effect function everyStaffRead(org: string, first: ReadonlyArray<unknown>) {
     page = Option.isSome(next) ? itemsOf(next.value) : []
     all.push(...page)
   }
-  return all.flatMap(staffReadOf)
+  return [...new Map(all.flatMap(staffReadOf).map((read) => [read.entry, read])).values()]
 }
 
 export const staffReadsOf = (person: PersonId) =>

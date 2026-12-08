@@ -46,7 +46,7 @@ export function CancelPlan({ runtime, viewer, account, onClose }: { readonly run
     setBusy(false)
     if (outcome.kind === "failed") return setProblem(outcome.error?.reason ?? "Your plan is not cancelled. Try again.")
     onClose()
-    toast({ title: `Your plan is cancelled. You keep ${planName(account.plan)} until ${until}`, variant: "success" })
+    toast({ title: `Asked Stripe to end ${planName(account.plan)} at the end of the month you paid for. This page shows the day once Stripe confirms.`, variant: "info" })
   }
   return (
     <FormDialog title="Cancel your plan?" open busy={busy} problem={problem} submit="Cancel plan" dismiss="Keep my plan" destructive onClose={onClose} onSubmit={() => void submit()}>
