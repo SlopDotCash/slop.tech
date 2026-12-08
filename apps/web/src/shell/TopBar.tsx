@@ -65,7 +65,7 @@ export function TopBar(props: TopBarProps) {
   const { route, project, org } = where
   if (route.shell !== "project" || project === undefined) {
     const fallbackOrgName = where.viewer.orgs.find((o) => o.id === where.org)?.name ?? route.title
-    const title = route.place === "projects" ? (where.orgFrame?.name ?? fallbackOrgName) : route.place === "settings" && project ? `${project.name} settings` : route.title
+    const title = route.place === "projects" ? (where.orgFrame?.name || fallbackOrgName) : route.place === "settings" && project ? `${project.name} settings` : route.title
     return (
       <header className={bar}>
         <RailButton railId={railId} />

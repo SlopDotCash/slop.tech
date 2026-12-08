@@ -163,11 +163,13 @@ function makeFakeServer(options: FakeServerOptions = {}) {
       const parsed: unknown = JSON.parse(bodyText)
       const record = typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : {}
       toolCalls.push({ tool, input: record })
-      if (tool === "projects_create" && typeof record.id === "string" && typeof record.name === "string") {
-        projects = [{ id: record.id, name: record.name, running: 1, waiting: 0 }, ...projects]
-        scenes[`thread:tidewater/${record.id}/main/chat/`] = {
+      if (tool === "projects_create" && typeof record.project === "string" && typeof record.name === "string" && typeof record.origin === "string") {
+        const projectId = record.project
+        const threadId = projectId.startsWith("prj_") ? `thr_${projectId.slice(4)}` : "main"
+        projects = [{ id: projectId, name: record.name, running: 1, waiting: 0 }, ...projects]
+        scenes[`thread:tidewater/${projectId}/${threadId}/chat/${projectId.startsWith("prj_") ? threadId : ""}`] = {
           autoMerge: false,
-          threads: [{ id: "root", title: record.name, state: "working", messages: [] }],
+          threads: [{ id: threadId, title: record.name, state: "working", messages: [] }],
         }
       }
       return jsonResponse({ kind: "done", value: { ok: true }, seq: toolCalls.length })
@@ -376,8 +378,14 @@ it(`Signed-in Home prompt creates project, sends attachments on chat_startThread
   await vi.waitFor(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "projects_create")))
   await vi.waitFor(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "chat_startThread")))
 
+  const createCall = page.server.toolCalls.find((c) => c.tool === "projects_create")
+  assert.isDefined(createCall)
+  const createdId = String(createCall.input.project)
+  assert.match(createdId, /^prj_[0-9A-HJKMNP-TV-Z]{26}$/)
+  assert.strictEqual(createCall.input.origin, "Prompted")
   const startCall = page.server.toolCalls.find((c) => c.tool === "chat_startThread")
   assert.isDefined(startCall)
+  assert.strictEqual(startCall.input.thread, `thr_${createdId.slice(4)}`)
   const sentAttachments = startCall.input.attachments as ReadonlyArray<Record<string, unknown>>
   assert.strictEqual(sentAttachments.length, 3)
   assert.deepStrictEqual(sentAttachments.map((a) => a.name), ["hero.png", "waiver.pdf", "spec.md"])
@@ -385,7 +393,7 @@ it(`Signed-in Home prompt creates project, sends attachments on chat_startThread
   assert.strictEqual(sentAttachments[1]?.encoding, "base64")
   assert.strictEqual(sentAttachments[2]?.encoding, "utf8")
 
-  await page.lands("/tidewater/yoga-studio-passes/chat")
+  await page.lands(`/tidewater/${createdId}/chat`)
   await page.shows("Yoga studio passes")
   await page.shows("hero.png")
   await page.shows("waiver.pdf")
@@ -507,10 +515,14 @@ it(`Drag-and-drop on Home and Start-in-browser flow carry prompt and attachments
   clickButton("Start in browser")
   await vi.waitFor(() => assert.isTrue(startPage.server.toolCalls.some((c) => c.tool === "projects_create")))
   await vi.waitFor(() => assert.isTrue(startPage.server.toolCalls.some((c) => c.tool === "chat_startThread")))
+  const createCall = startPage.server.toolCalls.find((c) => c.tool === "projects_create")
+  assert.isDefined(createCall)
+  const createdId = String(createCall.input.project)
+  assert.match(createdId, /^prj_[0-9A-HJKMNP-TV-Z]{26}$/)
   const startCall = startPage.server.toolCalls.find((c) => c.tool === "chat_startThread")
   assert.isDefined(startCall)
   assert.deepStrictEqual((startCall.input.attachments as ReadonlyArray<Record<string, unknown>>).map((a) => a.name), ["spec.md"])
-  await startPage.lands("/tidewater/yoga-passes-from-start/chat")
+  await startPage.lands(`/tidewater/${createdId}/chat`)
   await startPage.shows("spec.md")
   await startPage.close()
 }, timeout)

@@ -190,8 +190,9 @@ function makeFakeServer(options: FakeServerOptions = {}) {
       if (options.stepUpTools?.has(tool)) {
         return jsonResponse({ kind: "refused", why: { kind: "NeedsBrowser", url: "/approve/ask-1" } }, 403)
       }
-      if (tool === "projects_create" && typeof parsed === "object" && parsed !== null && "id" in parsed && "name" in parsed) {
-        const created = { id: String(parsed.id), name: String(parsed.name), running: 1, waiting: 0 }
+      if (tool === "projects_create" && typeof parsed === "object" && parsed !== null && "project" in parsed && "name" in parsed && "origin" in parsed) {
+        const record = parsed as Record<string, unknown>
+        const created = { id: String(record.project), name: String(record.name), running: 1, waiting: 0 }
         projects = [created, ...projects]
       }
       return jsonResponse({ kind: "done", value: { ok: true }, seq: toolCalls.length })

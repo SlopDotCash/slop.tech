@@ -148,6 +148,25 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
       }
     }
   }
+  if (watch.area === "chat" && typeof raw.stage === "string" && !("threads" in raw)) {
+    const state = raw.stage === "Waiting"
+      ? "waiting"
+      : raw.stage === "Review"
+        ? "review"
+        : raw.stage === "Done"
+          ? "done"
+          : "working"
+    return {
+      autoMerge: raw.autoMerge === true,
+      threads: [{
+        id: String(watch.key),
+        title: "Coordinator",
+        state,
+        unstarted: raw.stage === "Unstarted",
+        messages: [],
+      }],
+    }
+  }
   return raw
 }
 

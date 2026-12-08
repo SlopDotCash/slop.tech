@@ -7,6 +7,7 @@ import { inCells, scratchDir } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { Authenticator } from "../deploy/spikes/webauthn.ts"
 import {
+  areas,
   controlSchedules,
   d1ListsStore,
   d1PasskeyStepUps,
@@ -1059,6 +1060,128 @@ it.live(`Step up for anything risky & Sign in and stay signed in: passkey step-u
       assert.strictEqual(badPersonClaims, undefined)
       assert.strictEqual(chunkedRes.status, 413)
       assert.strictEqual(chunkedRes.connection, "close")
+    })
+  }
+})
+
+it.live(`Start a project from a prompt: cold-start brand-new user signs in, creates an org, creates a Todo App project, starts its thread, and reads it from D1 lists (spec/projects/index.md, "Story: Start a project from a prompt"; spec/identity/index.md, "Story: Work as a team"; spec/chat/index.md, "Story: Talk to one chat per project")`, () => effect {
+  provide startTwins(["clock", "email"]) {
+    const { endpoints } = try Twins
+    const clock = twinClock(endpoints.clock)
+    const mem = memoryD1()
+    const lists = d1ListsStore(mem.db)
+    const cells = try inCells(areas, { policy: policiesFor("20"), dir: scratchDir() })
+    const bundle = productionAuthBundle({
+      db: mem.db,
+      clock,
+      endpoints,
+      secrets: { AUTH_SECRET: authSecret, VC_ORIGIN: base, CF_EMAIL_TOKEN: emailTwinToken, EMAIL_FROM: "auth@slop.test" },
+      cells: {
+        command: (ref, command) => effect {
+          const reply = try (try cells.at(ref)).command(command)
+          try cells.settle()
+          return reply
+        },
+      },
+    })
+    const handler = try serveLocal(areas, {
+      at: cells.at,
+      settle: cells.settle(),
+      clock,
+      credentials: bundle.credentials,
+      auth: bundle.auth,
+      lists,
+      membershipCeiling: bundle.membershipCeiling,
+    })
+
+    const email = "coldstart@vibecloud.test"
+    const sent = try promise(() => httpCall(handler, `${base}/auth/sign-in/magic-link`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email }),
+    }))
+    const inbox = try promise(() => twinJson(`${endpoints.email}/__twin/messages`))
+    const messages = try Schema.decodeUnknownEffect(Schema.Struct({
+      messages: Schema.Array(Schema.Struct({ to: Schema.Array(Schema.String), links: Schema.Array(Schema.String) })),
+    }))(inbox)
+    const link = messages.messages.find((m) => m.to.includes(email))?.links.find((item) => item.includes("/auth/magic-link/verify")) ?? ""
+    const signedIn = try promise(() => httpCall(handler, link))
+    const cookie = cookiePair(signedIn.setCookies)
+
+    const sessionRes = try promise(() => httpCall(handler, `${base}/auth/get-session`, { headers: { cookie } }))
+    const sessionUser = try Schema.decodeUnknownEffect(Schema.Struct({ user: Schema.Struct({ id: Schema.String }) }))(sessionRes.body)
+    const orgsBefore = try promise(() => httpCall(handler, `${base}/auth/organization/list`, { headers: { cookie } }))
+
+    const orgCreated = try promise(() => httpCall(handler, `${base}/auth/organization/create`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({ name: "Todo Studio", slug: "todo-studio" }),
+    }))
+    const orgBody = try Schema.decodeUnknownEffect(Schema.Struct({ id: Schema.String }))(orgCreated.body)
+    const createdOrg = ids.parse("OrgId", orgBody.id)
+
+    const newProjectId = ids.make("ProjectId")
+    const rootThread = `thr_${newProjectId.slice(4)}`
+    const projectCreated = try promise(() => httpCall(handler, `${base}/api/v1/tools/projects_create`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie, "idempotency-key": "coldstart-create-todo" },
+      body: JSON.stringify({
+        org: createdOrg,
+        project: newProjectId,
+        origin: "Prompted",
+        name: "Todo App",
+        prompt: "Build a new todo app",
+      }),
+    }))
+
+    const threadStarted = try promise(() => httpCall(handler, `${base}/api/v1/tools/chat_startThread`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie, "idempotency-key": "coldstart-start-thread" },
+      body: JSON.stringify({
+        org: createdOrg,
+        project: newProjectId,
+        thread: rootThread,
+        mode: "build",
+        prompt: "Build a new todo app",
+        message: "Build a new todo app",
+      }),
+    }))
+
+    const listedProjects = try promise(() => httpCall(handler, `${base}/api/v1/lists/projects?org=${createdOrg}`, {
+      headers: { cookie },
+    }))
+    const listedWaiting = try promise(() => httpCall(handler, `${base}/api/v1/lists/waiting?org=${createdOrg}&person=${encodeURIComponent(sessionUser.user.id)}`, {
+      headers: { cookie },
+    }))
+    const threadSub = encodeURIComponent(`thread:${createdOrg}/${newProjectId}/${rootThread}/chat/${rootThread}`)
+    const watchedThread = try promise(async () => {
+      const opened = await openSse(handler, `${base}/api/v1/watch?sub=${threadSub}`, { cookie })
+      const frame = await opened.next()
+      await opened.close()
+      return { status: opened.status, frame: frame?.[1] }
+    })
+
+    try cells.close()
+    try Effect.try(() => mem.close())
+    try Effect.try(() => {
+      assert.strictEqual(sent.status, 200)
+      assert.strictEqual(orgsBefore.status, 200)
+      assert.deepStrictEqual(orgsBefore.body, [])
+      assert.strictEqual(orgCreated.status, 200)
+      assert.isDefined(createdOrg)
+      assert.strictEqual(projectCreated.status, 200)
+      assert.strictEqual((projectCreated.body as { readonly kind?: string }).kind, "done")
+      assert.strictEqual(threadStarted.status, 200)
+      assert.strictEqual((threadStarted.body as { readonly kind?: string }).kind, "done")
+      assert.strictEqual(listedProjects.status, 200)
+      const items = (listedProjects.body as { readonly items?: ReadonlyArray<Record<string, unknown>> }).items ?? []
+      assert.strictEqual(items.length, 1)
+      assert.strictEqual(items[0]?.project_id, newProjectId)
+      assert.strictEqual(items[0]?.name, "Todo App")
+      assert.strictEqual(listedWaiting.status, 200)
+      assert.strictEqual(watchedThread.status, 200)
+      const threadState = (watchedThread.frame as { readonly frame?: { readonly state?: { readonly stage?: string } } })?.frame?.state
+      assert.strictEqual(threadState?.stage, "Working")
     })
   }
 })

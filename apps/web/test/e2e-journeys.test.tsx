@@ -9,6 +9,7 @@ import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, vi } from "vitest"
 import { App } from "../src/App.tsx"
+import { clearHomeDraft, saveHomeDraft } from "../src/attachments.ts"
 import { makeHttpLists } from "../src/lists.vibe"
 import { navigate } from "../src/location.ts"
 import { makeHttpSession } from "../src/session.vibe"
@@ -29,6 +30,8 @@ interface LoopbackOptions {
   readonly checkoutOrg?: string
   readonly firstOrg?: string
   readonly needsPasskey?: boolean
+  readonly failCreateProject?: string
+  readonly failCreateOrg?: string
 }
 
 interface ToolRecord {
@@ -378,6 +381,9 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
       }
       if (path === "/auth/organization/create" && options.firstOrg !== undefined) {
         const { name, slug } = await readJsonBody(req)
+        if (options.failCreateOrg !== undefined) {
+          return writeJson(req, res, 400, { message: options.failCreateOrg })
+        }
         if (!signedIn || typeof name !== "string" || typeof slug !== "string" || organization !== undefined) {
           return writeJson(req, res, 400, { error: "Could not create the organization." })
         }
@@ -526,15 +532,24 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         }
 
         if (tool === "projects_create") {
-          const id = typeof body.id === "string" ? body.id : "kayak"
+          if (options.failCreateProject !== undefined) {
+            return writeJson(req, res, 400, { kind: "refused", why: { kind: "NotAnInput", issues: options.failCreateProject } })
+          }
+          const projectId = typeof body.project === "string" ? body.project : ""
+          const origin = typeof body.origin === "string" ? body.origin : ""
+          const orgId = typeof body.org === "string" ? body.org : "tidewater"
+          if (!ids.parse("ProjectId", projectId) || !["Prompted", "Named", "Imported"].includes(origin)) {
+            return writeJson(req, res, 400, { kind: "refused", why: { kind: "NotAnInput", issues: "not an input of projects_create" } })
+          }
           const name = typeof body.name === "string" ? body.name : "Kayak Rental"
-          projects = [{ id, name, running: 1, waiting: 0 }, ...projects]
-          scenes[`thread:tidewater/${id}/main/chat/`] = {
+          const threadId = `thr_${projectId.slice(4)}`
+          projects = [{ id: projectId, name, running: 1, waiting: 0 }, ...projects]
+          scenes[`thread:${orgId}/${projectId}/${threadId}/chat/${threadId}`] = {
             autoMerge: false,
             goal: { id: "g-new", title: typeof body.prompt === "string" ? body.prompt : name, done: 0, total: 2, running: true },
             threads: [
-              { id: "t10", title: "Booking deposits", state: "review", previewUrl: `t10.${id}.slop.example`, messages: [] },
-              { id: "t11", title: "Waiver form", state: "review", previewUrl: `t11.${id}.slop.example`, messages: [] },
+              { id: "t10", title: "Booking deposits", state: "review", previewUrl: `t10.${projectId}.slop.example`, messages: [] },
+              { id: "t11", title: "Waiver form", state: "review", previewUrl: `t11.${projectId}.slop.example`, messages: [] },
             ],
           }
         }
@@ -809,14 +824,79 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   await page.close()
 
   const org = "org_00000000000000000000000002"
+  clearHomeDraft()
   const setup = await mountLoopback("/", { firstOrg: org, staff: false })
-  await vi.waitFor(() => assert.exists(document.querySelector('a[href="/start"]')))
-  clickLink("Create organization")
-  await setup.lands("/start")
-  await clickButton("Create Mara Okafor")
-  await setup.lands(`/${org}`)
+  await setup.shows("Name your organization")
+  assert.isNull(document.querySelector('a[href="/start"]'))
+  assert.notInclude(setup.text(), "Create organization")
+  await clickButton("Continue")
+  await setup.shows("Enter a name for your organization.")
+  const orgInput = document.querySelector<HTMLInputElement>('input[aria-label="Organization name"]') ?? assert.fail("no org name input")
+  setInput(orgInput, "Kayak Studio")
+  await clickButton("Continue")
+  await setup.lands("/start?step=project")
+  await setup.shows("Start your first project")
+  await setup.shows("Kayak Studio")
+  const firstPrompt = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="What do you want to build?"]') ?? assert.fail("no first project prompt")
+  setInput(firstPrompt, "A new todo app")
+  await clickButton("Start project")
+  await vi.waitFor(() => assert.isTrue(setup.srv.toolCalls.some((c) => c.tool === "projects_create")))
+  const firstCreate = setup.srv.toolCalls.find((c) => c.tool === "projects_create")
+  assert.isDefined(firstCreate)
+  const firstProjectId = String(firstCreate.input.project)
+  assert.isDefined(ids.parse("ProjectId", firstProjectId))
+  assert.strictEqual(firstCreate.input.origin, "Prompted")
+  await vi.waitFor(() => assert.isTrue(setup.srv.toolCalls.some((c) => c.tool === "chat_startThread")))
+  const firstThread = setup.srv.toolCalls.find((c) => c.tool === "chat_startThread")
+  assert.strictEqual(firstThread?.input.thread, `thr_${firstProjectId.slice(4)}`)
+  await setup.lands(`/${org}/${firstProjectId}/chat`)
   await vi.waitFor(() => assert.exists(document.querySelector(`a[href="/${org}/billing"]`)))
   await setup.close()
+
+  const reservedOrg = await mountLoopback("/", { firstOrg: "org_00000000000000000000000004", staff: false, failCreateOrg: "That organization slug is reserved." })
+  await reservedOrg.shows("Name your organization")
+  const reservedInput = document.querySelector<HTMLInputElement>('input[aria-label="Organization name"]') ?? assert.fail("no org name input for reserved slug")
+  setInput(reservedInput, "Admin")
+  await clickButton("Continue")
+  await reservedOrg.shows("That organization slug is reserved.")
+  await reservedOrg.shows("Name your organization")
+  await reservedOrg.close()
+
+  const orgWithDraft = "org_00000000000000000000000003"
+  saveHomeDraft({ prompt: "Build a todo app with reminders", attachments: [] })
+  const autoStart = await mountLoopback("/", { firstOrg: orgWithDraft, staff: false })
+  await autoStart.shows("Name your organization")
+  await autoStart.shows("Build a todo app with reminders")
+  const draftOrgInput = document.querySelector<HTMLInputElement>('input[aria-label="Organization name"]') ?? assert.fail("no org name input for kept draft")
+  setInput(draftOrgInput, "Reminder Labs")
+  await clickButton("Continue")
+  await vi.waitFor(() => assert.isTrue(autoStart.srv.toolCalls.some((c) => c.tool === "projects_create")))
+  const autoProjectId = String(autoStart.srv.toolCalls.find((c) => c.tool === "projects_create")?.input.project)
+  await autoStart.lands(`/${orgWithDraft}/${autoProjectId}/chat`)
+  await autoStart.close()
+
+  const orgDraftFail = "org_00000000000000000000000005"
+  saveHomeDraft({ prompt: "Build a todo app that fails first", attachments: [] })
+  const autoFail = await mountLoopback("/", { firstOrg: orgDraftFail, staff: false, failCreateProject: "Project quota exceeded in control" })
+  await autoFail.shows("Name your organization")
+  const failOrgInput = document.querySelector<HTMLInputElement>('input[aria-label="Organization name"]') ?? assert.fail("no org name input for draft fail")
+  setInput(failOrgInput, "Quota Studio")
+  await clickButton("Continue")
+  await autoFail.lands("/start?step=project")
+  await autoFail.shows("Start your first project")
+  await autoFail.shows("Project quota exceeded in control")
+  clearHomeDraft()
+  await autoFail.close()
+
+  const failing = await mountLoopback("/tidewater", { signedIn: true, staff: false, failCreateProject: "Project name is required by control" })
+  await failing.shows("Harbor Booking")
+  await clickButton("New project")
+  const dialogName = await vi.waitFor(() => document.querySelector<HTMLInputElement>("#project-name") ?? assert.fail("no dialog project name"))
+  setInput(dialogName, "Todo App")
+  await clickButton("Create project")
+  await failing.shows("Project name is required by control")
+  assert.notInclude(failing.text(), "Check your limits and try again.")
+  await failing.close()
 
   const authed = await mountLoopback("/tidewater", { signedIn: true, staff: false })
   await authed.shows("Harbor Booking")
@@ -824,8 +904,10 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   setInput(promptInput, "Kayak Rental")
   await clickButton("Start")
   await vi.waitFor(() => assert.isTrue(authed.srv.toolCalls.some((c) => c.tool === "projects_create")))
+  const kayakId = String(authed.srv.toolCalls.find((c) => c.tool === "projects_create")?.input.project)
+  assert.isDefined(ids.parse("ProjectId", kayakId))
 
-  await authed.lands("/tidewater/kayak-rental/chat")
+  await authed.lands(`/tidewater/${kayakId}/chat`)
   await authed.shows("Booking deposits")
   await clickButton("Merge all ready (2)")
   await vi.waitFor(() => assert.isTrue(authed.srv.toolCalls.some((c) => c.tool === "chat_mergeReady")))

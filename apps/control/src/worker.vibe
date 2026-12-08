@@ -1,6 +1,6 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/projects/index.md, "Story: Keep my work mine"
 import { StripeBilling, WalletCheckoutIntent, WalletCheckoutPayment, stripeBillingLayer } from "@vc/billing"
-import { type Acting, type AreaModule, type BoundTool, type CellRef, Clock, type Evidence, type IdemKey, type InstanceKey, ProviderInputs, type Reply, type ReservedSlug, type Surface, type ToolError, cellName, ids, parseCellName } from "@vc/kit"
+import { type Acting, type AreaModule, type BoundTool, type CellRef, Clock, type Evidence, type IdemKey, type InstanceKey, type PersonId, ProviderInputs, type Reply, type ReservedSlug, type Surface, type ToolError, cellName, ids, parseCellName } from "@vc/kit"
 import { makeWebRequest } from "./auth.platform.ts"
 import { Cells, sure } from "./cells.vibe"
 import { Credentials, MisnamedNeeds, acting, mayStepUp, misnamedNeeds, needsNothing, offers, permits, scoped } from "./edge.auth.vibe"
@@ -160,6 +160,93 @@ effect function openWalletCheckout(cell: CellRef, viewer: Acting, value: unknown
   return { status: 200, reply: { kind: "done", value: { checkoutUrl: checkoutUrl.href }, seq: 0 } satisfies Reply }
 }
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null
+
+const projectSlugOf = (text: string) =>
+  text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32) || "project"
+
+effect function projectToolOutcome(name: string, validated: unknown, reply: Extract<Reply, { readonly kind: "done" }>) {
+  if (name !== "projects_create" && name !== "projects_rename" && name !== "projects_remove" && name !== "projects_restore") return
+  const lists = try Effect.serviceOption(ListsService)
+  if (Option.isNone(lists) || !isRecord(validated)) return
+  const orgId = ids.parse("OrgId", validated.org)
+  const projectId = ids.parse("ProjectId", validated.project)
+  if (orgId === undefined || projectId === undefined) return
+  const now = try (try Clock).now
+  const value = isRecord(reply.value) ? reply.value : undefined
+  const phase = typeof value?.phase === "string" ? value.phase : "Provisioning"
+  if (name === "projects_remove") {
+    try promise(() => lists.value.store.project({ kind: "projects", op: "delete", orgId, projectId, updatedAt: now }))
+    return
+  }
+  if (name === "projects_create") {
+    const rawName = typeof validated.name === "string" ? validated.name.trim() : ""
+    const rawPrompt = typeof validated.prompt === "string" ? validated.prompt.trim() : ""
+    const displayName = rawName || (rawPrompt ? rawPrompt.split(/\s+/).slice(0, 4).join(" ") : projectId)
+    try promise(() => lists.value.store.project({
+      kind: "projects",
+      op: "upsert",
+      orgId,
+      projectId,
+      name: displayName,
+      slug: projectSlugOf(displayName),
+      status: phase,
+      seq: reply.seq,
+      updatedAt: now,
+      data: {
+        id: projectId,
+        name: displayName,
+        running: 0,
+        waiting: 0,
+        ...(typeof validated.origin === "string" ? { origin: validated.origin } : {}),
+        ...(rawPrompt !== "" ? { prompt: rawPrompt } : {}),
+      },
+    }))
+    return
+  }
+  if (name === "projects_rename") {
+    const newName = typeof validated.newName === "string" ? validated.newName.trim() : ""
+    if (newName === "") return
+    try promise(() => lists.value.store.project({
+      kind: "projects",
+      op: "upsert",
+      orgId,
+      projectId,
+      name: newName,
+      slug: projectSlugOf(newName),
+      status: phase,
+      seq: reply.seq,
+      updatedAt: now,
+      data: {
+        id: projectId,
+        name: newName,
+        running: typeof value?.running === "number" ? value.running : 0,
+        waiting: typeof value?.waiting === "number" ? value.waiting : 0,
+      },
+    }))
+    return
+  }
+  const restoredName = typeof value?.name === "string" && value.name.trim() !== "" ? value.name.trim() : projectId
+  try promise(() => lists.value.store.project({
+    kind: "projects",
+    op: "upsert",
+    orgId,
+    projectId,
+    name: restoredName,
+    slug: projectSlugOf(restoredName),
+    status: phase,
+    seq: reply.seq,
+    updatedAt: now,
+    data: {
+      id: projectId,
+      name: restoredName,
+      running: typeof value?.running === "number" ? value.running : 0,
+      waiting: typeof value?.waiting === "number" ? value.waiting : 0,
+    },
+  }))
+}
+
 effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown, evidence: Evidence, idem: IdemKey, url: URL) {
   const tool = tools.find((t) => t.instance.fullName === name)
   if (tool === undefined) return { status: 404, reply: refused({ kind: "NotAnInput", issues: `no tool named ${name}` }) }
@@ -173,6 +260,7 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
   if (tool.instance.stepUp === "Passkey" && !mayStepUp(who.value)) return { status: 403, reply: refused({ kind: "NotPermitted", needs: "Passkey" }) }
   const reply = try (try Cells).command(at.cell, { kind: "tool", tool: name, acting: who.value, input: raw, idem })
   if (name === "billing_topUp" && reply.kind === "done") return try openWalletCheckout(at.cell, who.value, reply.value, idem, url)
+  if (reply.kind === "done") try projectToolOutcome(name, input.value, reply)
   return { status: reply.kind === "refused" ? statusOf(reply.why) : 200, reply }
 }
 
@@ -348,7 +436,7 @@ effect function watch(edge: Edge) {
   for (const subscription of subscriptions) {
     if (subscription.tag === "list") {
       const subOrg = subscription.scope === "platform" ? undefined : ids.parse("OrgId", subscription.scope)
-      const subPerson = subscription.scope === "platform" ? undefined : ids.parse("PersonId", subscription.scope)
+      const subPerson = subscription.scope === "platform" || subOrg !== undefined ? undefined : (subscription.scope as PersonId)
       const listAllowed = Option.isSome(listsSvc)
         && (try authorizeListRead(evidence, subscription.kind, subOrg, subPerson))
       if (!listAllowed) {
