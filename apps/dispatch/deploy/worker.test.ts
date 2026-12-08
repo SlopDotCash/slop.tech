@@ -42,8 +42,8 @@ const gatewayUrl = Effect.gen(function* () {
 test(`A release activates one checked revision and ignores an older build finishing late (spec/hosting/index.md, "Story: Ship to production safely")`, Effect.gen(function* () {
   const url = yield* gatewayUrl;
   const route = { kind: "production", orgSlug: "fixture", projectSlug: "release" };
-  const first = { route, id: "first", sha: "a".repeat(40) };
-  const second = { route, id: "second", sha: "b".repeat(40) };
+  const first = { route, id: "first", sha: "a".repeat(40), generation: 1 };
+  const second = { route, id: "second", sha: "b".repeat(40), generation: 2 };
   const record = { orgId: "org_fixture", projectId: "prj_release", env: "production", status: "active", scriptName: "tenant-second", deployedAt: Date.now() };
   const stage = (intent: typeof first, proposed?: typeof record) => Effect.promise(() =>
     fetch(`${url}/__test/release`, {
@@ -51,8 +51,8 @@ test(`A release activates one checked revision and ignores an older build finish
       body: JSON.stringify({ intent, record: proposed }),
     }).then((response) => response.json()),
   );
-  yield* stage(first);
   yield* stage(second);
+  yield* stage(first);
   expect(yield* stage(first, { ...record, scriptName: "tenant-first" })).toBeNull();
   expect(yield* stage(second, record)).toEqual(record);
   yield* stage(first);
@@ -63,6 +63,11 @@ test(`A release activates one checked revision and ignores an older build finish
   }));
   expect(served.status).toBe(200);
   expect(yield* Effect.promise(() => served.json())).toMatchObject({ tenant: "workerd-tenant", vibecloudEnv: "production" });
+  const rolledBack = { ...first, id: "rollback", generation: 3 };
+  const previousRecord = { ...record, scriptName: "tenant-first" };
+  yield* stage(rolledBack);
+  expect(yield* stage(rolledBack, previousRecord)).toEqual(previousRecord);
+  expect(yield* stage(second, record)).toBeNull();
 }));
 
 test(`Isolated static ingress serves only its D1 production route and does not share browser credentials (spec/hosting/index.md, "Story: Use my own domain")`, Effect.gen(function* () {
