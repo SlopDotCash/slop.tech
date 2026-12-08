@@ -18,7 +18,9 @@ exploration as Click-through and preview deploy as Deploy preview. A run on
 main is shown as "main · " and the merged task's step, with the trigger
 "merge". Main's checked version, which becomes the app's preview
 ([Hosting](../hosting/index.md#every-version-that-passed-its-checks-becomes-the-preview)), is
-a merge whose run on main passed.
+a merge whose run on main passed. A run on main deploys its preview by
+building the app from main as it checked it out, every time and never from
+the cache, and keeps what it built for hosting to put up.
 
 ### A run takes a push or a merge through ten stages in order, and is running, passed, failed or cancelled
 

@@ -22,6 +22,8 @@ export interface BoatRan {
   readonly exitCode: number | undefined
   readonly timedOut: boolean
   readonly output: string
+  readonly stdout: string
+  readonly truncated: boolean
 }
 
 export class BoatRefused extends Error {
@@ -86,6 +88,8 @@ export async function runIn(boat: BoatAt, sandbox: string, command: BoatCommand)
     exitCode: typeof ran.exitCode === "number" ? ran.exitCode : undefined,
     timedOut: ran.timedOut === true,
     output: [ran.stdout, ran.stderr].filter((part): part is string => typeof part === "string" && part !== "").join("\n").trim(),
+    stdout: typeof ran.stdout === "string" ? ran.stdout : "",
+    truncated: ran.stdoutTruncated === true,
   }
 }
 

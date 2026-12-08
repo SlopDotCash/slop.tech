@@ -65,7 +65,10 @@ pure def lawMayBuildIsIdentitys(by: Sender): bool = mayBuild(by) iff I::may(role
 ### Every version that passed its checks becomes the preview
 
 A build's checks passing on main make the next version, and the preview
-moves to it at once, naming the run that passed. Checks that pass on main
+moves to it at once, naming the run that passed. The version is the app that
+run built from main; hosting keeps its own copy of each version, so the
+preview, the published app and going back each put up exactly what was
+built. Checks that pass on main
 outside a build name no run, and the preview keeps naming the last build's
 run, so a build whose version is overtaken before it goes live still hears
 that it did. A preview staff took down stays down while new versions arrive.

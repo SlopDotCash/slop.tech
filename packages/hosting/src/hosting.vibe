@@ -1,6 +1,6 @@
 // spec/hosting/index.md, "Story: Open the preview"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/index.md, "Story: Keep the app up"; spec/hosting/index.md, "Story: Wire and tool bindings for hosting"; spec/hosting/names.md, "Story: Name my app"; spec/hosting/names.md, "Story: Wire and tool bindings for names"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/domains.md, "Story: Wire and tool bindings for domains"
-import { CellStore, Clock, Projector, Reason, accept, bindTools, defineArea, emit, host, recordRow, wholeState } from "@vc/kit"
-import type { Acting, AreaModule, CellRef, Endpoints, GenMachine, InstanceKey, Instant, Lens, OrgId, ProjectId } from "@vc/kit"
+import { BundleRefused, CellStore, Clock, Projector, Reason, accept, bindTools, bundleStoreOf, bundleStoreSecrets, defineArea, dropBundles, emit, getBundle, host, putBundle, recordRow, runBundle, versionBundle, wholeState } from "@vc/kit"
+import type { Acting, AppAt, AppBundle, AreaModule, CellRef, Endpoints, GenMachine, InstanceKey, Instant, Lens, OrgId, ProjectId } from "@vc/kit"
 import * as Hosting from "../gen/hosting.effect.vibe"
 import type { App, Event as HostingEvent, Sender as HostingSender } from "../gen/hosting.effect.vibe"
 import * as Names from "../gen/hosting__names.effect.vibe"
@@ -58,7 +58,10 @@ export const routeKeys = {
 }
 
 export service HostingProvider {
-  upload(script: string, version: number): void!HostingProviderError
+  upload(script: string, version: number, built: AppBundle): void!HostingProviderError
+  builtApp(key: string): (AppBundle | undefined)!HostingProviderError
+  keepBuiltApp(key: string, built: AppBundle): void!HostingProviderError
+  dropBuiltApps(app: AppAt): void!HostingProviderError
   putRoute(key: string, record: unknown): void!HostingProviderError
   deleteRoute(key: string): void!HostingProviderError
   deleteScript(script: string): void!HostingProviderError
@@ -67,15 +70,43 @@ export service HostingProvider {
   removeHostname(id: string): void!HostingProviderError
 }
 
-export function appBundle(version: number): string {
-  return [
-    "export default {",
-    "  async fetch(request, env) {",
-    "    if (env && env.ASSETS) return env.ASSETS.fetch(request);",
-    "    return Response.json({ version: " + String(version) + " });",
-    "  },",
-    "};",
-  ].join("\n")
+export const servesItsFiles = [
+  "export default {",
+  "  async fetch(request, env) {",
+  "    return env && env.ASSETS ? env.ASSETS.fetch(request) : new Response(\"Not found\", { status: 404 });",
+  "  },",
+  "};",
+].join("\n")
+
+const contentTypes: Readonly<Record<string, string>> = {
+  html: "text/html; charset=utf-8",
+  htm: "text/html; charset=utf-8",
+  css: "text/css; charset=utf-8",
+  js: "text/javascript; charset=utf-8",
+  mjs: "text/javascript; charset=utf-8",
+  json: "application/json",
+  map: "application/json",
+  txt: "text/plain; charset=utf-8",
+  svg: "image/svg+xml",
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  ico: "image/x-icon",
+  woff: "font/woff",
+  woff2: "font/woff2",
+  wasm: "application/wasm",
+  webmanifest: "application/manifest+json",
+}
+
+function contentTypeOf(path: string): string {
+  const dot = path.lastIndexOf(".")
+  return (dot < 0 ? undefined : contentTypes[path.slice(dot + 1).toLowerCase()]) ?? "application/octet-stream"
+}
+
+function bytesOf(base64: string): Uint8Array {
+  return Uint8Array.from(atob(base64), (char) => char.charCodeAt(0))
 }
 
 const cloudflareSecrets = {
@@ -108,17 +139,29 @@ export function makeHostingProvider(secrets: Readonly<Record<string, string>>, e
         try: () => work(wiring.cf),
         catch: (cause) => new HostingProviderError({ retryable: !(cause instanceof CloudflareRefusal), message: String(cause) }),
       })
+  const bundles = bundleStoreOf(secrets, endpoints)
+  const storing = <A>(work: (store: Extract<typeof bundles, { readonly kind: "wired" }>["store"]) => Promise<A>) =>
+    bundles.kind === "unwired"
+      ? Effect.fail(new HostingProviderError({ retryable: false, message: `the built app store is not wired: ${bundles.missing.join(", ")} missing` }))
+      : Effect.tryPromise({
+        try: () => work(bundles.store),
+        catch: (cause) => new HostingProviderError({ retryable: cause instanceof BundleRefused ? cause.retryable : true, message: String(cause) }),
+      })
   return {
-    upload: (script, version) =>
+    upload: (script, version, built) =>
       calling(async (cf) => {
         await uploadDispatchWorker(cf, {
           scriptName: script,
           mainModule: "index.mjs",
-          modules: [{ name: "index.mjs", content: appBundle(version) }],
+          modules: [{ name: "index.mjs", content: servesItsFiles }],
+          assets: built.files.map((file) => ({ path: file.path, content: bytesOf(file.base64), contentType: contentTypeOf(file.path) })),
           tags: [`version:${version}`],
           message: `version ${version}`,
         })
       }),
+    builtApp: (key) => storing(async (store) => await getBundle(store, key)),
+    keepBuiltApp: (key, built) => storing(async (store) => { await putBundle(store, key, built) }),
+    dropBuiltApps: (app) => storing(async (store) => { await dropBundles(store, app) }),
     putRoute: (key, record) => calling((cf) => putRoute(cf, key, record)),
     deleteRoute: (key) => calling((cf) => deleteRoute(cf, key)),
     deleteScript: (script) => calling(async (cf) => { await deleteDispatchWorker(cf, script) }),
@@ -218,11 +261,46 @@ const hostingMachine: GenMachine<App, HostingEvent, HostingSender, App> = {
 
 const appNow = stateOf("hosting", Hosting.decodeState, Hosting.initial, "")
 
+interface Passed { readonly run: string }
+
+effect function runOfVersion(version: number) {
+  const store = try CellStore
+  const [row] = store.rows<{ readonly body: string }>("select body from row where area = 'hosting' and kind = 'version' and id = ?", String(version))
+  return row?.body
+}
+
+const hostingLens: Lens<App, App, Passed | undefined> = {
+  load: (key) => effect { return try stateOf("hosting", Hosting.decodeState, Hosting.initial, key) },
+  write: (key, app, passed) => effect {
+    const store = try CellStore
+    store.run(
+      "insert into machine (area, key, state, seq) values ('hosting', ?, ?, 1) on conflict (area, key) do update set state = excluded.state, seq = machine.seq + 1",
+      key, JSON.stringify(app),
+    )
+    if (passed !== undefined) store.run("insert into row (area, kind, id, body) values ('hosting', 'version', ?, ?) on conflict (area, kind, id) do update set body = excluded.body", String(app.preview), passed.run)
+    store.run("delete from row where area = 'hosting' and kind = 'version' and id not in (?, ?, ?, ?)", String(app.preview), String(app.live), String(app.published), String(app.previous))
+  },
+}
+
+effect function builtVersion(app: AppAt, version: number) {
+  const provider = try HostingProvider
+  const kept = try provider.builtApp(versionBundle(app, version))
+  if (kept !== undefined) return kept
+  const run = try runOfVersion(version)
+  const staged = run === undefined ? undefined : try provider.builtApp(runBundle(app, run))
+  if (staged === undefined) throw new HostingProviderError({ retryable: false, message: `version ${version} of the app was never built` })
+  try provider.keepBuiltApp(versionBundle(app, version), staged)
+  return staged
+}
+
 effect function uploaded(cell: CellRef, part: keyof AppScripts, version: (app: App) => number) {
   if (cell.kind !== "project") return 0
   const provider = try HostingProvider
   const scripts = try scriptsOf(cell.org, cell.project)
-  return try converge(appNow |> Effect.map(%, version), (wanted) => wanted === 0 ? Effect.void : provider.upload(scripts[part], wanted))
+  return try converge(appNow |> Effect.map(%, version), (wanted) => effect {
+    if (wanted === 0) return
+    try provider.upload(scripts[part], wanted, try builtVersion(cell, wanted))
+  })
 }
 
 effect function routed(cell: CellRef) {
@@ -302,14 +380,15 @@ const hostingJobs = [
         try provider.deleteRoute(routeKeys.app(appKey(cell.org, cell.project)))
         try provider.deleteScript(scripts.preview)
         try provider.deleteScript(scripts.published)
+        try provider.dropBuiltApps(cell)
         return [] as ReadonlyArray<HostingEvent>
       }),
   },
 ]
 
-const hostingHost = host<App, HostingEvent, HostingSender, App, void, HostingProvider | Projector>(hostingMachine, {
+const hostingHost = host<App, HostingEvent, HostingSender, App, Passed | undefined, HostingProvider | Projector | CellStore>(hostingMachine, {
   cell: "project",
-  lens: wholeState<App, App>(Hosting.decodeState, Hosting.initial),
+  lens: hostingLens,
   self: Effect.succeed("Owner" as HostingSender),
   reads: () => "Nothing",
   jobs: hostingJobs,
@@ -749,10 +828,10 @@ schema ReleasedApp { project: string }
 schema ReleasedDomainApp { app: string }
 
 const hostingAccepts = [
-  accept<HostingEvent, HostingSender, void, PassedRun>(
+  accept<HostingEvent, HostingSender, Passed, PassedRun>(
     Hosting.acceptChecksPassMainHosting.instance,
     PassedRun,
-    (m) => ({ event: { type: "passMainChecks", runKey: m.runKey ?? "" }, detail: undefined }),
+    (m) => ({ event: { type: "passMainChecks", runKey: m.runKey ?? "" }, detail: { run: m.runKey ?? "" } }),
     () => Effect.succeed("Owner" as HostingSender),
   ),
   accept<HostingEvent, HostingSender, void, Withdrawn>(
@@ -814,10 +893,10 @@ export const hosting: AreaModule<"hosting"> = defineArea({
   accepts: hostingAccepts,
   listens: [],
   webhooks: [],
-  secrets: [...Object.values(cloudflareSecrets), "TWIN_NAMESPACE"],
+  secrets: [...new Set([...Object.values(cloudflareSecrets), "TWIN_NAMESPACE", ...bundleStoreSecrets])],
   providers: (secrets, endpoints) => Layer.succeed(HostingProvider, makeHostingProvider(secrets, endpoints)),
 })
 
 export const box = {
-  buildPreview: (version: number): { readonly bundle: string }!! => Effect.succeed({ bundle: appBundle(version) }),
+  buildPreview: (_version: number): { readonly bundle: string }!! => Effect.succeed({ bundle: servesItsFiles }),
 }

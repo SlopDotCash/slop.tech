@@ -69,9 +69,41 @@ export function commandForStage(stage: Stage, overrides?: Partial<Readonly<Recor
 }
 
 /** @throws {never} */
-export function cacheObjectKey(runKey: string, stage: Stage): string {
-  const safeKey = runKey.replace(/[^A-Za-z0-9._-]/g, "_") || "default";
-  return `checks/${safeKey}/${stage.toLowerCase()}.json`;
+export function cacheObjectKey(scope: string, runKey: string, stage: Stage): string {
+  const safe = (part: string) => part.replace(/[^A-Za-z0-9._-]/g, "_") || "default";
+  return `checks/${safe(scope)}/${safe(runKey)}/${stage.toLowerCase()}.json`;
+}
+
+/** @throws {never} */
+export function buildsTheApp(stage: Stage, trigger: Trigger): boolean {
+  return stage === "Preview" && trigger === "Merge";
+}
+
+const bundleLimit = 25 * 1024 * 1024;
+
+export const packScript = [
+  "cd app || exit 1",
+  "if [ -f package.json ]; then cd dist || { echo 'the build wrote no dist folder' >&2; exit 4; }; fi",
+  "find . -path ./.git -prune -o -path ./node_modules -prune -o -type f -print | LC_ALL=C sort | while IFS= read -r file; do",
+  "  printf '%s\\t' \"${file#./}\"",
+  "  base64 < \"$file\" | tr -d '\\n'",
+  "  printf '\\n'",
+  "done",
+].join("\n");
+
+/** @throws {never} */
+export function unpacked(listing: string): { readonly files: ReadonlyArray<{ readonly path: string; readonly base64: string }> } | undefined {
+  if (listing.length > bundleLimit) return undefined;
+  const files: Array<{ readonly path: string; readonly base64: string }> = [];
+  for (const line of listing.split("\n")) {
+    if (line === "") continue;
+    const tab = line.indexOf("\t");
+    const path = line.slice(0, tab);
+    const base64 = line.slice(tab + 1);
+    if (tab <= 0 || path.split("/").includes("..") || !/^[A-Za-z0-9+/]*={0,2}$/.test(base64)) return undefined;
+    files.push({ path, base64 });
+  }
+  return { files };
 }
 
 /** @throws {never} */
@@ -92,13 +124,14 @@ function trimSlash(url: string): string {
 
 export async function lookupStageCache(
   config: ChecksProviderConfig,
+  scope: string,
   runKey: string,
   stage: Stage,
 ): Promise<CacheProbe> {
   if (config.r2Url === "" || config.r2Bucket === "") {
     return { hit: false, trusted: false };
   }
-  const objectKey = cacheObjectKey(runKey, stage);
+  const objectKey = cacheObjectKey(scope, runKey, stage);
   const url = `${trimSlash(config.r2Url)}/${encodeURIComponent(config.r2Bucket)}/${objectKey}`;
   const response = await fetch(url, {
     method: "HEAD",
@@ -115,13 +148,14 @@ export async function lookupStageCache(
 
 export async function storeStageCache(
   config: ChecksProviderConfig,
+  scope: string,
   runKey: string,
   stage: Stage,
   trigger: Trigger,
   output: string,
 ): Promise<boolean> {
   if (config.r2Url === "" || config.r2Bucket === "") return false;
-  const objectKey = cacheObjectKey(runKey, stage);
+  const objectKey = cacheObjectKey(scope, runKey, stage);
   const url = `${trimSlash(config.r2Url)}/${encodeURIComponent(config.r2Bucket)}/${objectKey}`;
   const body = JSON.stringify({ runKey, stage, trigger, passed: true, output });
   const response = await fetch(url, {

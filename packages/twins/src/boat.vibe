@@ -390,9 +390,10 @@ export interface Refusal {
   readonly times: number
   readonly status: number
   readonly code?: string
+  readonly named?: string
 }
 
-schema RefuseNext { route: string; times?: number; status: number; code?: string }
+schema RefuseNext { route: string; times?: number; status: number; code?: string; named?: string }
 
 export interface Refusals {
   readonly add: (request: HttpServerRequest.HttpServerRequest) => Refusal!unknown
@@ -922,8 +923,8 @@ effect function boatWorld(controls: Controls) {
     return undefined
   }
 
-  effect function vendorRefusal(path: string) {
-    const refusal = try refused.take(path)
+  effect function vendorRefusal(path: string, name = "") {
+    const refusal = try refused.take(path, (r) => r.named === undefined || name.startsWith(r.named))
     if (refusal === undefined) return undefined
     const code = refusal.code ?? (refusal.status === 429 ? "rate_limited" : refusal.status === 503 ? "service_unavailable" : refusal.status === 402 ? "billing_required" : "internal_error")
     return try fail(refusal.status, code, `refused by /boat/__twin/fail`, refusal.status === 429 ? { "retry-after": "60" } : {})
@@ -1012,7 +1013,7 @@ function boatLifecycleOps(controls: Controls, world: BoatWorld) {
     if (!parsedNetwork.ok) return try fail(400, "invalid_network_policy", parsedNetwork.message)
     const from = typeof input.from === "string" ? saved.get(input.from) : undefined
     if (typeof input.from === "string" && from === undefined) return try fail(404, "snapshot_not_found", `No saved snapshot named ${input.from}`)
-    const refusal = try vendorRefusal("/sandboxes")
+    const refusal = try vendorRefusal("/sandboxes", typeof input.name === "string" ? input.name : "")
     if (refusal !== undefined) return refusal
     const capped = try startAllowed()
     if (capped !== undefined) return capped
@@ -1219,7 +1220,7 @@ function boatExecOps(controls: Controls, world: BoatWorld) {
     if (typeof timeoutSeconds !== "number" || !Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > 600) return try fail(400, "invalid_timeout", "timeoutSeconds must be 1 to 600")
     if (sandbox.state === "provisioning") return try fail(409, "boat_starting", "The sandbox is still starting", { "retry-after": "2" }, { retryable: true })
     if (sandbox.state !== "ready") return try fail(409, "sandbox_not_ready", `The sandbox is ${sandbox.state}`)
-    const refusal = try vendorRefusal(`/sandboxes/${sandbox.id}/commands`)
+    const refusal = try vendorRefusal(`/sandboxes/${sandbox.id}/commands`, sandbox.name)
     if (refusal !== undefined) return refusal
     const commandId = `cmd_${randomToken(8)}`
     const cwd = typeof input.cwd === "string" ? inside(sandbox.dir, input.cwd) : sandbox.dir

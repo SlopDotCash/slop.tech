@@ -1,6 +1,6 @@
 // spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/names.md, "Story: Name my app"; spec/hosting/domains.md, "Story: Use a domain I own"
 import { assert, it } from "@effect/vitest"
-import { ids } from "@vc/kit"
+import { ids, putBundle, runBundle } from "@vc/kit"
 import type { Acting, CellRef, IdemKey, InstanceKey, OrgId, ProjectId, Reply, ToolError } from "@vc/kit"
 import { inCells, scratchDir, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
@@ -14,7 +14,7 @@ const storyPublish = `spec/hosting/index.md, "Story: Publish and go back"`
 const storyName = `spec/hosting/names.md, "Story: Name my app"`
 const storyDomain = `spec/hosting/domains.md, "Story: Use a domain I own"`
 
-const twinsLayer = startTwins(["cloudflare", "clock"])
+const twinsLayer = startTwins(["cloudflare", "r2", "clock"])
 
 type Cells = Effect.Success<ReturnType<typeof inCells>>
 
@@ -51,6 +51,8 @@ effect function hostingCells(label: string) {
     token,
     namespace,
   }
+  const made = try Effect.tryPromise(() => sendHttp("POST", `${endpoints.r2}/__control/buckets`, { namespace, body: { account: accountId, name: "vibecloud-cache" } }))
+  try check(made.status === 200, `bucket setup failed (${made.status})`)
   const cells = try inCells([hosting], {
     dir: scratchDir(),
     namespace,
@@ -62,6 +64,7 @@ effect function hostingCells(label: string) {
       CLOUDFLARE_DISPATCH_NAMESPACE: config.dispatchNamespace,
       CLOUDFLARE_ROUTES_NAMESPACE: config.routes,
       TWIN_NAMESPACE: namespace,
+      R2_CACHE_BUCKET: "vibecloud-cache",
     },
   })
   return { cells, config, endpoints, namespace }
@@ -81,6 +84,10 @@ effect function value<T>(cells: Cells, acting: Acting, tool: string, input: Reco
 }
 
 effect function passMain(cells: Cells, ref: CellRef, seq: number) {
+  const { endpoints } = try Twins
+  if (ref.kind !== "project") return
+  const store = { bucket: `${endpoints.r2.replace(/\/+$/, "")}/vibecloud-cache`, token: "", namespace: cells.namespace }
+  try Effect.tryPromise(() => putBundle(store, runBundle(ref, `main-${seq}`), { files: [{ path: "index.html", base64: btoa(`<h1>${ref.org} version ${seq}</h1>`) }] }))
   const runtime = try cells.at(ref)
   try runtime.command({
     kind: "signal",
@@ -105,6 +112,14 @@ effect function scriptTags(endpoints: { readonly cloudflare: string }, config: C
     ),
   )
   return res.status === 200 ? (res.json as { readonly tags: ReadonlyArray<string> }).tags : []
+}
+
+effect function servedPage(endpoints: { readonly cloudflare: string }, config: CloudflareConfig, script: string) {
+  const res = try Effect.tryPromise(() =>
+    sendHttp("GET", `${endpoints.cloudflare}/__control/script?account=${config.accountId}&namespace=${config.dispatchNamespace}&name=${script}`, { namespace: config.namespace }),
+  )
+  const page = (res.json as { readonly assets?: Readonly<Record<string, string>> }).assets?.["/index.html"]
+  return page === undefined ? undefined : atob(page)
 }
 
 effect function scriptsOf(org: OrgId, project: ProjectId) {
@@ -199,6 +214,7 @@ it.live(`Publish and go back (${storyPublish}; ${storyName})`, () =>
       const back = try value<Read>(cells, owner, "hosting_readHosting", at)
       try same([back.app.published, back.app.previous, back.app.preview, back.behind, back.mayGoBack], [1, 0, 2, true, false])
       try check((try scriptTags(endpoints, config, scripts.published)).includes("version:1"), "Go back serves the first version again")
+      try same([try servedPage(endpoints, config, scripts.published), try servedPage(endpoints, config, scripts.preview)], [`<h1>${org} version 1</h1>`, `<h1>${org} version 2</h1>`])
       const served = (try route(config, routeKeys.app(app))) as { readonly published: string; readonly publishedState: string }
       try same([served.published, served.publishedState], [scripts.published, "answers"])
 

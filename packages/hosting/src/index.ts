@@ -1,7 +1,6 @@
 // spec/hosting/index.md, "Story: Publish and go back"
 export {
   addressOf,
-  appBundle,
   appKey,
   appOfName,
   appRoute,

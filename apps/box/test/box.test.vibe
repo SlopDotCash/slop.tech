@@ -625,6 +625,7 @@ it.live(`Create app plans one step and a helper builds it: its refused push is h
         BOAT_API_KEY: "boat_twin_box_key",
         GATEWAY_BUILD_KEY: "inf_twin_build",
         CALLS_BUCKET: "vc-calls",
+        R2_CACHE_BUCKET: "vibecloud-cache",
         R2_API_TOKEN: "",
         ARTIFACTS_API_TOKEN: artifactsToken,
         CLOUDFLARE_ACCOUNT_ID: accountId,
@@ -633,6 +634,7 @@ it.live(`Create app plans one step and a helper builds it: its refused push is h
       }
       const pushLimit = (maxPushBytes: number) => promise(() => sendHttp("POST", `${endpoints.artifacts}/__twin/limits`, { body: { maxPushBytes } }))
       try promise(() => sendHttp("POST", `${endpoints.r2}/__twin/buckets`, { body: { name: "vc-calls" } }))
+      try promise(() => sendHttp("POST", `${endpoints.r2}/__twin/buckets`, { body: { name: "vibecloud-cache" } }))
       try promise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, { body: { reset: true, replies: fixtureReplies } }))
       try promise(() => sendHttp("POST", `${endpoints.boat}/__twin/script`, { body: { accountEnv: { PATH: boxPath() } } }))
       const artifacts = { authorization: `Bearer ${artifactsToken}` }

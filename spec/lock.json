@@ -367,12 +367,12 @@
         "e65ae1eea174"
       ],
       "Story: Create the app / A build reaches Preview ready once its work is merged and checked and its preview went live, and only then uses its calls and becomes what the app was built from": [
-        "1ad16b13ae2c",
+        "b3bd048bd2fc",
         "ca17479c9b77",
         "e65ae1eea174"
       ],
       "Story: Create the app / A build whose preview does not go live within half an hour of its work being checked ends failed": [
-        "a4c6acb0ce94",
+        "3ea254842eaf",
         "04c27efe3b31",
         "e65ae1eea174"
       ],
@@ -681,7 +681,7 @@
         "c5ae6d699028"
       ],
       "## Story: Check every change": [
-        "ff9bef73af7d"
+        "f8ae34c271c4"
       ],
       "Story: Check every change / A run takes a push or a merge through ten stages in order, and is running, passed, failed or cancelled": [
         "87b929ddd118",
@@ -1685,7 +1685,7 @@
         "8397e8a9dda2"
       ],
       "Story: Open the preview / Every version that passed its checks becomes the preview": [
-        "43e0f8db979b",
+        "1dc1b44094c9",
         "92d1989ccfea",
         "1c810cea8e15"
       ],

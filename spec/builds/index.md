@@ -385,8 +385,8 @@ build whose work it is, so a word about another build changes nothing.
 Either may come first. The
 build then uses the calls it held, and records the version of the design
 and the stories it was made from. A failed, stopped or refused build
-changes nothing the app was built from, so the preview and the published
-app stay as they were.
+changes nothing the app was built from, and the published app stays as it
+was.
 
 ```quint
 pure def readied(b: Build, bs: Builds): Builds =
@@ -427,9 +427,10 @@ pure val closeValues = Set(GoalDone, GoalFailed, GoalStopped)
 Hosting may never say the preview went live: its upload keeps being
 refused, or it is not set up. Once the work is merged and checked,
 slop.tech notes when the build began waiting for its preview; when half an
-hour has passed with no word from hosting, the build ends failed, uses no
-calls and leaves the preview and the published app as they were, like any
-failed build.
+hour has passed with no word from hosting, the build ends failed and uses no
+calls, like any failed build. Its work is already merged into the app's
+code, so the next build starts from it, and the preview shows it if
+hosting puts that version up later; the published app stays as it was.
 
 ```quint
 pure val previewWait = 1800000

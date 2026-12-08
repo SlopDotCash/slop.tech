@@ -1,6 +1,6 @@
 // spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Leave or remove someone from a team"; spec/identity/index.md, "Story: Delete my account"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Answer a support question"; spec/identity/index.md, "Story: Delete a team"; spec/review/index.md, "Story: Share the design"; spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/billing/index.md, "Story: Watch each person's margin"; spec/hosting/index.md, "Story: Open the preview"
 import { assert, it } from "@effect/vitest"
-import { cellName, ids, ownerOfSpace, recordRow, spaceOf, type CellRef, type Command, type ContainerId, type Instant, type InstanceKey, type OrgId, type PersonId } from "@vc/kit"
+import { cellName, ids, ownerOfSpace, putBundle, recordRow, runBundle, spaceOf, type CellRef, type Command, type ContainerId, type Instant, type InstanceKey, type OrgId, type PersonId } from "@vc/kit"
 import { fullTwinLayer, inCells, inStack, openDatabase, scratchDir, sendHttp } from "@vc/harness"
 import type { Account } from "@vc/billing"
 import { mintRunToken } from "@vc/containers"
@@ -916,6 +916,7 @@ effect function wholeStack(tag: string) {
     PREVIEW_PASS_SECRET: previewPassSecret,
     ARTIFACTS_API_TOKEN: "cf_twin_token",
     CACHE_BUCKET: bucket,
+    R2_CACHE_BUCKET: bucket,
     TWIN_NAMESPACE: namespace,
   }
   const stack = try inStack(areas, {
@@ -1476,6 +1477,7 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
 
     const projectRef: CellRef = { kind: "project", org, project }
     const appNamed = try env.status("hosting_claimName", ada, { ...at, name: "yoga" })
+    try Effect.tryPromise(async () => await putBundle({ bucket: `${env.endpoints.r2.replace(/\/+$/, "")}/vibecloud-cache`, token: "", namespace: env.stack.namespace }, runBundle({ org, project }, ""), { files: [{ path: "menu.html", base64: btoa("<h1>Menu</h1>") }] }))
     try (try env.stack.cells.at(projectRef)).command({ kind: "signal", signal: {
       id: `sig:checksPassMainHosting:${project}`,
       from: projectRef,

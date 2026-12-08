@@ -1,8 +1,8 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"; spec/checks/index.md, "Story: Wire and tool bindings for checks"
 import { assert, it } from "@effect/vitest"
-import { ids } from "@vc/kit"
+import { getBundle, ids, runBundle } from "@vc/kit"
 import type { CellRef, IdemKey, InstanceKey, OrgId, ProjectId, Reply } from "@vc/kit"
-import { inCells, sendHttp } from "@vc/harness"
+import { inCells, makeRepo, pushBranch, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import {
   box,
@@ -117,7 +117,7 @@ it.live(`${storyCheck} — push runs all 10 stages in Boat and stores cache, and
   },
 )
 
-it.live(`${storyStale} — push reuses untrusted cache while main merge requires trusted Model and Proofs`, () =>
+it.live(`${storyStale} — push reuses its project's untrusted cache while main merge requires trusted Model and Proofs and always builds the app it keeps for its preview (${storyCheck})`, () =>
   effect {
     provide twinsLayer {
       const { endpoints } = try Twins
@@ -132,12 +132,22 @@ it.live(`${storyStale} — push reuses untrusted cache while main merge requires
         r2Bucket: bucket,
         namespace,
       }
-      for (const stage of orderedStages) {
-        const stored = try Effect.tryPromise(() => storeStageCache(config, "default", stage, "Push", "cached"))
-        try check(stored, `seed cache ${stage}`)
+      const org1 = ids.make("OrgId")
+      const proj1 = ids.make("ProjectId")
+      const org2 = ids.make("OrgId")
+      const proj2 = ids.make("ProjectId")
+      const scope1 = `${org1}/${proj1}`
+      const scope2 = `${org2}/${proj2}`
+      for (const scope of [scope1, scope2]) {
+        for (const stage of orderedStages) {
+          const stored = try Effect.tryPromise(() => storeStageCache(config, scope, "default", stage, "Push", "cached"))
+          try check(stored, `seed cache ${stage}`)
+        }
       }
-      const probe = try Effect.tryPromise(() => lookupStageCache(config, "default", "Model"))
+      const probe = try Effect.tryPromise(() => lookupStageCache(config, scope1, "default", "Model"))
       try check(probe.hit && !probe.trusted, "seeded Model cache should be untrusted")
+      const elsewhere = try Effect.tryPromise(() => lookupStageCache(config, `${ids.make("OrgId")}/${ids.make("ProjectId")}`, "default", "Model"))
+      try check(!elsewhere.hit, "another project never sees this project's cache")
 
       const cellsPush = try inCells([checks], {
         namespace,
@@ -148,8 +158,6 @@ it.live(`${storyStale} — push reuses untrusted cache while main merge requires
           TWIN_NAMESPACE: namespace,
         },
       })
-      const org1 = ids.make("OrgId")
-      const proj1 = ids.make("ProjectId")
       const rt1 = try cellsPush.at({ kind: "project", org: org1, project: proj1 })
       try rt1.command({
         kind: "outside",
@@ -165,6 +173,9 @@ it.live(`${storyStale} — push reuses untrusted cache while main merge requires
       try same(pushSummary.run.reusedUntrusted, true)
       try cellsPush.close()
 
+      const repos = { apiUrl: endpoints.artifacts.replace(/\/+$/, ""), accountId: "0123456789abcdef0123456789abcdef", namespace: "vibecloud", token: "cf_twin_token" }
+      try makeRepo(repos, { org: org2, project: proj2 })
+      try pushBranch(repos, { org: org2, project: proj2 }, "main", { "index.html": "<h1>Kayaks</h1>" }, false)
       const cellsMerge = try inCells([checks], {
         namespace,
         webhooks: false,
@@ -172,10 +183,11 @@ it.live(`${storyStale} — push reuses untrusted cache while main merge requires
           BOAT_API_KEY: "boat_twin_cache_key",
           R2_CACHE_BUCKET: bucket,
           TWIN_NAMESPACE: namespace,
+          ARTIFACTS_API_TOKEN: repos.token,
+          CLOUDFLARE_ACCOUNT_ID: repos.accountId,
+          ARTIFACTS_NAMESPACE: repos.namespace,
         },
       })
-      const org2 = ids.make("OrgId")
-      const proj2 = ids.make("ProjectId")
       const rt2 = try cellsMerge.at({ kind: "project", org: org2, project: proj2 })
       try rt2.command({
         kind: "outside",
@@ -187,13 +199,15 @@ it.live(`${storyStale} — push reuses untrusted cache while main merge requires
       const mergeSummary = try callReadChecks(cellsMerge, org2, proj2)
       try same(mergeSummary.run.trigger, "Merge")
       try same(mergeSummary.run.result, "Passed")
-      try same(mergeSummary.run.reused, 8)
+      try same(mergeSummary.run.reused, 7)
       try same(mergeSummary.run.reusedUntrusted, false)
-      try check(mergeSummary.run.billed >= 2, `Model and Proofs must run fresh on main, billed=${mergeSummary.run.billed}`)
+      try check(mergeSummary.run.billed >= 3, `Model, Proofs and the preview deploy must run fresh on main, billed=${mergeSummary.run.billed}`)
       try cellsMerge.close()
+      const built = try Effect.tryPromise(() => getBundle({ bucket: `${endpoints.r2.replace(/\/+$/, "")}/${bucket}`, token: "", namespace }, runBundle({ org: org2, project: proj2 }, "")))
+      try same(built?.files.map((file) => [file.path, atob(file.base64)]), [["index.html", "<h1>Kayaks</h1>"]])
 
-      const trustedModel = try Effect.tryPromise(() => lookupStageCache(config, "default", "Model"))
-      const trustedProofs = try Effect.tryPromise(() => lookupStageCache(config, "default", "Proofs"))
+      const trustedModel = try Effect.tryPromise(() => lookupStageCache(config, scope2, "default", "Model"))
+      const trustedProofs = try Effect.tryPromise(() => lookupStageCache(config, scope2, "default", "Proofs"))
       try check(trustedModel.hit && trustedModel.trusted, "main run should promote Model cache to trusted")
       try check(trustedProofs.hit && trustedProofs.trusted, "main run should promote Proofs cache to trusted")
     }

@@ -1,5 +1,5 @@
 // spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/swarm/index.md, "Story: Wire and tool bindings for goals and swarm"
-import { BoatRefused, CellStore, RepoRefused, accept, bindTools, boatOf, defineArea, dropOneOff, emit, host, ids, makeOneOff, openRepo, readied, repoStoreOf, repoStoreSecrets, runIn, taskBranch, wholeState } from "@vc/kit"
+import { BoatRefused, CellStore, Progress, RepoRefused, accept, bindTools, boatOf, defineArea, dropOneOff, emit, host, ids, makeOneOff, openRepo, readied, repoStoreOf, repoStoreSecrets, runIn, taskBranch, wholeState } from "@vc/kit"
 import type { Acting, BoatAt, CellRef, Endpoints, GenMachine, InstanceKey, Job, OpenedRepo, OrgId, ProjectId, RepoAt, ToolError } from "@vc/kit"
 import * as Swarm from "../gen/swarm.effect.vibe"
 import type { Activity, Actor, Event, Goal, ReportedActivity, Stage, Task } from "../gen/swarm.effect.vibe"
@@ -120,20 +120,23 @@ export function makeMerger(secrets: Readonly<Record<string, string>>, endpoints:
   }
 }
 
-effect function mergeTasks(goal: InstanceKey, cell: CellRef): ReadonlyArray<Event>!{ readonly retryable: boolean }!(Merger | CellStore) {
+effect function mergeTasks(goal: InstanceKey, cell: CellRef): ReadonlyArray<Event>!{ readonly retryable: boolean }!(Merger | CellStore | Progress) {
   if (cell.kind !== "project") return []
   const merger = try Merger
-  const now = try readGoalState(goal)
-  const merged: Array<Event> = []
-  for (const task of tasksWhere(now, (task) => Swarm.taskAt(now, task).stage === "Merging")) {
+  const progress = try Progress
+  const tried = new Set<number>()
+  for (;;) {
+    const now = try readGoalState(goal)
+    const [task] = tasksWhere(now, (each) => Swarm.taskAt(now, each).stage === "Merging" && !tried.has(each))
+    if (task === undefined) return []
+    tried.add(task)
     const outcome = try (merger.merge({ org: cell.org, project: cell.project }, goal, task) |> Effect.tapError(%, (failed) =>
       Effect.logWarning("a passed task could not be merged into main") |> Effect.annotateLogs(%, { goal, task, reason: failed.message })) |> Effect.mapError(%, (failed) => ({ retryable: failed.retryable })))
-    merged.push(outcome === "merged" ? { type: "merge" as const, task } : { type: "conflict" as const, task })
+    try progress.report([outcome === "merged" ? { type: "merge" as const, task } : { type: "conflict" as const, task }])
   }
-  return merged
 }
 
-const swarmJobs: ReadonlyArray<Job<Event, Goal, Merger | CellStore>> = [
+const swarmJobs: ReadonlyArray<Job<Event, Goal, Merger | CellStore | Progress>> = [
   {
     name: "swarm_start_ready",
     when: (accepted, event) =>
