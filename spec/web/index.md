@@ -1237,7 +1237,7 @@ pure val linkValues = Set("", "l1")
 
 ### A part shows its link to copy only while anyone with the link may open it, and the app preview's link is its address once the app has one
 
-The app preview has an address once Create app named the app.
+The app preview has an address once the app has a name: the name claimed by Create app, or one claimed for the project before it.
 
 ```quint
 import builds as Bu from "../builds"
