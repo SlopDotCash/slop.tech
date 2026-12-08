@@ -88,10 +88,10 @@ export function defineArea<Name extends string, R>(area: AreaDraft<Name, R>): Ar
     const wrapped: Job<unknown, unknown, Permits | ProviderInputs | Projector | CellStore> = {
       name: job.name,
       when: job.when,
-      perform: (key: InstanceKey, accepted: unknown, idem: IdemKey, cell: CellRef) =>
+      perform: (key: InstanceKey, accepted: unknown, idem: IdemKey, cell: CellRef, who: string) =>
         ProviderInputs.use(({ secrets, endpoints }) => {
           const layer = Layer.catch(area.providers(own(secrets), endpoints), () => Layer.effectDiscard(Effect.fail(unbuilt)))
-          const inArea = Effect.provide(job.perform(key, accepted, idem, cell), layer) as Effect.Effect<ReadonlyArray<unknown>, { readonly retryable: boolean }, Permits | Projector | CellStore>
+          const inArea = Effect.provide(job.perform(key, accepted, idem, cell, who), layer) as Effect.Effect<ReadonlyArray<unknown>, { readonly retryable: boolean }, Permits | Projector | CellStore>
           return Effect.updateContext(inArea, (context: Context.Context<Permits | ProviderInputs | Projector | CellStore>) => Context.omit(ProviderInputs)(context))
         }),
     }

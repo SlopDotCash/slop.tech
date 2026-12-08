@@ -893,7 +893,7 @@ effect function wholeStack(tag: string) {
     policy: policiesFor("20"),
     secrets,
     projector: projectedNow(lists),
-    around: (ref, runtime, clock, command) => listingMine(ref, runtime, () => lists, clock, { command, forgetSignIns: () => succeed(undefined) }),
+    around: (ref, runtime, clock, command) => listingMine(ref, runtime, () => lists, clock, { command, forgetSignIns: () => succeed(true) }),
   })
   const clock = { now: sync(() => stack.clockNow() as Instant) }
   const mailing = { CF_EMAIL_TOKEN: emailTwinToken, CF_ACCOUNT_ID: "00000000000000000000000000000001", EMAIL_FROM: "slop.tech <auth@slop.test>" }
@@ -1004,10 +1004,12 @@ effect function wholeStack(tag: string) {
     return answered.status
   }
 
-  return { stack, handler, clock, endpoints, mail, account, signUp, mailsTo, toolAs, tool, status, list, stateOf, accountOf, placeOf, reservedFor, gatewayAs, sweep, unused, appleSays }
+  const recordOf = (org: OrgId) => promise(() => lists.query({ kind: "record", orgId: org, limit: 200, offset: 0 }))
+
+  return { stack, handler, clock, endpoints, mail, account, signUp, mailsTo, toolAs, tool, status, list, stateOf, accountOf, placeOf, reservedFor, gatewayAs, sweep, unused, appleSays, recordOf }
 }
 
-it.live(`Work as a team: signing up makes each person's own space and starts their Free month, an owner makes a named team where no one's own space is or will be, invites people by their address, mailed to them, reserving nobody for someone outside the team, who join when they accept and take no seat, an address with no account yet joins once its first sign-in makes the account and nobody else can accept for it, an owner renames the team and everyone in it sees the new name, removes one, a member leaves, the last owner cannot leave while others remain, nobody acts for someone else, any owner deletes or restores the team for everyone and nobody new is invited while it is deleted, only owners read and export the record and staff reads appear in it, a suspended account changes nothing and its run tokens reach no model until reinstated, and a team nobody uses is deleted after notice unless someone uses it (spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Leave or remove someone from a team"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Delete a team"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
+it.live(`Work as a team: signing up makes each person's own space and starts their Free month, an owner makes a named team where no one's own space is or will be, invites people by their address, mailed to them, reserving nobody for someone outside the team, who join when they accept and take no seat, an address with no account yet joins once its first sign-in makes the account and nobody else can accept for it, an owner renames the team and everyone in it sees the new name, removes one, a member leaves, the last owner cannot leave while others remain, nobody acts for someone else, any owner deletes or restores the team for everyone and nobody new is invited while it is deleted, only owners read and export the record, which says who acted, shows staff reads and forgets entries after 12 months or with their purged space, a suspended account changes nothing and its run tokens reach no model until reinstated, and a team nobody uses is deleted after notice unless someone uses it (spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Leave or remove someone from a team"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Delete a team"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
   provide fullTwinLayer() {
     const env = try wholeStack("team")
     const [ada, bob, cy, fay] = [ids.make("PersonId"), ids.make("PersonId"), ids.make("PersonId"), ids.make("PersonId")]
@@ -1132,6 +1134,16 @@ it.live(`Work as a team: signing up makes each person's own space and starts the
     const memberSees = try env.placeOf(team, dee)
     const restoredUnused = try env.status("identity_restore", ada, { org: team, key: ada })
 
+    const keptRecords = [(try env.recordOf(shared)).length > 0, (try env.recordOf(team)).length > 0]
+    const sharedClosed = try env.status("identity_closeOrganization", ada, { org: shared, key: ada })
+    try env.unused(shared, 30)
+    try env.sweep(try env.clock.now)
+    const purgedRecord = (try env.recordOf(shared)).length
+    const teamRecordWithinAYear = (try env.recordOf(team)).length > 0
+    try env.stack.advanceClock(366 * 86_400_000)
+    try env.sweep(try env.clock.now)
+    const teamRecordAfterAYear = (try env.recordOf(team)).length
+
     const placesOf = (listed: { readonly items: ReadonlyArray<Record<string, unknown>> }) =>
       listed.items.map((item) => [item.org, item.space, item.name, item.watched, item.phase]).sort()
 
@@ -1164,8 +1176,8 @@ it.live(`Work as a team: signing up makes each person's own space and starts the
       assert.deepStrictEqual([emptyName, renamed], [409, 200])
       assert.deepStrictEqual(placesOf(bobsAfterRename), [[spaceOf(bob), "Own", "", "Owner", "Active"], [shared, "Team", "Lab", "Owner", "Active"]].sort())
       assert.deepStrictEqual([ownerRecord.status, staffRecord.status], [200, 200])
-      assert.deepStrictEqual(ownerRecord.items.map((item) => `${item.area}:${item.what}`).sort(), ["People:acceptInvite", "People:changeRole", "People:invite", "People:invite", "Team:renameOrganization"])
-      assert.ok(recordAfterStaff.items.some((item) => item.area === "Staff"))
+      assert.deepStrictEqual(ownerRecord.items.map((item) => `${item.area}:${item.what}:${item.who}`).sort(), [`People:acceptInvite:person:${bob}`, `People:changeRole:person:${ada}`, `People:invite:person:${ada}`, `People:invite:person:${ada}`, `Team:renameOrganization:person:${ada}`].sort())
+      assert.ok(recordAfterStaff.items.some((item) => item.area === "Staff" && item.who === `staff:${staff}`))
       assert.deepStrictEqual([exported, recordAfterExport.items.length], [[200, 403], recordAfterStaff.items.length])
       assert.deepStrictEqual([teamSuspension.status, suspended.status, whileSuspended, reinstated.status, afterReinstate], [409, 200, [403, 403, 200, 200], 200, 200])
       assert.deepStrictEqual([working, cutOff, workingAgain], [[503, "gateway_unconfigured"], [403, "team_may_not_work"], [503, "gateway_unconfigured"]])
@@ -1173,12 +1185,13 @@ it.live(`Work as a team: signing up makes each person's own space and starts the
       assert.deepStrictEqual([noticed, noticeRecorded], [[365, true, "Active", false], true])
       assert.deepStrictEqual([keptBy, kept], [200, [0, false, "Active", false]])
       assert.deepStrictEqual([closedUnused, memberSees.phase, restoredUnused], [[0, false, "Deleted", true], "Deleted", 200])
+      assert.deepStrictEqual([keptRecords, sharedClosed, purgedRecord, teamRecordWithinAYear, teamRecordAfterAYear], [[true, true], 200, 0, true, 0])
     })
     try env.stack.close()
   }
 })
 
-it.live(`Keep my work mine & Delete my account: duplicating makes a private copy with the design and its stories and no versions, only the owner deletes and restores, and deleting the account, by the person or by Apple's notice, is refused while it is a team's last owner, then leaves every team, deletes each project, cancels the plan and refuses the account afterwards (spec/projects/index.md, "Story: Keep my work mine"; spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Story: Work as a team")`, () => effect {
+it.live(`Keep my work mine & Delete my account: duplicating makes a private copy with the design and its stories and no versions, only the owner deletes and restores, and deleting the account is refused to the person while they are a team's last owner, Apple's notice of it waits until another owner is named, then leaves every team, deletes each project, cancels the plan and refuses the account afterwards, and 30 days later its own space is purged and its record gone (spec/projects/index.md, "Story: Keep my work mine"; spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Story: Work as a team")`, () => effect {
   provide fullTwinLayer() {
     const env = try wholeStack("mine")
     const [ada, bob] = [ids.make("PersonId"), ids.make("PersonId")]
@@ -1229,7 +1242,11 @@ it.live(`Keep my work mine & Delete my account: duplicating makes a private copy
     const signedIn = try env.status("identity_signIn", ada, { org, key: ada, door: "Google" })
     const lastOwnerGoes = try env.status("identity_deleteAccount", ada, { org, key: ada })
     const appleDeletesLastOwner = try env.appleSays("account-delete", org)
+    const keptWhileHeld = (try env.list(`session:${ada}`, "spaces")).status
     const handedOver = try env.status("identity_changeRole", ada, { org: ours, key: bob, role: "Owner" })
+    try env.sweep(try env.clock.now)
+    try env.stack.deliverAll()
+    try env.stack.cells.settle()
     const gone = try env.status("identity_deleteAccount", ada, { org, key: ada })
     try env.stack.deliverAll()
     try env.stack.cells.settle()
@@ -1238,6 +1255,11 @@ it.live(`Keep my work mine & Delete my account: duplicating makes a private copy
     const afterwards = [(try projectOf(project))?.phase, (try projectOf(copy))?.phase]
     const leftTeams = [try env.placeOf(theirs, ada), try env.placeOf(ours, ada)]
     const deletedCreates = try env.status("projects_create", ada, { org, project: ids.make("ProjectId"), origin: "Named", name: "Again" })
+    const ownRecordKept = (try env.recordOf(org)).length > 0
+    try env.stack.advanceClock(30 * 86_400_000)
+    try env.sweep(try env.clock.now)
+    try env.sweep((try env.clock.now) + 86_400_000)
+    const ownGone = [(try env.placeOf(org, ada)).phase, (try env.recordOf(org)).length]
 
     try Effect.try(() => {
       assert.deepStrictEqual([created, storied, fresh?.phase, duplicated.status], [200, 200, "Active", 200])
@@ -1246,12 +1268,13 @@ it.live(`Keep my work mine & Delete my account: duplicating makes a private copy
       const listed = (mine.body as { readonly items: ReadonlyArray<{ readonly project: string; readonly access: string }> }).items
       assert.deepStrictEqual(listed.map((item) => [item.project, item.access]).sort(), [[project, "Owner"], [copy, "Owner"]].sort())
       assert.deepStrictEqual([othersCopy, othersRemove, removed, deleted, othersRestore, restored, back], [403, 403, 200, "Deleted", 403, 200, "Active"])
-      assert.deepStrictEqual([checkout, paid.status < 400, subscription !== "", signedIn, gone], [200, true, true, 200, 200])
+      assert.deepStrictEqual([checkout, paid.status < 400, subscription !== "", signedIn, gone], [200, true, true, 200, 403])
       assert.deepStrictEqual([closed?.closed, atStripe.json.status], [true, "canceled"])
       assert.deepStrictEqual(afterwards, ["Deleted", "Deleted"])
-      assert.deepStrictEqual([joining, lastOwnerGoes, appleDeletesLastOwner, handedOver], [[200, 200, 200, 200, 200, 200, 200, 200], 409, 409, 200])
+      assert.deepStrictEqual([joining, lastOwnerGoes, appleDeletesLastOwner, keptWhileHeld, handedOver], [[200, 200, 200, 200, 200, 200, 200, 200], 409, 202, 200, 200])
       assert.deepStrictEqual(leftTeams.map((place) => [place.watched, place.owners, place.members]), [["Removed", 1, 0], ["Removed", 1, 0]])
       assert.strictEqual(deletedCreates, 403)
+      assert.deepStrictEqual([ownRecordKept, ownGone], [true, ["Purged", 0]])
     })
     try env.stack.close()
   }

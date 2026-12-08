@@ -180,11 +180,11 @@ const billingJobs: ReadonlyArray<Job<Event, Account, BillingProviders | Projecto
   ...(["subscribed", "changed", "lapsed"] as const).map((type) => ({
     name: `billing_record_${type}`,
     when: (_accepted: Account, event: Event) => event.type === type,
-    perform: (_key: InstanceKey, accepted: Account, idem: string, cell: CellRef) => effect {
+    perform: (_key: InstanceKey, accepted: Account, idem: string, cell: CellRef, who: string) => effect {
       const person = try personOf(cell)
       const clock = try Effect.serviceOption(Clock)
       const at = Option.isSome(clock) ? (try clock.value.now) : Date.now()
-      try (try Projector).project(recordRow({ orgId: spaceOf(person as PersonId), entry: idem, area: "Plan", what: `${type} ${accepted.plan}`, about: person, at }))
+      try (try Projector).project(recordRow({ orgId: spaceOf(person as PersonId), entry: idem, area: "Plan", who, what: `${type} ${accepted.plan}`, about: person, at }))
       return [] as ReadonlyArray<Event>
     },
   })),

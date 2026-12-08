@@ -328,8 +328,9 @@ The purge forgets the project's model calls
 its app's name go ([Hosting](../hosting/names.md#a-purged-projects-name-is-released))
 and its app's two addresses stop for good, and disconnects its domain
 ([Domains](../hosting/domains.md#disconnecting-a-domain-stops-the-app-answering-on-it-and-the-domain-is-gone-once-the-platform-has-let-it-go)),
-which the person can then connect to another of their apps. A domain bought
-for it stays the person's.
+which the person can then connect to another of their apps. Its build
+helpers' logs are erased within a day. A domain bought for it stays the
+person's.
 
 ```quint
 pure def canPurge(p: Project, by: Actor): bool =

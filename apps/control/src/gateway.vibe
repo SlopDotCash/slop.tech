@@ -209,11 +209,13 @@ export effect function keepHelperLog(request: Request) {
     return json({ error: "the body is a helper's log: attempt, exec frames and egress entries" }, 400)
   }
   const inputs = try Effect.serviceOption(ProviderInputs)
-  if (Option.isNone(inputs) || inputs.value.endpoints.r2 === "") return json({ error: "records are not configured" }, 503)
+  const lists = try Effect.serviceOption(ListsService)
+  if (Option.isNone(inputs) || inputs.value.endpoints.r2 === "" || Option.isNone(lists)) return json({ error: "records are not configured" }, 503)
   const place = { org: evidence.org, project: evidence.project, trace: held.goal, task: held.task, attempt: log.attempt, run: evidence.lease }
   provide makeCallRecords(inputs.value.secrets, inputs.value.endpoints) {
     const records = try CallRecords
     const kept = effect {
+      try Effect.tryPromise(() => lists.value.store.noteHelperLogs(place))
       try records.putHelper(place, "exec", whole(log.exec))
       try records.putHelper(place, "egress", whole(log.egress))
       return true

@@ -1,15 +1,19 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Choose a plan"; spec/billing/index.md, "Story: Use calls"; spec/billing/index.md, "Story: Keep published apps up after cancelling"; spec/billing/index.md, "Story: Watch each person's margin"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/hosting/index.md, "Story: Publish and go back"; spec/checks/index.md, "Story: Check every change"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/review/index.md, "Story: Comment and approve as a client"; spec/cache/index.md, "Story: Never install twice"
 import { assert, it } from "@effect/vitest"
-import { cellName, ids, spaceOf } from "@vc/kit"
+import { ProviderInputs, cellName, ids, spaceOf } from "@vc/kit"
 import type { CellRef, Command, InstanceKey, Instant, PersonId, Signal } from "@vc/kit"
 import { fullTwinLayer, inStack, openDatabase, scratchDir, sendHttp } from "@vc/harness"
 import { Twins } from "@vc/twins"
 import { BoatProvider, makeBoatProviderLayer } from "@vc/containers"
 import type { Goal } from "@vc/swarm"
 import { billingMachine, senderOf, signStripePayload, stripeApiVersion, type Account } from "@vc/billing"
+import { CallRecords, callsBucket, makeCallRecords } from "@vc/models"
 import { areas } from "../src/areas.vibe"
 import { welcome, type ReviewLinkBinding, type ReviewLinks, type StaffAccessRecord, type StaffAudit } from "../src/edge.auth.vibe"
-import { d1ListsStore, listingMine } from "../src/lists.vibe"
+import { Cells } from "../src/cells.vibe"
+import { ListsService, d1ListsStore, listingMine } from "../src/lists.vibe"
+import { localCells } from "../src/local.vibe"
+import { dispatchSweep } from "../src/scheduled.vibe"
 import { serveLocal } from "../src/local.vibe"
 import { policiesFor } from "../src/policies.vibe"
 import { generated, listedNames } from "./registry.ts"
@@ -114,7 +118,7 @@ const j7Cite = `spec/swarm/index.md, "Story: Give a goal and let it run"; spec/s
 const j8Cite = `spec/review/index.md, "Story: Comment and approve as a client"`
 const j11Cite = `spec/billing/index.md, "Story: Choose a plan"; spec/billing/index.md, "Story: Use calls"; spec/billing/index.md, "Story: Keep published apps up after cancelling"; spec/hosting/index.md, "Billing pauses the published app once a cancelled plan's grace has ended, and resumes it on a new plan"`
 const j12Cite = `spec/billing/index.md, "Story: Watch each person's margin"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question"`
-const j13Cite = `spec/projects/index.md, "Story: Keep my work mine"; spec/identity/index.md, "Story: Delete my account"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/index.md, "Purging the project takes its preview and published app away for good"`
+const j13Cite = `spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "After 30 days the sweeper purges a deleted project, its records go with it, and a purged project is gone for ever"; spec/identity/index.md, "Story: Delete my account"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/index.md, "Purging the project takes its preview and published app away for good"`
 
 effect function check(condition: boolean, message: string) {
   try Effect.try(() => assert.isTrue(condition, message))
@@ -213,6 +217,7 @@ effect function openFullStack(tag: string) {
     ARTIFACTS_WEBHOOK_SECRET: "whsec_artifacts_e2e",
     R2_CACHE_BUCKET: cacheBucket,
     CACHE_BUCKET: cacheBucket,
+    CALLS_BUCKET: callsBucket,
     TWIN_NAMESPACE: namespace,
   }
 
@@ -224,7 +229,7 @@ effect function openFullStack(tag: string) {
     dispatch: dispatchWorker,
     cache: cacheWorker,
     secrets,
-    around: (ref, runtime, clock, command) => listingMine(ref, runtime, () => lists, clock, { command, forgetSignIns: () => succeed(undefined) }),
+    around: (ref, runtime, clock, command) => listingMine(ref, runtime, () => lists, clock, { command, forgetSignIns: () => succeed(true) }),
   })
 
   const clock = { now: sync(() => stack.clockNow() as Instant) }
@@ -285,7 +290,14 @@ effect function openFullStack(tag: string) {
     )
   }
 
-  return { stack, endpoints, dir, namespace, reviewMap, staffLog, forwarded, flags, readMachineState, stepMachine, signUp, apiTool }
+  effect function sweep() {
+    provide Cells = localCells({ at: stack.cells.at, settle: stack.cells.settle(), clock, credentials: stubCredentials }), ListsService = { store: lists }, ProviderInputs = { secrets, endpoints } {
+      try dispatchSweep("thirty_day_purge", try clock.now)
+    }
+    try stack.cells.settle()
+  }
+
+  return { stack, endpoints, dir, namespace, reviewMap, staffLog, forwarded, flags, lists, readMachineState, stepMachine, signUp, apiTool, sweep }
 }
 
 it.live(`Journey 1: First app checked and previewed — project create, 10-stage Boat checks, WfP preview on Dispatch, and R2 cache (${j1Cite})`, () =>
@@ -714,7 +726,7 @@ it.live(`Journey 12: Staff Console — lowest-margin-first table, read-only supp
   },
 )
 
-it.live(`Journey 13: Leaving slop.tech — a deleted project comes back within 30 days, deleting the account deletes its projects, and 30 days later they are purged and their name is free again (${j13Cite})`, () =>
+it.live(`Journey 13: Leaving slop.tech — a deleted project comes back within 30 days, deleting the account deletes its projects, and 30 days later they are purged with their build helpers' logs and their name is free again (${j13Cite})`, () =>
   effect {
     provide fullTwinLayer() {
       const env = try openFullStack("j13")
@@ -738,6 +750,20 @@ it.live(`Journey 13: Leaving slop.tech — a deleted project comes back within 3
       try expectStatus(try env.apiTool("projects_restore", `session:${owner}`, { org, project }), 200, "j13 projects_restore")
       const restored = try phaseOf
 
+      try promise(() => sendHttp("POST", `${env.endpoints.r2}/__twin/buckets`, { body: { name: callsBucket } }))
+      const helperTask = { org, project, trace: "goal-exit", task: 0 }
+      const helperRuns = effect {
+        provide makeCallRecords({}, env.endpoints) {
+          return try (try CallRecords).helperRuns(helperTask)
+        }
+      }
+      provide makeCallRecords({}, env.endpoints) {
+        const records = try CallRecords
+        for (const part of ["exec", "egress"] as const) try records.putHelper({ ...helperTask, attempt: 0, run: "lse_exit" }, part, "[]")
+      }
+      try promise(() => env.lists.noteHelperLogs({ org, project }))
+      const loggedRuns = try helperRuns
+
       try expectStatus(try env.apiTool("identity_signIn", `session:${owner}`, { org, key: owner, door: "Google" }), 200, "j13 identity_signIn")
       try expectStatus(try env.apiTool("identity_deleteAccount", `session:${owner}`, { org, key: owner }), 200, "j13 identity_deleteAccount")
       try env.stack.cells.settle()
@@ -747,6 +773,9 @@ it.live(`Journey 13: Leaving slop.tech — a deleted project comes back within 3
       try env.stack.advanceClock(31 * dayMs)
       try env.stack.cells.settle()
       const purged = try phaseOf
+      const runsAtPurge = try helperRuns
+      try env.sweep()
+      const purgedRuns = try helperRuns
       const laterProject = ids.make("ProjectId")
       try expectStatus(try env.apiTool("projects_create", `session:${next}`, { org: nextOrg, project: laterProject, origin: "Prompted", name: "Next App", prompt: "Another app" }), 200, "j13 next projects_create")
       const nameFree = try env.apiTool("hosting_claimName", `session:${next}`, { org: nextOrg, project: laterProject, name: "exit-app" })
@@ -754,6 +783,7 @@ it.live(`Journey 13: Leaving slop.tech — a deleted project comes back within 3
       const refusal = (answered: { readonly json: { readonly value?: unknown } }) => (answered.json.value as { readonly refusal?: string } | undefined)?.refusal
       try same([restored, deleted, purged, refusal(nameTaken), refusal(nameFree)], ["Active", "Deleted", "Purged", "Taken", "Free"])
       try same([connected(domainMine), connected(domainTaken), connected(domainFree)], [true, false, true])
+      try same([loggedRuns.length, runsAtPurge.length, purgedRuns.length], [1, 1, 0])
       try env.stack.close()
     }
   },

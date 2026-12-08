@@ -500,7 +500,7 @@ pure val eval_witness_sometimesRenamed =
 
 ### Every change to who is in a team, and every staff action, is recorded once, and only an owner reads the record
 
-Each entry says who and when, and is kept 12 months. Its kinds, each
+Each entry says who acted, about whom or what, and when. Its kinds, each
 written by the area that does it:
 
 - People: an invite, its acceptance or cancellation, a change between owner
@@ -517,7 +517,8 @@ written by the area that does it:
   [Billing](../billing/).
 
 Here, each of those changes and staff actions adds one entry, and nothing
-else adds one. Nothing ever takes an entry away.
+else adds one. An entry is kept 12 months, and goes sooner only with its
+space, when the space is purged; nothing else takes one away.
 
 ```quint
 pure def recordedEvent(via: str): bool =
@@ -816,8 +817,9 @@ pure def stepDeletingMyAccountEndsEverything(before: Org, via: str, after: Org):
 Name another owner first. An account already deleted cannot be deleted
 again. I delete it signed in, from my own space; each team I am in then
 deletes it there too, whether or not I signed in to that team. Apple's
-notice that I deleted the Apple account I sign in with is refused the same
-way, and my account stays until I name another owner.
+notice that I deleted the Apple account I sign in with waits the same way:
+my account stays while I am such an owner, and is deleted once another
+owner is named or nobody else is left in the team.
 
 ```quint
 pure def canDeleteAccount(o: Org): bool =

@@ -1,8 +1,8 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Watch each person's margin"; spec/billing/index.md, "Story: Keep published apps up after cancelling"; spec/models/index.md, "Only staff read a record, and each reading is recorded"
 import type { CellRef, CellRuntime, ClockShape, Command, Evidence, InstanceKey, OrgId, PersonId, ProjectId } from "@vc/kit"
-import { ids, ownerOfSpace, spaceOf, type RecordRow, type SpaceRow } from "@vc/kit"
+import { ProviderInputs, ids, ownerOfSpace, spaceOf, type RecordRow, type SpaceRow } from "@vc/kit"
 import { callRates, marginOf } from "@vc/billing"
-import { mayReadRecord } from "@vc/models"
+import { CallRecords, makeCallRecords, mayReadRecord } from "@vc/models"
 import { Cells, firstFrame } from "./cells.vibe"
 import { lastOwnerOfOthers, parseState } from "../gen/identity.effect.vibe"
 import type { D1DatabaseLike } from "./db.vibe"
@@ -162,8 +162,29 @@ export interface ListsStore {
   }) => Promise<ReadonlyArray<Record<string, unknown>>>
   readonly subscribe: (scope: string, kind: ListKind) => Stream.Stream<ListInvalidation>
   readonly accountClosed: (person: PersonId) => Promise<boolean>
-  readonly openTeams: () => Promise<ReadonlyArray<OrgId>>
+  readonly spacesToSweep: () => Promise<ReadonlyArray<OrgId>>
+  readonly forgetExpired: (now: number) => Promise<void>
+  readonly holdDeletion: (deletion: HeldDeletion) => Promise<void>
+  readonly heldDeletions: () => Promise<ReadonlyArray<HeldDeletion>>
+  readonly releaseDeletion: (person: PersonId) => Promise<void>
+  readonly noteHelperLogs: (place: ProjectPlace) => Promise<void>
+  readonly purgedWithLogs: () => Promise<ReadonlyArray<ProjectPlace>>
+  readonly logsErased: (place: ProjectPlace) => Promise<void>
 }
+
+export interface ProjectPlace {
+  readonly org: string
+  readonly project: string
+}
+
+export interface HeldDeletion {
+  readonly person: PersonId
+  readonly cell: CellRef
+  readonly type: string
+  readonly body: unknown
+}
+
+const recordKeptMs = 365 * 24 * 60 * 60 * 1000
 
 export service ListsService {
   readonly store: ListsStore
@@ -189,7 +210,10 @@ const schemaStatements: ReadonlyArray<string> = [
   "CREATE INDEX IF NOT EXISTS lists_calls_trace ON lists_calls (trace)",
   "CREATE INDEX IF NOT EXISTS lists_calls_whose ON lists_calls (whose, opened_at)",
   "CREATE TABLE IF NOT EXISTS lists_spaces (person_id TEXT NOT NULL, org_id TEXT NOT NULL, space TEXT NOT NULL, name TEXT NOT NULL, watched TEXT NOT NULL, phase TEXT NOT NULL, suspended INTEGER NOT NULL, account_deleted INTEGER NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (person_id, org_id))",
-  "CREATE TABLE IF NOT EXISTS lists_record (org_id TEXT NOT NULL, entry TEXT NOT NULL, area TEXT NOT NULL, what TEXT NOT NULL, about TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (org_id, entry))",
+  "CREATE TABLE IF NOT EXISTS lists_record (org_id TEXT NOT NULL, entry TEXT NOT NULL, area TEXT NOT NULL, who TEXT NOT NULL, what TEXT NOT NULL, about TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (org_id, entry))",
+  "CREATE INDEX IF NOT EXISTS lists_record_at ON lists_record (at)",
+  "CREATE TABLE IF NOT EXISTS lists_helper_logs (org_id TEXT NOT NULL, project_id TEXT NOT NULL, PRIMARY KEY (org_id, project_id))",
+  "CREATE TABLE IF NOT EXISTS lists_held_deletions (person_id TEXT PRIMARY KEY, cell TEXT NOT NULL, type TEXT NOT NULL, body TEXT NOT NULL)",
 ]
 
 export async function ensureListsSchema(db: D1DatabaseLike) {
@@ -289,8 +313,8 @@ async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate)
   }
   if (update.kind === "record") {
     await db.prepare(
-      "INSERT INTO lists_record (org_id, entry, area, what, about, at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (org_id, entry) DO NOTHING",
-    ).bind(update.orgId, update.entry, update.area, update.what, update.about, update.at).run()
+      "INSERT INTO lists_record (org_id, entry, area, who, what, about, at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (org_id, entry) DO NOTHING",
+    ).bind(update.orgId, update.entry, update.area, update.who, update.what, update.about, update.at).run()
     return
   }
   if (update.kind === "mine") {
@@ -351,7 +375,7 @@ async function queryListRows(
   }
   if (kind === "record") {
     if (orgId === undefined) return []
-    return (await db.prepare("SELECT entry, area, what, about, at FROM lists_record WHERE org_id = ? ORDER BY at DESC, entry LIMIT ? OFFSET ?").bind(orgId, limit, offset).all()).results
+    return (await db.prepare("SELECT entry, area, who, what, about, at FROM lists_record WHERE org_id = ? ORDER BY at DESC, entry LIMIT ? OFFSET ?").bind(orgId, limit, offset).all()).results
   }
   if (kind === "calls") {
     const filters = ([["org_id", orgId], ["project_id", projectId], ["call_id", call], ["trace", trace]] as const)
@@ -443,10 +467,49 @@ export function d1ListsStore(db: D1DatabaseLike): ListsStore {
       const row = await db.prepare("SELECT account_deleted FROM lists_spaces WHERE person_id = ? AND org_id = ?").bind(person, spaceOf(person)).first()
       return row !== null && (row.account_deleted === 1 || row.account_deleted === true)
     },
-    openTeams: async () => {
+    spacesToSweep: async () => {
       await ensureSchema()
-      const rows = await db.prepare("SELECT DISTINCT org_id FROM lists_spaces WHERE space = 'Team' AND phase != 'Purged' ORDER BY org_id").all()
+      const rows = await db.prepare("SELECT DISTINCT org_id FROM lists_spaces WHERE (space = 'Team' AND phase != 'Purged') OR (space = 'Own' AND phase = 'Deleted') ORDER BY org_id").all()
       return rows.results.flatMap((row) => ids.parse("OrgId", row.org_id) ?? [])
+    },
+    forgetExpired: async (now) => {
+      await ensureSchema()
+      await db.batch([
+        db.prepare("DELETE FROM lists_record WHERE at < ? OR org_id IN (SELECT org_id FROM lists_spaces WHERE phase = 'Purged')").bind(now - recordKeptMs),
+        db.prepare("DELETE FROM lists_mine_projects WHERE org_id IN (SELECT org_id FROM lists_spaces WHERE phase = 'Purged') AND project_id NOT IN (SELECT project_id FROM lists_helper_logs)"),
+        db.prepare("DELETE FROM lists_spaces WHERE person_id IN (SELECT person_id FROM lists_spaces WHERE space = 'Own' AND phase = 'Purged' AND account_deleted = 1)"),
+        db.prepare("DELETE FROM lists_spaces WHERE phase = 'Purged'"),
+      ])
+    },
+    holdDeletion: async ({ person, cell, type, body }) => {
+      await ensureSchema()
+      await db.prepare("INSERT INTO lists_held_deletions (person_id, cell, type, body) VALUES (?, ?, ?, ?) ON CONFLICT (person_id) DO NOTHING")
+        .bind(person, JSON.stringify(cell), type, JSON.stringify(body)).run()
+    },
+    heldDeletions: async () => {
+      await ensureSchema()
+      const rows = await db.prepare("SELECT person_id, cell, type, body FROM lists_held_deletions ORDER BY person_id").all()
+      return rows.results.flatMap((row) => {
+        const person = ids.parse("PersonId", row.person_id)
+        return person === undefined ? [] : [{ person, cell: JSON.parse(String(row.cell)) as CellRef, type: String(row.type), body: JSON.parse(String(row.body)) as unknown }]
+      })
+    },
+    releaseDeletion: async (person) => {
+      await ensureSchema()
+      await db.prepare("DELETE FROM lists_held_deletions WHERE person_id = ?").bind(person).run()
+    },
+    noteHelperLogs: async ({ org, project }) => {
+      await ensureSchema()
+      await db.prepare("INSERT INTO lists_helper_logs (org_id, project_id) VALUES (?, ?) ON CONFLICT (org_id, project_id) DO NOTHING").bind(org, project).run()
+    },
+    purgedWithLogs: async () => {
+      await ensureSchema()
+      const rows = await db.prepare("SELECT h.org_id, h.project_id FROM lists_helper_logs h JOIN lists_mine_projects p ON p.project_id = h.project_id AND p.org_id = h.org_id WHERE p.state = 'Purged' ORDER BY h.org_id, h.project_id").all()
+      return rows.results.map((row) => ({ org: String(row.org_id), project: String(row.project_id) }))
+    },
+    logsErased: async ({ org, project }) => {
+      await ensureSchema()
+      await db.prepare("DELETE FROM lists_helper_logs WHERE org_id = ? AND project_id = ?").bind(org, project).run()
     },
     subscribe: (scope, kind) => {
       const key = `${scope}:${kind}`
@@ -521,7 +584,7 @@ schema OwnAccount {
 
 export interface Reaching {
   readonly command: (ref: CellRef, command: Command) => boolean!!
-  readonly forgetSignIns: (person: PersonId) => void!!
+  readonly forgetSignIns: (person: PersonId) => boolean!!
 }
 
 const listPage = 500
@@ -573,8 +636,8 @@ effect function closeAccount(person: PersonId, lists: () => ListsStore | undefin
   for (const { org, project } of own.filter((p) => p.state === "Active")) {
     try reach.command({ kind: "project", org, project }, { kind: "outside", type: "projects.accountClosed", body: { project }, id: `closed:${person}:${project}` })
   }
-  try reach.forgetSignIns(person)
-  return own.every((p) => p.state !== "Provisioning")
+  const forgotten = try reach.forgetSignIns(person)
+  return forgotten && own.every((p) => p.state !== "Provisioning")
 }
 
 function keepingOwnProjects(person: PersonId, runtime: CellRuntime, lists: () => ListsStore | undefined, reach: Reaching): CellRuntime {
@@ -664,6 +727,52 @@ export effect function keptByATeam(person: PersonId): boolean!!(Cells) {
     if (place !== undefined && lastOwnerOfOthers(place)) return true
   }
   return false
+}
+
+export effect function holdDeletion(deletion: HeldDeletion) {
+  const svc = try Effect.serviceOption(ListsService)
+  if (Option.isNone(svc)) return false
+  const outcome = try Effect.exit(Effect.tryPromise(() => svc.value.store.holdDeletion(deletion)))
+  if (Exit.isSuccess(outcome)) return true
+  try (Effect.logWarning("a held account deletion could not be kept") |> Effect.annotateLogs(%, { person: deletion.person, cause: Cause.pretty(outcome.cause) }))
+  return false
+}
+
+export effect function eraseLogsOfPurged() {
+  const svc = try Effect.serviceOption(ListsService)
+  const inputs = try Effect.serviceOption(ProviderInputs)
+  if (Option.isNone(svc) || Option.isNone(inputs)) return
+  const store = svc.value.store
+  const purged = Effect.tryPromise(() => store.purgedWithLogs()) catch effect (cause) => {
+    try (Effect.logWarning("the purged projects with build logs could not be read") |> Effect.annotateLogs(%, { cause: String(cause) }))
+    return [] as ReadonlyArray<ProjectPlace>
+  }
+  provide makeCallRecords(inputs.value.secrets, inputs.value.endpoints) {
+    const records = try CallRecords
+    for (const place of purged) {
+      const erased = try Effect.exit(records.removeTraces(place) |> Effect.andThen(%, Effect.tryPromise(() => store.logsErased(place))))
+      if (Exit.isFailure(erased)) try (Effect.logWarning("a purged project's build logs are erased on a later sweep") |> Effect.annotateLogs(%, { ...place, cause: Cause.pretty(erased.cause) }))
+    }
+  }
+}
+
+export effect function carryOutHeldDeletions(): void!!(Cells) {
+  const svc = try Effect.serviceOption(ListsService)
+  if (Option.isNone(svc)) return
+  const store = svc.value.store
+  const held = Effect.tryPromise(() => store.heldDeletions()) catch effect (cause) => {
+    try (Effect.logWarning("the held account deletions could not be read") |> Effect.annotateLogs(%, { cause: String(cause) }))
+    return [] as ReadonlyArray<HeldDeletion>
+  }
+  const cells = try Cells
+  for (const { person, cell, type, body } of held) {
+    if (try keptByATeam(person)) continue
+    const reply = try cells.command(cell, { kind: "outside", type, body, id: `held-deletion:${person}` })
+    if (reply.kind === "refused") continue
+    Effect.tryPromise(() => store.releaseDeletion(person)) catch effect (cause) => {
+      try (Effect.logWarning("a carried-out account deletion is still held") |> Effect.annotateLogs(%, { person, cause: String(cause) }))
+    }
+  }
 }
 
 function personOfEvidence(evidence: Evidence): PersonId | undefined {

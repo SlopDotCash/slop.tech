@@ -214,7 +214,7 @@ export interface Host<S, Ev extends { readonly type: string }, By, Proof, Detail
 export interface Job<Ev, Proof, R = never> {
   readonly name: string
   /** @throws {never} */ readonly when: (accepted: Proof, event: Ev) => boolean
-  readonly perform: (key: InstanceKey, accepted: Proof, idem: IdemKey, cell: CellRef) => Effect.Effect<ReadonlyArray<Ev>, { readonly retryable: boolean }, R>
+  readonly perform: (key: InstanceKey, accepted: Proof, idem: IdemKey, cell: CellRef, who: string) => Effect.Effect<ReadonlyArray<Ev>, { readonly retryable: boolean }, R>
 }
 
 export interface GenMachine<S, Ev, By, Proof> {
@@ -305,6 +305,7 @@ export interface Signal {
     | { readonly kind: "permit"; readonly bucket: "boatStart" | "cloudflare"; readonly job: string }
     | { readonly kind: "permitted" | "deferred"; readonly job: string; readonly until?: Instant }
   readonly cause: LogPosition
+  readonly who?: string
 }
 
 export type Reply =

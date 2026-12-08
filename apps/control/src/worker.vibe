@@ -7,7 +7,7 @@ import { Credentials, Invites, MisnamedNeeds, acting, addressOf, invitesInto, mi
 import { absoluteUrl, digest, webHeaders } from "./edge.web.ts"
 import { keepHelperLog, proxyCompletion, readCall } from "./gateway.vibe"
 import { handleGitDirectPushed, handleGitRepoToken, handleGitSmartHttp } from "./git.vibe"
-import { ListsService, authorizeListRead, handleGetList, keptByATeam, parseListSubscription, type ListSubscription } from "./lists.vibe"
+import { ListsService, authorizeListRead, handleGetList, holdDeletion, keptByATeam, parseListSubscription, type ListSubscription } from "./lists.vibe"
 
 export service AuthService {
   readonly handle: (request: globalThis.Request) => Promise<globalThis.Response>
@@ -275,20 +275,25 @@ effect function hook(edge: Edge, matched: ReadonlyArray<string>) {
   if (events === undefined) return json({ error: "unsigned" }, 401)
   const delivery = try promise(() => digest(vendor, bytes))
   let held = 0
+  let unkept = 0
   for (const [index, event] of events.entries()) {
-    if (try deletionHeld(event)) {
-      held += 1
+    const waiting = try deletionHeld(event)
+    if (waiting !== undefined) {
+      if (try holdDeletion({ person: waiting, cell: event.cell, type: event.type, body: event.body })) held += 1
+      else unkept += 1
       continue
     }
     try (try Cells).command(event.cell, { kind: "outside", type: event.type, body: event.body, id: `${delivery}/${index}` })
   }
-  return held === 0 ? json({ accepted: events.length }) : json({ accepted: events.length - held, held }, 409)
+  const accepted = events.length - held - unkept
+  if (unkept > 0) return json({ accepted, held, unkept }, 503)
+  return held === 0 ? json({ accepted }) : json({ accepted, held }, 202)
 }
 
 effect function deletionHeld(event: { readonly type: string; readonly body: unknown }) {
   const body: { readonly action?: unknown; readonly person?: unknown } = typeof event.body === "object" && event.body !== null ? event.body : {}
   const person = ids.parse("PersonId", body.person)
-  return event.type === "apple.s2s" && body.action === "account-delete" && person !== undefined && (try keptByATeam(person))
+  return event.type === "apple.s2s" && body.action === "account-delete" && person !== undefined && (try keptByATeam(person)) ? person : undefined
 }
 
 effect function listReadModel(edge: Edge, matched: ReadonlyArray<string>) {

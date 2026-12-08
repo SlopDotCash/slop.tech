@@ -39,9 +39,12 @@ export interface AttemptPlace extends CallPlace {
 
 export type Part = "request" | "response"
 
-export interface HelperTask {
+export interface ProjectPlace {
   readonly org: string
   readonly project: string
+}
+
+export interface HelperTask extends ProjectPlace {
   readonly trace: string
   readonly task: number
 }
@@ -64,6 +67,7 @@ export service CallRecords {
   getWhole(place: AttemptPlace, part: Part): (string | undefined)!Failure
   storedAttempts(place: CallPlace): ReadonlyArray<number>!Failure
   remove(place: CallPlace): void!Failure
+  removeTraces(place: ProjectPlace): void!Failure
   putHelper(place: HelperPlace, part: HelperPart, text: string): void!Failure
   getHelper(place: HelperPlace, part: HelperPart): (string | undefined)!Failure
   helperRuns(place: HelperTask): ReadonlyArray<HelperRun>!Failure
@@ -122,7 +126,8 @@ export function makeCallRecords(secrets: Readonly<Record<string, string>>, endpo
   const objectAt = (key: string) => `${bucket}/${key}`
   const at = (place: AttemptPlace) => objectAt(`${folder(place)}${place.attempt}/record.json`)
   const wholeAt = (place: AttemptPlace, part: Part) => objectAt(`${folder(place)}${place.attempt}/${part}.json`)
-  const helperFolder = (place: HelperTask) => `calls/${[place.org, place.project, "traces", place.trace, `task-${place.task}`].map(encodeURIComponent).join("/")}/`
+  const tracesFolder = (place: ProjectPlace) => `calls/${[place.org, place.project, "traces"].map(encodeURIComponent).join("/")}/`
+  const helperFolder = (place: HelperTask) => `${tracesFolder(place)}${[place.trace, `task-${place.task}`].map(encodeURIComponent).join("/")}/`
   const helperAt = (place: HelperPlace, part: HelperPart) =>
     objectAt(`${helperFolder(place)}${place.attempt}/${place.run}/${part}.json`)
   effect function erased(key: string) {
@@ -135,6 +140,14 @@ export function makeCallRecords(secrets: Readonly<Record<string, string>>, endpo
     if (response.status >= 300) throw failed(response.status)
     const xml = response.text catch effect () => { throw { retryable: true } }
     return listingOf(xml)
+  }
+  effect function erasedUnder(prefix: string): void!Failure {
+    let listing = try listed(prefix)
+    while (listing.keys.length > 0) {
+      for concurrent (const key of listing.keys) try erased(key)
+      if (!listing.more) return
+      listing = try listed(prefix)
+    }
   }
   return Layer.succeed(CallRecords, {
     put: (stored) => effect {
@@ -184,13 +197,7 @@ export function makeCallRecords(secrets: Readonly<Record<string, string>>, endpo
       })
       return runs.sort((a, b) => a.attempt - b.attempt)
     },
-    remove: (place) => effect {
-      let listing = try listed(folder(place))
-      while (listing.keys.length > 0) {
-        for concurrent (const key of listing.keys) try erased(key)
-        if (!listing.more) return
-        listing = try listed(folder(place))
-      }
-    },
+    remove: (place) => erasedUnder(folder(place)),
+    removeTraces: (place) => erasedUnder(tracesFolder(place)),
   })
 }

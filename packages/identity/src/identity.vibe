@@ -244,10 +244,10 @@ const teamJob: Job<Event, Org, Projector | CellStore> = {
 const recordJobs: ReadonlyArray<Job<Event, Org, Projector>> = Object.entries(recordedAs).map(([type, area]) => ({
   name: `identity_record_${type}`,
   when: (_accepted: Org, event: Event) => event.type === type,
-  perform: (key: InstanceKey, _accepted: Org, idem: string, cell: CellRef) => effect {
+  perform: (key: InstanceKey, _accepted: Org, idem: string, cell: CellRef, who: string) => effect {
     if (cell.kind !== "org" || area === undefined) return [] as ReadonlyArray<Event>
     const at = try nowMs()
-    try projected(recordRow({ orgId: cell.org, entry: idem, area, what: type, about: key, at }))
+    try projected(recordRow({ orgId: cell.org, entry: idem, area, who, what: type, about: key, at }))
     return [] as ReadonlyArray<Event>
   },
 }))

@@ -1222,7 +1222,7 @@
         "723dbd44aad2"
       ],
       "Story: Work as a team / Every change to who is in a team, and every staff action, is recorded once, and only an owner reads the record": [
-        "2d6afaa2bad9",
+        "6c408e938a2a",
         "d440248925a2",
         "d180b5b6c270"
       ],
@@ -1291,7 +1291,7 @@
         "ebf1cad96d3a"
       ],
       "Story: Delete my account / Deleting my account is refused while I am the last owner of a team that has other members": [
-        "7d3827bd1202",
+        "fef1672fa2ad",
         "054d6d4c641a",
         "914a4a44cd24"
       ],
@@ -1817,7 +1817,7 @@
         "9f899cf465d4"
       ],
       "Story: Keep my work mine / After 30 days the sweeper purges a deleted project, its records go with it, and a purged project is gone for ever": [
-        "9dc2f6089c8c",
+        "040b973360a3",
         "71fb6bf2ef6e",
         "a294e0d3b331"
       ],

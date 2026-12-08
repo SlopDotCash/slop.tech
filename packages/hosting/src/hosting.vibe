@@ -224,12 +224,12 @@ effect function routed(cell: CellRef) {
   )
 }
 
-effect function recorded(app: string, entry: string, what: string): void!{ readonly retryable: boolean }!Projector {
+effect function recorded(app: string, entry: string, who: string, what: string): void!{ readonly retryable: boolean }!Projector {
   const org = app.split("/")[0] ?? ""
   if (org === "") return
   const clock = try Effect.serviceOption(Clock)
   const at = Option.isSome(clock) ? (try clock.value.now) : Date.now()
-  try (try Projector).project(recordRow({ orgId: org, entry, area: "Publishing", what, about: app, at }))
+  try (try Projector).project(recordRow({ orgId: org, entry, area: "Publishing", who, what, about: app, at }))
 }
 
 function recordingJobs<Proof, Ev extends { readonly type: string }>(
@@ -239,9 +239,9 @@ function recordingJobs<Proof, Ev extends { readonly type: string }>(
   return types.map((type) => ({
     name: `hosting_record_${type}`,
     when: (_accepted: Proof, event: Ev) => event.type === type,
-    perform: (_key: InstanceKey, accepted: Proof, idem: string, cell: CellRef) => effect {
+    perform: (_key: InstanceKey, accepted: Proof, idem: string, cell: CellRef, who: string) => effect {
       const app = appOf(accepted, cell)
-      if (app !== undefined) try recorded(app, idem, type)
+      if (app !== undefined) try recorded(app, idem, who, type)
       return [] as ReadonlyArray<Ev>
     },
   }))

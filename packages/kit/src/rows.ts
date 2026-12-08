@@ -8,6 +8,7 @@ export const RecordRow = Schema.Struct({
   orgId: Schema.String,
   entry: Schema.String,
   area: Schema.Literals(recordAreas),
+  who: Schema.String,
   what: Schema.String,
   about: Schema.String,
   at: Schema.Number,

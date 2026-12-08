@@ -30,7 +30,7 @@ export interface OutboxRow {
   readonly attempts: number
 }
 
-interface JobTarget { readonly module: string; readonly key: InstanceKey; readonly job: string; readonly lease?: { readonly id: string; readonly since: number } }
+interface JobTarget { readonly module: string; readonly key: InstanceKey; readonly job: string; readonly who?: string; readonly lease?: { readonly id: string; readonly since: number } }
 
 interface Cell {
   readonly def: AnyDef
@@ -179,9 +179,9 @@ effect function kept<T>(kind: string, id: string) {
   return row === undefined ? undefined : fromJson(row.body) as T
 }
 
-effect function signal(r: Run, to: CellRef, key: InstanceKey, body: Signal["body"], cause: LogPosition, due: number = r.now) {
+effect function signal(r: Run, to: CellRef, key: InstanceKey, body: Signal["body"], cause: LogPosition, due: number = r.now, who?: string) {
   const id = try nextId(r.cell)
-  const sent: Signal = { id, from: r.cell.ref, to, key, body, cause }
+  const sent: Signal = who === undefined ? { id, from: r.cell.ref, to, key, body, cause } : { id, from: r.cell.ref, to, key, body, cause, who }
   try run("insert into outbox (id, kind, target, body, due, attempts) values (?, 'signal', ?, ?, ?, 0)", id, cellName(to), toJson(sent), due)
 }
 
@@ -209,7 +209,7 @@ effect function logged(r: Run, area: string, key: InstanceKey, event: unknown, b
   return seq
 }
 
-effect function step(r: Run, host: AnyHost, key: InstanceKey, event: { readonly type: string }, by: unknown, cause: LogPosition, detail: unknown, gated: boolean): Stepped!ToolError!Store {
+effect function step(r: Run, host: AnyHost, key: InstanceKey, event: { readonly type: string }, by: unknown, who: string, cause: LogPosition, detail: unknown, gated: boolean): Stepped!ToolError!Store {
   const area = host.module
   try elapse(r, host, key, r.now)
   const before = try inArea(area, host.lens.load(key))
@@ -228,7 +228,7 @@ effect function step(r: Run, host: AnyHost, key: InstanceKey, event: { readonly 
   const lease = startsWork ? (try liveLease(r))?.id ?? "" : undefined
   for (const job of jobs) {
     const id = try nextId(r.cell)
-    const target: JobTarget = lease === undefined ? { module: area, key, job: job.name } : { module: area, key, job: job.name, lease: { id: lease, since: r.now } }
+    const target: JobTarget = lease === undefined ? { module: area, key, job: job.name, who } : { module: area, key, job: job.name, who, lease: { id: lease, since: r.now } }
     try run("insert into outbox (id, kind, target, body, due, attempts) values (?, 'job', ?, ?, ?, 0)", id, toJson(target), toJson(after), r.now)
   }
   r.touched.push({ area, key })
@@ -242,14 +242,14 @@ effect function step(r: Run, host: AnyHost, key: InstanceKey, event: { readonly 
     const msg = copy === undefined ? made : { ...(try inArea(rule.wire.to, copy(target.key))), ...made }
     const body: Signal["body"] = { kind: "wire", wire: rule.wire.name, msg }
     if (!sameCell(target.cell, r.cell.ref)) {
-      try signal(r, target.cell, target.key, body, here)
+      try signal(r, target.cell, target.key, body, here, r.now, who)
       continue
     }
     const keys = target.key === everyInstance ? try instancesFor(r, rule.wire.name, msg) : [target.key]
     for (const each of keys) {
-      const outcome = try acceptWire(r, rule.wire.name, msg, each, here, `${r.cell.name}:${area}:${key}:${seq}:${rule.wire.name}${target.key === everyInstance ? `:${each}` : ""}`)
+      const outcome = try acceptWire(r, rule.wire.name, msg, each, here, `${r.cell.name}:${area}:${key}:${seq}:${rule.wire.name}${target.key === everyInstance ? `:${each}` : ""}`, who)
       if (outcome === "noLease") {
-        try signal(r, r.cell.ref, each, body, here)
+        try signal(r, r.cell.ref, each, body, here, r.now, who)
         r.pending.ask = true
       }
     }
@@ -262,7 +262,7 @@ effect function refused(onRefused: "Drop" | "Absorb" | "Alert", id: string, body
   try note(kind, id, body)
 }
 
-effect function acceptWire(r: Run, wire: string, msg: unknown, key: InstanceKey, cause: LogPosition, id: string): ("applied" | "refused" | "noLease")!never!Store {
+effect function acceptWire(r: Run, wire: string, msg: unknown, key: InstanceKey, cause: LogPosition, id: string, who: string | undefined): ("applied" | "refused" | "noLease")!never!Store {
   const rule = r.cell.def.accepts.find((a) => a.wire.name === wire)
   const host = rule === undefined ? undefined : hostOf(r.cell, rule.wire.to)
   if (rule === undefined || host === undefined) {
@@ -276,7 +276,7 @@ effect function acceptWire(r: Run, wire: string, msg: unknown, key: InstanceKey,
   }
   const { event, detail } = rule.event(decoded.value)
   const by = try rule.sender(delivered("platform", cause))
-  const outcome = (step(r, host, key, event as { readonly type: string }, by, cause, detail, true) |> Effect.map(%, () => undefined)) catch (error) => error
+  const outcome = (step(r, host, key, event as { readonly type: string }, by, who ?? `service:${rule.wire.as}`, cause, detail, true) |> Effect.map(%, () => undefined)) catch (error) => error
   if (outcome === undefined) return "applied"
   if (outcome.kind === "NoLease") return "noLease"
   try refused(rule.wire.onRefused, id, { wire, key, why: outcome })
@@ -369,10 +369,10 @@ effect function onSignal(r: Run, s: Signal) {
   const body = s.body
   if (body.kind === "wire" && s.key === everyInstance) {
     for (const each of try instancesFor(r, body.wire, body.msg)) {
-      try acceptWire(r, body.wire, body.msg, each, s.cause, `${s.id}:${each}`)
+      try acceptWire(r, body.wire, body.msg, each, s.cause, `${s.id}:${each}`, s.who)
     }
   } else if (body.kind === "wire") {
-    const outcome = try acceptWire(r, body.wire, body.msg, s.key, s.cause, s.id)
+    const outcome = try acceptWire(r, body.wire, body.msg, s.key, s.cause, s.id, s.who)
     if (outcome === "noLease") {
       try ask(r)
       return { kind: "refused", why: { kind: "NoLease" } } satisfies Reply
@@ -421,7 +421,7 @@ effect function onTool(r: Run, c: ToolCommand): Reply!ToolError!Store {
   const send = (target: InstanceKey, event: unknown, by: unknown, detail?: unknown) => Effect.provideService(effect {
     const found = try decodedBy(hosts, event)
     if (found === undefined) return try fail({ kind: "NotAnInput", issues: `${c.tool} sent an event no machine of its area takes here` })
-    const stepped = try step(r, found.host, target, found.event, by, cause, detail, true)
+    const stepped = try step(r, found.host, target, found.event, by, principalKey(c.acting.principal), cause, detail, true)
     first.stepped ??= stepped
     return { before: stepped.before, after: stepped.after }
   }, CellStore, store)
@@ -450,7 +450,7 @@ effect function onOutside(r: Run, c: Extract<Command, { kind: "outside" }>) {
         const found = try decodedBy(hosts, each.event)
         const why = found === undefined
           ? "no machine here takes it"
-          : (step(r, found.host, each.key ?? ("" as InstanceKey), found.event, by, cause, each.detail, true) |> Effect.map(%, () => undefined)) catch (error) => error
+          : (step(r, found.host, each.key ?? ("" as InstanceKey), found.event, by, `service:${area ?? c.type}`, cause, each.detail, true) |> Effect.map(%, () => undefined)) catch (error) => error
         if (why !== undefined) try note("refused", `${c.id}:${i}`, { type: c.type, event: typeOf(each.event), why })
       }
     }
@@ -474,7 +474,7 @@ effect function elapse(r: Run, host: AnyHost, key: InstanceKey, to: number) {
   const cause = position(r.cell, "~clock", key, to)
   try run("update clock set last = ? where area = ? and key = ?", to, host.module, key)
   for (const event of clock(state, row.last as Instant, to as Instant).events) {
-    (step(at, host, key, event, by, cause, undefined, true) |> Effect.map(%, () => undefined)) catch () => undefined
+    (step(at, host, key, event, by, "service:clock", cause, undefined, true) |> Effect.map(%, () => undefined)) catch () => undefined
   }
   const next = clock(try inArea(host.module, host.lens.load(key)), to as Instant, to as Instant).next
   wake(r, host.module, key, next)
@@ -537,7 +537,7 @@ effect function endLeases(r: Run) {
         const cause = position(r.cell, kitArea, lease.id, lease.until)
         const state = try inArea(host.module, host.lens.load(key))
         for (const event of ending.onEnd(state)) {
-          (step({ ...r, now: lease.until }, host, key, event, by, cause, undefined, false) |> Effect.map(%, () => undefined)) catch () => undefined
+          (step({ ...r, now: lease.until }, host, key, event, by, "service:lease", cause, undefined, false) |> Effect.map(%, () => undefined)) catch () => undefined
         }
       }
     }
@@ -558,7 +558,7 @@ effect function sleepUnleased(r: Run) {
     const by = try host.self
     const cause = position(r.cell, kitArea, key, r.now)
     for (const event of ending.onEnd(try inArea(area, host.lens.load(key)))) {
-      (step(r, host, key, event, by, cause, undefined, false) |> Effect.map(%, () => undefined)) catch () => undefined
+      (step(r, host, key, event, by, "service:lease", cause, undefined, false) |> Effect.map(%, () => undefined)) catch () => undefined
     }
   }
 }
@@ -594,7 +594,7 @@ effect function onJobDone(r: Run, c: Extract<Command, { kind: "jobDone" }>) {
       const event = (host.decodeEvent(raw) |> Effect.map(%, (value) => value as { readonly type: string })) catch () => undefined
       const why = event === undefined
         ? "not an event"
-        : (step(r, host, target.key, event, by, cause, undefined, false) |> Effect.map(%, () => undefined)) catch (error) => error
+        : (step(r, host, target.key, event, by, target.who ?? `service:${target.module}`, cause, undefined, false) |> Effect.map(%, () => undefined)) catch (error) => error
       if (why !== undefined) try note("refused", `${row.id}:${i}`, { job: target.job, event: typeOf(raw), why })
     }
   }
@@ -810,12 +810,12 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
   }
 
   effect function performJob(row: OutboxRow) {
-    const target = fromJson(row.target) as JobTarget
+    const { who, ...target } = fromJson(row.target) as JobTarget
     const job = def.hosts.find((h) => h.module === target.module)?.jobs.find((j) => j.name === target.job)
     if (job === undefined) return try drop(row, { job: target, why: "no such job here" })
     if (try settle(try clock.now, (r) => unleased(r, row, target))) return
     const permitted = permitsFor(row.id)
-    const performed = job.perform(target.key, fromJson(row.body), row.id as IdemKey, ref)
+    const performed = job.perform(target.key, fromJson(row.body), row.id as IdemKey, ref, who ?? `service:${target.module}`)
       |> Effect.provideService(%, Permits, permitted.permits)
       |> Effect.provideService(%, Projector, projector)
       |> Effect.provideService(%, CellStore, store)

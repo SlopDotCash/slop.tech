@@ -1,5 +1,5 @@
 // spec/identity/index.md, "Story: Sign in and stay signed in"
-import { ids, type OrgId, type PersonId } from "@vc/kit"
+import { ids, spaceOf, type OrgId, type PersonId } from "@vc/kit"
 import { browserRedirect, defaultFetch, requestPasskeyAssertion } from "./shell/browser.ts"
 
 export interface OrgLink {
@@ -68,23 +68,24 @@ const toBase64Url = (buffer: ArrayBuffer): string => {
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
 }
 
-const decodeSpaces = (raw: unknown, own: string): ReadonlyArray<OrgLink> => {
+const decodeTeams = (raw: unknown): ReadonlyArray<OrgLink> => {
   const list = isRecord(raw) && Array.isArray(raw.items) ? raw.items : []
-  const orgs: Array<OrgLink> = []
+  const teams: Array<OrgLink> = []
   for (const item of list) {
-    if (!isRecord(item) || item.watched === "Invited") continue
+    if (!isRecord(item) || item.watched === "Invited" || item.space !== "Team" || typeof item.name !== "string") continue
     const id = ids.parse("OrgId", item.org)
-    if (id !== undefined && (item.space === "Own" || typeof item.name === "string")) orgs.push({ id, name: item.space === "Own" ? own : String(item.name) })
+    if (id !== undefined) teams.push({ id, name: item.name })
   }
-  return orgs
+  return teams
 }
 
 const decodeViewer = (sessionPayload: unknown, orgsPayload: unknown): Viewer | undefined => {
   if (!isRecord(sessionPayload)) return undefined
   const user = isRecord(sessionPayload.user) ? sessionPayload.user : undefined
-  if (user === undefined || typeof user.id !== "string" || typeof user.email !== "string") return undefined
+  const id = isRecord(user) ? ids.parse("PersonId", user.id) : undefined
+  if (user === undefined || id === undefined || typeof user.email !== "string") return undefined
   const name = typeof user.name === "string" && user.name.length > 0 ? user.name : user.email
-  return { id: user.id as PersonId, name, email: user.email, orgs: decodeSpaces(orgsPayload, name) }
+  return { id, name, email: user.email, orgs: [{ id: spaceOf(id), name }, ...decodeTeams(orgsPayload)] }
 }
 
 const errorReason = (raw: unknown, fallback: string): string => {

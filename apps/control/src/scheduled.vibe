@@ -4,7 +4,7 @@ import { MarginRow } from "@vc/billing"
 import { CallIndexRow } from "@vc/models"
 import { RecordRow, SpaceRow, cellName } from "@vc/kit"
 import { Cells } from "./cells.vibe"
-import { ListsService, type ListProjectionUpdate, type ListsStore } from "./lists.vibe"
+import { ListsService, carryOutHeldDeletions, eraseLogsOfPurged, type ListProjectionUpdate, type ListsStore } from "./lists.vibe"
 
 export type SweepKind =
   | "daily_orphan_sweep"
@@ -45,11 +45,17 @@ function scheduleForSweep(sweep: SweepKind): CronScheduleSpec {
   return controlSchedules.find((spec) => spec.sweep === sweep) ?? controlSchedules[0]!
 }
 
-effect function teamsToSweep(sweep: SweepKind): ReadonlyArray<OrgId>!! {
+effect function spacesToSweep(sweep: SweepKind, now: number): ReadonlyArray<OrgId>!!(Cells) {
   const lists = try Effect.serviceOption(ListsService)
   if (sweep !== "thirty_day_purge" || Option.isNone(lists)) return []
-  return Effect.tryPromise(() => lists.value.store.openTeams()) catch effect (cause) => {
-    try (Effect.logWarning("the teams to sweep could not be read") |> Effect.annotateLogs(%, { cause: String(cause) }))
+  const store = lists.value.store
+  try carryOutHeldDeletions()
+  try eraseLogsOfPurged()
+  Effect.tryPromise(() => store.forgetExpired(now)) catch effect (cause) => {
+    try (Effect.logWarning("expired list rows could not be forgotten") |> Effect.annotateLogs(%, { cause: String(cause) }))
+  }
+  return Effect.tryPromise(() => store.spacesToSweep()) catch effect (cause) => {
+    try (Effect.logWarning("the spaces to sweep could not be read") |> Effect.annotateLogs(%, { cause: String(cause) }))
     return [] as ReadonlyArray<OrgId>
   }
 }
@@ -71,7 +77,7 @@ export effect function dispatchSweep(
   const spec = scheduleForSweep(sweep)
   const cells = try Cells
   const bucket = Math.floor(now / spec.bucketMs)
-  const recipients = targetsForSweep(sweep, targets.orgs ?? (try teamsToSweep(sweep)))
+  const recipients = targetsForSweep(sweep, targets.orgs ?? (try spacesToSweep(sweep, now)))
   const delivered: Array<{ readonly cell: string; readonly id: string }> = []
   for (const ref of recipients) {
     const name = cellName(ref)

@@ -137,9 +137,10 @@ function reaching(reach: Reach): Reaching {
     },
     forgetSignIns: (person) => effect {
       const forget = reach.forget
-      if (forget === undefined) return
-      Effect.tryPromise(() => forget(person)) catch effect (cause) => {
+      if (forget === undefined) return false
+      return Effect.tryPromise(() => forget(person)) |> Effect.as(%, true) catch effect (cause) => {
         try (Effect.logWarning("a deleted account's sign-ins could not be removed yet") |> Effect.annotateLogs(%, { person, cause: String(cause) }))
+        return false
       }
     },
   }
@@ -389,7 +390,7 @@ export function controlWorker(
             ),
             ListsService,
             { store: listsStore },
-          ).pipe(Effect.ignoreCause)
+          ).pipe(Effect.provideService(ProviderInputs, wired.inputs), Effect.ignoreCause)
         }
         if (event.type === "queue") {
           const batch = event.input as { readonly messages: ReadonlyArray<QueueMessageLike> }
@@ -401,7 +402,7 @@ export function controlWorker(
             ),
             ListsService,
             { store: listsStore },
-          ).pipe(Effect.ignoreCause)
+          ).pipe(Effect.provideService(ProviderInputs, wired.inputs), Effect.ignoreCause)
         }
         return undefined
       })

@@ -1,5 +1,5 @@
 // spec/web/index.md, "Story: Find and manage my projects"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/design/index.md, "Story: Reach the design from the web"
-import { cellName, ids } from "@vc/kit"
+import { cellName, ids, spaceOf } from "@vc/kit"
 import { type Done, designTool, freshDesign, landTurn, reads, type TwinDesign } from "./designTwin.vibe"
 import { parseJson } from "../shell/browser.ts"
 
@@ -79,7 +79,8 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
   const save = () => options.storage?.setItem(storageKey, JSON.stringify(kept))
 
   const signIn = (email: string) => {
-    kept.person = kept.person?.email === email ? kept.person : { id: ids.make("PersonId"), name: nameOf(email), email, org: ids.make("OrgId") }
+    const id = ids.make("PersonId")
+    kept.person = kept.person?.email === email ? kept.person : { id, name: nameOf(email), email, org: spaceOf(id) }
     kept.signedIn = true
     save()
   }
