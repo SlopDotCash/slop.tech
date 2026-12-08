@@ -20,14 +20,17 @@ import {
 import {
   evaluateLifecycleGuard,
   isWebSocketUpgrade,
+  isolatedStaticResponse,
   refusalResponse,
   sanitizeForwardRequest,
 } from "./security.ts"
 
 export effect function dispatchEffect(request: WebRequest, env: DispatchEnv, ctx?: ExecutionContextLike) {
   const startedAt = clockNow(env)
-  const rawHost = requestHost(request)
-  const parsed = parseDispatchHost(rawHost, domainsFromEnv(env))
+  const domains = domainsFromEnv(env)
+  const isolated = domains.exactHost !== undefined
+  const rawHost = requestHost(request, !isolated)
+  const parsed = parseDispatchHost(rawHost, domains)
   if (parsed.kind === "invalid") {
     return refusalResponse(request, {
       status: 400,
@@ -38,17 +41,11 @@ export effect function dispatchEffect(request: WebRequest, env: DispatchEnv, ctx
   }
 
   const store = routeStoreFromEnv(env)
-  if (store === undefined) {
-    return refusalResponse(request, {
-      status: 404,
-      code: "route_not_found",
-      title: "Not Found",
-      detail: "No deployment is configured at this address.",
-    })
-  }
-
-  const route = tryPromise(() => lookupRoute(store, parsed)) catch () => undefined
-  if (route === undefined) {
+  const acceptsHost = !isolated || parsed.host === domains.exactHost
+  const route = store === undefined || !acceptsHost
+    ? undefined
+    : (tryPromise(() => lookupRoute(store, parsed)) catch () => undefined)
+  if (route === undefined || (isolated && route.env !== "production")) {
     return refusalResponse(request, {
       status: 404,
       code: "route_not_found",
@@ -61,6 +58,9 @@ export effect function dispatchEffect(request: WebRequest, env: DispatchEnv, ctx
   const path = requestPath(request)
   const method = request.method.toUpperCase()
   const websocket = isWebSocketUpgrade(request)
+  if (isolated && (websocket || (method !== "GET" && method !== "HEAD"))) {
+    return refusalResponse(request, { status: 405, code: "method_not_allowed", title: "Method Not Allowed", detail: "This ingress serves static files." })
+  }
 
   const guard = evaluateLifecycleGuard(route, startedAt)
   if (!guard.allowed && guard.refusal !== undefined) {
@@ -81,7 +81,7 @@ export effect function dispatchEffect(request: WebRequest, env: DispatchEnv, ctx
     return refused
   }
 
-  const forwarded = sanitizeForwardRequest(request, parsed.host, route.env)
+  const forwarded = sanitizeForwardRequest(request, parsed.host, route.env, isolated)
   const result = (effect {
     const response = try tryPromise(() => invokeUserWorker(env, route, forwarded))
     return { response, failed: false as const, logMessage: undefined as string | undefined }
@@ -109,7 +109,7 @@ export effect function dispatchEffect(request: WebRequest, env: DispatchEnv, ctx
     readEgress: prepareEgressMeasure(result.response, method, result.failed ? false : websocket),
     ...(result.logMessage !== undefined ? { message: result.logMessage } : {}),
   })
-  return result.response
+  return isolated ? isolatedStaticResponse(result.response) : result.response
 }
 
 export function handleDispatch(request: WebRequest, env: DispatchEnv, ctx?: ExecutionContextLike): Promise<WebResponse> {

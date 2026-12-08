@@ -15,6 +15,7 @@ export interface DispatchDeployOptions {
   readonly dispatcher?: WorkersForPlatforms.DispatchNamespace;
   readonly routes?: KV.Namespace;
   readonly routesDb?: D1.Database;
+  readonly exactHost?: string;
   readonly previewDomain?: string;
   readonly prodDomain?: string;
   readonly env?: Record<string, unknown>;
@@ -70,10 +71,12 @@ export const dispatch = (options: DispatchDeployOptions = {}) =>
     if (options.routesDb !== undefined) env.ROUTES_DB = options.routesDb;
     if (options.previewDomain !== undefined) env.PREVIEW_DOMAIN = options.previewDomain;
     if (options.prodDomain !== undefined) env.PROD_DOMAIN = options.prodDomain;
+    if (options.exactHost !== undefined) env.DISPATCH_INGRESS_HOST = options.exactHost;
     const hasEnv = Object.keys(env).length > 0;
     return Cloudflare.Worker(options.name ?? "Dispatch", {
       main,
       workersDev: true,
+      ...(options.exactHost === undefined ? {} : { domain: options.exactHost }),
       ...(hasEnv ? { env: env as never } : {}),
     });
   });

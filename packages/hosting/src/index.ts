@@ -29,6 +29,7 @@ export type {
   CloudflareConfig,
   CloudflareObservabilityResult,
   CustomHostnameResult,
+  DispatchConfig,
   DurableObjectMigration,
   HyperdriveResult,
   StaticAsset,
@@ -36,6 +37,8 @@ export type {
   WorkerUploadInput,
   WorkerUploadResult,
 } from "./cloudflare.ts";
+export { uploadRevision } from "./revision.vibe";
+export type { BuiltRevision, RevisionAsset, SourceRevision, UploadedRevision } from "./revision.vibe";
 export {
   createRailwayBackup,
   createRailwayProject,

@@ -45,6 +45,7 @@ export interface DispatchEnv {
   readonly METERING_SINK?: MeteringSink
   readonly PREVIEW_DOMAIN?: string
   readonly PROD_DOMAIN?: string
+  readonly DISPATCH_INGRESS_HOST?: string
   readonly CLOCK_NOW?: () => number
 }
 
@@ -58,11 +59,13 @@ export function domainsFromEnv(env: DispatchEnv): DispatchDomains {
   return {
     previewDomain: env.PREVIEW_DOMAIN !== undefined && env.PREVIEW_DOMAIN !== "" ? env.PREVIEW_DOMAIN : DEFAULT_DOMAINS.previewDomain,
     prodDomain: env.PROD_DOMAIN !== undefined && env.PROD_DOMAIN !== "" ? env.PROD_DOMAIN : DEFAULT_DOMAINS.prodDomain,
+    exactHost: env.DISPATCH_INGRESS_HOST?.trim().toLowerCase() || undefined,
   }
 }
 
 /** @throws {never} */
 export function routeStoreFromEnv(env: DispatchEnv): RouteStore | undefined {
+  if (env.DISPATCH_INGRESS_HOST) return env.ROUTES_DB === undefined ? undefined : d1RouteStore(env.ROUTES_DB)
   if (env.ROUTE_STORE !== undefined) return env.ROUTE_STORE
   if (env.ROUTES !== undefined) return kvRouteStore(env.ROUTES)
   if (env.ROUTES_DB !== undefined) return d1RouteStore(env.ROUTES_DB)
@@ -94,9 +97,9 @@ export function clockNow(env: DispatchEnv): number {
 }
 
 /** @throws {never} */
-export function requestHost(request: WebRequest): string {
+export function requestHost(request: WebRequest, trustHeader = true): string {
   const headerHost = request.headers.get("host")
-  if (headerHost !== null) return headerHost
+  if (trustHeader && headerHost !== null) return headerHost
   try {
     return new URL(request.url).host
   } catch {

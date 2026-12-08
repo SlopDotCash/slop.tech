@@ -21,6 +21,7 @@ export {
 } from "./metering.ts"
 export {
   customDomainKey,
+  d1ReleaseRouteStore,
   d1RouteStore,
   decodeRouteRecord,
   kvRouteStore,
@@ -29,8 +30,12 @@ export {
   productionRouteKey,
   type D1DatabaseLike,
   type D1StatementLike,
+  type DispatchRouteDatabase,
   type KvNamespaceLike,
   type MemoryRouteStore,
+  type ReleaseIntent,
+  type ReleaseRoute,
+  type ReleaseRouteStore,
   type RouteEnv,
   type RouteRecord,
   type RouteStatus,
