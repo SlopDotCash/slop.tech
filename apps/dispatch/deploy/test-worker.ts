@@ -1,5 +1,6 @@
 import {
   customDomainKey,
+  d1ReleaseRouteStore,
   d1RouteStore,
   handleDispatch,
   kvRouteStore,
@@ -7,8 +8,10 @@ import {
   previewRouteKey,
   productionRouteKey,
   type DispatchEnv,
+  type DispatchRouteDatabase,
   type DispatchWorkerFetcher,
   type ExecutionContextLike,
+  type ReleaseIntent,
   type RouteRecord,
 } from "../src/index.ts";
 
@@ -18,14 +21,8 @@ interface KvWritable {
   readonly delete: (key: string) => Promise<void>;
 }
 
-interface D1Writable {
+interface D1Writable extends DispatchRouteDatabase {
   readonly exec: (query: string) => Promise<unknown>;
-  readonly prepare: (query: string) => {
-    readonly bind: (...values: ReadonlyArray<unknown>) => {
-      readonly first: <T = Record<string, unknown>>() => Promise<T | null>;
-      readonly run: () => Promise<unknown>;
-    };
-  };
 }
 
 interface TestDispatchEnv {
@@ -60,6 +57,15 @@ export default {
         JSON.stringify({ usage: telemetry.usage, logs: telemetry.logs }),
         { headers: { "content-type": "application/json; charset=utf-8" } },
       );
+    }
+    if (url.pathname === "/__test/release" && request.method === "POST" && env.ROUTES_DB !== undefined) {
+      const body = await request.json() as { readonly intent: ReleaseIntent; readonly record?: RouteRecord };
+      const releases = await d1ReleaseRouteStore(env.ROUTES_DB);
+      if (body.record === undefined) {
+        await releases.reserve(body.intent);
+        return Response.json({ reserved: true });
+      }
+      return Response.json(await releases.activate(body.intent, body.record) ?? null);
     }
     if (url.pathname === "/__test/route" && request.method === "POST") {
       const body = (await request.json()) as {

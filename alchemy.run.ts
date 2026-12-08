@@ -135,6 +135,23 @@ export default Alchemy.Stack(
       controlConfig.CF_ACCOUNT_ID = Redacted.make(accountId);
       controlConfig.CF_EMAIL_TOKEN = Redacted.make(emailToken);
     }
+    const revisionBoatKey = process.env.BOAT_API_KEY?.trim();
+    const artifactsToken = process.env.SLOP_ARTIFACTS_API_TOKEN?.trim();
+    const wfpToken = process.env.SLOP_WFP_RUNTIME_TOKEN?.trim();
+    if (revisionBoatKey) controlConfig.REVISION_BOAT_API_KEY = Redacted.make(revisionBoatKey);
+    if (artifactsToken || wfpToken) {
+      const accountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
+      if (!accountId) throw new Error("Tenant publishing requires CLOUDFLARE_ACCOUNT_ID.");
+      controlConfig.CF_ACCOUNT_ID ??= Redacted.make(accountId);
+      if (artifactsToken) {
+        controlConfig.ARTIFACTS_TOKEN = Redacted.make(artifactsToken);
+        controlConfig.ARTIFACTS_NAMESPACE = Redacted.make(`vibecloud-${stageTarget.stage}`);
+      }
+      if (wfpToken) {
+        controlConfig.WFP_RUNTIME_TOKEN = Redacted.make(wfpToken);
+        controlConfig.WFP_ACCOUNT_ID = Redacted.make(accountId);
+      }
+    }
     const cacheConfig = runtimeConfig("SLOP_CACHE_CONFIG", !ctx.dev);
     const assets = hashAssetDirectory(webDist);
     const dispatchNamespaceName = `vibecloud-tenants-${stageTarget.stage}`;
@@ -150,6 +167,7 @@ export default Alchemy.Stack(
     const controlDb = yield* retainStateful(Cloudflare.D1.Database("ControlDb", {}));
     const controlStorage = yield* retainStateful(Cloudflare.R2.Bucket("ControlStorage", {}));
     const controlQueue = yield* Cloudflare.Queues.Queue("ControlQueue", {}).pipe(Alchemy.AdoptPolicy.adopt(true));
+    const dispatchRoutesDb = yield* retainStateful(Cloudflare.D1.Database("DispatchRoutesDb", {}));
     const controlWorker = yield* control(assets, {
       db: controlDb,
       ...controlRouting,
@@ -159,6 +177,7 @@ export default Alchemy.Stack(
         CLOUDFLARE_DISPATCH_NAMESPACE: dispatchNamespaceName,
         STORAGE: controlStorage,
         CONTROL_QUEUE: controlQueue,
+        DISPATCH_ROUTES_DB: dispatchRoutesDb,
       },
     }).pipe(Alchemy.AdoptPolicy.adopt(true));
     yield* Cloudflare.Queues.Consumer("ControlQueueConsumer", {
@@ -168,7 +187,6 @@ export default Alchemy.Stack(
     }).pipe(Alchemy.AdoptPolicy.adopt(true));
 
     const dispatchRoutes = yield* retainStateful(Cloudflare.KV.Namespace("DispatchRoutes", {}));
-    const dispatchRoutesDb = yield* retainStateful(Cloudflare.D1.Database("DispatchRoutesDb", {}));
     const dispatchNamespace = ctx.dev
       ? undefined
       : yield* retainStateful(

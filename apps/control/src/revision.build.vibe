@@ -1,0 +1,131 @@
+// spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Preview every change"
+import { BoatProvider, makeBoatProviderLayer } from "@vc/containers"
+import type { Endpoints } from "@vc/kit"
+import type { BuiltRevision, RevisionAsset, SourceRevision } from "@vc/hosting"
+import { downloadManifest } from "./revision.platform.ts"
+
+const CommitSha = Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/))
+export interface BuildRepository {
+  readonly remote: string
+  readonly token: string
+}
+
+export interface RevisionBuildConfig {
+  readonly endpoints: Endpoints
+  readonly apiKey: string
+}
+
+export error RevisionBuildFailed { readonly retryable: boolean; readonly stage: "sandbox" | "checkout" | "build" | "artifact" }
+
+const Artifact = Schema.fromJsonString(Schema.Struct({
+  sha: CommitSha,
+  files: Schema.Array(Schema.Struct({
+    path: Schema.String.check(Schema.isPattern(/^\/(?:[A-Za-z0-9_.@-]+\/)*[A-Za-z0-9_.@-]+$/)),
+    content: Schema.String,
+  })),
+}))
+const maxFiles = 1_000
+const maxBytes = 8 * 1024 * 1024
+const manifestPath = "/tmp/slop-dist.json"
+const sourcePath = ".slop-source"
+
+const checkoutCommand = [
+  "set -eu",
+  `git init -q ${sourcePath}`,
+  `cd ${sourcePath}`,
+  'git -c credential.helper= -c "http.extraHeader=Authorization: Bearer $SLOP_REPO_AUTH" -c http.followRedirects=false fetch --no-tags --depth=1 "$SLOP_REPO_URL" "$SLOP_SHA"',
+  'git -c core.hooksPath=/dev/null checkout --detach "$SLOP_SHA"',
+  'test "$(git rev-parse HEAD)" = "$SLOP_SHA"',
+].join("\n")
+
+const packCommand = `node --input-type=module <<'SLOP_PACK'
+import fs from "node:fs";
+import { execFileSync } from "node:child_process";
+const sha = execFileSync("git", ["rev-parse", "HEAD"], {encoding: "utf8"}).trim();
+const root = "dist";
+if (!fs.lstatSync(root).isDirectory()) throw new Error("Expected a dist directory");
+const files = [];
+let total = 0;
+function walk(directory, prefix) {
+  for (const entry of fs.readdirSync(directory, {withFileTypes: true})) {
+    if (!/^[A-Za-z0-9_.@-]+$/.test(entry.name) || entry.name.startsWith(".")) throw new Error("Unsupported asset name");
+    const filename = directory + "/" + entry.name;
+    const path = prefix + "/" + entry.name;
+    if (entry.isDirectory()) {
+      walk(filename, path);
+    } else {
+      if (!entry.isFile()) throw new Error("Dist files must be regular files");
+      total += fs.statSync(filename).size;
+      if (total > ${maxBytes} || files.length >= ${maxFiles}) throw new Error("Dist exceeds the deployment size limit");
+      files.push({path, content: fs.readFileSync(filename).toString("base64")});
+    }
+  }
+}
+walk(root, "");
+if (!files.some(({path}) => path === "/index.html")) throw new Error("Expected dist/index.html");
+fs.writeFileSync("${manifestPath}", JSON.stringify({sha, files}));
+SLOP_PACK`
+
+const buildCommand = ["set -eu", "rm -rf -- dist", "pnpm install --frozen-lockfile", "pnpm build", packCommand].join("\n")
+
+export effect function buildRevision(config: RevisionBuildConfig, revision: SourceRevision, source: BuildRepository): BuiltRevision!RevisionBuildFailed {
+  const provider = makeBoatProviderLayer({ BOAT_API_KEY: config.apiKey }, config.endpoints)
+  const sourceUrl = try Effect.try({
+    try: () => new URL(source.remote),
+    catch: () => new RevisionBuildFailed({ retryable: false, stage: "checkout" }),
+  })
+  if (sourceUrl.protocol !== "https:" || sourceUrl.username !== "" || sourceUrl.password !== "" || sourceUrl.search !== "" || sourceUrl.hash !== "") {
+    throw new RevisionBuildFailed({ retryable: false, stage: "checkout" })
+  }
+  provide provider {
+    const boat = try BoatProvider
+    const created = try (boat.createSandbox({ name: `build-${revision.sha.slice(0, 12)}`, noEnv: true, ttlSeconds: 600 })
+      |> Effect.mapError(%, (cause) => new RevisionBuildFailed({ ...cause, stage: "sandbox" })))
+    return try ensuring(
+      effect {
+        let ready = created.state === "ready"
+        for (let attempt = 0; attempt < 60 && !ready; attempt += 1) {
+          try sleep("1 second")
+          const sandbox = try (boat.getSandbox(created.id)
+            |> Effect.mapError(%, (cause) => new RevisionBuildFailed({ ...cause, stage: "sandbox" })))
+          ready = sandbox?.state === "ready"
+        }
+        if (!ready) throw new RevisionBuildFailed({ retryable: true, stage: "sandbox" })
+        const checkout = try (boat.execCommand({
+          sandboxId: created.id, command: checkoutCommand, timeoutSeconds: 90,
+          env: { SLOP_REPO_URL: sourceUrl.href, SLOP_REPO_AUTH: source.token, SLOP_SHA: revision.sha, GIT_TERMINAL_PROMPT: "0" },
+        }) |> Effect.mapError(%, (cause) => new RevisionBuildFailed({ ...cause, stage: "checkout" })))
+        if (!checkout.success || checkout.exitCode !== 0) throw new RevisionBuildFailed({ retryable: checkout.timedOut, stage: "checkout" })
+        const built = try (boat.execCommand({ sandboxId: created.id, command: buildCommand, cwd: sourcePath, timeoutSeconds: 300 })
+          |> Effect.mapError(%, (cause) => new RevisionBuildFailed({ ...cause, stage: "build" })))
+        if (!built.success || built.exitCode !== 0) throw new RevisionBuildFailed({ retryable: built.timedOut, stage: "build" })
+        const raw = try Effect.tryPromise({
+          try: () => downloadManifest({ apiUrl: config.endpoints.boat, apiKey: config.apiKey }, created.id, manifestPath),
+          catch: () => new RevisionBuildFailed({ retryable: true, stage: "artifact" }),
+        })
+        const artifact = try (Schema.decodeUnknownEffect(Artifact)(raw)
+          |> Effect.mapError(%, () => new RevisionBuildFailed({ retryable: false, stage: "artifact" })))
+        const paths = new Set<string>()
+        let total = 0
+        const assets: Array<RevisionAsset> = []
+        for (const file of artifact.files) {
+          if (paths.has(file.path) || file.path.split("/").slice(1).some((part) => part.startsWith("."))) {
+            throw new RevisionBuildFailed({ retryable: false, stage: "artifact" })
+          }
+          const content = try Effect.try({
+            try: () => Uint8Array.from(atob(file.content), (character) => character.charCodeAt(0)),
+            catch: () => new RevisionBuildFailed({ retryable: false, stage: "artifact" }),
+          })
+          paths.add(file.path)
+          total += content.byteLength
+          assets.push({ path: file.path, content })
+        }
+        if (artifact.sha !== revision.sha || !paths.has("/index.html") || paths.size > maxFiles || total > maxBytes) {
+          throw new RevisionBuildFailed({ retryable: false, stage: "artifact" })
+        }
+        return { revision, assets }
+      },
+      effect { boat.deleteSandbox(created.id) catch () => undefined },
+    )
+  }
+}
