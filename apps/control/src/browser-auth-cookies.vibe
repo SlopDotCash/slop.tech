@@ -1,0 +1,106 @@
+// spec/identity/index.md, "Story: Sign in and stay signed in"; spec/approvals/index.md, "Story: Step up for anything risky"
+import type { Auth } from "./auth.vibe"
+import { WebHeaders, WebRequest, WebResponse } from "./auth.platform.ts"
+
+const legacyPrefix = "__Secure-better-auth."
+const hostPrefix = "__Host-better-auth."
+const sessionName = `${legacyPrefix}session_token`
+const rememberName = `${legacyPrefix}dont_remember`
+schema LiveSession { session: { expiresAt: string } }
+
+function cookieName(pair: string): string {
+  return pair.split("=", 1)[0]?.trim() ?? ""
+}
+
+function cookieValue(pair: string): string {
+  return pair.slice(pair.indexOf("=") + 1).trim()
+}
+
+function browserCookies(headers: Headers) {
+  const legacy = new Map<string, Array<string>>()
+  const host = new Map<string, Array<string>>()
+  const kept: Array<string> = []
+  for (const pair of (headers.get("cookie") ?? "").split(";").map((value) => value.trim()).filter(Boolean)) {
+    const name = cookieName(pair)
+    const isHost = name.startsWith(hostPrefix)
+    if (!isHost && !name.startsWith(legacyPrefix)) {
+      kept.push(pair)
+      continue
+    }
+    const key = isHost ? `${legacyPrefix}${name.slice(hostPrefix.length)}` : name
+    const source = isHost ? host : legacy
+    const candidates = source.get(key) ?? []
+    candidates.push(cookieValue(pair))
+    source.set(key, candidates)
+  }
+  const fallback = new Map<string, string>()
+  const selected = new Map<string, string>()
+  for (const name of new Set([...host.keys(), ...legacy.keys()])) {
+    const candidates = host.get(name) ?? legacy.get(name)
+    if (candidates?.length !== 1 || candidates[0] === undefined) continue
+    const value = candidates[0]
+    kept.push(`${name}=${value}`)
+    selected.set(name, value)
+    if (!host.has(name)) fallback.set(name, value)
+  }
+  const normalized = new WebHeaders(headers)
+  if (kept.length > 0) normalized.set("cookie", kept.join("; "))
+  else normalized.delete("cookie")
+  return { headers: normalized, legacy, fallback, selected }
+}
+
+export function browserSessionHeaders(headers: Headers, origin: string): Headers {
+  return origin.startsWith("https://") ? browserCookies(headers).headers : headers
+}
+
+function hostBoundCookie(name: string, value: string, attributes: ReadonlyArray<string>): string {
+  const retained = attributes.filter((attribute) => !["domain", "path", "secure"].includes(cookieName(attribute).toLowerCase()))
+  return [`${hostPrefix}${name.slice(legacyPrefix.length)}=${value}`, ...retained, "Path=/", "Secure"].join("; ")
+}
+
+const expireLegacy = (name: string, path = "Path=/") => `${name}=; ${path}; Max-Age=0; Secure; HttpOnly; SameSite=Lax`
+
+export async function handleBrowserAuth(request: Request, handler: Auth["handler"]): Promise<Response> {
+  const url = new URL(request.url)
+  if (url.protocol !== "https:") return handler(request)
+
+  const prepared = browserCookies(request.headers)
+  const response = await handler(new WebRequest(request, { headers: prepared.headers }))
+  const headers = new WebHeaders(response.headers)
+  const written = new Set<string>()
+  const cookies = response.headers.getSetCookie()
+  headers.delete("set-cookie")
+  for (const cookie of cookies) {
+    const [pair = "", ...attributes] = cookie.split(";").map((part) => part.trim())
+    const name = cookieName(pair)
+    if (!name.startsWith(legacyPrefix)) {
+      headers.append("set-cookie", cookie)
+      continue
+    }
+    written.add(name)
+    headers.append("set-cookie", hostBoundCookie(name, cookieValue(pair), attributes))
+    if (prepared.legacy.has(name)) {
+      headers.append("set-cookie", expireLegacy(name, attributes.find((attribute) => cookieName(attribute).toLowerCase() === "path")))
+    }
+  }
+
+  const legacySession = prepared.fallback.get(sessionName)
+  if (legacySession !== undefined && !written.has(sessionName) && response.ok && request.method === "GET" && url.pathname === "/auth/get-session") {
+    const raw: unknown = await response.clone().json().catch(() => undefined)
+    const session = Schema.decodeUnknownOption(LiveSession)(raw)
+    if (Option.isSome(session)) {
+      const expires = new Date(session.value.session.expiresAt)
+      if (expires.getTime() > Date.now()) {
+        const remember = prepared.fallback.get(rememberName)
+        const attributes = ["HttpOnly", "SameSite=Lax", ...(prepared.selected.has(rememberName) ? [] : [`Expires=${expires.toUTCString()}`])]
+        headers.append("set-cookie", hostBoundCookie(sessionName, legacySession, attributes))
+        headers.append("set-cookie", expireLegacy(sessionName))
+        if (remember !== undefined) {
+          headers.append("set-cookie", hostBoundCookie(rememberName, remember, ["HttpOnly", "SameSite=Lax"]))
+          headers.append("set-cookie", expireLegacy(rememberName))
+        }
+      }
+    }
+  }
+  return new WebResponse(response.body, { status: response.status, statusText: response.statusText, headers })
+}

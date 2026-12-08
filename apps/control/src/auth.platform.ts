@@ -144,6 +144,10 @@ export function makeJsonWebResponse(body: unknown, status: number): Response {
   });
 }
 
+export const WebHeaders = Headers;
+export const WebRequest = Request;
+export const WebResponse = Response;
+
 function agentClientOf(raw: unknown): AgentClient {
   if (typeof raw === "string" && knownAgents.has(raw)) return raw as AgentClient;
   return "hosted-connector";
