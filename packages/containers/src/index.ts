@@ -1,4 +1,5 @@
-export { containers, containersMachine, poolMachine, sweepOrphanProviders } from "./area.vibe";
+export { containers, containersMachine, leasedContainers, poolMachine, sweepOrphanProviders } from "./area.vibe";
+export type { LeasedRevisionWork } from "./revision-jobs.vibe";
 export { box, createBoxRunner, type BoxRunnerConfig } from "./box.ts";
 export {
   BoatProvider,

@@ -1656,8 +1656,8 @@
         "a3364d028444"
       ],
       "Story: Wire and tool bindings for checks / Checks declares its cross-area wires and read tool": [
-        "e3b0c44298fc",
-        "99b0ef81d624",
+        "8ad7d9cbf3e0",
+        "ee27ba5e851a",
         "678a048cc563"
       ]
     },
@@ -1906,7 +1906,7 @@
       ],
       "Story: Wire and tool bindings for containers / Containers declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "fdeb51a14d0d",
+        "ab329be85b99",
         "678a048cc563"
       ]
     },

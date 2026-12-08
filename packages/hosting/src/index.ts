@@ -38,7 +38,7 @@ export type {
   WorkerUploadResult,
 } from "./cloudflare.ts";
 export { uploadRevision } from "./revision.vibe";
-export type { BuiltRevision, RevisionAsset, SourceRevision, UploadedRevision } from "./revision.vibe";
+export type { BuiltRevision, RevisionAsset, UploadedRevision } from "./revision.vibe";
 export {
   createRailwayBackup,
   createRailwayProject,

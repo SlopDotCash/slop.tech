@@ -518,10 +518,19 @@ pure val eval_witness_sometimesMainFreeRerun = (
 
 ### Checks declares its cross-area wires and read tool
 
+An authenticated push carries the same repository, branch and commit into
+the container that prepares that revision. The container needs its normal
+organization lease before it can provision the build.
+
 ```quint
 import wire as W from "../kinds/wire"
 import tool as T from "../kinds/tool"
 
+pure val emitChecksBuildRevision: W::Wire = {
+  name: "checksBuildRevision", side: W::Emit, from: "checks",
+  after: Set("arrive"), to: "containers",
+  does: "provision", as: "Owner", onRefused: W::Drop, machine: reflected
+}
 pure val emitChecksPassHosting: W::Wire = {
   name: "checksPassHosting", side: W::Emit, from: "checks",
   after: Set("runStage", "reuseStage", "pauseRun"), to: "hosting",

@@ -740,6 +740,11 @@ pure val emitContainersChargeBilling: W::Wire = {
   does: "charge", as: "Staff", onRefused: W::Absorb, machine: reflected
 }
 
+pure val acceptChecksBuildRevision: W::Wire = {
+  name: "checksBuildRevision", side: W::Accept, from: "checks",
+  after: Set("arrive"), to: "containers",
+  does: "provision", as: "Owner", onRefused: W::Drop, machine: reflected
+}
 pure val acceptIdentityStopContainers: W::Wire = {
   name: "identityStopContainers", side: W::Accept, from: "identity",
   after: Set("suspend", "reinstate", "closeOrganization", "closeDormant", "restore"),
