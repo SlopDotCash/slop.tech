@@ -1680,8 +1680,8 @@
         "5b330617fc3b"
       ],
       "Story: Open the preview / Every version that passed its checks becomes the preview": [
-        "477e26abb31c",
-        "422f48891a5f",
+        "43e0f8db979b",
+        "92d1989ccfea",
         "349d18fee540"
       ],
       "Story: Open the preview / A version goes live at the preview address once it is uploaded, and only a version that passed its checks": [

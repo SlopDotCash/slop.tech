@@ -1,4 +1,4 @@
-// spec/containers/index.md, "Story: Start working in seconds"; spec/containers/index.md, "Story: Clean up after me"; spec/checks/index.md, "Story: Check every change"; spec/cache/index.md, "Story: Never install twice"; spec/cache/index.md, "Story: Keep my cache mine"; spec/hosting/index.md, "Story: Open the preview"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/models/index.md, "Story: Record every model call"
+// spec/containers/index.md, "Story: Start working in seconds"; spec/containers/index.md, "Story: Clean up after me"; spec/checks/index.md, "Story: Check every change"; spec/cache/index.md, "Story: Never install twice"; spec/cache/index.md, "Story: Keep my cache mine"; spec/hosting/index.md, "Story: Open the preview"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/models/index.md, "Story: Record every model call"; spec/builds/index.md, "Story: Create the app"
 import { assert, it } from "@effect/vitest"
 import { cellName, ids } from "@vc/kit"
 import type { CellRef, ContainerId, InstanceKey } from "@vc/kit"
@@ -9,6 +9,7 @@ import { fullTwinLayer, inCells, memorySql, openDatabase, scratchDir, sendHttp, 
 import { initial as orgInitial } from "@vc/identity"
 import { CallRecords, makeCallRecords } from "@vc/models"
 import { DEFAULT_NAMESPACE, Twins } from "@vc/twins"
+import { memberOf } from "./session.auth.vibe"
 
 import {
   configFromEnv,
@@ -44,6 +45,7 @@ const keepCacheMine = `spec/cache/index.md, "Story: Keep my cache mine"`
 const previewChange = `spec/hosting/index.md, "Story: Open the preview"`
 const runGoal = `spec/swarm/index.md, "Story: Give a goal and let it run"`
 const recordCalls = `spec/models/index.md, "Story: Record every model call"`
+const createApp = `spec/builds/index.md, "Story: Create the app"`
 
 it.live(`Start working in seconds: box daemon health, HMAC-SHA256 vc_run_ token auth, expiry, scope enforcement, and scoped Effect lifecycle (${startSeconds})`, () =>
   effect {
@@ -574,17 +576,6 @@ const repoRoot = new URL("../../../", import.meta.url).pathname
 
 const fixtureBrief = "Add hello.txt saying hello, show it, and check the work."
 
-const plantedBuild = {
-  current: {
-    number: 1, kind: "Create", who: "per_01J0000000000000000000000A", revision: 0, whole: "w1", began: 0, stage: "Building", held: true,
-    marks: [{ story: 2, title: "Say hello", mark: "m" }], asked: [2], call: "call", recorded: true,
-    steps: { 0: { story: 2, title: "Say hello", state: "Waiting", activity: "Idle" } }, count: 1,
-    rules: [{ story: 2, text: "hello.txt says hello", quint: "pure def alwaysHello(s: State): bool = true", proves: false, state: "NotChecked" }],
-    merged: false, previewed: false, repaired: false, why: "NoReason",
-  },
-  built: -1, whole: "", app: "tables", marks: [], next: 2, notice: false,
-}
-
 const fixtureReplies = [
   { kind: "tool_use", name: "read_file", input: { path: "hello.txt" } },
   { kind: "tool_use", name: "write_file", input: { path: "hello.txt", content: "hello\n" } },
@@ -608,13 +599,14 @@ effect function cli(argv: ReadonlyArray<string>) {
   return Effect.try(() => JSON.parse(out.join("")) as { readonly data?: { readonly calls?: ReadonlyArray<Record<string, unknown>> } }) catch () => ({ data: undefined })
 }
 
-it.live(`A helper builds a task: its refused push is handed in by a helper started again, and checks that fail once are repaired on a branch that main, pushed meanwhile, is merged into, with the conflicting file named in what the helper is asked (${runGoal}; ${recordCalls})`, () =>
+it.live(`Create app plans one step and a helper builds it: its refused push is handed in by a helper started again, and checks that fail once are repaired on a branch that main, pushed meanwhile, is merged into, with the conflicting file named in what the helper is asked (${createApp}; ${runGoal}; ${recordCalls})`, () =>
   effect {
     provide fullTwinLayer() {
       const { endpoints } = try Twins
       const org = ids.make("OrgId")
       const project = ids.make("ProjectId")
       const staff = ids.make("PersonId")
+      const person = ids.make("PersonId")
       const goal = "build-1"
       const authSecret = "box-journey-run-secret"
       const staffSecret = "box-journey-staff-secret"
@@ -690,13 +682,21 @@ it.live(`A helper builds a task: its refused push is handed in by a helper start
       }
 
       const projectRt = try cells.at(projectRef)
-      const planting = dbOf(projectRef)
-      planting.run("insert into machine (area, key, state, seq) values ('builds', 'builds', ?, 1)", JSON.stringify(plantedBuild))
-      planting.run("insert into row (area, kind, id, body) values ('builds', 'brief', '1/0', ?)", fixtureBrief)
-      planting.close()
-      for (const [wire, msg] of [["buildsOpenSwarm", { needs: [] }], ["buildsRunSwarm", {}]] as const) {
-        try projectRt.command({ kind: "signal", signal: { id: `sig:${wire}`, from: projectRef, to: projectRef, key: goal as InstanceKey, body: { kind: "wire", wire, msg }, cause: { cell: projectRef, area: "test", key: "" as InstanceKey, seq: 1 } } })
+      const editor = memberOf(org, person)
+      const tool = (name: string, input: Readonly<Record<string, unknown>>) => effect {
+        const reply = try projectRt.command({ kind: "tool", tool: name, acting: editor, input: { org, project, ...input }, idem: ids.make("IdemKey") })
+        return reply.kind === "done" ? reply.value : undefined
       }
+      const wire = (name: string, msg: unknown) =>
+        projectRt.command({ kind: "signal", signal: { id: `sig:${name}`, from: projectRef, to: projectRef, key: "builds" as InstanceKey, body: { kind: "wire", wire: name, msg }, cause: { cell: projectRef, area: "test", key: "" as InstanceKey, seq: 1 } } })
+      try tool("design_saveStory", { story: { title: "Say hello", purpose: "As a visitor I want to be greeted so that I feel welcome", steps: [{ text: "See hello", links: [] }] } })
+      const document = (try tool("design_download", {})) as { readonly doc: { readonly stories: ReadonlyArray<{ readonly id: number }> } } | undefined
+      const story = document?.doc.stories[0]?.id ?? 0
+      const planReply = { kind: "tool_use", name: "plan_app", input: { steps: [{ story, needs: [], brief: fixtureBrief, rules: [{ text: "hello.txt says hello", quint: "pure def alwaysHello(s: State): bool = true", proves: false }] }] } }
+      try promise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, { body: { reset: true, replies: [planReply, ...fixtureReplies] } }))
+      try wire("namesNameBuilds", { org, project, name: "tables" })
+      try tool("builds_create", {})
+      try wire("billingDecideBuilds", { build: 1, granted: true, refusal: "NoReason", who: person })
       let stage: "refusing" | "starting again" | "repairing" = "refusing"
       let finished: Seen | undefined = undefined
       for (let round = 0; round < 1200 && finished === undefined; round++) {
@@ -770,8 +770,8 @@ it.live(`A helper builds a task: its refused push is handed in by a helper start
         assert.deepStrictEqual([branch.files, branch.subjects.toSorted(), branch.merges], [["hello.txt", "main.txt"], ["Main moved on", `Task 0 of ${goal}`, `Task 0 of ${goal}`, `Task 0 of ${goal}`], [`Task 0 of ${goal}`]])
         assert.deepStrictEqual([merging.length, merging.every((body) => body.includes(fixtureBrief) && body.includes("Resolve those conflicts."))], [3, true])
         assert.deepStrictEqual(
-          [calls.length, [...new Set(calls.map((call) => [call.trace, call.size, call.phase].join(" ")))], (twinSaw.json as { readonly totals: { readonly requests: number } }).totals.requests],
-          [fixtureReplies.length, [`${goal} Medium Answered`], fixtureReplies.length],
+          [calls.length, [...new Set(calls.map((call) => [call.trace, call.size, call.phase].join(" ")))].toSorted(), (twinSaw.json as { readonly totals: { readonly requests: number } }).totals.requests],
+          [fixtureReplies.length + 1, [`${goal} Large Answered`, `${goal} Medium Answered`], fixtureReplies.length + 1],
         )
         assert.deepStrictEqual(ended, [[0, false], [0, true], [1, true]])
         assert.deepStrictEqual(pushes, Array.from({ length: 3 }, () => `git -c -c push -q ${control.url}/git/${org}/${project}.git HEAD:refs/heads/task/${goal}/0`))

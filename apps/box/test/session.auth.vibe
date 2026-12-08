@@ -1,0 +1,7 @@
+// spec/builds/index.md, "Story: Create the app"
+import { verifiedFrom } from "@vc/kit"
+import type { Acting, OrgId, PersonId } from "@vc/kit"
+
+export function memberOf(org: OrgId, who: PersonId): Acting {
+  return { principal: verifiedFrom({ kind: "session", person: who, via: "web" }), org, role: "Editor" }
+}

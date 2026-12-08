@@ -804,6 +804,8 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
         try read<unknown>("builds_update", at)
         const trimmed = try builtUntil(5)
         const trimmedCalls = try calls
+        const [trimmedHelper = ""] = try containersOf("build-5")
+        const trimmedBrief = (try env.apiTool("builds_readBrief", `run:${org}:${project}:${trimmedHelper}`, { ...at, goal: "build-5", task: 0 })).json.value
 
         try read<unknown>("design_editText", { ...at, element: design.doc.stories[0]?.steps[0]?.links[0] ?? 0, words: "Book now" })
         env.flags.settling = false
@@ -872,7 +874,7 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
           outOfDate: false,
         })
         try same([updatedCalls, updatedTrace], [paidCalls - 30, ["BuildPlan the person Answered", "Run the person Answered", "Run the person Answered"]])
-        try same([storyTakenOut, viewOf(trimmed), trimmedCalls], [true, { stage: "PreviewReady", why: "NoReason", kind: "Update", asked: [], repaired: false, steps: [["", "Done"]], rules: [], outOfDate: false }, paidCalls - 35])
+        try same([storyTakenOut, viewOf(trimmed), trimmedCalls, trimmedBrief], [true, { stage: "PreviewReady", why: "NoReason", kind: "Update", asked: [], repaired: false, steps: [["", "Done"]], rules: [], outOfDate: false }, paidCalls - 35, "Cancelling a booking was taken out of the design: take it out of the app."])
         try same(stopped, [{ stage: "Stopped", why: "NoReason", kind: "Update", asked: [book], repaired: false, steps: [], rules: [], outOfDate: true }, paidCalls - 35, []])
         try same([whileBuilding.builds.current.stage, stoppedBuilding, stoppedGoal], ["Building", ["Stopped", paidCalls - 35], ["Stopped", []]])
         try same([beforeDelete.builds.current.stage, deleted, deletedGoal], ["Building", ["Stopped", paidCalls - 35], ["Stopped", []]])

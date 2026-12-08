@@ -64,7 +64,11 @@ const buildsLens: Lens<State, Proof, Detail | undefined> = {
     )
     const event = proof.event
     if (event.type === "planStep") keep(store, "brief", briefId(event.number, proof.state.current.count - 1), event.brief)
-    if ((event.type === "create" || event.type === "update") && detail?.design !== undefined) keep(store, "design", String(proof.state.current.number), detail.design)
+    if (event.type === "create" || event.type === "update") {
+      const number = proof.state.current.number
+      store.run("delete from row where area = ? and ((kind = 'design' and id <> ?) or (kind = 'brief' and id not like ?))", area, String(number), `${number}/%`)
+      if (detail?.design !== undefined) keep(store, "design", String(number), detail.design)
+    }
   },
 }
 
@@ -484,9 +488,10 @@ function briefOf(store: SqlDriver, number: number, task: number): string {
   const build = state.current
   const step = Builds.taskOf(build, task)
   if (build.number !== number || task < 0 || task >= build.count) return ""
-  if (step.story === 0) return fixBrief
+  const planned = bodyIn(store, "brief", briefId(number, task))
+  if (step.story === 0) return planned ?? fixBrief
   const rules = build.rules.filter((r) => r.story === step.story).map((r) => `- ${r.text}\n  ${r.quint}`)
-  return [bodyIn(store, "brief", briefId(number, task)) ?? "", rules.length === 0 ? "" : `The rules this story must keep:\n${rules.join("\n")}`].filter((line) => line !== "").join("\n\n")
+  return [planned ?? "", rules.length === 0 ? "" : `The rules this story must keep:\n${rules.join("\n")}`].filter((line) => line !== "").join("\n\n")
 }
 
 const buildsTools = bindTools(

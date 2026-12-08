@@ -64,14 +64,17 @@ pure def lawMayBuildIsIdentitys(by: Sender): bool = mayBuild(by) iff I::may(role
 ### Every version that passed its checks becomes the preview
 
 A build's checks passing on main make the next version, and the preview
-moves to it at once, naming the run that passed. A preview staff took down
-stays down while new versions arrive.
+moves to it at once, naming the run that passed. Checks that pass on main
+outside a build name no run, and the preview keeps naming the last build's
+run, so a build whose version is overtaken before it goes live still hears
+that it did. A preview staff took down stays down while new versions arrive.
 
 ```quint
 pure def canPassMainChecks(a: App, runKey: str, by: Sender): bool = by == Owner
-pure def passMainChecks(a: App, runKey: str, by: Sender): App = { ...a, preview: a.preview + 1, passed: runKey }
+pure def passMainChecks(a: App, runKey: str, by: Sender): App =
+  { ...a, preview: a.preview + 1, passed: if (runKey == "") a.passed else runKey }
 
-pure val runKeyValues = Set("build-1/main-0")
+pure val runKeyValues = Set("", "build-1/main-0")
 
 pure def stepOnlyAPassMovesThePreview(before: App, via: str, after: App): bool =
   (after.preview != before.preview) implies (via == "passMainChecks" and after.preview == before.preview + 1)
