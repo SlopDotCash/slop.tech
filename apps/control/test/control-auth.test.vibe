@@ -311,6 +311,7 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
     const mem = memoryD1()
     const cells = try inCells(stubAreas, { policy: policiesFor("20"), dir: scratchDir() })
     const tombstones = d1Tombstones(mem.db)
+    const retiredApple = { APPLE_CLIENT_ID: "app.vibecloud", APPLE_CLIENT_SECRET: "stale-config" }
     const auth = try makeAuth({
       database: mem.db as never,
       origin: base,
@@ -324,6 +325,9 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
         TURNSTILE_SECRET: "1x0000000000000000000000000000000AA",
         GITHUB_CLIENT_ID: "Iv1.vc",
         GITHUB_CLIENT_SECRET: "twin-github-client-secret",
+        GOOGLE_CLIENT_ID: "twin-google-client",
+        GOOGLE_CLIENT_SECRET: "twin-google-client-secret",
+        ...retiredApple,
       },
       tombstones,
       emailRateLimit: { windowMs: 10 * 60_000, max: 3 },
@@ -419,14 +423,23 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
       body: JSON.stringify({ name: "Fresh Co", slug: "fresh-co" }),
     }))
 
-    const socialInit = try promise(() => httpCall(handler, `${base}/auth/sign-in/social`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ provider: "github", callbackURL: `${base}/` }),
+    const social = (target: typeof handler, provider: string) => promise(() => httpCall(target, `${base}/auth/sign-in/social`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ provider, callbackURL: `${base}/` }),
     }))
+    const github = try social(handler, "github")
+    const google = try social(handler, "google")
+    const retired = try social(handler, "apple")
+    const retiredGeneric = try promise(() => httpCall(handler, `${base}/auth/sign-in/oauth2`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ providerId: "apple", callbackURL: `${base}/` }),
+    }))
+    const nativeDb = memoryD1()
+    const native = try makeAuth({ database: nativeDb.db as never, origin: base, secret: authSecret, clock, secrets: retiredApple })
+    try promise(() => ensureAuthSchema(native, nativeDb.db))
+    const retiredNative = try social((request) => native.handler(request), "apple")
     const discovery = try promise(() => httpCall(handler, `${base}/.well-known/oauth-authorization-server`))
 
     try Effect.try(() => mem.close())
+    try Effect.try(() => nativeDb.close())
     try Effect.try(() => {
       assert.strictEqual(noTurnstile.status, 403)
       assert.strictEqual(failTurnstile.status, 403)
@@ -441,8 +454,13 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
       assert.deepStrictEqual([rate2.status, rate3.status, rate4.status], [200, 200, 429])
       assert.strictEqual(tombstonedOrg.status, 400)
       assert.strictEqual(freshOrg.status, 200)
-      const socialUrl = (socialInit.body as { readonly url?: string })?.url ?? ""
-      assert.ok(socialUrl.startsWith(`${endpoints.oauth}/github/login/oauth/authorize`), `expected oauth twin url, got ${socialUrl}`)
+      const socialUrl = (body: unknown) => Schema.decodeUnknownOption(Schema.Struct({ url: Schema.String }))(body)
+      const githubUrl = socialUrl(github.body)
+      const googleUrl = socialUrl(google.body)
+      assert.isTrue(Option.isSome(githubUrl) && githubUrl.value.url.startsWith(`${endpoints.oauth}/github/login/oauth/authorize`))
+      assert.isTrue(Option.isSome(googleUrl) && googleUrl.value.url.startsWith(`${endpoints.oauth}/google/o/oauth2/v2/auth`))
+      assert.deepStrictEqual([retired.status, retiredGeneric.status, retiredNative.status], [404, 404, 404])
+      assert.isFalse([retired, retiredGeneric, retiredNative].some((response) => Object.hasOwn(response.headers, "location")))
       assert.strictEqual(discovery.status, 200)
       assert.ok(typeof (discovery.body as { readonly issuer?: string })?.issuer === "string")
     })

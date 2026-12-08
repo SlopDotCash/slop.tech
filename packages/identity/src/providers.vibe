@@ -24,6 +24,8 @@ export interface OAuthExchangeResult {
   readonly scope: string
 }
 
+type OAuthProvider = "github" | "google"
+
 export error IdentityProviderError {
   readonly provider: "email" | "turnstile" | "oauth"
   readonly message: string
@@ -33,8 +35,8 @@ export error IdentityProviderError {
 export service IdentityProviders {
   sendEmail(mail: MailPayload): EmailSendResult!IdentityProviderError
   verifyTurnstile(token: string, remoteip?: string): TurnstileCheckResult!IdentityProviderError
-  oauthAuthorizeUrl(provider: "github" | "google" | "apple", clientId: string, redirectUri: string, state: string): string!IdentityProviderError
-  exchangeOAuthCode(provider: "github" | "google" | "apple", params: { readonly clientId: string; readonly clientSecret: string; readonly code: string; readonly redirectUri: string }): OAuthExchangeResult!IdentityProviderError
+  oauthAuthorizeUrl(provider: OAuthProvider, clientId: string, redirectUri: string, state: string): string!IdentityProviderError
+  exchangeOAuthCode(provider: OAuthProvider, params: { readonly clientId: string; readonly clientSecret: string; readonly code: string; readonly redirectUri: string }): OAuthExchangeResult!IdentityProviderError
 }
 
 effect function postJson(url: string, body: unknown, headers: Record<string, string>) {
@@ -54,11 +56,10 @@ effect function postForm(url: string, fields: Record<string, string>, headers: R
   return { status: response.status, body: parsed }
 }
 
-function oauthPathsOf(provider: "github" | "google" | "apple"): { readonly authorize: string; readonly token: string } {
-  if (provider === "github") return { authorize: "/github/login/oauth/authorize", token: "/github/login/oauth/access_token" }
-  if (provider === "google") return { authorize: "/google/o/oauth2/v2/auth", token: "/google/token" }
-  return { authorize: "/apple/auth/authorize", token: "/apple/auth/token" }
-}
+const oauthPaths = {
+  github: { authorize: "/github/login/oauth/authorize", token: "/github/login/oauth/access_token" },
+  google: { authorize: "/google/o/oauth2/v2/auth", token: "/google/token" },
+} satisfies Readonly<Record<OAuthProvider, { readonly authorize: string; readonly token: string }>>
 
 export function identityProvidersLayer(secrets: Readonly<Record<string, string>>, endpoints: Endpoints) {
   const emailBase = endpoints.email.replace(/\/+$/, "")
@@ -120,7 +121,7 @@ export function identityProvidersLayer(secrets: Readonly<Record<string, string>>
       if (oauthBase === "") {
         throw new IdentityProviderError({ provider: "oauth", message: "oauth endpoint not configured", retryable: false })
       }
-      const paths = oauthPathsOf(provider)
+      const paths = oauthPaths[provider]
       const query = new URLSearchParams({
         client_id: clientId,
         redirect_uri: redirectUri,
@@ -135,7 +136,7 @@ export function identityProvidersLayer(secrets: Readonly<Record<string, string>>
       if (oauthBase === "") {
         throw new IdentityProviderError({ provider: "oauth", message: "oauth endpoint not configured", retryable: false })
       }
-      const paths = oauthPathsOf(provider)
+      const paths = oauthPaths[provider]
       const reply = try (
         postForm(`${oauthBase}${paths.token}`, {
           grant_type: "authorization_code",

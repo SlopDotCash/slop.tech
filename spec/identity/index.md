@@ -12,23 +12,23 @@ what their account holds. Why:
 > decide where I am signed in.
 
 On screen this is the sign-in page, with Sign in with passkey, GitHub,
-Google, Apple and Email me a link, and Your account › Sign-in › Signed in, which lists
+Google and Email me a link, and Your account › Sign-in › Signed in, which lists
 each device with Sign out, and Sign out other devices once there are two.
 An agent on a computer signs in by a device code instead
 ([Handoff](../handoff/index.md#sign-in-from-a-terminal-shows-a-device-code-and-only-the-person-confirms-it)).
 
-### The first sign-in by GitHub, Google, Apple or an emailed link makes the account, and every later one signs in to it
+### The first sign-in by GitHub, Google or an emailed link makes the account, and every later one signs in to it
 
-The doors are a passkey, GitHub, Google, Apple and an emailed link. The
-first sign-in by GitHub, Google, Apple or an emailed link makes the person's
+The doors are a passkey, GitHub, Google and an emailed link. The
+first sign-in by GitHub, Google or an emailed link makes the person's
 account and gives it a verified email: the address the emailed link was
-opened from, or the verified address GitHub, Google or Apple gives. A passkey
+opened from, or the verified address GitHub or Google gives. A passkey
 never makes an account: it signs in only to an account that holds one, and a
 passkey no account holds is refused with "No account uses this passkey. Use
-GitHub, Google, Apple or email". Every later sign-in, by any door, opens that
+GitHub, Google or email". Every later sign-in, by any door, opens that
 same account on one more device and changes nothing else: no second account,
 no passkey, no entry in the record. A deleted account is never signed in to
-again: a sign-in by GitHub, Google, Apple or an emailed link whose identity
+again: a sign-in by GitHub, Google or an emailed link whose identity
 belonged to a deleted account makes a new, empty account, which the model
 counts as another person. Nothing of the deleted one carries over to it, no
 seat, passkey, paired computer or signed-in device, and its first
@@ -158,7 +158,7 @@ pure val eval_witness_canForgetComputer = (("signIn", GitHub, Owner), ("pairComp
 
 ### A person without a passkey adds one when a step asks for it, and the step goes on
 
-Signing up with GitHub, Google, Apple or email gives no passkey. A person
+Signing up with GitHub, Google or email gives no passkey. A person
 without one who reaches a step that needs their passkey is first offered
 "Add a passkey to approve this", the browser's own prompt; once it is added,
 the step goes on. They add it signed in. Adding a passkey changes nothing
@@ -234,7 +234,7 @@ type Permission = DeleteOrganization | ManageMembers | ManageSecrets | ManageDom
   | DeleteProject | Build | Preview | RequestProduction | SeeUsage | ManageCards | SeeInvoices | SetCaps
   | Comment | ReadRecord | RenameOrganization | Clone
 type Resource = Session | Container | CloudBox
-type Door = Passkey | GitHub | Google | Apple
+type Door = Passkey | GitHub | Google
 type Phase = Active | Deleted | Purged
 type Org = {
   owners: int, admins: int, developers: int, billers: int,

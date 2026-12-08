@@ -793,6 +793,9 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   await page.lands("/signin?mode=join")
   await page.shows("Start free")
   await page.shows("A kayak rental with deposits and a waiver")
+  const doors = [...document.querySelectorAll("main button")].map((button) => button.textContent?.trim())
+  assert.includeMembers(doors, ["GitHub", "Google", "Email me a link"])
+  assert.notInclude(doors, "Apple")
   await page.shows("$5 of usage")
   await page.shows("No card")
 

@@ -13,7 +13,7 @@ import { Said } from "./Said.tsx"
 
 export type Mode = "in" | "join"
 
-const providers: ReadonlyArray<Provider> = ["GitHub", "Google", "Apple"]
+const providers: ReadonlyArray<Provider> = ["GitHub", "Google"]
 const looksLikeEmail = (text: string) => /^\S+@\S+\.\S+$/.test(text)
 
 type Step =
@@ -58,7 +58,7 @@ export function Doors({ runtime, mode, passkey, onEntered }: DoorsProps) {
           <Icon name="key" className="size-4" />Sign in with passkey
         </Button>
       ) : null}
-      <div className="grid grid-cols-3 gap-2">
+      <div className="grid grid-cols-2 gap-2">
         {providers.map((provider) => (
           <Button key={provider} variant="outline" disabled={busy} onClick={() => void enter({ kind: "provider", provider })}>{provider}</Button>
         ))}

@@ -623,7 +623,7 @@ pure def stepAlertsNeverGoQuietWithinAMonth(before: Wallet, via: str, after: Wal
 No card is asked for: none is on file, the balance is zero and automatic
 top-up is off. It has one builder, the person who made it, and no plan paid
 yet. Its maker always has a verified email, from the door that made their
-account ([Identity](../identity/index.md#the-first-sign-in-by-github-google-apple-or-an-emailed-link-makes-the-account-and-every-later-one-signs-in-to-it)),
+account ([Identity](../identity/index.md#the-first-sign-in-by-github-google-or-an-emailed-link-makes-the-account-and-every-later-one-signs-in-to-it)),
 so there is no step to verify it: making the organization grants the trial,
 once, to a person who has had no trial before. Until it is made, its wallet
 stays exactly as it starts: nothing is charged, set or paid in.

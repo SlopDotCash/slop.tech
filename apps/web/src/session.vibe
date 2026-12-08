@@ -16,7 +16,7 @@ export interface Viewer {
   readonly orgs: ReadonlyArray<OrgLink>
 }
 
-export type Provider = "GitHub" | "Google" | "Apple"
+export type Provider = "GitHub" | "Google"
 
 export type Door =
   | { readonly kind: "passkey" }
