@@ -241,7 +241,7 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
       }
     }
     if (stepUp !== undefined && allowCredentials.length === 0) {
-      throw new SignInRefused({ reason: "Set up a passkey for this account before topping up." })
+      throw new SignInRefused({ reason: "Set up a passkey for this account to continue." })
     }
     const publicKey: PublicKeyCredentialRequestOptions = {
       challenge: try passkeyBytes(challengeRes.body.challenge),
@@ -325,7 +325,7 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
         if (isRecord(verified) && isRecord(verified.user) && verified.user.id === stepUp.person) return
         const who = try fetchViewer
         try SubscriptionRef.set(ref, who)
-        throw new SignInRefused({ reason: "Use a passkey for the account that requested the top-up." })
+        throw new SignInRefused({ reason: "Use a passkey for the account that requested this approval." })
       },
       effect hasPasskey() {
         const result = try jsonReq("/auth/passkey/list-user-passkeys")

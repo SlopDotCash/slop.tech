@@ -50,9 +50,11 @@ export function ShipScreen({ where }: { readonly where: Where }) {
 
   const name = targets.find(([id]) => id === target)?.[1] ?? "Web"
   const body = () => {
+    if (target === "web") return projectId
+      ? <WebTarget where={where} project={{ org: where.org, project: projectId }} web={frame?.web} act={act} canApprove={canApprove} canBuild={canBuild} />
+      : <EmptyState title="Shipping is not set up for this project yet." />
     if (live.kind === "waiting") return <EmptyState title="Loading shipping" />
     if (!frame) return <EmptyState title="Shipping is not set up for this project yet." />
-    if (target === "web") return <WebTarget web={frame.web} act={act} canApprove={canApprove} canBuild={canBuild} />
     if (target === "pwa") return <PwaTarget pwa={frame.pwa} act={act} canBuild={canBuild} />
     const native = frame.targets.find((t) => t.id === target) ?? emptyTarget(target)
     return <NativeTarget frame={native} name={name} act={act} canBuild={canBuild} canApprove={canApprove} />

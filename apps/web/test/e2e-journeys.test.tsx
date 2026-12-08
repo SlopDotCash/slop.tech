@@ -30,6 +30,7 @@ interface LoopbackOptions {
   readonly checkoutOrg?: string
   readonly firstOrg?: string
   readonly needsPasskey?: boolean
+  readonly publishRelease?: boolean
   readonly failCreateProject?: string
   readonly failCreateOrg?: string
 }
@@ -109,6 +110,13 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   let checkoutIdem: string | ReadonlyArray<string> | undefined
   let approvedCheckout = false
   let expireCheckout = false
+  const releaseCandidate = { revisionId: "verified-main-push", sha: "b".repeat(40), branch: 0, version: 13 }
+  const releaseAsk = ids.make("AskId")
+  let releaseIdem: ToolRecord["idem"]
+  let assertedRelease = false
+  let releaseStatus: "requested" | "approved" | "publishing" | undefined
+  let releaseRead: "available" | "drop-next" | "dropped" = "available"
+  let liveRelease = { revisionId: "previous-main-push", sha: "a".repeat(40), version: 12, url: "https://harbor.slop.example", status: "live" }
   let seq = 1
   const watchers = new Map<string, Set<ServerResponse>>()
 
@@ -424,10 +432,13 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
       if (path === "/auth/passkey/verify-authentication") {
         if (req.headers["x-vibecloud-ask"] !== undefined) {
           const body = await readJsonBody(req)
-          if (!hasPasskey || req.headers["x-vibecloud-ask"] !== checkoutAsk || checkoutIdem === undefined || !("response" in body)) {
+          const ask = req.headers["x-vibecloud-ask"]
+          if (!hasPasskey || !("response" in body)) {
             return writeJson(req, res, 403, { error: "no approval" })
           }
-          approvedCheckout = true
+          if (ask === releaseAsk && releaseIdem !== undefined && releaseStatus === "requested") assertedRelease = true
+          else if (ask === checkoutAsk && checkoutIdem !== undefined) approvedCheckout = true
+          else return writeJson(req, res, 403, { error: "no approval" })
         }
         signedIn = true
         return writeJson(req, res, 200, { user: { id: "mara" } })
@@ -505,6 +516,35 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         const idem = req.headers["idempotency-key"]
         const ask = req.headers["x-vibecloud-ask"]
         toolCalls.push({ tool, input: body, idem, ask })
+
+        if (options.publishRelease && tool === "hosting_readHosting") {
+          if (releaseRead === "drop-next") {
+            releaseRead = "dropped"
+            res.destroy()
+            return
+          }
+          const approval = releaseStatus === undefined ? undefined : {
+            revisionId: releaseCandidate.revisionId, sha: releaseCandidate.sha, status: releaseStatus,
+          }
+          return writeJson(req, res, 200, { kind: "done", seq, value: { release: { candidate: releaseCandidate, approval, production: liveRelease } } })
+        }
+
+        if (options.publishRelease && ["hosting_requestApproval", "hosting_approve", "hosting_promote"].includes(tool)) {
+          if (body.org !== "tidewater" || body.project !== "harbor" || body.branch !== 0 || body.revisionId !== releaseCandidate.revisionId || body.sha !== releaseCandidate.sha) {
+            return writeJson(req, res, 409, { kind: "refused", why: { kind: "NotAnInput", issues: "Release candidate changed" } })
+          }
+          if (tool === "hosting_requestApproval" && releaseStatus === undefined) releaseStatus = "requested"
+          else if (tool === "hosting_approve" && releaseStatus === "requested") {
+            if (ask === releaseAsk && idem === releaseIdem && assertedRelease) releaseStatus = "approved"
+            else {
+              releaseIdem = idem
+              assertedRelease = false
+              return writeJson(req, res, 403, { kind: "refused", why: { kind: "NeedsBrowser", url: `/approve/${releaseAsk}` } })
+            }
+          } else if (tool === "hosting_promote" && releaseStatus === "approved") releaseStatus = "publishing"
+          else return writeJson(req, res, 409, { kind: "refused", why: { kind: "Rejected", event: tool } })
+          return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: { ok: true } })
+        }
 
         if ((tool === "billing_topUp" || tool === "billing_refund") && options.checkoutOrg !== undefined) {
           if (body.org !== options.checkoutOrg || typeof body.amount !== "number" || !Number.isInteger(body.amount) || idem === undefined) {
@@ -653,6 +693,12 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     checkoutUrl,
     checkoutAsk: () => checkoutAsk,
     expireCheckout: () => { expireCheckout = true },
+    interruptReleaseRead: () => { releaseRead = "drop-next" },
+    interruptedReleaseRead: () => releaseRead === "dropped",
+    completeRelease: () => {
+      if (releaseStatus !== "publishing") throw new Error("release was not approved and queued")
+      liveRelease = { revisionId: releaseCandidate.revisionId, sha: releaseCandidate.sha, version: releaseCandidate.version, url: liveRelease.url, status: "live" }
+    },
     scenes,
     reviewState,
     publish,
@@ -1270,13 +1316,30 @@ it(`Journey 11 — Change the requirements: edit PRD section in place, live SSE 
   await page.close()
 }, journeyTimeout)
 
-it(`Journey 12 — Ship and take it back: deploy v13, 1-click rollback to v11, custom domain, and write-only secrets never echoed to DOM (spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/hosting/index.md, "Story: Run a long-lived backend")`, async () => {
-  const page = await mountLoopback("/tidewater/harbor/ship/web")
+it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey and wait for publication, rollback, custom domain, and write-only secrets (spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/approvals/index.md, "Story: Step up for anything risky")`, async () => {
+  const page = await mountLoopback("/tidewater/harbor/ship/web", { publishRelease: true })
   await page.shows("harbor.slop.example")
   await page.shows("book.tidewater.example")
-  await clickButton("Deploy v13 to production")
-  await vi.waitFor(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "hosting_promote")))
-  await page.shows("Deploying v13 to production")
+  await clickButton("Request production approval")
+  await clickButton("Approve release")
+  const first = await vi.waitFor(() => page.srv.toolCalls.find(({ tool }) => tool === "hosting_approve") ?? assert.fail("no approval request"))
+  assert.isUndefined(first.ask)
+  assert.isFalse(page.srv.toolCalls.some(({ tool }) => tool === "hosting_promote"))
+  await clickButton("Approve with passkey")
+  await clickButton("Deploy to production")
+  const publishing = await vi.waitFor(() => page.srv.toolCalls.find(({ tool }) => tool === "hosting_promote") ?? assert.fail("no publish request"))
+  const request = page.srv.toolCalls.find(({ tool }) => tool === "hosting_requestApproval")
+  const approval = page.srv.toolCalls.filter(({ tool }) => tool === "hosting_approve")[1]
+  assert.isString(approval?.ask)
+  assert.deepStrictEqual(approval, { ...first, ask: approval?.ask })
+  assert.deepStrictEqual([request?.input, first.input, publishing.input], Array.from({ length: 3 }, () => ({ org: "tidewater", project: "harbor", branch: 0, revisionId: "verified-main-push", sha: "b".repeat(40) })))
+  await page.shows("Publishing")
+  await page.shows("v12 live")
+  assert.notInclude(page.text(), "v13 live")
+  page.srv.interruptReleaseRead()
+  await vi.waitFor(() => assert.isTrue(page.srv.interruptedReleaseRead()), { timeout: 4000 })
+  page.srv.completeRelease()
+  await page.shows("v13 live")
 
   await clickButton("Roll back")
   await vi.waitFor(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "hosting_rollBack")))

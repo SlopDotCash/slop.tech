@@ -12,7 +12,6 @@ import {
   DialogContent,
   DialogTitle,
   Disclosure,
-  EmptyState,
   Input,
   Label,
   Table,
@@ -24,37 +23,17 @@ import {
 } from "@repo/ui"
 import { useState } from "react"
 import { agoText, usd } from "../../money.ts"
+import type { Where } from "../../shell/where.ts"
 import { type ShipAct, stateVariant, type WebFrame } from "./frames.ts"
+import { ProductionRelease } from "./ProductionRelease.tsx"
+import type { ReleaseProject } from "./release.vibe"
 
 const serviceNames = { postgres: "Railway Postgres", redis: "Railway Redis", service: "Long-running service" } as const
 
-function Releases({ web, act, canApprove }: { readonly web: WebFrame; readonly act: ShipAct; readonly canApprove: boolean }) {
-  const live = web.production
-  const ready = web.previews.find((p) => p.state === "ok" && p.version !== live?.version)
+function ReleaseHistory({ web, act, canApprove }: { readonly web: WebFrame; readonly act: ShipAct; readonly canApprove: boolean }) {
   const earlier = web.deploys.filter((d) => !d.live)
   return (
-    <section aria-label="Production" className="flex flex-col gap-4">
-      <Card className="gap-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex min-w-0 flex-col gap-1">
-            {live ? (
-              <a href={`https://${live.url}`} target="_blank" rel="noopener noreferrer" className="truncate font-mono text-lg font-medium text-foreground">{live.url}</a>
-            ) : (
-              <span className="text-lg font-medium">Not live yet</span>
-            )}
-            {live ? <Badge variant={live.state === "live" ? "success" : "danger"} dot className="w-fit">{live.state === "live" ? `${live.version} live` : "Production stopped"}</Badge> : null}
-          </div>
-          {ready && canApprove ? (
-            <Button disabled={act.busy} onClick={() => void act.run("hosting_promote", { version: ready.version }, `Deploying ${ready.version} to production`)}>
-              Deploy {ready.version} to production
-            </Button>
-          ) : ready ? (
-            <Button variant="outline" disabled={act.busy} onClick={() => void act.run("hosting_requestApproval", { version: ready.version }, "Asked an Owner or Admin to deploy")}>
-              Ask for production
-            </Button>
-          ) : null}
-        </div>
-      </Card>
+    <section aria-label="Release history" className="flex flex-col gap-4">
       <Card className="gap-0 p-0">
         <div className="px-4 pt-4 pb-2 text-sm font-medium text-muted-foreground">Previews</div>
         {web.previews.length === 0 ? <p className="px-4 pb-4 text-sm text-muted-foreground">A merged thread's preview appears here.</p> : null}
@@ -210,23 +189,30 @@ function Health({ web }: { readonly web: WebFrame }) {
   )
 }
 
-export function WebTarget({ web, act, canApprove, canBuild }: { readonly web: WebFrame; readonly act: ShipAct; readonly canApprove: boolean; readonly canBuild: boolean }) {
-  if (!web.production && web.previews.length === 0 && web.deploys.length === 0) {
-    return <EmptyState title="Nothing deployed yet. A merged thread's checked preview becomes the first version." />
-  }
+export function WebTarget({ where, project, web, act, canApprove, canBuild }: {
+  readonly where: Where
+  readonly project: ReleaseProject
+  readonly web?: WebFrame
+  readonly act: ShipAct
+  readonly canApprove: boolean
+  readonly canBuild: boolean
+}) {
   return (
     <div className="flex flex-col gap-8">
-      {web.production?.state === "stopped" ? <Alert variant="destructive">Production stopped · data, domains and secrets kept 30 days</Alert> : null}
-      <Releases web={web} act={act} canApprove={canApprove} />
-      <div className="grid grid-cols-1 gap-8 lg:grid-cols-2">
-        <div className="flex flex-col gap-8">
-          <Health web={web} />
+      <ProductionRelease key={`${project.org}/${project.project}`} where={where} project={project} canApprove={canApprove} canBuild={canBuild} />
+      {web?.production?.state === "stopped" ? <Alert variant="destructive">Production stopped · data, domains and secrets kept 30 days</Alert> : null}
+      {web ? <>
+        <ReleaseHistory web={web} act={act} canApprove={canApprove} />
+        <div className="grid grid-cols-1 gap-8 lg:grid-cols-2">
+          <div className="flex flex-col gap-8">
+            <Health web={web} />
+          </div>
+          <div className="flex flex-col gap-8">
+            <Domains web={web} act={act} canApprove={canApprove} />
+            <Data web={web} act={act} canApprove={canApprove} canBuild={canBuild} />
+          </div>
         </div>
-        <div className="flex flex-col gap-8">
-          <Domains web={web} act={act} canApprove={canApprove} />
-          <Data web={web} act={act} canApprove={canApprove} canBuild={canBuild} />
-        </div>
-      </div>
+      </> : null}
     </div>
   )
 }
