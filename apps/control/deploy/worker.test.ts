@@ -46,6 +46,8 @@ const ControlStack = Alchemy.Stack(
         AUTH_SECRET: Redacted.make("vibecloud-control-workerd-test-secret-0123456789"),
         VC_ENDPOINTS: Redacted.make(JSON.stringify(endpoints)),
         CF_ACCOUNT_ID: Redacted.make("00000000000000000000000000000001"),
+        ARTIFACTS_NAMESPACE: Redacted.make("default"),
+        ARTIFACTS_TOKEN: Redacted.make("cf_twin_token"),
         CF_EMAIL_TOKEN: Redacted.make("cf_twin_token"),
         EMAIL_FROM: Redacted.make("Slop <auth@slop.test>"),
         STRIPE_SECRET_KEY: Redacted.make("sk_test_twin"),
@@ -108,7 +110,7 @@ const openWatch = <State = { readonly notes: ReadonlyArray<string> }>(watched: U
 
 const authCookies = (response: Response) => response.headers.getSetCookie().map((cookie) => cookie.split(";", 1)[0]).join("; ");
 
-test("Work as a team and fund the wallet: a signed-in founder creates an organization, registers a passkey, buys one top-up, and keeps exactly one credit after Stripe retries (spec/identity/index.md, \"Story: Work as a team\"; spec/identity/index.md, \"Story: Sign in and stay signed in\"; spec/billing/index.md, \"A top-up is at least $10\")", Effect.gen(function* () {
+test("Work as a team and fund the wallet: a founder signs in, keeps one credit after Stripe retries, and opens the project's Git repository (spec/identity/index.md, \"Story: Work as a team\"; spec/identity/index.md, \"Story: Sign in and stay signed in\"; spec/billing/index.md, \"A top-up is at least $10\"; spec/projects/index.md, \"Story: Keep my work mine\")", Effect.gen(function* () {
   const { control: url } = yield* urls;
   const origin = new URL(url).origin;
   const email = "checkout-owner@slop.test";
@@ -190,6 +192,16 @@ test("Work as a team and fund the wallet: a signed-in founder creates an organiz
   }, { cookie: ownerCookie, "idempotency-key": "workerd-founder-todo" });
   expect(projectReply.status).toBe(200);
   expect(Schema.decodeUnknownSync(Schema.Struct({ kind: Schema.Literal("done") }))(yield* Effect.promise(() => projectReply.json())).kind).toBe("done");
+  yield* Effect.gen(function* () {
+    const refs = yield* Effect.promise(() => fetch(`${url}/git/${org}/${todoProject}.git/info/refs?service=git-upload-pack`, { headers: { cookie: ownerCookie } }));
+    if (refs.status === 404) {
+      yield* Effect.promise(() => refs.body?.cancel() ?? Promise.resolve());
+      return yield* Effect.fail("Waiting for the project repository");
+    }
+    expect(refs.status).toBe(200);
+    expect(refs.headers.get("content-type")).toContain("application/x-git-upload-pack-advertisement");
+    expect(yield* Effect.promise(() => refs.text())).toContain("# service=git-upload-pack");
+  }).pipe(Effect.retry({ schedule: Schedule.spaced("100 millis"), times: 30 }));
   const threadReply = yield* post("/api/v1/tools/chat_startThread", {
     org, project: todoProject, thread: rootThread, mode: "build", prompt: "Build a new todo app", message: "Build a new todo app",
   }, { cookie: ownerCookie, "idempotency-key": "workerd-founder-thread" });

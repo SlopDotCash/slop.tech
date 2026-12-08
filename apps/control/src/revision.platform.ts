@@ -1,16 +1,16 @@
 // spec/checks/index.md, "Story: Check every change"
 import { Option, Schema } from "effect";
+import { fetchWithoutRedirect } from "./fetch.platform.ts";
 
 export async function downloadManifest(config: { readonly apiUrl: string; readonly apiKey: string }, sandbox: string, manifestPath: string): Promise<string> {
   const base = config.apiUrl.replace(/\/+$/, "")
-  const signed = await fetch(`${base}/sandboxes/${encodeURIComponent(sandbox)}/files/download-url`, {
+  const signed = await fetchWithoutRedirect(`${base}/sandboxes/${encodeURIComponent(sandbox)}/files/download-url`, {
     method: "POST",
     headers: {
       authorization: `Bearer ${config.apiKey}`,
       "content-type": "application/json",
     },
     body: JSON.stringify({ path: manifestPath, ttlSeconds: 60 }),
-    redirect: "error",
   })
   const Download = Schema.Struct({ url: Schema.String, method: Schema.Literal("GET"), path: Schema.Literal(manifestPath) })
   const url = signed.ok ? Schema.decodeUnknownOption(Download)(await signed.json()) : Option.none()
@@ -20,7 +20,7 @@ export async function downloadManifest(config: { readonly apiUrl: string; readon
     throw new Error("Invalid Boat artifact URL")
   }
   if (target.username || target.password) throw new Error("Invalid Boat artifact credentials")
-  const artifact = await fetch(target, { redirect: "error" })
+  const artifact = await fetchWithoutRedirect(target)
   if (!artifact.ok || artifact.body === null) throw new Error("Boat artifact download failed")
   const reader = artifact.body.getReader()
   const decoder = new TextDecoder("utf-8", { fatal: true })

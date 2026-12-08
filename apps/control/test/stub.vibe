@@ -244,6 +244,6 @@ export const stubCredentials: Credentials.Shape = {
 }
 
 export effect function checkoutTestEndpoints(scope: Scope.Scope): Endpoints!! {
-  const twins = try Effect.orDie(Layer.buildWithScope(startTwins(["clock", "email", "stripe"]), scope))
+  const twins = try Effect.orDie(Layer.buildWithScope(startTwins(["clock", "email", "stripe", "artifacts"]), scope))
   return Context.get(twins, Twins).endpoints
 }
