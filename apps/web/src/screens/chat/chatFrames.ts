@@ -161,9 +161,14 @@ export const projectStateOf = (org: OrgId, project: ProjectId): Watch<ProjectCel
     ? { schema: ProjectCellFrame, cell: { kind: "project", org, project }, area: "projects", key: project as unknown as InstanceKey }
     : undefined
 
-export const checksOf = (org: OrgId, project: ProjectId, thread: ThreadId): Watch<ChecksCellFrame> | undefined =>
+export const checksOf = (org: OrgId, project: ProjectId, thread: ThreadId, steers = 0): Watch<ChecksCellFrame> | undefined =>
   ids.parse("OrgId", org) && ids.parse("ProjectId", project) && ids.parse("ThreadId", thread)
-    ? { schema: ChecksCellFrame, cell: { kind: "project", org, project }, area: "checks", key: thread as unknown as InstanceKey }
+    ? {
+        schema: ChecksCellFrame,
+        cell: { kind: "project", org, project },
+        area: "checks",
+        key: (steers > 0 ? `${thread}:r${steers + 1}` : thread) as unknown as InstanceKey,
+      }
     : undefined
 
 export const hostingOf = (org: OrgId, project: ProjectId): Watch<HostingCellFrame> | undefined =>

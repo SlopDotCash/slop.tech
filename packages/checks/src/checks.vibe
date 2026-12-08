@@ -90,6 +90,7 @@ schema HandInPayload {
   thread?: string
   sha?: string
   previewUrl?: string
+  previewHtml?: string
 }
 schema ReadChecksInput { org: string; project: string; key?: string }
 schema RepoPushedBody {
@@ -113,6 +114,7 @@ schema StoredChecksDetail {
   thread: string
   sha?: string
   previewUrl?: string
+  previewHtml?: string
   stages: Record<string, StoredStageMeta>
 }
 const StoredChecksDetailJson = Schema.fromJsonString(StoredChecksDetail)
@@ -124,6 +126,7 @@ schema StageJobResult {
   log?: string
   thread?: string
   sha?: string
+  previewHtml?: string
 }
 
 const checksSelf = Effect.succeed("checks" as unknown)
@@ -149,7 +152,7 @@ function normalizeThreadRef(raw: string): string {
   return raw.replace(/^refs\/heads\/(?:thread\/)?/, "").trim()
 }
 
-function detailField(detail: unknown, field: "thread" | "ref" | "sha" | "previewUrl"): string | undefined {
+function detailField(detail: unknown, field: "thread" | "ref" | "sha" | "previewUrl" | "previewHtml"): string | undefined {
   if (typeof detail !== "object" || detail === null) return undefined
   const record = detail as Record<string, unknown>
   const value = record[field]
@@ -239,6 +242,7 @@ effect function persistChecksDetail(key: InstanceKey, accepted: Run, detail: unk
     : threadFromDetailOrKey(key, detail)
   const sha = detailField(detail, "sha") ?? existing?.sha
   const previewUrl = detailField(detail, "previewUrl") ?? existing?.previewUrl
+  const previewHtml = detailField(detail, "previewHtml") ?? existing?.previewHtml
   const stages: Record<string, StoredStageMeta> = { ...(existing?.stages ?? {}) }
 
   const stageResult = Schema.decodeUnknownOption(StageJobResult)(detail)
@@ -277,6 +281,7 @@ effect function persistChecksDetail(key: InstanceKey, accepted: Run, detail: unk
       thread: resolvedThread,
       ...(sha !== undefined ? { sha } : {}),
       ...(previewUrl !== undefined ? { previewUrl } : {}),
+      ...(previewHtml !== undefined ? { previewHtml } : {}),
       stages,
     }
     store.run(
@@ -436,6 +441,7 @@ export function makeChecksRunner(secrets: Readonly<Record<string, string>>, endp
 schema StageJobInput {
   thread?: string
   sha?: string
+  previewHtml?: string
 }
 
 const runStageJob: Job<ChecksEvent, Run, ChecksRunner> = {
@@ -448,11 +454,13 @@ const runStageJob: Job<ChecksEvent, Run, ChecksRunner> = {
     const stored = try readStoredDetail(key)
     const thread = stored?.thread || threadFromDetailOrKey(key, detail)
     const sha = stored?.sha ?? detailField(detail, "sha")
+    const previewHtml = stored?.previewHtml ?? detailField(detail, "previewHtml")
     return {
       kind: "run" as const,
       input: {
         ...(thread !== "" ? { thread } : {}),
         ...(sha !== undefined ? { sha } : {}),
+        ...(previewHtml !== undefined ? { previewHtml } : {}),
       },
     }
   },
@@ -473,6 +481,7 @@ const runStageJob: Job<ChecksEvent, Run, ChecksRunner> = {
             log: "Reused from cache",
             ...(meta?.thread !== undefined ? { thread: meta.thread } : {}),
             ...(meta?.sha !== undefined ? { sha: meta.sha } : {}),
+            ...(meta?.previewHtml !== undefined ? { previewHtml: meta.previewHtml } : {}),
           },
         }
       }
@@ -490,6 +499,7 @@ const runStageJob: Job<ChecksEvent, Run, ChecksRunner> = {
               log: outcome.output,
               ...(meta?.thread !== undefined ? { thread: meta.thread } : {}),
               ...(meta?.sha !== undefined ? { sha: meta.sha } : {}),
+              ...(meta?.previewHtml !== undefined ? { previewHtml: meta.previewHtml } : {}),
             },
           }
         }
@@ -504,6 +514,7 @@ const runStageJob: Job<ChecksEvent, Run, ChecksRunner> = {
             ...(outcome.output !== "" ? { log: outcome.output } : {}),
             ...(meta?.thread !== undefined ? { thread: meta.thread } : {}),
             ...(meta?.sha !== undefined ? { sha: meta.sha } : {}),
+            ...(meta?.previewHtml !== undefined ? { previewHtml: meta.previewHtml } : {}),
           },
         }
       }
@@ -517,6 +528,7 @@ const runStageJob: Job<ChecksEvent, Run, ChecksRunner> = {
           ...(outcome.output !== "" ? { log: outcome.output } : {}),
           ...(meta?.thread !== undefined ? { thread: meta.thread } : {}),
           ...(meta?.sha !== undefined ? { sha: meta.sha } : {}),
+          ...(meta?.previewHtml !== undefined ? { previewHtml: meta.previewHtml } : {}),
         },
       }
     },
@@ -594,6 +606,7 @@ const checksEmits = [
     readonly billed: number
     readonly reused: number
     readonly sha?: string
+    readonly previewHtml?: string
     readonly checked?: RevisionChecks
   }>(
     emitChecksPassHosting,
@@ -602,6 +615,7 @@ const checksEmits = [
       const report = Schema.decodeUnknownOption(RevisionChecksSchema)(detail)
       const threadId = threadFromDetailOrKey(key, detail)
       const sha = Option.isSome(report) ? report.value.source.sha : detailField(detail, "sha")
+      const previewHtml = detailField(detail, "previewHtml")
       return {
         thread: threadNumberOf(threadId !== "" ? threadId : (key as string)),
         threadId: threadId !== "" ? threadId : (key as string),
@@ -609,6 +623,7 @@ const checksEmits = [
         billed: after.billed,
         reused: after.reused,
         ...(sha !== undefined ? { sha } : {}),
+        ...(previewHtml !== undefined ? { previewHtml } : {}),
         ...(Option.isSome(report) ? { checked: report.value } : {}),
       }
     },

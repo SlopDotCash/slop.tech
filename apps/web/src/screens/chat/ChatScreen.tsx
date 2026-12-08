@@ -1085,8 +1085,10 @@ export function ChatScreen({ where }: { readonly where: Where }) {
   }
   const liveThreads = live && live.threads.length > 0 ? live.threads : [fallbackThread]
   const active = liveThreads.find((t) => t.id === where.route.params.thread) ?? liveThreads[0] ?? fallbackThread
-  const checksLive = valueOf(useFrame(where.runtime, projectId && active.state !== "unstarted" ? checksOf(where.org, projectId, threadId) : undefined, "missing"))
-  const needHosting = projectId && active.state === "review" && !active.previewUrl && !checksLive?.previewUrl
+  const activeTab: InspectionTab = panelTabState?.threadId === active.id ? panelTabState.tab : initialPanel
+  const setActiveTab = (tab: InspectionTab) => setPanelTabState({ threadId: active.id, tab })
+  const checksLive = valueOf(useFrame(where.runtime, projectId && active.state !== "unstarted" ? checksOf(where.org, projectId, threadId, active.steers ?? 0) : undefined, "missing"))
+  const needHosting = Boolean(projectId) && (activeTab === "preview" || (active.state === "review" && !active.previewUrl && !checksLive?.previewUrl))
   const hostingLive = valueOf(useFrame(where.runtime, needHosting ? hostingOf(where.org, projectId) : undefined, "missing"))
   const needHandoff = projectId && (active.state === "working" || active.state === "waiting")
   const handoffLive = valueOf(useFrame(where.runtime, needHandoff ? handoffOf(where.org, projectId, threadId) : undefined, "missing"))
@@ -1110,8 +1112,6 @@ export function ChatScreen({ where }: { readonly where: Where }) {
     : (serverAutoMerge ?? false)
 
   const mode: "plan" | "build" = modeByThread[active.id] ?? active.mode ?? "build"
-  const activeTab: InspectionTab = panelTabState?.threadId === active.id ? panelTabState.tab : initialPanel
-  const setActiveTab = (tab: InspectionTab) => setPanelTabState({ threadId: active.id, tab })
 
   const readyThreads = threads.filter((t) => t.state === "review" && !t.conflict && t.checksPassed !== false && !t.paused)
   const messages = reconcileMessages(active, here.kept.sentTurn, localMessages[active.id] ?? [])
@@ -1249,6 +1249,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
         diffFiles={diffFiles}
         checks={checks}
         preview={preview}
+        previewVersion={`${active.steers ?? 0}-${hostingLive?.pushed ?? 0}-${checks.result}-${active.buildState?.sha ?? ""}`}
         isWorking={active.state === "working"}
       />
     </div>

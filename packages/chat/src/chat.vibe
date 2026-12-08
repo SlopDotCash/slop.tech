@@ -17,6 +17,7 @@ import {
   idleBuildState,
   parseGeneratedApp,
   previewUrlFor,
+  renderPreviewHtml,
   startingBuildState,
   updateBuildStep,
   type ThreadBuildState,
@@ -388,6 +389,7 @@ interface ThreadDetail {
   readonly ask?: string
   readonly sha?: string
   readonly previewUrl?: string
+  readonly previewHtml?: string
 }
 
 function actorFor(acting: Acting): Actor {
@@ -757,11 +759,15 @@ const chatJobs: ReadonlyArray<Job<Event, Thread, ChatProviders>> = [
         previewUrl: result.previewUrl,
         ...(result.diffSummary === "" ? {} : { diffSummary: result.diffSummary }),
       })
+      const title = try readTitle(key)
+      const files = try readFiles(key)
+      const previewHtml = Object.keys(files).length > 0 ? renderPreviewHtml(title, files) : undefined
       return {
         kind: "accepted" as const,
         detail: {
           ...(current.sha === undefined ? {} : { sha: current.sha }),
           previewUrl: result.previewUrl,
+          ...(previewHtml === undefined ? {} : { previewHtml }),
         } satisfies ThreadDetail,
       }
     },
@@ -1209,16 +1215,24 @@ const chatEmits = [
     (_after, _before, _detail, key) => ({ thread: key as string, spent: 0 }),
     (msg, from) => ({ cell: projectOf(from), key: msg.thread as InstanceKey }),
   ),
-  emit<Thread, ThreadDetail | undefined, { readonly thread: string; readonly trigger: "Push" | "Merge"; readonly merged: boolean; readonly sha?: string; readonly previewUrl?: string }>(
+  emit<Thread, ThreadDetail | undefined, { readonly thread: string; readonly runKey: string; readonly trigger: "Push" | "Merge"; readonly merged: boolean; readonly sha?: string; readonly previewUrl?: string; readonly previewHtml?: string }>(
     Chat.emitChatHandInChecks.instance,
-    (after, _before, detail, key) => ({
-      thread: key as string,
-      trigger: after.merged ? ("Merge" as const) : ("Push" as const),
-      merged: after.merged,
-      ...(detail?.sha === undefined ? {} : { sha: detail.sha }),
-      ...(detail?.previewUrl === undefined ? {} : { previewUrl: detail.previewUrl }),
-    }),
-    (msg, from) => ({ cell: projectOf(from), key: msg.thread as InstanceKey }),
+    (after, _before, detail, key) => {
+      const thread = key as string
+      const runKey = after.steers === 0 && !after.merged
+        ? thread
+        : `${thread}:r${after.steers + (after.merged ? 1000 : 1)}`
+      return {
+        thread,
+        runKey,
+        trigger: after.merged ? ("Merge" as const) : ("Push" as const),
+        merged: after.merged,
+        ...(detail?.sha === undefined ? {} : { sha: detail.sha }),
+        ...(detail?.previewUrl === undefined ? {} : { previewUrl: detail.previewUrl }),
+        ...(detail?.previewHtml === undefined ? {} : { previewHtml: detail.previewHtml }),
+      }
+    },
+    (msg, from) => ({ cell: projectOf(from), key: msg.runKey as InstanceKey }),
   ),
   emit<Thread, ThreadDetail | undefined, { readonly thread: string }>(
     Chat.emitChatDiscardReview.instance,

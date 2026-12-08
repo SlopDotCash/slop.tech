@@ -47,6 +47,7 @@ interface InspectionPanelProps {
   readonly diffFiles: ReadonlyArray<DiffFile>
   readonly checks: ResolvedChecks
   readonly preview: ResolvedPreview
+  readonly previewVersion?: string
   readonly isWorking: boolean
 }
 
@@ -56,6 +57,7 @@ export function InspectionPanel({
   diffFiles,
   checks,
   preview,
+  previewVersion,
   isWorking,
 }: InspectionPanelProps) {
   const [viewport, setViewport] = useState<"desktop" | "mobile">("desktop")
@@ -215,7 +217,7 @@ export function InspectionPanel({
 
               <div className="overflow-hidden rounded-lg border border-border bg-muted p-1">
                 <iframe
-                  key={`${preview.url}#${reloadTick}`}
+                  key={`${preview.url}#${previewVersion ?? ""}#${reloadTick}`}
                   title="Live preview"
                   src={preview.url}
                   sandbox="allow-scripts allow-forms allow-popups"

@@ -803,7 +803,10 @@ const expirePreviewJob: Job<HostingEvent, App, HostingProvider> = {
 
 const ensureReadyThreadPushedJob: Job<HostingEvent, App> = {
   name: "hosting_ensure_thread_pushed",
-  when: (accepted, event) => event.type === "setReady" && event.on && !accepted.started.includes(event.thread),
+  when: (accepted, event) =>
+    event.type === "setReady"
+    && event.on
+    && (!accepted.started.includes(event.thread) || (accepted.checked[event.thread] ?? 0) >= (accepted.newest[event.thread] ?? 0)),
   prepare: ({ event }) => Effect.succeed(
     event.type === "setReady"
       ? { kind: "run" as const, input: event.thread }

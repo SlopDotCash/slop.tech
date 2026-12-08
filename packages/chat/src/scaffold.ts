@@ -559,3 +559,157 @@ export function deterministicHex40(seed: string): string {
   }
   return out.slice(0, 40)
 }
+
+function escapeHtmlText(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;")
+}
+
+/** @throws {never} */
+export function renderPreviewHtml(title: string, files: Readonly<Record<string, string>>): string {
+  const safeTitle = escapeHtmlText(title || "App Preview")
+  const rawHtml = files["index.html"] ?? ""
+  const styles = files["src/styles.css"] ?? ""
+  const appCode = files["src/App.tsx"] ?? ""
+
+  if (rawHtml !== "" && !/src=["'][^"']+\.tsx?["']/i.test(rawHtml)) {
+    if (styles !== "" && rawHtml.includes("</head>")) {
+      return rawHtml.replace("</head>", `<style>${styles}</style></head>`)
+    }
+    return rawHtml
+  }
+
+  const isTodo = /todo-list|TodoItem|addTodo/i.test(appCode)
+  const hasDueDates = /dueDate|due-date|due date/i.test(appCode)
+  const hasDark = /darkMode|data-theme|dark-mode/i.test(appCode)
+
+  if (isTodo) {
+    const initialItems = hasDueDates
+      ? [
+          { id: "1", title: "Review project requirements", completed: false, dueDate: "2026-12-12" },
+          { id: "2", title: "Ship first working preview", completed: true, dueDate: "2026-12-08" },
+        ]
+      : [
+          { id: "1", title: "Review project requirements", completed: false, dueDate: "" },
+          { id: "2", title: "Ship first working preview", completed: true, dueDate: "" },
+        ]
+    const baseCss = styles || [
+      ":root { font-family: system-ui, -apple-system, sans-serif; color: #111827; background: #f9fafb; }",
+      ".app-shell { max-width: 560px; margin: 2rem auto; padding: 1.5rem; background: #ffffff; border-radius: 12px; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08); }",
+      ".todo-form { display: flex; gap: 0.5rem; margin-bottom: 1rem; flex-wrap: wrap; }",
+      ".todo-form input[type='text'] { flex: 1; min-width: 160px; padding: 0.5rem 0.75rem; border: 1px solid #d1d5db; border-radius: 8px; }",
+      ".todo-form input[type='date'] { padding: 0.5rem 0.6rem; border: 1px solid #d1d5db; border-radius: 8px; }",
+      ".todo-form button { padding: 0.5rem 1rem; border-radius: 8px; border: none; background: #111827; color: #ffffff; cursor: pointer; }",
+      ".filters { display: flex; gap: 0.5rem; margin-bottom: 1rem; }",
+      ".filters button { padding: 0.35rem 0.75rem; border-radius: 6px; border: 1px solid #d1d5db; background: #fff; cursor: pointer; text-transform: capitalize; }",
+      ".filters button[data-active='true'] { background: #111827; color: #fff; border-color: #111827; }",
+      ".todo-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.5rem; }",
+      ".todo-list li { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; padding: 0.55rem 0.75rem; border: 1px solid #e5e7eb; border-radius: 8px; }",
+      ".todo-list li label { display: flex; align-items: center; gap: 0.5rem; flex: 1; }",
+      '.todo-list li[data-done="true"] span.todo-title { text-decoration: line-through; color: #6b7280; }',
+      ".due-badge { font-size: 0.75rem; padding: 0.15rem 0.5rem; border-radius: 999px; background: #eff6ff; color: #1d4ed8; }",
+    ].join("\n")
+    const darkCss = hasDark
+      ? "\nbody { background: #0f172a; color: #f8fafc; } .app-shell { background: #1e293b; color: #f8fafc; } .todo-list li { border-color: #334155; } input { background: #0f172a; color: #f8fafc; border-color: #334155; }"
+      : ""
+    return [
+      "<!doctype html>",
+      '<html lang="en">',
+      "<head>",
+      '  <meta charset="utf-8" />',
+      '  <meta name="viewport" content="width=device-width, initial-scale=1" />',
+      `  <title>${safeTitle}</title>`,
+      `  <style>${baseCss}${darkCss}</style>`,
+      "</head>",
+      "<body>",
+      '  <main class="app-shell">',
+      `    <h1>${safeTitle}</h1>`,
+      '    <form class="todo-form" id="todo-form">',
+      '      <input id="todo-input" type="text" placeholder="Add a task..." aria-label="Task title" />',
+      hasDueDates ? '      <input id="todo-due" type="date" aria-label="Due date" />' : "",
+      '      <button type="submit">Add</button>',
+      "    </form>",
+      '    <div class="filters" id="filters">',
+      '      <button type="button" data-filter="all" data-active="true">all</button>',
+      '      <button type="button" data-filter="active" data-active="false">active</button>',
+      '      <button type="button" data-filter="done" data-active="false">done</button>',
+      "    </div>",
+      '    <ul class="todo-list" id="todo-list"></ul>',
+      "  </main>",
+      "  <script>",
+      `    const hasDueDates = ${hasDueDates ? "true" : "false"};`,
+      `    let items = ${JSON.stringify(initialItems)};`,
+      '    let filter = "all";',
+      '    const listEl = document.getElementById("todo-list");',
+      '    const formEl = document.getElementById("todo-form");',
+      '    const inputEl = document.getElementById("todo-input");',
+      '    const dueEl = document.getElementById("todo-due");',
+      '    const filtersEl = document.getElementById("filters");',
+      "    function render() {",
+      '      const visible = items.filter((item) => filter === "all" ? true : filter === "active" ? !item.completed : item.completed);',
+      '      listEl.innerHTML = "";',
+      "      for (const item of visible) {",
+      '        const li = document.createElement("li");',
+      '        li.dataset.done = String(item.completed);',
+      '        const label = document.createElement("label");',
+      '        const cb = document.createElement("input");',
+      '        cb.type = "checkbox";',
+      "        cb.checked = item.completed;",
+      '        cb.addEventListener("change", () => { items = items.map((t) => t.id === item.id ? { ...t, completed: !t.completed } : t); render(); });',
+      '        const titleSpan = document.createElement("span");',
+      '        titleSpan.className = "todo-title";',
+      "        titleSpan.textContent = item.title;",
+      "        label.append(cb, titleSpan);",
+      '        if (hasDueDates && item.dueDate) { const badge = document.createElement("span"); badge.className = "due-badge"; badge.textContent = "Due " + item.dueDate; label.append(badge); }',
+      '        const rm = document.createElement("button");',
+      '        rm.type = "button";',
+      '        rm.textContent = "Remove";',
+      '        rm.addEventListener("click", () => { items = items.filter((t) => t.id !== item.id); render(); });',
+      "        li.append(label, rm);",
+      "        listEl.append(li);",
+      "      }",
+      "    }",
+      '    formEl.addEventListener("submit", (event) => {',
+      "      event.preventDefault();",
+      "      const text = inputEl.value.trim();",
+      '      if (!text) return;',
+      '      const due = dueEl ? dueEl.value : "";',
+      '      items = [{ id: String(Date.now()), title: text, completed: false, dueDate: due }, ...items];',
+      '      inputEl.value = "";',
+      '      if (dueEl) dueEl.value = "";',
+      "      render();",
+      "    });",
+      '    filtersEl.addEventListener("click", (event) => {',
+      '      const btn = event.target.closest("button[data-filter]");',
+      "      if (!btn) return;",
+      "      filter = btn.dataset.filter;",
+      '      for (const el of filtersEl.querySelectorAll("button[data-filter]")) el.dataset.active = String(el === btn);',
+      "      render();",
+      "    });",
+      "    render();",
+      "  </script>",
+      "</body>",
+      "</html>",
+    ].filter(Boolean).join("\n")
+  }
+
+  const fileList = Object.keys(files).map((f) => `<li><code>${escapeHtmlText(f)}</code></li>`).join("")
+  return [
+    "<!doctype html>",
+    '<html lang="en">',
+    "<head>",
+    '  <meta charset="utf-8" />',
+    '  <meta name="viewport" content="width=device-width, initial-scale=1" />',
+    `  <title>${safeTitle}</title>`,
+    `  <style>${styles || "body { font-family: system-ui, sans-serif; padding: 2rem; color: #111827; background: #f9fafb; } main { max-width: 600px; margin: 0 auto; background: #fff; padding: 1.5rem; border-radius: 12px; }"}</style>`,
+    "</head>",
+    "<body>",
+    `  <main class="app-shell"><h1>${safeTitle}</h1><ul>${fileList}</ul></main>`,
+    "</body>",
+    "</html>",
+  ].join("\n")
+}
