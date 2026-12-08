@@ -1,6 +1,8 @@
-// spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Every person gets their own space at their first sign-in, which holds only them, and anyone signed in makes a team"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/identity/index.md, "Story: Answer a support question"; spec/review/index.md, "Story: Comment and approve as a client"
-import type { Acting, BoundTool, CellRef, ClockShape, Evidence, IdemKey, InstanceKey, Instant, OrgId, PersonId, Principal, ProjectId, Surface, Verified } from "@vc/kit"
-import { Clock, cellName, ownerOfSpace, spaceOf, verifiedFrom } from "@vc/kit"
+// spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Every person gets their own space at their first sign-in, which holds only them, and anyone signed in makes a team"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/identity/index.md, "Story: Answer a support question"; spec/review/index.md, "Story: Share the design"
+import type { Acting, BoundTool, CellRef, ClockShape, Evidence, IdemKey, InstanceKey, Instant, OrgId, PersonId, Principal, ProjectId, SharedPart, Surface, Verified } from "@vc/kit"
+import { Clock, cellName, ids, ownerOfSpace, spaceOf, verifiedFrom } from "@vc/kit"
+import { Schemas as BillingSchemas } from "@vc/billing"
+import { accessTo, decodeSharing, linkAccess, sharingKey, type Access, type Part, type Sharing } from "@vc/review"
 import type { Permission } from "../gen/identity.effect.vibe"
 import { Schemas, belongs, may, parseState, runsTheTeam } from "../gen/identity.effect.vibe"
 import { heldTask } from "@vc/containers"
@@ -11,17 +13,15 @@ export service Credentials {
   readonly evidence: (request: HttpServerRequest.HttpServerRequest) => (Evidence | undefined)!!
 }
 
-export interface ReviewLinkBinding {
+export interface ShareBinding {
   readonly link: string
   readonly org: OrgId
   readonly project: ProjectId
-  readonly name?: string
-  readonly active: boolean
-  readonly expiresAt?: number
+  readonly part: SharedPart
 }
 
-export service ReviewLinks {
-  readonly resolve: (link: string) => (ReviewLinkBinding | undefined)!!
+export service Shares {
+  readonly resolve: (link: string) => (ShareBinding | undefined)!!
 }
 
 export interface StaffAccessRecord {
@@ -41,6 +41,7 @@ export service StaffAudit {
 export interface InviteMail {
   readonly email: string
   readonly org: OrgId
+  readonly project?: ProjectId
   readonly origin: string
   readonly idem: string
 }
@@ -122,6 +123,11 @@ effect function placeIn(org: OrgId, person: PersonId) {
   return parseState(frame?.state)
 }
 
+export effect function belongsTo(team: OrgId, person: PersonId) {
+  const place = try placeIn(team, person)
+  return place !== undefined && place.phase === "Active" && belongs(place.watched)
+}
+
 export effect function invitesInto(org: OrgId, person: PersonId) {
   const place = try placeIn(org, person)
   return place !== undefined && place.watched === "Owner" && runsTheTeam(place)
@@ -147,7 +153,57 @@ effect function ownAccount(person: PersonId) {
   return try placeIn(spaceOf(person), person)
 }
 
-effect function member(principal: Verified, cell: CellRef, person: PersonId, mode: AccessMode): Acting!OutsideTenant!Cells {
+type ProjectCell = Extract<CellRef, { kind: "project" }>
+
+const accessRank: Record<Access, number> = { Closed: 0, Views: 1, Edits: 2 }
+
+function partsOf(area: string | undefined): ReadonlyArray<Part> {
+  if (area?.startsWith("hosting") === true) return ["AppPreview"]
+  if (area?.startsWith("review") === true) return ["Design", "AppPreview"]
+  return ["Design"]
+}
+
+function widest(accesses: ReadonlyArray<Access>): Access {
+  return accesses.reduce((best, each) => accessRank[each] > accessRank[best] ? each : best, "Closed" as Access)
+}
+
+effect function sharingOf(cell: ProjectCell) {
+  const frame = try (try Cells).read(cell, "review", sharingKey(cell.project), edgeViewer)
+  return decodeSharing(frame?.state) catch () => undefined
+}
+
+function teamGrantees(sharing: Sharing): ReadonlyArray<OrgId> {
+  const granted = [sharing.design, sharing.preview].flatMap((share) => [...share.viewers, ...share.editors])
+  return [...new Set(granted)].flatMap((grantee) => ids.parse("OrgId", grantee) ?? [])
+}
+
+effect function teamsHolding(sharing: Sharing, person: PersonId) {
+  const teams: Array<string> = []
+  for (const team of teamGrantees(sharing)) {
+    if (try belongsTo(team, person)) teams.push(team)
+  }
+  return teams
+}
+
+effect function planOf(person: PersonId) {
+  const frame = try (try Cells).read({ kind: "person", person }, "billing", "" as InstanceKey, edgeViewer)
+  const held = Schema.decodeUnknownOption(BillingSchemas.Account)(frame?.state)
+  return Option.isSome(held) ? held.value.plan : "Free"
+}
+
+effect function sharedRole(cell: ProjectCell, person: PersonId, area: string | undefined) {
+  const sharing = try sharingOf(cell)
+  if (sharing === undefined) return undefined
+  const who = [person as string, ...(try teamsHolding(sharing, person))]
+  const plan = try planOf(person)
+  return match (widest(partsOf(area).map((part) => accessTo(sharing, part, who, plan)))) {
+    when "Edits": "Editor" as const;
+    when "Views": "Viewer" as const;
+    when "Closed": undefined;
+  }
+}
+
+effect function member(principal: Verified, cell: CellRef, person: PersonId, mode: AccessMode, area?: string): Acting!OutsideTenant!Cells {
   const outside = new OutsideTenant({ cell: cellName(cell) })
   const account = try ownAccount(person)
   if (account?.accountDeleted === true) throw outside
@@ -161,6 +217,11 @@ effect function member(principal: Verified, cell: CellRef, person: PersonId, mod
   if (org === undefined) throw outside
   if (account?.suspended === true && mode === "write" && cell.kind !== "org") throw outside
   if (org === spaceOf(person)) return { principal, org, role: "Owner", ...suspended }
+  if (cell.kind === "project") {
+    const shared = try sharedRole(cell, person, area)
+    if (shared === undefined) throw outside
+    return { principal, org, role: shared, ...suspended }
+  }
   if (cell.kind !== "org") throw outside
   const role = (try placeIn(org, person))?.watched
   if (role !== undefined && (belongs(role) || role === "Invited")) return { principal, org, role, ...suspended }
@@ -168,21 +229,15 @@ effect function member(principal: Verified, cell: CellRef, person: PersonId, mod
   return { principal, org, ...suspended }
 }
 
-effect function reviewerActing(principal: Verified, cell: CellRef, link: string): Acting!OutsideTenant {
-  if (cell.kind !== "project") throw new OutsideTenant({ cell: cellName(cell) })
-  const registry = try Effect.serviceOption(ReviewLinks)
-  if (Option.isNone(registry)) throw new OutsideTenant({ cell: cellName(cell) })
+effect function visitorActing(principal: Verified, cell: CellRef, link: string, area?: string): Acting!OutsideTenant!Cells {
+  const outside = new OutsideTenant({ cell: cellName(cell) })
+  if (cell.kind !== "project") throw outside
+  const registry = try Effect.serviceOption(Shares)
+  if (Option.isNone(registry)) throw outside
   const binding = try registry.value.resolve(link)
-  const now = try nowMs()
-  if (
-    binding === undefined
-    || !binding.active
-    || (binding.expiresAt !== undefined && binding.expiresAt <= now)
-    || binding.org !== cell.org
-    || binding.project !== cell.project
-  ) {
-    throw new OutsideTenant({ cell: cellName(cell) })
-  }
+  if (binding === undefined || binding.org !== cell.org || binding.project !== cell.project || !partsOf(area).includes(binding.part)) throw outside
+  const sharing = try sharingOf(cell)
+  if (sharing === undefined || linkAccess(sharing, binding.part, link) === "Closed") throw outside
   return { principal, org: cell.org, role: "Viewer" }
 }
 
@@ -213,9 +268,9 @@ export effect function acting(evidence: Evidence, cell: CellRef, mode: AccessMod
   const principal = verifiedFrom(evidence)
   const outside = fail(new OutsideTenant({ cell: cellName(cell) }))
   return try match (principal) {
-    when { kind: "person", let person }: member(principal, cell, person, mode);
+    when { kind: "person", let person }: member(principal, cell, person, mode, area);
     when { kind: "run" }: runReaches(principal, cell) ? succeed({ principal, org: principal.org } satisfies Acting) : outside;
-    when { kind: "reviewer", let link }: reviewerActing(principal, cell, link);
+    when { kind: "reviewer", let link }: visitorActing(principal, cell, link, area);
     when { kind: "staff", let person }: staffActing(principal, cell, person, mode, area, staffAction, why);
     when { kind: "service" }: outside;
   }

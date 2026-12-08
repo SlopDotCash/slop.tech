@@ -2,7 +2,7 @@
 import type { AreaModule, CellRef, CellRuntime, ClockShape, ProviderInputsShape } from "@vc/kit"
 import { Clock, ProviderInputs } from "@vc/kit"
 import { Cells, firstFrame } from "./cells.vibe"
-import { Credentials, Invites, ReviewLinks, StaffAudit } from "./edge.auth.vibe"
+import { Credentials, Invites, Shares, StaffAudit } from "./edge.auth.vibe"
 import { GitEdge, type GitEdgeConfig } from "./git.vibe"
 import { ListsService, type ListsStore } from "./lists.vibe"
 import { AuthService, edge } from "./worker.vibe"
@@ -15,7 +15,7 @@ export interface Local {
   readonly auth?: AuthService.Shape
   readonly lists?: ListsStore
   readonly git?: GitEdgeConfig
-  readonly reviewLinks?: ReviewLinks.Shape
+  readonly shares?: Shares.Shape
   readonly staffAudit?: StaffAudit.Shape
   readonly invites?: Invites.Shape
   readonly providerInputs?: ProviderInputsShape
@@ -42,7 +42,7 @@ export effect function serveLocal(areas: ReadonlyArray<AreaModule<string>>, loca
   if (local.auth !== undefined) context = Context.add(context, AuthService, local.auth)
   if (local.lists !== undefined) context = Context.add(context, ListsService, { store: local.lists })
   if (local.git !== undefined) context = Context.add(context, GitEdge, { config: local.git })
-  if (local.reviewLinks !== undefined) context = Context.add(context, ReviewLinks, local.reviewLinks)
+  if (local.shares !== undefined) context = Context.add(context, Shares, local.shares)
   if (local.staffAudit !== undefined) context = Context.add(context, StaffAudit, local.staffAudit)
   if (local.invites !== undefined) context = Context.add(context, Invites, local.invites)
   if (local.providerInputs !== undefined) context = Context.add(context, ProviderInputs, local.providerInputs)

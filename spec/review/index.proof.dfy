@@ -1,211 +1,102 @@
-lemma ApproveAddsOnlyTheReviewer(r: Review, who: int, onVersion: int, by_: Actor)
-  ensures forall x :: x in approve(r, who, onVersion, by_).state.approvedBy <==> (x in r.approvedBy || x == who)
+// spec/review/index.md, "The owner invites a person or a team to view either part or to edit the design; someone who can edit invites only viewers"
+lemma InviteMembers(s: Sharing, part: Part, grantee: string, can: Can, link: string, by_: Sender)
+  ensures forall g :: g in shareOf(invite(s, part, grantee, can, link, by_), part).viewers <==> (if can.CanEdit? then g in shareOf(s, part).viewers && g != grantee else g in shareOf(s, part).viewers || g == grantee)
+  ensures forall g :: g in shareOf(invite(s, part, grantee, can, link, by_), part).editors <==> (if can.CanEdit? then g in shareOf(s, part).editors || g == grantee else g in shareOf(s, part).editors && g != grantee)
+  ensures part.Design? ==> invite(s, part, grantee, can, link, by_).preview == s.preview
+  ensures part.AppPreview? ==> invite(s, part, grantee, can, link, by_).design == s.design
 {
-  forall x ensures x in ProofLib.Filter((set_x: int) => !((set_x in r.approvedBy)), [who]) <==> (x in [who] && !((x in r.approvedBy))) {
-    ProofLib.FilterMember((set_x: int) => !((set_x in r.approvedBy)), [who], x);
+  var p := shareOf(s, part);
+  forall g
+    ensures g in ProofLib.Filter((set_x: string) => !((set_x in [grantee])), p.viewers) <==> g in p.viewers && g != grantee
+    ensures g in ProofLib.Filter((set_x: string) => !((set_x in [grantee])), p.editors) <==> g in p.editors && g != grantee
+    ensures g in ProofLib.Filter((set_x: string) => !((set_x in p.viewers)), [grantee]) <==> g == grantee && g !in p.viewers
+    ensures g in ProofLib.Filter((set_x: string) => !((set_x in p.editors)), [grantee]) <==> g == grantee && g !in p.editors
+  {
+    ProofLib.FilterMember((set_x: string) => !((set_x in [grantee])), p.viewers, g);
+    ProofLib.FilterMember((set_x: string) => !((set_x in [grantee])), p.editors, g);
+    ProofLib.FilterMember((set_x: string) => !((set_x in p.viewers)), [grantee], g);
+    ProofLib.FilterMember((set_x: string) => !((set_x in p.editors)), [grantee], g);
   }
-  assert approve(r, who, onVersion, by_).state.approvedBy == r.approvedBy + ProofLib.Filter((set_x: int) => !((set_x in r.approvedBy)), [who]);
-}
-
-lemma WantChangesAddsOnlyTheReviewer(r: Review, who: int, onVersion: int, by_: Actor)
-  ensures forall x :: x in wantChanges(r, who, onVersion, by_).state.changesBy <==> (x in r.changesBy || x == who)
-{
-  forall x ensures x in ProofLib.Filter((set_x: int) => !((set_x in r.changesBy)), [who]) <==> (x in [who] && !((x in r.changesBy))) {
-    ProofLib.FilterMember((set_x: int) => !((set_x in r.changesBy)), [who], x);
-  }
-  assert wantChanges(r, who, onVersion, by_).state.changesBy == r.changesBy + ProofLib.Filter((set_x: int) => !((set_x in r.changesBy)), [who]);
-}
-
-lemma JoinAddsOnlyTheReviewer(r: Review, who: int, withName: bool, withEmail: bool, by_: Actor)
-  ensures forall x :: x in joinReview(r, who, withName, withEmail, by_).reviewers <==> (x in r.reviewers || x == who)
-  ensures forall x :: x in joinReview(r, who, withName, withEmail, by_).subscribers <==> (x in r.subscribers || (withEmail && x == who))
-{
-  forall x ensures x in ProofLib.Filter((set_x: int) => !((set_x in r.reviewers)), [who]) <==> (x in [who] && !((x in r.reviewers))) {
-    ProofLib.FilterMember((set_x: int) => !((set_x in r.reviewers)), [who], x);
-  }
-  assert joinReview(r, who, withName, withEmail, by_).reviewers == r.reviewers + ProofLib.Filter((set_x: int) => !((set_x in r.reviewers)), [who]);
-  forall x ensures x in ProofLib.Filter((set_x: int) => !((set_x in r.subscribers)), [who]) <==> (x in [who] && !((x in r.subscribers))) {
-    ProofLib.FilterMember((set_x: int) => !((set_x in r.subscribers)), [who], x);
-  }
-  if withEmail {
-    assert joinReview(r, who, withName, withEmail, by_).subscribers == r.subscribers + ProofLib.Filter((set_x: int) => !((set_x in r.subscribers)), [who]);
-  }
-}
-
-lemma joinReview_ensures(r: Review, who: int, withName: bool, withEmail: bool, by_: Actor)
-  ensures (inv(r) ==> canJoinReview(r, who, withName, by_) ==> alwaysSubscribersAreReviewers(joinReview(r, who, withName, withEmail, by_)))
-  ensures (inv(r) ==> canJoinReview(r, who, withName, by_) ==> alwaysCountsMakeSense(joinReview(r, who, withName, withEmail, by_)))
-  ensures (inv(r) ==> canJoinReview(r, who, withName, by_) ==> alwaysRepliesAnswerComments(joinReview(r, who, withName, withEmail, by_)))
-  ensures (inv(r) ==> canJoinReview(r, who, withName, by_) ==> alwaysOneVerdictEach(joinReview(r, who, withName, withEmail, by_)))
-  ensures (inv(r) ==> canJoinReview(r, who, withName, by_) ==> alwaysSeenIsNotAhead(joinReview(r, who, withName, withEmail, by_)))
-  ensures (inv(r) ==> canJoinReview(r, who, withName, by_) ==> stepVersionsAreKept(r, joinReview(r, who, withName, withEmail, by_)))
-  ensures (inv(r) ==> canJoinReview(r, who, withName, by_) ==> stepNoExpiryNeverExpires(r, joinReview(r, who, withName, withEmail, by_)))
-  ensures (inv(r) ==> canJoinReview(r, who, withName, by_) ==> stepViewsCountOutsideOpenings(r, joinReview(r, who, withName, withEmail, by_)))
-  ensures (inv(r) ==> canJoinReview(r, who, withName, by_) ==> stepClosedLinkLetsNothingIn(r, joinReview(r, who, withName, withEmail, by_)))
-  ensures (inv(r) ==> canJoinReview(r, who, withName, by_) ==> stepNewVersionHasNoVerdicts(r, joinReview(r, who, withName, withEmail, by_)))
-  ensures (inv(r) ==> canJoinReview(r, who, withName, by_) ==> stepVerdictsStandUntilNewVersion(r, joinReview(r, who, withName, withEmail, by_)))
-  ensures (inv(r) ==> canJoinReview(r, who, withName, by_) ==> stepResolvedByVersionOrNoChange(r, joinReview(r, who, withName, withEmail, by_)))
-  ensures (inv(r) ==> canJoinReview(r, who, withName, by_) ==> stepCommentsAreKept(r, joinReview(r, who, withName, withEmail, by_)))
-  ensures (inv(r) ==> canJoinReview(r, who, withName, by_) ==> stepNoticesAreExactly(r, joinReview(r, who, withName, withEmail, by_), []))
-{
-  if inv(r) && canJoinReview(r, who, withName, by_) {
-    var after := joinReview(r, who, withName, withEmail, by_);
-    JoinAddsOnlyTheReviewer(r, who, withName, withEmail, by_);
-    forall w | w in after.reviewers ensures seenBy(after, w) <= after.version {
-      if w != who {
-        assert w in r.reviewers;
-        assert seenBy(after, w) == seenBy(r, w);
-      }
-    }
-  }
-}
-
-lemma AddEmailAddsOnlyTheReviewer(r: Review, who: int, by_: Actor)
-  ensures forall x :: x in addEmail(r, who, by_).subscribers <==> (x in r.subscribers || x == who)
-{
-  forall x ensures x in ProofLib.Filter((set_x: int) => !((set_x in r.subscribers)), [who]) <==> (x in [who] && !((x in r.subscribers))) {
-    ProofLib.FilterMember((set_x: int) => !((set_x in r.subscribers)), [who], x);
-  }
-  assert addEmail(r, who, by_).subscribers == r.subscribers + ProofLib.Filter((set_x: int) => !((set_x in r.subscribers)), [who]);
-}
-
-lemma addEmail_ensures(r: Review, who: int, by_: Actor)
-  ensures (inv(r) ==> canAddEmail(r, who, by_) ==> alwaysSubscribersAreReviewers(addEmail(r, who, by_)))
-  ensures (inv(r) ==> canAddEmail(r, who, by_) ==> alwaysCountsMakeSense(addEmail(r, who, by_)))
-  ensures (inv(r) ==> canAddEmail(r, who, by_) ==> alwaysRepliesAnswerComments(addEmail(r, who, by_)))
-  ensures (inv(r) ==> canAddEmail(r, who, by_) ==> alwaysOneVerdictEach(addEmail(r, who, by_)))
-  ensures (inv(r) ==> canAddEmail(r, who, by_) ==> alwaysSeenIsNotAhead(addEmail(r, who, by_)))
-  ensures (inv(r) ==> canAddEmail(r, who, by_) ==> stepVersionsAreKept(r, addEmail(r, who, by_)))
-  ensures (inv(r) ==> canAddEmail(r, who, by_) ==> stepNoExpiryNeverExpires(r, addEmail(r, who, by_)))
-  ensures (inv(r) ==> canAddEmail(r, who, by_) ==> stepViewsCountOutsideOpenings(r, addEmail(r, who, by_)))
-  ensures (inv(r) ==> canAddEmail(r, who, by_) ==> stepClosedLinkLetsNothingIn(r, addEmail(r, who, by_)))
-  ensures (inv(r) ==> canAddEmail(r, who, by_) ==> stepNewVersionHasNoVerdicts(r, addEmail(r, who, by_)))
-  ensures (inv(r) ==> canAddEmail(r, who, by_) ==> stepVerdictsStandUntilNewVersion(r, addEmail(r, who, by_)))
-  ensures (inv(r) ==> canAddEmail(r, who, by_) ==> stepResolvedByVersionOrNoChange(r, addEmail(r, who, by_)))
-  ensures (inv(r) ==> canAddEmail(r, who, by_) ==> stepCommentsAreKept(r, addEmail(r, who, by_)))
-  ensures (inv(r) ==> canAddEmail(r, who, by_) ==> stepNoticesAreExactly(r, addEmail(r, who, by_), []))
-{
-  if inv(r) && canAddEmail(r, who, by_) {
-    AddEmailAddsOnlyTheReviewer(r, who, by_);
-  }
-}
-
-lemma approve_ensures(r: Review, who: int, onVersion: int, by_: Actor)
-  ensures (inv(r) ==> canApprove(r, who, onVersion, by_) ==> alwaysSubscribersAreReviewers(approve(r, who, onVersion, by_).state))
-  ensures (inv(r) ==> canApprove(r, who, onVersion, by_) ==> alwaysCountsMakeSense(approve(r, who, onVersion, by_).state))
-  ensures (inv(r) ==> canApprove(r, who, onVersion, by_) ==> alwaysRepliesAnswerComments(approve(r, who, onVersion, by_).state))
-  ensures (inv(r) ==> canApprove(r, who, onVersion, by_) ==> alwaysOneVerdictEach(approve(r, who, onVersion, by_).state))
-  ensures (inv(r) ==> canApprove(r, who, onVersion, by_) ==> alwaysSeenIsNotAhead(approve(r, who, onVersion, by_).state))
-  ensures (inv(r) ==> canApprove(r, who, onVersion, by_) ==> stepVersionsAreKept(r, approve(r, who, onVersion, by_).state))
-  ensures (inv(r) ==> canApprove(r, who, onVersion, by_) ==> stepNoExpiryNeverExpires(r, approve(r, who, onVersion, by_).state))
-  ensures (inv(r) ==> canApprove(r, who, onVersion, by_) ==> stepViewsCountOutsideOpenings(r, approve(r, who, onVersion, by_).state))
-  ensures (inv(r) ==> canApprove(r, who, onVersion, by_) ==> stepClosedLinkLetsNothingIn(r, approve(r, who, onVersion, by_).state))
-  ensures (inv(r) ==> canApprove(r, who, onVersion, by_) ==> stepNewVersionHasNoVerdicts(r, approve(r, who, onVersion, by_).state))
-  ensures (inv(r) ==> canApprove(r, who, onVersion, by_) ==> stepVerdictsStandUntilNewVersion(r, approve(r, who, onVersion, by_).state))
-  ensures (inv(r) ==> canApprove(r, who, onVersion, by_) ==> stepResolvedByVersionOrNoChange(r, approve(r, who, onVersion, by_).state))
-  ensures (inv(r) ==> canApprove(r, who, onVersion, by_) ==> stepCommentsAreKept(r, approve(r, who, onVersion, by_).state))
-  ensures (inv(r) ==> canApprove(r, who, onVersion, by_) ==> stepNoticesAreExactly(r, approve(r, who, onVersion, by_).state, approve(r, who, onVersion, by_).out))
-{
-  if inv(r) && canApprove(r, who, onVersion, by_) {
-    var after := approve(r, who, onVersion, by_).state;
-    ApproveAddsOnlyTheReviewer(r, who, onVersion, by_);
-    assert !((who in r.changesBy));
-    assert who in after.approvedBy && !(who in r.approvedBy);
-    assert newVersionNotices(r, after) == [];
-    assert feedbackNotices(r, after) == [TellBuilder(Feedback.Approved, after.version)];
-  }
-}
-
-lemma wantChanges_ensures(r: Review, who: int, onVersion: int, by_: Actor)
-  ensures (inv(r) ==> canWantChanges(r, who, onVersion, by_) ==> alwaysSubscribersAreReviewers(wantChanges(r, who, onVersion, by_).state))
-  ensures (inv(r) ==> canWantChanges(r, who, onVersion, by_) ==> alwaysCountsMakeSense(wantChanges(r, who, onVersion, by_).state))
-  ensures (inv(r) ==> canWantChanges(r, who, onVersion, by_) ==> alwaysRepliesAnswerComments(wantChanges(r, who, onVersion, by_).state))
-  ensures (inv(r) ==> canWantChanges(r, who, onVersion, by_) ==> alwaysOneVerdictEach(wantChanges(r, who, onVersion, by_).state))
-  ensures (inv(r) ==> canWantChanges(r, who, onVersion, by_) ==> alwaysSeenIsNotAhead(wantChanges(r, who, onVersion, by_).state))
-  ensures (inv(r) ==> canWantChanges(r, who, onVersion, by_) ==> stepVersionsAreKept(r, wantChanges(r, who, onVersion, by_).state))
-  ensures (inv(r) ==> canWantChanges(r, who, onVersion, by_) ==> stepNoExpiryNeverExpires(r, wantChanges(r, who, onVersion, by_).state))
-  ensures (inv(r) ==> canWantChanges(r, who, onVersion, by_) ==> stepViewsCountOutsideOpenings(r, wantChanges(r, who, onVersion, by_).state))
-  ensures (inv(r) ==> canWantChanges(r, who, onVersion, by_) ==> stepClosedLinkLetsNothingIn(r, wantChanges(r, who, onVersion, by_).state))
-  ensures (inv(r) ==> canWantChanges(r, who, onVersion, by_) ==> stepNewVersionHasNoVerdicts(r, wantChanges(r, who, onVersion, by_).state))
-  ensures (inv(r) ==> canWantChanges(r, who, onVersion, by_) ==> stepVerdictsStandUntilNewVersion(r, wantChanges(r, who, onVersion, by_).state))
-  ensures (inv(r) ==> canWantChanges(r, who, onVersion, by_) ==> stepResolvedByVersionOrNoChange(r, wantChanges(r, who, onVersion, by_).state))
-  ensures (inv(r) ==> canWantChanges(r, who, onVersion, by_) ==> stepCommentsAreKept(r, wantChanges(r, who, onVersion, by_).state))
-  ensures (inv(r) ==> canWantChanges(r, who, onVersion, by_) ==> stepNoticesAreExactly(r, wantChanges(r, who, onVersion, by_).state, wantChanges(r, who, onVersion, by_).out))
-{
-  if inv(r) && canWantChanges(r, who, onVersion, by_) {
-    var after := wantChanges(r, who, onVersion, by_).state;
-    WantChangesAddsOnlyTheReviewer(r, who, onVersion, by_);
-    assert !((who in r.approvedBy));
-    assert who in after.changesBy && !(who in r.changesBy);
-    assert after.approvedBy == r.approvedBy;
-    assert newVersionNotices(r, after) == [];
-    assert feedbackNotices(r, after) == [TellBuilder(Feedback.ChangesWanted, after.version)];
-  }
-}
-
-lemma ChangeVerdictMovesOnlyTheReviewer(r: Review, who: int, onVersion: int, by_: Actor)
-  ensures (who in r.approvedBy) ==> forall x :: (x in changeVerdict(r, who, onVersion, by_).state.approvedBy <==> (x in r.approvedBy && x != who)) && (x in changeVerdict(r, who, onVersion, by_).state.changesBy <==> (x in r.changesBy || x == who))
-  ensures !(who in r.approvedBy) ==> forall x :: (x in changeVerdict(r, who, onVersion, by_).state.changesBy <==> (x in r.changesBy && x != who)) && (x in changeVerdict(r, who, onVersion, by_).state.approvedBy <==> (x in r.approvedBy || x == who))
-{
-  forall x ensures x in ProofLib.Filter((set_x: int) => !((set_x in [who])), r.approvedBy) <==> (x in r.approvedBy && !((x in [who]))) {
-    ProofLib.FilterMember((set_x: int) => !((set_x in [who])), r.approvedBy, x);
-  }
-  forall x ensures x in ProofLib.Filter((set_x: int) => !((set_x in [who])), r.changesBy) <==> (x in r.changesBy && !((x in [who]))) {
-    ProofLib.FilterMember((set_x: int) => !((set_x in [who])), r.changesBy, x);
-  }
-  forall x ensures x in ProofLib.Filter((set_x: int) => !((set_x in r.changesBy)), [who]) <==> (x in [who] && !((x in r.changesBy))) {
-    ProofLib.FilterMember((set_x: int) => !((set_x in r.changesBy)), [who], x);
-  }
-  forall x ensures x in ProofLib.Filter((set_x: int) => !((set_x in r.approvedBy)), [who]) <==> (x in [who] && !((x in r.approvedBy))) {
-    ProofLib.FilterMember((set_x: int) => !((set_x in r.approvedBy)), [who], x);
-  }
-  if who in r.approvedBy {
-    assert changeVerdict(r, who, onVersion, by_).state.approvedBy == ProofLib.Filter((set_x: int) => !((set_x in [who])), r.approvedBy);
-    assert changeVerdict(r, who, onVersion, by_).state.changesBy == r.changesBy + ProofLib.Filter((set_x: int) => !((set_x in r.changesBy)), [who]);
+  if can.CanEdit? {
+    assert shareOf(invite(s, part, grantee, can, link, by_), part).viewers == ProofLib.Filter((set_x: string) => !((set_x in [grantee])), p.viewers);
+    assert shareOf(invite(s, part, grantee, can, link, by_), part).editors == p.editors + ProofLib.Filter((set_x: string) => !((set_x in p.editors)), [grantee]);
   } else {
-    assert changeVerdict(r, who, onVersion, by_).state.approvedBy == r.approvedBy + ProofLib.Filter((set_x: int) => !((set_x in r.approvedBy)), [who]);
-    assert changeVerdict(r, who, onVersion, by_).state.changesBy == ProofLib.Filter((set_x: int) => !((set_x in [who])), r.changesBy);
+    assert shareOf(invite(s, part, grantee, can, link, by_), part).viewers == p.viewers + ProofLib.Filter((set_x: string) => !((set_x in p.viewers)), [grantee]);
+    assert shareOf(invite(s, part, grantee, can, link, by_), part).editors == ProofLib.Filter((set_x: string) => !((set_x in [grantee])), p.editors);
   }
 }
 
-lemma changeVerdict_ensures(r: Review, who: int, onVersion: int, by_: Actor)
-  ensures (inv(r) ==> canChangeVerdict(r, who, onVersion, by_) ==> alwaysSubscribersAreReviewers(changeVerdict(r, who, onVersion, by_).state))
-  ensures (inv(r) ==> canChangeVerdict(r, who, onVersion, by_) ==> alwaysCountsMakeSense(changeVerdict(r, who, onVersion, by_).state))
-  ensures (inv(r) ==> canChangeVerdict(r, who, onVersion, by_) ==> alwaysRepliesAnswerComments(changeVerdict(r, who, onVersion, by_).state))
-  ensures (inv(r) ==> canChangeVerdict(r, who, onVersion, by_) ==> alwaysOneVerdictEach(changeVerdict(r, who, onVersion, by_).state))
-  ensures (inv(r) ==> canChangeVerdict(r, who, onVersion, by_) ==> alwaysSeenIsNotAhead(changeVerdict(r, who, onVersion, by_).state))
-  ensures (inv(r) ==> canChangeVerdict(r, who, onVersion, by_) ==> stepVersionsAreKept(r, changeVerdict(r, who, onVersion, by_).state))
-  ensures (inv(r) ==> canChangeVerdict(r, who, onVersion, by_) ==> stepNoExpiryNeverExpires(r, changeVerdict(r, who, onVersion, by_).state))
-  ensures (inv(r) ==> canChangeVerdict(r, who, onVersion, by_) ==> stepViewsCountOutsideOpenings(r, changeVerdict(r, who, onVersion, by_).state))
-  ensures (inv(r) ==> canChangeVerdict(r, who, onVersion, by_) ==> stepClosedLinkLetsNothingIn(r, changeVerdict(r, who, onVersion, by_).state))
-  ensures (inv(r) ==> canChangeVerdict(r, who, onVersion, by_) ==> stepNewVersionHasNoVerdicts(r, changeVerdict(r, who, onVersion, by_).state))
-  ensures (inv(r) ==> canChangeVerdict(r, who, onVersion, by_) ==> stepVerdictsStandUntilNewVersion(r, changeVerdict(r, who, onVersion, by_).state))
-  ensures (inv(r) ==> canChangeVerdict(r, who, onVersion, by_) ==> stepResolvedByVersionOrNoChange(r, changeVerdict(r, who, onVersion, by_).state))
-  ensures (inv(r) ==> canChangeVerdict(r, who, onVersion, by_) ==> stepCommentsAreKept(r, changeVerdict(r, who, onVersion, by_).state))
-  ensures (inv(r) ==> canChangeVerdict(r, who, onVersion, by_) ==> stepNoticesAreExactly(r, changeVerdict(r, who, onVersion, by_).state, changeVerdict(r, who, onVersion, by_).out))
+// spec/review/index.md, "The owner removes anyone invited; someone who can edit removes only viewers"
+lemma UninviteMembers(s: Sharing, part: Part, grantee: string, by_: Sender)
+  ensures forall g :: g in shareOf(uninvite(s, part, grantee, by_), part).viewers <==> g in shareOf(s, part).viewers && g != grantee
+  ensures forall g :: g in shareOf(uninvite(s, part, grantee, by_), part).editors <==> g in shareOf(s, part).editors && g != grantee
+  ensures part.Design? ==> uninvite(s, part, grantee, by_).preview == s.preview
+  ensures part.AppPreview? ==> uninvite(s, part, grantee, by_).design == s.design
 {
-  if inv(r) && canChangeVerdict(r, who, onVersion, by_) {
-    var after := changeVerdict(r, who, onVersion, by_).state;
-    ChangeVerdictMovesOnlyTheReviewer(r, who, onVersion, by_);
-    assert who in r.reviewers;
-    assert sameBut(r.approvedBy, after.approvedBy, who);
-    assert sameBut(r.changesBy, after.changesBy, who);
-    if who in r.approvedBy {
-      assert !(who in r.changesBy);
-      assert !(who in after.approvedBy) && who in after.changesBy;
-      assert movedVerdict(r, after, who);
-      assert !(exists x :: x in after.approvedBy && !(x in r.approvedBy));
-      assert who in after.changesBy && !(who in r.changesBy);
-      assert newVersionNotices(r, after) == [];
-      assert feedbackNotices(r, after) == [TellBuilder(Feedback.ChangesWanted, after.version)];
-    } else {
-      assert who in r.changesBy;
-      assert !(who in after.changesBy) && who in after.approvedBy;
-      assert movedVerdict(r, after, who);
-      assert who in after.approvedBy && !(who in r.approvedBy);
-      assert newVersionNotices(r, after) == [];
-      assert feedbackNotices(r, after) == [TellBuilder(Feedback.Approved, after.version)];
-    }
-    assert alwaysOneVerdictEach(after);
+  var p := shareOf(s, part);
+  forall g
+    ensures g in ProofLib.Filter((set_x: string) => !((set_x in [grantee])), p.viewers) <==> g in p.viewers && g != grantee
+    ensures g in ProofLib.Filter((set_x: string) => !((set_x in [grantee])), p.editors) <==> g in p.editors && g != grantee
+  {
+    ProofLib.FilterMember((set_x: string) => !((set_x in [grantee])), p.viewers, g);
+    ProofLib.FilterMember((set_x: string) => !((set_x in [grantee])), p.editors, g);
+  }
+  assert shareOf(uninvite(s, part, grantee, by_), part).viewers == ProofLib.Filter((set_x: string) => !((set_x in [grantee])), p.viewers);
+  assert shareOf(uninvite(s, part, grantee, by_), part).editors == ProofLib.Filter((set_x: string) => !((set_x in [grantee])), p.editors);
+}
+
+// spec/review/index.md, "The owner invites a person or a team to view either part or to edit the design; someone who can edit invites only viewers"
+lemma invite_ensures(s: Sharing, part: Part, grantee: string, can: Can, link: string, by_: Sender)
+  ensures (inv(s) ==> canInvite(s, part, grantee, can, link, by_) ==> alwaysAnyoneHasALink(invite(s, part, grantee, can, link, by_)))
+  ensures (inv(s) ==> canInvite(s, part, grantee, can, link, by_) ==> alwaysOneAccessEach(invite(s, part, grantee, can, link, by_)))
+  ensures (inv(s) ==> canInvite(s, part, grantee, can, link, by_) ==> alwaysNobodyEditsThePreviewAlone(invite(s, part, grantee, can, link, by_)))
+  ensures (inv(s) ==> canInvite(s, part, grantee, can, link, by_) ==> stepOnePartAtATime(s, invite(s, part, grantee, can, link, by_)))
+  ensures (inv(s) ==> canInvite(s, part, grantee, can, link, by_) ==> stepALinkStays(s, invite(s, part, grantee, can, link, by_)))
+  ensures (inv(s) ==> canInvite(s, part, grantee, can, link, by_) ==> stepReportsAreKept(s, invite(s, part, grantee, can, link, by_)))
+{
+  if inv(s) && canInvite(s, part, grantee, can, link, by_) {
+    InviteMembers(s, part, grantee, can, link, by_);
+  }
+}
+
+// spec/review/index.md, "The owner invites a person or a team to view either part or to edit the design; someone who can edit invites only viewers"
+lemma inviteViewer_ensures(s: Sharing, part: Part, grantee: string, link: string, by_: Sender)
+  ensures (inv(s) ==> canInviteViewer(s, part, grantee, link, by_) ==> alwaysAnyoneHasALink(inviteViewer(s, part, grantee, link, by_)))
+  ensures (inv(s) ==> canInviteViewer(s, part, grantee, link, by_) ==> alwaysOneAccessEach(inviteViewer(s, part, grantee, link, by_)))
+  ensures (inv(s) ==> canInviteViewer(s, part, grantee, link, by_) ==> alwaysNobodyEditsThePreviewAlone(inviteViewer(s, part, grantee, link, by_)))
+  ensures (inv(s) ==> canInviteViewer(s, part, grantee, link, by_) ==> stepOnePartAtATime(s, inviteViewer(s, part, grantee, link, by_)))
+  ensures (inv(s) ==> canInviteViewer(s, part, grantee, link, by_) ==> stepALinkStays(s, inviteViewer(s, part, grantee, link, by_)))
+  ensures (inv(s) ==> canInviteViewer(s, part, grantee, link, by_) ==> stepReportsAreKept(s, inviteViewer(s, part, grantee, link, by_)))
+{
+  if inv(s) && canInviteViewer(s, part, grantee, link, by_) {
+    InviteMembers(s, part, grantee, CanView, link, by_);
+  }
+}
+
+// spec/review/index.md, "The owner removes anyone invited; someone who can edit removes only viewers"
+lemma uninvite_ensures(s: Sharing, part: Part, grantee: string, by_: Sender)
+  ensures (inv(s) ==> canUninvite(s, part, grantee, by_) ==> alwaysAnyoneHasALink(uninvite(s, part, grantee, by_)))
+  ensures (inv(s) ==> canUninvite(s, part, grantee, by_) ==> alwaysOneAccessEach(uninvite(s, part, grantee, by_)))
+  ensures (inv(s) ==> canUninvite(s, part, grantee, by_) ==> alwaysNobodyEditsThePreviewAlone(uninvite(s, part, grantee, by_)))
+  ensures (inv(s) ==> canUninvite(s, part, grantee, by_) ==> stepOnePartAtATime(s, uninvite(s, part, grantee, by_)))
+  ensures (inv(s) ==> canUninvite(s, part, grantee, by_) ==> stepALinkStays(s, uninvite(s, part, grantee, by_)))
+  ensures (inv(s) ==> canUninvite(s, part, grantee, by_) ==> stepReportsAreKept(s, uninvite(s, part, grantee, by_)))
+{
+  if inv(s) && canUninvite(s, part, grantee, by_) {
+    UninviteMembers(s, part, grantee, by_);
+  }
+}
+
+// spec/review/index.md, "The owner removes anyone invited; someone who can edit removes only viewers"
+lemma uninviteViewer_ensures(s: Sharing, part: Part, grantee: string, by_: Sender)
+  ensures (inv(s) ==> canUninviteViewer(s, part, grantee, by_) ==> alwaysAnyoneHasALink(uninviteViewer(s, part, grantee, by_)))
+  ensures (inv(s) ==> canUninviteViewer(s, part, grantee, by_) ==> alwaysOneAccessEach(uninviteViewer(s, part, grantee, by_)))
+  ensures (inv(s) ==> canUninviteViewer(s, part, grantee, by_) ==> alwaysNobodyEditsThePreviewAlone(uninviteViewer(s, part, grantee, by_)))
+  ensures (inv(s) ==> canUninviteViewer(s, part, grantee, by_) ==> stepOnePartAtATime(s, uninviteViewer(s, part, grantee, by_)))
+  ensures (inv(s) ==> canUninviteViewer(s, part, grantee, by_) ==> stepALinkStays(s, uninviteViewer(s, part, grantee, by_)))
+  ensures (inv(s) ==> canUninviteViewer(s, part, grantee, by_) ==> stepReportsAreKept(s, uninviteViewer(s, part, grantee, by_)))
+{
+  if inv(s) && canUninviteViewer(s, part, grantee, by_) {
+    UninviteMembers(s, part, grantee, by_);
   }
 }

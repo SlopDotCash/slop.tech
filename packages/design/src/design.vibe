@@ -303,7 +303,7 @@ function whoOf(acting: Acting): string {
   switch (p.kind) {
     case "person": return p.person
     case "staff": return p.person
-    case "reviewer": return p.name ?? "A visitor"
+    case "reviewer": return p.name?.trim() ?? ""
     case "run": return p.container
     case "service": return p.service
   }

@@ -2,7 +2,7 @@ export * from "./kit.ts";
 export { Permits } from "./cell.vibe";
 export { ask, attemptOf, functionTool, gatewayBase, gatewayBody, gatewayRequest, replyOf, tallyEnd, tallyFeed, tallyStart, usedTools } from "./completions.vibe";
 export type { Asked, Choice, Tally, ToolCall, Usage } from "./completions.vibe";
-export { MineRow, RecordRow, SpaceRow, recordAreas, recordRow } from "./rows.ts";
+export { MineRow, RecordRow, SharedPart, SharesRow, SpaceRow, recordAreas, recordRow } from "./rows.ts";
 export { isReservedSlug, reservedSlugs, type ReservedSlug } from "./slugs.ts";
 export { ChangeScreen, ChangeStep, ChangeStory, DesignChange, HelperChange, Kept, ShownDesign, TurnMessage, keptId, keptIdsIn, samePage, shownBy } from "./change.vibe";
 export type { Shown } from "./change.vibe";

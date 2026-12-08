@@ -10,7 +10,7 @@ import { followed, systemClock, twinClock, twinPollMs } from "./clock.vibe"
 import { d1FromBridge, isD1Like, type D1DatabaseLike, type SqlOp } from "./db.vibe"
 import type { Watching } from "./durable.platform.ts"
 import { hangUp, messages, remember, say, socketOf, sqlDriver, watchRequest, watching } from "./durable.platform.ts"
-import { Credentials, Invites, ReviewLinks, StaffAudit, edgeViewer, viewerFromJson, welcome } from "./edge.auth.vibe"
+import { Credentials, Invites, Shares, StaffAudit, edgeViewer, viewerFromJson, welcome } from "./edge.auth.vibe"
 import { GitEdge, d1PermitStore, defaultPushBodyLimit, type GitEdgeConfig } from "./git.vibe"
 import { ListsService, d1ListsStore, listingMine, toOwnProjects, type ListsStore, type Reaching } from "./lists.vibe"
 import { boatPlans, policiesFor } from "./policies.vibe"
@@ -46,7 +46,7 @@ export interface AuthWorkerDeps {
 export interface AuthWorkerBundle {
   readonly auth: AuthService.Shape
   readonly credentials: Credentials.Shape
-  readonly reviewLinks: ReviewLinks.Shape
+  readonly shares: Shares.Shape
   readonly staffAudit: StaffAudit.Shape
   readonly invites: Invites.Shape
   readonly forget: (person: PersonId) => Promise<void>
@@ -439,8 +439,8 @@ export function controlWorker(
         Effect.provideService(
           Effect.provideService(
             Effect.provideService(handler, AuthService, authBundle.auth),
-            ReviewLinks,
-            authBundle.reviewLinks,
+            Shares,
+            authBundle.shares,
           ),
           StaffAudit,
           authBundle.staffAudit,

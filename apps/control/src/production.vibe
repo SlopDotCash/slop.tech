@@ -2,7 +2,7 @@
 import type { AreaModule } from "@vc/kit"
 import { makeJsonWebResponse } from "./auth.platform.ts"
 import { AuthMisconfigured, ensureAuthSchema, forgetPerson, makeAuth, type Auth } from "./auth.vibe"
-import { d1Invites, d1ReviewLinks, d1StaffAudit, productionCredentials } from "./credentials.auth.vibe"
+import { d1Invites, d1Shares, d1StaffAudit, productionCredentials } from "./credentials.auth.vibe"
 import { controlWorker, type AuthWorkerBundle, type AuthWorkerDeps } from "./durable.vibe"
 import { nobody } from "./edge.auth.vibe"
 import type { AuthService } from "./worker.vibe"
@@ -13,7 +13,7 @@ function staffAllowlistFrom(raw: string | undefined): ReadonlySet<string> {
 }
 
 export function productionAuthBundle(deps: AuthWorkerDeps): AuthWorkerBundle {
-  const reviewLinks = d1ReviewLinks(deps.db)
+  const shares = d1Shares(deps.db)
   const staffAudit = d1StaffAudit(deps.db)
   const authSecret = deps.secrets.AUTH_SECRET?.trim() ?? ""
   const staffSecret = deps.secrets.STAFF_SECRET?.trim() ?? ""
@@ -63,11 +63,10 @@ export function productionAuthBundle(deps: AuthWorkerDeps): AuthWorkerBundle {
     secret: authSecret,
     staffSecret,
     staffAllowlist: staffAllowlistFrom(deps.secrets.STAFF_ALLOWLIST),
-    reviewLinks,
   })
 
   const invites = d1Invites(deps.db, deps.endpoints, deps.secrets)
-  return { auth, credentials, reviewLinks, staffAudit, invites, forget: async (person) => forgetPerson(await getAuth(), person) }
+  return { auth, credentials, shares, staffAudit, invites, forget: async (person) => forgetPerson(await getAuth(), person) }
 }
 
 export function productionControlWorker(areas: ReadonlyArray<AreaModule<string>>) {

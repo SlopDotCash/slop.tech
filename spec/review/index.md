@@ -1,471 +1,326 @@
-# Prototype and client review
+# Sharing
 
-One prototype under review: its versions, the share link a client opens, the
-comments reviewers leave and the verdicts they give. Reviewers are told
-apart by a number; comments and replies are counted, not listed, and the
-spot a comment is pinned to is left to the page.
-Why: [PRD, Prototype and client review](../product/prd.md#prototype-and-client-review).
+Who may open a project besides its owner. A project is shared in two parts
+set on their own, its design and its app preview, each opened to nobody,
+to the people and teams invited, or to anyone with its link. Viewing and
+commenting are free; editing needs the editor's own paid plan. Staff take
+down what breaks the rules and put it back.
+Why: [PRD, Sharing and teams](../product/prd.md#sharing-and-teams).
 
-## Story: Share a prototype with a client
+## Story: Share the design
 
-> As a builder, I want to send a client one link to the newest version of my
-> prototype, with no account to create, so that their feedback starts the
-> moment they open it.
+> As the owner of a project, I want to choose who may open its design and
+> who may open its app preview, by inviting people or a team by email or by
+> turning on a link, so that the people I choose see my work and comment on
+> it, nobody else does, and nobody pays for looking.
 
-On screen the share link is the client link.
+The Share dialog has the two parts, "Design" and "App preview", and each
+asks who can open it: "Only me", "People I invite" or "Anyone with the
+link". "Anyone with the link" shows the link to copy. A person is invited
+by their email address; the invitation is mailed to them, and they open the
+project with a free account at that address. A team is invited by name. A
+visitor of the link needs no account and gives a name before their first
+comment. Someone who can view clicks through the design, reads its stories
+and comments on elements; they cannot edit, send or see the conversation.
+Someone who can edit may do everything in the project but delete it, change
+who can edit it, or connect or buy its domain; the owner and they may
+download a copy of the design and its stories. Viewing and commenting never
+use anyone's calls. The project's top bar shows who has it open now.
 
-### A prototype has a newest version, a share link, named reviewers, comments and verdicts
+### Each part says who may open it, its link, who is invited to it as a viewer or an editor, and what staff took down
 
-A verdict counts for the newest version, which is the one the link opens.
-
-The builder is someone who may build in the project, its owner or someone
-who can edit it ([Identity](../identity/index.md#each-role-may-do-what-its-row-of-the-permission-table-says-and-nothing-else));
-someone who can view only reads; a reviewer reaches only the share link. The
-reviewer here is the client who opens the share link, who needs no account
-and is no member. Anyone with the link opens it, a signed-in member too; only
-an opening tells the two apart.
+The people and teams invited are named by their ids: a person by the id
+their address was given when it was first invited, which is the id of
+their account once they have one, and a team by its own id; no person and
+no team share one. The owner is never on the lists: the project is theirs.
+A part staff took down holds the reason the owner is told; an empty reason
+means it is up. Who asks is the owner, someone who can edit the project,
+someone signed in who can view it, a visitor of a link, or staff.
 
 ```quint
-type Actor = Builder | Agent | Reviewer | Platform
-type Expiry = NoExpiry | ExpiresLater | Expired
-type Feedback = Commented | Replied | Approved | ChangesWanted
-type Review = { version: int, linkOn: bool, expiry: Expiry, reviewers: Set[int], subscribers: Set[int], seen: int -> int, openComments: int, sentComments: int, resolvedComments: int, replies: int, approvedBy: Set[int], changesBy: Set[int], views: int }
-type Notice = TellReviewers({ resolved: int, version: int }) | TellBuilder({ what: Feedback, version: int })
-type Outcome = { state: Review, out: List[Notice] }
+import prices as Pr from "../billing/prices"
 
-pure val initial: Review = { version: 1, linkOn: false, expiry: NoExpiry, reviewers: Set(), subscribers: Set(), seen: Map(), openComments: 0, sentComments: 0, resolvedComments: 0, replies: 0, approvedBy: Set(), changesBy: Set(), views: 0 }
+type Sender = Owner | Editor | Viewer | Visitor | Staff
+type Part = Design | AppPreview
+type Audience = OnlyMe | Invited | Anyone
+type Can = CanView | CanEdit
+type Access = Closed | Views | Edits
+type Share = { audience: Audience, link: str, viewers: Set[str], editors: Set[str], takenDown: str, reports: int }
+type Sharing = { design: Share, preview: Share }
 
-pure val whoValues = Set(1, 2)
-pure val onVersionValues = Set(1, 2, 3)
+pure val unshared: Share = { audience: OnlyMe, link: "", viewers: Set(), editors: Set(), takenDown: "", reports: 0 }
+
+pure def shareOf(s: Sharing, part: Part): Share = if (part == Design) s.design else s.preview
+pure def withShare(part: Part, p: Share, s: Sharing): Sharing =
+  if (part == Design) { ...s, design: p } else { ...s, preview: p }
+pure def invited(p: Share, grantee: str): bool = p.viewers.contains(grantee) or p.editors.contains(grantee)
+
+pure val granteeValues = Set("per_ana", "org_crew")
+pure val linkValues = Set("l1", "l2")
+pure val whyValues = Set("it copies a shop", "")
+pure val whoValues = Set(Set("per_ana"), Set("per_bo", "org_crew"), Set("per_bo"))
 ```
 
-### An agent publishes a new version, which resolves the comments whose threads merged into it
+### A project is private until it is shared: at first only its owner opens either part
 
 ```quint
-pure def canPublish(r: Review, merged: int, by: Actor): bool =
-  by == Agent and 0 <= merged and merged <= r.sentComments
-pure def publish(r: Review, merged: int, by: Actor): Outcome = {
-  state: { ...r, version: r.version + 1, sentComments: r.sentComments - merged, resolvedComments: r.resolvedComments + merged, approvedBy: Set(), changesBy: Set() },
-  out: if (r.subscribers.size() > 0) List(TellReviewers({ resolved: merged, version: r.version + 1 })) else List()
-}
+pure val initial: Sharing = { design: unshared, preview: unshared }
 ```
 
-### No version is overwritten: the version number goes up one at a time and never back
+### A part set to Only me opens to nobody but its owner; one set to People I invite opens to the people and teams invited; one set to Anyone with the link also opens to whoever has its link
+
+A person is asked about as themselves together with the teams they are in
+at that moment, as [Identity](../identity/index.md#story-work-as-a-team)
+keeps them, so whoever joins a team later opens what was shared with it,
+and whoever leaves it or is removed, or a team that is deleted, no longer
+does. A link opens a part only while it is set to Anyone with the link and
+only with the address that part was given. A part staff took down opens to
+nobody but its owner. An editor of a part opens it as one, and anyone else
+invited as a viewer.
 
 ```quint
-pure def stepVersionsAreKept(before: Review, after: Review): bool =
-  after.version == before.version or after.version == before.version + 1
+pure def invitedAs(p: Share, who: Set[str]): Access =
+  if (p.takenDown != "" or p.audience == OnlyMe) Closed
+  else if (who.exists(w => p.editors.contains(w))) Edits
+  else if (who.exists(w => p.viewers.contains(w))) Views
+  else Closed
+
+pure def opensByLink(p: Share, link: str): bool =
+  p.takenDown == "" and p.audience == Anyone and link != "" and link == p.link
+
+pure def linkAccess(s: Sharing, part: Part, link: str): Access =
+  if (opensByLink(shareOf(s, part), link)) Views else Closed
 ```
 
-### The builder turns the share link on and off
+### Someone invited to edit the design edits the whole project while they have a paid plan, and otherwise views and comments
+
+Editing reaches the design, its stories, the chat and the app alike, so an
+editor of the design opens the app preview too, as an editor with a paid
+plan and as a viewer without one. Without a paid plan of their own the
+editor views the design and comments on it, and sees one line saying what a
+plan adds; nobody is charged for inviting anyone, or for anything an
+invited person does. Only the design is shared to edit: whoever opens the
+app preview without editing the design only views it.
 
 ```quint
-pure def canShare(r: Review, by: Actor): bool = by == Builder and not(r.linkOn)
-pure def share(r: Review, by: Actor): Review = { ...r, linkOn: true }
+pure def accessTo(s: Sharing, part: Part, who: Set[str], plan: Pr::Plan): Access =
+  val design = invitedAs(s.design, who)
+  if (design == Edits) (if (Pr::isPaid(plan)) Edits else Views)
+  else if (part == Design) design
+  else if (invitedAs(s.preview, who) == Closed) Closed
+  else Views
 
-pure def canStopSharing(r: Review, by: Actor): bool = by == Builder and r.linkOn
-pure def stopSharing(r: Review, by: Actor): Review = { ...r, linkOn: false }
+pure def lawAnEditorWithoutAPlanOnlyViews(s: Sharing, part: Part, who: Set[str]): bool =
+  accessTo(s, part, who, Pr::Free) != Edits
 ```
 
-### The link has no expiry unless the builder sets one, and opens only while it is on and has not expired
+### The owner chooses who may open each part, and choosing for one part leaves the other as it was
 
-Setting an expiry again replaces the old one, and renews a link that has
-expired. Clearing it means the link no longer expires.
+Who may open a part is the owner's to choose, as who is in a team is a team
+owner's. Choosing Only me keeps the people and teams invited, who open the
+part again once it is set to People I invite or Anyone with the link. A
+part staff took down keeps its choice until they put it back.
 
 ```quint
-pure def canSetExpiry(r: Review, by: Actor): bool = by == Builder
-pure def setExpiry(r: Review, by: Actor): Review = { ...r, expiry: ExpiresLater }
+pure def canChoose(s: Sharing, part: Part, audience: Audience, link: str, by: Sender): bool =
+  by == Owner and link != "" and shareOf(s, part).takenDown == ""
+pure def choose(s: Sharing, part: Part, audience: Audience, link: str, by: Sender): Sharing =
+  val p = shareOf(s, part)
+  withShare(part, { ...p, audience: audience, link: if (p.link == "") link else p.link }, s)
 
-pure def canClearExpiry(r: Review, by: Actor): bool = by == Builder and r.expiry != NoExpiry
-pure def clearExpiry(r: Review, by: Actor): Review = { ...r, expiry: NoExpiry }
+pure def sameSets(a: Set[str], b: Set[str]): bool = a.subseteq(b) and b.subseteq(a)
+pure def sameShare(a: Share, b: Share): bool =
+  a.audience == b.audience and a.link == b.link and sameSets(a.viewers, b.viewers) and
+  sameSets(a.editors, b.editors) and a.takenDown == b.takenDown and a.reports == b.reports
 
-pure def canExpire(r: Review): bool = r.expiry == ExpiresLater
-pure def expire(r: Review): Review = { ...r, expiry: Expired }
-
-pure def linkOpens(r: Review): bool = r.linkOn and r.expiry != Expired
-
-pure def stepNoExpiryNeverExpires(before: Review, after: Review): bool =
-  before.expiry == NoExpiry implies after.expiry != Expired
+pure def stepOnePartAtATime(before: Sharing, after: Sharing): bool =
+  sameShare(before.design, after.design) or sameShare(before.preview, after.preview)
 ```
 
-### The link counts how often it was opened by people who are not signed-in members of the organization; a builder's Preview is not counted
+### A part's link is made the first time the part is chosen, and stays the same however often it is switched off and on
 
-On screen this count is the views in the link settings. Each opening of the
-link while it opens adds one, unless the person opening it is signed in as a
-member of the organization, whatever their role. A builder's Preview does not
-open the link and is not counted. Giving a name, adding an email, a comment, a
-reply or a verdict is no new opening. The count never goes down: turning the
-link off, setting or clearing an expiry and a new version keep it.
+The link of a part is its own and never another project's or part's: the
+shell makes it at random.
 
 ```quint
-pure def stepViewsCountOutsideOpenings(before: Review, after: Review): bool =
-  after.views == before.views or (after.views == before.views + 1 and linkOpens(before))
+pure def stepALinkStays(before: Sharing, after: Sharing): bool =
+  (before.design.link != "" implies after.design.link == before.design.link) and
+  (before.preview.link != "" implies after.preview.link == before.preview.link)
 
-pure def sometimesLinkViewed(r: Review): bool = r.views > 0
+pure def alwaysAnyoneHasALink(s: Sharing): bool =
+  (s.design.audience != OnlyMe implies s.design.link != "") and
+  (s.preview.audience != OnlyMe implies s.preview.link != "")
 ```
 
-### A reviewer comments, replies or gives a verdict only after giving a name, with no account
+### The owner invites a person or a team to view either part or to edit the design; someone who can edit invites only viewers
 
-The link opens to anyone while it is on and has not expired, and asks for
-nothing. A name is asked before a reviewer's first comment, reply or
-verdict, and is all that is asked; an email is optional. From then on the
-prototype knows that reviewer by their number, and only a reviewer it knows
-comments, replies or gives a verdict. A reviewer is known by the browser that
-gave the name; the same name typed in another browser is a new reviewer, and
-Change name starts a new reviewer, so a reviewer gives a name once. A named
-reviewer without an email may add one at any time while the link opens;
-adding it is not a visit. Only a reviewer who gave a name has given an email.
+Inviting someone already invited changes what they can do. Inviting to a
+part set to Only me sets it to People I invite. Someone who can edit cannot
+make anyone an editor, nor make an editor a viewer.
 
 ```quint
-pure def canJoinReview(r: Review, who: int, withName: bool, by: Actor): bool =
-  by == Reviewer and linkOpens(r) and withName and not(r.reviewers.contains(who))
-pure def joinReview(r: Review, who: int, withName: bool, withEmail: bool, by: Actor): Review =
-  { ...r, reviewers: r.reviewers.union(Set(who)),
-    subscribers: if (withEmail) r.subscribers.union(Set(who)) else r.subscribers,
-    seen: r.seen.put(who, r.version) }
+pure def grantable(p: Share, part: Part, grantee: str, can: Can, link: str): bool =
+  grantee != "" and link != "" and p.takenDown == "" and (part == Design or can == CanView)
 
-pure def gaveName(r: Review, who: int): bool = r.reviewers.contains(who)
+pure def canInvite(s: Sharing, part: Part, grantee: str, can: Can, link: str, by: Sender): bool =
+  by == Owner and grantable(shareOf(s, part), part, grantee, can, link)
+pure def invite(s: Sharing, part: Part, grantee: str, can: Can, link: str, by: Sender): Sharing =
+  val p = shareOf(s, part)
+  val opened = { ...p, audience: if (p.audience == OnlyMe) Invited else p.audience, link: if (p.link == "") link else p.link }
+  val granted = if (can == CanEdit)
+      { ...opened, viewers: p.viewers.exclude(Set(grantee)), editors: p.editors.union(Set(grantee)) }
+    else
+      { ...opened, viewers: p.viewers.union(Set(grantee)), editors: p.editors.exclude(Set(grantee)) }
+  withShare(part, granted, s)
 
-pure def canAddEmail(r: Review, who: int, by: Actor): bool =
-  by == Reviewer and linkOpens(r) and gaveName(r, who) and not(r.subscribers.contains(who))
-pure def addEmail(r: Review, who: int, by: Actor): Review =
-  { ...r, subscribers: r.subscribers.union(Set(who)) }
+pure def canInviteViewer(s: Sharing, part: Part, grantee: str, link: str, by: Sender): bool =
+  by == Editor and grantable(shareOf(s, part), part, grantee, CanView, link) and not(shareOf(s, part).editors.contains(grantee))
+pure def inviteViewer(s: Sharing, part: Part, grantee: str, link: str, by: Sender): Sharing =
+  invite(s, part, grantee, CanView, link, by)
 
-pure def alwaysSubscribersAreReviewers(r: Review): bool = r.subscribers.subseteq(r.reviewers)
+pure def alwaysOneAccessEach(s: Sharing): bool =
+  s.design.viewers.forall(g => not(s.design.editors.contains(g))) and
+  s.preview.viewers.forall(g => not(s.preview.editors.contains(g)))
+
+pure def alwaysNobodyEditsThePreviewAlone(s: Sharing): bool = s.preview.editors.size() == 0
 ```
 
-### The first version is number one, and nothing is counted below zero
+### The owner removes anyone invited; someone who can edit removes only viewers
+
+Removing someone ends the access they had to that part at once; the other
+part stays as it was.
 
 ```quint
-pure def alwaysCountsMakeSense(r: Review): bool =
-  r.version >= 1 and r.openComments >= 0 and r.sentComments >= 0 and
-  r.resolvedComments >= 0 and r.replies >= 0 and r.views >= 0
+pure def canUninvite(s: Sharing, part: Part, grantee: str, by: Sender): bool =
+  by == Owner and invited(shareOf(s, part), grantee)
+pure def uninvite(s: Sharing, part: Part, grantee: str, by: Sender): Sharing =
+  val p = shareOf(s, part)
+  withShare(part, { ...p, viewers: p.viewers.exclude(Set(grantee)), editors: p.editors.exclude(Set(grantee)) }, s)
+
+pure def canUninviteViewer(s: Sharing, part: Part, grantee: str, by: Sender): bool =
+  by == Editor and shareOf(s, part).viewers.contains(grantee)
+pure def uninviteViewer(s: Sharing, part: Part, grantee: str, by: Sender): Sharing = uninvite(s, part, grantee, by)
 ```
 
-### A client can be in through the link, and a link a client used can expire
+### A design can be open to anyone with its link, edited by a person and viewed by a team, while its app preview is open to people invited
 
 ```quint
-pure def sometimesClientIsIn(r: Review): bool = linkOpens(r) and r.reviewers.size() > 0
-pure def sometimesLinkExpired(r: Review): bool =
-  r.linkOn and r.expiry == Expired and r.reviewers.size() > 0
+pure def sometimesSharedEveryWay(s: Sharing): bool =
+  s.design.audience == Anyone and s.design.editors.size() > 0 and s.design.viewers.size() > 0 and
+  s.preview.audience == Invited
+
+pure val eval_witness_sometimesSharedEveryWay =
+  (("choose", Design, Anyone, "l1", Owner), ("invite", Design, "per_ana", CanEdit, "l1", Owner),
+   ("invite", Design, "org_crew", CanView, "l1", Owner), ("invite", AppPreview, "per_ana", CanView, "l2", Owner))
+
+pure def sometimesBackOnWithItsLink(s: Sharing): bool =
+  s.design.audience == Anyone and s.design.link == "l1" and s.design.viewers.size() > 0
+
+pure val eval_witness_sometimesBackOnWithItsLink =
+  (("choose", Design, Anyone, "l1", Owner), ("invite", Design, "org_crew", CanView, "l1", Owner),
+   ("choose", Design, OnlyMe, "l2", Owner), ("choose", Design, Anyone, "l2", Owner))
 ```
 
-## Story: Comment and approve as a client
+## Story: Take down what breaks the rules
 
-> As a client, I want to pin comments on the prototype and say whether a
-> version is approved, so that the builder knows exactly what to change and
-> when I am happy.
+> As slop.tech's staff, I want anyone who opens a shared part to be able to
+> report it, and to take a part down with the reason its owner is told and
+> put it back, so that nothing harmful stays reachable through slop.tech.
 
-On screen the verdicts read Approve and Ask for changes, a reviewer changes
-theirs with Change my verdict, and the builder closes a comment without a
-change with No change needed. The builder's Preview shows the client page
-read-only.
+A shared design and a shared app preview each carry "Report this page".
 
-### Only a reviewer who gave a name comments
+### Anyone who opens a shared part may report it to staff, saying what is wrong
 
 ```quint
-pure def canComment(r: Review, who: int, by: Actor): bool =
-  by == Reviewer and linkOpens(r) and gaveName(r, who)
-pure def comment(r: Review, who: int, by: Actor): Outcome =
-  { state: { ...r, openComments: r.openComments + 1 }, out: List(TellBuilder({ what: Commented, version: r.version })) }
+pure def canReport(s: Sharing, part: Part, why: str, by: Sender): bool =
+  (by == Viewer or by == Visitor) and why != "" and shareOf(s, part).audience != OnlyMe
+pure def report(s: Sharing, part: Part, why: str, by: Sender): Sharing =
+  val p = shareOf(s, part)
+  withShare(part, { ...p, reports: p.reports + 1 }, s)
 
-pure def commentsMade(r: Review): int = r.openComments + r.sentComments + r.resolvedComments
+pure def stepReportsAreKept(before: Sharing, after: Sharing): bool =
+  after.design.reports >= before.design.reports and after.preview.reports >= before.preview.reports
 ```
 
-### A named reviewer replies to a comment
+### Staff take a part down with the reason its owner is told, which closes it to everyone but its owner, and put it back
 
 ```quint
-pure def canReply(r: Review, who: int, by: Actor): bool =
-  by == Reviewer and linkOpens(r) and gaveName(r, who) and commentsMade(r) > 0
-pure def reply(r: Review, who: int, by: Actor): Outcome =
-  { state: { ...r, replies: r.replies + 1 }, out: List(TellBuilder({ what: Replied, version: r.version })) }
+pure def canTakeDown(s: Sharing, part: Part, why: str, by: Sender): bool =
+  by == Staff and why != "" and shareOf(s, part).takenDown == ""
+pure def takeDown(s: Sharing, part: Part, why: str, by: Sender): Sharing =
+  withShare(part, { ...shareOf(s, part), takenDown: why }, s)
 
-pure def alwaysRepliesAnswerComments(r: Review): bool = r.replies > 0 implies commentsMade(r) > 0
+pure def canPutBack(s: Sharing, part: Part, by: Sender): bool = by == Staff and shareOf(s, part).takenDown != ""
+pure def putBack(s: Sharing, part: Part, by: Sender): Sharing =
+  withShare(part, { ...shareOf(s, part), takenDown: "" }, s)
+
+pure def lawATakenDownPartOpensToNobody(s: Sharing, part: Part, who: Set[str], link: str): bool =
+  shareOf(s, part).takenDown != "" implies (invitedAs(shareOf(s, part), who) == Closed and linkAccess(s, part, link) == Closed)
 ```
 
-### The builder sends an open comment to an agent as a thread
+### A reported design can be taken down
 
 ```quint
-pure def canSendToAgent(r: Review, by: Actor): bool = by == Builder and r.openComments > 0
-pure def sendToAgent(r: Review, by: Actor): Review =
-  { ...r, openComments: r.openComments - 1, sentComments: r.sentComments + 1 }
+pure def sometimesReportedAndDown(s: Sharing): bool = s.design.reports > 0 and s.design.takenDown != ""
+
+pure val eval_witness_sometimesReportedAndDown =
+  (("choose", Design, Anyone, "l1", Owner), ("report", Design, "it copies a shop", Visitor),
+   ("takeDown", Design, "it copies a shop", Staff))
 ```
 
-### A comment whose agent thread closes without merging is open again
+## Story: Wire and tool bindings for sharing
 
-A thread closes without merging when it is closed or dropped, whether it
-was working, retrying, waiting on them or ready for review. Steering
-the thread back to work does not close it, and the comment stays with the
-agent. VibeCloud takes it back from the agent when the thread closes, with no
-new version and no notice. The builder can then send it to an agent again or mark
-it as needing no change, and the version can be approved.
+> As the control plane, I want sharing's tools declared beside its machine,
+> so that every choice, invitation, report and takedown is checked against
+> the spec.
 
-```quint
-pure def canReturnToOpen(r: Review, by: Actor): bool = by == Platform and r.sentComments > 0
-pure def returnToOpen(r: Review, by: Actor): Review =
-  { ...r, sentComments: r.sentComments - 1, openComments: r.openComments + 1 }
+### Sharing declares its tools
 
-pure val eval_witness_canApprove =
-  (("share", Builder), ("joinReview", 1, true, false, Reviewer), ("comment", 1, Reviewer), ("sendToAgent", Builder), ("returnToOpen", Platform), ("markNoChangeNeeded", Builder), ("approve", 1, 1, Reviewer))
-```
-
-### Each named reviewer holds at most one verdict on the newest version, approved or changes wanted, and may change it
-
-A verdict names the version it is for, and is refused once a newer one is
-out: a reviewer still looking at the old version cannot approve the new one
-unseen. Nobody is counted under both verdicts, and everyone counted gave a
-name. A reviewer who already gave a verdict on the newest version does not
-give a second one; they change theirs to the other, which moves them from
-one to the other and tells the builder once, as a new verdict does. Nobody
-changes another reviewer's verdict.
+Reading who may open the parts needs the right to build in the project.
+Choosing who may open a part needs the owner's power over who is in. An
+invitation names an email address or a team, which the control plane turns
+into the grantee before it reaches the machine; inviting and removing need
+the right to build, and the owner and someone who can edit each have their
+own pair of tools, since only the owner makes editors. Reporting needs the right to comment, which everyone who
+opens a part holds. Staff take down and put back.
 
 ```quint
-pure def gaveVerdict(r: Review, who: int): bool = r.approvedBy.contains(who) or r.changesBy.contains(who)
-
-pure def mayGiveVerdict(r: Review, who: int, onVersion: int): bool =
-  linkOpens(r) and gaveName(r, who) and onVersion == r.version and
-  not(gaveVerdict(r, who))
-
-pure def canApprove(r: Review, who: int, onVersion: int, by: Actor): bool =
-  by == Reviewer and mayGiveVerdict(r, who, onVersion)
-pure def approve(r: Review, who: int, onVersion: int, by: Actor): Outcome =
-  { state: { ...r, approvedBy: r.approvedBy.union(Set(who)) }, out: List(TellBuilder({ what: Approved, version: r.version })) }
-
-pure def canWantChanges(r: Review, who: int, onVersion: int, by: Actor): bool =
-  by == Reviewer and mayGiveVerdict(r, who, onVersion)
-pure def wantChanges(r: Review, who: int, onVersion: int, by: Actor): Outcome =
-  { state: { ...r, changesBy: r.changesBy.union(Set(who)) }, out: List(TellBuilder({ what: ChangesWanted, version: r.version })) }
-
-pure def canChangeVerdict(r: Review, who: int, onVersion: int, by: Actor): bool =
-  by == Reviewer and linkOpens(r) and onVersion == r.version and gaveVerdict(r, who)
-pure def changeVerdict(r: Review, who: int, onVersion: int, by: Actor): Outcome =
-  if (r.approvedBy.contains(who))
-    { state: { ...r, approvedBy: r.approvedBy.exclude(Set(who)), changesBy: r.changesBy.union(Set(who)) }, out: List(TellBuilder({ what: ChangesWanted, version: r.version })) }
-  else
-    { state: { ...r, approvedBy: r.approvedBy.union(Set(who)), changesBy: r.changesBy.exclude(Set(who)) }, out: List(TellBuilder({ what: Approved, version: r.version })) }
-
-pure val eval_witness_canChangeVerdict =
-  (("share", Builder), ("joinReview", 1, true, false, Reviewer), ("comment", 1, Reviewer), ("wantChanges", 1, 1, Reviewer), ("markNoChangeNeeded", Builder), ("changeVerdict", 1, 1, Reviewer))
-
-pure def alwaysOneVerdictEach(r: Review): bool =
-  r.approvedBy.subseteq(r.reviewers) and r.changesBy.subseteq(r.reviewers) and
-  r.approvedBy.forall(w => not(r.changesBy.contains(w)))
-```
-
-### Nobody opens, comes back, adds an email, comments, replies or gives a verdict through a link that is off or expired
-
-```quint
-pure def stepClosedLinkLetsNothingIn(before: Review, after: Review): bool =
-  not(linkOpens(before)) implies
-    (after.reviewers.subseteq(before.reviewers) and after.subscribers.subseteq(before.subscribers) and
-     after.seen == before.seen and commentsMade(after) == commentsMade(before) and
-     after.replies == before.replies and after.views == before.views and
-     after.approvedBy.subseteq(before.approvedBy) and after.changesBy.subseteq(before.changesBy))
-```
-
-### Verdicts belong to a version: a new version starts with none, and otherwise a verdict is taken back only by its reviewer changing it to the other
-
-When one reviewer changes their verdict, theirs moves to the other and every
-other verdict stands.
-
-```quint
-pure def stepNewVersionHasNoVerdicts(before: Review, after: Review): bool =
-  after.version > before.version implies (after.approvedBy.size() == 0 and after.changesBy.size() == 0)
-
-pure def sameBut(a: Set[int], b: Set[int], w: int): bool =
-  a.forall(x => x == w or b.contains(x)) and b.forall(x => x == w or a.contains(x))
-
-pure def movedVerdict(before: Review, after: Review, w: int): bool =
-  sameBut(before.approvedBy, after.approvedBy, w) and sameBut(before.changesBy, after.changesBy, w) and
-  ((before.approvedBy.contains(w) and not(after.approvedBy.contains(w)) and after.changesBy.contains(w)) or
-   (before.changesBy.contains(w) and not(after.changesBy.contains(w)) and after.approvedBy.contains(w)))
-
-pure def stepVerdictsStandUntilNewVersion(before: Review, after: Review): bool =
-  (not(before.approvedBy.subseteq(after.approvedBy)) or not(before.changesBy.subseteq(after.changesBy))) implies
-    (after.version > before.version or before.reviewers.exists(w => movedVerdict(before, after, w)))
-```
-
-### A comment is resolved by a new version after it was sent to an agent, or by the builder marking it as needing no change, and no comment is ever lost
-
-The builder marks an open comment, one not with an agent, as needing no
-change, and it is resolved at once, with no new version and no notice.
-There is no other way to resolve one. Comments are counted for the
-prototype, not for each version, so one left on an older version is still
-unresolved on the newest.
-
-```quint
-pure def canMarkNoChangeNeeded(r: Review, by: Actor): bool = by == Builder and r.openComments > 0
-pure def markNoChangeNeeded(r: Review, by: Actor): Review =
-  { ...r, openComments: r.openComments - 1, resolvedComments: r.resolvedComments + 1 }
-
-pure def stepResolvedByVersionOrNoChange(before: Review, after: Review): bool =
-  after.resolvedComments > before.resolvedComments implies
-    ((after.version > before.version and after.resolvedComments - before.resolvedComments <= before.sentComments) or
-     (after.version == before.version and after.resolvedComments == before.resolvedComments + 1 and
-      after.openComments == before.openComments - 1))
-
-pure def stepCommentsAreKept(before: Review, after: Review): bool =
-  commentsMade(after) >= commentsMade(before) and after.resolvedComments >= before.resolvedComments
-```
-
-### A reviewer who gave an email is told of every new version and how many comments it resolved, and nobody else is told
-
-One notice goes to all of them; when nobody gave an email there is none.
-
-```quint
-pure def newVersionNotices(before: Review, after: Review): List[Notice] =
-  if (after.version > before.version and before.subscribers.size() > 0)
-    List(TellReviewers({ resolved: after.resolvedComments - before.resolvedComments, version: after.version }))
-  else List()
-```
-
-### Each comment, reply and verdict tells the builder once, and nothing else does
-
-The notice says what happened and on which version. It goes to every member
-who may build in the project, on their paired channels and within their quiet
-hours: one that falls in them arrives when they end. A step leaves no notice
-but this one and the one for a new version.
-
-```quint
-pure def feedbackNotices(before: Review, after: Review): List[Notice] =
-  if (commentsMade(after) > commentsMade(before)) List(TellBuilder({ what: Commented, version: after.version }))
-  else if (after.replies > before.replies) List(TellBuilder({ what: Replied, version: after.version }))
-  else if (not(after.approvedBy.subseteq(before.approvedBy))) List(TellBuilder({ what: Approved, version: after.version }))
-  else if (not(after.changesBy.subseteq(before.changesBy))) List(TellBuilder({ what: ChangesWanted, version: after.version }))
-  else List()
-
-pure def stepNoticesAreExactly(before: Review, after: Review, out: List[Notice]): bool =
-  out == newVersionNotices(before, after).concat(feedbackNotices(before, after))
-```
-
-### The link shows each reviewer the versions published since they last opened it
-
-A visit is when someone opens the link, which needs no name, or when a
-reviewer gives their name; what is new for them is every version after the
-one they saw then. An opening by someone not signed in as a member of the
-organization adds one to the link's views; a member's does not.
-
-```quint
-pure def canOpenLink(r: Review, who: int, member: bool, by: Actor): bool =
-  by == Reviewer and linkOpens(r)
-pure def openLink(r: Review, who: int, member: bool, by: Actor): Review =
-  { ...r, seen: r.seen.put(who, r.version), views: if (member) r.views else r.views + 1 }
-
-pure def seenBy(r: Review, who: int): int = if (r.seen.keys().contains(who)) r.seen.get(who) else 0
-pure def newSince(r: Review, who: int): int = r.version - seenBy(r, who)
-
-pure def alwaysSeenIsNotAhead(r: Review): bool = r.reviewers.forall(w => seenBy(r, w) <= r.version)
-```
-
-### A version is approved when a verdict was given, none wants changes and no comment is unresolved
-
-A comment marked as needing no change counts as resolved. A comment sent to
-an agent stays unresolved until a version with its change is published, and
-that version waits for verdicts of its own; if its thread closes without
-merging, it is open again. A reviewer who asked for changes approves the same
-version by changing their verdict, so a builder who answers every comment with
-no change needed publishes nothing new to be approved.
-
-```quint
-pure def approved(r: Review): bool =
-  r.approvedBy.size() > 0 and r.changesBy.size() == 0 and r.openComments == 0 and r.sentComments == 0
-```
-
-### A client can ask for changes, and can approve the version that answers their comment
-
-```quint
-pure def sometimesChangesWanted(r: Review): bool = r.changesBy.size() > 0 and r.openComments > 0
-
-pure def sometimesApprovedAfterChanges(r: Review): bool =
-  approved(r) and r.version >= 2 and r.resolvedComments > 0
-
-pure val eval_witness_sometimesApprovedAfterChanges =
-  (("share", Builder), ("joinReview", 1, true, true, Reviewer), ("comment", 1, Reviewer), ("sendToAgent", Builder), ("publish", 1, Agent), ("approve", 1, 2, Reviewer))
-```
-
-### A version can be approved once the builder marks the client's comment as needing no change
-
-```quint
-pure def sometimesApprovedWithNoChange(r: Review): bool =
-  approved(r) and r.version == 1 and r.resolvedComments > 0
-
-pure val eval_witness_sometimesApprovedWithNoChange =
-  (("share", Builder), ("joinReview", 1, true, false, Reviewer), ("comment", 1, Reviewer), ("markNoChangeNeeded", Builder), ("approve", 1, 1, Reviewer))
-```
-
-### A client who gave an email can come back to versions they have not seen
-
-```quint
-pure def sometimesSubscriberHasNewVersions(r: Review): bool =
-  r.subscribers.exists(w => newSince(r, w) > 0)
-```
-
-## Story: Wire and tool bindings for prototype and client review
-
-> As the control plane, I want review's cross-area wires and external tools
-> declared beside its machine, so that share links, client comments and
-> verdicts are checked against the spec.
-
-### Review declares its cross-area wires and external tools
-
-```quint
-import wire as W from "../kinds/wire"
 import tool as T from "../kinds/tool"
 
-pure val toolReadReview: T::Tool = {
-  name: "readReview", fullName: "review_readReview", does: T::Reads, as: Set(),
-  needs: "Nothing", surfaces: Set(T::Web), machine: reflected
+pure val toolReadSharing: T::Tool = {
+  name: "readSharing", fullName: "review_readSharing", does: T::Reads, as: Set(),
+  needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
-pure val toolShareReview: T::Tool = {
-  name: "share", fullName: "review_share", does: T::Sends("share"),
-  as: Set("Builder"), needs: "Build", surfaces: Set(T::Web), machine: reflected
+pure val toolChooseAudience: T::Tool = {
+  name: "choose", fullName: "review_choose", does: T::Sends("choose"),
+  as: Set("Owner"), needs: "ManageMembers", surfaces: Set(T::Web), machine: reflected
 }
-pure val toolStopSharingReview: T::Tool = {
-  name: "stopSharing", fullName: "review_stopSharing", does: T::Sends("stopSharing"),
-  as: Set("Builder"), needs: "Build", surfaces: Set(T::Web), machine: reflected
+pure val toolInvite: T::Tool = {
+  name: "invite", fullName: "review_invite", does: T::Sends("invite"),
+  as: Set("Owner"), needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
-pure val toolSetReviewExpiry: T::Tool = {
-  name: "setExpiry", fullName: "review_setExpiry", does: T::Sends("setExpiry"),
-  as: Set("Builder"), needs: "Build", surfaces: Set(T::Web), machine: reflected
+pure val toolInviteViewer: T::Tool = {
+  name: "inviteViewer", fullName: "review_inviteViewer", does: T::Sends("inviteViewer"),
+  as: Set("Editor"), needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
-pure val toolClearReviewExpiry: T::Tool = {
-  name: "clearExpiry", fullName: "review_clearExpiry", does: T::Sends("clearExpiry"),
-  as: Set("Builder"), needs: "Build", surfaces: Set(T::Web), machine: reflected
+pure val toolUninvite: T::Tool = {
+  name: "uninvite", fullName: "review_uninvite", does: T::Sends("uninvite"),
+  as: Set("Owner"), needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
-pure val toolMarkNoChangeNeeded: T::Tool = {
-  name: "markNoChangeNeeded", fullName: "review_markNoChangeNeeded", does: T::Sends("markNoChangeNeeded"),
-  as: Set("Builder"), needs: "Build", surfaces: Set(T::Web), machine: reflected
+pure val toolUninviteViewer: T::Tool = {
+  name: "uninviteViewer", fullName: "review_uninviteViewer", does: T::Sends("uninviteViewer"),
+  as: Set("Editor"), needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
-pure val toolOpenReviewLink: T::Tool = {
-  name: "openLink", fullName: "review_openLink", does: T::Sends("openLink"),
-  as: Set("Reviewer"), needs: "Comment", surfaces: Set(T::Web), machine: reflected
+pure val toolReport: T::Tool = {
+  name: "report", fullName: "review_report", does: T::Sends("report"),
+  as: Set("Viewer", "Visitor"), needs: "Comment", surfaces: Set(T::Web), machine: reflected
 }
-pure val toolJoinReview: T::Tool = {
-  name: "joinReview", fullName: "review_joinReview", does: T::Sends("joinReview"),
-  as: Set("Reviewer"), needs: "Comment", surfaces: Set(T::Web), machine: reflected
+pure val toolTakeDown: T::Tool = {
+  name: "takeDown", fullName: "review_takeDown", does: T::Sends("takeDown"),
+  as: Set("Staff"), needs: "Nothing", surfaces: Set(T::Web), machine: reflected
 }
-pure val toolAddReviewEmail: T::Tool = {
-  name: "addEmail", fullName: "review_addEmail", does: T::Sends("addEmail"),
-  as: Set("Reviewer"), needs: "Comment", surfaces: Set(T::Web), machine: reflected
-}
-pure val toolCommentReview: T::Tool = {
-  name: "comment", fullName: "review_comment", does: T::Sends("comment"),
-  as: Set("Reviewer"), needs: "Comment", surfaces: Set(T::Web), machine: reflected
-}
-pure val toolReplyReview: T::Tool = {
-  name: "reply", fullName: "review_reply", does: T::Sends("reply"),
-  as: Set("Reviewer"), needs: "Comment", surfaces: Set(T::Web), machine: reflected
-}
-pure val toolApproveReview: T::Tool = {
-  name: "approve", fullName: "review_approve", does: T::Sends("approve"),
-  as: Set("Reviewer"), needs: "Comment", surfaces: Set(T::Web), machine: reflected
-}
-pure val toolWantChangesReview: T::Tool = {
-  name: "wantChanges", fullName: "review_wantChanges", does: T::Sends("wantChanges"),
-  as: Set("Reviewer"), needs: "Comment", surfaces: Set(T::Web), machine: reflected
-}
-pure val toolChangeVerdictReview: T::Tool = {
-  name: "changeVerdict", fullName: "review_changeVerdict", does: T::Sends("changeVerdict"),
-  as: Set("Reviewer"), needs: "Comment", surfaces: Set(T::Web), machine: reflected
+pure val toolPutBack: T::Tool = {
+  name: "putBack", fullName: "review_putBack", does: T::Sends("putBack"),
+  as: Set("Staff"), needs: "Nothing", surfaces: Set(T::Web), machine: reflected
 }
 ```

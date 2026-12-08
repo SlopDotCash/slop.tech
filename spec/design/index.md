@@ -477,11 +477,14 @@ pure val storyValues = Set(4, 9)
 A comment names the element, its words, and who wrote it: the person, or the
 name a visitor gave. It waits, open, through reloads and closed tabs.
 
-### A comment is made on an element the document shows, with words
+### A comment is made on an element the document shows, with words and the name of who wrote it
+
+A visitor who came by a link gives a name before their first comment, and
+needs no account.
 
 ```quint
 pure def canComment(d: Design, element: int, text: str, author: str, by: Sender): bool =
-  (by == Person or by == Visitor) and hasElement(shownDoc(d), element) and text != ""
+  (by == Person or by == Visitor) and hasElement(shownDoc(d), element) and text != "" and author != ""
 pure def comment(d: Design, element: int, text: str, author: str, by: Sender): Design =
   { ...d, comments: d.comments.append({ id: d.comments.length() + 1, element: element, text: text, author: author,
     visitor: by == Visitor, state: Open, turn: 0 }) }
@@ -633,8 +636,8 @@ pure def sometimesCopied(d: Design): bool = shown(d).why == Copied
 ### The design offers its reads and direct edits as tools
 
 Reading the document shown and its screens needs only access to the
-project, and comments are open to anyone who can see it, a visitor with the
-link included; a visitor sees only visitors' comments and no one's account.
+project, and a comment needs Comment, which everyone who can see the
+project holds, a visitor with the link included; a visitor sees only visitors' comments and no one's account.
 Version history, an earlier version's screens and a download of the design
 need Build, as every change to the document does. A chat turn's change
 comes from the chat as one change, or as the turn's refusal when that
@@ -720,7 +723,7 @@ pure val toolMoveStory: T::Tool = {
 }
 pure val toolComment: T::Tool = {
   name: "comment", fullName: "design_comment", does: T::Sends("comment"), as: Set("Person", "Visitor"),
-  needs: "Nothing", surfaces: Set(T::Web), machine: reflected
+  needs: "Comment", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolRewordComment: T::Tool = {
   name: "rewordComment", fullName: "design_rewordComment", does: T::Sends("rewordComment"), as: Set("Person"),

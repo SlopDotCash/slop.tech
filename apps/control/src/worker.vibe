@@ -3,7 +3,7 @@ import type { Acting, AreaModule, BoundTool, CellRef, Clock, Evidence, IdemKey, 
 import { cellName, ids, parseCellName, spaceOf } from "@vc/kit"
 import { makeWebRequest } from "./auth.platform.ts"
 import { Cells, sure } from "./cells.vibe"
-import { Credentials, Invites, MisnamedNeeds, acting, addressOf, invitesInto, misnamedNeeds, needsNothing, offers, orgOf, ownSpaceTaken, permits, readByReasonOnly } from "./edge.auth.vibe"
+import { Credentials, Invites, MisnamedNeeds, acting, addressOf, belongsTo, invitesInto, misnamedNeeds, needsNothing, offers, orgOf, ownSpaceTaken, permits, readByReasonOnly } from "./edge.auth.vibe"
 import { absoluteUrl, digest, webHeaders } from "./edge.web.ts"
 import { keepHelperLog, proxyCompletion, readCall } from "./gateway.vibe"
 import { handleGitDirectPushed, handleGitRepoToken, handleGitSmartHttp } from "./git.vibe"
@@ -94,10 +94,14 @@ effect function manifest(tools: ReadonlyArray<BoundTool>) {
   return entries
 }
 
+const sharingTools: ReadonlySet<string> = new Set(["review_invite", "review_inviteViewer"])
+
 function unaddressed(name: string, raw: unknown) {
-  if (name !== "identity_invite" || typeof raw !== "object" || raw === null) return { raw, email: undefined }
+  if (typeof raw !== "object" || raw === null) return { raw, email: undefined }
   const email = addressOf(raw)
-  return { raw: { ...raw, ...(email === undefined ? {} : { email }), key: undefined }, email }
+  if (name === "identity_invite") return { raw: { ...raw, ...(email === undefined ? {} : { email }), key: undefined }, email }
+  if (sharingTools.has(name) && email !== undefined) return { raw: { ...raw, grantee: email }, email }
+  return { raw, email: undefined }
 }
 
 effect function addressed(raw: object, email: string, org: OrgId | undefined, by: Acting) {
@@ -105,6 +109,21 @@ effect function addressed(raw: object, email: string, org: OrgId | undefined, by
   const person = by.principal.kind === "person" ? by.principal.person : undefined
   if (org === undefined || person === undefined || Option.isNone(invites) || !(try invitesInto(org, person))) return undefined
   return { ...raw, key: try invites.value.personFor(email) }
+}
+
+effect function granted(raw: object, email: string | undefined, by: Acting) {
+  const invites = try Effect.serviceOption(Invites)
+  if (email !== undefined) return Option.isNone(invites) ? undefined : { ...raw, grantee: try invites.value.personFor(email) }
+  const team = ids.parse("OrgId", "grantee" in raw ? raw.grantee : undefined)
+  const person = by.principal.kind === "person" ? by.principal.person : undefined
+  return team !== undefined && person !== undefined && (try belongsTo(team, person)) ? raw : undefined
+}
+
+effect function addressedInput(name: string, raw: unknown, email: string | undefined, org: OrgId | undefined, by: Acting) {
+  if (typeof raw !== "object" || raw === null) return raw
+  if (name === "identity_invite" && email !== undefined) return try addressed(raw, email, org, by)
+  if (sharingTools.has(name)) return try granted(raw, email, by)
+  return raw
 }
 
 const refusedHere = (event: string) => ({ status: 409, reply: refused({ kind: "Rejected", event }) })
@@ -116,11 +135,12 @@ effect function madeWhereTaken(name: string, input: unknown, evidence: Evidence)
   return org === undefined || (try ownSpaceTaken(org))
 }
 
-effect function invited(org: unknown, email: string | undefined, origin: string, idem: IdemKey) {
+effect function invited(raw: unknown, email: string | undefined, origin: string, idem: IdemKey) {
   const invites = try Effect.serviceOption(Invites)
-  const space = typeof org === "string" ? ids.parse("OrgId", org) : undefined
+  const space = ids.parse("OrgId", typeof raw === "object" && raw !== null && "org" in raw ? raw.org : undefined)
+  const project = ids.parse("ProjectId", typeof raw === "object" && raw !== null && "project" in raw ? raw.project : undefined)
   if (Option.isNone(invites) || email === undefined || space === undefined) return
-  try (invites.value.mail({ email, org: space, origin, idem })
+  try (invites.value.mail({ email, org: space, origin, idem, ...(project === undefined ? {} : { project }) })
     |> Effect.catchCause(%, (cause) => Effect.logWarning("an invite was recorded and its mail was not sent") |> Effect.annotateLogs(%, { org: space, cause: Cause.pretty(cause) })))
 }
 
@@ -139,10 +159,10 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, asked: unkno
   if (name === "identity_deleteAccount" && evidence.kind === "session" && (try keptByATeam(evidence.person))) return refusedHere("deleteAccount")
   if (try madeWhereTaken(name, input.value, evidence)) return refusedHere("makeSpace")
   if (name === "identity_invite" && asking.email === undefined) return { status: 400, reply: refused({ kind: "NotAnInput", issues: "an invite names the address it goes to" }) }
-  const raw = name === "identity_invite" && asking.email !== undefined ? try addressed(asking.raw as object, asking.email, orgOf(at.cell), who.value) : asking.raw
-  if (raw === undefined) return refusedHere("invite")
+  const raw = try addressedInput(name, asking.raw, asking.email, orgOf(at.cell), who.value)
+  if (raw === undefined) return refusedHere(name === "identity_invite" ? "invite" : "share")
   const reply = try (try Cells).command(at.cell, { kind: "tool", tool: name, acting: who.value, input: raw, idem })
-  if (reply.kind === "done" && asking.email !== undefined) try invited((raw as { readonly org?: unknown }).org, asking.email, origin, idem)
+  if (reply.kind === "done" && asking.email !== undefined) try invited(raw, asking.email, origin, idem)
   return { status: reply.kind === "refused" ? statusOf(reply.why) : 200, reply }
 }
 

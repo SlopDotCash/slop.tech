@@ -1,15 +1,17 @@
-// spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client"
+// spec/review/index.md, "Story: Share the design"; spec/review/index.md, "Story: Take down what breaks the rules"
 import { Effect, Layer } from "effect";
 import {
   CellStore,
   Clock,
   Courier,
+  Projector,
   ProviderInputs,
   cellSchema,
   cellsOf,
   ids,
   serveCell,
   unwiredEndpoints,
+  type Acting,
   type CellRef,
   type CellRuntime,
   type Endpoints,
@@ -21,9 +23,9 @@ import {
 } from "@vc/kit";
 import { openDatabase, scratchDir, type Database } from "@vc/harness";
 import type { Driver, Options } from "../../gen/review.conformance.ts";
-import type { Event, Review } from "../../gen/review.ts";
-import { review, type ReviewSnapshot } from "../../src/index.ts";
-import { memberOf, reviewerOf } from "../session.auth.vibe";
+import type { Event, Sender, Share, Sharing } from "../../gen/review.ts";
+import { review } from "../../src/index.ts";
+import { personAs, staffOf, visitorOf } from "../session.auth.vibe";
 
 interface Run {
   readonly db: Database;
@@ -32,6 +34,9 @@ interface Run {
   readonly runtime: CellRuntime;
   seq: number;
 }
+
+type Seen = Omit<Share, "link"> & { readonly linked: boolean };
+type View = { readonly design: Seen; readonly preview: Seen };
 
 const dummyEndpoints = Object.fromEntries(Object.keys(unwiredEndpoints).map((name) => [name, "http://127.0.0.1:1"])) as unknown as Endpoints;
 
@@ -55,105 +60,47 @@ function activeRun(): Run {
   return current;
 }
 
-function toolFor(
-  run: Run,
-  key: string,
-  event: Event,
-  by: unknown,
-): { readonly tool: string; readonly input: unknown; readonly acting: ReturnType<typeof memberOf> } | undefined {
-  const base = { org: run.org, project: run.project, review: key };
-  if (by === "Builder") {
-    const acting = memberOf(run.org);
-    switch (event.type) {
-      case "share": return { tool: "review_share", input: base, acting };
-      case "stopSharing": return { tool: "review_stopSharing", input: base, acting };
-      case "setExpiry": return { tool: "review_setExpiry", input: base, acting };
-      case "clearExpiry": return { tool: "review_clearExpiry", input: base, acting };
-      case "markNoChangeNeeded": return { tool: "review_markNoChangeNeeded", input: base, acting };
-      case "sendToAgent":
-      case "addEmail":
-      case "approve":
-      case "changeVerdict":
-      case "comment":
-      case "expire":
-      case "joinReview":
-      case "openLink":
-      case "publish":
-      case "reply":
-      case "returnToOpen":
-      case "wantChanges":
-        return undefined;
-    }
+function actingOf(run: Run, by: unknown): Acting {
+  switch (by as Sender) {
+    case "Visitor": return visitorOf(run.org);
+    case "Staff": return staffOf(run.org);
+    case "Owner": return personAs(run.org, "Owner");
+    case "Editor": return personAs(run.org, "Editor");
+    case "Viewer": return personAs(run.org, "Viewer");
   }
-  if (by === "Reviewer") {
-    const acting = reviewerOf(run.org);
-    switch (event.type) {
-      case "openLink": return { tool: "review_openLink", input: { ...base, who: event.who, member: event.member }, acting };
-      case "joinReview": return { tool: "review_joinReview", input: { ...base, who: event.who, withName: event.withName, withEmail: event.withEmail }, acting };
-      case "addEmail": return { tool: "review_addEmail", input: { ...base, who: event.who }, acting };
-      case "comment": return { tool: "review_comment", input: { ...base, who: event.who }, acting };
-      case "reply": return { tool: "review_reply", input: { ...base, who: event.who }, acting };
-      case "approve": return { tool: "review_approve", input: { ...base, who: event.who, onVersion: event.onVersion }, acting };
-      case "wantChanges": return { tool: "review_wantChanges", input: { ...base, who: event.who, onVersion: event.onVersion }, acting };
-      case "changeVerdict": return { tool: "review_changeVerdict", input: { ...base, who: event.who, onVersion: event.onVersion }, acting };
-      case "clearExpiry":
-      case "expire":
-      case "markNoChangeNeeded":
-      case "publish":
-      case "returnToOpen":
-      case "sendToAgent":
-      case "setExpiry":
-      case "share":
-      case "stopSharing":
-        return undefined;
-    }
-  }
-  return undefined;
 }
 
-async function readState(run: Run, key: string): Promise<Review> {
+function toolFor(run: Run, event: Event): { readonly tool: string; readonly input: Record<string, unknown> } {
+  const base = { org: run.org, project: run.project, part: event.part };
+  switch (event.type) {
+    case "choose": return { tool: "review_choose", input: { ...base, audience: event.audience } };
+    case "invite": return { tool: "review_invite", input: { ...base, grantee: event.grantee, can: event.can } };
+    case "inviteViewer": return { tool: "review_inviteViewer", input: { ...base, grantee: event.grantee } };
+    case "uninvite": return { tool: "review_uninvite", input: { ...base, grantee: event.grantee } };
+    case "uninviteViewer": return { tool: "review_uninviteViewer", input: { ...base, grantee: event.grantee } };
+    case "report": return { tool: "review_report", input: { ...base, why: event.why } };
+    case "takeDown": return { tool: "review_takeDown", input: { ...base, why: event.why } };
+    case "putBack": return { tool: "review_putBack", input: base };
+  }
+}
+
+async function command(run: Run, tool: string, acting: Acting, input: unknown) {
   run.seq += 1;
-  const reply = await Effect.runPromise(
-    run.runtime.command({
-      kind: "tool",
-      tool: "review_readReview",
-      acting: memberOf(run.org),
-      input: { org: run.org, project: run.project, review: key },
-      idem: `read-${run.seq}` as IdemKey,
-    }),
-  );
-  if (reply.kind !== "done") throw new Error("review_readReview failed");
-  return (reply.value as ReviewSnapshot).state;
+  return Effect.runPromise(run.runtime.command({ kind: "tool", tool, acting, input, idem: `cmd-${run.seq}` as IdemKey }));
 }
 
-async function dispatchEvent(run: Run, key: string, event: Event, by: unknown): Promise<"accepted" | "refused"> {
-  const mapped = toolFor(run, key, event, by);
-  if (mapped !== undefined) {
-    run.seq += 1;
-    const reply = await Effect.runPromise(
-      run.runtime.command({
-        kind: "tool",
-        tool: mapped.tool,
-        acting: mapped.acting,
-        input: mapped.input,
-        idem: `cmd-${run.seq}` as IdemKey,
-      }),
-    );
-    return reply.kind === "done" ? "accepted" : "refused";
-  }
-  const before = await readState(run, key);
-  const applied = await Effect.runPromise(Effect.result(reviewHost.apply(before, event, by)));
-  if (applied._tag === "Failure") return "refused";
-  run.db.run(
-    "insert into machine (area, key, state, seq) values (?, ?, ?, 1) on conflict (area, key) do update set state = excluded.state, seq = machine.seq + 1",
-    "review",
-    key,
-    JSON.stringify(applied.success),
-  );
-  return "accepted";
+async function dispatchEvent(run: Run, event: Event, by: unknown): Promise<"accepted" | "refused"> {
+  const { tool, input } = toolFor(run, event);
+  const reply = await command(run, tool, actingOf(run, by), input);
+  return reply.kind === "done" ? "accepted" : "refused";
 }
 
-export const driver: Driver<Review> = {
+const seen = (share: Share): Seen => {
+  const { link, ...rest } = share;
+  return { ...rest, linked: link !== "" };
+};
+
+export const driver: Driver<View> = {
   async reset() {
     current?.db.close();
     const org = ids.make("OrgId");
@@ -166,24 +113,30 @@ export const driver: Driver<Review> = {
       Layer.succeed(Courier, { deliver: () => Effect.succeed({ kind: "ack" as const }) }),
       Layer.succeed(Clock, { now: Effect.succeed(1_700_000_000_000 as Instant) }),
       Layer.succeed(ProviderInputs, { secrets: {}, endpoints: dummyEndpoints }),
+      Layer.succeed(Projector, { project: () => Effect.void }),
     );
     const runtime = await Effect.runPromise(Effect.provide(serveCell(def, ref, driverPolicy), layer));
     current = { db, org, project, runtime, seq: 0 };
   },
-  async dispatch(key, event, by) {
-    return dispatchEvent(activeRun(), key, event, by);
+  async dispatch(_key, event, by) {
+    return dispatchEvent(activeRun(), event, by);
   },
-  async receive(key, raw, by) {
+  async receive(_key, raw, by) {
     const decoded = await Effect.runPromise(Effect.result(reviewHost.decodeEvent(raw)));
     if (decoded._tag === "Failure") return "refused";
-    return dispatchEvent(activeRun(), key, decoded.success as Event, by);
+    return dispatchEvent(activeRun(), decoded.success as Event, by);
   },
-  async observe(key) {
-    return readState(activeRun(), key);
+  async observe() {
+    const run = activeRun();
+    const reply = await command(run, "review_readSharing", personAs(run.org, "Owner"), { org: run.org, project: run.project });
+    if (reply.kind !== "done") throw new Error("review_readSharing failed");
+    const sharing = reply.value as Sharing;
+    return { design: seen(sharing.design), preview: seen(sharing.preview) };
   },
 };
 
-export const options: Options<Review> = {
-  keys: ["rev-1", "rev-2"],
+export const options: Options<View> = {
+  view: (sharing: Sharing) => ({ design: seen(sharing.design), preview: seen(sharing.preview) }),
+  keys: ["sharing"],
   walks: 40,
 };

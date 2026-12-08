@@ -23,15 +23,12 @@ export { Cells } from "./cells.vibe";
 export { systemClock, twinClock } from "./clock.vibe";
 export {
   d1Invites,
-  d1ReviewLinks,
+  d1Shares,
   d1StaffAudit,
-  ensureReviewLinksTable,
   ensureStaffAuditTable,
   listStaffAudit,
   mintStaffToken,
   productionCredentials,
-  registerReviewLink,
-  revokeReviewLink,
   verifyStaffToken,
   type ProductionCredentialsConfig,
   type StaffTokenClaims,
@@ -44,7 +41,7 @@ export {
   Credentials,
   Invites,
   OutsideTenant,
-  ReviewLinks,
+  Shares,
   StaffAudit,
   acting,
   nobody,
@@ -53,7 +50,7 @@ export {
   permits,
   recordStaffSupportAccess,
   type AccessMode,
-  type ReviewLinkBinding,
+  type ShareBinding,
   type StaffAccessRecord,
 } from "./edge.auth.vibe";
 export {

@@ -1,13 +1,18 @@
-// spec/review/index.md, "Story: Share a prototype with a client"
+// spec/review/index.md, "Story: Share the design"
 import { ids, verifiedFrom } from "@vc/kit"
 import type { Acting, OrgId } from "@vc/kit"
 
 const person = ids.make("PersonId")
+const staffer = ids.make("PersonId")
 
-export function memberOf(org: OrgId, role: Acting["role"] = "Editor"): Acting {
+export function personAs(org: OrgId, role: Acting["role"]): Acting {
   return { principal: verifiedFrom({ kind: "session", person, via: "web" }), org, role }
 }
 
-export function reviewerOf(org: OrgId, link = "lnk_review"): Acting {
+export function visitorOf(org: OrgId, link = "link_review"): Acting {
   return { principal: verifiedFrom({ kind: "review", link, name: "Client" }), org, role: "Viewer" }
+}
+
+export function staffOf(org: OrgId): Acting {
+  return { principal: verifiedFrom({ kind: "access", person: staffer }), org, role: "Staff" }
 }

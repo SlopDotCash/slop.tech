@@ -1,363 +1,191 @@
-// spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client"
-import {
-  CellStore, bindTools, defineArea, host, parseCellName, wholeState,
-} from "@vc/kit"
-import type {
-  GenMachine, Instant, InstanceKey, Job, OrgId, ProjectId,
-} from "@vc/kit"
+// spec/review/index.md, "Story: Share the design"; spec/review/index.md, "Story: Take down what breaks the rules"; spec/review/index.md, "Story: Wire and tool bindings for sharing"
+import { CellStore, Projector, bindTools, defineArea, host, ids, wholeState } from "@vc/kit"
+import type { Acting, CellRef, GenMachine, InstanceKey, Job, OrgId, ProjectId, SharesRow, ToolError } from "@vc/kit"
 import * as Review from "../gen/review.effect.vibe"
-import type { Actor, Event, Outcome, Review as ReviewState } from "../gen/review.effect.vibe"
-import { ReviewProviders, makeReviewProviders } from "./providers.vibe"
+import type { Event, Part, Sender, Share, Sharing } from "../gen/review.effect.vibe"
 
-const defaultExpiryMs = 7 * 24 * 60 * 60 * 1000
+const parts: ReadonlyArray<Part> = ["Design", "AppPreview"]
 
-export interface ReviewSnapshot {
-  readonly state: ReviewState
-  readonly linkOpens: boolean
-  readonly approved: boolean
-  readonly totalComments: number
-  readonly newSince?: number
-}
-
-export function reviewSnapshotOf(state: ReviewState, who?: number): ReviewSnapshot {
+export function sharesRow(org: string, project: string, seq: number, sharing: Sharing): SharesRow {
   return {
-    state,
-    linkOpens: Review.linkOpens(state),
-    approved: Review.approved(state),
-    totalComments: Review.commentsMade(state),
-    ...(who === undefined ? {} : { newSince: Review.newSince(state, who) }),
+    kind: "shares",
+    op: "project",
+    orgId: org,
+    projectId: project,
+    seq,
+    parts: parts.map((part) => {
+      const share: Share = Review.shareOf(sharing, part)
+      return {
+        part,
+        audience: share.audience,
+        link: share.link,
+        takenDown: share.takenDown,
+        grants: [
+          ...share.editors.map((grantee) => ({ grantee, can: "CanEdit" as const })),
+          ...share.viewers.map((grantee) => ({ grantee, can: "CanView" as const })),
+        ],
+      }
+    }),
   }
 }
 
-const reviewMachine: GenMachine<ReviewState, Event, Actor, ReviewState> = {
+const reviewMachine: GenMachine<Sharing, Event, Sender, Sharing> = {
   module: "review",
   initial: Review.initial,
   apply: (current, event, by) =>
     Review.apply(current, event, by as never)
-      |> Effect.map(%, (proven) => (proven as unknown as Outcome).state)
       |> Effect.mapError(%, () => ({ kind: "Rejected" as const })),
   decodeEvent: Review.decodeEvent,
   decodeState: Review.decodeState,
 }
 
-const reviewLens = wholeState<ReviewState, ReviewState>(Review.decodeState, Review.initial)
-
-effect function readReviewState(key: InstanceKey): ReviewState!! {
-  const store = try Effect.serviceOption(CellStore)
-  if (Option.isNone(store)) return Review.initial
-  const [row] = store.value.rows<{ readonly state: string }>(
-    "select state from machine where area = ? and key = ?",
-    "review",
-    key,
-  )
-  if (row === undefined) return Review.initial
-  const parsed = Review.parseState(Effect.try(() => JSON.parse(row.state) as unknown) catch () => undefined)
-  return parsed ?? Review.initial
+export function sharingKey(project: string): InstanceKey {
+  return project as InstanceKey
 }
 
-interface ReviewContacts {
-  readonly builderEmail?: string
-  readonly reviewers: Readonly<Record<string, string>>
+effect function kept(key: InstanceKey) {
+  const store = try CellStore
+  const [row] = store.rows<{ readonly state: string; readonly seq: number }>("select state, seq from machine where area = 'review' and key = ?", key)
+  if (row === undefined) return undefined
+  const raw = Effect.try(() => JSON.parse(row.state) as unknown) catch () => undefined
+  const state = Review.decodeState(raw) catch () => undefined
+  return state === undefined ? undefined : { state, seq: row.seq }
 }
 
-const reviewContactCache = new Map<string, ReviewContacts>()
-
-function contactScopeKey(org: string, project: string, key: string): string {
-  return `${org}:${project}:${key}`
-}
-
-effect function persistReviewContact(org: string, project: string, key: string, update: { readonly builderEmail?: string; readonly reviewer?: readonly [number, string] }) {
-  const scope = contactScopeKey(org, project, key)
-  let current: ReviewContacts = reviewContactCache.get(scope) ?? { reviewers: {} }
-  const store = try Effect.serviceOption(CellStore)
-  if (Option.isSome(store)) {
-    const [row] = store.value.rows<{ readonly body: string }>(
-      "select body from row where area = ? and kind = 'contacts' and id = ?",
-      "review",
-      key,
-    )
-    if (row !== undefined) {
-      const parsed = Effect.try(() => JSON.parse(row.body) as ReviewContacts) catch () => undefined
-      if (parsed !== undefined && typeof parsed.reviewers === "object" && parsed.reviewers !== null) {
-        current = parsed
-      }
-    }
-  }
-  const nextReviewers: Record<string, string> = { ...current.reviewers }
-  if (update.reviewer !== undefined && update.reviewer[1].trim() !== "") {
-    nextReviewers[String(update.reviewer[0])] = update.reviewer[1].trim()
-  }
-  const builderEmail = update.builderEmail !== undefined && update.builderEmail.trim() !== ""
-    ? update.builderEmail.trim()
-    : current.builderEmail
-  const next: ReviewContacts = {
-    ...(builderEmail === undefined ? {} : { builderEmail }),
-    reviewers: nextReviewers,
-  }
-  reviewContactCache.set(scope, next)
-  if (Option.isSome(store)) {
-    store.value.run(
-      "insert into row (area, kind, id, body) values (?, 'contacts', ?, ?) on conflict (area, kind, id) do update set body = excluded.body",
-      "review",
-      key,
-      JSON.stringify(next),
-    )
-  }
-}
-
-function contactsForJob(idem: string, key: string): ReviewContacts | undefined {
-  const colon = idem.lastIndexOf(":")
-  const ref = colon > 0 ? parseCellName(idem.slice(0, colon)) : undefined
-  if (ref === undefined || ref.kind !== "project") return undefined
-  return reviewContactCache.get(contactScopeKey(ref.org, ref.project, key))
-}
-
-schema ReviewAddress {
-  org: string
-  project: string
-  review?: string
-  builderEmail?: string
-}
-
-schema ReadReviewInput {
-  org: string
-  project: string
-  review?: string
-  who?: number
-}
-
-schema OpenLinkInput {
-  org: string
-  project: string
-  review?: string
-  who: number
-  member: boolean
-}
-
-schema JoinReviewInput {
-  org: string
-  project: string
-  review?: string
-  who: number
-  withName: boolean
-  withEmail: boolean
-  email?: string
-}
-
-schema ReviewerInput {
-  org: string
-  project: string
-  review?: string
-  who: number
-  email?: string
-}
-
-schema VerdictInput {
-  org: string
-  project: string
-  review?: string
-  who: number
-  onVersion: number
-}
-
-function reviewKey(input: { readonly review?: string }): InstanceKey {
-  return (input.review ?? "review") as InstanceKey
-}
-
-function reviewAt(input: { readonly org: string; readonly project: string; readonly review?: string }) {
-  return {
-    cell: {
-      kind: "project" as const,
-      org: input.org as OrgId,
-      project: input.project as ProjectId,
-    },
-    key: reviewKey(input),
-  }
-}
-
-const reviewJobs: ReadonlyArray<Job<Event, ReviewState, ReviewProviders>> = [{
-  name: "notify",
-  when: (accepted, event) =>
-    (event.type === "publish" && accepted.subscribers.length > 0)
-    || event.type === "comment"
-    || event.type === "reply"
-    || event.type === "approve"
-    || event.type === "wantChanges"
-    || event.type === "changeVerdict",
-  perform: (key, accepted, idem) => effect {
-    const providers = try ReviewProviders
-    const contacts = contactsForJob(idem as string, key as string)
-    const subscriberEmails = accepted.subscribers
-      .map((id) => contacts?.reviewers[String(id)])
-      .filter((addr): addr is string => addr !== undefined && addr.includes("@"))
-    const recipients = subscriberEmails.length > 0
-      ? subscriberEmails
-      : contacts?.builderEmail !== undefined && contacts.builderEmail.includes("@")
-        ? [contacts.builderEmail]
-        : []
-    if (recipients.length === 0) return []
-    try providers.sendNotice(
-      recipients,
-      `Prototype v${accepted.version} update`,
-      `Prototype ${key as string} is now at v${accepted.version} (open=${accepted.openComments}, resolved=${accepted.resolvedComments}, approved=${accepted.approvedBy.length}).`,
-      `<p>Prototype ${key as string} is now at v${accepted.version}.</p>`,
-    )
+const sharesJob: Job<Event, Sharing, CellStore | Projector> = {
+  name: "review_shares",
+  when: () => true,
+  perform: (key, _accepted, _idem, cell) => effect {
+    const now = try kept(key)
+    if (cell.kind !== "project" || now === undefined) return []
+    try (try Projector).project(sharesRow(cell.org, cell.project, now.seq, now.state))
     return []
   },
-}]
+}
 
-const reviewHost = host(reviewMachine, {
+const reviewHost = host<Sharing, Event, Sender, Sharing, void, CellStore | Projector>(reviewMachine, {
   cell: "project",
-  lens: reviewLens,
-  self: Effect.succeed("Platform" as Actor),
-  reads: () => "Comment",
-  clock: (state, last, now) => (
-    state.expiry !== "ExpiresLater"
-      ? { events: [] }
-      : now - last >= defaultExpiryMs
-        ? { events: [{ type: "expire" as const }] }
-        : { events: [], next: (last + defaultExpiryMs) as Instant }
-  ),
-  jobs: reviewJobs,
+  lens: wholeState<Sharing, Sharing>(Review.decodeState, Review.initial),
+  self: Effect.succeed("Staff" as Sender),
+  reads: () => "Build",
+  jobs: [sharesJob],
 })
+
+function senderOf(acting: Acting): Sender | undefined {
+  if (acting.principal.kind === "reviewer") return "Visitor"
+  return match (acting.role) {
+    when "Owner": "Owner";
+    when "Editor": "Editor";
+    when "Viewer": "Viewer";
+    when "Staff": "Staff";
+    default: undefined;
+  }
+}
+
+const notPermitted = (needs: string): ToolError => ({ kind: "NotPermitted", needs })
+
+schema ProjectAt {
+  org: string
+  project: string
+}
+
+const PartAt = Schema.Struct({ org: Schema.String, project: Schema.String, part: Review.Schemas.Part })
+
+const ChooseInput = Schema.Struct({ ...PartAt.fields, audience: Review.Schemas.Audience })
+
+const GranteeAt = Schema.Struct({ ...PartAt.fields, grantee: Schema.String })
+
+const InviteInput = Schema.Struct({ ...GranteeAt.fields, can: Review.Schemas.Can })
+
+const WhyInput = Schema.Struct({ ...PartAt.fields, why: Schema.String })
+
+function sharingAt(input: { readonly org: string; readonly project: string }) {
+  const cell: CellRef = { kind: "project", org: input.org as OrgId, project: input.project as ProjectId }
+  return { cell, key: sharingKey(input.project) }
+}
+
+const madeLink = () => ids.make("Link") as string
+
+type SendIn = (key: InstanceKey, event: unknown, by: unknown) => { readonly before: unknown; readonly after: unknown }!ToolError
+
+effect function step(send: SendIn, acting: Acting, input: { readonly project: string }, event: Event, needs: string) {
+  const by = senderOf(acting)
+  if (by === undefined) throw notPermitted(needs)
+  const { after } = try send(sharingKey(input.project), event, by)
+  return after as Sharing
+}
+
+effect function readSharing(key: InstanceKey) {
+  const store = try Effect.serviceOption(CellStore)
+  if (Option.isNone(store)) return Review.initial
+  const [row] = store.value.rows<{ readonly state: string }>("select state from machine where area = 'review' and key = ?", key)
+  if (row === undefined) return Review.initial
+  const raw = Effect.try(() => JSON.parse(row.state) as unknown) catch () => undefined
+  return Review.decodeState(raw) catch () => Review.initial
+}
 
 const reviewTools = bindTools(
   {
-    readReview: Review.toolReadReview.instance,
-    share: Review.toolShareReview.instance,
-    stopSharing: Review.toolStopSharingReview.instance,
-    setExpiry: Review.toolSetReviewExpiry.instance,
-    clearExpiry: Review.toolClearReviewExpiry.instance,
-    markNoChangeNeeded: Review.toolMarkNoChangeNeeded.instance,
-    openLink: Review.toolOpenReviewLink.instance,
-    joinReview: Review.toolJoinReview.instance,
-    addEmail: Review.toolAddReviewEmail.instance,
-    comment: Review.toolCommentReview.instance,
-    reply: Review.toolReplyReview.instance,
-    approve: Review.toolApproveReview.instance,
-    wantChanges: Review.toolWantChangesReview.instance,
-    changeVerdict: Review.toolChangeVerdictReview.instance,
+    readSharing: Review.toolReadSharing.instance,
+    choose: Review.toolChooseAudience.instance,
+    invite: Review.toolInvite.instance,
+    inviteViewer: Review.toolInviteViewer.instance,
+    uninvite: Review.toolUninvite.instance,
+    uninviteViewer: Review.toolUninviteViewer.instance,
+    report: Review.toolReport.instance,
+    takeDown: Review.toolTakeDown.instance,
+    putBack: Review.toolPutBack.instance,
   },
   {
-    readReview: ReadReviewInput,
-    share: ReviewAddress,
-    stopSharing: ReviewAddress,
-    setExpiry: ReviewAddress,
-    clearExpiry: ReviewAddress,
-    markNoChangeNeeded: ReviewAddress,
-    openLink: OpenLinkInput,
-    joinReview: JoinReviewInput,
-    addEmail: ReviewerInput,
-    comment: ReviewerInput,
-    reply: ReviewerInput,
-    approve: VerdictInput,
-    wantChanges: VerdictInput,
-    changeVerdict: VerdictInput,
+    readSharing: ProjectAt,
+    choose: ChooseInput,
+    invite: InviteInput,
+    inviteViewer: GranteeAt,
+    uninvite: GranteeAt,
+    uninviteViewer: GranteeAt,
+    report: WhyInput,
+    takeDown: WhyInput,
+    putBack: PartAt,
   },
   {
-    readReview: {
-      at: reviewAt,
-      run: (_acting, input) => effect {
-        const state = try readReviewState(reviewKey(input))
-        return reviewSnapshotOf(state, input.who)
+    readSharing: {
+      at: sharingAt,
+      run: (_acting, input) => readSharing(sharingKey(input.project)),
+    },
+    choose: {
+      at: sharingAt,
+      run: (acting, input, send) => step(send, acting, input, { type: "choose", part: input.part, audience: input.audience, link: madeLink() }, "ManageMembers"),
+    },
+    invite: {
+      at: sharingAt,
+      run: (acting, input, send) => step(send, acting, input, { type: "invite", part: input.part, grantee: input.grantee, can: input.can, link: madeLink() }, "Build"),
+    },
+    inviteViewer: {
+      at: sharingAt,
+      run: (acting, input, send) => step(send, acting, input, { type: "inviteViewer", part: input.part, grantee: input.grantee, link: madeLink() }, "Build"),
+    },
+    uninvite: {
+      at: sharingAt,
+      run: (acting, input, send) => step(send, acting, input, { type: "uninvite", part: input.part, grantee: input.grantee }, "Build"),
+    },
+    uninviteViewer: {
+      at: sharingAt,
+      run: (acting, input, send) => step(send, acting, input, { type: "uninviteViewer", part: input.part, grantee: input.grantee }, "Build"),
+    },
+    report: {
+      at: sharingAt,
+      run: (acting, input, send) => effect {
+        try step(send, acting, input, { type: "report", part: input.part, why: input.why.trim() }, "Comment")
+        return { reported: true }
       },
     },
-    share: {
-      at: reviewAt,
-      run: (_acting, input, send) => effect {
-        const k = reviewKey(input)
-        const stepped = try send(k, { type: "share" }, "Builder" as Actor)
-        if (input.builderEmail !== undefined) {
-          try persistReviewContact(input.org, input.project, k as string, { builderEmail: input.builderEmail })
-        }
-        return reviewSnapshotOf(stepped.after as ReviewState)
-      },
+    takeDown: {
+      at: sharingAt,
+      run: (acting, input, send) => step(send, acting, input, { type: "takeDown", part: input.part, why: input.why.trim() }, "Nothing"),
     },
-    stopSharing: {
-      at: reviewAt,
-      run: (_acting, input, send) =>
-        send(reviewKey(input), { type: "stopSharing" }, "Builder" as Actor)
-          |> Effect.map(%, ({ after }) => reviewSnapshotOf(after as ReviewState)),
-    },
-    setExpiry: {
-      at: reviewAt,
-      run: (_acting, input, send) =>
-        send(reviewKey(input), { type: "setExpiry" }, "Builder" as Actor)
-          |> Effect.map(%, ({ after }) => reviewSnapshotOf(after as ReviewState)),
-    },
-    clearExpiry: {
-      at: reviewAt,
-      run: (_acting, input, send) =>
-        send(reviewKey(input), { type: "clearExpiry" }, "Builder" as Actor)
-          |> Effect.map(%, ({ after }) => reviewSnapshotOf(after as ReviewState)),
-    },
-    markNoChangeNeeded: {
-      at: reviewAt,
-      run: (_acting, input, send) =>
-        send(reviewKey(input), { type: "markNoChangeNeeded" }, "Builder" as Actor)
-          |> Effect.map(%, ({ after }) => reviewSnapshotOf(after as ReviewState)),
-    },
-    openLink: {
-      at: reviewAt,
-      run: (_acting, input, send) =>
-        send(reviewKey(input), { type: "openLink", who: input.who, member: input.member }, "Reviewer" as Actor)
-          |> Effect.map(%, ({ after }) => reviewSnapshotOf(after as ReviewState, input.who)),
-    },
-    joinReview: {
-      at: reviewAt,
-      run: (_acting, input, send) => effect {
-        const k = reviewKey(input)
-        const stepped = try send(
-          k,
-          { type: "joinReview", who: input.who, withName: input.withName, withEmail: input.withEmail },
-          "Reviewer" as Actor,
-        )
-        if (input.email !== undefined) {
-          try persistReviewContact(input.org, input.project, k as string, { reviewer: [input.who, input.email] })
-        }
-        return reviewSnapshotOf(stepped.after as ReviewState, input.who)
-      },
-    },
-    addEmail: {
-      at: reviewAt,
-      run: (_acting, input, send) => effect {
-        const k = reviewKey(input)
-        const stepped = try send(k, { type: "addEmail", who: input.who }, "Reviewer" as Actor)
-        if (input.email !== undefined) {
-          try persistReviewContact(input.org, input.project, k as string, { reviewer: [input.who, input.email] })
-        }
-        return reviewSnapshotOf(stepped.after as ReviewState, input.who)
-      },
-    },
-    comment: {
-      at: reviewAt,
-      run: (_acting, input, send) =>
-        send(reviewKey(input), { type: "comment", who: input.who }, "Reviewer" as Actor)
-          |> Effect.map(%, ({ after }) => reviewSnapshotOf(after as ReviewState, input.who)),
-    },
-    reply: {
-      at: reviewAt,
-      run: (_acting, input, send) =>
-        send(reviewKey(input), { type: "reply", who: input.who }, "Reviewer" as Actor)
-          |> Effect.map(%, ({ after }) => reviewSnapshotOf(after as ReviewState, input.who)),
-    },
-    approve: {
-      at: reviewAt,
-      run: (_acting, input, send) =>
-        send(reviewKey(input), { type: "approve", who: input.who, onVersion: input.onVersion }, "Reviewer" as Actor)
-          |> Effect.map(%, ({ after }) => reviewSnapshotOf(after as ReviewState, input.who)),
-    },
-    wantChanges: {
-      at: reviewAt,
-      run: (_acting, input, send) =>
-        send(reviewKey(input), { type: "wantChanges", who: input.who, onVersion: input.onVersion }, "Reviewer" as Actor)
-          |> Effect.map(%, ({ after }) => reviewSnapshotOf(after as ReviewState, input.who)),
-    },
-    changeVerdict: {
-      at: reviewAt,
-      run: (_acting, input, send) =>
-        send(reviewKey(input), { type: "changeVerdict", who: input.who, onVersion: input.onVersion }, "Reviewer" as Actor)
-          |> Effect.map(%, ({ after }) => reviewSnapshotOf(after as ReviewState, input.who)),
+    putBack: {
+      at: sharingAt,
+      run: (acting, input, send) => step(send, acting, input, { type: "putBack", part: input.part }, "Nothing"),
     },
   },
 )
@@ -370,6 +198,6 @@ export const review = defineArea({
   accepts: [],
   listens: [],
   webhooks: [],
-  secrets: ["CLOUDFLARE_ACCOUNT_ID", "EMAIL_API_TOKEN", "EMAIL_FROM"],
-  providers: makeReviewProviders,
+  secrets: [],
+  providers: () => Layer.empty,
 })

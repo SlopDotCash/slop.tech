@@ -211,12 +211,12 @@ export const stripeTwice = ["charges", "refunds"].map((name) => defineArea({
   name, hosts: [], tools: [], emits: [], accepts: [], listens: [], webhooks: [unsigned], secrets: [], providers: () => Layer.empty,
 }))
 
-function evidenceOf(credential: string): Evidence | undefined {
+function evidenceOf(credential: string, name = ""): Evidence | undefined {
   const [kind = "", ...parts] = credential.split(":")
   const person = ids.parse("PersonId", parts.at(-1))
   if (kind === "session" && person !== undefined) return { kind, person, via: "web" }
   if (kind === "staff" && person !== undefined) return { kind: "access", person }
-  if (kind === "review") return { kind, link: parts.join(":") }
+  if (kind === "review") return { kind, link: parts.join(":"), ...(name === "" ? {} : { name }) }
   const [runOrg, runProject, runContainer] = [ids.parse("OrgId", parts[0]), ids.parse("ProjectId", parts[1]), ids.parse("ContainerId", parts[2])]
   if (kind === "run" && runOrg !== undefined && runProject !== undefined && runContainer !== undefined) {
     return { kind: "runToken", org: runOrg, project: runProject, container: runContainer, lease: fixed("lse_", 1) as LeaseId, trusted: false }
@@ -225,7 +225,7 @@ function evidenceOf(credential: string): Evidence | undefined {
 }
 
 export const stubCredentials: Credentials.Shape = {
-  evidence: (request) => succeed(evidenceOf((request.headers["authorization"] ?? "").replace(/^Bearer /, ""))),
+  evidence: (request) => succeed(evidenceOf((request.headers["authorization"] ?? "").replace(/^Bearer /, ""), request.headers["x-reviewer-name"]?.trim())),
 }
 
 export effect function clockTwin(scope: Scope.Scope): Endpoints!! {
