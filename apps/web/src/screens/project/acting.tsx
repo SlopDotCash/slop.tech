@@ -3,7 +3,7 @@ import { Button, type ToastInput, type useToast } from "@repo/ui"
 import type { OrgId, ProjectId, Transport } from "@vc/kit"
 import type { Effect } from "effect"
 import type { Machine } from "../../../gen/web.effect.vibe"
-import { lastShown, redo, type Shown, undo } from "../../design.vibe"
+import { type DesignViews, type Shown, takeBack } from "../../design.vibe"
 import { attempt } from "../../run.ts"
 import type { AppRuntime } from "../../runtime.vibe"
 import type { Refused } from "../../transport.vibe"
@@ -18,9 +18,9 @@ export interface Place {
   readonly project: ProjectId
 }
 
-type Change = Effect.Effect<Shown, Refused, Transport | Machine>
+type Change<A> = Effect.Effect<A, Refused, Transport | Machine | DesignViews>
 
-export async function acted(place: Place, program: Change, said?: (after: Shown) => string | undefined, undoable = true): Promise<Shown | undefined> {
+export async function acted<A extends Shown>(place: Place, program: Change<A>, said?: (after: A) => string | undefined, undoable = true): Promise<A | undefined> {
   const outcome = await attempt(place.runtime, program)
   if (outcome.kind === "failed") {
     place.toast({ id: "design", title: outcome.error?.reason ?? "Nothing changed. Try again.", variant: "danger" })
@@ -37,8 +37,7 @@ function toastOf(place: Place, title: string, undoable: boolean): ToastInput {
 }
 
 export async function undoOrRedo(place: Place, kind: "undo" | "redo") {
-  const before = lastShown(place.project)?.view
-  const version = kind === "undo" ? before?.undo : before?.redo
-  if (version === undefined) return
-  await acted(place, kind === "undo" ? undo(place.org, place.project) : redo(place.org, place.project), () => undoneSaid(kind, version), false)
+  const outcome = await attempt(place.runtime, takeBack(place.org, place.project, kind))
+  if (outcome.kind === "failed") place.toast({ id: "design", title: outcome.error?.reason ?? "Nothing changed. Try again.", variant: "danger" })
+  else if (outcome.value !== undefined) place.toast({ id: "design", title: undoneSaid(kind, outcome.value.version) })
 }

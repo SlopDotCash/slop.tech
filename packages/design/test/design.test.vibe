@@ -5,7 +5,7 @@ import type { CellRef, Reply, Signal, WireInstance } from "@vc/kit"
 import { inCells } from "@vc/harness"
 import { startTwins } from "@vc/twins"
 import { acceptTurn, design, designKey } from "../src/index.ts"
-import type { DesignChange, DocumentView, HistoryEntry, ScreenView, TurnMessage } from "../src/index.ts"
+import type { DesignChange, DocumentView, HistoryEntry, ScreenView, TurnMessage, VersionView } from "../src/index.ts"
 import { memberOf, runOf, visitorOf } from "./session.auth.vibe"
 
 const storyChange = `spec/design/index.md, "Story: Change the design and its stories together"`
@@ -170,8 +170,10 @@ it.live(`A turn, a delete, undo, redo and restore move the design and its storie
     const history = try done<ReadonlyArray<HistoryEntry>>(try member.tool("design_readHistory", base, ids.make("IdemKey")), "version history")
     try same(history.map((h) => [h.version, h.why, h.shown]), [[4, "Restored", true], [3, "Deleted", false], [2, "Sent", false], [1, "Sent", false], [0, "Started", false]])
     try same(history.slice(2, 4).map((h) => [h.who, h.note]), [["Chat", "Made the title bigger"], ["Chat", "Drew the shop"]])
-    const before = try done<ScreenView>(try act("design_readVersion", { version: 2, screen: 1 }), "look at the version before the delete")
-    try same(before.elements.map((e) => [e.id, e.words]), [[2, ""], [3, "Shop now"], [4, "Buy"]])
+    const before = try done<VersionView>(try act("design_readVersion", { version: 2, screen: 1 }), "look at the version before the delete")
+    try same(before.screen?.elements.map((e) => [e.id, e.words]), [[2, ""], [3, "Shop now"], [4, "Buy"]])
+    const opened = try done<VersionView>(try act("design_readVersion", { version: 2 }), "open the version before the delete on its first screen")
+    try same({ screens: opened.doc.screens.map((s) => s.id), screen: opened.screen?.id }, { screens: [1], screen: 1 })
     const sameAgain = (act("design_restore", { version: 3 }) |> Effect.map(%, () => "done")) catch (error) => error
     try same(sameAgain, { kind: "Rejected", event: "restore" })
     try check(history.slice(0, 4).every((h) => h.at !== undefined), "every change has the time it landed")

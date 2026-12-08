@@ -1,5 +1,7 @@
-// spec/web/index.md, "A delete says which steps and stories went with it"; spec/design/index.md, "Story: Undo, redo and restore"
-import type { ScreenView, ShownElement, Version } from "../../design.vibe"
+// spec/web/index.md, "A delete says which steps and stories went with it"; spec/web/index.md, "A screen is reached when a chain of clicks from the first screen leads to it, and Stories flags a story with a part on a screen nothing leads to"; spec/design/index.md, "Story: Undo, redo and restore"
+import type { Comment } from "../../../gen/design.effect.vibe"
+import { unreached } from "../../../gen/web.effect.vibe"
+import { type HistoryEntry, leadsOf, type ScreenView, type Shown, type ShownElement, type Version } from "../../design.vibe"
 
 const quoted = (text: string) => `"${text}"`
 
@@ -18,14 +20,42 @@ export const elementIn = (screens: ReadonlyArray<ScreenView>, id: number): Shown
 const listed = (items: ReadonlyArray<string>) =>
   items.length <= 1 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items.at(-1) ?? ""}`
 
-export function removedSaid(name: string, steps: ReadonlyArray<string>, stories: ReadonlyArray<string>): string {
-  const went = [...steps.map((s) => `the step '${s}'`), ...stories.map((s) => `the story '${s}'`)]
-  return capital(went.length === 0 ? `Removed ${name}` : `Removed ${name} and ${listed(went)}`)
+export function lostScreens(before: Shown, after: Shown): ReadonlyArray<string> {
+  const was = new Set(unreached(before.view.doc, leadsOf(before.view.doc, before.screens)))
+  const now = unreached(after.view.doc, leadsOf(after.view.doc, after.screens)).filter((id) => !was.has(id))
+  return after.view.doc.screens.filter((s) => now.includes(s.id)).map((s) => s.name)
 }
+
+export function removedSaid(name: string, steps: ReadonlyArray<string>, stories: ReadonlyArray<string>, lost: ReadonlyArray<string> = []): string {
+  const went = [...steps.map((s) => `the step '${s}'`), ...stories.map((s) => `the story '${s}'`)]
+  const removed = capital(went.length === 0 ? `Removed ${name}` : `Removed ${name} and ${listed(went)}`)
+  return lost.length === 0 ? removed : `${removed}. Nothing leads to ${listed(lost.map((s) => `the ${s} screen`))} now`
+}
+
+export function historySaid(entry: HistoryEntry, viewer: string): string {
+  switch (entry.why) {
+    case "Started":
+      return "Started the design"
+    case "Copied":
+      return "Copied from another project"
+    case "Sent":
+      return entry.note === "" ? "Changed the design" : capital(entry.note)
+    case "Deleted":
+    case "Edited":
+    case "Restored":
+    case "StoryEdited":
+      return versionSaid(entry, viewer)
+  }
+}
+
+export const authorSaid = (comment: Pick<Comment, "author" | "visitor">, viewer: string): string | undefined =>
+  comment.visitor ? `from ${comment.author}` : comment.author === viewer ? undefined : "from another editor"
+
+export const whenSaid = (at: number | undefined): string => (at === undefined ? "" : new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }))
 
 export function versionSaid(version: Version, viewer: string): string {
   const mine = version.who === viewer
-  if (version.note === "") return mine ? "Your last change" : "Another editor's last change"
+  if (version.note === "") return mine ? "You changed the design" : "Another editor changed the design"
   return `${mine ? "You" : "Another editor"} ${version.note}`
 }
 

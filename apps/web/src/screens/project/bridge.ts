@@ -1,9 +1,10 @@
-// spec/web/index.md, "Story: Work on the design on its canvas"; spec/web/index.md, "Only Comment picks a part"
+// spec/web/index.md, "Story: Work on the design on its canvas"; spec/web/index.md, "Only Comment picks a part"; spec/web/index.md, "A step lights the parts linked to it, and each part it lights names that step when picked"
 export interface FrameView {
   readonly mode: "Use" | "Comment"
   readonly picked: number
   readonly editing: number
   readonly marks: ReadonlyArray<readonly [number, string]>
+  readonly lit: ReadonlyArray<number>
 }
 
 export type FromFrame =
@@ -83,7 +84,7 @@ export function bridge(win: Window, send = (message: Record<string, unknown>) =>
     }
     return undefined
   }
-  let view: FrameView = { mode: "Use", picked: 0, editing: 0, marks: [] }
+  let view: FrameView = { mode: "Use", picked: 0, editing: 0, marks: [], lit: [] }
   let editing: { readonly element: number; readonly span: HTMLElement; readonly was: string } | undefined
   const stopEditing = () => {
     if (editing === undefined) return
@@ -104,10 +105,12 @@ export function bridge(win: Window, send = (message: Record<string, unknown>) =>
     win.getSelection()?.selectAllChildren(span)
   }
   const show = (next: FrameView) => {
-    for (const node of doc.querySelectorAll("[data-slop-picked], [data-slop-marks]")) {
+    for (const node of doc.querySelectorAll("[data-slop-picked], [data-slop-marks], [data-slop-lit]")) {
       node.removeAttribute("data-slop-picked")
       node.removeAttribute("data-slop-marks")
+      node.removeAttribute("data-slop-lit")
     }
+    for (const element of next.lit) part(element)?.setAttribute("data-slop-lit", "")
     for (const [element, numbers] of next.marks) part(element)?.setAttribute("data-slop-marks", numbers)
     part(next.picked)?.setAttribute("data-slop-picked", "")
     if (next.mode !== view.mode || !doc.documentElement.hasAttribute("data-slop-mode")) {
@@ -180,6 +183,7 @@ const frameStyle = `
 [data-slop-mode="Comment"] [data-el] { cursor: pointer; }
 [data-slop-hover] { outline: 1px dashed Highlight; outline-offset: 2px; }
 [data-slop-picked] { outline: 2px solid Highlight; outline-offset: 2px; }
+[data-slop-lit] { outline: 2px solid Highlight; outline-offset: 2px; background: color-mix(in srgb, Highlight 12%, transparent); }
 [data-slop-editing] { outline: 2px dashed Highlight; outline-offset: 2px; }
 [data-slop-marks] { position: relative; }
 [data-slop-marks]::after { content: attr(data-slop-marks); position: absolute; top: -0.6rem; right: -0.6rem; min-width: 1.1rem; height: 1.1rem; padding: 0 0.25rem; border-radius: 1rem 1rem 1rem 0.2rem; background: Highlight; color: HighlightText; font: 600 0.65rem/1.1rem system-ui, sans-serif; text-align: center; }
@@ -198,4 +202,9 @@ export function frameDocument(html: string, channel: string, nonce: string): str
     html,
     `<script nonce="${escapeAttr(nonce)}">(${bridge.toString()})(window)</script>`,
   ].join("\n")
+}
+
+export function litDocument(html: string, lit: ReadonlyArray<number>): string {
+  const marked = html.replace(/ data-el="(\d+)"/g, (all: string, id: string) => (lit.includes(Number(id)) ? `${all} data-slop-lit` : all))
+  return ["<!doctype html>", '<meta charset="utf-8">', `<style>${frameStyle}</style>`, marked].join("\n")
 }

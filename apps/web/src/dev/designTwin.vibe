@@ -1,4 +1,4 @@
-// spec/design/index.md, "Story: Reach the design from the web"; spec/design/index.md, "Story: Edit the design by hand"; spec/design/index.md, "Story: Delete an element and its story follows"; spec/design/index.md, "Story: Comment on an element"; spec/design/index.md, "Story: Undo, redo and restore"
+// spec/design/index.md, "Story: Reach the design from the web"; spec/design/index.md, "Story: Edit the design by hand"; spec/design/index.md, "Story: Write a story by hand"; spec/design/index.md, "Story: Delete an element and its story follows"; spec/design/index.md, "Story: Comment on an element"; spec/design/index.md, "Story: Undo, redo and restore"
 import { changeOf, DesignChange, describe, pageOf, stamp, without, withWords, wordsOf } from "@vc/design"
 import * as Design from "../../gen/design.ts"
 
@@ -6,6 +6,7 @@ interface KeptVersion {
   readonly doc: Design.Doc
   readonly who: string
   readonly note: string
+  readonly at: number
 }
 
 export interface TwinDesign {
@@ -23,11 +24,12 @@ interface Detail {
   readonly pages?: Readonly<Record<string, string>>
   readonly who?: string
   readonly note?: string
+  readonly at: number
 }
 
 type Pages = Record<string, string>
 
-export const freshDesign = (): TwinDesign => ({ state: Design.initial, versions: [{ doc: Design.initial.doc, who: "", note: "" }], seq: 1 })
+export const freshDesign = (at: number): TwinDesign => ({ state: Design.initial, versions: [{ doc: Design.initial.doc, who: "", note: "", at }], seq: 1 })
 
 const count = (value: unknown) => (typeof value === "number" && Number.isInteger(value) ? value : -1)
 const text = (value: unknown) => (typeof value === "string" ? value : "")
@@ -70,7 +72,7 @@ function stepped(d: TwinDesign, pages: Pages, event: Design.Event, by: Design.Se
   if (!Design.enabled(d.state, event, by)) return undefined
   Object.assign(pages, detail.pages ?? {})
   const after = Design.step(d.state, event, by)
-  if (after.revisions.length > d.state.revisions.length) d.versions[after.cursor] = { doc: after.doc, who: detail.who ?? "", note: detail.note ?? "" }
+  if (after.revisions.length > d.state.revisions.length) d.versions[after.cursor] = { doc: after.doc, who: detail.who ?? "", note: detail.note ?? "", at: detail.at }
   d.state = after
   d.seq += 1
   return { value: viewOf(d), seq: d.seq }
@@ -78,12 +80,12 @@ function stepped(d: TwinDesign, pages: Pages, event: Design.Event, by: Design.Se
 
 const turnOf = Schema.decodeUnknownOption(DesignChange)
 
-export function landTurn(d: TwinDesign, pages: Pages, turn: unknown): Done | undefined {
+export function landTurn(d: TwinDesign, pages: Pages, turn: unknown, at: number): Done | undefined {
   const parsed = turnOf(turn)
   if (Option.isNone(parsed)) return undefined
   const change = parsed.value
   const { change: landing, pages: fresh } = changeOf(change)
-  return stepped(d, pages, { type: "applyTurn", turn: d.state.turns.length + 1, change: landing }, "Chat", { pages: fresh, who: "slop", note: change.summary })
+  return stepped(d, pages, { type: "applyTurn", turn: d.state.turns.length + 1, change: landing }, "Chat", { pages: fresh, who: "Chat", note: change.summary, at })
 }
 
 const screenOf = (doc: Design.Doc, element: number) => {
@@ -91,11 +93,33 @@ const screenOf = (doc: Design.Doc, element: number) => {
   return on === undefined ? undefined : doc.screens.find((s) => s.id === on.screen)
 }
 
-export const reads = new Set(["design_readDocument", "design_readScreen"])
+export const reads = new Set(["design_readDocument", "design_readScreen", "design_readHistory", "design_readVersion"])
 
-export function designTool(tool: string, input: Readonly<Record<string, unknown>>, d: TwinDesign, pages: Pages, who: string): Done | undefined {
+interface StepInput {
+  readonly id?: number
+  readonly text: string
+  readonly links: ReadonlyArray<number>
+}
+
+const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> => typeof value === "object" && value !== null
+
+const stepsOf = (value: unknown): ReadonlyArray<StepInput> =>
+  Array.isArray(value) ? value.filter(isRecord).map((p) => ({ ...(typeof p.id === "number" ? { id: p.id } : {}), text: text(p.text), links: Array.isArray(p.links) ? p.links.filter((e): e is number => typeof e === "number") : [] })) : []
+
+function historyOf(d: TwinDesign) {
+  return d.state.revisions.map((revision, version) => ({
+    version,
+    why: revision.why,
+    who: d.versions[version]?.who ?? "",
+    note: d.versions[version]?.note ?? "",
+    ...(version === 0 ? {} : { at: d.versions[version]?.at ?? 0 }),
+    shown: version === d.state.cursor,
+  })).reverse()
+}
+
+export function designTool(tool: string, input: Readonly<Record<string, unknown>>, d: TwinDesign, pages: Pages, who: string, at: number): Done | undefined {
   const doc = d.state.doc
-  const person = (event: Design.Event, detail: Detail = {}) => stepped(d, pages, event, "Person", { who, ...detail })
+  const person = (event: Design.Event, detail: Omit<Detail, "at"> = {}) => stepped(d, pages, event, "Person", { who, at, ...detail })
   switch (tool) {
     case "design_readDocument":
       return { value: viewOf(d), seq: 0 }
@@ -142,6 +166,38 @@ export function designTool(tool: string, input: Readonly<Record<string, unknown>
       return person({ type: "rewordComment", id: count(input.comment), text: text(input.text).trim() })
     case "design_dismissComment":
       return person({ type: "dismissComment", id: count(input.comment) })
+    case "design_readHistory":
+      return { value: historyOf(d), seq: 0 }
+    case "design_readVersion": {
+      const kept = d.versions[count(input.version)]
+      if (kept === undefined) return undefined
+      const screen = input.screen === undefined ? kept.doc.screens[0] : kept.doc.screens.find((s) => s.id === count(input.screen))
+      if (input.screen !== undefined && screen === undefined) return undefined
+      return { value: { version: count(input.version), doc: kept.doc, ...(screen === undefined ? {} : { screen: screenView(pages, kept.doc, screen) }) }, seq: 0 }
+    }
+    case "design_saveStory": {
+      const story = isRecord(input.story) ? input.story : {}
+      let fresh = 0
+      const next = () => {
+        fresh += 1
+        return -fresh
+      }
+      const id = typeof story.id === "number" ? story.id : next()
+      const title = text(story.title).trim()
+      const steps = stepsOf(story.steps).filter((p) => p.text.trim() !== "").map((p) => ({ id: p.id ?? next(), text: p.text.trim(), links: [...new Set(p.links)] }))
+      const verb = typeof story.id === "number" ? "edited" : "added"
+      return person({ type: "saveStory", edit: { story: { id, title, purpose: text(story.purpose).trim(), behind: false, steps }, fresh } }, { note: `${verb} the story ${quoted(title)}` })
+    }
+    case "design_deleteStory":
+      return person({ type: "deleteStory", story: count(input.story) }, { note: `deleted the story ${quoted(doc.stories.find((s) => s.id === count(input.story))?.title ?? "")}` })
+    case "design_moveStory":
+      return person({ type: "moveStory", at: count(input.at), target: count(input.to) }, { note: `moved the story ${quoted(doc.stories[count(input.at)]?.title ?? "")}` })
+    case "design_restore": {
+      const version = count(input.version)
+      const kept = d.versions[version]
+      if (kept === undefined) return undefined
+      return person({ type: "restore", revision: version, doc: kept.doc }, { note: `restored ${kept.note === "" ? `version ${version + 1}` : quoted(kept.note)}` })
+    }
     case "design_undo": {
       const back = d.versions[Design.parentOf(d.state)]
       return back === undefined ? undefined : person({ type: "undo", doc: back.doc })

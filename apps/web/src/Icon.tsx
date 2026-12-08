@@ -14,6 +14,13 @@ const paths = {
   trash: "M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3",
   undo: "M9 14L4 9l5-5M4 9h11a5 5 0 010 10h-4",
   redo: "M15 14l5-5-5-5M20 9H9a5 5 0 000 10h4",
+  up: "M6 15l6-6 6 6",
+  link: "M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1",
+  history: "M4 12a8 8 0 108-8 8 8 0 00-6 2.7M4 4v4h4M12 8v4l3 2",
+  restore: "M4 12a8 8 0 108-8 8 8 0 00-6 2.7M4 4v4h4",
+  chat: "M4 5h16v11H9l-5 4z",
+  story: "M6 4h12v16l-6-4-6 4z",
+  canvas: "M4 5h16v14H4zM4 9h16",
 } as const
 
 export type IconName = keyof typeof paths

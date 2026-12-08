@@ -38,7 +38,7 @@ function Page({ runtime, viewer, route }: { readonly runtime: AppRuntime; readon
     case "projects":
       return viewer ? <Shell runtime={runtime} viewer={viewer}><Projects runtime={runtime} viewer={viewer} shelf={route.shelf} /></Shell> : signIn
     case "project":
-      return viewer ? <ProjectFrame key={route.project} runtime={runtime} viewer={viewer} project={route.project} tab={route.tab} /> : signIn
+      return viewer ? <ProjectFrame key={route.project} runtime={runtime} viewer={viewer} project={route.project} pane={route.pane} /> : signIn
     case "notFound":
       return viewer ? <Redirect runtime={runtime} to={to.projects} notice="Page not found" /> : (
         <PublicLayout viewer={viewer}>

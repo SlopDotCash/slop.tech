@@ -206,3 +206,183 @@ lemma lawNothingGoesWhenNothingChanged_ensures(doc: design_Doc)
   }
   NothingGone(doc, doc);
 }
+
+// spec/web/index.md, "One story at a time is written as a draft of its title, sentence and steps, and a draft with changes is not set aside for another"; spec/web/index.md, "Every edit makes the draft one with changes"
+lemma AfterStepHolds(f: (seq<design_Step>, design_Step) -> seq<design_Step>, prior: int, nw: design_Step, acc: seq<design_Step>, xs: seq<design_Step>)
+  requires forall a, p :: f(a, p) == (if (p.id == prior) then (a + [p, nw]) else (a + [p]))
+  ensures forall q :: q in Std.Collections.Seq.FoldLeft(f, acc, xs) ==> q in acc || q in xs || q == nw
+  decreases |xs|
+{
+  if |xs| > 0 {
+    AfterStepHolds(f, prior, nw, f(acc, xs[0]), xs[1..]);
+    forall q | q in xs[1..] ensures q in xs {
+    }
+  }
+}
+
+lemma addStep_ensures(w: Web, prior: int)
+  ensures (inv(w) ==> canAddStep(w, prior) ==> alwaysMakingHasItsPrompt(addStep(w, prior)))
+  ensures (inv(w) ==> canAddStep(w, prior) ==> alwaysAPositionOfTheLog(addStep(w, prior)))
+  ensures (inv(w) ==> canAddStep(w, prior) ==> alwaysOnlyCommentPicks(addStep(w, prior)))
+  ensures (inv(w) ==> canAddStep(w, prior) ==> alwaysAWaitIsForTheProjectShown(addStep(w, prior)))
+  ensures (inv(w) ==> canAddStep(w, prior) ==> alwaysADraftOnlyWhileWriting(addStep(w, prior)))
+  ensures (inv(w) ==> canAddStep(w, prior) ==> alwaysNewStepsComeFromTheCounter(addStep(w, prior)))
+  ensures (inv(w) ==> canAddStep(w, prior) ==> stepKeptUntilMadeOrDropped(w, "addStep", addStep(w, prior)))
+  ensures (inv(w) ==> canAddStep(w, prior) ==> stepOneProjectPerPrompt(w, "addStep", addStep(w, prior)))
+  ensures (inv(w) ==> canAddStep(w, prior) ==> stepTheDesignNeverGoesBack(w, addStep(w, prior)))
+  ensures (inv(w) ==> canAddStep(w, prior) ==> stepLookingStartsNoChange(w, "addStep", addStep(w, prior)))
+  ensures (inv(w) ==> canAddStep(w, prior) ==> stepSwitchedOnce(w, addStep(w, prior)))
+  ensures (inv(w) ==> canAddStep(w, prior) ==> stepAnEditLeavesChanges(w, "addStep", addStep(w, prior)))
+  ensures (inv(w) ==> canAddStep(w, prior) ==> stepADraftWithChangesLeavesOnlyBySaveOrDiscard(w, "addStep", addStep(w, prior)))
+{
+  if inv(w) && canAddStep(w, prior) {
+    var n := w.draft.fresh_ + 1;
+    var nw := design_Step((0 - n), "", design_noIds);
+    if prior != 0 {
+      AfterStepHolds((acc: seq<design_Step>, p: design_Step) => (if (p.id == prior) then (acc + [p, nw]) else (acc + [p])), prior, nw, noSteps, w.draft.steps);
+    }
+  }
+}
+
+lemma RemovedIs(w: Web, stepId: int)
+  ensures removeStep(w, stepId).draft.steps == ProofLib.Filter((p: design_Step) => (p.id != stepId), w.draft.steps)
+{
+}
+
+lemma removeStep_ensures(w: Web, stepId: int)
+  ensures (inv(w) ==> canRemoveStep(w, stepId) ==> alwaysMakingHasItsPrompt(removeStep(w, stepId)))
+  ensures (inv(w) ==> canRemoveStep(w, stepId) ==> alwaysAPositionOfTheLog(removeStep(w, stepId)))
+  ensures (inv(w) ==> canRemoveStep(w, stepId) ==> alwaysOnlyCommentPicks(removeStep(w, stepId)))
+  ensures (inv(w) ==> canRemoveStep(w, stepId) ==> alwaysAWaitIsForTheProjectShown(removeStep(w, stepId)))
+  ensures (inv(w) ==> canRemoveStep(w, stepId) ==> alwaysADraftOnlyWhileWriting(removeStep(w, stepId)))
+  ensures (inv(w) ==> canRemoveStep(w, stepId) ==> alwaysNewStepsComeFromTheCounter(removeStep(w, stepId)))
+  ensures (inv(w) ==> canRemoveStep(w, stepId) ==> stepKeptUntilMadeOrDropped(w, "removeStep", removeStep(w, stepId)))
+  ensures (inv(w) ==> canRemoveStep(w, stepId) ==> stepOneProjectPerPrompt(w, "removeStep", removeStep(w, stepId)))
+  ensures (inv(w) ==> canRemoveStep(w, stepId) ==> stepTheDesignNeverGoesBack(w, removeStep(w, stepId)))
+  ensures (inv(w) ==> canRemoveStep(w, stepId) ==> stepLookingStartsNoChange(w, "removeStep", removeStep(w, stepId)))
+  ensures (inv(w) ==> canRemoveStep(w, stepId) ==> stepSwitchedOnce(w, removeStep(w, stepId)))
+  ensures (inv(w) ==> canRemoveStep(w, stepId) ==> stepAnEditLeavesChanges(w, "removeStep", removeStep(w, stepId)))
+  ensures (inv(w) ==> canRemoveStep(w, stepId) ==> stepADraftWithChangesLeavesOnlyBySaveOrDiscard(w, "removeStep", removeStep(w, stepId)))
+{
+  if inv(w) && canRemoveStep(w, stepId) {
+    RemovedIs(w, stepId);
+    var kept := ProofLib.Filter((p: design_Step) => (p.id != stepId), w.draft.steps);
+    forall q | q in kept ensures q in w.draft.steps {
+      ProofLib.FilterMember((p: design_Step) => (p.id != stepId), w.draft.steps, q);
+    }
+  }
+}
+
+// spec/web/index.md, "A step of the draft is linked by picking parts in Design, each pick adding the part or taking it away"
+lemma FilterKeepsAll(element: int, xs: seq<int>)
+  requires !(element in xs)
+  ensures ProofLib.Filter((e: int) => (e != element), xs) == xs
+  decreases |xs|
+{
+  if |xs| == 0 {
+    ProofLib.FilterNil((e: int) => (e != element), xs);
+  } else {
+    ProofLib.FilterCons((e: int) => (e != element), xs);
+    FilterKeepsAll(element, xs[1..]);
+    assert xs == [xs[0]] + xs[1..];
+  }
+}
+
+lemma lawPickingTwiceUnlinks_ensures(links: seq<int>, element: int)
+  ensures (lawPickingTwiceUnlinks(links, element) == true)
+{
+  if !(element in links) {
+    assert toggled(links, element) == links + [element];
+    ProofLib.FilterAppend((e: int) => (e != element), links, element);
+    FilterKeepsAll(element, links);
+  }
+}
+
+// spec/web/index.md, "A step lights the parts linked to it, and each part it lights names that step when picked"
+lemma PlacesHaveStep(f: (Counted, design_Step) -> Counted, doc: design_Doc, element: int, s: design_Story, stepId: int, acc: Counted, xs: seq<design_Step>)
+  requires forall a, p :: f(a, p) == Counted((a.at + 1), (if carries(doc, element, p) then (a.places + [Place(s.id, s.title, p.id, (a.at + 1), |s.steps|, p.text)]) else a.places))
+  requires (exists pl :: pl in acc.places && pl.step == stepId) || (exists p :: p in xs && p.id == stepId && carries(doc, element, p))
+  ensures exists pl :: pl in Std.Collections.Seq.FoldLeft(f, acc, xs).places && pl.step == stepId
+  decreases |xs|
+{
+  if |xs| > 0 {
+    var next := f(acc, xs[0]);
+    if exists pl :: pl in acc.places && pl.step == stepId {
+      var pl :| pl in acc.places && pl.step == stepId;
+      assert pl in next.places;
+    } else if xs[0].id == stepId && carries(doc, element, xs[0]) {
+      assert next.places[|next.places| - 1].step == stepId;
+    } else {
+      var p :| p in xs && p.id == stepId && carries(doc, element, p);
+      assert p != xs[0];
+      assert p in xs[1..];
+    }
+    PlacesHaveStep(f, doc, element, s, stepId, next, xs[1..]);
+  }
+}
+
+lemma lawALitPartNamesItsStep_ensures(doc: design_Doc, stepId: int)
+  ensures (lawALitPartNamesItsStep(doc, stepId) == true)
+{
+  forall e | e in litBy(doc, stepId) ensures exists pl :: pl in placesOf(doc, e) && pl.step == stepId {
+    ProofLib.FilterMember((x: int) => design_hasElement(doc, x), linksOfStep(doc, stepId), e);
+    var inner := (s: design_Story) => Std.Collections.Seq.FoldLeft((acc: seq<int>, p: design_Step) => (if (p.id == stepId) then (acc + p.links) else acc), design_noIds, s.steps);
+    ProofLib.FoldLeftConcatMember((found: seq<int>, s: design_Story) => (found + Std.Collections.Seq.FoldLeft((acc: seq<int>, p: design_Step) => (if (p.id == stepId) then (acc + p.links) else acc), design_noIds, s.steps)), inner, design_noIds, doc.stories, e);
+    var i :| 0 <= i < |doc.stories| && e in inner(doc.stories[i]);
+    var s := doc.stories[i];
+    var piece := (p: design_Step) => (if (p.id == stepId) then p.links else []);
+    forall a: seq<int>, p: design_Step ensures (if (p.id == stepId) then (a + p.links) else a) == a + piece(p) {
+      if p.id != stepId {
+        assert a + [] == a;
+      }
+    }
+    ProofLib.FoldLeftConcatMember((acc: seq<int>, p: design_Step) => (if (p.id == stepId) then (acc + p.links) else acc), piece, design_noIds, s.steps, e);
+    var j :| 0 <= j < |s.steps| && e in piece(s.steps[j]);
+    var p := s.steps[j];
+    assert p.id == stepId && e in p.links;
+    assert carries(doc, e, p);
+    assert p in s.steps;
+    PlacesHaveStep((acc: Counted, q: design_Step) => Counted((acc.at + 1), (if carries(doc, e, q) then (acc.places + [Place(s.id, s.title, q.id, (acc.at + 1), |s.steps|, q.text)]) else acc.places)), doc, e, s, stepId, Counted(0, noPlaces), s.steps);
+    var pl :| pl in placesIn(doc, e, s) && pl.step == stepId;
+    ProofLib.FoldLeftConcatMember((found: seq<Place>, t: design_Story) => (found + placesIn(doc, e, t)), (t: design_Story) => placesIn(doc, e, t), noPlaces, doc.stories, pl);
+  }
+}
+
+// spec/web/index.md, "A screen is reached when a chain of clicks from the first screen leads to it, and Stories flags a story with a part on a screen nothing leads to"
+lemma SpreadKeeps(h: (seq<int>, Lead) -> seq<int>, doc: design_Doc, r: seq<int>, ls: seq<Lead>, x: int)
+  requires forall a, l :: h(a, l) == (if (((l.from in a) && !((l.to in a))) && design_hasScreen(doc, l.to)) then (a + [l.to]) else a)
+  requires x in r
+  ensures x in Std.Collections.Seq.FoldLeft(h, r, ls)
+  decreases |ls|
+{
+  if |ls| > 0 {
+    SpreadKeeps(h, doc, h(r, ls[0]), ls[1..], x);
+  }
+}
+
+lemma ReachKeeps(g: (seq<int>, design_Screen) -> seq<int>, doc: design_Doc, leads: seq<Lead>, r: seq<int>, ss: seq<design_Screen>, x: int)
+  requires forall a, s :: g(a, s) == spread(doc, leads, a)
+  requires x in r
+  ensures x in Std.Collections.Seq.FoldLeft(g, r, ss)
+  decreases |ss|
+{
+  if |ss| > 0 {
+    SpreadKeeps((a: seq<int>, l: Lead) => (if (((l.from in a) && !((l.to in a))) && design_hasScreen(doc, l.to)) then (a + [l.to]) else a), doc, r, leads, x);
+    ReachKeeps(g, doc, leads, g(r, ss[0]), ss[1..], x);
+  }
+}
+
+lemma lawTheFirstScreenIsReached_ensures(doc: design_Doc, leads: seq<Lead>)
+  ensures (lawTheFirstScreenIsReached(doc, leads) == true)
+{
+  if |doc.screens| > 0 {
+    var first := nthOr0_web(doc.screens, 0, design_noScreen).id;
+    var reached := reachedIn(doc, leads);
+    ReachKeeps((r: seq<int>, s: design_Screen) => spread(doc, leads, r), doc, leads, [first], doc.screens, first);
+    assert first in reached;
+    var kept := Std.Collections.Seq.Filter((s: design_Screen) => !((s.id in reached)), doc.screens);
+    forall i | 0 <= i < |kept| ensures kept[i].id != first {
+      ProofLib.FilterMember((s: design_Screen) => !((s.id in reached)), doc.screens, kept[i]);
+    }
+  }
+}

@@ -1,9 +1,9 @@
-// spec/web/index.md, "Story: Find and manage my projects"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/web/index.md, "Story: Work on the design on its canvas"; spec/design/index.md, "Story: Edit the design by hand"; spec/design/index.md, "Story: Delete an element and its story follows"; spec/design/index.md, "Story: Undo, redo and restore"; spec/design/index.md, "Story: Comment on an element"
+// spec/web/index.md, "Story: Find and manage my projects"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/web/index.md, "Story: Work on the design on its canvas"; spec/web/index.md, "Story: Write the stories and link them to the design"; spec/design/index.md, "Story: Write a story by hand"; spec/design/index.md, "Story: Edit the design by hand"; spec/design/index.md, "Story: Delete an element and its story follows"; spec/design/index.md, "Story: Undo, redo and restore"; spec/design/index.md, "Story: Comment on an element"
 // @vitest-environment happy-dom
 import { assert, it } from "@effect/vitest"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
-import { afterEach, vi } from "vitest"
+import { afterEach, beforeEach, vi } from "vitest"
 import { App } from "../src/App.tsx"
 import { type ControlTwin, makeControlTwin } from "../src/dev/control.ts"
 import { navigate } from "../src/location.ts"
@@ -16,16 +16,26 @@ declare global {
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
 const cleanups: Array<() => Promise<void>> = []
+const errors: Array<string> = []
+
+beforeEach(() => {
+  errors.length = 0
+  vi.spyOn(Reflect.get(globalThis, "console") as { error: (...args: ReadonlyArray<unknown>) => void }, "error").mockImplementation((...args: ReadonlyArray<unknown>) => {
+    const said = args.map(String).join(" ")
+    if (!said.includes("not wrapped in act")) errors.push(said)
+  })
+})
 
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
+  vi.restoreAllMocks()
   window.localStorage.clear()
+  assert.deepStrictEqual(errors, [])
 })
 
 const wait = { timeout: 4000 }
 
 function open(twin: ControlTwin, at: string) {
-  const errors: Array<string> = []
   const heard = (error: unknown) => {
     errors.push(String(error))
   }
@@ -117,30 +127,36 @@ it('Keep my projects in order (spec/web/index.md, "Story: Find and manage my pro
   await click("a", "slop.tech, your projects")
   await vi.waitFor(() => assert.deepStrictEqual(cardNames(), ["Recipe card box", first.name]), wait)
   await click("button", "Recipe card box, more")
+  await click('button[role="menuitem"]', "Rename")
+  await type("#rename-name", "Recipe cards")
+  await click('button[type="submit"]', "Rename")
+  await shows("Renamed to Recipe cards")
+  await vi.waitFor(() => assert.deepStrictEqual(cardNames(), ["Recipe cards", first.name]), wait)
+  await click("button", "Recipe cards, more")
   await click('button[role="menuitem"]', "Delete")
   await shows("Its links, its preview and its published app stop working straight away.")
   await shows("You can bring it back from Deleted for 30 days.")
   await click('button[type="submit"]', "Delete")
-  await shows("Recipe card box is in Deleted")
+  await shows("Recipe cards is in Deleted")
   await vi.waitFor(() => assert.deepStrictEqual(cardNames(), [first.name]), wait)
 
   await click("a", "Deleted")
   await lands("/projects/deleted")
   await shows("Gone for good in 30 days")
-  const deleted = twin.projects().find((p) => p.name === "Recipe card box") ?? assert.fail("no deleted project")
+  const deleted = twin.projects().find((p) => p.name === "Recipe cards") ?? assert.fail("no deleted project")
   act(() => navigate(`/p/${deleted.project}/design`))
   await lands("/projects/deleted")
-  await shows("Recipe card box is in Deleted")
+  await shows("Recipe cards is in Deleted")
   act(() => navigate("/p/prj_00000000000000000000000000/design"))
   await lands("/projects")
   await shows("Project not found")
   await click("a", "Deleted")
-  await click("button", "Restore Recipe card box")
-  await shows("Recipe card box is back in My projects")
+  await click("button", "Restore Recipe cards")
+  await shows("Recipe cards is back in My projects")
   await hides("Gone for good in 30 days")
   await click("a", "My projects")
-  await vi.waitFor(() => assert.deepStrictEqual(cardNames(), ["Recipe card box", first.name]), wait)
-  assert.deepStrictEqual(twin.tools(), ["projects_create", "projects_create", "projects_rename", "projects_remove", "projects_restore"])
+  await vi.waitFor(() => assert.deepStrictEqual(cardNames(), ["Recipe cards", first.name]), wait)
+  assert.deepStrictEqual(twin.tools(), ["projects_create", "projects_create", "projects_rename", "projects_rename", "projects_remove", "projects_restore"])
 
   twin.failNextList(503)
   act(() => navigate(`/p/${first.project}/design`))
@@ -339,4 +355,89 @@ it('Comment on elements (spec/web/index.md, "Story: Work on the design on its ca
   await shows("Comment removed")
   await vi.waitFor(() => assert.deepStrictEqual(chipTexts(), ["1This part was removedBigger"]), wait)
   assert.deepStrictEqual(twin.tools(), ["projects_create", "design_comment", "design_comment", "design_rewordComment", "design_deleteElement", "design_dismissComment"])
+}, 30_000)
+
+const stepRow = (words: string) =>
+  vi.waitFor(() => [...document.querySelectorAll<HTMLElement>('ol[aria-label^="Steps of"] li')].find((li) => li.textContent?.includes(words)) ?? assert.fail(`no step "${words}"`), wait)
+
+const sideShown = () => document.querySelector('[aria-label="Show"] button[aria-pressed="true"]')?.textContent?.trim()
+
+const litInCanvas = async () => [...(await canvas()).document.querySelectorAll<HTMLElement>("[data-slop-lit]")].map((el) => el.textContent?.trim())
+
+it('Edit a story without spending a call (spec/web/index.md, "Story: Write the stories and link them to the design"; spec/design/index.md, "Story: Write a story by hand")', async () => {
+  const { twin } = await startShop("lee@example.com")
+  await showsInCanvas("Plant shop")
+  await click("a", "Stories")
+  await shows("Join the shop")
+  await click("button", "Edit Join")
+  await click("button", "Add a step")
+  await type('form[aria-label="Edit story"] li:last-child input', "Get a welcome email")
+  await click('button[type="submit"]', "Save only")
+  await shows('Edited the story "Join"')
+  await shows("Design not updated yet")
+  assert.include((await stepRow("Get a welcome email")).textContent, "Not in the design yet")
+
+  await click("button", "Edit Join")
+  await click("button", "Link step 3 to the design")
+  await lands(/\/design$/)
+  await shows("Pick the parts for step 3: Get a welcome email")
+  await clickInCanvas("Plant shop")
+  await vi.waitFor(async () => assert.deepStrictEqual(await litInCanvas(), ["Plant shop"]), wait)
+  await click("button", "Done")
+  await lands(/\/stories$/)
+  await shows("The Plant shop heading")
+  await click('button[type="submit"]', "Save only")
+  await shows('Edited the story "Join"')
+  await vi.waitFor(async () => assert.notInclude((await stepRow("Get a welcome email")).textContent, "Not in the design yet"), wait)
+
+  const row = (await stepRow("Get a welcome email")).querySelector("button") ?? assert.fail("the step is not in the design")
+  act(() => row.focus())
+  await vi.waitFor(() => assert.include(document.querySelector('aside[aria-label="Where the step is in the design"] iframe')?.getAttribute("srcdoc") ?? "", "data-slop-lit"), wait)
+  await click('[aria-label="Show"] button', "Chat")
+  await vi.waitFor(() => assert.strictEqual(sideShown(), "Chat"), wait)
+  act(() => row.click())
+  await lands(/\/design$/)
+  await vi.waitFor(() => assert.strictEqual(sideShown(), "Canvas"), wait)
+  await shows("Join · step 3 of 3: Get a welcome email")
+  await vi.waitFor(async () => assert.deepStrictEqual(await litInCanvas(), ["Plant shop"]), wait)
+  await click(modes, "Comment")
+  await clickInCanvas("Plant shop")
+  await vi.waitFor(async () => assert.include(await popover(), "Step 3 of 3: Get a welcome email"), wait)
+  assert.deepStrictEqual(twin.tools(), ["projects_create", "design_saveStory", "design_saveStory"])
+}, 30_000)
+
+const versions = () => [...document.querySelectorAll('ol[aria-label="Versions, newest first"] li')].map((li) => li.querySelector("span span")?.textContent?.trim())
+
+it('Undo, redo and version history (spec/design/index.md, "Story: Undo, redo and restore"; spec/web/index.md, "Story: Write the stories and link them to the design")', async () => {
+  const { twin, at } = await startShop("kim@example.com")
+  await click("a", "Stories")
+  await click("button", "Join, more")
+  await click('[role="menuitem"]', "Delete")
+  await shows('Deleted the story "Join"')
+  await shows("No stories yet")
+
+  await click("button", "Undo: You deleted the story \"Join\"")
+  await shows("Join the shop")
+  await click("button", "Redo: You deleted the story \"Join\"")
+  await shows("No stories yet")
+
+  const project = /^\/p\/([^/]+)\//.exec(at)?.[1] ?? assert.fail("no project in the address")
+  await click("button", `${twin.projects().find((p) => p.project === project)?.name ?? ""}, project menu`)
+  await click('[role="menuitem"]', "Version history")
+  await lands(`/p/${project}/history`)
+  await vi.waitFor(() => assert.deepStrictEqual(versions(), ['You deleted the story "Join"', "Made the shop", "Started the design"]), wait)
+  await shows("Showing now")
+  const older = await vi.waitFor(() => [...document.querySelectorAll<HTMLElement>('ol[aria-label="Versions, newest first"] button')].find((b) => b.textContent?.startsWith("Made the shop")) ?? assert.fail("no older version"), wait)
+  act(() => older.click())
+  await vi.waitFor(() => assert.include(document.querySelector('[aria-label="The version picked"]')?.textContent ?? "", "Join · 2 steps"), wait)
+  await click("button", "Restore this version")
+  await shows('Restored "made the shop"')
+  await vi.waitFor(() => assert.deepStrictEqual(versions(), ['You restored "made the shop"', 'You deleted the story "Join"', "Made the shop", "Started the design"]), wait)
+
+  await click("button", "Undo: You restored \"made the shop\"")
+  await shows('Took back: restored "made the shop"')
+  await vi.waitFor(() => assert.strictEqual(document.querySelector('ol[aria-label="Versions, newest first"] button[aria-pressed="true"]')?.textContent?.includes('You deleted the story "Join"'), true), wait)
+  await click("a", "Stories")
+  await shows("No stories yet")
+  assert.deepStrictEqual(twin.tools(), ["projects_create", "design_deleteStory", "design_undo", "design_redo", "design_restore", "design_undo"])
 }, 30_000)

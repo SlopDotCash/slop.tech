@@ -8,11 +8,13 @@ export const tabs = [
 
 export type Tab = (typeof tabs)[number][0]
 
+export type Pane = Tab | "history"
+
 export type Route =
   | { readonly kind: "home" }
   | { readonly kind: "signin" }
   | { readonly kind: "projects"; readonly shelf: Shelf }
-  | { readonly kind: "project"; readonly project: string; readonly tab: Tab }
+  | { readonly kind: "project"; readonly project: string; readonly pane: Pane }
   | { readonly kind: "notFound" }
 
 export const to = {
@@ -20,7 +22,7 @@ export const to = {
   signin: "/signin",
   projects: "/projects",
   deleted: "/projects/deleted",
-  tab: (project: string, tab: Tab) => `/p/${encodeURIComponent(project)}/${tab}`,
+  tab: (project: string, pane: Pane) => `/p/${encodeURIComponent(project)}/${pane}`,
 } as const
 
 const decodeSegment = (segment: string) => {
@@ -31,7 +33,7 @@ const decodeSegment = (segment: string) => {
   }
 }
 
-const isTab = (segment: string | undefined): segment is Tab => tabs.some(([tab]) => tab === segment)
+const isPane = (segment: string | undefined): segment is Pane => segment === "history" || tabs.some(([tab]) => tab === segment)
 
 export function match(pathname: string): Route {
   const segments = pathname.split("/").filter(Boolean).map(decodeSegment)
@@ -41,7 +43,7 @@ export function match(pathname: string): Route {
   if (first === "projects" && (second === undefined || (second === "deleted" && third === undefined))) {
     return { kind: "projects", shelf: second === "deleted" ? "DeletedProjects" : "MyProjects" }
   }
-  if (first === "p" && second !== undefined && isTab(third) && rest.length === 0) return { kind: "project", project: second, tab: third }
+  if (first === "p" && second !== undefined && isPane(third) && rest.length === 0) return { kind: "project", project: second, pane: third }
   return { kind: "notFound" }
 }
 
@@ -54,7 +56,7 @@ export function canonical(pathname: string): string | undefined {
 export function titleOf(route: Route): string {
   if (route.kind === "signin") return "Sign in"
   if (route.kind === "projects") return route.shelf === "DeletedProjects" ? "Deleted projects" : "Projects"
-  if (route.kind === "project") return tabs.find(([tab]) => tab === route.tab)?.[1] ?? "Project"
+  if (route.kind === "project") return route.pane === "history" ? "Version history" : tabs.find(([tab]) => tab === route.pane)?.[1] ?? "Project"
   if (route.kind === "notFound") return "Not found"
   return ""
 }

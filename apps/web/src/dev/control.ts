@@ -97,14 +97,14 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
 
   const designSub = (p: TwinProject) => `${cellName({ kind: "project", org: p.org as never, project: p.project as never })}/design/design`
 
-  const designOf = (p: TwinProject) => (kept.designs[p.project] ??= freshDesign())
+  const designOf = (p: TwinProject) => (kept.designs[p.project] ??= freshDesign(now()))
 
   const told = (p: TwinProject, done: Done | undefined) => {
     if (done !== undefined && done.seq > 0) tell(designSub(p), frameEvent(done.seq))
     return done
   }
 
-  const landIn = (p: TwinProject, turn: unknown) => told(p, landTurn(designOf(p), kept.pages, turn))
+  const landIn = (p: TwinProject, turn: unknown) => told(p, landTurn(designOf(p), kept.pages, turn, now()))
 
   const person = () => (kept.signedIn ? kept.person : undefined)
 
@@ -142,7 +142,7 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     if (text(input.org) !== who.org) return undefined
     if (!tool.startsWith("design_")) return projectTool(tool, input, who) ? { value: null, seq: called.length } : undefined
     const open = kept.projects.find((p) => p.project === text(input.project) && p.org === who.org && p.phase !== "Deleted")
-    return open === undefined ? undefined : told(open, designTool(tool, input, designOf(open), kept.pages, who.id))
+    return open === undefined ? undefined : told(open, designTool(tool, input, designOf(open), kept.pages, who.id, now()))
   }
 
   const tool = (name: string, body: unknown, idem: string) => {

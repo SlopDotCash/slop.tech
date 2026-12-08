@@ -2679,7 +2679,7 @@
     },
     "spec/web/index.md": {
       "@document": [
-        "f3d97ff15143"
+        "ed34bd120bee"
       ],
       "## Story: Find and manage my projects": [
         "0fb87e80de24"
@@ -2712,44 +2712,50 @@
       "Story: Find and manage my projects / A prompt typed on Home is kept until it makes a project or the person lets it go": [
         "5c095bb28d54",
         "ceb6d0675c14",
-        "afb251d6d61d"
+        "00f69820ddbb"
       ],
       "Story: Find and manage my projects / A kept prompt makes one project, under the address chosen for it before it is asked for": [
         "77a051d52cdd",
         "b079e1fa18e0",
-        "afb251d6d61d"
+        "00f69820ddbb"
       ],
       "## Story: Work on the design on its canvas": [
         "8352befdded5"
       ],
       "Story: Work on the design on its canvas / The page keeps the prompt it is making into a project and, for the project open, the mode, the screen and part picked, the last position of the design's log it shows, and whether a change waits for the server": [
-        "e4c5b23574f5",
-        "7a5cbcda6ff5"
+        "ef2d8df2f742",
+        "849fe21ef5c5",
+        "2e6838b6b572"
       ],
       "Story: Work on the design on its canvas / The page never shows a project's design at an earlier position of its log than the one it shows, so the design never goes back": [
-        "598d737a5c73",
-        "a9a8568183d3",
-        "afb251d6d61d"
+        "b896cbeffccf",
+        "09d95fedc225",
+        "00f69820ddbb"
       ],
       "Story: Work on the design on its canvas / Switching mode or screen, or picking a part, starts no change": [
-        "e3b0c44298fc",
-        "a2fa1ff653df",
-        "afb251d6d61d"
+        "326990dc5928",
+        "4f8b90bf02d0",
+        "00f69820ddbb"
       ],
       "Story: Work on the design on its canvas / Only Comment picks a part": [
-        "6da6a54bafb3",
-        "ee7e720a671d",
-        "afb251d6d61d"
+        "d899b9eb3e97",
+        "273d109f8a75",
+        "00f69820ddbb"
       ],
       "Story: Work on the design on its canvas / One change at a time: a change starts only on the project shown, while no other waits, and its answer ends the wait": [
         "b5144b13b6ec",
         "cc2f8052f3e2",
-        "afb251d6d61d"
+        "00f69820ddbb"
+      ],
+      "Story: Work on the design on its canvas / On a phone the project shows the chat or the tab's canvas, one at a time": [
+        "907830224eb1",
+        "37983841bfe2",
+        "00f69820ddbb"
       ],
       "Story: Work on the design on its canvas / The canvas shows the screen picked, or the first screen when that one is gone, and a picked part only while that screen has it": [
         "e3b0c44298fc",
         "0f2484c12c68",
-        "f1db723a757b"
+        "dc1f8ab4e3fb"
       ],
       "Story: Work on the design on its canvas / A part belongs to each story step linked to it or to a part it is inside": [
         "cb4473355efb",
@@ -2765,6 +2771,44 @@
         "81221125be77",
         "348ebe3fa6c7",
         "2e6838b6b572"
+      ],
+      "## Story: Write the stories and link them to the design": [
+        "b636c9a449e6"
+      ],
+      "Story: Write the stories and link them to the design / One story at a time is written as a draft of its title, sentence and steps, and a draft with changes is not set aside for another": [
+        "1934350e4435",
+        "00e709288d8d",
+        "00f69820ddbb"
+      ],
+      "Story: Write the stories and link them to the design / Every edit makes the draft one with changes": [
+        "1f59073b6b39",
+        "1938c92dc16b",
+        "bd30711e1808"
+      ],
+      "Story: Write the stories and link them to the design / A draft with changes is left only by saving it or setting it aside, or by opening another project": [
+        "5691431e244d",
+        "10e2166ceb7f",
+        "00f69820ddbb"
+      ],
+      "Story: Write the stories and link them to the design / A step of the draft is linked by picking parts in Design, each pick adding the part or taking it away": [
+        "66a276e0d3b6",
+        "cd266053d402",
+        "f0d7360dbe6a"
+      ],
+      "Story: Write the stories and link them to the design / A step lights the parts linked to it, and each part it lights names that step when picked": [
+        "e3823acc6d52",
+        "e8312a62e137",
+        "371d881db05d"
+      ],
+      "Story: Write the stories and link them to the design / Save only is what a draft offers when a step it keeps is new or has no part, or its story is already ahead of the design": [
+        "3fe6e4189437",
+        "1466ea28f509",
+        "00f69820ddbb"
+      ],
+      "Story: Write the stories and link them to the design / A screen is reached when a chain of clicks from the first screen leads to it, and Stories flags a story with a part on a screen nothing leads to": [
+        "f415c31638c5",
+        "c51e04513095",
+        "6ed0f6fa545d"
       ]
     }
   },

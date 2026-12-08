@@ -6,27 +6,28 @@ import type { Comment } from "../../../gen/design.effect.vibe"
 import { dismissComment, rewordComment, type Shown } from "../../design.vibe"
 import { Icon } from "../../Icon.tsx"
 import { acted, type Place } from "./acting.tsx"
-import { capital, elementIn, partName } from "./words.ts"
+import { authorSaid, capital, elementIn, partName } from "./words.ts"
 
 interface ComposerProps {
   readonly place: Place
   readonly shown: Shown | undefined
   readonly canEdit: boolean
+  readonly viewer: string
 }
 
-export function Composer({ place, shown, canEdit }: ComposerProps) {
+export function Composer({ place, shown, canEdit, viewer }: ComposerProps) {
   const [draft, setDraft] = useState("")
   const waiting = shown === undefined ? [] : chips([...shown.view.comments])
   const empty = shown === undefined || shown.view.doc.screens.length === 0
   return (
-    <section aria-label="Chat" className="flex min-h-0 flex-col border-t border-border bg-card md:w-96 md:shrink-0 md:border-t-0 md:border-r">
+    <section aria-label="Chat" className="flex min-h-0 flex-1 flex-col border-border bg-card md:w-96 md:flex-none md:border-r">
       <div className="flex min-h-0 flex-1 flex-col justify-end gap-2 overflow-y-auto p-3">
         {empty ? <h2 className="text-center text-base font-semibold tracking-tight">What is this app for?</h2> : null}
       </div>
       <div className="flex flex-col gap-2 border-t border-border p-3">
         {shown !== undefined && waiting.length > 0 ? (
           <ul aria-label="Comments to send" className="flex max-h-48 flex-col gap-1.5 overflow-y-auto">
-            {waiting.map((c, at) => <Chip key={c.id} place={place} shown={shown} comment={c} n={at + 1} canEdit={canEdit} />)}
+            {waiting.map((c, at) => <Chip key={c.id} place={place} shown={shown} comment={c} n={at + 1} canEdit={canEdit} viewer={viewer} />)}
           </ul>
         ) : null}
         <Label htmlFor="chat-input" className="sr-only">Message</Label>
@@ -48,12 +49,14 @@ interface ChipProps {
   readonly comment: Comment
   readonly n: number
   readonly canEdit: boolean
+  readonly viewer: string
 }
 
-function Chip({ place, shown, comment, n, canEdit }: ChipProps) {
+function Chip({ place, shown, comment, n, canEdit, viewer }: ChipProps) {
   const [rewording, setRewording] = useState<string | undefined>(undefined)
   const gone = partGone(shown.view.doc, comment)
   const label = gone ? "This part was removed" : capital(partName(elementIn(shown.screens, comment.element)))
+  const from = authorSaid(comment, viewer)
   const save = async (event: FormEvent) => {
     event.preventDefault()
     const text = rewording?.trim() ?? ""
@@ -80,12 +83,13 @@ function Chip({ place, shown, comment, n, canEdit }: ChipProps) {
         type="button"
         disabled={!canEdit}
         title={canEdit ? "Reword this comment" : undefined}
-        aria-label={`${label}: ${comment.text}`}
+        aria-label={`${label}: ${comment.text}${from === undefined ? "" : `, ${from}`}`}
         className="flex min-w-0 flex-1 flex-col text-left"
         onClick={() => setRewording(comment.text)}
       >
         <strong className={gone ? "truncate text-muted-foreground" : "truncate"}>{label}</strong>
         <span className="truncate text-muted-foreground">{comment.text}</span>
+        {from === undefined ? null : <span className="truncate text-xs text-muted-foreground">{capital(from)}</span>}
       </button>
       {canEdit ? (
         <button

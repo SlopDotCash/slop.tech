@@ -2,6 +2,7 @@
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import { decodeState, initial, Machine, machineOver } from "../gen/web.effect.vibe"
 import type { Web } from "../gen/web.effect.vibe"
+import { designViews } from "./design.vibe"
 import { makeHttpLists } from "./lists.vibe"
 import { makeHttpSession } from "./session.vibe"
 import { type HttpOptions, makeHttpTransport } from "./transport.vibe"
@@ -41,6 +42,7 @@ export function appLayer(options: HttpOptions & { readonly storage: () => Storag
     makeHttpSession(options),
     makeHttpTransport(options),
     makeHttpLists(options),
+    designViews,
     Layer.provide(workspaceMachine, KeyValueStore.layerStorage(options.storage)),
   )
 }

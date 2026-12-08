@@ -1,14 +1,18 @@
 # Web
 
 What a person sees in the browser: Home with its one prompt box, Sign in,
-the grid of projects, and a project with its Design, Stories and App tabs.
+the grid of projects, and a project with its Design, Stories and App tabs and
+its Version history.
 There is no sidebar: one top bar on every signed-in page, with the logo back
 to Projects and the account menu. The rules of the projects themselves are in
 [Projects](../projects/), those of the design and its stories in
 [Design](../design/); who may do what is in [Identity](../identity/).
 Why: [PRD, Product map](../product/prd.md#product-map),
-[Projects](../product/prd.md#projects) and
-[Design canvas and comments](../product/prd.md#design-canvas-and-comments).
+[Projects](../product/prd.md#projects),
+[Workspace and chat](../product/prd.md#workspace-and-chat),
+[Design canvas and comments](../product/prd.md#design-canvas-and-comments),
+[Stories and links](../product/prd.md#stories-and-links) and
+[Revisions and undo](../product/prd.md#revisions-and-undo).
 
 ## Story: Find and manage my projects
 
@@ -172,22 +176,31 @@ server says so. The design's own rules are in [Design](../design/).
 
 ### The page keeps the prompt it is making into a project and, for the project open, the mode, the screen and part picked, the last position of the design's log it shows, and whether a change waits for the server
 
+It also keeps the story step whose parts the canvas lights, whether a phone
+shows the chat or the canvas, and the story being written
+([Write the stories and link them to the design](#story-write-the-stories-and-link-them-to-the-design)).
 Only the kept prompt and whether the person ever switched to Comment outlast
-the tab; the rest belongs to the tab it is open in. A screen or part of 0 is
-none.
+the tab; the rest belongs to the tab it is open in. A screen, part or step of
+0 is none.
 
 ```quint
 import design as D from "../design"
 
 type Mode = Use | Comment
+type Side = Chat | Canvas
+type Draft = { story: int, title: str, purpose: str, steps: List[D::Step], fresh: int, dirty: bool, linking: int }
 type Web = {
   kept: str, making: str, switched: bool,
-  project: str, seq: int, mode: Mode, screen: int, picked: int, waiting: bool
+  project: str, seq: int, mode: Mode, screen: int, picked: int, waiting: bool,
+  lit: int, side: Side, drafting: bool, draft: Draft
 }
+
+pure val noDraft: Draft = { story: 0, title: "", purpose: "", steps: List(), fresh: 0, dirty: false, linking: 0 }
 
 pure val initial: Web = {
   kept: "", making: "", switched: false,
-  project: "", seq: 0, mode: Use, screen: 0, picked: 0, waiting: false
+  project: "", seq: 0, mode: Use, screen: 0, picked: 0, waiting: false,
+  lit: 0, side: Canvas, drafting: false, draft: noDraft
 }
 
 pure def alwaysAPositionOfTheLog(w: Web): bool = w.seq >= 0 and w.screen >= 0 and w.picked >= 0
@@ -196,7 +209,8 @@ pure def alwaysAPositionOfTheLog(w: Web): bool = w.seq >= 0 and w.screen >= 0 an
 ### The page never shows a project's design at an earlier position of its log than the one it shows, so the design never goes back
 
 The first design of another project replaces the one shown, and starts on
-its first screen with nothing picked and nothing waiting.
+its first screen with nothing picked, nothing waiting, no step lit, no story
+being written, and its canvas in view.
 
 ```quint
 pure val seqValues = Set(0, 1, 2)
@@ -205,7 +219,7 @@ pure def canShowDesign(w: Web, project: str, seq: int): bool =
   project != "" and seq >= 0 and (project != w.project or seq >= w.seq)
 pure def showDesign(w: Web, project: str, seq: int): Web =
   if (project == w.project) { ...w, seq: seq }
-  else { ...w, project: project, seq: seq, screen: 0, picked: 0, waiting: false }
+  else { ...w, project: project, seq: seq, screen: 0, picked: 0, waiting: false, lit: 0, side: Canvas, drafting: false, draft: noDraft }
 
 pure def stepTheDesignNeverGoesBack(before: Web, after: Web): bool =
   before.project == after.project implies after.seq >= before.seq
@@ -215,8 +229,15 @@ pure def sometimesALaterDesign(w: Web): bool = w.project != "" and w.seq >= 2
 
 ### Switching mode or screen, or picking a part, starts no change
 
+Nor does lighting a step, switching between the chat and the canvas, or
+anything done to a story before it is saved.
+
 ```quint
-pure val looking: Set[str] = Set("switchMode", "showScreen", "pick", "letGo")
+pure val looking: Set[str] = Set(
+  "switchMode", "showScreen", "pick", "letGo", "showStep", "switchSide",
+  "newStory", "editStory", "retitle", "rewordPurpose", "editStep", "addStep", "moveStep", "removeStep",
+  "startLinking", "toggleLink", "stopLinking", "discardDraft"
+)
 
 pure def stepLookingStartsNoChange(before: Web, via: str, after: Web): bool =
   looking.contains(via) implies (after.waiting == before.waiting and after.seq == before.seq and after.project == before.project)
@@ -224,11 +245,12 @@ pure def stepLookingStartsNoChange(before: Web, via: str, after: Web): bool =
 
 ### Only Comment picks a part
 
-Switching mode or screen lets go of the part picked. Once the person has
-switched to Comment, the line that tells them to stops showing. That a part
-picked is on the screen shown is the law under "The canvas shows the screen
-picked, or the first screen when that one is gone, and a picked part only
-while that screen has it".
+Switching mode or screen lets go of the part picked and of the step lit.
+While a step of the story being written is being linked, a click links the
+part instead of picking it. Once the person has switched to Comment, the line
+that tells them to stops showing. That a part picked is on the screen shown is
+the law under "The canvas shows the screen picked, or the first screen when
+that one is gone, and a picked part only while that screen has it".
 
 ```quint
 pure val modeValues = Set(Use, Comment)
@@ -236,12 +258,12 @@ pure val screenValues = Set(0, 1, 6)
 pure val elementValues = Set(0, 2, 3)
 
 pure def canSwitchMode(w: Web, mode: Mode): bool = mode != w.mode
-pure def switchMode(w: Web, mode: Mode): Web = { ...w, mode: mode, picked: 0, switched: w.switched or mode == Comment }
+pure def switchMode(w: Web, mode: Mode): Web = { ...w, mode: mode, picked: 0, lit: 0, switched: w.switched or mode == Comment }
 
 pure def canShowScreen(w: Web, screen: int): bool = screen > 0 and screen != w.screen
-pure def showScreen(w: Web, screen: int): Web = { ...w, screen: screen, picked: 0 }
+pure def showScreen(w: Web, screen: int): Web = { ...w, screen: screen, picked: 0, lit: 0 }
 
-pure def canPick(w: Web, element: int): bool = w.mode == Comment and element > 0 and element != w.picked
+pure def canPick(w: Web, element: int): bool = w.mode == Comment and element > 0 and element != w.picked and w.draft.linking == 0
 pure def pick(w: Web, element: int): Web = { ...w, picked: element }
 
 pure def canLetGo(w: Web): bool = w.picked != 0
@@ -269,6 +291,18 @@ pure def changeAnswered(w: Web, project: str): Web = { ...w, waiting: false }
 pure def alwaysAWaitIsForTheProjectShown(w: Web): bool = w.waiting implies w.project != ""
 
 pure def sometimesAChangeWaits(w: Web): bool = w.waiting and w.picked != 0
+```
+
+### On a phone the project shows the chat or the tab's canvas, one at a time
+
+The person switches between the two; lighting a step brings the canvas into
+view.
+
+```quint
+pure def canSwitchSide(w: Web, side: Side): bool = side != w.side
+pure def switchSide(w: Web, side: Side): Web = { ...w, side: side }
+
+pure def sometimesTheChatInView(w: Web): bool = w.side == Chat and w.project != ""
 ```
 
 ### The canvas shows the screen picked, or the first screen when that one is gone, and a picked part only while that screen has it
@@ -367,4 +401,227 @@ pure def goneStories(before: D::Doc, after: D::Doc): List[str] =
 
 pure def lawNothingGoesWhenNothingChanged(doc: D::Doc): bool =
   goneSteps(doc, doc).length() == 0 and goneStories(doc, doc).length() == 0
+```
+
+## Story: Write the stories and link them to the design
+
+> As a person designing an app, I want to write each story's title, sentence
+> and steps beside the design, link each step to the parts that carry it out
+> by picking them, and see from either side what the other holds, so that
+> what the app looks like and what it is for stay joined.
+
+The Stories tab lists the design's stories in order, each with its sentence
+and its numbered steps. A step names the screen its parts are on, or says
+"Not in the design yet" when it has none; a story saved ahead of the design
+says "Design not updated yet". Pointing at a step lights its parts on its
+screen; pressing it opens that screen in Design with them lit, under a label
+naming the story and the step, with the step before and after. Picking a part
+in Design names each story step it belongs to. A story is written in place:
+its title, its sentence, and steps added, retyped, moved and removed, each
+step linked by picking parts in Design. Save only keeps the story without a
+model call; the design's rules decide whether it is marked ahead of the design
+([Write a story by hand](../design/#story-write-a-story-by-hand)). Version
+history lists every version newest first in plain words with who made it and
+when; any one can be looked at and restored
+([Undo, redo and restore](../design/#story-undo-redo-and-restore)).
+
+### One story at a time is written as a draft of its title, sentence and steps, and a draft with changes is not set aside for another
+
+A new story starts with one empty step. A step the draft adds has an id below
+0 from the draft's own counter until the design gives it one; a step it took
+from the design keeps the design's.
+
+```quint
+pure val noSteps: List[D::Step] = List()
+
+pure def canNewStory(w: Web): bool = w.project != "" and not(w.draft.dirty)
+pure def newStory(w: Web): Web =
+  { ...w, drafting: true, draft: { ...noDraft, steps: List({ id: -1, text: "", links: D::noIds }), fresh: 1 } }
+
+pure def canEditStory(w: Web, story: D::Story): bool =
+  w.project != "" and story.id > 0 and story.steps.every(p => p.id > 0) and not(w.draft.dirty)
+pure def editStory(w: Web, story: D::Story): Web =
+  { ...w, drafting: true, draft: { ...noDraft, story: story.id, title: story.title, purpose: story.purpose, steps: story.steps } }
+
+pure def alwaysADraftOnlyWhileWriting(w: Web): bool = not(w.drafting) implies w.draft == noDraft
+
+pure def alwaysNewStepsComeFromTheCounter(w: Web): bool =
+  w.draft.fresh >= 0 and w.draft.steps.every(p => p.id != 0 and (p.id < 0 implies 0 - p.id <= w.draft.fresh))
+
+pure val minnow: D::Story = { id: 4, title: "Join", purpose: "", behind: false, steps: List({ id: 5, text: "Open sign up", links: List(3) }) }
+pure val storyValues = Set(minnow, { ...minnow, id: 9, steps: noSteps }, { ...minnow, id: 0 })
+```
+
+### Every edit makes the draft one with changes
+
+Retitling, rewording the sentence, retyping, adding, moving or removing a step,
+and linking or unlinking a part.
+
+```quint
+pure val edits: Set[str] = Set("retitle", "rewordPurpose", "editStep", "addStep", "moveStep", "removeStep", "toggleLink")
+
+pure def changed(d: Draft, w: Web): Web = { ...w, draft: { ...d, dirty: true } }
+pure def hasDraftStep(d: Draft, stepId: int): bool = d.steps.some(p => p.id == stepId)
+
+pure def canRetitle(w: Web, text: str): bool = w.drafting
+pure def retitle(w: Web, text: str): Web = changed({ ...w.draft, title: text }, w)
+
+pure def canRewordPurpose(w: Web, text: str): bool = w.drafting
+pure def rewordPurpose(w: Web, text: str): Web = changed({ ...w.draft, purpose: text }, w)
+
+pure def canEditStep(w: Web, stepId: int, text: str): bool = w.drafting and hasDraftStep(w.draft, stepId)
+pure def editStep(w: Web, stepId: int, text: str): Web =
+  changed({ ...w.draft, steps: w.draft.steps.listMap(p => if (p.id == stepId) { ...p, text: text } else p) }, w)
+
+pure def afterStep(steps: List[D::Step], prior: int, fresh: D::Step): List[D::Step] =
+  if (prior == 0) steps.append(fresh)
+  else steps.foldl(noSteps, (acc, p) => if (p.id == prior) acc.append(p).append(fresh) else acc.append(p))
+
+pure def canAddStep(w: Web, prior: int): bool = w.drafting and (prior == 0 or hasDraftStep(w.draft, prior))
+pure def addStep(w: Web, prior: int): Web =
+  val n = w.draft.fresh + 1
+  changed({ ...w.draft, fresh: n, steps: afterStep(w.draft.steps, prior, { id: 0 - n, text: "", links: D::noIds }) }, w)
+
+pure val noStep: D::Step = { id: 0, text: "", links: D::noIds }
+
+pure def canMoveStep(w: Web, at: int, target: int): bool = w.drafting and D::neighbours(at, target, w.draft.steps.length())
+pure def moveStep(w: Web, at: int, target: int): Web =
+  val a = w.draft.steps.nthOr(at, noStep)
+  val b = w.draft.steps.nthOr(target, noStep)
+  changed({ ...w.draft, steps: w.draft.steps.listMap(p => if (p == a) b else if (p == b) a else p) }, w)
+
+pure def canRemoveStep(w: Web, stepId: int): bool = w.drafting and hasDraftStep(w.draft, stepId)
+pure def removeStep(w: Web, stepId: int): Web =
+  changed({ ...w.draft, steps: w.draft.steps.select(p => p.id != stepId), linking: if (w.draft.linking == stepId) 0 else w.draft.linking }, w)
+
+pure def stepAnEditLeavesChanges(before: Web, via: str, after: Web): bool = edits.contains(via) implies after.draft.dirty
+
+pure val stepIdValues = Set(-1, 5)
+pure val priorValues = Set(0, -1, 5)
+```
+
+### A draft with changes is left only by saving it or setting it aside, or by opening another project
+
+A draft with no changes may be set aside for another story. A save first goes
+to the design and waits for its answer; only then is the draft done.
+
+```quint
+pure val leaving: Set[str] = Set("draftSaved", "discardDraft", "showDesign")
+
+pure def canDiscardDraft(w: Web): bool = w.drafting
+pure def discardDraft(w: Web): Web = { ...w, drafting: false, draft: noDraft }
+
+pure def canDraftSaved(w: Web, project: str): bool = w.drafting and project == w.project and not(w.waiting)
+pure def draftSaved(w: Web, project: str): Web = { ...w, drafting: false, draft: noDraft }
+
+pure def stepADraftWithChangesLeavesOnlyBySaveOrDiscard(before: Web, via: str, after: Web): bool =
+  (before.drafting and before.draft.dirty and not(after.drafting and after.draft.story == before.draft.story)) implies leaving.contains(via)
+
+pure def sometimesADraftWithChanges(w: Web): bool = w.drafting and w.draft.dirty and w.draft.steps.some(p => p.links.length() > 0)
+
+pure val eval_witness_sometimesADraftWithChanges = (
+  ("showDesign", "prj_1", 0), "newStory", ("startLinking", -1), ("toggleLink", 2)
+)
+```
+
+### A step of the draft is linked by picking parts in Design, each pick adding the part or taking it away
+
+Linking puts the canvas in Comment, where a click links the part instead of
+picking it.
+
+```quint
+pure def canStartLinking(w: Web, stepId: int): bool = w.drafting and hasDraftStep(w.draft, stepId)
+pure def startLinking(w: Web, stepId: int): Web =
+  { ...w, mode: Comment, switched: true, picked: 0, lit: 0, draft: { ...w.draft, linking: stepId } }
+
+pure def toggled(links: List[int], element: int): List[int] =
+  if (links.includes(element)) links.select(e => e != element) else links.append(element)
+
+pure def canToggleLink(w: Web, element: int): bool = w.drafting and element > 0 and hasDraftStep(w.draft, w.draft.linking)
+pure def toggleLink(w: Web, element: int): Web =
+  changed({ ...w.draft, steps: w.draft.steps.listMap(p => if (p.id == w.draft.linking) { ...p, links: toggled(p.links, element) } else p) }, w)
+
+pure def canStopLinking(w: Web): bool = w.draft.linking != 0
+pure def stopLinking(w: Web): Web = { ...w, draft: { ...w.draft, linking: 0 } }
+
+pure def lawPickingTwiceUnlinks(links: List[int], element: int): bool =
+  not(links.includes(element)) implies toggled(toggled(links, element), element) == links
+
+pure val linksValues = Set(List(), List(3), List(2, 3))
+
+pure def sometimesLinking(w: Web): bool = w.draft.linking != 0 and w.mode == Comment
+```
+
+### A step lights the parts linked to it, and each part it lights names that step when picked
+
+A step lights only the parts still in the design, on the screen of the first
+of them; a step with no part lights nothing and opens no screen. Pressing a
+step shows its screen with them lit.
+
+```quint
+pure def linksOfStep(doc: D::Doc, stepId: int): List[int] =
+  doc.stories.foldl(D::noIds, (found, s) => found.concat(s.steps.foldl(D::noIds, (inner, p) => if (p.id == stepId) inner.concat(p.links) else inner)))
+
+pure def litBy(doc: D::Doc, stepId: int): List[int] = linksOfStep(doc, stepId).select(e => D::hasElement(doc, e))
+
+pure def screenOfStep(doc: D::Doc, stepId: int): int =
+  val first = litBy(doc, stepId).nthOr(0, 0)
+  doc.elements.foldl(0, (on, e) => if (on == 0 and e.id == first) e.screen else on)
+
+pure def canShowStep(w: Web, stepId: int, screen: int): bool = w.project != "" and stepId > 0 and screen > 0
+pure def showStep(w: Web, stepId: int, screen: int): Web = { ...w, lit: stepId, screen: screen, picked: 0, side: Canvas }
+
+pure def lawALitPartIsInTheDesign(doc: D::Doc, stepId: int): bool = litBy(doc, stepId).every(e => D::hasElement(doc, e))
+
+pure def lawALitPartNamesItsStep(doc: D::Doc, stepId: int): bool =
+  litBy(doc, stepId).every(e => placesOf(doc, e).some(pl => pl.step == stepId))
+
+pure def sometimesAStepLit(w: Web): bool = w.lit != 0 and w.side == Canvas
+
+pure val eval_witness_sometimesAStepLit = (("showDesign", "prj_1", 0), ("showStep", 5, 1))
+```
+
+### Save only is what a draft offers when a step it keeps is new or has no part, or its story is already ahead of the design
+
+Otherwise it offers a plain Save. A step left with no words is not kept.
+
+```quint
+pure def keptStep(p: D::Step): bool = p.text != ""
+
+pure def savesAhead(doc: D::Doc, d: Draft): bool =
+  doc.stories.some(s => s.id == d.story and s.behind) or d.steps.some(p => keptStep(p) and (p.id < 0 or p.links.length() == 0))
+
+pure def lawANewStepSavesAhead(doc: D::Doc, d: Draft): bool =
+  d.steps.some(p => keptStep(p) and p.id < 0) implies savesAhead(doc, d)
+
+pure val dValues = Set(noDraft, { ...noDraft, story: 4, title: "Join", steps: List({ id: 5, text: "Open sign up", links: List(3) }, { id: -1, text: "Join", links: D::noIds }), fresh: 1 })
+```
+
+### A screen is reached when a chain of clicks from the first screen leads to it, and Stories flags a story with a part on a screen nothing leads to
+
+A lead is a part on one screen that opens another. Only someone who can edit
+sees the flag, and a delete that leaves a screen nothing leads to says so.
+
+```quint
+type Lead = { from: int, to: int }
+
+pure def spread(doc: D::Doc, leads: List[Lead], reached: List[int]): List[int] =
+  leads.foldl(reached, (r, l) => if (r.includes(l.from) and not(r.includes(l.to)) and D::hasScreen(doc, l.to)) r.append(l.to) else r)
+
+pure def reachedIn(doc: D::Doc, leads: List[Lead]): List[int] =
+  if (doc.screens.length() == 0) D::noIds
+  else doc.screens.foldl(List(doc.screens.nthOr(0, D::noScreen).id), (r, s) => spread(doc, leads, r))
+
+pure def unreached(doc: D::Doc, leads: List[Lead]): List[int] =
+  val reached = reachedIn(doc, leads)
+  doc.screens.select(s => not(reached.includes(s.id))).listMap(s => s.id)
+
+pure def offTrack(doc: D::Doc, leads: List[Lead], s: D::Story): bool =
+  val lost = unreached(doc, leads)
+  s.steps.some(p => p.links.some(e => doc.elements.some(x => x.id == e and lost.includes(x.screen))))
+
+pure def lawTheFirstScreenIsReached(doc: D::Doc, leads: List[Lead]): bool =
+  doc.screens.length() > 0 implies not(unreached(doc, leads).includes(doc.screens.nthOr(0, D::noScreen).id))
+
+pure val leadsValues = Set(List(), List({ from: 1, to: 6 }), List({ from: 6, to: 1 }))
 ```

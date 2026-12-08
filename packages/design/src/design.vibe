@@ -43,6 +43,12 @@ export interface ScreenView {
   readonly elements: ReadonlyArray<ShownElement>
 }
 
+export interface VersionView {
+  readonly version: number
+  readonly doc: Doc
+  readonly screen?: ScreenView
+}
+
 export interface HistoryEntry extends Version {
   readonly at?: number
   readonly shown: boolean
@@ -307,7 +313,7 @@ schema VersionScreenAt {
   readonly org: string
   readonly project: string
   readonly version: number
-  readonly screen: number
+  readonly screen?: number
 }
 
 schema EditTextInput {
@@ -492,9 +498,11 @@ const designTools = bindTools(
       run: (_acting, input) => effect {
         const { store } = try now()
         const doc = store === undefined ? undefined : try docOfVersion(store, designKey, input.version)
-        const screen = doc?.screens.find((s) => s.id === input.screen)
-        if (doc === undefined || screen === undefined) return try fail({ kind: "NotAnInput", issues: `no screen ${input.screen} in version ${input.version}` })
-        return screenView(store, doc, screen)
+        if (doc === undefined) return try fail({ kind: "NotAnInput", issues: `no version ${input.version} in the design` })
+        const screen = input.screen === undefined ? doc.screens[0] : doc.screens.find((s) => s.id === input.screen)
+        if (input.screen !== undefined && screen === undefined) return try fail({ kind: "NotAnInput", issues: `no screen ${input.screen} in version ${input.version}` })
+        const view: VersionView = { version: input.version, doc, ...(screen === undefined ? {} : { screen: screenView(store, doc, screen) }) }
+        return view
       },
     },
     readHistory: {

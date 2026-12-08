@@ -1,15 +1,16 @@
-// spec/web/index.md, "Story: Find and manage my projects"; spec/web/index.md, "Story: Work on the design on its canvas"; spec/projects/index.md, "Story: Keep my work mine"; spec/design/index.md, "Story: Undo, redo and restore"
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, EmptyState, Skeleton, useToast } from "@repo/ui"
+// spec/web/index.md, "Story: Find and manage my projects"; spec/web/index.md, "Story: Work on the design on its canvas"; spec/web/index.md, "On a phone the project shows the chat or the tab's canvas, one at a time"; spec/web/index.md, "Story: Write the stories and link them to the design"; spec/projects/index.md, "Story: Keep my work mine"; spec/design/index.md, "Story: Undo, redo and restore"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, EmptyState, Skeleton, useToast } from "@repo/ui"
 import { ids, type ProjectId } from "@vc/kit"
 import { useCallback, useState } from "react"
-import { actionsOn } from "../../../gen/web.effect.vibe"
+import { actionsOn, type Side } from "../../../gen/web.effect.vibe"
 import { useMachine } from "../../../gen/web.react.ts"
 import { designOf } from "../../design.vibe"
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
 import { mine, type ProjectCard } from "../../lists.vibe"
 import { useLive } from "../../live.ts"
-import { type Tab, tabs, to } from "../../routes.ts"
+import { navigate } from "../../location.ts"
+import { type Pane, tabs, to } from "../../routes.ts"
 import type { AppRuntime } from "../../runtime.vibe"
 import type { Viewer } from "../../session.vibe"
 import { LoadFailed, Redirect } from "../../shell/Notices.tsx"
@@ -18,26 +19,25 @@ import { DeleteProject, RenameProject } from "../projects/ProjectDialogs.tsx"
 import { type Place, undoOrRedo } from "./acting.tsx"
 import { Composer } from "./Composer.tsx"
 import { DesignCanvas } from "./Design.tsx"
+import { HistoryPane } from "./History.tsx"
+import { StoriesPane } from "./Stories.tsx"
 import { versionSaid } from "./words.ts"
 
-const empty: Readonly<Record<Exclude<Tab, "design">, string>> = {
-  stories: "No stories yet",
-  app: "No app yet",
-}
+const sides: ReadonlyArray<readonly [Side, string]> = [["Chat", "Chat"], ["Canvas", "Canvas"]]
 
-export function ProjectFrame({ runtime, viewer, project, tab }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly project: string; readonly tab: Tab }) {
+export function ProjectFrame({ runtime, viewer, project, pane }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly project: string; readonly pane: Pane }) {
   const id = ids.parse("ProjectId", project)
   return id === undefined
     ? <Redirect runtime={runtime} to={to.projects} notice="Project not found" />
-    : <OpenProject runtime={runtime} viewer={viewer} project={id} tab={tab} />
+    : <OpenProject runtime={runtime} viewer={viewer} project={id} pane={pane} />
 }
 
-function OpenProject({ runtime, viewer, project, tab }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly project: ProjectId; readonly tab: Tab }) {
+function OpenProject({ runtime, viewer, project, pane }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly project: ProjectId; readonly pane: Pane }) {
   const live = useLive(runtime, `mine/${viewer.id}/${project}`, () => mine(viewer.id, project))
   const known = live.kind === "value" ? live.value.cards[0] : undefined
   if (live.kind === "value" && known === undefined) return <Redirect runtime={runtime} to={to.projects} notice="Project not found" />
   if (known?.phase === "Deleted") return <Redirect runtime={runtime} to={to.deleted} notice={`${known.name} is in Deleted`} />
-  if (known !== undefined) return <Workspace runtime={runtime} viewer={viewer} card={known} tab={tab} />
+  if (known !== undefined) return <Workspace runtime={runtime} viewer={viewer} card={known} pane={pane} />
   return (
     <Shell runtime={runtime} viewer={viewer} title={live.kind === "waiting" ? <Skeleton className="h-5 w-32" /> : null} full>
       {live.kind === "failed" ? (
@@ -52,9 +52,9 @@ function OpenProject({ runtime, viewer, project, tab }: { readonly runtime: AppR
 
 type Open = "none" | "rename" | "delete"
 
-function Workspace({ runtime, viewer, card, tab }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly card: ProjectCard; readonly tab: Tab }) {
+function Workspace({ runtime, viewer, card, pane }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly card: ProjectCard; readonly pane: Pane }) {
   const { toast } = useToast()
-  const { state } = useMachine(runtime)
+  const { state, send } = useMachine(runtime)
   const [open, setOpen] = useState<Open>("none")
   const { org, project } = card
   const place: Place = { runtime, toast, org, project }
@@ -65,6 +65,10 @@ function Workspace({ runtime, viewer, card, tab }: { readonly runtime: AppRuntim
   const waiting = state?.waiting ?? false
   const undoTo = shown?.view.undo
   const redoTo = shown?.view.redo
+  const side = state?.side ?? "Canvas"
+  const toCanvas = () => {
+    if (side !== "Canvas") void send({ type: "switchSide", side: "Canvas" })
+  }
 
   const keys = useCallback((node: HTMLDivElement | null) => {
     if (node === null || !canEdit) return
@@ -89,11 +93,18 @@ function Workspace({ runtime, viewer, card, tab }: { readonly runtime: AppRuntim
             <Icon name="down" />
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start">
-            {actions.map((action) => (
-              <DropdownMenuItem key={action} variant={action === "Delete" ? "destructive" : "default"} onSelect={() => setOpen(action === "Delete" ? "delete" : "rename")}>
-                {action === "Delete" ? "Delete" : "Rename"}
-              </DropdownMenuItem>
+            {actions.filter((action) => action !== "Delete").map((action) => (
+              <DropdownMenuItem key={action} onSelect={() => setOpen("rename")}>Rename</DropdownMenuItem>
             ))}
+            {canEdit ? (
+              <DropdownMenuItem onSelect={() => { toCanvas(); navigate(to.tab(project, "history")) }}><Icon name="history" />Version history</DropdownMenuItem>
+            ) : null}
+            {actions.includes("Delete") ? (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem variant="destructive" onSelect={() => setOpen("delete")}>Delete</DropdownMenuItem>
+              </>
+            ) : null}
           </DropdownMenuContent>
         </DropdownMenu>
       ) : <span className="min-w-0 truncate px-2 text-base font-semibold tracking-tight">{card.name}</span>}
@@ -105,7 +116,8 @@ function Workspace({ runtime, viewer, card, tab }: { readonly runtime: AppRuntim
         <Link
           key={id}
           to={to.tab(project, id)}
-          aria-current={tab === id ? "page" : undefined}
+          onClick={toCanvas}
+          aria-current={pane === id ? "page" : undefined}
           className="rounded-md px-3 py-1 text-sm whitespace-nowrap text-muted-foreground no-underline hover:text-foreground aria-[current=page]:bg-background aria-[current=page]:font-medium aria-[current=page]:text-foreground aria-[current=page]:shadow-sm"
         >
           {label}
@@ -138,19 +150,42 @@ function Workspace({ runtime, viewer, card, tab }: { readonly runtime: AppRuntim
     </div>
   ) : undefined
 
+  const canvas = pane === "history" ? (
+    <HistoryPane place={place} viewer={viewer.id} canEdit={canEdit} />
+  ) : pane === "app" ? (
+    <div className="flex flex-1 items-center justify-center p-6"><EmptyState title="No app yet" /></div>
+  ) : design.kind === "failed" ? (
+    <div className="flex-1 p-4"><LoadFailed why={design.error} retry={design.retry} subject="The design" /></div>
+  ) : shown === undefined ? (
+    <Skeleton className="m-4 flex-1 rounded-xl" />
+  ) : pane === "stories" ? (
+    <StoriesPane place={place} shown={shown} canEdit={canEdit} />
+  ) : (
+    <DesignCanvas place={{ runtime, org, project }} shown={shown} canEdit={canEdit} />
+  )
+
   return (
     <Shell runtime={runtime} viewer={viewer} title={title} center={nav} actions={history} full>
-      <div ref={keys} className="flex min-h-0 flex-1 flex-col-reverse md:flex-row">
-        <Composer place={place} shown={shown} canEdit={canEdit} />
-        {tab !== "design" ? (
-          <div className="flex flex-1 items-center justify-center p-6"><EmptyState title={empty[tab]} /></div>
-        ) : design.kind === "failed" ? (
-          <div className="flex-1 p-4"><LoadFailed why={design.error} retry={design.retry} subject="The design" /></div>
-        ) : shown === undefined ? (
-          <Skeleton className="m-4 flex-1 rounded-xl" />
-        ) : (
-          <DesignCanvas place={{ runtime, org, project }} shown={shown} canEdit={canEdit} />
-        )}
+      <div role="group" aria-label="Show" className="flex gap-1 border-b border-border p-1.5 md:hidden">
+        {sides.map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            aria-pressed={side === id}
+            onClick={() => { if (side !== id) void send({ type: "switchSide", side: id }) }}
+            className="flex flex-1 items-center justify-center gap-1.5 rounded-md py-1.5 text-sm text-muted-foreground aria-pressed:bg-muted aria-pressed:font-medium aria-pressed:text-foreground"
+          >
+            <Icon name={id === "Chat" ? "chat" : "canvas"} />{label}
+          </button>
+        ))}
+      </div>
+      <div ref={keys} className="flex min-h-0 flex-1 flex-col md:flex-row" data-side={side}>
+        <div className={side === "Chat" ? "flex min-h-0 flex-1 md:flex-none" : "hidden min-h-0 md:flex"}>
+          <Composer place={place} shown={shown} canEdit={canEdit} viewer={viewer.id} />
+        </div>
+        <div className={side === "Canvas" ? "flex min-h-0 flex-1 flex-col" : "hidden min-h-0 flex-1 flex-col md:flex"}>
+          {canvas}
+        </div>
       </div>
       {open === "rename" ? <RenameProject runtime={runtime} card={card} onClose={() => setOpen("none")} /> : null}
       {open === "delete" ? <DeleteProject runtime={runtime} card={card} onClose={() => setOpen("none")} /> : null}

@@ -1,4 +1,4 @@
-// spec/web/index.md, "Story: Work on the design on its canvas"; spec/design/index.md, "Story: Edit the design by hand"; spec/design/index.md, "Story: Delete an element and its story follows"; spec/design/index.md, "Story: Comment on an element"
+// spec/web/index.md, "Story: Work on the design on its canvas"; spec/web/index.md, "Story: Write the stories and link them to the design"; spec/design/index.md, "Story: Edit the design by hand"; spec/design/index.md, "Story: Delete an element and its story follows"; spec/design/index.md, "Story: Comment on an element"
 import {
   Button,
   DropdownMenu,
@@ -13,15 +13,17 @@ import {
 } from "@repo/ui"
 import { type FormEvent, useCallback, useRef, useState } from "react"
 import { useMachine } from "../../../gen/web.react.ts"
-import { chips, marksOn, type Mode, pickedIn, placesOf, screenShown, goneSteps, goneStories } from "../../../gen/web.effect.vibe"
-import { comment, deleteElement, deleteScreen, editText, moveScreen, renameScreen, type ScreenView, type Shown } from "../../design.vibe"
+import { chips, litBy, marksOn, type Mode, pickedIn, placesOf, screenOfStep, screenShown, goneSteps, goneStories, type Web } from "../../../gen/web.effect.vibe"
+import type { Doc } from "../../../gen/design.effect.vibe"
+import { comment, deleteElement, deleteScreen, editText, moveScreen, renameScreen, type ScreenView, screenNamed, type Shown } from "../../design.vibe"
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
+import { navigate } from "../../location.ts"
 import { to } from "../../routes.ts"
 import { FormDialog } from "../projects/ProjectDialogs.tsx"
 import { acted, type Place, undoOrRedo } from "./acting.tsx"
 import { type Box, frameDocument, type FrameView, fromFrame, toFrame } from "./bridge.ts"
-import { capital, elementIn, partName, removedSaid } from "./words.ts"
+import { capital, elementIn, lostScreens, partName, removedSaid } from "./words.ts"
 
 interface CanvasProps {
   readonly place: Omit<Place, "toast">
@@ -30,6 +32,14 @@ interface CanvasProps {
 }
 
 const modes: ReadonlyArray<readonly [Mode, string]> = [["Use", "Use"], ["Comment", "Comment"]]
+
+const linkingStep = (state: Web | undefined) => (state?.drafting ? state.draft.steps.find((p) => p.id === state.draft.linking) : undefined)
+
+const litNow = (doc: Doc, state: Web | undefined): ReadonlyArray<number> => {
+  const linking = linkingStep(state)
+  if (linking !== undefined) return linking.links
+  return state === undefined || state.lit === 0 ? [] : litBy(doc, state.lit)
+}
 
 export function DesignCanvas({ place: where, shown, canEdit }: CanvasProps) {
   const { toast } = useToast()
@@ -45,14 +55,17 @@ export function DesignCanvas({ place: where, shown, canEdit }: CanvasProps) {
   const screenId = state === undefined ? 0 : screenShown(doc, state)
   const screen = shown.screens.find((s) => s.id === screenId)
   const picked = state === undefined ? 0 : pickedIn(doc, state)
+  const editingNow = editing === picked ? editing : 0
   const mode = state?.mode ?? "Use"
+  const linking = linkingStep(state)
+  const lit = litNow(doc, state)
   const { runtime, org, project } = where
 
   const marks = (screen?.elements ?? []).flatMap((e) => {
     const numbers = marksOn([...shown.view.comments], e.id)
     return numbers.length === 0 ? [] : [[e.id, numbers.join(",")] as const]
   })
-  const view = JSON.stringify({ mode, picked, editing, marks } satisfies FrameView)
+  const view = JSON.stringify({ mode, picked, editing: editingNow, marks, lit } satisfies FrameView)
 
   const attach = useCallback((node: HTMLIFrameElement | null) => {
     frameRef.current = node
@@ -70,12 +83,15 @@ export function DesignCanvas({ place: where, shown, canEdit }: CanvasProps) {
         case "pick":
           setEditing(0)
           setBox(message.box)
+          if (linking !== undefined) {
+            if (message.element !== 0) void send({ type: "toggleLink", element: message.element })
+            return
+          }
           void send(message.element === 0 ? { type: "letGo" } : { type: "pick", element: message.element })
           return
         case "go": {
-          const to = message.to.toLowerCase()
-          const target = doc.screens.find((s) => String(s.id) === to || s.name.toLowerCase() === to)
-          if (target !== undefined) void send({ type: "showScreen", screen: target.id })
+          const target = screenNamed(doc, message.to)
+          if (target !== undefined) void send({ type: "showScreen", screen: target })
           return
         }
         case "edited": {
@@ -106,7 +122,7 @@ export function DesignCanvas({ place: where, shown, canEdit }: CanvasProps) {
     tell()
     window.addEventListener("message", heard)
     return () => window.removeEventListener("message", heard)
-  }, [channel, view, doc, shown.screens, canEdit, runtime, org, project, toast, send])
+  }, [channel, view, doc, shown.screens, canEdit, runtime, org, project, toast, send, linking])
 
   if (screen === undefined) {
     return (
@@ -140,7 +156,7 @@ export function DesignCanvas({ place: where, shown, canEdit }: CanvasProps) {
                   <DropdownMenuSeparator />
                   <DropdownMenuItem
                     variant="destructive"
-                    onSelect={() => void acted(place, deleteScreen(org, project, screen.id), (after) => removedSaid(`the ${screen.name} screen`, goneSteps(doc, after.view.doc), goneStories(doc, after.view.doc)))}
+                    onSelect={() => void acted(place, deleteScreen(org, project, screen.id), (after) => removedSaid(`the ${screen.name} screen`, goneSteps(doc, after.view.doc), goneStories(doc, after.view.doc), lostScreens(shown, after)))}
                   >
                     Delete
                   </DropdownMenuItem>
@@ -149,8 +165,19 @@ export function DesignCanvas({ place: where, shown, canEdit }: CanvasProps) {
             </DropdownMenuContent>
           </DropdownMenu>
         ) : <strong className="truncate px-2 text-sm">{screen.name}</strong>}
-        {hint === undefined ? null : <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{hint}</p>}
-        <div role="group" aria-label="What a click does" className="ml-auto flex rounded-md border border-border p-0.5">
+        {linking !== undefined ? (
+          <Linking
+            n={(state?.draft.steps.findIndex((p) => p.id === linking.id) ?? 0) + 1}
+            text={linking.text}
+            onDone={() => {
+              void send({ type: "stopLinking" })
+              navigate(to.tab(project, "stories"))
+            }}
+          />
+        ) : state !== undefined && state.lit !== 0 ? (
+          <StepLabel doc={doc} step={state.lit} onShow={(step) => void send({ type: "showStep", stepId: step, screen: screenOfStep(doc, step) })} />
+        ) : hint === undefined ? null : <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{hint}</p>}
+        <div role="group" aria-label="What a click does" hidden={linking !== undefined} className={linking === undefined ? "ml-auto flex rounded-md border border-border p-0.5" : "hidden"}>
           {modes.map(([id, label]) => (
             <button
               key={id}
@@ -184,18 +211,28 @@ export function DesignCanvas({ place: where, shown, canEdit }: CanvasProps) {
             element={picked}
             box={box}
             canEdit={canEdit}
-            editing={editing === picked}
+            editing={editingNow === picked}
             onEdit={() => {
               frameRef.current?.focus()
               setEditing(picked)
             }}
             onSave={() => frameRef.current?.contentWindow?.postMessage(toFrame.save(channel), "*")}
             onCancel={() => setEditing(0)}
-            onDone={() => void send({ type: "letGo" })}
+            onDone={() => {
+              setEditing(0)
+              void send({ type: "letGo" })
+            }}
           />
         ) : null}
       </div>
-      <Strip shown={shown} current={screen.id} onShow={(id) => void send({ type: "showScreen", screen: id })} />
+      <Strip
+        shown={shown}
+        current={screen.id}
+        onShow={(id) => {
+          setEditing(0)
+          void send({ type: "showScreen", screen: id })
+        }}
+      />
       {renaming ? <RenameScreen place={place} screen={screen} onClose={() => setRenaming(false)} /> : null}
     </div>
   )
@@ -233,7 +270,7 @@ function Picked({ place, shown, element, box, canEdit, editing, onEdit, onSave, 
     setBusy(false)
     if (done !== undefined) onDone()
   }
-  const remove = () => void acted(place, deleteElement(place.org, place.project, element), (after) => removedSaid(name, goneSteps(doc, after.view.doc), goneStories(doc, after.view.doc)))
+  const remove = () => void acted(place, deleteElement(place.org, place.project, element), (after) => removedSaid(name, goneSteps(doc, after.view.doc), goneStories(doc, after.view.doc), lostScreens(shown, after)))
   return (
     <div
       role="dialog"
@@ -291,6 +328,32 @@ function Picked({ place, shown, element, box, canEdit, editing, onEdit, onSave, 
           ))}
         </ul>
       )}
+    </div>
+  )
+}
+
+function Linking({ n, text, onDone }: { readonly n: number; readonly text: string; readonly onDone: () => void }) {
+  return (
+    <div role="status" className="flex min-w-0 flex-1 items-center gap-2 text-sm">
+      <Icon name="link" />
+      <span className="min-w-0 flex-1 truncate">{`Pick the parts for step ${n}${text === "" ? "" : `: ${text}`}`}</span>
+      <Button size="sm" onClick={onDone}>Done</Button>
+    </div>
+  )
+}
+
+function StepLabel({ doc, step, onShow }: { readonly doc: Doc; readonly step: number; readonly onShow: (step: number) => void }) {
+  const story = doc.stories.find((s) => s.steps.some((p) => p.id === step))
+  if (story === undefined) return null
+  const at = story.steps.findIndex((p) => p.id === step)
+  const near = (by: -1 | 1) => story.steps.slice(by === 1 ? at + 1 : 0, by === 1 ? undefined : at).filter((p) => litBy(doc, p.id).length > 0).at(by === 1 ? 0 : -1)
+  const before = near(-1)
+  const next = near(1)
+  return (
+    <div role="status" className="flex min-w-0 flex-1 items-center gap-1 text-sm">
+      <span className="min-w-0 flex-1 truncate"><strong>{story.title}</strong>{` · step ${at + 1} of ${story.steps.length}: ${story.steps[at]?.text ?? ""}`}</span>
+      <button type="button" aria-label="Previous step" disabled={before === undefined} onClick={() => before !== undefined && onShow(before.id)} className="rounded-md p-1 text-muted-foreground hover:bg-muted disabled:opacity-40"><Icon name="up" /></button>
+      <button type="button" aria-label="Next step" disabled={next === undefined} onClick={() => next !== undefined && onShow(next.id)} className="rounded-md p-1 text-muted-foreground hover:bg-muted disabled:opacity-40"><Icon name="down" /></button>
     </div>
   )
 }

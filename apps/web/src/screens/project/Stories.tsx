@@ -1,0 +1,264 @@
+// spec/web/index.md, "Story: Write the stories and link them to the design"; spec/web/index.md, "One story at a time is written as a draft of its title, sentence and steps, and a draft with changes is not set aside for another"; spec/web/index.md, "A step lights the parts linked to it, and each part it lights names that step when picked"; spec/web/index.md, "Save only is what a draft offers when a step it keeps is new or has no part, or its story is already ahead of the design"; spec/design/index.md, "Story: Write a story by hand"
+import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, EmptyState, Input, Label } from "@repo/ui"
+import { type FormEvent, useState } from "react"
+import type { Story } from "../../../gen/design.effect.vibe"
+import { type Draft, type Event, litBy, offTrack, savesAhead, screenOfStep } from "../../../gen/web.effect.vibe"
+import { useMachine } from "../../../gen/web.react.ts"
+import { deleteStory, leadsOf, moveStory, saveDraft, type Shown } from "../../design.vibe"
+import { Icon } from "../../Icon.tsx"
+import { navigate } from "../../location.ts"
+import { to } from "../../routes.ts"
+import { acted, type Place } from "./acting.tsx"
+import { litDocument } from "./bridge.ts"
+import { capital, elementIn, partName } from "./words.ts"
+
+interface StoriesProps {
+  readonly place: Place
+  readonly shown: Shown
+  readonly canEdit: boolean
+}
+
+type Send = ReturnType<typeof useMachine>["send"]
+
+const firstLinked = (shown: Shown) => shown.view.doc.stories.flatMap((s) => s.steps).find((p) => litBy(shown.view.doc, p.id).length > 0)?.id ?? 0
+
+export function StoriesPane({ place, shown, canEdit }: StoriesProps) {
+  const { state, send, can } = useMachine(place.runtime)
+  const [pointed, setPointed] = useState(0)
+  const { doc } = shown.view
+  const leads = leadsOf(doc, shown.screens)
+  const draft = canEdit && state?.drafting ? state.draft : undefined
+  const loose = draft !== undefined && !doc.stories.some((s) => s.id === draft.story)
+  const open = (event: Event) => {
+    if (can(event)) void send(event)
+    else place.toast({ id: "design", title: "Save or set aside the story you are writing first" })
+  }
+  const showStep = (step: number) => {
+    const screen = screenOfStep(doc, step)
+    if (screen === 0) return
+    void send({ type: "showStep", stepId: step, screen })
+    navigate(to.tab(place.project, "design"))
+  }
+  const peek = pointed !== 0 && litBy(doc, pointed).length > 0 ? pointed : firstLinked(shown)
+  const editor = draft === undefined ? null : <Editor key={`draft-${draft.story}`} place={place} shown={shown} draft={draft} send={send} />
+
+  if (doc.stories.length === 0 && draft === undefined) {
+    return (
+      <div className="flex flex-1 items-center justify-center p-6">
+        <EmptyState title={canEdit ? "No stories yet. Say what your app is for in the chat, or write the first one here." : "No stories yet"}>
+          {canEdit ? <Button onClick={() => open({ type: "newStory" })}><Icon name="plus" />New story</Button> : null}
+        </EmptyState>
+      </div>
+    )
+  }
+
+  return (
+    <div className="flex min-h-0 flex-1">
+      <div className="min-h-0 flex-1 overflow-y-auto p-3 md:p-6">
+        <div className="mx-auto flex max-w-2xl flex-col gap-3">
+          {doc.stories.map((story, at) =>
+            draft !== undefined && draft.story === story.id ? editor : (
+              <StoryCard
+                key={story.id}
+                place={place}
+                shown={shown}
+                story={story}
+                at={at}
+                canEdit={canEdit}
+                lost={canEdit && offTrack(doc, leads, story)}
+                pointed={peek}
+                onPoint={setPointed}
+                onOpen={showStep}
+                onEdit={() => open({ type: "editStory", story })}
+              />
+            ),
+          )}
+          {loose ? editor : null}
+          {canEdit && !loose ? (
+            <Button variant="ghost" className="self-start" onClick={() => open({ type: "newStory" })}><Icon name="plus" />New story</Button>
+          ) : null}
+        </div>
+      </div>
+      {peek === 0 ? null : <Peek shown={shown} step={peek} onOpen={showStep} />}
+    </div>
+  )
+}
+
+interface CardProps {
+  readonly place: Place
+  readonly shown: Shown
+  readonly story: Story
+  readonly at: number
+  readonly canEdit: boolean
+  readonly lost: boolean
+  readonly pointed: number
+  readonly onPoint: (step: number) => void
+  readonly onOpen: (step: number) => void
+  readonly onEdit: () => void
+}
+
+function StoryCard({ place, shown, story, at, canEdit, lost, pointed, onPoint, onOpen, onEdit }: CardProps) {
+  const { doc } = shown.view
+  const said = (after: Shown) => capital(after.view.undo?.note ?? "Changed the stories")
+  return (
+    <article aria-label={story.title} className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
+      <header className="flex items-start gap-2">
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <h2 className="text-base font-semibold tracking-tight">{story.title}</h2>
+          {story.purpose === "" ? null : <p className="text-sm text-muted-foreground">{story.purpose}</p>}
+        </div>
+        {canEdit ? (
+          <div className="flex shrink-0 items-center">
+            <Button size="sm" variant="ghost" aria-label={`Edit ${story.title}`} onClick={onEdit}><Icon name="pencil" />Edit</Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger aria-label={`${story.title}, more`} className="rounded-md p-1.5 text-muted-foreground hover:bg-muted"><Icon name="more" /></DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                {at > 0 ? <DropdownMenuItem onSelect={() => void acted(place, moveStory(place.org, place.project, at, at - 1), said)}>Move up</DropdownMenuItem> : null}
+                {at < doc.stories.length - 1 ? <DropdownMenuItem onSelect={() => void acted(place, moveStory(place.org, place.project, at, at + 1), said)}>Move down</DropdownMenuItem> : null}
+                <DropdownMenuSeparator />
+                <DropdownMenuItem variant="destructive" onSelect={() => void acted(place, deleteStory(place.org, place.project, story.id), said)}>Delete</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        ) : null}
+      </header>
+      {story.steps.length === 0 ? <p className="text-sm text-muted-foreground">No steps yet</p> : (
+        <ol aria-label={`Steps of ${story.title}`} className="flex flex-col gap-0.5">
+          {story.steps.map((p, n) => {
+            const screen = doc.screens.find((s) => s.id === screenOfStep(doc, p.id))
+            const number = <span aria-hidden className="inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-xs tabular-nums">{n + 1}</span>
+            return (
+              <li key={p.id}>
+                {screen === undefined ? (
+                  <span className="flex items-center gap-2 px-2 py-1.5 text-sm">
+                    {number}
+                    <span className="min-w-0 flex-1">{p.text}</span>
+                    <span className="shrink-0 text-xs text-warn">Not in the design yet</span>
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    aria-current={pointed === p.id ? "true" : undefined}
+                    onPointerEnter={() => onPoint(p.id)}
+                    onFocus={() => onPoint(p.id)}
+                    onClick={() => onOpen(p.id)}
+                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-muted aria-[current=true]:bg-muted"
+                  >
+                    {number}
+                    <span className="min-w-0 flex-1">{p.text}</span>
+                    <span className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground"><span className="sr-only">, on the screen </span>{screen.name}<Icon name="arrow" className="size-3.5" /></span>
+                  </button>
+                )}
+              </li>
+            )
+          })}
+        </ol>
+      )}
+      {story.behind ? <Flag>Design not updated yet</Flag> : null}
+      {lost ? <Flag>Nothing in the design leads to this story yet</Flag> : null}
+    </article>
+  )
+}
+
+function Flag({ children }: { readonly children: string }) {
+  return (
+    <p role="status" className="flex items-center gap-2 text-sm">
+      <span aria-hidden className="size-2 shrink-0 rounded-full bg-warn" />
+      {children}
+    </p>
+  )
+}
+
+function Peek({ shown, step, onOpen }: { readonly shown: Shown; readonly step: number; readonly onOpen: (step: number) => void }) {
+  const { doc } = shown.view
+  const view = shown.screens.find((s) => s.id === screenOfStep(doc, step))
+  if (view === undefined) return null
+  return (
+    <aside aria-label="Where the step is in the design" className="hidden w-80 shrink-0 flex-col gap-2 border-l border-border p-4 lg:flex">
+      <button type="button" aria-label={`Open the ${view.name} screen in Design`} onClick={() => onOpen(step)} className="relative block h-96 overflow-hidden rounded-lg border border-border bg-background">
+        <iframe
+          tabIndex={-1}
+          title={`The ${view.name} screen with the step's parts lit`}
+          sandbox=""
+          srcDoc={litDocument(view.html, litBy(doc, step))}
+          className="pointer-events-none absolute top-0 left-0 h-[200%] w-[200%] origin-top-left scale-50"
+        />
+      </button>
+      <p className="text-xs text-muted-foreground">{view.name}</p>
+    </aside>
+  )
+}
+
+interface EditorProps {
+  readonly place: Place
+  readonly shown: Shown
+  readonly draft: Draft
+  readonly send: Send
+}
+
+function Editor({ place, shown, draft, send }: EditorProps) {
+  const [problem, setProblem] = useState<string | undefined>(undefined)
+  const [busy, setBusy] = useState(false)
+  const ahead = savesAhead(shown.view.doc, draft)
+  const last = draft.steps.length - 1
+  const save = async (event: FormEvent) => {
+    event.preventDefault()
+    if (draft.title.trim() === "") return setProblem("Give the story a name first")
+    if (!draft.dirty) return void send({ type: "discardDraft" })
+    setBusy(true)
+    await acted(place, saveDraft(place.org, place.project, draft), (after) => capital(after.view.undo?.note ?? "Saved the story"))
+    setBusy(false)
+  }
+  const link = (step: number) => {
+    void send({ type: "startLinking", stepId: step })
+    navigate(to.tab(place.project, "design"))
+  }
+  return (
+    <form aria-label={draft.story === 0 ? "New story" : "Edit story"} onSubmit={(event) => void save(event)} className="flex flex-col gap-3 rounded-xl border border-ring bg-card p-4">
+      <div className="flex flex-col gap-1.5">
+        <Label htmlFor="story-title">Story name</Label>
+        <Input id="story-title" autoFocus defaultValue={draft.title} placeholder="What does someone come to do?" aria-invalid={problem === undefined ? undefined : true} onChange={(event) => void send({ type: "retitle", text: event.target.value })} />
+        {problem === undefined ? null : <span role="alert" className="text-xs text-destructive">{problem}</span>}
+      </div>
+      <div className="flex flex-col gap-1.5">
+        <Label htmlFor="story-purpose">What it is for</Label>
+        <Input id="story-purpose" defaultValue={draft.purpose} placeholder="As a diner I want to book a table so that I know there is a place for me" onChange={(event) => void send({ type: "rewordPurpose", text: event.target.value })} />
+      </div>
+      <ol aria-label="Steps" className="flex flex-col gap-2">
+        {draft.steps.map((p, n) => {
+          const parts = p.links.map((id) => partName(elementIn(shown.screens, id)))
+          return (
+            <li key={p.id} className="flex flex-col gap-1">
+              <div className="flex items-center gap-1.5">
+                <span aria-hidden className="inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-xs tabular-nums">{n + 1}</span>
+                <Label htmlFor={`step-${p.id}`} className="sr-only">{`Step ${n + 1}`}</Label>
+                <Input
+                  id={`step-${p.id}`}
+                  autoFocus={p.text === "" && p.id === -draft.fresh && draft.fresh > 1}
+                  defaultValue={p.text}
+                  placeholder="What happens next?"
+                  onChange={(event) => void send({ type: "editStep", stepId: p.id, text: event.target.value })}
+                  onKeyDown={(event) => {
+                    if (event.key !== "Enter" || event.nativeEvent.isComposing) return
+                    event.preventDefault()
+                    void send({ type: "addStep", prior: p.id })
+                  }}
+                />
+                <button type="button" aria-label={`Link step ${n + 1} to the design`} onClick={() => link(p.id)} className="rounded-md p-1.5 text-muted-foreground hover:bg-muted"><Icon name="link" /></button>
+                <button type="button" aria-label={`Move step ${n + 1} up`} disabled={n === 0} onClick={() => void send({ type: "moveStep", at: n, target: n - 1 })} className="rounded-md p-1.5 text-muted-foreground hover:bg-muted disabled:opacity-40"><Icon name="up" /></button>
+                <button type="button" aria-label={`Move step ${n + 1} down`} disabled={n === last} onClick={() => void send({ type: "moveStep", at: n, target: n + 1 })} className="rounded-md p-1.5 text-muted-foreground hover:bg-muted disabled:opacity-40"><Icon name="down" /></button>
+                <button type="button" aria-label={`Remove step ${n + 1}`} onClick={() => void send({ type: "removeStep", stepId: p.id })} className="rounded-md p-1.5 text-muted-foreground hover:bg-muted"><Icon name="close" /></button>
+              </div>
+              <span className={parts.length === 0 ? "pl-7 text-xs text-warn" : "pl-7 text-xs text-muted-foreground"}>{parts.length === 0 ? "Not in the design yet" : capital(parts.join(", "))}</span>
+            </li>
+          )
+        })}
+      </ol>
+      <Button type="button" variant="ghost" size="sm" className="self-start" onClick={() => void send({ type: "addStep", prior: 0 })}><Icon name="plus" />Add a step</Button>
+      <div className="flex justify-end gap-2">
+        <Button type="button" variant="ghost" onClick={() => void send({ type: "discardDraft" })}>Cancel</Button>
+        <Button type="submit" loading={busy} disabled={busy}>{ahead ? "Save only" : "Save"}</Button>
+      </div>
+    </form>
+  )
+}
