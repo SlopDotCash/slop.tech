@@ -271,7 +271,7 @@ pure val fair_stopTask = "weak"
 ### Suspending the organization stops its running goal, and reinstating it restarts nothing
 
 When staff suspend the organization
-([Identity](../identity/index.md#suspending-an-organization-stops-its-sessions-containers-and-cloud-boxes-and-nothing-new-starts-until-it-is-reinstated)),
+([Identity](../identity/index.md#suspending-an-account-stops-its-work-and-nothing-new-starts-until-it-is-reinstated)),
 slop.tech stops its running goal as the build's Stop does. Reinstating it
 leaves the goal stopped; the build starts a new one.
 

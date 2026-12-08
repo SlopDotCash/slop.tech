@@ -245,10 +245,10 @@ Each of them stops the containers the run's stages execute in: a task is
 ended when its goal stops or fails
 ([Goals and swarm](../swarm/index.md#the-build-stops-a-goal-and-sloptech-ends-each-task-that-was-still-at-work)),
 deleting a project stops everything it runs
-([Projects](../projects/index.md#an-owner-or-admin-deletes-an-active-project-which-stops-everything-it-runs-at-once-and-keeps-its-repository-its-data-and-its-mirror-setting)),
+([Projects](../projects/index.md#only-the-owner-deletes-an-active-project-which-stops-everything-it-runs-and-takes-its-app-offline-at-once)),
 closing the organization deletes each of its projects, and suspending it
 stops its containers
-([Identity](../identity/index.md#suspending-an-organization-stops-its-sessions-containers-and-cloud-boxes-and-nothing-new-starts-until-it-is-reinstated)).
+([Identity](../identity/index.md#suspending-an-account-stops-its-work-and-nothing-new-starts-until-it-is-reinstated)).
 A run on main has no task to end. The run ends cancelled and is billed
 as a run a newer push cancelled: the stage cut off is billed for the
 seconds it had run, nothing after it is, and a cancel that lands before a
@@ -443,12 +443,12 @@ pure val emitChecksStoreCache: W::Wire = {
 
 pure val acceptIdentityStopChecks: W::Wire = {
   name: "identityStopChecks", side: W::Accept, from: "identity",
-  after: Set("suspend", "closeOrganization", "closeDormant"), to: "checks",
+  after: Set("suspend", "closeOrganization"), to: "checks",
   does: "stopWithItsWork", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val acceptProjectsStopChecks: W::Wire = {
   name: "projectsStopChecks", side: W::Accept, from: "projects",
-  after: Set("remove", "removeWithOrganization", "deleteStoppedProduction"),
+  after: Set("remove", "removeWithOrganization"),
   to: "checks", does: "stopWithItsWork", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val acceptSwarmDiscardChecks: W::Wire = {

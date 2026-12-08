@@ -23,9 +23,9 @@ whether it is its project's [spare for the next thread](./pool.md), and how
 many of its outbound requests were let through or refused. Nobody pays by the
 second for a container: what work costs a person is counted in calls, in
 [billing](../billing/index.md). A project is stopped at once while its team is
-[suspended](../identity/index.md#suspending-an-organization-stops-its-sessions-containers-and-cloud-boxes-and-nothing-new-starts-until-it-is-reinstated)
+[suspended](../identity/index.md#suspending-an-account-stops-its-work-and-nothing-new-starts-until-it-is-reinstated)
 and once it is
-[deleted](../projects/index.md#an-owner-or-admin-deletes-an-active-project-which-stops-everything-it-runs-at-once-and-keeps-its-repository-its-data-and-its-mirror-setting).
+[deleted](../projects/index.md#only-the-owner-deletes-an-active-project-which-stops-everything-it-runs-and-takes-its-app-offline-at-once).
 Every step is the platform's own: provisioning, restoring, stopping, the
 passing of time, the sweeper, and putting a container to sleep at the end of
 its lease; runs start and end with the work.
@@ -530,12 +530,12 @@ import tool as T from "../kinds/tool"
 
 pure val acceptIdentityStopContainers: W::Wire = {
   name: "identityStopContainers", side: W::Accept, from: "identity",
-  after: Set("suspend", "reinstate", "closeOrganization", "closeDormant", "restore"),
+  after: Set("suspend", "reinstate", "closeOrganization", "restore"),
   to: "containers", does: "setStopped", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val acceptProjectsStopContainers: W::Wire = {
   name: "projectsStopContainers", side: W::Accept, from: "projects",
-  after: Set("remove", "removeWithOrganization", "deleteStoppedProduction", "restore", "restoreWithOrganization"),
+  after: Set("remove", "removeWithOrganization", "restore", "restoreWithOrganization"),
   to: "containers", does: "setStopped", as: "", onRefused: W::Drop, machine: reflected
 }
 

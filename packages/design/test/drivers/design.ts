@@ -61,7 +61,7 @@ function activeRun(): Run {
 
 function actingOf(run: Run, event: Event, by: unknown): Acting | undefined {
   const author = event.type === "comment" ? event.author : "ana";
-  if (by === "Person") return memberOf(run.org, "Developer", author as PersonId);
+  if (by === "Person") return memberOf(run.org, "Editor", author as PersonId);
   if (by === "Visitor") return visitorOf(run.org, author);
   return undefined;
 }

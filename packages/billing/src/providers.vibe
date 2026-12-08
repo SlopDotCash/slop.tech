@@ -28,6 +28,7 @@ export service BillingProviders {
   openPortal(input: { readonly customer: string; readonly idempotencyKey: string }): string!BillingProviderError
   customerEmail(customer: string): (string | undefined)!BillingProviderError
   sendEmail(mail: Mail): void!BillingProviderError
+  cancelSubscription(subscription: string): void!BillingProviderError
 }
 
 export const stripeApiVersion = "2025-03-31.basil"
@@ -63,12 +64,14 @@ export function billingProvidersLayer(
     effect {
       const http = try HttpClient.HttpClient
 
-      effect function answered(method: "GET" | "POST", path: string, fields: Readonly<Record<string, string | number | undefined>>, idempotencyKey?: string): { readonly status: number; readonly json: unknown }!BillingProviderError {
+      effect function answered(method: "GET" | "POST" | "DELETE", path: string, fields: Readonly<Record<string, string | number | undefined>>, idempotencyKey?: string): { readonly status: number; readonly json: unknown }!BillingProviderError {
         if (stripeBase === "" || apiKey === "") throw new BillingProviderError({ message: "stripe is not configured", retryable: false })
         const headers: Record<string, string> = { ...namespaced, authorization: `Bearer ${apiKey}`, "stripe-version": stripeApiVersion }
         if (idempotencyKey !== undefined) headers["idempotency-key"] = idempotencyKey
         const request = method === "GET"
           ? HttpClientRequest.get(`${stripeBase}${path}`) |> HttpClientRequest.setHeaders(%, headers)
+          : method === "DELETE"
+          ? HttpClientRequest.delete(`${stripeBase}${path}`) |> HttpClientRequest.setHeaders(%, headers)
           : HttpClientRequest.post(`${stripeBase}${path}`)
             |> HttpClientRequest.setHeaders(%, headers)
             |> HttpClientRequest.bodyText(%, encodeForm(fields), "application/x-www-form-urlencoded")
@@ -181,6 +184,10 @@ export function billingProvidersLayer(
             return_url: `${origin}/plan`,
           }, input.idempotencyKey)
           return session.url
+        },
+        effect cancelSubscription(subscription) {
+          const { status } = try answered("DELETE", `/v1/subscriptions/${encodeURIComponent(subscription)}`, {}, `cancel-${subscription}`)
+          if (status >= 400 && status !== 404) throw failed("subscription cancel", status)
         },
         effect customerEmail(customer) {
           const read = try found<{ readonly email?: string | null }>(`/v1/customers/${encodeURIComponent(customer)}`)

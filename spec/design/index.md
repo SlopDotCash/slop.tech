@@ -630,6 +630,13 @@ need Build, as every change to the document does.
 
 ```quint
 import tool as T from "../kinds/tool"
+import wire as W from "../kinds/wire"
+
+pure val acceptProjectsDuplicateDesign: W::Wire = {
+  name: "projectsDuplicateDesign", side: W::Accept, from: "projects",
+  after: Set("duplicate"), to: "design",
+  does: "seedFrom", as: "Projects", onRefused: W::Drop, machine: reflected
+}
 
 pure val toolReadDocument: T::Tool = {
   name: "readDocument", fullName: "design_readDocument", does: T::Reads, as: Set(),

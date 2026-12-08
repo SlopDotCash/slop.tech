@@ -4,6 +4,7 @@ import {
   Clock,
   Projector,
   ProviderInputs,
+  accept,
   bindTools,
   defineArea,
   emit,
@@ -21,6 +22,7 @@ import {
 import type { Sender } from "../gen/_machine.ts"
 import {
   Schemas,
+  acceptIdentityClosedBilling,
   apply,
   canGraceEnded,
   canNewPeriod,
@@ -161,6 +163,15 @@ const billingJobs: ReadonlyArray<Job<Event, Account, BillingProviders | Projecto
     },
   },
   {
+    name: "billing_close",
+    when: (accepted, event) => event.type === "closeAccount" && accepted.subscription !== "",
+    perform: (_key, accepted) => effect {
+      const providers = try BillingProviders
+      try (providers.cancelSubscription(accepted.subscription) |> Effect.mapError(%, retryableOf))
+      return []
+    },
+  },
+  {
     name: "billing_resume",
     when: (accepted, event) => event.type === "subscribed" && accepted.paused.length > 0,
     perform: (_key, accepted) => Effect.succeed(accepted.paused.map((app) => ({ type: "resumeApp" as const, app }))),
@@ -276,6 +287,10 @@ schema OwnedApps {
   readonly apps: ReadonlyArray<string>
 }
 
+schema SignedUp {
+  readonly now: number
+}
+
 const fromStripe = () => succeed(senderOf("Stripe"))
 
 const stripeListener = (
@@ -312,6 +327,12 @@ const billingListens = [
     event: (o: OwnedApps) => o.apps.map((app) => ({ event: { type: "pauseApp" as const, app }, detail: undefined })),
     sender: () => succeed(senderOf("Platform")),
   } satisfies Listener<Event, Sender<Party>, undefined, OwnedApps>,
+  {
+    type: "billing.signedUp",
+    decode: SignedUp,
+    event: (signed: SignedUp) => [{ event: { type: "newPeriod" as const, now: signed.now, ends: signed.now + month }, detail: undefined }],
+    sender: () => succeed(senderOf("Platform")),
+  } satisfies Listener<Event, Sender<Party>, undefined, SignedUp>,
 ]
 
 interface StripeSubscription {
@@ -407,7 +428,14 @@ export const billing = defineArea({
   hosts: [billingHost],
   tools: billingTools,
   emits: billingEmits,
-  accepts: [],
+  accepts: [
+    accept(
+      acceptIdentityClosedBilling.instance,
+      Schema.Struct({}),
+      () => ({ event: { type: "closeAccount" as const } satisfies Event, detail: undefined }),
+      () => succeed(senderOf("Platform")),
+    ),
+  ],
   listens: billingListens,
   webhooks: [stripeWebhook],
   secrets: ["STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "VC_ORIGIN", "CF_ACCOUNT_ID", "CF_EMAIL_TOKEN", "CF_API_TOKEN", "EMAIL_FROM", "TWIN_NAMESPACE"],

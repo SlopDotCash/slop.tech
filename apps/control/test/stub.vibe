@@ -23,7 +23,7 @@ export const notesKey = "notes" as InstanceKey
 const jotsKey = "jots" as InstanceKey
 
 const wholeKey = "" as InstanceKey
-export const roster: Record<string, Role> = { [owner]: "Owner", [payer]: "Billing", [developer]: "Developer" }
+export const roster: Record<string, Role> = { [owner]: "Owner", [payer]: "Member", [developer]: "Member" }
 const rejected = { kind: "Rejected" as const }
 
 export const everyCell: ReadonlyArray<CellRef> = [
@@ -56,7 +56,7 @@ const members = host<Org, Suspension, unknown, Org>(
     self: succeed(undefined),
     reads: (key, viewer) => (personOf(viewer) === key ? needsNothing : "ManageMembers"),
     lens: {
-      load: (key) => key === wholeKey ? standing.load(key) : succeed({ ...orgInitial, developers: 1, billers: 1, hasAccount: true, watched: roster[key] ?? "Outsider" }),
+      load: (key) => key === wholeKey ? standing.load(key) : succeed({ ...orgInitial, members: 2, hasAccount: true, watched: roster[key] ?? "Outsider" }),
       write: (key, accepted) => standing.write(key, accepted, undefined),
     },
   },

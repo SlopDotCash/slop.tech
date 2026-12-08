@@ -18,9 +18,9 @@ On screen the share link is the client link.
 
 A verdict counts for the newest version, which is the one the link opens.
 
-The builder is a member who may build in the project (an Owner, an Admin or
-a Developer, [Identity](../identity/index.md#each-role-may-do-what-its-row-of-the-permission-table-says-and-nothing-else));
-a Billing member only reads; a Reviewer reaches only the share link. The
+The builder is someone who may build in the project, its owner or someone
+who can edit it ([Identity](../identity/index.md#each-role-may-do-what-its-row-of-the-permission-table-says-and-nothing-else));
+someone who can view only reads; a reviewer reaches only the share link. The
 reviewer here is the client who opens the share link, who needs no account
 and is no member. Anyone with the link opens it, a signed-in member too; only
 an opening tells the two apart.

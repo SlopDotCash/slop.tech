@@ -38,7 +38,7 @@ it.live(`Never install twice & Keep my cache mine: stores org-private and public
       const run = runActing(org, project, container, false)
       const trustedRun = runActing(org, project, container, true)
       const outsider = runActing(otherOrg, project, container, false)
-      const billingMember = memberActing(org, "Billing")
+      const billingMember = memberActing(org, "Viewer")
 
       const readReply = try cells.transport(run).tool("cache_readCache", { scope: org, key: "build-1" }, ids.make("IdemKey"))
       try Effect.try(() => assert.strictEqual(readReply.kind, "done"))

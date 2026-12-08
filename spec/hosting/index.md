@@ -21,34 +21,35 @@ long-running service or a secret to set.
 
 ### An app has a preview, a published version and the one published before it, whether the published app is up, who may open the preview, and what billing or staff took down
 
-Who is asking is a role the project's organization gave them, and what it
-may do is the permission table of [Identity](../identity/index.md#each-role-may-do-what-its-row-of-the-permission-table-says-and-nothing-else);
-a Billing member or a Reviewer holds nothing here and acts as an Outsider.
+Who is asking is what they are to the project, its owner, someone who can
+edit or someone who can view, and what that may do is the permission table
+of [Identity](../identity/index.md#each-role-may-do-what-its-row-of-the-permission-table-says-and-nothing-else).
 Checks deliver a passed run as the Owner. The sharing of the App preview
-part is Review's, Billing pauses the published app, and Staff take a
-preview or a published app down.
+part is Review's, Billing pauses the published app, Staff take a preview or
+a published app down, and Projects withdraws both while the project is
+deleted.
 
 ```quint
 import identity as I from "../identity"
-type Sender = Owner | Admin | Developer | Outsider | Staff | Review | Billing
+type Sender = Owner | Editor | Viewer | Outsider | Staff | Review | Billing | Projects
 type Audience = Invited | Anyone
 type Part = ThePreview | ThePublished
 type App = {
   preview: int, published: int, previous: int, online: bool,
   audience: Audience, epoch: int,
-  paused: bool, previewDown: bool, publishedDown: bool
+  paused: bool, previewDown: bool, publishedDown: bool, withdrawn: bool
 }
 
 pure val initial: App = {
   preview: 0, published: 0, previous: 0, online: false,
   audience: Invited, epoch: 0,
-  paused: false, previewDown: false, publishedDown: false
+  paused: false, previewDown: false, publishedDown: false, withdrawn: false
 }
 
 pure def roleOf(by: Sender): I::Role =
-  if (by == Owner) I::Owner else if (by == Admin) I::Admin else if (by == Developer) I::Developer
+  if (by == Owner) I::Owner else if (by == Editor) I::Editor else if (by == Viewer) I::Viewer
   else if (by == Staff) I::Staff else I::Outsider
-pure def mayBuild(by: Sender): bool = by == Owner or by == Admin or by == Developer
+pure def mayBuild(by: Sender): bool = by == Owner or by == Editor
 ```
 
 ### Only a sender whose role may build publishes, as the permission table says
@@ -71,10 +72,10 @@ pure def stepOnlyAPassMovesThePreview(before: App, via: str, after: App): bool =
   (after.preview != before.preview) implies (via == "passMainChecks" and after.preview == before.preview + 1)
 ```
 
-### The preview answers only while it has a version and staff have not taken it down
+### The preview answers only while it has a version, its project is not deleted, and staff have not taken it down
 
 ```quint
-pure def previewAnswers(a: App): bool = a.preview > 0 and not(a.previewDown)
+pure def previewAnswers(a: App): bool = a.preview > 0 and not(a.previewDown) and not(a.withdrawn)
 ```
 
 ### Who opens the preview is chosen in the Share dialog: only the people invited, or anyone with the link
@@ -133,10 +134,11 @@ pure def publish(a: App, by: Sender): App = {
 }
 ```
 
-### The published app answers while it is online and neither billing nor staff took it down
+### The published app answers while it is online, its project is not deleted, and neither billing nor staff took it down
 
 ```quint
-pure def publishedAnswers(a: App): bool = a.published > 0 and a.online and not(a.paused) and not(a.publishedDown)
+pure def publishedAnswers(a: App): bool =
+  a.published > 0 and a.online and not(a.paused) and not(a.publishedDown) and not(a.withdrawn)
 ```
 
 ### The published app is behind whenever the preview is newer
@@ -207,8 +209,8 @@ pure def stepOnlyABuilderPublishes(before: App, via: str, after: App): bool =
 pure def sometimesWentBack(a: App): bool = a.online and a.published > 0 and a.published < a.preview and a.previous == 0
 
 pure val eval_witness_sometimesWentBack = (
-  ("passMainChecks", Owner), ("publish", Owner), ("passMainChecks", Owner), ("publish", Developer),
-  ("goBack", Developer)
+  ("passMainChecks", Owner), ("publish", Owner), ("passMainChecks", Owner), ("publish", Editor),
+  ("goBack", Editor)
 )
 ```
 
@@ -239,6 +241,28 @@ pure def stepOnlyBillingPauses(before: App, via: str, after: App): bool =
   after.paused != before.paused implies (via == "pausePublished" or via == "resumePublished")
 
 pure def sometimesPaused(a: App): bool = a.paused and a.published > 0
+```
+
+### Deleting the project withdraws its preview and published app at once, and restoring it brings them back as they were
+
+Nothing else changes: the versions, what is published and whether it is
+online stay as they were, so a restore brings the app back at the same
+addresses.
+
+```quint
+pure def canWithdraw(a: App, by: Sender): bool = by == Projects and not(a.withdrawn)
+pure def withdraw(a: App, by: Sender): App = { ...a, withdrawn: true }
+
+pure def canBringBack(a: App, by: Sender): bool = by == Projects and a.withdrawn
+pure def bringBack(a: App, by: Sender): App = { ...a, withdrawn: false }
+
+pure def alwaysAWithdrawnAppAnswersNothing(a: App): bool =
+  a.withdrawn implies (not(previewAnswers(a)) and not(publishedAnswers(a)))
+
+pure def stepOnlyProjectsWithdraws(before: App, via: str, after: App): bool =
+  after.withdrawn != before.withdrawn implies (via == "withdraw" or via == "bringBack")
+
+pure def sometimesWithdrawnWhilePublished(a: App): bool = a.withdrawn and a.online
 ```
 
 ### Staff take down a preview or a published app that breaks the rules, and only staff put it back
@@ -286,6 +310,16 @@ pure val emitHostingPromoteProjects: W::Wire = {
   after: Set("publish"), to: "projects",
   does: "deploy", as: "Owner", onRefused: W::Drop, machine: reflected
 }
+pure val acceptProjectsWithdrawHosting: W::Wire = {
+  name: "projectsWithdrawHosting", side: W::Accept, from: "projects",
+  after: Set("remove", "removeWithOrganization"),
+  to: "hosting", does: "withdraw", as: "Projects", onRefused: W::Drop, machine: reflected
+}
+pure val acceptProjectsBringBackHosting: W::Wire = {
+  name: "projectsBringBackHosting", side: W::Accept, from: "projects",
+  after: Set("restore", "restoreWithOrganization"),
+  to: "hosting", does: "bringBack", as: "Projects", onRefused: W::Drop, machine: reflected
+}
 pure val acceptBillingPauseHosting: W::Wire = {
   name: "billingPauseHosting", side: W::Accept, from: "billing",
   after: Set("pauseApp"), to: "hosting", does: "pausePublished", as: "Billing", onRefused: W::Drop, machine: reflected
@@ -301,22 +335,22 @@ pure val toolReadHosting: T::Tool = {
 }
 pure val toolPublish: T::Tool = {
   name: "publish", fullName: "hosting_publish", does: T::Sends("publish"),
-  as: Set("Owner", "Admin", "Developer"), needs: "Build",
+  as: Set("Owner", "Editor"), needs: "Build",
   surfaces: Set(T::Web), machine: reflected
 }
 pure val toolGoBack: T::Tool = {
   name: "goBack", fullName: "hosting_goBack", does: T::Sends("goBack"),
-  as: Set("Owner", "Admin", "Developer"), needs: "Build",
+  as: Set("Owner", "Editor"), needs: "Build",
   surfaces: Set(T::Web), machine: reflected
 }
 pure val toolStopPublishing: T::Tool = {
   name: "stopPublishing", fullName: "hosting_stopPublishing", does: T::Sends("stopPublishing"),
-  as: Set("Owner", "Admin", "Developer"), needs: "Build",
+  as: Set("Owner", "Editor"), needs: "Build",
   surfaces: Set(T::Web), machine: reflected
 }
 pure val toolRepublish: T::Tool = {
   name: "republish", fullName: "hosting_republish", does: T::Sends("republish"),
-  as: Set("Owner", "Admin", "Developer"), needs: "Build",
+  as: Set("Owner", "Editor"), needs: "Build",
   surfaces: Set(T::Web), machine: reflected
 }
 ```

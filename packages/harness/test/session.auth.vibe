@@ -5,5 +5,5 @@ import type { Acting, OrgId } from "@vc/kit"
 const person = ids.make("PersonId")
 
 export function memberOf(org: OrgId): Acting {
-  return { principal: verifiedFrom({ kind: "session", person, via: "web" }), org, role: "Developer" }
+  return { principal: verifiedFrom({ kind: "session", person, via: "web" }), org, role: "Editor" }
 }

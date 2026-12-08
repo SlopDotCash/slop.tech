@@ -37,10 +37,8 @@ type Tool = {
 
 pure val knownPermissions: Set[str] = Set(
   "Nothing",
-  "DeleteOrganization", "ManageMembers", "ManageSecrets", "ManageDomains",
-  "ApproveProduction", "DeleteProject", "Build", "Preview", "RequestProduction",
-  "SeeUsage", "ManageCards", "SeeInvoices", "SetCaps", "Comment", "ReadRecord",
-  "RenameOrganization", "Clone"
+  "DeleteOrganization", "RenameOrganization", "ManageMembers", "ManageDomains",
+  "DeleteProject", "Build", "Preview", "Comment", "ReadRecord"
 )
 ```
 

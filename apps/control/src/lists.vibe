@@ -1,6 +1,6 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Watch each person's margin"; spec/billing/index.md, "Story: Keep published apps up after cancelling"; spec/models/index.md, "Only staff read a record, and each reading is recorded"
-import type { Acting, CellRef, CellRuntime, ClockShape, Command, Evidence, InstanceKey, OrgId, PersonId, ProjectId, Reply } from "@vc/kit"
-import { ids } from "@vc/kit"
+import type { CellRef, CellRuntime, ClockShape, Command, Evidence, InstanceKey, OrgId, PersonId, ProjectId, Signal } from "@vc/kit"
+import { ids, ownerOfSpace, spaceOf } from "@vc/kit"
 import { callRates, marginOf } from "@vc/billing"
 import { mayReadRecord } from "@vc/models"
 import { type Cells, firstFrame } from "./cells.vibe"
@@ -97,14 +97,11 @@ export type ListProjectionUpdate =
       readonly slug: string
       readonly status: string
       readonly suspended: boolean
-      readonly balanceCents: number
       readonly seq: number
       readonly updatedAt: number
       readonly data?: Record<string, unknown>
     }
   | { readonly kind: "orgs"; readonly op: "delete"; readonly orgId: OrgId; readonly updatedAt: number }
-  | { readonly kind: "mine"; readonly op: "join"; readonly personId: PersonId; readonly orgId: OrgId; readonly projectId: ProjectId; readonly access: MineAccess; readonly changedAt: number }
-  | { readonly kind: "mine"; readonly op: "leave"; readonly personId: PersonId; readonly projectId: ProjectId; readonly changedAt: number }
   | {
       readonly kind: "mine"
       readonly op: "project"
@@ -136,8 +133,6 @@ export type ListProjectionUpdate =
       readonly seq: number
     }
 
-export type MineAccess = "Owner" | "Editor" | "Viewer"
-
 export interface ListInvalidation {
   readonly kind: ListKind
   readonly scope: string
@@ -168,19 +163,18 @@ export service ListsService {
 const schemaStatements: ReadonlyArray<string> = [
   "CREATE TABLE IF NOT EXISTS lists_projects (org_id TEXT NOT NULL, project_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT NOT NULL, status TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, project_id))",
   "CREATE TABLE IF NOT EXISTS lists_activity (org_id TEXT NOT NULL, project_id TEXT NOT NULL, event_id TEXT NOT NULL, actor TEXT NOT NULL, event_kind TEXT NOT NULL, summary TEXT NOT NULL, occurred_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, event_id))",
-  "DROP TABLE IF EXISTS lists_margins",
   "CREATE TABLE IF NOT EXISTS lists_plans (person_id TEXT NOT NULL, period INTEGER NOT NULL, plan TEXT NOT NULL, revenue_cents INTEGER NOT NULL, starts_at INTEGER NOT NULL, ends_at INTEGER NOT NULL, PRIMARY KEY (person_id, period))",
   "CREATE TABLE IF NOT EXISTS lists_orphans (orphan_id TEXT PRIMARY KEY, resource_kind TEXT NOT NULL, resource_ref TEXT NOT NULL, org_id TEXT, status TEXT NOT NULL, detected_at INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL)",
   "CREATE TABLE IF NOT EXISTS lists_cells (cell_name TEXT PRIMARY KEY, cell_kind TEXT NOT NULL, org_id TEXT, status TEXT NOT NULL, machines INTEGER NOT NULL DEFAULT 0, outbox_pending INTEGER NOT NULL DEFAULT 0, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL)",
-  "CREATE TABLE IF NOT EXISTS lists_orgs (org_id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT NOT NULL, status TEXT NOT NULL, suspended INTEGER NOT NULL DEFAULT 0, balance_cents INTEGER NOT NULL DEFAULT 0, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL)",
+  "CREATE TABLE IF NOT EXISTS lists_orgs (org_id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT NOT NULL, status TEXT NOT NULL, suspended INTEGER NOT NULL DEFAULT 0, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL)",
   "DROP TABLE IF EXISTS lists_running",
   "DROP TABLE IF EXISTS lists_mine",
   "DROP TABLE IF EXISTS lists_waiting",
   "DROP TABLE IF EXISTS lists_sections",
   "DROP TABLE IF EXISTS lists_keys",
-  "CREATE TABLE IF NOT EXISTS lists_mine_access (person_id TEXT NOT NULL, project_id TEXT NOT NULL, org_id TEXT NOT NULL, access TEXT NOT NULL, PRIMARY KEY (person_id, project_id))",
-  "CREATE INDEX IF NOT EXISTS lists_mine_access_project ON lists_mine_access (project_id)",
+  "DROP TABLE IF EXISTS lists_mine_access",
   "CREATE TABLE IF NOT EXISTS lists_mine_projects (project_id TEXT PRIMARY KEY, org_id TEXT NOT NULL, name TEXT NOT NULL, state TEXT NOT NULL, changed_at INTEGER NOT NULL, seq INTEGER NOT NULL)",
+  "CREATE INDEX IF NOT EXISTS lists_mine_projects_org ON lists_mine_projects (org_id)",
   "CREATE TABLE IF NOT EXISTS lists_calls (org_id TEXT NOT NULL, project_id TEXT NOT NULL, call_id TEXT NOT NULL, trace TEXT NOT NULL, phase TEXT NOT NULL, size TEXT NOT NULL, whose TEXT NOT NULL, opened_at INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0, data_json TEXT NOT NULL, PRIMARY KEY (org_id, project_id, call_id))",
   "CREATE INDEX IF NOT EXISTS lists_calls_call ON lists_calls (call_id)",
   "CREATE INDEX IF NOT EXISTS lists_calls_trace ON lists_calls (trace)",
@@ -202,9 +196,7 @@ async function scopesOfUpdate(db: D1DatabaseLike, update: ListProjectionUpdate):
     return ["platform"]
   }
   if (update.kind !== "mine") return [update.orgId]
-  if (update.op !== "project") return [update.personId]
-  const members = await db.prepare("SELECT person_id FROM lists_mine_access WHERE project_id = ?").bind(update.projectId).all()
-  return members.results.flatMap((row) => typeof row.person_id === "string" ? [row.person_id] : [])
+  return [ownerOfSpace(update.orgId)]
 }
 
 function decodeRow(row: Record<string, unknown>): Record<string, unknown> {
@@ -260,8 +252,8 @@ async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate)
       return
     }
     await db.prepare(
-      "INSERT INTO lists_orgs (org_id, name, slug, status, suspended, balance_cents, seq, updated_at, data_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (org_id) DO UPDATE SET name = excluded.name, slug = excluded.slug, status = excluded.status, suspended = excluded.suspended, balance_cents = excluded.balance_cents, seq = excluded.seq, updated_at = excluded.updated_at, data_json = excluded.data_json WHERE excluded.seq >= lists_orgs.seq",
-    ).bind(update.orgId, update.name, update.slug, update.status, update.suspended ? 1 : 0, update.balanceCents, update.seq, update.updatedAt, jsonOf(update.data)).run()
+      "INSERT INTO lists_orgs (org_id, name, slug, status, suspended, seq, updated_at, data_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (org_id) DO UPDATE SET name = excluded.name, slug = excluded.slug, status = excluded.status, suspended = excluded.suspended, seq = excluded.seq, updated_at = excluded.updated_at, data_json = excluded.data_json WHERE excluded.seq >= lists_orgs.seq",
+    ).bind(update.orgId, update.name, update.slug, update.status, update.suspended ? 1 : 0, update.seq, update.updatedAt, jsonOf(update.data)).run()
     return
   }
   if (update.kind === "calls") {
@@ -278,16 +270,6 @@ async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate)
     return
   }
   if (update.kind === "mine") {
-    if (update.op === "join") {
-      await db.prepare(
-        "INSERT INTO lists_mine_access (person_id, project_id, org_id, access) VALUES (?, ?, ?, ?) ON CONFLICT (person_id, project_id) DO UPDATE SET org_id = excluded.org_id, access = excluded.access",
-      ).bind(update.personId, update.projectId, update.orgId, update.access).run()
-      return
-    }
-    if (update.op === "leave") {
-      await db.prepare("DELETE FROM lists_mine_access WHERE person_id = ? AND project_id = ?").bind(update.personId, update.projectId).run()
-      return
-    }
     await db.prepare(
       "INSERT INTO lists_mine_projects (project_id, org_id, name, state, changed_at, seq) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (project_id) DO UPDATE SET org_id = excluded.org_id, name = excluded.name, state = excluded.state, changed_at = CASE WHEN lists_mine_projects.name = excluded.name AND lists_mine_projects.state = excluded.state THEN lists_mine_projects.changed_at ELSE excluded.changed_at END, seq = excluded.seq WHERE excluded.seq > lists_mine_projects.seq",
     ).bind(update.projectId, update.orgId, update.name, update.state, update.changedAt, update.seq).run()
@@ -330,10 +312,10 @@ async function queryListRows(
 ): Promise<ReadonlyArray<Record<string, unknown>>> {
   if (kind === "mine") {
     if (personId === undefined) return []
-    const mine = "SELECT p.org_id AS org, p.project_id AS project, p.name, p.changed_at AS changedAt, p.state, a.access FROM lists_mine_access a JOIN lists_mine_projects p ON p.project_id = a.project_id WHERE a.person_id = ? AND p.state != 'Purged'"
+    const mine = "SELECT p.org_id AS org, p.project_id AS project, p.name, p.changed_at AS changedAt, p.state, 'Owner' AS access FROM lists_mine_projects p WHERE p.org_id = ? AND p.state != 'Purged'"
     const stmt = projectId !== undefined
-      ? db.prepare(`${mine} AND a.project_id = ? LIMIT 1`).bind(personId, projectId)
-      : db.prepare(`${mine} ORDER BY p.changed_at DESC LIMIT ? OFFSET ?`).bind(personId, limit, offset)
+      ? db.prepare(`${mine} AND p.project_id = ? LIMIT 1`).bind(spaceOf(personId), projectId)
+      : db.prepare(`${mine} ORDER BY p.changed_at DESC LIMIT ? OFFSET ?`).bind(spaceOf(personId), limit, offset)
     return (await stmt.all()).results
   }
   if (kind === "calls") {
@@ -382,7 +364,6 @@ async function queryListRows(
         id: decoded.org_id,
         orgId: decoded.org_id,
         suspended: decoded.suspended === 1 || decoded.suspended === true,
-        balanceCents: decoded.balance_cents,
       }
     })
   }
@@ -477,65 +458,82 @@ schema ProjectOnCard {
   phase: string
 }
 
-const accessOf = (role: Acting["role"]): MineAccess =>
-  role === "Owner" || role === "Admin" ? "Owner" : role === "Developer" ? "Editor" : "Viewer"
-
-const personOfActing = (acting: Acting): PersonId | undefined =>
-  acting.principal.kind === "person" ? acting.principal.person : undefined
-
 type MineUpdate = Extract<ListProjectionUpdate, { kind: "mine" }>
 
 effect function stored(store: ListsStore, update: MineUpdate) {
   const outcome = try Effect.exit(Effect.tryPromise(() => store.project(update)))
   if (Exit.isSuccess(outcome)) return true
-  try (Effect.logWarning("the mine list missed a project change") |> Effect.annotateLogs(%, { project: update.projectId, op: update.op, cause: Cause.pretty(outcome.cause) }))
+  try (Effect.logWarning("the mine list missed a project change") |> Effect.annotateLogs(%, { project: update.projectId, cause: Cause.pretty(outcome.cause) }))
   return false
 }
 
-schema PausingAccount {
+schema OwnAccount {
   appsPaused: boolean
   lapsedAt: number
   paused: ReadonlyArray<string>
+  closed: boolean
 }
 
-function pausingOwnedApps(person: PersonId, runtime: CellRuntime, lists: () => ListsStore | undefined): CellRuntime {
+export type Deliver = (signal: Signal) => boolean!!
+
+effect function ownProjects(person: PersonId, lists: () => ListsStore | undefined) {
+  const store = lists()
+  if (store === undefined) return undefined
+  const listed = try Effect.exit(Effect.tryPromise(() => store.query({ kind: "mine", personId: person, limit: 1000, offset: 0 })))
+  if (Exit.isSuccess(listed)) return listed.value.flatMap((row) => {
+    const org = ids.parse("OrgId", row.org)
+    const project = ids.parse("ProjectId", row.project)
+    return org === undefined || project === undefined ? [] : [{ org, project, state: String(row.state) }]
+  })
+  try (Effect.logWarning("the person's own projects could not be listed") |> Effect.annotateLogs(%, { person, cause: Cause.pretty(listed.cause) }))
+  return undefined
+}
+
+function keepingOwnProjects(person: PersonId, runtime: CellRuntime, lists: () => ListsStore | undefined, deliver: Deliver): CellRuntime {
   let pausedFor = -1
-  const pause = effect {
+  let closedDone = false
+  const follow = effect {
     const frame = try firstFrame(runtime.watch("billing", "" as InstanceKey, edgeViewer))
-    const account = Schema.decodeUnknownOption(PausingAccount)(frame?.state)
-    const store = lists()
-    if (Option.isNone(account) || !account.value.appsPaused || account.value.lapsedAt === pausedFor || store === undefined) return
-    const listed = try Effect.exit(Effect.tryPromise(() => store.query({ kind: "mine", personId: person, limit: 1000, offset: 0 })))
-    if (Exit.isFailure(listed)) {
-      try (Effect.logWarning("the person's own apps could not be listed to pause them") |> Effect.annotateLogs(%, { person, cause: Cause.pretty(listed.cause) }))
-      return
+    const account = Schema.decodeUnknownOption(OwnAccount)(frame?.state)
+    if (Option.isNone(account)) return
+    const { appsPaused, lapsedAt, paused, closed } = account.value
+    const pausing = appsPaused && lapsedAt !== pausedFor
+    if (!pausing && !(closed && !closedDone)) return
+    const own = try ownProjects(person, lists)
+    if (own === undefined) return
+    if (pausing) {
+      const apps = own.map(({ org, project }) => `${org}/${project}`).filter((app) => !paused.includes(app))
+      const reply = apps.length === 0
+        ? undefined
+        : try runtime.command({ kind: "outside", type: "billing.ownedApps", body: { apps }, id: `owned:${person}:${lapsedAt}:${apps.join(",")}` })
+      if (reply === undefined || reply.kind === "done") pausedFor = lapsedAt
     }
-    const owned = listed.value.flatMap((row) => row.access === "Owner" ? [`${String(row.org)}/${String(row.project)}`] : [])
-    const apps = owned.filter((app) => !account.value.paused.includes(app))
-    const reply = apps.length === 0
-      ? undefined
-      : try runtime.command({ kind: "outside", type: "billing.ownedApps", body: { apps }, id: `owned:${person}:${account.value.lapsedAt}:${apps.join(",")}` })
-    if (reply === undefined || reply.kind === "done") pausedFor = account.value.lapsedAt
+    if (closed && !closedDone) {
+      const from: CellRef = { kind: "person", person }
+      const cause = { cell: from, area: "identity", key: person as unknown as InstanceKey, seq: 0 }
+      const replies = try Effect.forEach(own.filter((p) => p.state === "Active" || p.state === "Provisioning"), ({ org, project }) =>
+        deliver({ id: `closed:${person}:${project}`, from, to: { kind: "project", org, project }, key: project as unknown as InstanceKey, body: { kind: "wire", wire: "identityOrgClosedProjects", msg: {} }, cause }))
+      closedDone = replies.every((delivered) => delivered)
+    }
   }
   return {
     ...runtime,
     command: (command) => effect {
       const reply = try runtime.command(command)
-      try pause
+      try follow
       return reply
     },
     pump: effect {
       try runtime.pump
-      try pause
+      try follow
     },
   }
 }
 
-export function listingMine(ref: CellRef, runtime: CellRuntime, lists: () => ListsStore | undefined, clock: ClockShape): CellRuntime {
-  if (ref.kind === "person") return pausingOwnedApps(ref.person, runtime, lists)
+export function listingMine(ref: CellRef, runtime: CellRuntime, lists: () => ListsStore | undefined, clock: ClockShape, deliver: Deliver): CellRuntime {
+  if (ref.kind === "person") return keepingOwnProjects(ref.person, runtime, lists, deliver)
   if (ref.kind !== "project") return runtime
   const key = ref.project as unknown as InstanceKey
-  const admitted = new Map<PersonId, MineAccess>()
   let shown = ""
   const storeOf = effect {
     const store = lists()
@@ -544,17 +542,6 @@ export function listingMine(ref: CellRef, runtime: CellRuntime, lists: () => Lis
   }
   const touchesProjects = (command: Command) =>
     command.kind === "tool" ? command.tool.startsWith("projects_") : command.kind !== "signal" || command.signal.key === key
-  const admit = (command: Command, reply: Reply) => effect {
-    if (command.kind !== "tool" || reply.kind !== "done") return
-    const person = personOfActing(command.acting)
-    if (person === undefined) return
-    const access = accessOf(command.acting.role)
-    if (admitted.get(person) === access) return
-    const store = try storeOf
-    if (store === undefined) return
-    const changedAt = try clock.now
-    if (try stored(store, { kind: "mine", op: "join", personId: person, orgId: ref.org, projectId: ref.project, access, changedAt })) admitted.set(person, access)
-  }
   const refresh = effect {
     const store = try storeOf
     if (store === undefined) return
@@ -570,7 +557,6 @@ export function listingMine(ref: CellRef, runtime: CellRuntime, lists: () => Lis
     ...runtime,
     command: (command) => effect {
       const reply = try runtime.command(command)
-      try admit(command, reply)
       if (touchesProjects(command)) try refresh
       return reply
     },
@@ -627,6 +613,9 @@ export effect function handleGetList(
   }
   if (rawProject !== null && rawProject !== "" && project === undefined) {
     return HttpServerResponse.jsonUnsafe({ error: "invalid project query parameter" }, { status: 400 })
+  }
+  if (rawKind === "margins" && rawPerson !== null && rawPerson !== "" && marginsOf === undefined) {
+    return HttpServerResponse.jsonUnsafe({ error: "invalid person query parameter" }, { status: 400 })
   }
   const allowsPlatform = staffOnlyKinds.has(rawKind)
   if (!allowsPlatform && rawKind !== "mine" && org === undefined) {

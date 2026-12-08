@@ -28,7 +28,8 @@ the Stripe customer, the plan a Checkout was started for, the Checkout
 session still open and the addresses of the last Checkout and portal
 opened, when a paid plan lapsed and how many reminders followed, whether
 the person's published apps are paused and which apps were, the
-subscriptions that have ended, and the Stripe events it has taken. Each holding of calls
+subscriptions that have ended, the Stripe events it has taken, and whether
+the person deleted their account. Each holding of calls
 names who holds it and the month it was made in. The person sends to their
 own account; a chat send and a build hold and settle calls on the account
 of the person who pressed the button; Stripe's events arrive as Stripe's;
@@ -45,7 +46,7 @@ type Account = {
   period: int, periodStarts: int, periodEnds: int, used: int, held: int, holds: List[Hold],
   asked: Plan, session: str, checkout: str, portal: str,
   lapsedAt: int, reminded: int, appsPaused: bool, paused: List[str],
-  ended: Set[str], taken: Set[str]
+  ended: Set[str], taken: Set[str], closed: bool
 }
 
 pure val noHold: Hold = { id: "", quarters: 0, period: -1, by: Platform }
@@ -54,7 +55,7 @@ pure val initial: Account = {
   period: 0, periodStarts: 0, periodEnds: 0, used: 0, held: 0, holds: List(),
   asked: Free, session: "", checkout: "", portal: "",
   lapsedAt: -1, reminded: 0, appsPaused: false, paused: List(),
-  ended: Set(), taken: Set()
+  ended: Set(), taken: Set(), closed: false
 }
 
 pure val day = 86400000
@@ -85,7 +86,7 @@ pays for two subscriptions.
 
 ```quint
 pure def canStartCheckout(a: Account, plan: Plan, by: Party): bool =
-  by == Person and isPaid(plan) and a.subscription == ""
+  by == Person and isPaid(plan) and a.subscription == "" and not(a.closed)
 pure def startCheckout(a: Account, plan: Plan, by: Party): Account = { ...a, asked: plan, checkout: "" }
 
 pure def canOpened(a: Account, session: str, url: str, by: Party): bool =
@@ -168,7 +169,7 @@ pure def renewed(a: Account, eventId: str, sub: str, plan: Plan, ends: int, by: 
   { ...newMonth(plan, a.periodEnds, ends, a), pastDue: false, taken: a.taken.union(Set(eventId)) }
 
 pure def canNewPeriod(a: Account, now: int, ends: int, by: Party): bool =
-  by == Platform and a.subscription == "" and now >= a.periodEnds and ends > now
+  by == Platform and a.subscription == "" and now >= a.periodEnds and ends > now and not(a.closed)
 pure def newPeriod(a: Account, now: int, ends: int, by: Party): Account =
   if (a.periodEnds == 0) { ...a, periodStarts: now, periodEnds: ends } else newMonth(Free, now, ends, a)
 
@@ -269,6 +270,31 @@ pure val eval_witness_sometimesADowngradeWaits = (
 )
 ```
 
+### Deleting the account cancels its subscription at once, and nothing new is held, bought or begun
+
+Deleting a person's account
+([Identity](../identity/index.md#story-delete-my-account)) closes their
+account here: the platform tells Stripe to cancel the subscription now, and
+Stripe's event that it ended lapses the plan as any ending does. A closed
+account holds no new calls, opens no Checkout and begins no Free month.
+
+```quint
+pure def canCloseAccount(a: Account, by: Party): bool = by == Platform and not(a.closed)
+pure def closeAccount(a: Account, by: Party): Account = { ...a, closed: true, session: "", checkout: "" }
+
+pure def stepAClosedAccountStaysClosed(before: Account, after: Account): bool = before.closed implies after.closed
+
+pure def stepAClosedAccountHoldsNothingNew(before: Account, after: Account): bool =
+  before.closed implies (after.held <= before.held and after.holds.length() <= before.holds.length())
+
+pure def sometimesClosedOnAPaidPlan(a: Account): bool = a.closed and a.subscription != ""
+
+pure val eval_witness_sometimesClosedOnAPaidPlan = (
+  ("subscribed", "evt_1", "sub_1", "cus_1", P20, 0, 2592000000, Stripe),
+  ("closeAccount", Platform)
+)
+```
+
 ## Story: Use calls
 
 > As a person, I want each send and each build to use a known number of my
@@ -286,7 +312,7 @@ nothing; the one who asked is told either way.
 pure def grants(a: Account, work: Work, modelSize: Size): bool = allowed(a.plan, work, modelSize) and costOf(work, modelSize) <= left(a)
 
 pure def canReserve(a: Account, hold: str, work: Work, modelSize: Size, by: Party): bool =
-  (by == Chat or by == Builds) and hold != "" and not(holding(a, hold))
+  (by == Chat or by == Builds) and hold != "" and not(holding(a, hold)) and not(a.closed)
 pure def reserve(a: Account, hold: str, work: Work, modelSize: Size, by: Party): Account =
   if (grants(a, work, modelSize))
     { ...a, held: a.held + costOf(work, modelSize),
@@ -481,6 +507,12 @@ pure val emitBillingPauseHosting: W::Wire = {
 pure val emitBillingResumeHosting: W::Wire = {
   name: "billingResumeHosting", side: W::Emit, from: "billing",
   after: Set("resumeApp"), to: "hosting", does: "resumePublished", as: "Billing", onRefused: W::Drop, machine: reflected
+}
+
+pure val acceptIdentityClosedBilling: W::Wire = {
+  name: "identityClosedBilling", side: W::Accept, from: "identity",
+  after: Set("deleteAccount"), to: "billing",
+  does: "closeAccount", as: "Platform", onRefused: W::Drop, machine: reflected
 }
 
 pure val toolReadAccount: T::Tool = {

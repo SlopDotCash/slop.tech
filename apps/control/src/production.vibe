@@ -34,6 +34,7 @@ export function productionAuthBundle(deps: AuthWorkerDeps): AuthWorkerBundle {
         clock: deps.clock,
         endpoints: deps.endpoints,
         secrets: deps.secrets,
+        welcome: deps.welcome,
       }),
     ).then(async (instance) => {
       await ensureAuthSchema(instance, deps.db)

@@ -115,8 +115,7 @@ async function listOrgs(baseUrl: string, token: string | undefined): Promise<Com
       const id = textOf(org?.id ?? org?.orgId, "?");
       const name = textOf(org?.name ?? org?.slug, id);
       const status = org?.suspended === true ? "suspended" : textOf(org?.status, "active");
-      const balance = org?.balanceCents !== undefined ? `  balance:${formatCents(org.balanceCents)}` : "";
-      return `  ${id}  ${name}  [${status}]${balance}`;
+      return `  ${id}  ${name}  [${status}]`;
     }),
   ];
   return { ok: true, data: { orgs }, lines };

@@ -23,8 +23,8 @@ What runs it:
 
 Who drives it and who pays:
 
-- [Identity](./identity/): organizations and roles
-- [Billing](./billing/): the wallet, the cap and the trial
+- [Identity](./identity/): accounts, own spaces and teams
+- [Billing](./billing/): plans, calls and Stripe
 
 Kinds shared across areas:
 

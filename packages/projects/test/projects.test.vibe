@@ -79,12 +79,12 @@ it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 ste
       const ref: CellRef = { kind: "project", org, project }
       const ownerPerson = ids.make("PersonId")
       const owner = memberActing(org, "Owner", ownerPerson)
-      const dev = memberActing(org, "Developer")
+      const editor = memberActing(org, "Editor")
 
-      const readRes = try cells.transport(dev).tool("projects_readProject", { org, project }, ids.make("IdemKey"))
+      const readRes = try cells.transport(editor).tool("projects_readProject", { org, project }, ids.make("IdemKey"))
       try Effect.try(() => assert.strictEqual(readRes.kind, "done"))
 
-      const created = try cells.transport(dev).tool(
+      const created = try cells.transport(owner).tool(
         "projects_create",
         { org, project, origin: "Prompted", name: "Recipes", prompt: "Build a recipe box app" },
         ids.make("IdemKey"),
@@ -110,7 +110,7 @@ it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 ste
       try ensuring(effect {
         const p2: ProjectId = ids.make("ProjectId")
         const ref2: CellRef = { kind: "project", org, project: p2 }
-        try pCells.transport(dev).tool("projects_create", { org, project: p2, origin: "Prompted", name: "Recipes" }, ids.make("IdemKey"))
+        try pCells.transport(owner).tool("projects_create", { org, project: p2, origin: "Prompted", name: "Recipes" }, ids.make("IdemKey"))
         try pCells.settle()
         const activeProj = try readProject(pCells, ref2, p2)
         try Effect.try(() => {
@@ -118,9 +118,12 @@ it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 ste
           assert.strictEqual(activeProj.provisioned, 4)
         })
 
-        try pCells.transport(dev).tool("projects_rename", { org, project: p2, newName: "Recipe box" }, ids.make("IdemKey"))
+        try pCells.transport(editor).tool("projects_rename", { org, project: p2, newName: "Recipe box" }, ids.make("IdemKey"))
         const renamed = try readProject(pCells, ref2, p2)
         try Effect.try(() => assert.strictEqual(renamed.name, "Recipe box"))
+
+        const editorRemoved = try (pCells.transport(editor).tool("projects_remove", { org, project: p2 }, ids.make("IdemKey")) |> Effect.flip(%))
+        try Effect.try(() => assert.deepStrictEqual(editorRemoved, { kind: "NotPermitted", needs: "DeleteProject" }))
 
         const removed = try pCells.transport(owner).tool("projects_remove", { org, project: p2 }, ids.make("IdemKey"))
         try Effect.try(() => assert.strictEqual(removed.kind, "done"))
@@ -185,12 +188,12 @@ it.live(`Keep my work mine & Wire bindings: verifies Artifacts HMAC webhooks and
       })
 
       try Effect.tryPromise(() => Promise.resolve(projectsDriver.reset()))
-      const d1 = try Effect.tryPromise(() => Promise.resolve(projectsDriver.dispatch("p1", { type: "create", origin: "Prompted", name: "Recipes" }, "Developer")))
+      const d1 = try Effect.tryPromise(() => Promise.resolve(projectsDriver.dispatch("p1", { type: "create", origin: "Prompted", name: "Recipes" }, "Owner")))
       const d2 = try Effect.tryPromise(() => Promise.resolve(projectsDriver.dispatch("p1", { type: "provision" }, "Sweeper")))
       const d3 = try Effect.tryPromise(() => Promise.resolve(projectsDriver.dispatch("p1", { type: "provision" }, "Sweeper")))
       const d4 = try Effect.tryPromise(() => Promise.resolve(projectsDriver.dispatch("p1", { type: "provision" }, "Sweeper")))
       const d5 = try Effect.tryPromise(() => Promise.resolve(projectsDriver.dispatch("p1", { type: "provision" }, "Sweeper")))
-      const d6 = try Effect.tryPromise(() => Promise.resolve(projectsDriver.dispatch("p1", { type: "startWork" }, "Developer")))
+      const d6 = try Effect.tryPromise(() => Promise.resolve(projectsDriver.dispatch("p1", { type: "startWork" }, "Editor")))
       const observed = try Effect.tryPromise(() => Promise.resolve(projectsDriver.observe("p1")))
       try Effect.try(() => {
         assert.deepStrictEqual([d1, d2, d3, d4, d5, d6], Array(6).fill("accepted"))

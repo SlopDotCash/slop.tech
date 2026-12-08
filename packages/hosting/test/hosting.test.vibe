@@ -147,7 +147,7 @@ it.live(`Publish and go back (${storyPublish}; ${storyName})`, () =>
 
       const claimed = try value<Named>(cells, owner, "hosting_claimName", { ...at, name: "shop" })
       try same([claimed.named, claimed.refusal], [true, "Free"])
-      const taken = try value<Named>(cells, memberOf(org, "Developer"), "hosting_claimName", { org, project: other, name: "shop" })
+      const taken = try value<Named>(cells, memberOf(org, "Editor"), "hosting_claimName", { org, project: other, name: "shop" })
       try same([taken.named, taken.refusal], [false, "Taken"])
       try check(taken.suggestion !== "shop" && taken.suggestion.startsWith("shop"), "a taken name suggests a free one")
       try value(cells, staff(), "hosting_reserveName", { name: "store" })
@@ -188,12 +188,12 @@ it.live(`Publish and go back (${storyPublish}; ${storyName})`, () =>
       try check((try scriptTags(endpoints, config, scripts.published)).includes("version:1"), "Publish serves the preview")
 
       try passMain(cells, ref, 2)
-      try value(cells, memberOf(org, "Developer"), "hosting_publish", at)
+      try value(cells, memberOf(org, "Editor"), "hosting_publish", at)
       const second = try value<Read>(cells, owner, "hosting_readHosting", at)
       try same([second.app.published, second.app.previous, second.mayGoBack], [2, 1, true])
       try check((try scriptTags(endpoints, config, scripts.published)).includes("version:2"), "the second publish serves version 2")
 
-      const reviewer = try call(cells, memberOf(org, "Reviewer"), "hosting_goBack", at)
+      const reviewer = try call(cells, memberOf(org, "Viewer"), "hosting_goBack", at)
       try check(!reviewer.ok, "a reviewer cannot go back")
       try value(cells, owner, "hosting_goBack", at)
       const back = try value<Read>(cells, owner, "hosting_readHosting", at)
@@ -241,7 +241,7 @@ it.live(`Use a domain I own (${storyDomain})`, () =>
         const bad = try call(cells, owner, "hosting_connectDomain", { ...at, host })
         try check(!bad.ok && bad.why.kind === "NotAnInput", `${host} is not a domain of the person's own`)
       }
-      const developer = try call(cells, memberOf(org, "Developer"), "hosting_connectDomain", { ...at, host: shop })
+      const developer = try call(cells, memberOf(org, "Editor"), "hosting_connectDomain", { ...at, host: shop })
       try check(!developer.ok, "a developer cannot connect a domain")
       const whole = try value<Connected>(cells, owner, "hosting_connectDomain", { ...at, host: "example.co.uk" })
       try same([whole.connected, whole.whatToDo.includes("a part before your domain")], [false, true])
@@ -281,7 +281,7 @@ it.live(`Use a domain I own (${storyDomain})`, () =>
       try same(try route(config, routeKeys.domain(shop)), { host: shop, app, standing: "needs_attention" })
 
       try removeHostname(endpoints, config, shop)
-      try value(cells, memberOf(org, "Admin"), "hosting_disconnectDomain", { ...at, host: shop })
+      try value(cells, memberOf(org, "Owner"), "hosting_disconnectDomain", { ...at, host: shop })
       const gone = try value<{ readonly domain: Domain }>(cells, owner, "hosting_readDomain", at)
       try same([gone.domain.standing, gone.domain.host], ["NoDomain", ""])
       try same(try route(config, routeKeys.domain(shop)), undefined)

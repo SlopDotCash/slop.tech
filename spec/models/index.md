@@ -364,10 +364,18 @@ pure def lawEachReadingIsRecorded(readings: List[Reading], r: Reader, who: str, 
 
 ### Models declares its tools
 
-The proxy opens and settles a build helper's call; nothing else may.
+The proxy opens and settles a build helper's call; nothing else may. A
+project's purge forgets each of its calls.
 
 ```quint
 import tool as T from "../kinds/tool"
+import wire as W from "../kinds/wire"
+
+pure val acceptProjectsPurgeModels: W::Wire = {
+  name: "projectsPurgeModels", side: W::Accept, from: "projects",
+  after: Set("purge"), to: "models",
+  does: "forget", as: "Projects", onRefused: W::Drop, machine: reflected
+}
 
 pure val toolOpenModels: T::Tool = {
   name: "open", fullName: "models_open", does: T::Sends("open"), as: Set("Box"),

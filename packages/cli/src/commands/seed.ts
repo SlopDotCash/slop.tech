@@ -219,7 +219,7 @@ async function seedControl(
     controlUrl,
     token,
     "identity_signIn",
-    { org: orgSlug, door: "GitHub" },
+    { org: orgSlug, door: "Google" },
     steps,
   );
   if (!orgRes.ok) return orgRes;
@@ -231,9 +231,9 @@ async function seedControl(
       : orgSlug;
 
   const memberSpecs = [
-    { email: `ben@${orgSlug}.demo`, name: "Ben Hopper", role: "Developer" },
-    { email: `cora@${orgSlug}.demo`, name: "Cora Babbage", role: "Billing" },
-    { email: `devon@${orgSlug}.demo`, name: "Devon Turing", role: "Reviewer" },
+    { email: `ben@${orgSlug}.demo`, name: "Ben Hopper" },
+    { email: `cora@${orgSlug}.demo`, name: "Cora Babbage" },
+    { email: `devon@${orgSlug}.demo`, name: "Devon Turing" },
   ] as const;
   const members: unknown[] = [];
   for (const member of memberSpecs) {
@@ -241,7 +241,7 @@ async function seedControl(
       controlUrl,
       token,
       "identity_invite",
-      { org: orgId, key: member.email, role: member.role, forMe: true },
+      { org: orgId, key: member.email, forMe: true },
       steps,
     );
     if (!mRes.ok) return mRes;

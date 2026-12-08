@@ -150,21 +150,31 @@ effect function converge<T, R>(wanted: T!!, write: (want: T) => void!HostingProv
   if (JSON.stringify(still) !== JSON.stringify(want)) throw new HostingProviderError({ retryable: true, message: "the cell moved on while it was written; writing again" })
 }
 
-function builderOf(acting: Acting): "Owner" | "Admin" | "Developer" | undefined {
+function builderOf(acting: Acting): "Owner" | "Editor" | undefined {
   const role = acting.role
-  return role === "Owner" || role === "Admin" || role === "Developer" ? role : undefined
+  return role === "Owner" || role === "Editor" ? role : undefined
+}
+
+function projectSenderOf(acting: Acting): "Owner" | "Editor" | "Viewer" | "Staff" | "Outsider" {
+  return match (acting.role) {
+    when "Owner": "Owner";
+    when "Editor": "Editor";
+    when "Viewer": "Viewer";
+    when "Staff": "Staff";
+    default: "Outsider";
+  }
 }
 
 function hostingSenderOf(acting: Acting): HostingSender {
-  return builderOf(acting) ?? (acting.role === "Staff" ? "Staff" : "Outsider")
+  return projectSenderOf(acting)
 }
 
 function domainSenderOf(acting: Acting): DomainSender {
-  return builderOf(acting) ?? (acting.role === "Staff" ? "Staff" : "Outsider")
+  return projectSenderOf(acting)
 }
 
 export function appRoute(org: string, project: string, app: App, scripts: AppScripts): AppRoute {
-  const publishedState = app.published === 0 ? "none"
+  const publishedState = app.published === 0 || app.withdrawn ? "none"
     : app.publishedDown ? "down"
     : !app.online ? "stopped"
     : app.paused ? "paused"
@@ -172,8 +182,8 @@ export function appRoute(org: string, project: string, app: App, scripts: AppScr
   return {
     org,
     project,
-    preview: app.preview > 0 ? scripts.preview : "",
-    published: app.published > 0 ? scripts.published : "",
+    preview: app.preview > 0 && !app.withdrawn ? scripts.preview : "",
+    published: app.published > 0 && !app.withdrawn ? scripts.published : "",
     audience: app.audience,
     epoch: app.epoch,
     previewDown: app.previewDown,
@@ -642,6 +652,8 @@ const hostingEmits = [
 
 schema PassedRun { runKey?: string }
 schema BillingApp { app: string }
+schema Withdrawn {}
+schema ReleasedApp { project: string }
 
 const hostingAccepts = [
   accept<HostingEvent, HostingSender, void, PassedRun>(
@@ -649,6 +661,24 @@ const hostingAccepts = [
     PassedRun,
     () => ({ event: { type: "passMainChecks" }, detail: undefined }),
     () => Effect.succeed("Owner" as HostingSender),
+  ),
+  accept<HostingEvent, HostingSender, void, Withdrawn>(
+    Hosting.acceptProjectsWithdrawHosting.instance,
+    Withdrawn,
+    () => ({ event: { type: "withdraw" }, detail: undefined }),
+    () => Effect.succeed("Projects" as HostingSender),
+  ),
+  accept<HostingEvent, HostingSender, void, Withdrawn>(
+    Hosting.acceptProjectsBringBackHosting.instance,
+    Withdrawn,
+    () => ({ event: { type: "bringBack" }, detail: undefined }),
+    () => Effect.succeed("Projects" as HostingSender),
+  ),
+  accept<NamesEvent, NamesSender, void, ReleasedApp>(
+    Names.acceptProjectsReleaseNames.instance,
+    ReleasedApp,
+    (msg) => ({ event: { type: "release", project: msg.project }, detail: undefined }),
+    () => Effect.succeed("Projects" as NamesSender),
   ),
   accept<HostingEvent, HostingSender, void, BillingApp>(
     Hosting.acceptBillingPauseHosting.instance,

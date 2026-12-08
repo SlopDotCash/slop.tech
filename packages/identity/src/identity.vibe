@@ -1,10 +1,11 @@
-// spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Remove someone completely"; spec/identity/index.md, "Story: Close the organization"; spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"
+// spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Leave or remove someone from a team"; spec/identity/index.md, "Story: Delete a team"; spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question"
 import {
   bindTools,
   Clock,
   defineArea,
   emit,
   host,
+  lifted,
   ProviderInputs,
   type Acting,
   type CellRef,
@@ -17,6 +18,8 @@ import {
   type OrgId,
   type PersonId,
   type ProjectId,
+  ids,
+  spaceOf,
 } from "@vc/kit"
 import type { Sender } from "../gen/_machine.ts"
 import {
@@ -24,8 +27,8 @@ import {
   apply,
   decodeEvent,
   decodeState,
-  dormancyLimit,
-  dormancyNoticeDays,
+  belongs,
+  emitIdentityClosedBilling,
   emitIdentityOrgClosedProjects,
   emitIdentityOrgRestoredProjects,
   emitIdentityStopChecks,
@@ -38,20 +41,15 @@ import {
   may,
   openWhileSuspended,
   retentionDays,
-  seated,
   toolAcceptInvite,
   toolAddPasskey,
-  toolAdminCancelInvite,
-  toolAdminChangeRole,
-  toolAdminInvite,
-  toolAdminRemoveMember,
   toolCancelInvite,
   toolChangeRole,
   toolCloseOrganization,
   toolDeleteAccount,
-  toolExportRecord,
   toolInvite,
   toolLeave,
+  toolMakeSpace,
   toolOpenSupportView,
   toolReadOrg,
   toolReinstate,
@@ -60,6 +58,7 @@ import {
   toolRenameOrganization,
   toolRestoreOrganization,
   toolSendLink,
+  toolSetAdvanced,
   toolSignIn,
   toolSignInByLink,
   toolSignOut,
@@ -115,7 +114,7 @@ function identityClock(state: Org, last: Instant, now: Instant): { readonly even
     }
   }
 
-  if (state.invitedAs !== "Outsider") {
+  if (state.watched === "Invited") {
     if (elapsedDays >= 1) {
       const add = Math.min(elapsedDays, Math.max(0, inviteLifeDays - state.inviteDays))
       if (add > 0) events.push({ type: "ageInvite", days: add })
@@ -137,18 +136,6 @@ function identityClock(state: Org, last: Instant, now: Instant): { readonly even
     }
   }
 
-  if (state.phase === "Active" && !state.suspended && elapsedDays >= 1) {
-    if (!state.dormancyNoticed) {
-      const add = Math.min(elapsedDays, Math.max(0, dormancyLimit - state.dormantDays))
-      if (add > 0) events.push({ type: "ageDormant", days: add })
-      if (state.dormantDays + add >= dormancyLimit) events.push({ type: "sendDormancyNotice" })
-    } else {
-      const add = Math.min(elapsedDays, Math.max(0, dormancyNoticeDays - state.noticeDays))
-      if (add > 0) events.push({ type: "ageDormant", days: add })
-      if (state.noticeDays + add >= dormancyNoticeDays) events.push({ type: "closeDormant" })
-    }
-  }
-
   return next === undefined ? { events } : { events, next }
 }
 
@@ -167,24 +154,25 @@ const identityJobs: ReadonlyArray<Job<Event, Org, IdentityProviders>> = [
       return []
     },
   },
-  {
-    name: "sendDormancyNotice",
-    when: (_accepted, event) => event.type === "sendDormancyNotice",
-    perform: (key, _accepted, idem) => effect {
-      const providers = try IdentityProviders
-      try (providers.sendEmail({
-        to: key.includes("@") ? key : `owners+${key}@slop.tech`,
-        subject: "Your slop.tech organization will close in 30 days due to inactivity",
-        text: "Sign in within 30 days to keep your organization open. If closed, your paid balance will be refunded in full.",
-        idempotencyKey: idem,
-      }) |> Effect.mapError(%, (err) => ({ retryable: err.retryable })))
-      return []
-    },
-  },
 ]
+
+type Team = Pick<Org, "space" | "maker" | "owners" | "members" | "recorded">
+
+function teamOf(o: Org): Team {
+  return { space: o.space, maker: o.maker, owners: o.owners, members: o.members, recorded: o.recorded }
+}
+
+const sharedByTheTeam = lifted<Org, Team, Org, Org>({
+  view: (team, own) => ({ ...own, ...team }),
+  split: (o) => ({ shared: teamOf(o), own: o }),
+  decodeShared: (raw) => decodeState({ ...initial, ...(raw as object) }) |> Effect.map(%, teamOf),
+  decodeOwn: decodeState,
+  initial,
+})
 
 export const identityHost = host(identityMachine, {
   cell: "org",
+  lens: sharedByTheTeam,
   self: succeed(staffSender()),
   reads: identityReads,
   clock: identityClock,
@@ -202,12 +190,22 @@ const SignInInput = Schema.Struct({
   door: Schemas.Door,
 })
 
-const InviteInput = Schema.Struct({
+schema InviteInput {
+  readonly org: string
+  readonly key?: string
+  readonly forMe?: boolean
+}
+
+const MakeSpaceInput = Schema.Struct({
   org: Schema.String,
-  key: Schema.optional(Schema.String),
-  role: Schemas.Role,
-  forMe: Schema.optional(Schema.Boolean),
+  space: Schemas.Space,
 })
+
+schema AdvancedInput {
+  readonly org: string
+  readonly key?: string
+  readonly on: boolean
+}
 
 const RoleChangeInput = Schema.Struct({
   org: Schema.String,
@@ -232,6 +230,14 @@ function simpleSendTool(event: Event) {
   }
 }
 
+effect function spaceMade(acting: Acting, input: { readonly org: string; readonly space: "Own" | "Team" }) {
+  const org = ids.parse("OrgId", input.org)
+  if (acting.principal.kind !== "person" || org === undefined) throw { kind: "NotAnInput" as const, issues: "a space is made by a signed-in person, for an org id" }
+  const own = spaceOf(acting.principal.person)
+  if ((input.space === "Own") !== (org === own)) throw { kind: "NotAnInput" as const, issues: "a person's own space has the org id of their account, and a team has another" }
+  return acting.principal.person as unknown as InstanceKey
+}
+
 const identityTools = bindTools(
   {
     readOrg: toolReadOrg.instance,
@@ -242,15 +248,13 @@ const identityTools = bindTools(
     signOutOthers: toolSignOutOthers.instance,
     addPasskey: toolAddPasskey.instance,
     removePasskey: toolRemovePasskey.instance,
+    setAdvanced: toolSetAdvanced.instance,
+    makeSpace: toolMakeSpace.instance,
     invite: toolInvite.instance,
-    adminInvite: toolAdminInvite.instance,
     acceptInvite: toolAcceptInvite.instance,
     cancelInvite: toolCancelInvite.instance,
-    adminCancelInvite: toolAdminCancelInvite.instance,
     changeRole: toolChangeRole.instance,
-    adminChangeRole: toolAdminChangeRole.instance,
     remove: toolRemoveMember.instance,
-    adminRemove: toolAdminRemoveMember.instance,
     leave: toolLeave.instance,
     renameOrganization: toolRenameOrganization.instance,
     closeOrganization: toolCloseOrganization.instance,
@@ -259,7 +263,6 @@ const identityTools = bindTools(
     suspend: toolSuspend.instance,
     reinstate: toolReinstate.instance,
     openSupportView: toolOpenSupportView.instance,
-    exportRecord: toolExportRecord.instance,
   },
   {
     readOrg: OrgKeyInput,
@@ -270,15 +273,13 @@ const identityTools = bindTools(
     signOutOthers: OrgKeyInput,
     addPasskey: OrgKeyInput,
     removePasskey: OrgKeyInput,
+    setAdvanced: AdvancedInput,
+    makeSpace: MakeSpaceInput,
     invite: InviteInput,
-    adminInvite: InviteInput,
     acceptInvite: OrgKeyInput,
     cancelInvite: OrgKeyInput,
-    adminCancelInvite: OrgKeyInput,
     changeRole: RoleChangeInput,
-    adminChangeRole: RoleChangeInput,
     remove: OrgKeyInput,
-    adminRemove: OrgKeyInput,
     leave: OrgKeyInput,
     renameOrganization: OrgKeyInput,
     closeOrganization: CloseOrgInput,
@@ -287,7 +288,6 @@ const identityTools = bindTools(
     suspend: OrgKeyInput,
     reinstate: OrgKeyInput,
     openSupportView: OrgKeyInput,
-    exportRecord: OrgKeyInput,
   },
   {
     readOrg: { at: (i) => orgCell(i.org, i.key), run: () => succeed({ ok: true }) },
@@ -301,30 +301,32 @@ const identityTools = bindTools(
     signOutOthers: simpleSendTool({ type: "signOutOthers" }),
     addPasskey: simpleSendTool({ type: "addPasskey" }),
     removePasskey: simpleSendTool({ type: "removePasskey" }),
+    setAdvanced: {
+      at: (i) => orgCell(i.org, i.key),
+      run: (acting, i, send) => send(keyOf(i.key), { type: "setAdvanced", on: i.on }, roleOfActing(acting)).pipe(Effect.map((r) => r.after)),
+    },
+    makeSpace: {
+      at: (i) => ({ cell: { kind: "org", org: i.org as OrgId } as CellRef, key: defaultKey }),
+      run: (acting, i, send) => effect {
+        const key = try spaceMade(acting, i)
+        const made = try send(key, { type: "makeSpace", space: i.space }, roleOfActing(acting))
+        return made.after
+      },
+    },
     invite: {
       at: (i) => orgCell(i.org, i.key),
-      run: (acting, i, send) => send(keyOf(i.key), { type: "invite", role: i.role, forMe: i.forMe ?? true }, roleOfActing(acting)).pipe(Effect.map((r) => r.after)),
-    },
-    adminInvite: {
-      at: (i) => orgCell(i.org, i.key),
-      run: (acting, i, send) => send(keyOf(i.key), { type: "adminInvite", role: i.role, forMe: i.forMe ?? true }, roleOfActing(acting)).pipe(Effect.map((r) => r.after)),
+      run: (acting, i, send) => send(keyOf(i.key), { type: "invite", forMe: i.forMe ?? true }, roleOfActing(acting)).pipe(Effect.map((r) => r.after)),
     },
     acceptInvite: {
       at: (i) => orgCell(i.org, i.key),
       run: (_acting, i, send) => send(keyOf(i.key), { type: "acceptInvite" }, invitedSender()).pipe(Effect.map((r) => r.after)),
     },
     cancelInvite: simpleSendTool({ type: "cancelInvite" }),
-    adminCancelInvite: simpleSendTool({ type: "adminCancelInvite" }),
     changeRole: {
       at: (i) => orgCell(i.org, i.key),
       run: (acting, i, send) => send(keyOf(i.key), { type: "changeRole", role: i.role }, roleOfActing(acting)).pipe(Effect.map((r) => r.after)),
     },
-    adminChangeRole: {
-      at: (i) => orgCell(i.org, i.key),
-      run: (acting, i, send) => send(keyOf(i.key), { type: "adminChangeRole", role: i.role }, roleOfActing(acting)).pipe(Effect.map((r) => r.after)),
-    },
     remove: simpleSendTool({ type: "remove" }),
-    adminRemove: simpleSendTool({ type: "adminRemove" }),
     leave: simpleSendTool({ type: "leave" }),
     renameOrganization: simpleSendTool({ type: "renameOrganization" }),
     closeOrganization: {
@@ -339,7 +341,6 @@ const identityTools = bindTools(
     suspend: simpleSendTool({ type: "suspend" }),
     reinstate: simpleSendTool({ type: "reinstate" }),
     openSupportView: simpleSendTool({ type: "openSupportView" }),
-    exportRecord: simpleSendTool({ type: "exportRecord" }),
   },
 )
 
@@ -406,6 +407,14 @@ const identityEmits = [
     () => ({}),
     (_msg, from) => projectTargetForOrg(from),
   ),
+  emit(
+    emitIdentityClosedBilling.instance,
+    (_after: Org, _before: unknown, _detail: unknown, key: InstanceKey) => {
+      const person = ids.parse("PersonId", key)
+      return person === undefined ? undefined : { person }
+    },
+    (msg) => ({ cell: { kind: "person", person: msg.person } as CellRef, key: "" as InstanceKey }),
+  ),
 ]
 
 schema CronPurgeMsg { readonly days?: number }
@@ -461,8 +470,7 @@ export const identity = defineArea({
 export {
   IdentityProviders,
   Schemas,
-  dormancyLimit,
-  dormancyNoticeDays,
+  belongs,
   identityProvidersLayer,
   initial,
   inviteLifeDays,
@@ -470,7 +478,6 @@ export {
   may,
   openWhileSuspended,
   retentionDays,
-  seated,
   type Door,
   type Event,
   type Org,

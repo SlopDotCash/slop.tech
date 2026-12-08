@@ -221,7 +221,7 @@ export effect function handleGitSmartHttp(
   if (route === undefined) return HttpServerResponse.jsonUnsafe({ error: "unsupported git route" }, { status: 404 })
 
   const pushing = isPushRoute(route)
-  const needed = pushing ? "Build" : "Clone"
+  const needed = "Build"
   const mode = pushing ? "write" : "read"
   const who = try Effect.option(acting(evidence, { kind: "project", org, project }, mode, "git"))
   const run = Option.isSome(who) && who.value.principal.kind === "run" ? who.value.principal : undefined

@@ -1,8 +1,7 @@
 export {
   IdentityProviders,
   Schemas,
-  dormancyLimit,
-  dormancyNoticeDays,
+  belongs,
   identity,
   identityHost,
   identityMachine,
@@ -13,7 +12,6 @@ export {
   may,
   openWhileSuspended,
   retentionDays,
-  seated,
   type Door,
   type Event,
   type Org,

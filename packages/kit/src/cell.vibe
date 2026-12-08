@@ -6,7 +6,7 @@ import type {
 import { CellStore, Clock, Courier, CurrentArea, Projector, ProviderInputs } from "./services.ts"
 import type { CellStore as Store } from "./services.ts"
 import { atomically, cellSchema, decodeWith, fromJson, toJson } from "./store.ts"
-import { cellName, ids, sameCell } from "./ids.ts"
+import { cellName, everyInstance, ids, sameCell } from "./ids.ts"
 import { mayWatch, principalKey, verifiedFrom } from "./principal.ts"
 import { definedByArea, listenerArea } from "./compose.ts"
 import { revealed } from "./shown.ts"
@@ -190,6 +190,10 @@ effect function liveLease(r: Run) {
   return held
 }
 
+effect function instancesOf(_r: Run, area: string) {
+  return (try rows<{ readonly key: string }>("select distinct key from log where area = ? order by key", area)).map((row) => row.key as InstanceKey)
+}
+
 effect function logged(r: Run, area: string, key: InstanceKey, event: unknown, by: unknown, cause: LogPosition) {
   const [last] = try rows<{ readonly seq: number | null }>("select max(seq) as seq from log where area = ? and key = ?", area, key)
   const seq = (last?.seq ?? 0) + 1
@@ -223,18 +227,23 @@ effect function step(r: Run, host: AnyHost, key: InstanceKey, event: { readonly 
   const here = position(r.cell, area, key, seq)
   for (const rule of r.cell.def.emits) {
     if (rule.wire.from !== area || !rule.wire.after.includes(event.type)) continue
-    const msg = rule.payload(after, before, detail, key)
-    if (msg === undefined) continue
-    const target = rule.to(msg, r.cell.ref)
+    const made = rule.payload(after, before, detail, key, r.cell.ref)
+    if (made === undefined) continue
+    const target = rule.to(made, r.cell.ref)
+    const copy = rule.carries ? hostOf(r.cell, rule.wire.to)?.copy : undefined
+    const msg = copy === undefined ? made : { ...(try inArea(rule.wire.to, copy(target.key))), ...made }
     const body: Signal["body"] = { kind: "wire", wire: rule.wire.name, msg }
     if (!sameCell(target.cell, r.cell.ref)) {
       try signal(r, target.cell, target.key, body, here)
       continue
     }
-    const outcome = try acceptWire(r, rule.wire.name, msg, target.key, here, `${r.cell.name}:${area}:${key}:${seq}:${rule.wire.name}`)
-    if (outcome === "noLease") {
-      try signal(r, r.cell.ref, target.key, body, here)
-      r.pending.ask = true
+    const keys = target.key === everyInstance ? try instancesOf(r, rule.wire.to) : [target.key]
+    for (const each of keys) {
+      const outcome = try acceptWire(r, rule.wire.name, msg, each, here, `${r.cell.name}:${area}:${key}:${seq}:${rule.wire.name}${target.key === everyInstance ? `:${each}` : ""}`)
+      if (outcome === "noLease") {
+        try signal(r, r.cell.ref, each, body, here)
+        r.pending.ask = true
+      }
     }
   }
   return { before, after, seq }

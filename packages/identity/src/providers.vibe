@@ -33,8 +33,8 @@ export error IdentityProviderError {
 export service IdentityProviders {
   sendEmail(mail: MailPayload): EmailSendResult!IdentityProviderError
   verifyTurnstile(token: string, remoteip?: string): TurnstileCheckResult!IdentityProviderError
-  oauthAuthorizeUrl(provider: "github" | "google" | "apple", clientId: string, redirectUri: string, state: string): string!IdentityProviderError
-  exchangeOAuthCode(provider: "github" | "google" | "apple", params: { readonly clientId: string; readonly clientSecret: string; readonly code: string; readonly redirectUri: string }): OAuthExchangeResult!IdentityProviderError
+  oauthAuthorizeUrl(provider: "google" | "apple", clientId: string, redirectUri: string, state: string): string!IdentityProviderError
+  exchangeOAuthCode(provider: "google" | "apple", params: { readonly clientId: string; readonly clientSecret: string; readonly code: string; readonly redirectUri: string }): OAuthExchangeResult!IdentityProviderError
 }
 
 effect function postJson(url: string, body: unknown, headers: Record<string, string>) {
@@ -54,8 +54,7 @@ effect function postForm(url: string, fields: Record<string, string>, headers: R
   return { status: response.status, body: parsed }
 }
 
-function oauthPathsOf(provider: "github" | "google" | "apple"): { readonly authorize: string; readonly token: string } {
-  if (provider === "github") return { authorize: "/github/login/oauth/authorize", token: "/github/login/oauth/access_token" }
+function oauthPathsOf(provider: "google" | "apple"): { readonly authorize: string; readonly token: string } {
   if (provider === "google") return { authorize: "/google/o/oauth2/v2/auth", token: "/google/token" }
   return { authorize: "/apple/auth/authorize", token: "/apple/auth/token" }
 }
@@ -124,7 +123,7 @@ export function identityProvidersLayer(secrets: Readonly<Record<string, string>>
         redirect_uri: redirectUri,
         response_type: "code",
         state,
-        scope: provider === "github" ? "read:user user:email" : "openid profile email",
+        scope: "openid profile email",
       })
       return `${oauthBase}${paths.authorize}?${query.toString()}`
     },

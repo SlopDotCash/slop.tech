@@ -103,7 +103,7 @@ export const driver: Driver = {
 
   async dispatch(key, event) {
     const state = active();
-    if (event.type === "saveSnapshot") return runTool(state, "containers_saveSnapshot", memberActing(state.org, "Developer"), key);
+    if (event.type === "saveSnapshot") return runTool(state, "containers_saveSnapshot", memberActing(state.org, "Editor"), key);
     return stepDirect(state.db, key, event);
   },
 

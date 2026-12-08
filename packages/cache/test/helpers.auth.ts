@@ -11,7 +11,7 @@ export function runActing(org: OrgId, project: ProjectId, container: ContainerId
 }
 
 /** @throws {never} */
-export function memberActing(org: OrgId, role: "Owner" | "Admin" | "Developer" | "Billing" | "Reviewer"): Acting {
+export function memberActing(org: OrgId, role: "Owner" | "Editor" | "Viewer"): Acting {
   const person: PersonId = ids.make("PersonId");
   return {
     principal: verifiedFrom({ kind: "session", person, via: "web" }),

@@ -1,4 +1,4 @@
-// spec/models/index.md, "Story: Record every model call"; spec/models/index.md, "Story: Read a call's record"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Remove someone completely"; spec/system/index.md, "Story: Work runs only while the team may work"; spec/billing/index.md, "A Stripe event is taken once"
+// spec/models/index.md, "Story: Record every model call"; spec/models/index.md, "Story: Read a call's record"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Leave or remove someone from a team"; spec/system/index.md, "Story: Work runs only while the team may work"; spec/billing/index.md, "A Stripe event is taken once"
 import { assert, it } from "@effect/vitest"
 import { cellName, ids } from "@vc/kit"
 import type { CellRef, InstanceKey } from "@vc/kit"
@@ -143,7 +143,7 @@ it.live(`Work as a team: each credential reaches only its own tenant and the too
       assert.deepStrictEqual(runBeyond, [403, 403])
       assert.deepStrictEqual(jotted, everyCell.map((cell) => [cell.kind, 200]))
       assert.deepStrictEqual([staffInOrg.status, watches], [403, [200, 403, 403, 200, 403]])
-      assert.deepStrictEqual(byRow.map(([, , status]) => status), [403, 200, 403, 200, 200])
+      assert.deepStrictEqual(byRow.map(([, , status]) => status), [403, 403, 403, 200, 200])
       assert.deepStrictEqual([unknownArea.status, unknownEvents], [200, [["forbidden", { sub: subOf({ kind: "project", org, project }, "nothing") }]]])
       assert.deepStrictEqual(
         [multiplexed.status, multiplexedEvents.map(([name, data]) => [name, data.sub, data.frame?.state]).sort()],
@@ -154,10 +154,11 @@ it.live(`Work as a team: each credential reaches only its own tenant and the too
   }
 })
 
-it.live(`Remove someone completely: a member removed while watching gets no frame committed after the removal, and the watch ends forbidden (spec/identity/index.md, "Story: Remove someone completely")`, () => effect {
+it.live(`Leave or remove someone from a team: an owner removed from a team while watching it gets no frame committed after the removal, and the watch ends forbidden (spec/identity/index.md, "Story: Leave or remove someone from a team")`, () => effect {
   provide startTwins(["clock"]) {
     const { handler } = try served()
-    const sub = subOf({ kind: "project", org, project })
+    const team: CellRef = { kind: "org", org }
+    const sub = `${cellName(team)}/notes/jots`
     const open = (who: string) => promise(() => openEvents(handler, `${base}${watchOf(sub)}`, { method: "GET", headers: { authorization: `Bearer session:${who}` } }))
     roster[member] = "Owner"
     const watching = try open(member)
@@ -165,7 +166,7 @@ it.live(`Remove someone completely: a member removed while watching gets no fram
     const opened = try promise(() => watching.next())
     try promise(() => ownerWatching.next())
     roster[member] = "Outsider"
-    const added = try ask(handler, "/api/v1/tools/notes_add", { as: `session:${owner}`, body: note("after the removal") })
+    const added = try ask(handler, "/api/v1/tools/notes_jot", { as: `session:${owner}`, body: { cell: cellName(team), text: "after the removal" } })
     const after = try promise(() => watching.next())
     const ownerAfter = try promise(() => ownerWatching.next())
     const ended = try promise(() => watching.next())

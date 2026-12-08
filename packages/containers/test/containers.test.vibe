@@ -142,8 +142,8 @@ it.live(`Wire bindings: enforces Boat HMAC webhooks, stop wires, warm spare pool
       const containerId: ContainerId = ids.make("ContainerId")
       const containerRef: CellRef = { kind: "container", org, project, container: containerId }
       const projectRef: CellRef = { kind: "project", org, project }
-      const dev = memberActing(org, "Developer")
-      const billing = memberActing(org, "Billing")
+      const dev = memberActing(org, "Editor")
+      const billing = memberActing(org, "Viewer")
 
       const readC = try cells.transport(dev).tool("containers_readContainer", { org, project, container: containerId }, ids.make("IdemKey"))
       const readP = try cells.transport(dev).tool("containers_readPool", { org, project }, ids.make("IdemKey"))

@@ -1,4 +1,4 @@
-import { accept, bindTools, defineArea, emit, host } from "@vc/kit"
+import { accept, bindTools, defineArea, emit, everyInstance, host, ids, spaceOf } from "@vc/kit"
 import type { Acting, CellRef, ContainerId, GenMachine, InstanceKey, Instant, Job, OrgId, ProjectId, ToolError } from "@vc/kit"
 import * as gen from "../gen/projects.effect.vibe"
 import type { Actor, Event, Project } from "../gen/projects.effect.vibe"
@@ -28,25 +28,15 @@ function projectCellOf(input: { readonly org: string; readonly project: string }
 
 function actorFromActing(acting: Acting): Actor {
   if (acting.principal.kind === "service") return "Sweeper"
-  if (acting.principal.kind === "staff") return "Owner"
-  if (acting.principal.kind === "reviewer") return "Reviewer"
-  if (acting.role === "Owner") return "Owner"
-  if (acting.role === "Admin") return "Admin"
-  if (acting.role === "Developer") return "Developer"
-  if (acting.role === "Billing") return "Billing"
-  if (acting.role === "Reviewer") return "Reviewer"
-  return "Outsider"
+  return match (acting.role) {
+    when "Owner": "Owner";
+    when "Editor": "Editor";
+    when "Viewer": "Viewer";
+    default: "Outsider";
+  }
 }
 
-function requireBuilder(acting: Acting): Actor {
-  const actor = actorFromActing(acting)
-  return gen.builds(actor) ? actor : ("Outsider" as Actor)
-}
-
-function requireDeleteRole(acting: Acting): Actor | undefined {
-  const actor = actorFromActing(acting)
-  return actor === "Owner" || actor === "Admin" ? actor : undefined
-}
+const notPermitted = (needs: string): ToolError => ({ kind: "NotPermitted", needs })
 
 schema ProjectRefInput {
   org: string
@@ -67,8 +57,25 @@ schema RenameProjectInput {
   newName: string
 }
 
+schema DuplicateProjectInput {
+  org: string
+  project: string
+  copy: string
+}
+
 schema EmptyWireMsg {
   reason?: string
+}
+
+schema CopyMessage {
+  org: string
+  project: string
+  name: string
+}
+
+schema CopyDetail {
+  copy: CopyMessage
+  who: string
 }
 
 schema RepoPushedPayload {
@@ -148,11 +155,20 @@ const projectJobs: ReadonlyArray<Job<Event, Project, ProjectsProvider>> = [
   },
 ]
 
+const projectAt = (input: { readonly org: string; readonly project: string }) => ({ cell: projectCellOf(input), key: input.project as InstanceKey })
+
+effect function stepAs(acting: Acting, needs: string, allowed: (actor: Actor) => boolean) {
+  const actor = actorFromActing(acting)
+  if (!allowed(actor)) throw notPermitted(needs)
+  return actor
+}
+
 const projectTools = bindTools(
   {
     readProject: gen.toolReadProject.instance,
     create: gen.toolCreateProject.instance,
     rename: gen.toolRenameProject.instance,
+    duplicate: gen.toolDuplicateProject.instance,
     remove: gen.toolRemoveProject.instance,
     restore: gen.toolRestoreProject.instance,
   },
@@ -160,12 +176,13 @@ const projectTools = bindTools(
     readProject: ProjectRefInput,
     create: CreateProjectInput,
     rename: RenameProjectInput,
+    duplicate: DuplicateProjectInput,
     remove: ProjectRefInput,
     restore: ProjectRefInput,
   },
   {
     readProject: {
-      at: (input) => ({ cell: projectCellOf(input), key: input.project as InstanceKey }),
+      at: projectAt,
       run: (_acting, input) => succeed({
         org: input.org,
         project: input.project,
@@ -174,43 +191,69 @@ const projectTools = bindTools(
       }),
     },
     create: {
-      at: (input) => ({ cell: projectCellOf(input), key: input.project as InstanceKey }),
+      at: projectAt,
       run: (acting, input, send) => effect {
-        const actor = requireBuilder(acting)
-        if (!gen.builds(actor)) throw { kind: "NotPermitted", needs: "Build" } satisfies ToolError
+        const actor = try stepAs(acting, "Build", (by) => by === "Owner")
         const stepped = try send(input.project as InstanceKey, { type: "create", origin: input.origin, name: input.name ?? "" } satisfies Event, actor)
         return stepped.after
       },
     },
     rename: {
-      at: (input) => ({ cell: projectCellOf(input), key: input.project as InstanceKey }),
+      at: projectAt,
       run: (acting, input, send) => effect {
-        const actor = requireBuilder(acting)
-        if (!gen.builds(actor)) throw { kind: "NotPermitted", needs: "Build" } satisfies ToolError
+        const actor = try stepAs(acting, "Build", gen.builds)
         const stepped = try send(input.project as InstanceKey, { type: "rename", newName: input.newName } satisfies Event, actor)
         return stepped.after
       },
     },
-    remove: {
-      at: (input) => ({ cell: projectCellOf(input), key: input.project as InstanceKey }),
+    duplicate: {
+      at: projectAt,
       run: (acting, input, send) => effect {
-        const actor = requireDeleteRole(acting)
-        if (actor === undefined) throw { kind: "NotPermitted", needs: "DeleteProject" } satisfies ToolError
+        const actor = try stepAs(acting, "Build", gen.builds)
+        const copy = ids.parse("ProjectId", input.copy)
+        if (acting.principal.kind !== "person" || copy === undefined || copy === input.project) {
+          throw { kind: "NotAnInput", issues: "a copy needs a person and a new project id" } satisfies ToolError
+        }
+        const org = spaceOf(acting.principal.person)
+        const named = try send(input.project as InstanceKey, { type: "duplicate" } satisfies Event, actor, {
+          copy: { org, project: copy, name: "" },
+          who: acting.principal.person,
+        })
+        const name = `Copy of ${(named.before as Project).name}`.trim()
+        return { org, project: copy, name }
+      },
+    },
+    remove: {
+      at: projectAt,
+      run: (acting, input, send) => effect {
+        const actor = try stepAs(acting, "DeleteProject", (by) => by === "Owner")
         const stepped = try send(input.project as InstanceKey, { type: "remove" } satisfies Event, actor)
         return stepped.after
       },
     },
     restore: {
-      at: (input) => ({ cell: projectCellOf(input), key: input.project as InstanceKey }),
+      at: projectAt,
       run: (acting, input, send) => effect {
-        const actor = requireDeleteRole(acting)
-        if (actor === undefined) throw { kind: "NotPermitted", needs: "DeleteProject" } satisfies ToolError
+        const actor = try stepAs(acting, "DeleteProject", (by) => by === "Owner")
         const stepped = try send(input.project as InstanceKey, { type: "restore" } satisfies Event, actor)
         return stepped.after
       },
     },
   },
 )
+
+const copyOf = (before: unknown, detail: unknown) => {
+  const copy = Schema.decodeUnknownOption(CopyDetail)(detail)
+  if (Option.isNone(copy)) return undefined
+  const name = typeof before === "object" && before !== null && "name" in before && typeof before.name === "string" ? before.name : ""
+  return { ...copy.value, copy: { ...copy.value.copy, name: `Copy of ${name}`.trim() } }
+}
+
+const copyCell = (msg: { readonly org: string; readonly project: string }) => ({ kind: "project", org: msg.org as OrgId, project: msg.project as ProjectId }) satisfies CellRef
+
+function hereAt(from: CellRef, key: InstanceKey): { readonly cell: CellRef; readonly key: InstanceKey } {
+  return { cell: from, key }
+}
 
 function sameProjectTarget(from: CellRef, key: InstanceKey): { readonly cell: CellRef; readonly key: InstanceKey } {
   return { cell: from, key }
@@ -250,8 +293,36 @@ export const projects = defineArea({
       (_accepted: Project, _before: unknown, _detail: unknown, key: InstanceKey) => ({ project: key as string }),
       (_msg, from) => sameProjectTarget(from, (from.kind === "project" ? from.project : "") as InstanceKey),
     ),
+    emit(gen.emitProjectsWithdrawHosting.instance, () => ({}), (_msg, from) => hereAt(from, "" as InstanceKey)),
+    emit(gen.emitProjectsBringBackHosting.instance, () => ({}), (_msg, from) => hereAt(from, "" as InstanceKey)),
+    emit(
+      gen.emitProjectsCopyProjects.instance,
+      (_accepted: Project, before: unknown, detail: unknown) => copyOf(before, detail)?.copy,
+      (msg) => ({ cell: copyCell(msg), key: msg.project as InstanceKey }),
+    ),
+    emit(
+      gen.emitProjectsDuplicateDesign.instance,
+      (_accepted: Project, before: unknown, detail: unknown) => {
+        const made = copyOf(before, detail)
+        return made === undefined ? undefined : { who: made.who, note: "duplicated", org: made.copy.org, project: made.copy.project }
+      },
+      (msg: { readonly org: string; readonly project: string }) => ({ cell: copyCell(msg), key: "design" as InstanceKey }),
+      true,
+    ),
+    emit(gen.emitProjectsPurgeModels.instance, () => ({}), (_msg, from) => hereAt(from, everyInstance)),
+    emit(
+      gen.emitProjectsReleaseNames.instance,
+      (_accepted: Project, _before: unknown, _detail: unknown, key: InstanceKey, from: CellRef) => ({ project: from.kind === "project" ? `${from.org}/${key}` : key as string }),
+      (_msg) => ({ cell: { kind: "platform" } as CellRef, key: "" as InstanceKey }),
+    ),
   ],
   accepts: [
+    accept(
+      gen.acceptProjectsCopyProjects.instance,
+      CopyMessage,
+      (msg) => ({ event: { type: "create" as const, origin: "Copied" as const, name: msg.name } satisfies Event, detail: undefined }),
+      () => succeed("Owner" as Actor),
+    ),
     accept(
       gen.acceptIdentityOrgClosedProjects.instance,
       EmptyWireMsg,

@@ -33,7 +33,7 @@ function resolveStoreActor(acting: Acting, scope: string, trustedFlag?: boolean)
   if (acting.principal.kind === "staff") {
     return scope === "public" ? "Platform" : "TrustedRun"
   }
-  if (acting.role === "Owner" || acting.role === "Admin" || acting.role === "Developer") {
+  if (acting.role === "Owner" || acting.role === "Editor") {
     return trustedFlag === true ? "TrustedRun" : "Run"
   }
   return undefined
@@ -47,7 +47,7 @@ function resolveHitActor(acting: Acting, scope: string): Actor | undefined {
   if (acting.principal.kind === "service" || acting.principal.kind === "staff") {
     return scope === "public" ? "Outsider" : "Run"
   }
-  if (acting.role === "Owner" || acting.role === "Admin" || acting.role === "Developer") {
+  if (acting.role === "Owner" || acting.role === "Editor") {
     if (scope === "public" || (acting.org !== undefined && acting.org !== scope)) return "Outsider"
     return "Run"
   }
@@ -62,7 +62,7 @@ function resolveTrustedHitActor(acting: Acting, scope: string): Actor | undefine
   if (acting.principal.kind === "service" || acting.principal.kind === "staff") {
     return "TrustedRun"
   }
-  if (acting.role === "Owner" || acting.role === "Admin" || acting.role === "Developer") {
+  if (acting.role === "Owner" || acting.role === "Editor") {
     if (acting.org !== undefined && acting.org !== scope) return undefined
     return "TrustedRun"
   }

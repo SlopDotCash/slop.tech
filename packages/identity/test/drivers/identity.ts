@@ -9,7 +9,6 @@ import {
   ids,
   serveCell,
   unwiredEndpoints,
-  type CellRuntime,
   type Instant,
   type InstanceKey,
   type Policies,
@@ -49,28 +48,34 @@ function makeSql(): { readonly store: SqlDriver; readonly close: () => void } {
   return { store, close: () => db.close() };
 }
 
-let sql = makeSql();
+const teams = new Map<string, { readonly store: SqlDriver; readonly close: () => void }>();
 const states = new Map<string, Org>();
-let runtime: CellRuntime | undefined = undefined;
 
-async function boot() {
-  sql.close();
-  sql = makeSql();
-  states.clear();
-  const org = ids.make("OrgId");
+async function teamOf(key: string): Promise<SqlDriver> {
+  const held = teams.get(key);
+  if (held !== undefined) return held.store;
+  const sql = makeSql();
+  teams.set(key, sql);
   const def = cellsOf([identity]).org;
-  runtime = await Effect.runPromise(
-    serveCell(def, { kind: "org", org }, policy).pipe(
+  await Effect.runPromise(
+    serveCell(def, { kind: "org", org: ids.make("OrgId") }, policy).pipe(
       Effect.provideService(CellStore, sql.store),
       Effect.provideService(Courier, { deliver: () => Effect.succeed({ kind: "ack" as const }) }),
       Effect.provideService(Clock, { now: Effect.succeed(1_765_000_000_000 as Instant) }),
       Effect.provideService(ProviderInputs, { secrets: {}, endpoints: unwiredEndpoints }),
     ),
   );
+  return sql.store;
+}
+
+function reset() {
+  for (const sql of teams.values()) sql.close();
+  teams.clear();
+  states.clear();
 }
 
 async function runEvent(key: string, event: Event, by: unknown): Promise<"accepted" | "refused"> {
-  if (runtime === undefined) await boot();
+  const store = await teamOf(key);
   const current = states.get(key) ?? initial;
   const role = (typeof by === "string" ? by : "Owner") as Role;
   const stepped = await Effect.runPromise(
@@ -80,19 +85,19 @@ async function runEvent(key: string, event: Event, by: unknown): Promise<"accept
   states.set(key, stepped.success);
   await Effect.runPromise(
     identityHost.lens.write(key as InstanceKey, stepped.success, undefined).pipe(
-      Effect.provideService(CellStore, sql.store),
+      Effect.provideService(CellStore, store),
     ),
   );
   return "accepted";
 }
 
 export const driver: Driver<Org> = {
-  reset: () => boot(),
+  reset,
   dispatch: (key, event, by) => runEvent(key, event, by),
   observe: async (key) => {
-    if (runtime === undefined) await boot();
+    const store = await teamOf(key);
     return Effect.runPromise(
-      identityHost.lens.load(key as InstanceKey).pipe(Effect.provideService(CellStore, sql.store)),
+      identityHost.lens.load(key as InstanceKey).pipe(Effect.provideService(CellStore, store)),
     );
   },
   receive: async (key, raw, by) => {

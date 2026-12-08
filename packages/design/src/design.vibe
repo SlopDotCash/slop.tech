@@ -211,7 +211,14 @@ const designHost = host<DesignState, Event, Sender, DesignState, DesignDetail | 
   redact: redacted,
   self: Effect.succeed("Person" as Sender),
   reads: (_key, viewer) => (visiting(viewer) ? "Build" : "Nothing"),
+  copy: carried,
 })
+
+effect function carried(key: InstanceKey) {
+  const store = try CellStore
+  const state = try stored(store, key)
+  return { doc: state.doc, next: state.nextId, pages: Object.fromEntries(state.doc.screens.map((s) => [s.page, pageBody(store, s.page) ?? ""] as const)) }
+}
 
 effect function now() {
   const store = try Effect.serviceOption(CellStore)
@@ -671,7 +678,7 @@ export const design = defineArea({
   hosts: [designHost],
   tools: designTools,
   emits: [],
-  accepts: [],
+  accepts: [acceptSeed(Design.acceptProjectsDuplicateDesign.instance)],
   listens: [],
   webhooks: [],
   secrets: [],

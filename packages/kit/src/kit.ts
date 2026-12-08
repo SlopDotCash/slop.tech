@@ -3,7 +3,7 @@ import type { Context, Effect, Layer, Schema, Stream } from "effect"
 import { serveCell as serving } from "./cell.vibe"
 import type { Permits } from "./cell.vibe"
 import { accept as accepting, bindTools as binding, cellsOf as grouping, defineArea as defining, emit as emitting, host as hosting } from "./compose.ts"
-import { cellName as naming, ids as minting, parseCellName as parsing } from "./ids.ts"
+import { cellName as naming, everyInstance as anyKey, ids as minting, ownerOfSpace as spaceOwner, parseCellName as parsing, spaceOf as spaceOfPerson } from "./ids.ts"
 import { lifted as lifting, wholeState as whole } from "./lens.vibe"
 import { verifiedFrom as verifying } from "./principal.ts"
 import { remoteMachine as remote } from "./remote.vibe"
@@ -36,6 +36,11 @@ export type CellKind = CellRef["kind"]
 export const cellName: (ref: CellRef) => string = naming
 /** @throws {never} */
 export const parseCellName: (name: string) => CellRef | undefined = parsing
+/** @throws {never} */
+export const spaceOf: (person: PersonId) => OrgId = spaceOfPerson
+/** @throws {never} */
+export const ownerOfSpace: (org: OrgId) => PersonId = spaceOwner
+export const everyInstance: InstanceKey = anyKey
 export const ids: {
   /** @throws {never} */ readonly parse: <B extends string>(brand: B, input: unknown) => Brand<string, B> | undefined
   /** @throws {never} */ readonly make: <B extends string>(brand: B) => Brand<string, B>
@@ -66,7 +71,7 @@ export const verifiedFrom: (evidence: Evidence) => Verified = verifying
 export interface Acting {
   readonly principal: Verified
   readonly org?: OrgId
-  readonly role?: "Owner" | "Admin" | "Developer" | "Billing" | "Reviewer" | "Staff"
+  readonly role?: "Owner" | "Editor" | "Viewer" | "Member" | "Invited" | "Staff"
 }
 
 export interface LogPosition { readonly cell: CellRef; readonly area: string; readonly key: InstanceKey; readonly seq: number }
@@ -112,14 +117,16 @@ export interface WireInstance {
 
 export interface EmitRule<Proof, Detail, Msg> {
   readonly wire: WireInstance & { readonly side: "Emit" }
-  /** @throws {never} */ readonly payload: (accepted: Proof, before: unknown, detail: Detail, key: InstanceKey) => Msg | undefined
+  /** @throws {never} */ readonly payload: (accepted: Proof, before: unknown, detail: Detail, key: InstanceKey, from: CellRef) => Msg | undefined
   /** @throws {never} */ readonly to: (msg: Msg, from: CellRef) => { readonly cell: CellRef; readonly key: InstanceKey }
+  readonly carries: boolean
 }
 /** @throws {never} */
 export const emit: <Proof, Detail, Msg>(
   wire: WireInstance & { readonly side: "Emit" },
   payload: EmitRule<Proof, Detail, Msg>["payload"],
   to: EmitRule<Proof, Detail, Msg>["to"],
+  carries?: boolean,
 ) => EmitRule<Proof, Detail, Msg> = emitting
 
 export interface AcceptRule<Ev, By, Detail, Msg> {
@@ -198,6 +205,7 @@ export interface Host<S, Ev extends { readonly type: string }, By, Proof, Detail
     /** @throws {never} */ readonly onEnd: (state: S) => ReadonlyArray<Ev>
   }
   /** @throws {never} */ readonly redact: (event: Ev) => Ev
+  readonly copy?: (key: InstanceKey) => Effect.Effect<object, never, CellStore>
 }
 
 export interface Job<Ev, Proof, R = never> {
@@ -217,7 +225,7 @@ export interface GenMachine<S, Ev, By, Proof> {
 /** @throws {never} */
 export const host: <S, Ev extends { readonly type: string }, By, Proof, Detail = void, R = never>(
   gen: GenMachine<S, Ev, By, Proof>,
-  options: Pick<Host<S, Ev, By, Proof, Detail, R>, "cell" | "self" | "reads"> & Partial<Pick<Host<S, Ev, By, Proof, Detail, R>, "lens" | "clock" | "jobs" | "lease" | "redact">>,
+  options: Pick<Host<S, Ev, By, Proof, Detail, R>, "cell" | "self" | "reads"> & Partial<Pick<Host<S, Ev, By, Proof, Detail, R>, "lens" | "clock" | "jobs" | "lease" | "redact" | "copy">>,
 ) => Host<S, Ev, By, Proof, Detail, R> = hosting
 
 export interface AreaModule<Name extends string> {

@@ -4,10 +4,10 @@ import type { Acting, OrgId } from "@vc/kit"
 
 const person = ids.make("PersonId")
 
-export function memberOf(org: OrgId, role: Acting["role"] = "Developer"): Acting {
+export function memberOf(org: OrgId, role: Acting["role"] = "Editor"): Acting {
   return { principal: verifiedFrom({ kind: "session", person, via: "web" }), org, role }
 }
 
 export function reviewerOf(org: OrgId, link = "lnk_review"): Acting {
-  return { principal: verifiedFrom({ kind: "review", link, name: "Client" }), org, role: "Reviewer" }
+  return { principal: verifiedFrom({ kind: "review", link, name: "Client" }), org, role: "Viewer" }
 }

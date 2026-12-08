@@ -1,8 +1,8 @@
-// spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/identity/index.md, "Story: Answer a support question"; spec/review/index.md, "Story: Comment and approve as a client"
-import type { Acting, BoundTool, CellRef, Evidence, InstanceKey, OrgId, PersonId, Principal, ProjectId, Surface, Verified } from "@vc/kit"
-import { Clock, cellName, verifiedFrom } from "@vc/kit"
+// spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Every person gets their own space at their first sign-in, which holds only them, and anyone signed in makes a team"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/identity/index.md, "Story: Answer a support question"; spec/review/index.md, "Story: Comment and approve as a client"
+import type { Acting, BoundTool, CellRef, ClockShape, Evidence, IdemKey, InstanceKey, OrgId, PersonId, Principal, ProjectId, Surface, Verified } from "@vc/kit"
+import { Clock, cellName, spaceOf, verifiedFrom } from "@vc/kit"
 import type { Permission } from "../gen/identity.effect.vibe"
-import { Schemas, may, parseState, seated } from "../gen/identity.effect.vibe"
+import { Schemas, belongs, may, parseState } from "../gen/identity.effect.vibe"
 import { heldTask } from "@vc/containers"
 import { Cells } from "./cells.vibe"
 import { teamMayWork, wholeOrg } from "./policies.vibe"
@@ -102,17 +102,21 @@ effect function roleOf(org: OrgId, person: PersonId) {
   return parseState(frame?.state)?.watched
 }
 
-effect function member(principal: Verified, cell: CellRef, person: PersonId): Acting!OutsideTenant!Cells {
+effect function member(principal: Verified, cell: CellRef, person: PersonId, mode: AccessMode): Acting!OutsideTenant!Cells {
+  const outside = new OutsideTenant({ cell: cellName(cell) })
   if (cell.kind === "person") {
-    if (cell.person !== person) throw new OutsideTenant({ cell: cellName(cell) })
-    return { principal, role: "Developer" }
+    if (cell.person !== person) throw outside
+    return { principal, role: "Owner" }
   }
   if (cell.kind === "cache" && cell.scope === "public") return { principal }
   const org = orgOf(cell)
-  if (org === undefined) throw new OutsideTenant({ cell: cellName(cell) })
+  if (org === undefined) throw outside
+  if (org === spaceOf(person)) return { principal, org, role: "Owner" }
+  if (cell.kind !== "org") throw outside
   const role = try roleOf(org, person)
-  if (role === undefined || !seated(role)) throw new OutsideTenant({ cell: cellName(cell) })
-  return { principal, org, role }
+  if (role !== undefined && (belongs(role) || role === "Invited")) return { principal, org, role }
+  if (mode === "read") throw outside
+  return { principal, org }
 }
 
 effect function nowMs(): number!! {
@@ -136,7 +140,7 @@ effect function reviewerActing(principal: Verified, cell: CellRef, link: string)
   ) {
     throw new OutsideTenant({ cell: cellName(cell) })
   }
-  return { principal, org: cell.org, role: "Reviewer" }
+  return { principal, org: cell.org, role: "Viewer" }
 }
 
 export effect function recordStaffSupportAccess(person: PersonId, org: OrgId, cell: string, area?: string, why?: string): void!! {
@@ -166,7 +170,7 @@ export effect function acting(evidence: Evidence, cell: CellRef, mode: AccessMod
   const principal = verifiedFrom(evidence)
   const outside = fail(new OutsideTenant({ cell: cellName(cell) }))
   return try match (principal) {
-    when { kind: "person", let person }: member(principal, cell, person);
+    when { kind: "person", let person }: member(principal, cell, person, mode);
     when { kind: "run" }: runReaches(principal, cell) ? succeed({ principal, org: principal.org } satisfies Acting) : outside;
     when { kind: "reviewer", let link }: reviewerActing(principal, cell, link);
     when { kind: "staff", let person }: staffActing(principal, cell, person, mode, area, staffAction, why);
@@ -218,6 +222,19 @@ function evidenceOf(principal: Record<string, unknown>): Evidence {
 
 export function viewerFromJson(raw: { readonly principal: Record<string, unknown>; readonly org?: OrgId; readonly role?: Acting["role"] }): Acting {
   return { ...raw, principal: verifiedFrom(evidenceOf(raw.principal)) }
+}
+
+export effect function welcome(cells: Pick<Cells.Shape, "command">, clock: ClockShape, person: PersonId) {
+  const org = spaceOf(person)
+  const now = try clock.now
+  try cells.command({ kind: "person", person }, { kind: "outside", type: "billing.signedUp", body: { now }, id: `signedUp:${person}` })
+  return try cells.command({ kind: "org", org }, {
+    kind: "tool",
+    tool: "identity_makeSpace",
+    acting: { principal: verifiedFrom({ kind: "session", person, via: "web" }) },
+    input: { org, space: "Own" },
+    idem: `space:${person}` as IdemKey,
+  })
 }
 
 export const nobody: Credentials.Shape = { evidence: () => succeed(undefined) }

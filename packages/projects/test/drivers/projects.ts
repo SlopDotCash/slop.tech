@@ -62,7 +62,7 @@ async function stepDirect(db: Database, key: string, event: Event, by: Actor): P
 }
 
 function actingForActor(org: OrgId, actor: Actor): Acting | undefined {
-  if (actor === "Owner" || actor === "Admin" || actor === "Developer" || actor === "Billing" || actor === "Reviewer") {
+  if (actor === "Owner" || actor === "Editor" || actor === "Viewer") {
     return memberActing(org, actor);
   }
   if (actor === "Outsider") return outsiderActing();
@@ -99,7 +99,7 @@ export const driver: Driver = {
 
   async dispatch(key, event, by) {
     const state = active();
-    const actor = (by ?? "Developer") as Actor;
+    const actor = (by ?? "Owner") as Actor;
     const acting = actingForActor(state.org, actor);
 
     if (acting !== undefined) {

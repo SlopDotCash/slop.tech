@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -106,24 +105,12 @@ function formatErrorMessage(status: number, body: unknown, fallback: string): st
 
 async function requestJson(
   url: string,
-  options: {
-    readonly method?: "GET" | "POST";
-    readonly token?: string;
-    readonly body?: unknown;
-    readonly idempotencyKey?: string;
-  } = {},
+  options: { readonly token?: string } = {},
 ): Promise<{ readonly ok: true; readonly res: HttpResponse } | { readonly ok: false; readonly message: string }> {
-  const method = options.method ?? "GET";
   const headers: Record<string, string> = { accept: "application/json" };
   if (options.token !== undefined) headers.authorization = `Bearer ${options.token}`;
-  if (options.idempotencyKey !== undefined) headers["idempotency-key"] = options.idempotencyKey;
-  let body: string | undefined;
-  if (options.body !== undefined) {
-    headers["content-type"] = "application/json";
-    body = JSON.stringify(options.body);
-  }
   try {
-    const response = await fetch(url, { method, headers, body });
+    const response = await fetch(url, { headers });
     const text = await response.text();
     return {
       ok: true,
@@ -430,14 +417,12 @@ async function runInspect(
   return { ok: true, data: { mode: "http", url: baseUrl, cell, ...(body ?? { result: response.res.json }) }, lines };
 }
 
-async function runReplay(
-  baseUrl: string,
-  token: string | undefined,
+function runReplay(
   sqlitePath: string | undefined,
   cell: string | undefined,
   area: string | undefined,
   fromSeqRaw: string | undefined,
-): Promise<CommandResult> {
+): CommandResult {
   let fromSeq = 1;
   if (fromSeqRaw !== undefined) {
     const parsed = Number(fromSeqRaw);
@@ -460,37 +445,7 @@ async function runReplay(
       : { ok: false, message: result.lines.join("\n"), exitCode: 1, data: result.data };
   }
 
-  if (cell === undefined || cell.trim() === "") {
-    return { ok: false, message: "Replay requires a cell name via positional argument or --cell <name>.", exitCode: 2 };
-  }
-  const cellTrimmed = cell.trim();
-  const cellOrg = cellTrimmed.startsWith("org:")
-    ? cellTrimmed.slice("org:".length)
-    : cellTrimmed.includes(":")
-      ? (cellTrimmed.slice(cellTrimmed.indexOf(":") + 1).split("/")[0] ?? cellTrimmed)
-      : cellTrimmed;
-  const response = await requestJson(`${baseUrl}/api/v1/tools/identity_exportRecord`, {
-    method: "POST",
-    token,
-    idempotencyKey: `cli-cells-replay-${randomUUID()}`,
-    body: {
-      org: cellOrg,
-      ...(area !== undefined ? { key: area } : {}),
-      cell: cellTrimmed,
-      ...(fromSeqRaw !== undefined ? { fromSeq } : {}),
-    },
-  });
-  if (!response.ok) return { ok: false, message: response.message, exitCode: 1 };
-  if (!response.res.ok) {
-    return { ok: false, message: formatErrorMessage(response.res.status, response.res.json, `Replay failed for ${cell}`), exitCode: 1, data: response.res.json };
-  }
-  const body = asRecord(response.res.json);
-  const replayed = textOf(body?.replayed ?? body?.events, "0");
-  return {
-    ok: true,
-    data: { mode: "http", url: baseUrl, cell, result: response.res.json },
-    lines: [`replayed ${cell}  events:${replayed}`],
-  };
+  return { ok: false, message: "Replay reads a cell's own SQLite file: pass --sqlite <path>.", exitCode: 2 };
 }
 
 export const cellsCommand = defineCommand({
@@ -518,7 +473,7 @@ export const cellsCommand = defineCommand({
     if (action === "health") return runHealth(baseUrl, token);
     if (action === "list") return runList(baseUrl, token, flags.sqlite, flags.cell);
     if (action === "inspect") return runInspect(baseUrl, token, flags.sqlite, targetCell, flags.area);
-    if (action === "replay") return runReplay(baseUrl, token, flags.sqlite, targetCell, flags.area, flags["from-seq"]);
+    if (action === "replay") return runReplay(flags.sqlite, targetCell, flags.area, flags["from-seq"]);
 
     return {
       ok: false,

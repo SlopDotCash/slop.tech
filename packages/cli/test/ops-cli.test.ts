@@ -1,4 +1,4 @@
-// spec/identity/index.md, "Story: Suspend an organization"; spec/billing/index.md, "Story: Choose a plan"; spec/containers/index.md, "Story: Clean up after me"; spec/system/index.md, "Story: Work runs only while the team may work"
+// spec/identity/index.md, "Story: Suspend an account"; spec/billing/index.md, "Story: Choose a plan"; spec/containers/index.md, "Story: Clean up after me"; spec/system/index.md, "Story: Work runs only while the team may work"
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -167,7 +167,7 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
         return;
       }
       if (call.path === "/api/v1/tools") {
-        sendJson(res, 200, { tools: [{ name: "identity_exportRecord" }, { name: "identity_suspend" }] });
+        sendJson(res, 200, { tools: [{ name: "identity_readOrg" }, { name: "identity_suspend" }] });
         return;
       }
       if (call.headers.authorization !== "Bearer staff_secret") {
@@ -189,10 +189,6 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
           machines: [{ area: "identity", key: "main", seq: 4 }],
           outbox: [{ id: "out_1", kind: "wire", attempts: 0 }],
         });
-        return;
-      }
-      if (call.method === "POST" && call.path === "/api/v1/tools/identity_exportRecord") {
-        sendJson(res, 200, { ok: true, replayed: 4, seq: 4 });
         return;
       }
       sendJson(res, 404, { error: "not found" });
@@ -224,11 +220,8 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
     expect(inspectData.cell).toBe("org:org_01");
     expect(inspectData.machines).toHaveLength(1);
 
-    const replayed = await execCli(["cells", "replay", "org:org_01", "--url", server.url, "--token", "staff_secret", "--area", "identity", "--from-seq", "1", "--json"]);
-    expect(replayed.code).toBe(0);
-    const replayCall = server.calls.find((c) => c.path === "/api/v1/tools/identity_exportRecord");
-    expect(replayCall?.headers["idempotency-key"]).toMatch(/^cli-cells-replay-/);
-    expect(replayCall?.json).toEqual({ org: "org_01", key: "identity", cell: "org:org_01", fromSeq: 1 });
+    const replayedOverHttp = await execCli(["cells", "replay", "org:org_01", "--url", server.url, "--token", "staff_secret", "--area", "identity", "--from-seq", "1", "--json"]);
+    expect(replayedOverHttp.code).toBe(2);
 
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vc-cli-cells-"));
     tempDirs.push(dir);
@@ -359,7 +352,7 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
     expect(idempotent.code).toBe(0);
   });
 
-  it(`staff: manages orgs, suspend/reinstate, each person's margins (lowest first), and the orphan list (spec/identity/index.md, "Story: Suspend an organization"; spec/billing/index.md, "Story: Watch each person's margin"; spec/containers/index.md, "Story: Clean up after me")`, async () => {
+  it(`staff: manages orgs, suspend/reinstate, each person's margins (lowest first), and the orphan list (spec/identity/index.md, "Story: Suspend an account"; spec/billing/index.md, "Story: Watch each person's margin"; spec/containers/index.md, "Story: Clean up after me")`, async () => {
     const server = await startServer((call, _req, res) => {
       if (call.headers.authorization !== "Bearer staff_secret") {
         sendJson(res, 403, { kind: "refused", why: { kind: "NotPermitted", needs: "Staff" } });
@@ -368,8 +361,8 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
       if (call.method === "GET" && call.path === "/api/v1/lists/orgs") {
         sendJson(res, 200, {
           orgs: [
-            { id: "org_01", name: "Acme", suspended: false, balanceCents: 4200 },
-            { id: "org_02", name: "AbuseCo", suspended: true, balanceCents: 0 },
+            { id: "org_01", name: "Acme", suspended: false },
+            { id: "org_02", name: "AbuseCo", suspended: true },
           ],
         });
         return;
@@ -513,7 +506,7 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
     expect([unknownCommit.code, noBase.code]).toEqual([1, 2]);
   });
 
-  it('contract parity: every Control tool called by packages/cli exists in generated domain specs (spec/identity/index.md, "Story: Suspend an organization")', () => {
+  it('contract parity: every Control tool called by packages/cli exists in generated domain specs (spec/identity/index.md, "Story: Suspend an account")', () => {
     const packagesDir = path.join(repoRoot, "packages");
     const registered = new Set<string>();
     for (const pkg of fs.readdirSync(packagesDir)) {

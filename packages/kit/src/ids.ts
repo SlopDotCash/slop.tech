@@ -1,4 +1,4 @@
-import type { CellRef } from "./kit.ts"
+import type { CellRef, InstanceKey } from "./kit.ts"
 
 type Brand<T, B extends string> = T & { readonly __brand: B }
 
@@ -39,6 +39,18 @@ export const ids = {
   },
   /** @throws {never} */
   make: <B extends string>(brand: B): Brand<string, B> => `${prefixOf(brand)}${ulid()}` as Brand<string, B>,
+}
+
+export const everyInstance = "*" as InstanceKey
+
+/** @throws {never} */
+export function spaceOf(person: Brand<string, "PersonId">): Brand<string, "OrgId"> {
+  return `${prefixOf("OrgId")}${person.slice(prefixOf("PersonId").length)}` as Brand<string, "OrgId">
+}
+
+/** @throws {never} */
+export function ownerOfSpace(org: Brand<string, "OrgId">): Brand<string, "PersonId"> {
+  return `${prefixOf("PersonId")}${org.slice(prefixOf("OrgId").length)}` as Brand<string, "PersonId">
 }
 
 /** @throws {never} */

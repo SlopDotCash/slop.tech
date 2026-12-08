@@ -3,14 +3,14 @@ import * as Cloudflare from "@alchemy.run/cloudflare"
 import type { RawWebSocket } from "@alchemy.run/cloudflare"
 import type { FunctionContext } from "alchemy/Runtime/Function"
 import { RuntimeContext } from "alchemy/RuntimeContext"
-import type { AreaModule, CellDef, CellKind, CellRef, CellRuntime, ClockShape, Command, CourierShape, Endpoints, Frame, InstanceKey, Acting, Policies, ProjectorShape, ProviderInputsShape, Reply, Signal, SqlDriver } from "@vc/kit"
+import type { AreaModule, CellDef, CellKind, CellRef, CellRuntime, ClockShape, Command, CourierShape, Endpoints, Frame, InstanceKey, Acting, PersonId, Policies, ProjectorShape, ProviderInputsShape, Reply, Signal, SqlDriver } from "@vc/kit"
 import { CellStore, Clock, Courier, Projector, ProviderInputs, cellName, cellsOf, parseCellName, serveCell, unwiredEndpoints } from "@vc/kit"
 import { Cells, firstFrame, sure } from "./cells.vibe"
 import { followed, systemClock, twinClock, twinPollMs } from "./clock.vibe"
 import { d1FromBridge, isD1Like, type D1DatabaseLike, type SqlOp } from "./db.vibe"
 import type { Watching } from "./durable.platform.ts"
 import { hangUp, messages, remember, say, socketOf, sqlDriver, watchRequest, watching } from "./durable.platform.ts"
-import { Credentials, ReviewLinks, StaffAudit, viewerFromJson } from "./edge.auth.vibe"
+import { Credentials, ReviewLinks, StaffAudit, viewerFromJson, welcome } from "./edge.auth.vibe"
 import { GitEdge, d1PermitStore, defaultPushBodyLimit, type GitEdgeConfig } from "./git.vibe"
 import { ListsService, d1ListsStore, listingMine, type ListsStore } from "./lists.vibe"
 import { boatPlans, policiesFor } from "./policies.vibe"
@@ -40,6 +40,7 @@ export interface AuthWorkerDeps {
   readonly clock: ClockShape
   readonly endpoints: Endpoints
   readonly secrets: Readonly<Record<string, string>>
+  readonly welcome: (person: PersonId) => Promise<void>
 }
 
 export interface AuthWorkerBundle {
@@ -75,8 +76,6 @@ const controlSecretNames: ReadonlyArray<string> = [
   "ARTIFACTS_NAMESPACE",
   "ARTIFACTS_TOKEN",
   "PUSH_BODY_LIMIT",
-  "GITHUB_CLIENT_ID",
-  "GITHUB_CLIENT_SECRET",
   "GOOGLE_CLIENT_ID",
   "GOOGLE_CLIENT_SECRET",
   "APPLE_CLIENT_ID",
@@ -187,7 +186,7 @@ export function lower(def: CellDef<CellKind>, wired: Wiring, reach: Reach) {
         const ref = try cellRef(name)
         try sure(() => store.run("create table if not exists cell (name text primary key)"))
         try sure(() => store.run("insert or ignore into cell (name) values (?)", name))
-        const runtime = listingMine(ref, try served(ref, store), () => reach.lists, time.clock)
+        const runtime = listingMine(ref, try served(ref, store), () => reach.lists, time.clock, (signal) => courier.deliver(signal) |> Effect.map(%, () => true) |> Effect.catch(%, () => succeed(false)))
         running = runtime
         for (const { socket, watch } of watching(state.raw)) try follow(runtime, socket, watch)
         return runtime
@@ -317,11 +316,6 @@ export function controlWorker(
     const listsStore = d1ListsStore(db)
     reach.lists = listsStore
     const gitConfig = buildGitConfig(wired, db)
-    const authBundle = makeAuthBundle === undefined
-      ? undefined
-      : makeAuthBundle({ db, clock: wired.clock, endpoints: wired.inputs.endpoints, secrets: wired.inputs.secrets })
-    const resolvedCredentials = authBundle?.credentials ?? credentials
-
     const cells: Cells.Shape = {
       command: (ref: CellRef, command: Command) => effect {
         const { name, stub } = try stubOf(namespaces, ref)
@@ -343,6 +337,17 @@ export function controlWorker(
         )
       }),
     }
+
+    const authBundle = makeAuthBundle === undefined
+      ? undefined
+      : makeAuthBundle({
+        db,
+        clock: wired.clock,
+        endpoints: wired.inputs.endpoints,
+        secrets: wired.inputs.secrets,
+        welcome: (person) => Effect.runPromise(Effect.asVoid(welcome(cells, wired.clock, person))),
+      })
+    const resolvedCredentials = authBundle?.credentials ?? credentials
 
     const runtimeCtx = Option.getOrUndefined(try Effect.serviceOption(RuntimeContext)) as unknown as FunctionContext | undefined
     if (runtimeCtx !== undefined && typeof runtimeCtx.listen === "function") {

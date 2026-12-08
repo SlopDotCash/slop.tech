@@ -3,10 +3,10 @@ import { betterAuth, type BetterAuthOptions, type BetterAuthPlugin } from "bette
 import { APIError, createAuthMiddleware, getSessionFromCtx } from "better-auth/api"
 import { getMigrations } from "better-auth/db/migration"
 import { genericOAuth, magicLink, organization, type GenericOAuthConfig } from "better-auth/plugins"
-import { adminAc, memberAc, ownerAc } from "better-auth/plugins/organization/access"
+import { memberAc, ownerAc } from "better-auth/plugins/organization/access"
 import { passkey } from "@better-auth/passkey"
-import { isReservedSlug } from "@vc/kit"
-import type { ClockShape, Endpoints } from "@vc/kit"
+import { ids, isReservedSlug } from "@vc/kit"
+import type { ClockShape, Endpoints, PersonId } from "@vc/kit"
 
 export interface EmailDeliveryConfig {
   readonly endpoint: string
@@ -56,8 +56,6 @@ function isAuthD1(value: unknown): value is AuthD1Database {
 }
 
 export interface SocialOAuthSecrets {
-  readonly githubClientId?: string
-  readonly githubClientSecret?: string
   readonly googleClientId?: string
   readonly googleClientSecret?: string
   readonly appleClientId?: string
@@ -86,6 +84,7 @@ export interface AuthSetup {
   readonly emailRateLimit?: EmailRateLimitConfig
   readonly turnstile?: TurnstileConfig
   readonly social?: SocialOAuthSecrets
+  readonly welcome?: (person: PersonId) => Promise<void>
 }
 
 export error AuthMisconfigured { cause: unknown }
@@ -94,9 +93,9 @@ export const authPaths = {
   base: "/auth",
 } as const
 
-export const memberRoles = { owner: "Owner", admin: "Admin", developer: "Developer", billing: "Billing" } as const
+export const memberRoles = { owner: "Owner", member: "Member" } as const
 
-const orgRoles = { owner: ownerAc, admin: adminAc, developer: memberAc, billing: memberAc }
+const orgRoles = { owner: ownerAc, member: memberAc }
 
 const slugPattern = /^(?=.{1,40}$)[a-z0-9]+(?:-[a-z0-9]+)*$/
 
@@ -155,7 +154,7 @@ async function slugAllowed(slug: string | undefined, tombstones: SlugTombstones)
 
 function oneRole(role: string) {
   if (Object.hasOwn(memberRoles, role)) return Promise.resolve(undefined)
-  return Promise.reject(new APIError("BAD_REQUEST", { message: "a member holds exactly one role: owner, admin, developer or billing" }))
+  return Promise.reject(new APIError("BAD_REQUEST", { message: "a member holds exactly one role: owner or member" }))
 }
 
 type StoredSlug = (organizationId: string) => Promise<string | undefined>
@@ -240,8 +239,6 @@ export function turnstileConfigFrom(endpoints?: Partial<Endpoints>, secrets?: Re
 
 function socialSecretsFrom(secrets?: Readonly<Record<string, string>>, override?: SocialOAuthSecrets): SocialOAuthSecrets {
   return {
-    githubClientId: override?.githubClientId ?? secrets?.GITHUB_CLIENT_ID,
-    githubClientSecret: override?.githubClientSecret ?? secrets?.GITHUB_CLIENT_SECRET,
     googleClientId: override?.googleClientId ?? secrets?.GOOGLE_CLIENT_ID,
     googleClientSecret: override?.googleClientSecret ?? secrets?.GOOGLE_CLIENT_SECRET,
     appleClientId: override?.appleClientId ?? secrets?.APPLE_CLIENT_ID,
@@ -363,18 +360,6 @@ function magicLinkEmailRateLimit(clock: ClockShape, limit: EmailRateLimitConfig)
 function buildGenericOAuthConfigs(oauthBase: string, social: SocialOAuthSecrets): Array<GenericOAuthConfig> {
   const base = oauthBase.replace(/\/+$/, "")
   const configs: Array<GenericOAuthConfig> = []
-  if (social.githubClientId && social.githubClientSecret) {
-    configs.push({
-      providerId: "github",
-      clientId: social.githubClientId,
-      clientSecret: social.githubClientSecret,
-      authorizationUrl: `${base}/github/login/oauth/authorize`,
-      tokenUrl: `${base}/github/login/oauth/access_token`,
-      userInfoUrl: `${base}/github/user`,
-      scopes: ["read:user", "user:email"],
-      pkce: true,
-    })
-  }
   if (social.googleClientId && social.googleClientSecret) {
     configs.push({
       providerId: "google",
@@ -405,9 +390,6 @@ function buildGenericOAuthConfigs(oauthBase: string, social: SocialOAuthSecrets)
 
 function nativeSocialProviders(social: SocialOAuthSecrets): BetterAuthOptions["socialProviders"] {
   const providers: NonNullable<BetterAuthOptions["socialProviders"]> = {}
-  if (social.githubClientId && social.githubClientSecret) {
-    providers.github = { clientId: social.githubClientId, clientSecret: social.githubClientSecret }
-  }
   if (social.googleClientId && social.googleClientSecret) {
     providers.google = { clientId: social.googleClientId, clientSecret: social.googleClientSecret }
   }
@@ -443,7 +425,11 @@ function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombs
     database: setup.database,
     trustedOrigins: [setup.origin],
     rateLimit: { enabled: true, storage: "database", customRules: signInLimits },
-    advanced: { ipAddress: { ipAddressHeaders: ["cf-connecting-ip"] } },
+    advanced: {
+      ipAddress: { ipAddressHeaders: ["cf-connecting-ip"] },
+      database: { generateId: ({ model }) => ids.make(model === "user" ? "PersonId" : model) },
+    },
+    databaseHooks: { session: { create: { after: async (session) => setup.welcome?.(session.userId as PersonId) } } },
     ...(nativeSocial !== undefined ? { socialProviders: nativeSocial } : {}),
     plugins: [
       passkey({ rpID: new URL(setup.origin).hostname, rpName: "slop.tech", origin: setup.origin }),

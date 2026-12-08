@@ -4,7 +4,7 @@ import type { Acting, OrgId, PersonId } from "@vc/kit"
 
 export function builderOf(
   org: OrgId,
-  role: Acting["role"] = "Developer",
+  role: Acting["role"] = "Editor",
   person: PersonId = ids.make("PersonId"),
 ): Acting {
   return {

@@ -1,4 +1,4 @@
-// spec/system/index.md, "Story: Work runs only while the team may work"; spec/identity/index.md, "Story: Close the organization"; spec/billing/index.md, "Story: Watch each person's margin"
+// spec/system/index.md, "Story: Work runs only while the team may work"; spec/identity/index.md, "Story: Delete a team"; spec/billing/index.md, "Story: Watch each person's margin"
 import type { CellRef, OrgId, ProjectorShape } from "@vc/kit"
 import { MarginRow } from "@vc/billing"
 import { CallIndexRow } from "@vc/models"

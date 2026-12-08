@@ -4,18 +4,18 @@ import type { Acting, OrgId, PersonId, ProjectId } from "@vc/kit"
 
 const person = ids.make("PersonId")
 
-export function memberOf(org: OrgId, role: Acting["role"] = "Developer", who: PersonId = person): Acting {
+export function memberOf(org: OrgId, role: Acting["role"] = "Editor", who: PersonId = person): Acting {
   return { principal: verifiedFrom({ kind: "session", person: who, via: "web" }), org, role }
 }
 
 export function visitorOf(org: OrgId, name: string): Acting {
-  return { principal: verifiedFrom({ kind: "review", link: "lnk_design", name }), org, role: "Reviewer" }
+  return { principal: verifiedFrom({ kind: "review", link: "lnk_design", name }), org, role: "Viewer" }
 }
 
 export function runOf(org: OrgId, project: ProjectId): Acting {
   return {
     principal: verifiedFrom({ kind: "runToken", org, project, container: ids.make("ContainerId"), lease: ids.make("LeaseId"), trusted: true }),
     org,
-    role: "Developer",
+    role: "Editor",
   }
 }

@@ -4,7 +4,7 @@ import type { Acting, OrgId, PersonId } from "@vc/kit";
 /** @throws {never} */
 export function memberActing(
   org: OrgId,
-  role: "Owner" | "Admin" | "Developer" | "Billing" | "Reviewer",
+  role: "Owner" | "Editor" | "Viewer",
   person: PersonId = ids.make("PersonId"),
 ): Acting {
   return {

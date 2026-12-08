@@ -48,7 +48,7 @@ effect function callReadChecks(
   key?: string,
 ) {
   const reply = try cells
-    .transport(builderOf(org, "Developer"))
+    .transport(builderOf(org, "Editor"))
     .tool(
       "checks_readChecks",
       { org, project, ...(key === undefined ? {} : { key }) },

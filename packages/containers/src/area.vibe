@@ -45,7 +45,7 @@ export function poolMachine(): GenMachine<Pool, PoolEvent, unknown, Pool> {
 
 function mayBuild(acting: Acting): boolean {
   return acting.principal.kind === "service" || acting.principal.kind === "staff" ||
-    acting.role === "Owner" || acting.role === "Admin" || acting.role === "Developer"
+    acting.role === "Owner" || acting.role === "Editor"
 }
 
 function containerCellOf(input: { readonly org: string; readonly project: string; readonly container: string }): CellRef {

@@ -227,7 +227,7 @@ const toWorker = { emit: { ...kickBase, side: "Emit" as const } satisfies WireIn
 schema Counted { project: string }
 
 function tool(name: string, value: string): ToolInstance {
-  return { name, fullName: `toy_${name}`, does: { tag: "Sends", value }, as: ["Developer"], needs: "Developer", surfaces: ["Run"] }
+  return { name, fullName: `toy_${name}`, does: { tag: "Sends", value }, as: ["Editor"], needs: "Editor", surfaces: ["Run"] }
 }
 
 schema Keyed { key: string }
@@ -398,7 +398,7 @@ export const toy: AreaModule<"toy"> = { ...defined, hosts: [...defined.hosts, ho
 const someone = ids.make("PersonId")
 
 export function actingAs(person: PersonId = someone, org?: OrgId): Acting {
-  return { principal: verifiedFrom({ kind: "session", person, via: "web" }), ...(org === undefined ? {} : { org }), role: "Developer" }
+  return { principal: verifiedFrom({ kind: "session", person, via: "web" }), ...(org === undefined ? {} : { org }), role: "Editor" }
 }
 
 export const acting: Acting = actingAs()

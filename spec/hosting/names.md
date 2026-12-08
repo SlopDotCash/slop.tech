@@ -16,7 +16,7 @@ Why: [PRD, Preview, publish and domains](../product/prd.md#preview-publish-and-d
 A project is named by its organization and its id together, so a claim made
 in one organization never touches a project of another. A person claims and
 renames a name for a project they may build in; that is checked where they
-ask, so here the person is only a Person. Projects release a deleted project's name, and
+ask, so here the person is only a Person. Projects release a purged project's name, and
 Staff keep the reserved list.
 
 ```quint
@@ -75,7 +75,9 @@ pure def rename(n: Names, name: str, project: str, by: Sender): Names =
   { ...n, claims: n.claims.select(c => c.project != project).append({ name: name, project: project }) }
 ```
 
-### A deleted project's name is released
+### A purged project's name is released
+
+A deleted project keeps its name for the 30 days it can be restored.
 
 ```quint
 pure def canRelease(n: Names, project: str, by: Sender): bool = by == Projects and holds(n, project)
@@ -124,6 +126,13 @@ someone who may build in it.
 
 ```quint
 import tool as T from "../kinds/tool"
+import wire as W from "../kinds/wire"
+
+pure val acceptProjectsReleaseNames: W::Wire = {
+  name: "projectsReleaseNames", side: W::Accept, from: "projects",
+  after: Set("purge"), to: "hosting__names",
+  does: "release", as: "Projects", onRefused: W::Drop, machine: reflected
+}
 
 pure val toolCheckName: T::Tool = {
   name: "checkName", fullName: "hosting_checkName", does: T::Reads, as: Set(),

@@ -1,4 +1,4 @@
-// spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Remove someone completely"; spec/identity/index.md, "Story: Close the organization"; spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"
+// spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Delete a team"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question"
 import { assert, it } from "@effect/vitest"
 import { Clock, ProviderInputs, ids, type Acting, type CellRef, type IdemKey, type OrgId, type PersonId } from "@vc/kit"
 import { inCells, scratchDir } from "@vc/harness"
@@ -24,7 +24,7 @@ function personActing(role: Acting["role"], org: OrgId, person: PersonId): Actin
   return { principal, org, role }
 }
 
-it.live(`Sign in, work as a team, remove/close/suspend/support: magic link emails through Email twin, Turnstile and OAuth twins verify via endpoints, invite/accept/role/remove/export/suspend/reinstate/dormancy work end-to-end, the owner closes the organization, and Apple S2S webhook delivers (spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Remove someone completely"; spec/identity/index.md, "Story: Close the organization"; spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
+it.live(`Sign in, work as a team, delete a team, suspend and support: magic link emails through Email twin, Turnstile and OAuth twins verify via endpoints, invite/accept/role/suspend/reinstate work end-to-end, the owner deletes the team, and Apple S2S webhook delivers (spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Delete a team"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
   provide startTwins(["clock", "email", "turnstile", "oauth"]) {
     const twins = try Twins
     const env = try inCells([identity], {
@@ -78,7 +78,7 @@ it.live(`Sign in, work as a team, remove/close/suspend/support: magic link email
       kind: "tool",
       tool: "identity_invite",
       acting: owner,
-      input: { org, role: "Developer", forMe: true },
+      input: { org, forMe: true },
       idem: "id-inv-1" as IdemKey,
     })
     const accepted = try rt.command({
@@ -92,15 +92,8 @@ it.live(`Sign in, work as a team, remove/close/suspend/support: magic link email
       kind: "tool",
       tool: "identity_changeRole",
       acting: owner,
-      input: { org, role: "Admin" },
+      input: { org, role: "Owner" },
       idem: "id-role-1" as IdemKey,
-    })
-    const exported = try rt.command({
-      kind: "tool",
-      tool: "identity_exportRecord",
-      acting: owner,
-      input: { org },
-      idem: "id-exp-1" as IdemKey,
     })
     const support = try rt.command({
       kind: "tool",
@@ -134,7 +127,7 @@ it.live(`Sign in, work as a team, remove/close/suspend/support: magic link email
     const providerOut = try (effect {
       const p = try IdentityProviders
       const tsPass = try p.verifyTurnstile("XXXX.DUMMY.TOKEN.XXXX")
-      const authUrl = try p.oauthAuthorizeUrl("github", "cid-1", "https://app.vibecloud.test/cb", "s1")
+      const authUrl = try p.oauthAuthorizeUrl("google", "cid-1", "https://app.vibecloud.test/cb", "s1")
       return { tsPass, authUrl }
     } |> Effect.provide(%, identityProvidersLayer({
       CF_ACCOUNT_ID: "acct-twin",
@@ -174,8 +167,8 @@ it.live(`Sign in, work as a team, remove/close/suspend/support: magic link email
     )
 
     try promise(() => Promise.resolve(driver.reset()))
-    const d1 = try promise(() => Promise.resolve(driver.dispatch("org-a", { type: "signIn", door: "GitHub" }, "Owner")))
-    const d2 = try promise(() => Promise.resolve(driver.dispatch("org-a", { type: "invite", role: "Billing", forMe: true }, "Owner")))
+    const d1 = try promise(() => Promise.resolve(driver.dispatch("org-a", { type: "signIn", door: "Apple" }, "Owner")))
+    const d2 = try promise(() => Promise.resolve(driver.dispatch("org-a", { type: "invite", forMe: true }, "Owner")))
     const d3 = try promise(() => Promise.resolve(driver.dispatch("org-a", { type: "acceptInvite" }, "Invited")))
     const obs = try promise(() => Promise.resolve(driver.observe("org-a")))
 
@@ -187,21 +180,20 @@ it.live(`Sign in, work as a team, remove/close/suspend/support: magic link email
       assert.strictEqual(invited.kind, "done")
       assert.strictEqual(accepted.kind, "done")
       assert.strictEqual(changed.kind, "done")
-      assert.strictEqual(exported.kind, "done")
       assert.strictEqual(support.kind, "done")
       assert.strictEqual(suspended.kind, "done")
       assert.strictEqual(reinstated.kind, "done")
       assert.strictEqual((reinstated.kind === "done" ? (reinstated.value as Org).suspended : true), false)
       assert.strictEqual(closed.kind, "done")
       assert.strictEqual(providerOut.tsPass.success, true)
-      assert.ok(providerOut.authUrl.includes("/github/login/oauth/authorize"))
+      assert.ok(providerOut.authUrl.includes("/google/o/oauth2/v2/auth"))
       assert.strictEqual(s2sOk.status, 200)
       assert.strictEqual(s2sFakeHeader.status, 401)
       assert.strictEqual(s2sTampered.status, 401)
       assert.strictEqual(s2sFailClosed.status, 401)
       assert.strictEqual(s2sStale.status, 401)
       assert.deepStrictEqual([d1, d2, d3], ["accepted", "accepted", "accepted"])
-      assert.strictEqual(obs.billers, 1)
+      assert.strictEqual(obs.members, 1)
     })
   }
 })

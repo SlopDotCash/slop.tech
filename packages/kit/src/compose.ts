@@ -28,7 +28,7 @@ export function listenerArea(listener: AnyListener): string | undefined {
 /** @throws {never} */
 export function host<S, Ev extends { readonly type: string }, By, Proof, Detail = void, R = never>(
   gen: GenMachine<S, Ev, By, Proof>,
-  options: Pick<Host<S, Ev, By, Proof, Detail, R>, "cell" | "self" | "reads"> & Partial<Pick<Host<S, Ev, By, Proof, Detail, R>, "lens" | "clock" | "jobs" | "lease" | "redact">>,
+  options: Pick<Host<S, Ev, By, Proof, Detail, R>, "cell" | "self" | "reads"> & Partial<Pick<Host<S, Ev, By, Proof, Detail, R>, "lens" | "clock" | "jobs" | "lease" | "redact" | "copy">>,
 ): Host<S, Ev, By, Proof, Detail, R> {
   return {
     module: gen.module,
@@ -42,6 +42,7 @@ export function host<S, Ev extends { readonly type: string }, By, Proof, Detail 
     jobs: options.jobs ?? [],
     ...(options.lease === undefined ? {} : { lease: options.lease }),
     redact: options.redact ?? ((event) => event),
+    ...(options.copy === undefined ? {} : { copy: options.copy }),
   }
 }
 
@@ -50,8 +51,9 @@ export function emit<Proof, Detail, Msg>(
   wire: WireInstance & { readonly side: "Emit" },
   payload: EmitRule<Proof, Detail, Msg>["payload"],
   to: EmitRule<Proof, Detail, Msg>["to"],
+  carries = false,
 ): EmitRule<Proof, Detail, Msg> {
-  return { wire, payload, to }
+  return { wire, payload, to, carries }
 }
 
 /** @throws {never} */

@@ -18,8 +18,8 @@ Why: [PRD, Preview, publish and domains](../product/prd.md#preview-publish-and-d
 
 The platform keeps every domain connected anywhere on slop.tech, one
 machine for each domain, so two apps never hold the same one. An app is
-named by its organization and its project together. Someone who may manage
-the project's domains connects and disconnects it, which is checked where
+named by its organization and its project together. The project's owner,
+who alone may manage its domains, connects and disconnects it, which is checked where
 they ask, against that project; the Platform reports what the domain
 company's record and the certificate say. An app connects one domain at a
 time: asking for a second while another is connected, and not disconnecting,
@@ -29,7 +29,7 @@ example.com, which needs a part before it such as www.
 
 ```quint
 import identity as I from "../identity"
-type Sender = Owner | Admin | Developer | Outsider | Staff | Platform
+type Sender = Owner | Editor | Viewer | Outsider | Staff | Platform
 type Standing = NoDomain | SettingUp | Active | NeedsAttention | Disconnecting
 type Problem = NoProblem | RecordMissing | RecordWrong | DomainRefused
 type Domain = { host: str, app: str, standing: Standing, problem: Problem, checks: int }
@@ -40,9 +40,9 @@ pure val hostValues = Set("shop.example")
 pure val appValues = Set("o1/p1", "o2/p1")
 
 pure def roleOf(by: Sender): I::Role =
-  if (by == Owner) I::Owner else if (by == Admin) I::Admin else if (by == Developer) I::Developer
+  if (by == Owner) I::Owner else if (by == Editor) I::Editor else if (by == Viewer) I::Viewer
   else if (by == Staff) I::Staff else I::Outsider
-pure def mayManage(by: Sender): bool = by == Owner or by == Admin
+pure def mayManage(by: Sender): bool = by == Owner
 
 pure def heldElsewhere(d: Domain, app: str): bool = d.standing != NoDomain and d.app != app
 pure val inUseElsewhere: str = "This domain is already in use on another site. Remove it there, then try again."
@@ -184,10 +184,10 @@ pure val toolReadDomain: T::Tool = {
 }
 pure val toolConnectDomain: T::Tool = {
   name: "connectDomain", fullName: "hosting_connectDomain", does: T::Sends("connect"),
-  as: Set("Owner", "Admin"), needs: "ManageDomains", surfaces: Set(T::Web), machine: reflected
+  as: Set("Owner"), needs: "ManageDomains", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolDisconnectDomain: T::Tool = {
   name: "disconnectDomain", fullName: "hosting_disconnectDomain", does: T::Sends("disconnect"),
-  as: Set("Owner", "Admin"), needs: "ManageDomains", surfaces: Set(T::Web), machine: reflected
+  as: Set("Owner"), needs: "ManageDomains", surfaces: Set(T::Web), machine: reflected
 }
 ```
