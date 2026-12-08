@@ -249,12 +249,12 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
       effect signOutDevice(token: string) {
         const res = try jsonReq("/auth/revoke-session", { method: "POST", body: JSON.stringify({ token }) })
         if (!res.ok) throw new SignInRefused({ reason: errorReason(res.body, "That device is still signed in. Try again.") })
-        invalidated()
+        invalidated("sessions")
       },
       effect signOutOthers() {
         const res = try jsonReq("/auth/revoke-other-sessions", { method: "POST", body: "{}" })
         if (!res.ok) throw new SignInRefused({ reason: errorReason(res.body, "The other devices are still signed in. Try again.") })
-        invalidated()
+        invalidated("sessions")
       },
     }
   })

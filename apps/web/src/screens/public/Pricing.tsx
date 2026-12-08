@@ -13,6 +13,7 @@ import { to } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import type { AppRuntime } from "../../runtime.vibe"
 import type { Viewer } from "../../session.vibe"
+import { CancelPlan } from "../account/Billing.tsx"
 import { count, priceText } from "../account/words.ts"
 
 const gives: Readonly<Record<Plan, ReadonlyArray<string>>> = {
@@ -49,9 +50,10 @@ const answers: ReadonlyArray<readonly [string, string]> = [
 
 const usesText = (weight: number) => (weight >= quarters ? (weight === quarters ? "1 call a message" : `${weight / quarters} calls a message`) : `${quarters / weight} messages a call`)
 
-function PlanButton({ runtime, viewer, plan, choice }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly plan: Plan; readonly choice: PlanChoice }) {
+function PlanButton({ runtime, viewer, account, plan, choice }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly account: Account | undefined; readonly plan: Plan; readonly choice: PlanChoice }) {
   const { toast } = useToast()
   const [busy, setBusy] = useState(false)
+  const [cancelling, setCancelling] = useState(false)
   const go = async () => {
     if (viewer === undefined || plan === "Free") return
     setBusy(true)
@@ -68,6 +70,13 @@ function PlanButton({ runtime, viewer, plan, choice }: { readonly runtime: AppRu
       return <Button loading={busy} disabled={busy} onClick={() => void go()}>Choose {priceText(plan)}</Button>
     case "Portal":
       return <Button variant="outline" loading={busy} disabled={busy} onClick={() => void go()}>Move to {priceText(plan)}</Button>
+    case "EndPlan":
+      return (
+        <>
+          <Button variant="outline" onClick={() => setCancelling(true)}>Move to {priceText(plan)}</Button>
+          {cancelling && viewer !== undefined && account !== undefined ? <CancelPlan runtime={runtime} viewer={viewer} account={account} onClose={() => setCancelling(false)} /> : null}
+        </>
+      )
     case "NoChoice":
       return null
     default: {
@@ -99,7 +108,7 @@ function Plans({ runtime, viewer, account }: { readonly runtime: AppRuntime; rea
             <h2 className="flex items-baseline gap-1.5"><span className="text-2xl font-semibold tracking-tight">{priceText(plan)}</span>{plan === "Free" ? null : <span className="text-sm text-muted-foreground">a month</span>}</h2>
             <p><strong className="tabular-nums">{count(callsOf(plan))}</strong> calls a month</p>
             <ul className="flex flex-1 flex-col gap-1 text-sm text-muted-foreground">{gives[plan].map((give) => <li key={give}>{give}</li>)}</ul>
-            <div><PlanButton runtime={runtime} viewer={viewer} plan={plan} choice={choiceFor(viewer, account, plan)} /></div>
+            <div><PlanButton runtime={runtime} viewer={viewer} account={account} plan={plan} choice={choiceFor(viewer, account, plan)} /></div>
           </li>
         ))}
       </ul>

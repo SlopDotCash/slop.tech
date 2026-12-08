@@ -1,4 +1,4 @@
-// spec/web/index.md, "My projects lists the live projects and Deleted the deleted ones, each most recently changed first"; spec/web/index.md, "A part belongs to each story step linked to it or to a part it is inside"; spec/web/index.md, "The composer's chips are the open comments in the order they were made, and a chip whose part was deleted says so"; spec/web/index.md, "A delete says which steps and stories went with it"
+// spec/web/index.md, "My projects lists the live projects and Deleted the deleted ones, each most recently changed first"; spec/web/index.md, "A part belongs to each story step linked to it or to a part it is inside"; spec/web/index.md, "The composer's chips are the open comments in the order they were made, and a chip whose part was deleted says so"; spec/web/index.md, "A delete says which steps and stories went with it"; spec/web/index.md, "A plan's button asks a signed-out person to sign in, takes a person with no subscription to Stripe's Checkout and one with a subscription to Stripe's portal"; spec/web/index.md, "Plan and billing offers the card and receipts to a Stripe customer, Cancel plan only while a paid plan runs and is not already ending, and Keep my plan while it ends or moves"
 lemma lawShelvedNewestFirst_ensures(cards: seq<Card>, shelf: Shelf)
   ensures (lawShelvedNewestFirst(cards, shelf) == true)
 {
@@ -389,14 +389,28 @@ lemma lawTheFirstScreenIsReached_ensures(doc: design_Doc, leads: seq<Lead>)
   }
 }
 
+lemma OffersHold(account: billing_Account, x: BillingAction)
+  ensures x in billingOffers(account) <==> offered(account, x)
+{
+  ProofLib.FilterMember((offer: BillingAction) => offered(account, offer), [SeePlans, CardAndReceipts, CancelPlan, KeepPlan], x);
+}
+
 lemma lawCancelOnlyWhileAPaidPlanRuns_ensures(account: billing_Account)
   ensures (lawCancelOnlyWhileAPaidPlanRuns(account) == true)
 {
-  var card := (if (account.customer != "") then [CardAndReceipts] else []);
-  var cancel := (if (((account.subscription != "") && (account.customer != "")) && !(account.ending)) then [CancelPlan] else []);
-  var first := [SeePlans] + Std.Collections.Seq.Filter((set_x: BillingAction) => !((set_x in [SeePlans])), card);
-  ProofLib.FilterMember((set_x: BillingAction) => !((set_x in [SeePlans])), card, CancelPlan);
-  ProofLib.FilterMember((set_x: BillingAction) => !((set_x in first)), cancel, CancelPlan);
+  OffersHold(account, CancelPlan);
+}
+
+lemma lawKeepOnlyWhatIsChanging_ensures(account: billing_Account)
+  ensures (lawKeepOnlyWhatIsChanging(account) == true)
+{
+  OffersHold(account, KeepPlan);
+}
+
+lemma lawFreeEndsThePlanAsPlanAndBillingDoes_ensures(account: billing_Account, plan: billing__prices_Plan)
+  ensures (lawFreeEndsThePlanAsPlanAndBillingDoes(account, plan) == true)
+{
+  OffersHold(account, CancelPlan);
 }
 
 lemma lawOnlyAnOwnerRunsATeam_ensures(t: TeamView)

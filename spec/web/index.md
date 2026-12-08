@@ -672,11 +672,13 @@ leads to Plan and billing. Pricing shows the four plans by their price, the
 calls each gives a month, what one message at each size uses and what Create
 app and Update app use. Plan and billing shows the plan, the calls left of the
 plan's number and the day they return, and a waiting change: a plan that ends
-or moves at the end of the paid month, or a payment that failed. Change plan
-opens Pricing; Card and receipts and Cancel plan open Stripe's portal, and
-Cancel plan takes one press there and one in its dialog. Choosing a paid plan
-with none yet opens the Checkout the platform opened for it; back from
-Stripe, the new calls are shown. The account's rules are in
+or moves at the end of the paid month, or a payment that failed, with Keep
+my plan beside a plan that ends or moves. Change plan opens Pricing. Card and
+receipts, Keep my plan and Cancel plan open Stripe's portal: Cancel plan asks
+once in its dialog, then the person confirms it in the portal. Choosing a paid
+plan with none yet opens the Checkout the platform opened for it; back from
+Stripe, the new calls are shown. If Stripe's page has not opened after half a
+minute, the person is told it did not open. The account's rules are in
 [Billing](../billing/).
 
 ### The calls left are shown as a whole number, never below zero and never above what the plan gives
@@ -696,6 +698,7 @@ pure val accountValues = Set(
   { ...B::initial, used: 50 },
   { ...B::initial, plan: Pr::P20, subscription: "sub_1", customer: "cus_1", used: 3 },
   { ...B::initial, plan: Pr::P100, subscription: "sub_1", customer: "cus_1", ending: true },
+  { ...B::initial, plan: Pr::P200, next: Pr::P20, subscription: "sub_1", customer: "cus_1" },
   { ...B::initial, customer: "cus_1" },
   { ...B::initial, closed: true }
 )
@@ -704,18 +707,22 @@ pure val accountValues = Set(
 ### A plan's button asks a signed-out person to sign in, takes a person with no subscription to Stripe's Checkout and one with a subscription to Stripe's portal
 
 The card of the person's own plan says so and offers nothing. A chosen plan
-goes to the Checkout opened for it, never to an earlier one.
+goes to the Checkout opened for it, never to an earlier one. Free's card, for
+a person whose paid plan runs and is not already ending, opens the same Cancel
+plan as Plan and billing.
 
 ```quint
-type PlanChoice = SignInFirst | Yours | Checkout | Portal | NoChoice
+type PlanChoice = SignInFirst | Yours | Checkout | Portal | EndPlan | NoChoice
 
 pure def choiceOn(account: B::Account, signedIn: bool, plan: Pr::Plan): PlanChoice =
   if (not(signedIn)) SignInFirst
   else if (account.closed) NoChoice
   else if (plan == account.plan) Yours
   else if (account.subscription == "") (if (Pr::isPaid(plan)) Checkout else NoChoice)
-  else if (account.customer != "") Portal
-  else NoChoice
+  else if (account.customer == "") NoChoice
+  else if (Pr::isPaid(plan)) Portal
+  else if (account.ending) NoChoice
+  else EndPlan
 
 pure def checkoutFor(account: B::Account, plan: Pr::Plan): str =
   if (account.asked == plan and account.checkout != "") account.checkout else ""
@@ -729,21 +736,34 @@ pure def lawThePortalOnlyForACustomer(account: B::Account, plan: Pr::Plan): bool
 pure def lawACheckoutIsForThePlanChosen(account: B::Account, plan: Pr::Plan): bool =
   checkoutFor(account, plan) != "" implies account.asked == plan
 
+pure def lawFreeEndsThePlanAsPlanAndBillingDoes(account: B::Account, plan: Pr::Plan): bool =
+  choiceOn(account, true, plan) == EndPlan implies billingOffers(account).contains(CancelPlan)
+
 pure val planValues = Set(Pr::Free, Pr::P20, Pr::P200)
 ```
 
-### Plan and billing offers the card and receipts to a Stripe customer, and Cancel plan only while a paid plan runs and is not already ending
+### Plan and billing offers the card and receipts to a Stripe customer, Cancel plan only while a paid plan runs and is not already ending, and Keep my plan while it ends or moves
 
 ```quint
-type BillingAction = SeePlans | CardAndReceipts | CancelPlan
+type BillingAction = SeePlans | CardAndReceipts | CancelPlan | KeepPlan
+
+pure def offered(account: B::Account, offer: BillingAction): bool =
+  val runs = account.subscription != "" and account.customer != ""
+  match offer {
+    | SeePlans => true
+    | CardAndReceipts => account.customer != ""
+    | CancelPlan => runs and not(account.ending)
+    | KeepPlan => runs and (account.ending or account.next != account.plan)
+  }
 
 pure def billingOffers(account: B::Account): Set[BillingAction] =
-  val card = if (account.customer != "") Set(CardAndReceipts) else Set()
-  val cancel = if (account.subscription != "" and account.customer != "" and not(account.ending)) Set(CancelPlan) else Set()
-  Set(SeePlans).union(card).union(cancel)
+  Set(SeePlans, CardAndReceipts, CancelPlan, KeepPlan).filter(offer => offered(account, offer))
 
 pure def lawEveryPortalActionHasThePortal(account: B::Account): bool =
-  (billingOffers(account).contains(CardAndReceipts) or billingOffers(account).contains(CancelPlan)) implies B::canOpenPortal(account, B::Person)
+  (billingOffers(account).contains(CardAndReceipts) or billingOffers(account).contains(CancelPlan) or billingOffers(account).contains(KeepPlan)) implies B::canOpenPortal(account, B::Person)
+
+pure def lawKeepOnlyWhatIsChanging(account: B::Account): bool =
+  billingOffers(account).contains(KeepPlan) implies (account.ending or account.next != account.plan)
 
 pure def lawCancelOnlyWhileAPaidPlanRuns(account: B::Account): bool =
   billingOffers(account).contains(CancelPlan) implies (account.subscription != "" and not(account.ending))
@@ -763,7 +783,9 @@ the invitation, which asks a signed-out person to sign in with that address,
 and offers a signed-in one Join while the invite waits for them. The account
 menu's "Show the projects of" lists Just me and each team, only when the
 person has a team; choosing a team makes Projects list what is shared with
-it. A new project is private wherever it is made. Who may change a team is
+it. A team's actions are offered once its people have loaded, so Leave is
+never offered to the last owner of others. A new project is private wherever
+it is made. Who may change a team is
 in [Identity](../identity/#story-work-as-a-team).
 
 ### A team offers its owner Rename, Add and Delete, offers Leave to anyone in it but the last owner of others, and offers Join to someone invited
@@ -866,14 +888,18 @@ pure val orgValues = Set("org_1", "org_2", "org_3")
 Settings has the theme (System, Light or Dark, kept on the device), the
 Advanced switch, each device signed in with Sign out on every one but this
 and "Sign out everywhere else", Download a copy of the design and stories of
-every project the person owns, each time staff opened their records with who,
-when and why, and Delete account, which says what goes and asks once. Help
+every project the person owns, each time slop.tech support opened their
+records with when and what they read, and Delete account, which says what
+goes and asks once. Help
 answers in plain words and offers a way to write to a person. Privacy says
 what is kept, why, where it travels, who reads it and how to delete it.
 
 ### The page learns whether the person's Advanced switch is on from their account, and forgets it when they sign out
 
-Until it has learned it, the switch is unread.
+Until it has learned it, the switch is unread. The page forgets it whenever
+the person signed in on it changes, however their session ended. When the
+account cannot be read, Settings and an advanced address say so and offer to
+try again.
 
 ```quint
 pure def gateOf(on: bool): Gate = if (on) On else Off

@@ -1,7 +1,7 @@
 // spec/web/index.md, "Story: Choose what I see"; spec/web/index.md, "The page learns whether the person's Advanced switch is on from their account, and forgets it when they sign out"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Story: Answer a support question"
 import { Button, Label, Skeleton, Switch, useToast } from "@repo/ui"
 import { Option } from "effect"
-import { type ReactNode, useState } from "react"
+import { type ReactNode, useCallback, useState } from "react"
 import { useMachine } from "../../../gen/web.react.ts"
 import { copyOf, deleteAccount, devicesOf, setAdvanced, staffReadsOf } from "../../account.vibe"
 import { Icon } from "../../Icon.tsx"
@@ -12,7 +12,7 @@ import { to } from "../../routes.ts"
 import { attempt, type Outcome } from "../../run.ts"
 import type { AppRuntime } from "../../runtime.vibe"
 import { signOutDevice, signOutOthers, type Viewer } from "../../session.vibe"
-import { LoadFailed } from "../../shell/Notices.tsx"
+import { AdvancedFailed, LoadFailed } from "../../shell/Notices.tsx"
 import { chooseTheme, readTheme, type Theme, themes } from "../../shell/theme.ts"
 import { FormDialog } from "../projects/ProjectDialogs.tsx"
 import { dayText } from "./words.ts"
@@ -102,27 +102,40 @@ function StaffReads({ runtime, viewer }: { readonly runtime: AppRuntime; readonl
   return (
     <ul aria-label="Who has opened your records" className={list}>
       {live.value.length === 0 ? <Row label="Nobody at slop.tech has opened your records." note={<Link to={to.place("privacy")}>What we keep</Link>} /> : live.value.map((read) => (
-        <Row key={read.entry} label={`${read.who}, ${dayText(read.at)}`} note={read.why} />
+        <Row key={read.entry} label={`slop.tech support, ${dayText(read.at)}`} note={read.why} />
       ))}
     </ul>
   )
 }
 
+function SavedCopy({ copy }: { readonly copy: { readonly value: unknown } }) {
+  const save = useCallback((link: HTMLAnchorElement | null) => {
+    if (link === null) return
+    const url = URL.createObjectURL(new Blob([JSON.stringify(copy.value, null, 2)], { type: "application/json" }))
+    link.href = url
+    link.click()
+    return () => URL.revokeObjectURL(url)
+  }, [copy])
+  return <a ref={save} download="slop.tech copy.json" hidden />
+}
+
 function DownloadCopy({ runtime, viewer }: { readonly runtime: AppRuntime; readonly viewer: Viewer }) {
   const { toast } = useToast()
   const [busy, setBusy] = useState(false)
+  const [copy, setCopy] = useState<{ readonly value: unknown } | undefined>(undefined)
   const download = async () => {
     setBusy(true)
     const outcome = await attempt(runtime, copyOf(viewer.id))
     setBusy(false)
     if (outcome.kind === "failed" || Option.isNone(outcome.value)) return toast({ title: "The copy did not download. Try again.", variant: "danger" })
-    const link = document.createElement("a")
-    link.href = URL.createObjectURL(new Blob([JSON.stringify(outcome.value.value, null, 2)], { type: "application/json" }))
-    link.download = "slop.tech copy.json"
-    link.click()
-    URL.revokeObjectURL(link.href)
+    setCopy({ value: outcome.value.value })
   }
-  return <Button size="sm" variant="outline" loading={busy} disabled={busy} onClick={() => void download()}><Icon name="download" />Download</Button>
+  return (
+    <>
+      <Button size="sm" variant="outline" loading={busy} disabled={busy} onClick={() => void download()}><Icon name="download" />Download</Button>
+      {copy === undefined ? null : <SavedCopy copy={copy} />}
+    </>
+  )
 }
 
 function DeleteAccount({ runtime, viewer, onClose }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly onClose: () => void }) {
@@ -157,6 +170,7 @@ export function Settings({ runtime, viewer }: { readonly runtime: AppRuntime; re
         <Row label="Theme"><ThemePicker /></Row>
         <AdvancedSwitch runtime={runtime} viewer={viewer} />
       </ul>
+      <AdvancedFailed runtime={runtime} />
       <section aria-labelledby="signing-in" className="flex flex-col gap-3">
         <h2 id="signing-in" className="text-lg font-semibold tracking-tight">Signing in</h2>
         <Devices runtime={runtime} viewer={viewer} />

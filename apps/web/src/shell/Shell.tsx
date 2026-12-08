@@ -2,14 +2,14 @@
 import { Badge, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@repo/ui"
 import { type ReactNode, useSyncExternalStore } from "react"
 import { callsLeft, switcherOf, teamsOf } from "../../gen/web.effect.vibe"
-import { accountOf, signOutHere, spacesOf } from "../account.vibe"
+import { accountOf, spacesOf } from "../account.vibe"
 import { Icon } from "../Icon.tsx"
 import { Link } from "../Link.tsx"
 import { useLive } from "../live.ts"
 import { navigate } from "../location.ts"
 import { type Place, to } from "../routes.ts"
 import type { AppRuntime } from "../runtime.vibe"
-import type { Viewer } from "../session.vibe"
+import { signOut, type Viewer } from "../session.vibe"
 import { connectionState, subscribeConnection } from "../transport.vibe"
 
 function Connection() {
@@ -41,12 +41,12 @@ function CallsLeft({ runtime, viewer }: { readonly runtime: AppRuntime; readonly
 }
 
 function AccountMenu({ runtime, viewer }: { readonly runtime: AppRuntime; readonly viewer: Viewer }) {
-  const spaces = useLive(runtime, "spaces", spacesOf)
+  const spaces = useLive(runtime, `spaces/${viewer.id}`, () => spacesOf(viewer.id))
   const memberships = spaces.kind === "value" ? spaces.value : []
   const teams = teamsOf([...memberships])
   const switcher = switcherOf([...memberships])
   const leave = async () => {
-    await runtime.runPromise(signOutHere())
+    await runtime.runPromise(signOut())
     navigate(to.home)
   }
   return (

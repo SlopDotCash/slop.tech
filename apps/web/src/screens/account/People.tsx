@@ -162,7 +162,7 @@ function TeamCard({ runtime, viewer, team, onOpen }: { readonly runtime: AppRunt
   const live = useLive(runtime, `members/${team.org}`, () => membersOf(team.org))
   const members = live.kind === "value" ? live.value : []
   const owners = members.filter((member) => member.watched === "Owner").length
-  const actions = teamActions({ role: team.watched, owners, members: members.filter((member) => member.watched === "Member").length })
+  const actions = live.kind === "value" ? teamActions({ role: team.watched, owners, members: members.filter((member) => member.watched === "Member").length }) : []
   const people = members.filter((member) => member.watched !== "Invited").length
   return (
     <section aria-label={team.name} className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
@@ -196,7 +196,7 @@ function TeamCard({ runtime, viewer, team, onOpen }: { readonly runtime: AppRunt
 }
 
 export function People({ runtime, viewer }: { readonly runtime: AppRuntime; readonly viewer: Viewer }) {
-  const live = useLive(runtime, "spaces", spacesOf)
+  const live = useLive(runtime, `spaces/${viewer.id}`, () => spacesOf(viewer.id))
   const [open, setOpen] = useState<Open>({ kind: "none" })
   const close = () => setOpen({ kind: "none" })
   const teams = live.kind === "value" ? live.value.filter((space) => space.team) : undefined

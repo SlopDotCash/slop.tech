@@ -13,7 +13,7 @@ import { navigate } from "../../location.ts"
 import { type Pane, paneTitle, tabs, to } from "../../routes.ts"
 import type { AppRuntime } from "../../runtime.vibe"
 import type { Viewer } from "../../session.vibe"
-import { LoadFailed, Notice, Redirect } from "../../shell/Notices.tsx"
+import { AdvancedUnread, LoadFailed, Notice, Redirect } from "../../shell/Notices.tsx"
 import { Shell } from "../../shell/Shell.tsx"
 import { DeleteProject, RenameProject } from "../projects/ProjectDialogs.tsx"
 import { useDuplicate } from "../projects/useDuplicate.ts"
@@ -163,7 +163,7 @@ function Workspace({ runtime, viewer, card, pane }: { readonly runtime: AppRunti
   const canvas = arrival === "SendBack" ? (
     <Redirect runtime={runtime} to={to.tab(project, "stories")} notice="Rules show with Advanced mode on, in Settings" />
   ) : arrival === "WaitForGate" ? (
-    <Skeleton className="m-4 flex-1 rounded-xl" />
+    <AdvancedUnread runtime={runtime} />
   ) : pane === "history" ? (
     <HistoryPane place={place} viewer={viewer.id} canEdit={canEdit} />
   ) : pane === "app" ? (

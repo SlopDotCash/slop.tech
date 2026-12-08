@@ -2,19 +2,19 @@
 import { Button, Skeleton, useToast } from "@repo/ui"
 import { useState } from "react"
 import { inviteSeen } from "../../../gen/web.effect.vibe"
-import { joinTeam, signOutHere, spacesOf } from "../../account.vibe"
+import { joinTeam, spacesOf } from "../../account.vibe"
 import { Link } from "../../Link.tsx"
 import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
 import { to } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import type { AppRuntime } from "../../runtime.vibe"
-import type { Viewer } from "../../session.vibe"
+import { signOut, type Viewer } from "../../session.vibe"
 import { LoadFailed } from "../../shell/Notices.tsx"
 
 export function Invitation({ runtime, viewer, org }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly org: string }) {
   const { toast } = useToast()
-  const live = useLive(runtime, "spaces", spacesOf)
+  const live = useLive(runtime, `spaces/${viewer.id}`, () => spacesOf(viewer.id))
   const [busy, setBusy] = useState(false)
   if (live.kind === "failed") return <div className="mx-auto max-w-md"><h1 className="sr-only">Invitation</h1><LoadFailed why={live.error} retry={live.retry} subject="Your invitation" /></div>
   if (live.kind === "waiting") return <div className="mx-auto max-w-md"><h1 className="sr-only">Invitation</h1><Skeleton className="h-40 w-full rounded-xl" /></div>
@@ -29,7 +29,7 @@ export function Invitation({ runtime, viewer, org }: { readonly runtime: AppRunt
     navigate(to.place("people"))
   }
   const signOutFirst = async () => {
-    await runtime.runPromise(signOutHere())
+    await runtime.runPromise(signOut())
     navigate(to.invite(org), { replace: true })
   }
   return (

@@ -23,20 +23,38 @@ const waitingChange = (account: Account): string | undefined => {
   return undefined
 }
 
-function Plan({ runtime, viewer, account }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly account: Account }) {
+function usePortal(runtime: AppRuntime, viewer: Viewer) {
   const { toast } = useToast()
-  const [cancelling, setCancelling] = useState(false)
   const [busy, setBusy] = useState(false)
-  const left = callsLeft(account)
-  const gives = callsOf(account.plan)
-  const offers = billingOffers(account)
-  const change = waitingChange(account)
-  const portal = async () => {
+  const open = async () => {
     setBusy(true)
     const outcome = await attempt(runtime, openPortal(viewer.id))
     setBusy(false)
     if (outcome.kind === "failed") toast({ title: outcome.error?.reason ?? "Stripe's page did not open. Try again.", variant: "danger" })
   }
+  return { busy, open }
+}
+
+export function CancelPlan({ runtime, viewer, account, onClose }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly account: Account; readonly onClose: () => void }) {
+  const portal = usePortal(runtime, viewer)
+  return (
+    <FormDialog title="Cancel your plan?" open busy={portal.busy} problem={undefined} submit="Cancel plan" dismiss="Keep my plan" destructive onClose={onClose} onSubmit={() => void portal.open()}>
+      <ul className="flex list-disc flex-col gap-1 pl-5 text-sm">
+        <li>You keep {planName(account.plan)} until {account.periodEnds > 0 ? dayText(account.periodEnds) : "the end of the month you paid for"}. After that you're on Free, with {count(callsOf("Free"))} calls a month.</li>
+        <li>Your projects, designs, stories and versions all stay.</li>
+        <li>Stripe's page opens next. Press Cancel plan there to confirm.</li>
+      </ul>
+    </FormDialog>
+  )
+}
+
+function Plan({ runtime, viewer, account }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly account: Account }) {
+  const [cancelling, setCancelling] = useState(false)
+  const portal = usePortal(runtime, viewer)
+  const left = callsLeft(account)
+  const gives = callsOf(account.plan)
+  const offers = billingOffers(account)
+  const change = waitingChange(account)
   return (
     <>
       <section aria-label="Your plan" className="flex flex-col gap-4 rounded-xl border border-border bg-card p-5">
@@ -44,22 +62,21 @@ function Plan({ runtime, viewer, account }: { readonly runtime: AppRuntime; read
         <p className="flex items-baseline gap-2"><span className="text-4xl font-semibold tracking-tight tabular-nums">{count(left)}</span><span className="text-muted-foreground">{left === 1 ? "call" : "calls"} left of {count(gives)}</span></p>
         <Progress aria-label="Calls left" value={left} max={gives} />
         {account.periodEnds > 0 && !account.ending ? <p className="text-sm text-muted-foreground">Back to {callsText(gives)} on {dayText(account.periodEnds)}.</p> : null}
-        {change === undefined ? null : <Alert variant={account.pastDue ? "destructive" : "warn"} role="status">{change}</Alert>}
+        {change === undefined ? null : (
+          <Alert variant={account.pastDue ? "destructive" : "warn"} role="status">
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="grow">{change}</span>
+              {offers.includes("KeepPlan") ? <Button size="sm" variant="outline" loading={portal.busy} disabled={portal.busy} onClick={() => void portal.open()}>Keep my plan</Button> : null}
+            </div>
+          </Alert>
+        )}
       </section>
       <div className="flex flex-wrap gap-2">
         <Button asChild variant="outline"><Link to={to.place("pricing")}>Change plan</Link></Button>
-        {offers.includes("CardAndReceipts") ? <Button variant="outline" loading={busy} disabled={busy} onClick={() => void portal()}>Card and receipts</Button> : null}
+        {offers.includes("CardAndReceipts") ? <Button variant="outline" loading={portal.busy} disabled={portal.busy} onClick={() => void portal.open()}>Card and receipts</Button> : null}
         {offers.includes("CancelPlan") ? <Button variant="ghost" onClick={() => setCancelling(true)}>Cancel plan</Button> : null}
       </div>
-      {cancelling ? (
-        <FormDialog title="Cancel your plan?" open busy={busy} problem={undefined} submit="Cancel plan" dismiss="Keep my plan" destructive onClose={() => setCancelling(false)} onSubmit={() => void portal()}>
-          <ul className="flex list-disc flex-col gap-1 pl-5 text-sm">
-            <li>You keep {planName(account.plan)} until {account.periodEnds > 0 ? dayText(account.periodEnds) : "the end of the month you paid for"}. After that you're on Free, with {count(callsOf("Free"))} calls a month.</li>
-            <li>Your projects, designs, stories and versions all stay.</li>
-            <li>Stripe opens to confirm it.</li>
-          </ul>
-        </FormDialog>
-      ) : null}
+      {cancelling ? <CancelPlan runtime={runtime} viewer={viewer} account={account} onClose={() => setCancelling(false)} /> : null}
     </>
   )
 }

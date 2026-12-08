@@ -31,7 +31,7 @@ export interface ControlTwin {
   readonly land: (project: string, turn: unknown) => void
   readonly stripe: (url: string) => string
   readonly signInElsewhere: (email: string, userAgent: string) => void
-  readonly staffRead: (email: string, who: string, about: string) => void
+  readonly staffRead: (email: string, what: string, about: string) => void
   readonly teams: () => ReadonlyArray<Team>
 }
 
@@ -144,7 +144,11 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
 
   const perform = (tool: string, input: Record<string, unknown>, who: Person): Done | undefined => {
     if (tool.startsWith("billing_")) return billingTool(tool, input, who)
-    if (tool.startsWith("identity_")) return teamTool(tool, input, who) ? { value: null, seq: next() } : undefined
+    if (tool.startsWith("identity_")) {
+      if (!teamTool(tool, input, who)) return undefined
+      for (const each of kept.people) tell(`list:${each.id}:spaces`, `event: list_invalidated\ndata: ${JSON.stringify({ kind: "spaces", updatedAt: now() })}\n\n`)
+      return { value: null, seq: next() }
+    }
     if (text(input.org) !== who.org) return undefined
     if (tool === "projects_duplicate") return duplicate(input, who)
     if (!tool.startsWith("design_")) return projectTool(tool, input, who) ? { value: null, seq: called.length } : undefined
@@ -189,7 +193,7 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
   }
 
   const watching = (sub: string, who: Person, signal: AbortSignal | undefined): Response | undefined => {
-    if (sub === `list:${who.id}:mine`) return watch(sub, signal)
+    if (sub === `list:${who.id}:mine` || sub === `list:${who.id}:spaces` || sub === `list:${who.org}:record`) return watch(sub, signal)
     const first = billingFrame(sub, who) ?? identityFrame(sub, who)
     if (first !== undefined) return watch(sub, signal, first)
     const watched = kept.projects.find((p) => p.org === who.org && p.phase !== "Deleted" && designSub(p) === sub)
@@ -258,11 +262,11 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
       addDevice(someone(email), userAgent)
       save()
     },
-    staffRead: (email, who, about) => {
+    staffRead: (email, what, about) => {
       const p = someone(email)
-      const reads = kept.staffReads[p.id] ?? []
-      kept.staffReads[p.id] = [...reads, { entry: reads.length + 1, who, about, at: now() }]
+      kept.staffReads[p.id] = [...(kept.staffReads[p.id] ?? []), { entry: ids.make("IdemKey"), area: "Staff", who: `staff:${ids.make("PersonId")}`, what, about, at: now() }]
       save()
+      tell(`list:${p.org}:record`, `event: list_invalidated\ndata: ${JSON.stringify({ kind: "record", updatedAt: now() })}\n\n`)
     },
     teams: () => kept.teams,
   }

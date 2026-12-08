@@ -1,6 +1,7 @@
 // spec/web/index.md, "Story: Find and manage my projects"
-import { Alert, Button } from "@repo/ui"
+import { Alert, Button, Skeleton } from "@repo/ui"
 import { Effect, Stream } from "effect"
+import { advancedGate } from "../account.vibe"
 import type { NotLoaded } from "../lists.vibe"
 import { useLive } from "../live.ts"
 import { navigate, useHere } from "../location.ts"
@@ -28,4 +29,21 @@ export function LoadFailed({ why, retry, subject = "Your projects" }: { readonly
       </div>
     </Alert>
   )
+}
+
+const useAdvancedGate = (runtime: AppRuntime) => useLive(runtime, "advanced", () => advancedGate)
+
+export function LearnAdvanced({ runtime }: { readonly runtime: AppRuntime }) {
+  useAdvancedGate(runtime)
+  return null
+}
+
+export function AdvancedFailed({ runtime }: { readonly runtime: AppRuntime }) {
+  const gate = useAdvancedGate(runtime)
+  return gate.kind === "failed" ? <LoadFailed why={gate.error} retry={gate.retry} subject="Advanced mode" /> : null
+}
+
+export function AdvancedUnread({ runtime }: { readonly runtime: AppRuntime }) {
+  const gate = useAdvancedGate(runtime)
+  return gate.kind === "failed" ? <div className="flex-1 p-4"><LoadFailed why={gate.error} retry={gate.retry} subject="Advanced mode" /></div> : <Skeleton className="m-4 flex-1 rounded-xl" />
 }

@@ -18,14 +18,19 @@ export interface Listed {
   readonly readAt: number
 }
 
+export interface Reloads {
+  readonly sub?: string
+  readonly areas: ReadonlyArray<string>
+}
+
 export service Lists {
   readonly mine: (person: PersonId, project?: ProjectId) => Stream.Stream<Listed, NotLoaded>
-  readonly listed: (path: string) => Stream.Stream<unknown, NotLoaded>
+  readonly listed: (path: string, reloads: Reloads) => Stream.Stream<unknown, NotLoaded>
 }
 
 export const mine = (person: PersonId, project?: ProjectId) => Stream.unwrap(Lists.use((lists) => succeed(lists.mine(person, project))))
 
-export const listed = (path: string) => Stream.unwrap(Lists.use((lists) => succeed(lists.listed(path))))
+export const listed = (path: string, reloads: Reloads) => Stream.unwrap(Lists.use((lists) => succeed(lists.listed(path, reloads))))
 
 export const onShelf = (cards: ReadonlyArray<ProjectCard>, shelf: Shelf): ReadonlyArray<ProjectCard> => {
   const byProject = new Map<string, ProjectCard>(cards.map((card) => [card.project, card]))
@@ -62,7 +67,7 @@ export function makeHttpLists(options: HttpOptions = {}) {
   const baseUrl = (options.baseUrl ?? "").replace(/\/+$/, "")
   const fetcher = options.fetch ?? defaultFetch
 
-  const reloading = <A>(path: string, decode: (payload: unknown, readAt: number) => A, sub?: string) =>
+  const reloading = <A>(path: string, decode: (payload: unknown, readAt: number) => A, sub: string | undefined, concerns: (area: string) => boolean) =>
     Stream.callback<A, NotLoaded>((queue) => effect {
       const trigger = try Queue.unbounded<void>()
       const load = effect {
@@ -88,7 +93,9 @@ export function makeHttpLists(options: HttpOptions = {}) {
         setConnectionState("connected")
         try Queue.offer(queue, decode(payload, try Clock.currentTimeMillis))
       }
-      const unsubscribe = subscribeInvalidation(() => Queue.offerUnsafe(trigger, undefined))
+      const unsubscribe = subscribeInvalidation((area) => {
+        if (concerns(area)) Queue.offerUnsafe(trigger, undefined)
+      })
       const changes = sub === undefined ? Stream.empty : sseEvents(`${baseUrl}/api/v1/watch?sub=${encodeURIComponent(sub)}`, options)
       const watcher = try Effect.forkDetach(Effect.ignore(Stream.runForEach(changes, (item) => item.event === "list_invalidated" ? Queue.offer(trigger, undefined) : Effect.void)))
       const loader = try Effect.forkDetach(effect {
@@ -107,7 +114,7 @@ export function makeHttpLists(options: HttpOptions = {}) {
 
   return Layer.succeed(Lists, {
     mine: (person: PersonId, project?: ProjectId) =>
-      reloading(`/api/v1/lists/mine?${project === undefined ? "limit=200" : `project=${project}`}`, (payload, readAt) => ({ cards: cardsOf(payload), readAt }), `list:${person}:mine`),
-    listed: (path: string) => reloading(path, (payload) => payload),
+      reloading(`/api/v1/lists/mine?${project === undefined ? "limit=200" : `project=${project}`}`, (payload, readAt) => ({ cards: cardsOf(payload), readAt }), `list:${person}:mine`, () => true),
+    listed: (path: string, reloads: Reloads) => reloading(path, (payload) => payload, reloads.sub, (area) => reloads.areas.includes(area)),
   })
 }

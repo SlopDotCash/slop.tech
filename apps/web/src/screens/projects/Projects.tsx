@@ -166,8 +166,8 @@ const shelves: ReadonlyArray<readonly [Shelf, string, string]> = [
   ["DeletedProjects", "Deleted", to.deleted],
 ]
 
-function TeamProjects({ runtime, team }: { readonly runtime: AppRuntime; readonly team: string }) {
-  const live = useLive(runtime, "spaces", spacesOf)
+function TeamProjects({ runtime, viewer, team }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly team: string }) {
+  const live = useLive(runtime, `spaces/${viewer.id}`, () => spacesOf(viewer.id))
   const name = live.kind === "value" ? live.value.find((space) => space.org === team && space.team)?.name : undefined
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
@@ -184,7 +184,7 @@ function TeamProjects({ runtime, team }: { readonly runtime: AppRuntime; readonl
 }
 
 export function Projects({ runtime, viewer, shelf, team }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly shelf: Shelf; readonly team: string | undefined }) {
-  return team === undefined ? <MyProjects runtime={runtime} viewer={viewer} shelf={shelf} /> : <TeamProjects runtime={runtime} team={team} />
+  return team === undefined ? <MyProjects runtime={runtime} viewer={viewer} shelf={shelf} /> : <TeamProjects runtime={runtime} viewer={viewer} team={team} />
 }
 
 function MyProjects({ runtime, viewer, shelf }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly shelf: Shelf }) {

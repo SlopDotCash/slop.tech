@@ -1,6 +1,5 @@
 // spec/web/index.md, "Story: Find and manage my projects"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/web/index.md, "Story: Choose a plan and know what is left"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Story: Choose what I see"
 import { EmptyState, Skeleton, Toaster, ToastProvider } from "@repo/ui"
-import { learnAdvanced } from "./account.vibe"
 import { Link } from "./Link.tsx"
 import { useLive } from "./live.ts"
 import { navigate, useHere } from "./location.ts"
@@ -19,7 +18,7 @@ import { Privacy } from "./screens/public/Privacy.tsx"
 import { PublicLayout } from "./screens/public/PublicLayout.tsx"
 import { SignIn } from "./screens/public/SignIn.tsx"
 import { type Viewer, viewer as viewerStream } from "./session.vibe"
-import { Redirect } from "./shell/Notices.tsx"
+import { LearnAdvanced, Redirect } from "./shell/Notices.tsx"
 import { Shell } from "./shell/Shell.tsx"
 
 function Loading() {
@@ -90,11 +89,6 @@ function Page({ runtime, viewer, route }: { readonly runtime: AppRuntime; readon
   }
 }
 
-function LearnAdvanced({ runtime, viewer }: { readonly runtime: AppRuntime; readonly viewer: Viewer }) {
-  useLive(runtime, `advanced/${viewer.id}`, () => learnAdvanced(viewer.id))
-  return null
-}
-
 export function App({ runtime }: { readonly runtime: AppRuntime }) {
   const { route } = useHere()
   const viewer = useLive(runtime, "viewer", () => viewerStream)
@@ -102,7 +96,7 @@ export function App({ runtime }: { readonly runtime: AppRuntime }) {
   return (
     <ToastProvider>
       <title>{title ? `${title} · slop.tech` : "slop.tech"}</title>
-      {viewer.kind === "value" && viewer.value !== undefined ? <LearnAdvanced key={viewer.value.id} runtime={runtime} viewer={viewer.value} /> : null}
+      <LearnAdvanced runtime={runtime} />
       {viewer.kind === "waiting" ? <Loading /> : <Page runtime={runtime} viewer={viewer.kind === "value" ? viewer.value : undefined} route={route} />}
       <Toaster position="bottom-center" />
     </ToastProvider>

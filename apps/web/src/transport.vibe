@@ -38,13 +38,13 @@ export function subscribeConnection(listener: () => void) {
   }
 }
 
-const invalidationListeners = new Set<() => void>()
+const invalidationListeners = new Set<(area: string) => void>()
 
-export function invalidated() {
-  for (const listener of [...invalidationListeners]) listener()
+export function invalidated(area: string) {
+  for (const listener of [...invalidationListeners]) listener(area)
 }
 
-export function subscribeInvalidation(listener: () => void) {
+export function subscribeInvalidation(listener: (area: string) => void) {
   invalidationListeners.add(listener)
   return () => {
     invalidationListeners.delete(listener)
@@ -169,7 +169,7 @@ export function makeHttpTransport(options: HttpOptions = {}) {
       })
       const raw = Effect.tryPromise({ try: () => response.json(), catch: () => undefined }) catch () => undefined
       const reply = decodeReply(raw, fullName, response.status)
-      if (reply.kind === "done") invalidated()
+      if (reply.kind === "done") invalidated(fullName.split("_")[0] ?? fullName)
       return reply
     },
     watch: (cell: CellRef, area: string, key: InstanceKey) => {

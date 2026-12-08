@@ -1,5 +1,5 @@
 // spec/web/index.md, "Story: Choose a plan and know what is left"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Story: Choose what I see"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Work as a team"
-import { ids, spaceOf } from "@vc/kit"
+import { ids, type RecordRow, spaceOf } from "@vc/kit"
 import { type Account, canOpenPortal, canStartCheckout, canSubscribed, initial as noAccount, left, opened, openPortal, portalOpened, startCheckout, subscribed } from "../../gen/billing.ts"
 import { allowanceOf, type PaidPlan, shownCalls } from "../../gen/billing__prices.ts"
 import type { Role } from "../../gen/identity.ts"
@@ -27,12 +27,7 @@ export interface Device {
   readonly updatedAt: number
 }
 
-export interface StaffRead {
-  readonly entry: number
-  readonly who: string
-  readonly about: string
-  readonly at: number
-}
+export type StaffRead = Omit<RecordRow, "kind" | "op" | "orgId">
 
 export interface AccountKept {
   person: Person | undefined
@@ -254,7 +249,7 @@ export function makePeopleTwin(kept: AccountKept, { now, next, save, tell }: Twi
     }
     if (path === "/api/v1/lists/record") {
       if (org !== who.org) return json({ error: "forbidden" }, 403)
-      return json({ kind: "record", org, items: (kept.staffReads[who.id] ?? []).map((read) => ({ ...read, area: "Staff", what: "openSupportView" })) })
+      return json({ kind: "record", org, items: [...(kept.staffReads[who.id] ?? [])].reverse() })
     }
     if (path === "/api/v1/export") {
       const mine = kept.projects.filter((p) => p.org === who.org && p.phase !== "Deleted")
