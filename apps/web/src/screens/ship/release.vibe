@@ -1,0 +1,70 @@
+// spec/hosting/index.md, "Story: Ship to production safely"; spec/approvals/index.md, "Story: Step up for anything risky"
+import { type AskId, ids, type IdemKey, type InstanceKey, type OrgId, type ProjectId, Transport } from "@vc/kit"
+import { callTool, subscribeInvalidation } from "../../transport.vibe"
+
+const Revision = Schema.Struct({
+  revisionId: Schema.String.check(Schema.isMinLength(1)),
+  sha: Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/)),
+})
+const Candidate = Schema.Struct({ ...Revision.fields, branch: Schema.Literal(0), version: Schema.Int })
+const Approval = Schema.Struct({
+  ...Revision.fields,
+  status: Schema.Literals(["requested", "approved", "publishing", "failed"]),
+})
+const Production = Schema.Struct({
+  ...Revision.fields,
+  version: Schema.Int,
+  url: Schema.String,
+  status: Schema.Literals(["live", "stopped"]),
+})
+schema Release {
+  candidate?: Candidate
+  approval?: Approval
+  production?: Production
+}
+schema ReadHosting { release?: Release }
+
+export type ReleaseCandidate = typeof Candidate.Type
+export type ReleaseAction = "requestApproval" | "approve" | "promote"
+export interface ReleaseProject { readonly org: OrgId; readonly project: ProjectId }
+
+const releaseChanges = new Set(["tool:hosting_requestApproval", "tool:hosting_approve", "tool:hosting_promote"])
+
+export function watchRelease(project: ReleaseProject) {
+  return Stream.unwrap(effect {
+    const changes = try Queue.sliding<void>(1)
+    const unsubscribe = subscribeInvalidation((topic) => {
+      if (releaseChanges.has(topic)) Queue.offerUnsafe(changes, undefined)
+    })
+    try Effect.addFinalizer(() => Effect.sync(unsubscribe))
+    const frames = (try Transport).watch({ kind: "project", ...project }, "hosting", "" as InstanceKey)
+    try Effect.forkScoped(Effect.ignore(Stream.runForEach(frames, () => Queue.offer(changes, undefined))))
+    try Queue.offer(changes, undefined)
+    return Stream.unfold(false, (publishing) => effect {
+      if (publishing) try Effect.raceFirst(Queue.take(changes), Effect.sleep("1 second"))
+      else try Queue.take(changes)
+      const reply = try callTool("hosting_readHosting", project)
+      const result = Schema.decodeUnknownOption(ReadHosting)(reply.kind === "done" ? reply.value : undefined)
+      if (Option.isNone(result)) return [undefined, publishing] as const
+      const release = result.value.release
+      return [release, release?.approval?.status === "publishing"] as const
+    })
+  })
+}
+
+export function releaseCommand(project: ReleaseProject, candidate: ReleaseCandidate, action: ReleaseAction, idem: IdemKey, ask?: AskId) {
+  const { branch, revisionId, sha } = candidate
+  return callTool(`hosting_${action}`, { ...project, branch, revisionId, sha }, idem,
+    ask === undefined ? { kind: "inline" } : { kind: "approved", ask })
+}
+
+export function releaseAsk(href: string) {
+  const prefix = "/approve/"
+  if (!href.startsWith(prefix)) return undefined
+  const pathname = href.split(/[?#]/, 1)[0] ?? ""
+  return ids.parse("AskId", pathname.slice(prefix.length))
+}
+
+export function sameRelease(left: typeof Revision.Type | undefined, right: typeof Revision.Type) {
+  return left?.revisionId === right.revisionId && left.sha === right.sha
+}

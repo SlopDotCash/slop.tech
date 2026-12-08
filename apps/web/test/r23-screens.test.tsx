@@ -388,13 +388,12 @@ it(`Design screen and bare Client Review surface handle versions, share links, c
 
 it(`Ship screen covers all 6 targets (Web, PWA, iOS, Android, macOS, Windows), domains, Railway quote, keys upload, and device sessions (spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/builds/index.md, "Story: Build for every screen"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own")`, async () => {
   const web = mountApp("/tidewater/harbor/ship/web")
-  await web.shows("harbor.slop.example")
+  await web.shows("v13.harbor.slop.example")
   await web.shows("book.tidewater.example")
   await web.shows("Before v12 migration")
   await web.shows("14,200")
-  clickByText("Deploy v13 to production")
-  await vi.waitFor(() => assert.isTrue(web.server.toolCalls.some((c) => c.tool === "hosting_promote")))
-  await web.shows("Deploying v13 to production")
+  await web.shows("Production publishing is unavailable")
+  assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent?.startsWith("Deploy")))
 
   clickByText("Roll back")
   await vi.waitFor(() => assert.isTrue(web.server.toolCalls.some((c) => c.tool === "hosting_rollBack")))
