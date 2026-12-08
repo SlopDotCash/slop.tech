@@ -94,17 +94,9 @@
       "files": [
         "packages/twins/src/oauth.vibe"
       ],
-      "status": "verified",
-      "contractHash": "a1894342f01ddc07bb19a706f7b91143df63b76607b83017af93ad25938152d5",
-      "notes": "OAuth 2.0 / OIDC emulator for Google, GitHub, and Apple Sign-In with PKCE, JWKS, device flow, and token revocation (mounted at /oauth).",
-      "verifiedAt": "2026-12-06T11:42:25.288Z",
-      "verifiedEndpoints": [
-        "GET /.well-known/openid-configuration",
-        "GET /auth/keys",
-        "GET /oauth2/v3/certs",
-        "GET /v1/userinfo",
-        "POST /revoke"
-      ],
+      "status": "unverified",
+      "contractHash": "25d66b69eaa16d763089be7176bf2b528cb3b6a39b31417d980b40d6de8acdf0",
+      "notes": "OAuth 2.0 / OIDC emulator for Google and Apple Sign-In with PKCE, JWKS, device flow, and token revocation (mounted at /oauth).",
       "capturesDir": "emulators/captures/oauth"
     },
     {

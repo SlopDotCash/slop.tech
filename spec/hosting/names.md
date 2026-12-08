@@ -13,8 +13,8 @@ Why: [PRD, Preview, publish and domains](../product/prd.md#preview-publish-and-d
 
 ### The platform keeps each app's one name and the names staff reserved
 
-A project is named by its organization and its id together, so a claim made
-in one organization never touches a project of another. A person claims and
+A project is named by its owner's space and its id together, so a claim made
+in one space never touches a project of another. A person claims and
 renames a name for a project they may build in; that is checked where they
 ask, so here the person is only a Person. Projects release a purged project's name, and
 Staff keep the reserved list.

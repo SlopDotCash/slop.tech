@@ -792,7 +792,7 @@ it.live(`Publish and go back: the cloudflare twin takes a Workers for Platforms 
   try same(afterClose, false)
 })
 
-it.live(`Work as a team: the oauth twin signs people in through GitHub, Google and Apple with PKCE, signed ID tokens and refusals on cue (spec/identity/index.md, "Story: Work as a team")`, () => effect {
+it.live(`Work as a team: the oauth twin signs people in through Google and Apple with PKCE, signed ID tokens and refusals on cue (spec/identity/index.md, "Story: Work as a team")`, () => effect {
   provide startTwins(["oauth"]) {
     const { endpoints } = try Twins
     const oauth = endpoints.oauth
@@ -801,7 +801,7 @@ it.live(`Work as a team: the oauth twin signs people in through GitHub, Google a
     try same(
       { contract: steps(contract), againstItself: [againstItself.agrees, againstItself.diffs], offline: realFrom("oauth", {}) },
       {
-        contract: ["Google discovery 200", "Google signing keys 200", "Google refuses an unknown code 400", "Google refuses an unknown access token 401", "GitHub refuses an unknown token 401", "Apple discovery 200", "Apple signing keys 200",
+        contract: ["Google discovery 200", "Google signing keys 200", "Google refuses an unknown code 400", "Google refuses an unknown access token 401", "Apple discovery 200", "Apple signing keys 200",
           "Google refuses device codes for a web client 401", "Google refuses to revoke an unknown token 400", "Apple refuses a revoke without client credentials 400"],
         againstItself: [true, []], offline: { skipped: "no credentials in the environment" },
       },
@@ -929,29 +929,6 @@ it.live(`Work as a team: the oauth twin signs people in through GitHub, Google a
         claims: [claims?.aud, claims?.nonce, claims?.email, claims?.iss === `${oauth}/google`], profile: profile.json.email, denied: new URL(denied.headers.location).searchParams.get("error"),
       },
       { discovery: true, badVerifier: [400, "invalid_grant"], signedIn: [302, "s-1", true], claims: ["vc-web", "n-1", "ada@example.com", true], profile: "ada@example.com", denied: "access_denied" },
-    )
-
-    try promise(() => http("POST", `${oauth}/__twin/script`, { body: { provider: "github", user: { id: "2002", login: "grace", email: "grace@example.com", name: "Grace Hopper" } } }))
-    const github = try get(`${oauth}/github/login/oauth/authorize?client_id=Iv1.vc&redirect_uri=${encodeURIComponent(back)}&scope=read:user%20user:email&state=g-1`)
-    const githubCode = codeOf(github.headers.location)
-    const githubToken = try form(`${oauth}/github/login/oauth/access_token`, { client_id: "Iv1.vc", client_secret: oauthTwinClients.github.secret, code: githubCode, redirect_uri: back })
-    const reused = try form(`${oauth}/github/login/oauth/access_token`, { client_id: "Iv1.vc", client_secret: oauthTwinClients.github.secret, code: githubCode })
-    const githubWrongSecret = try form(`${oauth}/github/login/oauth/access_token`, { client_id: "Iv1.vc", client_secret: "0000000000000000000000000000000000000000", code: githubCode })
-    const user = try promise(() => http("GET", `${oauth}/github/user`, { headers: { authorization: `token ${githubToken.json.access_token}` } }))
-    const emails = try promise(() => http("GET", `${oauth}/github/user/emails`, { headers: { authorization: `Bearer ${githubToken.json.access_token}` } }))
-    const stranger = try promise(() => http("GET", `${oauth}/github/user`, { headers: { authorization: "Bearer gho_nope" } }))
-    const githubElsewhere = new URL((try get(`${oauth}/github/login/oauth/authorize?client_id=Iv1.vc&redirect_uri=${encodeURIComponent(elsewhere)}&state=g-2`)).headers.location)
-    const githubBelow = new URL((try get(`${oauth}/github/login/oauth/authorize?client_id=Iv1.vc&redirect_uri=${encodeURIComponent(`${back}/github`)}&state=g-3`)).headers.location)
-    const githubDefault = new URL((try get(`${oauth}/github/login/oauth/authorize?client_id=Iv1.vc&state=g-4`)).headers.location)
-    try same(
-      {
-        token: [githubToken.json.token_type, String(githubToken.json.access_token).startsWith("gho_")], reused: [reused.status, reused.json.error], githubWrongSecret: [githubWrongSecret.status, githubWrongSecret.json.error], user: [user.json.login, user.json.id], emails: emails.json, stranger: [stranger.status, stranger.json.message],
-        elsewhere: [`${githubElsewhere.origin}${githubElsewhere.pathname}`, githubElsewhere.searchParams.get("error"), githubElsewhere.searchParams.get("state")], below: [githubBelow.pathname, githubBelow.searchParams.has("code")], byDefault: [`${githubDefault.origin}${githubDefault.pathname}`, githubDefault.searchParams.has("code")],
-      },
-      {
-        token: ["bearer", true], reused: [200, "bad_verification_code"], githubWrongSecret: [200, "incorrect_client_credentials"], user: ["grace", 2002], emails: [{ email: "grace@example.com", primary: true, verified: true, visibility: "private" }], stranger: [401, "Bad credentials"],
-        elsewhere: [back, "redirect_uri_mismatch", "g-2"], below: ["/auth/callback/github", true], byDefault: [back, true],
-      },
     )
 
     const appleClient = oauthTwinClients.apple

@@ -61,7 +61,7 @@ const probe = defineArea({
     }),
   ],
   tools: bindTools(
-    { bump: { name: "bump", fullName: "probe_bump", does: { tag: "Sends", value: "Bump" }, as: ["Developer"], needs: "Developer", surfaces: ["Run"] } },
+    { bump: { name: "bump", fullName: "probe_bump", does: { tag: "Sends", value: "Bump" }, as: ["Editor"], needs: "Build", surfaces: ["Run"] } },
     { bump: Addressed },
     { bump: { at: (input) => ({ cell: { kind: "org", org: input.org as OrgId }, key: input.key as InstanceKey }), run: (_acting, input, send) => send(input.key as InstanceKey, { type: "Bump" }, "person") } },
   ),
@@ -192,7 +192,7 @@ it.live(`Nothing is lost and nothing is taken twice: eager settle() fails loudly
       host(pongMachine, { cell: "project", self, reads: () => "Build" }),
     ],
     tools: bindTools(
-      { kick: { name: "kick", fullName: "spin_kick", does: { tag: "Sends", value: "Bump" }, as: ["Developer"], needs: "Developer", surfaces: ["Run"] } },
+      { kick: { name: "kick", fullName: "spin_kick", does: { tag: "Sends", value: "Bump" }, as: ["Editor"], needs: "Build", surfaces: ["Run"] } },
       { kick: Addressed },
       { kick: { at: (input) => ({ cell: { kind: "org", org: input.org as OrgId }, key: input.key as InstanceKey }), run: (_acting, input, send) => send(input.key as InstanceKey, { type: "Bump" }, "person") } },
     ),

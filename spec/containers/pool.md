@@ -249,12 +249,12 @@ import tool as T from "../kinds/tool"
 
 pure val acceptIdentityStopPool: W::Wire = {
   name: "identityStopPool", side: W::Accept, from: "identity",
-  after: Set("suspend", "reinstate", "closeOrganization", "restore"),
+  after: Set("suspend", "reinstate"),
   to: "containers__pool", does: "setStopped", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val acceptProjectsStopPool: W::Wire = {
   name: "projectsStopPool", side: W::Accept, from: "projects",
-  after: Set("remove", "removeWithOrganization", "restore", "restoreWithOrganization"),
+  after: Set("remove", "removeWithOrganization", "restore"),
   to: "containers__pool", does: "setStopped", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val acceptSwarmStartPool: W::Wire = {

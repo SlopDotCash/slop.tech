@@ -579,7 +579,7 @@
       ],
       "Story: Wire and tool bindings for checks / Checks declares its cross-area wires and read tool": [
         "e3b0c44298fc",
-        "b8dd7279c6a4",
+        "4de487b60704",
         "e42744123992"
       ]
     },
@@ -775,7 +775,7 @@
       ],
       "Story: Wire and tool bindings for containers / Containers declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "d354932cfc17",
+        "4a93fbe57615",
         "e42744123992"
       ]
     },
@@ -889,7 +889,7 @@
       ],
       "Story: Wire and tool bindings for the container pool / Container pool declares its cross-area wires and read tool": [
         "e3b0c44298fc",
-        "a79dbb789913",
+        "042c295fa32d",
         "e42744123992"
       ]
     },
@@ -1314,7 +1314,7 @@
         "b9e45d0ea907"
       ],
       "Story: Suspend an account / Only staff suspend or reinstate an account": [
-        "3bfdbad5db37",
+        "6248d44afae5",
         "71103141185e",
         "6484cdf9a36c"
       ],
@@ -1351,7 +1351,7 @@
       ],
       "Story: Wire and tool bindings for identity / Identity declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "78f805e78618",
+        "278d3209ef66",
         "e42744123992"
       ]
     },
@@ -1363,7 +1363,7 @@
         "3822cdf27c3d"
       ],
       "Story: Use a domain I own / Each domain is held by at most one app: which app, where it stands, and what needs doing when it needs attention": [
-        "300c67f1ba80",
+        "bac6ea45f7ee",
         "86e42c967200",
         "6484cdf9a36c"
       ],
@@ -1539,7 +1539,7 @@
       ],
       "Story: Wire and tool bindings for hosting / Hosting declares its cross-area wires and tools": [
         "e3b0c44298fc",
-        "26e6cb4787fe",
+        "b7591e50c16b",
         "e42744123992"
       ]
     },
@@ -1551,7 +1551,7 @@
         "fc1be1be66ed"
       ],
       "Story: Name my app / The platform keeps each app's one name and the names staff reserved": [
-        "92d625f0eb49",
+        "603d134392e8",
         "8b6313bf3cbc"
       ],
       "Story: Name my app / A name is refused when it is not an address, is reserved, is another app's, or imitates a known brand": [
@@ -1811,10 +1811,10 @@
         "bc0023914e0c",
         "bedc4007aafe"
       ],
-      "Story: Keep my work mine / Only an owner's restore, or restoring the space it was deleted with, brings a deleted project back": [
+      "Story: Keep my work mine / Only the owner's restore brings a deleted project back": [
         "e3b0c44298fc",
-        "dce7686d71a5",
-        "9f899cf465d4"
+        "1da3da64111a",
+        "38aff40632b8"
       ],
       "Story: Keep my work mine / After 30 days the sweeper purges a deleted project, its records go with it, and a purged project is gone for ever": [
         "040b973360a3",
@@ -1831,7 +1831,7 @@
       ],
       "Story: Wire and tool bindings for projects / Projects declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "343905bb9f79",
+        "fdf86d403024",
         "e42744123992"
       ]
     },

@@ -18,7 +18,7 @@ Why: [PRD, Preview, publish and domains](../product/prd.md#preview-publish-and-d
 
 The platform keeps every domain connected anywhere on slop.tech, one
 machine for each domain, so two apps never hold the same one. An app is
-named by its organization and its project together. The project's owner,
+named by its owner's space and its project together. The project's owner,
 who alone may manage its domains, connects and disconnects it, which is checked where
 they ask, against that project; the Platform reports what the domain
 company's record and the certificate say. An app connects one domain at a

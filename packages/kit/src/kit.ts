@@ -3,7 +3,7 @@ import type { Context, Effect, Layer, Schema, Stream } from "effect"
 import { serveCell as serving } from "./cell.vibe"
 import type { Permits } from "./cell.vibe"
 import { accept as accepting, bindTools as binding, cellsOf as grouping, defineArea as defining, emit as emitting, host as hosting } from "./compose.ts"
-import { cellName as naming, everyInstance as anyKey, ids as minting, ownerOfSpace as spaceOwner, parseCellName as parsing, spaceOf as spaceOfPerson } from "./ids.ts"
+import { cellName as naming, everyInstance as anyKey, everyProject as allProjects, ids as minting, ownerOfSpace as spaceOwner, parseCellName as parsing, spaceOf as spaceOfPerson } from "./ids.ts"
 import { lifted as lifting, wholeState as whole } from "./lens.vibe"
 import { verifiedFrom as verifying } from "./principal.ts"
 import { remoteMachine as remote } from "./remote.vibe"
@@ -41,6 +41,7 @@ export const spaceOf: (person: PersonId) => OrgId = spaceOfPerson
 /** @throws {never} */
 export const ownerOfSpace: (org: OrgId) => PersonId = spaceOwner
 export const everyInstance: InstanceKey = anyKey
+export const everyProject: ProjectId = allProjects
 export const ids: {
   /** @throws {never} */ readonly parse: <B extends string>(brand: B, input: unknown) => Brand<string, B> | undefined
   /** @throws {never} */ readonly make: <B extends string>(brand: B) => Brand<string, B>

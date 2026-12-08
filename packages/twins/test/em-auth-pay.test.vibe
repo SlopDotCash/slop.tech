@@ -514,7 +514,7 @@ it.live(`Choose a plan: stripe emulator covers products, prices and their lookup
   }
 })
 
-it.live(`Work as a team: oauth emulator supports GitHub trial-abuse fields, Apple server-to-server consent-revoked and account-delete signed webhooks, namespace isolation and FaultArmory (spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team")`, () => effect {
+it.live(`Work as a team: oauth emulator keeps each namespace's Google sign-ins apart, sends Apple server-to-server consent-revoked and account-delete signed webhooks, namespace isolation and FaultArmory (spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team")`, () => effect {
   provide startTwins(["oauth", "clock"]) {
     try scoped(effect {
       const { endpoints } = try Twins
@@ -526,45 +526,38 @@ it.live(`Work as a team: oauth emulator supports GitHub trial-abuse fields, Appl
 
       try promise(() => http("POST", `${endpoints.oauth}/__control/script`, {
         headers: nsA,
-        body: {
-          provider: "github",
-          user: { id: "9001", login: "brandnew", email: "new@example.test", name: "Brand New", created_at: "2026-12-01T00:00:00Z", public_repos: 0 },
-        },
+        body: { provider: "google", user: { id: "9001", email: "new@example.test", name: "Brand New" } },
       }))
       try promise(() => http("POST", `${origin}/__control/oauth/script`, {
         headers: nsB,
-        body: {
-          provider: "github",
-          user: { id: "9002", login: "veteran", email: "vet@example.test", name: "Veteran Dev", created_at: "2017-04-12T00:00:00Z", public_repos: 42 },
-        },
+        body: { provider: "google", user: { id: "9002", email: "vet@example.test", name: "Long Time" } },
       }))
 
-      const ghAuthA = try promise(() => http("GET", `${endpoints.oauth}/github/login/oauth/authorize?client_id=Iv1.vc&redirect_uri=${encodeURIComponent(back)}&scope=read:user%20user:email&state=a1`, { headers: nsA }))
-      const ghCodeA = new URL(ghAuthA.headers.location).searchParams.get("code") ?? ""
-      const ghTokA = try promise(() => http("POST", `${endpoints.oauth}/github/login/oauth/access_token`, {
-        raw: formBody({ client_id: "Iv1.vc", client_secret: oauthTwinClients.github.secret, code: ghCodeA, redirect_uri: back }),
-        headers: { ...nsA, "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
-      }))
-      const ghUserA = try promise(() => http("GET", `${endpoints.oauth}/github/user`, { headers: { ...nsA, authorization: `Bearer ${String(ghTokA.json.access_token)}` } }))
-      const crossNsToken = try promise(() => http("GET", `${endpoints.oauth}/github/user`, { headers: { ...nsB, authorization: `Bearer ${String(ghTokA.json.access_token)}` } }))
-
-      const ghAuthB = try promise(() => http("GET", `${endpoints.oauth}/github/login/oauth/authorize?client_id=Iv1.vc&redirect_uri=${encodeURIComponent(back)}&scope=read:user%20user:email&state=b1`, { headers: nsB }))
-      const ghCodeB = new URL(ghAuthB.headers.location).searchParams.get("code") ?? ""
-      const ghTokB = try promise(() => http("POST", `${endpoints.oauth}/github/login/oauth/access_token`, {
-        raw: formBody({ client_id: "Iv1.vc", client_secret: oauthTwinClients.github.secret, code: ghCodeB, redirect_uri: back }),
-        headers: { ...nsB, "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
-      }))
-      const ghUserB = try promise(() => http("GET", `${endpoints.oauth}/github/user`, { headers: { ...nsB, authorization: `Bearer ${String(ghTokB.json.access_token)}` } }))
+      const googleSignIn = (ns: Readonly<Record<string, string>>, state: string) => effect {
+        const authorized = try promise(() => http("GET", `${endpoints.oauth}/google/o/oauth2/v2/auth?client_id=vc-web&redirect_uri=${encodeURIComponent(back)}&response_type=code&scope=openid%20email&state=${state}`, { headers: ns }))
+        const code = new URL(authorized.headers.location).searchParams.get("code") ?? ""
+        const token = try promise(() => http("POST", `${endpoints.oauth}/google/token`, {
+          raw: formBody({ grant_type: "authorization_code", code, client_id: "vc-web", client_secret: oauthTwinClients.google.secret, redirect_uri: back }),
+          headers: { ...ns, "content-type": "application/x-www-form-urlencoded" },
+        }))
+        return String(token.json.access_token)
+      }
+      const userinfo = (ns: Readonly<Record<string, string>>, token: string) => promise(() => http("GET", `${endpoints.oauth}/google/v1/userinfo`, { headers: { ...ns, authorization: `Bearer ${token}` } }))
+      const tokenA = try googleSignIn(nsA, "a1")
+      const tokenB = try googleSignIn(nsB, "b1")
+      const userA = try userinfo(nsA, tokenA)
+      const userB = try userinfo(nsB, tokenB)
+      const crossNsToken = try userinfo(nsB, tokenA)
 
       try same(
         {
-          userA: [ghUserA.status, ghUserA.json.login, ghUserA.json.created_at, ghUserA.json.public_repos],
-          userB: [ghUserB.status, ghUserB.json.login, ghUserB.json.created_at, ghUserB.json.public_repos],
+          userA: [userA.status, userA.json.sub, userA.json.email, userA.json.name],
+          userB: [userB.status, userB.json.sub, userB.json.email, userB.json.name],
           crossNs: crossNsToken.status,
         },
         {
-          userA: [200, "brandnew", "2026-12-01T00:00:00Z", 0],
-          userB: [200, "veteran", "2017-04-12T00:00:00Z", 42],
+          userA: [200, "9001", "new@example.test", "Brand New"],
+          userB: [200, "9002", "vet@example.test", "Long Time"],
           crossNs: 401,
         },
       )
@@ -608,9 +601,9 @@ it.live(`Work as a team: oauth emulator supports GitHub trial-abuse fields, Appl
       const d1Events = d1Claims?.events !== undefined ? jsonOf(String(d1Claims.events)) : undefined
 
       const clientA = controlClient(origin, "oauth-ns-a")
-      try promise(() => clientA.armFault({ method: "GET", path: "/oauth/github/*", status: 503, remaining: 1 }))
-      const faultedA = try promise(() => http("GET", `${endpoints.oauth}/github/user`, { headers: { ...nsA, authorization: `Bearer ${String(ghTokA.json.access_token)}` } }))
-      const okB = try promise(() => http("GET", `${endpoints.oauth}/github/user`, { headers: { ...nsB, authorization: `Bearer ${String(ghTokB.json.access_token)}` } }))
+      try promise(() => clientA.armFault({ method: "GET", path: "/oauth/google/v1/*", status: 503, remaining: 1 }))
+      const faultedA = try userinfo(nsA, tokenA)
+      const okB = try userinfo(nsB, tokenB)
 
       try same(
         {

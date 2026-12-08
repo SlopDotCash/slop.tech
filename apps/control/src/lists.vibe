@@ -1,6 +1,6 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Watch each person's margin"; spec/billing/index.md, "Story: Keep published apps up after cancelling"; spec/models/index.md, "Only staff read a record, and each reading is recorded"
-import type { CellRef, CellRuntime, Command, Evidence, InstanceKey, OrgId, PersonId, ProjectId } from "@vc/kit"
-import { ProviderInputs, ids, ownerOfSpace, spaceOf, type MineRow, type RecordRow, type SpaceRow } from "@vc/kit"
+import type { CellRef, CellRuntime, Command, ContainerId, CourierShape, Evidence, InstanceKey, OrgId, PersonId, ProjectId, Signal } from "@vc/kit"
+import { ProviderInputs, everyProject, ids, ownerOfSpace, spaceOf, type MineRow, type RecordRow, type SpaceRow } from "@vc/kit"
 import { callRates, marginOf } from "@vc/billing"
 import { CallRecords, makeCallRecords, mayReadRecord } from "@vc/models"
 import { Cells, firstFrame } from "./cells.vibe"
@@ -553,7 +553,6 @@ export function parseListSubscription(sub: string): ListSubscription | undefined
 }
 
 schema ProjectOnCard {
-  name: string
   phase: string
 }
 
@@ -566,6 +565,7 @@ schema OwnAccount {
 
 export interface Reaching {
   readonly command: (ref: CellRef, command: Command) => boolean!!
+  readonly read: (ref: CellRef, area: string, key: InstanceKey) => unknown!!
   readonly forgetSignIns: (person: PersonId) => boolean!!
 }
 
@@ -655,23 +655,48 @@ function keepingOwnProjects(person: PersonId, runtime: CellRuntime, lists: () =>
   }
 }
 
+const working: ReadonlySet<string> = new Set(["Provisioning", "Active"])
+
+function placeOf(to: CellRef, org: OrgId, project: ProjectId): CellRef {
+  return to.kind === "container" ? { kind: "container", org, project, container: project as string as ContainerId } : { kind: "project", org, project }
+}
+
+export function toOwnProjects(lists: () => ListsStore | undefined, deliver: CourierShape["deliver"]): CourierShape["deliver"] {
+  return (signal: Signal) => effect {
+    const to = signal.to
+    if ((to.kind !== "project" && to.kind !== "container") || to.project !== everyProject) return try deliver(signal)
+    const own = try ownProjects(ownerOfSpace(to.org), lists)
+    if (own === undefined) throw { kind: "Unreachable" as const }
+    let delivered = true
+    for (const { org, project } of own.filter((p) => working.has(p.state))) {
+      const key = signal.key === (everyProject as string as InstanceKey) ? project as string as InstanceKey : signal.key
+      const reply = try Effect.exit(deliver({ ...signal, id: `${signal.id}:${project}`, to: placeOf(to, org, project), key }))
+      if (Exit.isFailure(reply) || reply.value.kind === "refused") delivered = false
+    }
+    if (!delivered) throw { kind: "Unreachable" as const }
+    return { kind: "ack" as const }
+  }
+}
+
 export function listingMine(ref: CellRef, runtime: CellRuntime, lists: () => ListsStore | undefined, reach: Reaching): CellRuntime {
   if (ref.kind === "person") return keepingOwnProjects(ref.person, runtime, lists, reach)
   if (ref.kind !== "project") return runtime
   const key = ref.project as unknown as InstanceKey
   const owner = ownerOfSpace(ref.org)
-  let active = false
+  let known = false
   const closedWhileSettingUp = effect {
-    if (active) return
+    if (known) return
     const frame = try firstFrame(runtime.watch("projects", key, edgeViewer))
     const project = Schema.decodeUnknownOption(ProjectOnCard)(frame?.state)
     if (Option.isNone(project) || project.value.phase !== "Active") return
     const store = lists()
     if (store === undefined) return
-    const closed = Effect.tryPromise(() => store.accountClosed(owner)) catch () => undefined
-    if (closed === undefined) return
-    active = true
-    if (closed) try runtime.command({ kind: "outside", type: "projects.accountClosed", body: { project: ref.project }, id: `closed:${owner}:${ref.project}` })
+    const listed = Effect.tryPromise(() => store.query({ kind: "mine", personId: owner, projectId: ref.project, limit: 1, offset: 0 })) catch () => []
+    if (listed.length === 0) return
+    const account = parseState(try reach.read({ kind: "org", org: ref.org }, "identity", owner as unknown as InstanceKey))
+    if (account === undefined) return
+    known = true
+    if (account.accountDeleted) try runtime.command({ kind: "outside", type: "projects.accountClosed", body: { project: ref.project }, id: `closed:${owner}:${ref.project}` })
   }
   return {
     ...runtime,

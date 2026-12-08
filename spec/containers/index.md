@@ -530,12 +530,12 @@ import tool as T from "../kinds/tool"
 
 pure val acceptIdentityStopContainers: W::Wire = {
   name: "identityStopContainers", side: W::Accept, from: "identity",
-  after: Set("suspend", "reinstate", "closeOrganization", "restore"),
+  after: Set("suspend", "reinstate"),
   to: "containers", does: "setStopped", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val acceptProjectsStopContainers: W::Wire = {
   name: "projectsStopContainers", side: W::Accept, from: "projects",
-  after: Set("remove", "removeWithOrganization", "restore", "restoreWithOrganization"),
+  after: Set("remove", "removeWithOrganization", "restore"),
   to: "containers", does: "setStopped", as: "", onRefused: W::Drop, machine: reflected
 }
 

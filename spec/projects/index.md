@@ -307,18 +307,11 @@ pure def stepRestoredWhole(before: Project, after: Project): bool =
      after.serving == before.deployed and after.running == 0 and not(after.byOrganization))
 ```
 
-### Only an owner's restore, or restoring the space it was deleted with, brings a deleted project back
+### Only the owner's restore brings a deleted project back
 
 ```quint
-pure def canRestoreWithOrganization(p: Project, by: Actor): bool =
-  by == Owner and p.phase == Deleted and p.byOrganization and p.daysDeleted < retentionDays
-pure def restoreWithOrganization(p: Project, by: Actor): Project = restore(p, by)
-
-pure def stepRestoresOnlyWhatClosingDeleted(before: Project, via: str, after: Project): bool =
-  via == "restoreWithOrganization" implies (before.byOrganization and before.phase == Deleted)
-
 pure def stepOnlyTheOwnerBringsItBack(before: Project, via: str, after: Project): bool =
-  (before.phase == Deleted and after.phase == Active) implies (via == "restore" or via == "restoreWithOrganization")
+  (before.phase == Deleted and after.phase == Active) implies via == "restore"
 ```
 
 ### After 30 days the sweeper purges a deleted project, its records go with it, and a purged project is gone for ever
@@ -379,12 +372,12 @@ import tool as T from "../kinds/tool"
 
 pure val emitProjectsStopContainers: W::Wire = {
   name: "projectsStopContainers", side: W::Emit, from: "projects",
-  after: Set("remove", "removeWithOrganization", "restore", "restoreWithOrganization"),
+  after: Set("remove", "removeWithOrganization", "restore"),
   to: "containers", does: "setStopped", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val emitProjectsStopPool: W::Wire = {
   name: "projectsStopPool", side: W::Emit, from: "projects",
-  after: Set("remove", "removeWithOrganization", "restore", "restoreWithOrganization"),
+  after: Set("remove", "removeWithOrganization", "restore"),
   to: "containers__pool", does: "setStopped", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val emitProjectsStopChecks: W::Wire = {
@@ -404,7 +397,7 @@ pure val emitProjectsForgetHosting: W::Wire = {
 }
 pure val emitProjectsBringBackHosting: W::Wire = {
   name: "projectsBringBackHosting", side: W::Emit, from: "projects",
-  after: Set("restore", "restoreWithOrganization"),
+  after: Set("restore"),
   to: "hosting", does: "bringBack", as: "Projects", onRefused: W::Drop, machine: reflected
 }
 pure val emitProjectsCopyProjects: W::Wire = {

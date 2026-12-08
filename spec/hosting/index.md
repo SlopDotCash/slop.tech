@@ -340,7 +340,7 @@ pure val acceptProjectsForgetHosting: W::Wire = {
 }
 pure val acceptProjectsBringBackHosting: W::Wire = {
   name: "projectsBringBackHosting", side: W::Accept, from: "projects",
-  after: Set("restore", "restoreWithOrganization"),
+  after: Set("restore"),
   to: "hosting", does: "bringBack", as: "Projects", onRefused: W::Drop, machine: reflected
 }
 pure val acceptBillingPauseHosting: W::Wire = {

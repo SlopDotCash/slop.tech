@@ -52,22 +52,18 @@ module node {
 }
 import { p256PublicKey, seededEcKey, verifiedEs256 } from node
 
-type Provider = "github" | "google" | "apple"
+type Provider = "google" | "apple"
 
 export interface Person {
   readonly id: string
-  readonly login: string
   readonly email: string
   readonly name: string
   readonly emailVerified: boolean
-  readonly createdAt?: string
-  readonly publicRepos?: number
 }
 
 export const oauthPeople: Readonly<Record<Provider, Person>> = {
-  github: { id: "1001", login: "ada", email: "ada@example.com", name: "Ada Lovelace", emailVerified: true },
-  google: { id: "110000000000000000001", login: "ada", email: "ada@example.com", name: "Ada Lovelace", emailVerified: true },
-  apple: { id: "000123.ada0001.0001", login: "ada", email: "ada@privaterelay.appleid.com", name: "Ada Lovelace", emailVerified: true },
+  google: { id: "110000000000000000001", email: "ada@example.com", name: "Ada Lovelace", emailVerified: true },
+  apple: { id: "000123.ada0001.0001", email: "ada@privaterelay.appleid.com", name: "Ada Lovelace", emailVerified: true },
 }
 
 export interface SecretClient {
@@ -89,8 +85,7 @@ export const oauthTwinCallback = "https://vibecloud.test/auth/callback"
 
 const appleKey = seededEcKey("vibecloud oauth twin apple sign-in key")
 
-export const oauthTwinClients: { readonly github: SecretClient; readonly google: SecretClient; readonly apple: AppleClient } = {
-  github: { id: "Iv1.vc", secret: "twin-github-client-secret", redirectUris: [oauthTwinCallback] },
+export const oauthTwinClients: { readonly google: SecretClient; readonly apple: AppleClient } = {
   google: { id: "vc-web", secret: "GOCSPX-twin-google-client-secret", redirectUris: [oauthTwinCallback] },
   apple: { id: "app.vibecloud", teamId: "TWINTEAM01", keyId: "TWINKEY001", privateKey: appleKey.privateKey, publicKey: appleKey.publicKey, redirectUris: [oauthTwinCallback] },
 }
@@ -139,20 +134,15 @@ interface Scripted {
   readonly deny: boolean
 }
 
-schema Registration { provider: "github" | "google" | "apple"; client_id: string; client_secret?: string; redirect_uris?: Array<string>; type?: "web" | "limited_input"; team_id?: string; key_id?: string; public_key?: string }
+schema Registration { provider: "google" | "apple"; client_id: string; client_secret?: string; redirect_uris?: Array<string>; type?: "web" | "limited_input"; team_id?: string; key_id?: string; public_key?: string }
 
 schema Script {
-  provider?: "github" | "google" | "apple"
+  provider?: "google" | "apple"
   user?: {
     id?: string
-    login?: string
     email?: string
     name?: string
     emailVerified?: boolean
-    created_at?: string
-    createdAt?: string
-    public_repos?: number
-    publicRepos?: number
   }
   deny?: boolean
 }
@@ -163,7 +153,7 @@ const deviceInterval = 5
 const deviceGrant = "urn:ietf:params:oauth:grant-type:device_code"
 
 function isProvider(value: string): value is Provider {
-  return value === "github" || value === "google" || value === "apple"
+  return value === "google" || value === "apple"
 }
 
 function given(value: unknown): string | undefined {
@@ -203,7 +193,6 @@ function responseMode(asked: string | null): ResponseMode | undefined {
 }
 
 function responseModeAsked(provider: Provider, params: URLSearchParams, scope: string): { readonly mode: ResponseMode } | string {
-  if (provider === "github") return { mode: "query" }
   const responseType = params.get("response_type")
   if (responseType === null) return "Required parameter is missing: response_type"
   if (responseType !== "code") return `Invalid response_type: ${responseType}. The oauth twin serves response_type=code only`
@@ -238,18 +227,6 @@ function redirectProblem(provider: Provider, uri: string): string | undefined {
   return undefined
 }
 
-function redirectAllowed(provider: Provider, registered: ReadonlyArray<string>, uri: string): boolean {
-  if (provider !== "github") return registered.includes(uri)
-  const asked = absolute(uri)
-  if (asked === undefined || asked.hash !== "") return false
-  return registered.some((callback) => {
-    const at = absolute(callback)
-    if (at === undefined) return false
-    const below = asked.pathname === at.pathname || asked.pathname.startsWith(at.pathname.endsWith("/") ? at.pathname : `${at.pathname}/`)
-    return asked.protocol === at.protocol && asked.hostname === at.hostname && (asked.port === at.port || loopback(asked.hostname)) && below
-  })
-}
-
 function proves(client: Registered, clientId: string, secret: string, now: number): boolean {
   if (client.kind === "secret") return sameText(secret, client.secret)
   const signed = verifiedEs256(secret, client.publicKey)
@@ -282,15 +259,6 @@ function discovery(base: string, provider: Provider) {
     scopes_supported: ["openid", "email", "profile"], token_endpoint_auth_methods_supported: ["client_secret_post", "client_secret_basic"],
     claims_supported: ["aud", "email", "email_verified", "exp", "family_name", "given_name", "iat", "iss", "name", "picture", "sub"],
     code_challenge_methods_supported: ["plain", "S256"], authorization_response_iss_parameter_supported: true, grant_types_supported: ["authorization_code", "refresh_token", deviceGrant],
-  }
-}
-
-function githubUser(person: Person, scope: string) {
-  return {
-    login: person.login, id: Number(person.id), node_id: `U_${person.id}`, avatar_url: `https://avatars.githubusercontent.com/u/${person.id}?v=4`, gravatar_id: "",
-    url: `https://api.github.com/users/${person.login}`, html_url: `https://github.com/${person.login}`, type: "User", site_admin: false, name: person.name,
-    company: null, blog: "", location: null, email: /\buser:email\b|\buser\b/.test(scope) ? person.email : null, hireable: null, bio: null,
-    public_repos: person.publicRepos ?? 0, followers: 0, following: 0, created_at: person.createdAt ?? "2020-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z",
   }
 }
 
@@ -343,19 +311,16 @@ effect function registerOAuthClient(world: OAuthControlWorld, request: HttpServe
 effect function enqueueOAuthScript(world: OAuthControlWorld, request: HttpServerRequest.HttpServerRequest) {
   const input = try Schema.decodeUnknownEffect(Script)(try bodyJson(request))
   const provider = input.provider
-  const basePerson = oauthPeople[provider ?? "github"]
+  const basePerson = oauthPeople[provider ?? "google"]
   const u = input.user
   const person: Person | undefined =
     u === undefined
       ? undefined
       : {
           id: u.id ?? basePerson.id,
-          login: u.login ?? basePerson.login,
           email: u.email ?? basePerson.email,
           name: u.name ?? basePerson.name,
           emailVerified: u.emailVerified ?? basePerson.emailVerified,
-          createdAt: u.created_at ?? u.createdAt ?? basePerson.createdAt,
-          publicRepos: u.public_repos ?? u.publicRepos ?? basePerson.publicRepos,
         }
   world.script.push({ provider, person, deny: input.deny === true })
   return try reply({ queued: world.script.length })
@@ -435,7 +400,6 @@ export const oauth: Twin = {
     const hook = { url: undefined as string | undefined }
     const notifications: Array<AppleNotification> = []
     const clients = new Map<string, Registered>([
-      ["github Iv1.vc", { kind: "secret", secret: oauthTwinClients.github.secret, redirectUris: oauthTwinClients.github.redirectUris, limitedInput: false }],
       ["google vc-web", { kind: "secret", secret: oauthTwinClients.google.secret, redirectUris: oauthTwinClients.google.redirectUris, limitedInput: false }],
       ["apple app.vibecloud", { kind: "apple", teamId: oauthTwinClients.apple.teamId, keyId: oauthTwinClients.apple.keyId, publicKey: oauthTwinClients.apple.publicKey, redirectUris: oauthTwinClients.apple.redirectUris }],
     ])
@@ -456,19 +420,11 @@ export const oauth: Twin = {
       const clientId = params.get("client_id")
       if (clientId === null) return HttpServerResponse.text("Missing client_id", { status: 400 })
       const client = clientOf(provider, clientId)
-      if (client === undefined) {
-        if (provider === "github") return HttpServerResponse.text("Not Found", { status: 404 })
-        return HttpServerResponse.text(provider === "google" ? "Error 401: invalid_client. The OAuth client was not found." : "invalid_client", { status: provider === "google" ? 401 : 400 })
-      }
+      if (client === undefined) return HttpServerResponse.text(provider === "google" ? "Error 401: invalid_client. The OAuth client was not found." : "invalid_client", { status: provider === "google" ? 401 : 400 })
       const state = params.get("state") ?? undefined
-      const asked = params.get("redirect_uri")
-      const callback = client.redirectUris[0]
-      if (provider === "github" && callback !== undefined && asked !== null && !redirectAllowed(provider, client.redirectUris, asked)) {
-        return HttpServerResponse.redirect(withQuery(callback, { error: "redirect_uri_mismatch", error_description: "The redirect_uri MUST match the registered callback URL for this application.", error_uri: "https://docs.github.com/apps/managing-oauth-apps/troubleshooting-authorization-request-errors/#redirect-uri-mismatch", state }), { status: 302 })
-      }
-      const redirectUri = provider === "github" && asked === null ? callback : asked ?? undefined
+      const redirectUri = params.get("redirect_uri") ?? undefined
       if (redirectUri === undefined) return HttpServerResponse.text(provider === "apple" ? "invalid_request: Invalid web redirect url." : "Error 400: invalid_request. Missing required parameter: redirect_uri", { status: 400 })
-      if (!redirectAllowed(provider, client.redirectUris, redirectUri)) return HttpServerResponse.text(provider === "apple" ? "invalid_request: Invalid web redirect url." : `Error 400: redirect_uri_mismatch. ${redirectUri} is not a redirect URI registered for ${clientId}.`, { status: 400 })
+      if (!client.redirectUris.includes(redirectUri)) return HttpServerResponse.text(provider === "apple" ? "invalid_request: Invalid web redirect url." : `Error 400: redirect_uri_mismatch. ${redirectUri} is not a redirect URI registered for ${clientId}.`, { status: 400 })
       const scope = params.get("scope") ?? ""
       const mode = responseModeAsked(provider, params, scope)
       if (typeof mode !== "object") return HttpServerResponse.text(provider === "apple" ? `invalid_request: ${mode}` : `Error 400: invalid_request. ${mode}`, { status: 400 })
@@ -476,7 +432,7 @@ export const oauth: Twin = {
       const chosen = next(provider)
       if (chosen.deny) return answer({ error: provider === "apple" ? "user_cancelled_authorize" : "access_denied", error_description: "The user has denied your application access.", state })
       const person = chosen.person ?? oauthPeople[provider]
-      const code = provider === "github" ? randomToken(10) : `4/0A${randomFrom("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_", 60)}`
+      const code = `4/0A${randomFrom("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_", 60)}`
       grants.set(code, {
         provider, person, clientId, redirectUri, scope, nonce: params.get("nonce") ?? undefined, challenge: params.get("code_challenge") ?? undefined, method: params.get("code_challenge_method") ?? "plain",
         offline: provider === "apple" || (provider === "google" && params.get("access_type") === "offline"), expiresAt: (try controls.now) + 10 * 60 * 1000,
@@ -485,16 +441,12 @@ export const oauth: Twin = {
       return answer({ code, state, user })
     }
 
-    effect function issue(provider: Provider, base: string, holder: Holder, nonce: string | undefined, refresh: "new" | "none" | string, wantsJson: boolean) {
+    effect function issue(provider: Provider, base: string, holder: Holder, nonce: string | undefined, refresh: "new" | "none" | string) {
       const now = try controls.now
       const refreshToken = refresh === "new" ? `1//${randomToken(24)}` : refresh === "none" ? undefined : refresh
       if (refreshToken !== undefined) refreshes.set(refreshToken, holder)
-      const accessToken = provider === "github" ? `gho_${randomFrom("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", 36)}` : provider === "google" ? `ya29.${randomToken(40)}` : `a${randomToken(16)}.0.${randomToken(8)}`
+      const accessToken = provider === "google" ? `ya29.${randomToken(40)}` : `a${randomToken(16)}.0.${randomToken(8)}`
       tokens.set(accessToken, { ...holder, expiresAt: now + 3600 * 1000, refresh: refreshToken })
-      if (provider === "github") {
-        const fields = { access_token: accessToken, token_type: "bearer", scope: holder.scope.replace(/ /g, ",") }
-        return wantsJson ? try reply(fields) : HttpServerResponse.text(new URLSearchParams(fields).toString(), { contentType: "application/x-www-form-urlencoded" })
-      }
       const claims = idClaims(provider, base, holder, accessToken, Math.floor(now / 1000), nonce)
       const idToken = /\bopenid\b/.test(holder.scope) || provider === "apple" ? try Effect.orDie(Effect.try(() => key.sign(claims))) : undefined
       const handedRefresh = refresh === "new" ? { refresh_token: refreshToken } : {}
@@ -520,29 +472,26 @@ export const oauth: Twin = {
     effect function exchange(request: HttpServerRequest.HttpServerRequest, provider: Provider, base: string) {
       const type = header(request, "content-type") ?? ""
       const input: Json = type.includes("application/json") ? try bodyJson(request) : Object.fromEntries(new URLSearchParams(try bodyText(request)))
-      const wantsJson = provider !== "github" || (header(request, "accept") ?? "").includes("json")
-      const refuse = (error: string, description: string, status = 400) => {
-        if (provider === "github") return wantsJson ? reply({ error, error_description: description, error_uri: "https://docs.github.com/apps/managing-oauth-apps/troubleshooting-oauth-app-access-token-request-errors" }) : succeed(HttpServerResponse.text(new URLSearchParams({ error, error_description: description }).toString(), { contentType: "application/x-www-form-urlencoded" }))
-        return reply(provider === "apple" && error !== "invalid_grant" ? { error } : { error, error_description: description }, status)
-      }
-      const grantType = provider === "github" ? "authorization_code" : String(input.grant_type ?? "")
+      const refuse = (error: string, description: string, status = 400) =>
+        reply(provider === "apple" && error !== "invalid_grant" ? { error } : { error, error_description: description }, status)
+      const grantType = String(input.grant_type ?? "")
       const served = grantType === "authorization_code" || grantType === "refresh_token" || (provider === "google" && grantType === deviceGrant)
       if (!served) return try refuse("unsupported_grant_type", `Invalid grant_type: ${grantType}`)
       const basic = basicClient(header(request, "authorization"))
       const clientId = given(input.client_id) ?? basic?.id
       const clientSecret = given(input.client_secret) ?? basic?.secret
-      if (clientId === undefined) return try refuse(provider === "github" ? "incorrect_client_credentials" : provider === "google" ? "invalid_request" : "invalid_client", "Could not determine client ID from request.")
-      if (clientSecret === undefined) return try refuse(provider === "github" ? "incorrect_client_credentials" : "invalid_client", "The client_secret is missing.")
+      if (clientId === undefined) return try refuse(provider === "google" ? "invalid_request" : "invalid_client", "Could not determine client ID from request.")
+      if (clientSecret === undefined) return try refuse("invalid_client", "The client_secret is missing.")
       const client = clientOf(provider, clientId)
-      if (client === undefined) return try refuse(provider === "github" ? "incorrect_client_credentials" : "invalid_client", provider === "github" ? "The client_id and/or client_secret passed are incorrect." : "The OAuth client was not found.", provider === "google" ? 401 : 400)
+      if (client === undefined) return try refuse("invalid_client", "The OAuth client was not found.", provider === "google" ? 401 : 400)
       const now = try controls.now
-      if (!proves(client, clientId, clientSecret, now)) return try refuse(provider === "github" ? "incorrect_client_credentials" : "invalid_client", provider === "github" ? "The client_id and/or client_secret passed are incorrect." : "Unauthorized", provider === "google" ? 401 : 400)
+      if (!proves(client, clientId, clientSecret, now)) return try refuse("invalid_client", "Unauthorized", provider === "google" ? 401 : 400)
 
       if (grantType === "refresh_token") {
         const holder = refreshes.get(String(input.refresh_token ?? ""))
         if (holder === undefined || holder.provider !== provider) return try refuse("invalid_grant", provider === "apple" ? "The token has expired or has been revoked." : "Token has been expired or revoked.")
         if (holder.clientId !== clientId) return try refuse(provider === "apple" ? "invalid_grant" : "unauthorized_client", provider === "apple" ? `client_id mismatch. The token was not issued to ${clientId}.` : "Unauthorized")
-        return try issue(provider, base, holder, undefined, String(input.refresh_token), true)
+        return try issue(provider, base, holder, undefined, String(input.refresh_token))
       }
 
       if (grantType === deviceGrant) {
@@ -559,23 +508,23 @@ export const oauth: Twin = {
         if (device.outcome === "pending") return try refuse("authorization_pending", "Precondition Required", 428)
         devices.delete(deviceCode)
         if (device.outcome === "denied") return try refuse("access_denied", "Forbidden", 403)
-        return try issue(provider, base, { provider, person: device.outcome, scope: device.scope, clientId }, undefined, "new", true)
+        return try issue(provider, base, { provider, person: device.outcome, scope: device.scope, clientId }, undefined, "new")
       }
 
       const redirectUri = given(input.redirect_uri)
-      if (provider !== "github" && redirectUri === undefined) return try refuse("invalid_request", "Missing parameter: redirect_uri")
+      if (redirectUri === undefined) return try refuse("invalid_request", "Missing parameter: redirect_uri")
       const code = String(input.code ?? "")
       const grant = grants.get(code)
       grants.delete(code)
-      if (grant === undefined || grant.provider !== provider || grant.expiresAt <= now) return try refuse(provider === "github" ? "bad_verification_code" : "invalid_grant", provider === "apple" ? "The code has expired or has been revoked." : "The code passed is incorrect or expired.")
-      if (clientId !== grant.clientId) return try refuse(provider === "github" ? "incorrect_client_credentials" : provider === "google" ? "invalid_client" : "invalid_grant", provider === "apple" ? `client_id mismatch. The code was not issued to ${clientId}.` : "The client_id does not match the code.")
-      if (redirectUri !== undefined && redirectUri !== grant.redirectUri) return try refuse(provider === "github" ? "redirect_uri_mismatch" : provider === "google" ? "redirect_uri_mismatch" : "invalid_grant", "The redirect_uri does not match the code.")
+      if (grant === undefined || grant.provider !== provider || grant.expiresAt <= now) return try refuse("invalid_grant", provider === "apple" ? "The code has expired or has been revoked." : "The code passed is incorrect or expired.")
+      if (clientId !== grant.clientId) return try refuse(provider === "google" ? "invalid_client" : "invalid_grant", provider === "apple" ? `client_id mismatch. The code was not issued to ${clientId}.` : "The client_id does not match the code.")
+      if (redirectUri !== grant.redirectUri) return try refuse(provider === "google" ? "redirect_uri_mismatch" : "invalid_grant", "The redirect_uri does not match the code.")
       if (grant.challenge !== undefined) {
         const verifier = String(input.code_verifier ?? "")
         const derived = grant.method === "S256" ? sha256Base64url(verifier) : verifier
         if (derived !== grant.challenge) return try refuse("invalid_grant", "The code_verifier does not match the code_challenge.")
       }
-      return try issue(provider, base, { provider, person: grant.person, scope: grant.scope, clientId: grant.clientId }, grant.nonce, provider === "github" || !grant.offline ? "none" : "new", wantsJson)
+      return try issue(provider, base, { provider, person: grant.person, scope: grant.scope, clientId: grant.clientId }, grant.nonce, grant.offline ? "new" : "none")
     }
 
     effect function deviceCode(request: HttpServerRequest.HttpServerRequest, base: string) {
@@ -628,17 +577,6 @@ export const oauth: Twin = {
       return access
     }
 
-    effect function githubApi(request: HttpServerRequest.HttpServerRequest, route: string) {
-      const access = try bearerOf(request, "github")
-      if (access === undefined) return try reply({ message: "Bad credentials", documentation_url: "https://docs.github.com/rest", status: "401" }, 401)
-      const person = access.person
-      if (route === "user") {
-        return try reply(githubUser(person, access.scope), 200, { "x-oauth-scopes": access.scope.replace(/ /g, ", ") })
-      }
-      if (!/\buser:email\b|\buser\b/.test(access.scope)) return try reply({ message: "Not Found", documentation_url: "https://docs.github.com/rest/users/emails", status: "404" }, 404)
-      return try reply([{ email: person.email, primary: true, verified: person.emailVerified, visibility: "private" }])
-    }
-
     effect function userinfo(request: HttpServerRequest.HttpServerRequest) {
       const access = try bearerOf(request, "google")
       if (access === undefined) return try reply({ error: "invalid_request", error_description: "Invalid Credentials" }, 401, { "www-authenticate": 'Bearer realm="https://accounts.google.com/", error="invalid_token"' })
@@ -651,16 +589,15 @@ export const oauth: Twin = {
       const parts = segments(path)
       if (parts[0] === "__twin") return try handleOAuthControl(controlWorld, request, parts.slice(1).join("/"))
       const [first = "", ...rest] = parts
-      if (!isProvider(first)) return try reply({ error: "not_found", error_description: `No provider ${first}; the oauth twin serves github, google and apple` }, 404)
+      if (!isProvider(first)) return try reply({ error: "not_found", error_description: `No provider ${first}; the oauth twin serves google and apple` }, 404)
       const route = rest.join("/")
       const method = request.method
-      if (method === "GET" && route === ".well-known/openid-configuration" && first !== "github") return try reply(discovery(base, first))
-      if (method === "GET" && (route === "oauth2/v3/certs" || route === "auth/keys") && first !== "github") return try reply({ keys: [key.jwk] })
-      if (method === "GET" && ((first === "github" && route === "login/oauth/authorize") || (first === "google" && route === "o/oauth2/v2/auth") || (first === "apple" && route === "auth/authorize"))) return try authorize(request, first, base)
-      if (method === "POST" && ((first === "github" && route === "login/oauth/access_token") || (first === "google" && route === "token") || (first === "apple" && route === "auth/token"))) return try exchange(request, first, base)
+      if (method === "GET" && route === ".well-known/openid-configuration") return try reply(discovery(base, first))
+      if (method === "GET" && (route === "oauth2/v3/certs" || route === "auth/keys")) return try reply({ keys: [key.jwk] })
+      if (method === "GET" && ((first === "google" && route === "o/oauth2/v2/auth") || (first === "apple" && route === "auth/authorize"))) return try authorize(request, first, base)
+      if (method === "POST" && ((first === "google" && route === "token") || (first === "apple" && route === "auth/token"))) return try exchange(request, first, base)
       if (method === "POST" && first === "google" && route === "device/code") return try deviceCode(request, base)
       if (method === "GET" && first === "google" && route === "device") return try approveDevice(request)
-      if (method === "GET" && first === "github" && (route === "user" || route === "user/emails")) return try githubApi(request, route)
       if (method === "GET" && first === "google" && route === "v1/userinfo") return try userinfo(request)
       if (method === "POST" && first === "google" && route === "revoke") return try revoke(request, "google")
       if (method === "POST" && first === "apple" && route === "auth/revoke") return try revoke(request, "apple")

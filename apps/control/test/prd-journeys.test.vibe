@@ -9,9 +9,9 @@ import type { Goal } from "@vc/swarm"
 import { billingMachine, senderOf, signStripePayload, stripeApiVersion, type Account } from "@vc/billing"
 import { CallRecords, callsBucket, makeCallRecords } from "@vc/models"
 import { areas } from "../src/areas.vibe"
-import { welcome, type ReviewLinkBinding, type ReviewLinks, type StaffAccessRecord, type StaffAudit } from "../src/edge.auth.vibe"
-import { Cells } from "../src/cells.vibe"
-import { ListsService, d1ListsStore, listingMine } from "../src/lists.vibe"
+import { edgeViewer, welcome, type ReviewLinkBinding, type ReviewLinks, type StaffAccessRecord, type StaffAudit } from "../src/edge.auth.vibe"
+import { Cells, firstFrame } from "../src/cells.vibe"
+import { ListsService, d1ListsStore, listingMine, toOwnProjects } from "../src/lists.vibe"
 import { localCells } from "../src/local.vibe"
 import { dispatchSweep, projectedNow } from "../src/scheduled.vibe"
 import { serveLocal } from "../src/local.vibe"
@@ -230,7 +230,12 @@ effect function openFullStack(tag: string) {
     cache: cacheWorker,
     secrets,
     projector: projectedNow(lists),
-    around: (ref, runtime, _clock, command) => listingMine(ref, runtime, () => lists, { command, forgetSignIns: () => succeed(true) }),
+    relay: (deliver) => toOwnProjects(() => lists, deliver),
+    around: (ref, runtime, _clock, command) => listingMine(ref, runtime, () => lists, {
+      command,
+      read: (to, area, key) => effect { return (try firstFrame((try stack.cells.at(to)).watch(area, key, edgeViewer)))?.state },
+      forgetSignIns: () => succeed(true),
+    }),
   })
 
   const clock = { now: sync(() => stack.clockNow() as Instant) }

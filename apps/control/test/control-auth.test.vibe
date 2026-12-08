@@ -1,6 +1,6 @@
 // spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Leave or remove someone from a team"; spec/identity/index.md, "Story: Delete my account"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Answer a support question"; spec/identity/index.md, "Story: Delete a team"; spec/review/index.md, "Story: Comment and approve as a client"; spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/billing/index.md, "Story: Watch each person's margin"
 import { assert, it } from "@effect/vitest"
-import { cellName, ids, ownerOfSpace, spaceOf, type CellRef, type Command, type Instant, type OrgId, type PersonId } from "@vc/kit"
+import { cellName, ids, ownerOfSpace, spaceOf, type CellRef, type Command, type ContainerId, type Instant, type OrgId, type PersonId } from "@vc/kit"
 import { fullTwinLayer, inCells, inStack, openDatabase, scratchDir, sendHttp } from "@vc/harness"
 import type { Account } from "@vc/billing"
 import { mintRunToken } from "@vc/containers"
@@ -30,10 +30,10 @@ import {
   type DispatchedSweep,
   type QueueMessageLike,
 } from "../src/index.ts"
-import { Cells } from "../src/cells.vibe"
+import { Cells, firstFrame } from "../src/cells.vibe"
 import { areas } from "../src/areas.vibe"
-import { welcome } from "../src/edge.auth.vibe"
-import { ListsService, listingMine } from "../src/lists.vibe"
+import { edgeViewer, welcome } from "../src/edge.auth.vibe"
+import { ListsService, listingMine, toOwnProjects } from "../src/lists.vibe"
 import { localCells } from "../src/local.vibe"
 import { projectedNow } from "../src/scheduled.vibe"
 import { memoryD1 } from "./d1.ts"
@@ -893,7 +893,12 @@ effect function wholeStack(tag: string) {
     policy: policiesFor("20"),
     secrets,
     projector: projectedNow(lists),
-    around: (ref, runtime, _clock, command) => listingMine(ref, runtime, () => lists, { command, forgetSignIns: () => succeed(true) }),
+    relay: (deliver) => toOwnProjects(() => lists, deliver),
+    around: (ref, runtime, _clock, command) => listingMine(ref, runtime, () => lists, {
+      command,
+      read: (to, area, key) => effect { return (try firstFrame((try stack.cells.at(to)).watch(area, key, edgeViewer)))?.state },
+      forgetSignIns: () => succeed(true),
+    }),
   })
   const clock = { now: sync(() => stack.clockNow() as Instant) }
   const mailing = { CF_EMAIL_TOKEN: emailTwinToken, CF_ACCOUNT_ID: "00000000000000000000000000000001", EMAIL_FROM: "slop.tech <auth@slop.test>" }
@@ -1009,7 +1014,7 @@ effect function wholeStack(tag: string) {
   return { stack, handler, clock, endpoints, mail, account, signUp, mailsTo, toolAs, tool, status, list, stateOf, accountOf, placeOf, reservedFor, gatewayAs, sweep, unused, appleSays, recordOf }
 }
 
-it.live(`Work as a team: signing up makes each person's own space and starts their Free month, an owner makes a named team where no one's own space is or will be, invites people by their address, mailed to them, reserving nobody for someone outside the team, who join when they accept and take no seat, an address with no account yet joins once its first sign-in makes the account and nobody else can accept for it, an owner renames the team and everyone in it sees the new name, removes one, a member leaves, the last owner cannot leave while others remain, nobody acts for someone else, any owner deletes or restores the team for everyone and nobody new is invited while it is deleted, only owners read and export the record, which says who acted, shows staff reads and forgets entries after 12 months or with their purged space, a suspended account changes nothing and its run tokens reach no model until reinstated, and a team nobody uses is deleted after notice unless someone uses it (spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Leave or remove someone from a team"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Delete a team"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
+it.live(`Work as a team: signing up makes each person's own space and starts their Free month, an owner makes a named team where no one's own space is or will be, invites people by their address, mailed to them, reserving nobody for someone outside the team, who join when they accept and take no seat, an address with no account yet joins once its first sign-in makes the account and nobody else can accept for it, an owner renames the team and everyone in it sees the new name, removes one, a member leaves, the last owner cannot leave while others remain, nobody acts for someone else, any owner deletes or restores the team for everyone and nobody new is invited while it is deleted, only owners read and export the record, which says who acted, shows staff reads and forgets entries after 12 months or with their purged space, a suspended account changes nothing, each project it owns stops its pool, its container and its goals, and its run tokens reach no model until reinstated, when they go on again, and a team nobody uses is deleted after notice unless someone uses it (spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Leave or remove someone from a team"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Delete a team"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
   provide fullTwinLayer() {
     const env = try wholeStack("team")
     const [ada, bob, cy, fay] = [ids.make("PersonId"), ids.make("PersonId"), ids.make("PersonId"), ids.make("PersonId")]
@@ -1103,6 +1108,20 @@ it.live(`Work as a team: signing up makes each person's own space and starts the
       try env.status("identity_exportRecord", dee, { org: team, key: dee }),
     ]
     const recordAfterExport = try env.list(`session:${ada}`, "record", shared)
+    const planned = ids.make("ProjectId")
+    const bobsProjects = [planned, ids.make("ProjectId")]
+    for (const project of bobsProjects) try env.status("projects_create", bob, { org: spaceOf(bob), project, origin: "Named", name: "Kept" })
+    const goal = "g1"
+    try (try env.stack.cells.at({ kind: "project", org: spaceOf(bob), project: planned })).command({ kind: "outside", type: "swarm.plan", id: `plan:${goal}`, body: { goal, tasks: [{ needs: [] }] } })
+    try env.stack.cells.settle()
+    const stopsOf = () => Effect.forEach(bobsProjects, (project) => effect {
+      const at = { org: spaceOf(bob), project }
+      const pool = try env.stateOf<{ readonly stopped: boolean }>({ kind: "project", ...at }, "containers__pool", project)
+      const box = try env.stateOf<{ readonly stopped: boolean; readonly halted: boolean }>({ kind: "container", ...at, container: project as string as ContainerId }, "containers", project)
+      const goals = try env.stateOf<{ readonly suspended: boolean }>({ kind: "project", ...at }, "swarm", goal)
+      return [pool?.stopped, box?.stopped, box?.halted, goals?.suspended]
+    })
+    const beforeSuspension = try stopsOf()
     const working = try env.gatewayAs(spaceOf(bob))
     const teamSuspension = try env.toolAs(`staff:${staff}`, "identity_suspend", { person: ownerOfSpace(shared) })
     const suspended = try env.toolAs(`staff:${staff}`, "identity_suspend", { person: bob })
@@ -1112,9 +1131,11 @@ it.live(`Work as a team: signing up makes each person's own space and starts the
       (try env.list(`session:${bob}`, "spaces")).status,
       try env.status("identity_exportRecord", bob, { org: shared, key: bob }),
     ]
+    const stoppedWhileSuspended = try stopsOf()
     const cutOff = try env.gatewayAs(spaceOf(bob))
     const reinstated = try env.toolAs(`staff:${staff}`, "identity_reinstate", { person: bob })
     const afterReinstate = try env.status("projects_create", bob, { org: spaceOf(bob), project: ids.make("ProjectId"), origin: "Named", name: "Back" })
+    const goingAgain = try stopsOf()
     const workingAgain = try env.gatewayAs(spaceOf(bob))
 
     const dormancyOf = (org: OrgId) => effect {
@@ -1180,6 +1201,11 @@ it.live(`Work as a team: signing up makes each person's own space and starts the
       assert.ok(recordAfterStaff.items.some((item) => item.area === "Staff" && item.who === `staff:${staff}`))
       assert.deepStrictEqual([exported, recordAfterExport.items.length], [[200, 403], recordAfterStaff.items.length])
       assert.deepStrictEqual([teamSuspension.status, suspended.status, whileSuspended, reinstated.status, afterReinstate], [409, 200, [403, 403, 200, 200], 200, 200])
+      assert.deepStrictEqual([beforeSuspension, stoppedWhileSuspended, goingAgain], [
+        [[false, undefined, undefined, false], [undefined, undefined, undefined, undefined]],
+        [[true, true, true, true], [true, true, true, undefined]],
+        [[false, false, false, false], [false, false, false, undefined]],
+      ])
       assert.deepStrictEqual([working, cutOff, workingAgain], [[503, "gateway_unconfigured"], [403, "team_may_not_work"], [503, "gateway_unconfigured"]])
       assert.deepStrictEqual(swept, [[1, false, "Active", false], [0, false, "Active", false]])
       assert.deepStrictEqual([noticed, noticeRecorded], [[365, true, "Active", false], true])

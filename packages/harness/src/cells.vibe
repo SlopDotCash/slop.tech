@@ -1,6 +1,6 @@
 // spec/delivery/index.md, "Story: A message between cells is applied once"
 import { CellStore, Clock, Courier, Projector, ProviderInputs, cellName, cellsOf, serveCell } from "@vc/kit"
-import type { Acting, AreaModule, BoundTool, CellRef, CellRuntime, ClockShape, Command, IdemKey, Instant, Policies, ProjectorShape, ProviderInputsShape, Reply, Signal, ToolError, TransportShape } from "@vc/kit"
+import type { Acting, AreaModule, BoundTool, CellRef, CellRuntime, ClockShape, Command, CourierShape, IdemKey, Instant, Policies, ProjectorShape, ProviderInputsShape, Reply, Signal, ToolError, TransportShape } from "@vc/kit"
 import { DEFAULT_NAMESPACE, NAMESPACE_HEADER, Twins } from "@vc/twins"
 import { openDatabase, scratchDir } from "./sqlite.ts"
 import type { Database } from "./sqlite.ts"
@@ -42,6 +42,7 @@ export interface CellsOptions {
   readonly maxSettleRounds?: number
   readonly around?: (ref: CellRef, runtime: CellRuntime, clock: ClockShape, command: (to: CellRef, command: Command) => boolean!!) => CellRuntime
   readonly projector?: ProjectorShape
+  readonly relay?: (deliver: CourierShape["deliver"]) => CourierShape["deliver"]
 }
 
 const minute = 60_000
@@ -131,21 +132,20 @@ export effect function inCells(areas: ReadonlyArray<AreaModule<string>>, options
   const clock = { now }
   try now
 
-  const courier = {
-    deliver: (signal: Signal) => effect {
-      if (!manual) {
-        const target = try cell(signal.to)
-        return try target.runtime.command({ kind: "signal", signal })
-      }
-      const reply = try Deferred.make<Reply>()
-      const fiber = try Effect.withFiber((current) => succeed(current))
-      waiting.set(signal.id, { reply, fiber, from: cellName(signal.from) })
-      net.push({ signal, reply })
-      const arrived = arrivals.get(signal.id)
-      if (arrived !== undefined) try Deferred.succeed(arrived, undefined)
-      return try Deferred.await(reply)
-    },
+  const delivering = (signal: Signal) => effect {
+    if (!manual) {
+      const target = try cell(signal.to)
+      return try target.runtime.command({ kind: "signal", signal })
+    }
+    const reply = try Deferred.make<Reply>()
+    const fiber = try Effect.withFiber((current) => succeed(current))
+    waiting.set(signal.id, { reply, fiber, from: cellName(signal.from) })
+    net.push({ signal, reply })
+    const arrived = arrivals.get(signal.id)
+    if (arrived !== undefined) try Deferred.succeed(arrived, undefined)
+    return try Deferred.await(reply)
   }
+  const courier = { deliver: options.relay?.(delivering) ?? delivering }
 
   effect function open(ref: CellRef): Live!! {
     const db = openDatabase(fileOf(dir, ref))

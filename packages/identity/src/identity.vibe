@@ -7,6 +7,7 @@ import {
   defineArea,
   emit,
   everyInstance,
+  everyProject,
   host,
   lifted,
   Projector,
@@ -513,31 +514,18 @@ const identityTools = bindTools(
   },
 )
 
-function orgOf(from: CellRef): OrgId {
-  return from.kind === "org" ? from.org : ("org_00000000000000000000000000" as OrgId)
+const eachProject = everyProject as string as InstanceKey
+
+function spaceIn(from: CellRef): OrgId {
+  return from.kind === "org" ? from.org : ("" as OrgId)
 }
 
-function defaultProjectForOrg(org: OrgId): ProjectId {
-  const suffix = (org as string).replace(/^org_/, "")
-  return `prj_${suffix}` as ProjectId
+function ownProjects(from: CellRef, key: InstanceKey) {
+  return { cell: { kind: "project", org: spaceIn(from), project: everyProject } as CellRef, key }
 }
 
-function defaultContainerForOrg(org: OrgId): ContainerId {
-  const suffix = (org as string).replace(/^org_/, "")
-  return `ctr_${suffix}` as ContainerId
-}
-
-function projectTargetForOrg(from: CellRef, key?: InstanceKey) {
-  const org = orgOf(from)
-  const project = defaultProjectForOrg(org)
-  return { cell: { kind: "project", org, project } as CellRef, key: key ?? ("" as InstanceKey) }
-}
-
-function containerTargetForOrg(from: CellRef) {
-  const org = orgOf(from)
-  const project = defaultProjectForOrg(org)
-  const container = defaultContainerForOrg(org)
-  return { cell: { kind: "container", org, project, container } as CellRef, key: container as unknown as InstanceKey }
+function ownContainers(from: CellRef) {
+  return { cell: { kind: "container", org: spaceIn(from), project: everyProject, container: everyProject as string as ContainerId } as CellRef, key: eachProject }
 }
 
 function isStopped(state: Org): boolean {
@@ -549,22 +537,22 @@ const identityEmits = [
   emit(
     emitIdentityStopContainers.instance,
     (after: Org) => ({ stopped: isStopped(after), halted: isStopped(after) }),
-    (_msg, from) => containerTargetForOrg(from),
+    (_msg, from) => ownContainers(from),
   ),
   emit(
     emitIdentityStopPool.instance,
     (after: Org) => ({ stopped: isStopped(after) }),
-    (_msg, from) => projectTargetForOrg(from, defaultProjectForOrg(orgOf(from)) as unknown as InstanceKey),
+    (_msg, from) => ownProjects(from, eachProject),
   ),
   emit(
     emitIdentitySuspendSwarm.instance,
     (after: Org) => ({ on: after.suspended }),
-    (_msg, from) => projectTargetForOrg(from),
+    (_msg, from) => ownProjects(from, everyInstance),
   ),
   emit(
     emitIdentityStopChecks.instance,
     () => ({}),
-    (_msg, from) => projectTargetForOrg(from),
+    (_msg, from) => ownProjects(from, everyInstance),
   ),
   emit(
     emitIdentityClosedBilling.instance,

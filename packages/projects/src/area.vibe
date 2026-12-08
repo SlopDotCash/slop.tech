@@ -106,7 +106,7 @@ function projectClock(state: Project, last: Instant, now: Instant): { readonly e
 }
 
 const shownOnCard: ReadonlySet<Event["type"]> = new Set([
-  "create", "provision", "rename", "remove", "removeWithOrganization", "restore", "restoreWithOrganization", "purge",
+  "create", "provision", "rename", "remove", "removeWithOrganization", "restore", "purge",
 ])
 
 effect function projectOnCard(key: InstanceKey) {
@@ -316,7 +316,7 @@ export const projects = defineArea({
     emit(
       gen.emitProjectsStopChecks.instance,
       (_accepted: Project, _before: unknown, _detail: unknown, key: InstanceKey) => ({ project: key as string }),
-      (_msg, from) => sameProjectTarget(from, (from.kind === "project" ? from.project : "") as InstanceKey),
+      (_msg, from) => hereAt(from, everyInstance),
     ),
     emit(gen.emitProjectsWithdrawHosting.instance, () => ({}), (_msg, from) => hereAt(from, "" as InstanceKey)),
     emit(gen.emitProjectsForgetHosting.instance, () => ({}), (_msg, from) => hereAt(from, "" as InstanceKey)),

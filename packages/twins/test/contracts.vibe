@@ -126,8 +126,6 @@ export default { fetch(request, env) { return new Response(env.GREETING) } }
     ["/google/device/code", "https://oauth2.googleapis.com/device/code"],
     ["/google/revoke", "https://oauth2.googleapis.com/revoke"],
     ["/google/v1/userinfo", "https://openidconnect.googleapis.com/v1/userinfo"],
-    ["/github/login/", "https://github.com/login/"],
-    ["/github/", "https://api.github.com/"],
     ["/apple/", "https://appleid.apple.com/"],
   ]
 
@@ -279,7 +277,6 @@ export default { fetch(request, env) { return new Response(env.GREETING) } }
         await walk.ask("Google signing keys", { method: "GET", path: "/google/oauth2/v3/certs", key: false })
         await walk.ask("Google refuses an unknown code", { method: "POST", path: "/google/token", key: false, form: { grant_type: "authorization_code", code: "4/0Atwin-verify-unknown", client_id: walk.target.key, redirect_uri: "https://vibecloud.test/auth/callback" } })
         await walk.ask("Google refuses an unknown access token", { method: "GET", path: "/google/v1/userinfo", key: false, headers: { authorization: "Bearer ya29.twin-verify-unknown" } })
-        await walk.ask("GitHub refuses an unknown token", { method: "GET", path: "/github/user", key: false, headers: { authorization: "Bearer gho_twinverifyunknown000000000000000000", accept: "application/vnd.github+json" } })
         await walk.ask("Apple discovery", { method: "GET", path: "/apple/.well-known/openid-configuration", key: false })
         await walk.ask("Apple signing keys", { method: "GET", path: "/apple/auth/keys", key: false })
         await walk.ask("Google refuses device codes for a web client", { method: "POST", path: "/google/device/code", key: false, form: { client_id: walk.target.key, scope: "openid email" } })

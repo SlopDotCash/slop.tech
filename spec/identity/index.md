@@ -868,7 +868,10 @@ pure val eval_witness_sometimesOwnSpaceClosedWithTheAccount =
 
 ### Only staff suspend or reinstate an account
 
-Staff suspend the person's own space, never a team; what it runs stops.
+Staff suspend the person's own space, never a team. What it runs stops: each
+project in that space, live or still being set up, is told to stop its
+container, its pool, its goals and its checks, and is told again to go on
+when staff reinstate the account. A deleted project is left stopped.
 
 ```quint
 pure def canSuspend(o: Org, by: Role): bool = by == Staff and o.space == Own and not(o.suspended)
@@ -983,12 +986,12 @@ pure val acceptIdentityTeamClosed: W::Wire = {
 }
 pure val emitIdentityStopContainers: W::Wire = {
   name: "identityStopContainers", side: W::Emit, from: "identity",
-  after: Set("suspend", "reinstate", "closeOrganization", "restore"),
+  after: Set("suspend", "reinstate"),
   to: "containers", does: "setStopped", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val emitIdentityStopPool: W::Wire = {
   name: "identityStopPool", side: W::Emit, from: "identity",
-  after: Set("suspend", "reinstate", "closeOrganization", "restore"),
+  after: Set("suspend", "reinstate"),
   to: "containers__pool", does: "setStopped", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val emitIdentitySuspendSwarm: W::Wire = {
@@ -998,7 +1001,7 @@ pure val emitIdentitySuspendSwarm: W::Wire = {
 }
 pure val emitIdentityStopChecks: W::Wire = {
   name: "identityStopChecks", side: W::Emit, from: "identity",
-  after: Set("suspend", "closeOrganization"), to: "checks",
+  after: Set("suspend"), to: "checks",
   does: "stopWithItsWork", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val emitIdentityClosedBilling: W::Wire = {

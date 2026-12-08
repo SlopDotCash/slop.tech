@@ -42,6 +42,7 @@ export const ids = {
 }
 
 export const everyInstance = "*" as InstanceKey
+export const everyProject = `${prefixOf("ProjectId")}*` as Brand<string, "ProjectId">
 
 /** @throws {never} */
 export function spaceOf(person: Brand<string, "PersonId">): Brand<string, "OrgId"> {

@@ -10,9 +10,9 @@ import { followed, systemClock, twinClock, twinPollMs } from "./clock.vibe"
 import { d1FromBridge, isD1Like, type D1DatabaseLike, type SqlOp } from "./db.vibe"
 import type { Watching } from "./durable.platform.ts"
 import { hangUp, messages, remember, say, socketOf, sqlDriver, watchRequest, watching } from "./durable.platform.ts"
-import { Credentials, Invites, ReviewLinks, StaffAudit, viewerFromJson, welcome } from "./edge.auth.vibe"
+import { Credentials, Invites, ReviewLinks, StaffAudit, edgeViewer, viewerFromJson, welcome } from "./edge.auth.vibe"
 import { GitEdge, d1PermitStore, defaultPushBodyLimit, type GitEdgeConfig } from "./git.vibe"
-import { ListsService, d1ListsStore, listingMine, type ListsStore, type Reaching } from "./lists.vibe"
+import { ListsService, d1ListsStore, listingMine, toOwnProjects, type ListsStore, type Reaching } from "./lists.vibe"
 import { boatPlans, policiesFor } from "./policies.vibe"
 import { dispatchQueue, dispatchScheduled, isQueueBinding, projectedNow, queued, type QueueMessageLike } from "./scheduled.vibe"
 import { AuthService, edge } from "./worker.vibe"
@@ -137,6 +137,13 @@ function reaching(reach: Reach): Reaching {
       try (Effect.logWarning("a closed account's team or project is told on a later pump") |> Effect.annotateLogs(%, { cell: name, cause: Cause.pretty(reply.cause) }))
       return false
     },
+    read: (to, area, key) => effect {
+      const namespaces = reach.namespaces
+      if (namespaces === undefined) return undefined
+      const { name, stub } = try stubOf(namespaces, to)
+      const frame = try Effect.exit(stub.read(name, area, key, edgeViewer))
+      return Exit.isSuccess(frame) ? frame.value?.state : undefined
+    },
     forgetSignIns: (person) => effect {
       const forget = reach.forget
       if (forget === undefined) return false
@@ -150,12 +157,12 @@ function reaching(reach: Reach): Reaching {
 
 function courierOver(reach: Reach): CourierShape {
   return {
-    deliver: (signal: Signal) => effect {
+    deliver: toOwnProjects(() => reach.lists, (signal: Signal) => effect {
       const namespaces = reach.namespaces
       if (namespaces === undefined) throw { kind: "Unreachable" as const }
       const { name, stub } = try stubOf(namespaces, signal.to)
       return try Effect.catchCause(stub.command(name, { kind: "signal", signal }), () => fail({ kind: "Unreachable" as const }))
-    },
+    }),
   }
 }
 

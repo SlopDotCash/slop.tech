@@ -443,7 +443,7 @@ pure val emitChecksStoreCache: W::Wire = {
 
 pure val acceptIdentityStopChecks: W::Wire = {
   name: "identityStopChecks", side: W::Accept, from: "identity",
-  after: Set("suspend", "closeOrganization"), to: "checks",
+  after: Set("suspend"), to: "checks",
   does: "stopWithItsWork", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val acceptProjectsStopChecks: W::Wire = {
