@@ -57,3 +57,54 @@ export function stagingPublication(target: SmokeTargetConfig, git: GitEdgeConfig
     },
   }
 }
+
+function slugPart(raw: string): string {
+  return raw.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").replace(/--+/g, "-").slice(0, 48) || "app"
+}
+
+export function tenantPublication(
+  git: GitEdgeConfig,
+  database: D1DatabaseLike,
+  smoke?: SmokeTargetConfig,
+  prodDomain = "slop.tech",
+): PublicationWork {
+  return {
+    activate: (candidate) => effect {
+      const source = candidate.source
+      if (smoke !== undefined && smokeRevision(smoke, source)) {
+        return try stagingPublication(smoke, git, database).activate(candidate)
+      }
+      const org = ids.parse("OrgId", source.org)
+      const project = ids.parse("ProjectId", source.project)
+      if (org === undefined || project === undefined || source.ref !== "refs/heads/main") throw { retryable: false }
+      const liveSha = try Effect.tryPromise({
+        try: () => advertisedShaOf(git, { org, project }, `release:${project}`, source.ref),
+        catch: () => ({ retryable: true }),
+      })
+      if (liveSha !== source.sha) throw { retryable: false }
+      const orgSlug = slugPart(org)
+      const projectSlug = slugPart(project)
+      const active = try Effect.tryPromise({
+        try: async () => {
+          const routes = await d1ReleaseRouteStore(database)
+          const intent = {
+            id: source.id, sha: source.sha, generation: candidate.version,
+            route: { kind: "production" as const, orgSlug, projectSlug },
+          }
+          await routes.reserve(intent)
+          return await routes.activate(intent, {
+            orgId: org,
+            projectId: project,
+            scriptName: candidate.artifact.scriptName,
+            env: "production",
+            status: "active",
+            deployedAt: Date.now(),
+          })
+        },
+        catch: () => ({ retryable: true }),
+      })
+      if (active?.scriptName !== candidate.artifact.scriptName || active.orgId !== org || active.projectId !== project) throw { retryable: false }
+      return `https://${orgSlug}--${projectSlug}.${prodDomain}`
+    },
+  }
+}

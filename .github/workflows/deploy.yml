@@ -87,10 +87,14 @@ jobs:
           CF_EMAIL_TOKEN: ${{ secrets.CF_EMAIL_TOKEN }}
           EMAIL_FROM: ${{ vars.EMAIL_FROM }}
           BOAT_API_KEY: ${{ secrets.BOAT_API_KEY }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          LLM_API_BASE_URL: ${{ vars.LLM_API_BASE_URL }}
           SLOP_ARTIFACTS_API_TOKEN: ${{ secrets.SLOP_ARTIFACTS_API_TOKEN }}
           SLOP_WFP_RUNTIME_TOKEN: ${{ secrets.SLOP_WFP_RUNTIME_TOKEN }}
           SLOP_CONTROL_DOMAIN: ${{ vars.SLOP_CONTROL_DOMAIN }}
           SLOP_CACHE_DOMAIN: ${{ vars.SLOP_CACHE_DOMAIN }}
+          SLOP_PREVIEW_DOMAIN: ${{ vars.SLOP_PREVIEW_DOMAIN }}
           SLOP_STAGING_CONTROL_DOMAIN: ${{ vars.SLOP_STAGING_CONTROL_DOMAIN }}
           SLOP_STAGING_CACHE_DOMAIN: ${{ vars.SLOP_STAGING_CACHE_DOMAIN }}
           SLOP_STAGING_DISPATCH_DOMAIN: ${{ vars.SLOP_STAGING_DISPATCH_DOMAIN }}
