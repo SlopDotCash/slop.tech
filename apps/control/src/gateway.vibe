@@ -3,6 +3,7 @@ import type { Acting, CellRef, Endpoints, Evidence, IdemKey, InstanceKey, OrgId,
 import { Clock, ProviderInputs, attemptOf, gatewayBase, gatewayBody, gatewayRequest, ids, replyOf, tallyEnd, tallyFeed, tallyStart } from "@vc/kit"
 import type { Call, CallPlace, Size } from "@vc/models"
 import { CallRecords, makeCallRecords, mayReadRecord, modelOf, modelsMachine, parts, sizeNamed, whole } from "@vc/models"
+import { buildsKey, buildsMachine, goalOf } from "@vc/builds"
 import { Cells } from "./cells.vibe"
 import { Credentials, acting, platformActing, runTask, teamWorks } from "./edge.auth.vibe"
 import { readMeteredBody } from "./git.vibe"
@@ -37,16 +38,26 @@ function bodyOf(raw: unknown): Readonly<Record<string, unknown>> | undefined {
   return typeof raw === "object" && raw !== null && !Array.isArray(raw) ? raw as Readonly<Record<string, unknown>> : undefined
 }
 
-function proxiedFor(evidence: RunEvidence, call: string, trace: string): Proxied {
+function proxiedFor(evidence: RunEvidence, call: string, trace: string, whose: string): Proxied {
   const cell: CellRef = { kind: "project", org: evidence.org, project: evidence.project }
   return {
     evidence,
     cell,
     call,
     trace,
-    whose: `run:${evidence.org}/${evidence.project}/${evidence.container}`,
+    whose,
     proxy: platformActing(cell, "models", call as InstanceKey, evidence.org),
   }
+}
+
+effect function whoseFor(evidence: RunEvidence) {
+  const helper = `run:${evidence.org}/${evidence.project}/${evidence.container}`
+  const held = try runTask(evidence)
+  if (held === undefined) return helper
+  const cell: CellRef = { kind: "project", org: evidence.org, project: evidence.project }
+  const frame = try (try Cells).read(cell, "builds", buildsKey, platformActing(cell, "builds", buildsKey, evidence.org))
+  const state = buildsMachine.decodeState(frame?.state) catch () => buildsMachine.initial
+  return goalOf(state.current.number) === held.goal && state.current.who !== "" ? state.current.who : helper
 }
 
 effect function command(proxied: Proxied, tool: string, input: Record<string, unknown>, at: number) {
@@ -114,7 +125,7 @@ export effect function proxyCompletion(request: Request) {
   const inputs = try Effect.serviceOption(ProviderInputs)
   const key = Option.isNone(inputs) ? "" : inputs.value.secrets.GATEWAY_BUILD_KEY ?? ""
   if (Option.isNone(inputs) || key === "" || inputs.value.endpoints.r2 === "") return gatewayError(503, "gateway_unconfigured", "The gateway is not configured.")
-  const proxied = proxiedFor(evidence, call, trace)
+  const proxied = proxiedFor(evidence, call, trace, try whoseFor(evidence))
   const sent = gatewayBody(modelOf(size), body)
   const opened = try command(proxied, "models_open", { size, whose: proxied.whose, trace, request: sent }, try (try Clock).now)
   if (opened === undefined) return try refusal(proxied, size)

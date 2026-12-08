@@ -27,6 +27,7 @@
     "@vc/design": "workspace:*",
     "@vc/models": "workspace:*",
     "@vc/chat": "workspace:*",
+    "@vc/builds": "workspace:*",
     "better-auth": "catalog:",
     "@better-auth/passkey": "catalog:"
   },

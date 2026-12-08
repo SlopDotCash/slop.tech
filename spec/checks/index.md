@@ -435,6 +435,11 @@ pure val emitChecksFinalSwarm: W::Wire = {
   after: Set("runStage", "reuseStage", "failStage", "supersede", "stopWithItsWork"), to: "swarm",
   does: "recordChecks", as: "Checks", onRefused: W::Drop, machine: reflected
 }
+pure val emitChecksRulesBuilds: W::Wire = {
+  name: "checksRulesBuilds", side: W::Emit, from: "checks",
+  after: Set("runStage", "reuseStage", "openFailure"), to: "builds",
+  does: "check", as: "Checks", onRefused: W::Drop, machine: reflected
+}
 pure val emitChecksStoreCache: W::Wire = {
   name: "checksStoreCache", side: W::Emit, from: "checks",
   after: Set("runStage"), to: "cache",

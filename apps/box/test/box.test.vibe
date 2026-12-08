@@ -1,7 +1,7 @@
 // spec/containers/index.md, "Story: Start working in seconds"; spec/containers/index.md, "Story: Clean up after me"; spec/checks/index.md, "Story: Check every change"; spec/cache/index.md, "Story: Never install twice"; spec/cache/index.md, "Story: Keep my cache mine"; spec/hosting/index.md, "Story: Open the preview"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/models/index.md, "Story: Record every model call"
 import { assert, it } from "@effect/vitest"
 import { cellName, ids } from "@vc/kit"
-import type { CellRef, ContainerId } from "@vc/kit"
+import type { CellRef, ContainerId, InstanceKey } from "@vc/kit"
 import { commands, runCli } from "@repo/cli"
 import { areas, d1FromBridge, d1ListsStore, memoryPermitStore, mintStaffToken, productionCredentials, policiesFor, projectedNow, serveLocal, twinClock } from "@vc/control"
 import { mintRunToken } from "@vc/containers"
@@ -573,6 +573,17 @@ const repoRoot = new URL("../../../", import.meta.url).pathname
 
 const fixtureBrief = "Add hello.txt saying hello, show it, and check the work."
 
+const plantedBuild = {
+  current: {
+    number: 1, kind: "Create", who: "per_01J0000000000000000000000A", revision: 0, began: 0, stage: "Building", held: true,
+    marks: [{ story: 2, title: "Say hello", mark: "m" }], asked: [2], call: "call", recorded: true,
+    steps: { 0: { story: 2, title: "Say hello", state: "Waiting", activity: "Idle" } }, count: 1,
+    rules: [{ story: 2, text: "hello.txt says hello", quint: "pure def alwaysHello(s: State): bool = true", proves: false, state: "NotChecked" }],
+    merged: false, previewed: false, repaired: false, why: "NoReason",
+  },
+  built: -1, marks: [], next: 2, notice: false,
+}
+
 const fixtureReplies = [
   { kind: "tool_use", name: "read_file", input: { path: "hello.txt" } },
   { kind: "tool_use", name: "write_file", input: { path: "hello.txt", content: "hello\n" } },
@@ -627,7 +638,7 @@ it.live(`A helper builds a task: its refused push is handed in by a helper start
       const pushLimit = (maxPushBytes: number) => promise(() => sendHttp("POST", `${endpoints.artifacts}/__twin/limits`, { body: { maxPushBytes } }))
       try promise(() => sendHttp("POST", `${endpoints.r2}/__twin/buckets`, { body: { name: "vc-calls" } }))
       try promise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, { body: { reset: true, replies: fixtureReplies } }))
-      try promise(() => sendHttp("POST", `${endpoints.boat}/__twin/script`, { body: { accountEnv: { PATH: boxPath(), VC_TASK_BRIEF: fixtureBrief } } }))
+      try promise(() => sendHttp("POST", `${endpoints.boat}/__twin/script`, { body: { accountEnv: { PATH: boxPath() } } }))
       const artifacts = { authorization: `Bearer ${artifactsToken}` }
       try promise(() => sendHttp("POST", `${endpoints.artifacts}/client/v4/accounts/${accountId}/artifacts/namespaces`, { headers: artifacts, body: { namespace: "vibecloud" } }))
       try promise(() => sendHttp("POST", `${endpoints.artifacts}/client/v4/accounts/${accountId}/artifacts/namespaces/vibecloud/repos`, { headers: artifacts, body: { name: `${org}--${project}` } }))
@@ -676,7 +687,14 @@ it.live(`A helper builds a task: its refused push is handed in by a helper start
         }
       }
 
-      try (try cells.at(projectRef)).command({ kind: "outside", type: "swarm.plan", id: "box-plan", body: { goal, tasks: [{ needs: [] }] } })
+      const projectRt = try cells.at(projectRef)
+      const planting = dbOf(projectRef)
+      planting.run("insert into machine (area, key, state, seq) values ('builds', 'builds', ?, 1)", JSON.stringify(plantedBuild))
+      planting.run("insert into row (area, kind, id, body) values ('builds', 'brief', '1/0', ?)", fixtureBrief)
+      planting.close()
+      for (const [wire, msg] of [["buildsOpenSwarm", { needs: [] }], ["buildsRunSwarm", {}]] as const) {
+        try projectRt.command({ kind: "signal", signal: { id: `sig:${wire}`, from: projectRef, to: projectRef, key: goal as InstanceKey, body: { kind: "wire", wire, msg }, cause: { cell: projectRef, area: "test", key: "" as InstanceKey, seq: 1 } } })
+      }
       let stage: "refusing" | "starting again" | "repairing" = "refusing"
       let finished: Seen | undefined = undefined
       for (let round = 0; round < 1200 && finished === undefined; round++) {

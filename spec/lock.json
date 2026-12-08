@@ -280,7 +280,121 @@
       ],
       "Story: Wire and tool bindings for billing / Billing declares its cross-area wires and tools": [
         "e3b0c44298fc",
-        "c61295994d30",
+        "4b8b7b778c0c",
+        "e42744123992"
+      ]
+    },
+    "spec/builds/index.md": {
+      "@document": [
+        "6337ceb93dac"
+      ],
+      "## Story: Create the app": [
+        "54ebe62bd54b"
+      ],
+      "Story: Create the app / A project's builds are the build now or last shown, the version and stories the app was last built from, the next build's number, and whether a notice waits": [
+        "ee3dd27ec4a7",
+        "61596d762e73",
+        "c3e11f8f1215"
+      ],
+      "Story: Create the app / Each build has a number of its own, and only a running build has started": [
+        "e3b0c44298fc",
+        "f857df22d0dd",
+        "c1b8bf9e6abe"
+      ],
+      "Story: Create the app / A project has one build at a time": [
+        "ab5dc774700e",
+        "8b37380ed214",
+        "c1b8bf9e6abe"
+      ],
+      "Story: Create the app / Create app builds every story of the design, and is offered only before the app was first built": [
+        "d6b1a0d2ed3e",
+        "192fbb2fdc89",
+        "c1b8bf9e6abe"
+      ],
+      "Story: Create the app / Update app builds only the stories that changed since the app was last built": [
+        "902474ffc7f0",
+        "bb46336f4a19",
+        "19f3b80b4041"
+      ],
+      "Story: Create the app / Create app holds 25 calls and Update app 5, which billing grants only on a plan that builds": [
+        "39540a269492",
+        "aa2011f5a7fd",
+        "954241aee808"
+      ],
+      "Story: Create the app / Nothing is planned or built before the calls are held": [
+        "e3b0c44298fc",
+        "1cb402ea0012",
+        "c1b8bf9e6abe"
+      ],
+      "Story: Create the app / Planning is one recorded call, opened before the model is asked and recorded once, whatever became of the build": [
+        "e3b0c44298fc",
+        "57e378790201",
+        "c1b8bf9e6abe"
+      ],
+      "Story: Create the app / Planning writes the steps, each named after a story it was asked to build, and each story's rules and formal models": [
+        "5d00394b2f2e",
+        "d8e1f5a9ee4e",
+        "ca0e9eb8e4ba"
+      ],
+      "Story: Create the app / A build whose planning fails ends failed and uses nothing": [
+        "2192290dc188",
+        "3c163af4bebb",
+        "ca0e9eb8e4ba"
+      ],
+      "Story: Create the app / Progress is read from the state of the work: each step is waiting, working, being tidied up or done, with what its helper does from a fixed list": [
+        "60830622019f",
+        "3240d596797c",
+        "c1b8bf9e6abe"
+      ],
+      "Story: Create the app / A step that fails is tidied up by the system, with no person and no extra calls": [
+        "e4d5e9794762",
+        "8e08faa56f47",
+        "c1b8bf9e6abe"
+      ],
+      "Story: Create the app / Checks set each rule's state: proved, tested or failing": [
+        "a28a549d49a5",
+        "26b4b255a0d4",
+        "c1b8bf9e6abe"
+      ],
+      "Story: Create the app / A build reaches Preview ready once its work is merged and checked and its preview went live, and only then uses its calls and becomes what the app was built from": [
+        "4ec60f3e9d3c",
+        "7d586ed0ea6a",
+        "c1b8bf9e6abe"
+      ],
+      "Story: Create the app / The app is out of date exactly when the design shows another version than the one it was last built from": [
+        "fd84ae2a57de",
+        "c092f8b68cd9",
+        "c1b8bf9e6abe"
+      ],
+      "Story: Create the app / A finish is noticed: the person gets an email and a notice in the project, until they dismiss it": [
+        "745cef5ded6c",
+        "b31d6aee95c9",
+        "c1b8bf9e6abe"
+      ],
+      "Story: Create the app / A build can be created, repaired and reach its preview, and the app updated": [
+        "e3b0c44298fc",
+        "308024c51267",
+        "c1b8bf9e6abe"
+      ],
+      "Story: Create the app / A build can fail, be refused or be stopped, and uses nothing": [
+        "e3b0c44298fc",
+        "8fb72e18a2c9",
+        "a55f2951c28f"
+      ],
+      "## Story: Stop a build": [
+        "5e373a76df58"
+      ],
+      "Story: Stop a build / Stopping a build, or deleting its project, ends it, uses no calls and changes nothing": [
+        "89a2fd251e8c",
+        "27b4d3a054f2",
+        "c1b8bf9e6abe"
+      ],
+      "## Story: Wire and tool bindings for builds": [
+        "2997bab50809"
+      ],
+      "Story: Wire and tool bindings for builds / Builds declares its cross-area wires and tools": [
+        "94c98dc00bd1",
+        "2513f6f8f98f",
         "e42744123992"
       ]
     },
@@ -691,7 +805,7 @@
       ],
       "Story: Wire and tool bindings for checks / Checks declares its cross-area wires and read tool": [
         "e3b0c44298fc",
-        "4de487b60704",
+        "77ed6ea1910d",
         "e42744123992"
       ]
     },
@@ -1651,7 +1765,7 @@
       ],
       "Story: Wire and tool bindings for hosting / Hosting declares its cross-area wires and tools": [
         "e3b0c44298fc",
-        "b7591e50c16b",
+        "e379ae1bf4e8",
         "e42744123992"
       ]
     },
@@ -1712,7 +1826,7 @@
     },
     "spec/index.md": {
       "@document": [
-        "acc50bed3343"
+        "adb4a767f1d1"
       ]
     },
     "spec/models/index.md": {
@@ -1829,7 +1943,7 @@
       ],
       "Story: Tools for models / Models declares its tools": [
         "c1a3bd5c8c8a",
-        "55593d4d31ba",
+        "199c276b694d",
         "e42744123992"
       ]
     },
@@ -1943,7 +2057,7 @@
       ],
       "Story: Wire and tool bindings for projects / Projects declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "995285c7e4c0",
+        "46ad1340cb32",
         "e42744123992"
       ]
     },
@@ -2224,7 +2338,7 @@
       ],
       "Story: Wire and tool bindings for goals and swarm / Swarm declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "21a8c20529ec",
+        "adabab1aec42",
         "e42744123992"
       ]
     },

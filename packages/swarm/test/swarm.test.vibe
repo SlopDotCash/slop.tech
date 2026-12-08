@@ -24,7 +24,7 @@ function stagesOf(goal: Goal) {
   return goal.numbers.map((task) => goal.tasks[task]?.stage)
 }
 
-it.live(`Give a goal and let it run: tasks start, each in a container of its own, once their needs merge, only a task's run hands it in, checks merge or repair it, the final checks finish the goal, a lost container starts its task again, a plan is refused whole, and the project's next goal runs beside the finished one (${storyGoal}; ${storyParallel}; ${storyWires})`, () =>
+it.live(`Give a goal and let it run: tasks start, each in a container of its own, once their needs merge, only a task's run hands it in, checks merge or repair it, the final checks finish the goal, a lost container starts its task again, a task that needs one not planned before it is refused, and the project's next goal runs beside the finished one (${storyGoal}; ${storyParallel}; ${storyWires})`, () =>
   effect {
     const cells = try inCells([swarm], { schedule: "eager", namespace: `swarm-${ids.make("IdemKey")}` })
     try ensuring(effect {
@@ -45,6 +45,11 @@ it.live(`Give a goal and let it run: tasks start, each in a container of its own
         try rt.command({ kind: "signal", signal: wireSignal(at, at, goal, wire, msg) })
         try cells.settle()
       }
+      const plan = (needs: ReadonlyArray<ReadonlyArray<number>>, on = rt, cell = at) => effect {
+        for (const each of needs) try on.command({ kind: "signal", signal: wireSignal(cell, cell, goal, "buildsOpenSwarm", { needs: each }) })
+        try on.command({ kind: "signal", signal: wireSignal(cell, cell, goal, "buildsRunSwarm", {}) })
+        try cells.settle()
+      }
       const asRun = (tool: string, input: Record<string, unknown>, container: string) => effect {
         const outcome = cells.transport(runOf(org, project, container)).tool(tool, { org, project, goal, ...input }, ids.make("IdemKey"))
           |> Effect.map(%, (reply) => reply.kind as string)
@@ -52,8 +57,7 @@ it.live(`Give a goal and let it run: tasks start, each in a container of its own
         return outcome
       }
 
-      try rt.command({ kind: "outside", type: "swarm.plan", id: "plan-1", body: { goal, tasks: [{ needs: [] }, { needs: [0] }] } })
-      try cells.settle()
+      try plan([[], [0]])
       const planned = try read
       try same([planned.phase, stagesOf(planned)], ["Running", ["Working", "Waiting"]])
       const first = planned.tasks[0]?.container ?? ""
@@ -89,8 +93,7 @@ it.live(`Give a goal and let it run: tasks start, each in a container of its own
       try same([finished.phase, finished.checked, stagesOf(finished)], ["Done", true, ["Merged", "Merged", "Merged"]])
 
       goal = "g2"
-      try rt.command({ kind: "outside", type: "swarm.plan", id: "plan-g2", body: { goal, tasks: [{ needs: [] }] } })
-      try cells.settle()
+      try plan([[]])
       const nextGoal = try read
       const lostContainer = nextGoal.tasks[0]?.container ?? ""
       try signal("containersLoseSwarm", { task: 0 })
@@ -104,16 +107,15 @@ it.live(`Give a goal and let it run: tasks start, each in a container of its own
       try same([(try read).phase, (try readOf("g1")).phase], ["Done", "Done"])
 
       goal = "g3"
-      try rt.command({ kind: "outside", type: "swarm.plan", id: "plan-g3", body: { goal, tasks: [{ needs: [] }, { needs: [2] }, { needs: [] }] } })
-      try cells.settle()
+      try plan([[2]])
       const refused = try read
       try same([refused.phase, refused.count], ["Draft", 0])
 
       const otherProject: ProjectId = ids.make("ProjectId")
       const other: CellRef = { kind: "project", org, project: otherProject }
       const otherRt = try cells.at(other)
-      try otherRt.command({ kind: "outside", type: "swarm.plan", id: "plan-2", body: { goal: "g1", tasks: [{ needs: [] }, { needs: [] }] } })
-      try cells.settle()
+      goal = "g1"
+      try plan([[], []], otherRt, other)
       try otherRt.command({ kind: "signal", signal: wireSignal({ kind: "org", org }, other, "g1", "identitySuspendSwarm", { on: true }) })
       try cells.settle()
       const suspended = try cells.transport(memberOf(org)).tool("swarm_readGoal", { org, project: otherProject, goal: "g1" }, ids.make("IdemKey"))

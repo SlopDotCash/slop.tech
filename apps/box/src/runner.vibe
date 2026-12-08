@@ -16,7 +16,6 @@ export interface Brief {
   readonly goal: string
   readonly task: number
   readonly branch: string
-  readonly text: string
 }
 
 type Activity = "Reading" | "Writing" | "Commanding" | "Testing"
@@ -72,6 +71,14 @@ schema RunArgs { command: ReadonlyArray<string> }
 schema TaskView { stage: string; repairs: number; container: string }
 
 schema GoalReply { value: { phase: string; tasks: Record<string, TaskView> } }
+
+schema BriefReply { value: string }
+
+type Merged =
+  | { readonly kind: "alone" }
+  | { readonly kind: "clean" }
+  | { readonly kind: "conflicts"; readonly files: ReadonlyArray<string> }
+  | { readonly kind: "refused"; readonly output: string }
 
 export const helperSize = "Medium"
 
@@ -247,26 +254,48 @@ effect function unmerged(attempt: Attempt) {
   return (try gitStep(attempt, ["diff", "--name-only", "--diff-filter=U"])).out.split("\n").filter((file) => file !== "")
 }
 
-effect function mergeMain(attempt: Attempt) {
-  if ((try git(attempt, ["rev-parse", "-q", "--verify", "MERGE_HEAD"])).exitCode === 0) return try unmerged(attempt)
+effect function mergeMain(attempt: Attempt): Merged!GitFailed! {
+  if ((try git(attempt, ["rev-parse", "-q", "--verify", "MERGE_HEAD"])).exitCode === 0) {
+    const files = try unmerged(attempt)
+    return files.length === 0 ? { kind: "clean" } : { kind: "conflicts", files }
+  }
   const remote = remoteOf(attempt.helper)
   const main = "refs/heads/main"
-  if ((try gitStep(attempt, ["ls-remote", remote, main])).out.trim() === "") return []
+  if ((try gitStep(attempt, ["ls-remote", remote, main])).out.trim() === "") return { kind: "alone" }
   try gitStep(attempt, ["fetch", "-q", remote, main])
-  const merged = try git(attempt, ["merge", "-q", "--no-edit", "FETCH_HEAD"])
-  if (merged.exitCode === 0) return []
-  const conflicted = try unmerged(attempt)
-  if (conflicted.length === 0) throw new GitFailed({ step: "merge", exitCode: merged.exitCode, output: clipped(merged.output) })
-  return conflicted
+  const merged = try git(attempt, ["merge", "-q", "--no-edit", "--allow-unrelated-histories", "FETCH_HEAD"])
+  if (merged.exitCode === 0) return { kind: "clean" }
+  const files = try unmerged(attempt)
+  if (files.length > 0) return { kind: "conflicts", files }
+  try git(attempt, ["merge", "--abort"])
+  return { kind: "refused", output: clipped(merged.output) }
+}
+
+function mergedSaid(merged: Merged): string {
+  switch (merged.kind) {
+    case "alone": return ""
+    case "clean": return "main is now merged into it."
+    case "conflicts": return `main is now merged into it and conflicts in ${merged.files.join(", ")}. Resolve those conflicts.`
+    case "refused": return `main could not be merged into it; git said:\n${merged.output}\nKeep working on the task's branch as it is.`
+  }
+}
+
+effect function briefText(attempt: Attempt) {
+  const answered = try tool(attempt, "builds_readBrief", {})
+  const reply = Schema.decodeUnknownEffect(Schema.fromJsonString(BriefReply))(answered.text) catch () => undefined
+  const text = reply?.value.trim() ?? ""
+  if (text === "") throw new NoBrief({ goal: attempt.brief.goal, task: attempt.brief.task })
+  return text
 }
 
 effect function asked(attempt: Attempt, from: "here" | "fetched") {
-  const { text } = attempt.brief
+  const text = try briefText(attempt)
   if (attempt.repairs === 0) return text
-  if (from === "fetched") return `${text}\n\nThis task was begun in another container, which was lost before its work was handed in. Whatever of that work reached the task's branch is checked out. Finish the task and run the checks.`
-  const conflicted = try mergeMain(attempt)
-  if (conflicted.length > 0) return `${text}\n\nThe work handed in came back. main is now merged into it and conflicts in ${conflicted.join(", ")}. Resolve those conflicts, then run the checks and fix what fails.`
-  return `${text}\n\nThe work handed in came back: its checks failed or it no longer merged with main. main is now merged into it. Run the checks, find what fails and fix it.`
+  const merged = mergedSaid(try mergeMain(attempt))
+  const back = from === "fetched"
+    ? ["This task was begun in another container, which was lost before its work was handed in. Whatever of that work reached the task's branch is checked out.", merged, "Finish the task and run the checks."]
+    : ["The work handed in came back: its checks failed or it no longer merged with main.", merged, "Run the checks, find what fails and fix it."]
+  return `${text}\n\n${back.filter((line) => line !== "").join(" ")}`
 }
 
 effect function handOver(attempt: Attempt) {
@@ -373,7 +402,6 @@ effect function handIn(attempt: Attempt) {
 effect function attempt(helper: Helper, brief: Brief, repairs: number) {
   const each = attemptOf(helper, brief, repairs)
   const built = effect {
-    if (brief.text.trim() === "") throw new NoBrief({ goal: brief.goal, task: brief.task })
     const from = try checkOut(each)
     try work(each, try asked(each, from))
     try report(each, "Testing")

@@ -392,6 +392,17 @@ pure val acceptChatSettleModels: W::Wire = {
   does: "finishAsked", as: "Chat", onRefused: W::Drop, machine: reflected
 }
 
+pure val acceptBuildsAskModels: W::Wire = {
+  name: "buildsAskModels", side: W::Accept, from: "builds",
+  after: Set("open"), to: "models",
+  does: "openAsked", as: "Builds", onRefused: W::Drop, machine: reflected
+}
+pure val acceptBuildsSettleModels: W::Wire = {
+  name: "buildsSettleModels", side: W::Accept, from: "builds",
+  after: Set("record"), to: "models",
+  does: "finishAsked", as: "Builds", onRefused: W::Drop, machine: reflected
+}
+
 pure val toolOpenModels: T::Tool = {
   name: "open", fullName: "models_open", does: T::Sends("open"), as: Set("Box"),
   needs: "Nothing", surfaces: Set(T::Run), machine: reflected

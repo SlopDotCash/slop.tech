@@ -2,7 +2,7 @@
 import { CellStore, accept, bindTools, defineArea, emit, host, ids, wholeState } from "@vc/kit"
 import type { Acting, CellRef, GenMachine, InstanceKey, Job, OrgId, ProjectId, ToolError } from "@vc/kit"
 import * as Swarm from "../gen/swarm.effect.vibe"
-import type { Actor, Event, Goal, ReportedActivity, Stage } from "../gen/swarm.effect.vibe"
+import type { Activity, Actor, Event, Goal, ReportedActivity, Stage, Task } from "../gen/swarm.effect.vibe"
 
 const goalMachine: GenMachine<Goal, Event, Actor, Goal> = {
   module: "swarm",
@@ -149,7 +149,49 @@ const swarmTools = bindTools(
   },
 )
 
+const buildsKey = "builds" as InstanceKey
+
+function buildOfGoal(goal: InstanceKey): number | undefined {
+  const found = /^build-([1-9][0-9]*)$/.exec(goal)
+  return found === null ? undefined : Number(found[1])
+}
+
+function progressOf(task: Task): "Waiting" | "Working" | "Repairing" | "Done" | undefined {
+  if (task.stage === "Merged") return "Done"
+  if (task.stage === "Ended") return undefined
+  if (task.repairs > 0) return "Repairing"
+  return task.stage === "Waiting" ? "Waiting" : "Working"
+}
+
+function movedTask(after: Goal, before: Goal): number | undefined {
+  return after.numbers.find((task) => JSON.stringify(Swarm.taskAt(after, task)) !== JSON.stringify(Swarm.taskAt(before, task)) || !before.numbers.includes(task))
+}
+
+const closeOf: Readonly<Partial<Record<Goal["phase"], "GoalDone" | "GoalFailed" | "GoalStopped">>> = { Done: "GoalDone", Failed: "GoalFailed", Stopped: "GoalStopped" }
+
 const swarmEmits = [
+  emit<Goal, void, { readonly build: number; readonly task: number; readonly progress: "Waiting" | "Working" | "Repairing" | "Done"; readonly activity: Activity; readonly merged: boolean }>(
+    Swarm.emitSwarmStepBuilds.instance,
+    (after, before, _detail, goal) => {
+      const build = buildOfGoal(goal)
+      const task = movedTask(after, before as Goal)
+      if (build === undefined || task === undefined) return undefined
+      const progress = progressOf(Swarm.taskAt(after, task))
+      if (progress === undefined) return undefined
+      const activity = progress === "Working" || progress === "Repairing" ? Swarm.taskAt(after, task).activity : "Idle"
+      return { build, task, progress, activity, merged: Swarm.allMerged(after) }
+    },
+    (_msg, from) => ({ cell: from, key: buildsKey }),
+  ),
+  emit<Goal, void, { readonly build: number; readonly close: "GoalDone" | "GoalFailed" | "GoalStopped" }>(
+    Swarm.emitSwarmFinishBuilds.instance,
+    (after, before, _detail, goal) => {
+      const build = buildOfGoal(goal)
+      const close = closeOf[after.phase]
+      return build === undefined || close === undefined || (before as Goal).phase !== "Running" ? undefined : { build, close }
+    },
+    (_msg, from) => ({ cell: from, key: buildsKey }),
+  ),
   emit<Goal, void, { readonly container: string; readonly goal: string; readonly task: number }>(
     Swarm.emitSwarmStartPool.instance,
     (after, before, _detail, goal) => {
@@ -197,9 +239,30 @@ function attemptOfRun(runKey: string): { readonly task: number; readonly attempt
 }
 
 const platform = () => Effect.succeed("Platform" as Actor)
+const builds = () => Effect.succeed("Builds" as Actor)
 const checksSender = () => Effect.succeed("Checks" as Actor)
 
+schema NeedsMsg { needs: ReadonlyArray<number> }
+
 const swarmAccepts = [
+  accept(
+    Swarm.acceptBuildsOpenSwarm.instance,
+    NeedsMsg,
+    (msg) => ({ event: { type: "planTask" as const, needs: [...new Set(msg.needs)] }, detail: undefined }),
+    builds,
+  ),
+  accept(
+    Swarm.acceptBuildsRunSwarm.instance,
+    Schema.Struct({}),
+    () => ({ event: { type: "planGoal" as const }, detail: undefined }),
+    builds,
+  ),
+  accept(
+    Swarm.acceptBuildsStopSwarm.instance,
+    Schema.Struct({}),
+    () => ({ event: { type: "stopGoal" as const }, detail: undefined }),
+    builds,
+  ),
   accept(
     Swarm.acceptIdentitySuspendSwarm.instance,
     ToggleMsg,
@@ -232,42 +295,13 @@ const swarmAccepts = [
   ),
 ]
 
-schema PlannedTask { needs: ReadonlyArray<number> }
-schema PlanFields { goal: string; tasks: ReadonlyArray<PlannedTask> }
-schema StopOutside { goal: string; why?: string }
-
-function wholePlan(plan: PlanFields): boolean {
-  return plan.goal !== "" && plan.tasks.length >= 1 &&
-    plan.tasks.every((task, count) => Swarm.canPlanTask({ ...Swarm.initial, count }, [...task.needs], "Builds"))
-}
-
-const PlanOutside = PlanFields.check(Schema.makeFilter(wholePlan, { description: "a named goal whose every task needs only tasks planned before it, at most sixteen" }))
-
-const builds = () => Effect.succeed("Builds" as Actor)
-
 export const swarm = defineArea({
   name: "swarm",
   hosts: [goalHost],
   tools: swarmTools,
   emits: swarmEmits,
   accepts: swarmAccepts,
-  listens: [
-    {
-      type: "swarm.plan",
-      decode: PlanOutside,
-      event: (plan: PlanFields) => [
-        ...plan.tasks.map((task) => ({ event: { type: "planTask" as const, needs: [...task.needs] }, detail: undefined, key: plan.goal as InstanceKey })),
-        { event: { type: "planGoal" as const }, detail: undefined, key: plan.goal as InstanceKey },
-      ],
-      sender: builds,
-    },
-    {
-      type: "swarm.stop",
-      decode: StopOutside,
-      event: (stop: StopOutside) => [{ event: { type: "stopGoal" as const }, detail: undefined, key: stop.goal as InstanceKey }],
-      sender: builds,
-    },
-  ],
+  listens: [],
   webhooks: [],
   secrets: [],
   providers: () => Layer.empty,

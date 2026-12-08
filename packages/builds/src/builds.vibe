@@ -1,0 +1,505 @@
+// spec/builds/index.md, "Story: Create the app"; spec/builds/index.md, "Story: Stop a build"; spec/builds/index.md, "Story: Wire and tool bindings for builds"
+import { CellStore, Clock, Peers, Progress, accept, ask, attemptOf, bindTools, defineArea, emit, functionTool, gatewayBase, host, ids, replyOf, shownBy } from "@vc/kit"
+import type { Acting, CellRef, GenMachine, InstanceKey, Job, Lens, OrgId, ProjectId, SendIn, Shown, SqlDriver, Tally, ToolError } from "@vc/kit"
+import type { Sender as Signed } from "../gen/_machine.ts"
+import * as Builds from "../gen/builds.effect.vibe"
+import type { Build, Builds as State, Check, Ending, Event, Mark, Rule, Sender, StepState, Why } from "../gen/builds.effect.vibe"
+import { modelOf } from "../gen/models__sizes.effect.vibe"
+import { senderOf } from "./sender.auth.vibe"
+
+const area = "builds"
+export const buildsKey = "builds" as InstanceKey
+const planSize = "Large" as const
+
+export interface Proof {
+  readonly state: State
+  readonly event: Event
+}
+
+export const buildsMachine: GenMachine<State, Event, Signed<Sender>, Proof> = {
+  module: area,
+  initial: Builds.initial,
+  apply: (current, event, by) =>
+    Builds.apply(current, event as never, by as never)
+      |> Effect.map(%, (state) => ({ state: state as unknown as State, event }))
+      |> Effect.mapError(%, () => ({ kind: "Rejected" as const })),
+  decodeEvent: Builds.decodeEvent,
+  decodeState: Builds.decodeState,
+}
+
+const decodeBuilds = Schema.decodeUnknownOption(Schema.fromJsonString(Builds.Schemas.Builds))
+
+function liveIn(store: SqlDriver): State {
+  const [row] = store.rows<{ readonly state: string }>("select state from machine where area = ? and key = ?", area, buildsKey)
+  return row === undefined ? Builds.initial : Option.getOrElse(decodeBuilds(row.state), () => Builds.initial)
+}
+
+function briefId(number: number, task: number): string {
+  return `${number}/${task}`
+}
+
+function briefIn(store: SqlDriver, number: number, task: number): string | undefined {
+  const [row] = store.rows<{ readonly body: string }>("select body from row where area = ? and kind = 'brief' and id = ?", area, briefId(number, task))
+  return row?.body
+}
+
+const buildsLens: Lens<State, Proof, Decided | undefined> = {
+  load: () => effect {
+    return liveIn(try CellStore)
+  },
+  write: (_key, proof) => effect {
+    const store = try CellStore
+    store.run(
+      "insert into machine (area, key, state, seq) values (?, ?, ?, 1) on conflict (area, key) do update set state = excluded.state, seq = machine.seq + 1",
+      area, buildsKey, JSON.stringify(proof.state),
+    )
+    const event = proof.event
+    if (event.type !== "planStep") return
+    store.run(
+      "insert into row (area, kind, id, body) values (?, 'brief', ?, ?) on conflict (area, kind, id) do update set body = excluded.body",
+      area, briefId(event.number, proof.state.current.count - 1), event.brief,
+    )
+  },
+}
+
+export service BuildsGateway {
+  reach(): Reach!never
+}
+
+interface Reach {
+  readonly base: string
+  readonly key: string
+  readonly kept: boolean
+}
+
+function projectOf(cell: CellRef): { readonly org: OrgId; readonly project: ProjectId } | undefined {
+  return cell.kind === "project" ? { org: cell.org, project: cell.project } : undefined
+}
+
+export function goalOf(number: number): InstanceKey {
+  return `build-${number}` as InstanceKey
+}
+
+function numberOfGoal(goal: string): number | undefined {
+  const found = /^build-([1-9][0-9]*)$/.exec(goal)
+  return found === null ? undefined : Number(found[1])
+}
+
+function holdOf(cell: CellRef, number: number): string {
+  const at = projectOf(cell)
+  return at === undefined ? "" : `${at.org}/${at.project}/build-${number}`
+}
+
+function digest(text: string): string {
+  let hash = 0x811c9dc5
+  for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193) >>> 0
+  return hash.toString(16).padStart(8, "0")
+}
+
+export function marksOf(shown: Shown): ReadonlyArray<Mark> {
+  return shown.doc.stories.map((story) => {
+    const linked = new Set(story.steps.flatMap((step) => step.links))
+    const screens = new Set(shown.doc.elements.filter((element) => linked.has(element.id)).map((element) => element.screen))
+    const pages = shown.screens.filter((screen) => screens.has(screen.id)).map((screen) => [screen.id, screen.html])
+    return { story: story.id, title: story.title, mark: digest(JSON.stringify([story.purpose, story.steps.map((step) => [step.text, step.links]), pages])) }
+  })
+}
+
+schema PlannedRule {
+  readonly text: string
+  readonly quint: string
+  readonly proves: boolean
+}
+
+schema PlannedStep {
+  readonly story: number
+  readonly needs: ReadonlyArray<number>
+  readonly brief: string
+  readonly rules: ReadonlyArray<PlannedRule>
+}
+
+schema PlannedApp {
+  readonly steps: ReadonlyArray<PlannedStep>
+}
+
+const planTool = functionTool("plan_app", "Plan how the app is built: its steps, each building one story, with that story's rules.", PlannedApp)
+
+const instructions = [
+  "You plan how slop.tech builds an app that a person designed without writing code.",
+  "The design is a set of screens, each a whole HTML page, and the stories the app serves, each made of steps linked to the elements that carry them out.",
+  "Call plan_app once. Each step builds one of the stories you are asked to build, named by its id, and at most sixteen steps in all.",
+  "needs lists the steps, by their place in your list counted from 0, that must be done before a step starts; a step needs only steps before it, and steps that need nothing run at the same time.",
+  "brief tells the helper who builds the step what to build, in a few plain sentences, for a repository it can read.",
+  "rules are what the step's story must keep: each a short sentence and a Quint definition saying the same thing, with proves true when a proof checks it and false when a test does.",
+  "Every story you are asked to build has at least one rule.",
+].join("\n")
+
+function documentOf(shown: Shown): string {
+  return JSON.stringify({
+    screens: shown.screens,
+    stories: shown.doc.stories.map((s) => ({ id: s.id, title: s.title, purpose: s.purpose, steps: s.steps.map((p) => ({ text: p.text, elements: p.links })) })),
+  })
+}
+
+function promptFor(build: Build, shown: Shown): ReadonlyArray<Readonly<Record<string, unknown>>> {
+  const asked = build.marks.filter((m) => build.asked.includes(m.story)).map((m) => `${m.story}: ${m.title}`)
+  const what = build.kind === "Create"
+    ? `Build the whole app. Its stories:\n${asked.join("\n")}`
+    : `The app was built before. Build only these stories, which changed since:\n${asked.join("\n")}`
+  return [
+    { role: "system", content: `${instructions}\n\nThe design:\n${documentOf(shown)}` },
+    { role: "user", content: what },
+  ]
+}
+
+const decodePlan = Schema.decodeUnknownOption(Schema.fromJsonString(PlannedApp))
+
+const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
+
+function parsed(text: string): unknown {
+  return Option.getOrElse(decodeJson(text), () => ({}))
+}
+
+function stepsOf(state: State, number: number, plan: PlannedApp): ReadonlyArray<Event> | undefined {
+  const events: Array<Event> = []
+  let at = state
+  for (const step of plan.steps) {
+    const rules: Array<Rule> = step.rules.map((r) => ({ story: step.story, text: r.text.trim(), quint: r.quint.trim(), proves: r.proves, state: "NotChecked" }))
+    const needs = [...new Set(step.needs)]
+    const brief = step.brief.trim()
+    if (!Builds.canPlanStep(at, number, step.story, needs, rules, brief, "Planner")) return undefined
+    at = Builds.planStep(at, number, step.story, needs, rules, brief, "Planner")
+    events.push({ type: "planStep", number, story: step.story, needs, rules, brief })
+  }
+  return Builds.canGo(at, number, "Planner") ? [...events, { type: "go", number }] : undefined
+}
+
+function planOf(tally: Tally): PlannedApp | undefined {
+  const called = tally.choices[0]?.tools.find((tool) => tool.name === "plan_app")
+  return called === undefined ? undefined : Option.getOrUndefined(decodePlan(called.arguments))
+}
+
+effect function opening(number: number, body: Readonly<Record<string, unknown>>): (string | undefined)!never!(CellStore | Clock | Progress) {
+  const store = try CellStore
+  if (!Builds.planning(liveIn(store), number)) return undefined
+  const call = ids.make("Call")
+  try (try Progress).report([{ type: "open", number, call, request: JSON.stringify(body), began: try (try Clock).now } satisfies Event])
+  return liveIn(store).current.call === call ? call : undefined
+}
+
+const buildsJobs: ReadonlyArray<Job<Event, Proof, BuildsGateway | CellStore | Clock | Progress | Peers>> = [
+  {
+    name: "plan",
+    when: (proof, event) => event.type === "decide" && Builds.planning(proof.state, event.number) && proof.state.current.call === "",
+    perform: (_key, proof) => effect {
+      const build = proof.state.current
+      const store = try CellStore
+      const clock = try Clock
+      if (!Builds.planning(liveIn(store), build.number)) return []
+      const reach = try (try BuildsGateway).reach()
+      if (reach.base === "" || reach.key === "" || !reach.kept) return [{ type: "giveUp", number: build.number } satisfies Event]
+      const shown = try shownBy(try Peers)
+      const body = { messages: promptFor(build, shown), tools: [planTool], tool_choice: { type: "function", function: { name: "plan_app" } } }
+      const call = try opening(build.number, body)
+      if (call === undefined) return []
+      const began = try clock.now
+      const watch = (_tally: Tally) => effect {
+        if (!Builds.planning(liveIn(store), build.number)) throw { retryable: false }
+      }
+      const asked = ask(reach.base, reach.key, attemptOf(call, 1), modelOf(planSize), body, watch) catch () => undefined
+      const ended = try clock.now
+      const tally = asked?.tally
+      const stillPlanning = Builds.planning(liveIn(store), build.number)
+      const answered = asked !== undefined && asked.status < 300 && !asked.tally.failed
+      const record: Event = {
+        type: "record",
+        number: build.number,
+        call,
+        ending: !stillPlanning ? "Stopped" : answered ? "Answered" : "Failed",
+        response: tally === undefined ? "{}" : JSON.stringify(replyOf(tally)),
+        input: tally?.usage.input ?? 0,
+        output: tally?.usage.output ?? 0,
+        cached: tally?.usage.cached ?? 0,
+        began,
+        ended: Math.max(began, ended),
+      }
+      if (!stillPlanning) return [record]
+      const plan = answered && tally !== undefined ? planOf(tally) : undefined
+      const planned = plan === undefined ? undefined : stepsOf(liveIn(store), build.number, plan)
+      return planned === undefined ? [record, { type: "giveUp", number: build.number } satisfies Event] : [record, ...planned]
+    },
+  },
+]
+
+function personAt(who: string) {
+  return { cell: { kind: "person", person: who } as CellRef, key: "" as InstanceKey }
+}
+
+function goalAt(number: number, from: CellRef) {
+  return { cell: from, key: goalOf(number) }
+}
+
+const buildsEmits = [
+  emit<Proof, unknown, { readonly org: string; readonly project: string; readonly build: number; readonly hold: string; readonly work: "CreateApp" | "UpdateApp"; readonly who: string }>(
+    Builds.emitBuildsReserveBilling.instance,
+    (proof, _before, _detail, _key, from) => {
+      const now = proof.state.current
+      const at = projectOf(from)
+      if (at === undefined || (proof.event.type !== "create" && proof.event.type !== "update")) return undefined
+      return { org: at.org, project: at.project, build: now.number, hold: holdOf(from, now.number), work: now.kind === "Create" ? "CreateApp" : "UpdateApp", who: now.who }
+    },
+    (msg) => personAt(msg.who),
+  ),
+  emit<Proof, unknown, { readonly hold: string; readonly who: string }>(
+    Builds.emitBuildsCommitBilling.instance,
+    (proof, before, _detail, _key, from) =>
+      Builds.uses(before as State, proof.state) ? { hold: holdOf(from, proof.state.current.number), who: proof.state.current.who } : undefined,
+    (msg) => personAt(msg.who),
+  ),
+  emit<Proof, Decided | undefined, { readonly hold: string; readonly who: string }>(
+    Builds.emitBuildsReleaseBilling.instance,
+    (proof, before, detail, _key, from) => {
+      const event = proof.event
+      const was = before as State
+      if (event.type === "decide") {
+        return event.granted && !Builds.waitingOnBilling(was, event.number) && detail !== undefined
+          ? { hold: holdOf(from, event.number), who: detail.who }
+          : undefined
+      }
+      return Builds.givesBack(was, proof.state) ? { hold: holdOf(from, proof.state.current.number), who: proof.state.current.who } : undefined
+    },
+    (msg) => personAt(msg.who),
+  ),
+  emit<Proof, unknown, { readonly call: string; readonly size: typeof planSize; readonly whose: string; readonly trace: string; readonly request: unknown; readonly at: number }>(
+    Builds.emitBuildsAskModels.instance,
+    (proof) => {
+      const event = proof.event
+      if (event.type !== "open") return undefined
+      return { call: event.call, size: planSize, whose: proof.state.current.who, trace: goalOf(event.number), request: parsed(event.request), at: event.began }
+    },
+    (msg, from) => ({ cell: from, key: msg.call as InstanceKey }),
+  ),
+  emit<Proof, unknown, { readonly call: string; readonly ending: string; readonly response: unknown; readonly input: number; readonly output: number; readonly cached: number; readonly at: number }>(
+    Builds.emitBuildsSettleModels.instance,
+    (proof) => {
+      const event = proof.event
+      if (event.type !== "record") return undefined
+      return { call: event.call, ending: event.ending, response: parsed(event.response), input: event.input, output: event.output, cached: event.cached, at: event.ended }
+    },
+    (msg, from) => ({ cell: from, key: msg.call as InstanceKey }),
+  ),
+  emit<Proof, unknown, { readonly number: number; readonly needs: ReadonlyArray<number> }>(
+    Builds.emitBuildsOpenSwarm.instance,
+    (proof) => (proof.event.type === "planStep" ? { number: proof.event.number, needs: proof.event.needs } : undefined),
+    (msg, from) => goalAt(msg.number, from),
+  ),
+  emit<Proof, unknown, { readonly number: number }>(
+    Builds.emitBuildsRunSwarm.instance,
+    (proof) => (proof.event.type === "go" ? { number: proof.event.number } : undefined),
+    (msg, from) => goalAt(msg.number, from),
+  ),
+  emit<Proof, unknown, { readonly number: number }>(
+    Builds.emitBuildsStopSwarm.instance,
+    (_proof, before) => {
+      const was = (before as State).current
+      return was.stage === "Building" || was.stage === "Checking" ? { number: was.number } : undefined
+    },
+    (msg, from) => goalAt(msg.number, from),
+  ),
+]
+
+const DecideMessage = Schema.Struct({ build: Schema.Number, granted: Schema.Boolean, refusal: Builds.Schemas.Why, who: Schema.String })
+
+interface Decided {
+  readonly who: string
+}
+
+const StepMessage = Schema.Struct({
+  build: Schema.Number,
+  task: Schema.Number,
+  progress: Builds.Schemas.StepState,
+  activity: Builds.Schemas.Activity,
+  merged: Schema.Boolean,
+})
+
+const FinishMessage = Schema.Struct({ build: Schema.Number, close: Builds.Schemas.Ending })
+
+const RulesMessage = Schema.Struct({ build: Schema.Number, task: Schema.Number, result: Builds.Schemas.Check })
+
+const buildsAccepts = [
+  accept(
+    Builds.acceptBillingDecideBuilds.instance,
+    DecideMessage,
+    (m) => ({ event: { type: "decide", number: m.build, granted: m.granted, refusal: m.refusal } satisfies Event, detail: { who: m.who } satisfies Decided }),
+    () => succeed(senderOf("Billing")),
+  ),
+  accept(
+    Builds.acceptSwarmStepBuilds.instance,
+    StepMessage,
+    (m) => ({ event: { type: "move", number: m.build, task: m.task, progress: m.progress, activity: m.activity, merged: m.merged } satisfies Event, detail: undefined }),
+    () => succeed(senderOf("Swarm")),
+  ),
+  accept(
+    Builds.acceptSwarmFinishBuilds.instance,
+    FinishMessage,
+    (m) => ({ event: { type: "finish", number: m.build, close: m.close } satisfies Event, detail: undefined }),
+    () => succeed(senderOf("Swarm")),
+  ),
+  accept(
+    Builds.acceptChecksRulesBuilds.instance,
+    RulesMessage,
+    (m) => ({ event: { type: "check", number: m.build, task: m.task, result: m.result } satisfies Event, detail: undefined }),
+    () => succeed(senderOf("Checks")),
+  ),
+  accept(
+    Builds.acceptHostingReadyBuilds.instance,
+    Schema.Struct({}),
+    () => ({ event: { type: "ready" } satisfies Event, detail: undefined }),
+    () => succeed(senderOf("Hosting")),
+  ),
+  accept(
+    Builds.acceptProjectsStopBuilds.instance,
+    Schema.Struct({}),
+    () => ({ event: { type: "stop" } satisfies Event, detail: undefined }),
+    () => succeed(senderOf("Projects")),
+  ),
+]
+
+schema ProjectAt {
+  readonly org: string
+  readonly project: string
+}
+
+schema TaskAt {
+  readonly org: string
+  readonly project: string
+  readonly goal: string
+  readonly task: number
+}
+
+const onProject = (input: { readonly org: string; readonly project: string }) => ({
+  cell: { kind: "project" as const, org: input.org as OrgId, project: input.project as ProjectId },
+  key: buildsKey,
+})
+
+effect function personOf(acting: Acting): string!ToolError {
+  if (acting.principal.kind !== "person") throw { kind: "NotPermitted", needs: "Build" } satisfies ToolError
+  return acting.principal.person
+}
+
+effect function stepped(send: SendIn, event: Event) {
+  const done = try send(buildsKey, event, senderOf("Person"))
+  return (done.after as Proof).state
+}
+
+effect function shownNow(): Shown!never {
+  const peers = try Effect.serviceOption(Peers)
+  return Option.isSome(peers) ? try shownBy(peers.value) : { doc: { elements: [], stories: [] }, screens: [], comments: [], version: 0 }
+}
+
+effect function started(acting: Acting, send: SendIn, type: "create" | "update") {
+  const who = try personOf(acting)
+  const shown = try shownNow()
+  const clock = try Effect.serviceOption(Clock)
+  const at = Option.isSome(clock) ? try clock.value.now : 0
+  return try stepped(send, { type, who, revision: shown.version, at, marks: [...marksOf(shown)] })
+}
+
+export interface BuildView {
+  readonly builds: State
+  readonly outOfDate: boolean
+}
+
+const fixBrief = "The checks on the whole app failed after every step was merged. Run the checks, find what fails and fix it, keeping every story working."
+
+function briefOf(store: SqlDriver, number: number, task: number): string {
+  const state = liveIn(store)
+  const build = state.current
+  const step = Builds.taskOf(build, task)
+  if (build.number !== number || task < 0 || task >= build.count) return ""
+  if (step.story === 0) return fixBrief
+  const rules = build.rules.filter((r) => r.story === step.story).map((r) => `- ${r.text}\n  ${r.quint}`)
+  return [briefIn(store, number, task) ?? "", rules.length === 0 ? "" : `The rules this story must keep:\n${rules.join("\n")}`].filter((line) => line !== "").join("\n\n")
+}
+
+const buildsTools = bindTools(
+  {
+    create: Builds.toolCreate.instance,
+    update: Builds.toolUpdate.instance,
+    stop: Builds.toolStop.instance,
+    dismiss: Builds.toolDismiss.instance,
+    readBuild: Builds.toolReadBuild.instance,
+    readBrief: Builds.toolReadBrief.instance,
+  },
+  { create: ProjectAt, update: ProjectAt, stop: ProjectAt, dismiss: ProjectAt, readBuild: ProjectAt, readBrief: TaskAt },
+  {
+    create: { at: onProject, run: (acting, _input, send) => started(acting, send, "create") },
+    update: { at: onProject, run: (acting, _input, send) => started(acting, send, "update") },
+    stop: {
+      at: onProject,
+      run: (acting, _input, send) => effect {
+        try personOf(acting)
+        return try stepped(send, { type: "stop" })
+      },
+    },
+    dismiss: {
+      at: onProject,
+      run: (acting, _input, send) => effect {
+        try personOf(acting)
+        return try stepped(send, { type: "dismiss" })
+      },
+    },
+    readBuild: {
+      at: onProject,
+      run: () => effect {
+        const store = try Effect.serviceOption(CellStore)
+        const builds = Option.isSome(store) ? liveIn(store.value) : Builds.initial
+        const shown = try shownNow()
+        return { builds, outOfDate: Builds.outOfDate(builds, shown.version) } satisfies BuildView
+      },
+    },
+    readBrief: {
+      at: onProject,
+      run: (acting, input) => effect {
+        const principal = acting.principal
+        const number = numberOfGoal(input.goal)
+        if (principal.kind !== "run" || principal.org !== input.org || principal.project !== input.project || number === undefined) {
+          throw { kind: "NotPermitted", needs: "the run token of this project" } satisfies ToolError
+        }
+        const store = try Effect.serviceOption(CellStore)
+        return Option.isSome(store) ? briefOf(store.value, number, input.task) : ""
+      },
+    },
+  },
+)
+
+function withoutBodies(event: Event): Event {
+  switch (event.type) {
+    case "open": return { ...event, request: "" }
+    case "record": return { ...event, response: "" }
+    case "planStep": return { ...event, brief: "" }
+    default: return event
+  }
+}
+
+export const builds = defineArea({
+  name: area,
+  hosts: [
+    host(buildsMachine, {
+      cell: "project",
+      lens: buildsLens,
+      self: succeed(senderOf("Planner")),
+      reads: () => "Preview",
+      jobs: buildsJobs,
+      redact: withoutBodies,
+    }),
+  ],
+  tools: buildsTools,
+  emits: buildsEmits,
+  accepts: buildsAccepts,
+  listens: [],
+  webhooks: [],
+  secrets: ["GATEWAY_BUILD_KEY"],
+  providers: (secrets, endpoints) =>
+    Layer.succeed(BuildsGateway, { reach: () => succeed({ base: gatewayBase(endpoints), key: secrets.GATEWAY_BUILD_KEY ?? "", kept: endpoints.r2 !== "" }) }),
+})

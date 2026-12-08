@@ -25,6 +25,9 @@ import {
 import type { Sender } from "../gen/_machine.ts"
 import {
   Schemas,
+  acceptBuildsCommitBilling,
+  acceptBuildsReleaseBilling,
+  acceptBuildsReserveBilling,
   acceptChatCommitBilling,
   acceptChatReleaseBilling,
   acceptChatReserveBilling,
@@ -36,6 +39,7 @@ import {
   decodeEvent,
   decodeState,
   day,
+  emitBillingDecideBuilds,
   emitBillingDecideChat,
   emitBillingPauseHosting,
   emitBillingResumeHosting,
@@ -293,27 +297,53 @@ const ChatHold = Schema.Struct({ org: Schema.String, project: Schema.String, tur
 
 const ReserveMessage = Schema.Struct({ ...ChatHold.fields, who: Schema.String })
 
+const BuildHold = Schema.Struct({ org: Schema.String, project: Schema.String, build: Schema.Number, hold: Schema.String, work: Schema.Literals(["CreateApp", "UpdateApp"]) })
+
+const BuildReserveMessage = Schema.Struct({ ...BuildHold.fields, who: Schema.String })
+
+const buildSize = "Large" as const
+
 schema SettleMessage {
   readonly hold: string
 }
 
 const chatHoldOf = Schema.decodeUnknownOption(ChatHold)
 
+const buildHoldOf = Schema.decodeUnknownOption(BuildHold)
+
+function refusalOf(after: Account, before: unknown, hold: string, mayAsk: boolean) {
+  const granted = holding(after, hold) && !holding(before as Account, hold)
+  return { granted, refusal: granted ? "NoReason" as const : after.closed ? "Closed" as const : mayAsk ? "OutOfCalls" as const : "NotOnPlan" as const }
+}
+
 function decided(after: Account, before: unknown, detail: unknown) {
   const asked = chatHoldOf(detail)
   if (Option.isNone(asked)) return undefined
   const { org, project, turn, hold, size } = asked.value
-  const granted = holding(after, hold) && !holding(before as Account, hold)
-  return { org, project, turn, granted, refusal: granted ? "NoReason" as const : after.closed ? "Closed" as const : allowed(after.plan, "Send", size) ? "OutOfCalls" as const : "NotOnPlan" as const }
+  return { org, project, turn, ...refusalOf(after, before, hold, allowed(after.plan, "Send", size)) }
+}
+
+function decidedBuild(after: Account, before: unknown, detail: unknown, from: CellRef) {
+  const asked = buildHoldOf(detail)
+  if (Option.isNone(asked) || from.kind !== "person") return undefined
+  const { org, project, build, hold, work } = asked.value
+  return { org, project, build, who: from.person as string, ...refusalOf(after, before, hold, allowed(after.plan, work, buildSize)) }
 }
 
 const fromChat = () => succeed(senderOf("Chat"))
+
+const fromBuilds = () => succeed(senderOf("Builds"))
 
 const billingEmits = [
   emit<Account, unknown, NonNullable<ReturnType<typeof decided>>>(
     emitBillingDecideChat.instance,
     decided,
     (msg) => ({ cell: { kind: "project", org: msg.org as OrgId, project: msg.project as ProjectId }, key: "chat" as InstanceKey }),
+  ),
+  emit<Account, unknown, NonNullable<ReturnType<typeof decidedBuild>>>(
+    emitBillingDecideBuilds.instance,
+    (after, before, detail, _key, from) => decidedBuild(after, before, detail, from),
+    (msg) => ({ cell: { kind: "project", org: msg.org as OrgId, project: msg.project as ProjectId }, key: "builds" as InstanceKey }),
   ),
   emit<Account, void, { readonly app: string }>(
     emitBillingPauseHosting.instance,
@@ -510,6 +540,24 @@ export const billing = defineArea({
       SettleMessage,
       (m) => ({ event: { type: "release" as const, hold: m.hold } satisfies Event, detail: undefined }),
       fromChat,
+    ),
+    accept(
+      acceptBuildsReserveBilling.instance,
+      BuildReserveMessage,
+      (m) => ({ event: { type: "reserve" as const, hold: m.hold, work: m.work, modelSize: buildSize } satisfies Event, detail: { org: m.org, project: m.project, build: m.build, hold: m.hold, work: m.work } satisfies typeof BuildHold.Type }),
+      fromBuilds,
+    ),
+    accept(
+      acceptBuildsCommitBilling.instance,
+      SettleMessage,
+      (m) => ({ event: { type: "commit" as const, hold: m.hold } satisfies Event, detail: undefined }),
+      fromBuilds,
+    ),
+    accept(
+      acceptBuildsReleaseBilling.instance,
+      SettleMessage,
+      (m) => ({ event: { type: "release" as const, hold: m.hold } satisfies Event, detail: undefined }),
+      fromBuilds,
     ),
     accept(
       acceptIdentityClosedBilling.instance,

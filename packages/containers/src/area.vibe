@@ -293,7 +293,12 @@ effect function launchOne(cell: Extract<CellRef, { readonly kind: "project" }>, 
     return undefined
   }
   if (launches >= taskLaunchLimit) return { type: "loseTask", container: held.container }
-  try boat.launchTask(sandbox.id, { org: cell.org, project: cell.project, container: held.container as ContainerId, goal: held.goal, task: held.task, lease: ids.make("LeaseId") }, now)
+  const container = ids.parse("ContainerId", held.container)
+  if (container === undefined) {
+    try (Effect.logWarning("a held task names no container id, so no helper is launched for it") |> Effect.annotateLogs(%, { sandbox: sandbox.id, container: held.container }))
+    return undefined
+  }
+  try boat.launchTask(sandbox.id, { org: cell.org, project: cell.project, container, goal: held.goal, task: held.task, lease: ids.make("LeaseId") }, now)
   try marked(launches + 1)
   return undefined
 }

@@ -701,6 +701,7 @@ const hostingEmits = [
     (after) => ({ version: after.published }),
     (_msg, from) => ({ cell: from, key: "" as InstanceKey }),
   ),
+  emit(Hosting.emitHostingReadyBuilds.instance, () => ({}), (_msg, from) => ({ cell: from, key: "builds" as InstanceKey })),
 ]
 
 schema PassedRun { runKey?: string }

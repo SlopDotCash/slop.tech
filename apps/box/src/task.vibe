@@ -21,7 +21,6 @@ export effect function main() {
     goal,
     task,
     branch: try Config.withDefault(Config.String("VC_BRANCH"), taskBranch(goal, task)),
-    text: try Config.withDefault(Config.String("VC_TASK_BRIEF"), ""),
   }
   try helpTask(helper, brief)
 }

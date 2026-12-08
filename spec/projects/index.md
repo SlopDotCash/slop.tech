@@ -390,6 +390,11 @@ pure val emitProjectsWithdrawHosting: W::Wire = {
   after: Set("remove", "removeWithOrganization"),
   to: "hosting", does: "withdraw", as: "Projects", onRefused: W::Drop, machine: reflected
 }
+pure val emitProjectsStopBuilds: W::Wire = {
+  name: "projectsStopBuilds", side: W::Emit, from: "projects",
+  after: Set("remove", "removeWithOrganization"), to: "builds",
+  does: "stop", as: "Projects", onRefused: W::Drop, machine: reflected
+}
 pure val emitProjectsForgetHosting: W::Wire = {
   name: "projectsForgetHosting", side: W::Emit, from: "projects",
   after: Set("purge"),

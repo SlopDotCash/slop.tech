@@ -425,6 +425,31 @@ pure val eval_witness_sometimesInParallel =
 import wire as W from "../kinds/wire"
 import tool as T from "../kinds/tool"
 
+pure val acceptBuildsOpenSwarm: W::Wire = {
+  name: "buildsOpenSwarm", side: W::Accept, from: "builds",
+  after: Set("planStep"), to: "swarm",
+  does: "planTask", as: "Builds", onRefused: W::Drop, machine: reflected
+}
+pure val acceptBuildsRunSwarm: W::Wire = {
+  name: "buildsRunSwarm", side: W::Accept, from: "builds",
+  after: Set("go"), to: "swarm",
+  does: "planGoal", as: "Builds", onRefused: W::Drop, machine: reflected
+}
+pure val acceptBuildsStopSwarm: W::Wire = {
+  name: "buildsStopSwarm", side: W::Accept, from: "builds",
+  after: Set("stop"), to: "swarm",
+  does: "stopGoal", as: "Builds", onRefused: W::Drop, machine: reflected
+}
+pure val emitSwarmStepBuilds: W::Wire = {
+  name: "swarmStepBuilds", side: W::Emit, from: "swarm",
+  after: Set("start", "report", "handIn", "passChecks", "merge", "failChecks", "conflict", "loseTask", "recordChecks"), to: "builds",
+  does: "move", as: "Swarm", onRefused: W::Drop, machine: reflected
+}
+pure val emitSwarmFinishBuilds: W::Wire = {
+  name: "swarmFinishBuilds", side: W::Emit, from: "swarm",
+  after: Set("recordChecks", "failChecks", "conflict", "loseTask", "setSuspended"), to: "builds",
+  does: "finish", as: "Swarm", onRefused: W::Drop, machine: reflected
+}
 pure val emitSwarmStartPool: W::Wire = {
   name: "swarmStartPool", side: W::Emit, from: "swarm",
   after: Set("start"), to: "containers__pool",

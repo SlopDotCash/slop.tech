@@ -1,6 +1,6 @@
 // spec/chat/index.md, "Story: Design by chatting"; spec/chat/index.md, "Story: Stop or cancel a send"; spec/chat/index.md, "Story: A send that changes nothing uses nothing"; spec/chat/index.md, "Story: Wire and tool bindings for chat"
-import { CellStore, Clock, HelperChange, Peers, Progress, accept, ask, attemptOf, bindTools, defineArea, emit, gatewayBase, host, ids, keptIdsIn, replyOf, samePage } from "@vc/kit"
-import type { Acting, CellRef, ChangeStory, GenMachine, TurnMessage, InstanceKey, Job, Lens, OrgId, PeersShape, ProjectId, SendIn, SqlDriver, Tally, ToolError } from "@vc/kit"
+import { CellStore, Clock, HelperChange, Peers, Progress, accept, ask, attemptOf, bindTools, functionTool, defineArea, emit, gatewayBase, host, ids, keptIdsIn, replyOf, samePage, shownBy } from "@vc/kit"
+import type { Acting, CellRef, ChangeStory, GenMachine, TurnMessage, InstanceKey, Job, Lens, OrgId, ProjectId, SendIn, Shown, SqlDriver, Tally, ToolError } from "@vc/kit"
 import type { Sender as Signed } from "../gen/_machine.ts"
 import * as Chat from "../gen/chat.effect.vibe"
 import type { Conversation, Event, RefusedAnswerWhy, Sender, Turn, Why } from "../gen/chat.effect.vibe"
@@ -11,7 +11,6 @@ const area = "chat"
 export const chatKey = "chat" as InstanceKey
 const progressEvery = 500
 const remembered = 20
-const designKey = "design" as InstanceKey
 
 export interface Proof {
   readonly state: Conversation
@@ -117,30 +116,6 @@ function turnIn(c: Conversation, id: number): Turn | undefined {
   return [...c.done, c.current, ...c.queue].find((t) => t.id === id)
 }
 
-const ShownDesign = Schema.Struct({
-  doc: Schema.Struct({
-    elements: Schema.Array(Schema.Struct({ id: Schema.Number, screen: Schema.Number })),
-    stories: Schema.Array(Schema.Struct({
-      id: Schema.Number,
-      title: Schema.String,
-      purpose: Schema.String,
-      behind: Schema.Boolean,
-      steps: Schema.Array(Schema.Struct({ id: Schema.Number, text: Schema.String, links: Schema.Array(Schema.Number) })),
-    })),
-  }),
-  screens: Schema.Array(Schema.Struct({ id: Schema.Number, name: Schema.String, html: Schema.String })),
-  comments: Schema.Array(Schema.Struct({ id: Schema.Number, element: Schema.Number, text: Schema.String })),
-  version: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
-})
-type Shown = typeof ShownDesign.Type
-
-const noDesign: Shown = { doc: { elements: [], stories: [] }, screens: [], comments: [], version: 0 }
-
-effect function shownBy(peers: PeersShape): Shown!never {
-  const view = try peers.view("design", designKey)
-  return Option.getOrElse(Schema.decodeUnknownOption(ShownDesign)(view), () => noDesign)
-}
-
 const instructions = [
   "You design apps for people who do not write code, on slop.tech.",
   "The design is a set of screens, each a whole HTML page, and the stories the app serves, each made of steps linked to the elements that carry them out.",
@@ -175,21 +150,7 @@ function askedFor(turn: Turn, shown: Shown, draft: StoryDraft | undefined): stri
   return lines.filter((line) => line !== "").join("\n\n")
 }
 
-function schemaOf(shape: Schema.Top): Readonly<Record<string, unknown>> {
-  const document = Schema.toJsonSchemaDocument(shape)
-  const named = typeof document.schema.$ref === "string" ? /^#\/\$defs\/(.+)$/.exec(document.schema.$ref)?.[1] : undefined
-  const top = named === undefined ? document.schema : document.definitions[named] ?? document.schema
-  return { type: "object", ...top, $defs: document.definitions }
-}
-
-const changeTool = {
-  type: "function",
-  function: {
-    name: "change_design",
-    description: "Change the design and its stories together, as one new version.",
-    parameters: schemaOf(HelperChange),
-  },
-}
+const changeTool = functionTool("change_design", "Change the design and its stories together, as one new version.", HelperChange)
 
 function promptFor(c: Conversation, turn: Turn, shown: Shown, draft: StoryDraft | undefined): ReadonlyArray<Readonly<Record<string, unknown>>> {
   const before = c.done.filter((t) => t.id < turn.id && t.text !== "" && (t.phase === "Applied" || t.phase === "AskedBack")).slice(-remembered).flatMap((t) => [

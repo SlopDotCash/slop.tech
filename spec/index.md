@@ -11,6 +11,7 @@ A project, from prompt to product:
 - [Projects](./projects/): a project and its repository
 - [Design](./design/): one design document per project: screens, stories, comments and versions
 - [Chat](./chat/): one conversation per project: each send holds its calls, asks once and lands as one version or uses nothing
+- [Builds](./builds/): Create app and Update app: a build holds its calls, plans its steps and shows them until Preview ready
 - [Swarm](./swarm/): a build's goal split into tasks that run in parallel
 - [Review](./review/): a prototype a client can comment on
 

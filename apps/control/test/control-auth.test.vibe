@@ -1,6 +1,6 @@
 // spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Leave or remove someone from a team"; spec/identity/index.md, "Story: Delete my account"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Answer a support question"; spec/identity/index.md, "Story: Delete a team"; spec/review/index.md, "Story: Comment and approve as a client"; spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/billing/index.md, "Story: Watch each person's margin"
 import { assert, it } from "@effect/vitest"
-import { cellName, ids, ownerOfSpace, recordRow, spaceOf, type CellRef, type Command, type ContainerId, type Instant, type OrgId, type PersonId } from "@vc/kit"
+import { cellName, ids, ownerOfSpace, recordRow, spaceOf, type CellRef, type Command, type ContainerId, type Instant, type InstanceKey, type OrgId, type PersonId } from "@vc/kit"
 import { fullTwinLayer, inCells, inStack, openDatabase, scratchDir, sendHttp } from "@vc/harness"
 import type { Account } from "@vc/billing"
 import { mintRunToken } from "@vc/containers"
@@ -1122,7 +1122,10 @@ it.live(`Work as a team: signing up makes each person's own space and starts the
     const bobsProjects = [planned, ids.make("ProjectId")]
     for (const project of bobsProjects) try env.status("projects_create", bob, { org: spaceOf(bob), project, origin: "Named", name: "Kept" })
     const goal = "g1"
-    try (try env.stack.cells.at({ kind: "project", org: spaceOf(bob), project: planned })).command({ kind: "outside", type: "swarm.plan", id: `plan:${goal}`, body: { goal, tasks: [{ needs: [] }] } })
+    const plannedRef: CellRef = { kind: "project", org: spaceOf(bob), project: planned }
+    for (const [wire, msg] of [["buildsOpenSwarm", { needs: [] }], ["buildsRunSwarm", {}]] as const) {
+      try (try env.stack.cells.at(plannedRef)).command({ kind: "signal", signal: { id: `sig:${wire}:${goal}`, from: plannedRef, to: plannedRef, key: goal as InstanceKey, body: { kind: "wire", wire, msg }, cause: { cell: plannedRef, area: "test", key: "" as InstanceKey, seq: 1 } } })
+    }
     try env.stack.cells.settle()
     const stopsOf = () => Effect.forEach(bobsProjects, (project) => effect {
       const at = { org: spaceOf(bob), project }

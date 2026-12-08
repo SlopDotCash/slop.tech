@@ -555,6 +555,27 @@ pure val acceptChatReleaseBilling: W::Wire = {
   does: "release", as: "Chat", onRefused: W::Drop, machine: reflected
 }
 
+pure val acceptBuildsReserveBilling: W::Wire = {
+  name: "buildsReserveBilling", side: W::Accept, from: "builds",
+  after: Set("create", "update"), to: "billing",
+  does: "reserve", as: "Builds", onRefused: W::Drop, machine: reflected
+}
+pure val emitBillingDecideBuilds: W::Wire = {
+  name: "billingDecideBuilds", side: W::Emit, from: "billing",
+  after: Set("reserve"), to: "builds",
+  does: "decide", as: "Billing", onRefused: W::Drop, machine: reflected
+}
+pure val acceptBuildsCommitBilling: W::Wire = {
+  name: "buildsCommitBilling", side: W::Accept, from: "builds",
+  after: Set("ready", "finish"), to: "billing",
+  does: "commit", as: "Builds", onRefused: W::Drop, machine: reflected
+}
+pure val acceptBuildsReleaseBilling: W::Wire = {
+  name: "buildsReleaseBilling", side: W::Accept, from: "builds",
+  after: Set("decide", "giveUp", "finish", "stop"), to: "billing",
+  does: "release", as: "Builds", onRefused: W::Drop, machine: reflected
+}
+
 pure val acceptIdentityClosedBilling: W::Wire = {
   name: "identityClosedBilling", side: W::Accept, from: "identity",
   after: Set("deleteAccount"), to: "billing",

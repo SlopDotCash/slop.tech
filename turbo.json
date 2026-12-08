@@ -240,6 +240,7 @@
         "@vc/design#typecheck",
         "@vc/models#typecheck",
         "@vc/chat#typecheck",
+        "@vc/builds#typecheck",
         "@vc/kit#typecheck",
         "@vc/control#typecheck",
         "@vc/harness#typecheck",

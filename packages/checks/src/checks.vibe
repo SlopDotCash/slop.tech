@@ -10,6 +10,7 @@ import {
   emitChecksFinalSwarm,
   emitChecksPassMainHosting,
   emitChecksPassSwarm,
+  emitChecksRulesBuilds,
   emitChecksStoreCache,
   stageAt,
   stageCount,
@@ -242,7 +243,27 @@ const readTool = bindTools(
   },
 )
 
+function buildRunOf(runKey: InstanceKey): { readonly build: number; readonly task: number } | undefined {
+  const found = /^build-([1-9][0-9]*)\/(?:task-([0-9]+)-[0-9]+|main-[0-9]+)$/.exec(runKey)
+  return found === null ? undefined : { build: Number(found[1]), task: found[2] === undefined ? -1 : Number(found[2]) }
+}
+
+function ruleResultOf(after: Run, before: Run): "Proved" | "Tested" | "Failing" | undefined {
+  if (after.position > before.position) return stageAt(after.position) === "Proofs" ? "Proved" : stageAt(after.position) === "Tests" ? "Tested" : undefined
+  const found = after.opened && !before.opened && (after.shows === "UnprovedRule" || after.shows === "TraceAndBrokenRule" || after.shows === "FailingTest")
+  return found ? "Failing" : undefined
+}
+
 const checksEmits = [
+  emit<Run, void, { readonly build: number; readonly task: number; readonly result: "Proved" | "Tested" | "Failing" }>(
+    emitChecksRulesBuilds,
+    (after, before, _detail, key) => {
+      const run = buildRunOf(key)
+      const result = ruleResultOf(after, before as Run)
+      return run === undefined || result === undefined ? undefined : { ...run, result }
+    },
+    (_msg, from) => ({ cell: from, key: "builds" as InstanceKey }),
+  ),
   emit<Run, void, { readonly runKey: string; readonly billed: number; readonly reused: number }>(
     emitChecksPassMainHosting,
     (after, _before, _detail, key) =>

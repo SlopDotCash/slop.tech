@@ -323,6 +323,11 @@ pure val acceptChecksPassMainHosting: W::Wire = {
   after: Set("runStage", "reuseStage"), to: "hosting",
   does: "passMainChecks", as: "Owner", onRefused: W::Drop, machine: reflected
 }
+pure val emitHostingReadyBuilds: W::Wire = {
+  name: "hostingReadyBuilds", side: W::Emit, from: "hosting",
+  after: Set("passMainChecks"), to: "builds",
+  does: "ready", as: "Hosting", onRefused: W::Drop, machine: reflected
+}
 pure val emitHostingPromoteProjects: W::Wire = {
   name: "hostingPromoteProjects", side: W::Emit, from: "hosting",
   after: Set("publish"), to: "projects",

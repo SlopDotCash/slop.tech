@@ -205,3 +205,10 @@ effect function streamed(base: string, key: string, attempt: string, model: stri
   }
 }
 
+
+export function functionTool(name: string, description: string, shape: Schema.Top): Readonly<Record<string, unknown>> {
+  const document = Schema.toJsonSchemaDocument(shape)
+  const named = typeof document.schema.$ref === "string" ? /^#\/\$defs\/(.+)$/.exec(document.schema.$ref)?.[1] : undefined
+  const top = named === undefined ? document.schema : document.definitions[named] ?? document.schema
+  return { type: "function", function: { name, description, parameters: { type: "object", ...top, $defs: document.definitions } } }
+}

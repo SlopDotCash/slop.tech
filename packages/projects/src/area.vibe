@@ -327,6 +327,7 @@ export const projects = defineArea({
       (_msg, from) => hereAt(from, everyInstance),
     ),
     emit(gen.emitProjectsWithdrawHosting.instance, () => ({}), (_msg, from) => hereAt(from, "" as InstanceKey)),
+    emit(gen.emitProjectsStopBuilds.instance, () => ({}), (_msg, from) => hereAt(from, "builds" as InstanceKey)),
     emit(gen.emitProjectsForgetHosting.instance, () => ({}), (_msg, from) => hereAt(from, "" as InstanceKey)),
     emit(gen.emitProjectsBringBackHosting.instance, () => ({}), (_msg, from) => hereAt(from, "" as InstanceKey)),
     emit(

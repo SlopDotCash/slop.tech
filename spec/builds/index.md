@@ -1,0 +1,646 @@
+# Builds
+
+The build a person sees: Create app or Update app turns the design and its
+stories, as they are when the button is pressed, into the app at its
+preview address. A build holds its calls, plans the work in one recorded
+call, hands the work to the [swarm](../swarm/) and shows its progress as a
+short list of steps named after the stories, each waiting, working, being
+tidied up or done. It reaches Preview ready, or ends failed or stopped
+using nothing. The rules and formal models each story needs are written by
+the planning call and checked by [checks](../checks/); a person sees them
+only in Advanced mode.
+Why: [PRD, App builds and progress](../product/prd.md#app-builds-and-progress).
+
+## Story: Create the app
+
+> As a person who designed an app, I want to press Create app, give it a
+> name and watch it being built in plain words, so that I get a working app
+> at its preview address without knowing what happens under it.
+
+Create app asks for the app's name, which the person claims for the project
+in [Names](../hosting/names.md) as they press it, and builds from the design
+and its stories as they are at that moment. The build shows four stages,
+Planning, Building, Checking and Preview ready, and under the current one
+a short live list of what the helpers are doing, named after the stories.
+It keeps going when the person leaves; opening the project shows it where
+it now is.
+
+### A project's builds are the build now or last shown, the version and stories the app was last built from, the next build's number, and whether a notice waits
+
+A build knows its number, whether it creates or updates the app, who
+pressed the button, the version of the design it was made from and when it
+began, its stage, whether its calls are held, each story it was made from
+with its title and a mark of what the story and its screens were, the
+stories it was asked to build, its planning call and whether that call was
+recorded, its steps by number and how many there are, the rules planning
+wrote, whether its work is merged and checked and whether its preview went
+live, whether a step had to be tidied up, and why it ended. A step names
+its story and is titled after it, and is waiting, working, being tidied up or done, with what its
+helper is doing. A rule names its story, its sentence, its formal model,
+whether a proof or a test checks it, and its state. Nothing is built at
+first. The person presses Create app, Update app or Stop; billing answers
+whether the calls are held; the planner is the build's own work that asks
+the model; the swarm says how each step's work goes and how the whole
+ended; checks say what each rule's checks found; hosting says the preview
+went live; and projects stops the build of a deleted project.
+
+```quint
+import prices.* from "../billing/prices"
+import sizes.* from "../models/sizes"
+
+type Sender = Person | Projects | Billing | Planner | Swarm | Checks | Hosting
+type Kind = Create | Update
+type Stage = NotStarted | Planning | Building | Checking | PreviewReady | Failed | Stopped | Refused
+type StepState = Waiting | Working | Repairing | Done
+type Activity = Idle | Starting | Reading | Writing | Commanding | Testing
+type Check = NotChecked | Proved | Tested | Failing
+type Ending = GoalDone | GoalFailed | GoalStopped
+type Why = NoReason | OutOfCalls | NotOnPlan | Closed | Unplanned | Broken | Halted
+type Mark = { story: int, title: str, mark: str }
+type Step = { story: int, title: str, state: StepState, activity: Activity }
+type Rule = { story: int, text: str, quint: str, proves: bool, state: Check }
+type Build = {
+  number: int, kind: Kind, who: str, revision: int, began: int, stage: Stage, held: bool,
+  marks: List[Mark], asked: List[int], call: str, recorded: bool, steps: int -> Step, count: int,
+  rules: List[Rule], merged: bool, previewed: bool, repaired: bool, why: Why
+}
+type Builds = { current: Build, built: int, marks: List[Mark], next: int, notice: bool }
+
+pure val noMarks: List[Mark] = List()
+pure val noStories: List[int] = List()
+pure val noRules: List[Rule] = List()
+pure val noMark: Mark = { story: 0, title: "", mark: "" }
+pure val noStep: Step = { story: 0, title: "", state: Waiting, activity: Idle }
+pure val noBuild: Build = {
+  number: 0, kind: Create, who: "", revision: -1, began: 0, stage: NotStarted, held: false,
+  marks: noMarks, asked: noStories, call: "", recorded: false, steps: Map(), count: 0,
+  rules: noRules, merged: false, previewed: false, repaired: false, why: NoReason
+}
+pure val initial: Builds = { current: noBuild, built: -1, marks: noMarks, next: 1, notice: false }
+
+pure def running(b: Build): bool = b.stage == Planning or b.stage == Building or b.stage == Checking
+pure def isCurrent(bs: Builds, number: int): bool = number >= 1 and bs.current.number == number
+pure def taskOf(b: Build, task: int): Step = if (b.steps.keys().contains(task)) b.steps.get(task) else noStep
+pure def markOf(marks: List[Mark], story: int): Mark = marks.select(m => m.story == story).nthOr(0, noMark)
+pure def storiesOf(marks: List[Mark]): List[int] = marks.listMap(m => m.story)
+
+pure val whoValues = Set("person_1")
+pure val revisionValues = Set(-1, 3, 5)
+pure val atValues = Set(0, 60000)
+pure val marksValues = Set(
+  noMarks,
+  List({ story: 2, title: "Book a table", mark: "m1" }),
+  List({ story: 2, title: "Book a table", mark: "m2" }),
+  List({ story: 2, title: "Book a table", mark: "m1" }, { story: 4, title: "Cancel a booking", mark: "m1" })
+)
+pure val numberValues = Set(0, 1, 2)
+```
+
+### Each build has a number of its own, and only a running build has started
+
+```quint
+pure def alwaysBuildsAreNumbered(bs: Builds): bool =
+  bs.next >= 1 and 0 <= bs.current.number and bs.current.number < bs.next and
+  (bs.current.stage != NotStarted implies bs.current.number >= 1) and
+  (bs.current.number >= 1 implies bs.current.revision >= 0) and bs.built >= -1
+```
+
+### A project has one build at a time
+
+A new build starts only once the last one has ended, and the design stays
+open for changes while it runs: what changes meanwhile is built by the next
+Update app.
+
+```quint
+pure def stepOneBuildAtATime(before: Builds, via: str, after: Builds): bool =
+  after.current.number != before.current.number implies
+    ((via == "create" or via == "update") and not(running(before.current)) and after.current.number == before.next)
+```
+
+### Create app builds every story of the design, and is offered only before the app was first built
+
+The design must have at least one story, each named once and titled.
+
+```quint
+pure def wellMarked(marks: List[Mark]): bool =
+  marks.length() >= 1 and marks.every(m => m.story >= 1 and m.title != "" and marks.select(n => n.story == m.story).length() == 1)
+
+pure def begun(kind: Kind, bs: Builds, who: str, revision: int, at: int, marks: List[Mark], asked: List[int]): Builds =
+  { ...bs, current: { ...noBuild, number: bs.next, kind: kind, who: who, revision: revision, began: at, stage: Planning, marks: marks, asked: asked },
+    next: bs.next + 1, notice: false }
+
+pure def canCreate(bs: Builds, who: str, revision: int, at: int, marks: List[Mark], by: Sender): bool =
+  by == Person and not(running(bs.current)) and bs.built < 0 and who != "" and revision >= 0 and wellMarked(marks)
+pure def create(bs: Builds, who: str, revision: int, at: int, marks: List[Mark], by: Sender): Builds =
+  begun(Create, bs, who, revision, at, marks, storiesOf(marks))
+
+pure def stepCreateAsksForEveryStory(before: Builds, via: str, after: Builds): bool =
+  via == "create" implies (after.current.kind == Create and after.current.asked == storiesOf(after.current.marks) and before.built < 0)
+```
+
+### Update app builds only the stories that changed since the app was last built
+
+A story changed when its title or its mark, which covers its steps and the
+screens they are linked to, is not what the last build that reached its
+preview was made from; a story added since has changed too. Update app is
+offered once the app was built and something changed, and its list names
+only what changed.
+
+```quint
+pure def changedSince(was: List[Mark], now: List[Mark]): List[int] =
+  now.select(m => not(was.includes(m))).listMap(m => m.story)
+
+pure def canUpdate(bs: Builds, who: str, revision: int, at: int, marks: List[Mark], by: Sender): bool =
+  by == Person and not(running(bs.current)) and bs.built >= 0 and who != "" and revision >= 0 and wellMarked(marks) and
+  changedSince(bs.marks, marks).length() >= 1
+pure def update(bs: Builds, who: str, revision: int, at: int, marks: List[Mark], by: Sender): Builds =
+  begun(Update, bs, who, revision, at, marks, changedSince(bs.marks, marks))
+
+pure def stepAnUpdateAsksOnlyWhatChanged(before: Builds, via: str, after: Builds): bool =
+  via == "update" implies
+    (after.current.kind == Update and after.current.asked == changedSince(before.marks, after.current.marks) and
+     after.current.asked.length() >= 1 and before.built >= 0)
+```
+
+### Create app holds 25 calls and Update app 5, which billing grants only on a plan that builds
+
+The build asks billing to hold its calls as it starts. Billing answers yes,
+or no because the plan builds no app, too few calls are left or the account
+is closed; a no ends the build refused, before any model is asked, saying
+which. A yes that comes for a build that is no longer waiting for it, because
+it was stopped, changes nothing here, and the calls it held are given back.
+
+```quint
+pure def workOf(k: Kind): Work = if (k == Create) CreateApp else UpdateApp
+
+pure def lawCreateHoldsTwentyFiveCallsAndUpdateFive(s: Size): bool =
+  costOf(workOf(Create), s) == 25 * quarters and costOf(workOf(Update), s) == 5 * quarters
+
+pure def lawFreeBuildsNothing(k: Kind, s: Size): bool = not(allowed(Free, workOf(k), s))
+
+pure def waitingOnBilling(bs: Builds, number: int): bool =
+  isCurrent(bs, number) and bs.current.stage == Planning and not(bs.current.held)
+
+pure def canDecide(bs: Builds, number: int, granted: bool, refusal: Why, by: Sender): bool =
+  by == Billing and number >= 1 and number < bs.next and (granted or refusal == OutOfCalls or refusal == NotOnPlan or refusal == Closed)
+pure def decide(bs: Builds, number: int, granted: bool, refusal: Why, by: Sender): Builds =
+  if (not(waitingOnBilling(bs, number))) bs
+  else if (granted) { ...bs, current: { ...bs.current, held: true } }
+  else { ...bs, current: { ...bs.current, stage: Refused, why: refusal } }
+
+pure val refusalValues = Set(OutOfCalls, NotOnPlan, Closed, NoReason)
+```
+
+### Nothing is planned or built before the calls are held
+
+```quint
+pure def alwaysOnlyAHeldBuildIsPlanned(bs: Builds): bool =
+  (bs.current.call != "" or bs.current.count > 0 or bs.current.stage == Building or bs.current.stage == Checking) implies
+    bs.current.held
+```
+
+### Planning is one recorded call, opened before the model is asked and recorded once, whatever became of the build
+
+```quint
+pure def planning(bs: Builds, number: int): bool =
+  isCurrent(bs, number) and bs.current.stage == Planning and bs.current.held
+
+pure def canOpen(bs: Builds, number: int, call: str, request: str, began: int, by: Sender): bool =
+  by == Planner and planning(bs, number) and bs.current.call == "" and call != ""
+pure def open(bs: Builds, number: int, call: str, request: str, began: int, by: Sender): Builds =
+  { ...bs, current: { ...bs.current, call: call } }
+
+pure def canRecord(bs: Builds, number: int, call: str, ending: str, response: str, input: int, output: int, cached: int, began: int, ended: int, by: Sender): bool =
+  by == Planner and isCurrent(bs, number) and call != "" and bs.current.call == call and not(bs.current.recorded) and
+  Set("Answered", "Failed", "Stopped").contains(ending) and input >= 0 and output >= 0 and cached >= 0 and cached <= input and began <= ended
+pure def record(bs: Builds, number: int, call: str, ending: str, response: str, input: int, output: int, cached: int, began: int, ended: int, by: Sender): Builds =
+  { ...bs, current: { ...bs.current, recorded: true } }
+
+pure def stepPlanningOpensOneCall(before: Builds, after: Builds): bool =
+  (after.current.number == before.current.number and after.current.call != before.current.call) implies before.current.call == ""
+
+pure val callValues = Set("", "call_1")
+pure val requestValues = Set("{}")
+pure val beganValues = Set(0)
+pure val endingValues = Set("Answered", "Failed")
+pure val responseValues = Set("{}")
+pure val endedValues = Set(1000)
+```
+
+### Planning writes the steps, each named after a story it was asked to build, and each story's rules and formal models
+
+A step needs only steps planned before it, and a build plans at most
+sixteen. The planner writes each step's brief for its helper, which is kept
+for the helper and never shown. A step's title is its story's title as the
+design has it, never what the model wrote; the rules start not checked
+yet. Planning ends, and building starts, once there is a step and every
+story the build was asked to build has at least one rule.
+
+```quint
+pure val maxSteps = 16
+
+pure def fitRule(r: Rule, story: int): bool = r.story == story and r.text != "" and r.quint != "" and r.state == NotChecked
+
+pure def canPlanStep(bs: Builds, number: int, story: int, needs: Set[int], rules: List[Rule], brief: str, by: Sender): bool =
+  by == Planner and planning(bs, number) and bs.current.call != "" and bs.current.count < maxSteps and
+  bs.current.asked.includes(story) and needs.forall(j => 0 <= j and j < bs.current.count) and
+  rules.every(r => fitRule(r, story)) and brief != ""
+pure def planStep(bs: Builds, number: int, story: int, needs: Set[int], rules: List[Rule], brief: str, by: Sender): Builds =
+  { ...bs, current: { ...bs.current,
+      steps: bs.current.steps.put(bs.current.count, { story: story, title: markOf(bs.current.marks, story).title, state: Waiting, activity: Idle }),
+      count: bs.current.count + 1, rules: bs.current.rules.concat(rules) } }
+
+pure def canGo(bs: Builds, number: int, by: Sender): bool =
+  by == Planner and planning(bs, number) and bs.current.count >= 1 and
+  bs.current.asked.every(st => bs.current.rules.some(r => r.story == st))
+pure def go(bs: Builds, number: int, by: Sender): Builds = { ...bs, current: { ...bs.current, stage: Building } }
+
+pure def named(b: Build, task: int): bool =
+  (taskOf(b, task).story == 0 and taskOf(b, task).title == "") or
+  (b.asked.includes(taskOf(b, task).story) and taskOf(b, task).title == markOf(b.marks, taskOf(b, task).story).title)
+
+pure def stepEachNewStepIsNamedAfterItsStory(before: Builds, after: Builds): bool =
+  (after.current.number == before.current.number and after.current.count > before.current.count) implies
+    (after.current.count == before.current.count + 1 and named(after.current, before.current.count))
+
+pure val storyValues = Set(0, 2, 4)
+pure val needsValues = Set(Set(), Set(0))
+pure val rulesValues = Set(
+  noRules,
+  List({ story: 2, text: "Two bookings never overlap", quint: "pure def alwaysNoOverlap(s: State): bool = true", proves: true, state: NotChecked }),
+  List({ story: 4, text: "A booking can be cancelled", quint: "pure def sometimesCancelled(s: State): bool = true", proves: false, state: NotChecked })
+)
+pure val briefValues = Set("", "Build the booking screen")
+```
+
+### A build whose planning fails ends failed and uses nothing
+
+When the model cannot be reached or its plan is not whole, the build ends
+failed before anything was built.
+
+```quint
+pure def canGiveUp(bs: Builds, number: int, by: Sender): bool =
+  by == Planner and planning(bs, number) and bs.current.count == 0
+pure def giveUp(bs: Builds, number: int, by: Sender): Builds =
+  { ...bs, current: { ...bs.current, stage: Failed, why: Unplanned }, notice: true }
+```
+
+### Progress is read from the state of the work: each step is waiting, working, being tidied up or done, with what its helper does from a fixed list
+
+The swarm says how a step's work goes, with what its helper is doing in
+words of a fixed list, never anything a model wrote; while it is not at
+work it does nothing. Once every step's work is merged the build is
+checking the whole. A step the result's checks sent back for a fix is added
+as a step of its own, named after no story.
+
+```quint
+pure def canMove(bs: Builds, number: int, task: int, progress: StepState, activity: Activity, merged: bool, by: Sender): bool =
+  by == Swarm and number >= 1 and task >= 0 and (progress == Working or progress == Repairing or activity == Idle)
+pure def move(bs: Builds, number: int, task: int, progress: StepState, activity: Activity, merged: bool, by: Sender): Builds =
+  if (not(isCurrent(bs, number)) or not(bs.current.stage == Building or bs.current.stage == Checking) or task > bs.current.count) bs
+  else { ...bs, current: { ...bs.current,
+    steps: bs.current.steps.put(task, { ...(if (task == bs.current.count) noStep else taskOf(bs.current, task)), state: progress, activity: activity }),
+    count: if (task == bs.current.count) bs.current.count + 1 else bs.current.count,
+    repaired: bs.current.repaired or progress == Repairing,
+    stage: if (merged) Checking else Building } }
+
+pure def stepStepsMoveOnlyWithTheWork(before: Builds, via: str, after: Builds): bool =
+  (after.current.number == before.current.number and after.current.steps != before.current.steps) implies
+    (via == "planStep" or via == "move")
+
+pure val taskValues = Set(-1, 0, 1)
+pure val progressValues = Set(Waiting, Working, Repairing, Done)
+pure val activityValues = Set(Idle, Writing)
+pure val mergedValues = Set(false, true)
+```
+
+### A step that fails is tidied up by the system, with no person and no extra calls
+
+A step whose checks failed, whose work no longer merged or whose machine was
+lost is shown as being tidied up, "Nothing for you to do", until its work is
+done again. Repair spends nothing: the build holds its calls once, as it
+starts, and nothing else here holds any.
+
+```quint
+pure def stepCallsAreHeldOnlyAsABuildStarts(before: Builds, via: str, after: Builds): bool =
+  (after.current.held and not(before.current.held) and after.current.number == before.current.number) implies via == "decide"
+```
+
+### Checks set each rule's state: proved, tested or failing
+
+A proof that passes on a step's work proves the rules of its story that a
+proof checks, a test run that passes marks those a test checks as tested,
+and a failure at a stage that checks rules marks the story's rules failing.
+What checks find on the whole app, or on a step that fixes it, applies to
+every rule. Nobody else changes a rule, and a person sees them only in
+Advanced mode.
+
+```quint
+pure def fitsResult(r: Rule, result: Check): bool =
+  result == Failing or (result == Proved and r.proves) or (result == Tested and not(r.proves))
+
+pure def storyChecked(b: Build, task: int): int = if (task < 0) 0 else taskOf(b, task).story
+
+pure def canCheck(bs: Builds, number: int, task: int, result: Check, by: Sender): bool =
+  by == Checks and number >= 1 and task >= -1 and result != NotChecked
+pure def check(bs: Builds, number: int, task: int, result: Check, by: Sender): Builds =
+  val story = storyChecked(bs.current, task)
+  if (not(isCurrent(bs, number)) or task >= bs.current.count) bs
+  else { ...bs, current: { ...bs.current,
+    rules: bs.current.rules.listMap(r => if ((story == 0 or r.story == story) and fitsResult(r, result)) { ...r, state: result } else r) } }
+
+pure def stepRuleStatesComeFromChecks(before: Builds, via: str, after: Builds): bool =
+  (after.current.number == before.current.number and after.current.rules != before.current.rules) implies
+    (via == "planStep" or via == "check")
+
+pure val resultValues = Set(Proved, Tested, Failing)
+```
+
+### A build reaches Preview ready once its work is merged and checked and its preview went live, and only then uses its calls and becomes what the app was built from
+
+The swarm says the work is merged and the checks on the result passed;
+hosting says the preview went live with it. Either may come first. The
+build then uses the calls it held, and records the version of the design
+and the stories it was made from. A failed, stopped or refused build
+changes nothing the app was built from, so the preview and the published
+app stay as they were.
+
+```quint
+pure def readied(b: Build, bs: Builds): Builds =
+  { ...bs, current: { ...b, stage: PreviewReady }, built: b.revision, marks: b.marks, notice: true }
+
+pure def canReady(bs: Builds, by: Sender): bool = by == Hosting
+pure def ready(bs: Builds, by: Sender): Builds =
+  if (not(bs.current.stage == Building or bs.current.stage == Checking)) bs
+  else if (bs.current.merged) readied(bs.current, bs)
+  else { ...bs, current: { ...bs.current, previewed: true } }
+
+pure def canFinish(bs: Builds, number: int, close: Ending, by: Sender): bool = by == Swarm and number >= 1
+pure def finish(bs: Builds, number: int, close: Ending, by: Sender): Builds =
+  if (not(isCurrent(bs, number)) or not(bs.current.stage == Building or bs.current.stage == Checking)) bs
+  else if (close == GoalDone) (if (bs.current.previewed) readied(bs.current, bs) else { ...bs, current: { ...bs.current, merged: true, stage: Checking } })
+  else if (close == GoalFailed) { ...bs, current: { ...bs.current, stage: Failed, why: Broken }, notice: true }
+  else { ...bs, current: { ...bs.current, stage: Stopped, why: Halted } }
+
+pure def uses(before: Builds, after: Builds): bool =
+  after.current.number == before.current.number and running(before.current) and after.current.stage == PreviewReady
+
+pure def givesBack(before: Builds, after: Builds): bool =
+  after.current.number == before.current.number and before.current.held and running(before.current) and
+  (after.current.stage == Failed or after.current.stage == Stopped)
+
+pure def stepOnlyAReadyBuildChangesTheApp(before: Builds, after: Builds): bool =
+  (after.built != before.built or after.marks != before.marks) implies
+    (uses(before, after) and after.built == after.current.revision and after.marks == after.current.marks)
+
+pure def stepAStoppedOrFailedBuildUsesNothing(before: Builds, after: Builds): bool =
+  givesBack(before, after) implies (not(uses(before, after)) and after.built == before.built)
+
+pure val closeValues = Set(GoalDone, GoalFailed, GoalStopped)
+```
+
+### The app is out of date exactly when the design shows another version than the one it was last built from
+
+The design's version moves with every change, Undo and Redo included, so a
+change after the build marks the app out of date, and Update app builds it.
+Before the first build the app is not out of date: it is not built.
+
+```quint
+pure def outOfDate(bs: Builds, shown: int): bool = bs.built >= 0 and shown != bs.built
+
+pure def lawOnlyABuiltAppIsOutOfDate(bs: Builds, shown: int): bool = outOfDate(bs, shown) implies bs.built >= 0
+```
+
+### A finish is noticed: the person gets an email and a notice in the project, until they dismiss it
+
+A build that reaches Preview ready or fails is told to the person who
+pressed the button, by email and by a banner in the project and a dot on
+its card. A failed build says "Something went wrong. Try again", never a
+stack trace, and is listed for staff.
+
+```quint
+pure def canDismiss(bs: Builds, by: Sender): bool = by == Person and bs.notice
+pure def dismiss(bs: Builds, by: Sender): Builds = { ...bs, notice: false }
+
+pure def stepAFinishIsNoticed(before: Builds, after: Builds): bool =
+  (after.current.number == before.current.number and running(before.current) and
+   (after.current.stage == PreviewReady or after.current.stage == Failed)) implies after.notice
+```
+
+### A build can be created, repaired and reach its preview, and the app updated
+
+```quint
+pure val bookTable: List[Mark] = List({ story: 2, title: "Book a table", mark: "m1" })
+pure val bookTableChanged: List[Mark] = List({ story: 2, title: "Book a table", mark: "m2" })
+pure val bookingRule: List[Rule] = List({ story: 2, text: "Two bookings never overlap", quint: "pure def alwaysNoOverlap(s: State): bool = true", proves: true, state: NotChecked })
+
+pure def sometimesPreviewReady(bs: Builds): bool = bs.current.stage == PreviewReady and bs.built >= 0
+
+pure val eval_witness_sometimesPreviewReady = (
+  ("create", "person_1", 3, 0, bookTable, Person),
+  ("decide", 1, true, NoReason, Billing),
+  ("open", 1, "call_1", "{}", 0, Planner),
+  ("planStep", 1, 2, Set(), bookingRule, "Build the booking screen", Planner),
+  ("go", 1, Planner),
+  ("move", 1, 0, Done, Idle, true, Swarm),
+  ("ready", Hosting),
+  ("finish", 1, GoalDone, Swarm)
+)
+
+pure def sometimesRepairedThenReady(bs: Builds): bool = bs.current.stage == PreviewReady and bs.current.repaired
+
+pure val eval_witness_sometimesRepairedThenReady = (
+  ("create", "person_1", 3, 0, bookTable, Person),
+  ("decide", 1, true, NoReason, Billing),
+  ("open", 1, "call_1", "{}", 0, Planner),
+  ("planStep", 1, 2, Set(), bookingRule, "Build the booking screen", Planner),
+  ("go", 1, Planner),
+  ("move", 1, 0, Working, Writing, false, Swarm),
+  ("move", 1, 0, Repairing, Idle, false, Swarm),
+  ("move", 1, 0, Done, Idle, true, Swarm),
+  ("finish", 1, GoalDone, Swarm),
+  ("ready", Hosting)
+)
+
+pure def sometimesUpdated(bs: Builds): bool = bs.current.kind == Update and bs.current.stage == PreviewReady
+
+pure val eval_witness_sometimesUpdated = (
+  ("create", "person_1", 3, 0, bookTable, Person),
+  ("decide", 1, true, NoReason, Billing),
+  ("open", 1, "call_1", "{}", 0, Planner),
+  ("planStep", 1, 2, Set(), bookingRule, "Build the booking screen", Planner),
+  ("go", 1, Planner),
+  ("move", 1, 0, Done, Idle, true, Swarm),
+  ("finish", 1, GoalDone, Swarm),
+  ("ready", Hosting),
+  ("update", "person_1", 5, 60000, bookTableChanged, Person),
+  ("decide", 2, true, NoReason, Billing),
+  ("open", 2, "call_1", "{}", 0, Planner),
+  ("planStep", 2, 2, Set(), bookingRule, "Build the booking screen", Planner),
+  ("go", 2, Planner),
+  ("move", 2, 0, Done, Idle, true, Swarm),
+  ("ready", Hosting),
+  ("finish", 2, GoalDone, Swarm)
+)
+
+pure def sometimesRulesProved(bs: Builds): bool = bs.current.rules.some(r => r.state == Proved)
+
+pure def sometimesAFixStep(bs: Builds): bool = taskOf(bs.current, bs.current.count - 1).story == 0 and bs.current.count >= 2
+```
+
+### A build can fail, be refused or be stopped, and uses nothing
+
+```quint
+pure def sometimesFailed(bs: Builds): bool = bs.current.stage == Failed and bs.current.why == Broken
+
+pure def sometimesRefused(bs: Builds): bool = bs.current.stage == Refused and bs.current.why == NotOnPlan
+
+pure def sometimesStoppedWhileBuilding(bs: Builds): bool = bs.current.stage == Stopped and bs.current.count >= 1
+
+pure val eval_witness_sometimesStoppedWhileBuilding = (
+  ("create", "person_1", 3, 0, bookTable, Person),
+  ("decide", 1, true, NoReason, Billing),
+  ("open", 1, "call_1", "{}", 0, Planner),
+  ("planStep", 1, 2, Set(), bookingRule, "Build the booking screen", Planner),
+  ("go", 1, Planner),
+  ("stop", Person)
+)
+```
+
+## Story: Stop a build
+
+> As a person building an app, I want to stop a build I no longer want, so
+> that it changes nothing and costs me nothing.
+
+### Stopping a build, or deleting its project, ends it, uses no calls and changes nothing
+
+The work under it is stopped, and the preview and the published app stay
+as they were.
+
+```quint
+pure def canStop(bs: Builds, by: Sender): bool = (by == Person or by == Projects) and running(bs.current)
+pure def stop(bs: Builds, by: Sender): Builds = { ...bs, current: { ...bs.current, stage: Stopped, why: NoReason } }
+```
+
+## Story: Wire and tool bindings for builds
+
+> As the control plane, I want the builds' wires and tools declared beside
+> the build, so that holding and settling calls, recording the planning
+> call, driving the swarm and hearing from checks and hosting are checked
+> against the spec.
+
+### Builds declares its cross-area wires and tools
+
+A build holds its calls on the plan of the person who pressed the button
+as it starts, uses them once its preview is ready, and gives them back when
+it fails or is stopped; a late yes for a stopped build is given back too.
+The planning call is opened in models before the gateway is asked and
+settled there once recorded. Each planned step becomes a task of the
+build's own goal in the swarm, the goal starts once every step is planned,
+and Stop stops it. The swarm reports each task's work and how the goal
+ended, checks what a run found of the rules, and hosting that the preview
+went live. Creating, updating, stopping and dismissing a notice need the
+right to build; reading a build needs the right to open the preview; a
+task's helper reads its brief with its run token; downloading the app's
+code needs the right to build.
+
+```quint
+import tool as T from "../kinds/tool"
+import wire as W from "../kinds/wire"
+
+pure val emitBuildsReserveBilling: W::Wire = {
+  name: "buildsReserveBilling", side: W::Emit, from: "builds",
+  after: Set("create", "update"), to: "billing",
+  does: "reserve", as: "Builds", onRefused: W::Drop, machine: reflected
+}
+pure val acceptBillingDecideBuilds: W::Wire = {
+  name: "billingDecideBuilds", side: W::Accept, from: "billing",
+  after: Set("reserve"), to: "builds",
+  does: "decide", as: "Billing", onRefused: W::Drop, machine: reflected
+}
+pure val emitBuildsCommitBilling: W::Wire = {
+  name: "buildsCommitBilling", side: W::Emit, from: "builds",
+  after: Set("ready", "finish"), to: "billing",
+  does: "commit", as: "Builds", onRefused: W::Drop, machine: reflected
+}
+pure val emitBuildsReleaseBilling: W::Wire = {
+  name: "buildsReleaseBilling", side: W::Emit, from: "builds",
+  after: Set("decide", "giveUp", "finish", "stop"), to: "billing",
+  does: "release", as: "Builds", onRefused: W::Drop, machine: reflected
+}
+pure val emitBuildsAskModels: W::Wire = {
+  name: "buildsAskModels", side: W::Emit, from: "builds",
+  after: Set("open"), to: "models",
+  does: "openAsked", as: "Builds", onRefused: W::Drop, machine: reflected
+}
+pure val emitBuildsSettleModels: W::Wire = {
+  name: "buildsSettleModels", side: W::Emit, from: "builds",
+  after: Set("record"), to: "models",
+  does: "finishAsked", as: "Builds", onRefused: W::Drop, machine: reflected
+}
+pure val emitBuildsOpenSwarm: W::Wire = {
+  name: "buildsOpenSwarm", side: W::Emit, from: "builds",
+  after: Set("planStep"), to: "swarm",
+  does: "planTask", as: "Builds", onRefused: W::Drop, machine: reflected
+}
+pure val emitBuildsRunSwarm: W::Wire = {
+  name: "buildsRunSwarm", side: W::Emit, from: "builds",
+  after: Set("go"), to: "swarm",
+  does: "planGoal", as: "Builds", onRefused: W::Drop, machine: reflected
+}
+pure val emitBuildsStopSwarm: W::Wire = {
+  name: "buildsStopSwarm", side: W::Emit, from: "builds",
+  after: Set("stop"), to: "swarm",
+  does: "stopGoal", as: "Builds", onRefused: W::Drop, machine: reflected
+}
+pure val acceptSwarmStepBuilds: W::Wire = {
+  name: "swarmStepBuilds", side: W::Accept, from: "swarm",
+  after: Set("start", "report", "handIn", "passChecks", "merge", "failChecks", "conflict", "loseTask", "recordChecks"), to: "builds",
+  does: "move", as: "Swarm", onRefused: W::Drop, machine: reflected
+}
+pure val acceptSwarmFinishBuilds: W::Wire = {
+  name: "swarmFinishBuilds", side: W::Accept, from: "swarm",
+  after: Set("recordChecks", "failChecks", "conflict", "loseTask", "setSuspended"), to: "builds",
+  does: "finish", as: "Swarm", onRefused: W::Drop, machine: reflected
+}
+pure val acceptChecksRulesBuilds: W::Wire = {
+  name: "checksRulesBuilds", side: W::Accept, from: "checks",
+  after: Set("runStage", "reuseStage", "openFailure"), to: "builds",
+  does: "check", as: "Checks", onRefused: W::Drop, machine: reflected
+}
+pure val acceptHostingReadyBuilds: W::Wire = {
+  name: "hostingReadyBuilds", side: W::Accept, from: "hosting",
+  after: Set("passMainChecks"), to: "builds",
+  does: "ready", as: "Hosting", onRefused: W::Drop, machine: reflected
+}
+pure val acceptProjectsStopBuilds: W::Wire = {
+  name: "projectsStopBuilds", side: W::Accept, from: "projects",
+  after: Set("remove", "removeWithOrganization"), to: "builds",
+  does: "stop", as: "Projects", onRefused: W::Drop, machine: reflected
+}
+
+pure val toolCreate: T::Tool = {
+  name: "create", fullName: "builds_create", does: T::Sends("create"), as: Set("Person"),
+  needs: "Build", surfaces: Set(T::Web), machine: reflected
+}
+pure val toolUpdate: T::Tool = {
+  name: "update", fullName: "builds_update", does: T::Sends("update"), as: Set("Person"),
+  needs: "Build", surfaces: Set(T::Web), machine: reflected
+}
+pure val toolStop: T::Tool = {
+  name: "stop", fullName: "builds_stop", does: T::Sends("stop"), as: Set("Person"),
+  needs: "Build", surfaces: Set(T::Web), machine: reflected
+}
+pure val toolDismiss: T::Tool = {
+  name: "dismiss", fullName: "builds_dismiss", does: T::Sends("dismiss"), as: Set("Person"),
+  needs: "Build", surfaces: Set(T::Web), machine: reflected
+}
+pure val toolReadBuild: T::Tool = {
+  name: "readBuild", fullName: "builds_readBuild", does: T::Reads, as: Set(),
+  needs: "Preview", surfaces: Set(T::Web), machine: reflected
+}
+pure val toolReadBrief: T::Tool = {
+  name: "readBrief", fullName: "builds_readBrief", does: T::Reads, as: Set(),
+  needs: "Nothing", surfaces: Set(T::Run), machine: reflected
+}
+```

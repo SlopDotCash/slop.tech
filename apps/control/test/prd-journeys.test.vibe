@@ -518,7 +518,18 @@ it.live(`Give a goal and let it run (${j7Cite})`, () =>
         |> Effect.provide(%, boat)
         |> Effect.map(%, (all) => all.map((s) => s.labels?.container ?? "").sort())
 
-      try projRt.command({ kind: "outside", type: "swarm.plan", id: "j7-plan", body: { goal: base.goal, tasks: [{ needs: [] }, { needs: [] }] } })
+      const projRef: CellRef = { kind: "project", org, project }
+      let sent = 0
+      const toGoal = (wire: string, msg: unknown) => effect {
+        sent += 1
+        try projRt.command({ kind: "signal", signal: wireSignal(projRef, projRef, base.goal as InstanceKey, wire, msg, 700 + sent) })
+      }
+      const plan = (needs: ReadonlyArray<ReadonlyArray<number>>) => effect {
+        for (const each of needs) try toGoal("buildsOpenSwarm", { needs: each })
+        try toGoal("buildsRunSwarm", {})
+      }
+
+      try plan([[], []])
       const planned = try settleUntil((g) => stages(g).every((stage) => stage === "Working"))
       try same([planned.phase, stages(planned)], ["Running", ["Working", "Working"]])
       const containers = planned.numbers.map((task) => planned.tasks[task]?.container ?? "")
@@ -545,10 +556,10 @@ it.live(`Give a goal and let it run (${j7Cite})`, () =>
       try same(try taskSandboxes, [])
 
       base = { org, project, goal: "build-2" }
-      try projRt.command({ kind: "outside", type: "swarm.plan", id: "j7-plan-2", body: { goal: base.goal, tasks: [{ needs: [] }, { needs: [] }] } })
+      try plan([[], []])
       const again = try settleUntil((g) => stages(g).every((stage) => stage === "Working"))
       try same(try taskSandboxes, again.numbers.map((task) => again.tasks[task]?.container ?? "").sort())
-      try projRt.command({ kind: "outside", type: "swarm.stop", id: "j7-stop-2", body: { goal: base.goal } })
+      try toGoal("buildsStopSwarm", {})
       const stopped = try settleUntil((g) => stages(g).every((stage) => stage === "Ended"))
       try env.stack.cells.settle()
       try same([stopped.phase, stages(stopped), try taskSandboxes], ["Stopped", ["Ended", "Ended"], []])
