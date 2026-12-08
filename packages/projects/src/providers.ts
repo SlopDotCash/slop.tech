@@ -19,9 +19,9 @@ export interface MintedRepoToken {
 }
 
 export interface ProjectsProviderShape {
-  readonly createArtifactsRepo: (projectKey: string) => Effect.Effect<ArtifactsRepoInfo, { readonly retryable: boolean }>;
-  readonly deleteArtifactsRepo: (projectKey: string) => Effect.Effect<void, { readonly retryable: boolean }>;
-  readonly mintRepoToken: (projectKey: string, scope: "read" | "write", ttlSeconds?: number) => Effect.Effect<MintedRepoToken, { readonly retryable: boolean }>;
+  readonly createArtifactsRepo: (name: string) => Effect.Effect<ArtifactsRepoInfo, { readonly retryable: boolean }>;
+  readonly deleteArtifactsRepo: (name: string) => Effect.Effect<void, { readonly retryable: boolean }>;
+  readonly mintRepoToken: (name: string, scope: "read" | "write", ttlSeconds?: number) => Effect.Effect<MintedRepoToken, { readonly retryable: boolean }>;
   readonly ensureCacheNamespace: (projectKey: string) => Effect.Effect<void, { readonly retryable: boolean }>;
   readonly preparePreviewEnvironment: (projectKey: string) => Effect.Effect<void, { readonly retryable: boolean }>;
   readonly prepareFirstContainer: (projectKey: string) => Effect.Effect<void, { readonly retryable: boolean }>;
@@ -183,16 +183,15 @@ export function makeProjectsProviderLayer(secrets: Readonly<Record<string, strin
   }
 
   const shape: ProjectsProviderShape = {
-    createArtifactsRepo: (projectKey) =>
+    createArtifactsRepo: (name) =>
       Effect.tryPromise({
         try: async () => {
-          const name = sanitizeRepoName(projectKey);
           await ensureArtifactsNamespace();
           const url = `${artifactsBase}/client/v4/accounts/${accountId}/artifacts/namespaces/${artifactsNs}/repos`;
           const response = await globalThis.fetch(url, {
             method: "POST",
             headers: artifactsHeaders,
-            body: JSON.stringify({ name, description: `slop.tech project ${projectKey}` }),
+            body: JSON.stringify({ name, description: `slop.tech project ${name}` }),
           });
           if (response.status === 409) {
             return {
@@ -220,10 +219,9 @@ export function makeProjectsProviderLayer(secrets: Readonly<Record<string, strin
         },
       }),
 
-    deleteArtifactsRepo: (projectKey) =>
+    deleteArtifactsRepo: (name) =>
       Effect.tryPromise({
         try: async () => {
-          const name = sanitizeRepoName(projectKey);
           const response = await globalThis.fetch(
             `${artifactsBase}/client/v4/accounts/${accountId}/artifacts/namespaces/${artifactsNs}/repos/${encodeURIComponent(name)}`,
             { method: "DELETE", headers: artifactsHeaders },
@@ -238,10 +236,9 @@ export function makeProjectsProviderLayer(secrets: Readonly<Record<string, strin
         },
       }),
 
-    mintRepoToken: (projectKey, scope, ttlSeconds = 3600) =>
+    mintRepoToken: (name, scope, ttlSeconds = 3600) =>
       Effect.tryPromise({
         try: async () => {
-          const name = sanitizeRepoName(projectKey);
           const response = await globalThis.fetch(
             `${artifactsBase}/client/v4/accounts/${accountId}/artifacts/namespaces/${artifactsNs}/repos/${encodeURIComponent(name)}/tokens`,
             {

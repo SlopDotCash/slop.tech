@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdtempSync, readdirSync, rmSync, symlinkSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Effect } from "effect";
@@ -267,6 +267,7 @@ export function boxPath(): string {
 export interface ClonedBranch {
   readonly files: ReadonlyArray<string>;
   readonly subjects: ReadonlyArray<string>;
+  readonly merges: ReadonlyArray<string>;
 }
 
 export function cloneBranch(remote: string, token: string, branch: string): Effect.Effect<ClonedBranch, Error> {
@@ -276,7 +277,27 @@ export function cloneBranch(remote: string, token: string, branch: string): Effe
       try {
         await runFile("git", ["-c", `http.extraHeader=Authorization: Bearer ${token}`, "clone", "-q", "--branch", branch, remote, dir]);
         const { stdout } = await runFile("git", ["log", "--format=%s"], { cwd: dir });
-        return { files: readdirSync(dir).filter((name) => name !== ".git").sort(), subjects: stdout.trim().split("\n") };
+        const merged = await runFile("git", ["log", "--merges", "--format=%s"], { cwd: dir });
+        return { files: readdirSync(dir).filter((name) => name !== ".git").sort(), subjects: stdout.trim().split("\n"), merges: merged.stdout.trim().split("\n").filter((line) => line !== "") };
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    catch: (err) => (err instanceof Error ? err : new Error(String(err))),
+  });
+}
+
+export function pushMain(remote: string, token: string, files: Readonly<Record<string, string>>, subject: string): Effect.Effect<void, Error> {
+  return Effect.tryPromise({
+    try: async () => {
+      const dir = mkdtempSync(join(tmpdir(), "vc-box-main-"));
+      const git = (args: ReadonlyArray<string>) => runFile("git", ["-c", "user.name=someone", "-c", "user.email=someone@example.com", ...args], { cwd: dir });
+      try {
+        await git(["init", "-q", "-b", "main"]);
+        for (const [path, content] of Object.entries(files)) writeFileSync(join(dir, path), content);
+        await git(["add", "-A"]);
+        await git(["commit", "-q", "-m", subject]);
+        await git(["-c", `http.extraHeader=Authorization: Bearer ${token}`, "push", "-q", remote, "HEAD:refs/heads/main"]);
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }

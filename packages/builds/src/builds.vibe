@@ -3,7 +3,7 @@ import { CellStore, Clock, Peers, Progress, accept, ask, attemptOf, bindTools, d
 import type { Acting, CellRef, GenMachine, InstanceKey, Job, Lens, OrgId, ProjectId, SendIn, Shown, SqlDriver, Tally, ToolError } from "@vc/kit"
 import type { Sender as Signed } from "../gen/_machine.ts"
 import * as Builds from "../gen/builds.effect.vibe"
-import type { Build, Builds as State, Check, Ending, Event, Mark, Rule, Sender, StepState, Why } from "../gen/builds.effect.vibe"
+import type { Build, Builds as State, Event, Mark, Rule, Sender } from "../gen/builds.effect.vibe"
 import { modelOf } from "../gen/models__sizes.effect.vibe"
 import { senderOf } from "./sender.auth.vibe"
 

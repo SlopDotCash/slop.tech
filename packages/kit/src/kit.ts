@@ -18,6 +18,11 @@ export type ContainerId = Brand<string, "ContainerId">
 export type PersonId = Brand<string, "PersonId">
 export type RunId = Brand<string, "RunId">
 export type LeaseId = Brand<string, "LeaseId">
+
+/** @throws {never} */
+export function repoName(repo: { readonly org: OrgId; readonly project: ProjectId }): string {
+  return `${repo.org}--${repo.project}`
+}
 export type Instant = Brand<number, "Instant">
 export type InstanceKey = Brand<string, "InstanceKey">
 export type IdemKey = Brand<string, "IdemKey">

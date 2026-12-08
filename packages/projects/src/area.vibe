@@ -1,4 +1,4 @@
-import { CellStore, Clock, Projector, accept, bindTools, defineArea, emit, everyInstance, host, ids, spaceOf } from "@vc/kit"
+import { CellStore, Clock, Projector, accept, bindTools, defineArea, emit, everyInstance, host, ids, repoName, spaceOf } from "@vc/kit"
 import type { Acting, CellRef, ContainerId, GenMachine, InstanceKey, Instant, Job, MineRow, OrgId, ProjectId, ToolError } from "@vc/kit"
 import * as gen from "../gen/projects.effect.vibe"
 import type { Actor, Event, Project } from "../gen/projects.effect.vibe"
@@ -145,9 +145,10 @@ const projectJobs: ReadonlyArray<Job<Event, Project, ProjectsProvider | CellStor
   {
     name: "provision_step_1_repo",
     when: (accepted, event) => event.type === "create" && accepted.phase === "Provisioning" && accepted.provisioned === 0,
-    perform: (key) => effect {
+    perform: (_key, _accepted, _idem, cell) => effect {
+      if (cell.kind !== "project") return []
       const provider = try ProjectsProvider
-      try provider.createArtifactsRepo(key as string)
+      try provider.createArtifactsRepo(repoName(cell))
       return [{ type: "provision" as const }]
     },
   },
@@ -181,9 +182,10 @@ const projectJobs: ReadonlyArray<Job<Event, Project, ProjectsProvider | CellStor
   {
     name: "purge_project_resources",
     when: (_accepted, event) => event.type === "purge",
-    perform: (key) => effect {
+    perform: (_key, _accepted, _idem, cell) => effect {
+      if (cell.kind !== "project") return []
       const provider = try ProjectsProvider
-      try provider.deleteArtifactsRepo(key as string)
+      try provider.deleteArtifactsRepo(repoName(cell))
       return []
     },
   },

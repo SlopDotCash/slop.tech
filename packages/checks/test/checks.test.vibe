@@ -262,7 +262,7 @@ it.live(`${storyWires} — box.run executes full pipeline and conformance driver
     try same(try box.run(0), "failed")
     try same(try box.run(-3), "failed")
 
-    try same(checks.emits.length, 5)
+    try same(checks.emits.length, 6)
     try same(checks.accepts.length, 4)
     try same(checks.tools.length, 1)
 

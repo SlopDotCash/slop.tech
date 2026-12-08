@@ -1,4 +1,7 @@
+import { repoName } from "@vc/kit";
 import type { ClockShape, OrgId, ProjectId } from "@vc/kit";
+
+export { repoName };
 import * as Effect from "effect/Effect";
 
 export interface PermitWindow {
@@ -142,11 +145,6 @@ export function gitRouteOf(method: string, url: URL, rest: string): GitRoute | u
 /** @throws {never} */
 export function isPushRoute(route: GitRoute): boolean {
   return route.service === "git-receive-pack";
-}
-
-/** @throws {never} */
-export function repoName(repo: RepoRef): string {
-  return `${repo.org}--${repo.project}`;
 }
 
 /** @throws {never} */

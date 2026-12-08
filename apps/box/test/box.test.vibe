@@ -31,6 +31,7 @@ import {
   boxPath,
   cloneBranch,
   notServingYet,
+  pushMain,
   startDaemonEffect,
   utf8ToBase64,
 } from "./helpers.ts"
@@ -592,6 +593,7 @@ const fixtureReplies = [
   { kind: "text", text: "hello.txt says hello." },
   { kind: "tool_use", name: "check", input: {} },
   { kind: "text", text: "The work is pushed now." },
+  { kind: "tool_use", name: "write_file", input: { path: "hello.txt", content: "hello\n" } },
   { kind: "tool_use", name: "check", input: {} },
   { kind: "text", text: "The checks pass now." },
 ]
@@ -606,7 +608,7 @@ effect function cli(argv: ReadonlyArray<string>) {
   return Effect.try(() => JSON.parse(out.join("")) as { readonly data?: { readonly calls?: ReadonlyArray<Record<string, unknown>> } }) catch () => ({ data: undefined })
 }
 
-it.live(`A helper builds a task: its refused push is handed in by a helper started again, and checks that fail once are repaired (${runGoal}; ${recordCalls})`, () =>
+it.live(`A helper builds a task: its refused push is handed in by a helper started again, and checks that fail once are repaired on a branch that main, pushed meanwhile, is merged into, with the conflicting file named in what the helper is asked (${runGoal}; ${recordCalls})`, () =>
   effect {
     provide fullTwinLayer() {
       const { endpoints } = try Twins
@@ -641,7 +643,7 @@ it.live(`A helper builds a task: its refused push is handed in by a helper start
       try promise(() => sendHttp("POST", `${endpoints.boat}/__twin/script`, { body: { accountEnv: { PATH: boxPath() } } }))
       const artifacts = { authorization: `Bearer ${artifactsToken}` }
       try promise(() => sendHttp("POST", `${endpoints.artifacts}/client/v4/accounts/${accountId}/artifacts/namespaces`, { headers: artifacts, body: { namespace: "vibecloud" } }))
-      try promise(() => sendHttp("POST", `${endpoints.artifacts}/client/v4/accounts/${accountId}/artifacts/namespaces/vibecloud/repos`, { headers: artifacts, body: { name: `${org}--${project}` } }))
+      const repo = try promise(() => sendHttp("POST", `${endpoints.artifacts}/client/v4/accounts/${accountId}/artifacts/namespaces/vibecloud/repos`, { headers: artifacts, body: { name: `${org}--${project}` } }))
       try pushLimit(1)
 
       const lists = d1ListsStore(d1FromBridge(memorySql()))
@@ -711,7 +713,12 @@ it.live(`A helper builds a task: its refused push is handed in by a helper start
             if (again) try promise(() => sendHttp("POST", `${endpoints.boat}/__twin/fail`, { body: { route: "/commands", status: 500 } }))
             return again
           })
-          if (startedAgain) stage = "repairing"
+          if (startedAgain) {
+            const minted = try promise(() => sendHttp("POST", `${endpoints.artifacts}/client/v4/accounts/${accountId}/artifacts/namespaces/vibecloud/repos/${org}--${project}/tokens`, { headers: artifacts, body: { scope: "write", ttl: 3600 } }))
+            const writeToken = (minted.json as { readonly result: { readonly plaintext: string } }).result.plaintext
+            try pushMain((repo.json as { readonly result: { readonly remote: string } }).result.remote, writeToken, { "hello.txt": "hi\n", "main.txt": "main\n" }, "Main moved on")
+            stage = "repairing"
+          }
         }
         if (finished === undefined) try sleep("250 millis")
       }
@@ -734,6 +741,21 @@ it.live(`A helper builds a task: its refused push is handed in by a helper start
       const staffToken = try promise(() => mintStaffToken({ person: staff, exp: at + 60_000 }, staffSecret))
       const listed = try cli(["calls", "list", "--trace", goal, "--reason", "follow a build", "--url", control.url, "--token", staffToken, "--json"])
       const twinSaw = try promise(() => sendHttp("GET", `${endpoints.llm}/__twin/usage`))
+      const asks = effect {
+        const db = dbOf(projectRef)
+        const rows = db.rows<{ readonly key: string; readonly state: string }>("select key, state from machine where area = 'models'")
+        db.close()
+        const ours = try Effect.try(() => rows.filter((row) => (JSON.parse(row.state) as { readonly trace: string }).trace === goal))
+        provide makeCallRecords(secrets, endpoints) {
+          const records = try CallRecords
+          return try Effect.forEach(ours, (row) => effect {
+            const place = { org, project, call: row.key }
+            const attempts = try records.storedAttempts(place)
+            return try Effect.forEach(attempts, (attempt) => effect { return (try records.getWhole({ ...place, attempt }, "request")) ?? "" })
+          })
+        }
+      }
+      const merging = (try asks).flat().filter((body) => body.includes("conflicts in hello.txt"))
       const logs = (try helperLogs).toSorted((a, b) => (a.frames[0]?.at ?? "").localeCompare(b.frames[0]?.at ?? ""))
       try promise(() => control.close())
       cleanupDir(defaultWorkspaceDir(task?.container ?? ""))
@@ -744,8 +766,9 @@ it.live(`A helper builds a task: its refused push is handed in by a helper start
       const calls = listed.data?.calls ?? []
       try Effect.try(() => {
         assert.deepStrictEqual([finished?.phase, task?.stage, task?.repairs, left], ["Done", "Merged", 1, 0])
-        assert.deepStrictEqual(reported, ["Reading", "Writing", "Commanding", "Testing", "Testing", "Testing"])
-        assert.deepStrictEqual([branch.files, branch.subjects], [["hello.txt"], [`Task 0 of ${goal}`, `Task 0 of ${goal}`, `Task 0 of ${goal}`]])
+        assert.deepStrictEqual(reported, ["Reading", "Writing", "Commanding", "Testing", "Testing", "Writing", "Testing"])
+        assert.deepStrictEqual([branch.files, branch.subjects.toSorted(), branch.merges], [["hello.txt", "main.txt"], ["Main moved on", `Task 0 of ${goal}`, `Task 0 of ${goal}`, `Task 0 of ${goal}`], [`Task 0 of ${goal}`]])
+        assert.deepStrictEqual([merging.length, merging.every((body) => body.includes(fixtureBrief) && body.includes("Resolve those conflicts."))], [3, true])
         assert.deepStrictEqual(
           [calls.length, [...new Set(calls.map((call) => [call.trace, call.size, call.phase].join(" ")))], (twinSaw.json as { readonly totals: { readonly requests: number } }).totals.requests],
           [fixtureReplies.length, [`${goal} Medium Answered`], fixtureReplies.length],

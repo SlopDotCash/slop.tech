@@ -1,4 +1,4 @@
-// spec/chat/index.md, "Story: Design by chatting"; spec/chat/index.md, "Story: A send that changes nothing uses nothing"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Choose a plan"; spec/billing/index.md, "Story: Use calls"; spec/billing/index.md, "Story: Keep published apps up after cancelling"; spec/billing/index.md, "Story: Watch each person's margin"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/hosting/index.md, "Story: Publish and go back"; spec/checks/index.md, "Story: Check every change"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/review/index.md, "Story: Comment and approve as a client"; spec/cache/index.md, "Story: Never install twice"
+// spec/chat/index.md, "Story: Design by chatting"; spec/chat/index.md, "Story: A send that changes nothing uses nothing"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Choose a plan"; spec/billing/index.md, "Story: Use calls"; spec/billing/index.md, "Story: Keep published apps up after cancelling"; spec/billing/index.md, "Story: Watch each person's margin"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/hosting/index.md, "Story: Publish and go back"; spec/checks/index.md, "Story: Check every change"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/review/index.md, "Story: Comment and approve as a client"; spec/cache/index.md, "Story: Never install twice"; spec/builds/index.md, "Story: Create the app"; spec/builds/index.md, "Story: Stop a build"
 import { assert, it } from "@effect/vitest"
 import { ProviderInputs, cellName, ids, spaceOf } from "@vc/kit"
 import type { CellRef, Command, InstanceKey, Instant, PersonId, Signal } from "@vc/kit"
@@ -7,11 +7,14 @@ import { Twins } from "@vc/twins"
 import { BoatProvider, makeBoatProviderLayer } from "@vc/containers"
 import type { Goal } from "@vc/swarm"
 import { signStripePayload, stripeApiVersion, type Account } from "@vc/billing"
+import type { BuildView } from "@vc/builds"
 import type { Conversation, Turn } from "@vc/chat"
 import type { DocumentView, Download } from "@vc/design"
 import { CallRecords, callsBucket, makeCallRecords } from "@vc/models"
 import { areas } from "../src/areas.vibe"
-import { edgeViewer, welcome, type ReviewLinkBinding, type ReviewLinks, type StaffAccessRecord, type StaffAudit } from "../src/edge.auth.vibe"
+import { edgeViewer, welcome, type Credentials, type ReviewLinkBinding, type ReviewLinks, type StaffAccessRecord, type StaffAudit } from "../src/edge.auth.vibe"
+import { productionCredentials } from "../src/credentials.auth.vibe"
+import { memoryPermitStore } from "../src/git.vibe"
 import { Cells, firstFrame } from "../src/cells.vibe"
 import { ListsService, d1ListsStore, listingMine, toOwnProjects } from "../src/lists.vibe"
 import { localCells } from "../src/local.vibe"
@@ -24,6 +27,10 @@ import { stubCredentials } from "./stub.vibe"
 
 module node {
   import { createHash } from "node:crypto"
+  import { rmSync } from "node:fs"
+  import { tmpdir } from "node:os"
+  import { join } from "node:path"
+  import { fileURLToPath } from "node:url"
   import type { StackExecutionContext, WorkerFetchHandler } from "@vc/harness"
   import { handleDispatch, type DispatchEnv } from "@vc/dispatch"
 
@@ -36,7 +43,7 @@ module node {
     }
   }
 
-  export interface BeforeAsk { run: (() => Promise<unknown>) | undefined }
+  export interface BeforeAsk { run: (() => Promise<unknown>) | undefined; skip?: number }
 
   /** @throws {never} */
   export function makeGatewayProxy(twin: string, before: BeforeAsk): WorkerFetchHandler {
@@ -44,12 +51,26 @@ module node {
       const url = new URL(request.url)
       const run = before.run
       if (run !== undefined && url.pathname.endsWith("/chat/completions")) {
-        before.run = undefined
-        await run()
+        if ((before.skip ?? 0) > 0) {
+          before.skip = (before.skip ?? 0) - 1
+        } else {
+          before.run = undefined
+          await run()
+        }
       }
       const body = request.method === "GET" || request.method === "HEAD" ? undefined : await request.arrayBuffer()
       return fetch(`${twin}${url.pathname}${url.search}`, { method: request.method, headers: request.headers, body })
     }
+  }
+
+  /** @throws {never} */
+  export function boxBinPath(bin: URL): string {
+    return `${fileURLToPath(bin)}:${process.env.PATH ?? ""}`
+  }
+
+  /** @throws {never} */
+  export function dropWorkspaces(containers: ReadonlyArray<string>): void {
+    for (const container of containers) rmSync(join(tmpdir(), `vc-workspace-${container}`), { recursive: true, force: true })
   }
 
   /** @throws {never} */
@@ -126,7 +147,7 @@ module node {
     }
   }
 }
-import { makeCacheWorker, makeControlProxy, makeDispatch, makeGatewayProxy, type BeforeAsk } from node
+import { boxBinPath, dropWorkspaces, makeCacheWorker, makeControlProxy, makeDispatch, makeGatewayProxy, type BeforeAsk } from node
 
 const dayMs = 24 * 60 * 60 * 1000
 
@@ -169,7 +190,7 @@ function dbPathFor(dir: string, ref: CellRef): string {
   return `${dir}/${cellName(ref).replace(/[^A-Za-z0-9]/g, "_")}.db`
 }
 
-effect function openFullStack(tag: string) {
+effect function openFullStack(tag: string, runner = false) {
   const { endpoints } = try Twins
   const dir = scratchDir()
   const namespace = `e2e-${tag}-${ids.make("RunId")}`
@@ -219,6 +240,8 @@ effect function openFullStack(tag: string) {
     forwarded,
   })
   const cacheWorker = makeCacheWorker({ r2Url: endpoints.r2, bucket: cacheBucket, namespace })
+  const runnerServer = runner ? try promise(() => startWorkerHttpServer(controlProxy)) : undefined
+  const runSecret = "e2e-run-secret"
 
   const secrets: Readonly<Record<string, string>> = {
     BOAT_API_KEY: "boat_twin_e2e_key",
@@ -232,12 +255,14 @@ effect function openFullStack(tag: string) {
     STRIPE_WEBHOOK_SECRET: "whsec_stripe_twin",
     EMAIL_WEBHOOK_SECRET: "whsec_email_twin",
     ARTIFACTS_API_TOKEN: "cf_twin_token",
+    ARTIFACTS_NAMESPACE: "vibecloud",
     ARTIFACTS_WEBHOOK_SECRET: "whsec_artifacts_e2e",
     R2_CACHE_BUCKET: cacheBucket,
     CACHE_BUCKET: cacheBucket,
     CALLS_BUCKET: callsBucket,
     GATEWAY_CHAT_KEY: "inf_twin_chat",
     TWIN_NAMESPACE: namespace,
+    ...(runnerServer === undefined ? {} : { AUTH_SECRET: runSecret, VC_ORIGIN: runnerServer.url, GATEWAY_BUILD_KEY: "inf_twin_build" }),
   }
   try promise(() => sendHttp("POST", `${endpoints.r2}/__twin/buckets`, { body: { name: callsBucket } }))
 
@@ -259,18 +284,26 @@ effect function openFullStack(tag: string) {
   })
 
   const clock = { now: sync(() => stack.clockNow() as Instant) }
+  const settling = try Semaphore.make(1)
+  const settle = Semaphore.withPermit(settling, stack.cells.settle())
+  const production = productionCredentials({ auth: () => Promise.reject(new Error("no sign-in in this journey")), clock, secret: runSecret })
+  const credentials: Credentials.Shape = runner
+    ? { evidence: (request) => ((request.headers["authorization"] ?? "").startsWith("Bearer vc_run_") ? production.evidence(request) : stubCredentials.evidence(request)) }
+    : stubCredentials
   localHandler = try serveLocal(areas, {
     at: stack.cells.at,
     settle: effect {
-      if (flags.settling) try stack.cells.settle()
+      if (flags.settling) try settle
     },
     clock,
-    credentials: stubCredentials,
+    credentials,
     reviewLinks,
     staffAudit,
     lists,
     providerInputs: { secrets, endpoints },
+    ...(runner ? { git: { apiUrl: endpoints.artifacts, accountId, namespace: "vibecloud", token: "cf_twin_token", permits: memoryPermitStore(), clock } } : {}),
   })
+  const closeRunner = runnerServer === undefined ? Effect.void : promise(() => runnerServer.close())
 
   effect function readMachineState<T>(ref: CellRef, area: string, key: InstanceKey) {
     const db = openDatabase(dbPathFor(dir, ref))
@@ -323,7 +356,7 @@ effect function openFullStack(tag: string) {
     try stack.cells.settle()
   }
 
-  return { stack, endpoints, dir, namespace, reviewMap, staffLog, forwarded, flags, lists, readMachineState, stepMachine, signUp, apiTool, sweep }
+  return { stack, endpoints, dir, namespace, reviewMap, staffLog, forwarded, flags, lists, settle, closeRunner, readMachineState, stepMachine, signUp, apiTool, sweep }
 }
 
 type FullStack = Effect.Success<ReturnType<typeof openFullStack>>
@@ -566,6 +599,172 @@ it.live(`Give a goal and let it run (${j7Cite})`, () =>
       try env.stack.close()
     }
   },
+)
+
+const buildsCite = `spec/builds/index.md, "Story: Create the app"`
+const stopCite = `spec/builds/index.md, "Story: Stop a build"`
+
+interface CallSeen { readonly phase: string; readonly origin: string; readonly whose: string; readonly trace: string }
+
+it.live(`Create the app and watch it build (${buildsCite}): on Free, Create app is refused before any model is asked; on a paid plan it holds 25 calls, its one recorded planning call names a step per story, titled after the story, with each story's rules and formal models, each helper reads its brief and works under the build's trace for the person who pressed the button, a step whose checks fail is shown being tidied up and then done, the rules come out proved and tested, and the build reaches Preview ready using its 25 calls; a design change marks the app out of date, Update app builds only the changed story for 5 calls, and a build stopped before its calls are held uses none (${stopCite})`, () =>
+  effect {
+    provide fullTwinLayer() {
+      const twins = try Twins
+      const beforeAsk: BeforeAsk = { run: undefined }
+      const gateway = try promise(() => startWorkerHttpServer(makeGatewayProxy(twins.endpoints.llm.replace(/\/+$/, ""), beforeAsk)))
+      provide Twins = { ...twins, endpoints: { ...twins.endpoints, llm: gateway.url } } {
+        const env = try openFullStack("builds", true)
+        const owner = ids.make("PersonId")
+        const org = try env.signUp(owner)
+        const project = ids.make("ProjectId")
+        const as = `session:${owner}`
+        const at = { org, project }
+        const projRef: CellRef = { kind: "project", org, project }
+        const read = <T>(name: string, body: unknown) => valueOf<T>(env, as, name, body)
+        const calls = effect { return (try read<AccountView>("billing_readAccount", { person: owner })).calls }
+        const shown = effect { return try read<BuildView>("builds_readBuild", at) }
+        const traced = (trace: string) => effect {
+          const db = openDatabase(dbPathFor(env.dir, projRef))
+          const rows = db.rows<{ readonly state: string }>("select state from machine where area = 'models'")
+          db.close()
+          const seen = try Effect.try(() => rows.map((row) => JSON.parse(row.state) as CallSeen))
+          return seen.filter((call) => call.trace === trace).map((call) => `${call.origin} ${call.whose === owner ? "the person" : call.whose} ${call.phase}`).sort()
+        }
+        const moves = (number: number) => effect {
+          const db = openDatabase(dbPathFor(env.dir, projRef))
+          const rows = db.rows<{ readonly event: string }>("select event from log where area = 'builds' order by rowid")
+          db.close()
+          const events = try Effect.try(() => rows.map((row) => JSON.parse(row.event) as { readonly type: string; readonly number?: number; readonly task?: number; readonly progress?: string }))
+          return events.filter((event) => event.type === "move" && event.number === number).map((event) => `${event.task} ${event.progress}`)
+        }
+        const builtUntil = (number: number) => effect {
+          for (let round = 0; round < 1200; round++) {
+            const now = try shown
+            if (now.builds.current.number === number && !["Planning", "Building", "Checking"].includes(now.builds.current.stage)) return now
+            try sleep("250 millis")
+          }
+          return try shown
+        }
+        const containersOf = (goal: string) => effect {
+          const state = try env.readMachineState<Goal>(projRef, "swarm", goal as InstanceKey)
+          return state === undefined ? [] : state.numbers.map((task) => state.tasks[task]?.container ?? "")
+        }
+        const viewOf = (view: BuildView) => {
+          const b = view.builds.current
+          return {
+            stage: b.stage, why: b.why, kind: b.kind, asked: b.asked, repaired: b.repaired,
+            steps: Object.values(b.steps).map((step) => [step.title, step.state]),
+            rules: b.rules.map((rule) => [rule.story, rule.text, rule.quint !== "", rule.proves, rule.state]),
+            outOfDate: view.outOfDate,
+          }
+        }
+        const helper = (path: string, content: string, said: string) => [
+          { kind: "tool_use", name: "write_file", input: { path, content } },
+          { kind: "text", text: said },
+        ]
+        const rule = (text: string, proves: boolean) => ({ text, quint: `pure def ${proves ? "alwaysKept" : "sometimesDone"}(s: State): bool = true`, proves })
+        try expectStatus(try promise(() => sendHttp("POST", `${env.endpoints.boat}/__twin/script`, { body: { accountEnv: { PATH: boxBinPath(new URL("../../box/bin", import.meta.url)) } } })), 200, "the box runs slop.tech's runner")
+
+        try scripted(env, [changeReply("Made a booking screen and a bookings screen, with a story each.", {
+          screens: [
+            { name: "Home", html: `<main data-el="home"><h1 data-el="title">Tables</h1><button data-el="book">Book a table</button></main>` },
+            { name: "Bookings", html: `<main data-el="list"><h1>My bookings</h1><button data-el="cancel">Cancel my booking</button></main>` },
+          ],
+          stories: [
+            { title: "Book a table", purpose: "As a guest I want to book a table so that I have a seat", behind: false, steps: [{ text: "Press Book a table", elements: ["book"] }] },
+            { title: "Cancel a booking", purpose: "As a guest I want to cancel my booking so that the table is free again", behind: false, steps: [{ text: "Press Cancel my booking", elements: ["cancel"] }] },
+          ],
+        })])
+        try expectStatus(try env.apiTool("projects_create", as, { ...at, origin: "Prompted", name: "Tables", prompt: "A table booking app" }), 200, "builds projects_create")
+        try env.settle
+        const design = try read<Download>("design_download", at)
+        const [book = 0, cancel = 0] = design.doc.stories.map((story) => story.id)
+        const cancelButton = design.doc.stories[1]?.steps[0]?.links[0] ?? 0
+        const beforeBuild = try shown
+
+        const freeCalls = try calls
+        try read<unknown>("builds_create", at)
+        try env.settle
+        const onFree = [viewOf(try shown), try calls, try traced("build-1")]
+
+        const monthStart = Math.floor(env.stack.clockNow() / 1000)
+        const subscription = { id: "sub_tables", customer: "cus_tables", status: "active", metadata: { person: owner }, items: { data: [{ current_period_start: monthStart, current_period_end: monthStart + 30 * 86400, price: { product: "slop_p20" } }] } }
+        const paid = JSON.stringify({ id: "evt_tables_created", type: "customer.subscription.created", api_version: stripeApiVersion, data: { object: subscription } })
+        const signature = try Effect.promise(() => signStripePayload("whsec_stripe_twin", monthStart, paid))
+        try expectStatus(try env.stack.deliverWebhook("stripe", paid, { "stripe-signature": signature }), 200, "the plan is paid")
+        try env.settle
+        const paidCalls = try calls
+
+        try scripted(env, [
+          { kind: "tool_use", name: "plan_app", input: { steps: [
+            { story: book, needs: [], brief: "Make booking a table work.", rules: [rule("Two bookings never take the same table at the same time", true)] },
+            { story: cancel, needs: [0], brief: "Make cancelling a booking work.", rules: [rule("A booking can be cancelled", false)] },
+          ] } },
+          ...helper("book.txt", "book\n", "Booking works."),
+          ...helper("book.txt", "book a table\n", "Booking works now."),
+          ...helper("cancel.txt", "cancel\n", "Cancelling works."),
+        ])
+        beforeAsk.skip = 2
+        beforeAsk.run = () => sendHttp("POST", `${env.endpoints.boat}/__twin/fail`, { namespace: env.namespace, body: { route: "/commands", status: 500, times: 1 } })
+        try read<unknown>("builds_create", at)
+        const holding = try calls
+        const created = try builtUntil(2)
+        const createdCalls = try calls
+        const createdTrace = try traced("build-2")
+        const createdMoves = try moves(2)
+
+        try read<unknown>("design_editText", { ...at, element: cancelButton, words: "Cancel this booking" })
+        const changed = try shown
+        try scripted(env, [
+          { kind: "tool_use", name: "plan_app", input: { steps: [
+            { story: cancel, needs: [], brief: "Cancelling now says Cancel this booking.", rules: [rule("A booking can be cancelled", false)] },
+          ] } },
+          ...helper("cancel.txt", "cancel this booking\n", "Cancelling says so now."),
+        ])
+        try read<unknown>("builds_update", at)
+        const updated = try builtUntil(3)
+        const updatedCalls = try calls
+        const updatedTrace = try traced("build-3")
+
+        try read<unknown>("design_editText", { ...at, element: cancelButton, words: "Cancel it" })
+        env.flags.settling = false
+        try read<unknown>("builds_update", at)
+        try read<unknown>("builds_stop", at)
+        env.flags.settling = true
+        try env.settle
+        const stopped = [viewOf(try shown), try calls, try traced("build-4")]
+
+        dropWorkspaces([...(try containersOf("build-2")), ...(try containersOf("build-3"))])
+        try env.closeRunner
+        try promise(() => gateway.close())
+        try env.stack.close()
+
+        const bookRule = [book, "Two bookings never take the same table at the same time", true, true]
+        const cancelRule = [cancel, "A booking can be cancelled", true, false]
+        try same([beforeBuild.outOfDate, beforeBuild.builds.current.stage], [false, "NotStarted"])
+        try same(onFree, [{ stage: "Refused", why: "NotOnPlan", kind: "Create", asked: [book, cancel], repaired: false, steps: [], rules: [], outOfDate: false }, freeCalls, []])
+        try same(holding, paidCalls - 25)
+        try same(viewOf(created), {
+          stage: "PreviewReady", why: "NoReason", kind: "Create", asked: [book, cancel], repaired: true,
+          steps: [["Book a table", "Done"], ["Cancel a booking", "Done"]],
+          rules: [[...bookRule, "Proved"], [...cancelRule, "Tested"]],
+          outOfDate: false,
+        })
+        try same([createdCalls, createdTrace], [paidCalls - 25, ["BuildPlan the person Answered", ...Array.from({ length: 6 }, () => "Run the person Answered")]])
+        try check(createdMoves.indexOf("0 Repairing") > createdMoves.indexOf("0 Working") && createdMoves.lastIndexOf("0 Done") > createdMoves.indexOf("0 Repairing"), `the first step is tidied up and then done: ${createdMoves.join(", ")}`)
+        try same(changed.outOfDate, true)
+        try same(viewOf(updated), {
+          stage: "PreviewReady", why: "NoReason", kind: "Update", asked: [cancel], repaired: false,
+          steps: [["Cancel a booking", "Done"]],
+          rules: [[...cancelRule, "Tested"]],
+          outOfDate: false,
+        })
+        try same([updatedCalls, updatedTrace], [paidCalls - 30, ["BuildPlan the person Answered", "Run the person Answered", "Run the person Answered"]])
+        try same(stopped, [{ stage: "Stopped", why: "NoReason", kind: "Update", asked: [cancel], repaired: false, steps: [], rules: [], outOfDate: true }, paidCalls - 30, []])
+      }
+    }
+  },
+  600_000,
 )
 
 it.live(`Journey 8: Client review — versioned prototype, share link /r/:link, anonymous open, pinned comment marked as needing no change, and client approval (${j8Cite})`, () =>
