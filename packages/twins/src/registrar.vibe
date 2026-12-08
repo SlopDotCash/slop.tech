@@ -1,0 +1,272 @@
+import type { Controls, Twin } from "./twin.vibe"
+import { type Json, bodyJson, fromBase64, header, iso, randomToken, reply, segments, utf8 } from "./boat.vibe"
+
+export const registrarTwinUser = "slop-twin"
+export const registrarTwinToken = "registrar_twin_token"
+
+const yearMs = 365 * 24 * 60 * 60 * 1000
+
+const yearlyPrices: Readonly<Record<string, number>> = {
+  com: 12, net: 14, org: 11, dev: 15, app: 17, io: 39, co: 29, example: 12, tech: 49,
+}
+
+const searchedTlds: ReadonlyArray<string> = ["com", "net", "org", "dev", "app", "io"]
+
+interface Contact {
+  readonly firstName: string
+  readonly lastName: string
+  readonly address1: string
+  readonly city: string
+  readonly state: string
+  readonly zip: string
+  readonly country: string
+  readonly phone: string
+  readonly email: string
+}
+
+interface Record_ {
+  readonly id: number
+  readonly domainName: string
+  readonly host: string
+  readonly fqdn: string
+  readonly type: string
+  readonly answer: string
+  readonly ttl: number
+}
+
+interface Held {
+  readonly domainName: string
+  readonly createDate: number
+  expireDate: number
+  locked: boolean
+  readonly registrant: Contact
+  readonly authCode: string
+  readonly records: Array<Record_>
+}
+
+interface Order {
+  readonly order: number
+  readonly domainName: string
+  readonly kind: "registration" | "renewal"
+  readonly totalPaid: number
+  readonly key: string
+}
+
+interface World {
+  readonly controls: Controls
+  readonly held: Map<string, Held>
+  readonly taken: Set<string>
+  readonly refused: Set<string>
+  readonly prices: Map<string, number>
+  readonly orders: Array<Order>
+  readonly sequence: { next: number }
+}
+
+function tldOf(domainName: string): string {
+  return domainName.split(".").slice(1).join(".")
+}
+
+function sldOf(domainName: string): string {
+  return domainName.split(".")[0] ?? ""
+}
+
+function wellFormed(domainName: string): boolean {
+  return /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/.test(domainName)
+}
+
+function priceOf(w: World, domainName: string): number | undefined {
+  return w.prices.get(domainName) ?? w.prices.get(tldOf(domainName)) ?? yearlyPrices[tldOf(domainName)]
+}
+
+function offer(w: World, domainName: string) {
+  const price = priceOf(w, domainName)
+  const purchasable = price !== undefined && !w.taken.has(domainName) && !w.held.has(domainName)
+  return {
+    domainName, sld: sldOf(domainName), tld: tldOf(domainName), purchasable,
+    ...(price === undefined ? {} : { purchasePrice: price, purchaseType: "registration", renewalPrice: price }),
+  }
+}
+
+function signedIn(request: HttpServerRequest.HttpServerRequest): boolean {
+  const value = header(request, "authorization") ?? ""
+  if (!value.toLowerCase().startsWith("basic ")) return false
+  const decoded = utf8(fromBase64(value.slice(6).trim()))
+  const colon = decoded.indexOf(":")
+  return colon > 0 && colon < decoded.length - 1
+}
+
+function failure(message: string, details: string, status: number) {
+  return reply({ message, details }, status)
+}
+
+function text(value: unknown): string {
+  return typeof value === "string" ? value.trim() : ""
+}
+
+function contactOf(raw: unknown): Contact | undefined {
+  const c = (typeof raw === "object" && raw !== null ? raw : {}) as Json
+  const contact = {
+    firstName: text(c.firstName), lastName: text(c.lastName), address1: text(c.address1), city: text(c.city),
+    state: text(c.state), zip: text(c.zip), country: text(c.country), phone: text(c.phone), email: text(c.email),
+  }
+  const required: ReadonlyArray<keyof Contact> = ["firstName", "lastName", "address1", "city", "zip", "country", "phone", "email"]
+  return required.every((field) => contact[field] !== "") ? contact : undefined
+}
+
+function domainView(held: Held) {
+  return {
+    domainName: held.domainName,
+    nameservers: ["ns1.name.com", "ns2.name.com"],
+    contacts: { registrant: held.registrant, admin: held.registrant, tech: held.registrant, billing: held.registrant },
+    privacyEnabled: true,
+    locked: held.locked,
+    autorenewEnabled: false,
+    createDate: iso(held.createDate),
+    expireDate: iso(held.expireDate),
+  }
+}
+
+function paidOnce(w: World, key: string, domainName: string, kind: Order["kind"], totalPaid: number): Order {
+  const earlier = key === "" ? undefined : w.orders.find((o) => o.key === key && o.domainName === domainName && o.kind === kind)
+  if (earlier !== undefined) return earlier
+  const made = { order: w.sequence.next, domainName, kind, totalPaid, key }
+  w.sequence.next += 1
+  w.orders.push(made)
+  return made
+}
+
+effect function register(w: World, request: HttpServerRequest.HttpServerRequest) {
+  const input = try bodyJson(request)
+  const domain = (typeof input.domain === "object" && input.domain !== null ? input.domain : {}) as Json
+  const domainName = text(domain.domainName).toLowerCase()
+  const years = typeof input.years === "number" ? input.years : 1
+  const key = header(request, "idempotency-key") ?? ""
+  const already = w.held.get(domainName)
+  const repeated = key === "" ? undefined : w.orders.find((o) => o.key === key && o.domainName === domainName && o.kind === "registration")
+  if (already !== undefined && repeated !== undefined) return try reply({ domain: domainView(already), order: repeated.order, totalPaid: repeated.totalPaid })
+  if (!wellFormed(domainName)) return try failure("Invalid Argument", "domainName is not a valid domain name", 400)
+  const registrant = contactOf((domain.contacts as Json | undefined)?.registrant)
+  if (registrant === undefined) return try failure("Invalid Argument", "a registrant contact with a name, address, phone and email is required", 400)
+  if (years !== 1) return try failure("Invalid Argument", "years must be 1", 400)
+  const price = priceOf(w, domainName)
+  if (price === undefined || w.taken.has(domainName) || already !== undefined) return try failure("Domain Not Available", `${domainName} is not available to register`, 400)
+  if (input.purchasePrice !== price) return try failure("Price Mismatch", `the price of ${domainName} is ${price}`, 400)
+  if (w.refused.has(domainName)) return try failure("Registry Error", `the registry refused ${domainName}`, 422)
+  const now = try w.controls.now
+  const held: Held = { domainName, createDate: now, expireDate: now + yearMs, locked: true, registrant, authCode: randomToken(16), records: [] }
+  w.held.set(domainName, held)
+  const order = paidOnce(w, key, domainName, "registration", price)
+  return try reply({ domain: domainView(held), order: order.order, totalPaid: order.totalPaid })
+}
+
+effect function renew(w: World, request: HttpServerRequest.HttpServerRequest, held: Held) {
+  const input = try bodyJson(request)
+  const key = header(request, "idempotency-key") ?? ""
+  const price = priceOf(w, held.domainName) ?? 0
+  const repeated = key === "" ? undefined : w.orders.find((o) => o.key === key && o.domainName === held.domainName && o.kind === "renewal")
+  if (repeated !== undefined) return try reply({ domain: domainView(held), order: repeated.order, totalPaid: repeated.totalPaid })
+  if (input.purchasePrice !== price) return try failure("Price Mismatch", `the renewal price of ${held.domainName} is ${price}`, 400)
+  if (w.refused.has(held.domainName)) return try failure("Registry Error", `the registry refused to renew ${held.domainName}`, 422)
+  const now = try w.controls.now
+  if (now > held.expireDate) return try failure("Domain Expired", `${held.domainName} has expired`, 400)
+  held.expireDate = held.expireDate + yearMs
+  const order = paidOnce(w, key, held.domainName, "renewal", price)
+  return try reply({ domain: domainView(held), order: order.order, totalPaid: order.totalPaid })
+}
+
+effect function records(w: World, request: HttpServerRequest.HttpServerRequest, held: Held) {
+  if (request.method === "GET") return try reply({ records: held.records })
+  const input = try bodyJson(request)
+  const type = text(input.type).toUpperCase()
+  const host = text(input.host).toLowerCase()
+  const answer = text(input.answer).toLowerCase()
+  if (!["A", "AAAA", "ANAME", "CNAME", "MX", "TXT", "NS", "SRV"].includes(type) || answer === "") return try failure("Invalid Argument", "type and answer are required", 400)
+  const same = held.records.find((r) => r.host === host && r.type === type && r.answer === answer)
+  if (same !== undefined) return try reply(same)
+  const made: Record_ = {
+    id: w.sequence.next, domainName: held.domainName, host, fqdn: `${host === "" ? "" : `${host}.`}${held.domainName}.`,
+    type, answer, ttl: typeof input.ttl === "number" ? input.ttl : 300,
+  }
+  w.sequence.next += 1
+  held.records.push(made)
+  return try reply(made)
+}
+
+effect function domains(w: World, request: HttpServerRequest.HttpServerRequest, parts: ReadonlyArray<string>) {
+  const [first = "", second] = parts
+  if (first === "domains:checkAvailability" && request.method === "POST") {
+    const input = try bodyJson(request)
+    const names = Array.isArray(input.domainNames) ? input.domainNames.map((n) => String(n).toLowerCase()) : []
+    return try reply({ results: names.filter(wellFormed).map((name) => offer(w, name)) })
+  }
+  if (first === "domains:search" && request.method === "POST") {
+    const input = try bodyJson(request)
+    const keyword = text(input.keyword).toLowerCase()
+    const sld = sldOf(keyword).replace(/[^a-z0-9-]/g, "")
+    if (sld === "") return try reply({ results: [] })
+    const asked = keyword.includes(".") && wellFormed(keyword) ? [keyword] : []
+    const names = [...new Set([...asked, ...searchedTlds.map((tld) => `${sld}.${tld}`)])]
+    return try reply({ results: names.map((name) => offer(w, name)) })
+  }
+  if (first === "domains" && second === undefined && request.method === "POST") return try register(w, request)
+  if (first === "domains" && second === undefined && request.method === "GET") return try reply({ domains: [...w.held.values()].map(domainView) })
+  const [name = "", action = ""] = (second ?? "").toLowerCase().split(":")
+  const held = w.held.get(name)
+  if (first !== "domains" || held === undefined) return try failure("Not Found", `${name} is not in this account`, 404)
+  if (parts[2] === "records") return try records(w, request, held)
+  if (action === "" && request.method === "GET") return try reply(domainView(held))
+  if (action === "renew" && request.method === "POST") return try renew(w, request, held)
+  if (action === "unlock" && request.method === "POST") {
+    held.locked = false
+    return try reply({ domain: domainView(held) })
+  }
+  if (action === "getauthcode" && request.method === "GET") return try reply({ authCode: held.authCode })
+  return try failure("Not Found", "no such method", 404)
+}
+
+effect function control(w: World, request: HttpServerRequest.HttpServerRequest, action: string) {
+  const input = request.method === "POST" ? try bodyJson(request) : {}
+  const domainName = text(input.domainName).toLowerCase()
+  if (action === "taken" && request.method === "POST" && domainName !== "") {
+    w.taken.add(domainName)
+    return try reply({ ok: true, taken: [...w.taken] })
+  }
+  if (action === "refuse" && request.method === "POST" && domainName !== "") {
+    w.refused.add(domainName)
+    return try reply({ ok: true, refused: [...w.refused] })
+  }
+  if (action === "price" && request.method === "POST" && typeof input.purchasePrice === "number") {
+    const at = domainName !== "" ? domainName : text(input.tld).toLowerCase()
+    w.prices.set(at, input.purchasePrice)
+    return try reply({ ok: true, at, purchasePrice: input.purchasePrice })
+  }
+  if (action === "orders" && request.method === "GET") return try reply({ ok: true, orders: w.orders })
+  if (action === "domains" && request.method === "GET") return try reply({ ok: true, domains: [...w.held.values()].map((held) => ({ ...domainView(held), records: held.records })) })
+  return try reply({ ok: false, error: `No registrar twin control ${action}` }, 404)
+}
+
+export const registrar: Twin = {
+  name: "registrar",
+  start: (controls: Controls) => effect {
+    const w: World = { controls, held: new Map(), taken: new Set(), refused: new Set(), prices: new Map(), orders: [], sequence: { next: 1 } }
+
+    effect function answer(request: HttpServerRequest.HttpServerRequest, path: string) {
+      const parts = segments(path)
+      if (parts[0] === "__twin" || parts[0] === "__control") return try control(w, request, parts.slice(1).join("/"))
+      if (parts[0] !== "v4") return try failure("Not Found", "the API lives under /v4", 404)
+      if (!signedIn(request)) return try failure("Unauthorized", "Basic authentication with a username and token is required", 401)
+      if (parts[1] === "hello") return try reply({ serverName: "registrar-twin", motd: "", username: registrarTwinUser, serverTime: iso(try controls.now) })
+      return try domains(w, request, parts.slice(1))
+    }
+
+    effect function controlled(request: HttpServerRequest.HttpServerRequest, action: string) {
+      return try control(w, request, action)
+    }
+
+    effect function snapshot() {
+      return { namespace: controls.namespace, domains: w.held.size, taken: w.taken.size, refused: w.refused.size, orders: w.orders.length }
+    }
+
+    return { answer, control: controlled, snapshot }
+  },
+}

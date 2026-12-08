@@ -1,11 +1,14 @@
 # Domains
 
-A domain of the person's own on one app: connected by adding one record at
-their domain company, after which the published app answers on it. Which
-app holds a domain is kept by slop.tech itself, never by the provider that
-serves it. Where a
+A domain on one app: either one the person owns, connected by adding one
+record at their domain company, or one bought here, which is set up with
+nothing for the person to add. Either way the published app answers on it,
+and the app's own address sends visitors there. Which app holds a domain is
+kept by slop.tech itself, never by the provider that serves it. Where a
 domain stands is said in four words: Setting up, Active, Needs attention and
-Disconnecting.
+Disconnecting. A domain bought here is its buyer's: registered in their
+name, renewed at cost unless they switch that off, and theirs to move to
+another company at any time. Times are milliseconds.
 Why: [PRD, Preview, publish and domains](../product/prd.md#preview-publish-and-domains).
 
 ## Story: Use a domain I own
@@ -24,19 +27,33 @@ they ask, against that project; the Platform reports what the domain
 company's record and the certificate say. An app connects one domain at a
 time: asking for a second while another is connected, and not disconnecting,
 is refused where it is asked, with what to do. So is asking again for a
-domain that is still disconnecting, and asking for a whole domain such as
-example.com, which needs a part before it such as www.
+domain that is still disconnecting. Asking for a whole domain such as
+example.com connects www.example.com, whose one record is the one shown,
+and forwards example.com to it; the whole name is kept beside the domain as
+the name it forwards.
 
 ```quint
 import identity as I from "../identity"
-type Sender = Owner | Editor | Viewer | Outsider | Staff | Platform | Projects
+type Sender = Owner | Editor | Viewer | Outsider | Staff | Platform | Projects | Billing
 type Standing = NoDomain | SettingUp | Active | NeedsAttention | Disconnecting
 type Problem = NoProblem | RecordMissing | RecordWrong | DomainRefused
-type Domain = { host: str, app: str, standing: Standing, problem: Problem, checks: int }
+type Purchase = NotBought | Checking | Paying | Registering | Registered | Renewing
+type Registrant = { name: str, email: str, phone: str, street: str, city: str, region: str, postcode: str, country: str }
+type Domain = {
+  host: str, bare: str, app: str, standing: Standing, problem: Problem, checks: int,
+  purchase: Purchase, owner: str, order: str, price: int, renews: bool, expires: int,
+  reminded: int, renewalFailed: bool, registrant: Registrant
+}
 
-pure val initial: Domain = { host: "", app: "", standing: NoDomain, problem: NoProblem, checks: 0 }
+pure val noRegistrant: Registrant = { name: "", email: "", phone: "", street: "", city: "", region: "", postcode: "", country: "" }
+pure val initial: Domain = {
+  host: "", bare: "", app: "", standing: NoDomain, problem: NoProblem, checks: 0,
+  purchase: NotBought, owner: "", order: "", price: 0, renews: false, expires: 0,
+  reminded: 0, renewalFailed: false, registrant: noRegistrant
+}
 
-pure val hostValues = Set("shop.example")
+pure val hostValues = Set("www.shop.example")
+pure val bareValues = Set("shop.example", "")
 pure val appValues = Set("o1/p1", "o2/p1")
 
 pure def roleOf(by: Sender): I::Role =
@@ -48,7 +65,6 @@ pure def heldElsewhere(d: Domain, app: str): bool = d.standing != NoDomain and d
 pure val inUseElsewhere: str = "This domain is already in use on another site. Remove it there, then try again."
 pure val oneAtATime: str = "This app already has a domain. Disconnect it first."
 pure val stillDisconnecting: str = "This domain is still disconnecting. Try again in a minute."
-pure val needsAPart: str = "Use an address with a part before your domain, such as www.example.com."
 ```
 
 ### Only a sender whose role may manage domains connects or disconnects one, as the permission table says
@@ -60,27 +76,34 @@ pure def lawMayManageIsIdentitys(by: Sender): bool = mayManage(by) iff I::may(ro
 ### Connecting a domain no app holds shows its one record and waits until the record is seen
 
 A domain another app already holds is refused, and nothing of the app that
-holds it changes.
+holds it changes. So is a domain someone bought here, which only its buyer
+puts on an app.
 
 ```quint
-pure def canConnect(d: Domain, host: str, app: str, by: Sender): bool =
-  mayManage(by) and d.standing == NoDomain and host != "" and app != ""
-pure def connect(d: Domain, host: str, app: str, by: Sender): Domain =
-  { ...d, host: host, app: app, standing: SettingUp, problem: NoProblem, checks: 0 }
+pure def canConnect(d: Domain, host: str, bare: str, app: str, by: Sender): bool =
+  mayManage(by) and d.standing == NoDomain and d.purchase == NotBought and host != "" and app != ""
+pure def connect(d: Domain, host: str, bare: str, app: str, by: Sender): Domain =
+  { ...d, host: host, bare: bare, app: app, standing: SettingUp, problem: NoProblem, checks: 0 }
 ```
 
-### Only the app that holds a domain lets it go, and nothing else changes which app holds it
+### Only the app that holds a domain lets it go, a purchase that ends unpaid or unregistered gives up the app it was for, and nothing else changes which app holds it
 
 ```quint
+pure def endsAPurchase(via: str): bool = via == "unavailable" or via == "unpaid" or via == "failRegistration"
+
 pure def stepOnlyItsAppLetsADomainGo(before: Domain, via: str, after: Domain): bool =
-  before.app != "" implies (after.app == before.app or (via == "letGo" and after.app == ""))
+  before.app != "" implies (after.app == before.app or ((via == "letGo" or endsAPurchase(via)) and after.app == ""))
 ```
 
 ### A domain becomes Active only once the Platform has seen its record
 
+A domain being bought is looked at only once it is registered.
+
 ```quint
+pure def serving(d: Domain): bool = d.purchase == NotBought or d.purchase == Registered or d.purchase == Renewing
+
 pure def canSeeRecord(d: Domain, by: Sender): bool =
-  by == Platform and (d.standing == SettingUp or d.standing == NeedsAttention)
+  by == Platform and serving(d) and (d.standing == SettingUp or d.standing == NeedsAttention)
 pure def seeRecord(d: Domain, by: Sender): Domain = { ...d, standing: Active, problem: NoProblem, checks: 0 }
 
 pure def stepOnlyASeenRecordActivates(before: Domain, via: str, after: Domain): bool =
@@ -90,23 +113,24 @@ pure def stepOnlyASeenRecordActivates(before: Domain, via: str, after: Domain): 
 ### The Platform looks again at every connected domain: every minute for an hour after it is connected or a problem is found, then every hour; every hour while it is Active; and every minute while it is disconnecting, until it is let go
 
 A domain whose record was removed or changed after it became Active is
-found this way, and a disconnect that did not finish is tried again.
+found this way, and a disconnect that did not finish is tried again. A
+domain still being bought is not looked at.
 
 ```quint
-pure def canCheckAgain(d: Domain, by: Sender): bool = by == Platform and d.standing != NoDomain
+pure def canCheckAgain(d: Domain, by: Sender): bool = by == Platform and d.standing != NoDomain and serving(d)
 pure def checkAgain(d: Domain, by: Sender): Domain = { ...d, checks: d.checks + 1 }
 
 pure val minuteChecks: int = 60
 
 pure def minutesToNextCheck(d: Domain): int =
-  if (d.standing == NoDomain) 0
+  if (d.standing == NoDomain or not(serving(d))) 0
   else if (d.standing == Active) 60
   else if (d.standing == Disconnecting) 1
   else if (d.checks < minuteChecks) 1
   else 60
 ```
 
-### A domain whose record goes missing or wrong needs attention, and says what to do
+### A domain whose record goes missing or wrong, or that the provider refuses, needs attention, and says what to do
 
 A domain still setting up needs attention as soon as its record is seen
 pointing somewhere else, or once an hour of checks has passed without the
@@ -121,7 +145,9 @@ pure def problemSeen(d: Domain, recordElsewhere: bool, providerRefuses: bool): P
   else RecordMissing
 
 pure def canFindProblem(d: Domain, problem: Problem, by: Sender): bool =
-  by == Platform and problem != NoProblem and (d.standing == SettingUp or d.standing == Active or d.standing == NeedsAttention)
+  by == Platform and serving(d) and problem != NoProblem and
+  not(d.standing == SettingUp and problem == RecordMissing and d.checks < minuteChecks) and
+  (d.standing == SettingUp or d.standing == Active or d.standing == NeedsAttention)
 pure def findProblem(d: Domain, problem: Problem, by: Sender): Domain = { ...d, standing: NeedsAttention, problem: problem, checks: 0 }
 
 pure def whatToDo(p: Problem): str =
@@ -136,30 +162,52 @@ pure def whatToDo(p: Problem): str =
 Only the app that holds the domain disconnects it: its owner, or
 [Projects](../projects/index.md#after-30-days-the-sweeper-purges-a-deleted-project-its-records-go-with-it-and-a-purged-project-is-gone-for-ever)
 when the project is purged, so the domain can be connected to another app.
+A domain still being bought is not disconnected. A domain bought here is
+not gone: once let go it is kept for its buyer, on no app.
 
 ```quint
 pure def canDisconnect(d: Domain, app: str, by: Sender): bool =
-  (mayManage(by) or by == Projects) and d.app == app and (d.standing == SettingUp or d.standing == Active or d.standing == NeedsAttention)
+  (mayManage(by) or by == Projects) and serving(d) and d.app == app and
+  (d.standing == SettingUp or d.standing == Active or d.standing == NeedsAttention)
 pure def disconnect(d: Domain, app: str, by: Sender): Domain = { ...d, standing: Disconnecting, problem: NoProblem }
 
+pure def owned(d: Domain): bool = d.purchase == Registered or d.purchase == Renewing
+
 pure def canLetGo(d: Domain, by: Sender): bool = by == Platform and d.standing == Disconnecting
-pure def letGo(d: Domain, by: Sender): Domain = initial
+pure def letGo(d: Domain, by: Sender): Domain =
+  if (owned(d)) { ...d, app: "", standing: NoDomain, problem: NoProblem, checks: 0 } else initial
 ```
 
-### The published app answers on a domain only while it is Active
+### The published app answers on a domain only while it is Active, and its whole name forwards there
+
+While the domain is Active the app's own address on slop.tech sends
+visitors to it too.
 
 ```quint
 pure def answersOn(d: Domain, host: str): bool = d.standing == Active and d.host == host and host != ""
+pure def forwardsFrom(d: Domain, name: str): bool = d.standing == Active and d.bare == name and name != ""
 ```
 
-### A domain has a name and an app exactly while it is connected, and a problem exactly while it needs attention
+### A domain has a name exactly while it is connected or bought, an app exactly while it is connected, and a problem exactly while it needs attention
+
+A domain being bought is always setting up on the app it is for, and only a
+bought domain has a buyer, an order, a price, an end, reminders and a
+registrant.
 
 ```quint
 pure def alwaysADomainIsWhereItStands(d: Domain): bool =
-  ((d.standing == NoDomain) iff (d.host == "")) and
+  ((d.standing == NoDomain and d.purchase == NotBought) iff (d.host == "")) and
   ((d.standing == NoDomain) iff (d.app == "")) and
   ((d.standing == NeedsAttention) iff (d.problem != NoProblem)) and
-  d.checks >= 0
+  d.checks >= 0 and 0 <= d.reminded and d.reminded <= 2 and
+  ((d.purchase == NotBought) iff (d.owner == "")) and
+  (d.purchase == NotBought implies
+    (d.order == "" and d.price == 0 and not(d.renews) and d.expires == 0 and d.reminded == 0 and
+     not(d.renewalFailed) and d.registrant == noRegistrant)) and
+  ((d.purchase == Checking or d.purchase == Paying or d.purchase == Registering) implies
+    (d.standing == SettingUp and d.order != "" and d.price > 0)) and
+  (owned(d) implies (d.price > 0 and d.expires > 0)) and
+  (d.purchase == Renewing implies d.order != "")
 ```
 
 ### A connected domain becomes Active
@@ -170,10 +218,206 @@ pure def sometimesActive(d: Domain): bool = d.standing == Active
 pure def sometimesNeedsAttention(d: Domain): bool = d.standing == NeedsAttention
 ```
 
+## Story: Buy a domain
+
+> As a person with an app, I want to search for a domain, see what it costs
+> each year, pay for it once and have it set up with nothing to add, so that
+> my app has its own address and the domain stays mine.
+
+Search shows each name's price for a year and never offers a name someone
+already holds. Buying pays on a one-off Stripe Checkout apart from the plan
+([Billing](../billing/index.md#a-domain-is-paid-for-on-its-own-checkout-apart-from-the-plan)),
+and the person is the registrant. Once registered the domain's records are
+set at the registrar, so it reads Setting up and then Active with nothing
+for the person to add. Taken off an app it stays theirs, offered again
+under Domain on any of their apps with its renewal switch and the way to
+move it out.
+
+### Buying a name no one holds is for one app and checks its price again before anything is paid
+
+The project's owner buys a name for the app, at the price for a year they
+were shown, and becomes its buyer. Before the Checkout opens the Platform
+asks the registrar again: a name that is no longer free, or whose price
+changed, is not bought and nothing is paid.
+
+```quint
+pure val personValues = Set("per_1", "per_2")
+pure val orderValues = Set("ord_1", "ord_2")
+pure val priceValues = Set(1200)
+
+pure def canBuy(d: Domain, host: str, bare: str, app: str, person: str, order: str, price: int, by: Sender): bool =
+  mayManage(by) and d.standing == NoDomain and d.purchase == NotBought and
+  host != "" and bare != "" and app != "" and person != "" and order != "" and price > 0
+pure def buy(d: Domain, host: str, bare: str, app: str, person: str, order: str, price: int, by: Sender): Domain =
+  { ...initial, host: host, bare: bare, app: app, standing: SettingUp,
+    purchase: Checking, owner: person, order: order, price: price, renews: true }
+
+pure def canPriced(d: Domain, by: Sender): bool = by == Platform and d.purchase == Checking
+pure def priced(d: Domain, by: Sender): Domain = { ...d, purchase: Paying }
+
+pure def canUnavailable(d: Domain, by: Sender): bool = by == Platform and d.purchase == Checking
+pure def unavailable(d: Domain, by: Sender): Domain = initial
+
+pure def stepTheNameIsCheckedAgainBeforePaying(before: Domain, via: str, after: Domain): bool =
+  (after.purchase == Paying and before.purchase != Paying) implies (via == "priced" and before.purchase == Checking)
+```
+
+### A bought domain is registered only after its payment clears, in its buyer's name
+
+Billing says when the Checkout is paid, with the registrant Stripe
+collected; a Checkout that ends unpaid gives the name up, and nothing is
+registered. Registration then sets the domain's records, so it goes on
+setting up like a connected domain with no record for the person to add.
+
+```quint
+pure val registrantValues = Set(
+  { name: "Ada Lovelace", email: "ada@example.com", phone: "+44.2071234567", street: "1 High St", city: "London", region: "London", postcode: "N1 1AA", country: "GB" }
+)
+pure val expiresValues = Set(31536000000, 63072000000)
+
+pure def canPaid(d: Domain, order: str, registrant: Registrant, by: Sender): bool =
+  by == Billing and order != "" and d.order == order and (d.purchase == Paying or d.purchase == Registered)
+pure def paid(d: Domain, order: str, registrant: Registrant, by: Sender): Domain =
+  if (d.purchase == Paying) { ...d, purchase: Registering, registrant: registrant } else { ...d, purchase: Renewing }
+
+pure def canUnpaid(d: Domain, order: str, by: Sender): bool =
+  by == Billing and order != "" and d.order == order and (d.purchase == Paying or d.purchase == Registered)
+pure def unpaid(d: Domain, order: str, by: Sender): Domain =
+  if (d.purchase == Paying) initial else { ...d, order: "", renewalFailed: true }
+
+pure def canRegistered(d: Domain, expires: int, by: Sender): bool = by == Platform and d.purchase == Registering and expires > 0
+pure def registered(d: Domain, expires: int, by: Sender): Domain =
+  { ...d, purchase: Registered, order: "", expires: expires, reminded: 0, checks: 0 }
+
+pure def stepRegisteredOnlyAfterPayment(before: Domain, via: str, after: Domain): bool =
+  ((after.purchase == Registering and before.purchase != Registering) implies (via == "paid" and before.purchase == Paying)) and
+  ((after.purchase == Registered and not(owned(before))) implies (via == "registered" and before.purchase == Registering))
+```
+
+### A payment for a domain that then cannot be registered is refunded in full, without being asked
+
+The name is given up at once and Billing is told to give the whole payment
+back.
+
+```quint
+pure def canFailRegistration(d: Domain, by: Sender): bool = by == Platform and d.purchase == Registering
+pure def failRegistration(d: Domain, by: Sender): Domain = initial
+
+pure def stepAFailedRegistrationKeepsNothing(before: Domain, via: str, after: Domain): bool =
+  via == "failRegistration" implies (after == initial and before.purchase == Registering)
+```
+
+### A bought domain stays its buyer's: only they put it on an app, switch its renewal or move it out, and taken off an app it is kept for them
+
+```quint
+pure def canUse(d: Domain, app: str, person: str, by: Sender): bool =
+  mayManage(by) and d.purchase == Registered and d.standing == NoDomain and person != "" and d.owner == person and app != ""
+pure def use(d: Domain, app: str, person: str, by: Sender): Domain =
+  { ...d, app: app, standing: SettingUp, problem: NoProblem, checks: 0 }
+
+pure def canSetRenews(d: Domain, on: bool, person: str, by: Sender): bool =
+  mayManage(by) and owned(d) and person != "" and d.owner == person
+pure def setRenews(d: Domain, on: bool, person: str, by: Sender): Domain = { ...d, renews: on }
+
+pure def mayMoveOut(d: Domain, person: str): bool = owned(d) and person != "" and d.owner == person
+
+pure def stepABoughtDomainStaysItsBuyers(before: Domain, via: str, after: Domain): bool =
+  (owned(before) and via != "expire") implies (owned(after) and after.owner == before.owner)
+```
+
+### A bought domain renews a day before it ends, at the price it cost, unless its buyer switched renewal off; a reminder with the amount goes 30 days and 7 days before
+
+A renewal is paid like the purchase, from the card Stripe keeps for the
+buyer. A renewal that is not paid, or that the registrar then refuses, is
+refunded and marked so the buyer can update their card and try again
+before the domain ends. A domain that reaches its end unrenewed is let go:
+off its app first, then for good.
+
+```quint
+pure val day: int = 86400000
+pure val year: int = 365 * day
+pure val nowValues = Set(0, 28944000000, 30931200000, 31449600000, 31536000000, 63072000000)
+
+pure def reminderDue(d: Domain): int = d.expires - (if (d.reminded == 0) 30 * day else 7 * day)
+pure def renewalDue(d: Domain): int = d.expires - day
+
+pure def canRemind(d: Domain, now: int, by: Sender): bool =
+  by == Platform and d.purchase == Registered and d.reminded < 2 and now >= reminderDue(d)
+pure def remind(d: Domain, now: int, by: Sender): Domain = { ...d, reminded: d.reminded + 1 }
+
+pure def canRenew(d: Domain, order: str, now: int, by: Sender): bool =
+  by == Platform and order != "" and d.purchase == Registered and d.order == "" and
+  d.renews and not(d.renewalFailed) and now >= renewalDue(d)
+pure def renew(d: Domain, order: str, now: int, by: Sender): Domain =
+  { ...d, order: order }
+
+pure def canRenewAgain(d: Domain, order: str, person: str, by: Sender): bool =
+  mayManage(by) and order != "" and d.purchase == Registered and d.order == "" and
+  person != "" and person == d.owner and d.renewalFailed
+pure def renewAgain(d: Domain, order: str, person: str, by: Sender): Domain =
+  { ...d, order: order, renewalFailed: false }
+
+pure def canRenewed(d: Domain, expires: int, by: Sender): bool = by == Platform and d.purchase == Renewing and expires > d.expires
+pure def renewed(d: Domain, expires: int, by: Sender): Domain =
+  { ...d, purchase: Registered, order: "", expires: expires, reminded: 0 }
+
+pure def canFailRenewal(d: Domain, by: Sender): bool = by == Platform and d.purchase == Renewing
+pure def failRenewal(d: Domain, by: Sender): Domain = { ...d, purchase: Registered, order: "", renewalFailed: true }
+
+pure def canExpire(d: Domain, now: int, by: Sender): bool =
+  by == Platform and d.purchase == Registered and d.order == "" and now >= d.expires
+pure def expire(d: Domain, now: int, by: Sender): Domain =
+  if (d.app == "") initial
+  else { ...initial, host: d.host, bare: d.bare, app: d.app, standing: Disconnecting, checks: d.checks }
+
+pure def dueAt(d: Domain): int =
+  if (d.purchase != Registered) -1
+  else if (d.reminded < 2) reminderDue(d)
+  else if (d.renews and d.order == "" and not(d.renewalFailed)) renewalDue(d)
+  else if (d.order == "") d.expires
+  else -1
+
+pure def stepAPriceNeverChangesWhileBought(before: Domain, via: str, after: Domain): bool =
+  (owned(before) and owned(after)) implies after.price == before.price
+```
+
+### A domain is bought, renewed and kept for its buyer
+
+```quint
+pure def sometimesBoughtAndActive(d: Domain): bool = d.purchase == Registered and d.standing == Active
+pure def sometimesKeptForItsBuyer(d: Domain): bool = d.purchase == Registered and d.standing == NoDomain
+pure def sometimesRenewed(d: Domain): bool = d.purchase == Registered and d.expires == 63072000000
+
+pure val eval_witness_sometimesBoughtAndActive = (
+  ("buy", "www.shop.example", "shop.example", "o1/p1", "per_1", "ord_1", 1200, Owner),
+  ("priced", Platform),
+  ("paid", "ord_1", { name: "Ada Lovelace", email: "ada@example.com", phone: "+44.2071234567", street: "1 High St", city: "London", region: "London", postcode: "N1 1AA", country: "GB" }, Billing),
+  ("registered", 31536000000, Platform),
+  ("seeRecord", Platform)
+)
+pure val eval_witness_sometimesKeptForItsBuyer = (
+  ("buy", "www.shop.example", "shop.example", "o1/p1", "per_1", "ord_1", 1200, Owner),
+  ("priced", Platform),
+  ("paid", "ord_1", { name: "Ada Lovelace", email: "ada@example.com", phone: "+44.2071234567", street: "1 High St", city: "London", region: "London", postcode: "N1 1AA", country: "GB" }, Billing),
+  ("registered", 31536000000, Platform),
+  ("disconnect", "o1/p1", Owner),
+  ("letGo", Platform)
+)
+pure val eval_witness_sometimesRenewed = (
+  ("buy", "www.shop.example", "shop.example", "o1/p1", "per_1", "ord_1", 1200, Owner),
+  ("priced", Platform),
+  ("paid", "ord_1", { name: "Ada Lovelace", email: "ada@example.com", phone: "+44.2071234567", street: "1 High St", city: "London", region: "London", postcode: "N1 1AA", country: "GB" }, Billing),
+  ("registered", 31536000000, Platform),
+  ("renew", "ord_2", 31449600000, Platform),
+  ("paid", "ord_2", { name: "Ada Lovelace", email: "ada@example.com", phone: "+44.2071234567", street: "1 High St", city: "London", region: "London", postcode: "N1 1AA", country: "GB" }, Billing),
+  ("renewed", 63072000000, Platform)
+)
+```
+
 ## Story: Wire and tool bindings for domains
 
 > As the control plane, I want the domain tools and wires declared beside
-> their machine, so that connecting is checked against the spec.
+> their machine, so that connecting and buying are checked against the spec.
 
 ### Domains declares its tools
 
@@ -198,5 +442,59 @@ pure val toolConnectDomain: T::Tool = {
 pure val toolDisconnectDomain: T::Tool = {
   name: "disconnectDomain", fullName: "hosting_disconnectDomain", does: T::Sends("disconnect"),
   as: Set("Owner"), needs: "ManageDomains", surfaces: Set(T::Web), machine: reflected
+}
+pure val toolSearchDomains: T::Tool = {
+  name: "searchDomains", fullName: "hosting_searchDomains", does: T::Reads, as: Set(),
+  needs: "ManageDomains", surfaces: Set(T::Web), machine: reflected
+}
+pure val toolMoveOutDomain: T::Tool = {
+  name: "moveOutDomain", fullName: "hosting_moveOutDomain", does: T::Reads, as: Set(),
+  needs: "ManageDomains", surfaces: Set(T::Web), machine: reflected
+}
+pure val toolBuyDomain: T::Tool = {
+  name: "buyDomain", fullName: "hosting_buyDomain", does: T::Sends("buy"),
+  as: Set("Owner"), needs: "ManageDomains", surfaces: Set(T::Web), machine: reflected
+}
+pure val toolUseDomain: T::Tool = {
+  name: "useDomain", fullName: "hosting_useDomain", does: T::Sends("use"),
+  as: Set("Owner"), needs: "ManageDomains", surfaces: Set(T::Web), machine: reflected
+}
+pure val toolSetRenewal: T::Tool = {
+  name: "setRenewal", fullName: "hosting_setRenewal", does: T::Sends("setRenews"),
+  as: Set("Owner"), needs: "ManageDomains", surfaces: Set(T::Web), machine: reflected
+}
+pure val toolRenewAgain: T::Tool = {
+  name: "renewAgain", fullName: "hosting_renewAgain", does: T::Sends("renewAgain"),
+  as: Set("Owner"), needs: "ManageDomains", surfaces: Set(T::Web), machine: reflected
+}
+```
+
+### Domains asks Billing for each payment and refund and for each reminder, and hears back when a payment clears or does not
+
+```quint
+pure val emitHostingOrderBilling: W::Wire = {
+  name: "hostingOrderBilling", side: W::Emit, from: "hosting__domains",
+  after: Set("priced", "renew", "renewAgain"), to: "billing",
+  does: "openOrder", as: "Hosting", onRefused: W::Drop, machine: reflected
+}
+pure val acceptBillingPaidHosting: W::Wire = {
+  name: "billingPaidHosting", side: W::Accept, from: "billing",
+  after: Set("orderPaid"), to: "hosting__domains",
+  does: "paid", as: "Billing", onRefused: W::Drop, machine: reflected
+}
+pure val acceptBillingUnpaidHosting: W::Wire = {
+  name: "billingUnpaidHosting", side: W::Accept, from: "billing",
+  after: Set("openOrder", "orderEnded"), to: "hosting__domains",
+  does: "unpaid", as: "Billing", onRefused: W::Drop, machine: reflected
+}
+pure val emitHostingRefundBilling: W::Wire = {
+  name: "hostingRefundBilling", side: W::Emit, from: "hosting__domains",
+  after: Set("failRegistration", "failRenewal"), to: "billing",
+  does: "refund", as: "Hosting", onRefused: W::Drop, machine: reflected
+}
+pure val emitHostingRemindBilling: W::Wire = {
+  name: "hostingRemindBilling", side: W::Emit, from: "hosting__domains",
+  after: Set("remind"), to: "billing",
+  does: "remindRenewal", as: "Hosting", onRefused: W::Drop, machine: reflected
 }
 ```

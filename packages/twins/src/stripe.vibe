@@ -1006,16 +1006,34 @@ function stripeCheckout(w: StripeWorld, catalog: StripeCatalog, subs: StripeSubs
       payment_intent_data: { setup_future_usage: text((input.payment_intent_data as Json | undefined)?.setup_future_usage) ?? null, metadata: metadata((input.payment_intent_data as Json | undefined)?.metadata) },
       _resolved_line_items: resolvedLineItems, _coupon_id: resolvedDisc.coupon?.id ?? null, _promo_id: resolvedDisc.promo?.id ?? null,
       _subscription_metadata: metadata((input.subscription_data as Json | undefined)?.metadata),
+      billing_address_collection: text(input.billing_address_collection) ?? null,
+      phone_number_collection: { enabled: String((input.phone_number_collection as Json | undefined)?.enabled) === "true" },
+      customer_details: null,
     })
     return try reply({ ...session, payment_intent_data: undefined, _resolved_line_items: undefined, _coupon_id: undefined, _promo_id: undefined, _subscription_metadata: undefined })
   }
 
-  effect function pay(session: StripeObject, number: string, base: string) {
+  function detailsOf(session: StripeObject, form: Json) {
+    const field = (name: string) => text(form[name]) ?? null
+    const owner = typeof session.customer === "string" ? w.find(session.customer, "customer") : undefined
+    return {
+      email: field("email") ?? text(session.customer_email) ?? text(owner?.email) ?? null,
+      name: field("name"),
+      phone: field("phone"),
+      address: { line1: field("line1"), line2: null, city: field("city"), state: field("state"), postal_code: field("postal_code"), country: field("country") },
+      tax_exempt: "none",
+      tax_ids: [],
+    }
+  }
+
+  effect function pay(session: StripeObject, form: Json, base: string) {
     if (session.status !== "open") return { status: 409, location: undefined }
+    const number = text(form.card) ?? stripeTestCards.visa
     const data = session.payment_intent_data as Json
     const saving = session.mode === "setup" || session.mode === "subscription" || data.setup_future_usage !== null
-    if (session.customer === null && (saving || session.customer_creation === "always")) session.customer = w.keep(w.newCustomer(session.customer_email, null, null, {}, try w.now())).id
+    if (session.customer === null && (saving || session.customer_creation === "always")) session.customer = w.keep(w.newCustomer(session.customer_email ?? text(form.email) ?? null, null, null, {}, try w.now())).id
     const method = try w.card(number, null, { email: session.customer_email })
+    session.customer_details = detailsOf(session, form)
     if (session.mode === "setup") {
       method.customer = session.customer
       session.status = "complete"
@@ -1080,7 +1098,7 @@ effect function handleStripeControl(w: StripeWorld, payments: StripePayments, su
     if (session === undefined) return HttpServerResponse.text("This Checkout Session is no longer available.", { status: 404 })
     if (request.method === "GET") return HttpServerResponse.html(page(session, `${base}/stripe/__twin/checkout/${session.id}`))
     const form = parseForm(try bodyText(request))
-    const paid = try co.pay(session, text(form.card) ?? stripeTestCards.visa, base)
+    const paid = try co.pay(session, form, base)
     if (paid.location !== undefined) return HttpServerResponse.redirect(paid.location, { status: 303 })
     return HttpServerResponse.text(paid.status === 402 ? "Your card was declined." : "This Checkout Session is complete.", { status: paid.status })
   }

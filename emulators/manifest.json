@@ -43,7 +43,7 @@
         "packages/twins/src/twin.vibe"
       ],
       "status": "unverified",
-      "contractHash": "521a4c7d8b7496679354fc8f4cbc3ca920ad2913143ff2401775cdb1d90a6549",
+      "contractHash": "1823d4852a59fa12acf80bfb08e4c6d501ecdc399b41756bdb4eb8518b5d8d80",
       "notes": "Per-namespace deterministic virtual clock and shared /__control/* emulator runtime (mounted at /clock; health /clock/now)."
     },
     {
@@ -122,7 +122,7 @@
         "packages/twins/src/stripe.vibe"
       ],
       "status": "unverified",
-      "contractHash": "eb826ecf1bf7b613f6ad362f9f55e0c4cae15fae148ad971d5ed92f79d46284c",
+      "contractHash": "a27bc1f07b2acba5d0b2477f3180791b346c241dc89345718e15f1500ffcc804",
       "notes": "Stripe API 2025-03-31.basil: Billing subscriptions (periods on their items), invoices (subscription under parent, line prices under pricing), products with chosen ids and prices with lookup keys, Checkout Sessions that expire, PaymentIntents, SetupIntents, Refunds, a Customer Portal that switches and cancels a plan under a portal configuration it keeps, and HMAC-signed webhook emulator (mounted at /stripe)."
     },
     {
@@ -142,6 +142,19 @@
         "POST /turnstile/v0/siteverify"
       ],
       "capturesDir": "emulators/captures/turnstile"
+    },
+    {
+      "service": "registrar",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "REGISTRAR_BASE_URL",
+      "docsUrl": "https://docs.name.com/docs/api-reference",
+      "files": [
+        "packages/twins/src/registrar.vibe"
+      ],
+      "status": "unverified",
+      "contractHash": "0f67a913d3df63a0b9a731f951e364342ddb87e9087af88559719c2002513493",
+      "notes": "Domain registrar emulator in the shape of the Name.com v4 API: availability and search with a yearly price, registration with a registrant contact, renewal, DNS records, unlock and transfer codes, with controls to mark names taken, change prices and make the registry refuse a name (mounted at /registrar)."
     }
   ],
   "ignoreHosts": [

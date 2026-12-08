@@ -1,4 +1,4 @@
-// spec/hosting/index.md, "Story: Open the preview"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/index.md, "Story: Keep the app up"; spec/hosting/domains.md, "Story: Use a domain I own"
+// spec/hosting/index.md, "Story: Open the preview"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/index.md, "Story: Keep the app up"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/domains.md, "Story: Buy a domain"
 import { parseDispatchHost } from "./hostname.ts"
 import { prepareEgressMeasure } from "./metering.ts"
 import {
@@ -19,7 +19,7 @@ import {
 } from "./platform.ts"
 import { admit } from "./preview.ts"
 import { resolveRoute } from "./routes.ts"
-import { hostOnlyCookies, isWebSocketUpgrade, refusalResponse, sanitizeForwardRequest } from "./security.ts"
+import { forwardResponse, hostOnlyCookies, isWebSocketUpgrade, refusalResponse, sanitizeForwardRequest } from "./security.ts"
 
 const notFound = { status: 404, code: "route_not_found", title: "Not Found", detail: "No app is published at this address." }
 const unreadable = { status: 503, code: "route_unavailable", title: "Try Again Soon", detail: "This address could not be looked up just now. Try again in a moment.", retryAfter: 30 }
@@ -35,6 +35,7 @@ export effect function dispatchEffect(request: WebRequest, env: DispatchEnv, ctx
   const resolved = tryPromise(() => resolveRoute(store, parsed)) catch () => undefined
   if (resolved === undefined) return refusalResponse(request, unreadable)
   if (resolved.kind === "refuse") return refusalResponse(request, resolved.refusal)
+  if (resolved.kind === "forward") return forwardResponse(request, resolved.host)
   if (resolved.kind === "preview") {
     const admitted = tryPromise(() => admit(request, { host: parsed.host, audience: resolved.audience, epoch: resolved.epoch, secret: env.PREVIEW_PASS_SECRET ?? "", control: controlFromEnv(env), now: clockNow(env) })) catch () => undefined
     if (admitted === undefined) return refusalResponse(request, unreadable)
