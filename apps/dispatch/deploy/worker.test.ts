@@ -66,9 +66,9 @@ test(`Publish and go back: the Dispatch Worker boots in local workerd with its r
     previewDown: false,
     publishedState: "answers",
   };
-  yield* put(url, "name:recipe", { name: "recipe", project: "prj_recipe" });
-  yield* put(url, "named:prj_recipe", { name: "recipe", project: "prj_recipe" });
-  yield* put(url, "app:prj_recipe", app);
+  yield* put(url, "name:recipe", { name: "recipe", app: "org_acme/prj_recipe" });
+  yield* put(url, "named:org_acme/prj_recipe", { name: "recipe", app: "org_acme/prj_recipe" });
+  yield* put(url, "app:org_acme/prj_recipe", app);
 
   const previewRes = yield* visit(url, "recipe--preview.slop.tech", "/hello", {
     "x-vibecloud-org": "spoofed-org",
@@ -94,10 +94,10 @@ test(`Publish and go back: the Dispatch Worker boots in local workerd with its r
   const thread = yield* visit(url, "recipe--t42.slop.tech");
   expect(thread.status).toBe(400);
 
-  yield* put(url, "domain:recipes.acme.example", { host: "recipes.acme.example", project: "prj_recipe", standing: "setting_up" });
+  yield* put(url, "domain:recipes.acme.example", { host: "recipes.acme.example", app: "org_acme/prj_recipe", standing: "setting_up" });
   const settingUp = yield* visit(url, "recipes.acme.example", "/menu");
   expect(settingUp.status).toBe(404);
-  yield* put(url, "domain:recipes.acme.example", { host: "recipes.acme.example", project: "prj_recipe", standing: "active" });
+  yield* put(url, "domain:recipes.acme.example", { host: "recipes.acme.example", app: "org_acme/prj_recipe", standing: "active" });
   const customRes = yield* visit(url, "recipes.acme.example", "/menu");
   const customJson = yield* Effect.promise(() => customRes.json() as Promise<Record<string, unknown>>);
   expect(customRes.status).toBe(200);

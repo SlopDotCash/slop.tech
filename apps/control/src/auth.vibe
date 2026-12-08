@@ -484,7 +484,9 @@ export effect function makeAuth(setup: AuthSetup) {
 export async function ensureAuthSchema(auth: Auth, db?: AuthD1Database) {
   const migrations = await getMigrations(auth.options)
   await migrations.runMigrations()
-  if (db !== undefined) await ensureTombstoneTable(db)
+  if (db === undefined) return
+  await ensureTombstoneTable(db)
+  await db.prepare("DROP TABLE IF EXISTS passkey_step_ups").run()
 }
 
 export type Auth = Effect.Success<ReturnType<typeof makeAuth>>

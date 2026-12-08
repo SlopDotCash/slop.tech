@@ -58,6 +58,27 @@ export interface CustomHostnameResult {
   readonly status: string;
   readonly sslStatus: string;
   readonly active: boolean;
+  readonly app: string | undefined;
+}
+
+interface CfHostname {
+  readonly id: string;
+  readonly hostname: string;
+  readonly status: string;
+  readonly ssl?: { readonly status?: string };
+  readonly custom_metadata?: { readonly app?: unknown };
+}
+
+function hostnameOf(found: CfHostname): CustomHostnameResult {
+  const app = found.custom_metadata?.app;
+  return {
+    id: found.id,
+    hostname: found.hostname,
+    status: found.status,
+    sslStatus: found.ssl?.status ?? "pending_validation",
+    active: found.status === "active",
+    app: typeof app === "string" ? app : undefined,
+  };
 }
 
 interface CfEnvelope<T> {
@@ -244,7 +265,7 @@ export async function deleteDispatchWorker(config: CloudflareConfig, scriptName:
 export async function createCustomHostname(
   config: CloudflareConfig,
   hostname: string,
-  project: string,
+  app: string,
 ): Promise<CustomHostnameResult> {
   const url = `${trimSlash(config.apiUrl)}/client/v4/zones/${encodeURIComponent(config.zoneId)}/custom_hostnames`;
   const response = await fetch(url, {
@@ -253,15 +274,10 @@ export async function createCustomHostname(
     body: JSON.stringify({
       hostname,
       ssl: { method: "http", type: "dv" },
-      custom_metadata: { project },
+      custom_metadata: { app },
     }),
   });
-  const result = await parseEnvelope<{ readonly id: string; readonly hostname: string; readonly status: string; readonly ssl?: { readonly status?: string } }>(
-    response,
-    "create custom hostname",
-  );
-  const sslStatus = result.ssl?.status ?? "pending_validation";
-  return { id: result.id, hostname: result.hostname, status: result.status, sslStatus, active: result.status === "active" };
+  return hostnameOf(await parseEnvelope<CfHostname>(response, "create custom hostname"));
 }
 
 export async function checkCustomHostname(
@@ -273,14 +289,9 @@ export async function checkCustomHostname(
     method: "GET",
     headers: cfHeaders(config),
   });
-  const items = await parseEnvelope<readonly { readonly id: string; readonly hostname: string; readonly status: string; readonly ssl?: { readonly status?: string } }[]>(
-    response,
-    "check custom hostname",
-  );
-  const found = items[0];
-  if (found === undefined) return undefined;
-  const sslStatus = found.ssl?.status ?? "pending_validation";
-  return { id: found.id, hostname: found.hostname, status: found.status, sslStatus, active: found.status === "active" };
+  const items = await parseEnvelope<readonly CfHostname[]>(response, "check custom hostname");
+  const found = items.find((item) => item.hostname === hostname);
+  return found === undefined ? undefined : hostnameOf(found);
 }
 
 export async function deleteCustomHostname(config: CloudflareConfig, hostnameId: string): Promise<boolean> {

@@ -2,6 +2,7 @@
 export {
   addressOf,
   appBundle,
+  appKey,
   appRoute,
   box,
   domainTarget,
@@ -16,6 +17,6 @@ export {
   routeKeys,
 } from "./hosting.vibe";
 export type { AppRoute, DomainRoute, NameRoute } from "./hosting.vibe";
-export { imitatesABrand, suggestion, wellFormed } from "./names.ts";
+export { imitatesABrand, ownedHost, suggestion, wellFormed } from "./names.ts";
 export { readRoute } from "./cloudflare.ts";
 export type { CloudflareConfig } from "./cloudflare.ts";

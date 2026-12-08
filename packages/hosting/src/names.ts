@@ -38,3 +38,14 @@ export function suggestion(name: string, free: (candidate: string) => boolean): 
   while (!free(`${stem}-${n}`)) n += 1
   return `${stem}-${n}`
 }
+
+const hostLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
+const topLabel = /^(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$/
+
+/** @throws {never} */
+export function ownedHost(host: string, platform: string): boolean {
+  const labels = host.split(".")
+  const top = labels[labels.length - 1] ?? ""
+  return host.length <= 253 && labels.length >= 2 && labels.every((l) => hostLabel.test(l)) && topLabel.test(top) &&
+    host !== platform && !host.endsWith(`.${platform}`)
+}

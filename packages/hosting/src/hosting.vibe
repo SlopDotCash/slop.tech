@@ -1,6 +1,6 @@
 // spec/hosting/index.md, "Story: Open the preview"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/index.md, "Story: Keep the app up"; spec/hosting/index.md, "Story: Wire and tool bindings for hosting"; spec/hosting/names.md, "Story: Name my app"; spec/hosting/names.md, "Story: Wire and tool bindings for names"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/domains.md, "Story: Wire and tool bindings for domains"
 import { CellStore, accept, bindTools, defineArea, emit, host, wholeState } from "@vc/kit"
-import type { Acting, AreaModule, CellRef, Endpoints, GenMachine, InstanceKey, Instant, OrgId, ProjectId } from "@vc/kit"
+import type { Acting, AreaModule, CellRef, Endpoints, GenMachine, InstanceKey, Instant, Lens, OrgId, ProjectId } from "@vc/kit"
 import * as Hosting from "../gen/hosting.effect.vibe"
 import type { App, Event as HostingEvent, Sender as HostingSender } from "../gen/hosting.effect.vibe"
 import * as Names from "../gen/hosting__names.effect.vibe"
@@ -17,7 +17,7 @@ import {
   type CloudflareConfig,
   type CustomHostnameResult,
 } from "./cloudflare.ts"
-import { imitatesABrand, suggestion, wellFormed } from "./names.ts"
+import { imitatesABrand, ownedHost, suggestion, wellFormed } from "./names.ts"
 
 Names.opaque.wellFormed = wellFormed
 Names.opaque.imitatesABrand = imitatesABrand
@@ -38,13 +38,17 @@ export interface AppRoute {
   readonly publishedState: "none" | "answers" | "stopped" | "paused" | "down"
 }
 
-export interface NameRoute { readonly name: string; readonly project: string }
-export interface DomainRoute { readonly host: string; readonly project: string; readonly standing: "setting_up" | "active" | "needs_attention" | "disconnecting" }
+export interface NameRoute { readonly name: string; readonly app: string }
+export interface DomainRoute { readonly host: string; readonly app: string; readonly standing: "setting_up" | "active" | "needs_attention" | "disconnecting" }
+
+export function appKey(org: string, project: string): string {
+  return `${org}/${project}`
+}
 
 export const routeKeys = {
-  app: (project: string) => `app:${project}`,
+  app: (app: string) => `app:${app}`,
   name: (name: string) => `name:${name.toLowerCase()}`,
-  named: (project: string) => `named:${project}`,
+  named: (app: string) => `named:${app}`,
   domain: (host: string) => `domain:${host.toLowerCase()}`,
 }
 
@@ -52,9 +56,9 @@ export service HostingProvider {
   upload(script: string, project: string, version: number): void!HostingProviderError
   putRoute(key: string, record: unknown): void!HostingProviderError
   deleteRoute(key: string): void!HostingProviderError
-  addHostname(host: string, project: string): CustomHostnameResult!HostingProviderError
+  addHostname(host: string, app: string): CustomHostnameResult!HostingProviderError
   checkHostname(host: string): (CustomHostnameResult | undefined)!HostingProviderError
-  removeHostname(host: string): void!HostingProviderError
+  removeHostname(id: string): void!HostingProviderError
 }
 
 function slug(raw: string): string {
@@ -112,13 +116,9 @@ export function makeHostingProvider(secrets: Readonly<Record<string, string>>, e
       }),
     putRoute: (key, record) => calling(() => putRoute(cf, key, record)),
     deleteRoute: (key) => calling(() => deleteRoute(cf, key)),
-    addHostname: (hostname, project) => calling(() => createCustomHostname(cf, hostname, project)),
+    addHostname: (hostname, app) => calling(() => createCustomHostname(cf, hostname, app)),
     checkHostname: (hostname) => calling(() => checkCustomHostname(cf, hostname)),
-    removeHostname: (hostname) =>
-      calling(async () => {
-        const found = await checkCustomHostname(cf, hostname)
-        if (found !== undefined) await deleteCustomHostname(cf, found.id)
-      }),
+    removeHostname: (id) => calling(async () => { await deleteCustomHostname(cf, id) }),
   }
 }
 
@@ -126,8 +126,25 @@ function retrying<A, R>(work: A!HostingProviderError!R): A!{ readonly retryable:
   return work |> Effect.mapError(%, (e) => ({ retryable: e.retryable }))
 }
 
-function projectOf(cell: CellRef): ProjectId | undefined {
-  return cell.kind === "project" ? cell.project : undefined
+function appOf(cell: CellRef): string | undefined {
+  return cell.kind === "project" ? appKey(cell.org, cell.project) : undefined
+}
+
+effect function stateOf<S>(area: string, decode: (raw: unknown) => S!unknown, initial: S): S!! {
+  const store = try Effect.serviceOption(CellStore)
+  if (Option.isNone(store)) return initial
+  const [row] = store.value.rows<{ readonly state: string }>("select state from machine where area = ? and key = ?", area, "")
+  if (row === undefined) return initial
+  const decoded = Effect.try(() => JSON.parse(row.state) as unknown) catch () => undefined
+  if (decoded === undefined) return initial
+  return decode(decoded) catch () => initial
+}
+
+effect function converge<T, R>(wanted: T!!, write: (want: T) => void!HostingProviderError!R) {
+  const want = try wanted
+  try write(want)
+  const still = try wanted
+  if (JSON.stringify(still) !== JSON.stringify(want)) throw new HostingProviderError({ retryable: true, message: "the cell moved on while it was written; writing again" })
 }
 
 function builderOf(acting: Acting): "Owner" | "Admin" | "Developer" | undefined {
@@ -172,36 +189,41 @@ const hostingMachine: GenMachine<App, HostingEvent, HostingSender, App> = {
   decodeState: Hosting.decodeState,
 }
 
-effect function writeAppRoute(cell: CellRef, app: App) {
+const appNow = stateOf("hosting", Hosting.decodeState, Hosting.initial)
+
+effect function uploaded(cell: CellRef, script: (project: string) => string, version: (app: App) => number) {
   if (cell.kind !== "project") return
   const provider = try HostingProvider
-  try provider.putRoute(routeKeys.app(cell.project), appRoute(cell.org, cell.project, app))
+  try converge(appNow |> Effect.map(%, version), (wanted) => wanted === 0 ? Effect.void : provider.upload(script(cell.project), cell.project, wanted))
+}
+
+effect function routed(cell: CellRef) {
+  if (cell.kind !== "project") return
+  const provider = try HostingProvider
+  try converge(
+    appNow |> Effect.map(%, (app) => appRoute(cell.org, cell.project, app)),
+    (route) => provider.putRoute(routeKeys.app(appKey(cell.org, cell.project)), route),
+  )
 }
 
 const hostingJobs = [
   {
     name: "hosting_preview",
     when: (_accepted: App, event: HostingEvent) => event.type === "passMainChecks",
-    perform: (_key: InstanceKey, accepted: App, _idem: unknown, cell: CellRef) =>
+    perform: (_key: InstanceKey, _accepted: App, _idem: unknown, cell: CellRef) =>
       retrying(effect {
-        const project = projectOf(cell)
-        if (project === undefined) return []
-        const provider = try HostingProvider
-        try provider.upload(previewScript(project), project, accepted.preview)
-        try writeAppRoute(cell, accepted)
+        try uploaded(cell, previewScript, (app) => app.preview)
+        try routed(cell)
         return [] as ReadonlyArray<HostingEvent>
       }),
   },
   {
     name: "hosting_publish",
     when: (_accepted: App, event: HostingEvent) => event.type === "publish" || event.type === "goBack",
-    perform: (_key: InstanceKey, accepted: App, _idem: unknown, cell: CellRef) =>
+    perform: (_key: InstanceKey, _accepted: App, _idem: unknown, cell: CellRef) =>
       retrying(effect {
-        const project = projectOf(cell)
-        if (project === undefined) return []
-        const provider = try HostingProvider
-        try provider.upload(publishedScript(project), project, accepted.published)
-        try writeAppRoute(cell, accepted)
+        try uploaded(cell, publishedScript, (app) => app.published)
+        try routed(cell)
         return [] as ReadonlyArray<HostingEvent>
       }),
   },
@@ -209,9 +231,9 @@ const hostingJobs = [
     name: "hosting_route",
     when: (_accepted: App, event: HostingEvent) =>
       event.type !== "passMainChecks" && event.type !== "publish" && event.type !== "goBack",
-    perform: (_key: InstanceKey, accepted: App, _idem: unknown, cell: CellRef) =>
+    perform: (_key: InstanceKey, _accepted: App, _idem: unknown, cell: CellRef) =>
       retrying(effect {
-        try writeAppRoute(cell, accepted)
+        try routed(cell)
         return [] as ReadonlyArray<HostingEvent>
       }),
   },
@@ -225,36 +247,80 @@ const hostingHost = host<App, HostingEvent, HostingSender, App, void, HostingPro
   jobs: hostingJobs,
 })
 
-const namesMachine: GenMachine<NamesState, NamesEvent, NamesSender, NamesState> = {
+interface Touched { readonly names: ReadonlyArray<string>; readonly app?: string }
+interface NamesProof { readonly names: NamesState; readonly touched: Touched }
+
+function touchedBy(before: NamesState, event: NamesEvent): Touched {
+  switch (event.type) {
+    case "claim":
+      return { names: [event.name], app: event.project }
+    case "rename":
+      return { names: [Names.nameOf(before, event.project), event.name], app: event.project }
+    case "release":
+      return { names: [Names.nameOf(before, event.project)], app: event.project }
+    case "reserve":
+    case "unreserve":
+      return { names: [] }
+    default: {
+      const _exhaustive: never = event
+      return _exhaustive
+    }
+  }
+}
+
+const namesMachine: GenMachine<NamesState, NamesEvent, NamesSender, NamesProof> = {
   module: "hosting__names",
   initial: Names.initial,
   apply: (current, event, by) =>
     Names.apply(current, event, by as never)
-      |> Effect.map(%, (next) => next as NamesState)
+      |> Effect.map(%, (next) => ({ names: next as NamesState, touched: touchedBy(current, event) }))
       |> Effect.mapError(%, () => ({ kind: "Rejected" as const })),
   decodeEvent: Names.decodeEvent,
   decodeState: Names.decodeState,
 }
 
+const namesState = wholeState<NamesState, NamesState>(Names.decodeState, Names.initial)
+const namesLens: Lens<NamesState, NamesProof, void> = {
+  load: namesState.load,
+  write: (key, proof) => namesState.write(key, proof.names, undefined),
+}
+
+const namesNow = stateOf("hosting__names", Names.decodeState, Names.initial)
+
+function nameRoutes(names: NamesState, touched: Touched): ReadonlyArray<{ readonly key: string; readonly route?: NameRoute }> {
+  const holder = (name: string) => names.claims.find((c) => c.name === name)?.project
+  const byName = touched.names.filter((name) => name !== "").map((name) => {
+    const app = holder(name)
+    return app === undefined ? { key: routeKeys.name(name) } : { key: routeKeys.name(name), route: { name, app } }
+  })
+  if (touched.app === undefined) return byName
+  const name = Names.nameOf(names, touched.app)
+  const named = name === "" ? { key: routeKeys.named(touched.app) } : { key: routeKeys.named(touched.app), route: { name, app: touched.app } }
+  return [...byName, named]
+}
+
 const namesJobs = [
   {
     name: "hosting_names_route",
-    when: (_accepted: NamesState, event: NamesEvent) => event.type === "claim" || event.type === "rename",
-    perform: (_key: InstanceKey, accepted: NamesState) =>
+    when: (_accepted: NamesProof, event: NamesEvent) => event.type === "claim" || event.type === "rename" || event.type === "release",
+    perform: (_key: InstanceKey, accepted: NamesProof) =>
       retrying(effect {
         const provider = try HostingProvider
-        for (const claim of accepted.claims) {
-          try provider.putRoute(routeKeys.name(claim.name), { name: claim.name, project: claim.project } satisfies NameRoute)
-          try provider.putRoute(routeKeys.named(claim.project), { name: claim.name, project: claim.project } satisfies NameRoute)
-        }
+        try converge(namesNow |> Effect.map(%, (names) => nameRoutes(names, accepted.touched)), (routes) =>
+          effect {
+            for (const { key, route } of routes) {
+              if (route === undefined) try provider.deleteRoute(key)
+              else try provider.putRoute(key, route)
+            }
+          })
         return [] as ReadonlyArray<NamesEvent>
       }),
   },
 ]
 
-const namesHost = host<NamesState, NamesEvent, NamesSender, NamesState, void, HostingProvider>(namesMachine, {
+const namesHost = host<NamesState, NamesEvent, NamesSender, NamesProof, void, HostingProvider>(namesMachine, {
   cell: "platform",
-  lens: wholeState<NamesState, NamesState>(Names.decodeState, Names.initial),
+  lens: namesLens,
   self: Effect.succeed("Staff" as NamesSender),
   reads: () => "Nothing",
   jobs: namesJobs,
@@ -278,65 +344,82 @@ const standingOfRoute: Readonly<Record<Exclude<Standing, "NoDomain">, DomainRout
   Disconnecting: "disconnecting",
 }
 
-effect function writeDomainRoute(cell: CellRef, domain: Domain) {
-  const project = projectOf(cell)
-  if (project === undefined || domain.standing === "NoDomain") return
-  const provider = try HostingProvider
-  try provider.putRoute(routeKeys.domain(domain.host), { host: domain.host, project, standing: standingOfRoute[domain.standing] } satisfies DomainRoute)
+const domainNow = stateOf("hosting__domains", Domains.decodeState, Domains.initial)
+
+function domainRoute(app: string, domain: Domain): DomainRoute | undefined {
+  return domain.standing === "NoDomain" ? undefined : { host: domain.host, app, standing: standingOfRoute[domain.standing] }
 }
 
-effect function looked(domain: Domain) {
+effect function routeDomain(app: string) {
   const provider = try HostingProvider
-  const found = try provider.checkHostname(domain.host)
-  if (found?.active === true) return [{ type: "seeRecord" as const }]
-  if (found === undefined) return [{ type: "findProblem" as const, problem: "RecordMissing" as const }]
-  return [] as ReadonlyArray<DomainEvent>
+  try converge(domainNow |> Effect.map(%, (domain) => domainRoute(app, domain)), (route) =>
+    route === undefined || route.standing === "disconnecting" ? Effect.void : provider.putRoute(routeKeys.domain(route.host), route))
+}
+
+function seen(domain: Domain, found: CustomHostnameResult): ReadonlyArray<DomainEvent> {
+  if (found.active) return domain.standing === "Active" ? [] : [{ type: "seeRecord" }]
+  if (domain.standing === "SettingUp") return []
+  const problem = found.status === "moved" ? "RecordWrong" as const : "RecordMissing" as const
+  return domain.problem === problem ? [] : [{ type: "findProblem", problem }]
 }
 
 const minuteMs = 60_000
+const hourMs = 60 * minuteMs
 
 function domainsClock(domain: Domain, _last: Instant, now: Instant): { readonly events: ReadonlyArray<DomainEvent>; readonly next?: Instant } {
-  const waiting = domain.standing === "SettingUp" || domain.standing === "NeedsAttention"
-  return waiting ? { events: [{ type: "checkAgain" }], next: (now + minuteMs) as Instant } : { events: [] }
+  const every = domain.standing === "SettingUp" || domain.standing === "NeedsAttention" ? minuteMs
+    : domain.standing === "Active" ? hourMs
+    : undefined
+  return every === undefined ? { events: [] } : { events: [{ type: "checkAgain" }], next: (now + every) as Instant }
 }
 
 const domainsJobs = [
   {
-    name: "hosting_domain_connect",
-    when: (_accepted: Domain, event: DomainEvent) => event.type === "connect",
-    perform: (_key: InstanceKey, accepted: Domain, _idem: unknown, cell: CellRef) =>
-      retrying(effect {
-        const project = projectOf(cell)
-        if (project === undefined) return []
-        const provider = try HostingProvider
-        try writeDomainRoute(cell, accepted)
-        const made = try provider.addHostname(accepted.host, project)
-        return made.active ? [{ type: "seeRecord" as const }] : [] as ReadonlyArray<DomainEvent>
-      }),
-  },
-  {
     name: "hosting_domain_check",
-    when: (_accepted: Domain, event: DomainEvent) => event.type === "checkAgain",
-    perform: (_key: InstanceKey, accepted: Domain) => retrying(looked(accepted)),
+    when: (_accepted: Domain, event: DomainEvent) => event.type === "connect" || event.type === "checkAgain",
+    perform: (_key: InstanceKey, _accepted: Domain, _idem: unknown, cell: CellRef) =>
+      retrying(effect {
+        const app = appOf(cell)
+        const domain = try domainNow
+        if (app === undefined || domain.standing === "NoDomain" || domain.standing === "Disconnecting") return [] as ReadonlyArray<DomainEvent>
+        const provider = try HostingProvider
+        const found = try provider.checkHostname(domain.host)
+        if (found !== undefined && found.app !== app) {
+          return domain.problem === "Refused" ? [] as ReadonlyArray<DomainEvent> : [{ type: "findProblem" as const, problem: "Refused" as const }]
+        }
+        const mine = found ?? (try provider.addHostname(domain.host, app))
+        try routeDomain(app)
+        return seen(domain, mine)
+      }),
   },
   {
     name: "hosting_domain_route",
     when: (_accepted: Domain, event: DomainEvent) => event.type === "seeRecord" || event.type === "findProblem",
-    perform: (_key: InstanceKey, accepted: Domain, _idem: unknown, cell: CellRef) =>
+    perform: (_key: InstanceKey, _accepted: Domain, _idem: unknown, cell: CellRef) =>
       retrying(effect {
-        try writeDomainRoute(cell, accepted)
+        const app = appOf(cell)
+        const domain = try domainNow
+        if (app === undefined || domain.host === "") return [] as ReadonlyArray<DomainEvent>
+        const provider = try HostingProvider
+        const found = try provider.checkHostname(domain.host)
+        if (found?.app === app) try routeDomain(app)
         return [] as ReadonlyArray<DomainEvent>
       }),
   },
   {
     name: "hosting_domain_disconnect",
     when: (_accepted: Domain, event: DomainEvent) => event.type === "disconnect",
-    perform: (_key: InstanceKey, accepted: Domain, _idem: unknown, cell: CellRef) =>
+    perform: (_key: InstanceKey, _accepted: Domain, _idem: unknown, cell: CellRef) =>
       retrying(effect {
+        const app = appOf(cell)
+        const domain = try domainNow
+        if (app === undefined || domain.standing !== "Disconnecting") return [] as ReadonlyArray<DomainEvent>
         const provider = try HostingProvider
-        try writeDomainRoute(cell, accepted)
-        try provider.removeHostname(accepted.host)
-        try provider.deleteRoute(routeKeys.domain(accepted.host))
+        const found = try provider.checkHostname(domain.host)
+        if (found?.app === app) {
+          try provider.deleteRoute(routeKeys.domain(domain.host))
+          try provider.removeHostname(found.id)
+        }
         return [{ type: "letGo" as const }]
       }),
   },
@@ -355,23 +438,17 @@ schema ProjectInput { org: string; project: string }
 schema NameInput { org: string; project: string; name?: string }
 schema ClaimInput { org: string; project: string; name: string }
 schema ReservedInput { name: string }
-schema DomainInput { org: string; project: string; host: string }
+const DomainInput = Schema.Struct({
+  org: Schema.String,
+  project: Schema.String,
+  host: Schema.String.check(Schema.makeFilter((host: string) => ownedHost(host.trim().toLowerCase(), platformDomain), { description: `a domain of your own, such as www.example.com, not on ${platformDomain}` })),
+})
 
 function projectAt(input: { readonly org: string; readonly project: string }) {
   return { cell: { kind: "project" as const, org: input.org as OrgId, project: input.project as ProjectId }, key: "" as InstanceKey }
 }
 
 const platformAt = () => ({ cell: { kind: "platform" as const } as CellRef, key: "" as InstanceKey })
-
-effect function stateOf<S>(area: string, decode: (raw: unknown) => S!unknown, initial: S): S!! {
-  const store = try Effect.serviceOption(CellStore)
-  if (Option.isNone(store)) return initial
-  const [row] = store.value.rows<{ readonly state: string }>("select state from machine where area = ? and key = ?", area, "")
-  if (row === undefined) return initial
-  const decoded = Effect.try(() => JSON.parse(row.state) as unknown) catch () => undefined
-  if (decoded === undefined) return initial
-  return decode(decoded) catch () => initial
-}
 
 export function addressOf(name: string): { readonly published: string; readonly preview: string } {
   return { published: `${name}.${platformDomain}`, preview: `${name}--preview.${platformDomain}` }
@@ -431,7 +508,7 @@ const hostingTools = bindTools(
       at: projectAt,
       run: () =>
         effect {
-          const app = try stateOf("hosting", Hosting.decodeState, Hosting.initial)
+          const app = try appNow
           return {
             app,
             behind: Hosting.behind(app),
@@ -450,12 +527,13 @@ const hostingTools = bindTools(
       whose: (input) => projectAt(input).cell,
       run: (_acting, input) =>
         effect {
-          const names = try stateOf("hosting__names", Names.decodeState, Names.initial)
-          const name = Names.nameOf(names, input.project)
+          const names = try namesNow
+          const app = appKey(input.org, input.project)
+          const name = Names.nameOf(names, app)
           return {
             name,
             ...(name === "" ? {} : { addresses: addressOf(name) }),
-            ...(input.name === undefined ? {} : answer(names, input.name, input.project)),
+            ...(input.name === undefined ? {} : answer(names, input.name, app)),
           }
         },
     },
@@ -465,10 +543,11 @@ const hostingTools = bindTools(
       run: (acting, input, send) =>
         effect {
           const by = try asPerson(acting)
-          const names = try stateOf("hosting__names", Names.decodeState, Names.initial)
-          const said = answer(names, input.name, input.project)
+          const names = try namesNow
+          const app = appKey(input.org, input.project)
+          const said = answer(names, input.name, app)
           if (said.refusal !== "Free") return { named: false, ...said }
-          try send("" as InstanceKey, { type: "claim", name: input.name, project: input.project }, by)
+          try send("" as InstanceKey, { type: "claim", name: input.name, project: app }, by)
           return { named: true, ...said, addresses: addressOf(input.name) }
         },
     },
@@ -478,10 +557,11 @@ const hostingTools = bindTools(
       run: (acting, input, send) =>
         effect {
           const by = try asPerson(acting)
-          const names = try stateOf("hosting__names", Names.decodeState, Names.initial)
-          const said = answer(names, input.name, input.project)
+          const names = try namesNow
+          const app = appKey(input.org, input.project)
+          const said = answer(names, input.name, app)
           if (said.refusal !== "Free") return { named: false, ...said }
-          try send("" as InstanceKey, { type: "rename", name: input.name, project: input.project }, by)
+          try send("" as InstanceKey, { type: "rename", name: input.name, project: app }, by)
           return { named: true, ...said, addresses: addressOf(input.name) }
         },
     },
@@ -491,7 +571,7 @@ const hostingTools = bindTools(
       at: projectAt,
       run: () =>
         effect {
-          const domain = try stateOf("hosting__domains", Domains.decodeState, Domains.initial)
+          const domain = try domainNow
           return {
             domain,
             whatToDo: Domains.whatToDo(domain.problem),
@@ -510,10 +590,7 @@ const hostingTools = bindTools(
 const hostingEmits = [
   emit<App, void, { readonly version: number }>(
     Hosting.emitHostingPromoteProjects.instance,
-    (after, before) => {
-      const prev = before as App
-      return after.published !== prev.published || (after.online && !prev.online) ? { version: after.published } : undefined
-    },
+    (after) => ({ version: after.published }),
     (_msg, from) => ({ cell: from, key: "" as InstanceKey }),
   ),
 ]

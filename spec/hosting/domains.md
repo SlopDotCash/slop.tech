@@ -59,15 +59,21 @@ pure def stepOnlyASeenRecordActivates(before: Domain, via: str, after: Domain): 
   (after.standing == Active and before.standing != Active) implies via == "seeRecord"
 ```
 
-### The Platform looks again at a domain that is setting up or needs attention, every minute, until it is Active
+### The Platform looks again at a connected domain, every minute while it is setting up or needs attention and every hour while it is Active
+
+A domain whose record was removed or changed after it became Active is
+found this way.
 
 ```quint
 pure def canCheckAgain(d: Domain, by: Sender): bool =
-  by == Platform and (d.standing == SettingUp or d.standing == NeedsAttention)
+  by == Platform and (d.standing == SettingUp or d.standing == Active or d.standing == NeedsAttention)
 pure def checkAgain(d: Domain, by: Sender): Domain = { ...d, checks: d.checks + 1 }
 ```
 
 ### A domain whose record goes missing or wrong needs attention, and says what to do
+
+A domain another app already holds is refused, and nothing of the app that
+holds it changes.
 
 ```quint
 pure def canFindProblem(d: Domain, problem: Problem, by: Sender): bool =

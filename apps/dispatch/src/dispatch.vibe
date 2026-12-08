@@ -20,6 +20,7 @@ import { resolveRoute } from "./routes.ts"
 import { isWebSocketUpgrade, refusalResponse, sanitizeForwardRequest } from "./security.ts"
 
 const notFound = { status: 404, code: "route_not_found", title: "Not Found", detail: "No app is published at this address." }
+const unreadable = { status: 503, code: "route_unavailable", title: "Try Again Soon", detail: "This address could not be looked up just now. Try again in a moment.", retryAfter: 30 }
 
 export effect function dispatchEffect(request: WebRequest, env: DispatchEnv, ctx?: ExecutionContextLike) {
   const startedAt = clockNow(env)
@@ -30,7 +31,7 @@ export effect function dispatchEffect(request: WebRequest, env: DispatchEnv, ctx
   const store = routeStoreFromEnv(env)
   if (store === undefined) return refusalResponse(request, notFound)
   const resolved = tryPromise(() => resolveRoute(store, parsed)) catch () => undefined
-  if (resolved === undefined) return refusalResponse(request, notFound)
+  if (resolved === undefined) return refusalResponse(request, unreadable)
   if (resolved.kind === "refuse") return refusalResponse(request, resolved.refusal)
 
   const method = request.method.toUpperCase()

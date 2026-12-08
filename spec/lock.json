@@ -1709,13 +1709,13 @@
         "07358db22e05",
         "17d5e8ab9577"
       ],
-      "Story: Use a domain I own / The Platform looks again at a domain that is setting up or needs attention, every minute, until it is Active": [
-        "e3b0c44298fc",
-        "3ec86bc8abb2",
+      "Story: Use a domain I own / The Platform looks again at a connected domain, every minute while it is setting up or needs attention and every hour while it is Active": [
+        "2f05d232e868",
+        "c896a8f2f467",
         "17d5e8ab9577"
       ],
       "Story: Use a domain I own / A domain whose record goes missing or wrong needs attention, and says what to do": [
-        "e3b0c44298fc",
+        "737253b8ad5c",
         "20104b147de8",
         "17d5e8ab9577"
       ],
@@ -1863,7 +1863,7 @@
         "fc1be1be66ed"
       ],
       "Story: Name my app / The platform keeps each app's one name and the names staff reserved": [
-        "2df21c300383",
+        "7e03c7683948",
         "8b6313bf3cbc"
       ],
       "Story: Name my app / A name is refused when it is not an address, is reserved, is another app's, or imitates a known brand": [

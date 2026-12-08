@@ -216,6 +216,7 @@ interface Hostname {
   customOrigin: string | null
   metadata: Json
   active: boolean
+  moved: boolean
 }
 
 interface Zone {
@@ -718,8 +719,8 @@ effect function cfUploadAssets(w: CfWorld, request: HttpServerRequest.HttpServer
 
 effect function hostnameViewOf(w: CfWorld, entry: Hostname) {
   const now = try w.controls.now
-  if (!entry.active && now >= entry.createdAt + w.settings.hostnameActivationMs) entry.active = true
-  const status = entry.active ? "active" : "pending"
+  if (!entry.active && !entry.moved && now >= entry.createdAt + w.settings.hostnameActivationMs) entry.active = true
+  const status = entry.active ? "active" : entry.moved ? "moved" : "pending"
   return {
     id: entry.id, hostname: entry.hostname, ssl: { ...entry.ssl, status: entry.active ? "active" : "pending_validation" }, status, custom_metadata: entry.metadata,
     custom_origin_server: entry.customOrigin, created_at: iso(entry.createdAt),
@@ -736,7 +737,7 @@ effect function cfCustomHostnames(w: CfWorld, request: HttpServerRequest.HttpSer
     if (typeof input.hostname !== "string" || !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(input.hostname)) return try w.fail(400, 1411, "Invalid custom hostname")
     if ([...w.hostnames.values()].some((h) => h.zone === zone && h.hostname === input.hostname)) return try w.fail(409, 1406, "Duplicate custom hostname found.")
     const ssl = (input.ssl ?? {}) as Json
-    const entry: Hostname = { id: randomToken(16), zone, hostname: input.hostname.toLowerCase(), createdAt: try w.controls.now, ssl: { id: randomToken(16), type: ssl.type ?? "dv", method: ssl.method ?? "http", settings: ssl.settings ?? {}, bundle_method: "ubiquitous", wildcard: false, certificate_authority: "google" }, customOrigin: typeof input.custom_origin_server === "string" ? input.custom_origin_server : null, metadata: (input.custom_metadata ?? {}) as Json, active: false }
+    const entry: Hostname = { id: randomToken(16), zone, hostname: input.hostname.toLowerCase(), createdAt: try w.controls.now, ssl: { id: randomToken(16), type: ssl.type ?? "dv", method: ssl.method ?? "http", settings: ssl.settings ?? {}, bundle_method: "ubiquitous", wildcard: false, certificate_authority: "google" }, customOrigin: typeof input.custom_origin_server === "string" ? input.custom_origin_server : null, metadata: (input.custom_metadata ?? {}) as Json, active: false, moved: false }
     w.hostnames.set(entry.id, entry)
     return try w.ok(try hostnameViewOf(w, entry))
   }
@@ -1252,6 +1253,7 @@ effect function cfControl(w: CfWorld, request: HttpServerRequest.HttpServerReque
     if (typeof input.requireAssetsBinding === "boolean") w.settings.requireAssetsBinding = input.requireAssetsBinding
     if (typeof input.strictMigrations === "boolean") w.settings.strictMigrations = input.strictMigrations
     if (typeof input.activateHostname === "string") for (const h of w.hostnames.values()) if (h.hostname === input.activateHostname) h.active = true
+    if (typeof input.moveHostname === "string") for (const h of w.hostnames.values()) if (h.hostname === input.moveHostname) Object.assign(h, { active: false, moved: true })
     return try reply({ ...w.settings })
   }
   if (name === "calls") {

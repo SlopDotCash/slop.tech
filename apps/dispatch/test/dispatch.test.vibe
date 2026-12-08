@@ -1,6 +1,6 @@
 // spec/hosting/index.md, "Story: Open the preview"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/index.md, "Story: Keep the app up"; spec/hosting/domains.md, "Story: Use a domain I own"
 import { assert, it } from "@effect/vitest"
-import { appRoute, previewScript, publishedScript, routeKeys } from "@vc/hosting"
+import { appKey, appRoute, previewScript, publishedScript, routeKeys } from "@vc/hosting"
 import dispatchWorker, {
   LOG_RETENTION_MS,
   escapeHtml,
@@ -220,9 +220,10 @@ const checkedApp: App = {
 }
 
 function named(store: MemoryRouteStore, name: string, project: string, app: App): void {
-  store.put(routeKeys.name(name), { name, project })
-  store.put(routeKeys.named(project), { name, project })
-  store.put(routeKeys.app(project), appRoute(org, project, app))
+  const key = appKey(org, project)
+  store.put(routeKeys.name(name), { name, app: key })
+  store.put(routeKeys.named(key), { name, app: key })
+  store.put(routeKeys.app(key), appRoute(org, project, app))
 }
 
 function envOf(store: MemoryRouteStore, dispatcher: { readonly binding: DispatchEnv["DISPATCHER"] }): DispatchEnv {
@@ -233,7 +234,7 @@ it.live(`Publish and go back: the published address and the preview address both
   const store = memoryRouteStore()
   named(store, "shop", "prj_shop", { ...checkedApp, audience: "Anyone" })
   named(store, "stale", "prj_renamed", checkedApp)
-  store.put(routeKeys.named("prj_renamed"), { name: "fresh", project: "prj_renamed" })
+  store.put(routeKeys.named(appKey(org, "prj_renamed")), { name: "fresh", app: appKey(org, "prj_renamed") })
   named(store, "quiet", "prj_quiet", { ...checkedApp, online: false })
   const dispatcher = makeEchoDispatcher()
   const env = envOf(store, dispatcher)
@@ -247,6 +248,7 @@ it.live(`Publish and go back: the published address and the preview address both
   const renamed = try fetchHost("https://stale.slop.tech/")
   const stopped = try fetchHost("https://quiet.slop.tech/")
   const unknown = try fetchHost("https://nobody.slop.tech/")
+  const unreadable = try promise(() => dispatchWorker.fetch(makeReq("https://shop.slop.tech/menu"), { ...env, ROUTE_STORE: { read: () => Promise.reject(new Error("kv unavailable")) } }, waits.ctx))
   try promise(() => waits.flush())
 
   try same(
@@ -261,6 +263,7 @@ it.live(`Publish and go back: the published address and the preview address both
       ],
       served: [published.status, preview.status, dispatcher.calls.map((c) => c.scriptName)],
       refused: [thread.status, oldPreview.status, renamed.status, stopped.status, unknown.status],
+      unreadable: [unreadable.status, unreadable.headers.get("retry-after")],
     },
     {
       hosts: [
@@ -273,6 +276,7 @@ it.live(`Publish and go back: the published address and the preview address both
       ],
       served: [200, 200, [publishedScript("prj_shop"), previewScript("prj_shop")]],
       refused: [400, 400, 404, 404, 404],
+      unreadable: [503, "30"],
     },
   )
 })
@@ -436,8 +440,8 @@ it.live(`Keep the app up: a paused, taken-down or failing app shows a safe page,
 it.live(`Use a domain I own: a connected domain shows Setting up until its record is seen, then serves the published app from the routes namespace (spec/hosting/domains.md, "Story: Use a domain I own")`, () => effect {
   const project = "prj_shop"
   const records = (standing: string): ReadonlyArray<readonly [string, unknown]> => [
-    [routeKeys.domain("shop.example"), { host: "shop.example", project, standing }],
-    [routeKeys.app(project), appRoute(org, project, checkedApp)],
+    [routeKeys.domain("shop.example"), { host: "shop.example", app: appKey(org, project), standing }],
+    [routeKeys.app(appKey(org, project)), appRoute(org, project, checkedApp)],
   ]
   const dispatcher = makeEchoDispatcher()
   const waits = makeWaitCollector()

@@ -17,20 +17,20 @@ const AppRoute = Schema.Struct({
 })
 export type AppRoute = typeof AppRoute.Type
 
-const NameRoute = Schema.Struct({ name: Schema.String, project: Schema.String })
+const NameRoute = Schema.Struct({ name: Schema.String, app: Schema.String })
 export type NameRoute = typeof NameRoute.Type
 
 const DomainRoute = Schema.Struct({
   host: Schema.String,
-  project: Schema.String,
+  app: Schema.String,
   standing: Schema.Literals(["setting_up", "active", "needs_attention", "disconnecting"]),
 })
 export type DomainRoute = typeof DomainRoute.Type
 
 export const routeKeys = {
-  app: (project: string): string => `app:${project}`,
+  app: (app: string): string => `app:${app}`,
   name: (name: string): string => `name:${name.toLowerCase()}`,
-  named: (project: string): string => `named:${project}`,
+  named: (app: string): string => `named:${app}`,
   domain: (host: string): string => `domain:${host.toLowerCase()}`,
 }
 
@@ -126,9 +126,9 @@ function servePreview(app: AppRoute): Resolved {
 async function appNamed(store: RouteStore, name: string): Promise<AppRoute | undefined> {
   const claim = await readAs(store, NameRoute, routeKeys.name(name))
   if (claim === undefined) return undefined
-  const current = await readAs(store, NameRoute, routeKeys.named(claim.project))
+  const current = await readAs(store, NameRoute, routeKeys.named(claim.app))
   if (current === undefined || current.name !== claim.name) return undefined
-  return readAs(store, AppRoute, routeKeys.app(claim.project))
+  return readAs(store, AppRoute, routeKeys.app(claim.app))
 }
 
 export async function resolveRoute(store: RouteStore, host: Exclude<ParsedHost, { readonly kind: "invalid" }>): Promise<Resolved> {
@@ -142,17 +142,15 @@ export async function resolveRoute(store: RouteStore, host: Exclude<ParsedHost, 
   if (domain.standing === "setting_up") {
     return {
       kind: "refuse",
-      project: domain.project,
       refusal: { status: 404, code: "domain_setting_up", title: "Setting Up", detail: "This domain is still being connected. Check again in a few minutes." },
     }
   }
   if (domain.standing === "needs_attention") {
     return {
       kind: "refuse",
-      project: domain.project,
       refusal: { status: 404, code: "domain_needs_attention", title: "Needs Attention", detail: "This domain's record at its domain company needs attention." },
     }
   }
-  const app = await readAs(store, AppRoute, routeKeys.app(domain.project))
+  const app = await readAs(store, AppRoute, routeKeys.app(domain.app))
   return app === undefined ? notFound : servePublished(app)
 }

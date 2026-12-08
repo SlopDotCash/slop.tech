@@ -4,7 +4,7 @@ import { ids } from "@vc/kit"
 import type { Acting, CellRef, IdemKey, InstanceKey, OrgId, ProjectId, Reply, ToolError } from "@vc/kit"
 import { inCells, scratchDir, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
-import { hosting, previewScript, publishedScript, readRoute, routeKeys } from "../src/index.ts"
+import { appKey, hosting, previewScript, publishedScript, readRoute, routeKeys } from "../src/index.ts"
 import type { CloudflareConfig } from "../src/index.ts"
 import type { App } from "../gen/hosting.ts"
 import type { Domain } from "../gen/hosting__domains.ts"
@@ -111,6 +111,11 @@ effect function route(config: CloudflareConfig, key: string) {
   return try Effect.tryPromise(() => readRoute(config, key))
 }
 
+effect function control(endpoints: { readonly cloudflare: string }, config: CloudflareConfig, path: string, body: Record<string, unknown>) {
+  const res = try Effect.tryPromise(() => sendHttp("POST", `${endpoints.cloudflare}/__control/${path}`, { namespace: config.namespace, body }))
+  try check(res.status === 200, `cloudflare control ${path} failed (${res.status})`)
+}
+
 interface Read { readonly app: App; readonly behind: boolean; readonly mayGoBack: boolean; readonly previewAnswers: boolean; readonly publishedAnswers: boolean }
 interface Named { readonly named: boolean; readonly refusal: string; readonly suggestion: string }
 
@@ -135,7 +140,21 @@ it.live(`Publish and go back (${storyPublish}; ${storyName})`, () =>
       try same([reserved.named, reserved.refusal], [false, "Reserved"])
       const lookalike = try value<Named>(cells, owner, "hosting_claimName", { org, project: other, name: "paypa1-login" })
       try same([lookalike.named, lookalike.refusal], [false, "LooksLikeABrand"])
-      try same(try route(config, routeKeys.name("shop")), { name: "shop", project })
+      const app = appKey(org, project)
+      try same(try route(config, routeKeys.name("shop")), { name: "shop", app })
+
+      const stranger: OrgId = ids.make("OrgId")
+      const strangerOwner = memberOf(stranger, "Owner")
+      const hijack = try call(cells, strangerOwner, "hosting_renameApp", { org: stranger, project, name: "scam" })
+      try check(!hijack.ok, "another organization cannot rename this project's app")
+      try value(cells, strangerOwner, "hosting_claimName", { org: stranger, project, name: "scam" })
+      const mine = try value<{ readonly name: string }>(cells, owner, "hosting_checkName", at)
+      try same(mine.name, "shop")
+      try same(try route(config, routeKeys.name("scam")), { name: "scam", app: appKey(stranger, project) })
+      try same(try route(config, routeKeys.named(app)), { name: "shop", app })
+
+      try value(cells, owner, "hosting_renameApp", { ...at, name: "shop-2" })
+      try same([try route(config, routeKeys.name("shop")), try route(config, routeKeys.name("shop-2")), try route(config, routeKeys.named(app))], [undefined, { name: "shop-2", app }, { name: "shop-2", app }])
 
       const nothingYet = try call(cells, owner, "hosting_publish", at)
       try check(!nothingYet.ok, "nothing is published before a version passes its checks")
@@ -162,8 +181,17 @@ it.live(`Publish and go back (${storyPublish}; ${storyName})`, () =>
       const back = try value<Read>(cells, owner, "hosting_readHosting", at)
       try same([back.app.published, back.app.previous, back.app.preview, back.behind, back.mayGoBack], [1, 0, 2, true, false])
       try check((try scriptTags(endpoints, config, publishedScript(project))).includes("version:1"), "Go back serves the first version again")
-      const served = (try route(config, routeKeys.app(project))) as { readonly published: string; readonly publishedState: string }
+      const served = (try route(config, routeKeys.app(app))) as { readonly published: string; readonly publishedState: string }
       try same([served.published, served.publishedState], [publishedScript(project), "answers"])
+
+      try control(endpoints, config, "fail", { route: `scripts/${publishedScript(project)}`, status: 500, times: 1 })
+      try value(cells, owner, "hosting_publish", at)
+      try check((try scriptTags(endpoints, config, publishedScript(project))).includes("version:1"), "the failed upload left version 1 in place")
+      try value(cells, owner, "hosting_stopPublishing", at)
+      try cells.advance(5_000)
+      const stopped = (try route(config, routeKeys.app(app))) as { readonly publishedState: string }
+      try same(stopped.publishedState, "stopped")
+      try check((try scriptTags(endpoints, config, publishedScript(project))).includes("version:2"), "the retried publish still uploads version 2")
       try cells.close()
     }
   },
@@ -172,23 +200,47 @@ it.live(`Publish and go back (${storyPublish}; ${storyName})`, () =>
 it.live(`Use a domain I own (${storyDomain})`, () =>
   effect {
     provide twinsLayer {
-      const { cells, config } = try hostingCells("domain")
+      const { cells, config, endpoints } = try hostingCells("domain")
       const org: OrgId = ids.make("OrgId")
       const project: ProjectId = ids.make("ProjectId")
       const owner = memberOf(org, "Owner")
       const at = { org, project }
+      const app = appKey(org, project)
 
+      for (const host of ["not a host", "shop.slop.tech", "shop--preview.slop.tech", "localhost"]) {
+        const bad = try call(cells, owner, "hosting_connectDomain", { ...at, host })
+        try check(!bad.ok && bad.why.kind === "NotAnInput", `${host} is not a domain of the person's own`)
+      }
       const developer = try call(cells, memberOf(org, "Developer"), "hosting_connectDomain", { ...at, host: "shop.example" })
       try check(!developer.ok, "a developer cannot connect a domain")
       try value(cells, owner, "hosting_connectDomain", { ...at, host: "Shop.Example" })
       const waiting = try value<{ readonly domain: Domain; readonly record: { readonly type: string; readonly name: string; readonly value: string } }>(cells, owner, "hosting_readDomain", at)
       try same([waiting.domain.standing, waiting.domain.host, waiting.record], ["SettingUp", "shop.example", { type: "CNAME", name: "@", value: "origin.slop.tech" }])
-      try same(try route(config, routeKeys.domain("shop.example")), { host: "shop.example", project, standing: "setting_up" })
+      try same(try route(config, routeKeys.domain("shop.example")), { host: "shop.example", app, standing: "setting_up" })
 
       try cells.advance(120_000)
       const active = try value<{ readonly domain: Domain }>(cells, owner, "hosting_readDomain", at)
       try same(active.domain.standing, "Active")
-      try same(try route(config, routeKeys.domain("shop.example")), { host: "shop.example", project, standing: "active" })
+      try same(try route(config, routeKeys.domain("shop.example")), { host: "shop.example", app, standing: "active" })
+
+      const rival: OrgId = ids.make("OrgId")
+      const rivalAt = { org: rival, project: ids.make("ProjectId") }
+      const rivalOwner = memberOf(rival, "Owner")
+      try value(cells, rivalOwner, "hosting_connectDomain", { ...rivalAt, host: "shop.example" })
+      try cells.advance(120_000)
+      const refused = try value<{ readonly domain: Domain; readonly whatToDo: string }>(cells, rivalOwner, "hosting_readDomain", rivalAt)
+      try same([refused.domain.standing, refused.domain.problem], ["NeedsAttention", "Refused"])
+      try check(refused.whatToDo.includes("already in use"), "a domain another app holds says so")
+      try value(cells, rivalOwner, "hosting_disconnectDomain", rivalAt)
+      const kept = try value<{ readonly domain: Domain }>(cells, owner, "hosting_readDomain", at)
+      try same(kept.domain.standing, "Active")
+      try same(try route(config, routeKeys.domain("shop.example")), { host: "shop.example", app, standing: "active" })
+
+      try control(endpoints, config, "script", { moveHostname: "shop.example" })
+      try cells.advance(3_600_000)
+      const moved = try value<{ readonly domain: Domain; readonly whatToDo: string }>(cells, owner, "hosting_readDomain", at)
+      try same([moved.domain.standing, moved.domain.problem], ["NeedsAttention", "RecordWrong"])
+      try same(try route(config, routeKeys.domain("shop.example")), { host: "shop.example", app, standing: "needs_attention" })
 
       try value(cells, memberOf(org, "Admin"), "hosting_disconnectDomain", at)
       const gone = try value<{ readonly domain: Domain }>(cells, owner, "hosting_readDomain", at)
