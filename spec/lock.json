@@ -1656,8 +1656,8 @@
         "a3364d028444"
       ],
       "Story: Wire and tool bindings for checks / Checks declares its cross-area wires and read tool": [
-        "8ad7d9cbf3e0",
-        "ee27ba5e851a",
+        "859efaf31999",
+        "fa3d4d564855",
         "678a048cc563"
       ]
     },
@@ -2304,8 +2304,8 @@
         "c112cd34f493"
       ],
       "Story: Preview every change / Each thread has its own preview at its own address, and a deploy from one thread never changes another thread's preview": [
-        "4774fb7292e8",
-        "aa9f5a511b6e",
+        "be62e99ea7cf",
+        "f63d16868bcd",
         "c112cd34f493"
       ],
       "Story: Preview every change / A live preview opens only for a signed-in member whose role holds Preview": [
@@ -2396,14 +2396,14 @@
         "b24cdb9fec1d",
         "d1727077b569"
       ],
-      "Story: Ship to production safely / A merge to main is checked as a push is, and main's checked version is its newest merge whose run passed": [
-        "13b06e69cf82",
-        "b3099517931d",
-        "c112cd34f493"
+      "Story: Ship to production safely / A verified update to main is checked, and main's checked version is its newest update whose run passed": [
+        "a21020e01899",
+        "96cc08e3c460",
+        "d1727077b569"
       ],
       "Story: Ship to production safely / A deploy to production merges its thread to main first, and production then runs main": [
-        "e302d125b641",
-        "1c524c59cca5",
+        "f94fe0fd93ef",
+        "29d8b77805b3",
         "c112cd34f493"
       ],
       "Story: Ship to production safely / Nothing reaches production that has not passed checks and been approved by an Owner or Admin": [
@@ -2621,7 +2621,7 @@
       ],
       "Story: Wire and tool bindings for hosting / Hosting declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "9a4c88a6b8d0",
+        "533e678eb803",
         "678a048cc563"
       ]
     },
