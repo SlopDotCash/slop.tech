@@ -41,6 +41,7 @@ export interface ControlTwin {
   readonly advanceBuild: (project: string) => boolean
   readonly failBuild: (project: string) => boolean
   readonly takeDown: (project: string, part: "ThePreview" | "ThePublished", why: string) => boolean
+  readonly reinstate: (project: string, part: "ThePreview" | "ThePublished") => boolean
 }
 
 export interface ControlTwinOptions {

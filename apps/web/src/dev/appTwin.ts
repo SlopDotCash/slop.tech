@@ -222,6 +222,7 @@ export function makeAppTwin(kept: AppKept, { now, next, save, tell }: TwinClock,
     advanceBuild: (project: string) => onProject(project, advance),
     failBuild: (project: string) => onProject(project, fail),
     takeDown: (project: string, part: Hosting.Part, why: string) => onProject(project, (at) => hosted(at, { type: "takeDown", part, why }, "Staff")),
+    reinstate: (project: string, part: Hosting.Part) => onProject(project, (at) => hosted(at, { type: "reinstate", part }, "Staff")),
   }
 
   const firstFrame = (at: Where, sub: string) => (sub === projectSub(at, "builds", "builds") || sub === projectSub(at, "hosting", "") ? frameEvent(next()) : undefined)

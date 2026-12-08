@@ -2634,14 +2634,14 @@
         "d52c98660536"
       ],
       "Story: Create the app, follow its build and publish it / The project's one button is Building while a build runs, then Create app before the app was first built, Update app while the design differs from what was built, Publish while hosting would publish the preview, Open app while the published app answers, and otherwise none": [
-        "7f7f99a89e1a",
-        "49f173fe875c",
-        "b702f3d19c8b"
+        "40edd4bbab30",
+        "61ecd5578b63",
+        "c1870495ecd8"
       ],
       "Story: Create the app, follow its build and publish it / On a plan that builds no app, Create app and Update app are See plans, and a build's button is filled only while billing would hold what it uses": [
         "084c7f186157",
         "f15d6537f730",
-        "262a02c8a478"
+        "fb1ac9110a73"
       ],
       "Story: Create the app, follow its build and publish it / A build shows four stages, Planning, Building, Checking and Preview ready: those before the current one done, the current one working or, for a build that failed, was stopped or was refused, where it stopped, and those after waiting": [
         "e3b0c44298fc",
@@ -2659,9 +2659,9 @@
         "a55d0525e6ed"
       ],
       "Story: Create the app, follow its build and publish it / A finished build is told in the project until the person dismisses it, and the project's card says whether its app is building or its preview is ready": [
-        "68cc472d0393",
-        "1da890b2adbf",
-        "db5a99986fdb"
+        "859fe2ab1371",
+        "796f0d45e90f",
+        "77b6a9698440"
       ],
       "Story: Create the app, follow its build and publish it / Update app lists the versions of the design made since the one the app was built from": [
         "e3b0c44298fc",

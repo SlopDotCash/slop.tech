@@ -1360,18 +1360,27 @@ what is published in [Hosting](../hosting/) and names in
 
 Update app and Publish carry a dot. The first that holds, in that order,
 decides. A published app that billing paused or staff took down answers
-nobody, so the top bar offers no button for it.
+nobody, so the top bar offers no button for it. A preview staff took down is
+never published, from the top bar or the App tab: neither Publish nor
+publishing again offers it while its version is the one that would go
+online.
 
 ```quint
 import hosting as H from "../hosting"
 
 type Primary = CreateTheApp | BuildingIt | UpdateTheApp | PublishIt | OpenTheApp | NoAction
 
+pure def bringsBackATakedown(a: H::App): bool = H::isDown(a, H::ThePreview) and a.published == a.preview
+
+pure def publishOffered(a: H::App): bool = H::canPublish(a, H::Owner) and not(H::isDown(a, H::ThePreview))
+
+pure def republishOffered(a: H::App): bool = H::canRepublish(a, H::Owner) and not(bringsBackATakedown(a))
+
 pure def primaryOf(bs: Bu::Builds, outOfDate: bool, a: H::App): Primary =
   if (Bu::running(bs.current)) BuildingIt
   else if (bs.built < 0) CreateTheApp
   else if (outOfDate) UpdateTheApp
-  else if (H::canPublish(a, H::Owner)) PublishIt
+  else if (publishOffered(a)) PublishIt
   else if (H::publishedAnswers(a)) OpenTheApp
   else NoAction
 
@@ -1395,6 +1404,9 @@ pure def lawADotOnlyWhenSomethingIsBehind(bs: Bu::Builds, outOfDate: bool, a: H:
 pure def lawOpenAppOnlyWhileItAnswers(bs: Bu::Builds, outOfDate: bool, a: H::App): bool =
   primaryOf(bs, outOfDate, a) == OpenTheApp implies H::publishedAnswers(a)
 
+pure def lawATakenDownPreviewIsNeverPublished(bs: Bu::Builds, outOfDate: bool, a: H::App): bool =
+  H::isDown(a, H::ThePreview) implies (primaryOf(bs, outOfDate, a) != PublishIt and not(publishOffered(a)) and not(republishOffered(a) and a.published == a.preview))
+
 pure val unbuilt = { current: { ...planned, stage: Bu::NotStarted, number: 0, count: 0, held: false }, built: -1, marks: planned.marks, whole: "", app: "", next: 1, notice: false }
 pure val bsValues = Set(
   unbuilt,
@@ -1411,7 +1423,9 @@ pure val aValues = Set(
   { ...H::initial, preview: 1, live: 1, published: 1, online: true },
   { ...H::initial, preview: 1, live: 1, published: 1, online: true, publishedDown: "it copies a shop" },
   { ...H::initial, preview: 1, live: 1, published: 1, online: true, paused: true },
-  { ...H::initial, preview: 1, live: 1, previewDown: "it copies a shop" }
+  { ...H::initial, preview: 1, live: 1, previewDown: "it copies a shop" },
+  { ...H::initial, preview: 2, live: 2, published: 1, online: true, previewDown: "it copies a shop" },
+  { ...H::initial, preview: 1, live: 1, published: 1, online: false, previewDown: "it copies a shop" }
 )
 ```
 
@@ -1586,14 +1600,14 @@ pure def lawOnlyAFinishIsTold(bs: Bu::Builds): bool =
 ```
 
 Otherwise the card says what the app needs next, as the project's button
-does, or whether its published app is up or paused. A published app staff
-took down shows that as its one status.
+does, or whether its published app is up or paused. A preview or published
+app staff took down shows that as its one status.
 
 ```quint
 type CardSaid = SaysNothing | SaysBuilding | SaysFailed | SaysPreviewReady | SaysDesignChanged | SaysPublished | SaysPaused | SaysTakenDown
 
 pure def cardSaid(bs: Bu::Builds, outOfDate: bool, a: H::App): CardSaid =
-  if (H::isDown(a, H::ThePublished)) SaysTakenDown
+  if (H::isDown(a, H::ThePublished) or H::isDown(a, H::ThePreview)) SaysTakenDown
   else if (primaryOf(bs, outOfDate, a) == BuildingIt) SaysBuilding
   else if (toldOf(bs) == BuildFailed) SaysFailed
   else if (primaryOf(bs, outOfDate, a) == PublishIt) SaysPreviewReady
@@ -1603,7 +1617,7 @@ pure def cardSaid(bs: Bu::Builds, outOfDate: bool, a: H::App): CardSaid =
   else SaysNothing
 
 pure def lawATakedownIsTheCardsOneStatus(bs: Bu::Builds, outOfDate: bool, a: H::App): bool =
-  H::isDown(a, H::ThePublished) iff cardSaid(bs, outOfDate, a) == SaysTakenDown
+  (H::isDown(a, H::ThePublished) or H::isDown(a, H::ThePreview)) iff cardSaid(bs, outOfDate, a) == SaysTakenDown
 
 pure def lawPublishedOnlyWhileItAnswers(bs: Bu::Builds, outOfDate: bool, a: H::App): bool =
   cardSaid(bs, outOfDate, a) == SaysPublished implies H::publishedAnswers(a)

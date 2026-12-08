@@ -5,7 +5,8 @@ import { type ReactNode, useState } from "react"
 import type { Account } from "../../../gen/billing.effect.vibe"
 import { costOf, type Work } from "../../../gen/billing__prices.ts"
 import { type Build, type Builds, type Rule, running } from "../../../gen/builds.ts"
-import { buildDetailOn, callsLeft, changesSince, type Doing, dotOn, estimate, type Gate, heldFor, type Line, linesOf, minutesLeft, nameToUse, previewOffered, type Primary, publishedOffered, rulesSaid, seePlansFor, type StageSeen, stageSeen, storyRules, toldOf } from "../../../gen/web.effect.vibe"
+import { behind } from "../../../gen/hosting.ts"
+import { bringsBackATakedown, buildDetailOn, callsLeft, changesSince, type Doing, dotOn, estimate, type Gate, heldFor, type Line, linesOf, minutesLeft, nameToUse, previewOffered, type Primary, publishedOffered, publishOffered, republishOffered, rulesSaid, seePlansFor, type StageSeen, stageSeen, storyRules, toldOf } from "../../../gen/web.effect.vibe"
 import { type AppView, createApp, primaryNow, dismissBuild, goBack, NameRefused, publishApp, type Refusal, renameApp, republish, stopBuild, stopPublishing, updateApp } from "../../building.vibe"
 import { historyOf, type Shown } from "../../design.vibe"
 import { Icon } from "../../Icon.tsx"
@@ -191,10 +192,12 @@ function Track({ place, view, canEdit }: { readonly place: Place; readonly view:
   const { app, takenDown } = view.hosting
   const addresses = addressesOf(view)
   const building = running(view.build.builds.current)
-  const publish = (variant: "primary" | "outline") => <Button size="sm" variant={variant} onClick={() => void done(place, publishApp(place.org, place.project), "Published")}>Publish</Button>
+  const publish = <Button size="sm" onClick={() => void done(place, publishApp(place.org, place.project), "Published")}>Publish{behind(app) ? <Dot label="The preview is newer" /> : null}</Button>
+  const again = app.published > 0 && app.published === app.preview
+  const publishAgain = <Button size="sm" onClick={() => void done(place, republish(place.org, place.project), "Published again")}>Publish</Button>
   const stop = async () => {
     if (!(await done(place, stopPublishing(place.org, place.project)))) return
-    place.toast({ id: "app", title: "Stopped publishing", action: <Button size="sm" variant="ghost" onClick={() => void done(place, republish(place.org, place.project), "Published again")}>Undo</Button> })
+    place.toast({ id: "app", title: "Stopped publishing", ...(bringsBackATakedown(app) ? {} : { action: <Button size="sm" variant="ghost" onClick={() => void done(place, republish(place.org, place.project), "Published again")}>Undo</Button> }) })
   }
   return (
     <ol aria-label="Your app" className="grid gap-3 md:grid-cols-2">
@@ -204,7 +207,8 @@ function Track({ place, view, canEdit }: { readonly place: Place; readonly view:
         {takenDown.preview !== "" ? (
           <>
             <strong>Taken down</strong>
-            <p className="text-sm">{`${takenDown.preview}. It opens for nobody, you included, until our team puts it back.`}</p>
+            <p className="text-sm">{takenDown.preview}</p>
+            <p className="text-sm text-muted-foreground">It opens for nobody, you included, until our team puts it back.</p>
           </>
         ) : null}
         {building ? <p className="text-sm">A newer one is being built.</p> : view.build.outOfDate ? <p className="text-sm">The design has changed since.</p> : null}
@@ -228,7 +232,7 @@ function Track({ place, view, canEdit }: { readonly place: Place; readonly view:
             {app.paused ? <p className="text-sm">Paused with your plan. It opens again once your plan is back.</p> : null}
             {app.published < app.preview ? <p className="text-sm">The preview is newer.</p> : null}
             <div className="flex flex-wrap gap-2">
-              {canEdit && app.published < app.preview ? publish("primary") : null}
+              {canEdit && publishOffered(app) ? publish : null}
               {publishedOffered(app) ? <Button asChild size="sm" variant="outline"><a href={`https://${addresses.published}`} target="_blank" rel="noreferrer" aria-label="Open the published app">Open</a></Button> : null}
               {canEdit ? <Button size="sm" variant="ghost" onClick={() => void stop()}>Stop publishing</Button> : null}
             </div>
@@ -237,7 +241,7 @@ function Track({ place, view, canEdit }: { readonly place: Place; readonly view:
           <>
             <strong>{app.published > 0 ? "Not published" : "Not published yet"}</strong>
             <p className="text-sm text-muted-foreground">{`Publishing opens it to anyone at ${addresses.published}. It uses no calls.`}</p>
-            {canEdit ? <div>{app.published > 0 && app.published === app.preview ? <Button size="sm" onClick={() => void done(place, republish(place.org, place.project), "Published again")}>Publish</Button> : publish("primary")}</div> : null}
+            {canEdit && (again ? republishOffered(app) : publishOffered(app)) ? <div>{again ? publishAgain : publish}</div> : null}
           </>
         )}
       </Part>
