@@ -34,7 +34,7 @@ lemma PassChecksRequests(a: App, thread: int)
   }
 }
 
-// spec/hosting/index.md, "A merge to main is checked as a push is, and main's checked version is its newest merge whose run passed"
+// spec/hosting/index.md, "A verified update to main is checked, and main's checked version is its newest update whose run passed"
 lemma PassMainChecksRequests(a: App)
   ensures forall x :: x in passMainChecks(a).requests <==> (x in a.requests && x.branch != 0)
 {
@@ -149,7 +149,7 @@ lemma passChecks_ensures(a: App, thread: int)
   }
 }
 
-// spec/hosting/index.md, "A merge to main is checked as a push is, and main's checked version is its newest merge whose run passed"
+// spec/hosting/index.md, "A verified update to main is checked, and main's checked version is its newest update whose run passed"
 lemma passMainChecks_ensures(a: App)
   ensures (inv(a) ==> canPassMainChecks(a) ==> alwaysDeploysAreInThePast(passMainChecks(a)))
   ensures (inv(a) ==> canPassMainChecks(a) ==> alwaysEachThreadKeepsItsPreview(passMainChecks(a)))

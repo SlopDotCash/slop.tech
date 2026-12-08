@@ -12,6 +12,7 @@ import {
   emitChecksFinalSwarm,
   emitChecksPassHosting,
   emitChecksPassMainHosting,
+  emitChecksReceiveMainPush,
   emitChecksPassSwarm,
   emitChecksResultChat,
   emitChecksStoreCache,
@@ -390,6 +391,15 @@ const requestLeasedRevision = emit<Run, unknown, SourceRevision & { readonly org
   }),
 )
 
+const announceNativeMainPush = emit<Run, unknown, SourceRevision>(
+  emitChecksReceiveMainPush,
+  (_accepted, _before, detail) => {
+    const found = Schema.decodeUnknownOption(SourceRevisionSchema)(detail)
+    return Option.isSome(found) && found.value.ref === "refs/heads/main" ? found.value : undefined
+  },
+  (_revision, from) => ({ cell: from, key: "" as InstanceKey }),
+)
+
 function checksArea(leasedRevisions: boolean): AreaModule<"checks"> {
   const managedHost = {
     ...checksHost,
@@ -406,7 +416,7 @@ function checksArea(leasedRevisions: boolean): AreaModule<"checks"> {
     name: "checks",
     hosts: [leasedRevisions ? managedHost : checksHost],
     tools: readTool,
-    emits: leasedRevisions ? [...checksEmits, requestLeasedRevision] : checksEmits,
+    emits: leasedRevisions ? [...checksEmits, announceNativeMainPush, requestLeasedRevision] : checksEmits,
     accepts: checksAccepts,
     listens: checksListeners,
     webhooks: [],

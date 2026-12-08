@@ -4,6 +4,7 @@ export {
   buildPreviewBundle,
   buildPreviewHtml,
   hosting,
+  leasedHosting,
   HostingProvider,
   HostingProviderError,
   makeHostingProvider,

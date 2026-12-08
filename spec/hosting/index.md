@@ -177,16 +177,15 @@ pure def stepDeployRevives(before: App, after: App): bool =
 
 ### Each thread has its own preview at its own address, and a deploy from one thread never changes another thread's preview
 
-A thread has a preview once one of its pushes passed its checks, and an app
-has one exactly when one of its versions has: main's first version is a
-merge of a thread that has one. The preview is live, or was deleted when it
-expired; the next deploy from its thread creates it again at the same
-address. Main has no preview of its own: production runs it.
+A thread has a preview once one of its pushes passed its checks. A version
+passes from a thread with a preview or directly on main. A thread preview is
+live or was deleted when it expired. The next deploy from its thread
+creates it again at the same address. Production runs the checked version
+of main.
 
 ```quint
 pure def alwaysEachThreadKeepsItsPreview(a: App): bool =
-  ((a.passed.length() > 0) iff (a.threads.length() > 0)) and
-  (newestOf(0, a) > 0 implies a.threads.length() > 0) and
+  ((a.passed.length() > 0) iff (a.threads.length() > 0 or checkedOf(0, a) > 0)) and
   a.threads.every(t =>
     a.started.includes(t) and checkedOf(t, a) > 0 and a.passed.includes(checkedOf(t, a)) and
     previewOf(t, a).state != NoPreview)
@@ -537,15 +536,23 @@ pure val eval_witness_sometimesShippedFromAPullRequest = (
 )
 ```
 
-### A merge to main is checked as a push is, and main's checked version is its newest merge whose run passed
+### A verified update to main is checked, and main's checked version is its newest update whose run passed
 
 ([Checks](../checks/index.md#a-run-takes-a-push-or-a-merge-through-ten-stages-in-order-and-is-running-passed-failed-or-cancelled))
 A failed run on main leaves main's checked version as it was, and Checks
 opens it in the project chat
 ([Checks](../checks/index.md#a-failed-run-on-main-can-be-opened-in-the-project-chat)).
-A pass closes a request for main's older checked version.
+A pass closes a request for main's older checked version. If the managed Git
+repository confirms a direct update to main, that update advances main's newest
+version and leaves its previous checked version in place until checks pass.
+A thread's request closes if its version can no longer reach the newer main.
 
 ```quint
+pure def canReceiveMainPush(a: App): bool = true
+pure def receiveMainPush(a: App): App =
+  val received = { ...a, pushed: a.pushed + 1, newest: a.newest.put(0, a.pushed + 1) }
+  { ...received, requests: openRequests(received) }
+
 pure def canPassMainChecks(a: App): bool = checkedOf(0, a) < newestOf(0, a)
 pure def passMainChecks(a: App): App = {
   ...a, checked: a.checked.put(0, newestOf(0, a)), passed: a.passed.append(newestOf(0, a)),
@@ -557,10 +564,10 @@ pure def passMainChecks(a: App): App = {
 
 A deploy of main's checked version merges nothing. In a project mirrored to
 GitHub a deploy never merges: its thread was merged on its pull request.
-Nothing else in hosting merges a thread or moves main's newest version but
-a merge on a pull request or in VibeCloud, and main's checked version moves
-otherwise only when a run on main passes: a rollback leaves main as it is,
-and so does a deploy that fails.
+Only a merge on a pull request or in VibeCloud merges a thread. Those merges
+and a verified direct update in the managed Git repository move main's newest
+version. Main's checked version also moves when its checks pass. Rollback
+and a failed deploy both leave main as it is.
 
 ```quint
 pure def stepDeployMergesItsThread(before: App, via: str, after: App): bool =
@@ -571,7 +578,9 @@ pure def stepDeployMergesItsThread(before: App, via: str, after: App): bool =
   ((via == "promote" and before.mirrored) implies after.merged == before.merged) and
   (via == "merge" implies (after.merged.length() == before.merged.length() + 1 and newestOf(0, after) == after.pushed)) and
   ((via != "promote" and via != "merge") implies
-    (after.merged == before.merged and newestOf(0, after) == newestOf(0, before) and
+    (after.merged == before.merged and
+     (if (via == "receiveMainPush") newestOf(0, after) == after.pushed and after.pushed == before.pushed + 1
+      else newestOf(0, after) == newestOf(0, before)) and
      (via == "passMainChecks" or checkedOf(0, after) == checkedOf(0, before))))
 ```
 
@@ -1368,6 +1377,11 @@ pure val acceptChecksPassHosting: W::Wire = {
   name: "checksPassHosting", side: W::Accept, from: "checks",
   after: Set("runStage", "reuseStage", "pauseRun"), to: "hosting",
   does: "passChecks", as: "Owner", onRefused: W::Drop, machine: reflected
+}
+pure val acceptChecksReceiveMainPush: W::Wire = {
+  name: "checksReceiveMainPush", side: W::Accept, from: "checks",
+  after: Set("arrive"), to: "hosting",
+  does: "receiveMainPush", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 pure val acceptChecksPassMainHosting: W::Wire = {
   name: "checksPassMainHosting", side: W::Accept, from: "checks",

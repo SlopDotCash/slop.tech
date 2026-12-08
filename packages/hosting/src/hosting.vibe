@@ -1,6 +1,6 @@
 // spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Take it back"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Watch logs, requests, errors and cost"; spec/hosting/index.md, "Story: Wire and tool bindings for hosting"
-import { CellStore, accept, bindTools, defineArea, emit, host, shown, wholeState } from "@vc/kit"
-import type { Acting, AreaModule, CellRef, Endpoints, GenMachine, InstanceKey, Instant, OrgId, ProjectId } from "@vc/kit"
+import { CellStore, SourceRevisionSchema, accept, bindTools, defineArea, emit, host, shown, wholeState } from "@vc/kit"
+import type { Acting, AreaModule, CellRef, Endpoints, GenMachine, InstanceKey, Instant, OrgId, ProjectId, SourceRevision } from "@vc/kit"
 import {
   acceptApprovalsApproveHosting,
   acceptApprovalsRefuseHosting,
@@ -12,6 +12,7 @@ import {
   acceptChatReadyHosting,
   acceptChecksPassHosting,
   acceptChecksPassMainHosting,
+  acceptChecksReceiveMainPush,
   acceptProjectsMirrorHosting,
   emitHostingAcceptFeeBilling,
   emitHostingChargeBilling,
@@ -107,7 +108,7 @@ export service HostingProvider {
   queryObservability(appKey: string): CloudflareObservabilityResult!HostingProviderError
 }
 
-type HostingDetail = { readonly org?: string; readonly project?: string } | undefined
+type HostingDetail = { readonly org?: string; readonly project?: string; readonly source?: SourceRevision } | undefined
 
 const dayMs = 24 * 60 * 60 * 1000
 const hostingSelf: Role!! = Effect.succeed("Owner" as Role)
@@ -115,7 +116,16 @@ const hostingSelf: Role!! = Effect.succeed("Owner" as Role)
 const baseHostingLens = wholeState<App, App>(decodeState, initial)
 const hostingLens = {
   load: (key: InstanceKey) => baseHostingLens.load(key),
-  write: (key: InstanceKey, accepted: App, _detail: HostingDetail) => baseHostingLens.write(key, accepted, undefined),
+  write: (key: InstanceKey, accepted: App, detail: HostingDetail) => effect {
+    try baseHostingLens.write(key, accepted, undefined)
+    if (detail?.source !== undefined) {
+      const store = try CellStore
+      store.run(
+        "INSERT INTO row (area, kind, id, body) VALUES ('hosting', 'currentMainRevision', ?, ?) ON CONFLICT (area, kind, id) DO UPDATE SET body = excluded.body",
+        key, JSON.stringify({ source: detail.source, version: accepted.pushed }),
+      )
+    }
+  },
 }
 
 effect function readHostingState(key: InstanceKey): App!! {
@@ -944,6 +954,16 @@ export const hosting: AreaModule<"hosting"> = defineArea({
   ],
   providers: (secrets, endpoints) => Layer.succeed(HostingProvider, makeHostingProvider(secrets, endpoints)),
 })
+
+export const leasedHosting: AreaModule<"hosting"> = {
+  ...hosting,
+  accepts: [...hosting.accepts, accept<HostingEvent, Role, HostingDetail, SourceRevision>(
+    acceptChecksReceiveMainPush,
+    SourceRevisionSchema,
+    (source) => ({ event: { type: "receiveMainPush" }, detail: { source } }),
+    () => hostingSelf,
+  )],
+}
 
 export const box = {
   buildPreview: (version: number): { readonly bundle: string }!! =>

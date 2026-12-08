@@ -3,7 +3,7 @@ import { assert, it } from "@effect/vitest"
 import { billing, signStripePayload, type Wallet } from "@vc/billing"
 import { leasedChecks } from "@vc/checks"
 import { leasedContainers } from "@vc/containers"
-import { ensureDispatchNamespace } from "@vc/hosting"
+import { ensureDispatchNamespace, leasedHosting } from "@vc/hosting"
 import { identity } from "@vc/identity"
 import { artifactsRepoName, cellName, ids } from "@vc/kit"
 import type { CellRef, InstanceKey, Instant, OrgId, PersonId, Signal } from "@vc/kit"
@@ -415,7 +415,7 @@ it.live(`spec/checks/index.md, "Story: Check every change" — build the confirm
   },
 )
 
-it.live(`spec/checks/index.md, "Story: Check every change"; spec/system/index.md, "Story: Work runs only while the organization may pay for it" — prepare the pushed revision only under the organization's build lease`, () =>
+it.live(`spec/checks/index.md, "Story: Check every change"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/hosting/index.md, "A verified update to main is checked, and main's checked version is its newest update whose run passed" — prepare the pushed revision only under the organization's build lease`, () =>
   effect {
     provide leasedRevisionTwins {
       const { endpoints } = try Twins
@@ -439,9 +439,11 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/system/index.md
           apiUrl: "https://api.cloudflare.com", accountId, namespace, token: "artifacts_fixture",
           permits: memoryPermitStore(), clock: { now: Effect.sync(() => Date.now() as Instant) },
         }, dispatch)
-        const cells = try inCells([leasedChecks, leasedContainers(work), billing, identity], { namespace, policy: policiesFor("20"), webhooks: false })
+        const dir = scratchDir()
+        const cells = try inCells([leasedChecks, leasedContainers(work), billing, identity, leasedHosting], { dir, namespace, policy: policiesFor("20"), webhooks: false })
         try ensuring(effect {
-          const projectCell = try cells.at({ kind: "project", org, project })
+          const projectRef = { kind: "project" as const, org, project }
+          const projectCell = try cells.at(projectRef)
           const id = "verified-push"
           const push = {
             kind: "outside" as const, type: "repo.pushed", id,
@@ -459,7 +461,17 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/system/index.md
           for (let attempt = 0; attempt < 3 && observations.disposed === 0; attempt += 1) try cells.advance(5 * 60_000)
           try projectCell.command(push)
           try cells.settle()
-          try same({ created: observations.created, disposed: observations.disposed }, { created: 1, disposed: 1 })
+          const state = openDatabase(dbPathFor(dir, projectRef))
+          const [stored] = state.rows<{ readonly body: string }>("select body from row where area = 'hosting' and kind = 'currentMainRevision' and id = ''")
+          state.close()
+          const current = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
+            source: Schema.Struct({ id: Schema.String, sha: Schema.String }),
+            version: Schema.Number,
+          })))(stored?.body)
+          try same(
+            { created: observations.created, disposed: observations.disposed, current },
+            { created: 1, disposed: 1, current: { source: { id, sha }, version: 1 } },
+          )
           try same(observations.tokens.map((token) => Schema.decodeUnknownSync(Schema.Struct({ repo: Schema.String, scope: Schema.String }))(token)), [{ repo: name, scope: "read" }])
           try same(observations.commands.map((command) => command.env?.SLOP_SHA), [sha, undefined])
           const scripts = try Effect.promise(() => sendHttp("GET", `${endpoints.cloudflare}/__control/scripts`, { namespace }))
