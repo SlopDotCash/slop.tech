@@ -8,12 +8,14 @@ import {
   box,
   buildPreviewHtml,
   checkCustomHostname,
+  ensureDispatchNamespace,
   hosting,
   previewScriptName,
   productionScriptName,
   putWorkerSecret,
   queryCloudflareObservability,
   quoteMonthlyFee,
+  uploadRevision,
 } from "../src/index.ts"
 import type { App } from "../gen/hosting.ts"
 import { memberOf, memberWithPasskey } from "./session.auth.vibe"
@@ -182,6 +184,30 @@ it.live(`${storyPreview} — WfP preview upload with DO migrations + static asse
       const remaining = afterDelete.json as ReadonlyArray<{ readonly name: string }>
       try check(!remaining.some((s) => s.name === previewScriptName(key, 1)), "expired preview worker must be deleted")
       try cells.close()
+    }
+  },
+)
+
+it.live(`${storyShip} — upload distinct built content as immutable revision Workers`, () =>
+  effect {
+    provide twinsLayer {
+      const { endpoints } = try Twins
+      const namespace = `release-${ids.make("RunId")}`
+      const config = {
+        apiUrl: endpoints.cloudflare, accountId: "acc_release", dispatchNamespace: "vibecloud-tenants-test",
+        token: "cf_twin_token", namespace,
+      }
+      try promise(() => ensureDispatchNamespace(config))
+      const revision = { id: "push-1", org: "org_repo_owner", project: "prj_repo", ref: "refs/heads/main", sha: "1".repeat(40) }
+      const index = "<!doctype html><h1>From this commit</h1>"
+      const build = { revision, assets: [{ path: "/index.html", content: new TextEncoder().encode(index) }] }
+      const first = try uploadRevision(config, build)
+      const repeated = try uploadRevision(config, build)
+      const next = try uploadRevision(config, { ...build, revision: { ...revision, sha: "2".repeat(40) } })
+      try same(first.scriptName, repeated.scriptName)
+      try check(first.scriptName !== next.scriptName, "an older checked revision must retain its Worker")
+      const served = try promise(() => sendHttp("GET", `${endpoints.cloudflare}/__control/serve/${config.accountId}/${config.dispatchNamespace}/${first.scriptName}/`, { namespace }))
+      try same([served.status, served.text], [200, index])
     }
   },
 )

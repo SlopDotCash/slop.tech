@@ -9,6 +9,8 @@ export interface CloudflareConfig {
   readonly namespace?: string;
 }
 
+export type DispatchConfig = Omit<CloudflareConfig, "zoneId">;
+
 export interface WorkerModule {
   readonly name: string;
   readonly content: string | Uint8Array;
@@ -41,6 +43,7 @@ export interface WorkerUploadInput {
   readonly assets?: readonly StaticAsset[];
   readonly tags?: readonly string[];
   readonly message?: string;
+  readonly runWorkerFirst?: boolean;
 }
 
 export interface WorkerUploadResult {
@@ -91,17 +94,17 @@ function toBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-async function assetHashHex(bytes: Uint8Array): Promise<string> {
+export async function sha256Hex(bytes: Uint8Array): Promise<string> {
   const copy = new Uint8Array(bytes.byteLength);
   copy.set(bytes);
   const digest = await crypto.subtle.digest("SHA-256", copy);
   const view = new Uint8Array(digest);
   let hex = "";
   for (const b of view) hex += b.toString(16).padStart(2, "0");
-  return hex.slice(0, 32);
+  return hex;
 }
 
-function cfHeaders(config: CloudflareConfig, extra: Readonly<Record<string, string>> = {}): Record<string, string> {
+function cfHeaders(config: DispatchConfig, extra: Readonly<Record<string, string>> = {}): Record<string, string> {
   return {
     authorization: `Bearer ${config.token}`,
     ...(config.namespace !== undefined && config.namespace !== "" ? { "x-vibestack-namespace": config.namespace } : {}),
@@ -118,11 +121,11 @@ async function parseEnvelope<T>(response: Response, label: string): Promise<T> {
   return body.result;
 }
 
-function scriptBaseUrl(config: CloudflareConfig, scriptName: string): string {
+function scriptBaseUrl(config: DispatchConfig, scriptName: string): string {
   return `${trimSlash(config.apiUrl)}/client/v4/accounts/${encodeURIComponent(config.accountId)}/workers/dispatch/namespaces/${encodeURIComponent(config.dispatchNamespace)}/scripts/${encodeURIComponent(scriptName)}`;
 }
 
-export async function ensureDispatchNamespace(config: CloudflareConfig): Promise<void> {
+export async function ensureDispatchNamespace(config: DispatchConfig): Promise<void> {
   const url = `${trimSlash(config.apiUrl)}/client/v4/accounts/${encodeURIComponent(config.accountId)}/workers/dispatch/namespaces`;
   const response = await fetch(url, {
     method: "POST",
@@ -134,7 +137,7 @@ export async function ensureDispatchNamespace(config: CloudflareConfig): Promise
 }
 
 export async function uploadStaticAssets(
-  config: CloudflareConfig,
+  config: DispatchConfig,
   scriptName: string,
   assets: readonly StaticAsset[],
 ): Promise<string> {
@@ -142,7 +145,7 @@ export async function uploadStaticAssets(
   const byHash = new Map<string, { readonly bytes: Uint8Array; readonly contentType: string }>();
   for (const asset of assets) {
     const bytes = toBytes(asset.content);
-    const hash = await assetHashHex(bytes);
+    const hash = (await sha256Hex(bytes)).slice(0, 32);
     const normalizedPath = asset.path.startsWith("/") ? asset.path : `/${asset.path}`;
     manifest[normalizedPath] = { hash, size: bytes.byteLength };
     byHash.set(hash, { bytes, contentType: asset.contentType });
@@ -183,10 +186,9 @@ export async function uploadStaticAssets(
 }
 
 export async function uploadDispatchWorker(
-  config: CloudflareConfig,
+  config: DispatchConfig,
   input: WorkerUploadInput,
 ): Promise<WorkerUploadResult> {
-  await ensureDispatchNamespace(config);
   const assets = input.assets ?? [];
   const completionJwt = assets.length > 0 ? await uploadStaticAssets(config, input.scriptName, assets) : undefined;
   const baseBindings = [...(input.bindings ?? [])];
@@ -202,7 +204,10 @@ export async function uploadDispatchWorker(
     ...(input.tags !== undefined ? { tags: [...input.tags] } : {}),
     ...(input.message !== undefined ? { message: input.message } : {}),
     ...(completionJwt !== undefined
-      ? { assets: { jwt: completionJwt, config: { not_found_handling: "single-page-application" } } }
+      ? { assets: { jwt: completionJwt, config: {
+          not_found_handling: "single-page-application",
+          ...(input.runWorkerFirst === true ? { run_worker_first: true } : {}),
+        } } }
       : {}),
   };
   const form = new FormData();

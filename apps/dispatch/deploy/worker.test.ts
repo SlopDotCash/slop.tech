@@ -39,6 +39,32 @@ const gatewayUrl = Effect.gen(function* () {
   return outputs.url;
 });
 
+test(`A release activates one checked revision and ignores an older build finishing late (spec/hosting/index.md, "Story: Ship to production safely")`, Effect.gen(function* () {
+  const url = yield* gatewayUrl;
+  const route = { kind: "production", orgSlug: "fixture", projectSlug: "release" };
+  const first = { route, id: "first", sha: "a".repeat(40) };
+  const second = { route, id: "second", sha: "b".repeat(40) };
+  const record = { orgId: "org_fixture", projectId: "prj_release", env: "production", status: "active", scriptName: "tenant-second", deployedAt: Date.now() };
+  const stage = (intent: typeof first, proposed?: typeof record) => Effect.promise(() =>
+    fetch(`${url}/__test/release`, {
+      method: "POST",
+      body: JSON.stringify({ intent, record: proposed }),
+    }).then((response) => response.json()),
+  );
+  yield* stage(first);
+  yield* stage(second);
+  expect(yield* stage(first, { ...record, scriptName: "tenant-first" })).toBeNull();
+  expect(yield* stage(second, record)).toEqual(record);
+  yield* stage(first);
+  expect(yield* stage(first, { ...record, scriptName: "tenant-first" })).toBeNull();
+  expect(yield* stage(second, { ...record, scriptName: "tenant-reexecution" })).toEqual(record);
+  const served = yield* Effect.promise(() => fetch(`${url}/release`, {
+    headers: { "x-test-host": "fixture--release.slop.tech", "x-test-store": "d1" },
+  }));
+  expect(served.status).toBe(200);
+  expect(yield* Effect.promise(() => served.json())).toMatchObject({ tenant: "workerd-tenant", vibecloudEnv: "production" });
+}));
+
 test(`Preview every change: Dispatch Worker boots in local workerd with KV, D1, and tenant Worker bindings, sanitizes forwarded requests, enforces lifecycle refusals, and resolves custom domains from D1 (spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Use my own domain")`, Effect.gen(function* () {
   const url = yield* gatewayUrl;
   expect(url).toMatch(/^http:\/\/(?:localhost|127\.0\.0\.1):/);

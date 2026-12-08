@@ -1,0 +1,83 @@
+// spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"
+import { sha256Hex, uploadDispatchWorker, type DispatchConfig } from "./cloudflare.ts"
+
+export interface SourceRevision {
+  readonly id: string
+  readonly org: string
+  readonly project: string
+  readonly ref: string
+  readonly sha: string
+}
+
+export interface RevisionAsset {
+  readonly path: string
+  readonly content: Uint8Array
+}
+
+export interface BuiltRevision {
+  readonly revision: SourceRevision
+  readonly assets: ReadonlyArray<RevisionAsset>
+}
+
+export interface UploadedRevision {
+  readonly revision: SourceRevision
+  readonly scriptName: string
+  readonly etag: string
+}
+
+export error RevisionUploadFailed { readonly retryable: boolean }
+
+const encoder = new TextEncoder()
+const contentTypes = new Map([
+  ["css", "text/css"],
+  ["html", "text/html"],
+  ["js", "text/javascript"],
+  ["mjs", "text/javascript"],
+  ["json", "application/json"],
+  ["png", "image/png"],
+  ["jpg", "image/jpeg"],
+  ["jpeg", "image/jpeg"],
+  ["svg", "image/svg+xml"],
+  ["ico", "image/x-icon"],
+  ["webp", "image/webp"],
+  ["woff", "font/woff"],
+  ["woff2", "font/woff2"],
+  ["wasm", "application/wasm"],
+  ["txt", "text/plain"],
+])
+
+function assetType(path: string): string {
+  return contentTypes.get(path.slice(path.lastIndexOf(".") + 1).toLowerCase()) ?? "application/octet-stream"
+}
+
+async function upload(config: DispatchConfig, build: BuiltRevision): Promise<UploadedRevision> {
+  const { revision, assets } = build
+  const sorted = [...assets].sort((a, b) => a.path.localeCompare(b.path, "en"))
+  const hashes = await Promise.all(sorted.map(async (file) => [file.path, await sha256Hex(file.content)]))
+  const content = `export default { async fetch(request, env) {
+    const response = await env.ASSETS.fetch(request);
+    const result = new Response(response.body, response);
+    result.headers.set("x-slop-revision", ${JSON.stringify(revision.sha)});
+    return result;
+  } };`
+  const identity = await sha256Hex(encoder.encode(JSON.stringify([revision.org, revision.project, content, hashes])))
+  const scriptName = `tenant-${revision.sha.slice(0, 12)}-${identity.slice(0, 36)}`
+  const output = await uploadDispatchWorker(config, {
+    scriptName,
+    mainModule: "index.mjs",
+    modules: [{ name: "index.mjs", content }],
+    assets: sorted.map((asset) => ({ ...asset, contentType: assetType(asset.path) })),
+    runWorkerFirst: true,
+    tags: [`git:${revision.sha}`],
+    message: `Publish pushed commit ${revision.sha}`,
+  })
+  if (output.scriptName !== scriptName) throw new Error("Cloudflare returned a different tenant script")
+  return { revision, scriptName, etag: output.etag }
+}
+
+export effect function uploadRevision(config: DispatchConfig, build: BuiltRevision): UploadedRevision!RevisionUploadFailed {
+  return try Effect.tryPromise({
+    try: () => upload(config, build),
+    catch: () => new RevisionUploadFailed({ retryable: true }),
+  })
+}

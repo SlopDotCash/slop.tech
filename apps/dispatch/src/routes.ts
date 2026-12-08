@@ -40,6 +40,35 @@ export interface D1DatabaseLike {
   readonly prepare: (query: string) => D1StatementLike
 }
 
+export interface DispatchRouteDatabase extends D1DatabaseLike {
+  readonly prepare: (query: string) => {
+    readonly bind: (...values: ReadonlyArray<unknown>) => {
+      readonly first: <T = Record<string, unknown>>() => Promise<T | null>
+      readonly run: () => Promise<{ readonly meta: { readonly changes: number } }>
+    }
+  }
+}
+
+export type ReleaseRoute = {
+  readonly kind: "production"
+  readonly orgSlug: string
+  readonly projectSlug: string
+} | {
+  readonly kind: "custom"
+  readonly hostname: string
+}
+
+export interface ReleaseIntent {
+  readonly id: string
+  readonly route: ReleaseRoute
+  readonly sha: string
+}
+
+export interface ReleaseRouteStore {
+  readonly reserve: (intent: ReleaseIntent) => Promise<void>
+  readonly activate: (intent: ReleaseIntent, record: RouteRecord) => Promise<RouteRecord | undefined>
+}
+
 export interface MemoryRouteStore extends RouteStore {
   /** @throws {never} */ readonly setCustomDomain: (hostname: string, record: RouteRecord) => void
   /** @throws {never} */ readonly deleteCustomDomain: (hostname: string) => void
@@ -138,6 +167,32 @@ export function d1RouteStore(db: D1DatabaseLike): RouteStore {
     lookupCustomDomain: (hostname) => readKey(customDomainKey(hostname)),
     lookupPreview: (orgSlug, projectSlug, threadId) => readKey(previewRouteKey(orgSlug, projectSlug, threadId)),
     lookupProduction: (orgSlug, projectSlug) => readKey(productionRouteKey(orgSlug, projectSlug)),
+  }
+}
+
+function publicRouteKey(route: ReleaseRoute): string {
+  return route.kind === "custom" ? customDomainKey(route.hostname) : productionRouteKey(route.orgSlug, route.projectSlug)
+}
+
+export async function d1ReleaseRouteStore(db: DispatchRouteDatabase): Promise<ReleaseRouteStore> {
+  await db.prepare("CREATE TABLE IF NOT EXISTS dispatch_routes (route_key TEXT PRIMARY KEY, payload TEXT NOT NULL)").bind().run()
+  await db.prepare("CREATE TABLE IF NOT EXISTS dispatch_release_intent (ordinal INTEGER PRIMARY KEY AUTOINCREMENT, route_key TEXT NOT NULL, release_id TEXT NOT NULL, sha TEXT NOT NULL, payload TEXT, UNIQUE (route_key, release_id))").bind().run()
+  const latest = "ordinal = (SELECT MAX(ordinal) FROM dispatch_release_intent WHERE route_key = ?)"
+  return {
+    async reserve(intent) {
+      await db.prepare("INSERT INTO dispatch_release_intent (route_key, release_id, sha) VALUES (?, ?, ?) ON CONFLICT(route_key, release_id) DO NOTHING")
+        .bind(publicRouteKey(intent.route), intent.id, intent.sha).run()
+    },
+    async activate(intent, record) {
+      const key = publicRouteKey(intent.route)
+      const release = [key, intent.id, intent.sha, key]
+      await db.prepare(`UPDATE dispatch_release_intent SET payload = ? WHERE route_key = ? AND release_id = ? AND sha = ? AND ${latest} AND payload IS NULL`)
+        .bind(JSON.stringify(record), ...release).run()
+      const active = await db.prepare(
+        `INSERT INTO dispatch_routes (route_key, payload) SELECT route_key, payload FROM dispatch_release_intent WHERE route_key = ? AND release_id = ? AND sha = ? AND ${latest} AND payload IS NOT NULL ON CONFLICT(route_key) DO UPDATE SET payload = excluded.payload RETURNING payload`,
+      ).bind(...release).first<{ readonly payload: string }>()
+      return decodeRouteRecord(active?.payload)
+    },
   }
 }
 

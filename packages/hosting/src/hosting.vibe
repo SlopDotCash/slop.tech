@@ -54,6 +54,7 @@ import {
   deleteCustomHostname,
   deleteDispatchWorker,
   deleteWorkerSecret,
+  ensureDispatchNamespace,
   putWorkerSecret,
   queryCloudflareObservability,
   rollbackDispatchWorker,
@@ -255,6 +256,7 @@ export function makeHostingProvider(secrets: Readonly<Record<string, string>>, e
   return {
     deployPreview: (appKey, thread, version) =>
       runCf(async () => {
+        await ensureDispatchNamespace(cf)
         const scriptName = previewScriptName(appKey, thread)
         const tracked = getScopedProviderState(cf, appKey)
         const oldTag = tracked.previewMigrationTags[thread] ?? (version > 1 ? `v${version - 1}` : undefined)
@@ -282,6 +284,7 @@ export function makeHostingProvider(secrets: Readonly<Record<string, string>>, e
       runCf(() => deleteDispatchWorker(cf, previewScriptName(appKey, thread))),
     deployProduction: (appKey, version) =>
       runCf(async () => {
+        await ensureDispatchNamespace(cf)
         const scriptName = productionScriptName(appKey)
         const tracked = getScopedProviderState(cf, appKey)
         const oldTag = tracked.productionMigrationTag ?? (version > 1 ? `v${version - 1}` : undefined)

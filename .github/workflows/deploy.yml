@@ -86,6 +86,9 @@ jobs:
           STRIPE_WEBHOOK_SECRET: ${{ secrets.STRIPE_WEBHOOK_SECRET }}
           CF_EMAIL_TOKEN: ${{ secrets.CF_EMAIL_TOKEN }}
           EMAIL_FROM: ${{ vars.EMAIL_FROM }}
+          BOAT_API_KEY: ${{ secrets.BOAT_API_KEY }}
+          SLOP_ARTIFACTS_API_TOKEN: ${{ secrets.SLOP_ARTIFACTS_API_TOKEN }}
+          SLOP_WFP_RUNTIME_TOKEN: ${{ secrets.SLOP_WFP_RUNTIME_TOKEN }}
           SLOP_CONTROL_DOMAIN: ${{ vars.SLOP_CONTROL_DOMAIN }}
           SLOP_CACHE_DOMAIN: ${{ vars.SLOP_CACHE_DOMAIN }}
           SLOP_STAGING_CONTROL_DOMAIN: ${{ vars.SLOP_STAGING_CONTROL_DOMAIN }}
