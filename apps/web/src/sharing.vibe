@@ -1,6 +1,5 @@
 // spec/web/index.md, "Story: Share a project and open what is shared"; spec/review/index.md, "Story: Share the design"
 import { type InstanceKey, type OrgId, type PersonId, type ProjectId, Transport } from "@vc/kit"
-import { toolReadBuild } from "../gen/builds.effect.vibe"
 import { toolDownload } from "../gen/design.effect.vibe"
 import { type Access } from "../gen/web.effect.vibe"
 import { type Can, type Part, Schemas, toolChooseAudience, toolInvite, toolInviteViewer, toolReadSharing, toolReport, toolUninvite, toolUninviteViewer } from "../gen/review.effect.vibe"
@@ -81,13 +80,6 @@ export const presenceOf = (org: OrgId, project: ProjectId) =>
 
 export const projectNamed = (org: OrgId, project: ProjectId) =>
   watched(org, project, "projects", project) |> Stream.map(%, (frame) => (isRecord(frame.state) ? stringOf(frame.state.name) : ""))
-
-schema BuildShape {
-  readonly builds: { readonly app: string }
-}
-
-export const appOf = (org: OrgId, project: ProjectId) =>
-  Stream.fromEffect(read(toolReadBuild.instance.fullName, { org, project }, BuildShape) |> Effect.map(%, (build) => build.builds.app) |> Effect.orElseSucceed(%, () => ""))
 
 export effect function chooseWho(org: OrgId, project: ProjectId, part: Part, audience: Audience) {
   try asked(toolChooseAudience.instance.fullName, { org, project, part, audience })

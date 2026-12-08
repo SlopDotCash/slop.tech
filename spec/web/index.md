@@ -1325,6 +1325,279 @@ pure val commentValues = Set(
 )
 ```
 
+## Story: Create the app, follow its build and publish it
+
+> As a person who designed an app, I want one button that says what my app
+> needs next, a build I can follow in plain words from any device, and the
+> preview and the published app side by side with Publish and Go back, so
+> that I make a real app and put it out without knowing how it is built.
+
+Inside a project, once it has a design, the top bar holds one primary button
+on every tab but App, which holds its own actions. Before the first build
+the App tab says what Create app does, about how long it takes and what it
+uses. Create app asks for the app's name, labelled Address with ".slop.tech"
+after it; a name that cannot be had is refused with the reason and a free
+name to use instead, and the build starts from the design and stories as
+they are. A build shows its four stages and, under the current one, a line
+for each story it works on, waiting, working, being tidied up ("Nothing for
+you to do") or done, with a rough time left; Stop ends it, using nothing.
+Leaving and coming back, on any device, shows it where it is. A finished
+build shows a banner in the project until it is dismissed, and the project's
+card says so; a failed one says "Something went wrong. Try again" and used
+nothing. Update app lists what changed since the app was built, and its
+build names only the stories that changed. The preview shows its address
+with Open and Share; the published app its address, Publish while the
+preview is newer, "Go back to the previous version", which changes the app
+and not what its users saved, and Stop publishing, whose Undo publishes it
+again. A preview or published app staff took down says so, with the reason
+they gave. The app's name can be changed, after a warning that its old
+addresses stop working. The build's own rules are in [Builds](../builds/),
+what is published in [Hosting](../hosting/) and names in
+[Names](../hosting/names.md).
+
+### The project's one button is Building while a build runs, then Create app before the app was first built, Update app while the design differs from what was built, Publish while hosting would publish the preview, and otherwise Open app
+
+Update app and Publish carry a dot. The first that holds, in that order,
+decides.
+
+```quint
+import hosting as H from "../hosting"
+
+type Primary = CreateTheApp | BuildingIt | UpdateTheApp | PublishIt | OpenTheApp
+
+pure def primaryOf(bs: Bu::Builds, outOfDate: bool, a: H::App): Primary =
+  if (Bu::running(bs.current)) BuildingIt
+  else if (bs.built < 0) CreateTheApp
+  else if (outOfDate) UpdateTheApp
+  else if (H::canPublish(a, H::Owner)) PublishIt
+  else OpenTheApp
+
+pure def dotOn(primary: Primary): bool = primary == UpdateTheApp or primary == PublishIt
+
+pure def lawARunningBuildIsShown(bs: Bu::Builds, outOfDate: bool, a: H::App): bool =
+  Bu::running(bs.current) iff primaryOf(bs, outOfDate, a) == BuildingIt
+
+pure def lawCreateOnlyBeforeTheFirstBuild(bs: Bu::Builds, outOfDate: bool, a: H::App): bool =
+  primaryOf(bs, outOfDate, a) == CreateTheApp implies (bs.built < 0 and not(Bu::running(bs.current)))
+
+pure def lawUpdateOnlyWhileOutOfDate(bs: Bu::Builds, outOfDate: bool, a: H::App): bool =
+  primaryOf(bs, outOfDate, a) == UpdateTheApp implies (outOfDate and bs.built >= 0)
+
+pure def lawPublishOnlyWhatHostingTakes(bs: Bu::Builds, outOfDate: bool, a: H::App): bool =
+  primaryOf(bs, outOfDate, a) == PublishIt implies H::canPublish(a, H::Owner)
+
+pure def lawADotOnlyWhenSomethingIsBehind(bs: Bu::Builds, outOfDate: bool, a: H::App): bool =
+  dotOn(primaryOf(bs, outOfDate, a)) implies (outOfDate or H::canPublish(a, H::Owner))
+
+pure val unbuilt = { current: { ...planned, stage: Bu::NotStarted, number: 0, count: 0, held: false }, built: -1, marks: planned.marks, whole: "", app: "", next: 1, notice: false }
+pure val bsValues = Set(
+  unbuilt,
+  { ...unbuilt, app: "yoga" },
+  { ...unbuilt, app: "yoga", built: 3, whole: "w1", next: 2, notice: true, current: { ...planned, stage: Bu::PreviewReady, merged: true } },
+  { ...unbuilt, app: "yoga", next: 2, current: planned },
+  { ...unbuilt, app: "yoga", next: 2, notice: true, current: { ...planned, stage: Bu::Failed, why: Bu::Broken } }
+)
+pure val outOfDateValues = Set(false, true)
+pure val aValues = Set(
+  H::initial,
+  { ...H::initial, preview: 1, live: 1 },
+  { ...H::initial, preview: 2, live: 2, published: 1, online: true },
+  { ...H::initial, preview: 1, live: 1, published: 1, online: true },
+  { ...H::initial, preview: 1, live: 1, published: 1, online: true, publishedDown: "it copies a shop" }
+)
+```
+
+### On a plan that builds no app, Create app and Update app are See plans, and a build's button is filled only while billing would hold what it uses
+
+Builds choose their own model sizes, so what a build uses does not depend on
+the size chosen in the composer.
+
+```quint
+pure def buildsOn(primary: Primary): bool = primary == CreateTheApp or primary == UpdateTheApp
+
+pure def workFor(primary: Primary): Pr::Work = if (primary == CreateTheApp) Pr::CreateApp else Pr::UpdateApp
+
+pure def seePlansFor(account: B::Account, primary: Primary): bool = buildsOn(primary) and not(Pr::buildsApps(account.plan))
+
+pure def heldFor(account: B::Account, primary: Primary): bool = buildsOn(primary) and B::grants(account, workFor(primary), Sz::Medium)
+
+pure def lawFreeSeesPlans(account: B::Account, primary: Primary): bool =
+  (account.plan == Pr::Free and buildsOn(primary)) implies seePlansFor(account, primary)
+
+pure def lawAFilledBuildButtonIsOneBillingHolds(account: B::Account, primary: Primary): bool =
+  heldFor(account, primary) implies (not(seePlansFor(account, primary)) and B::grants(account, workFor(primary), Sz::Medium))
+
+pure val primaryValues = Set(CreateTheApp, UpdateTheApp, PublishIt)
+```
+
+### A build shows four stages, Planning, Building, Checking and Preview ready: those before the current one done, the current one working or, for a build that failed, was stopped or was refused, where it stopped, and those after waiting
+
+```quint
+type StageSeen = StageWaiting | StageWorking | StageDone | StoppedHere
+
+pure def stageAt(b: Bu::Build): int =
+  if (b.stage == Bu::NotStarted) -1
+  else if (b.stage == Bu::Planning) 0
+  else if (b.stage == Bu::Building) 1
+  else if (b.stage == Bu::Checking) 2
+  else if (b.stage == Bu::PreviewReady) 3
+  else if (b.count == 0) 0
+  else if (b.merged) 2
+  else 1
+
+pure def stageSeen(b: Bu::Build, stage: int): StageSeen =
+  if (b.stage == Bu::PreviewReady or stage < stageAt(b)) StageDone
+  else if (stage > stageAt(b)) StageWaiting
+  else if (Bu::running(b)) StageWorking
+  else StoppedHere
+
+pure def lawAReadyBuildIsDoneAtEveryStage(b: Bu::Build, stage: int): bool =
+  (b.stage == Bu::PreviewReady and stage <= 3) implies stageSeen(b, stage) == StageDone
+
+pure def lawOnlyARunningBuildIsWorking(b: Bu::Build, stage: int): bool =
+  stageSeen(b, stage) == StageWorking implies Bu::running(b)
+
+pure def lawAnEndedBuildStopsAtOneStage(b: Bu::Build, stage: int): bool =
+  stageSeen(b, stage) == StoppedHere implies (stage == stageAt(b) and not(Bu::running(b)) and b.stage != Bu::PreviewReady)
+
+pure val booking = { story: 2, text: "Two bookings never overlap", quint: "pure def alwaysNoOverlap(s: State): bool = true", proves: true, state: Bu::NotChecked }
+pure val planned = {
+  number: 1, kind: Bu::Create, who: "person_1", revision: 3, whole: "w1", began: 0, stage: Bu::Building, held: true,
+  marks: List({ story: 2, title: "Book a table", mark: "m1" }, { story: 4, title: "Cancel a booking", mark: "m1" }), asked: List(2, 4),
+  call: "call_1", recorded: true,
+  steps: Map(0 -> { story: 2, title: "Book a table", state: Bu::Done, activity: Bu::Idle }, 1 -> { story: 4, title: "Cancel a booking", state: Bu::Repairing, activity: Bu::Writing }),
+  count: 2, rules: List(booking), merged: false, previewed: false, waited: 0, repaired: true, why: Bu::NoReason
+}
+pure val bValues = Set(
+  { ...planned, stage: Bu::NotStarted, number: 0, count: 0, held: false },
+  { ...planned, stage: Bu::Planning, count: 0, rules: List() },
+  planned,
+  { ...planned, stage: Bu::Checking, merged: true, rules: List({ ...booking, state: Bu::Proved }) },
+  { ...planned, stage: Bu::PreviewReady, merged: true },
+  { ...planned, stage: Bu::Failed, why: Bu::Broken },
+  { ...planned, stage: Bu::Refused, why: Bu::NotOnPlan, count: 0, rules: List() }
+)
+pure val stageValues = Set(0, 1, 2, 3)
+pure val storyIdValues = Set(0, 2, 4)
+```
+
+### Under the current stage the build lists what its helpers are doing, each line named after a story or after none, and waiting, working, being tidied up or done
+
+While planning, each story the build was asked to build is a line, done once
+its rules are written. While building, each step is a line. While checking,
+each story is a line, done once every rule of it is checked and being tidied
+up while one fails, followed by any step still being fixed. A line names only
+a story the build was made from, as the design titled it, or none, so nothing
+a model wrote is shown.
+
+```quint
+pure val taskNumbers: List[int] = List(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31)
+
+type Line = { story: int, title: str, state: Bu::StepState, activity: Bu::Activity, checking: bool }
+
+pure def buildSteps(b: Bu::Build): List[Line] =
+  taskNumbers.select(i => i < b.count).listMap(i =>
+    { story: Bu::taskOf(b, i).story, title: Bu::taskOf(b, i).title, state: Bu::taskOf(b, i).state, activity: Bu::taskOf(b, i).activity, checking: false })
+
+pure def rulesFor(b: Bu::Build, storyId: int): List[Bu::Rule] = b.rules.select(r => r.story == storyId)
+
+pure def ruled(b: Bu::Build, storyId: int): bool = rulesFor(b, storyId).length() > 0
+
+pure def allChecked(b: Bu::Build, storyId: int): bool = ruled(b, storyId) and rulesFor(b, storyId).every(r => r.state != Bu::NotChecked)
+
+pure def planningLine(b: Bu::Build, storyId: int): Line =
+  { story: storyId, title: Bu::markOf(b.marks, storyId).title, state: if (ruled(b, storyId)) Bu::Done else Bu::Working, activity: Bu::Writing, checking: false }
+
+pure def checkingLine(b: Bu::Build, storyId: int): Line =
+  { story: storyId, title: Bu::markOf(b.marks, storyId).title,
+    state: if (rulesFor(b, storyId).some(r => r.state == Bu::Failing)) Bu::Repairing else if (allChecked(b, storyId)) Bu::Done else Bu::Working,
+    activity: Bu::Testing, checking: true }
+
+pure def linesOf(b: Bu::Build): List[Line] =
+  val at = stageAt(b)
+  if (at == 0) b.asked.listMap(s => planningLine(b, s))
+  else if (at == 1) buildSteps(b)
+  else if (at == 2) b.asked.listMap(s => checkingLine(b, s)).concat(buildSteps(b).select(p => p.state != Bu::Done))
+  else List()
+
+pure def lawAPlanningLineIsTitledAsItsStory(b: Bu::Build, storyId: int): bool =
+  planningLine(b, storyId).title == Bu::markOf(b.marks, storyId).title and checkingLine(b, storyId).title == Bu::markOf(b.marks, storyId).title
+```
+
+### The time left is worked out from the work still to do, the same way before a build starts and while it runs
+
+Each story a build is asked for is four parts of work: writing its rules,
+building it, which counts twice, and checking it; a step still to do counts
+twice. Two parts take about a minute, and it is never less than one. Before
+Create app the estimate counts every story of the design.
+
+```quint
+pure val partsPerStory = 4
+
+pure def minutesFor(parts: int): int = if (parts <= 2) 1 else (parts + 1) / 2
+
+pure def estimate(stories: int): int = minutesFor(partsPerStory * stories)
+
+pure def partsLeftOf(b: Bu::Build, storyId: int): int =
+  (if (ruled(b, storyId)) 0 else 1) + (if (buildSteps(b).some(p => p.story == storyId)) 0 else 2) + (if (allChecked(b, storyId)) 0 else 1)
+
+pure def minutesLeft(b: Bu::Build): int =
+  minutesFor(b.asked.foldl(0, (n, s) => n + partsLeftOf(b, s)) + 2 * buildSteps(b).select(p => p.state != Bu::Done).length())
+
+pure def lawNeverLessThanAMinute(parts: int): bool = minutesFor(parts) >= 1
+
+pure val partsValues = Set(-1, 0, 3, 12)
+```
+
+### A finished build is told in the project until the person dismisses it, and the project's card says whether its app is building or its preview is ready
+
+```quint
+type Told = NothingTold | PreviewIsReady | BuildFailed
+
+pure def toldOf(bs: Bu::Builds): Told =
+  if (not(bs.notice)) NothingTold
+  else if (bs.current.stage == Bu::PreviewReady) PreviewIsReady
+  else if (bs.current.stage == Bu::Failed) BuildFailed
+  else NothingTold
+
+pure def lawOnlyAFinishIsTold(bs: Bu::Builds): bool =
+  toldOf(bs) != NothingTold implies (bs.notice and not(Bu::running(bs.current)))
+```
+
+### Update app lists the versions of the design made since the one the app was built from
+
+```quint
+pure def changesSince(versions: List[int], built: int): List[int] = versions.select(v => v > built)
+
+pure def lawAChangeListedIsLater(versions: List[int], built: int): bool = changesSince(versions, built).every(v => v > built)
+
+pure val versionsValues = Set(List(), List(5, 4, 3), List(2))
+pure val builtValues = Set(-1, 3)
+```
+
+### Create app and a change of name take a name Names finds free, and a name refused comes with its reason and a free name to use instead
+
+```quint
+pure def nameToUse(free: bool, asked: str, suggestion: str): str = if (free) asked else suggestion
+
+pure def lawAFreeNameIsTheOneAsked(free: bool, asked: str, suggestion: str): bool =
+  free implies nameToUse(free, asked, suggestion) == asked
+
+pure val askedValues = Set("yoga", "paypa1")
+pure val suggestionValues = Set("yoga-app")
+pure val freeValues = Set(true, false)
+```
+
+### A preview or published app staff took down says so on App, with the reason they gave, and Go back is not offered for it
+
+```quint
+pure def downSaid(a: H::App, part: H::Part): str = if (part == H::ThePreview) a.previewDown else a.publishedDown
+
+pure def lawATakedownSaysWhy(a: H::App, part: H::Part): bool = H::isDown(a, part) iff downSaid(a, part) != ""
+
+pure def lawNoGoingBackFromATakedown(a: H::App): bool = H::isDown(a, H::ThePublished) implies not(H::canGoBack(a, H::Owner))
+```
+
 ## Story: Choose what I see
 
 > As a person, I want Settings to hold my theme, my Advanced switch, the
@@ -1367,19 +1640,34 @@ pure val eval_witness_sometimesTheGateOpen = ("knowAdvanced", true)
 
 ### With Advanced mode off, no advanced detail is shown, from a menu or from an address typed by hand
 
-Each story's rules show inside the story on Stories, and only while the
-switch is on; while it is unread they wait. No page, address or menu item of
-their own holds them, so neither a menu nor an address typed by hand reaches
-them.
+Each story's rules show inside the story on Stories, and each build's
+technical detail on App, and only while the switch is on; while it is unread
+they wait. No page, address or menu item of their own holds them, so neither
+a menu nor an address typed by hand reaches them.
 
 ```quint
 type Page = DesignPage | StoriesPage | AppPage | HistoryPage
 
 pure def storyRulesOn(gate: Gate, p: Page): bool = gate == On and p == StoriesPage
 
+pure def buildDetailOn(gate: Gate, p: Page): bool = gate == On and p == AppPage
+
 pure def lawNoAdvancedDetailWithTheSwitchOff(gate: Gate, p: Page): bool =
-  gate != On implies not(storyRulesOn(gate, p))
+  gate != On implies not(storyRulesOn(gate, p) or buildDetailOn(gate, p))
 
 pure def lawEachStoryShowsItsRulesWithTheSwitchOn(p: Page): bool =
   p == StoriesPage implies storyRulesOn(On, p)
+```
+
+### With Advanced mode on, each story shows the rules its app's build wrote for it, each with its state and, on request, its formal model, and before any are written says so
+
+A rule is proved, tested, failing or not checked yet, as the checks found.
+The rules are those of the build now or last shown; Advanced mode shows them
+and changes none.
+
+```quint
+pure def storyRules(bs: Bu::Builds, storyId: int): List[Bu::Rule] = rulesFor(bs.current, storyId)
+
+pure def lawAStoryShowsOnlyItsOwnRules(bs: Bu::Builds, storyId: int): bool = storyRules(bs, storyId).every(r => r.story == storyId)
+
 ```
