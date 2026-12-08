@@ -179,6 +179,34 @@ test("Work as a team and fund the wallet: a signed-in founder creates an organiz
   expect(yield* wallet(ownerCookie)).toEqual({ made: true, balance: 1000, trialGranted: true });
   expect((yield* deliver("evt_workerd_checkout_replay")).status).toBe(200);
   expect(yield* wallet(ownerCookie)).toEqual({ made: true, balance: 1000, trialGranted: true });
+
+  const sessionReply = yield* Effect.promise(() => fetch(`${url}/auth/get-session`, { headers: { cookie: ownerCookie } }));
+  expect(sessionReply.status).toBe(200);
+  const founderId = Schema.decodeUnknownSync(Schema.Struct({ user: Schema.Struct({ id: Schema.String }) }))(yield* Effect.promise(() => sessionReply.json())).user.id;
+  const todoProject = ids.make("ProjectId");
+  const rootThread = `thr_${todoProject.slice(4)}` as const;
+  const projectReply = yield* post("/api/v1/tools/projects_create", {
+    org, project: todoProject, origin: "Prompted", name: "Todo App", prompt: "Build a new todo app",
+  }, { cookie: ownerCookie, "idempotency-key": "workerd-founder-todo" });
+  expect(projectReply.status).toBe(200);
+  expect(Schema.decodeUnknownSync(Schema.Struct({ kind: Schema.Literal("done") }))(yield* Effect.promise(() => projectReply.json())).kind).toBe("done");
+  const threadReply = yield* post("/api/v1/tools/chat_startThread", {
+    org, project: todoProject, thread: rootThread, mode: "build", prompt: "Build a new todo app", message: "Build a new todo app",
+  }, { cookie: ownerCookie, "idempotency-key": "workerd-founder-thread" });
+  expect(threadReply.status).toBe(200);
+  expect(Schema.decodeUnknownSync(Schema.Struct({ kind: Schema.Literal("done") }))(yield* Effect.promise(() => threadReply.json())).kind).toBe("done");
+  const listedProjects = yield* Effect.promise(() => fetch(`${url}/api/v1/lists/projects?org=${encodeURIComponent(org)}`, { headers: { cookie: ownerCookie } }));
+  expect(listedProjects.status).toBe(200);
+  const projectItems = Schema.decodeUnknownSync(Schema.Struct({ items: Schema.Array(Schema.Struct({ project_id: Schema.String, name: Schema.String })) }))(yield* Effect.promise(() => listedProjects.json())).items;
+  expect(projectItems).toEqual([{ project_id: todoProject, name: "Todo App" }]);
+  const listedWaiting = yield* Effect.promise(() => fetch(`${url}/api/v1/lists/waiting?org=${encodeURIComponent(org)}&person=${encodeURIComponent(founderId)}`, { headers: { cookie: ownerCookie } }));
+  expect(listedWaiting.status).toBe(200);
+  const threadStop = new AbortController();
+  const threadStage = yield* Effect.gen(function* () {
+    const next = yield* openWatch<{ readonly stage: string }>(watchOf(url, `thread:${org}/${todoProject}/${rootThread}/chat/${rootThread}`), { cookie: ownerCookie }, threadStop.signal);
+    return (yield* next())?.frame?.state.stage;
+  }).pipe(Effect.ensuring(Effect.sync(() => threadStop.abort())));
+  expect(threadStage).toBe("Working");
 }));
 
 test("Connect the agent I already use: in local workerd the control Worker answers its routes, sends an agent that has not signed in to where it signs in, and a signed-in CLI's tool call reaches each of the seven cells, which keeps it in its own SQLite (spec/handoff/index.md, \"Story: Connect the agent I already use\")", Effect.gen(function* () {

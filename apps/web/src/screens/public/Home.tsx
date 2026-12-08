@@ -9,17 +9,15 @@ import {
   type PromptAttachment,
   readBrowserFiles,
   saveHomeDraft,
-  toAttachmentInput,
 } from "../../attachments.ts"
 import type { ProjectRow } from "../../frames.vibe"
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
 import { type Kept, navigate } from "../../location.ts"
-import { attempt } from "../../run.ts"
+import { createProjectAndThread } from "../../projects.ts"
 import type { Viewer } from "../../session.vibe"
 import { type AppRuntime, projectsOf, useFrame, valueOf } from "../../shell/watches.ts"
 import { to } from "../../shell/where.ts"
-import { callTool } from "../../transport.vibe"
 import { agentDeeplinks, agentPrompt } from "./agentLinks.ts"
 import { AgentMark } from "./AgentMark.tsx"
 
@@ -28,9 +26,6 @@ const statusOf = (project: ProjectRow): { readonly variant: "warning" | "info" |
   if (project.running > 0) return { variant: "info", label: `${project.running} running` }
   return { variant: "success", label: "Ready" }
 }
-
-const slugify = (text: string) =>
-  text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32) || "new-project"
 
 const copyPrompt = (text: string) => {
   if (typeof navigator === "undefined" || navigator.clipboard === undefined) return
@@ -192,38 +187,24 @@ export function Home({ runtime, viewer, kept }: { readonly runtime: AppRuntime; 
       return
     }
     setStarting(true)
-    const fallbackTitle = attachments[0]?.name.replace(/\.[^.]+$/, "") || "New project"
-    const name = text ? text.split(/\s+/).slice(0, 4).join(" ") : fallbackTitle
-    const id = slugify(name)
-    const promptForCreate = text || `Attached ${attachments.map((item) => item.name).join(", ")}`
-    const created = await attempt(runtime, callTool("projects_create", {
+    setAttachError(undefined)
+    const outcome = await createProjectAndThread(runtime, {
       org: home.id,
-      id,
-      name,
       source: "prompt",
-      prompt: promptForCreate,
-    }))
-    if (created.kind === "failed" || created.value.kind === "refused") {
-      setStarting(false)
-      navigate(`/${encodeURIComponent(home.id)}`, { kept: { prompt: text, attachments } })
-      return
-    }
-    const payload = attachments.map(toAttachmentInput)
-    const started = await attempt(runtime, callTool("chat_startThread", {
-      org: home.id,
-      project: id,
-      thread: "root",
-      mode: "build",
-      ...(text ? { prompt: text, message: text } : {}),
-      ...(payload.length > 0 ? { attachments: payload } : {}),
-    }))
+      prompt: text,
+      attachments,
+    })
     setStarting(false)
-    if (started.kind === "ok" && started.value.kind === "done") {
-      clearHomeDraft()
-      navigate(to.chat(home.id, id), { kept: { sentTurn: { text, attachments } } })
+    if (!outcome.ok) {
+      setAttachError(outcome.message)
       return
     }
-    navigate(to.chat(home.id, id), { kept: { prompt: text, attachments } })
+    if (outcome.threadStarted) {
+      clearHomeDraft()
+      navigate(to.chat(home.id, outcome.id), { kept: { sentTurn: { text, attachments } } })
+      return
+    }
+    navigate(to.chat(home.id, outcome.id), { kept: { prompt: text, attachments } })
   }
 
   return (

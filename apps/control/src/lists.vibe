@@ -473,6 +473,13 @@ export interface ListSubscription {
   readonly kind: ListKind
 }
 
+const personIdPattern = /^[A-Za-z0-9_-]{1,128}$/
+
+function parsePersonId(raw: string | null): PersonId | undefined {
+  if (raw === null || raw === "") return undefined
+  return ids.parse("PersonId", raw) ?? (personIdPattern.test(raw) ? (raw as PersonId) : undefined)
+}
+
 export function parseListSubscription(sub: string): ListSubscription | undefined {
   if (!sub.startsWith("list:")) return undefined
   const parts = sub.slice("list:".length).split(":")
@@ -480,12 +487,13 @@ export function parseListSubscription(sub: string): ListSubscription | undefined
   const [rawScope = "", rawKind = ""] = parts
   if (!isListKind(rawKind)) return undefined
   if (rawScope === "platform") return staffOnlyKinds.has(rawKind) ? { sub, scope: "platform", kind: rawKind } : undefined
+  const org = ids.parse("OrgId", rawScope)
+  if (org !== undefined) return { sub, scope: org, kind: rawKind }
   if (rawKind === "waiting") {
-    const person = ids.parse("PersonId", rawScope)
+    const person = parsePersonId(rawScope)
     if (person !== undefined) return { sub, scope: person, kind: rawKind }
   }
-  const org = ids.parse("OrgId", rawScope)
-  return org !== undefined ? { sub, scope: org, kind: rawKind } : undefined
+  return undefined
 }
 
 function personOfEvidence(evidence: Evidence): PersonId | undefined {
@@ -530,7 +538,7 @@ export effect function handleGetList(
   const rawCell = url.searchParams.get("cell") ?? undefined
   const org = rawOrg !== null && rawOrg !== "" ? ids.parse("OrgId", rawOrg) : undefined
   const project = rawProject !== null && rawProject !== "" ? ids.parse("ProjectId", rawProject) : undefined
-  const person = rawPerson !== null && rawPerson !== "" ? ids.parse("PersonId", rawPerson) : undefined
+  const person = parsePersonId(rawPerson)
   if (rawOrg !== null && rawOrg !== "" && org === undefined) {
     return HttpServerResponse.jsonUnsafe({ error: "invalid org query parameter" }, { status: 400 })
   }

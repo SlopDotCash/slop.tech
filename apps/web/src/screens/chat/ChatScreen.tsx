@@ -21,7 +21,7 @@ import {
   Textarea,
   useToast,
 } from "@repo/ui"
-import type { InstanceKey, OrgId, ProjectId, ThreadId } from "@vc/kit"
+import { ids, type InstanceKey, type OrgId, type ProjectId, type ThreadId } from "@vc/kit"
 import { Schema } from "effect"
 import { type ChangeEvent, type ClipboardEvent, type DragEvent, useRef, useState } from "react"
 import { AttachmentChips } from "../../AttachmentChips.tsx"
@@ -36,6 +36,7 @@ import type { Watch } from "../../frames.vibe"
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
 import { useHere } from "../../location.ts"
+import { replyFailureMessage, rootThreadId } from "../../projects.ts"
 import { attempt } from "../../run.ts"
 import { may } from "../../shell/may.ts"
 import { useFrame, valueOf } from "../../shell/watches.ts"
@@ -92,6 +93,7 @@ const ThreadSchema = Schema.Struct({
   messages: Schema.optional(Schema.Array(MessageSchema)),
   turns: Schema.optional(Schema.Array(TurnSchema)),
   draftAttachments: Schema.optional(Schema.Array(AttachmentSchema)),
+  unstarted: Schema.optional(Schema.Boolean),
 })
 
 const SwarmGoalSchema = Schema.Struct({
@@ -117,7 +119,7 @@ const chatOf = (org: OrgId, project: ProjectId, thread: ThreadId): Watch<ChatFra
   schema: ChatFrameSchema,
   cell: { kind: "thread", org, project, thread },
   area: "chat",
-  key: "" as InstanceKey,
+  key: (ids.parse("ThreadId", thread) ? thread : "") as InstanceKey,
 })
 
 const stageBadgeVariant = (state: "ok" | "run" | "fail" | "wait" | "off") => {
@@ -153,8 +155,9 @@ const messagesFromThread = (thread: Thread): ReadonlyArray<ChatMessage> => {
 
 const sendActionFor = (active: Thread, mode: "plan" | "build", goalActive: boolean): { readonly tool: SendTool; readonly label: string } => {
   if (active.state === "waiting") return { tool: "chat_answer", label: "Send answer" }
-  if (active.id === "root" && mode === "build" && goalActive) return { tool: "chat_addToGoal", label: "Add to goal" }
-  if (active.id === "root") return { tool: "chat_startThread", label: mode === "plan" ? "Send plan" : "Send" }
+  const isUnstarted = active.id === "root" || active.unstarted === true
+  if (isUnstarted && mode === "build" && goalActive) return { tool: "chat_addToGoal", label: "Add to goal" }
+  if (isUnstarted) return { tool: "chat_startThread", label: mode === "plan" ? "Send plan" : "Send" }
   return { tool: "chat_steer", label: mode === "plan" ? "Send plan" : "Send" }
 }
 
@@ -511,13 +514,14 @@ export function ChatScreen({ where }: { readonly where: Where }) {
   const project = where.project
   const projectId = (project?.id ?? where.route.params.project ?? "") as ProjectId
   const canBuild = may(where.orgFrame?.role, "build")
-  const threadId = (where.route.params.thread ?? "main") as ThreadId
+  const threadId = (where.route.params.thread ?? (ids.parse("ProjectId", projectId) ? rootThreadId(projectId) : "main")) as ThreadId
+  const defaultThreadId = ids.parse("ThreadId", threadId) ? threadId : "root"
   const live = valueOf(useFrame(where.runtime, projectId ? chatOf(where.org, projectId, threadId) : undefined, "missing"))
 
   const [mode, setMode] = useState<"plan" | "build">("build")
   const [draft, setDraft] = useState(() => here.kept.prompt ?? "")
   const [draftAttachmentsByThread, setDraftAttachmentsByThread] = useState<Readonly<Record<string, ReadonlyArray<PromptAttachment>>>>(() =>
-    here.kept.attachments && here.kept.attachments.length > 0 ? { [where.route.params.thread ?? "root"]: here.kept.attachments } : {},
+    here.kept.attachments && here.kept.attachments.length > 0 ? { [where.route.params.thread ?? defaultThreadId]: here.kept.attachments } : {},
   )
   const [stagedThreads, setStagedThreads] = useState<Readonly<Record<string, boolean>>>({})
   const [attachError, setAttachError] = useState<string | undefined>(undefined)
@@ -528,7 +532,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
   const [rebasedIds, setRebasedIds] = useState<ReadonlyArray<string>>([])
   const [handedOffIds, setHandedOffIds] = useState<ReadonlyArray<string>>([])
 
-  const fallbackThread: Thread = { id: "root", title: project?.name ?? "Coordinator", state: "working", messages: [] }
+  const fallbackThread: Thread = { id: defaultThreadId, title: project?.name ?? "Coordinator", state: "working", unstarted: true, messages: [] }
   const threads = live && live.threads.length > 0 ? live.threads : [fallbackThread]
   const active = threads.find((t) => t.id === where.route.params.thread) ?? threads[0] ?? fallbackThread
   const autoMerge = autoMergeOverride ?? live?.autoMerge ?? false
@@ -628,8 +632,9 @@ export function ChatScreen({ where }: { readonly where: Where }) {
     const input = buildSendInput(sendAction.tool, where.org, projectId, active.id, mode, text, attachmentsToSend)
     const outcome = await attempt(where.runtime, callTool(sendAction.tool, input))
     setBusy(false)
-    if (outcome.kind === "failed" || outcome.value.kind === "refused") {
-      toast({ title: "Could not send message", variant: "danger" })
+    const sendFailure = replyFailureMessage(outcome, "Could not send message")
+    if (sendFailure !== undefined) {
+      toast({ title: sendFailure, variant: "danger" })
       return
     }
     const nextMsg: ChatMessage = {

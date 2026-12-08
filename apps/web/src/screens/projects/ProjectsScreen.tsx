@@ -23,11 +23,12 @@ import type { InstanceKey, OrgId, ProjectId } from "@vc/kit"
 import { Schema } from "effect"
 import { useState } from "react"
 import { AttachmentChips } from "../../AttachmentChips.tsx"
-import { clearHomeDraft, loadHomeDraft, type PromptAttachment, saveHomeDraft, toAttachmentInput } from "../../attachments.ts"
+import { clearHomeDraft, loadHomeDraft, type PromptAttachment, saveHomeDraft } from "../../attachments.ts"
 import type { ProjectRow, Watch } from "../../frames.vibe"
 import { Link } from "../../Link.tsx"
 import { navigate } from "../../location.ts"
 import { agoText } from "../../money.ts"
+import { createProjectAndThread, type CreateSource } from "../../projects.ts"
 import { attempt } from "../../run.ts"
 import { may } from "../../shell/may.ts"
 import { meterOf, useFrame, valueOf, waitingOf } from "../../shell/watches.ts"
@@ -60,11 +61,6 @@ const statusOf = (project: ProjectRow, stopped: boolean): { readonly variant: "d
   return { variant: "success", label: "Ready" }
 }
 
-const slugify = (text: string) =>
-  text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32) || "new-project"
-
-type CreateSource = "prompt" | "template" | "github"
-
 interface NewProjectDialogProps {
   readonly where: Where
   readonly open: boolean
@@ -91,26 +87,28 @@ function NewProjectDialog({ where, open, onOpenChange, initialSource, onCreated 
     }
     setBusy(true)
     setError(undefined)
-    const id = slugify(cleanName)
-    const outcome = await attempt(where.runtime, callTool("projects_create", {
+    const trimmedPrompt = source === "prompt" ? prompt.trim() : ""
+    const outcome = await createProjectAndThread(where.runtime, {
       org: where.org,
-      id,
-      name: cleanName,
       source,
-      prompt: source === "prompt" ? prompt.trim() : undefined,
+      name: cleanName,
+      prompt: trimmedPrompt || undefined,
       template: source === "template" ? template : undefined,
       repoUrl: source === "github" ? repoUrl.trim() : undefined,
-    }))
+    })
     setBusy(false)
-    if (outcome.kind === "failed" || outcome.value.kind === "refused") {
-      setError("Could not start the project. Check your limits and try again.")
+    if (!outcome.ok) {
+      setError(outcome.message)
       return
     }
-    const created: ProjectRow = { id, name: cleanName, running: 1, waiting: 0 }
+    const created: ProjectRow = { id: outcome.id, name: outcome.name, running: 1, waiting: 0 }
     onCreated(created)
     onOpenChange(false)
-    toast({ title: `Started ${cleanName}`, variant: "success" })
-    navigate(to.chat(where.org, id))
+    toast({ title: `Started ${outcome.name}`, variant: "success" })
+    navigate(
+      to.chat(where.org, outcome.id),
+      outcome.threadStarted && trimmedPrompt ? { kept: { sentTurn: { text: trimmedPrompt, attachments: [] } } } : {},
+    )
   }
 
   return (
@@ -202,38 +200,27 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
     const trimmed = quickPrompt.trim()
     if ((!trimmed && quickAttachments.length === 0) || blocked) return
     setQuickBusy(true)
-    const fallbackTitle = quickAttachments[0]?.name.replace(/\.[^.]+$/, "") || "New project"
-    const name = trimmed ? trimmed.split(/\s+/).slice(0, 4).join(" ") : fallbackTitle
-    const id = slugify(name)
-    const promptForCreate = trimmed || `Attached ${quickAttachments.map((item) => item.name).join(", ")}`
-    const outcome = await attempt(where.runtime, callTool("projects_create", { org: where.org, id, name, source: "prompt", prompt: promptForCreate }))
-    if (outcome.kind === "failed" || outcome.value.kind === "refused") {
-      setQuickBusy(false)
-      toast({ title: "Could not start project", variant: "danger" })
+    const carried = quickAttachments
+    const outcome = await createProjectAndThread(where.runtime, {
+      org: where.org,
+      source: "prompt",
+      prompt: trimmed,
+      attachments: carried,
+    })
+    setQuickBusy(false)
+    if (!outcome.ok) {
+      toast({ title: outcome.message, variant: "danger" })
       return
     }
-    const carried = quickAttachments
-    let sentTurn: { readonly text: string; readonly attachments: ReadonlyArray<PromptAttachment> } | undefined
-    if (carried.length > 0) {
-      const started = await attempt(where.runtime, callTool("chat_startThread", {
-        org: where.org,
-        project: id,
-        thread: "root",
-        mode: "build",
-        ...(trimmed ? { prompt: trimmed, message: trimmed } : {}),
-        attachments: carried.map(toAttachmentInput),
-      }))
-      if (started.kind === "ok" && started.value.kind === "done") {
-        sentTurn = { text: trimmed, attachments: carried }
-      }
-    }
-    setQuickBusy(false)
+    const sentTurn = outcome.threadStarted && (trimmed || carried.length > 0)
+      ? { text: trimmed, attachments: carried }
+      : undefined
     setQuickPrompt("")
     setQuickAttachments([])
     clearHomeDraft()
-    setCreatedLocal((prev) => [{ id, name, running: 1, waiting: 0 }, ...prev])
-    toast({ title: `Started ${name}`, variant: "success" })
-    navigate(to.chat(where.org, id), sentTurn ? { kept: { sentTurn } } : carried.length > 0 ? { kept: { prompt: trimmed, attachments: carried } } : {})
+    setCreatedLocal((prev) => [{ id: outcome.id, name: outcome.name, running: 1, waiting: 0 }, ...prev])
+    toast({ title: `Started ${outcome.name}`, variant: "success" })
+    navigate(to.chat(where.org, outcome.id), sentTurn ? { kept: { sentTurn } } : carried.length > 0 ? { kept: { prompt: trimmed, attachments: carried } } : {})
   }
 
   const restoreProject = async (id: string, name: string) => {

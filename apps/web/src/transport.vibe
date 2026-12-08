@@ -67,6 +67,12 @@ const decodeReply = (raw: unknown, fullName: string, status: number): Reply => {
   }
   if (status === 401) return { kind: "refused", why: { kind: "NotPermitted", needs: "a session" } }
   if (status === 403) return { kind: "refused", why: { kind: "NotPermitted", needs: "permission" } }
+  if (isRecord(raw) && typeof raw.error === "string" && raw.error.length > 0) {
+    return { kind: "refused", why: { kind: "NotAnInput", issues: raw.error } }
+  }
+  if (status >= 500) {
+    return { kind: "refused", why: { kind: "NotAnInput", issues: `Server error (${status}). Try again.` } }
+  }
   return { kind: "refused", why: { kind: "Rejected", event: fullName } }
 }
 

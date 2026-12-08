@@ -82,9 +82,7 @@ function PublicPage({ runtime, viewer, route, here }: { readonly runtime: AppRun
   if (route.place === "pricing") return <Pricing viewer={viewer} />
   if (route.place === "connect") return <Connect agent={route.query.get("agent")} />
   if (route.place === "start") {
-    return viewer
-      ? <Start runtime={runtime} viewer={viewer} agent={route.query.get("agent")} kept={here.kept} />
-      : <SignIn runtime={runtime} mode="join" kept={here.kept} onEntered={() => undefined} />
+    return <SignIn runtime={runtime} mode="join" kept={here.kept} onEntered={() => undefined} />
   }
   return <SignInPage runtime={runtime} viewer={viewer} route={route} kept={here.kept} />
 }
@@ -176,6 +174,17 @@ function Page({ runtime, viewer, here }: { readonly runtime: AppRuntime; readonl
   if (route === undefined) return <PublicLayout place="home" signinMode={null} viewer={viewer}><NotFound viewer={viewer} /></PublicLayout>
   const signIn = <SignIn runtime={runtime} mode="in" kept={here.kept} invite={route.query.get("invite")} onEntered={() => undefined} />
   if (route.shell === "bare") return <BarePage runtime={runtime} viewer={viewer} route={route} signIn={signIn} />
+  const inOnboarding = viewer !== undefined && (
+    route.place === "start" ||
+    (viewer.orgs.length === 0 && (route.place === "home" || route.shell === "org" || route.shell === "project"))
+  )
+  if (inOnboarding) {
+    return (
+      <PublicLayout place="start" signinMode={null} viewer={viewer}>
+        <Start runtime={runtime} viewer={viewer} agent={route.query.get("agent")} step={route.query.get("step")} kept={here.kept} />
+      </PublicLayout>
+    )
+  }
   if (route.shell !== "public" && viewer) return <AppPage runtime={runtime} viewer={viewer} route={route} here={here} />
   const layout = (page: ReactNode) => <PublicLayout place={route.place} signinMode={route.query.get("mode")} viewer={viewer}>{page}</PublicLayout>
   return layout(route.who === "person" ? signIn : <PublicPage runtime={runtime} viewer={viewer} route={route} here={here} />)
