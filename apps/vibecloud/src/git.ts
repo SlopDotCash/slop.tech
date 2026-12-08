@@ -191,7 +191,7 @@ export async function handleGitCredential(
 }
 
 async function waitForRepository(remote: string, accessToken: string, fetcher: FetchLike): Promise<void> {
-  const unavailable = Symbol("repository is provisioning");
+  const unavailable = new Error("Repository setup is still in progress. Try again shortly.");
   await Effect.runPromise(Effect.tryPromise({
     try: async () => {
       const url = `${remote}/info/refs?service=git-upload-pack`;
@@ -203,7 +203,6 @@ async function waitForRepository(remote: string, accessToken: string, fetcher: F
     catch: (error) => error,
   }).pipe(
     Effect.retry({ schedule: Schedule.spaced("1 second"), times: 30, while: (error) => error === unavailable }),
-    Effect.mapError((error) => error === unavailable ? new Error("Repository setup is still in progress. Try again shortly.") : error),
   ));
 }
 
