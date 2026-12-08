@@ -65,6 +65,46 @@ test(`A release activates one checked revision and ignores an older build finish
   expect(yield* Effect.promise(() => served.json())).toMatchObject({ tenant: "workerd-tenant", vibecloudEnv: "production" });
 }));
 
+test(`Isolated static ingress serves only its D1 production route and does not share browser credentials (spec/hosting/index.md, "Story: Use my own domain")`, Effect.gen(function* () {
+  const url = yield* gatewayUrl;
+  const hostname = "tenant-stage.slop.tech";
+  const prodHost = "tenant.slop.tech";
+  const record = { orgId: "org_fixture", projectId: "prj_release", status: "active", scriptName: "tenant-smoke" };
+  const write = (store: string, host: string, env: string) => Effect.promise(async () => {
+    const result = await fetch(`${url}/__test/route`, {
+      method: "POST", body: JSON.stringify({ store, kind: "domain", hostname: host, record: { ...record, env } }),
+    });
+    expect(result.status).toBe(200);
+  });
+  const request = (host: string, method = "GET", hostHeader = host) => Effect.promise(() => fetch(`${url}/ingress`, {
+    method,
+    headers: {
+      "x-test-host": host,
+      "x-test-host-header": hostHeader,
+      "x-test-ingress-host": hostname,
+      accept: "application/json",
+      authorization: "Bearer sensitive",
+      cookie: "other_app=sensitive",
+    },
+  }));
+  yield* write("kv", hostname, "production");
+  yield* write("d1", hostname, "preview");
+  expect((yield* request(hostname)).status).toBe(404);
+  yield* write("d1", hostname, "production");
+  yield* write("d1", prodHost, "production");
+  const served = yield* request(hostname);
+  expect(served.status).toBe(200);
+  expect(served.headers.get("x-robots-tag")).toBe("noindex");
+  expect(served.headers.get("set-cookie")).toBeNull();
+  expect(yield* Effect.promise(() => served.json())).toEqual({ tenant: "workerd-tenant", forwardedHost: hostname, cookie: null, authorization: null });
+  expect((yield* request(prodHost)).status).toBe(404);
+  expect((yield* request(prodHost, "GET", hostname)).status).toBe(404);
+  expect((yield* request(hostname, "POST")).status).toBe(405);
+  const workerCheck = yield* request("dispatch.account.workers.dev");
+  expect(workerCheck.status).toBe(404);
+  expect(yield* Effect.promise(() => workerCheck.json())).toMatchObject({ error: "route_not_found" });
+}));
+
 test(`Preview every change: Dispatch Worker boots in local workerd with KV, D1, and tenant Worker bindings, sanitizes forwarded requests, enforces lifecycle refusals, and resolves custom domains from D1 (spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Use my own domain")`, Effect.gen(function* () {
   const url = yield* gatewayUrl;
   expect(url).toMatch(/^http:\/\/(?:localhost|127\.0\.0\.1):/);

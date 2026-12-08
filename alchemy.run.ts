@@ -2,6 +2,7 @@ import path from "node:path";
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import { providers } from "@alchemy.run/cloudflare/Providers";
 import * as Alchemy from "alchemy";
+import * as Output from "alchemy/Output";
 import type { State } from "alchemy/State/State";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -93,13 +94,22 @@ export default Alchemy.Stack(
     const stageTarget = resolveStage({ stage: yield* Alchemy.Stage, cwd: import.meta.dirname });
     const productionControlDomain = process.env.SLOP_CONTROL_DOMAIN?.trim().toLowerCase() || "slop.tech";
     const productionCacheDomain = process.env.SLOP_CACHE_DOMAIN?.trim().toLowerCase() || "cache.slop.tech";
+    const stagingControlDomain = process.env.SLOP_STAGING_CONTROL_DOMAIN?.trim().toLowerCase() || undefined;
+    const stagingCacheDomain = process.env.SLOP_STAGING_CACHE_DOMAIN?.trim().toLowerCase() || undefined;
     const controlDomain = stageTarget.kind === "production" ? productionControlDomain
-      : stageTarget.kind === "staging" ? process.env.SLOP_STAGING_CONTROL_DOMAIN?.trim().toLowerCase() || undefined : undefined;
+      : stageTarget.kind === "staging" ? stagingControlDomain : undefined;
     const cacheDomain = stageTarget.kind === "production" ? productionCacheDomain
-      : stageTarget.kind === "staging" ? process.env.SLOP_STAGING_CACHE_DOMAIN?.trim().toLowerCase() || undefined : undefined;
+      : stageTarget.kind === "staging" ? stagingCacheDomain : undefined;
+    const productionDispatchDomain = process.env.SLOP_DISPATCH_DOMAIN?.trim().toLowerCase() || undefined;
+    const exactHost = stageTarget.kind === "production" ? productionDispatchDomain
+      : stageTarget.kind === "staging" ? process.env.SLOP_STAGING_DISPATCH_DOMAIN?.trim().toLowerCase() || undefined : undefined;
+    const platformHosts = [productionControlDomain, productionCacheDomain, stagingControlDomain, stagingCacheDomain, "staging.slop.tech", "cache-staging.slop.tech"];
+    if (exactHost !== undefined && (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.slop\.tech$/.test(exactHost) || platformHosts.includes(exactHost))) {
+      throw new Error("Tenant ingress requires a dedicated first-level slop.tech hostname.");
+    }
     assertStageGuard(stageTarget, {
-      domains: [controlDomain ?? "", cacheDomain ?? ""],
-      productionDomains: ["slop.tech", "cache.slop.tech", productionControlDomain, productionCacheDomain],
+      domains: [controlDomain ?? "", cacheDomain ?? "", exactHost ?? ""],
+      productionDomains: ["slop.tech", "cache.slop.tech", productionControlDomain, productionCacheDomain, ...(productionDispatchDomain ? [productionDispatchDomain] : [])],
     });
     const controlConfig = runtimeConfig("SLOP_CONTROL_CONFIG", !ctx.dev);
     if (stageTarget.kind === "staging" || stageTarget.kind === "production") {
@@ -201,6 +211,7 @@ export default Alchemy.Stack(
       dispatcher: dispatchNamespace,
       routes: dispatchRoutes,
       routesDb: dispatchRoutesDb,
+      exactHost,
       env: { USAGE_ANALYTICS: dispatchUsage },
     }).pipe(Alchemy.AdoptPolicy.adopt(true));
 
@@ -216,7 +227,11 @@ export default Alchemy.Stack(
     }).pipe(Alchemy.AdoptPolicy.adopt(true));
 
     const url = !ctx.dev && controlDomain ? `https://${controlDomain}` : controlWorker.url.as<string>();
-    const dispatchUrl = dispatchWorker.url.as<string>();
+    const dispatchUrl = ctx.dev || exactHost === undefined ? dispatchWorker.url.as<string>() : dispatchWorker.urls.pipe(Output.map((urls) => {
+      const workersDev = urls.find((workerUrl) => new URL(workerUrl).hostname.endsWith(".workers.dev"));
+      if (workersDev === undefined) throw new Error("Dispatch workers.dev verification URL was not provisioned.");
+      return workersDev;
+    }));
     const cacheGatewayUrl = cacheGatewayWorker.url.as<string>();
     if (ctx.dev) return { url, dispatchUrl, cacheGatewayUrl, stage: stageTarget.stage };
 
@@ -230,6 +245,6 @@ export default Alchemy.Stack(
       dispatchVersion: dispatchWorker.versionId,
       cacheGatewayVersion: cacheGatewayWorker.versionId,
     });
-    return { url, dispatchUrl, cacheGatewayUrl, stage: stageTarget.stage, assetHash: assets.hash, receipt };
+    return { url, dispatchUrl, cacheGatewayUrl, stage: stageTarget.stage, tenantIngressUrl: exactHost === undefined ? undefined : `https://${exactHost}`, assetHash: assets.hash, receipt };
   }),
 );

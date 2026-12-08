@@ -4,6 +4,14 @@ export default {
     if (url.pathname === "/boom") {
       return new Response("tenant exploded", { status: 500 });
     }
+    if (url.pathname === "/ingress") {
+      return Response.json({
+        tenant: "workerd-tenant",
+        forwardedHost: request.headers.get("x-forwarded-host"),
+        cookie: request.headers.get("cookie"),
+        authorization: request.headers.get("authorization"),
+      }, { headers: { "set-cookie": "test=tenant; Domain=slop.tech" } });
+    }
     return new Response(
       JSON.stringify({
         ok: true,
