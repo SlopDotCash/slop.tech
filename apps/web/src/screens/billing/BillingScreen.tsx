@@ -105,7 +105,7 @@ const stripeCheckoutUrl = (value: unknown): string | undefined => {
   const decoded = checkoutUrlOf(value)
   if (decoded._tag === "None" || !URL.canParse(decoded.value.checkoutUrl)) return undefined
   const url = new URL(decoded.value.checkoutUrl)
-  return url.origin === checkoutHost && !url.username && !url.password && url.pathname.startsWith("/c/pay/") ? url.href : undefined
+  return url.origin === checkoutHost && !url.username && !url.password ? url.href : undefined
 }
 
 const checkoutAsk = (href: string) => {
@@ -316,6 +316,11 @@ function WalletTopUp({ where, disabled }: { readonly where: Where; readonly disa
   const openCheckout = async (request: CheckoutRequest, ask?: AskId) => {
     const outcome = await attempt(where.runtime, callTool("billing_topUp", { org: where.org, amount: request.amount }, request.idem, ask === undefined ? { kind: "inline" } : { kind: "approved", ask }))
     const reply = outcome.kind === "ok" ? outcome.value : undefined
+    if (reply?.kind === "refused" && reply.why.kind === "NotAnInput" && reply.why.issues === "Wallet Checkout approval expired") {
+      setCheckout({ kind: "draft" })
+      toast({ title: "Checkout approval expired. Approve this top-up again.", variant: "warning" })
+      return
+    }
     if (reply?.kind === "refused" && reply.why.kind === "NeedsBrowser") {
       const approval = checkoutAsk(reply.why.url)
       if (approval !== undefined) {

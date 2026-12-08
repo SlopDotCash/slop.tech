@@ -330,8 +330,7 @@ effect function openFullStack(tag: string) {
     )
   }
 
-  effect function apiPasskeyTool(name: string, person: PersonId, body: unknown) {
-    const idem = `pk-${ids.make("IdemKey")}`
+  effect function apiPasskeyTool(name: string, person: PersonId, body: unknown, idem = `pk-${ids.make("IdemKey")}`) {
     const first = try apiTool(name, `session:${person}`, body, idem)
     try check(first.status === 403 && first.json?.why?.kind === "NeedsBrowser", `${name} must require Passkey step-up (got ${first.status})`)
     const ask = askIdFrom(first.json)
@@ -851,26 +850,36 @@ it.live(`Journey 11: Team, Billing and Data — 4 roles, Trial to Builder top-up
 
       const orgRef: CellRef = { kind: "org", org }
       try env.stepMachine(orgRef, "billing", "" as InstanceKey, [{ type: "makeOrganization", hadTrial: false }])
-      const opened = try env.apiPasskeyTool("billing_topUp", biller, { org, amount: 2500 })
+      const topUp = { org, amount: 2500 }
+      const checkoutIdem = ids.make("IdemKey")
+      const opened = try env.apiPasskeyTool("billing_topUp", biller, topUp, checkoutIdem)
       const { checkoutUrl } = try Schema.decodeUnknownEffect(Schema.Struct({ checkoutUrl: Schema.String }))(opened.json.value)
+      const retried = try env.apiTool("billing_topUp", `session:${biller}`, topUp, checkoutIdem)
+      try expectStatus(retried, 200, "j11 retry approved Checkout")
+      try same(retried.json.value, { checkoutUrl })
       const wallet = () => effect {
         const current = try env.readMachineState<Wallet>(orgRef, "billing", "" as InstanceKey)
         if (current === undefined) return try Effect.die(new Error("j11 billing wallet is missing"))
         return current
       }
       try same((try wallet()).balance, 0)
-      const paid = try Effect.tryPromise(() => sendHttp("POST", checkoutUrl, {
-        raw: "card=4242424242424242",
-        headers: { "content-type": "application/x-www-form-urlencoded" },
-      }))
-      try expectStatus(paid, 303, "j11 Stripe Checkout return")
-      const sessionId = checkoutUrl.slice(checkoutUrl.lastIndexOf("/") + 1)
-      const stripe = try Effect.tryPromise(() => sendHttp("GET", `${env.endpoints.stripe}/v1/checkout/sessions/${sessionId}`, {
+      const stripeGet = (path: string) => Effect.tryPromise(() => sendHttp("GET", `${env.endpoints.stripe}/v1/${path}`, {
         headers: { authorization: "Bearer sk_test_twin" },
       }))
-      try expectStatus(stripe, 200, "j11 paid Stripe Checkout Session")
-      const webhook = (eventId: string) => effect {
-        const raw = JSON.stringify({ id: eventId, type: "checkout.session.completed", livemode: false, data: { object: stripe.json } })
+      const completeCheckout = (url: string) => effect {
+        const paid = try Effect.tryPromise(() => sendHttp("POST", url, {
+          raw: "card=4242424242424242",
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+        }))
+        try expectStatus(paid, 303, "j11 Stripe Checkout return")
+        const sessionId = url.slice(url.lastIndexOf("/") + 1)
+        const stripe = try stripeGet(`checkout/sessions/${sessionId}`)
+        try expectStatus(stripe, 200, "j11 paid Stripe Checkout Session")
+        return stripe.json
+      }
+      const stripe = try completeCheckout(checkoutUrl)
+      const webhook = (eventId: string, checkout = stripe) => effect {
+        const raw = JSON.stringify({ id: eventId, type: "checkout.session.completed", livemode: false, data: { object: checkout } })
         const now = Math.floor(env.stack.clockNow() / 1000)
         const signature = try promise(() => signStripePayload("whsec_twin_e2e", now, raw))
         return try env.stack.fetchControl("/hooks/stripe", {
@@ -882,6 +891,9 @@ it.live(`Journey 11: Team, Billing and Data — 4 roles, Trial to Builder top-up
       try same({ balance: credited.balance, card: credited.card }, { balance: 2500, card: 0 })
       try expectStatus(try webhook("evt_checkout_duplicate"), 200, "j11 Stripe wallet replay")
       try same((try wallet()).balance, 2500)
+      try env.stack.advanceClock(15 * minuteMs)
+      const expired = try env.apiTool("billing_topUp", `session:${biller}`, topUp, checkoutIdem)
+      try expectStatus(expired, 409, "j11 expired Checkout approval")
       try expectStatus(try env.apiTool("billing_replaceCard", `session:${biller}`, { org, card: 4242 }), 200, "j11 replaceCard")
       try expectStatus(try env.apiTool("billing_chooseAutoTopUp", `session:${biller}`, { org, wanted: true }), 200, "j11 autoTopUp")
       try expectStatus(try env.apiTool("billing_changeCap", `session:${owner}`, { org, cap: 8000 }), 200, "j11 changeCap")
@@ -917,6 +929,24 @@ it.live(`Journey 11: Team, Billing and Data — 4 roles, Trial to Builder top-up
       const balanceAfterInboxExpiry = (try wallet()).balance
       try expectStatus(try webhook("evt_checkout_duplicate_after_inbox_expiry"), 200, "j11 Stripe wallet receipt retained")
       try same((try wallet()).balance, balanceAfterInboxExpiry)
+
+      const closingOrg = ids.make("OrgId")
+      const closingRef: CellRef = { kind: "org", org: closingOrg }
+      try env.seatMember(closingOrg, biller, "Billing")
+      try env.stepMachine(closingRef, "billing", "" as InstanceKey, [{ type: "makeOrganization", hadTrial: false }])
+      const closingCheckout = try env.apiPasskeyTool("billing_topUp", biller, { org: closingOrg, amount: 1000 }, ids.make("IdemKey"))
+      const closingUrl = try Schema.decodeUnknownEffect(Schema.Struct({ checkoutUrl: Schema.String }))(closingCheckout.json.value)
+      try env.stepMachine(closingRef, "billing", "" as InstanceKey, [{ type: "noticeDormant" }, { type: "closeDormantAndRefund" }])
+      const paidAfterClose = try completeCheckout(closingUrl.checkoutUrl)
+      try expectStatus(try webhook("evt_checkout_arrived_after_close", paidAfterClose), 200, "j11 closed wallet payment returned")
+      try expectStatus(try webhook("evt_checkout_arrived_after_close_replay", paidAfterClose), 200, "j11 closed wallet refund replay")
+      const { payment_intent } = try Schema.decodeUnknownEffect(Schema.Struct({ payment_intent: Schema.String }))(paidAfterClose)
+      const intent = try stripeGet(`payment_intents/${payment_intent}`)
+      const { latest_charge } = try Schema.decodeUnknownEffect(Schema.Struct({ latest_charge: Schema.String }))(intent.json)
+      const charge = try stripeGet(`charges/${latest_charge}`)
+      const returned = try Schema.decodeUnknownEffect(Schema.Struct({ refunded: Schema.Boolean, amount_refunded: Schema.Number }))(charge.json)
+      try same(returned, { refunded: true, amount_refunded: 1000 })
+      try same((try env.readMachineState<Wallet>(closingRef, "billing", "" as InstanceKey))?.balance, 0)
       try env.stack.close()
     }
   },

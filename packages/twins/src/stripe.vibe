@@ -1249,6 +1249,10 @@ effect function routeStripeV1(w: StripeWorld, catalog: StripeCatalog, subs: Stri
     return try w.idempotent(request, raw, () => payments.confirmed(intent, input, declineOnCue, base))
   }
   if (route === "POST refunds") return try w.idempotent(request, raw, () => payments.refund(input))
+  if (route === "GET charges/:id") {
+    const charge = w.find(id, "charge")
+    return charge === undefined ? try w.missing("charge", id) : try reply(charge)
+  }
   if (route === "GET disputes") return try reply(list(w.allOf("dispute"), "/v1/disputes"))
   if (route === "GET disputes/:id") {
     const dispute = w.find(id, "dispute")

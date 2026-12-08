@@ -83,7 +83,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       livemode: false,
       data: { object: {
         id: "cs_test_wallet_checkout_1", object: "checkout.session", mode: "payment", status: "complete",
-        payment_status: "paid", currency: "usd", amount_total: 2000,
+        payment_status: "paid", currency: "usd", amount_total: 2000, payment_intent: "pi_wallet_checkout_1",
         metadata: { orgId: org, purpose: "slop-wallet-top-up", amount: "2000" },
       } },
     }

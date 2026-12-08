@@ -271,13 +271,21 @@ schema CapInput {
 }
 
 const TopUpAmount = Schema.Int.check(Schema.isGreaterThanOrEqualTo(minimumTopUp), Schema.isLessThanOrEqualTo(99_999_999))
+const StripePaymentIntentId = Schema.String.check(Schema.isPattern(/^pi_[a-zA-Z0-9_]+$/))
+
+export const WalletCheckoutPayment = Schema.Struct({ amount: TopUpAmount, paymentIntent: StripePaymentIntentId })
 
 export class TopUpInput extends Schema.Class<TopUpInput>("TopUpInput")({
   org: shown(Schema.String),
   amount: shown(TopUpAmount),
 }) {}
 
-export const WalletCheckoutIntent = Schema.Struct({ kind: Schema.Literal("walletCheckout"), org: Schema.String, amount: TopUpAmount })
+export const WalletCheckoutIntent = Schema.Struct({
+  kind: Schema.Literal("walletCheckout"),
+  org: Schema.String,
+  amount: TopUpAmount,
+  approvedAt: Schema.Int,
+})
 
 export class RefundInput extends Schema.Class<RefundInput>("RefundInput")({
   org: shown(Schema.String),
@@ -344,7 +352,11 @@ const billingTools = bindTools(
     },
     topUp: {
       at: (i) => orgCell(i.org),
-      run: (_acting, i) => succeed({ kind: "walletCheckout" as const, org: i.org, amount: i.amount }),
+      run: (acting, i) => effect {
+        const passkey = acting.principal.kind === "person" ? acting.principal.passkey : undefined
+        if (passkey === undefined) throw { kind: "NotPermitted" as const, needs: "Passkey" }
+        return { kind: "walletCheckout" as const, org: i.org, amount: i.amount, approvedAt: passkey.at }
+      },
     },
     chooseAutoTopUp: {
       at: (i) => orgCell(i.org, i.key),
@@ -651,7 +663,7 @@ const cronGraceListener: Listener<Event, Sender<Role>, undefined, CronGraceMsg> 
 const billingListens = [
   {
     type: "stripe.checkout.session.completed",
-    decode: Schema.Struct({ amount: TopUpAmount }),
+    decode: WalletCheckoutPayment,
     event: (o: { readonly amount: number }) => [{ event: { type: "creditCheckout" as const, amount: o.amount }, detail: undefined }],
     sender: () => succeed(ownerSender()),
   },
@@ -678,6 +690,7 @@ const PaidCheckout = Schema.Struct({
   payment_status: Schema.Literal("paid"),
   currency: Schema.Literal("usd"),
   amount_total: TopUpAmount,
+  payment_intent: StripePaymentIntentId,
   metadata: Schema.Struct({ orgId: Schema.String, purpose: Schema.Literal(walletCheckoutPurpose), amount: Schema.String }),
 })
 
@@ -717,7 +730,7 @@ const stripeWebhook = {
       return [{
         cell: { kind: "org", org } as CellRef,
         type: "stripe.checkout.session.completed",
-        body: { amount: paid.amount_total },
+        body: { amount: paid.amount_total, paymentIntent: paid.payment_intent },
         receipt: `stripe:wallet-top-up:${paid.id}`,
       }]
     }

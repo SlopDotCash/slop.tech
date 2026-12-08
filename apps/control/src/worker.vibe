@@ -1,7 +1,6 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/projects/index.md, "Story: Keep my work mine"
-import { StripeBilling, WalletCheckoutIntent, stripeBillingLayer } from "@vc/billing"
-import type { Acting, AreaModule, BoundTool, CellRef, Clock, Evidence, IdemKey, InstanceKey, Reply, ReservedSlug, Surface, ToolError } from "@vc/kit"
-import { ProviderInputs, cellName, ids, parseCellName } from "@vc/kit"
+import { StripeBilling, WalletCheckoutIntent, WalletCheckoutPayment, stripeBillingLayer } from "@vc/billing"
+import { type Acting, type AreaModule, type BoundTool, type CellRef, Clock, type Evidence, type IdemKey, type InstanceKey, ProviderInputs, type Reply, type ReservedSlug, type Surface, type ToolError, cellName, ids, parseCellName } from "@vc/kit"
 import { makeWebRequest } from "./auth.platform.ts"
 import { Cells, sure } from "./cells.vibe"
 import { Credentials, MisnamedNeeds, acting, mayStepUp, misnamedNeeds, needsNothing, offers, permits, scoped } from "./edge.auth.vibe"
@@ -117,11 +116,17 @@ effect function manifest(tools: ReadonlyArray<BoundTool>) {
 
 schema CheckoutWallet { readonly made: boolean; readonly dormantClosed: boolean }
 
+const checkoutApprovalMs = 15 * 60_000
+
 effect function openWalletCheckout(cell: CellRef, viewer: Acting, value: unknown, idem: IdemKey, url: URL) {
   const approved = try Effect.option(Schema.decodeUnknownEffect(WalletCheckoutIntent)(value))
   const config = try Effect.serviceOption(ProviderInputs)
   if (Option.isNone(approved) || cell.kind !== "org" || approved.value.org !== cell.org) {
     return { status: 409, reply: refused({ kind: "NotAnInput", issues: "Wallet Checkout was not approved" }) }
+  }
+  const approvalAge = (try (try Clock).now) - approved.value.approvedAt
+  if (approvalAge < 0 || approvalAge >= checkoutApprovalMs) {
+    return { status: 409, reply: refused({ kind: "NotAnInput", issues: "Wallet Checkout approval expired" }) }
   }
   if (Option.isNone(config) || !config.value.secrets.STRIPE_SECRET_KEY || !config.value.endpoints.stripe) {
     return { status: 503, reply: refused({ kind: "NotAnInput", issues: "Wallet Checkout is unavailable" }) }
@@ -234,7 +239,7 @@ effect function answerRpc(edge: Edge, evidence: Evidence, session: string, rpc: 
   return rpcMessage(rpc.id, -32601, `no method ${rpc.method}`)
 }
 
-effect function mcpBatch(edge: Edge, evidence: Evidence, batch: ReadonlyArray<unknown>): HttpServerResponse.HttpServerResponse!!(Cells | Credentials) {
+effect function mcpBatch(edge: Edge, evidence: Evidence, batch: ReadonlyArray<unknown>): HttpServerResponse.HttpServerResponse!!(Cells | Credentials | Clock) {
   if (batch.length === 0) return rpcError(null, -32600, "a batch holds at least one request", 400)
   if (batch.some((rpc) => isRpc(rpc) && rpc.method === "initialize")) return rpcError(null, -32600, "initialize is never part of a batch", 400)
   const session = try mcpSession(edge, subjectOf(evidence), null)
@@ -250,7 +255,7 @@ effect function mcpBatch(edge: Edge, evidence: Evidence, batch: ReadonlyArray<un
   return replies.length === 0 ? HttpServerResponse.empty({ status: 202 }) : json(replies)
 }
 
-effect function mcp(edge: Edge): HttpServerResponse.HttpServerResponse!!(Cells | Credentials) {
+effect function mcp(edge: Edge): HttpServerResponse.HttpServerResponse!!(Cells | Credentials | Clock) {
   const evidence = try signedIn(edge)
   if (evidence === undefined) return unauthorized(edge.url)
   const rpc = try body(edge)
@@ -378,6 +383,20 @@ effect function watch(edge: Edge) {
   return HttpServerResponse.stream(events, { contentType: "text/event-stream", headers: { "cache-control": "no-cache" } })
 }
 
+effect function returnCheckoutPayment(raw: unknown, receipt: string) {
+  const payment = Schema.decodeUnknownOption(WalletCheckoutPayment)(raw)
+  const config = try Effect.serviceOption(ProviderInputs)
+  if (Option.isNone(payment) || Option.isNone(config)) return false
+  const idempotencyKey = try promise(() => digest("stripe-rejected-wallet-payment", receipt))
+  const refund = try Effect.result(Effect.provide(effect {
+    const stripe = try StripeBilling
+    return try stripe.createRefund({ paymentIntent: payment.value.paymentIntent, idempotencyKey })
+  }, stripeBillingLayer(config.value.secrets, config.value.endpoints)))
+  return refund._tag === "Success"
+    ? refund.success.status === "succeeded" || refund.success.status === "pending"
+    : refund.failure.code === "charge_already_refunded"
+}
+
 effect function hook(edge: Edge, matched: ReadonlyArray<string>) {
   const vendor = matched[1] ?? ""
   const owner = edge.hooks.get(vendor)
@@ -389,7 +408,11 @@ effect function hook(edge: Edge, matched: ReadonlyArray<string>) {
   for (const [index, event] of events.entries()) {
     const receipt = event.receipt === undefined ? undefined : `${vendor}/${event.receipt}`
     const reply = try (try Cells).command(event.cell, { kind: "outside", type: event.type, body: event.body, id: receipt ?? `${delivery}/${index}`, receipt })
-    if (reply.kind === "refused") return json({ error: "event was not applied" }, 409)
+    if (reply.kind === "refused") {
+      const refund = vendor === "stripe" && event.type === "stripe.checkout.session.completed" && receipt !== undefined
+        && reply.why.kind === "Rejected" && reply.why.event === "creditCheckout" && (try returnCheckoutPayment(event.body, receipt))
+      if (!refund) return json({ error: "event was not applied" }, 409)
+    }
   }
   return json({ accepted: events.length })
 }

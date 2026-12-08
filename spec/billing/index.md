@@ -258,7 +258,8 @@ pure def lawOnlyOwnersAndBillingMembersTopUpRefundOrChangeACap(w: Wallet, amount
 
 An Owner or Billing member approves a top-up, then pays by card through
 Stripe Checkout. The wallet credits the completed payment without saving the
-Checkout card. The wallet keeps the last saved-card charge. A saved-card
+Checkout card, or returns the payment if the wallet closed before it could
+be credited. The wallet keeps the last saved-card charge. A saved-card
 top-up records the card on file as the card charged.
 
 ```quint

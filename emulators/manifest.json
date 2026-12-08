@@ -232,7 +232,7 @@
         "packages/twins/src/stripe.vibe"
       ],
       "status": "unverified",
-      "contractHash": "c3e53714b2ea44c55202c4b7533d1b9772b81a2eb02f04099b6e2142e994fe8d",
+      "contractHash": "f05cdde735a24fd161f11437f41cfae34a55a6c5eea8a18521e5f413fd06d18f",
       "notes": "Stripe Billing, Checkout Sessions, PaymentIntents, SetupIntents, Refunds, Customer Portal, and HMAC-signed webhook emulator (mounted at /stripe)."
     },
     {

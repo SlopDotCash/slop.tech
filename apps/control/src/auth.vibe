@@ -381,7 +381,7 @@ function passkeysNeedAPasskey(clock: ClockShape, stepUps?: AuthPasskeyStepUps) {
           if (stepUps === undefined) return
           const ask = askIdFromAuthContext(context)
           if (ask === undefined) return
-          const verified = context.context.newSession ?? (await getSessionFromCtx(context))
+          const verified = context.context.newSession
           if (verified === null || verified === undefined) return
           const sessionId = typeof verified.session.id === "string" ? verified.session.id : ""
           const person = verified.user.id as PersonId

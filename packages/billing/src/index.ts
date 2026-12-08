@@ -3,6 +3,7 @@ export {
   Schemas,
   StripeBilling,
   WalletCheckoutIntent,
+  WalletCheckoutPayment,
   accrueDailyMillicents,
   alertLevel,
   autoTopUpAmount,

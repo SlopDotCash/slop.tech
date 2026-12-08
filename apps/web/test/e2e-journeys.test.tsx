@@ -3,6 +3,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 import type { AddressInfo } from "node:net"
 import { assert, it } from "@effect/vitest"
+import { ids } from "@vc/kit"
 import { Layer, ManagedRuntime } from "effect"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
@@ -96,10 +97,11 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   const staff = options.staff ?? true
   let signedIn = options.signedIn ?? true
   const toolCalls: Array<ToolRecord> = []
-  const checkoutAsk = "ask_00000000000000000000000001"
-  const checkoutUrl = "https://checkout.stripe.com/c/pay/cs_test_wallet"
+  const checkoutUrl = "https://checkout.stripe.com/g/pay/cs_test_wallet"
+  let checkoutAsk = ids.make("AskId")
   let checkoutIdem: string | ReadonlyArray<string> | undefined
   let approvedCheckout = false
+  let expireCheckout = false
   let seq = 1
   const watchers = new Map<string, Set<ServerResponse>>()
 
@@ -466,7 +468,15 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
             return writeJson(req, res, 400, { kind: "refused", why: { kind: "NotAnInput", issues: "expected organization and amount in cents" } })
           }
           if (approvedCheckout && ask === checkoutAsk && idem === checkoutIdem) {
+            if (expireCheckout) {
+              expireCheckout = false
+              return writeJson(req, res, 409, { kind: "refused", why: { kind: "NotAnInput", issues: "Wallet Checkout approval expired" } })
+            }
             return writeJson(req, res, 200, { kind: "done", seq: 0, value: { checkoutUrl } })
+          }
+          if (checkoutIdem !== idem) {
+            checkoutAsk = ids.make("AskId")
+            approvedCheckout = false
           }
           checkoutIdem = idem
           const url = `/approve/${checkoutAsk}?cell=${encodeURIComponent(`org:${options.checkoutOrg}`)}`
@@ -588,7 +598,8 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     baseUrl,
     toolCalls,
     checkoutUrl,
-    checkoutAsk,
+    checkoutAsk: () => checkoutAsk,
+    expireCheckout: () => { expireCheckout = true },
     scenes,
     reviewState,
     publish,
@@ -979,9 +990,21 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     assert.isUndefined(first.ask)
     assert.isEmpty(redirect.mock.calls)
 
+    const oldAsk = checkout.srv.checkoutAsk()
+    checkout.srv.expireCheckout()
+    await clickButton("Approve with passkey")
+    await checkout.shows("Checkout approval expired")
+    assert.deepStrictEqual(checkoutCalls()[1], { ...first, ask: oldAsk })
+    assert.isEmpty(redirect.mock.calls)
+
+    await clickButton("Continue to Stripe")
+    const fresh = await vi.waitFor(() => checkoutCalls()[2] ?? assert.fail("no fresh Checkout request"))
+    assert.notStrictEqual(fresh.idem, first.idem)
+    assert.deepStrictEqual(fresh.input, first.input)
+    assert.isUndefined(fresh.ask)
     await clickButton("Approve with passkey")
     await vi.waitFor(() => assert.deepStrictEqual(redirect.mock.calls, [[checkout.srv.checkoutUrl]]))
-    assert.deepStrictEqual(checkoutCalls()[1], { ...first, ask: checkout.srv.checkoutAsk })
+    assert.deepStrictEqual(checkoutCalls()[3], { ...fresh, ask: checkout.srv.checkoutAsk() })
     await checkout.lands("/tidewater/billing")
     assert.strictEqual(wallet(), "$42.00")
     act(() => checkout.srv.publish(`org:${org}/billing/`, { spent: 4200, cap: 20000, balance: 5434 }))

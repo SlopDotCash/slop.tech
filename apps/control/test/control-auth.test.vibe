@@ -3,6 +3,7 @@ import { assert, it } from "@effect/vitest"
 import { cellName, ids, type AskId, type CellRef, type Command, type OrgId, type PersonId } from "@vc/kit"
 import { inCells, scratchDir } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
+import { Authenticator } from "../deploy/spikes/webauthn.ts"
 import {
   controlSchedules,
   d1ListsStore,
@@ -22,7 +23,6 @@ import {
   policiesFor,
   productionAuthBundle,
   productionCredentials,
-  recordPasskeyStepUp,
   registerReviewLink,
   revokeReviewLink,
   serveLocal,
@@ -816,6 +816,13 @@ it.live(`Step up for anything risky & Sign in and stay signed in: passkey step-u
     const askUrlA = ((firstAskA.body as { readonly why?: { readonly url?: string } })?.why?.url ?? "")
     const askA = (/\/approve\/(ask_[0-9A-Z]{26})\?/.exec(askUrlA)?.[1] ?? "") as AskId
 
+    const rejectedVerification = try promise(() => httpCall(handler, `${base}/auth/passkey/verify-authentication`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie, "x-vibecloud-ask": askA },
+      body: JSON.stringify({ response: {} }),
+    }))
+    const approvalWithoutVerification = try promise(() => passkeyStepUps.consume({ sessionId, ask: askA, person: userId, now }))
+
     const bypassWithPasskeyAt = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_publish`, {
       method: "POST",
       headers: { "content-type": "application/json", cookie, "idempotency-key": idemA, "x-vibecloud-ask": askA },
@@ -831,21 +838,38 @@ it.live(`Step up for anything risky & Sign in and stay signed in: passkey step-u
     const askUrlB = ((firstAskB.body as { readonly why?: { readonly url?: string } })?.why?.url ?? "")
     const askB = (/\/approve\/(ask_[0-9A-Z]{26})\?/.exec(askUrlB)?.[1] ?? "") as AskId
 
-    const approvedAt = try clock.now
-    try promise(() => recordPasskeyStepUp(mem.db, { sessionId, ask: askA, person: userId, at: approvedAt }))
+    const verification = try promise(async () => {
+      const device = new Authenticator(base)
+      const decodeChallenge = Schema.decodeUnknownSync(Schema.Struct({ challenge: Schema.String }))
+      const enrollment = await httpCall(handler, `${base}/auth/passkey/generate-register-options`, { headers: { cookie } })
+      const registered = await httpCall(handler, `${base}/auth/passkey/verify-registration`, {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie: `${cookie}; ${cookiePair(enrollment.setCookies)}`, origin: base },
+        body: JSON.stringify({ response: device.register(decodeChallenge(enrollment.body)), name: "Test passkey" }),
+      })
+      const challenge = await httpCall(handler, `${base}/auth/passkey/generate-authenticate-options`, { headers: { cookie } })
+      const passed = await httpCall(handler, `${base}/auth/passkey/verify-authentication`, {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie: `${cookie}; ${cookiePair(challenge.setCookies)}`, origin: base, "x-vibecloud-ask": askA },
+        body: JSON.stringify({ response: device.assert(decodeChallenge(challenge.body)) }),
+      })
+      return { registered: registered.status, passed }
+    })
+    const approvedCookie = cookiePair(verification.passed.setCookies)
+    const approvedSession = try Schema.decodeUnknownEffect(Schema.Struct({ session: Schema.Struct({ id: Schema.String }) }))(verification.passed.body)
 
     const replayOnB = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_seal`, {
       method: "POST",
-      headers: { "content-type": "application/json", cookie, "idempotency-key": idemB, "x-vibecloud-ask": askB },
+      headers: { "content-type": "application/json", cookie: approvedCookie, "idempotency-key": idemB, "x-vibecloud-ask": askB },
       body: JSON.stringify({ org, project, text: "seal B" }),
     }))
     const approvedA = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_publish`, {
       method: "POST",
-      headers: { "content-type": "application/json", cookie, "idempotency-key": idemA, "x-vibecloud-ask": askA },
+      headers: { "content-type": "application/json", cookie: approvedCookie, "idempotency-key": idemA, "x-vibecloud-ask": askA },
       body: JSON.stringify({ org, project, text: "deploy A" }),
     }))
     const afterApproveNow = try clock.now
-    const consumedSecondUse = try promise(() => passkeyStepUps.consume({ sessionId, ask: askA, person: userId, now: afterApproveNow }))
+    const consumedSecondUse = try promise(() => passkeyStepUps.consume({ sessionId: approvedSession.session.id, ask: askA, person: userId, now: afterApproveNow }))
 
     const receiptAt = try clock.now
     const receipt = try promise(() => mintPasskeyReceipt({ sessionId, ask: askB, person: userId, at: receiptAt }, authSecret))
@@ -900,7 +924,12 @@ it.live(`Step up for anything risky & Sign in and stay signed in: passkey step-u
     try Effect.try(() => {
       assert.strictEqual(sent.status, 200)
       assert.strictEqual(firstAskA.status, 403)
+      assert.strictEqual(rejectedVerification.status, 400)
+      assert.strictEqual(approvalWithoutVerification, undefined)
       assert.strictEqual(bypassWithPasskeyAt.status, 403)
+      assert.strictEqual(verification.registered, 200)
+      assert.strictEqual(verification.passed.status, 200)
+      assert.notStrictEqual(approvedSession.session.id, sessionId)
       assert.strictEqual(replayOnB.status, 403)
       assert.strictEqual(approvedA.status, 200)
       assert.strictEqual(consumedSecondUse, undefined)

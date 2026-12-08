@@ -528,7 +528,7 @@ effect function onOutside(r: Run, c: Extract<Command, { kind: "outside" }>) {
           ? "no machine here takes it"
           : (step(r, found.host, "" as InstanceKey, found.event, by, cause, each.detail, true) |> Effect.map(%, () => undefined)) catch (error) => error
         if (why !== undefined) {
-          if (c.receipt !== undefined) return try fail({ kind: "NotAnInput", issues: "Receipted transition was not applied" })
+          if (c.receipt !== undefined) return try fail(typeof why === "string" ? { kind: "NotAnInput", issues: why } : why)
           try note("refused", `${c.id}:${i}`, { type: c.type, event: typeOf(each.event), why })
         }
       }

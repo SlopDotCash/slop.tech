@@ -9,6 +9,7 @@ export error StripeProviderError {
   readonly status: number
   readonly retryable: boolean
   readonly declined?: boolean
+  readonly code?: string
 }
 
 export interface StripeCustomer {
@@ -94,12 +95,7 @@ function authHeader(secret: string): string {
   return `Bearer ${secret !== "" ? secret : "sk_test_twin"}`
 }
 
-function isDeclinedError(status: number, body: unknown): boolean {
-  if (status === 402) return true
-  if (typeof body !== "object" || body === null) return false
-  const err = (body as { readonly error?: { readonly code?: string; readonly type?: string } }).error
-  return err?.code === "card_declined" || err?.code === "insufficient_funds" || err?.type === "card_error"
-}
+const StripeError = Schema.Struct({ error: Schema.Struct({ code: Schema.optional(Schema.String), type: Schema.optional(Schema.String) }) })
 
 export function stripeBillingLayer(
   secrets: Readonly<Record<string, string>>,
@@ -132,12 +128,16 @@ export function stripeBillingLayer(
         }
         const json = res.json catch () => ({})
         if (res.status >= 400) {
-          const declined = isDeclinedError(res.status, json)
+          const decoded = Schema.decodeUnknownOption(StripeError)(json)
+          const error = Option.isSome(decoded) ? decoded.value.error : undefined
+          const code = error?.code
+          const declined = res.status === 402 || code === "card_declined" || code === "insufficient_funds" || error?.type === "card_error"
           throw new StripeProviderError({
             message: `stripe ${path} failed (${res.status})`,
             status: res.status,
             retryable: !declined && res.status >= 500,
             declined,
+            code,
           })
         }
         return json as T
