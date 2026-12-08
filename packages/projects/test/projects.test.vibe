@@ -1,7 +1,7 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "Story: Wire and tool bindings for projects"
 import { assert, it } from "@effect/vitest"
 import { Clock, ProviderInputs, ids } from "@vc/kit"
-import type { AskId, CellRef, Instant, InstanceKey, OrgId, ProjectId } from "@vc/kit"
+import type { CellRef, InstanceKey, OrgId, ProjectId } from "@vc/kit"
 import { fullTwinLayer, inCells, sendHttp, toWebHeaders } from "@vc/harness"
 import {
   ProjectsProvider,
@@ -30,7 +30,7 @@ effect function readProject(
   return frames[0]!.state as Project
 }
 
-it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 steps via Artifacts/R2/Cloudflare, renames, clones, mirrors, exports complete archive, soft-deletes with passkey step-up, restores within 30d, and purges after 30d (${startPrompt}; ${keepWork}; ${wireProjects})`, () =>
+it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 steps via Artifacts/R2/Cloudflare, renames, clones, mirrors, exports complete archive, soft-deletes, restores within 30d, and purges after 30d (${startPrompt}; ${keepWork}; ${wireProjects})`, () =>
   effect {
     const accountId = "0123456789abcdef0123456789abcdef"
     const cells = try inCells([projects], {
@@ -182,14 +182,7 @@ it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 ste
           assert.strictEqual(exported.exported.secretNames, true)
         })
 
-        const removeIdem = ids.make("IdemKey")
-        const needsStepUp = pCells.transport(owner).tool("projects_remove", { org, project: p2 }, removeIdem)
-          |> Effect.map(%, () => ({ kind: "ok" as const, url: "" })) catch (err) => ({ kind: err.kind, url: err.kind === "NeedsBrowser" ? err.url : "" })
-        try Effect.try(() => assert.strictEqual(needsStepUp.kind, "NeedsBrowser"))
-
-        const askId = needsStepUp.url.split("/approve/")[1]?.split("?")[0] as AskId
-        const steppedOwner = memberActing(org, "Owner", ownerPerson, { ask: askId, at: pCells.clockNow() as Instant })
-        const removed = try pCells.transport(steppedOwner).tool("projects_remove", { org, project: p2 }, removeIdem)
+        const removed = try pCells.transport(owner).tool("projects_remove", { org, project: p2 }, ids.make("IdemKey"))
         try Effect.try(() => assert.strictEqual(removed.kind, "done"))
         const deletedProj = try readProject(pCells, ref2, p2)
         try Effect.try(() => {
@@ -206,12 +199,7 @@ it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 ste
           assert.strictEqual(restoredProj.mirrored, true)
         })
 
-        const removeIdem2 = ids.make("IdemKey")
-        const stepUp2 = pCells.transport(owner).tool("projects_remove", { org, project: p2 }, removeIdem2)
-          |> Effect.map(%, () => "") catch (err) => (err.kind === "NeedsBrowser" ? err.url : "")
-        const askId2 = stepUp2.split("/approve/")[1]?.split("?")[0] as AskId
-        const steppedOwner2 = memberActing(org, "Owner", ownerPerson, { ask: askId2, at: pCells.clockNow() as Instant })
-        try pCells.transport(steppedOwner2).tool("projects_remove", { org, project: p2 }, removeIdem2)
+        try pCells.transport(owner).tool("projects_remove", { org, project: p2 }, ids.make("IdemKey"))
         try pCells.advance(30 * DAY_MS)
         const purged = try readProject(pCells, ref2, p2)
         try Effect.try(() => {

@@ -24,7 +24,6 @@ What runs it:
 
 Who drives it and who pays:
 
-- [Approvals](./approvals/): answers and approvals from anywhere
 - [Identity](./identity/): organizations and roles
 - [Billing](./billing/): the wallet, the cap and the trial
 

@@ -13,3 +13,7 @@ export function memberOf(
     role,
   }
 }
+
+export function staff(): Acting {
+  return { principal: verifiedFrom({ kind: "access", person: ids.make("PersonId") }), role: "Staff" }
+}

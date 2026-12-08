@@ -8,7 +8,6 @@ import {
   emit,
   host,
   ids,
-  shown,
   type Acting,
   type CellRef,
   type ContainerId,
@@ -258,16 +257,11 @@ schema CapInput {
   readonly cap: number
 }
 
-export class TopUpInput extends Schema.Class<TopUpInput>("TopUpInput")({
-  org: shown(Schema.String),
-  key: Schema.optional(Schema.String),
-  amount: shown(Schema.Number),
-}) {}
-
-export class RefundInput extends Schema.Class<RefundInput>("RefundInput")({
-  org: shown(Schema.String),
-  key: Schema.optional(Schema.String),
-}) {}
+schema TopUpInput {
+  readonly org: string
+  readonly key?: string
+  readonly amount: number
+}
 
 const keyOf = (key: string | undefined): InstanceKey => (key && key !== "" ? key : defaultKey) as InstanceKey
 const orgCell = (org: string, key?: string) => ({ cell: { kind: "org", org: org as OrgId } as CellRef, key: keyOf(key) })
@@ -295,7 +289,7 @@ const billingTools = bindTools(
     topUp: TopUpInput,
     chooseAutoTopUp: AutoTopUpInput,
     replaceCard: ReplaceCardInput,
-    refund: RefundInput,
+    refund: OrgKeyInput,
     changeCap: CapInput,
     changeProjectCap: CapInput,
     quoteFee: AmountInput,

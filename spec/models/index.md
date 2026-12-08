@@ -361,10 +361,10 @@ import tool as T from "../kinds/tool"
 
 pure val toolOpenModels: T::Tool = {
   name: "open", fullName: "models_open", does: T::Sends("open"), as: Set("Box"),
-  needs: "Nothing", surfaces: Set(T::Cli), stepUp: T::NoStepUp, machine: reflected
+  needs: "Nothing", surfaces: Set(T::Run), machine: reflected
 }
 pure val toolSettleModels: T::Tool = {
   name: "settle", fullName: "models_settle", does: T::Sends("finish"), as: Set("Box"),
-  needs: "Nothing", surfaces: Set(T::Cli), stepUp: T::NoStepUp, machine: reflected
+  needs: "Nothing", surfaces: Set(T::Run), machine: reflected
 }
 ```

@@ -126,22 +126,22 @@ import tool as T from "../kinds/tool"
 
 pure val toolCheckName: T::Tool = {
   name: "checkName", fullName: "hosting_checkName", does: T::Reads, as: Set(),
-  needs: "Nothing", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  needs: "Nothing", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolClaimName: T::Tool = {
   name: "claimName", fullName: "hosting_claimName", does: T::Sends("claim"),
-  as: Set("Person"), needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Person"), needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolRenameApp: T::Tool = {
   name: "renameApp", fullName: "hosting_renameApp", does: T::Sends("rename"),
-  as: Set("Person"), needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Person"), needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolReserveName: T::Tool = {
   name: "reserveName", fullName: "hosting_reserveName", does: T::Sends("reserve"),
-  as: Set("Staff"), needs: "Nothing", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Staff"), needs: "Nothing", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolUnreserveName: T::Tool = {
   name: "unreserveName", fullName: "hosting_unreserveName", does: T::Sends("unreserve"),
-  as: Set("Staff"), needs: "Nothing", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Staff"), needs: "Nothing", surfaces: Set(T::Web), machine: reflected
 }
 ```

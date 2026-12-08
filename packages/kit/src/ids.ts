@@ -4,7 +4,7 @@ type Brand<T, B extends string> = T & { readonly __brand: B }
 
 const prefixes: Readonly<Record<string, string>> = {
   OrgId: "org_", ProjectId: "prj_", ThreadId: "thr_", ContainerId: "ctr_",
-  PersonId: "per_", RunId: "run_", AskId: "ask_", LeaseId: "lse_",
+  PersonId: "per_", RunId: "run_", LeaseId: "lse_",
 }
 
 const crockford = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"

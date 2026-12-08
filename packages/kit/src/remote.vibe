@@ -1,8 +1,8 @@
 // spec/delivery/index.md, "Story: A message between cells is applied once"
-import type { AskId, BoundTool, CellRef, IdemKey, InstanceKey, Reply, ToolError, resumeAsk as frozenResumeAsk, useTool as frozenUseTool, withInput as frozenWithInput } from "./kit.ts"
+import type { CellRef, IdemKey, InstanceKey, Reply } from "./kit.ts"
 import { Transport } from "./services.ts"
 import { ids } from "./ids.ts"
-import { askIn, canonicalJson, navigate, sameValue } from "./store.ts"
+import { sameValue } from "./store.ts"
 
 interface RemoteArgs<S, Ev extends { readonly type: string }, By, Proof, MachineId, MachineShape> {
   readonly tag: Context.Key<MachineId, MachineShape>
@@ -69,96 +69,4 @@ export function remoteMachine<S, Ev extends { readonly type: string }, By, Proof
     }
     return machine as unknown as MachineShape
   })
-}
-
-type Runtime = ManagedRuntime.ManagedRuntime<"Transport", never>
-
-interface Held {
-  readonly tool: string
-  readonly text: string
-  readonly input: unknown
-  readonly idem: IdemKey
-  ask?: AskId
-}
-
-const heldBy = new WeakMap<Runtime, Array<Held>>()
-const boundInputs = new WeakMap<BoundTool, { readonly input: unknown }>()
-
-function heldIn(runtime: Runtime) {
-  const held = heldBy.get(runtime) ?? []
-  heldBy.set(runtime, held)
-  return held
-}
-
-function encoded(tool: BoundTool, input: unknown) {
-  return Schema.encodeUnknownEffect(tool.input as Schema.Codec<unknown, unknown>)(input)
-    |> Effect.mapError(%, (error): Extract<ToolError, { kind: "NotAnInput" }> => ({ kind: "NotAnInput", issues: String(error) }))
-}
-
-function requestFor(runtime: Runtime, tool: string, input: unknown) {
-  const held = heldIn(runtime)
-  const text = canonicalJson(input)
-  const found = held.find((h) => h.tool === tool && h.text === text)
-  if (found !== undefined) return found
-  const request: Held = { tool, text, input, idem: ids.make("Idem") as unknown as IdemKey }
-  held.push(request)
-  return request
-}
-
-function sending(runtime: Runtime, request: Held) {
-  const held = heldIn(runtime)
-  return Transport.use((transport) => transport.tool(request.tool, request.input, request.idem))
-    |> Effect.catch(%, (why) => Effect.succeed({ kind: "refused", why } satisfies Reply as Reply))
-    |> Effect.tap(%, (reply) => sync(() => {
-      const ask = reply.kind === "refused" && reply.why.kind === "NeedsBrowser" ? askIn(reply.why.url) : undefined
-      if (ask !== undefined) {
-        request.ask = ask
-        return
-      }
-      const at = held.indexOf(request)
-      if (at >= 0) held.splice(at, 1)
-    }))
-}
-
-function refusal(why: ToolError): Reply {
-  return { kind: "refused", why }
-}
-
-export const withInput: typeof frozenWithInput = <T extends BoundTool>(tool: T, input: Schema.Schema.Type<T["input"]>) => {
-  const bound = { ...tool }
-  boundInputs.set(bound, { input })
-  return bound
-}
-
-export const useTool: typeof frozenUseTool = <T extends BoundTool>(runtime: Runtime, tool: T) => {
-  const name = tool.instance.fullName
-  if (tool.instance.stepUp === "Passkey") {
-    const asking = (input: unknown) => encoded(tool, input)
-      |> Effect.flatMap(%, (sent) => sending(runtime, requestFor(runtime, name, sent)))
-      |> Effect.catch(%, (why) => Effect.succeed(refusal(why)))
-    const opening = encoded(tool, boundInputs.get(tool)?.input ?? {})
-      |> Effect.catch(%, (why) => Effect.die(new Error(`open() of ${name} holds no input its schema takes; bind one with withInput: ${why.issues}`)))
-      |> Effect.flatMap(%, (sent) => sending(runtime, requestFor(runtime, name, sent)))
-      |> Effect.tap(%, (reply) => sync(() => {
-        if (reply.kind === "refused" && reply.why.kind === "NeedsBrowser") navigate(reply.why.url)
-      }))
-    const opener = {
-      open: () => {
-        void runtime.runPromise(opening)
-      },
-      run: (input: unknown) => runtime.runPromise(asking(input)),
-    }
-    return opener as never
-  }
-  const call = (input: unknown) => encoded(tool, input)
-    |> Effect.flatMap(%, (sent) => Transport.use((transport) => transport.tool(name, sent, ids.make("Idem") as unknown as IdemKey)))
-    |> Effect.catch(%, (why) => Effect.succeed(refusal(why)))
-  const runner = { run: (input: unknown) => runtime.runPromise(call(input)) }
-  return runner as never
-}
-
-export const resumeAsk: typeof frozenResumeAsk = (runtime: Runtime, ask: AskId) => {
-  const request = heldIn(runtime).find((h) => h.ask === ask)
-  if (request === undefined) return Promise.resolve(refusal({ kind: "NotAnInput", issues: `this page holds no request waiting on ${ask}; ask again where it was asked` }))
-  return runtime.runPromise(sending(runtime, request))
 }

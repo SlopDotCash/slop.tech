@@ -2,9 +2,8 @@
 
 One goal, as the chat works it: the goal is split into tasks, and the tasks
 are counted by where they stand, never listed. A task that is running holds
-one thread, one branch and one container. Which account or key a task's
-thread runs on is set by the person's order, as for any new thread
-(Agents). Why:
+one thread, one branch and one container. A task's thread runs on an
+account as any new thread does. Why:
 [PRD, Goals and swarm](../product/prd.md#goals-and-swarm).
 
 ## Story: Give a goal and let it run
@@ -722,34 +721,34 @@ pure val acceptChecksFinalSwarm: W::Wire = {
 
 pure val toolReadGoal: T::Tool = {
   name: "readGoal", fullName: "swarm_readGoal", does: T::Reads, as: Set(),
-  needs: "Nothing", surfaces: Set(T::Web, T::Agent, T::Cli), stepUp: T::NoStepUp, machine: reflected
+  needs: "Nothing", surfaces: Set(T::Web, T::Run), machine: reflected
 }
 pure val toolRetryTask: T::Tool = {
   name: "retryTask", fullName: "swarm_retryTask", does: T::Sends("retryTask"),
-  as: Set("Person"), needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Person"), needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolMergeTask: T::Tool = {
   name: "mergeTask", fullName: "swarm_mergeTask", does: T::Sends("mergeTask"),
-  as: Set("Person"), needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Person"), needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolDropTask: T::Tool = {
   name: "dropTask", fullName: "swarm_dropTask", does: T::Sends("dropTask"),
-  as: Set("Person"), needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Person"), needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolSteerTask: T::Tool = {
   name: "steerTask", fullName: "swarm_steerTask", does: T::Sends("steerTask"),
-  as: Set("Person"), needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Person"), needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolRebaseTask: T::Tool = {
   name: "rebase", fullName: "swarm_rebase", does: T::Sends("rebase"),
-  as: Set("Person"), needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Person"), needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolStopSwarmGoal: T::Tool = {
   name: "stopGoal", fullName: "swarm_stopGoal", does: T::Sends("stopGoal"),
-  as: Set("Person"), needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Person"), needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolSetSwarmAutoMerge: T::Tool = {
   name: "setAutoMerge", fullName: "swarm_setAutoMerge", does: T::Sends("setAutoMerge"),
-  as: Set("Person"), needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Person"), needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
 ```

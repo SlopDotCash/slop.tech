@@ -289,26 +289,26 @@ pure val emitHostingPromoteProjects: W::Wire = {
 
 pure val toolReadHosting: T::Tool = {
   name: "readHosting", fullName: "hosting_readHosting", does: T::Reads, as: Set(),
-  needs: "Nothing", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  needs: "Nothing", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolPublish: T::Tool = {
   name: "publish", fullName: "hosting_publish", does: T::Sends("publish"),
   as: Set("Owner", "Admin", "Developer"), needs: "Build",
-  surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  surfaces: Set(T::Web), machine: reflected
 }
 pure val toolGoBack: T::Tool = {
   name: "goBack", fullName: "hosting_goBack", does: T::Sends("goBack"),
   as: Set("Owner", "Admin", "Developer"), needs: "Build",
-  surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  surfaces: Set(T::Web), machine: reflected
 }
 pure val toolStopPublishing: T::Tool = {
   name: "stopPublishing", fullName: "hosting_stopPublishing", does: T::Sends("stopPublishing"),
   as: Set("Owner", "Admin", "Developer"), needs: "Build",
-  surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  surfaces: Set(T::Web), machine: reflected
 }
 pure val toolRepublish: T::Tool = {
   name: "republish", fullName: "hosting_republish", does: T::Sends("republish"),
   as: Set("Owner", "Admin", "Developer"), needs: "Build",
-  surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  surfaces: Set(T::Web), machine: reflected
 }
 ```

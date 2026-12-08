@@ -61,7 +61,7 @@ function surfacesOf(evidence: Evidence): ReadonlyArray<Surface> {
     when { kind: "session" }: ["Web"];
     when { kind: "review" }: ["Web"];
     when { kind: "access" }: ["Web"];
-    when { kind: "runToken" }: ["Cli"];
+    when { kind: "runToken" }: ["Run"];
     when { kind: "delivered" }: [];
   }
 }
@@ -183,10 +183,6 @@ export function permits(who: Acting, needs: string, mode: AccessMode = "write"):
   if (needs === needsNothing) return true
   if (who.role === "Staff" && mode === "read") return true
   return isPermission(needs) && who.role !== undefined && may(who.role, needs)
-}
-
-export function mayStepUp(who: Acting): boolean {
-  return who.principal.kind === "person"
 }
 
 export function misnamedNeeds(tools: ReadonlyArray<BoundTool>): ReadonlyArray<string> {

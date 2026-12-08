@@ -513,6 +513,6 @@ pure val acceptChatHandInChecks: W::Wire = {
 
 pure val toolReadChecks: T::Tool = {
   name: "readChecks", fullName: "checks_readChecks", does: T::Reads, as: Set(),
-  needs: "Nothing", surfaces: Set(T::Web, T::Agent, T::Cli), stepUp: T::NoStepUp, machine: reflected
+  needs: "Nothing", surfaces: Set(T::Web, T::Run), machine: reflected
 }
 ```

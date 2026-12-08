@@ -1,17 +1,10 @@
 import type { Controls, Twin } from "./twin.vibe"
-import { type Json, type Posted, bearer, bodyJson, header, iso, parseJson, query, randomToken, reply, run, scratchDir, segments, send, sha256Hex, utf8, writeTree } from "./boat.vibe"
+import { type Json, bearer, bodyJson, header, iso, query, randomToken, reply, segments, sha256Hex } from "./boat.vibe"
 
 export type HarnessName = "claude" | "codex" | "antigravity" | "grok" | "muse"
 
-const clients: Readonly<Record<HarnessName, { readonly name: string; readonly version: string; readonly limit: string; readonly defaultPlan: string }>> = {
-  claude: { name: "claude-code", version: "2.1.0", limit: "Claude AI usage limit reached", defaultPlan: "max" },
-  codex: { name: "codex-mcp-client", version: "0.60.0", limit: "You've hit your usage limit", defaultPlan: "plus" },
-  antigravity: { name: "antigravity", version: "1.0.0", limit: "Model quota limit exceeded", defaultPlan: "pro" },
-  grok: { name: "grok-build", version: "0.1.0", limit: "Rate limit reached", defaultPlan: "premium" },
-  muse: { name: "muse", version: "0.1.0", limit: "Usage limit reached", defaultPlan: "power" },
-}
+const defaultPlans: Readonly<Record<HarnessName, string>> = { claude: "max", codex: "plus", antigravity: "pro", grok: "premium", muse: "power" }
 
-const protocolVersion = "2025-06-18"
 const fiveHours = 5 * 60 * 60 * 1000
 const sevenDays = 7 * 24 * 60 * 60 * 1000
 export const quietThresholdMs = 2 * 60 * 1000
@@ -19,17 +12,6 @@ export const quietThresholdMs = 2 * 60 * 1000
 interface Window {
   used: number
   resetsAt: number | undefined
-}
-
-interface Paths {
-  readonly deviceCode: string
-  readonly deviceToken: string
-  readonly mcp: string
-}
-
-interface Repository {
-  readonly remote: string
-  readonly token: string | undefined
 }
 
 interface AgentCredits {
@@ -41,12 +23,6 @@ interface AgentCredits {
 interface Agent {
   readonly id: string
   harness: HarnessName
-  vibecloud: string | undefined
-  clientId: string
-  paths: Paths
-  deviceCode: string | undefined
-  accessToken: string | undefined
-  session: string | undefined
   computer: "awake" | "asleep"
   lastHeartbeatAt: number | undefined
   heartbeatCount: number
@@ -54,12 +30,8 @@ interface Agent {
   contributorMode: boolean
   email: string
   credits: AgentCredits
-  repository: Repository | undefined
-  usagePerCall: number
   readonly fiveHour: Window
   readonly sevenDay: Window
-  nextId: number
-  readonly log: Array<Json>
 }
 
 interface GrokMessage {
@@ -128,12 +100,6 @@ interface HarnessWorld {
 schema Step {
   agent?: string
   harness?: "claude" | "codex" | "antigravity" | "grok" | "muse"
-  connect?: { vibecloud: string; clientId?: string; scope?: string; paths?: { deviceCode?: string; deviceToken?: string; mcp?: string } }
-  confirmDevice?: boolean
-  pair?: boolean
-  call?: string
-  arguments?: Record<string, Schema.Unknown>
-  push?: boolean | { remote?: string; token?: string; branch?: string; message?: string; files?: Record<string, string> }
   limit?: { resetMinutes: number; window?: "fiveHour" | "sevenDay" }
   computer?: "asleep" | "awake"
   heartbeat?: boolean
@@ -141,16 +107,7 @@ schema Step {
   contributorMode?: boolean
   email?: string
   credits?: { hasCredits?: boolean; unlimited?: boolean; balance?: string }
-  usage?: { fiveHour?: number; sevenDay?: number; perCall?: number }
-}
-
-function messagesOf(posted: Posted): ReadonlyArray<Json> {
-  if ((posted.headers["content-type"] ?? "").includes("text/event-stream")) {
-    return posted.body.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => parseJson(line.slice(5).trim())).filter((m): m is Json => typeof m === "object" && m !== null)
-  }
-  const parsed = parseJson(posted.body)
-  if (Array.isArray(parsed)) return parsed.filter((m): m is Json => typeof m === "object" && m !== null)
-  return typeof parsed === "object" && parsed !== null ? [parsed as Json] : []
+  usage?: { fiveHour?: number; sevenDay?: number }
 }
 
 function promptTextOf(raw: unknown): string {
@@ -178,25 +135,15 @@ function agentOf(world: HarnessWorld, id: string, name: HarnessName | undefined)
   const made: Agent = {
     id,
     harness: chosen,
-    vibecloud: undefined,
-    clientId: clients[chosen].name,
-    paths: { deviceCode: "/auth/device/code", deviceToken: "/auth/device/token", mcp: "/mcp" },
-    deviceCode: undefined,
-    accessToken: undefined,
-    session: undefined,
     computer: "awake",
     lastHeartbeatAt: undefined,
     heartbeatCount: 0,
-    planTier: clients[chosen].defaultPlan,
+    planTier: defaultPlans[chosen],
     contributorMode: true,
     email: "builder@slop.test",
     credits: { hasCredits: false, unlimited: false, balance: "0" },
-    repository: undefined,
-    usagePerCall: 1,
     fiveHour: { used: 0, resetsAt: undefined },
     sevenDay: { used: 0, resetsAt: undefined },
-    nextId: 1,
-    log: [],
   }
   world.agents.set(id, made)
   return made
@@ -219,90 +166,6 @@ effect function quietState(world: HarnessWorld, agent: Agent) {
   const timedOut = quietMs !== null && quietMs >= quietThresholdMs
   const quiet = agent.computer === "asleep" || timedOut
   return { now, quiet, quietMs, timedOut, computer: quiet ? "asleep" : agent.computer }
-}
-
-effect function useWindow(world: HarnessWorld, agent: Agent) {
-  const now = try windows(world, agent)
-  agent.fiveHour.used = Math.min(100, agent.fiveHour.used + agent.usagePerCall)
-  agent.sevenDay.used = Math.min(100, agent.sevenDay.used + agent.usagePerCall / 10)
-  agent.fiveHour.resetsAt = agent.fiveHour.resetsAt ?? now + fiveHours
-  agent.sevenDay.resetsAt = agent.sevenDay.resetsAt ?? now + sevenDays
-}
-
-effect function agentRefusal(world: HarnessWorld, agent: Agent) {
-  const now = try windows(world, agent)
-  const q = try quietState(world, agent)
-  if (q.quiet) {
-    if (q.timedOut && agent.computer !== "asleep") {
-      return { refused: "asleep", reason: "quiet", quietMs: q.quietMs, message: "The computer this harness runs on has gone quiet (no heartbeat for 2 minutes)" }
-    }
-    return { refused: "asleep", message: "The computer this harness runs on is asleep" }
-  }
-  const full = [agent.fiveHour, agent.sevenDay].find((w) => w.used >= 100)
-  if (full !== undefined) return { refused: "limit", message: `${clients[agent.harness].limit}|${Math.floor((full.resetsAt ?? now) / 1000)}`, resetsAt: iso(full.resetsAt ?? now) }
-  return undefined
-}
-
-effect function postToVibeCloud(world: HarnessWorld, agent: Agent, path: string, body: string, headers: Readonly<Record<string, string>>) {
-  if (agent.vibecloud === undefined) return { status: 0, headers: {}, body: JSON.stringify({ error: "not_connected", error_description: "connect the harness to slop.tech first" }) }
-  const posted = (tryPromise(() => send(`${agent.vibecloud}${path}`, { method: "POST", headers: { "user-agent": `${clients[agent.harness].name}/${clients[agent.harness].version}`, ...headers }, body })) catch (error) => ({ status: 0, headers: {}, body: JSON.stringify({ error: "unreachable", error_description: String(error) }) }))
-  agent.log.push({ at: iso(try world.controls.now), path, status: posted.status })
-  return posted
-}
-
-effect function callRpc(world: HarnessWorld, agent: Agent, method: string, params: Json | undefined, notification = false) {
-  const id = agent.nextId++
-  const message = notification ? { jsonrpc: "2.0", method, ...(params === undefined ? {} : { params }) } : { jsonrpc: "2.0", id, method, ...(params === undefined ? {} : { params }) }
-  const headers = {
-    "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-protocol-version": protocolVersion,
-    ...(agent.accessToken === undefined ? {} : { authorization: `Bearer ${agent.accessToken}` }),
-    ...(agent.session === undefined ? {} : { "mcp-session-id": agent.session }),
-  }
-  const posted = try postToVibeCloud(world, agent, agent.paths.mcp, JSON.stringify(message), headers)
-  const session = posted.headers["mcp-session-id"]
-  if (session !== undefined) agent.session = session
-  const answer = messagesOf(posted).find((m) => m.id === id)
-  return { status: posted.status, result: answer?.result, error: answer?.error, challenge: posted.headers["www-authenticate"] }
-}
-
-function repositoryIn(result: unknown): string | undefined {
-  if (typeof result !== "object" || result === null) return undefined
-  const answer = result as Json
-  const structured = answer.structuredContent as Json | undefined
-  if (typeof structured?.repository === "string") return structured.repository
-  const texts = Array.isArray(answer.content) ? (answer.content as ReadonlyArray<Json>).map((c) => parseJson(String(c.text ?? ""))) : []
-  const named = texts.find((t): t is Json => typeof t === "object" && t !== null && typeof (t as Json).repository === "string")
-  return named === undefined ? undefined : String(named.repository)
-}
-
-effect function pushWork(world: HarnessWorld, agent: Agent, step: NonNullable<Step["push"]>) {
-  const refused = try agentRefusal(world, agent)
-  if (refused !== undefined) return refused
-  if (step === false) return { pushed: false, stage: "script", error: "push: false asks for no push" }
-  const asked = typeof step === "object" ? step : {}
-  const remote = asked.remote ?? agent.repository?.remote
-  if (remote === undefined) return { pushed: false, stage: "repository", error: "No managed repository yet: call projects_create first, or give push.remote" }
-  if (asked.remote !== undefined) agent.repository = { remote: asked.remote, token: asked.token }
-  const token = asked.token ?? (asked.remote === undefined ? agent.repository?.token : undefined) ?? agent.accessToken
-  const branch = asked.branch ?? "main"
-  return try scoped(effect {
-    const work = try scratchDir("harness")
-    const auth = token === undefined ? [] : ["-c", `http.extraHeader=Authorization: Bearer ${token}`]
-    const git = (args: ReadonlyArray<string>, cwd: string) => promise(() => run("git", ["-c", `user.name=${clients[agent.harness].name}`, "-c", "user.email=agent@harness.twin", "-c", `init.defaultBranch=${branch}`, ...auth, ...args], { cwd, env: { GIT_TERMINAL_PROMPT: "0" } }))
-    const cloned = try git(["clone", "--quiet", "--", remote, "repo"], work)
-    if (cloned.code !== 0) return { pushed: false, stage: "clone", remote, error: cloned.stderr.trim() }
-    const repo = `${work}/repo`
-    try git(["checkout", "--quiet", "-B", branch], repo)
-    const files = asked.files ?? { [`notes/${randomToken(4)}.md`]: `# ${asked.message ?? "Work from the agent"}\n` }
-    try Effect.orDie(Effect.try(() => writeTree(repo, files)))
-    try git(["add", "--all"], repo)
-    try git(["commit", "--quiet", "--allow-empty", "-m", asked.message ?? "Work from the agent"], repo)
-    const pushed = try git(["push", "--quiet", "origin", `HEAD:refs/heads/${branch}`], repo)
-    const sha = utf8((try git(["rev-parse", "HEAD"], repo)).stdout).trim()
-    if (pushed.code !== 0) return { pushed: false, stage: "push", remote, error: pushed.stderr.trim() }
-    try useWindow(world, agent)
-    return { pushed: true, remote, sha, branch }
-  })
 }
 
 effect function runStep(world: HarnessWorld, input: Step) {
@@ -347,7 +210,6 @@ effect function runStep(world: HarnessWorld, input: Step) {
       agent.sevenDay.used = input.usage.sevenDay
       agent.sevenDay.resetsAt = agent.sevenDay.resetsAt ?? now + sevenDays
     }
-    if (input.usage.perCall !== undefined) agent.usagePerCall = input.usage.perCall
     done.usage = { fiveHour: agent.fiveHour.used, sevenDay: agent.sevenDay.used }
   }
   if (input.limit !== undefined) {
@@ -357,51 +219,6 @@ effect function runStep(world: HarnessWorld, input: Step) {
     w.resetsAt = now + input.limit.resetMinutes * 60 * 1000
     done.limit = { window: input.limit.window ?? "fiveHour", resetsAt: iso(w.resetsAt) }
   }
-  if (input.connect !== undefined) {
-    agent.vibecloud = input.connect.vibecloud.replace(/\/+$/, "")
-    agent.clientId = input.connect.clientId ?? clients[agent.harness].name
-    agent.paths = { deviceCode: input.connect.paths?.deviceCode ?? "/auth/device/code", deviceToken: input.connect.paths?.deviceToken ?? "/auth/device/token", mcp: input.connect.paths?.mcp ?? "/mcp" }
-    agent.accessToken = undefined
-    agent.session = undefined
-    const posted = try postToVibeCloud(world, agent, agent.paths.deviceCode, new URLSearchParams({ client_id: agent.clientId, scope: input.connect.scope ?? "openid profile email offline_access" }).toString(), { "content-type": "application/x-www-form-urlencoded", accept: "application/json" })
-    const body = (parseJson(posted.body) ?? {}) as Json
-    agent.deviceCode = typeof body.device_code === "string" ? body.device_code : undefined
-    done.connect = { status: posted.status, userCode: body.user_code, verificationUri: body.verification_uri, verificationUriComplete: body.verification_uri_complete, expiresIn: body.expires_in, interval: body.interval, error: body.error }
-  }
-  if (input.confirmDevice === true) {
-    if (agent.deviceCode === undefined) done.confirmDevice = { signedIn: false, error: "no_device_code" }
-    else {
-      const posted = try postToVibeCloud(world, agent, agent.paths.deviceToken, new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:device_code", device_code: agent.deviceCode, client_id: agent.clientId }).toString(), { "content-type": "application/x-www-form-urlencoded", accept: "application/json" })
-      const body = (parseJson(posted.body) ?? {}) as Json
-      if (typeof body.access_token === "string") {
-        agent.accessToken = body.access_token
-        agent.deviceCode = undefined
-        done.confirmDevice = { signedIn: true, tokenType: body.token_type, scope: body.scope }
-      } else done.confirmDevice = { signedIn: false, error: body.error ?? `status ${posted.status}` }
-    }
-  }
-  if (input.pair === true) {
-    const init = try callRpc(world, agent, "initialize", { protocolVersion, capabilities: { roots: { listChanged: false } }, clientInfo: { name: clients[agent.harness].name, version: clients[agent.harness].version } })
-    if (init.result === undefined) done.pair = { paired: false, status: init.status, error: init.error, challenge: init.challenge }
-    else {
-      try callRpc(world, agent, "notifications/initialized", undefined, true)
-      const listed = try callRpc(world, agent, "tools/list", {})
-      const tools = Array.isArray((listed.result as Json | undefined)?.tools) ? ((listed.result as Json).tools as ReadonlyArray<Json>).map((t) => String(t.name)) : []
-      done.pair = { paired: true, session: agent.session ?? null, server: (init.result as Json).serverInfo ?? null, tools }
-    }
-  }
-  if (input.call !== undefined) {
-    const refused = try agentRefusal(world, agent)
-    if (refused !== undefined) done.call = refused
-    else {
-      const answered = try callRpc(world, agent, "tools/call", { name: input.call, arguments: (input.arguments ?? {}) as Json })
-      if (answered.result !== undefined) try useWindow(world, agent)
-      const repository = repositoryIn(answered.result)
-      if (repository !== undefined) agent.repository = { remote: repository, token: undefined }
-      done.call = { status: answered.status, result: answered.result ?? null, error: answered.error ?? null }
-    }
-  }
-  if (input.push !== undefined) done.push = try pushWork(world, agent, input.push)
   return done
 }
 
@@ -526,7 +343,7 @@ effect function handleVendorHandoff(world: HarnessWorld, request: HttpServerRequ
       return try reply({ error: "plan_not_eligible", message: "Antigravity Remote Agents require a Pro or Ultra plan", planTier: tier }, 403)
     }
   }
-  const repository = typeof input.repository === "string" ? input.repository : agent.repository?.remote ?? "https://github.com/acme/app"
+  const repository = typeof input.repository === "string" ? input.repository : "https://github.com/acme/app"
   const branch = typeof input.branch === "string" ? input.branch : "main"
   const now = try world.controls.now
   const id = vendor === "codex" ? `codex_cloud_${randomToken(8)}` : `agy_remote_${randomToken(8)}`
@@ -568,10 +385,6 @@ effect function stateList(world: HarnessWorld) {
     all.push({
       id: agent.id,
       harness: agent.harness,
-      vibecloud: agent.vibecloud ?? null,
-      signedIn: agent.accessToken !== undefined,
-      session: agent.session ?? null,
-      repository: agent.repository?.remote ?? null,
       computer: q.computer,
       quiet: q.quiet,
       quietMs: q.quietMs,
@@ -580,7 +393,6 @@ effect function stateList(world: HarnessWorld) {
       planTier: agent.planTier,
       contributorMode: agent.contributorMode,
       usage: try anthropicUsage(world, agent),
-      log: agent.log,
     })
   }
   return all

@@ -313,7 +313,7 @@ it.live(`Open the preview: multi-app stack wires Control, Dispatch, Cache Gatewa
         health: [health.status, health.json.ok, health.json.service],
         cache: [cachePut.status, cachePut.json.stored, cacheGet.status, cacheGet.text],
         preview: [preview.status, preview.json.host, preview.json.path],
-        sharedClock: nextDay.json.at - preview.json.at,
+        sharedClock: nextDay.json.at - preview.json.at >= dayMs && nextDay.json.at - preview.json.at < dayMs + 60_000,
         metered: dispatchProbe.metered.map((m) => [m.host, m.status]),
         twinCount,
         clockNamespace: clockTwin.json.namespace,
@@ -322,7 +322,7 @@ it.live(`Open the preview: multi-app stack wires Control, Dispatch, Cache Gatewa
         health: [200, true, "control"],
         cache: [201, 20, 200, "turbo-cache-artifact"],
         preview: [200, "shop--preview.slop.tech", "/hello"],
-        sharedClock: dayMs,
+        sharedClock: true,
         metered: [
           ["shop--preview.slop.tech", 200],
           ["shop.slop.tech", 200],

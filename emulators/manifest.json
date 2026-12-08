@@ -43,7 +43,7 @@
         "packages/twins/src/twin.vibe"
       ],
       "status": "unverified",
-      "contractHash": "7fdf9342f3400262bfebaa5ad6856acd36b71d6f12546134a7056e57e4c80d3e",
+      "contractHash": "a0ef1f2085dd8f302442f4c6c04fe66fb753b28d949d09b5957e559a6e3771b3",
       "notes": "Per-namespace deterministic virtual clock and shared /__control/* emulator runtime (mounted at /clock; health /clock/now)."
     },
     {
@@ -101,8 +101,8 @@
         "packages/twins/src/harness.vibe"
       ],
       "status": "unverified",
-      "contractHash": "841830c2abb8abfea3fd6beec095a7a7a2f804adecce51cd073c53d451b0e413",
-      "notes": "Coding agent harness emulator covering device-code auth, Streamable HTTP MCP pairing, git push, and usage limits (mounted at /harness)."
+      "contractHash": "975bba42d6be1fa99e3922eda9f75f42bd055ad839b0d874025546a89ba91c23",
+      "notes": "Coding agent harness emulator covering agent dispatch, cloud handoff, heartbeats and usage limits (mounted at /harness)."
     },
     {
       "service": "llm",
@@ -166,19 +166,6 @@
       "notes": "Stripe Billing, Checkout Sessions, PaymentIntents, SetupIntents, Refunds, Customer Portal, and HMAC-signed webhook emulator (mounted at /stripe)."
     },
     {
-      "service": "telegram",
-      "kind": "http",
-      "provider": "vibestack-custom",
-      "baseUrlEnv": "TELEGRAM_API_BASE_URL",
-      "docsUrl": "https://core.telegram.org/bots/api",
-      "files": [
-        "packages/twins/src/telegram.vibe"
-      ],
-      "status": "unverified",
-      "contractHash": "8442bf760ef668224dc7c9a596b576bdd8fc0a3258df51520fa3b782367354aa",
-      "notes": "Telegram Bot API emulator for outbound messages, inline keyboards, webhook delivery, and inbound user updates (mounted at /telegram)."
-    },
-    {
       "service": "turnstile",
       "kind": "http",
       "provider": "vibestack-custom",
@@ -195,19 +182,6 @@
         "POST /turnstile/v0/siteverify"
       ],
       "capturesDir": "emulators/captures/turnstile"
-    },
-    {
-      "service": "webpush",
-      "kind": "http",
-      "provider": "vibestack-custom",
-      "baseUrlEnv": "WEBPUSH_BASE_URL",
-      "docsUrl": "https://datatracker.ietf.org/doc/html/rfc8291",
-      "files": [
-        "packages/twins/src/webpush.vibe"
-      ],
-      "status": "unverified",
-      "contractHash": "0e8c8760da61bc307a67390244aaea74c42fe70e3c556d5312ff5ba7cf2e4580",
-      "notes": "RFC 8291 / VAPID Web Push delivery, TTL, subscription expiry (410 Gone), and inbox inspection emulator (mounted at /webpush)."
     }
   ],
   "ignoreHosts": [

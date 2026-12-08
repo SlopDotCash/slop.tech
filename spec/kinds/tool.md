@@ -1,14 +1,14 @@
 # Tool
 
-An external entry point into a VibeCloud area: an action or read exposed over
-the web API, the MCP agent connector, the CLI, or a messaging channel reply.
-Every tool is declared beside the machine it drives and checked against that
-machine's steps, admitted senders, identity permissions, and passkey step-up
-rules before any code is generated (SPEC.md, "Kinds and instances").
+An external entry point into a VibeCloud area: an action or read offered to a
+person in the web app, or to the build that runs on their behalf. Every tool is
+declared beside the machine it drives and checked against that machine's
+steps, admitted senders and identity permissions before any code is generated
+(SPEC.md, "Kinds and instances").
 
 ## A tool on a machine
 
-### A tool names its action, admitted senders, required permission, surfaces and passkey step-up
+### A tool names its action, admitted senders, required permission and surfaces
 
 `name` is the area-local key passed to `bindTools`; `fullName` is the globally
 unique `<area>_<name>` identifier served over HTTP and MCP. `does` is
@@ -16,16 +16,15 @@ unique `<area>_<name>` identifier served over HTTP and MCP. `does` is
 `Unmodeled(why)` for an explicit boundary debt. `as` lists the machine senders
 that may drive `step` (empty when the machine names no sender or the tool only
 reads). `needs` names either `"Nothing"` or a `Permission` from
-[Identity](../identity/index.md). `surfaces` lists where the tool is offered
-(`Web`, `Agent`, `Cli`, `Reply`), and `stepUp` says whether invoking it
-requires a fresh `Passkey` in a browser session.
+[Identity](../identity/index.md). `surfaces` lists where the tool is offered:
+`Web` to a signed-in person in the web app, `Run` to a build holding a run
+token.
 
 ```quint
 import machine as M from "../machine"
 
-type Surface = Web | Agent | Cli | Reply
+type Surface = Web | Run
 type ToolAction = Sends(str) | Reads | Unmodeled(str)
-type StepUp = NoStepUp | Passkey
 type Tool = {
   name: str,
   fullName: str,
@@ -33,7 +32,6 @@ type Tool = {
   as: Set[str],
   needs: str,
   surfaces: Set[Surface],
-  stepUp: StepUp,
   machine: M::MachineRef,
 }
 
@@ -94,17 +92,6 @@ pure def wfSenderAdmitted(t: Tool): Set[(str, str)] =
     | Reads => t.as.map(s => ("Reads", s))
     | Unmodeled(_) => Set()
   }
-```
-
-### A tool that requires a passkey step-up is offered only on the Web surface
-
-Risky actions that require a passkey are never approved from an agent connector,
-the CLI, or a text reply ([Approvals](../approvals/index.md)).
-
-```quint
-pure def wfPasskeyOnlyOnWeb(t: Tool): Set[str] =
-  if (t.stepUp == Passkey and not(t.surfaces.subseteq(Set(Web)))) Set(t.fullName)
-  else Set()
 ```
 
 ### No two tools in the project share a fullName

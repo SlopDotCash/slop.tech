@@ -119,13 +119,13 @@ pure val eval_witness_sometimesSignedInOnTwoDevices =
   (("signIn", GitHub, Owner), ("sendLink", Owner), ("signInByLink", Owner))
 ```
 
-### A person without a passkey adds one when a step asks for it, and the step goes on
+### A signed-in person adds a passkey, and nothing else changes
 
 Signing up with GitHub, Google, Apple or email gives no passkey. A person
-without one who reaches a step that needs their passkey is first offered
-"Add a passkey to approve this", the browser's own prompt; once it is added,
-the step goes on. They add it signed in. Adding a passkey changes nothing
-else and adds no entry to the record. A deleted account adds none.
+adds one signed in, from Your account › Sign-in › Passkeys, through the
+browser's own prompt, and signs in with it from then on. Adding a passkey
+changes nothing else and adds no entry to the record. A deleted account adds
+none.
 
 ```quint
 pure def canAddPasskey(o: Org): bool = signedIn(o)
@@ -143,10 +143,9 @@ pure val eval_witness_sometimesFirstPasskeyAdded = (("signIn", GitHub, Owner), (
 
 On screen each passkey in Your account › Sign-in › Passkeys shows Remove
 while the person holds two or more, confirmed by "It can no longer sign in or
-approve." Removing one changes nothing else and adds no entry to the record.
-It asks for no passkey step: removing one is not on the approval list
-([Approvals](../approvals/)), and the passkeys that remain still sign in and
-approve. Only deleting the account takes away the last passkey.
+approve." Removing one changes nothing else and adds no entry to the record,
+and the passkeys that remain still sign in. Only deleting the account takes
+away the last passkey.
 
 ```quint
 pure def canRemovePasskey(o: Org): bool = signedIn(o) and o.passkeys > 1
@@ -241,8 +240,7 @@ is its rows. An Owner may do everything, and only an Owner closes or renames
 the organization. A Reviewer only comments. Someone who is not in the table, an invited person
 who has not accepted, a removed member or staff included, holds none of
 these permissions; staff act only as "Suspend an organization", "Answer a
-support question" and Keys'
-"Issue and revoke keys" say. A Developer builds, opens previews and asks for
+support question" say. A Developer builds, opens previews and asks for
 production. An Admin may do everything a Developer may, runs the
 team (members, secrets, domains, production approvals and deleting a
 project), reads the organization's Activity and sees usage and invoices. A
@@ -252,9 +250,8 @@ Preview is the power to open a thread's preview, in the web app or from an
 agent, so only an Owner, an Admin or a Developer holds it. Comment is the share
 link's power: a Reviewer uses it, and no member's screen offers it. SeeUsage
 is the power to see what things cost: the Meter and every money figure need
-it, with two exceptions. A builder sees the monthly fee quoted before they
-accept it, and sees their own keys on Agents, where they see and
-set each key's spend and monthly limit, pay as you go included. Beside its
+it, with one exception: a builder sees the monthly fee quoted before they
+accept it. Beside its
 row, every member, Billing included, holds Clone, the power to clone a
 project's repository, as the PRD's Projects section says.
 
@@ -296,9 +293,8 @@ pure def lawReviewerOnlyComments(permission: Permission): bool =
 Members, secrets, domains, production approvals and deleting a project need
 an Owner or an Admin. A Developer asks for production and cannot approve it.
 Moving money and limits, a card or a cap, needs an Owner or a Billing
-member; an Admin cannot. A cap here is the organization's or a project's; the
-monthly limit a builder sets on their own key is theirs to set
-(Agents). Nothing a Developer may do can a Billing member do,
+member; an Admin cannot. A cap here is the organization's or a project's.
+Nothing a Developer may do can a Billing member do,
 but clone a project's repository, which every member may.
 
 ```quint
@@ -494,8 +490,7 @@ pure val eval_witness_canExpireInvite =
 
 Not in an organization that is not open or is suspended. A member moved to a role that does
 not build loses what was running for them and the logins in their cloud
-boxes, and Agents deletes their keys there, their own API key
-and pay as you go.
+boxes.
 
 ```quint
 pure def soleOwner(o: Org): bool = o.phase == Active and o.watched == Owner and o.owners == 1
@@ -564,17 +559,12 @@ that does it:
   invite that expires adds no entry.
 - Organization: a rename, written here.
 - Staff: suspending, reinstating and opening the support view, written here.
-- Approvals: every approval given, declined or expired, written by
-  [Approvals](../approvals/).
 - Shipping: every production deploy with its version, failed or conflicting
   deploy with its version and why, rollback with the version restored,
   database restore, secret change with its name and environment, never its
-  value, and domain, written by [Hosting](../hosting/); every store
-  submission, the store's answer and every desktop release, written by
-  Builds.
+  value, and domain, written by [Hosting](../hosting/).
 - Money: every top-up, automatic top-up, card replaced, refund, cap change
-  and trial started, written by [Billing](../billing/); every deal key
-  applied, written by Keys.
+  and trial started, written by [Billing](../billing/).
 
 Here, each of those membership changes, renames and staff actions adds one
 entry, and nothing else adds one. Nothing ever takes an entry away.
@@ -613,9 +603,7 @@ pure val eval_witness_sometimesEveryRoleFilled =
 ### Only an Owner, an Admin or a Developer has sessions, containers, cloud boxes and cloud-box logins
 
 These are the builders the plan charges for; a Billing member runs nothing.
-Nothing starts in an organization that is not open or is suspended. A
-builder signs an agent in inside one of their running cloud boxes
-(Agents).
+Nothing starts in an organization that is not open or is suspended.
 
 ```quint
 pure def builds(role: Role): bool = role == Owner or role == Admin or role == Developer
@@ -691,10 +679,7 @@ uncommitted work as a commit, and waits for the remaining builders, who can
 continue it on their own account. A question on such a thread shows to every
 builder until one continues the thread; that builder then answers it and
 becomes the person the thread waits on
-([Chat](../chat/index.md#story-decide-what-waits-on-me)). The requests the
-member raised themselves, such as Ask for production, expire and are
-recorded as expired ([Approvals](../approvals/)). Removal also deletes their
-API key and pay as you go there (Agents), and their git
+([Chat](../chat/index.md#story-decide-what-waits-on-me)). Their git
 credential no longer clones this organization's repositories.
 
 ```quint
@@ -717,9 +702,7 @@ pure def sometimesRemoved(o: Org): bool = o.watched == Removed
 > bill.
 
 On screen this is Team › Close organization (the dialog is titled
-Close <organization>), confirmed by typing its name,
-and with the Owner's passkey while Deletions is on their approval list (the
-default, [Approvals](../approvals/)). Closing takes them to Projects in their next open organization, or
+Close <organization>), confirmed by typing its name. Closing takes them to Projects in their next open organization, or
 signs them out when they have none. In the organization switcher, an Owner
 sees each closed organization they own as "Closed · N days left", with
 Restore, which opens the organization again. Signing in with no open
@@ -735,8 +718,7 @@ Neither is possible while the organization is suspended. An Owner restores
 it only while its data is still kept. Restoring brings
 back, whole, every project that closing it deleted, and no other
 ([Projects](../projects/index.md#closing-the-organization-deletes-each-of-its-projects-at-once-and-each-is-kept-30-days-as-any-deleted-project-is)).
-Restoring undoes a change, so it is not on the approval list and asks for no
-passkey. Closing ends a pending invite, as expiry does and with no entry in
+Closing ends a pending invite, as expiry does and with no entry in
 the record, and restoring brings none back.
 
 ```quint
@@ -809,17 +791,14 @@ pure val eval_witness_sometimesPurged =
 ### Deleting my account leaves every organization, deletes my passkeys and cloud-box logins, and unpairs my computers
 
 In an organization where I hold a seat I leave it, as if I had left, so my
-sessions, containers and cloud boxes end, Agents deletes my API
-key and pay as you go there, and my git credential no longer clones its
+sessions, containers and cloud boxes end, and my git credential no longer clones its
 repositories; a pending invite of mine lapses;
 where I hold neither there is nothing to leave. Every device I am signed in
 on is signed out, and an emailed link I asked for stops working. The vendor
 login on my own computer stays mine to remove. A deleted account stays
 deleted: it holds no seat, invite, passkey, paired computer, signed-in
 device or cloud-box login again. I delete it while signed in. On screen
-this is Your account › Delete my account, confirmed by typing my email, and
-with my passkey while Deletions is on my approval list (the default,
-[Approvals](../approvals/)).
+this is Your account › Delete my account, confirmed by typing my email.
 
 ```quint
 pure def deleteAccount(o: Org): Org =
@@ -909,7 +888,7 @@ and every screen of the organization says
 "Suspended by VibeCloud. Contact support", which writes to
 support@vibecloud.example. Suspension closes each working thread as Close
 without merging does, keeping its branch; it shows "Stopped: suspended" in
-Done, and its open questions and approvals end unanswered. Its machines are
+Done, and its open questions end unanswered. Its machines are
 asleep. Suspension also drops what was waiting to start: a thread whose
 checks failed stays ready for review with Try again, and a queued thread
 waits for a member to start it ([Chat](../chat/)). Reinstating it restarts
@@ -932,7 +911,7 @@ Owner or a Billing member still tops up, turns automatic top-up on or off,
 replaces the card and gets a refund: ManageCards stays open for those money
 steps only. Every other change is refused until staff reinstate the
 organization: deploys, rollbacks, database restores, workers, secrets,
-domains, caps, applying or giving up a deal key (Keys), machines
+domains, caps, machines
 (Sleep now, Wake and Delete, where each machine's row says "Suspended by
 VibeCloud"), project and organization settings, invites and every other
 change to who is a member, renaming, closing and restoring the organization.
@@ -1159,115 +1138,115 @@ pure val emitIdentityStopChecks: W::Wire = {
 
 pure val toolReadOrg: T::Tool = {
   name: "readOrg", fullName: "identity_readOrg", does: T::Reads, as: Set(),
-  needs: "Nothing", surfaces: Set(T::Web, T::Cli), stepUp: T::NoStepUp, machine: reflected
+  needs: "Nothing", surfaces: Set(T::Web, T::Run), machine: reflected
 }
 pure val toolSignIn: T::Tool = {
   name: "signIn", fullName: "identity_signIn", does: T::Sends("signIn"),
   as: Set("Owner", "Admin", "Developer", "Billing", "Reviewer", "Invited", "Outsider"),
-  needs: "Nothing", surfaces: Set(T::Web, T::Cli), stepUp: T::NoStepUp, machine: reflected
+  needs: "Nothing", surfaces: Set(T::Web, T::Run), machine: reflected
 }
 pure val toolSendLink: T::Tool = {
   name: "sendLink", fullName: "identity_sendLink", does: T::Sends("sendLink"),
   as: Set("Owner", "Admin", "Developer", "Billing", "Reviewer", "Invited", "Outsider"),
-  needs: "Nothing", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  needs: "Nothing", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolSignInByLink: T::Tool = {
   name: "signInByLink", fullName: "identity_signInByLink", does: T::Sends("signInByLink"),
   as: Set("Owner", "Admin", "Developer", "Billing", "Reviewer", "Invited", "Outsider"),
-  needs: "Nothing", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  needs: "Nothing", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolSignOut: T::Tool = {
   name: "signOut", fullName: "identity_signOut", does: T::Sends("signOut"),
   as: Set("Owner", "Admin", "Developer", "Billing", "Reviewer", "Invited", "Outsider"),
-  needs: "Nothing", surfaces: Set(T::Web, T::Cli), stepUp: T::NoStepUp, machine: reflected
+  needs: "Nothing", surfaces: Set(T::Web, T::Run), machine: reflected
 }
 pure val toolSignOutOthers: T::Tool = {
   name: "signOutOthers", fullName: "identity_signOutOthers", does: T::Sends("signOutOthers"),
   as: Set("Owner", "Admin", "Developer", "Billing", "Reviewer", "Invited", "Outsider"),
-  needs: "Nothing", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  needs: "Nothing", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolAddPasskey: T::Tool = {
   name: "addPasskey", fullName: "identity_addPasskey", does: T::Sends("addPasskey"),
   as: Set("Owner", "Admin", "Developer", "Billing"),
-  needs: "Nothing", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  needs: "Nothing", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolRemovePasskey: T::Tool = {
   name: "removePasskey", fullName: "identity_removePasskey", does: T::Sends("removePasskey"),
   as: Set("Owner", "Admin", "Developer", "Billing"),
-  needs: "Nothing", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  needs: "Nothing", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolInvite: T::Tool = {
   name: "invite", fullName: "identity_invite", does: T::Sends("invite"),
-  as: Set("Owner"), needs: "ManageMembers", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Owner"), needs: "ManageMembers", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolAdminInvite: T::Tool = {
   name: "adminInvite", fullName: "identity_adminInvite", does: T::Sends("adminInvite"),
-  as: Set("Admin"), needs: "ManageMembers", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Admin"), needs: "ManageMembers", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolAcceptInvite: T::Tool = {
   name: "acceptInvite", fullName: "identity_acceptInvite", does: T::Sends("acceptInvite"),
-  as: Set("Invited"), needs: "Nothing", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Invited"), needs: "Nothing", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolCancelInvite: T::Tool = {
   name: "cancelInvite", fullName: "identity_cancelInvite", does: T::Sends("cancelInvite"),
-  as: Set("Owner"), needs: "ManageMembers", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Owner"), needs: "ManageMembers", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolAdminCancelInvite: T::Tool = {
   name: "adminCancelInvite", fullName: "identity_adminCancelInvite", does: T::Sends("adminCancelInvite"),
-  as: Set("Admin"), needs: "ManageMembers", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Admin"), needs: "ManageMembers", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolChangeRole: T::Tool = {
   name: "changeRole", fullName: "identity_changeRole", does: T::Sends("changeRole"),
-  as: Set("Owner"), needs: "ManageMembers", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Owner"), needs: "ManageMembers", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolAdminChangeRole: T::Tool = {
   name: "adminChangeRole", fullName: "identity_adminChangeRole", does: T::Sends("adminChangeRole"),
-  as: Set("Admin"), needs: "ManageMembers", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Admin"), needs: "ManageMembers", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolRemoveMember: T::Tool = {
   name: "remove", fullName: "identity_remove", does: T::Sends("remove"),
-  as: Set("Owner"), needs: "ManageMembers", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Owner"), needs: "ManageMembers", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolAdminRemoveMember: T::Tool = {
   name: "adminRemove", fullName: "identity_adminRemove", does: T::Sends("adminRemove"),
-  as: Set("Admin"), needs: "ManageMembers", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Admin"), needs: "ManageMembers", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolLeave: T::Tool = {
   name: "leave", fullName: "identity_leave", does: T::Sends("leave"),
   as: Set("Owner", "Admin", "Developer", "Billing"),
-  needs: "Nothing", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  needs: "Nothing", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolRenameOrganization: T::Tool = {
   name: "renameOrganization", fullName: "identity_renameOrganization", does: T::Sends("renameOrganization"),
-  as: Set("Owner"), needs: "RenameOrganization", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Owner"), needs: "RenameOrganization", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolCloseOrganization: T::Tool = {
   name: "closeOrganization", fullName: "identity_closeOrganization", does: T::Sends("closeOrganization"),
-  as: Set("Owner"), needs: "DeleteOrganization", surfaces: Set(T::Web), stepUp: T::Passkey, machine: reflected
+  as: Set("Owner"), needs: "DeleteOrganization", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolRestoreOrganization: T::Tool = {
   name: "restore", fullName: "identity_restore", does: T::Sends("restore"),
-  as: Set("Owner"), needs: "DeleteOrganization", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Owner"), needs: "DeleteOrganization", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolDeleteAccount: T::Tool = {
   name: "deleteAccount", fullName: "identity_deleteAccount", does: T::Sends("deleteAccount"),
   as: Set("Owner", "Admin", "Developer", "Billing", "Outsider"),
-  needs: "Nothing", surfaces: Set(T::Web), stepUp: T::Passkey, machine: reflected
+  needs: "Nothing", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolSuspend: T::Tool = {
   name: "suspend", fullName: "identity_suspend", does: T::Sends("suspend"),
-  as: Set("Staff"), needs: "Nothing", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Staff"), needs: "Nothing", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolReinstate: T::Tool = {
   name: "reinstate", fullName: "identity_reinstate", does: T::Sends("reinstate"),
-  as: Set("Staff"), needs: "Nothing", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Staff"), needs: "Nothing", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolOpenSupportView: T::Tool = {
   name: "openSupportView", fullName: "identity_openSupportView", does: T::Sends("openSupportView"),
-  as: Set("Staff"), needs: "Nothing", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Staff"), needs: "Nothing", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolExportRecord: T::Tool = {
   name: "exportRecord", fullName: "identity_exportRecord", does: T::Sends("exportRecord"),
-  as: Set("Owner", "Admin"), needs: "ReadRecord", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Owner", "Admin"), needs: "ReadRecord", surfaces: Set(T::Web), machine: reflected
 }
 ```

@@ -1,4 +1,4 @@
-import { accept, bindTools, defineArea, emit, host, shown } from "@vc/kit"
+import { accept, bindTools, defineArea, emit, host } from "@vc/kit"
 import type { Acting, CellRef, ContainerId, GenMachine, InstanceKey, Instant, Job, OrgId, ProjectId, ThreadId, ToolError } from "@vc/kit"
 import * as gen from "../gen/projects.effect.vibe"
 import type { Actor, Event, Project } from "../gen/projects.effect.vibe"
@@ -75,11 +75,6 @@ const StartMirrorInput = Schema.Struct({
   project: Schema.String,
   target: gen.Schemas.Target,
   repo: Schema.optional(Schema.String),
-})
-
-const RemoveProjectInput = Schema.Struct({
-  org: shown(Schema.String),
-  project: shown(Schema.String),
 })
 
 schema EmptyWireMsg {
@@ -199,7 +194,7 @@ const projectTools = bindTools(
     startMirror: StartMirrorInput,
     stopMirror: ProjectRefInput,
     exportProject: ProjectRefInput,
-    remove: RemoveProjectInput,
+    remove: ProjectRefInput,
     restore: ProjectRefInput,
   },
   {

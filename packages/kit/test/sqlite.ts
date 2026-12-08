@@ -46,13 +46,3 @@ export function openSqlite(path: string): OpenedSqlite {
     close: () => db.close(),
   }
 }
-
-/** @throws {never} */
-export function visitingWith(visit: (to: string) => void): () => void {
-  const page = globalThis as { history?: unknown }
-  const before = page.history
-  page.history = { pushState: (_state: unknown, _unused: string, url: string) => visit(url) }
-  return () => {
-    page.history = before
-  }
-}

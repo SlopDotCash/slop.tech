@@ -127,14 +127,14 @@ import tool as T from "../kinds/tool"
 
 pure val toolReadDomain: T::Tool = {
   name: "readDomain", fullName: "hosting_readDomain", does: T::Reads, as: Set(),
-  needs: "Nothing", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  needs: "Nothing", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolConnectDomain: T::Tool = {
   name: "connectDomain", fullName: "hosting_connectDomain", does: T::Sends("connect"),
-  as: Set("Owner", "Admin"), needs: "ManageDomains", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Owner", "Admin"), needs: "ManageDomains", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolDisconnectDomain: T::Tool = {
   name: "disconnectDomain", fullName: "hosting_disconnectDomain", does: T::Sends("disconnect"),
-  as: Set("Owner", "Admin"), needs: "ManageDomains", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Owner", "Admin"), needs: "ManageDomains", surfaces: Set(T::Web), machine: reflected
 }
 ```

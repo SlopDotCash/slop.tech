@@ -1,12 +1,11 @@
-// spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Answer a support question"; spec/identity/index.md, "Story: Close the organization"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "An approval is for one action"; spec/review/index.md, "Story: Comment and approve as a client"; spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"
+// spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Answer a support question"; spec/identity/index.md, "Story: Close the organization"; spec/review/index.md, "Story: Comment and approve as a client"; spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"
 import { assert, it } from "@effect/vitest"
-import { cellName, ids, type AskId, type CellRef, type Command, type OrgId, type PersonId } from "@vc/kit"
+import { cellName, ids, type CellRef, type Command, type OrgId, type PersonId } from "@vc/kit"
 import { inCells, scratchDir } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import {
   controlSchedules,
   d1ListsStore,
-  d1PasskeyStepUps,
   d1PermitStore,
   d1ReviewLinks,
   d1StaffAudit,
@@ -16,18 +15,15 @@ import {
   ensureAuthSchema,
   listStaffAudit,
   makeAuth,
-  mintPasskeyReceipt,
   mintRunToken,
   mintStaffToken,
   policiesFor,
   productionAuthBundle,
   productionCredentials,
-  recordPasskeyStepUp,
   registerReviewLink,
   revokeReviewLink,
   serveLocal,
   twinClock,
-  verifyPasskeyReceipt,
   verifyStaffToken,
   type DispatchedSweep,
   type QueueMessageLike,
@@ -614,7 +610,6 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
     try promise(() => lists.project({ kind: "projects", op: "upsert", orgId: org, projectId: project, name: "Alpha v2", slug: "alpha", status: "active", seq: 2, updatedAt: now }))
     try promise(() => lists.project({ kind: "projects", op: "upsert", orgId: org, projectId: project, name: "Stale v1", slug: "alpha", status: "draft", seq: 1, updatedAt: now - 1000 }))
     try promise(() => lists.project({ kind: "running", op: "upsert", orgId: org, projectId: project, containerId: container, status: "running", startedAt: now, seq: 1, updatedAt: now }))
-    try promise(() => lists.project({ kind: "waiting", op: "upsert", orgId: org, projectId: project, askId: ids.make("AskId"), askKind: "Passkey", requestedBy: owner, createdAt: now, expiresAt: now + 60_000, seq: 1, updatedAt: now }))
     try promise(() => lists.project({ kind: "activity", op: "upsert", orgId: org, projectId: project, eventId: "ev_1", actor: owner, eventKind: "push", summary: "pushed main", occurredAt: now }))
     try promise(() => lists.project({ kind: "margins", op: "upsert", orgId: org, period: "2026-12", revenueCents: 10000, costCents: 3500, marginCents: 6500, seq: 1, updatedAt: now }))
     try promise(() => lists.project({ kind: "orphans", op: "upsert", orphanId: "orp_1", resourceKind: "worker", resourceRef: "preview-stale-1", orgId: org, status: "detected", detectedAt: now, seq: 1, updatedAt: now }))
@@ -652,9 +647,6 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
     const ownerOrgs = try promise(() => httpCall(handler, `${base}/api/v1/lists/orgs`, { headers: { authorization: `Bearer session:${owner}` } }))
     const staffOrgs = try promise(() => httpCall(handler, `${base}/api/v1/lists/orgs`, { headers: { authorization: `Bearer staff:${owner}` } }))
 
-    const ownWaiting = try promise(() => httpCall(handler, `${base}/api/v1/lists/waiting?person=${owner}`, { headers: { authorization: `Bearer session:${owner}` } }))
-    const otherWaitingDenied = try promise(() => httpCall(handler, `${base}/api/v1/lists/waiting?person=${owner}`, { headers: { authorization: `Bearer session:${developer}` } }))
-    const staffWaiting = try promise(() => httpCall(handler, `${base}/api/v1/lists/waiting?person=${owner}`, { headers: { authorization: `Bearer staff:${owner}` } }))
 
     const shared = ids.make("ProjectId")
     const purged = ids.make("ProjectId")
@@ -695,8 +687,6 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
       assert.deepStrictEqual([ownerCells.status, staffCells.status, ownerOrgs.status, staffOrgs.status], [403, 200, 403, 200])
       assert.strictEqual((staffCells.body as { readonly items: ReadonlyArray<{ readonly cell: string }> }).items[0]?.cell, cellName({ kind: "org", org }))
       assert.strictEqual((staffOrgs.body as { readonly items: ReadonlyArray<{ readonly slug: string }> }).items[0]?.slug, "acme")
-      assert.deepStrictEqual([ownWaiting.status, otherWaitingDenied.status, staffWaiting.status], [200, 403, 200])
-      assert.strictEqual((ownWaiting.body as { readonly items: ReadonlyArray<unknown> }).items.length, 1)
       const alpha = { org, project, name: "Alpha v2", changedAt: now, state: "Active", access: "Owner" }
       const beta = { org, project: shared, name: "Beta", changedAt: now - 500, state: "Active", access: "Owner" }
       const items = (response: { readonly body: unknown }) => (response.body as { readonly items: unknown }).items
@@ -760,13 +750,12 @@ it.live(`Work runs only while the organization may pay for it: scheduled cron tr
   }
 })
 
-it.live(`Step up for anything risky & Sign in and stay signed in: passkey step-up binds server-side to one AskId (single-use D1 consumption), missing AUTH_SECRET/STAFF_SECRET fail closed with zero dev fallback, StaffTokenClaims validates PersonId, and chunked oversized git pushes abort incrementally with 413 Connection: close (spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "An approval is for one action"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/projects/index.md, "Story: Keep my work mine")`, () => effect {
+it.live(`Sign in and stay signed in: missing AUTH_SECRET/STAFF_SECRET fail closed with zero dev fallback, StaffTokenClaims validates PersonId, and chunked oversized git pushes abort incrementally with 413 Connection: close (spec/identity/index.md, "Story: Sign in and stay signed in"; spec/projects/index.md, "Story: Keep my work mine")`, () => effect {
   provide startTwins(["clock", "email", "turnstile", "artifacts"]) {
     const { endpoints } = try Twins
     const clock = twinClock(endpoints.clock)
     const mem = memoryD1()
     const cells = try inCells(stubAreas, { policy: policiesFor("20"), dir: scratchDir() })
-    const passkeyStepUps = d1PasskeyStepUps(mem.db)
     const auth = try makeAuth({
       database: mem.db as never,
       origin: base,
@@ -779,7 +768,6 @@ it.live(`Step up for anything risky & Sign in and stay signed in: passkey step-u
         EMAIL_FROM: "slop.tech <auth@slop.test>",
         TURNSTILE_SECRET: "1x0000000000000000000000000000000AA",
       },
-      passkeyStepUps,
     })
     try promise(() => ensureAuthSchema(auth, mem.db))
     const creds = productionCredentials({
@@ -787,7 +775,6 @@ it.live(`Step up for anything risky & Sign in and stay signed in: passkey step-u
       clock,
       secret: authSecret,
       staffSecret,
-      passkeyStepUps,
     })
     const handler = try serveLocal(stubAreas, {
       at: cells.at,
@@ -817,59 +804,8 @@ it.live(`Step up for anything risky & Sign in and stay signed in: passkey step-u
     const verified = try promise(() => httpCall(handler, magicUrl, { method: "GET" }))
     const cookie = cookiePair(verified.setCookies)
     const sessionInfo = try promise(() => httpCall(handler, `${base}/auth/get-session`, { method: "GET", headers: { cookie } }))
-    const sessionObj = sessionInfo.body as { readonly user?: { readonly id?: string }; readonly session?: { readonly id?: string } }
-    const userId = (sessionObj?.user?.id ?? "") as PersonId
-    const sessionId = sessionObj?.session?.id ?? ""
-    roster[userId] = "Owner"
-
+    roster[((sessionInfo.body as { readonly user?: { readonly id?: string } })?.user?.id ?? "") as PersonId] = "Owner"
     const now = try clock.now
-    try promise(() => mem.db.prepare("UPDATE session SET passkeyAt = ? WHERE id = ?").bind(now, sessionId).run())
-
-    const idemA = "stepup-a"
-    const firstAskA = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_publish`, {
-      method: "POST",
-      headers: { "content-type": "application/json", cookie, "idempotency-key": idemA },
-      body: JSON.stringify({ org, project, text: "deploy A" }),
-    }))
-    const askUrlA = ((firstAskA.body as { readonly why?: { readonly url?: string } })?.why?.url ?? "")
-    const askA = (/\/approve\/(ask_[0-9A-Z]{26})\?/.exec(askUrlA)?.[1] ?? "") as AskId
-
-    const bypassWithPasskeyAt = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_publish`, {
-      method: "POST",
-      headers: { "content-type": "application/json", cookie, "idempotency-key": idemA, "x-vibecloud-ask": askA },
-      body: JSON.stringify({ org, project, text: "deploy A" }),
-    }))
-
-    const idemB = "stepup-b"
-    const firstAskB = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_seal`, {
-      method: "POST",
-      headers: { "content-type": "application/json", cookie, "idempotency-key": idemB },
-      body: JSON.stringify({ org, project, text: "seal B" }),
-    }))
-    const askUrlB = ((firstAskB.body as { readonly why?: { readonly url?: string } })?.why?.url ?? "")
-    const askB = (/\/approve\/(ask_[0-9A-Z]{26})\?/.exec(askUrlB)?.[1] ?? "") as AskId
-
-    const approvedAt = try clock.now
-    try promise(() => recordPasskeyStepUp(mem.db, { sessionId, ask: askA, person: userId, at: approvedAt }))
-
-    const replayOnB = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_seal`, {
-      method: "POST",
-      headers: { "content-type": "application/json", cookie, "idempotency-key": idemB, "x-vibecloud-ask": askB },
-      body: JSON.stringify({ org, project, text: "seal B" }),
-    }))
-    const approvedA = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_publish`, {
-      method: "POST",
-      headers: { "content-type": "application/json", cookie, "idempotency-key": idemA, "x-vibecloud-ask": askA },
-      body: JSON.stringify({ org, project, text: "deploy A" }),
-    }))
-    const afterApproveNow = try clock.now
-    const consumedSecondUse = try promise(() => passkeyStepUps.consume({ sessionId, ask: askA, person: userId, now: afterApproveNow }))
-
-    const receiptAt = try clock.now
-    const receipt = try promise(() => mintPasskeyReceipt({ sessionId, ask: askB, person: userId, at: receiptAt }, authSecret))
-    const receiptWrongAsk = try promise(() => verifyPasskeyReceipt(receipt, { sessionId, ask: askA, person: userId, now: receiptAt }, authSecret))
-    const receiptRightAsk = try promise(() => verifyPasskeyReceipt(receipt, { sessionId, ask: askB, person: userId, now: receiptAt }, authSecret))
-
     const unconfiguredBundle = productionAuthBundle({ db: mem.db, clock, endpoints, secrets: {} })
     const unconfiguredAuthRes = try promise(() => authHandleGet(unconfiguredBundle.auth.handle, `${base}/auth/get-session`))
     const forgedDevSecret = "vibecloud-dev-auth-secret-change-in-prod-0000"
@@ -915,13 +851,6 @@ it.live(`Step up for anything risky & Sign in and stay signed in: passkey step-u
     try Effect.try(() => mem.close())
     try Effect.try(() => {
       assert.strictEqual(sent.status, 200)
-      assert.strictEqual(firstAskA.status, 403)
-      assert.strictEqual(bypassWithPasskeyAt.status, 403)
-      assert.strictEqual(replayOnB.status, 403)
-      assert.strictEqual(approvedA.status, 200)
-      assert.strictEqual(consumedSecondUse, undefined)
-      assert.strictEqual(receiptWrongAsk, undefined)
-      assert.strictEqual(receiptRightAsk, receiptAt)
       assert.strictEqual(unconfiguredAuthRes.status, 503)
       assert.strictEqual(forgedStaffRes.status, 401)
       assert.strictEqual(staffFallbackDenied.status, 401)

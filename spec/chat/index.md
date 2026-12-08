@@ -150,20 +150,11 @@ pure val eval_witness_canStartGoal =
 
 ### The project chat or the person starts a thread, never an agent, and it starts working with one agent
 
-The person starts one in the web app or through their own agent's connector,
-and the project chat only in Build; starting one from push, Telegram or email
-is [Later](../product/prd.md#later).
-A start or stop asked for through the connector by the person's own agent is
-the person's
-(Handoff);
-a thread's agent never starts one. The checks start none either. No thread
+The person starts one in the web app, and the project chat only in Build;
+starting one from push, Telegram or email is [Later](../product/prd.md#later).
+A thread's agent never starts one. The checks start none either. No thread
 starts while the project is paused, or while every place under its parallel
-limit is taken. A start or a goal asked for through the connector is
-refused, or waits for a free place, exactly when one asked for in the web
-app is, and the person's agent is told the reason the web app shows (why
-builds are paused, or that it waits for a free place); nothing else
-changes. A thread
-runs only on an account of the person who starts it, never on a teammate's;
+limit is taken. A thread runs only on an account of the person who starts it, never on a teammate's;
 a person with no account of their own sees "Connect your agent to start" in
 place of the composer, and nothing starts until they connect one.
 
@@ -245,7 +236,7 @@ pure def discard(t: Thread, by: Actor): Thread =
 
 VibeCloud closes each working or waiting thread as Close without merging
 does, keeping its branch: it shows "Stopped: suspended" or "Stopped: project
-deleted" in Done, its open questions and approvals end unanswered for
+deleted" in Done, its open questions end unanswered for
 everyone they were sent to, and its machines are asleep. Deleting the
 project also stops its goal. Both drop what would otherwise start by itself
 later: a thread marked Checks failed stays ready for review with Try again,
@@ -436,9 +427,6 @@ or whose message the project chat started it from; once that person has left
 the organization or no longer builds there, to every builder until one
 continues the thread
 ([below](#a-thread-whose-starter-left-waits-for-a-builder-to-continue-it-on-their-own-account)).
-An approval goes to every
-person who may give it, and the first answer settles it for all
-([Messaging and approvals](../approvals/index.md#the-first-answer-settles-a-request-for-everyone-it-was-sent-to-and-nothing-settles-it-again)).
 Below, the person is whoever answers.
 
 On screen auto-merge is called "Merge when checks pass", and it is set only in
@@ -632,11 +620,9 @@ checks report, nobody steers or answers a thread, no goal is planned or
 added to, though Plan still plans, and a thread is merged only by hand. What already runs may go on: an agent already at work may still
 hand its thread in for review, any thread can still be stopped or closed, and
 the person can still stop the open goal.
-No thread moves to a cloud box or onto a key in the cloud while the project
-is paused, even when its computer is asleep, and an asleep thread shows the
-pause and Billing's one action, not Continue in the cloud; only a vendor's
-own handoff to its own cloud, which spends nothing at VibeCloud, may still go
-(Handoff).
+No thread moves to a cloud box while the project is paused, even when its
+computer is asleep, and an asleep thread shows the pause and Billing's one
+action, not Continue in the cloud.
 
 ```quint
 pure def mayStartWork(t: Thread): bool = not(t.paused)
@@ -869,7 +855,7 @@ pure val eval_witness_canMergeReady =
 
 > As the control plane, I want chat's cross-area wires and external tools
 > declared beside its thread machine, so that thread starts, merges, discards,
-> checks, reviews and approvals stay synchronized across every area.
+> checks and reviews stay synchronized across every area.
 
 ### Chat declares its cross-area wires and external tools
 
@@ -902,12 +888,6 @@ pure val emitChatMergeReview: W::Wire = {
   after: Set("mergeThread", "autoMergeThread", "mergeReady"), to: "review",
   does: "publish", as: "Agent", onRefused: W::Drop, machine: reflected
 }
-pure val emitChatAskApprovals: W::Wire = {
-  name: "chatAskApprovals", side: W::Emit, from: "chat",
-  after: Set("ask"), to: "approvals",
-  does: "raiseQuestion", as: "Agent", onRefused: W::Drop, machine: reflected
-}
-
 pure val acceptIdentityHaltChat: W::Wire = {
   name: "identityHaltChat", side: W::Accept, from: "identity",
   after: Set("suspend", "closeOrganization", "closeDormant"),
@@ -953,84 +933,68 @@ pure val acceptReviewSendChat: W::Wire = {
   after: Set("sendToAgent"), to: "chat",
   does: "startThread", as: "Person", onRefused: W::Drop, machine: reflected
 }
-pure val acceptApprovalsAnswerChat: W::Wire = {
-  name: "approvalsAnswerChat", side: W::Accept, from: "approvals",
-  after: Set("answer"), to: "chat",
-  does: "answer", as: "Person", onRefused: W::Drop, machine: reflected
-}
-pure val acceptApprovalsStartChat: W::Wire = {
-  name: "approvalsStartChat", side: W::Accept, from: "approvals",
-  after: Set("startThreadFromChannel"), to: "chat",
-  does: "startThread", as: "Person", onRefused: W::Drop, machine: reflected
-}
-pure val acceptApprovalsStopChat: W::Wire = {
-  name: "approvalsStopChat", side: W::Accept, from: "approvals",
-  after: Set("stopThreadFromChannel"), to: "chat",
-  does: "discard", as: "Person", onRefused: W::Drop, machine: reflected
-}
-
 pure val toolReadThread: T::Tool = {
   name: "readThread", fullName: "chat_readThread", does: T::Reads, as: Set(),
-  needs: "Nothing", surfaces: Set(T::Web, T::Agent, T::Cli), stepUp: T::NoStepUp, machine: reflected
+  needs: "Nothing", surfaces: Set(T::Web, T::Run), machine: reflected
 }
 pure val toolSetMode: T::Tool = {
   name: "setMode", fullName: "chat_setMode", does: T::Sends("setMode"),
-  as: Set("Person"), needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Person"), needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolStartThread: T::Tool = {
   name: "startThread", fullName: "chat_startThread", does: T::Sends("startThread"),
-  as: Set("Person"), needs: "Build", surfaces: Set(T::Web, T::Agent, T::Cli), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Person"), needs: "Build", surfaces: Set(T::Web, T::Run), machine: reflected
 }
 pure val toolSteer: T::Tool = {
   name: "steer", fullName: "chat_steer", does: T::Sends("steer"),
-  as: Set("Person"), needs: "Build", surfaces: Set(T::Web, T::Agent), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Person"), needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolDiscardThread: T::Tool = {
   name: "discard", fullName: "chat_discard", does: T::Sends("discard"),
-  as: Set("Person"), needs: "Build", surfaces: Set(T::Web, T::Agent, T::Cli), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Person"), needs: "Build", surfaces: Set(T::Web, T::Run), machine: reflected
 }
 pure val toolStopAgent: T::Tool = {
   name: "stopAgent", fullName: "chat_stopAgent", does: T::Sends("stopAgent"),
-  as: Set("Person"), needs: "Build", surfaces: Set(T::Web, T::Agent, T::Cli), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Person"), needs: "Build", surfaces: Set(T::Web, T::Run), machine: reflected
 }
 pure val toolStopSubagent: T::Tool = {
   name: "stopSubagent", fullName: "chat_stopSubagent", does: T::Sends("stopSubagent"),
-  as: Set("Person"), needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Person"), needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolStopCommand: T::Tool = {
   name: "stopCommand", fullName: "chat_stopCommand", does: T::Sends("stopCommand"),
-  as: Set("Person"), needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Person"), needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolAnswerThread: T::Tool = {
   name: "answer", fullName: "chat_answer", does: T::Sends("answer"),
-  as: Set("Person"), needs: "Build", surfaces: Set(T::Web, T::Reply), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Person"), needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolContinueThread: T::Tool = {
   name: "continueThread", fullName: "chat_continueThread", does: T::Sends("continueThread"),
-  as: Set("Person"), needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Person"), needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolSetAutoMerge: T::Tool = {
   name: "setAutoMerge", fullName: "chat_setAutoMerge", does: T::Sends("setAutoMerge"),
-  as: Set("Person"), needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Person"), needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolMergeThread: T::Tool = {
   name: "mergeThread", fullName: "chat_mergeThread", does: T::Sends("mergeThread"),
-  as: Set("Person"), needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Person"), needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolMergeReady: T::Tool = {
   name: "mergeReady", fullName: "chat_mergeReady", does: T::Sends("mergeReady"),
-  as: Set("Person"), needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Person"), needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolRebaseThread: T::Tool = {
   name: "rebase", fullName: "chat_rebase", does: T::Sends("rebase"),
-  as: Set("Person"), needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Person"), needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolStopChatGoal: T::Tool = {
   name: "stopGoal", fullName: "chat_stopGoal", does: T::Sends("stopGoal"),
-  as: Set("Person"), needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Person"), needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolAddToGoal: T::Tool = {
   name: "addToGoal", fullName: "chat_addToGoal", does: T::Sends("addToGoal"),
-  as: Set("Person"), needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Person"), needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
 ```

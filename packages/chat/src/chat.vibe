@@ -6,7 +6,7 @@ import type {
   Acting, CellRef, GenMachine, InstanceKey, Job, OrgId, ProjectId, ThreadId,
 } from "@vc/kit"
 import * as Chat from "../gen/chat.effect.vibe"
-import type { Actor, Event, Halt, Mode, Need, Thread } from "../gen/chat.effect.vibe"
+import type { Actor, Event, Halt, Mode, Thread } from "../gen/chat.effect.vibe"
 import { ChatProviders, makeChatProviders } from "./providers.vibe"
 
 export type ThreadGroup = "Unstarted" | "Working" | "Waiting on you" | "Ready for review" | "Done"
@@ -154,7 +154,6 @@ interface ThreadDetail {
   readonly storyId?: number
   readonly mergedComments?: number
   readonly person?: string
-  readonly ask?: string
 }
 
 function actorFor(acting: Acting): Actor {
@@ -354,10 +353,6 @@ function projectOf(from: CellRef): Extract<CellRef, { kind: "project" }> {
   return { kind: "project", org: thread.org, project: thread.project }
 }
 
-function orgOf(from: CellRef): OrgId {
-  return (from as Extract<CellRef, { kind: "thread" }>).org
-}
-
 schema HaltMsg { why: "Suspended" | "Deleted" }
 schema EmptyMsg { thread?: string }
 schema PauseMsg { paused: boolean }
@@ -390,18 +385,6 @@ const chatEmits = [
     Chat.emitChatMergeReview.instance,
     (_after, _before, detail) => ({ merged: detail?.mergedComments ?? 0 }),
     (_msg, from) => ({ cell: projectOf(from), key: "review" as InstanceKey }),
-  ),
-  emit<Thread, ThreadDetail | undefined, { readonly org?: string; readonly project?: string; readonly thread: string; readonly ask: string; readonly what: Need; readonly person?: string }>(
-    Chat.emitChatAskApprovals.instance,
-    (after, _before, detail, key) => ({
-      ...(detail?.org === undefined ? {} : { org: detail.org }),
-      ...(detail?.project === undefined ? {} : { project: detail.project }),
-      thread: detail?.thread ?? (key as string),
-      ask: detail?.ask ?? (key as string),
-      what: after.need,
-      ...(detail?.person === undefined ? {} : { person: detail.person }),
-    }),
-    (_msg, from) => ({ cell: { kind: "org", org: orgOf(from) }, key: "" as InstanceKey }),
   ),
 ]
 
@@ -458,24 +441,6 @@ const chatAccepts = [
     Chat.acceptReviewSendChat.instance,
     ReviewSendMsg,
     () => ({ event: { type: "startThread" as const }, detail: undefined }),
-    () => Effect.succeed("Person" as Actor),
-  ),
-  accept(
-    Chat.acceptApprovalsAnswerChat.instance,
-    EmptyMsg,
-    () => ({ event: { type: "answer" as const }, detail: undefined }),
-    () => Effect.succeed("Person" as Actor),
-  ),
-  accept(
-    Chat.acceptApprovalsStartChat.instance,
-    EmptyMsg,
-    () => ({ event: { type: "startThread" as const }, detail: undefined }),
-    () => Effect.succeed("Person" as Actor),
-  ),
-  accept(
-    Chat.acceptApprovalsStopChat.instance,
-    EmptyMsg,
-    () => ({ event: { type: "discard" as const }, detail: undefined }),
     () => Effect.succeed("Person" as Actor),
   ),
 ]

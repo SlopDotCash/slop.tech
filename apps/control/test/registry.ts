@@ -56,5 +56,5 @@ export async function generated(): Promise<Generated> {
 
 /** @throws {never} */
 export function listedNames(tools: ReadonlyArray<GeneratedTool>): ReadonlyArray<string> {
-  return tools.filter((tool) => tool.surfaces.some((surface) => surface !== "Reply")).map((tool) => tool.fullName).sort();
+  return tools.filter((tool) => tool.surfaces.length > 0).map((tool) => tool.fullName).sort();
 }

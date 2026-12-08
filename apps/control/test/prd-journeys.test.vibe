@@ -1,4 +1,4 @@
-// spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Close the organization"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/hosting/index.md, "Story: Publish and go back"; spec/checks/index.md, "Story: Check every change"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/review/index.md, "Story: Comment and approve as a client"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "Story: Answer from anywhere"; spec/cache/index.md, "Story: Never install twice"
+// spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Close the organization"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/hosting/index.md, "Story: Publish and go back"; spec/checks/index.md, "Story: Check every change"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/review/index.md, "Story: Comment and approve as a client"; spec/cache/index.md, "Story: Never install twice"
 import { assert, it } from "@effect/vitest"
 import { cellName, ids } from "@vc/kit"
 import type { CellRef, InstanceKey, Instant, OrgId, PersonId, Signal } from "@vc/kit"
@@ -14,15 +14,9 @@ import { memoryD1 } from "./d1.ts"
 import { stubCredentials } from "./stub.vibe"
 
 module node {
-  import { createHash, createHmac } from "node:crypto"
+  import { createHash } from "node:crypto"
   import type { StackExecutionContext, WorkerFetchHandler } from "@vc/harness"
   import { handleDispatch, type DispatchEnv } from "@vc/dispatch"
-
-  /** @throws {never} */
-  export function signEmailWebhook(secret: string, timestampSec: number, body: string): string {
-    const mac = createHmac("sha256", secret).update(`${timestampSec}.${body}`).digest("hex")
-    return `t=${timestampSec},v1=${mac}`
-  }
 
   /** @throws {never} */
   export function makeControlProxy(getHandler: () => ((req: Request) => Promise<Response>) | undefined): WorkerFetchHandler {
@@ -107,7 +101,7 @@ module node {
     }
   }
 }
-import { makeCacheWorker, makeControlProxy, makeDispatch, signEmailWebhook } from node
+import { makeCacheWorker, makeControlProxy, makeDispatch } from node
 
 const dayMs = 24 * 60 * 60 * 1000
 
@@ -115,7 +109,6 @@ const j1Cite = `spec/projects/index.md, "Story: Start a project from a prompt"; 
 const j2Cite = `spec/projects/index.md, "Story: Start a project from a prompt"; spec/hosting/index.md, "Story: Publish and go back"`
 const j7Cite = `spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/chat/index.md, "Story: Talk to one chat per project"`
 const j8Cite = `spec/review/index.md, "Story: Comment and approve as a client"`
-const j9Cite = `spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "Story: Answer from anywhere"`
 const j11Cite = `spec/identity/index.md, "Story: Work as a team"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"`
 const j12Cite = `spec/billing/index.md, "Story: Watch each organization's margin"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"`
 const j13Cite = `spec/projects/index.md, "Story: Keep my work mine"; spec/identity/index.md, "Story: Close the organization"`
@@ -149,11 +142,6 @@ function wireSignal(from: CellRef, to: CellRef, key: InstanceKey, wire: string, 
 
 function dbPathFor(dir: string, ref: CellRef): string {
   return `${dir}/${cellName(ref).replace(/[^A-Za-z0-9]/g, "_")}.db`
-}
-
-function askIdFrom(body: unknown): string {
-  const url = (body as { readonly why?: { readonly url?: string } })?.why?.url ?? ""
-  return /\/approve\/(ask_[0-9A-Z]{26})\?/.exec(url)?.[1] ?? ""
 }
 
 effect function openFullStack(tag: string) {
@@ -217,8 +205,6 @@ effect function openFullStack(tag: string) {
     CLOUDFLARE_ROUTES_NAMESPACE: routes.id,
     STRIPE_API_KEY: "sk_test_twin",
     STRIPE_WEBHOOK_SECRET: "whsec_twin_e2e",
-    TELEGRAM_BOT_TOKEN: "tg_twin_token",
-    TELEGRAM_WEBHOOK_SECRET: "vc-telegram-webhook-secret",
     EMAIL_WEBHOOK_SECRET: "whsec_email_twin",
     ARTIFACTS_API_TOKEN: "cf_twin_token",
     ARTIFACTS_WEBHOOK_SECRET: "whsec_artifacts_e2e",
@@ -316,19 +302,7 @@ effect function openFullStack(tag: string) {
     )
   }
 
-  effect function apiPasskeyTool(name: string, person: PersonId, body: unknown) {
-    const idem = `pk-${ids.make("IdemKey")}`
-    const first = try apiTool(name, `session:${person}`, body, idem)
-    try check(first.status === 403 && first.json?.why?.kind === "NeedsBrowser", `${name} must require Passkey step-up (got ${first.status})`)
-    const ask = askIdFrom(first.json)
-    try check(ask !== "", `${name} step-up URL must contain ask id`)
-    const at = try clock.now
-    const second = try apiTool(name, `passkey:${ask}:${at}:${person}`, body, idem)
-    try check(second.status === 200 && second.json?.kind === "done", `${name} with passkey must succeed (got ${second.status}: ${JSON.stringify(second.json)})`)
-    return second
-  }
-
-  return { stack, endpoints, dir, namespace, reviewMap, staffLog, forwarded, flags, readMachineState, stepMachine, seatMember, apiTool, apiPasskeyTool }
+  return { stack, endpoints, dir, namespace, reviewMap, staffLog, forwarded, flags, readMachineState, stepMachine, seatMember, apiTool }
 }
 
 it.live(`Journey 1: First app checked and previewed — project create, 10-stage Boat checks, WfP preview on Dispatch, and R2 cache (${j1Cite})`, () =>
@@ -528,66 +502,6 @@ it.live(`Journey 8: Client review — versioned prototype, share link /r/:link, 
   },
 )
 
-it.live(`Journey 9: Approvals and channels — passkey step-up, Telegram and Email pairing, quiet hours, inbound webhooks, and channel thread controls (${j9Cite})`, () =>
-  effect {
-    provide fullTwinLayer() {
-      const env = try openFullStack("j9")
-      const org = ids.make("OrgId")
-      const project = ids.make("ProjectId")
-      const owner = ids.make("PersonId")
-      try env.seatMember(org, owner, "Owner")
-
-      try same((try env.apiTool("approvals_sendPairingCode", `session:${owner}`, { org, channel: "Telegram", origin: "Session" })).status, 200)
-      try same((try env.apiTool("approvals_pairChannel", `session:${owner}`, { org, channel: "Telegram", origin: "Session", telegramChatId: 101 })).status, 200)
-      try same((try env.apiTool("approvals_sendPairingCode", `session:${owner}`, { org, channel: "Email", origin: "Session" })).status, 200)
-      try same((try env.apiTool("approvals_pairChannel", `session:${owner}`, { org, channel: "Email", origin: "Session", emailAddress: "owner@example.com" })).status, 200)
-      try same((try env.apiTool("approvals_setSpendLimit", `session:${owner}`, { org, origin: "Session", cents: 500 })).status, 200)
-
-      try same((try env.apiTool("approvals_requestApproval", `session:${owner}`, { org, project, change: "ProductionDeploy", cents: 0 })).status, 200)
-      try env.apiPasskeyTool("approvals_presentPasskey", owner, { org, origin: "Session" })
-      try same((try env.apiTool("approvals_approve", `session:${owner}`, { org, project, channel: "Session" })).status, 200)
-
-      try same((try env.apiTool("approvals_startQuietHours", `session:${owner}`, { org, origin: "Session" })).status, 200)
-      try same((try env.apiTool("approvals_endQuietHours", `session:${owner}`, { org, origin: "Session" })).status, 200)
-
-      const tgHeaders = { "x-telegram-bot-api-secret-token": "vc-telegram-webhook-secret", "x-vc-org": org }
-      const tgHook = try env.stack.deliverWebhook(
-        "telegram",
-        JSON.stringify({ update_id: 1, callback_query: { id: "cb1", data: "/status", from: { id: 101 } } }),
-        tgHeaders,
-      )
-      try expectStatus(tgHook, 200, "j9 telegram status webhook")
-
-      const emailBody = JSON.stringify({ to: `reply+${org}@slop.tech`, from: "owner@example.com", text: "status", auth: { dmarc: "pass" } })
-      const emailTs = Math.floor(env.stack.clockNow() / 1000)
-      const emailHook = try env.stack.deliverWebhook(
-        "email",
-        emailBody,
-        {
-          "x-cloudflare-email-dmarc": "pass",
-          "x-email-routing-signature": signEmailWebhook("whsec_email_twin", emailTs, emailBody),
-        },
-      )
-      try expectStatus(emailHook, 200, "j9 email status webhook")
-
-      const tgStart = try env.stack.deliverWebhook(
-        "telegram",
-        JSON.stringify({ update_id: 2, message: { text: "/start_thread fix login", chat: { id: 101 }, from: { id: 101 } } }),
-        tgHeaders,
-      )
-      try expectStatus(tgStart, 200, "j9 telegram start_thread webhook")
-
-      const tgStop = try env.stack.deliverWebhook(
-        "telegram",
-        JSON.stringify({ update_id: 3, message: { text: "/stop_thread", chat: { id: 101 }, from: { id: 101 } } }),
-        tgHeaders,
-      )
-      try expectStatus(tgStop, 200, "j9 telegram stop_thread webhook")
-      try env.stack.close()
-    }
-  },
-)
-
 it.live(`Journey 11: Team and Billing — 4 roles, Trial to Builder top-up and caps (${j11Cite})`, () =>
   effect {
     provide fullTwinLayer() {
@@ -605,7 +519,7 @@ it.live(`Journey 11: Team and Billing — 4 roles, Trial to Builder top-up and c
       const orgRef: CellRef = { kind: "org", org }
       try env.stepMachine(orgRef, "billing", "" as InstanceKey, [{ type: "makeOrganization", hadTrial: false }])
       try expectStatus(try env.apiTool("billing_replaceCard", `session:${biller}`, { org, card: 4242 }), 200, "j11 replaceCard")
-      try env.apiPasskeyTool("billing_topUp", biller, { org, amount: 2500 })
+      try expectStatus(try env.apiTool("billing_topUp", `session:${biller}`, { org, amount: 2500 }), 200, "j11 topUp")
       try expectStatus(try env.apiTool("billing_chooseAutoTopUp", `session:${biller}`, { org, wanted: true }), 200, "j11 autoTopUp")
       try expectStatus(try env.apiTool("billing_changeCap", `session:${owner}`, { org, cap: 8000 }), 200, "j11 changeCap")
       try expectStatus(try env.apiTool("billing_changeProjectCap", `session:${owner}`, { org, cap: 2000 }), 200, "j11 changeProjectCap")
@@ -661,15 +575,15 @@ it.live(`Journey 13: Leaving slop.tech — GitHub App mirror non-empty refusal +
       const exported = try env.apiTool("projects_exportProject", `session:${owner}`, { org, project })
       try expectStatus(exported, 200, "j13 exportProject")
 
-      try env.apiPasskeyTool("projects_remove", owner, { org, project })
+      try expectStatus(try env.apiTool("projects_remove", `session:${owner}`, { org, project }), 200, "j13 projects_remove")
       const restored = try env.apiTool("projects_restore", `session:${owner}`, { org, project })
       try expectStatus(restored, 200, "j13 projects_restore")
 
-      try env.apiPasskeyTool("identity_closeOrganization", owner, { org, key: owner })
+      try expectStatus(try env.apiTool("identity_closeOrganization", `session:${owner}`, { org, key: owner }), 200, "j13 identity_closeOrganization")
       const reopened = try env.apiTool("identity_restore", `session:${owner}`, { org, key: owner })
       try expectStatus(reopened, 200, "j13 identity_restore")
 
-      try env.apiPasskeyTool("identity_closeOrganization", owner, { org, key: owner })
+      try expectStatus(try env.apiTool("identity_closeOrganization", `session:${owner}`, { org, key: owner }), 200, "j13 identity_closeOrganization")
       try env.stack.advanceClock(31 * dayMs)
       const orgRead = try env.apiTool("identity_readOrg", `staff:${owner}`, { org, key: owner })
       try expectStatus(orgRead, 200, "j13 identity_readOrg")

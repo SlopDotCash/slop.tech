@@ -1,6 +1,31 @@
 {
   "version": 1,
   "specs": {
+    "spec/billing/prices.md": {
+      "@document": [
+        "5dbb587187ba"
+      ],
+      "## Arithmetic of a bill": [
+        "e3b0c44298fc"
+      ],
+      "Arithmetic of a bill / Usage costs what the provider charged plus 20%, rounded down to the cent": [
+        "ce5869ec4a19",
+        "2218169642cc"
+      ],
+      "Arithmetic of a bill / A meter's line for a day is what it accrued, rounded down to whole cents, with the fraction carried to its next day": [
+        "09287643a72e",
+        "e68974c5eba5"
+      ],
+      "Arithmetic of a bill / A line of the bill is the provider's price and the markup apart, and never more than the wallet held": [
+        "f3c007464740",
+        "319dcd349926",
+        "d963d7a0c38e"
+      ],
+      "Arithmetic of a bill / An alert is due at 50%, 80% and 100% of a cap, and its level never falls as spend grows": [
+        "e3b0c44298fc",
+        "9f686a2208dd"
+      ]
+    },
     "spec/kinds/wire.md": {
       "@document": [
         "001e9d803954"
@@ -51,50 +76,45 @@
     },
     "spec/kinds/tool.md": {
       "@document": [
-        "1963d5ef0292"
+        "8ce7baef6f71"
       ],
       "## A tool on a machine": [
         "e3b0c44298fc"
       ],
-      "A tool on a machine / A tool names its action, admitted senders, required permission, surfaces and passkey step-up": [
-        "3258ca9f556d",
-        "4d6ca576c777",
+      "A tool on a machine / A tool names its action, admitted senders, required permission and surfaces": [
+        "32b3b131fca4",
+        "158b4e387025",
         "d7b24eda66f2"
       ],
       "A tool on a machine / Every tool has a non-empty name, fullName and at least one surface": [
         "e3b0c44298fc",
         "47dad0b70af9",
-        "0838fd6c3279"
+        "bdfb863ad719"
       ],
       "A tool on a machine / Every tool's permission is Nothing or a permission of identity's table": [
         "e3b0c44298fc",
         "e0cedd28eb76",
-        "0838fd6c3279"
+        "bdfb863ad719"
       ],
       "A tool on a machine / A mutating tool drives a step of its machine, and an unmodeled tool states why": [
         "e3b0c44298fc",
         "e85514ddbde6",
-        "0838fd6c3279"
+        "bdfb863ad719"
       ],
       "A tool on a machine / Every sender named by a mutating tool is admitted by its step's guard": [
         "c2725054c418",
         "88fbc57b3106",
-        "0838fd6c3279"
-      ],
-      "A tool on a machine / A tool that requires a passkey step-up is offered only on the Web surface": [
-        "8b75b51132b2",
-        "f0abbbe97356",
-        "0838fd6c3279"
+        "bdfb863ad719"
       ],
       "A tool on a machine / No two tools in the project share a fullName": [
         "e3b0c44298fc",
         "83c5a40e721e",
-        "0838fd6c3279"
+        "bdfb863ad719"
       ],
       "A tool on a machine / No two tools on the same machine share a local name": [
         "e3b0c44298fc",
         "d0d932373415",
-        "0838fd6c3279"
+        "bdfb863ad719"
       ]
     },
     "spec/identity/index.md": {
@@ -124,13 +144,13 @@
         "07c452a7f49e",
         "a830124a1784"
       ],
-      "Story: Sign in and stay signed in / A person without a passkey adds one when a step asks for it, and the step goes on": [
-        "305d9529b70a",
+      "Story: Sign in and stay signed in / A signed-in person adds a passkey, and nothing else changes": [
+        "cd3a3d24f732",
         "658826fe86d9",
         "9016319af386"
       ],
       "Story: Sign in and stay signed in / A signed-in person removes one of their passkeys, never the last": [
-        "694cf3fe1216",
+        "d31d8f7fa42b",
         "22dcb2f27a85",
         "9016319af386"
       ],
@@ -142,12 +162,12 @@
         "e5e8ec20b20f"
       ],
       "Story: Work as a team / Each role may do what its row of the permission table says, and nothing else": [
-        "35ec3e8c8d0c",
+        "c3932f5f1ee5",
         "a0cc24a987f6",
         "a830124a1784"
       ],
       "Story: Work as a team / Running the team, building and paying are separate powers": [
-        "c576f82d06a1",
+        "473e754067d0",
         "94d6dde13240",
         "cb1c5adb76a4"
       ],
@@ -182,7 +202,7 @@
         "a830124a1784"
       ],
       "Story: Work as a team / A member's role can be changed by someone who may give the new role and take the old one": [
-        "7332a3f9b786",
+        "76bd3c8470d3",
         "d73f5b0e4550",
         "367312bc878c"
       ],
@@ -197,7 +217,7 @@
         "cb1c5adb76a4"
       ],
       "Story: Work as a team / Every membership change, rename and staff action is recorded once, and only an Owner or an Admin reads the record": [
-        "9f55090a71a1",
+        "34686ab14273",
         "191b3548fab2",
         "3d04a719f4a1"
       ],
@@ -210,7 +230,7 @@
         "04eaf6c8beb3"
       ],
       "Story: Remove someone completely / Only an Owner, an Admin or a Developer has sessions, containers, cloud boxes and cloud-box logins": [
-        "4a0bb607a22e",
+        "9395a28afb32",
         "bc81a1b5552f",
         "a830124a1784"
       ],
@@ -220,7 +240,7 @@
         "51f5d57740c1"
       ],
       "Story: Remove someone completely / Removing a member ends their sessions, containers, cloud boxes and cloud-box logins at once": [
-        "0c3b36a5acb9",
+        "3403dd7f4ca8",
         "0489598052c8",
         "2c74b92ae8a1"
       ],
@@ -230,10 +250,10 @@
         "a830124a1784"
       ],
       "## Story: Close the organization": [
-        "83c0232649b1"
+        "6baa42f86af3"
       ],
       "Story: Close the organization / Only an Owner closes or restores the organization": [
-        "e778f42516c4",
+        "3e1d8ea285bd",
         "f6b6cda20bd3",
         "5dac0980146e"
       ],
@@ -256,7 +276,7 @@
         "de59d5aa9263"
       ],
       "Story: Delete my account / Deleting my account leaves every organization, deletes my passkeys and cloud-box logins, and unpairs my computers": [
-        "2cf4e1d75b22",
+        "87f6d63519d0",
         "cf8344d48685",
         "8dd12cffa54b"
       ],
@@ -289,12 +309,12 @@
         "a830124a1784"
       ],
       "Story: Suspend an organization / Suspending an organization stops its sessions, containers and cloud boxes, and nothing new starts until it is reinstated": [
-        "65c1b0982115",
+        "ee1e73347aa1",
         "f4f464fddaea",
         "a830124a1784"
       ],
       "Story: Suspend an organization / While suspended, members only read and pay": [
-        "2cc7a8d0f7dc",
+        "9fd084eeaf9a",
         "4a584178fb8e",
         "cb1c5adb76a4"
       ],
@@ -331,176 +351,8 @@
       ],
       "Story: Wire and tool bindings for identity / Identity declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "4b419d8b2c04",
-        "678a048cc563"
-      ]
-    },
-    "spec/approvals/index.md": {
-      "@document": [
-        "575b19963d47"
-      ],
-      "## Story: Answer from anywhere": [
-        "a0bf0caa02a9"
-      ],
-      "Story: Answer from anywhere / A request is a question or an approval, and waits until it is settled": [
-        "65943c5d44e3",
-        "cffbb33f37f0"
-      ],
-      "Story: Answer from anywhere / A channel is paired once, by the person, from a signed-in session": [
-        "1169d7642b49",
-        "6d28f414b746",
-        "65423ed66c27"
-      ],
-      "Story: Answer from anywhere / A pairing code works once, for 10 minutes, and only for the channel it was sent to": [
-        "d5ff55e3c9c6",
-        "126ef5376577",
-        "327b32302f28"
-      ],
-      "Story: Answer from anywhere / A paired channel can ask for status, and the reply changes nothing": [
-        "fcdd4dd8ccb4",
-        "fd3557f8ef08",
-        "327b32302f28"
-      ],
-      "Story: Answer from anywhere / Only an approval can be risky, by its change or by what it spends": [
-        "311da0e72f77",
-        "1e7eab12cc48",
-        "65423ed66c27"
-      ],
-      "Story: Answer from anywhere / An agent raises a question or an approval, VibeCloud only a question": [
-        "43876808e20e",
-        "445fceab0f89",
-        "d55ea815c58b"
-      ],
-      "Story: Answer from anywhere / A member raises an approval only for production or a higher cap": [
-        "e2033babf818",
-        "b662262cd5da",
-        "65423ed66c27"
-      ],
-      "Story: Answer from anywhere / Nothing is sent to a channel that is not paired, and a pending request is sent as soon as it may be": [
-        "14899944c017",
-        "43d29861887b",
-        "327b32302f28"
-      ],
-      "Story: Answer from anywhere / During quiet hours only an urgent request is sent, and the rest arrive when they end": [
-        "46cf8051f606",
-        "3760856e53d3",
-        "327b32302f28"
-      ],
-      "Story: Answer from anywhere / A question is answered by the person's reply on a channel it was sent to, or in a session": [
-        "150f8abee207",
-        "972fb551e3a0",
-        "327b32302f28"
-      ],
-      "Story: Answer from anywhere / A question can be answered from Telegram, and quiet hours can hold a request back": [
-        "e3b0c44298fc",
-        "8352be69f743",
-        "65423ed66c27"
-      ],
-      "## Story: Step up for anything risky": [
-        "8873db05a28c"
-      ],
-      "Story: Step up for anything risky / Production deploys, database restores and store submissions always need approval": [
-        "01d0a62f8528",
-        "99ff8b9cd8cf",
-        "65423ed66c27"
-      ],
-      "Story: Step up for anything risky / The rest is the user's setting, by default desktop releases, deletions, secret changes and any spend above $5": [
-        "b73e0bda01f9",
-        "589e837ff13b",
-        "b1712228e934"
-      ],
-      "Story: Step up for anything risky / What needs approval beyond production deploys, database restores and store submissions is the user's setting": [
-        "4a867274d6d0",
-        "e7e5239eaf95",
-        "efbe3182270c"
-      ],
-      "Story: Step up for anything risky / Only the person presents a passkey, on the approval page of a pending risky approval": [
-        "257e9a1d18a3",
-        "a1a944627b31",
-        "0a6c5b19ed51"
-      ],
-      "Story: Step up for anything risky / Only the person asked gives or declines an approval, and gives a risky one only in a session, after the passkey": [
-        "e9391dbfa93a",
-        "b9dbdfb6f009",
-        "6bff15c8dc0a"
-      ],
-      "Story: Step up for anything risky / A person's own risky action on the approval list goes ahead only after their passkey, in a session": [
-        "28a42af64e9c",
-        "c48a701e9a73",
-        "640874b40466"
-      ],
-      "Story: Step up for anything risky / Every approval given or declined is recorded once, and a person's own action in the same entry": [
-        "f24e8e79cbcf",
-        "371b9f189796",
-        "65423ed66c27"
-      ],
-      "Story: Step up for anything risky / The person unpairs a channel from a signed-in session, and a pending request is no longer sent to it or settled from it": [
-        "c517bed313b3",
-        "9b6ccbd0ef5e",
-        "65423ed66c27"
-      ],
-      "Story: Step up for anything risky / A risky approval is never given by a text reply": [
-        "614518cf4ee0",
-        "194939e24b61",
-        "640874b40466"
-      ],
-      "Story: Step up for anything risky / An approval expires after 24 hours, and a question waits as long as it takes": [
-        "0870e4f9c643",
-        "54acb3fb8b28",
-        "65423ed66c27"
-      ],
-      "Story: Step up for anything risky / The first answer settles a request for everyone it was sent to, and nothing settles it again": [
-        "6668e708fe2c",
-        "144590fcb581",
-        "65423ed66c27"
-      ],
-      "Story: Step up for anything risky / An approval is for one action": [
-        "45a6b8e688a7",
-        "97d869c4bf41",
-        "65423ed66c27"
-      ],
-      "Story: Step up for anything risky / A risky action can be done after a passkey, a plain approval given by a reply, and an unanswered one expires": [
-        "e3b0c44298fc",
-        "bd620919b0f6",
-        "0a6c5b19ed51"
-      ],
-      "Story: Step up for anything risky / A builder can start or stop a thread from a paired channel": [
-        "f32a9c329b90",
-        "121b5971b09c",
-        "8f7464ad09b9"
-      ],
-      "## Story: Wire and tool bindings for messaging and approvals": [
-        "70a8013404ed"
-      ],
-      "Story: Wire and tool bindings for messaging and approvals / Approvals declares its cross-area wires and external tools": [
-        "e3b0c44298fc",
-        "f84ff4deaaf6",
-        "678a048cc563"
-      ]
-    },
-    "spec/billing/prices.md": {
-      "@document": [
-        "5dbb587187ba"
-      ],
-      "## Arithmetic of a bill": [
-        "e3b0c44298fc"
-      ],
-      "Arithmetic of a bill / Usage costs what the provider charged plus 20%, rounded down to the cent": [
-        "ce5869ec4a19",
-        "2218169642cc"
-      ],
-      "Arithmetic of a bill / A meter's line for a day is what it accrued, rounded down to whole cents, with the fraction carried to its next day": [
-        "09287643a72e",
-        "e68974c5eba5"
-      ],
-      "Arithmetic of a bill / A line of the bill is the provider's price and the markup apart, and never more than the wallet held": [
-        "f3c007464740",
-        "319dcd349926",
-        "d963d7a0c38e"
-      ],
-      "Arithmetic of a bill / An alert is due at 50%, 80% and 100% of a cap, and its level never falls as spend grows": [
-        "e3b0c44298fc",
-        "9f686a2208dd"
+        "300ee5b12cc2",
+        "29deab72af11"
       ]
     },
     "spec/billing/index.md": {
@@ -594,7 +446,7 @@
         "e57522414288"
       ],
       "Story: Never be surprised by a bill / Every top-up, automatic top-up, card replaced, refund, cap change and trial started is recorded once": [
-        "52da533d97c6",
+        "e69b4999eb23",
         "cb867c1929ca",
         "e7eef2b61d78"
       ],
@@ -694,8 +546,8 @@
       ],
       "Story: Wire and tool bindings for billing / Billing declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "9bf4836c185b",
-        "678a048cc563"
+        "3b394adb92cb",
+        "29deab72af11"
       ]
     },
     "spec/cache/index.md": {
@@ -850,8 +702,8 @@
       ],
       "Story: Wire and tool bindings for cache / Cache declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "57dc140f2e1b",
-        "678a048cc563"
+        "643ce626d5f1",
+        "29deab72af11"
       ]
     },
     "spec/chat/index.md": {
@@ -891,7 +743,7 @@
         "1987ba540789"
       ],
       "Story: Talk to one chat per project / The project chat or the person starts a thread, never an agent, and it starts working with one agent": [
-        "5dbfe2da1e5c",
+        "f90cbc8949f9",
         "33ac33ca980a",
         "544ffcc277a3"
       ],
@@ -916,7 +768,7 @@
         "743a8cbb1a6f"
       ],
       "Story: Talk to one chat per project / Suspending the organization or deleting the project closes its working and waiting threads, and reinstating or restoring it starts nothing": [
-        "890edb270c00",
+        "e9aed72294c8",
         "039659da3e67",
         "743a8cbb1a6f"
       ],
@@ -984,7 +836,7 @@
         "743a8cbb1a6f"
       ],
       "## Story: Decide what waits on me": [
-        "cfafa7e6bc45"
+        "f3d02e320ec3"
       ],
       "Story: Decide what waits on me / A thread stops only for a question, an approval or a try again, and only the person's answer sends it back to work": [
         "44cb8852b4e5",
@@ -1037,7 +889,7 @@
         "743a8cbb1a6f"
       ],
       "Story: Decide what waits on me / While the project is paused nothing new starts under its threads": [
-        "56488d833c4b",
+        "510078cc13ff",
         "4f899306c87c",
         "743a8cbb1a6f"
       ],
@@ -1047,7 +899,7 @@
         "743a8cbb1a6f"
       ],
       "Story: Decide what waits on me / The person merges a thread that is ready for review; the project chat only with auto-merge on and checks passed": [
-        "50ad6c19ce58",
+        "dfebba1b989f",
         "8ac1336eba64",
         "1987ba540789"
       ],
@@ -1097,12 +949,12 @@
         "c35c251a71d6"
       ],
       "## Story: Wire and tool bindings for chat": [
-        "796da2524ec3"
+        "aee31ff1080c"
       ],
       "Story: Wire and tool bindings for chat / Chat declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "9ef4ee0f14f0",
-        "678a048cc563"
+        "76ec8cf6b0fc",
+        "29deab72af11"
       ]
     },
     "spec/checks/index.md": {
@@ -1110,7 +962,7 @@
         "a95f2117f631"
       ],
       "## Story: Check every change": [
-        "94b23999735f"
+        "0c90b0836feb"
       ],
       "Story: Check every change / A run takes a push or a merge through ten stages in order, and is running, passed, failed or cancelled": [
         "6cab9bf177d4",
@@ -1254,8 +1106,8 @@
       ],
       "Story: Wire and tool bindings for checks / Checks declares its cross-area wires and read tool": [
         "e3b0c44298fc",
-        "99b0ef81d624",
-        "678a048cc563"
+        "d85a604ad67c",
+        "29deab72af11"
       ]
     },
     "spec/containers/index.md": {
@@ -1498,8 +1350,8 @@
       ],
       "Story: Wire and tool bindings for containers / Containers declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "01772b017b21",
-        "678a048cc563"
+        "1f09dbd10791",
+        "29deab72af11"
       ]
     },
     "spec/containers/pool.md": {
@@ -1597,8 +1449,8 @@
       ],
       "Story: Wire and tool bindings for the container pool / Container pool declares its cross-area wires and read tool": [
         "e3b0c44298fc",
-        "f5ab82ede4f5",
-        "678a048cc563"
+        "4a3b3f6cda81",
+        "29deab72af11"
       ]
     },
     "spec/delivery/index.md": {
@@ -1826,376 +1678,241 @@
       ],
       "Story: Reach the design from the web / The design offers its reads and direct edits as tools": [
         "305a509c5cda",
-        "030befd8dee1",
-        "b78454a836bb"
+        "feef2299e595",
+        "1ae058725ca1"
+      ]
+    },
+    "spec/hosting/domains.md": {
+      "@document": [
+        "491d34d40f41"
+      ],
+      "## Story: Use a domain I own": [
+        "3822cdf27c3d"
+      ],
+      "Story: Use a domain I own / An app has at most one domain, where it stands, and what needs doing when it needs attention": [
+        "7c41c2d9646c",
+        "ca60a7704ca2",
+        "a830124a1784"
+      ],
+      "Story: Use a domain I own / Only a sender whose role may manage domains connects or disconnects one, as the permission table says": [
+        "e3b0c44298fc",
+        "5f98c20ec4d9",
+        "385ec7707682"
+      ],
+      "Story: Use a domain I own / Connecting a domain shows its one record and waits until the record is seen": [
+        "e3b0c44298fc",
+        "d2c0b40c882e",
+        "17d5e8ab9577"
+      ],
+      "Story: Use a domain I own / A domain becomes Active only once the Platform has seen its record": [
+        "e3b0c44298fc",
+        "07358db22e05",
+        "17d5e8ab9577"
+      ],
+      "Story: Use a domain I own / The Platform looks again at a domain that is setting up or needs attention, every minute, until it is Active": [
+        "e3b0c44298fc",
+        "3ec86bc8abb2",
+        "17d5e8ab9577"
+      ],
+      "Story: Use a domain I own / A domain whose record goes missing or wrong needs attention, and says what to do": [
+        "e3b0c44298fc",
+        "20104b147de8",
+        "17d5e8ab9577"
+      ],
+      "Story: Use a domain I own / Disconnecting a domain stops the app answering on it, and the domain is gone once the Platform has let it go": [
+        "e3b0c44298fc",
+        "88eafc40d997",
+        "17d5e8ab9577"
+      ],
+      "Story: Use a domain I own / The published app answers on a domain only while it is Active": [
+        "e3b0c44298fc",
+        "ea756298b857",
+        "17d5e8ab9577"
+      ],
+      "Story: Use a domain I own / A domain has a name exactly while it is connected, and a problem exactly while it needs attention": [
+        "e3b0c44298fc",
+        "cbd96ca2c591",
+        "17d5e8ab9577"
+      ],
+      "Story: Use a domain I own / A connected domain becomes Active": [
+        "e3b0c44298fc",
+        "abecdb4dadbe",
+        "17d5e8ab9577"
+      ],
+      "## Story: Wire and tool bindings for domains": [
+        "19586e9d5938"
+      ],
+      "Story: Wire and tool bindings for domains / Domains declares its tools": [
+        "e3b0c44298fc",
+        "e87613278a71",
+        "1ae058725ca1"
       ]
     },
     "spec/hosting/index.md": {
       "@document": [
-        "fd9df680ee8a"
+        "bf9fdd604f52"
       ],
-      "## Story: Preview every change": [
-        "9d189b57ede7"
+      "## Story: Open the preview": [
+        "b91551c0ff8d"
       ],
-      "Story: Preview every change / An app has a newest pushed version, each thread's and main's newest pushed and checked versions, a production version and every version production has run": [
-        "e6997a601629",
-        "01c6ee728600"
+      "Story: Open the preview / An app has a preview, a published version and the one published before it, whether the published app is up, who may open the preview, and what billing or staff took down": [
+        "1b0c5e20f679",
+        "bde9b1b89a08",
+        "a830124a1784"
       ],
-      "Story: Preview every change / Every push is a new version from its thread, and the newest push is deployed to that thread's preview when its checks pass": [
-        "31fff8a9ae4a",
-        "c2446f07c8b8",
-        "c112cd34f493"
-      ],
-      "Story: Preview every change / A pass closes only the request for the branch that passed": [
-        "891d20f081b2",
-        "e15a4efe5a6f",
-        "c112cd34f493"
-      ],
-      "Story: Preview every change / A rebase is a push, and only a rebase clears its thread's Can't merge mark": [
-        "19bdbd050597",
-        "6ca0b805ae46",
-        "459a028f5357"
-      ],
-      "Story: Preview every change / Days pass, and a preview was last deployed on a day that has come": [
-        "9d3211c4f1a7",
-        "2797a239b40a",
-        "c112cd34f493"
-      ],
-      "Story: Preview every change / A preview expires seven days after its last deploy, and never sooner": [
+      "Story: Open the preview / Only a sender whose role may build publishes, as the permission table says": [
         "e3b0c44298fc",
-        "d79e0b7a0fc8",
-        "27e4618f0d43"
+        "f9d3f1d65ed1",
+        "c4e4a6b1e0ce"
       ],
-      "Story: Preview every change / Deploying again revives the preview and starts its seven days again": [
+      "Story: Open the preview / Every version that passed its checks becomes the preview": [
+        "8e3b740c312f",
+        "6adf640f2ce1",
+        "6560febf4fe7"
+      ],
+      "Story: Open the preview / The preview answers only while it has a version and staff have not taken it down": [
         "e3b0c44298fc",
-        "1b5f3ef5b77c",
-        "c112cd34f493"
+        "b757477dff68",
+        "6560febf4fe7"
       ],
-      "Story: Preview every change / Each thread has its own preview at its own address, and a deploy from one thread never changes another thread's preview": [
-        "4774fb7292e8",
-        "aa9f5a511b6e",
-        "c112cd34f493"
+      "Story: Open the preview / Who opens the preview is chosen in the Share dialog: only the people invited, or anyone with the link": [
+        "f3820bfee638",
+        "bd06ed08f0d6",
+        "6dc46ca187db"
       ],
-      "Story: Preview every change / A live preview opens only for a signed-in member whose role holds Preview": [
-        "e839ea997762",
-        "4a2aa28e99ab",
-        "73e573caefbe"
-      ],
-      "Story: Preview every change / A member opens a live preview": [
+      "Story: Open the preview / A preview opens for anyone with the link": [
         "e3b0c44298fc",
-        "e538fe364443",
-        "3715a36499b3"
+        "98f3a0b49a94",
+        "0ada4ca9dd7c"
       ],
-      "Story: Preview every change / A preview left seven days is expired": [
-        "9698f7b1735f",
-        "5edee6d55a5a",
-        "3fcf1c0d0452"
+      "## Story: Publish and go back": [
+        "a170fe3e15eb"
       ],
-      "Story: Preview every change / A preview nobody deploys to expires": [
+      "Story: Publish and go back / Publish makes the preview the published app, in one press, by someone who may build": [
+        "c18337cae645",
+        "9ed0d56acd1a",
+        "6560febf4fe7"
+      ],
+      "Story: Publish and go back / The published app answers while it is online and neither billing nor staff took it down": [
         "e3b0c44298fc",
-        "0797a3938791",
-        "c112cd34f493"
+        "750d7a323d35",
+        "6560febf4fe7"
       ],
-      "Story: Preview every change / Two threads have live previews at once": [
+      "Story: Publish and go back / The published app is behind whenever the preview is newer": [
+        "c9a718a52a03",
+        "246ab479848e",
+        "6560febf4fe7"
+      ],
+      "Story: Publish and go back / Only a version that passed its checks is ever published, the version kept to go back to is older than it, and the published app is up only with a version": [
         "e3b0c44298fc",
-        "04c3d95e006c",
-        "3fcf1c0d0452"
+        "99fa5bf04e30",
+        "6560febf4fe7"
       ],
-      "## Story: Ship to production safely": [
-        "03a061a40225"
+      "Story: Publish and go back / Go back makes the version published before live again, in one press": [
+        "9f560390aca7",
+        "7e2c7138441e",
+        "6560febf4fe7"
       ],
-      "Story: Ship to production safely / A version is offered for production only while it can reach main": [
-        "09069338fca7",
-        "1cabb206e094",
-        "c112cd34f493"
+      "Story: Publish and go back / Stop publishing takes the published app offline, keeps its version, and publishing again brings that version back": [
+        "7318cbcacf45",
+        "14104f8b9a6f",
+        "6560febf4fe7"
       ],
-      "Story: Ship to production safely / Chat says when a thread becomes ready for review and when it stops being ready": [
-        "7e973625804f",
-        "1f5faab6b7e7",
-        "d1727077b569"
+      "Story: Publish and go back / Only a person who may build changes what is published": [
+        "a930cd9cc766",
+        "d2f0517c7158",
+        "6560febf4fe7"
       ],
-      "Story: Ship to production safely / An Owner, an Admin or a Developer asks for a thread's or main's checked version to go to production": [
-        "0e0a6b86dffa",
-        "3be1e2c3bd43",
-        "d1727077b569"
-      ],
-      "Story: Ship to production safely / Only an Owner or an Admin approves a pending request": [
+      "Story: Publish and go back / A version is published, a newer one replaces it, and the person goes back": [
         "e3b0c44298fc",
-        "4d3d65c41d73",
-        "a48ae99e414d"
+        "1c582dfca0b7",
+        "6560febf4fe7"
       ],
-      "Story: Ship to production safely / An Owner or an Admin can decline a pending request, which can then be asked again": [
-        "c91979814d8f",
-        "37bf33391b21",
-        "79b2e1984eea"
-      ],
-      "Story: Ship to production safely / An approval lasts one day": [
-        "9595e2d35c63",
-        "0978261af0fc",
-        "c112cd34f493"
-      ],
-      "Story: Ship to production safely / Production takes the checked version once its approval is given": [
-        "81eda7bc0946",
-        "29c6c6920abb",
-        "d1727077b569"
-      ],
-      "Story: Ship to production safely / A deploy to production that fails leaves production on the version it ran and its database as it was, and spends its approval": [
-        "5539ab3528f7",
-        "72aeb0965585",
-        "e8ba8f34352f"
-      ],
-      "Story: Ship to production safely / A deploy whose merge conflicts with main fails, marks its thread Can't merge and spends its approval": [
-        "909659ffe0c7",
-        "49f61ec0538b",
-        "e8ba8f34352f"
-      ],
-      "Story: Ship to production safely / A thread marked Can't merge is not merged": [
+      "Story: Publish and go back / A published app is stopped and keeps its version": [
         "e3b0c44298fc",
-        "a14e765b2883",
-        "c112cd34f493"
+        "5dde6c1c0462",
+        "6560febf4fe7"
       ],
-      "Story: Ship to production safely / A builder turns the mirror to GitHub on and off, and turning it on closes an open approval for a thread that is not merged": [
-        "85971d3dca80",
-        "e4080fed34d3",
-        "a48ae99e414d"
+      "## Story: Keep the app up": [
+        "b1f8edc12cfd"
       ],
-      "Story: Ship to production safely / A thread is merged on its pull request in a project mirrored to GitHub, or in VibeCloud otherwise, and main then has a new version to check": [
-        "5ed927c24045",
-        "b24cdb9fec1d",
-        "d1727077b569"
+      "Story: Keep the app up / Billing pauses the published app once a cancelled plan's grace has ended, and resumes it on a new plan": [
+        "66e61e59ddaf",
+        "7e330eae255e",
+        "6560febf4fe7"
       ],
-      "Story: Ship to production safely / A merge to main is checked as a push is, and main's checked version is its newest merge whose run passed": [
-        "13b06e69cf82",
-        "b3099517931d",
-        "c112cd34f493"
-      ],
-      "Story: Ship to production safely / A deploy to production merges its thread to main first, and production then runs main": [
-        "e302d125b641",
-        "1c524c59cca5",
-        "c112cd34f493"
-      ],
-      "Story: Ship to production safely / Nothing reaches production that has not passed checks and been approved by an Owner or Admin": [
-        "3757bc68d183",
-        "ba06d0fb6de8",
-        "a48ae99e414d"
-      ],
-      "Story: Ship to production safely / An open request is for its branch's offered checked version, newer than production and passed, and a given one came from an Owner or Admin": [
-        "e3b0c44298fc",
-        "24870b6ef854",
-        "a48ae99e414d"
-      ],
-      "Story: Ship to production safely / Production runs only a version that was pushed, and no branch's checked version is newer than its newest push": [
-        "2903a8155184",
-        "6d09894b8eb4",
-        "c112cd34f493"
-      ],
-      "Story: Ship to production safely / Every version production has run passed its checks, and the one it runs now is among them": [
-        "77d68e22f6c0",
-        "fa19658c9ad3",
-        "c112cd34f493"
-      ],
-      "Story: Ship to production safely / Version numbers only grow": [
-        "640f1e39455b",
-        "c7035731be00",
-        "c112cd34f493"
-      ],
-      "Story: Ship to production safely / Every production deploy, rollback and secret change is recorded once": [
-        "854ae73ea0eb",
-        "ee4d9630f432",
-        "e04945282210"
-      ],
-      "Story: Ship to production safely / Every database restore and every custom domain added or removed is recorded once": [
-        "7c5a84f8730a",
-        "22bbfed65a0b",
-        "c112cd34f493"
-      ],
-      "Story: Ship to production safely / Nothing else in hosting adds an entry to the record, and nothing takes one away": [
-        "e3b0c44298fc",
-        "830890a11ce1",
-        "5de2bd16727f"
-      ],
-      "Story: Ship to production safely / Production can run an approved version while a newer push is still unchecked": [
-        "e3b0c44298fc",
-        "8f967041f27c",
-        "c112cd34f493"
-      ],
-      "Story: Ship to production safely / One thread ships under its approval while another thread's newer push is checked": [
-        "e3b0c44298fc",
-        "33af2280f297",
-        "c112cd34f493"
-      ],
-      "Story: Ship to production safely / Billing pauses the project's builds at a cap or for an empty wallet, and stops production once the wallet has been empty 72 hours, until a top-up": [
-        "59cd50cfe86e",
-        "c53469599bd0",
-        "c112cd34f493"
-      ],
-      "Story: Ship to production safely / While production is stopped no deploy, rollback or database restore runs, and while builds are paused nothing with a monthly fee starts": [
-        "af0ec26f62c6",
-        "a5a992c88e4f",
-        "c112cd34f493"
-      ],
-      "Story: Ship to production safely / Production can be stopped with a version live": [
-        "e3b0c44298fc",
-        "2d505d118c90",
-        "c112cd34f493"
-      ],
-      "Story: Ship to production safely / Production stays up while the project's builds are paused, and can still be rolled back": [
-        "e3b0c44298fc",
-        "b89da40e0047",
-        "c112cd34f493"
-      ],
-      "## Story: Take it back": [
-        "659bb35025e7"
-      ],
-      "Story: Take it back / An Owner or an Admin puts production back on any other version it has run, in one step": [
-        "b454facb048b",
-        "3e4b9b3d1e63",
-        "a48ae99e414d"
-      ],
-      "Story: Take it back / A rollback can be undone in one step": [
-        "f09de1d8b32a",
-        "73b9ed8d50f3",
-        "c112cd34f493"
-      ],
-      "Story: Take it back / No version production has run is forgotten": [
-        "7efc50f0bc31",
-        "7d018b5dd908",
-        "c112cd34f493"
-      ],
-      "Story: Take it back / The production database takes migrations and writes once a version is live": [
-        "cc29f5c44f81",
-        "4ec5215365f7",
-        "c112cd34f493"
-      ],
-      "Story: Take it back / A restore point is taken before every migration": [
-        "1a0154a13324",
-        "193440048627",
-        "c112cd34f493"
-      ],
-      "Story: Take it back / The production database is restored into a copy, to a point taken in the last 30 days, and replaces production's database only with an Owner's or an Admin's approval": [
-        "77f2387b04b1",
-        "2d30b27fc84b",
-        "a48ae99e414d"
-      ],
-      "Story: Take it back / Production's database can be restored to a point before later changes": [
-        "e3b0c44298fc",
-        "25f2b64314f7",
-        "c112cd34f493"
-      ],
-      "Story: Take it back / A code rollback never rolls back the database": [
-        "e3b0c44298fc",
-        "681dac453c8c",
-        "c112cd34f493"
-      ],
-      "Story: Take it back / The database is SQLite until an Owner, an Admin or a Developer asks for Postgres, after accepting its monthly fee, and the move keeps every change": [
-        "d59b5eda0e4b",
-        "53d97114f8c2",
-        "a48ae99e414d"
-      ],
-      "Story: Take it back / Data, restore points, a restored copy and rollbacks exist only once a version has shipped": [
-        "e18ea982185e",
-        "21a817e35bfc",
-        "c112cd34f493"
-      ],
-      "Story: Take it back / Production can be rolled back with the data written since kept": [
-        "e3b0c44298fc",
-        "afea87152fe5",
-        "c112cd34f493"
-      ],
-      "Story: Take it back / After a rollback production can be more than one release behind the newest": [
-        "3dea2ad468c9",
-        "629430dffccf",
-        "c112cd34f493"
-      ],
-      "## Story: Run a long-lived backend": [
-        "901e007ea953"
-      ],
-      "Story: Run a long-lived backend / A fixed fee is accepted, once its monthly price was shown, by whoever may start what it pays for": [
-        "379f00c6b4bf",
-        "7c9a126e3f93",
-        "a48ae99e414d"
-      ],
-      "Story: Run a long-lived backend / Nothing with a fixed fee starts before its fee was accepted": [
-        "7024b0c6a5a1",
-        "68256e3a101b",
-        "c112cd34f493"
-      ],
-      "Story: Run a long-lived backend / A backend that declares a long-running process runs as a service only after its monthly fee was accepted, sleeps when idle and wakes on a request": [
-        "8b9baf339ccd",
-        "2e7e05392cdd",
-        "a48ae99e414d"
-      ],
-      "Story: Run a long-lived backend / A service nobody uses sleeps": [
-        "e3b0c44298fc",
-        "bcd24ed183c2",
-        "c112cd34f493"
-      ],
-      "## Story: Keep secrets in their environment": [
-        "d33b5e6208c0"
-      ],
-      "Story: Keep secrets in their environment / An Owner or an Admin sets a secret by name for the preview or for production, and its value is never shown again": [
-        "fb117901ce0b",
-        "1e5936bdbec1",
-        "a48ae99e414d"
-      ],
-      "Story: Keep secrets in their environment / An Owner or an Admin removes a secret by name from the preview, from production or from both, as one secret change": [
-        "415581112ecf",
-        "932c8bff8d90",
-        "847e2a41dd76"
-      ],
-      "Story: Keep secrets in their environment / A secret reaches only the environment it was set for": [
-        "cc01c84c3ef4",
-        "f4c9afedbc80",
-        "c112cd34f493"
-      ],
-      "Story: Keep secrets in their environment / One name can be set in both environments while another is production's alone": [
-        "e3b0c44298fc",
-        "82ae4a3790f5",
-        "c112cd34f493"
-      ],
-      "## Story: Use my own domain": [
-        "e74be217ce30"
-      ],
-      "Story: Use my own domain / An Owner or an Admin adds a domain by name, after accepting its monthly fee, and it serves once its one DNS record is seen": [
-        "065cf0b52aa2",
-        "e8c7a2fda91d",
-        "a48ae99e414d"
-      ],
-      "Story: Use my own domain / An Owner or an Admin removes a custom domain, which stops serving at once and ends its monthly fee": [
-        "4e9ad0155380",
-        "590283d6954e",
-        "a48ae99e414d"
-      ],
-      "Story: Use my own domain / A certificate that comes due is renewed without anyone asking": [
-        "b7b71f135dfd",
-        "6cce9f5f1525",
-        "c112cd34f493"
-      ],
-      "Story: Use my own domain / A domain serves only after its record was seen, and then keeps serving under the name typed until it is removed": [
-        "28dbfe934092",
-        "7febe28242b9",
-        "c112cd34f493"
-      ],
-      "## Story: Watch logs, requests, errors and cost": [
-        "ddd3710b45d9"
-      ],
-      "Story: Watch logs, requests, errors and cost / Logs are kept for 7 days and then deleted, while requests, errors and cost per resource appear on one page": [
-        "a58673625b67",
-        "8c7b29c13304",
-        "aea8bc1d75e9"
+      "Story: Keep the app up / Staff take down a preview or a published app that breaks the rules, and only staff put it back": [
+        "671e4442a92e",
+        "f17693db7ad7",
+        "6560febf4fe7"
       ],
       "## Story: Wire and tool bindings for hosting": [
-        "b7f28e60c01e"
+        "376df9c2d8cf"
       ],
-      "Story: Wire and tool bindings for hosting / Hosting declares its cross-area wires and external tools": [
+      "Story: Wire and tool bindings for hosting / Hosting declares its cross-area wires and tools": [
         "e3b0c44298fc",
-        "f0ccfe4a0232",
-        "678a048cc563"
+        "ee5d177d9046",
+        "29deab72af11"
+      ]
+    },
+    "spec/hosting/names.md": {
+      "@document": [
+        "da459a9cc466"
+      ],
+      "## Story: Name my app": [
+        "fc1be1be66ed"
+      ],
+      "Story: Name my app / The platform keeps each app's one name and the names staff reserved": [
+        "2df21c300383",
+        "8b6313bf3cbc"
+      ],
+      "Story: Name my app / A name is refused when it is not an address, is reserved, is another app's, or imitates a known brand": [
+        "55b3bd084cf5",
+        "1655c7a4956f",
+        "a50d35f77d90"
+      ],
+      "Story: Name my app / A project claims one free name": [
+        "e3b0c44298fc",
+        "49fd2228852a",
+        "4c1e64d30447"
+      ],
+      "Story: Name my app / Renaming an app gives it a free name and lets its old one go": [
+        "4b9d86c904d2",
+        "9aea2f480f91",
+        "4c1e64d30447"
+      ],
+      "Story: Name my app / A deleted project's name is released": [
+        "e3b0c44298fc",
+        "24147c75b806",
+        "a50d35f77d90"
+      ],
+      "Story: Name my app / Staff reserve a name nobody holds, and let a reserved name go": [
+        "e3b0c44298fc",
+        "20ff644eaeed",
+        "a50d35f77d90"
+      ],
+      "Story: Name my app / A name belongs to at most one app, an app has at most one name, and a reserved name belongs to none": [
+        "e3b0c44298fc",
+        "2bd3850fc1bf",
+        "a50d35f77d90"
+      ],
+      "Story: Name my app / Two apps are named, and one of them renamed": [
+        "e3b0c44298fc",
+        "e5233d1f69da",
+        "a50d35f77d90"
+      ],
+      "## Story: Wire and tool bindings for names": [
+        "7269d79dc906"
+      ],
+      "Story: Wire and tool bindings for names / Names declares its tools": [
+        "8026258f354f",
+        "4ff25dc7df64",
+        "1ae058725ca1"
       ]
     },
     "spec/index.md": {
       "@document": [
-        "8dc98458d289"
+        "6aa4d23f7fca"
       ]
     },
     "spec/models/sizes.md": {
@@ -2339,8 +2056,8 @@
       ],
       "Story: Tools for models / Models declares its tools": [
         "89e6679c48da",
-        "6baebaed44de",
-        "b78454a836bb"
+        "c1ced2b4f22c",
+        "1ae058725ca1"
       ]
     },
     "spec/projects/index.md": {
@@ -2401,7 +2118,7 @@
         "824f415c6ec0"
       ],
       "Story: Start a project from a prompt / Only an active project that a builder has deployed serves its site": [
-        "9b9128e0012e",
+        "7c1cd617885d",
         "727b5ecf31dd",
         "824f415c6ec0"
       ],
@@ -2454,7 +2171,7 @@
         "824f415c6ec0"
       ],
       "Story: Keep my work mine / An Owner or Admin deletes an active project, which stops everything it runs at once and keeps its repository, its data and its mirror setting": [
-        "042984c824ad",
+        "211340281b1f",
         "98cd3480c6fb",
         "80e6972f75cf"
       ],
@@ -2503,8 +2220,8 @@
       ],
       "Story: Wire and tool bindings for projects / Projects declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "3bed7b6e4239",
-        "678a048cc563"
+        "160692796aa2",
+        "29deab72af11"
       ]
     },
     "spec/review/index.md": {
@@ -2641,13 +2358,13 @@
       ],
       "Story: Wire and tool bindings for prototype and client review / Review declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "6cd2332f1ba8",
-        "678a048cc563"
+        "c8139a7fa351",
+        "29deab72af11"
       ]
     },
     "spec/swarm/index.md": {
       "@document": [
-        "7d5cd75b75a6"
+        "2f66927e53eb"
       ],
       "## Story: Give a goal and let it run": [
         "6eb122a233be"
@@ -2835,8 +2552,8 @@
       ],
       "Story: Wire and tool bindings for goals and swarm / Swarm declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "d61e537ebbdb",
-        "678a048cc563"
+        "16c49c24eae6",
+        "29deab72af11"
       ]
     },
     "spec/system/index.md": {

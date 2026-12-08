@@ -633,78 +633,78 @@ import tool as T from "../kinds/tool"
 
 pure val toolReadDocument: T::Tool = {
   name: "readDocument", fullName: "design_readDocument", does: T::Reads, as: Set(),
-  needs: "Nothing", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  needs: "Nothing", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolReadScreen: T::Tool = {
   name: "readScreen", fullName: "design_readScreen", does: T::Reads, as: Set(),
-  needs: "Nothing", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  needs: "Nothing", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolReadVersion: T::Tool = {
   name: "readVersion", fullName: "design_readVersion", does: T::Reads, as: Set(),
-  needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolReadHistory: T::Tool = {
   name: "readHistory", fullName: "design_readHistory", does: T::Reads, as: Set(),
-  needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolDownload: T::Tool = {
   name: "download", fullName: "design_download", does: T::Reads, as: Set(),
-  needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolEditText: T::Tool = {
   name: "editText", fullName: "design_editText", does: T::Sends("editText"), as: Set("Person"),
-  needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolRenameScreen: T::Tool = {
   name: "renameScreen", fullName: "design_renameScreen", does: T::Sends("renameScreen"), as: Set("Person"),
-  needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolMoveScreen: T::Tool = {
   name: "moveScreen", fullName: "design_moveScreen", does: T::Sends("moveScreen"), as: Set("Person"),
-  needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolDeleteScreen: T::Tool = {
   name: "deleteScreen", fullName: "design_deleteScreen", does: T::Sends("deleteScreen"), as: Set("Person"),
-  needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolDeleteElement: T::Tool = {
   name: "deleteElement", fullName: "design_deleteElement", does: T::Sends("deleteElement"), as: Set("Person"),
-  needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolSaveStory: T::Tool = {
   name: "saveStory", fullName: "design_saveStory", does: T::Sends("saveStory"), as: Set("Person"),
-  needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolDeleteStory: T::Tool = {
   name: "deleteStory", fullName: "design_deleteStory", does: T::Sends("deleteStory"), as: Set("Person"),
-  needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolMoveStory: T::Tool = {
   name: "moveStory", fullName: "design_moveStory", does: T::Sends("moveStory"), as: Set("Person"),
-  needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolComment: T::Tool = {
   name: "comment", fullName: "design_comment", does: T::Sends("comment"), as: Set("Person", "Visitor"),
-  needs: "Nothing", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  needs: "Nothing", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolRewordComment: T::Tool = {
   name: "rewordComment", fullName: "design_rewordComment", does: T::Sends("rewordComment"), as: Set("Person"),
-  needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolDismissComment: T::Tool = {
   name: "dismissComment", fullName: "design_dismissComment", does: T::Sends("dismissComment"), as: Set("Person"),
-  needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolUndo: T::Tool = {
   name: "undo", fullName: "design_undo", does: T::Sends("undo"), as: Set("Person"),
-  needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolRedo: T::Tool = {
   name: "redo", fullName: "design_redo", does: T::Sends("redo"), as: Set("Person"),
-  needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolRestore: T::Tool = {
   name: "restore", fullName: "design_restore", does: T::Sends("restore"), as: Set("Person"),
-  needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
 ```

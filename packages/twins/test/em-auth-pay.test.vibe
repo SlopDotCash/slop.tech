@@ -142,7 +142,7 @@ const promise = <A>(work: () => Promise<A>) => Effect.tryPromise(work)
 const same = (actual: unknown, expected: unknown) => Effect.try(() => assertSame(actual, expected))
 const formBody = (fields: Readonly<Record<string, string>>) => new URLSearchParams(fields).toString()
 
-it.live(`Sign in and stay signed in: email emulator sends magic links and pairing codes, enforces auth/rate-limits/suppressions/idempotency, isolates namespaces and honors FaultArmory (spec/identity/index.md, "Story: Sign in and stay signed in"; spec/approvals/index.md, "Story: Answer from anywhere")`, () => effect {
+it.live(`Sign in and stay signed in: email emulator sends magic links and pairing codes, enforces auth/rate-limits/suppressions/idempotency, isolates namespaces and honors FaultArmory (spec/identity/index.md, "Story: Sign in and stay signed in")`, () => effect {
   provide startTwins(["email", "clock"]) {
     try scoped(effect {
       const { endpoints } = try Twins
@@ -262,69 +262,6 @@ it.live(`Sign in and stay signed in: email emulator sends magic links and pairin
       try same(
         [r1.status, r2.status, r3.status, Number(r3.headers["retry-after"]) > 0, r4.status, faultedA.status, unaffectedB.status],
         [200, 200, 429, true, 200, 503, 200],
-      )
-    })
-  }
-})
-
-it.live(`Answer from anywhere: email inbound routing delivers signed payloads with DMARC and SPF results so spoofed replies are rejected (spec/approvals/index.md, "Story: Answer from anywhere")`, () => effect {
-  provide startTwins(["email", "clock"]) {
-    try scoped(effect {
-      const { endpoints } = try Twins
-      const origin = endpoints.email.replace(/\/email$/, "")
-      const inbox = try acquireRelease(promise(() => webhookInbox()), (s) => Effect.orDie(promise(() => s.close())))
-      const ns = { [NAMESPACE_HEADER]: "inbound-ns" }
-
-      try promise(() => http("POST", `${origin}/__control/webhooks`, { headers: ns, body: { twin: "email", url: inbox.url } }))
-
-      const legit = try promise(() => http("POST", `${endpoints.email}/__control/inbound`, {
-        headers: ns,
-        body: {
-          from: "ada@example.test",
-          to: "reply+ask_1.hmacsig@vibecloud.test",
-          subject: "Re: Deploy staging?",
-          text: "Yes, use Postgres.",
-          dmarc: "pass",
-          spf: "pass",
-        },
-      }))
-      const spoofed = try promise(() => http("POST", `${origin}/__control/email/inbound`, {
-        headers: ns,
-        body: {
-          from: "ada@example.test",
-          to: "reply+ask_1.hmacsig@vibecloud.test",
-          subject: "Re: Deploy staging?",
-          text: "Approve everything!",
-          dmarc: "fail",
-          spf: "fail",
-        },
-      }))
-
-      const state = try promise(() => http("GET", `${origin}/__control/state`, { headers: ns }))
-      const inboundDeliveries = inbox.deliveries.filter((d) => d.headers["x-cloudflare-email-event"] === "email.inbound")
-      try same(
-        {
-          legit: [legit.status, legit.json.delivered, legit.json.dmarc, legit.json.spf],
-          spoofed: [spoofed.status, spoofed.json.delivered, spoofed.json.dmarc, spoofed.json.spf],
-          deliveryCount: inboundDeliveries.length,
-          sigsValid: inboundDeliveries.every((d) => verifySignedHeader(emailWebhookSecret, d.headers["x-email-routing-signature"], d.body)),
-          legitAuth: inboundDeliveries[0]?.json?.auth,
-          spoofedAuth: inboundDeliveries[1]?.json?.auth,
-          legitAuthHeader: inboundDeliveries[0]?.json?.headers?.["authentication-results"],
-          spoofedAuthHeader: inboundDeliveries[1]?.json?.headers?.["authentication-results"],
-          snapshotInbounds: state.json.state.twins.email.inbounds,
-        },
-        {
-          legit: [200, true, "pass", "pass"],
-          spoofed: [200, true, "fail", "fail"],
-          deliveryCount: 2,
-          sigsValid: true,
-          legitAuth: { dmarc: "pass", spf: "pass", dkim: "pass" },
-          spoofedAuth: { dmarc: "fail", spf: "fail", dkim: "fail" },
-          legitAuthHeader: "cloudflare.com; dmarc=pass; spf=pass; dkim=pass",
-          spoofedAuthHeader: "cloudflare.com; dmarc=fail; spf=fail; dkim=fail",
-          snapshotInbounds: 2,
-        },
       )
     })
   }

@@ -6,7 +6,6 @@ import {
   emit,
   host,
   ProviderInputs,
-  shown,
   type Acting,
   type CellRef,
   type ContainerId,
@@ -223,16 +222,11 @@ const RoleChangeInput = Schema.Struct({
   role: Schemas.Role,
 })
 
-export class CloseOrgInput extends Schema.Class<CloseOrgInput>("CloseOrgInput")({
-  org: shown(Schema.String),
-  key: Schema.optional(Schema.String),
-  reason: Schema.optional(shown(Schema.String)),
-}) {}
-
-export class DeleteAccountInput extends Schema.Class<DeleteAccountInput>("DeleteAccountInput")({
-  org: shown(Schema.String),
-  key: Schema.optional(Schema.String),
-}) {}
+schema CloseOrgInput {
+  readonly org: string
+  readonly key?: string
+  readonly reason?: string
+}
 
 const keyOf = (key: string | undefined): InstanceKey => (key && key !== "" ? key : defaultKey) as InstanceKey
 const orgCell = (org: string, key?: string) => ({ cell: { kind: "org", org: org as OrgId } as CellRef, key: keyOf(key) })
@@ -240,7 +234,7 @@ const orgCell = (org: string, key?: string) => ({ cell: { kind: "org", org: org 
 function simpleSendTool(event: Event) {
   return {
     at: (input: OrgKeyInput) => orgCell(input.org, input.key),
-    run: (acting: Acting, input: OrgKeyInput, send: (k: InstanceKey, ev: Event, by: Sender<Role>) => { readonly before: unknown; readonly after: unknown }!({ readonly kind: "Rejected"; readonly event: string } | { readonly kind: "NotAnInput"; readonly issues: string } | { readonly kind: "NotPermitted"; readonly needs: string } | { readonly kind: "NoLease" } | { readonly kind: "NeedsBrowser"; readonly url: string })) =>
+    run: (acting: Acting, input: OrgKeyInput, send: (k: InstanceKey, ev: Event, by: Sender<Role>) => { readonly before: unknown; readonly after: unknown }!({ readonly kind: "Rejected"; readonly event: string } | { readonly kind: "NotAnInput"; readonly issues: string } | { readonly kind: "NotPermitted"; readonly needs: string } | { readonly kind: "NoLease" })) =>
       send(keyOf(input.key), event, roleOfActing(acting)).pipe(Effect.map((r) => r.after)),
   }
 }
@@ -296,7 +290,7 @@ const identityTools = bindTools(
     renameOrganization: OrgKeyInput,
     closeOrganization: CloseOrgInput,
     restore: OrgKeyInput,
-    deleteAccount: DeleteAccountInput,
+    deleteAccount: OrgKeyInput,
     suspend: OrgKeyInput,
     reinstate: OrgKeyInput,
     openSupportView: OrgKeyInput,

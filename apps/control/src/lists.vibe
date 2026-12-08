@@ -9,7 +9,6 @@ import { acting, edgeViewer, permits } from "./edge.auth.vibe"
 export const listKinds = [
   "projects",
   "running",
-  "waiting",
   "activity",
   "margins",
   "orphans",
@@ -53,21 +52,6 @@ export type ListProjectionUpdate =
       readonly data?: Record<string, unknown>
     }
   | { readonly kind: "running"; readonly op: "delete"; readonly orgId: OrgId; readonly projectId: ProjectId; readonly containerId: string; readonly updatedAt: number }
-  | {
-      readonly kind: "waiting"
-      readonly op: "upsert"
-      readonly orgId: OrgId
-      readonly projectId: ProjectId
-      readonly askId: string
-      readonly askKind: string
-      readonly requestedBy: string
-      readonly createdAt: number
-      readonly expiresAt: number
-      readonly seq: number
-      readonly updatedAt: number
-      readonly data?: Record<string, unknown>
-    }
-  | { readonly kind: "waiting"; readonly op: "delete"; readonly orgId: OrgId; readonly askId: string; readonly updatedAt: number }
   | {
       readonly kind: "activity"
       readonly op: "upsert"
@@ -199,13 +183,15 @@ export service ListsService {
 const schemaStatements: ReadonlyArray<string> = [
   "CREATE TABLE IF NOT EXISTS lists_projects (org_id TEXT NOT NULL, project_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT NOT NULL, status TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, project_id))",
   "CREATE TABLE IF NOT EXISTS lists_running (org_id TEXT NOT NULL, project_id TEXT NOT NULL, container_id TEXT NOT NULL, status TEXT NOT NULL, started_at INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, project_id, container_id))",
-  "CREATE TABLE IF NOT EXISTS lists_waiting (org_id TEXT NOT NULL, project_id TEXT NOT NULL, ask_id TEXT NOT NULL, ask_kind TEXT NOT NULL, requested_by TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, ask_id))",
   "CREATE TABLE IF NOT EXISTS lists_activity (org_id TEXT NOT NULL, project_id TEXT NOT NULL, event_id TEXT NOT NULL, actor TEXT NOT NULL, event_kind TEXT NOT NULL, summary TEXT NOT NULL, occurred_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, event_id))",
   "CREATE TABLE IF NOT EXISTS lists_margins (org_id TEXT NOT NULL, period TEXT NOT NULL, revenue_cents INTEGER NOT NULL, cost_cents INTEGER NOT NULL, margin_cents INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, period))",
   "CREATE TABLE IF NOT EXISTS lists_orphans (orphan_id TEXT PRIMARY KEY, resource_kind TEXT NOT NULL, resource_ref TEXT NOT NULL, org_id TEXT, status TEXT NOT NULL, detected_at INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL)",
   "CREATE TABLE IF NOT EXISTS lists_cells (cell_name TEXT PRIMARY KEY, cell_kind TEXT NOT NULL, org_id TEXT, status TEXT NOT NULL, machines INTEGER NOT NULL DEFAULT 0, outbox_pending INTEGER NOT NULL DEFAULT 0, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL)",
   "CREATE TABLE IF NOT EXISTS lists_orgs (org_id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT NOT NULL, status TEXT NOT NULL, suspended INTEGER NOT NULL DEFAULT 0, balance_cents INTEGER NOT NULL DEFAULT 0, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL)",
   "DROP TABLE IF EXISTS lists_mine",
+  "DROP TABLE IF EXISTS lists_waiting",
+  "DROP TABLE IF EXISTS lists_sections",
+  "DROP TABLE IF EXISTS lists_keys",
   "CREATE TABLE IF NOT EXISTS lists_mine_access (person_id TEXT NOT NULL, project_id TEXT NOT NULL, org_id TEXT NOT NULL, access TEXT NOT NULL, PRIMARY KEY (person_id, project_id))",
   "CREATE INDEX IF NOT EXISTS lists_mine_access_project ON lists_mine_access (project_id)",
   "CREATE TABLE IF NOT EXISTS lists_mine_projects (project_id TEXT PRIMARY KEY, org_id TEXT NOT NULL, name TEXT NOT NULL, state TEXT NOT NULL, changed_at INTEGER NOT NULL, seq INTEGER NOT NULL)",
@@ -267,16 +253,6 @@ async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate)
     await db.prepare(
       "INSERT INTO lists_running (org_id, project_id, container_id, status, started_at, seq, updated_at, data_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (org_id, project_id, container_id) DO UPDATE SET status = excluded.status, started_at = excluded.started_at, seq = excluded.seq, updated_at = excluded.updated_at, data_json = excluded.data_json WHERE excluded.seq >= lists_running.seq",
     ).bind(update.orgId, update.projectId, update.containerId, update.status, update.startedAt, update.seq, update.updatedAt, jsonOf(update.data)).run()
-    return
-  }
-  if (update.kind === "waiting") {
-    if (update.op === "delete") {
-      await db.prepare("DELETE FROM lists_waiting WHERE org_id = ? AND ask_id = ?").bind(update.orgId, update.askId).run()
-      return
-    }
-    await db.prepare(
-      "INSERT INTO lists_waiting (org_id, project_id, ask_id, ask_kind, requested_by, created_at, expires_at, seq, updated_at, data_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (org_id, ask_id) DO UPDATE SET ask_kind = excluded.ask_kind, requested_by = excluded.requested_by, expires_at = excluded.expires_at, seq = excluded.seq, updated_at = excluded.updated_at, data_json = excluded.data_json WHERE excluded.seq >= lists_waiting.seq",
-    ).bind(update.orgId, update.projectId, update.askId, update.askKind, update.requestedBy, update.createdAt, update.expiresAt, update.seq, update.updatedAt, jsonOf(update.data)).run()
     return
   }
   if (update.kind === "activity") {
@@ -411,22 +387,10 @@ async function queryListRows(
       }
     })
   }
-  if (kind === "waiting" && orgId === undefined && personId !== undefined) {
-    const stmt = projectId !== undefined
-      ? db.prepare("SELECT * FROM lists_waiting WHERE requested_by = ? AND project_id = ? ORDER BY updated_at DESC LIMIT ? OFFSET ?").bind(personId, projectId, limit, offset)
-      : db.prepare("SELECT * FROM lists_waiting WHERE requested_by = ? ORDER BY updated_at DESC LIMIT ? OFFSET ?").bind(personId, limit, offset)
-    return (await stmt.all()).results.map(decodeRow)
-  }
   if (orgId === undefined) return []
   if (kind === "projects") {
     const res = await db.prepare("SELECT * FROM lists_projects WHERE org_id = ? ORDER BY updated_at DESC LIMIT ? OFFSET ?").bind(orgId, limit, offset).all()
     return res.results.map(decodeRow)
-  }
-  if (kind === "waiting" && personId !== undefined) {
-    const stmt = projectId !== undefined
-      ? db.prepare("SELECT * FROM lists_waiting WHERE org_id = ? AND project_id = ? AND requested_by = ? ORDER BY updated_at DESC LIMIT ? OFFSET ?").bind(orgId, projectId, personId, limit, offset)
-      : db.prepare("SELECT * FROM lists_waiting WHERE org_id = ? AND requested_by = ? ORDER BY updated_at DESC LIMIT ? OFFSET ?").bind(orgId, personId, limit, offset)
-    return (await stmt.all()).results.map(decodeRow)
   }
   const table = `lists_${kind}`
   const orderCol = kind === "activity" ? "occurred_at" : "updated_at"
@@ -454,9 +418,6 @@ export function d1ListsStore(db: D1DatabaseLike): ListsStore {
       await applyProjection(db, update)
       const updatedAt = update.kind === "activity" ? update.occurredAt : update.kind === "mine" ? update.changedAt : update.kind === "calls" ? Math.max(update.openedAt, update.ended) : update.updatedAt
       for (const scope of await scopesOfUpdate(db, update)) notify({ kind: update.kind, scope, updatedAt })
-      if (update.kind === "waiting" && update.op === "upsert") {
-        notify({ kind: "waiting", scope: update.requestedBy, updatedAt })
-      }
     },
     query: async ({ kind, call, trace, orgId, projectId, personId, cell, limit, offset }) => {
       await ensureSchema()
@@ -504,7 +465,7 @@ export function parseListSubscription(sub: string): ListSubscription | undefined
   const [rawScope = "", rawKind = ""] = parts
   if (!isListKind(rawKind)) return undefined
   if (rawScope === "platform") return staffOnlyKinds.has(rawKind) ? { sub, scope: "platform", kind: rawKind } : undefined
-  if (rawKind === "waiting" || rawKind === "mine") {
+  if (rawKind === "mine") {
     const person = ids.parse("PersonId", rawScope)
     if (person !== undefined) return { sub, scope: person, kind: rawKind }
   }
@@ -597,12 +558,6 @@ export effect function authorizeListRead(evidence: Evidence, kind: ListKind, org
     return true
   }
   if (kind === "mine") return person !== undefined && personOfEvidence(evidence) === person
-  if (kind === "waiting" && org === undefined && person !== undefined) {
-    const caller = personOfEvidence(evidence)
-    if (caller !== undefined && caller === person) return true
-    const staff = try Effect.option(acting(evidence, { kind: "platform" }, "read", "lists:waiting"))
-    return Option.isSome(staff) && staff.value.role === "Staff"
-  }
   if (org === undefined) return false
   const who = try Effect.option(acting(evidence, { kind: "org", org }, "read", `lists:${kind}`))
   if (Option.isNone(who)) return false
@@ -620,25 +575,20 @@ export effect function handleGetList(
   if (Option.isNone(svc)) return HttpServerResponse.jsonUnsafe({ error: "lists read model is not configured" }, { status: 503 })
   const rawOrg = url.searchParams.get("org")
   const rawProject = url.searchParams.get("project")
-  const rawPerson = url.searchParams.get("person")
   const rawCell = url.searchParams.get("cell") ?? undefined
   const rawCall = url.searchParams.get("call") ?? undefined
   const rawTrace = url.searchParams.get("trace") ?? undefined
   const org = rawOrg !== null && rawOrg !== "" ? ids.parse("OrgId", rawOrg) : undefined
   const project = rawProject !== null && rawProject !== "" ? ids.parse("ProjectId", rawProject) : undefined
-  const person = rawKind === "mine" ? personOfEvidence(evidence) : rawPerson !== null && rawPerson !== "" ? ids.parse("PersonId", rawPerson) : undefined
+  const person = rawKind === "mine" ? personOfEvidence(evidence) : undefined
   if (rawOrg !== null && rawOrg !== "" && org === undefined) {
     return HttpServerResponse.jsonUnsafe({ error: "invalid org query parameter" }, { status: 400 })
   }
   if (rawProject !== null && rawProject !== "" && project === undefined) {
     return HttpServerResponse.jsonUnsafe({ error: "invalid project query parameter" }, { status: 400 })
   }
-  if (rawPerson !== null && rawPerson !== "" && person === undefined) {
-    return HttpServerResponse.jsonUnsafe({ error: "invalid person query parameter" }, { status: 400 })
-  }
   const allowsPlatform = staffOnlyKinds.has(rawKind)
-  const allowsPersonWaiting = rawKind === "waiting" && person !== undefined
-  if (!allowsPlatform && !allowsPersonWaiting && rawKind !== "mine" && org === undefined) {
+  if (!allowsPlatform && rawKind !== "mine" && org === undefined) {
     return HttpServerResponse.jsonUnsafe({ error: "org query parameter is required" }, { status: 400 })
   }
   const reason = (url.searchParams.get("reason") ?? "").trim()

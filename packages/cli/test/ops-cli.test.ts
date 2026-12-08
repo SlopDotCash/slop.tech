@@ -287,14 +287,6 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
         sendJson(res, 200, { success: true, result: { name: "recipe-box" } });
         return;
       }
-      if (call.method === "POST" && call.path === "/__control/telegram/bot") {
-        sendJson(res, 201, { ok: true, bot: { username: "acme_builders_bot" } });
-        return;
-      }
-      if (call.method === "POST" && call.path === "/__control/webpush/subscriptions") {
-        sendJson(res, 201, { ok: true, id: "wpsub_seed_01", endpoint: `${twins.url}/webpush/push/wpsub_seed_01` });
-        return;
-      }
       sendJson(res, 404, { error: `unexpected twin route ${call.method} ${call.path}` });
     });
 
@@ -352,14 +344,13 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
       readonly data: {
         readonly reset: boolean;
         readonly walletCents: number;
-        readonly twins: { readonly stripeCustomerId: string; readonly webpushSubscriptionId: string };
+        readonly twins: { readonly stripeCustomerId: string };
         readonly control: { readonly members: readonly unknown[]; readonly projects: readonly unknown[] };
       };
     }).data;
     expect(data.reset).toBe(true);
     expect(data.walletCents).toBe(5000);
     expect(data.twins.stripeCustomerId).toBe("cus_seed_01");
-    expect(data.twins.webpushSubscriptionId).toBe("wpsub_seed_01");
     expect(data.control.members).toHaveLength(3);
     expect(data.control.projects).toHaveLength(2);
     expect(twins.calls[0]?.path).toBe("/__control/reset");

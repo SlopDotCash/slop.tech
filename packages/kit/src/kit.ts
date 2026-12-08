@@ -1,13 +1,12 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- the frozen kit interfaces type hosts, rules and tool inputs existentially */
-import type { Context, Effect, Layer, ManagedRuntime, Schema, Stream } from "effect"
+import type { Context, Effect, Layer, Schema, Stream } from "effect"
 import { serveCell as serving } from "./cell.vibe"
 import type { Permits } from "./cell.vibe"
 import { accept as accepting, bindTools as binding, cellsOf as grouping, defineArea as defining, emit as emitting, host as hosting } from "./compose.ts"
 import { cellName as naming, ids as minting, parseCellName as parsing } from "./ids.ts"
 import { lifted as lifting, wholeState as whole } from "./lens.vibe"
 import { verifiedFrom as verifying } from "./principal.ts"
-import { remoteMachine as remote, resumeAsk as resuming, useTool as using, withInput as boundWith } from "./remote.vibe"
-import { shown as marking } from "./shown.ts"
+import { remoteMachine as remote } from "./remote.vibe"
 import { CellStore as storeTag, Clock as clockTag, Courier as courierTag, Projector as projectorTag, ProviderInputs as inputsTag, Transport as transportTag } from "./services.ts"
 import { cellSchema as schema } from "./store.ts"
 
@@ -18,7 +17,6 @@ export type ThreadId = Brand<string, "ThreadId">
 export type ContainerId = Brand<string, "ContainerId">
 export type PersonId = Brand<string, "PersonId">
 export type RunId = Brand<string, "RunId">
-export type AskId = Brand<string, "AskId">
 export type LeaseId = Brand<string, "LeaseId">
 export type Instant = Brand<number, "Instant">
 export type InstanceKey = Brand<string, "InstanceKey">
@@ -43,13 +41,11 @@ export const ids: {
   /** @throws {never} */ readonly make: <B extends string>(brand: B) => Brand<string, B>
 } = minting
 
-export type Channel = "web" | "push" | "telegram" | "email"
+export type Channel = "web" | "email"
 export type ServiceName = "scheduler" | "platform" | "repo" | "checks" | "sweeper"
 
-export interface Passkey { readonly ask: AskId; readonly at: Instant }
-
 export type Principal =
-  | { readonly kind: "person"; readonly person: PersonId; readonly via: Channel; readonly passkey?: Passkey }
+  | { readonly kind: "person"; readonly person: PersonId; readonly via: Channel }
   | { readonly kind: "reviewer"; readonly link: string; readonly name?: string }
   | { readonly kind: "run"; readonly org: OrgId; readonly project: ProjectId; readonly container: ContainerId; readonly lease: LeaseId; readonly trusted: boolean }
   | { readonly kind: "service"; readonly service: ServiceName; readonly cause: LogPosition }
@@ -59,7 +55,7 @@ declare const verified: unique symbol
 export type Verified<P extends Principal = Principal> = P & { readonly [verified]: true }
 
 export type Evidence =
-  | { readonly kind: "session"; readonly person: PersonId; readonly via: Channel; readonly passkey?: Passkey }
+  | { readonly kind: "session"; readonly person: PersonId; readonly via: Channel }
   | { readonly kind: "review"; readonly link: string; readonly name?: string }
   | { readonly kind: "runToken"; readonly org: OrgId; readonly project: ProjectId; readonly container: ContainerId; readonly lease: LeaseId; readonly trusted: boolean }
   | { readonly kind: "delivered"; readonly service: ServiceName; readonly cause: LogPosition }
@@ -147,7 +143,7 @@ export interface Listener<Ev, By, Detail, Outside> {
   readonly sender: (delivered: Verified<Extract<Principal, { kind: "service" }>>) => Effect.Effect<By>
 }
 
-export type Surface = "Web" | "Agent" | "Cli" | "Reply"
+export type Surface = "Web" | "Run"
 
 export interface ToolInstance {
   readonly name: string
@@ -156,7 +152,6 @@ export interface ToolInstance {
   readonly as: ReadonlyArray<string>
   readonly needs: string
   readonly surfaces: ReadonlyArray<Surface>
-  readonly stepUp: "NoStepUp" | "Passkey"
 }
 
 export interface ToolHandler<Input, Out> {
@@ -187,7 +182,6 @@ export type ToolError =
   | { readonly kind: "NotAnInput"; readonly issues: string }
   | { readonly kind: "NotPermitted"; readonly needs: string }
   | { readonly kind: "NoLease" }
-  | { readonly kind: "NeedsBrowser"; readonly url: string }
 
 export interface Host<S, Ev extends { readonly type: string }, By, Proof, Detail, R = Permits | ProviderInputs | Projector | CellStore> {
   readonly module: string
@@ -259,12 +253,12 @@ export type Projector = "Projector"
 
 export interface Endpoints {
   readonly stripe: string; readonly boat: string; readonly artifacts: string; readonly github: string
-  readonly cloudflare: string; readonly telegram: string; readonly webpush: string
+  readonly cloudflare: string
   readonly harness: string; readonly oauth: string; readonly clock: string
   readonly email: string; readonly llm: string; readonly turnstile: string; readonly r2: string
 }
 export const unwiredEndpoints: Endpoints = {
-  stripe: "", boat: "", artifacts: "", github: "", cloudflare: "", telegram: "", webpush: "",
+  stripe: "", boat: "", artifacts: "", github: "", cloudflare: "",
   harness: "", oauth: "", clock: "",
   email: "", llm: "", turnstile: "", r2: "",
 }
@@ -358,16 +352,3 @@ export const remoteMachine: <S, Ev extends { readonly type: string }, By, Proof,
   readonly apply: (current: S, event: Ev, by: By) => Effect.Effect<Proof, unknown>
   /** @throws {never} */ readonly toolFor: (event: Ev) => string
 }) => Layer.Layer<MachineId, never, Transport> = remote
-
-/** @throws {never} */
-export const useTool: <T extends BoundTool>(runtime: ManagedRuntime.ManagedRuntime<"Transport", never>, tool: T) =>
-  T["instance"]["stepUp"] extends "Passkey" ? { readonly open: () => void } : { readonly run: (input: Schema.Schema.Type<T["input"]>) => Promise<Reply> } = using
-
-/** @throws {never} */
-export const withInput: <T extends BoundTool>(tool: T, input: Schema.Schema.Type<T["input"]>) => T = boundWith
-
-/** @throws {never} */
-export const shown: <S extends Schema.Top>(schema: S) => S["Rebuild"] = marking
-
-/** @throws {never} */
-export const resumeAsk: (runtime: ManagedRuntime.ManagedRuntime<"Transport", never>, ask: AskId) => Promise<Reply> = resuming

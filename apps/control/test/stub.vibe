@@ -41,8 +41,8 @@ export const everyCell: ReadonlyArray<CellRef> = [
   { kind: "platform" },
 ]
 
-const tool = (fullName: string, needs: string, surfaces: ToolInstance["surfaces"], stepUp: ToolInstance["stepUp"] = "NoStepUp"): ToolInstance => ({
-  name: fullName.split("_")[1] ?? fullName, fullName, does: { tag: "Unmodeled", value: "a stub" }, as: [`stub ${fullName}`], needs, surfaces, stepUp,
+const tool = (fullName: string, needs: string, surfaces: ToolInstance["surfaces"]): ToolInstance => ({
+  name: fullName.split("_")[1] ?? fullName, fullName, does: { tag: "Unmodeled", value: "a stub" }, as: [`stub ${fullName}`], needs, surfaces,
 })
 
 const personOf = (viewer: Acting) => match (viewer.principal) {
@@ -116,24 +116,20 @@ const notes = defineArea({
   hosts: kinds.map((cell) => host(noted, { cell, self: succeed("notes"), reads: () => (cell === "person" ? needsNothing : "Build"), ...(cell === "project" ? { clock: later } : {}) })),
   tools: bindTools(
     {
-      add: tool("notes_add", "Build", ["Web", "Cli", "Agent"]),
-      jot: tool("notes_jot", needsNothing, ["Web", "Cli"]),
-      publish: tool("notes_publish", "Build", ["Web"], "Passkey"),
+      add: tool("notes_add", "Build", ["Web", "Run"]),
+      jot: tool("notes_jot", needsNothing, ["Web", "Run"]),
       remark: tool("notes_remark", "Comment", ["Web"]),
       sweep: tool("notes_sweep", needsNothing, []),
-      seal: tool("notes_seal", needsNothing, ["Web", "Cli"], "Passkey"),
     },
-    { add: NoteInput, jot: JotInput, publish: NoteInput, remark: NoteInput, sweep: ProjectInput, seal: ProjectInput },
+    { add: NoteInput, jot: JotInput, remark: NoteInput, sweep: ProjectInput },
     {
       add: { at: projectAt, run: (acting, input, send) => Effect.map(send(notesKey, { type: "add", text: input.text }, acting.principal), ({ after }) => after) },
       jot: {
         at: (input) => ({ cell: parseCellName(input.cell) ?? { kind: "platform" }, key: jotsKey }),
         run: (acting, input, send) => Effect.map(send(jotsKey, { type: "add", text: input.text }, acting.principal), ({ after }) => after),
       },
-      publish: { at: projectAt, run: (acting, input, send) => Effect.map(send(notesKey, { type: "add", text: input.text }, acting.principal), ({ after }) => after) },
       remark: { at: projectAt, run: (acting, input, send) => Effect.map(send(notesKey, { type: "add", text: input.text }, acting.principal), ({ after }) => after) },
       sweep: { at: projectAt, run: () => succeed({ swept: true }) },
-      seal: { at: projectAt, run: () => succeed({ sealed: true }) },
     },
   ),
   emits: [], accepts: [], listens: [], webhooks: [], secrets: [], providers: () => Layer.empty,
@@ -157,7 +153,7 @@ const containers = defineArea({
   name: "containers",
   hosts: [boxes],
   tools: bindTools(
-    { start: tool("containers_start", "Build", ["Web", "Agent"]) },
+    { start: tool("containers_start", "Build", ["Web"]) },
     { start: BoxInput },
     {
       start: {
@@ -223,8 +219,6 @@ function evidenceOf(credential: string): Evidence | undefined {
   const [kind = "", ...parts] = credential.split(":")
   const person = ids.parse("PersonId", parts.at(-1))
   if (kind === "session" && person !== undefined) return { kind, person, via: "web" }
-  const ask = ids.parse("AskId", parts[0])
-  if (kind === "passkey" && person !== undefined && ask !== undefined) return { kind: "session", person, via: "web", passkey: { ask, at: Number(parts[1]) as Instant } }
   if (kind === "staff" && person !== undefined) return { kind: "access", person }
   if (kind === "review") return { kind, link: parts.join(":") }
   const [runOrg, runProject, runContainer] = [ids.parse("OrgId", parts[0]), ids.parse("ProjectId", parts[1]), ids.parse("ContainerId", parts[2])]

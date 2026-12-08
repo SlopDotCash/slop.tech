@@ -77,12 +77,12 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       idem: "card-1" as IdemKey,
     })
 
-    const topUpStepUp = try rt.command({
+    const toppedUp = try rt.command({
       kind: "tool",
       tool: "billing_topUp",
       acting: owner,
       input: { org, amount: 2000 },
-      idem: "topup-stepup-1" as IdemKey,
+      idem: "topup-1" as IdemKey,
     })
 
     const rawCheckout = JSON.stringify({
@@ -229,8 +229,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       assert.strictEqual(invoicesDenied.kind, "refused")
       assert.strictEqual(invoicesAllowed.kind, "done")
       assert.strictEqual(cardReplaced.kind, "done")
-      assert.strictEqual(topUpStepUp.kind, "refused")
-      assert.strictEqual(topUpStepUp.kind === "refused" ? topUpStepUp.why.kind : "", "NeedsBrowser")
+      assert.strictEqual(toppedUp.kind, "done")
       assert.strictEqual(webhookOk.status, 200)
       assert.strictEqual(webhookBad.status, 401)
       assert.strictEqual(webhookFailClosed.status, 401)
@@ -241,7 +240,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       assert.strictEqual(capSet.kind, "done")
       assert.strictEqual(charged.kind, "ack")
       assert.strictEqual(staffMargin.kind, "done")
-      assert.strictEqual((staffMargin.kind === "done" ? (staffMargin.value as { readonly wallet: Wallet }).wallet.balance : 0), 1900)
+      assert.strictEqual((staffMargin.kind === "done" ? (staffMargin.value as { readonly wallet: Wallet }).wallet.balance : 0), 3900)
       assert.ok(stripeOut.cust.id.startsWith("cus_"))
       assert.ok(stripeOut.sess.id.startsWith("cs_"))
       assert.strictEqual(stripeOut.pi.status, "succeeded")

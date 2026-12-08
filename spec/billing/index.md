@@ -421,9 +421,7 @@ a change to the organization's cap or to a project's, and the trial started
 when the organization is made. A declined top-up, automatic top-up or plan
 charge adds no entry, nor does making an organization for a person who already had a trial, and nothing else done with the wallet adds one or takes one away: the
 refund at a purge is on the final invoice, since the record is purged with
-the organization. An approval the change
-needed first is recorded by [Approvals](../approvals/) as an approval entry;
-the change itself is this one.
+the organization.
 
 ```quint
 pure def recordedMoney(via: str): bool =
@@ -870,54 +868,54 @@ pure val acceptProjectsRestoreBilling: W::Wire = {
 
 pure val toolReadWallet: T::Tool = {
   name: "readWallet", fullName: "billing_readWallet", does: T::Reads, as: Set(),
-  needs: "Nothing", surfaces: Set(T::Web, T::Agent, T::Cli), stepUp: T::NoStepUp, machine: reflected
+  needs: "Nothing", surfaces: Set(T::Web, T::Run), machine: reflected
 }
 pure val toolReadInvoices: T::Tool = {
   name: "readInvoices", fullName: "billing_readInvoices", does: T::Reads, as: Set(),
-  needs: "SeeInvoices", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  needs: "SeeInvoices", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolReadStaffMargin: T::Tool = {
   name: "readStaffMargin", fullName: "billing_readStaffMargin", does: T::Sends("readStaffMargin"),
-  as: Set("Staff"), needs: "Nothing", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Staff"), needs: "Nothing", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolTopUp: T::Tool = {
   name: "topUp", fullName: "billing_topUp", does: T::Sends("topUp"),
-  as: Set("Owner", "Billing"), needs: "ManageCards", surfaces: Set(T::Web), stepUp: T::Passkey, machine: reflected
+  as: Set("Owner", "Billing"), needs: "ManageCards", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolChooseAutoTopUp: T::Tool = {
   name: "chooseAutoTopUp", fullName: "billing_chooseAutoTopUp", does: T::Sends("chooseAutoTopUp"),
-  as: Set("Owner", "Billing"), needs: "ManageCards", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Owner", "Billing"), needs: "ManageCards", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolReplaceCard: T::Tool = {
   name: "replaceCard", fullName: "billing_replaceCard", does: T::Sends("replaceCard"),
-  as: Set("Owner", "Billing"), needs: "ManageCards", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Owner", "Billing"), needs: "ManageCards", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolRefund: T::Tool = {
   name: "refund", fullName: "billing_refund", does: T::Sends("refund"),
-  as: Set("Owner", "Billing"), needs: "ManageCards", surfaces: Set(T::Web), stepUp: T::Passkey, machine: reflected
+  as: Set("Owner", "Billing"), needs: "ManageCards", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolChangeCap: T::Tool = {
   name: "changeCap", fullName: "billing_changeCap", does: T::Sends("changeCap"),
-  as: Set("Owner", "Billing"), needs: "SetCaps", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Owner", "Billing"), needs: "SetCaps", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolChangeProjectCap: T::Tool = {
   name: "changeProjectCap", fullName: "billing_changeProjectCap", does: T::Sends("changeProjectCap"),
-  as: Set("Owner", "Billing"), needs: "SetCaps", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Owner", "Billing"), needs: "SetCaps", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolQuoteFee: T::Tool = {
   name: "quoteFee", fullName: "billing_quoteFee", does: T::Sends("quoteFee"),
-  as: Set("Owner", "Admin", "Developer"), needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Owner", "Admin", "Developer"), needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolAcceptFee: T::Tool = {
   name: "acceptFee", fullName: "billing_acceptFee", does: T::Sends("acceptFee"),
-  as: Set("Owner", "Admin", "Developer"), needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Owner", "Admin", "Developer"), needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolDropFee: T::Tool = {
   name: "dropFee", fullName: "billing_dropFee", does: T::Sends("dropFee"),
-  as: Set("Owner", "Admin"), needs: "ManageDomains", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Owner", "Admin"), needs: "ManageDomains", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolRestoreProjectBilling: T::Tool = {
   name: "restoreProject", fullName: "billing_restoreProject", does: T::Sends("restoreProject"),
-  as: Set("Owner", "Admin"), needs: "DeleteProject", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Owner", "Admin"), needs: "DeleteProject", surfaces: Set(T::Web), machine: reflected
 }
 ```

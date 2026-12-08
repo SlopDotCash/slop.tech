@@ -108,8 +108,6 @@ async function seedTwins(
         readonly stripePaymentIntentId: string | undefined;
         readonly artifactsNamespace: string;
         readonly artifactsRepo: string;
-        readonly webpushSubscriptionId: string | undefined;
-        readonly telegramBotUsername: string | undefined;
       };
     }
   | { readonly ok: false; readonly message: string }
@@ -175,26 +173,6 @@ async function seedTwins(
   steps.push({ step: "twins:artifacts:repo", target: "twins", ok: repoOk, status: repoRes.res.status });
   if (!repoOk) return { ok: false, message: `Artifacts repo seed failed (HTTP ${String(repoRes.res.status)}).` };
 
-  const botRes = await callHttp(`${twinsUrl}/__control/telegram/bot`, {
-    method: "POST",
-    headers: nsHeaders,
-    json: { token: `555000:SEED_${orgSlug.toUpperCase().replace(/-/g, "_")}`, first_name: `${orgName} Bot`, username: `${orgSlug.replace(/-/g, "_")}_bot` },
-  });
-  if (!botRes.ok) return botRes;
-  steps.push({ step: "twins:telegram:bot", target: "twins", ok: botRes.res.ok, status: botRes.res.status });
-  const botUsername = typeof asRecord(asRecord(botRes.res.json)?.bot)?.username === "string"
-    ? String(asRecord(asRecord(botRes.res.json)?.bot)?.username)
-    : undefined;
-
-  const wpRes = await callHttp(`${twinsUrl}/__control/webpush/subscriptions`, {
-    method: "POST",
-    headers: nsHeaders,
-    json: {},
-  });
-  if (!wpRes.ok) return wpRes;
-  steps.push({ step: "twins:webpush:subscription", target: "twins", ok: wpRes.res.ok, status: wpRes.res.status });
-  const wpSubId = typeof asRecord(wpRes.res.json)?.id === "string" ? String(asRecord(wpRes.res.json)?.id) : undefined;
-
   return {
     ok: true,
     state: {
@@ -203,8 +181,6 @@ async function seedTwins(
       stripePaymentIntentId: paymentIntentId,
       artifactsNamespace: orgSlug,
       artifactsRepo: repoName,
-      webpushSubscriptionId: wpSubId,
-      telegramBotUsername: botUsername,
     },
   };
 }
@@ -388,7 +364,7 @@ export const seedCommand = defineCommand({
       lines: [
         `seeded ${orgName} (${orgSlug})`,
         `  control: ${controlUrl}  members:${String(controlResult.seeded.members.length)}  projects:${String(controlResult.seeded.projects.length)}  wallet:$${(DEFAULT_WALLET_CENTS / 100).toFixed(2)}`,
-        `  twins:   ${twinsUrl}  customer:${twinsResult.state.stripeCustomerId ?? "-"}  repo:${twinsResult.state.artifactsNamespace}/${twinsResult.state.artifactsRepo}  webpush:${twinsResult.state.webpushSubscriptionId ?? "-"}`,
+        `  twins:   ${twinsUrl}  customer:${twinsResult.state.stripeCustomerId ?? "-"}  repo:${twinsResult.state.artifactsNamespace}/${twinsResult.state.artifactsRepo}`,
       ],
     };
   },

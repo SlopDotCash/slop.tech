@@ -126,27 +126,10 @@ it.live(`See what is running and decide what waits on me: accept wires for check
 
     const discardWire = chat.emits.find((e) => e.wire.name === "chatDiscardChecks")
     const handInWire = chat.emits.find((e) => e.wire.name === "chatHandInChecks")
-    const readyHostingWire = chat.emits.find((e) => e.wire.name === "chatReadyHosting")
-    const mergeHostingWire = chat.emits.find((e) => e.wire.name === "chatMergeHosting")
-    const askApprovalsWire = chat.emits.find((e) => e.wire.name === "chatAskApprovals")
-    try check(discardWire !== undefined && handInWire !== undefined && readyHostingWire !== undefined && mergeHostingWire !== undefined && askApprovalsWire !== undefined, "all chat emits registered")
-    if (discardWire !== undefined && handInWire !== undefined && readyHostingWire !== undefined && mergeHostingWire !== undefined && askApprovalsWire !== undefined) {
-      const dTarget = discardWire.to({ thread: "thr_1", spent: 0 }, threadCell)
-      const hTarget = handInWire.to({ thread: "thr_1", trigger: "Push", merged: false }, threadCell)
-      const rMsg = readyHostingWire.payload({ stage: "Review" }, {}, undefined, "thr_42" as InstanceKey) as { readonly thread: number; readonly on: boolean }
-      const rTarget = readyHostingWire.to(rMsg, threadCell)
-      const mMsg = mergeHostingWire.payload({}, {}, undefined, "thr_42" as InstanceKey) as { readonly thread: number }
-      const mTarget = mergeHostingWire.to(mMsg, threadCell)
-      const aMsg = askApprovalsWire.payload({ need: "Clarify" }, {}, { org, project, thread }, "thr_42" as InstanceKey) as Record<string, unknown>
-      const aTarget = askApprovalsWire.to(aMsg, threadCell)
-      try same(dTarget.cell.kind, "project")
-      try same(hTarget.cell.kind, "project")
-      try same(rMsg, { thread: 42, on: true })
-      try same(rTarget, { cell: projectCell, key: "" })
-      try same(mMsg, { thread: 42 })
-      try same(mTarget, { cell: projectCell, key: "" })
-      try same(aTarget.cell, orgCell)
-      try check(aMsg.person !== "owner", "chatAskApprovals never defaults person to literal owner")
+    try check(discardWire !== undefined && handInWire !== undefined, "all chat emits registered")
+    if (discardWire !== undefined && handInWire !== undefined) {
+      try same(discardWire.to({ thread: "thr_1", spent: 0 }, threadCell).cell.kind, "project")
+      try same(handInWire.to({ thread: "thr_1", trigger: "Push", merged: false }, threadCell).cell.kind, "project")
     }
   }
 })

@@ -1,6 +1,6 @@
 // spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/names.md, "Story: Name my app"; spec/hosting/domains.md, "Story: Use a domain I own"
 import { assert, it } from "@effect/vitest"
-import { ids, verifiedFrom } from "@vc/kit"
+import { ids } from "@vc/kit"
 import type { Acting, CellRef, IdemKey, InstanceKey, OrgId, ProjectId, Reply, ToolError } from "@vc/kit"
 import { inCells, scratchDir, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
@@ -8,7 +8,7 @@ import { hosting, previewScript, publishedScript, readRoute, routeKeys } from ".
 import type { CloudflareConfig } from "../src/index.ts"
 import type { App } from "../gen/hosting.ts"
 import type { Domain } from "../gen/hosting__domains.ts"
-import { memberOf } from "./session.auth.vibe"
+import { memberOf, staff } from "./session.auth.vibe"
 
 const storyPublish = `spec/hosting/index.md, "Story: Publish and go back"`
 const storyName = `spec/hosting/names.md, "Story: Name my app"`
@@ -24,10 +24,6 @@ effect function check(condition: boolean, message: string) {
 
 effect function same(actual: unknown, expected: unknown) {
   try Effect.try(() => assert.deepStrictEqual(actual, expected))
-}
-
-function staff(): Acting {
-  return { principal: verifiedFrom({ kind: "access", person: ids.make("PersonId") }), role: "Staff" }
 }
 
 effect function hostingCells(label: string) {

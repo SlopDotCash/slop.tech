@@ -378,10 +378,7 @@ pure def alwaysExportWhole(p: Project): bool =
 
 ### An Owner or Admin deletes an active project, which stops everything it runs at once and keeps its repository, its data and its mirror setting
 
-A Developer cannot delete a project. Deleting is the Owner's or Admin's own
-passkey step when deletions are on their approval list, as they are by
-default, and nobody else approves it for them
-([Approvals](../approvals/index.md#a-persons-own-risky-action-on-the-approval-list-goes-ahead-only-after-their-passkey-in-a-session)).
+A Developer cannot delete a project.
 
 Everything it runs is its work, its goal and what waits on an answer.
 Deleting closes each working thread as Close without merging does and keeps
@@ -640,46 +637,46 @@ pure val acceptHostingPromoteProjects: W::Wire = {
 
 pure val toolReadProject: T::Tool = {
   name: "readProject", fullName: "projects_readProject", does: T::Reads, as: Set(),
-  needs: "Nothing", surfaces: Set(T::Web, T::Agent, T::Cli), stepUp: T::NoStepUp, machine: reflected
+  needs: "Nothing", surfaces: Set(T::Web, T::Run), machine: reflected
 }
 pure val toolCreateProject: T::Tool = {
   name: "create", fullName: "projects_create", does: T::Sends("create"),
   as: Set("Owner", "Admin", "Developer"), needs: "Build",
-  surfaces: Set(T::Web, T::Agent, T::Cli), stepUp: T::NoStepUp, machine: reflected
+  surfaces: Set(T::Web, T::Run), machine: reflected
 }
 pure val toolRenameProject: T::Tool = {
   name: "rename", fullName: "projects_rename", does: T::Sends("rename"),
   as: Set("Owner", "Admin", "Developer"), needs: "Build",
-  surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  surfaces: Set(T::Web), machine: reflected
 }
 pure val toolCloneRepository: T::Tool = {
   name: "cloneRepository", fullName: "projects_cloneRepository", does: T::Sends("cloneRepository"),
   as: Set("Owner", "Admin", "Developer", "Billing"), needs: "Clone",
-  surfaces: Set(T::Web, T::Cli), stepUp: T::NoStepUp, machine: reflected
+  surfaces: Set(T::Web, T::Run), machine: reflected
 }
 pure val toolStartMirror: T::Tool = {
   name: "startMirror", fullName: "projects_startMirror", does: T::Sends("startMirror"),
   as: Set("Owner", "Admin", "Developer"), needs: "Build",
-  surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  surfaces: Set(T::Web), machine: reflected
 }
 pure val toolStopMirror: T::Tool = {
   name: "stopMirror", fullName: "projects_stopMirror", does: T::Sends("stopMirror"),
   as: Set("Owner", "Admin", "Developer"), needs: "Build",
-  surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  surfaces: Set(T::Web), machine: reflected
 }
 pure val toolExportProject: T::Tool = {
   name: "exportProject", fullName: "projects_exportProject", does: T::Sends("exportProject"),
   as: Set("Owner", "Admin", "Developer"), needs: "Build",
-  surfaces: Set(T::Web, T::Cli), stepUp: T::NoStepUp, machine: reflected
+  surfaces: Set(T::Web, T::Run), machine: reflected
 }
 pure val toolRemoveProject: T::Tool = {
   name: "remove", fullName: "projects_remove", does: T::Sends("remove"),
   as: Set("Owner", "Admin"), needs: "DeleteProject",
-  surfaces: Set(T::Web), stepUp: T::Passkey, machine: reflected
+  surfaces: Set(T::Web), machine: reflected
 }
 pure val toolRestoreProject: T::Tool = {
   name: "restore", fullName: "projects_restore", does: T::Sends("restore"),
   as: Set("Owner", "Admin"), needs: "DeleteProject",
-  surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  surfaces: Set(T::Web), machine: reflected
 }
 ```

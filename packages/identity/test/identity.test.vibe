@@ -1,6 +1,6 @@
 // spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Remove someone completely"; spec/identity/index.md, "Story: Close the organization"; spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"
 import { assert, it } from "@effect/vitest"
-import { Clock, ProviderInputs, ids, type Acting, type CellRef, type IdemKey, type Instant, type OrgId, type PersonId } from "@vc/kit"
+import { Clock, ProviderInputs, ids, type Acting, type CellRef, type IdemKey, type OrgId, type PersonId } from "@vc/kit"
 import { inCells, scratchDir } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { makeHeaders } from "../src/codec.ts"
@@ -13,19 +13,18 @@ import {
 } from "../src/index.ts"
 import { driver } from "./drivers/identity.ts"
 
-function personActing(role: Acting["role"], org: OrgId, person: PersonId, passkey?: { readonly ask: string; readonly at: number }): Acting {
+function personActing(role: Acting["role"], org: OrgId, person: PersonId): Acting {
   const principal = role === "Staff"
     ? ({ kind: "staff", person } as unknown as Acting["principal"])
     : ({
         kind: "person",
         person,
         via: "web",
-        ...(passkey === undefined ? {} : { passkey: { ask: passkey.ask as never, at: passkey.at as Instant } }),
       } as unknown as Acting["principal"])
   return { principal, org, role }
 }
 
-it.live(`Sign in, work as a team, remove/close/suspend/support: magic link emails through Email twin, Turnstile and OAuth twins verify via endpoints, invite/accept/role/remove/export/suspend/reinstate/dormancy work end-to-end, Passkey step-up gates closeOrganization, and Apple S2S webhook delivers (spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Remove someone completely"; spec/identity/index.md, "Story: Close the organization"; spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
+it.live(`Sign in, work as a team, remove/close/suspend/support: magic link emails through Email twin, Turnstile and OAuth twins verify via endpoints, invite/accept/role/remove/export/suspend/reinstate/dormancy work end-to-end, the owner closes the organization, and Apple S2S webhook delivers (spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Remove someone completely"; spec/identity/index.md, "Story: Close the organization"; spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
   provide startTwins(["clock", "email", "turnstile", "oauth"]) {
     const twins = try Twins
     const env = try inCells([identity], {
@@ -124,7 +123,7 @@ it.live(`Sign in, work as a team, remove/close/suspend/support: magic link email
       input: { org },
       idem: "id-rein-1" as IdemKey,
     })
-    const closeNeedsPasskey = try rt.command({
+    const closed = try rt.command({
       kind: "tool",
       tool: "identity_closeOrganization",
       acting: owner,
@@ -193,8 +192,7 @@ it.live(`Sign in, work as a team, remove/close/suspend/support: magic link email
       assert.strictEqual(suspended.kind, "done")
       assert.strictEqual(reinstated.kind, "done")
       assert.strictEqual((reinstated.kind === "done" ? (reinstated.value as Org).suspended : true), false)
-      assert.strictEqual(closeNeedsPasskey.kind, "refused")
-      assert.strictEqual(closeNeedsPasskey.kind === "refused" ? closeNeedsPasskey.why.kind : "", "NeedsBrowser")
+      assert.strictEqual(closed.kind, "done")
       assert.strictEqual(providerOut.tsPass.success, true)
       assert.ok(providerOut.authUrl.includes("/github/login/oauth/authorize"))
       assert.strictEqual(s2sOk.status, 200)

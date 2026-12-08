@@ -12,7 +12,6 @@ export const webhookVendors = [
   "artifacts",
   "github",
   "email",
-  "telegram",
   "oauth",
 ] as const
 

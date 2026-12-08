@@ -1,6 +1,4 @@
 export {
-  CloseOrgInput,
-  DeleteAccountInput,
   IdentityProviders,
   Schemas,
   dormancyLimit,

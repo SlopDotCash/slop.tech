@@ -5,4 +5,4 @@ import { machineDriver } from "../machines.ts";
 
 export const driver: Driver = machineDriver<Names, Event>("hosting__names", "Person");
 
-export const options: Options = { keys: [""], walks: 40, steps: 30 };
+export const options: Options = { keys: ["names"], walks: 40, steps: 30 };

@@ -42,9 +42,7 @@ const smokeProbes: Readonly<Record<TwinName, SmokeProbe>> = {
   oauth: { method: "GET", subPath: "/google/.well-known/openid-configuration" },
   r2: { method: "GET", subPath: "/client/v4/accounts/acc_1/r2/buckets" },
   stripe: { method: "GET", subPath: "/v1/customers" },
-  telegram: { method: "GET", subPath: "/bot123:bad/getMe" },
   turnstile: { method: "POST", subPath: "/v0/siteverify", body: { secret: "1x0000000000000000000000000000000AA", response: "XXXX.DUMMY.TOKEN.XXXX" } },
-  webpush: { method: "POST", subPath: "/push/missing", body: {} },
 };
 
 function captureFilesUnder(capturesRoot: string): ReadonlyArray<{ readonly service: string; readonly filePath: string }> {
@@ -286,7 +284,9 @@ describe(`Emulator parity and manifest verification (spec/containers/index.md, "
       expect(stripeReplay.issues).toEqual([]);
 
       const committed = captureFilesUnder(path.join(repoRoot, "emulators/captures"));
-      expect(committed.length).toBeGreaterThanOrEqual(15);
+      const captured = loadManifest(repoRoot).entries.flatMap((entry) => (entry.capturesDir === undefined ? [] : [entry.service]));
+      expect(captured.length).toBeGreaterThan(0);
+      expect(captured.filter((service) => !committed.some((item) => item.service === service))).toEqual([]);
       const githubParityNs = "parity-replay-github";
       const githubToken = await seedGithubParityToken(origin, githubParityNs);
       for (const [index, item] of committed.entries()) {

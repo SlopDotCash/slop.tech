@@ -1,6 +1,6 @@
 // spec/delivery/index.md, "Story: A message between cells is applied once"
 import {
-  CellStore, Clock, Courier, ProviderInputs, accept, bindTools, cellName, cellsOf, defineArea, emit, host, ids, lifted, Permits, serveCell, shown, unwiredEndpoints, verifiedFrom,
+  CellStore, Clock, Courier, ProviderInputs, accept, bindTools, cellName, cellsOf, defineArea, emit, host, ids, lifted, Permits, serveCell, unwiredEndpoints, verifiedFrom,
 } from "../src/index.ts"
 import type {
   Acting, AreaModule, CellRef, CellRuntime, ContainerId, CourierShape, Endpoints, GenMachine, Instant, InstanceKey, Job, OrgId, PersonId, Policies, ProjectId, Signal, ToolInstance, WireInstance,
@@ -226,36 +226,14 @@ const tickToIncoming = { emit: { ...tickBase, side: "Emit" as const } satisfies 
 const toWorker = { emit: { ...kickBase, side: "Emit" as const } satisfies WireInstance, accept: { ...kickBase, side: "Accept" as const } satisfies WireInstance }
 schema Counted { project: string }
 
-function tool(name: string, value: string, stepUp: "NoStepUp" | "Passkey" = "NoStepUp"): ToolInstance {
-  return { name, fullName: `toy_${name}`, does: { tag: "Sends", value }, as: ["Developer"], needs: "Developer", surfaces: ["Agent"], stepUp }
+function tool(name: string, value: string): ToolInstance {
+  return { name, fullName: `toy_${name}`, does: { tag: "Sends", value }, as: ["Developer"], needs: "Developer", surfaces: ["Run"] }
 }
 
 schema Keyed { key: string }
 schema Noted { key: string; note: string }
 schema At { key: string; at: number }
-export class Rotated extends Schema.Class<Rotated>("Rotated")({
-  key: shown(Schema.String).pipe(Schema.check(Schema.isMinLength(1))),
-  token: Schema.RedactedFromValue(Schema.String),
-  label: Schema.String,
-  pin: Schema.Number,
-  route: Schema.TupleWithRest(Schema.Tuple([]), [shown(Schema.String), Schema.String]),
-}) {}
-
-export const rotated: Array<string> = []
-
 export const minted: Array<string> = []
-
-const [rotating] = bindTools({ rotate: tool("rotate", "Add", "Passkey") }, { rotate: Rotated }, {
-  rotate: {
-    at: () => ({ cell: { kind: "platform" } as CellRef, key: "" as InstanceKey }),
-    run: (_acting, input, send) => effect {
-      rotated.push(Redacted.value(input.token))
-      return try send(input.key as InstanceKey, { type: "Secret", token: Redacted.value(input.token) }, "person")
-    },
-  },
-})
-
-export const rotateTool = { ...rotating!, instance: { ...tool("rotate", "Add"), stepUp: "Passkey" as const }, input: Rotated }
 
 const nowhere = () => ({ cell: { kind: "platform" } as CellRef, key: "" as InstanceKey })
 
@@ -373,7 +351,7 @@ const defined = defineArea({
         }),
       },
     },
-  ), rotateTool],
+  )],
   emits: [
     emit(toTally.emit, (_accepted, _before, _detail, key) => ({ project: key as string }), (_msg, from) => ({ cell: { kind: "org", org: (from as Extract<CellRef, { kind: "project" }>).org }, key: "tally" as InstanceKey })),
     emit(toMirror.emit, () => ({ project: "" }), (_msg, from) => ({ cell: from, key: "mirror" as InstanceKey })),

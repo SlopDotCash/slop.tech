@@ -1,5 +1,4 @@
 import type { AreaModule } from "@vc/kit"
-import { approvals } from "@vc/approvals"
 import { billing } from "@vc/billing"
 import { cache } from "@vc/cache"
 import { chat } from "@vc/chat"
@@ -15,5 +14,5 @@ import { swarm } from "@vc/swarm"
 
 export const areas: ReadonlyArray<AreaModule<string>> = [
   identity, billing, projects, hosting, containers, cache, checks,
-  chat, approvals, swarm, review, design, models,
+  chat, swarm, review, design, models,
 ]

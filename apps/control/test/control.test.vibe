@@ -1,9 +1,9 @@
-// spec/models/index.md, "Story: Record every model call"; spec/models/index.md, "Story: Read a call's record"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Remove someone completely"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/system/index.md, "Story: Pay once for what was used"
+// spec/models/index.md, "Story: Record every model call"; spec/models/index.md, "Story: Read a call's record"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Remove someone completely"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/system/index.md, "Story: Pay once for what was used"
 import { assert, it } from "@effect/vitest"
 import { cellName, ids } from "@vc/kit"
 import type { CellRef } from "@vc/kit"
 import { commands, runCli } from "@repo/cli"
-import { inCells, openDatabase, scratchDir, sendHttp, startWorkerHttpServer } from "@vc/harness"
+import { inCells, scratchDir, sendHttp, startWorkerHttpServer } from "@vc/harness"
 import { models } from "@vc/models"
 import { Twins, startTwins } from "@vc/twins"
 import { twinClock } from "../src/clock.vibe"
@@ -41,16 +41,7 @@ effect function served(areas = stubAreas) {
   const cells = try inCells(areas, { policy: policiesFor("20"), dir })
   const clock = twinClock(endpoints.clock)
   const handler = try serveLocal(areas, { at: cells.at, settle: cells.settle(), clock, credentials: stubCredentials })
-  return { handler, clock, dir }
-}
-
-function stepUpsIn(dir: string, cell: CellRef) {
-  const db = openDatabase(`${dir}/${cellName(cell).replace(/[^A-Za-z0-9]/g, "_")}.db`)
-  const asks = db.rows<{ readonly by: string; readonly tool: string }>(
-    "select json_extract(body, '$.by') as by, json_extract(body, '$.tool') as tool from row where area = '~kit' and kind = 'stepUp' order by tool",
-  )
-  db.close()
-  return asks
+  return { handler }
 }
 
 const note = (text: string) => ({ org, project, text })
@@ -65,14 +56,11 @@ effect function eventsOf(answered: { readonly body: unknown }) {
   return try Effect.orDie(Effect.try(() => sseEvents(String(answered.body))))
 }
 
-const askOf = (answered: { readonly body: unknown }) =>
-  /\/approve\/(ask_[0-9A-Z]{26})\?/.exec((answered.body as { readonly why?: { readonly url?: string } }).why?.url ?? "")?.[1] ?? ""
-
 const kindOf = (answered: { readonly body: unknown }) => (answered.body as { readonly why?: { readonly kind: string } }).why?.kind
 
-it.live(`Work as a team: each credential reaches only its own tenant and the tools offered to it, through the API and watches, each watch only what its role's row of the permission table lets it see, and a step-up tool asks only people, once per tool, and runs only on the passkey presented for its own ask (spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "An approval is for one action")`, () => effect {
+it.live(`Work as a team: each credential reaches only its own tenant and the tools offered to it, through the API and watches, each watch only what its role's row of the permission table lets it see (spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else")`, () => effect {
   provide startTwins(["clock"]) {
-    const { handler, clock, dir } = try served()
+    const { handler } = try served()
     const session = `session:${owner}`
 
     const manifest = try ask(handler, "/api/v1/tools")
@@ -83,22 +71,6 @@ it.live(`Work as a team: each credential reaches only its own tenant and the too
     const malformed = try ask(handler, "/api/v1/tools/notes_add", { as: session, body: { org } })
     const rejected = try ask(handler, "/api/v1/tools/notes_add", { as: session, body: note("") })
     const internal = try ask(handler, "/api/v1/tools/notes_sweep", { as: session, body: { org, project } })
-    const shipping = { "idempotency-key": "ship" }
-    const unproved = try ask(handler, "/api/v1/tools/notes_publish", { as: session, body: note("ship"), headers: shipping })
-    const askedAt = try clock.now
-    const shipAsk = askOf(unproved)
-    const passkey = (forAsk: string, at: number) => `passkey:${forAsk}:${at}:${owner}`
-    const stale = try ask(handler, "/api/v1/tools/notes_publish", { as: passkey(shipAsk, askedAt - 6 * 60_000), body: note("ship"), headers: shipping })
-    const beforeAsk = try ask(handler, "/api/v1/tools/notes_publish", { as: passkey(shipAsk, askedAt - 60_000), body: note("ship"), headers: shipping })
-    const otherInput = try ask(handler, "/api/v1/tools/notes_publish", { as: passkey(shipAsk, askedAt), body: note("ship it all"), headers: shipping })
-    const published = try ask(handler, "/api/v1/tools/notes_publish", { as: passkey(shipAsk, askedAt), body: note("ship"), headers: shipping })
-    const flooded: Array<{ readonly status: number; readonly body: unknown }> = []
-    for (const n of [1, 2, 3]) flooded.push(try ask(handler, "/api/v1/tools/notes_publish", { as: session, body: note(`flood ${n}`), headers: { "idempotency-key": `flood-${n}` } }))
-    const sealing = (as: string) => ask(handler, "/api/v1/tools/notes_seal", { as, body: { org, project }, headers: { "idempotency-key": "seal" } })
-    const sealedByPerson = try sealing(session)
-    const sealedByAnotherPasskey = try sealing(passkey(askOf(flooded[2]!), try clock.now))
-    const neverSteppedUp = [try sealing(`run:${org}:${project}:${container}`), try sealing("review:link-1")]
-    const stepUps = stepUpsIn(dir, { kind: "project", org, project })
     const paidInBrowser = try ask(handler, "/api/v1/tools/billing_checkout", { as: session, body: { org } })
 
     const reviewed = try ask(handler, "/api/v1/tools/notes_add", { as: "review:link-1", body: note("looks good") })
@@ -153,7 +125,7 @@ it.live(`Work as a team: each credential reaches only its own tenant and the too
     try Effect.try(() => {
       assert.deepStrictEqual(
         (manifest.body as { readonly tools: ReadonlyArray<{ readonly name: string }> }).tools.map((t) => t.name),
-        ["billing_checkout", "notes_add", "notes_jot", "notes_publish", "notes_remark", "notes_seal", "containers_start"],
+        ["billing_checkout", "notes_add", "notes_jot", "notes_remark", "containers_start"],
       )
       assert.strictEqual(anonymous.status, 401)
       assert.deepStrictEqual([added.status, added.body], [200, { kind: "done", value: { notes: ["hello"] }, before: { notes: [] }, after: { notes: ["hello"] }, seq: 1 }])
@@ -161,16 +133,7 @@ it.live(`Work as a team: each credential reaches only its own tenant and the too
       assert.deepStrictEqual([stranger.status, stranger.body], [403, { kind: "refused", why: { kind: "NotPermitted", needs: "Build" } }])
       assert.deepStrictEqual([malformed.status, kindOf(malformed)], [400, "NotAnInput"])
       assert.deepStrictEqual([rejected.status, rejected.body], [409, { kind: "refused", why: { kind: "Rejected", event: "add" } }])
-      assert.deepStrictEqual([internal.status, unproved.status, kindOf(unproved), stale.status, kindOf(stale), beforeAsk.status, kindOf(beforeAsk), otherInput.status, kindOf(otherInput), published.status], [404, 403, "NeedsBrowser", 403, "NeedsBrowser", 403, "NeedsBrowser", 400, "NotAnInput", 200])
-      assert.match((unproved.body as { readonly why: { readonly url: string } }).why.url, /^\/approve\/ask_[0-9A-Z]{26}\?cell=/)
-      assert.deepStrictEqual(
-        [flooded.map((answered) => answered.status), sealedByPerson.status, kindOf(sealedByPerson), sealedByAnotherPasskey.body, neverSteppedUp.map((answered) => [answered.status, answered.body])],
-        [[403, 403, 403], 403, "NeedsBrowser", sealedByPerson.body, [
-          [403, { kind: "refused", why: { kind: "NotPermitted", needs: "Passkey" } }],
-          [403, { kind: "refused", why: { kind: "NotPermitted", needs: "Nothing" } }],
-        ]],
-      )
-      assert.deepStrictEqual(stepUps, [{ by: `person:${owner}`, tool: "notes_publish" }, { by: `person:${owner}`, tool: "notes_seal" }])
+      assert.strictEqual(internal.status, 404)
       assert.strictEqual(paidInBrowser.status, 200)
       assert.deepStrictEqual(
         [reviewed.status, reviewerWatch.status, reviewerRemark.status, reviewerElsewhere.status, ownerRemark.status, ownRun.status, otherRun.status],
@@ -183,7 +146,7 @@ it.live(`Work as a team: each credential reaches only its own tenant and the too
       assert.deepStrictEqual([unknownArea.status, unknownEvents], [200, [["forbidden", { sub: subOf({ kind: "project", org, project }, "nothing") }]]])
       assert.deepStrictEqual(
         [multiplexed.status, multiplexedEvents.map(([name, data]) => [name, data.sub, data.frame?.state]).sort()],
-        [200, [["forbidden", elsewhere, undefined], ["frame", ownProject, { notes: ["hello", "ship", "remarked"] }]]],
+        [200, [["forbidden", elsewhere, undefined], ["frame", ownProject, { notes: ["hello", "remarked"] }]]],
       )
       assert.deepStrictEqual([unparsed.status, bare.status], [400, 400])
     })

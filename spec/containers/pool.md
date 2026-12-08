@@ -203,6 +203,6 @@ pure val acceptChatStartThreadPool: W::Wire = {
 
 pure val toolReadPool: T::Tool = {
   name: "readPool", fullName: "containers_readPool", does: T::Reads, as: Set(),
-  needs: "Nothing", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  needs: "Nothing", surfaces: Set(T::Web), machine: reflected
 }
 ```

@@ -57,7 +57,7 @@ const unwritten: SqlDriver = { rows: () => [], run: () => undefined, transaction
 
 schema Wired {
   readonly stripe: string; readonly boat: string; readonly artifacts: string; readonly github: string
-  readonly cloudflare: string; readonly telegram: string; readonly webpush: string
+  readonly cloudflare: string
   readonly harness: string; readonly oauth: string; readonly clock: string
   readonly email?: string; readonly llm?: string; readonly turnstile?: string; readonly r2?: string
 }
@@ -81,8 +81,6 @@ const controlSecretNames: ReadonlyArray<string> = [
   "GOOGLE_CLIENT_SECRET",
   "APPLE_CLIENT_ID",
   "APPLE_CLIENT_SECRET",
-  "EMAIL_WEBHOOK_SECRET",
-  "TELEGRAM_WEBHOOK_SECRET",
 ]
 
 interface Wiring {

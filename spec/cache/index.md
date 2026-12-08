@@ -367,21 +367,21 @@ pure val acceptChecksStoreCache: W::Wire = {
 
 pure val toolReadCache: T::Tool = {
   name: "readCache", fullName: "cache_readCache", does: T::Reads, as: Set(),
-  needs: "Nothing", surfaces: Set(T::Web, T::Cli), stepUp: T::NoStepUp, machine: reflected
+  needs: "Nothing", surfaces: Set(T::Web, T::Run), machine: reflected
 }
 pure val toolStoreCache: T::Tool = {
   name: "store", fullName: "cache_store", does: T::Sends("store"),
   as: Set("Run", "TrustedRun"), needs: "Build",
-  surfaces: Set(T::Cli), stepUp: T::NoStepUp, machine: reflected
+  surfaces: Set(T::Run), machine: reflected
 }
 pure val toolHitCache: T::Tool = {
   name: "hit", fullName: "cache_hit", does: T::Sends("hit"),
   as: Set("Run"), needs: "Build",
-  surfaces: Set(T::Cli), stepUp: T::NoStepUp, machine: reflected
+  surfaces: Set(T::Run), machine: reflected
 }
 pure val toolHitTrustedCache: T::Tool = {
   name: "hitTrusted", fullName: "cache_hitTrusted", does: T::Sends("hitTrusted"),
   as: Set("TrustedRun"), needs: "Build",
-  surfaces: Set(T::Cli), stepUp: T::NoStepUp, machine: reflected
+  surfaces: Set(T::Run), machine: reflected
 }
 ```

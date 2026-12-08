@@ -23,7 +23,6 @@
     "@vc/cache": "workspace:*",
     "@vc/checks": "workspace:*",
     "@vc/chat": "workspace:*",
-    "@vc/approvals": "workspace:*",
     "@vc/swarm": "workspace:*",
     "@vc/review": "workspace:*",
     "@vc/design": "workspace:*",
