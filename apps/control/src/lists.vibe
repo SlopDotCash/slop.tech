@@ -1,6 +1,6 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Watch each person's margin"; spec/billing/index.md, "Story: Keep published apps up after cancelling"; spec/models/index.md, "Only staff read a record, and each reading is recorded"
-import type { CellRef, CellRuntime, ClockShape, Command, Evidence, InstanceKey, OrgId, PersonId, ProjectId } from "@vc/kit"
-import { ProviderInputs, ids, ownerOfSpace, spaceOf, type RecordRow, type SpaceRow } from "@vc/kit"
+import type { CellRef, CellRuntime, Command, Evidence, InstanceKey, OrgId, PersonId, ProjectId } from "@vc/kit"
+import { ProviderInputs, ids, ownerOfSpace, spaceOf, type MineRow, type RecordRow, type SpaceRow } from "@vc/kit"
 import { callRates, marginOf } from "@vc/billing"
 import { CallRecords, makeCallRecords, mayReadRecord } from "@vc/models"
 import { Cells, firstFrame } from "./cells.vibe"
@@ -109,16 +109,7 @@ export type ListProjectionUpdate =
       readonly data?: Record<string, unknown>
     }
   | { readonly kind: "orgs"; readonly op: "delete"; readonly orgId: OrgId; readonly updatedAt: number }
-  | {
-      readonly kind: "mine"
-      readonly op: "project"
-      readonly orgId: OrgId
-      readonly projectId: ProjectId
-      readonly name: string
-      readonly state: string
-      readonly changedAt: number
-      readonly seq: number
-    }
+  | MineRow
   | {
       readonly kind: "calls"
       readonly op: "upsert" | "forget"
@@ -566,15 +557,6 @@ schema ProjectOnCard {
   phase: string
 }
 
-type MineUpdate = Extract<ListProjectionUpdate, { kind: "mine" }>
-
-effect function stored(store: ListsStore, update: MineUpdate) {
-  const outcome = try Effect.exit(Effect.tryPromise(() => store.project(update)))
-  if (Exit.isSuccess(outcome)) return true
-  try (Effect.logWarning("the mine list missed a project change") |> Effect.annotateLogs(%, { project: update.projectId, cause: Cause.pretty(outcome.cause) }))
-  return false
-}
-
 schema OwnAccount {
   appsPaused: boolean
   lapsedAt: number
@@ -630,14 +612,15 @@ effect function closeAccount(person: PersonId, lists: () => ListsStore | undefin
   const own = try ownProjects(person, lists)
   const teams = try teamsOf(person, lists)
   if (own === undefined || teams === undefined) return false
+  let told = true
   for (const org of teams) {
-    try reach.command({ kind: "org", org }, { kind: "outside", type: "identity.accountClosed", body: { person }, id: `closed:${person}:${org}` })
+    if (!(try reach.command({ kind: "org", org }, { kind: "outside", type: "identity.accountClosed", body: { person }, id: `closed:${person}:${org}` }))) told = false
   }
   for (const { org, project } of own.filter((p) => p.state === "Active")) {
-    try reach.command({ kind: "project", org, project }, { kind: "outside", type: "projects.accountClosed", body: { project }, id: `closed:${person}:${project}` })
+    if (!(try reach.command({ kind: "project", org, project }, { kind: "outside", type: "projects.accountClosed", body: { project }, id: `closed:${person}:${project}` }))) told = false
   }
   const forgotten = try reach.forgetSignIns(person)
-  return forgotten && own.every((p) => p.state !== "Provisioning")
+  return told && forgotten && own.every((p) => p.state !== "Provisioning")
 }
 
 function keepingOwnProjects(person: PersonId, runtime: CellRuntime, lists: () => ListsStore | undefined, reach: Reaching): CellRuntime {
@@ -672,46 +655,34 @@ function keepingOwnProjects(person: PersonId, runtime: CellRuntime, lists: () =>
   }
 }
 
-export function listingMine(ref: CellRef, runtime: CellRuntime, lists: () => ListsStore | undefined, clock: ClockShape, reach: Reaching): CellRuntime {
+export function listingMine(ref: CellRef, runtime: CellRuntime, lists: () => ListsStore | undefined, reach: Reaching): CellRuntime {
   if (ref.kind === "person") return keepingOwnProjects(ref.person, runtime, lists, reach)
   if (ref.kind !== "project") return runtime
   const key = ref.project as unknown as InstanceKey
-  let shown = ""
-  const storeOf = effect {
-    const store = lists()
-    if (store === undefined) try Effect.logWarning("the mine list is not written: the lists store is not ready", { org: ref.org, project: ref.project })
-    return store
-  }
-  const touchesProjects = (command: Command) =>
-    command.kind === "tool" ? command.tool.startsWith("projects_") : command.kind !== "signal" || command.signal.key === key
-  const closedWhileSettingUp = (store: ListsStore) => effect {
-    const owner = ownerOfSpace(ref.org)
-    const closed = Effect.tryPromise(() => store.accountClosed(owner)) catch () => false
-    if (closed) try runtime.command({ kind: "outside", type: "projects.accountClosed", body: { project: ref.project }, id: `closed:${owner}:${ref.project}` })
-  }
-  const refresh = effect {
-    const store = try storeOf
-    if (store === undefined) return
+  const owner = ownerOfSpace(ref.org)
+  let active = false
+  const closedWhileSettingUp = effect {
+    if (active) return
     const frame = try firstFrame(runtime.watch("projects", key, edgeViewer))
     const project = Schema.decodeUnknownOption(ProjectOnCard)(frame?.state)
-    if (frame === undefined || Option.isNone(project) || project.value.phase === "Absent") return
-    const { name, phase } = project.value
-    if (shown === `${phase}/${name}`) return
-    const becameActive = phase === "Active" && !shown.startsWith("Active/")
-    const changedAt = try clock.now
-    if (try stored(store, { kind: "mine", op: "project", orgId: ref.org, projectId: ref.project, name, state: phase, changedAt, seq: frame.seq })) shown = `${phase}/${name}`
-    if (becameActive) try closedWhileSettingUp(store)
+    if (Option.isNone(project) || project.value.phase !== "Active") return
+    const store = lists()
+    if (store === undefined) return
+    const closed = Effect.tryPromise(() => store.accountClosed(owner)) catch () => undefined
+    if (closed === undefined) return
+    active = true
+    if (closed) try runtime.command({ kind: "outside", type: "projects.accountClosed", body: { project: ref.project }, id: `closed:${owner}:${ref.project}` })
   }
   return {
     ...runtime,
     command: (command) => effect {
       const reply = try runtime.command(command)
-      if (touchesProjects(command)) try refresh
+      try closedWhileSettingUp
       return reply
     },
     pump: effect {
       try runtime.pump
-      try refresh
+      try closedWhileSettingUp
     },
   }
 }
@@ -766,9 +737,12 @@ export effect function carryOutHeldDeletions(): void!!(Cells) {
   }
   const cells = try Cells
   for (const { person, cell, type, body } of held) {
-    if (try keptByATeam(person)) continue
-    const reply = try cells.command(cell, { kind: "outside", type, body, id: `held-deletion:${person}` })
-    if (reply.kind === "refused") continue
+    const closed = Effect.tryPromise(() => store.accountClosed(person)) catch () => false
+    if (!closed) {
+      if (try keptByATeam(person)) continue
+      const reply = try cells.command(cell, { kind: "outside", type, body, id: `held-deletion:${person}` })
+      if (reply.kind === "refused") continue
+    }
     Effect.tryPromise(() => store.releaseDeletion(person)) catch effect (cause) => {
       try (Effect.logWarning("a carried-out account deletion is still held") |> Effect.annotateLogs(%, { person, cause: String(cause) }))
     }

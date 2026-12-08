@@ -34,3 +34,15 @@ export const SpaceRow = Schema.Struct({
   seq: Schema.Number,
 })
 export type SpaceRow = typeof SpaceRow.Type
+
+export const MineRow = Schema.Struct({
+  kind: Schema.Literal("mine"),
+  op: Schema.Literal("project"),
+  orgId: Schema.String,
+  projectId: Schema.String,
+  name: Schema.String,
+  state: Schema.String,
+  changedAt: Schema.Number,
+  seq: Schema.Number,
+})
+export type MineRow = typeof MineRow.Type

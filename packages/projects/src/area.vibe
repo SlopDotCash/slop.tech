@@ -1,5 +1,5 @@
-import { accept, bindTools, defineArea, emit, everyInstance, host, ids, spaceOf } from "@vc/kit"
-import type { Acting, CellRef, ContainerId, GenMachine, InstanceKey, Instant, Job, OrgId, ProjectId, ToolError } from "@vc/kit"
+import { CellStore, Clock, Projector, accept, bindTools, defineArea, emit, everyInstance, host, ids, spaceOf } from "@vc/kit"
+import type { Acting, CellRef, ContainerId, GenMachine, InstanceKey, Instant, Job, MineRow, OrgId, ProjectId, ToolError } from "@vc/kit"
 import * as gen from "../gen/projects.effect.vibe"
 import type { Actor, Event, Project } from "../gen/projects.effect.vibe"
 import {
@@ -105,7 +105,36 @@ function projectClock(state: Project, last: Instant, now: Instant): { readonly e
   return { events, next: (now + remainDays * DAY_MS) as Instant }
 }
 
-const projectJobs: ReadonlyArray<Job<Event, Project, ProjectsProvider>> = [
+const shownOnCard: ReadonlySet<Event["type"]> = new Set([
+  "create", "provision", "rename", "remove", "removeWithOrganization", "restore", "restoreWithOrganization", "purge",
+])
+
+effect function projectOnCard(key: InstanceKey) {
+  const store = try CellStore
+  const [row] = store.rows<{ readonly state: string; readonly seq: number }>("select state, seq from machine where area = 'projects' and key = ?", key)
+  if (row === undefined) return undefined
+  const raw = Effect.try(() => JSON.parse(row.state) as unknown) catch () => undefined
+  const state = gen.decodeState(raw) catch () => undefined
+  return state === undefined ? undefined : { state, seq: row.seq }
+}
+
+const mineJob: Job<Event, Project, CellStore | Projector> = {
+  name: "projects_mine",
+  when: (_accepted, event) => shownOnCard.has(event.type),
+  perform: (key, _accepted, _idem, cell) => effect {
+    const shown = try projectOnCard(key)
+    if (cell.kind !== "project" || shown === undefined || shown.state.phase === "Absent") return []
+    const clock = try Effect.serviceOption(Clock)
+    const changedAt = Option.isSome(clock) ? (try clock.value.now) : Date.now()
+    try (try Projector).project({
+      kind: "mine", op: "project", orgId: cell.org, projectId: cell.project, name: shown.state.name, state: shown.state.phase, changedAt, seq: shown.seq,
+    } satisfies MineRow)
+    return []
+  },
+}
+
+const projectJobs: ReadonlyArray<Job<Event, Project, ProjectsProvider | CellStore | Projector>> = [
+  mineJob,
   {
     name: "provision_step_1_repo",
     when: (accepted, event) => event.type === "create" && accepted.phase === "Provisioning" && accepted.provisioned === 0,

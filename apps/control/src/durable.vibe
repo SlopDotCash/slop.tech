@@ -132,8 +132,10 @@ function reaching(reach: Reach): Reaching {
       const namespaces = reach.namespaces
       if (namespaces === undefined) return false
       const { name, stub } = try stubOf(namespaces, to)
-      const reply = try stub.command(name, command)
-      return reply.kind !== "refused"
+      const reply = try Effect.exit(stub.command(name, command))
+      if (Exit.isSuccess(reply)) return reply.value.kind !== "refused"
+      try (Effect.logWarning("a closed account's team or project is told on a later pump") |> Effect.annotateLogs(%, { cell: name, cause: Cause.pretty(reply.cause) }))
+      return false
     },
     forgetSignIns: (person) => effect {
       const forget = reach.forget
@@ -208,7 +210,7 @@ export function lower(def: CellDef<CellKind>, wired: Wiring, reach: Reach) {
         const ref = try cellRef(name)
         try sure(() => store.run("create table if not exists cell (name text primary key)"))
         try sure(() => store.run("insert or ignore into cell (name) values (?)", name))
-        const runtime = listingMine(ref, try served(ref, store), () => reach.lists, time.clock, reaching(reach))
+        const runtime = listingMine(ref, try served(ref, store), () => reach.lists, reaching(reach))
         running = runtime
         for (const { socket, watch } of watching(state.raw)) try follow(runtime, socket, watch)
         return runtime

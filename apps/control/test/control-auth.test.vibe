@@ -893,7 +893,7 @@ effect function wholeStack(tag: string) {
     policy: policiesFor("20"),
     secrets,
     projector: projectedNow(lists),
-    around: (ref, runtime, clock, command) => listingMine(ref, runtime, () => lists, clock, { command, forgetSignIns: () => succeed(true) }),
+    around: (ref, runtime, _clock, command) => listingMine(ref, runtime, () => lists, { command, forgetSignIns: () => succeed(true) }),
   })
   const clock = { now: sync(() => stack.clockNow() as Instant) }
   const mailing = { CF_EMAIL_TOKEN: emailTwinToken, CF_ACCOUNT_ID: "00000000000000000000000000000001", EMAIL_FROM: "slop.tech <auth@slop.test>" }
