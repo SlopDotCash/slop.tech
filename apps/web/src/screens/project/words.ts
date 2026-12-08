@@ -1,5 +1,8 @@
 // spec/web/index.md, "A delete says which steps and stories went with it"; spec/web/index.md, "A screen is reached when a chain of clicks from the first screen leads to it, and Stories flags a story with a part on a screen nothing leads to"; spec/design/index.md, "Story: Undo, redo and restore"
 import type { Comment } from "../../../gen/design.effect.vibe"
+import { quarters } from "../../../gen/billing__prices.ts"
+import type { Turn, Why } from "../../../gen/chat.ts"
+import type { Size } from "../../../gen/models__sizes.ts"
 import { unreached } from "../../../gen/web.effect.vibe"
 import { type HistoryEntry, leadsOf, type ScreenView, type Shown, type ShownElement, type Version } from "../../design.vibe"
 
@@ -69,3 +72,53 @@ export function undoneSaid(kind: "undo" | "redo", version: Version | undefined):
   return kind === "undo" ? `Took back: ${note}` : `Made again: ${note}`
 }
 
+
+export const sizeHints: Readonly<Record<Size, string>> = {
+  Tiny: "Fastest. Good for small fixes.",
+  Small: "Quick, for everyday changes.",
+  Medium: "Best for most things.",
+  Large: "For big or tricky changes.",
+}
+
+export const sizeModels: Readonly<Record<Size, string>> = {
+  Tiny: "DeepSeek V4.1 Flash",
+  Small: "Claude Haiku 5.5",
+  Medium: "Claude Sonnet 5.5",
+  Large: "Claude Opus 5.5",
+}
+
+export const usesSaid = (weight: number): string => (weight < quarters ? "less than 1 call" : weight === quarters ? "1 call" : `${Math.floor(weight / quarters)} calls`)
+
+export const whySaid: Readonly<Record<Exclude<Why, "NoReason">, string>> = {
+  OutOfCalls: "You don't have enough calls left for this, so nothing was sent and nothing was used.",
+  NotOnPlan: "That size is on paid plans, so nothing was sent and nothing was used.",
+  Closed: "Your account is closed, so nothing was sent and nothing was used.",
+  Unreachable: "slop.tech couldn't reach the design helper, so nothing changed and nothing was used.",
+  Busy: "Our helpers are busy right now. Nothing was used. Try again in a minute.",
+  Malformed: "That didn't work. Nothing was used. Try again.",
+  DroppedIds: "That didn't work. Nothing was used. Try again.",
+  OutOfScope: "That didn't work. Nothing was used. Try again.",
+  NotAsWritten: "That didn't work. Nothing was used. Try again.",
+  Overtaken: "The design changed while this was being written, so nothing changed and nothing was used. Try again.",
+}
+
+export function endedSaid(turn: Pick<Turn, "phase" | "why">): string | undefined {
+  switch (turn.phase) {
+    case "Failed":
+      return turn.why === "NoReason" ? whySaid.Malformed : whySaid[turn.why]
+    case "Stopped":
+      return "Stopped. Nothing was used."
+    case "Cancelled":
+      return "Taken back. Nothing was used."
+    case "AskedBack":
+      return "No call used"
+    case "Applied":
+    case "Queued":
+    case "Reserving":
+    case "Asked":
+    case "Applying":
+      return undefined
+  }
+}
+
+export const senderSaid = (who: string, viewer: string): string => (who === viewer ? "You" : "Another editor")

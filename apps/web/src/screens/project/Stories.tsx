@@ -1,29 +1,47 @@
-// spec/web/index.md, "Story: Write the stories and link them to the design"; spec/web/index.md, "One story at a time is written as a draft of its title, sentence and steps, and a draft with changes is not set aside for another"; spec/web/index.md, "A step lights the parts linked to it, and each part it lights names that step when picked"; spec/web/index.md, "Save only is what a draft offers when a step it keeps is new or has no part, or its story is already ahead of the design"; spec/web/index.md, "A draft saves what the design still holds, and as new what went while it was open"; spec/design/index.md, "Story: Write a story by hand"; spec/web/index.md, "With Advanced mode off, no advanced detail is shown, from a menu or from an address typed by hand"
+// spec/web/index.md, "Story: Write the stories and link them to the design"; spec/web/index.md, "One story at a time is written as a draft of its title, sentence and steps, and a draft with changes is not set aside for another"; spec/web/index.md, "A step lights the parts linked to it, and each part it lights names that step when picked"; spec/web/index.md, "Save and update design, with Save only beside it, is what a draft offers when a step it keeps is new or has no part, or its story is already ahead of the design"; spec/web/index.md, "Story: Send from the workspace"; spec/web/index.md, "A draft with changes is left only by Save only, by Save and update design once its change lands, by setting it aside, or by opening another project"; spec/web/index.md, "A draft saves what the design still holds, and as new what went while it was open"; spec/design/index.md, "Story: Write a story by hand"; spec/web/index.md, "With Advanced mode off, no advanced detail is shown, from a menu or from an address typed by hand"
 import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, EmptyState, Input, Label } from "@repo/ui"
 import { type FormEvent, useState } from "react"
+import type { Account } from "../../../gen/billing.effect.vibe"
+import { weightOf } from "../../../gen/billing__prices.ts"
+import type { Conversation } from "../../../gen/chat.ts"
 import type { Story } from "../../../gen/design.effect.vibe"
-import { type Draft, type Event, keptLinks, keptStory, litBy, offTrack, savesAhead, screenOfStep, storyRulesOn } from "../../../gen/web.effect.vibe"
+import type { Size } from "../../../gen/models__sizes.ts"
+import { type Draft, type Event, keptLinks, keptStory, litBy, offerOf, offTrack, savesAhead, screenOfStep, sizeFor, storyRulesOn } from "../../../gen/web.effect.vibe"
 import { useMachine } from "../../../gen/web.react.ts"
+import { sendStory, updateStory } from "../../chat.vibe"
 import { deleteStory, leadsOf, moveStory, saveDraft, type Shown } from "../../design.vibe"
 import { Icon } from "../../Icon.tsx"
 import { navigate } from "../../location.ts"
 import { to } from "../../routes.ts"
-import { acted, type Place } from "./acting.tsx"
+import { acted, type Place, sent } from "./acting.tsx"
 import { litDocument } from "./bridge.ts"
-import { capital, elementIn, partName } from "./words.ts"
+import { capital, elementIn, partName, usesSaid } from "./words.ts"
 
 interface StoriesProps {
   readonly place: Place
   readonly shown: Shown
+  readonly talk: Conversation | undefined
+  readonly account: Account | undefined
   readonly canEdit: boolean
 }
+
+interface Cost {
+  readonly size: Size
+  readonly said: string
+  readonly sendable: boolean
+}
+
+const updating = (talk: Conversation | undefined, story: number) =>
+  talk !== undefined && [...(talk.busy ? [talk.current] : []), ...talk.queue].some((t) => t.cause !== "Message" && t.story === story)
 
 type Send = ReturnType<typeof useMachine>["send"]
 
 const firstLinked = (shown: Shown) => shown.view.doc.stories.flatMap((s) => s.steps).find((p) => litBy(shown.view.doc, p.id).length > 0)?.id ?? 0
 
-export function StoriesPane({ place, shown, canEdit }: StoriesProps) {
+export function StoriesPane({ place, shown, talk, account, canEdit }: StoriesProps) {
   const { state, send, can } = useMachine(place.runtime)
+  const size = sizeFor(account?.plan ?? "Free", state?.modelSize ?? "Medium")
+  const cost: Cost = { size, said: usesSaid(weightOf(size)), sendable: account !== undefined && talk !== undefined && offerOf(account, size) === "SendIt" && (state?.asking ?? "NotAsking") === "NotAsking" }
   const [pointed, setPointed] = useState(0)
   const { doc } = shown.view
   const leads = leadsOf(doc, shown.screens)
@@ -41,7 +59,7 @@ export function StoriesPane({ place, shown, canEdit }: StoriesProps) {
     navigate(to.tab(place.project, "design"))
   }
   const peek = pointed !== 0 && litBy(doc, pointed).length > 0 ? pointed : firstLinked(shown)
-  const editor = draft === undefined ? null : <Editor key={`draft-${draft.story}`} place={place} shown={shown} draft={draft} send={send} />
+  const editor = draft === undefined ? null : <Editor key={`draft-${draft.story}`} place={place} shown={shown} draft={draft} cost={cost} asking={state?.asking === "AskingStory"} send={send} />
 
   if (doc.stories.length === 0 && draft === undefined) {
     return (
@@ -66,6 +84,8 @@ export function StoriesPane({ place, shown, canEdit }: StoriesProps) {
                 story={story}
                 at={at}
                 canEdit={canEdit}
+                cost={cost}
+                updating={updating(talk, story.id)}
                 rules={rules}
                 lost={canEdit && offTrack(doc, leads, story)}
                 pointed={peek}
@@ -92,6 +112,8 @@ interface CardProps {
   readonly story: Story
   readonly at: number
   readonly canEdit: boolean
+  readonly cost: Cost
+  readonly updating: boolean
   readonly rules: boolean
   readonly lost: boolean
   readonly pointed: number
@@ -100,7 +122,7 @@ interface CardProps {
   readonly onEdit: () => void
 }
 
-function StoryCard({ place, shown, story, at, canEdit, rules, lost, pointed, onPoint, onOpen, onEdit }: CardProps) {
+function StoryCard({ place, shown, story, at, canEdit, cost, updating, rules, lost, pointed, onPoint, onOpen, onEdit }: CardProps) {
   const { doc } = shown.view
   const said = (after: Shown) => capital(after.view.undo?.note ?? "Changed the stories")
   return (
@@ -157,7 +179,12 @@ function StoryCard({ place, shown, story, at, canEdit, rules, lost, pointed, onP
           })}
         </ol>
       )}
-      {story.behind ? <Flag>Design not updated yet</Flag> : null}
+      {updating ? <Flag>Updating the design</Flag> : story.behind ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Flag>Design not updated yet</Flag>
+          {canEdit ? <Button size="sm" variant="outline" disabled={!cost.sendable} onClick={() => void sent(place, updateStory(place.org, place.project, cost.size, story.id))}>{`Update design · ${cost.said}`}</Button> : null}
+        </div>
+      ) : null}
       {lost ? <Flag>Nothing in the design leads to this story yet</Flag> : null}
       {rules ? (
         <section data-advanced aria-label={`Rules of ${story.title}`} className="flex flex-col gap-1 border-t border-border pt-3">
@@ -202,31 +229,44 @@ interface EditorProps {
   readonly place: Place
   readonly shown: Shown
   readonly draft: Draft
+  readonly cost: Cost
+  readonly asking: boolean
   readonly send: Send
 }
 
-function Editor({ place, shown, draft, send }: EditorProps) {
+function Editor({ place, shown, draft, cost, asking, send }: EditorProps) {
   const [problem, setProblem] = useState<string | undefined>(undefined)
   const [busy, setBusy] = useState(false)
   const { doc } = shown.view
   const ahead = savesAhead(doc, draft)
   const gone = draft.story > 0 && keptStory(doc, draft) === 0
   const last = draft.steps.length - 1
-  const save = async (event: FormEvent) => {
-    event.preventDefault()
+  const out = draft.sending !== 0
+  const save = async () => {
     if (draft.title.trim() === "") return setProblem("Give the story a name first")
     if (!draft.dirty && !gone) return void send({ type: "discardDraft" })
     setBusy(true)
     await acted(place, saveDraft(place.org, place.project, doc, draft), (after) => capital(after.view.undo?.note ?? "Saved the story"))
     setBusy(false)
   }
+  const saveAndUpdate = async () => {
+    if (draft.title.trim() === "") return setProblem("Give the story a name first")
+    await sent(place, sendStory(place.org, place.project, cost.size, doc, draft))
+  }
+  const submit = (event: FormEvent) => {
+    event.preventDefault()
+    if (out) return
+    void (ahead ? saveAndUpdate() : save())
+  }
   const link = (step: number) => {
     void send({ type: "startLinking", stepId: step })
     navigate(to.tab(place.project, "design"))
   }
   return (
-    <form aria-label={draft.story === 0 ? "New story" : "Edit story"} onSubmit={(event) => void save(event)} className="flex flex-col gap-3 rounded-xl border border-ring bg-card p-4">
+    <form aria-label={draft.story === 0 ? "New story" : "Edit story"} onSubmit={submit} className="flex flex-col gap-3 rounded-xl border border-ring bg-card p-4">
       {gone ? <Flag>This story was deleted. Save keeps it as a new story.</Flag> : null}
+      {out ? <Flag>Updating the design</Flag> : null}
+      <fieldset disabled={out} className="flex flex-col gap-3">
       <div className="flex flex-col gap-1.5">
         <Label htmlFor="story-title">Story name</Label>
         <Input id="story-title" autoFocus defaultValue={draft.title} placeholder="What does someone come to do?" aria-invalid={problem === undefined ? undefined : true} onChange={(event) => void send({ type: "retitle", text: event.target.value })} />
@@ -267,10 +307,18 @@ function Editor({ place, shown, draft, send }: EditorProps) {
         })}
       </ol>
       <Button type="button" variant="ghost" size="sm" className="self-start" onClick={() => void send({ type: "addStep", prior: 0 })}><Icon name="plus" />Add a step</Button>
-      <div className="flex justify-end gap-2">
-        <Button type="button" variant="ghost" onClick={() => void send({ type: "discardDraft" })}>Cancel</Button>
-        <Button type="submit" loading={busy} disabled={busy}>{ahead ? "Save only" : "Save"}</Button>
-      </div>
+      </fieldset>
+      {out ? null : (
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button type="button" variant="ghost" disabled={asking} onClick={() => void send({ type: "discardDraft" })}>Cancel</Button>
+          {ahead ? (
+            <>
+              <Button type="button" variant="outline" loading={busy} disabled={busy || asking} onClick={() => void save()}>Save only</Button>
+              <Button type="submit" loading={asking} disabled={busy || asking || !cost.sendable}>{`Save and update design · ${cost.said}`}</Button>
+            </>
+          ) : <Button type="submit" loading={busy} disabled={busy}>Save</Button>}
+        </div>
+      )}
     </form>
   )
 }

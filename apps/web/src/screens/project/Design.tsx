@@ -15,6 +15,7 @@ import { type FormEvent, useCallback, useRef, useState } from "react"
 import { useMachine } from "../../../gen/web.react.ts"
 import { chips, litBy, marksOn, type Mode, pickedIn, placesOf, screenOfStep, screenShown, goneSteps, goneStories, type Web } from "../../../gen/web.effect.vibe"
 import type { Doc } from "../../../gen/design.effect.vibe"
+import { type Conversation, initial as quiet } from "../../../gen/chat.ts"
 import { comment, deleteElement, deleteScreen, editText, moveScreen, renameScreen, type ScreenView, screenNamed, type Shown } from "../../design.vibe"
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
@@ -28,6 +29,7 @@ import { capital, elementIn, lostScreens, partName, removedSaid } from "./words.
 interface CanvasProps {
   readonly place: Omit<Place, "toast">
   readonly shown: Shown
+  readonly talk: Conversation | undefined
   readonly canEdit: boolean
 }
 
@@ -41,7 +43,7 @@ const litNow = (doc: Doc, state: Web | undefined): ReadonlyArray<number> => {
   return state === undefined || state.lit === 0 ? [] : litBy(doc, state.lit)
 }
 
-export function DesignCanvas({ place: where, shown, canEdit }: CanvasProps) {
+export function DesignCanvas({ place: where, shown, talk = quiet, canEdit }: CanvasProps) {
   const { toast } = useToast()
   const place: Place = { ...where, toast }
   const { state, send, can } = useMachine(where.runtime)
@@ -62,7 +64,7 @@ export function DesignCanvas({ place: where, shown, canEdit }: CanvasProps) {
   const { runtime, org, project } = where
 
   const marks = (screen?.elements ?? []).flatMap((e) => {
-    const numbers = marksOn([...shown.view.comments], e.id)
+    const numbers = marksOn([...shown.view.comments], talk, e.id)
     return numbers.length === 0 ? [] : [[e.id, numbers.join(",")] as const]
   })
   const view = JSON.stringify({ mode, picked, editing: editingNow, marks, lit } satisfies FrameView)
@@ -210,6 +212,7 @@ export function DesignCanvas({ place: where, shown, canEdit }: CanvasProps) {
             shown={shown}
             element={picked}
             box={box}
+            talk={talk}
             canEdit={canEdit}
             editing={editingNow === picked}
             onEdit={() => {
@@ -227,6 +230,7 @@ export function DesignCanvas({ place: where, shown, canEdit }: CanvasProps) {
       </div>
       <Strip
         shown={shown}
+        talk={talk}
         current={screen.id}
         onShow={(id) => {
           setEditing(0)
@@ -243,6 +247,7 @@ interface PickedProps {
   readonly shown: Shown
   readonly element: number
   readonly box: Box | undefined
+  readonly talk: Conversation
   readonly canEdit: boolean
   readonly editing: boolean
   readonly onEdit: () => void
@@ -251,14 +256,14 @@ interface PickedProps {
   readonly onDone: () => void
 }
 
-function Picked({ place, shown, element, box, canEdit, editing, onEdit, onSave, onCancel, onDone }: PickedProps) {
+function Picked({ place, shown, element, box, talk, canEdit, editing, onEdit, onSave, onCancel, onDone }: PickedProps) {
   const [noting, setNoting] = useState(!canEdit)
   const [note, setNote] = useState("")
   const [busy, setBusy] = useState(false)
   const { doc, comments } = shown.view
   const shownElement = shown.screens.flatMap((s) => s.elements).find((e) => e.id === element)
   const name = partName(shownElement)
-  const waiting = chips([...comments]).filter((c) => c.element === element)
+  const waiting = chips([...comments], talk).filter((c) => c.element === element)
   const places = placesOf(doc, element)
   const top = box === undefined ? 16 : Math.max(16, box.y + box.height + 24)
   const left = box === undefined ? 16 : Math.max(16, box.x + 16)
@@ -358,8 +363,8 @@ function StepLabel({ doc, step, onShow }: { readonly doc: Doc; readonly step: nu
   )
 }
 
-function Strip({ shown, current, onShow }: { readonly shown: Shown; readonly current: number; readonly onShow: (screen: number) => void }) {
-  const open = chips([...shown.view.comments])
+function Strip({ shown, talk, current, onShow }: { readonly shown: Shown; readonly talk: Conversation; readonly current: number; readonly onShow: (screen: number) => void }) {
+  const open = chips([...shown.view.comments], talk)
   return (
     <nav aria-label="Screens" className="flex shrink-0 gap-2 overflow-x-auto border-t border-border bg-card p-2">
       {shown.view.doc.screens.map((s) => {

@@ -1,8 +1,9 @@
-// spec/web/index.md, "One change at a time: a change starts only on the project shown, while no other waits, and its answer ends the wait"; spec/design/index.md, "Story: Undo, redo and restore"
+// spec/web/index.md, "One change at a time: a change starts only on the project shown, while no other waits, and its answer ends the wait"; spec/web/index.md, "Nothing is sent until Send, and only one send at a time waits for the server to take it"; spec/design/index.md, "Story: Undo, redo and restore"
 import { Button, type ToastInput, type useToast } from "@repo/ui"
 import type { OrgId, ProjectId, Transport } from "@vc/kit"
 import type { Effect } from "effect"
 import type { Machine } from "../../../gen/web.effect.vibe"
+import type { ChatViews } from "../../chat.vibe"
 import { type DesignViews, type Shown, takeBack } from "../../design.vibe"
 import { attempt } from "../../run.ts"
 import type { AppRuntime } from "../../runtime.vibe"
@@ -29,6 +30,11 @@ export async function acted<A extends Shown>(place: Place, program: Change<A>, s
   const title = said?.(outcome.value)
   if (title !== undefined) place.toast(toastOf(place, title, undoable))
   return outcome.value
+}
+
+export async function sent(place: Place, program: Effect.Effect<unknown, Refused, Transport | Machine | ChatViews>) {
+  const outcome = await attempt(place.runtime, program)
+  if (outcome.kind === "failed") place.toast({ id: "chat", title: outcome.error?.reason ?? "Nothing was sent. Try again.", variant: "danger" })
 }
 
 function toastOf(place: Place, title: string, undoable: boolean): ToastInput {

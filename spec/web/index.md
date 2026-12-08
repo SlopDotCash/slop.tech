@@ -185,43 +185,52 @@ server says so. The design's own rules are in [Design](../design/).
 ### The page keeps the prompt it is making into a project and, for the project open, the mode, the screen and part picked, the last position of the design's log it shows, and whether a change waits for the server
 
 It also keeps the story step whose parts the canvas lights, whether a phone
-shows the chat or the canvas, the story being written
+shows the chat or the canvas, the story being written and the send it went
+out as
 ([Write the stories and link them to the design](#story-write-the-stories-and-link-them-to-the-design)),
+the words typed in the composer, the size chosen, which kind of send waits
+for the server to take it and the sends this page made that have not ended
+([Send from the workspace](#story-send-from-the-workspace)),
 and whether the person's Advanced switch is known to be on or off
 ([Choose what I see](#story-choose-what-i-see)).
 Only the kept prompt and whether the person ever switched to Comment outlast
-the tab; the rest belongs to the tab it is open in. A screen, part or step of
-0 is none.
+the tab; the rest belongs to the tab it is open in. A screen, part, step or
+send of 0 is none.
 
 ```quint
 import design as D from "../design"
+import chat as C from "../chat"
+import sizes as Sz from "../models/sizes"
 
 type Mode = Use | Comment
 type Side = Chat | Canvas
 type Gate = Unread | Off | On
-type Draft = { story: int, title: str, purpose: str, steps: List[D::Step], fresh: int, dirty: bool, linking: int }
+type Asking = NotAsking | AskingMessage | AskingStory | AskingUpdate
+type Draft = { story: int, title: str, purpose: str, steps: List[D::Step], fresh: int, dirty: bool, linking: int, sending: int }
 type Web = {
   kept: str, making: str, switched: bool,
   project: str, seq: int, mode: Mode, screen: int, picked: int, waiting: bool,
-  lit: int, side: Side, drafting: bool, draft: Draft, gate: Gate
+  lit: int, side: Side, drafting: bool, draft: Draft, gate: Gate,
+  typed: str, modelSize: Sz::Size, asking: Asking, sent: List[int]
 }
 
-pure val noDraft: Draft = { story: 0, title: "", purpose: "", steps: List(), fresh: 0, dirty: false, linking: 0 }
+pure val noDraft: Draft = { story: 0, title: "", purpose: "", steps: List(), fresh: 0, dirty: false, linking: 0, sending: 0 }
 
 pure val initial: Web = {
   kept: "", making: "", switched: false,
   project: "", seq: 0, mode: Use, screen: 0, picked: 0, waiting: false,
-  lit: 0, side: Canvas, drafting: false, draft: noDraft, gate: Unread
+  lit: 0, side: Canvas, drafting: false, draft: noDraft, gate: Unread,
+  typed: "", modelSize: Sz::Medium, asking: NotAsking, sent: List()
 }
 
-pure def alwaysAPositionOfTheLog(w: Web): bool = w.seq >= 0 and w.screen >= 0 and w.picked >= 0
+pure def alwaysAPositionOfTheLog(w: Web): bool = w.seq >= 0 and w.screen >= 0 and w.picked >= 0 and w.draft.sending >= 0 and w.sent.every(t => t >= 1)
 ```
 
 ### The page never shows a project's design at an earlier position of its log than the one it shows, so the design never goes back
 
 The first design of another project replaces the one shown, and starts on
 its first screen with nothing picked, nothing waiting, no step lit, no story
-being written, and its canvas in view.
+being written, its canvas in view, an empty composer and no send of its own.
 
 ```quint
 pure val seqValues = Set(0, 1, 2)
@@ -230,7 +239,8 @@ pure def canShowDesign(w: Web, project: str, seq: int): bool =
   project != "" and seq >= 0 and (project != w.project or seq >= w.seq)
 pure def showDesign(w: Web, project: str, seq: int): Web =
   if (project == w.project) { ...w, seq: seq }
-  else { ...w, project: project, seq: seq, screen: 0, picked: 0, waiting: false, lit: 0, side: Canvas, drafting: false, draft: noDraft }
+  else { ...w, project: project, seq: seq, screen: 0, picked: 0, waiting: false, lit: 0, side: Canvas, drafting: false, draft: noDraft,
+    typed: "", asking: NotAsking, sent: List() }
 
 pure def stepTheDesignNeverGoesBack(before: Web, after: Web): bool =
   before.project == after.project implies after.seq >= before.seq
@@ -240,14 +250,15 @@ pure def sometimesALaterDesign(w: Web): bool = w.project != "" and w.seq >= 2
 
 ### Switching mode or screen, or picking a part, starts no change
 
-Nor does lighting a step, switching between the chat and the canvas, or
-anything done to a story before it is saved.
+Nor does lighting a step, switching between the chat and the canvas,
+anything done to a story before it is saved, typing in the composer or
+choosing a size.
 
 ```quint
 pure val looking: Set[str] = Set(
   "switchMode", "showScreen", "pick", "letGo", "showStep", "switchSide",
   "newStory", "editStory", "retitle", "rewordPurpose", "editStep", "addStep", "moveStep", "removeStep",
-  "startLinking", "toggleLink", "stopLinking", "discardDraft"
+  "startLinking", "toggleLink", "stopLinking", "discardDraft", "typeMessage", "chooseSize"
 )
 
 pure def stepLookingStartsNoChange(before: Web, via: str, after: Web): bool =
@@ -325,7 +336,11 @@ pure def screenShown(doc: D::Doc, w: Web): int =
 pure def pickedIn(doc: D::Doc, w: Web): int =
   if (doc.elements.some(e => e.id == w.picked and e.screen == screenShown(doc, w))) w.picked else 0
 
-pure val wValues = Set(initial, { ...initial, screen: 6, mode: Comment, switched: true, picked: 3, gate: On })
+pure val wValues = Set(
+  initial,
+  { ...initial, screen: 6, mode: Comment, switched: true, picked: 3, gate: On },
+  { ...initial, project: "prj_1", sent: List(1), drafting: true, draft: { ...noDraft, story: 4, sending: 2 } }
+)
 pure val joinDoc: D::Doc = {
   screens: List({ id: 1, name: "Home", page: "p1" }, { id: 6, name: "Sign up", page: "p2" }),
   elements: List({ id: 2, screen: 1, inside: List() }, { id: 3, screen: 1, inside: List(2) }, { id: 7, screen: 6, inside: List() }),
@@ -366,21 +381,29 @@ pure def lawAPlaceIsAStepOfItsStory(doc: D::Doc, element: int): bool =
   placesOf(doc, element).every(pl => 1 <= pl.at and pl.at <= pl.of and D::hasStep(doc, pl.step))
 ```
 
-### The composer's chips are the open comments in the order they were made, and a chip whose part was deleted says so
+### The composer's chips are the open comments no send has taken, in the order they were made, and a chip whose part was deleted says so
 
-An element carries the numbers of the chips waiting on it.
+A send from the composer takes every chip in it. A chip leaves the composer
+only when a running or waiting send takes it or it is removed; a send that
+lands marks its comments done, and one that fails, is stopped or is
+cancelled gives them back. An element carries the numbers of the chips
+waiting on it.
 
 ```quint
-pure def chips(comments: List[D::Comment]): List[D::Comment] = comments.select(c => c.state == D::Open)
+pure def taken(talk: C::Conversation): List[int] =
+  talk.queue.foldl(if (talk.busy) talk.current.comments else D::noIds, (ids, t) => ids.concat(t.comments))
 
-pure def partGone(doc: D::Doc, c: D::Comment): bool = not(D::hasElement(doc, c.element))
+pure def chips(comments: List[D::Comment], talk: C::Conversation): List[D::Comment] =
+  comments.select(x => x.state == D::Open and not(taken(talk).includes(x.id)))
+
+pure def partGone(doc: D::Doc, x: D::Comment): bool = not(D::hasElement(doc, x.element))
 
 type Numbered = { n: int, marks: List[int] }
 
-pure def marksOn(comments: List[D::Comment], element: int): List[int] =
-  chips(comments).foldl({ n: 0, marks: D::noIds }, (acc, c) => {
+pure def marksOn(comments: List[D::Comment], talk: C::Conversation, element: int): List[int] =
+  chips(comments, talk).foldl({ n: 0, marks: D::noIds }, (acc, x) => {
     n: acc.n + 1,
-    marks: if (c.element == element) acc.marks.append(acc.n + 1) else acc.marks
+    marks: if (x.element == element) acc.marks.append(acc.n + 1) else acc.marks
   }).marks
 
 pure val commentsValues = Set(List(), List(
@@ -389,8 +412,23 @@ pure val commentsValues = Set(List(), List(
   { id: 3, element: 9, text: "Gone", author: "Sam", visitor: true, state: D::Open, turn: 0 }
 ))
 
-pure def lawEveryMarkIsAChip(comments: List[D::Comment], element: int): bool =
-  marksOn(comments, element).every(m => 1 <= m and m <= chips(comments).length())
+pure val riding: C::Turn = { ...C::noTurn, id: 1, who: "person_1", comments: List(2), phase: C::Asked }
+pure val talkValues = Set(
+  C::initial,
+  { ...C::initial, current: riding, busy: true, next: 2 },
+  { ...C::initial, current: riding, busy: true, queue: List({ ...C::noTurn, id: 2, comments: List(3) }), next: 3 },
+  { ...C::initial, done: List({ ...riding, phase: C::Failed, why: C::Unreachable }), next: 2 }
+)
+
+pure def lawEveryMarkIsAChip(comments: List[D::Comment], talk: C::Conversation, element: int): bool =
+  marksOn(comments, talk, element).every(m => 1 <= m and m <= chips(comments, talk).length())
+
+pure def lawAnOpenCommentIsAChipOrTaken(comments: List[D::Comment], talk: C::Conversation): bool =
+  comments.every(x => x.state != D::Open or chips(comments, talk).includes(x) or taken(talk).includes(x.id))
+
+pure def lawOnlyARunningOrWaitingSendHoldsChips(comments: List[D::Comment], talk: C::Conversation): bool =
+  comments.every(x => (x.state == D::Open and not(chips(comments, talk).includes(x))) implies
+    ((talk.busy and talk.current.comments.includes(x.id)) or talk.queue.some(t => t.comments.includes(x.id))))
 ```
 
 ### A delete says which steps and stories went with it
@@ -431,7 +469,10 @@ in Design names each story step it belongs to. A story is written in place:
 its title, its sentence, and steps added, retyped, moved and removed, each
 step linked by picking parts in Design. Save only keeps the story without a
 model call; the design's rules decide whether it is marked ahead of the design
-([Write a story by hand](../design/#story-write-a-story-by-hand)). Version
+([Write a story by hand](../design/#story-write-a-story-by-hand)). Save and
+update design sends the story with the design change it needs as one
+version, and a story ahead of the design offers Update design; both are sends
+([Send from the workspace](#story-send-from-the-workspace)). Version
 history lists every version newest first in plain words with who made it and
 when; any one can be looked at and restored
 ([Undo, redo and restore](../design/#story-undo-redo-and-restore)).
@@ -440,17 +481,18 @@ when; any one can be looked at and restored
 
 A new story starts with one empty step. A step the draft adds has an id below
 0 from the draft's own counter until the design gives it one; a step it took
-from the design keeps the design's.
+from the design keeps the design's. A draft that went out as a send is not
+set aside for another while its send runs.
 
 ```quint
 pure val noSteps: List[D::Step] = List()
 
-pure def canNewStory(w: Web): bool = w.project != "" and not(w.draft.dirty)
+pure def canNewStory(w: Web): bool = w.project != "" and not(w.draft.dirty) and w.draft.sending == 0
 pure def newStory(w: Web): Web =
   { ...w, drafting: true, draft: { ...noDraft, steps: List({ id: -1, text: "", links: D::noIds }), fresh: 1 } }
 
 pure def canEditStory(w: Web, story: D::Story): bool =
-  w.project != "" and story.id > 0 and story.steps.every(p => p.id > 0) and not(w.draft.dirty)
+  w.project != "" and story.id > 0 and story.steps.every(p => p.id > 0) and not(w.draft.dirty) and w.draft.sending == 0
 pure def editStory(w: Web, story: D::Story): Web =
   { ...w, drafting: true, draft: { ...noDraft, story: story.id, title: story.title, purpose: story.purpose, steps: story.steps } }
 
@@ -466,21 +508,23 @@ pure val storyValues = Set(minnow, { ...minnow, id: 9, steps: noSteps }, { ...mi
 ### Every edit makes the draft one with changes
 
 Retitling, rewording the sentence, retyping, adding, moving or removing a step,
-and linking or unlinking a part.
+and linking or unlinking a part. A draft is edited only while it is not out
+as a send, so what lands is what the person sees.
 
 ```quint
 pure val edits: Set[str] = Set("retitle", "rewordPurpose", "editStep", "addStep", "moveStep", "removeStep", "toggleLink")
 
 pure def changed(d: Draft, w: Web): Web = { ...w, draft: { ...d, dirty: true } }
+pure def writing(w: Web): bool = w.drafting and w.draft.sending == 0
 pure def hasDraftStep(d: Draft, stepId: int): bool = d.steps.some(p => p.id == stepId)
 
-pure def canRetitle(w: Web, text: str): bool = w.drafting
+pure def canRetitle(w: Web, text: str): bool = writing(w)
 pure def retitle(w: Web, text: str): Web = changed({ ...w.draft, title: text }, w)
 
-pure def canRewordPurpose(w: Web, text: str): bool = w.drafting
+pure def canRewordPurpose(w: Web, text: str): bool = writing(w)
 pure def rewordPurpose(w: Web, text: str): Web = changed({ ...w.draft, purpose: text }, w)
 
-pure def canEditStep(w: Web, stepId: int, text: str): bool = w.drafting and hasDraftStep(w.draft, stepId)
+pure def canEditStep(w: Web, stepId: int, text: str): bool = writing(w) and hasDraftStep(w.draft, stepId)
 pure def editStep(w: Web, stepId: int, text: str): Web =
   changed({ ...w.draft, steps: w.draft.steps.listMap(p => if (p.id == stepId) { ...p, text: text } else p) }, w)
 
@@ -488,20 +532,20 @@ pure def afterStep(steps: List[D::Step], prior: int, fresh: D::Step): List[D::St
   if (prior == 0) steps.append(fresh)
   else steps.foldl(noSteps, (acc, p) => if (p.id == prior) acc.append(p).append(fresh) else acc.append(p))
 
-pure def canAddStep(w: Web, prior: int): bool = w.drafting and (prior == 0 or hasDraftStep(w.draft, prior))
+pure def canAddStep(w: Web, prior: int): bool = writing(w) and (prior == 0 or hasDraftStep(w.draft, prior))
 pure def addStep(w: Web, prior: int): Web =
   val n = w.draft.fresh + 1
   changed({ ...w.draft, fresh: n, steps: afterStep(w.draft.steps, prior, { id: 0 - n, text: "", links: D::noIds }) }, w)
 
 pure val noStep: D::Step = { id: 0, text: "", links: D::noIds }
 
-pure def canMoveStep(w: Web, at: int, target: int): bool = w.drafting and D::neighbours(at, target, w.draft.steps.length())
+pure def canMoveStep(w: Web, at: int, target: int): bool = writing(w) and D::neighbours(at, target, w.draft.steps.length())
 pure def moveStep(w: Web, at: int, target: int): Web =
   val a = w.draft.steps.nthOr(at, noStep)
   val b = w.draft.steps.nthOr(target, noStep)
   changed({ ...w.draft, steps: w.draft.steps.listMap(p => if (p == a) b else if (p == b) a else p) }, w)
 
-pure def canRemoveStep(w: Web, stepId: int): bool = w.drafting and hasDraftStep(w.draft, stepId)
+pure def canRemoveStep(w: Web, stepId: int): bool = writing(w) and hasDraftStep(w.draft, stepId)
 pure def removeStep(w: Web, stepId: int): Web =
   changed({ ...w.draft, steps: w.draft.steps.select(p => p.id != stepId), linking: if (w.draft.linking == stepId) 0 else w.draft.linking }, w)
 
@@ -513,22 +557,28 @@ pure val atValues = Set(0, 1, 2)
 pure val targetValues = Set(0, 1, 2)
 ```
 
-### A draft with changes is left only by saving it or setting it aside, or by opening another project
+### A draft with changes is left only by Save only, by Save and update design once its change lands, by setting it aside, or by opening another project
 
-A draft with no changes may be set aside for another story. A save first goes
-to the design and waits for its answer; only then is the draft done.
+A draft with no changes may be set aside for another story. Save only first
+goes to the design and waits for its answer; only then is the draft done.
+Save and update design goes out as a send, and the draft is done only once
+that send lands; one that fails, is stopped, is cancelled or is answered with
+a question leaves the draft open as it was typed. While its send runs, or the
+server has not yet taken it, the draft is neither saved nor set aside.
 
 ```quint
-pure val leaving: Set[str] = Set("draftSaved", "discardDraft", "showDesign")
+pure val leaving: Set[str] = Set("draftSaved", "sendEnded", "discardDraft", "showDesign")
 
-pure def canDiscardDraft(w: Web): bool = w.drafting
+pure def canDiscardDraft(w: Web): bool = w.drafting and w.draft.sending == 0 and w.asking != AskingStory
 pure def discardDraft(w: Web): Web = { ...w, drafting: false, draft: noDraft }
 
-pure def canDraftSaved(w: Web, project: str): bool = w.drafting and project == w.project and not(w.waiting)
+pure def canDraftSaved(w: Web, project: str): bool = w.drafting and project == w.project and not(w.waiting) and w.draft.sending == 0
 pure def draftSaved(w: Web, project: str): Web = { ...w, drafting: false, draft: noDraft }
 
 pure def stepADraftWithChangesLeavesOnlyBySaveOrDiscard(before: Web, via: str, after: Web): bool =
   (before.drafting and before.draft.dirty and not(after.drafting and after.draft.story == before.draft.story)) implies leaving.contains(via)
+
+pure def alwaysASendingDraftIsWritten(w: Web): bool = w.draft.sending != 0 implies w.drafting
 
 pure def sometimesADraftWithChanges(w: Web): bool = w.drafting and w.draft.dirty and w.draft.steps.some(p => p.links.length() > 0)
 
@@ -543,14 +593,14 @@ Linking puts the canvas in Comment, where a click links the part instead of
 picking it.
 
 ```quint
-pure def canStartLinking(w: Web, stepId: int): bool = w.drafting and hasDraftStep(w.draft, stepId)
+pure def canStartLinking(w: Web, stepId: int): bool = writing(w) and hasDraftStep(w.draft, stepId)
 pure def startLinking(w: Web, stepId: int): Web =
   { ...w, mode: Comment, switched: true, picked: 0, lit: 0, draft: { ...w.draft, linking: stepId } }
 
 pure def toggled(links: List[int], element: int): List[int] =
   if (links.includes(element)) links.select(e => e != element) else links.append(element)
 
-pure def canToggleLink(w: Web, element: int): bool = w.drafting and element > 0 and hasDraftStep(w.draft, w.draft.linking)
+pure def canToggleLink(w: Web, element: int): bool = writing(w) and element > 0 and hasDraftStep(w.draft, w.draft.linking)
 pure def toggleLink(w: Web, element: int): Web =
   changed({ ...w.draft, steps: w.draft.steps.listMap(p => if (p.id == w.draft.linking) { ...p, links: toggled(p.links, element) } else p) }, w)
 
@@ -594,9 +644,11 @@ pure def sometimesAStepLit(w: Web): bool = w.lit != 0 and w.side == Canvas
 pure val eval_witness_sometimesAStepLit = (("showDesign", "prj_1", 0), ("showStep", 5, 1))
 ```
 
-### Save only is what a draft offers when a step it keeps is new or has no part, or its story is already ahead of the design
+### Save and update design, with Save only beside it, is what a draft offers when a step it keeps is new or has no part, or its story is already ahead of the design
 
-Otherwise it offers a plain Save. A step left with no words is not kept; the
+Save and update design is a send that uses what the size chosen in the
+composer uses, and says so; Save only is free. Otherwise the draft offers a
+plain Save, which is free. A step left with no words is not kept; the
 editor keeps a step's words without the spaces around them, so a step of only
 spaces has none. A step is new, or has no part, as the design now stands.
 
@@ -777,6 +829,158 @@ pure def lawKeepOnlyWhatIsChanging(account: B::Account): bool =
 
 pure def lawCancelOnlyWhileAPaidPlanRuns(account: B::Account): bool =
   billingOffers(account).contains(CancelPlan) implies (account.subscription != "" and not(account.ending))
+```
+
+## Story: Send from the workspace
+
+> As a person designing an app, I want to say what to change in the chat with
+> the comments waiting in the composer, see the reply as it is written and
+> what it used, stop it, and know what a send uses before I press Send, so
+> that I am never charged by surprise and never lose what I typed.
+
+The chat beside every tab is the project's one conversation: each message
+says who sent it, the reply streams while it is written and ends saying what
+changed with links to the screens and stories it touched, and each reply
+says what it used. A send that waits behind another says "Runs after the
+current change" and can be cancelled; the running one can be stopped. A send
+that fails, is stopped or is cancelled uses nothing and says why in plain
+words, and its words and chips come back to the composer, whose own Send
+tries again. The composer holds the words, the chips, the size picker and
+Send. The size picker offers the sizes the plan sends at, each with its hint
+and what one message at it uses; on Free the others say "On paid plans".
+Send says what it uses when that is not one call. With too few calls left
+for the size, one calm prompt that says when the calls return and offers See
+plans takes Send's place. The prompt a project was made from is its first
+message. On Stories, Save and update design and Update design are sends at
+the size chosen in the composer. The conversation's own rules are in
+[Chat](../chat/), and what a send holds and uses in [Billing](../billing/).
+
+### Nothing is sent until Send, and only one send at a time waits for the server to take it
+
+Typing and choosing a size send nothing. Send in the composer needs words or
+a chip; Save and update design needs the story being written, and not out
+as a send already. Once the server has taken a send, the composer is empty
+and the page follows that send until it ends; a send the server refuses
+keeps the words where they were.
+
+```quint
+pure def canTypeMessage(w: Web, text: str): bool = w.project != ""
+pure def typeMessage(w: Web, text: str): Web = { ...w, typed: text }
+
+pure def canChooseSize(w: Web, modelSize: Sz::Size): bool = modelSize != w.modelSize
+pure def chooseSize(w: Web, modelSize: Sz::Size): Web = { ...w, modelSize: modelSize }
+
+pure def ready(w: Web, asking: Asking, chipCount: int): bool =
+  match asking {
+    | NotAsking => false
+    | AskingMessage => w.typed != "" or chipCount > 0
+    | AskingStory => writing(w)
+    | AskingUpdate => true
+  }
+
+pure def canStartSend(w: Web, project: str, asking: Asking, chipCount: int): bool =
+  project != "" and project == w.project and w.asking == NotAsking and ready(w, asking, chipCount)
+pure def startSend(w: Web, project: str, asking: Asking, chipCount: int): Web = { ...w, asking: asking }
+
+pure def canSendTaken(w: Web, project: str, turn: int): bool =
+  w.asking != NotAsking and project == w.project and turn >= 1 and not(w.sent.includes(turn)) and w.draft.sending != turn and
+  (w.asking == AskingStory implies writing(w))
+pure def sendTaken(w: Web, project: str, turn: int): Web =
+  if (w.asking == AskingMessage) { ...w, asking: NotAsking, typed: "", sent: w.sent.append(turn) }
+  else if (w.asking == AskingStory) { ...w, asking: NotAsking, draft: { ...w.draft, sending: turn, linking: 0 } }
+  else { ...w, asking: NotAsking }
+
+pure def canSendRefused(w: Web, project: str): bool = w.asking != NotAsking and project == w.project
+pure def sendRefused(w: Web, project: str): Web = { ...w, asking: NotAsking }
+
+pure def stepOnlySendStartsASend(before: Web, via: str, after: Web): bool =
+  (after.asking != NotAsking and before.asking == NotAsking) implies via == "startSend"
+
+pure def alwaysAskingOnlyOnAProject(w: Web): bool = w.asking != NotAsking implies w.project != ""
+
+pure val askingValues = Set(AskingMessage, AskingStory, AskingUpdate)
+pure val chipCountValues = Set(0, 2)
+
+pure def sometimesTwoSendsFollowed(w: Web): bool = w.sent.length() >= 2
+
+pure def sometimesADraftOutAsASend(w: Web): bool = w.drafting and w.draft.sending > 0
+
+pure val eval_witness_sometimesADraftOutAsASend = (
+  ("showDesign", "prj_1", 0), "newStory", ("startSend", "prj_1", AskingStory, 0), ("sendTaken", "prj_1", 1)
+)
+```
+
+### A send of this page that fails, is stopped or is cancelled gives its words back to an empty composer
+
+Its chips come back with it, as the composer's chips say. A story sent with
+Save and update design closes its draft only when it lands; otherwise the
+draft is open again as it was typed. Words typed since are kept, and the
+words that came back are the send's own.
+
+```quint
+pure def ended(finish: C::Phase): bool =
+  finish == C::Applied or finish == C::AskedBack or finish == C::Failed or finish == C::Stopped or finish == C::Cancelled
+
+pure def givesBack(finish: C::Phase): bool = finish == C::Failed or finish == C::Stopped or finish == C::Cancelled
+
+pure def canSendEnded(w: Web, project: str, turn: int, finish: C::Phase, text: str): bool =
+  project == w.project and turn >= 1 and ended(finish) and (w.sent.includes(turn) or (w.drafting and w.draft.sending == turn))
+pure def sendEnded(w: Web, project: str, turn: int, finish: C::Phase, text: str): Web =
+  if (w.sent.includes(turn)) { ...w, sent: w.sent.select(t => t != turn), typed: if (givesBack(finish) and w.typed == "") text else w.typed }
+  else if (finish == C::Applied) { ...w, drafting: false, draft: noDraft }
+  else { ...w, draft: { ...w.draft, sending: 0 } }
+
+pure def lawAnEndedSendGivesBackItsWords(w: Web, turn: int, finish: C::Phase, text: str): bool =
+  (canSendEnded(w, w.project, turn, finish, text) and w.sent.includes(turn) and givesBack(finish) and w.typed == "")
+    implies sendEnded(w, w.project, turn, finish, text).typed == text
+
+pure def lawALandedStoryClosesItsDraft(w: Web, turn: int, text: str): bool =
+  (canSendEnded(w, w.project, turn, C::Applied, text) and not(w.sent.includes(turn))) implies not(sendEnded(w, w.project, turn, C::Applied, text).drafting)
+
+pure val finishValues = Set(C::Applied, C::AskedBack, C::Failed, C::Stopped, C::Cancelled, C::Asked)
+
+pure def sometimesWordsGivenBack(w: Web): bool = w.typed != "" and w.sent.length() == 0 and w.project != "" and w.asking == NotAsking and w.seq >= 1
+
+pure val eval_witness_sometimesWordsGivenBack = (
+  ("showDesign", "prj_1", 1), ("typeMessage", "Add a booking screen"), ("startSend", "prj_1", AskingMessage, 0),
+  ("sendTaken", "prj_1", 1), ("sendEnded", "prj_1", 1, C::Failed, "Add a booking screen")
+)
+```
+
+### The size picker offers the sizes the plan sends at, and a size the plan does not allow is sent at Medium
+
+```quint
+pure def sizeFor(plan: Pr::Plan, chosen: Sz::Size): Sz::Size = if (Pr::sizeAllowed(plan, chosen)) chosen else Sz::Medium
+
+pure def lawTheSizeSentIsOneThePlanAllows(plan: Pr::Plan, chosen: Sz::Size): bool = Pr::sizeAllowed(plan, sizeFor(plan, chosen))
+```
+
+### Send is offered only when billing would hold what it uses, and otherwise the composer says why
+
+The calls in use by a running send or build count as used until it ends.
+When no size the plan allows can be sent, the one prompt says the calls are
+used up; when a smaller size still can, it says so.
+
+```quint
+type Offer = SendIt | CallsInUse | TooFewAtThisSize | NoCallsLeft | AccountClosed
+
+pure def offerOf(account: B::Account, chosenSize: Sz::Size): Offer =
+  if (account.closed) AccountClosed
+  else if (B::grants(account, Pr::Send, chosenSize)) SendIt
+  else if (Pr::sizeAllowed(account.plan, chosenSize) and Pr::allowanceOf(account.plan) - account.used >= Pr::weightOf(chosenSize)) CallsInUse
+  else if (Sz::sizes.some(z => B::grants(account, Pr::Send, z))) TooFewAtThisSize
+  else NoCallsLeft
+
+pure def lawSendOnlyWhenBillingHoldsIt(account: B::Account, chosenSize: Sz::Size): bool =
+  offerOf(account, chosenSize) == SendIt implies B::grants(account, Pr::Send, chosenSize)
+
+pure def lawNoSendAtZero(account: B::Account, chosenSize: Sz::Size): bool =
+  B::left(account) < Pr::weightOf(chosenSize) implies offerOf(account, chosenSize) != SendIt
+
+pure def lawASmallerSizeIsOfferedOnlyWhenOneWorks(account: B::Account, chosenSize: Sz::Size): bool =
+  offerOf(account, chosenSize) == TooFewAtThisSize implies Sz::sizes.some(z => B::grants(account, Pr::Send, z))
+
+pure val chosenSizeValues = Set(Sz::Tiny, Sz::Medium, Sz::Large)
 ```
 
 ## Story: Work with my teams

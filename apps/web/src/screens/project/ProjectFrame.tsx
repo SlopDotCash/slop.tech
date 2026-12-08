@@ -1,9 +1,11 @@
-// spec/web/index.md, "Story: Find and manage my projects"; spec/web/index.md, "Story: Work on the design on its canvas"; spec/web/index.md, "On a phone the project shows the chat or the tab's canvas, one at a time"; spec/web/index.md, "Story: Write the stories and link them to the design"; spec/projects/index.md, "Story: Keep my work mine"; spec/design/index.md, "Story: Undo, redo and restore"
+// spec/web/index.md, "Story: Find and manage my projects"; spec/web/index.md, "Story: Work on the design on its canvas"; spec/web/index.md, "On a phone the project shows the chat or the tab's canvas, one at a time"; spec/web/index.md, "Story: Write the stories and link them to the design"; spec/web/index.md, "Story: Send from the workspace"; spec/projects/index.md, "Story: Keep my work mine"; spec/design/index.md, "Story: Undo, redo and restore"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, EmptyState, Skeleton, useToast } from "@repo/ui"
 import { ids, type ProjectId } from "@vc/kit"
 import { useCallback, useState } from "react"
 import { actionsOn, type Side } from "../../../gen/web.effect.vibe"
 import { useMachine } from "../../../gen/web.react.ts"
+import { accountOf } from "../../account.vibe"
+import { talkOf } from "../../chat.vibe"
 import { designOf } from "../../design.vibe"
 import { Icon, type IconName } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
@@ -66,6 +68,9 @@ function Workspace({ runtime, viewer, card, pane }: { readonly runtime: AppRunti
   const shown = design.kind === "value" ? design.value : undefined
   const actions = actionsOn(card.access, card.phase)
   const canEdit = actions.includes("Rename")
+  const chat = useLive(runtime, `chat/${org}/${project}/${canEdit ? "edit" : "view"}`, () => talkOf(org, project, canEdit))
+  const talk = chat.kind === "value" ? chat.value : undefined
+  const account = useLive(runtime, `account/${viewer.id}`, () => accountOf(viewer.id))
   const waiting = state?.waiting ?? false
   const undoTo = shown?.view.undo
   const redoTo = shown?.view.redo
@@ -160,9 +165,9 @@ function Workspace({ runtime, viewer, card, pane }: { readonly runtime: AppRunti
   ) : shown === undefined ? (
     <Skeleton className="m-4 flex-1 rounded-xl" />
   ) : pane === "stories" ? (
-    <StoriesPane place={place} shown={shown} canEdit={canEdit} />
+    <StoriesPane place={place} shown={shown} talk={talk} account={account.kind === "value" ? account.value.account : undefined} canEdit={canEdit} />
   ) : (
-    <DesignCanvas place={{ runtime, org, project }} shown={shown} canEdit={canEdit} />
+    <DesignCanvas place={{ runtime, org, project }} shown={shown} talk={talk} canEdit={canEdit} />
   )
 
   return (
@@ -182,7 +187,7 @@ function Workspace({ runtime, viewer, card, pane }: { readonly runtime: AppRunti
       </div>
       <div ref={keys} className="flex min-h-0 flex-1 flex-col md:flex-row" data-side={side}>
         <div className={side === "Chat" ? "flex min-h-0 flex-1 md:flex-none" : "hidden min-h-0 md:flex"}>
-          <Composer place={place} shown={shown} canEdit={canEdit} viewer={viewer.id} />
+          <Composer place={place} shown={shown} talk={talk} account={account.kind === "value" ? account.value.account : undefined} canEdit={canEdit} viewer={viewer.id} />
         </div>
         <div className={side === "Canvas" ? "flex min-h-0 flex-1 flex-col" : "hidden min-h-0 flex-1 flex-col md:flex"}>
           <Notice />

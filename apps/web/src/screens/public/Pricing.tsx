@@ -3,7 +3,7 @@ import { Alert, Button, useToast } from "@repo/ui"
 import { type ReactNode, useState } from "react"
 import type { Account } from "../../../gen/billing.effect.vibe"
 import { allowed, callsOf, costOf, type PaidPlan, type Plan, plans, quarters, weightOf } from "../../../gen/billing__prices.ts"
-import { sizes, type Size } from "../../../gen/models__sizes.ts"
+import { sizes } from "../../../gen/models__sizes.ts"
 import { choiceOn, type PlanChoice } from "../../../gen/web.effect.vibe"
 import { accountOf, choosePlan, openPortal } from "../../account.vibe"
 import { Icon } from "../../Icon.tsx"
@@ -16,19 +16,13 @@ import type { Viewer } from "../../session.vibe"
 import { LoadFailed } from "../../shell/Notices.tsx"
 import { CancelPlan } from "../account/Billing.tsx"
 import { count, priceText } from "../account/words.ts"
+import { sizeHints } from "../project/words.ts"
 
 const gives: Readonly<Record<Plan, ReadonlyArray<string>>> = {
   Free: ["Medium size", "Design, stories and version history", "Share with anyone"],
   P20: ["All four sizes", "Create and publish your app", "Your own domain"],
   P100: ["Everything in $20"],
   P200: ["Everything in $20"],
-}
-
-const hints: Readonly<Record<Size, string>> = {
-  Tiny: "Fastest. Good for small fixes.",
-  Small: "Quick, for everyday changes.",
-  Medium: "Best for most things.",
-  Large: "For big or tricky changes.",
 }
 
 const never = [
@@ -144,7 +138,7 @@ function Plans({ runtime, viewer, account, notice }: { readonly runtime: AppRunt
           <ul className="flex flex-col divide-y divide-border rounded-xl border border-border bg-card">
             {sizes.map((size) => (
               <li key={size} className="flex items-center gap-3 p-3">
-                <span className="flex grow flex-col"><strong>{size}</strong><span className="text-sm text-muted-foreground">{hints[size]}</span><span className="text-xs text-muted-foreground">{allowed("Free", "Send", size) ? "On every plan" : "On paid plans"}</span></span>
+                <span className="flex grow flex-col"><strong>{size}</strong><span className="text-sm text-muted-foreground">{sizeHints[size]}</span><span className="text-xs text-muted-foreground">{allowed("Free", "Send", size) ? "On every plan" : "On paid plans"}</span></span>
                 <span className="text-sm whitespace-nowrap tabular-nums">{usesText(weightOf(size))}</span>
               </li>
             ))}

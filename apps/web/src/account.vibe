@@ -18,10 +18,10 @@ import {
   toolSetAdvanced,
 } from "../gen/identity.effect.vibe"
 import { canForgetAdvanced, canKnowAdvanced, checkoutFor, Machine, type Membership } from "../gen/web.effect.vibe"
-import { listed, mine, read } from "./lists.vibe"
+import { cardsOf, listed, type ProjectCard, read } from "./lists.vibe"
 import { signOut, viewer } from "./session.vibe"
 import { browserRedirect } from "./shell/browser.ts"
-import { asked, Refused } from "./transport.vibe"
+import { asked, reasonOf, Refused } from "./transport.vibe"
 
 export service Away {
   go(url: string): void!!
@@ -176,8 +176,12 @@ export effect function setAdvanced(person: PersonId, on: boolean) {
   try asked(toolSetAdvanced.instance.fullName, { org: spaceOf(person), key: person, on })
 }
 
+const stillAnOwner = "Your account is still here. You are the last owner of a team with other people in it: make one of them an owner in People, or delete the team, first."
+
 export effect function deleteAccount(person: PersonId) {
-  try asked(toolDeleteAccount.instance.fullName, { org: spaceOf(person), key: person })
+  const transport = try Transport
+  const reply = try Effect.mapError(transport.tool(toolDeleteAccount.instance.fullName, { org: spaceOf(person), key: person }, ids.make("IdemKey")), (why) => new Refused({ reason: reasonOf(why) }))
+  if (reply.kind === "refused") throw new Refused({ reason: reply.why.kind === "Rejected" ? stillAnOwner : reasonOf(reply.why) })
   try signOut()
 }
 
@@ -247,11 +251,23 @@ effect function everyStaffRead(org: string, first: ReadonlyArray<unknown>) {
 export const staffReadsOf = (person: PersonId) =>
   listed(staffReadsAt(spaceOf(person), 0), { sub: `list:${spaceOf(person)}:record`, areas: [] }) |> Stream.mapEffect(%, (payload) => everyStaffRead(spaceOf(person), itemsOf(payload)))
 
+const minePage = 200
+
+effect function everyProject() {
+  const all: Array<ProjectCard> = []
+  while (true) {
+    const next = try (listed(`/api/v1/lists/mine?limit=${minePage}&offset=${all.length}`, { areas: [] }) |> Stream.runHead(%))
+    const page = Option.isSome(next) ? cardsOf(next.value) : []
+    all.push(...page)
+    if (page.length < minePage) return all
+  }
+}
+
 export effect function copyOf(person: PersonId, email: string) {
-  const listedNow = try (mine(person) |> Stream.runHead(%))
-  const own = Option.isSome(listedNow) ? listedNow.value.cards.filter((card) => card.org === spaceOf(person) && card.phase !== "Deleted") : []
-  const projects = try Effect.forEach(own, (card) => read(toolDownload.instance.fullName, { org: card.org, project: card.project }, Schema.Unknown) |> Effect.map(%, (design) => ({ name: card.name, design })))
-  return { person: email, projects }
+  const own = (try everyProject()).filter((card) => card.org === spaceOf(person) && card.phase === "Active")
+  const loaded = try Effect.forEach(own, (card) => read(toolDownload.instance.fullName, { org: card.org, project: card.project }, Schema.Unknown) |> Effect.option(%) |> Effect.map(%, (design) => ({ name: card.name, design })))
+  const projects = loaded.flatMap((each) => (Option.isSome(each.design) ? [{ name: each.name, design: each.design.value }] : []))
+  return { copy: { person: email, projects }, missed: loaded.filter((each) => Option.isNone(each.design)).map((each) => each.name) }
 }
 
 export interface Passkey {

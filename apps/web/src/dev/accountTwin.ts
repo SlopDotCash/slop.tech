@@ -1,7 +1,9 @@
 // spec/web/index.md, "Story: Choose a plan and know what is left"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Story: Choose what I see"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Work as a team"
 import { ids, type RecordRow, spaceOf } from "@vc/kit"
-import { type Account, canCancelPlan, canChanged, canOpenPortal, canStartCheckout, canSubscribed, changed, initial as noAccount, left, opened, openPortal, portalOpened, startCheckout, subscribed } from "../../gen/billing.ts"
-import { allowanceOf, type PaidPlan, shownCalls } from "../../gen/billing__prices.ts"
+import { type Account, canCancelPlan, canChanged, canCommit, canOpenPortal, canRelease, canReserve, canStartCheckout, canSubscribed, changed, commit, initial as noAccount, left, newPeriod, opened, openPortal, portalOpened, release, reserve, startCheckout, subscribed } from "../../gen/billing.ts"
+import { allowanceOf, allowed, type PaidPlan, shownCalls } from "../../gen/billing__prices.ts"
+import type { Why } from "../../gen/chat.ts"
+import type { Size } from "../../gen/models__sizes.ts"
 import type { Phase, Role } from "../../gen/identity.ts"
 import { memberActions, teamActions } from "../../gen/web.ts"
 import type { Done } from "./designTwin.vibe"
@@ -74,7 +76,7 @@ const nameOf = (email: string) => {
 }
 
 export function makeBillingTwin(kept: AccountKept, { now, next, save, tell }: TwinClock) {
-  const accountOf = (id: string) => (kept.accounts[id] ??= noAccount)
+  const accountOf = (id: string) => (kept.accounts[id] ??= newPeriod(noAccount, now(), now() + month, "Platform"))
 
   const billingSub = (id: string) => `person:${id}/billing/`
 
@@ -134,7 +136,22 @@ export function makeBillingTwin(kept: AccountKept, { now, next, save, tell }: Tw
 
   const billingFrame = (sub: string, who: Person) => (sub === billingSub(who.id) ? frameEvent(next(), accountOf(who.id)) : undefined)
 
-  return { billingTool, stripe, billingFrame }
+  const hold = (id: string, held: string, size: Size): Why => {
+    const a = accountOf(id)
+    if (!canReserve(a, held, "Send", size, "Chat")) return "Busy"
+    const after = reserve(a, held, "Send", size, "Chat")
+    if (after === a) return a.closed ? "Closed" : allowed(a.plan, "Send", size) ? "OutOfCalls" : "NotOnPlan"
+    setAccount(id, after)
+    return "NoReason"
+  }
+
+  const settle = (id: string, held: string, used: boolean) => {
+    const a = accountOf(id)
+    if (used && canCommit(a, held, "Chat")) setAccount(id, commit(a, held, "Chat"))
+    else if (!used && canRelease(a, held, "Chat")) setAccount(id, release(a, held, "Chat"))
+  }
+
+  return { billingTool, stripe, billingFrame, hold, settle }
 }
 
 export function makePeopleTwin(kept: AccountKept, { now, next, save, tell }: TwinClock) {

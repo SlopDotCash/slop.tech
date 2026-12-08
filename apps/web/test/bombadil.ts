@@ -1,5 +1,5 @@
-// spec/web/index.md, "Story: Find and manage my projects"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/web/index.md, "Story: Work on the design on its canvas"; spec/web/index.md, "With Advanced mode off, no advanced detail is shown, from a menu or from an address typed by hand"
-import { actions, always } from "@antithesishq/bombadil"
+// spec/web/index.md, "Story: Find and manage my projects"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/web/index.md, "Story: Work on the design on its canvas"; spec/web/index.md, "With Advanced mode off, no advanced detail is shown, from a menu or from an address typed by hand"; spec/web/index.md, "The composer's chips are the open comments no send has taken, in the order they were made, and a chip whose part was deleted says so"
+import { actions, always, eventually } from "@antithesishq/bombadil"
 import { type ActionTemplate, extract } from "@antithesishq/bombadil/browser"
 
 export * from "@antithesishq/bombadil/browser/defaults"
@@ -45,6 +45,29 @@ const canvasState = extract((state) => {
   const sandbox = frame.getAttribute("sandbox") ?? ""
   return !sandbox.includes("allow-same-origin") && frame.contentDocument === null
 })
+
+const chipState = extract((state) => {
+  const project = /^\/p\/([^/]+)\//.exec(state.window.location.pathname)?.[1]
+  const composer = state.document.querySelector('section[aria-label="Chat"][data-loaded]')
+  if (project === undefined || composer === null || composer.querySelector("#chat-input") === null) return { settled: false, agree: true }
+  const field = (value: unknown, key: string): unknown => (typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined)
+  const listOf = (value: unknown): ReadonlyArray<unknown> => (Array.isArray(value) ? value : [])
+  let kept: unknown
+  try {
+    kept = JSON.parse(state.window.localStorage.getItem("slop.control-twin") ?? "null")
+  } catch {
+    kept = null
+  }
+  const shown = [...composer.querySelectorAll("li[data-comment]")].map((li) => Number(li.getAttribute("data-comment")))
+  const talk = field(field(kept, "talks"), project)
+  const turns = [...(field(talk, "busy") === true ? [field(talk, "current")] : []), ...listOf(field(talk, "queue"))]
+  const taken = turns.flatMap((turn) => listOf(field(turn, "comments")))
+  const comments = listOf(field(field(field(field(kept, "designs"), project), "state"), "comments"))
+  const waiting = comments.filter((c) => field(c, "state") === "Open" && !taken.includes(field(c, "id"))).map((c) => field(c, "id"))
+  return { settled: true, agree: shown.length === waiting.length && shown.every((id, at) => waiting[at] === id) }
+})
+
+export const noChipLeavesButBySendOrRemoval = always(eventually(() => !chipState.current.settled || chipState.current.agree).within(5, "seconds"))
 
 const advancedState = extract((state) => {
   const shown = state.document.querySelector("[data-advanced]") !== null

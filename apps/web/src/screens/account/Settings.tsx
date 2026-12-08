@@ -10,7 +10,7 @@ import { navigate } from "../../location.ts"
 import { to } from "../../routes.ts"
 import { attempt, type Outcome } from "../../run.ts"
 import type { AppRuntime } from "../../runtime.vibe"
-import { addPasskey, removePasskey, signOutDevice, signOutOthers, type Viewer } from "../../session.vibe"
+import { addPasskey, removePasskey, type SignInRefused, signOutDevice, signOutOthers, type Viewer } from "../../session.vibe"
 import { AdvancedFailed, LoadFailed } from "../../shell/Notices.tsx"
 import { chooseTheme, readTheme, type Theme, themes } from "../../shell/theme.ts"
 import { FormDialog } from "../projects/ProjectDialogs.tsx"
@@ -101,9 +101,9 @@ function Passkeys({ runtime, viewer }: { readonly runtime: AppRuntime; readonly 
 function Devices({ runtime, viewer }: { readonly runtime: AppRuntime; readonly viewer: Viewer }) {
   const { toast } = useToast()
   const live = useLive(runtime, `devices/${viewer.device}`, () => devicesOf(viewer.device))
-  const out = async (asked: Promise<Outcome<void, unknown>>, done: string) => {
+  const out = async (asked: Promise<Outcome<void, SignInRefused>>, done: string) => {
     const ended = await asked
-    toast(ended.kind === "failed" ? { title: "Still signed in there. Try again.", variant: "danger" } : { title: done, variant: "success" })
+    toast(ended.kind === "failed" ? { title: ended.error?.reason ?? "Still signed in there. Try again.", variant: "danger" } : { title: done, variant: "success" })
   }
   if (live.kind === "failed") return <LoadFailed why={live.error} retry={live.retry} subject="Your devices" />
   if (live.kind === "waiting") return <Skeleton className="h-16 rounded-xl" />
@@ -153,8 +153,9 @@ function DownloadCopy({ runtime, viewer }: { readonly runtime: AppRuntime; reado
     setBusy(true)
     const outcome = await attempt(runtime, copyOf(viewer.id, viewer.email))
     setBusy(false)
-    if (outcome.kind === "failed") return toast({ title: "The copy did not download. Try again.", variant: "danger" })
-    setCopy({ value: outcome.value })
+    if (outcome.kind === "failed") return toast({ title: outcome.error?.kind === "Forbidden" ? "Sign in again to download a copy." : "The copy did not download. Try again.", variant: "danger" })
+    setCopy({ value: outcome.value.copy })
+    if (outcome.value.missed.length > 0) toast({ title: `The copy is missing ${outcome.value.missed.join(", ")}, which did not load. Download again to try them.`, variant: "danger" })
   }
   return (
     <>
@@ -172,7 +173,7 @@ function DeleteAccount({ runtime, viewer, onClose }: { readonly runtime: AppRunt
     setBusy(true)
     const outcome = await attempt(runtime, deleteAccount(viewer.id))
     setBusy(false)
-    if (outcome.kind === "failed") return setProblem("Your account is still here. If you are the last owner of a team with other people in it, make one of them an owner in People, or delete the team, first.")
+    if (outcome.kind === "failed") return setProblem(outcome.error?.reason ?? "Your account is still here. Try again.")
     navigate(to.home)
     toast({ title: "Your account is deleted", variant: "success" })
   }

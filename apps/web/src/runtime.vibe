@@ -3,6 +3,7 @@ import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import { decodeState, initial, Machine, machineOver } from "../gen/web.effect.vibe"
 import type { Web } from "../gen/web.effect.vibe"
 import { awayLayer } from "./account.vibe"
+import { chatViews } from "./chat.vibe"
 import { designViews } from "./design.vibe"
 import { makeHttpLists } from "./lists.vibe"
 import { type HttpSessionOptions, makeHttpSession } from "./session.vibe"
@@ -47,6 +48,7 @@ export function appLayer(options: AppOptions) {
     makeHttpTransport(options),
     makeHttpLists(options),
     designViews,
+    chatViews,
     Layer.provide(workspaceMachine, KeyValueStore.layerStorage(options.storage)),
   )
 }

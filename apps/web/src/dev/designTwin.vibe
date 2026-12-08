@@ -78,6 +78,16 @@ function stepped(d: TwinDesign, pages: Pages, event: Design.Event, by: Design.Se
   return { value: viewOf(d), seq: d.seq }
 }
 
+export function wholeOf(d: TwinDesign, pages: Pages) {
+  const { doc } = d.state
+  return {
+    summary: "",
+    screens: doc.screens.map((s) => ({ id: s.id, name: s.name, html: htmlOf(pages, doc, s) })),
+    stories: doc.stories.map((s) => ({ id: s.id, title: s.title, purpose: s.purpose, behind: s.behind, steps: s.steps.map((p) => ({ id: p.id, text: p.text, elements: p.links.map(String) })) })),
+    removed: [] as Array<number>,
+  }
+}
+
 const turnOf = Schema.decodeUnknownOption(DesignChange)
 
 export function landTurn(d: TwinDesign, pages: Pages, turn: unknown, at: number): Done | undefined {

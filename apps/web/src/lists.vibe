@@ -60,7 +60,7 @@ const cardOf = (row: unknown): ReadonlyArray<ProjectCard> => {
   return org !== undefined && project !== undefined && Option.isSome(card) ? [{ ...card.value, org, project }] : []
 }
 
-const cardsOf = (payload: unknown): ReadonlyArray<ProjectCard> =>
+export const cardsOf = (payload: unknown): ReadonlyArray<ProjectCard> =>
   isRecord(payload) && Array.isArray(payload.items) ? payload.items.flatMap(cardOf) : []
 
 export function makeHttpLists(options: HttpOptions = {}) {

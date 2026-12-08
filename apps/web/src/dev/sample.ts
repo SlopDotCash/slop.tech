@@ -1,4 +1,5 @@
-// spec/design/index.md, "Story: Change the design and its stories together"
+// spec/design/index.md, "Story: Change the design and its stories together"; spec/chat/index.md, "Story: Design by chatting"
+import type { Helper } from "./chatTwin.ts"
 
 const style = "<style>body{font-family:system-ui,sans-serif;margin:0;padding:2rem}main{display:flex;flex-direction:column;gap:1rem;max-width:32rem}button{font:inherit;padding:.6rem 1rem;border-radius:.5rem}</style>"
 
@@ -31,3 +32,8 @@ export function sampleDesign(prompt: string) {
     summary: "made the first screens",
   }
 }
+
+export const sampleHelper: Helper = ({ turn, doc }) =>
+  doc.screens.length === 0 && turn.text !== ""
+    ? { kind: "change", change: sampleDesign(turn.text) }
+    : { kind: "question", reply: "This preview has no design helper, so nothing changed. Nothing was used." }
