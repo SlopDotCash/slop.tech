@@ -319,9 +319,14 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
   setInput(promptBox, "a simple todo app")
   await clickButton("Start")
 
-  await vi.waitFor(() => assert.isTrue(srv.toolCalls.some((c) => c.tool === "projects_create")))
+  await vi.waitFor(() => {
+    assert.isTrue(srv.toolCalls.some((c) => c.tool === "projects_create"))
+    assert.isTrue(srv.toolCalls.some((c) => c.tool === "chat_startThread"))
+  })
   const projectId = String(srv.toolCalls.find((c) => c.tool === "projects_create")?.input.project)
   const threadId = String(srv.toolCalls.find((c) => c.tool === "chat_startThread")?.input.thread)
+  assert.isDefined(ids.parse("ProjectId", projectId))
+  assert.isDefined(ids.parse("ThreadId", threadId))
 
   await vi.waitFor(() => assert.strictEqual(window.location.pathname, `/${srv.orgId}/${projectId}/chat`))
   assert.notInclude(document.body.textContent ?? "", "Not found")
