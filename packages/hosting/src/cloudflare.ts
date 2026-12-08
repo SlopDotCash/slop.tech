@@ -1,4 +1,5 @@
 // spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Watch logs, requests, errors and cost"
+import { Schema } from "effect";
 
 export interface CloudflareConfig {
   readonly apiUrl: string;
@@ -60,6 +61,19 @@ export interface CustomHostnameResult {
   readonly status: string;
   readonly sslStatus: string;
   readonly active: boolean;
+}
+
+const CustomHostnameRecord = Schema.Struct({
+  id: Schema.NonEmptyString,
+  hostname: Schema.NonEmptyString,
+  status: Schema.optional(Schema.String),
+  ssl: Schema.optional(Schema.NullOr(Schema.Struct({ status: Schema.optional(Schema.String) }))),
+});
+
+function customHostnameResult(record: typeof CustomHostnameRecord.Type): CustomHostnameResult {
+  const { id, hostname, status = "pending" } = record;
+  const sslStatus = record.ssl?.status ?? "pending_validation";
+  return { id, hostname, status, sslStatus, active: status === "active" && sslStatus === "active" };
 }
 
 export interface HyperdriveResult {
@@ -325,40 +339,39 @@ export async function createCustomHostname(
   appKey: string,
 ): Promise<CustomHostnameResult> {
   const url = `${trimSlash(config.apiUrl)}/client/v4/zones/${encodeURIComponent(config.zoneId)}/custom_hostnames`;
+  const requested = hostname.toLowerCase();
   const response = await fetch(url, {
     method: "POST",
     headers: cfHeaders(config, { "content-type": "application/json" }),
     body: JSON.stringify({
-      hostname,
+      hostname: requested,
       ssl: { method: "http", type: "dv" },
       custom_metadata: { app: appKey },
     }),
   });
-  const result = await parseEnvelope<{ readonly id: string; readonly hostname: string; readonly status: string; readonly ssl?: { readonly status?: string } }>(
-    response,
-    "create custom hostname",
+  const result = Schema.decodeUnknownSync(CustomHostnameRecord)(
+    await parseEnvelope<unknown>(response, "create custom hostname"),
   );
-  const sslStatus = result.ssl?.status ?? "pending_validation";
-  return { id: result.id, hostname: result.hostname, status: result.status, sslStatus, active: result.status === "active" };
+  if (result.hostname.toLowerCase() !== requested) throw new Error("Cloudflare created a different custom hostname");
+  return customHostnameResult(result);
 }
 
 export async function checkCustomHostname(
   config: CloudflareConfig,
   hostname: string,
 ): Promise<CustomHostnameResult | undefined> {
-  const url = `${trimSlash(config.apiUrl)}/client/v4/zones/${encodeURIComponent(config.zoneId)}/custom_hostnames?hostname=${encodeURIComponent(hostname)}`;
+  const requested = hostname.toLowerCase();
+  const url = `${trimSlash(config.apiUrl)}/client/v4/zones/${encodeURIComponent(config.zoneId)}/custom_hostnames?hostname.exact=${encodeURIComponent(requested)}`;
   const response = await fetch(url, {
     method: "GET",
     headers: cfHeaders(config),
   });
-  const items = await parseEnvelope<readonly { readonly id: string; readonly hostname: string; readonly status: string; readonly ssl?: { readonly status?: string } }[]>(
-    response,
-    "check custom hostname",
+  const items = Schema.decodeUnknownSync(Schema.Array(CustomHostnameRecord))(
+    await parseEnvelope<unknown>(response, "check custom hostname"),
   );
-  const found = items[0];
-  if (found === undefined) return undefined;
-  const sslStatus = found.ssl?.status ?? "pending_validation";
-  return { id: found.id, hostname: found.hostname, status: found.status, sslStatus, active: found.status === "active" };
+  const [found, duplicate] = items.filter((item) => item.hostname.toLowerCase() === requested);
+  if (duplicate !== undefined) throw new Error("Cloudflare returned multiple matching custom hostnames");
+  return found === undefined ? undefined : customHostnameResult(found);
 }
 
 export async function deleteCustomHostname(config: CloudflareConfig, hostnameId: string): Promise<boolean> {

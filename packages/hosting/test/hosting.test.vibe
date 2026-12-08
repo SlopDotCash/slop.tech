@@ -357,20 +357,37 @@ it.live(`${storySecrets} and ${storyDomain} — write-only per-env secrets with 
         ),
       )
 
+      const hostnameSettings = try Effect.tryPromise(() =>
+        sendHttp("POST", `${endpoints.cloudflare}/__control/script`, {
+          namespace,
+          body: { hostnameCertificateActivationMs: 120_000, omitPendingHostnameStatus: true },
+        }),
+      )
+      try same(hostnameSettings.status, 200)
       try callTool(cells, memberOf(org, "Owner"), "hosting_acceptDomainFee", { org, project, key })
       try callTool(cells, memberOf(org, "Owner"), "hosting_addDomain", { org, project, key, hostname: "shop.example.com" })
       const awaiting = try readApp(cells, org, project, key)
       try same(awaiting.domain, "AwaitingRecord")
       try same(awaiting.hostname, "shop.example.com")
 
-      try cells.advance(120_000)
-      const dnsStatus = try Effect.tryPromise(() =>
+      const lookup = (hostname: string) => Effect.tryPromise(() =>
         checkCustomHostname(
           { apiUrl: endpoints.cloudflare, accountId, zoneId, dispatchNamespace: "vc-sd-ns", token: "cf_twin_token", namespace },
-          "shop.example.com",
+          hostname,
         ),
       )
-      try check(dnsStatus?.active === true, "Cloudflare-for-SaaS custom hostname should become active")
+      const pending = try lookup("shop.example.com")
+      try same([pending?.status, pending?.active], ["pending", false])
+      try cells.advance(60_000)
+      const waitingForCertificate = try lookup("shop.example.com")
+      try same(
+        [waitingForCertificate?.status, waitingForCertificate?.sslStatus, waitingForCertificate?.active],
+        ["active", "pending_validation", false],
+      )
+      try cells.advance(60_000)
+      const dnsStatus = try lookup("SHOP.Example.com")
+      try same([dnsStatus?.hostname, dnsStatus?.status, dnsStatus?.sslStatus, dnsStatus?.active], ["shop.example.com", "active", "active", true])
+      try same(try lookup("another.shop.example.com"), undefined)
 
       try sendJobEvent(cells, dir, ref, key, [{ type: "seeRecord" }])
       try same((try readApp(cells, org, project, key)).domain, "Serving")
@@ -379,6 +396,7 @@ it.live(`${storySecrets} and ${storyDomain} — write-only per-env secrets with 
       const removed = try readApp(cells, org, project, key)
       try same(removed.domain, "NoDomain")
       try check(!removed.fees.includes("DomainFee"), "removing domain must drop DomainFee")
+      try same(try lookup("shop.example.com"), undefined)
       try cells.close()
     }
   },
