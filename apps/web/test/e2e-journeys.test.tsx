@@ -115,6 +115,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   let releaseIdem: ToolRecord["idem"]
   let assertedRelease = false
   let releaseStatus: "requested" | "approved" | "publishing" | undefined
+  let releaseRead: "available" | "drop-next" | "dropped" = "available"
   let liveRelease = { revisionId: "previous-main-push", sha: "a".repeat(40), version: 12, url: "https://harbor.slop.example", status: "live" }
   let seq = 1
   const watchers = new Map<string, Set<ServerResponse>>()
@@ -517,6 +518,11 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         toolCalls.push({ tool, input: body, idem, ask })
 
         if (options.publishRelease && tool === "hosting_readHosting") {
+          if (releaseRead === "drop-next") {
+            releaseRead = "dropped"
+            res.destroy()
+            return
+          }
           const approval = releaseStatus === undefined ? undefined : {
             revisionId: releaseCandidate.revisionId, sha: releaseCandidate.sha, status: releaseStatus,
           }
@@ -687,6 +693,8 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     checkoutUrl,
     checkoutAsk: () => checkoutAsk,
     expireCheckout: () => { expireCheckout = true },
+    interruptReleaseRead: () => { releaseRead = "drop-next" },
+    interruptedReleaseRead: () => releaseRead === "dropped",
     completeRelease: () => {
       if (releaseStatus !== "publishing") throw new Error("release was not approved and queued")
       liveRelease = { revisionId: releaseCandidate.revisionId, sha: releaseCandidate.sha, version: releaseCandidate.version, url: liveRelease.url, status: "live" }
@@ -1328,6 +1336,8 @@ it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey
   await page.shows("Publishing")
   await page.shows("v12 live")
   assert.notInclude(page.text(), "v13 live")
+  page.srv.interruptReleaseRead()
+  await vi.waitFor(() => assert.isTrue(page.srv.interruptedReleaseRead()), { timeout: 4000 })
   page.srv.completeRelease()
   await page.shows("v13 live")
 

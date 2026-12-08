@@ -29,6 +29,7 @@ export type ReleaseAction = "requestApproval" | "approve" | "promote"
 export interface ReleaseProject { readonly org: OrgId; readonly project: ProjectId }
 
 const releaseChanges = new Set(["tool:hosting_requestApproval", "tool:hosting_approve", "tool:hosting_promote"])
+type Refresh = "idle" | "publishing" | "retry"
 
 export function watchRelease(project: ReleaseProject) {
   return Stream.unwrap(effect {
@@ -40,14 +41,17 @@ export function watchRelease(project: ReleaseProject) {
     const frames = (try Transport).watch({ kind: "project", ...project }, "hosting", "" as InstanceKey)
     try Effect.forkScoped(Effect.ignore(Stream.runForEach(frames, () => Queue.offer(changes, undefined))))
     try Queue.offer(changes, undefined)
-    return Stream.unfold(false, (publishing) => effect {
-      if (publishing) try Effect.raceFirst(Queue.take(changes), Effect.sleep("1 second"))
-      else try Queue.take(changes)
-      const reply = try callTool("hosting_readHosting", project)
+    return Stream.unfold("idle" as Refresh, (refresh) => effect {
+      if (refresh === "idle") try Queue.take(changes)
+      else try Effect.raceFirst(Queue.take(changes), Effect.sleep(refresh === "publishing" ? "1 second" : "3 seconds"))
+      const reply = callTool("hosting_readHosting", project) catch () => undefined
+      if (reply === undefined) return [undefined, "retry"] as const
       const result = Schema.decodeUnknownOption(ReadHosting)(reply.kind === "done" ? reply.value : undefined)
-      if (Option.isNone(result)) return [undefined, publishing] as const
+      if (Option.isNone(result)) return [undefined, refresh] as const
       const release = result.value.release
-      return [release, release?.approval?.status === "publishing"] as const
+      const approval = release?.approval
+      const publishing = approval?.status === "publishing" && !sameRelease(release?.production, approval)
+      return [release, publishing ? "publishing" : "idle"] as const
     })
   })
 }

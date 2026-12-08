@@ -89,7 +89,7 @@ export function ProductionRelease({ where, project, canBuild, canApprove }: {
       ) : <span className="text-lg font-medium">{live.kind === "waiting" ? "Loading production" : release === undefined ? "Production publishing is unavailable" : "Not live yet"}</span>}
       {candidate ? (
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <span className="font-mono text-sm" title={candidate.sha}>v{candidate.version} · {candidate.sha.slice(0, 12)}</span>
+          <span className="break-all font-mono text-sm">v{candidate.version} · {candidate.sha}</span>
           {status === "publishing" ? <span role="status">Publishing</span> : null}
           {status === "approved" && canApprove ? <Button disabled={busy} onClick={() => void submit("promote", candidate)}>Deploy to production</Button> : null}
           {status === "requested" && !canApprove ? <span role="status">Awaiting approval</span> : null}
