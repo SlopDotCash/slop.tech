@@ -3,7 +3,7 @@ import { CellStore, Projector, accept, bindTools, defineArea, host, wholeState }
 import type { CellRef, GenMachine, InstanceKey, Instant, Job, Lens, OrgId, ProjectId, SqlDriver, ToolError } from "@vc/kit"
 import type { Sender } from "../gen/_machine.ts"
 import type { Call, Event, Party } from "../gen/models.effect.vibe"
-import { acceptProjectsPurgeModels, apply, decodeEvent, decodeState, initial, lostAfter, opaque, toolOpenModels, toolSettleModels } from "../gen/models.effect.vibe"
+import { acceptChatAskModels, acceptChatSettleModels, acceptProjectsPurgeModels, apply, decodeEvent, decodeState, initial, lostAfter, opaque, toolOpenModels, toolSettleModels } from "../gen/models.effect.vibe"
 import { Schemas as SizeSchemas } from "../gen/models__sizes.effect.vibe"
 import { kept, masked, whole } from "./gateway.vibe"
 import { CallRecords, makeCallRecords, parts, storedOf, type CallPlace, type Part } from "./records.vibe"
@@ -38,6 +38,25 @@ const OpenInput = Schema.Struct({
 const SettleInput = Schema.Struct({
   org: Schema.String,
   project: Schema.String,
+  call: Schema.String,
+  ending: Schema.Literals(["Answered", "Failed", "Stopped"]),
+  response: Schema.Unknown,
+  input: Schema.Number,
+  output: Schema.Number,
+  cached: Schema.Number,
+  at: Schema.Number,
+})
+
+const AskedMessage = Schema.Struct({
+  call: Schema.String,
+  size: SizeSchemas.Size,
+  whose: Schema.String,
+  trace: Schema.String,
+  request: Schema.Unknown,
+  at: Schema.Number,
+})
+
+const SettledMessage = Schema.Struct({
   call: Schema.String,
   ending: Schema.Literals(["Answered", "Failed", "Stopped"]),
   response: Schema.Unknown,
@@ -266,6 +285,24 @@ export const models = defineArea({
   tools: modelsTools,
   emits: [],
   accepts: [
+    accept(
+      acceptChatAskModels.instance,
+      AskedMessage,
+      (m) => ({
+        event: { type: "openAsked", asked: m.size, whose: m.whose, trace: m.trace, request: kept(m.request), at: m.at } satisfies Event,
+        detail: { request: whole(m.request) } satisfies Held,
+      }),
+      () => succeed(asParty("Chat")),
+    ),
+    accept(
+      acceptChatSettleModels.instance,
+      SettledMessage,
+      (m) => ({
+        event: { type: "finishAsked", ending: m.ending, response: kept(m.response), input: m.input, output: m.output, cached: m.cached, at: m.at } satisfies Event,
+        detail: { response: whole(m.response) } satisfies Held,
+      }),
+      () => succeed(asParty("Chat")),
+    ),
     accept(
       acceptProjectsPurgeModels.instance,
       Schema.Struct({}),

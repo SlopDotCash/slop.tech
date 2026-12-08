@@ -633,7 +633,9 @@ Reading the document shown and its screens needs only access to the
 project, and comments are open to anyone who can see it, a visitor with the
 link included; a visitor sees only visitors' comments and no one's account.
 Version history, an earlier version's screens and a download of the design
-need Build, as every change to the document does.
+need Build, as every change to the document does. A chat turn's change
+comes from the chat as one change, or as the turn's refusal when that
+change was refused, and the design tells the chat the version it landed as.
 
 ```quint
 import tool as T from "../kinds/tool"
@@ -643,6 +645,22 @@ pure val acceptProjectsDuplicateDesign: W::Wire = {
   name: "projectsDuplicateDesign", side: W::Accept, from: "projects",
   after: Set("duplicate"), to: "design",
   does: "seedFrom", as: "Projects", onRefused: W::Drop, machine: reflected
+}
+
+pure val acceptChatApplyDesign: W::Wire = {
+  name: "chatApplyDesign", side: W::Accept, from: "chat",
+  after: Set("answer"), to: "design",
+  does: "applyTurn", as: "Chat", onRefused: W::Drop, machine: reflected
+}
+pure val acceptChatRejectDesign: W::Wire = {
+  name: "chatRejectDesign", side: W::Accept, from: "chat",
+  after: Set("answer"), to: "design",
+  does: "rejectTurn", as: "Chat", onRefused: W::Absorb, machine: reflected
+}
+pure val emitDesignSettleChat: W::Wire = {
+  name: "designSettleChat", side: W::Emit, from: "design",
+  after: Set("applyTurn", "rejectTurn"), to: "chat",
+  does: "land", as: "Design", onRefused: W::Drop, machine: reflected
 }
 
 pure val toolReadDocument: T::Tool = {

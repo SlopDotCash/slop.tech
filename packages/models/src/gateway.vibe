@@ -285,11 +285,18 @@ export function usedTools(tally: Tally): boolean {
   return tally.choices.some((choice) => choice.tools.length > 0)
 }
 
-export effect function ask(base: string, key: string, attempt: string, size: Size, body: Readonly<Record<string, unknown>>): Asked!{ readonly retryable: boolean } {
+const unwatched = (_tally: Tally): void!{ readonly retryable: boolean } => Effect.void
+
+export effect function ask(base: string, key: string, attempt: string, size: Size, body: Readonly<Record<string, unknown>>, seen: (tally: Tally) => void!{ readonly retryable: boolean } = unwatched): Asked!{ readonly retryable: boolean } {
   provide FetchHttpClient.layer {
     const response = HttpClient.execute(gatewayRequest(base, key, attempt, gatewayBody(size, body))) catch effect () => { throw { retryable: true } }
-    const text = response.text catch effect () => { throw { retryable: true } }
-    return { status: response.status, tally: tallyEnd(tallyFeed(tallyStart, text)) }
+    const decoder = new TextDecoder()
+    const fed = Stream.runFoldEffect(response.stream, () => tallyStart, (tally, bytes) => effect {
+      const next = tallyFeed(tally, decoder.decode(bytes, { stream: true }))
+      try seen(next)
+      return next
+    }) catch effect () => { throw { retryable: true } }
+    return { status: response.status, tally: tallyEnd(tallyFeed(fed, decoder.decode())) }
   }
 }
 

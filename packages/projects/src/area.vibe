@@ -51,6 +51,13 @@ const CreateProjectInput = Schema.Struct({
   prompt: Schema.optional(Schema.String),
 })
 
+schema PromptDetail {
+  readonly prompt: string
+  readonly who: string
+}
+
+const promptOf = Schema.decodeUnknownOption(PromptDetail)
+
 schema RenameProjectInput {
   org: string
   project: string
@@ -221,7 +228,8 @@ const projectTools = bindTools(
       at: projectAt,
       run: (acting, input, send) => effect {
         const actor = try stepAs(acting, "Build", (by) => by === "Owner")
-        const stepped = try send(input.project as InstanceKey, { type: "create", origin: input.origin, name: input.name ?? "" } satisfies Event, actor)
+        const who = acting.principal.kind === "person" ? acting.principal.person : ""
+        const stepped = try send(input.project as InstanceKey, { type: "create", origin: input.origin, name: input.name ?? "" } satisfies Event, actor, { prompt: (input.prompt ?? "").trim(), who } satisfies PromptDetail)
         return stepped.after
       },
     },
@@ -334,6 +342,15 @@ export const projects = defineArea({
       },
       (msg: { readonly org: string; readonly project: string }) => ({ cell: copyCell(msg), key: "design" as InstanceKey }),
       true,
+    ),
+    emit(
+      gen.emitProjectsPromptChat.instance,
+      (accepted: Project, _before: unknown, detail: unknown) => {
+        const asked = promptOf(detail)
+        if (!accepted.fromPrompt || Option.isNone(asked) || asked.value.prompt === "" || asked.value.who === "") return undefined
+        return { who: asked.value.who, text: asked.value.prompt }
+      },
+      (_msg, from) => hereAt(from, "chat" as InstanceKey),
     ),
     emit(gen.emitProjectsPurgeModels.instance, () => ({}), (_msg, from) => hereAt(from, everyInstance)),
     emit(

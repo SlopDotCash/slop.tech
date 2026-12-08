@@ -415,6 +415,11 @@ pure val emitProjectsDuplicateDesign: W::Wire = {
   after: Set("duplicate"), to: "design",
   does: "seedFrom", as: "Projects", onRefused: W::Drop, machine: reflected
 }
+pure val emitProjectsPromptChat: W::Wire = {
+  name: "projectsPromptChat", side: W::Emit, from: "projects",
+  after: Set("create"), to: "chat",
+  does: "prompt", as: "Projects", onRefused: W::Drop, machine: reflected
+}
 pure val emitProjectsPurgeModels: W::Wire = {
   name: "projectsPurgeModels", side: W::Emit, from: "projects",
   after: Set("purge"), to: "models",

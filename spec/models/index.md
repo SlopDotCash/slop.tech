@@ -104,7 +104,8 @@ The proxy opens a build helper's call (`open`), the chat its turns and the
 builds their plans (`openAsked`). A new id starts a record. The same id
 opened again by the same part, with the same size, whose and trace, after it
 failed, was stopped or was lost is a retry: the same record, one more
-attempt, its outcome and usage cleared for the attempt that follows. A call
+attempt, its outcome and usage cleared for the attempt that follows; the
+same id opened by another part changes nothing. A call
 that is still open, or was answered, is not opened again, so two attempts
 never run at once.
 
@@ -128,15 +129,16 @@ pure def open(c: Call, asked: Size, whose: str, trace: str, request: str, at: in
   openedAs(asked, whose, trace, request, at, Run, c)
 pure def canOpenAsked(c: Call, asked: Size, whose: str, trace: str, request: str, at: int, by: Party): bool = and {
   by == Chat or by == Builds,
-  opens(c, asked, whose, trace, request, at, originOf(by)),
+  opens(c, asked, whose, trace, request, at, Turn) or opens(c, asked, whose, trace, request, at, BuildPlan),
 }
 pure def openAsked(c: Call, asked: Size, whose: str, trace: str, request: str, at: int, by: Party): Call =
-  openedAs(asked, whose, trace, request, at, originOf(by), c)
+  if (opens(c, asked, whose, trace, request, at, originOf(by))) openedAs(asked, whose, trace, request, at, originOf(by), c) else c
 ```
 
 ### A call is settled answered, failed or stopped, with the usage the gateway reported
 
-Only the part that asked the gateway settles, the one that opened the call:
+Only the part that asked the gateway settles, the one that opened the call,
+and another part's settling changes nothing:
 the proxy a build helper's call (`finish`), and the chat its turns and the
 builds their plans (`finishAsked`). It holds the whole request it sent, so
 what is kept is never what is sent. The usage is never negative, and what
@@ -158,11 +160,11 @@ pure def finish(c: Call, ending: Phase, response: str, input: int, output: int, 
   closedWith(ending, response, input, output, cached, at, c)
 pure def canFinishAsked(c: Call, ending: Phase, response: str, input: int, output: int, cached: int, at: int, by: Party): bool = and {
   by == Chat or by == Builds,
-  c.origin == originOf(by),
+  c.origin != Run,
   settles(c, ending, response, input, output, cached, at),
 }
 pure def finishAsked(c: Call, ending: Phase, response: str, input: int, output: int, cached: int, at: int, by: Party): Call =
-  closedWith(ending, response, input, output, cached, at, c)
+  if (c.origin == originOf(by)) closedWith(ending, response, input, output, cached, at, c) else c
 ```
 
 ### A call nobody settles in ten minutes is lost
@@ -364,8 +366,9 @@ pure def lawEachReadingIsRecorded(readings: List[Reading], r: Reader, who: str, 
 
 ### Models declares its tools
 
-The proxy opens and settles a build helper's call; nothing else may. A
-project's purge forgets each of its calls.
+The proxy opens and settles a build helper's call; nothing else may. The
+chat opens and settles each call a turn's helper made, in one go once the
+call has ended. A project's purge forgets each of its calls.
 
 ```quint
 import tool as T from "../kinds/tool"
@@ -375,6 +378,17 @@ pure val acceptProjectsPurgeModels: W::Wire = {
   name: "projectsPurgeModels", side: W::Accept, from: "projects",
   after: Set("purge"), to: "models",
   does: "forget", as: "Projects", onRefused: W::Drop, machine: reflected
+}
+
+pure val acceptChatAskModels: W::Wire = {
+  name: "chatAskModels", side: W::Accept, from: "chat",
+  after: Set("record"), to: "models",
+  does: "openAsked", as: "Chat", onRefused: W::Drop, machine: reflected
+}
+pure val acceptChatSettleModels: W::Wire = {
+  name: "chatSettleModels", side: W::Accept, from: "chat",
+  after: Set("record"), to: "models",
+  does: "finishAsked", as: "Chat", onRefused: W::Drop, machine: reflected
 }
 
 pure val toolOpenModels: T::Tool = {

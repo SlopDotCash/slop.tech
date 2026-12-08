@@ -25,6 +25,9 @@ import {
 import type { Sender } from "../gen/_machine.ts"
 import {
   Schemas,
+  acceptChatCommitBilling,
+  acceptChatReleaseBilling,
+  acceptChatReserveBilling,
   acceptIdentityClosedBilling,
   apply,
   canGraceEnded,
@@ -33,10 +36,12 @@ import {
   decodeEvent,
   decodeState,
   day,
+  emitBillingDecideChat,
   emitBillingPauseHosting,
   emitBillingResumeHosting,
   grace,
   graceEnded,
+  holding,
   initial,
   left,
   marginOf,
@@ -51,8 +56,8 @@ import {
   type Margin,
   type Party,
 } from "../gen/billing.effect.vibe"
-import { Schemas as PriceSchemas, isPaid, priceOf, rateOf, shownCalls, type PaidPlan, type Plan } from "../gen/billing__prices.effect.vibe"
-import { sizes, type Size } from "../gen/models__sizes.effect.vibe"
+import { Schemas as PriceSchemas, allowed, isPaid, priceOf, rateOf, shownCalls, type PaidPlan, type Plan } from "../gen/billing__prices.effect.vibe"
+import { Schemas as SizeSchemas, sizes, type Size } from "../gen/models__sizes.effect.vibe"
 import { decodeUtf8, signStripePayload, verifyStripeSignature } from "./crypto.ts"
 import { BillingProviders, billingProvidersLayer, lookupKeyOf, paidPlans, stripeApiVersion, type BillingProviderError } from "./providers.vibe"
 import { senderOf } from "./sender.auth.ts"
@@ -267,7 +272,33 @@ function appCell(app: string): { readonly cell: CellRef; readonly key: InstanceK
   return { cell: { kind: "project", org: org as OrgId, project: project as ProjectId }, key: "" as InstanceKey }
 }
 
+const ChatHold = Schema.Struct({ org: Schema.String, project: Schema.String, turn: Schema.Number, hold: Schema.String, size: SizeSchemas.Size })
+type ChatHold = typeof ChatHold.Type
+
+const ReserveMessage = Schema.Struct({ ...ChatHold.fields, who: Schema.String })
+
+schema SettleMessage {
+  readonly hold: string
+}
+
+const chatHoldOf = Schema.decodeUnknownOption(ChatHold)
+
+function decided(after: Account, before: unknown, detail: unknown) {
+  const asked = chatHoldOf(detail)
+  if (Option.isNone(asked)) return undefined
+  const { org, project, turn, hold, size } = asked.value
+  const granted = holding(after, hold) && !holding(before as Account, hold)
+  return { org, project, turn, granted, refusal: granted ? "NoReason" as const : allowed(after.plan, "Send", size) ? "OutOfCalls" as const : "NotOnPlan" as const }
+}
+
+const fromChat = () => succeed(senderOf("Chat"))
+
 const billingEmits = [
+  emit<Account, unknown, NonNullable<ReturnType<typeof decided>>>(
+    emitBillingDecideChat.instance,
+    decided,
+    (msg) => ({ cell: { kind: "project", org: msg.org as OrgId, project: msg.project as ProjectId }, key: "chat" as InstanceKey }),
+  ),
   emit<Account, void, { readonly app: string }>(
     emitBillingPauseHosting.instance,
     (after, before) => {
@@ -446,6 +477,24 @@ export const billing = defineArea({
   tools: billingTools,
   emits: billingEmits,
   accepts: [
+    accept(
+      acceptChatReserveBilling.instance,
+      ReserveMessage,
+      (m) => ({ event: { type: "reserve" as const, hold: m.hold, work: "Send" as const, modelSize: m.size } satisfies Event, detail: { org: m.org, project: m.project, turn: m.turn, hold: m.hold, size: m.size } satisfies ChatHold }),
+      fromChat,
+    ),
+    accept(
+      acceptChatCommitBilling.instance,
+      SettleMessage,
+      (m) => ({ event: { type: "commit" as const, hold: m.hold } satisfies Event, detail: undefined }),
+      fromChat,
+    ),
+    accept(
+      acceptChatReleaseBilling.instance,
+      SettleMessage,
+      (m) => ({ event: { type: "release" as const, hold: m.hold } satisfies Event, detail: undefined }),
+      fromChat,
+    ),
     accept(
       acceptIdentityClosedBilling.instance,
       Schema.Struct({}),

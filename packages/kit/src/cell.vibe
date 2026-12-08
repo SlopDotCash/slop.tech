@@ -3,7 +3,7 @@ import type {
   Acting, CellDef, CellKind, CellRef, CellRuntime, Command, Frame, IdemKey, InstanceKey, Instant, LogPosition,
   Policies, Principal, ProjectorShape, Reply, ServiceName, Signal, SqlValue, ToolError, Verified,
 } from "./kit.ts"
-import { CellStore, Clock, Courier, CurrentArea, Projector, ProviderInputs } from "./services.ts"
+import { CellStore, Clock, Courier, CurrentArea, Progress, Projector, ProviderInputs } from "./services.ts"
 import type { CellStore as Store } from "./services.ts"
 import { atomically, cellSchema, decodeWith, fromJson, toJson } from "./store.ts"
 import { cellName, everyInstance, ids, sameCell } from "./ids.ts"
@@ -582,7 +582,7 @@ effect function onAlarm(r: Run) {
   return ack
 }
 
-effect function onJobDone(r: Run, c: Extract<Command, { kind: "jobDone" }>) {
+effect function onJobDone(r: Run, c: Extract<Command, { kind: "jobDone" | "jobProgress" }>) {
   const [row] = try rows<OutboxRow>("select id, kind, target, body, due, attempts from outbox where id = ?", c.job)
   if (row === undefined) return ack
   const target = fromJson(row.target) as JobTarget
@@ -598,7 +598,7 @@ effect function onJobDone(r: Run, c: Extract<Command, { kind: "jobDone" }>) {
       if (why !== undefined) try note("refused", `${row.id}:${i}`, { job: target.job, event: typeOf(raw), why })
     }
   }
-  try forget(row.id)
+  if (c.kind === "jobDone") try forget(row.id)
   return ack
 }
 
@@ -609,6 +609,7 @@ effect function dispatch(r: Run, c: Command): Reply!ToolError!Store {
     when { kind: "outside" }: try onOutside(r, c);
     when { kind: "alarm" }: try onAlarm(r);
     when { kind: "jobDone" }: try onJobDone(r, c);
+    when { kind: "jobProgress" }: try onJobDone(r, c);
   }
 }
 
@@ -820,6 +821,7 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
       |> Effect.provideService(%, Projector, projector)
       |> Effect.provideService(%, CellStore, store)
       |> Effect.provideService(%, Clock, clock)
+      |> Effect.provideService(%, Progress, { report: (events) => command({ kind: "jobProgress", job: row.id, events }) |> Effect.asVoid(%) })
       |> Effect.provideService(%, ProviderInputs, definedByArea(job) ? inputs : { secrets: {}, endpoints: inputs.endpoints })
     const outcome = try Effect.promise((signal) => Effect.runPromiseExit(performed, { signal }))
     if (Exit.isSuccess(outcome)) return try command({ kind: "jobDone", job: row.id, events: outcome.value })

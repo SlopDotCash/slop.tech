@@ -334,7 +334,8 @@ pure def alwaysNeverPastThePlan(a: Account): bool =
 
 ### Finished work uses what it held, and failed or stopped work gives it back at no cost
 
-Only the party that holds calls settles them. What it held this month moves
+Only the party that holds calls settles them: another party's settling
+changes nothing. What it held this month moves
 to what was used, or back to what is left; what it held in an earlier month
 is only let go.
 
@@ -344,14 +345,15 @@ pure def settling(a: Account, hold: str): int =
   if (h.period != a.period or h.quarters <= 0) 0 else if (h.quarters < a.held) h.quarters else a.held
 pure def withoutHold(hold: str, a: Account): Account = { ...a, holds: a.holds.select(h => h.id != hold) }
 
-pure def canCommit(a: Account, hold: str, by: Party): bool =
-  (by == Chat or by == Builds) and holding(a, hold) and holdAt(a, hold).by == by
+pure def canCommit(a: Account, hold: str, by: Party): bool = (by == Chat or by == Builds) and holding(a, hold)
 pure def commit(a: Account, hold: str, by: Party): Account =
-  { ...withoutHold(hold, a), held: a.held - settling(a, hold), used: a.used + settling(a, hold) }
+  if (holdAt(a, hold).by != by) a
+  else { ...withoutHold(hold, a), held: a.held - settling(a, hold), used: a.used + settling(a, hold) }
 
-pure def canRelease(a: Account, hold: str, by: Party): bool =
-  (by == Chat or by == Builds) and holding(a, hold) and holdAt(a, hold).by == by
-pure def release(a: Account, hold: str, by: Party): Account = { ...withoutHold(hold, a), held: a.held - settling(a, hold) }
+pure def canRelease(a: Account, hold: str, by: Party): bool = (by == Chat or by == Builds) and holding(a, hold)
+pure def release(a: Account, hold: str, by: Party): Account =
+  if (holdAt(a, hold).by != by) a
+  else { ...withoutHold(hold, a), held: a.held - settling(a, hold) }
 
 pure def stepAReleaseCostsNothing(before: Account, via: str, after: Account): bool =
   via == "release" implies (after.used == before.used and after.held <= before.held)
@@ -509,6 +511,27 @@ pure val emitBillingPauseHosting: W::Wire = {
 pure val emitBillingResumeHosting: W::Wire = {
   name: "billingResumeHosting", side: W::Emit, from: "billing",
   after: Set("resumeApp"), to: "hosting", does: "resumePublished", as: "Billing", onRefused: W::Drop, machine: reflected
+}
+
+pure val acceptChatReserveBilling: W::Wire = {
+  name: "chatReserveBilling", side: W::Accept, from: "chat",
+  after: Set("send", "prompt", "decide", "cancel", "stop", "askBack", "giveUp", "land"), to: "billing",
+  does: "reserve", as: "Chat", onRefused: W::Drop, machine: reflected
+}
+pure val emitBillingDecideChat: W::Wire = {
+  name: "billingDecideChat", side: W::Emit, from: "billing",
+  after: Set("reserve"), to: "chat",
+  does: "decide", as: "Billing", onRefused: W::Drop, machine: reflected
+}
+pure val acceptChatCommitBilling: W::Wire = {
+  name: "chatCommitBilling", side: W::Accept, from: "chat",
+  after: Set("land"), to: "billing",
+  does: "commit", as: "Chat", onRefused: W::Drop, machine: reflected
+}
+pure val acceptChatReleaseBilling: W::Wire = {
+  name: "chatReleaseBilling", side: W::Accept, from: "chat",
+  after: Set("decide", "stop", "askBack", "giveUp", "land"), to: "billing",
+  does: "release", as: "Chat", onRefused: W::Drop, machine: reflected
 }
 
 pure val acceptIdentityClosedBilling: W::Wire = {

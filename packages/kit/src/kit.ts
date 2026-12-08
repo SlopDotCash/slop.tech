@@ -7,7 +7,7 @@ import { cellName as naming, everyInstance as anyKey, everyProject as allProject
 import { lifted as lifting, wholeState as whole } from "./lens.vibe"
 import { verifiedFrom as verifying } from "./principal.ts"
 import { remoteMachine as remote } from "./remote.vibe"
-import { CellStore as storeTag, Clock as clockTag, Courier as courierTag, Projector as projectorTag, ProviderInputs as inputsTag, Transport as transportTag } from "./services.ts"
+import { CellStore as storeTag, Clock as clockTag, Courier as courierTag, Progress as progressTag, Projector as projectorTag, ProviderInputs as inputsTag, Transport as transportTag } from "./services.ts"
 import { cellSchema as schema } from "./store.ts"
 
 type Brand<T, B extends string> = T & { readonly __brand: B }
@@ -194,7 +194,7 @@ export type ToolError =
   | { readonly kind: "NotPermitted"; readonly needs: string }
   | { readonly kind: "NoLease" }
 
-export interface Host<S, Ev extends { readonly type: string }, By, Proof, Detail, R = Permits | ProviderInputs | Projector | CellStore> {
+export interface Host<S, Ev extends { readonly type: string }, By, Proof, Detail, R = Permits | ProviderInputs | Projector | CellStore | Progress | Clock> {
   readonly module: string
   readonly cell: CellKind
   readonly lens: Lens<S, Proof, Detail>
@@ -244,7 +244,7 @@ export interface AreaModule<Name extends string> {
   readonly providers: (secrets: Readonly<Record<string, string>>, endpoints: Endpoints) => Layer.Any
 }
 export interface AreaDraft<Name extends string, R> extends Omit<AreaModule<Name>, "hosts" | "providers"> {
-  readonly hosts: ReadonlyArray<Host<any, any, any, any, any, NoInfer<R> | Permits | Projector | CellStore>>
+  readonly hosts: ReadonlyArray<Host<any, any, any, any, any, NoInfer<R> | Permits | Projector | CellStore | Progress | Clock>>
   readonly providers: (secrets: Readonly<Record<string, string>>, endpoints: Endpoints) => Layer.Layer<R, unknown, Permits>
 }
 /** @throws {never} */
@@ -262,6 +262,12 @@ export interface ProjectorShape {
 }
 export const Projector: Context.Service<"Projector", ProjectorShape> = projectorTag
 export type Projector = "Projector"
+
+export interface ProgressShape {
+  readonly report: (events: ReadonlyArray<unknown>) => Effect.Effect<void>
+}
+export const Progress: Context.Service<"Progress", ProgressShape> = progressTag
+export type Progress = "Progress"
 
 export interface Endpoints {
   readonly stripe: string; readonly boat: string; readonly artifacts: string
@@ -291,7 +297,7 @@ export type Command =
   | { readonly kind: "signal"; readonly signal: Signal }
   | { readonly kind: "outside"; readonly type: string; readonly body: unknown; readonly id: string }
   | { readonly kind: "alarm"; readonly now: Instant }
-  | { readonly kind: "jobDone"; readonly job: string; readonly events: ReadonlyArray<unknown> }
+  | { readonly kind: "jobDone" | "jobProgress"; readonly job: string; readonly events: ReadonlyArray<unknown> }
 
 export interface Signal {
   readonly id: string

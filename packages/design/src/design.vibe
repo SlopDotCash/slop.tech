@@ -1,12 +1,12 @@
 // spec/design/index.md, "Story: Change the design and its stories together"; spec/design/index.md, "Story: Edit the design by hand"; spec/design/index.md, "Story: Delete an element and its story follows"; spec/design/index.md, "Story: Write a story by hand"; spec/design/index.md, "Story: Comment on an element"; spec/design/index.md, "Story: Undo, redo and restore"; spec/design/index.md, "Story: Reach the design from the web"
-import { CellStore, accept, bindTools, defineArea, host } from "@vc/kit"
+import { CellStore, accept, bindTools, defineArea, emit, host } from "@vc/kit"
 import type { AcceptRule, Acting, GenMachine, InstanceKey, Lens, OrgId, ProjectId, SendIn, SqlDriver, ToolError, WireInstance } from "@vc/kit"
 import * as Design from "../gen/design.effect.vibe"
 import type { Comment, Design as DesignState, Doc, Event, Screen, Sender, Why } from "../gen/design.effect.vibe"
-import { Id, RejectionMessage, SeedMessage, TurnMessage, pageOf, rejectionEvent, seedEvent, turnEvent } from "./change.vibe"
-import type { DesignDetail } from "./change.vibe"
+import { Id, RejectionMessage, SeedMessage, TurnMessage, changeOf, pageOf, rejectionEvent, seedEvent, turnEvent } from "./change.vibe"
+import type { DesignChange, DesignDetail } from "./change.vibe"
 import { sha256 } from "./digest.ts"
-import { describe, stamp, withWords, without, wordsOf } from "./page.ts"
+import { describe, sanitise, stamp, withWords, without, wordsOf } from "./page.ts"
 
 const area = "design"
 export const designKey = "design" as InstanceKey
@@ -663,6 +663,48 @@ const designTools = bindTools(
   },
 )
 
+export interface ShownDesign {
+  readonly state: DesignState
+  readonly screens: ReadonlyArray<{ readonly id: number; readonly name: string; readonly html: string }>
+}
+
+export interface Touched {
+  readonly fits: boolean
+  readonly screens: ReadonlyArray<number>
+  readonly stories: ReadonlyArray<number>
+}
+
+export effect function shownDesign(store: SqlDriver): ShownDesign!never {
+  const state = try stored(store, designKey)
+  return { state, screens: state.doc.screens.map((s) => ({ id: s.id, name: s.name, html: htmlOf(store, state.doc, s) })) }
+}
+
+function storyText(story: Doc["stories"][number]): string {
+  return JSON.stringify({ title: story.title, purpose: story.purpose, behind: story.behind, steps: story.steps })
+}
+
+export function touchedBy(shown: ShownDesign, turn: number, change: DesignChange): Touched {
+  const { change: landing } = changeOf(change)
+  const current = shown.state.doc
+  const removedScreens = current.screens.filter((s) => landing.removed.includes(s.id)).map((s) => s.id)
+  const removedStories = current.stories.filter((s) => landing.removed.includes(s.id)).map((s) => s.id)
+  const screens = landing.doc.screens.flatMap((screen, i) => {
+    const was = shown.screens.find((s) => s.id === screen.id)
+    const html = change.screens[i]?.html ?? ""
+    return was !== undefined && was.name === screen.name && sanitise(was.html) === sanitise(html) ? [] : [screen.id]
+  })
+  const stories = landing.doc.stories.flatMap((story) => {
+    const was = current.stories.find((s) => s.id === story.id)
+    return was !== undefined && storyText(was) === storyText(story) ? [] : [story.id]
+  })
+  const landed = (id: number) => Design.idOf(id, shown.state.nextId)
+  return {
+    fits: Design.canApplyTurn(shown.state, turn, landing, "Chat"),
+    screens: [...screens.map(landed), ...removedScreens],
+    stories: [...stories.map(landed), ...removedStories],
+  }
+}
+
 export function acceptTurn(wire: WireInstance & { readonly side: "Accept" }): AcceptRule<Event, Sender, DesignDetail, TurnMessage> {
   return accept(wire, TurnMessage, turnEvent, () => Effect.succeed("Chat" as Sender))
 }
@@ -679,8 +721,18 @@ export const design = defineArea({
   name: area,
   hosts: [designHost],
   tools: designTools,
-  emits: [],
-  accepts: [acceptSeed(Design.acceptProjectsDuplicateDesign.instance)],
+  emits: [
+    emit<DesignState, DesignDetail | undefined, { readonly turn: number; readonly revision: number }>(
+      Design.emitDesignSettleChat.instance,
+      (after, before) => ({ turn: Design.lastTurn(after), revision: after.revisions.length > (before as DesignState).revisions.length ? after.cursor : -1 }),
+      (_msg, from) => ({ cell: from, key: "chat" as InstanceKey }),
+    ),
+  ],
+  accepts: [
+    acceptSeed(Design.acceptProjectsDuplicateDesign.instance),
+    acceptTurn(Design.acceptChatApplyDesign.instance),
+    acceptRejection(Design.acceptChatRejectDesign.instance),
+  ],
   listens: [],
   webhooks: [],
   secrets: [],
