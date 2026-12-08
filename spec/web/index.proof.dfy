@@ -129,10 +129,10 @@ lemma MarksBounded(f: (Numbered, design_Comment) -> Numbered, element: int, acc:
   }
 }
 
-lemma lawEveryMarkIsAChip_ensures(comments: seq<design_Comment>, element: int)
-  ensures (lawEveryMarkIsAChip(comments, element) == true)
+lemma lawEveryMarkIsAChip_ensures(comments: seq<design_Comment>, talk: chat_Conversation, element: int)
+  ensures (lawEveryMarkIsAChip(comments, talk, element) == true)
 {
-  MarksBounded((acc: Numbered, c: design_Comment) => Numbered((acc.n + 1), (if (c.element == element) then (acc.marks + [(acc.n + 1)]) else acc.marks)), element, Numbered(0, design_noIds), chips(comments));
+  MarksBounded((acc: Numbered, x: design_Comment) => Numbered((acc.n + 1), (if (x.element == element) then (acc.marks + [(acc.n + 1)]) else acc.marks)), element, Numbered(0, design_noIds), chips(comments, talk));
 }
 
 lemma PlacesBounded(f: (Counted, design_Step) -> Counted, doc: design_Doc, element: int, s: design_Story, acc: Counted, xs: seq<design_Step>)
@@ -227,6 +227,8 @@ lemma addStep_ensures(w: Web, prior: int)
   ensures (inv(w) ==> canAddStep(w, prior) ==> alwaysAWaitIsForTheProjectShown(addStep(w, prior)))
   ensures (inv(w) ==> canAddStep(w, prior) ==> alwaysADraftOnlyWhileWriting(addStep(w, prior)))
   ensures (inv(w) ==> canAddStep(w, prior) ==> alwaysNewStepsComeFromTheCounter(addStep(w, prior)))
+  ensures (inv(w) ==> canAddStep(w, prior) ==> alwaysASendingDraftIsWritten(addStep(w, prior)))
+  ensures (inv(w) ==> canAddStep(w, prior) ==> alwaysAskingOnlyOnAProject(addStep(w, prior)))
   ensures (inv(w) ==> canAddStep(w, prior) ==> stepKeptUntilMadeOrDropped(w, "addStep", addStep(w, prior)))
   ensures (inv(w) ==> canAddStep(w, prior) ==> stepOneProjectPerPrompt(w, "addStep", addStep(w, prior)))
   ensures (inv(w) ==> canAddStep(w, prior) ==> stepTheDesignNeverGoesBack(w, addStep(w, prior)))
@@ -234,6 +236,7 @@ lemma addStep_ensures(w: Web, prior: int)
   ensures (inv(w) ==> canAddStep(w, prior) ==> stepSwitchedOnce(w, addStep(w, prior)))
   ensures (inv(w) ==> canAddStep(w, prior) ==> stepAnEditLeavesChanges(w, "addStep", addStep(w, prior)))
   ensures (inv(w) ==> canAddStep(w, prior) ==> stepADraftWithChangesLeavesOnlyBySaveOrDiscard(w, "addStep", addStep(w, prior)))
+  ensures (inv(w) ==> canAddStep(w, prior) ==> stepOnlySendStartsASend(w, "addStep", addStep(w, prior)))
   ensures (inv(w) ==> canAddStep(w, prior) ==> stepOnlyTheAccountMovesTheGate(w, "addStep", addStep(w, prior)))
 {
   if inv(w) && canAddStep(w, prior) {
@@ -257,6 +260,8 @@ lemma removeStep_ensures(w: Web, stepId: int)
   ensures (inv(w) ==> canRemoveStep(w, stepId) ==> alwaysAWaitIsForTheProjectShown(removeStep(w, stepId)))
   ensures (inv(w) ==> canRemoveStep(w, stepId) ==> alwaysADraftOnlyWhileWriting(removeStep(w, stepId)))
   ensures (inv(w) ==> canRemoveStep(w, stepId) ==> alwaysNewStepsComeFromTheCounter(removeStep(w, stepId)))
+  ensures (inv(w) ==> canRemoveStep(w, stepId) ==> alwaysASendingDraftIsWritten(removeStep(w, stepId)))
+  ensures (inv(w) ==> canRemoveStep(w, stepId) ==> alwaysAskingOnlyOnAProject(removeStep(w, stepId)))
   ensures (inv(w) ==> canRemoveStep(w, stepId) ==> stepKeptUntilMadeOrDropped(w, "removeStep", removeStep(w, stepId)))
   ensures (inv(w) ==> canRemoveStep(w, stepId) ==> stepOneProjectPerPrompt(w, "removeStep", removeStep(w, stepId)))
   ensures (inv(w) ==> canRemoveStep(w, stepId) ==> stepTheDesignNeverGoesBack(w, removeStep(w, stepId)))
@@ -264,6 +269,7 @@ lemma removeStep_ensures(w: Web, stepId: int)
   ensures (inv(w) ==> canRemoveStep(w, stepId) ==> stepSwitchedOnce(w, removeStep(w, stepId)))
   ensures (inv(w) ==> canRemoveStep(w, stepId) ==> stepAnEditLeavesChanges(w, "removeStep", removeStep(w, stepId)))
   ensures (inv(w) ==> canRemoveStep(w, stepId) ==> stepADraftWithChangesLeavesOnlyBySaveOrDiscard(w, "removeStep", removeStep(w, stepId)))
+  ensures (inv(w) ==> canRemoveStep(w, stepId) ==> stepOnlySendStartsASend(w, "removeStep", removeStep(w, stepId)))
   ensures (inv(w) ==> canRemoveStep(w, stepId) ==> stepOnlyTheAccountMovesTheGate(w, "removeStep", removeStep(w, stepId)))
 {
   if inv(w) && canRemoveStep(w, stepId) {
@@ -478,5 +484,70 @@ lemma lawADeletedTeamIsNeitherJoinedNorIn_ensures(ms: seq<Membership>, org: stri
   } else if inviteSeen(ms, org).AlreadyIn? {
     var m :| m in openTeams(ms) && m.org == org && identity_belongs(m.watched);
     OpenTeamsAreOpen(ms, m);
+  }
+}
+
+// spec/web/index.md, "The composer's chips are the open comments no send has taken, in the order they were made, and a chip whose part was deleted says so"
+lemma ChipsAre(comments: seq<design_Comment>, talk: chat_Conversation)
+  ensures chips(comments, talk) == ProofLib.Filter((x: design_Comment) => (x.state.Open? && !((x.id in taken(talk)))), comments)
+{
+}
+
+lemma lawAnOpenCommentIsAChipOrTaken_ensures(comments: seq<design_Comment>, talk: chat_Conversation)
+  ensures (lawAnOpenCommentIsAChipOrTaken(comments, talk) == true)
+{
+  ChipsAre(comments, talk);
+  forall x | x in comments && x.state.Open? && !(x.id in taken(talk)) ensures x in chips(comments, talk) {
+    ProofLib.FilterMember((x: design_Comment) => (x.state.Open? && !((x.id in taken(talk)))), comments, x);
+  }
+}
+
+lemma lawOnlyARunningOrWaitingSendHoldsChips_ensures(comments: seq<design_Comment>, talk: chat_Conversation)
+  ensures (lawOnlyARunningOrWaitingSendHoldsChips(comments, talk) == true)
+{
+  ChipsAre(comments, talk);
+  forall x | x in comments && x.state.Open? && !(x in chips(comments, talk)) ensures (talk.busy && (x.id in talk.current.comments)) || (exists t :: t in talk.queue && (x.id in t.comments)) {
+    ProofLib.FilterMember((x: design_Comment) => (x.state.Open? && !((x.id in taken(talk)))), comments, x);
+    ProofLib.FoldLeftConcatMember((ids: seq<int>, t: chat_Turn) => (ids + t.comments), (t: chat_Turn) => t.comments, (if talk.busy then talk.current.comments else design_noIds), talk.queue, x.id);
+    if !(x.id in (if talk.busy then talk.current.comments else design_noIds)) {
+      var i :| 0 <= i < |talk.queue| && x.id in talk.queue[i].comments;
+      assert talk.queue[i] in talk.queue;
+    }
+  }
+}
+
+// spec/web/index.md, "A send of this page that fails, is stopped or is cancelled gives its words back to an empty composer"
+lemma SentAfterIs(w: Web, project: string, turn: int, finish: chat_Phase, text: string)
+  ensures (turn in w.sent) ==> sendEnded(w, project, turn, finish, text).sent == ProofLib.Filter((t: int) => (t != turn), w.sent)
+{
+}
+
+lemma sendEnded_ensures(w: Web, project: string, turn: int, finish: chat_Phase, text: string)
+  ensures (inv(w) ==> canSendEnded(w, project, turn, finish, text) ==> alwaysMakingHasItsPrompt(sendEnded(w, project, turn, finish, text)))
+  ensures (inv(w) ==> canSendEnded(w, project, turn, finish, text) ==> alwaysAPositionOfTheLog(sendEnded(w, project, turn, finish, text)))
+  ensures (inv(w) ==> canSendEnded(w, project, turn, finish, text) ==> alwaysOnlyCommentPicks(sendEnded(w, project, turn, finish, text)))
+  ensures (inv(w) ==> canSendEnded(w, project, turn, finish, text) ==> alwaysAWaitIsForTheProjectShown(sendEnded(w, project, turn, finish, text)))
+  ensures (inv(w) ==> canSendEnded(w, project, turn, finish, text) ==> alwaysADraftOnlyWhileWriting(sendEnded(w, project, turn, finish, text)))
+  ensures (inv(w) ==> canSendEnded(w, project, turn, finish, text) ==> alwaysNewStepsComeFromTheCounter(sendEnded(w, project, turn, finish, text)))
+  ensures (inv(w) ==> canSendEnded(w, project, turn, finish, text) ==> alwaysASendingDraftIsWritten(sendEnded(w, project, turn, finish, text)))
+  ensures (inv(w) ==> canSendEnded(w, project, turn, finish, text) ==> alwaysAskingOnlyOnAProject(sendEnded(w, project, turn, finish, text)))
+  ensures (inv(w) ==> canSendEnded(w, project, turn, finish, text) ==> stepKeptUntilMadeOrDropped(w, "sendEnded", sendEnded(w, project, turn, finish, text)))
+  ensures (inv(w) ==> canSendEnded(w, project, turn, finish, text) ==> stepOneProjectPerPrompt(w, "sendEnded", sendEnded(w, project, turn, finish, text)))
+  ensures (inv(w) ==> canSendEnded(w, project, turn, finish, text) ==> stepTheDesignNeverGoesBack(w, sendEnded(w, project, turn, finish, text)))
+  ensures (inv(w) ==> canSendEnded(w, project, turn, finish, text) ==> stepLookingStartsNoChange(w, "sendEnded", sendEnded(w, project, turn, finish, text)))
+  ensures (inv(w) ==> canSendEnded(w, project, turn, finish, text) ==> stepSwitchedOnce(w, sendEnded(w, project, turn, finish, text)))
+  ensures (inv(w) ==> canSendEnded(w, project, turn, finish, text) ==> stepAnEditLeavesChanges(w, "sendEnded", sendEnded(w, project, turn, finish, text)))
+  ensures (inv(w) ==> canSendEnded(w, project, turn, finish, text) ==> stepADraftWithChangesLeavesOnlyBySaveOrDiscard(w, "sendEnded", sendEnded(w, project, turn, finish, text)))
+  ensures (inv(w) ==> canSendEnded(w, project, turn, finish, text) ==> stepOnlySendStartsASend(w, "sendEnded", sendEnded(w, project, turn, finish, text)))
+  ensures (inv(w) ==> canSendEnded(w, project, turn, finish, text) ==> stepOnlyTheAccountMovesTheGate(w, "sendEnded", sendEnded(w, project, turn, finish, text)))
+{
+  if inv(w) && canSendEnded(w, project, turn, finish, text) {
+    SentAfterIs(w, project, turn, finish, text);
+    if turn in w.sent {
+      var kept := ProofLib.Filter((t: int) => (t != turn), w.sent);
+      forall t | t in kept ensures t >= 1 {
+        ProofLib.FilterMember((t: int) => (t != turn), w.sent, t);
+      }
+    }
   }
 }
