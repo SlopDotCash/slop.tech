@@ -22,7 +22,7 @@ import {
   toolUndo,
 } from "../gen/design.effect.vibe"
 import type { Doc } from "../gen/design.effect.vibe"
-import { type Draft, type Lead, Machine } from "../gen/web.effect.vibe"
+import { type Draft, keptLinks, keptStep, keptStory, type Lead, Machine, oldStep } from "../gen/web.effect.vibe"
 import type { NotLoaded } from "./lists.vibe"
 import { asked, Refused } from "./transport.vibe"
 
@@ -183,13 +183,14 @@ export const deleteStory = (org: OrgId, project: ProjectId, story: number) => ch
 export const moveStory = (org: OrgId, project: ProjectId, at: number, to: number) => change(org, project, toolMoveStory.instance.fullName, { at, to })
 export const restore = (org: OrgId, project: ProjectId, version: number) => change(org, project, toolRestore.instance.fullName, { version })
 
-export effect function saveDraft(org: OrgId, project: ProjectId, draft: Draft) {
+export effect function saveDraft(org: OrgId, project: ProjectId, doc: Doc, draft: Draft) {
   const machine = try Machine
+  const kept = keptStory(doc, draft)
   const story = {
-    ...(draft.story > 0 ? { id: draft.story } : {}),
+    ...(kept > 0 ? { id: kept } : {}),
     title: draft.title.trim(),
     purpose: draft.purpose.trim(),
-    steps: draft.steps.map((p) => ({ ...(p.id > 0 ? { id: p.id } : {}), text: p.text.trim(), links: p.links })),
+    steps: draft.steps.filter(keptStep).map((p) => ({ ...(oldStep(doc, draft, p) ? { id: p.id } : {}), text: p.text, links: keptLinks(doc, p) })),
   }
   const shown = try change(org, project, toolSaveStory.instance.fullName, { story })
   try Effect.ignore(machine.send({ type: "draftSaved", project }))

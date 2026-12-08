@@ -5,12 +5,12 @@ import { useCallback, useState } from "react"
 import { actionsOn, type Side } from "../../../gen/web.effect.vibe"
 import { useMachine } from "../../../gen/web.react.ts"
 import { designOf } from "../../design.vibe"
-import { Icon } from "../../Icon.tsx"
+import { Icon, type IconName } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
 import { mine, type ProjectCard } from "../../lists.vibe"
 import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
-import { type Pane, tabs, to } from "../../routes.ts"
+import { type Pane, paneTitle, tabs, to } from "../../routes.ts"
 import type { AppRuntime } from "../../runtime.vibe"
 import type { Viewer } from "../../session.vibe"
 import { LoadFailed, Redirect } from "../../shell/Notices.tsx"
@@ -23,7 +23,9 @@ import { HistoryPane } from "./History.tsx"
 import { StoriesPane } from "./Stories.tsx"
 import { versionSaid } from "./words.ts"
 
-const sides: ReadonlyArray<readonly [Side, string]> = [["Chat", "Chat"], ["Canvas", "Canvas"]]
+const paneIcons: Readonly<Record<Pane, IconName>> = { design: "design", stories: "story", app: "app", history: "history" }
+
+const sidesOf = (pane: Pane): ReadonlyArray<readonly [Side, string, IconName]> => [["Chat", "Chat", "chat"], ["Canvas", paneTitle(pane), paneIcons[pane]]]
 
 export function ProjectFrame({ runtime, viewer, project, pane }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly project: string; readonly pane: Pane }) {
   const id = ids.parse("ProjectId", project)
@@ -166,8 +168,8 @@ function Workspace({ runtime, viewer, card, pane }: { readonly runtime: AppRunti
 
   return (
     <Shell runtime={runtime} viewer={viewer} title={title} center={nav} actions={history} full>
-      <div role="group" aria-label="Show" className="flex gap-1 border-b border-border p-1.5 md:hidden">
-        {sides.map(([id, label]) => (
+      <div role="group" aria-label={`Chat or ${paneTitle(pane)}`} className="flex gap-1 border-b border-border p-1.5 md:hidden">
+        {sidesOf(pane).map(([id, label, icon]) => (
           <button
             key={id}
             type="button"
@@ -175,7 +177,7 @@ function Workspace({ runtime, viewer, card, pane }: { readonly runtime: AppRunti
             onClick={() => { if (side !== id) void send({ type: "switchSide", side: id }) }}
             className="flex flex-1 items-center justify-center gap-1.5 rounded-md py-1.5 text-sm text-muted-foreground aria-pressed:bg-muted aria-pressed:font-medium aria-pressed:text-foreground"
           >
-            <Icon name={id === "Chat" ? "chat" : "canvas"} />{label}
+            <Icon name={icon} />{label}
           </button>
         ))}
       </div>

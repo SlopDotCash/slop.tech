@@ -295,8 +295,8 @@ pure def sometimesAChangeWaits(w: Web): bool = w.waiting and w.picked != 0
 
 ### On a phone the project shows the chat or the tab's canvas, one at a time
 
-The person switches between the two; lighting a step brings the canvas into
-view.
+The person switches between the two, Chat and the tab's name (Design,
+Stories, App or Version history); lighting a step brings the canvas into view.
 
 ```quint
 pure def canSwitchSide(w: Web, side: Side): bool = side != w.side
@@ -554,9 +554,9 @@ pure def sometimesLinking(w: Web): bool = w.draft.linking != 0 and w.mode == Com
 
 ### A step lights the parts linked to it, and each part it lights names that step when picked
 
-A step lights only the parts still in the design, on the screen of the first
-of them; a step with no part lights nothing and opens no screen. Pressing a
-step shows its screen with them lit.
+A step lights only its parts still in the design, and its screen is the one
+the first of them is on; a step with no part lights nothing and opens no
+screen. Pressing a step shows its screen with them lit.
 
 ```quint
 pure def linksOfStep(doc: D::Doc, stepId: int): List[int] =
@@ -583,18 +583,40 @@ pure val eval_witness_sometimesAStepLit = (("showDesign", "prj_1", 0), ("showSte
 
 ### Save only is what a draft offers when a step it keeps is new or has no part, or its story is already ahead of the design
 
-Otherwise it offers a plain Save. A step left with no words is not kept.
+Otherwise it offers a plain Save. A step left with no words is not kept; the
+editor keeps a step's words without the spaces around them, so a step of only
+spaces has none. A step is new, or has no part, as the design now stands.
 
 ```quint
 pure def keptStep(p: D::Step): bool = p.text != ""
 
 pure def savesAhead(doc: D::Doc, d: Draft): bool =
-  doc.stories.some(s => s.id == d.story and s.behind) or d.steps.some(p => keptStep(p) and (p.id < 0 or p.links.length() == 0))
+  doc.stories.some(s => s.id == d.story and s.behind) or
+  d.steps.some(p => keptStep(p) and (not(oldStep(doc, d, p)) or keptLinks(doc, p).length() == 0))
 
 pure def lawANewStepSavesAhead(doc: D::Doc, d: Draft): bool =
   d.steps.some(p => keptStep(p) and p.id < 0) implies savesAhead(doc, d)
 
-pure val dValues = Set(noDraft, { ...noDraft, story: 4, title: "Join", steps: List({ id: 5, text: "Open sign up", links: List(3) }, { id: -1, text: "Join", links: D::noIds }), fresh: 1 })
+pure val dValues = Set(noDraft, { ...noDraft, story: 4, title: "Join", steps: List({ id: 5, text: "Open sign up", links: List(3) }, { id: -1, text: "Join", links: D::noIds }), fresh: 1 },
+  { ...noDraft, story: 4, title: "Join", steps: List({ id: 5, text: "Open sign up", links: List(3, 9) }, { id: 12, text: "Pay", links: List(7) }) })
+```
+
+### A draft saves what the design still holds, and as new what went while it was open
+
+A story deleted or undone away while its draft is open is saved as a new
+story, and the editor says it went. A step its story no longer holds is saved
+as a new step, and a step keeps only its links to parts still in the design.
+
+```quint
+pure def keptStory(doc: D::Doc, d: Draft): int = if (D::hasStory(doc, d.story)) d.story else 0
+
+pure def oldStep(doc: D::Doc, d: Draft, p: D::Step): bool = p.id > 0 and D::ownStep(doc, keptStory(doc, d), p.id)
+
+pure def keptLinks(doc: D::Doc, p: D::Step): List[int] = p.links.select(e => D::hasElement(doc, e))
+
+pure def lawADraftSavesOnlyWhatTheDesignHolds(doc: D::Doc, d: Draft): bool =
+  (keptStory(doc, d) == 0 or D::hasStory(doc, keptStory(doc, d))) and
+  d.steps.every(p => keptLinks(doc, p).every(e => D::hasElement(doc, e)))
 ```
 
 ### A screen is reached when a chain of clicks from the first screen leads to it, and Stories flags a story with a part on a screen nothing leads to

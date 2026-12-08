@@ -2471,7 +2471,7 @@
         "00f69820ddbb"
       ],
       "Story: Work on the design on its canvas / On a phone the project shows the chat or the tab's canvas, one at a time": [
-        "907830224eb1",
+        "2c0abd6b809a",
         "37983841bfe2",
         "00f69820ddbb"
       ],
@@ -2519,14 +2519,19 @@
         "f0d7360dbe6a"
       ],
       "Story: Write the stories and link them to the design / A step lights the parts linked to it, and each part it lights names that step when picked": [
-        "e3823acc6d52",
+        "d84db459ed5b",
         "e8312a62e137",
         "371d881db05d"
       ],
       "Story: Write the stories and link them to the design / Save only is what a draft offers when a step it keeps is new or has no part, or its story is already ahead of the design": [
-        "3fe6e4189437",
-        "1466ea28f509",
-        "00f69820ddbb"
+        "fc526eea0ea4",
+        "7cb67a03fa6d",
+        "3ad61abaf0b6"
+      ],
+      "Story: Write the stories and link them to the design / A draft saves what the design still holds, and as new what went while it was open": [
+        "c206b856f38c",
+        "26f11589829b",
+        "e0a714d8d1c1"
       ],
       "Story: Write the stories and link them to the design / A screen is reached when a chain of clicks from the first screen leads to it, and Stories flags a story with a part on a screen nothing leads to": [
         "f415c31638c5",

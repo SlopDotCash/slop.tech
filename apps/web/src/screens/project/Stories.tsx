@@ -1,8 +1,8 @@
-// spec/web/index.md, "Story: Write the stories and link them to the design"; spec/web/index.md, "One story at a time is written as a draft of its title, sentence and steps, and a draft with changes is not set aside for another"; spec/web/index.md, "A step lights the parts linked to it, and each part it lights names that step when picked"; spec/web/index.md, "Save only is what a draft offers when a step it keeps is new or has no part, or its story is already ahead of the design"; spec/design/index.md, "Story: Write a story by hand"
+// spec/web/index.md, "Story: Write the stories and link them to the design"; spec/web/index.md, "One story at a time is written as a draft of its title, sentence and steps, and a draft with changes is not set aside for another"; spec/web/index.md, "A step lights the parts linked to it, and each part it lights names that step when picked"; spec/web/index.md, "Save only is what a draft offers when a step it keeps is new or has no part, or its story is already ahead of the design"; spec/web/index.md, "A draft saves what the design still holds, and as new what went while it was open"; spec/design/index.md, "Story: Write a story by hand"
 import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, EmptyState, Input, Label } from "@repo/ui"
 import { type FormEvent, useState } from "react"
 import type { Story } from "../../../gen/design.effect.vibe"
-import { type Draft, type Event, litBy, offTrack, savesAhead, screenOfStep } from "../../../gen/web.effect.vibe"
+import { type Draft, type Event, keptLinks, keptStory, litBy, offTrack, savesAhead, screenOfStep } from "../../../gen/web.effect.vibe"
 import { useMachine } from "../../../gen/web.react.ts"
 import { deleteStory, leadsOf, moveStory, saveDraft, type Shown } from "../../design.vibe"
 import { Icon } from "../../Icon.tsx"
@@ -53,7 +53,7 @@ export function StoriesPane({ place, shown, canEdit }: StoriesProps) {
   }
 
   return (
-    <div className="flex min-h-0 flex-1">
+    <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
       <div className="min-h-0 flex-1 overflow-y-auto p-3 md:p-6">
         <div className="mx-auto flex max-w-2xl flex-col gap-3">
           {doc.stories.map((story, at) =>
@@ -174,8 +174,8 @@ function Peek({ shown, step, onOpen }: { readonly shown: Shown; readonly step: n
   const view = shown.screens.find((s) => s.id === screenOfStep(doc, step))
   if (view === undefined) return null
   return (
-    <aside aria-label="Where the step is in the design" className="hidden w-80 shrink-0 flex-col gap-2 border-l border-border p-4 lg:flex">
-      <button type="button" aria-label={`Open the ${view.name} screen in Design`} onClick={() => onOpen(step)} className="relative block h-96 overflow-hidden rounded-lg border border-border bg-background">
+    <aside aria-label="Where the step is in the design" className="hidden shrink-0 items-end gap-3 border-b border-border p-3 md:order-first md:flex lg:order-none lg:w-80 lg:flex-col lg:items-stretch lg:gap-2 lg:border-b-0 lg:border-l lg:p-4">
+      <button type="button" aria-label={`Open the ${view.name} screen in Design`} onClick={() => onOpen(step)} className="relative block h-36 w-56 shrink-0 overflow-hidden rounded-lg border border-border bg-background lg:h-96 lg:w-full">
         <iframe
           tabIndex={-1}
           title={`The ${view.name} screen with the step's parts lit`}
@@ -199,14 +199,16 @@ interface EditorProps {
 function Editor({ place, shown, draft, send }: EditorProps) {
   const [problem, setProblem] = useState<string | undefined>(undefined)
   const [busy, setBusy] = useState(false)
-  const ahead = savesAhead(shown.view.doc, draft)
+  const { doc } = shown.view
+  const ahead = savesAhead(doc, draft)
+  const gone = draft.story > 0 && keptStory(doc, draft) === 0
   const last = draft.steps.length - 1
   const save = async (event: FormEvent) => {
     event.preventDefault()
     if (draft.title.trim() === "") return setProblem("Give the story a name first")
-    if (!draft.dirty) return void send({ type: "discardDraft" })
+    if (!draft.dirty && !gone) return void send({ type: "discardDraft" })
     setBusy(true)
-    await acted(place, saveDraft(place.org, place.project, draft), (after) => capital(after.view.undo?.note ?? "Saved the story"))
+    await acted(place, saveDraft(place.org, place.project, doc, draft), (after) => capital(after.view.undo?.note ?? "Saved the story"))
     setBusy(false)
   }
   const link = (step: number) => {
@@ -215,6 +217,7 @@ function Editor({ place, shown, draft, send }: EditorProps) {
   }
   return (
     <form aria-label={draft.story === 0 ? "New story" : "Edit story"} onSubmit={(event) => void save(event)} className="flex flex-col gap-3 rounded-xl border border-ring bg-card p-4">
+      {gone ? <Flag>This story was deleted. Save keeps it as a new story.</Flag> : null}
       <div className="flex flex-col gap-1.5">
         <Label htmlFor="story-title">Story name</Label>
         <Input id="story-title" autoFocus defaultValue={draft.title} placeholder="What does someone come to do?" aria-invalid={problem === undefined ? undefined : true} onChange={(event) => void send({ type: "retitle", text: event.target.value })} />
@@ -226,7 +229,7 @@ function Editor({ place, shown, draft, send }: EditorProps) {
       </div>
       <ol aria-label="Steps" className="flex flex-col gap-2">
         {draft.steps.map((p, n) => {
-          const parts = p.links.map((id) => partName(elementIn(shown.screens, id)))
+          const parts = keptLinks(doc, p).map((id) => partName(elementIn(shown.screens, id)))
           return (
             <li key={p.id} className="flex flex-col gap-1">
               <div className="flex items-center gap-1.5">
@@ -237,7 +240,7 @@ function Editor({ place, shown, draft, send }: EditorProps) {
                   autoFocus={p.text === "" && p.id === -draft.fresh && draft.fresh > 1}
                   defaultValue={p.text}
                   placeholder="What happens next?"
-                  onChange={(event) => void send({ type: "editStep", stepId: p.id, text: event.target.value })}
+                  onChange={(event) => void send({ type: "editStep", stepId: p.id, text: event.target.value.trim() })}
                   onKeyDown={(event) => {
                     if (event.key !== "Enter" || event.nativeEvent.isComposing) return
                     event.preventDefault()

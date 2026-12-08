@@ -20,7 +20,8 @@ const paths = {
   restore: "M4 12a8 8 0 108-8 8 8 0 00-6 2.7M4 4v4h4",
   chat: "M4 5h16v11H9l-5 4z",
   story: "M6 4h12v16l-6-4-6 4z",
-  canvas: "M4 5h16v14H4zM4 9h16",
+  design: "M4 5h16v12H4zM9 21h6M12 17v4",
+  app: "M12 3l7 7h-4v6H9v-6H5zM5 20h14",
 } as const
 
 export type IconName = keyof typeof paths

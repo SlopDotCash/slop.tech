@@ -53,10 +53,12 @@ export function canonical(pathname: string): string | undefined {
   return undefined
 }
 
+export const paneTitle = (pane: Pane): string => pane === "history" ? "Version history" : tabs.find(([tab]) => tab === pane)?.[1] ?? "Project"
+
 export function titleOf(route: Route): string {
   if (route.kind === "signin") return "Sign in"
   if (route.kind === "projects") return route.shelf === "DeletedProjects" ? "Deleted projects" : "Projects"
-  if (route.kind === "project") return route.pane === "history" ? "Version history" : tabs.find(([tab]) => tab === route.pane)?.[1] ?? "Project"
+  if (route.kind === "project") return paneTitle(route.pane)
   if (route.kind === "notFound") return "Not found"
   return ""
 }

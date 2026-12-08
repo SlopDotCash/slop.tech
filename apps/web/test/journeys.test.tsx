@@ -360,7 +360,7 @@ it('Comment on elements (spec/web/index.md, "Story: Work on the design on its ca
 const stepRow = (words: string) =>
   vi.waitFor(() => [...document.querySelectorAll<HTMLElement>('ol[aria-label^="Steps of"] li')].find((li) => li.textContent?.includes(words)) ?? assert.fail(`no step "${words}"`), wait)
 
-const sideShown = () => document.querySelector('[aria-label="Show"] button[aria-pressed="true"]')?.textContent?.trim()
+const sideShown = () => document.querySelector('[aria-label^="Chat or"] button[aria-pressed="true"]')?.textContent?.trim()
 
 const litInCanvas = async () => [...(await canvas()).document.querySelectorAll<HTMLElement>("[data-slop-lit]")].map((el) => el.textContent?.trim())
 
@@ -393,11 +393,11 @@ it('Edit a story without spending a call (spec/web/index.md, "Story: Write the s
   const row = (await stepRow("Get a welcome email")).querySelector("button") ?? assert.fail("the step is not in the design")
   act(() => row.focus())
   await vi.waitFor(() => assert.include(document.querySelector('aside[aria-label="Where the step is in the design"] iframe')?.getAttribute("srcdoc") ?? "", "data-slop-lit"), wait)
-  await click('[aria-label="Show"] button', "Chat")
+  await click('[aria-label="Chat or Stories"] button', "Chat")
   await vi.waitFor(() => assert.strictEqual(sideShown(), "Chat"), wait)
   act(() => row.click())
   await lands(/\/design$/)
-  await vi.waitFor(() => assert.strictEqual(sideShown(), "Canvas"), wait)
+  await vi.waitFor(() => assert.strictEqual(sideShown(), "Design"), wait)
   await shows("Join · step 3 of 3: Get a welcome email")
   await vi.waitFor(async () => assert.deepStrictEqual(await litInCanvas(), ["Plant shop"]), wait)
   await click(modes, "Comment")
@@ -439,5 +439,14 @@ it('Undo, redo and version history (spec/design/index.md, "Story: Undo, redo and
   await vi.waitFor(() => assert.strictEqual(document.querySelector('ol[aria-label="Versions, newest first"] button[aria-pressed="true"]')?.textContent?.includes('You deleted the story "Join"'), true), wait)
   await click("a", "Stories")
   await shows("No stories yet")
-  assert.deepStrictEqual(twin.tools(), ["projects_create", "design_deleteStory", "design_undo", "design_redo", "design_restore", "design_undo"])
+
+  await click("button", "Undo: You deleted the story \"Join\"")
+  await shows("Join the shop")
+  await click("button", "Edit Join")
+  await click("button", "Redo: You deleted the story \"Join\"")
+  await shows("This story was deleted. Save keeps it as a new story.")
+  await click('button[type="submit"]', "Save only")
+  await shows('Added the story "Join"')
+  await shows("Design not updated yet")
+  assert.deepStrictEqual(twin.tools(), ["projects_create", "design_deleteStory", "design_undo", "design_redo", "design_restore", "design_undo", "design_undo", "design_redo", "design_saveStory"])
 }, 30_000)
