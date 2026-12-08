@@ -1,5 +1,7 @@
 // spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Answer a support question"; spec/identity/index.md, "Story: Close the organization"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "An approval is for one action"; spec/review/index.md, "Story: Comment and approve as a client"; spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/hosting/index.md, "Story: Preview every change"
 import { assert, it } from "@effect/vitest"
+import { billing } from "@vc/billing"
+import { identity } from "@vc/identity"
 import { cellName, ids, type AskId, type CellRef, type Command, type OrgId, type PersonId } from "@vc/kit"
 import { inCells, scratchDir } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
@@ -205,6 +207,102 @@ const otherOrg = "org_01JDW000000000000000000009" as OrgId
 function cookiePair(setCookies: ReadonlyArray<string>): string {
   return setCookies.map((c) => c.split(";")[0] ?? "").filter((c) => c !== "").join("; ")
 }
+
+it.live(`Work as a team: resume an organization's interrupted setup and give the verified founder one trial (spec/identity/index.md, "Story: Work as a team"; spec/billing/index.md, "Story: Try before paying")`, () => effect {
+  provide startTwins(["clock", "email"]) {
+    const { endpoints } = try Twins
+    const clock = twinClock(endpoints.clock)
+    let lostFounderInsert = true
+    const mem = memoryD1(({ sql }) => {
+      if (!lostFounderInsert || !/^\s*insert\s+into\s+"?member"?\s*\(/i.test(sql)) return false
+      lostFounderInsert = false
+      return true
+    })
+    const modules = [identity, billing]
+    const cells = try inCells(modules, { policy: policiesFor("20"), dir: scratchDir() })
+    let unavailable = true
+    const control = () => effect {
+      const bundle = productionAuthBundle({
+        db: mem.db,
+        clock,
+        endpoints,
+        secrets: { AUTH_SECRET: authSecret, VC_ORIGIN: base, CF_EMAIL_TOKEN: emailTwinToken, EMAIL_FROM: "auth@slop.test" },
+        cells: {
+          command: (ref, command) => effect {
+            if (unavailable && command.kind === "outside" && command.type === "billing.makeOrganization") {
+              unavailable = false
+              return { kind: "refused", why: { kind: "Rejected", event: command.type } } as const
+            }
+            return try (try cells.at(ref)).command(command)
+          },
+        },
+      })
+      return try serveLocal(modules, { at: cells.at, settle: cells.settle(), clock, credentials: bundle.credentials, auth: bundle.auth })
+    }
+    const firstWorker = try control()
+    const email = "founder@vibecloud.test"
+    const sent = try promise(() => httpCall(firstWorker, `${base}/auth/sign-in/magic-link`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email }),
+    }))
+    const inbox = try promise(() => twinJson(`${endpoints.email}/__twin/messages`))
+    const messages = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ links: Schema.Array(Schema.String) })) }))(inbox)
+    const link = messages.messages[0]?.links.find((item) => item.includes("/auth/magic-link/verify")) ?? ""
+    const signedIn = try promise(() => httpCall(firstWorker, link))
+    const cookie = cookiePair(signedIn.setCookies)
+    const create = (handler: typeof firstWorker, name: string, slug: string) => promise(() => httpCall(handler, `${base}/auth/organization/create`, {
+      method: "POST", headers: { "content-type": "application/json", cookie }, body: JSON.stringify({ name, slug }),
+    }))
+    const interrupted = try create(firstWorker, "First Studio", "first-studio")
+
+    const halfCreated = try promise(() => mem.db.prepare("SELECT id FROM organization WHERE slug = ?").bind("first-studio").first<{ readonly id: string }>())
+    const missingFounder = try promise(() => mem.db.prepare("SELECT count(*) AS count FROM member WHERE organizationId = ?")
+      .bind(halfCreated?.id ?? "").first<number>("count"))
+    const billingInterruptedWorker = try control()
+    const billingInterrupted = try promise(() => httpCall(billingInterruptedWorker, `${base}/auth/organization/list`, { headers: { cookie } }))
+    const restarted = try control()
+    const orgs = try promise(() => httpCall(restarted, `${base}/auth/organization/list`, { headers: { cookie } }))
+    const listed = try Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ id: Schema.String, slug: Schema.String })))(orgs.body)
+    const firstOrg = listed.find((entry) => entry.slug === "first-studio")?.id ?? ""
+    const second = try create(restarted, "Second Studio", "second-studio")
+    const secondOrg = (try Schema.decodeUnknownEffect(Schema.Struct({ id: Schema.String }))(second.body)).id
+    const wallet = (orgId: string) => effect {
+      const sub = encodeURIComponent(`org:${orgId}/billing/`)
+      const watch = try promise(async () => {
+        const opened = await openSse(restarted, `${base}/api/v1/watch?sub=${sub}`, { cookie })
+        const frame = await opened.next()
+        await opened.close()
+        return { status: opened.status, data: frame?.[1] }
+      })
+      const { frame } = try Schema.decodeUnknownEffect(Schema.Struct({ frame: Schema.Struct({ state: Schema.Struct({
+        made: Schema.Boolean, balance: Schema.Number, trialCredit: Schema.Number,
+      }) }) }))(watch.data)
+      return { status: watch.status, ...frame.state }
+    }
+    const firstWallet = try wallet(firstOrg)
+    const secondWallet = try wallet(secondOrg)
+    const recoveredFounder = try promise(() => mem.db.prepare("SELECT role FROM member WHERE organizationId = ?").bind(firstOrg).all<{ readonly role: string }>())
+    try cells.close()
+    try Effect.try(() => mem.close())
+    try Effect.try(() => {
+      assert.strictEqual(sent.status, 200)
+      assert.strictEqual(interrupted.status, 500)
+      assert.isDefined(ids.parse("OrgId", halfCreated?.id))
+      assert.strictEqual(missingFounder, 0)
+      assert.strictEqual(billingInterrupted.status, 500)
+      assert.strictEqual(orgs.status, 200)
+      assert.strictEqual(second.status, 200)
+      assert.isDefined(ids.parse("OrgId", firstOrg))
+      assert.strictEqual(firstOrg, halfCreated?.id)
+      assert.deepStrictEqual(recoveredFounder.results, [{ role: "owner" }])
+      assert.isDefined(ids.parse("OrgId", secondOrg))
+      assert.notStrictEqual(firstOrg, secondOrg)
+      assert.deepStrictEqual([firstWallet, secondWallet], [
+        { status: 200, made: true, balance: 0, trialCredit: 500 },
+        { status: 200, made: true, balance: 0, trialCredit: 0 },
+      ])
+    })
+  }
+})
 
 it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, delivers magic-link mail via Cloudflare Email twin, rate-limits per email, tombstones closed org slugs, wires social OAuth to the OAuth twin, and authenticates real session cookies on control routes (spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Close the organization")`, () => effect {
   provide startTwins(["clock", "email", "turnstile", "oauth"]) {

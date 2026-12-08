@@ -275,7 +275,7 @@ export const cellsOf: (areas: ReadonlyArray<AreaModule<string>>) => { readonly [
 export type Command =
   | { readonly kind: "tool"; readonly tool: string; readonly acting: Acting; readonly input: unknown; readonly idem: IdemKey }
   | { readonly kind: "signal"; readonly signal: Signal }
-  | { readonly kind: "outside"; readonly type: string; readonly body: unknown; readonly id: string; readonly receipt?: string }
+  | { readonly kind: "outside"; readonly type: string; readonly body: unknown; readonly id: string; readonly receipt?: string; readonly key?: InstanceKey }
   | { readonly kind: "alarm"; readonly now: Instant }
   | { readonly kind: "jobDone"; readonly job: string; readonly events: ReadonlyArray<unknown> }
 

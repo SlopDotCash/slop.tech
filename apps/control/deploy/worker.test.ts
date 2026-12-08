@@ -10,17 +10,20 @@ import * as Cause from "effect/Cause";
 import * as Exit from "effect/Exit";
 import * as Redacted from "effect/Redacted";
 import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import { expect } from "vitest";
 import { resolveStage, workerOnlyProviders } from "vibestack/alchemy";
 import { controlWorker } from "../src/durable.vibe";
 import { cellName, ids } from "@vc/kit";
-import { capped, cappedContainer, clockTwin, container, everyCell, misnamed, notesKey, org, outsider, owner, payer, project, stubAreas, stubCredentials } from "../test/stub.vibe";
+import { hmacOf } from "../test/http.ts";
+import { capped, cappedContainer, checkoutTestEndpoints, container, everyCell, misnamed, notesKey, org, outsider, owner, payer, project, stubAreas, stubCredentials } from "../test/stub.vibe";
 import { prebuild } from "./build.ts";
 import { control } from "./control.ts";
+import { Authenticator } from "./spikes/webauthn.ts";
 
 const twinScope = Effect.runSync(Scope.make());
-const endpoints = await Effect.runPromise(clockTwin(twinScope));
+const endpoints = await Effect.runPromise(checkoutTestEndpoints(twinScope));
 process.env.VC_ENDPOINTS = JSON.stringify(endpoints);
 
 const localCells = path.resolve(import.meta.dirname, "..", ".alchemy", "local");
@@ -39,7 +42,15 @@ const ControlStack = Alchemy.Stack(
   Effect.gen(function* () {
     const worker = yield* control(undefined, {
       port: 14100,
-      env: { AUTH_SECRET: Redacted.make("vibecloud-control-workerd-test-secret-0123456789") },
+      env: {
+        AUTH_SECRET: Redacted.make("vibecloud-control-workerd-test-secret-0123456789"),
+        VC_ENDPOINTS: Redacted.make(JSON.stringify(endpoints)),
+        CF_ACCOUNT_ID: Redacted.make("00000000000000000000000000000001"),
+        CF_EMAIL_TOKEN: Redacted.make("cf_twin_token"),
+        EMAIL_FROM: Redacted.make("Slop <auth@slop.test>"),
+        STRIPE_SECRET_KEY: Redacted.make("sk_test_twin"),
+        STRIPE_WEBHOOK_SECRET: Redacted.make("whsec_workerd_stage_test"),
+      },
     });
     const stubbed = yield* stub;
     return { url: worker.url, stub: stubbed.url };
@@ -75,14 +86,14 @@ const watchOf = (url: string, ...subs: ReadonlyArray<string>) => {
 
 const projectNotes = `${cellName({ kind: "project", org, project })}/notes/${notesKey}`;
 
-interface Event { readonly event: string; readonly sub: string; readonly frame?: { readonly seq: number; readonly state: { readonly notes: ReadonlyArray<string> } } }
+interface Event<State> { readonly event: string; readonly sub: string; readonly frame?: { readonly seq: number; readonly state: State } }
 
-const openWatch = (watched: URL, headers: Record<string, string>, signal: AbortSignal) => Effect.gen(function* () {
+const openWatch = <State = { readonly notes: ReadonlyArray<string> }>(watched: URL, headers: Record<string, string>, signal: AbortSignal) => Effect.gen(function* () {
   const sse = yield* Effect.promise(() => fetch(watched, { headers, signal }));
   expect([sse.status, sse.headers.get("content-type")]).toEqual([200, "text/event-stream"]);
   const reader = sse.body!.pipeThrough(new TextDecoderStream()).getReader();
   let buffered = "";
-  return () => Effect.promise(async (): Promise<Event | undefined> => {
+  return () => Effect.promise(async (): Promise<Event<State> | undefined> => {
     while (!buffered.includes("\n\n")) {
       const { done, value } = await reader.read();
       if (done) return undefined;
@@ -91,9 +102,84 @@ const openWatch = (watched: URL, headers: Record<string, string>, signal: AbortS
     const [head = "", ...rest] = buffered.split("\n\n");
     buffered = rest.join("\n\n");
     const [event = "", data = ""] = head.split("\n").map((line) => line.replace(/^(event|data): /, ""));
-    return { event, ...(JSON.parse(data) as Omit<Event, "event">) };
+    return { event, ...(JSON.parse(data) as Omit<Event<State>, "event">) };
   });
 });
+
+const authCookies = (response: Response) => response.headers.getSetCookie().map((cookie) => cookie.split(";", 1)[0]).join("; ");
+
+test("Work as a team and fund the wallet: a signed-in founder creates an organization, registers a passkey, buys one top-up, and keeps exactly one credit after Stripe retries (spec/identity/index.md, \"Story: Work as a team\"; spec/identity/index.md, \"Story: Sign in and stay signed in\"; spec/billing/index.md, \"A top-up is at least $10\")", Effect.gen(function* () {
+  const { control: url } = yield* urls;
+  const origin = new URL(url).origin;
+  const email = "checkout-owner@slop.test";
+  const post = (route: string, body: unknown, headers: Record<string, string> = {}) => Effect.promise(() => fetch(`${url}${route}`, {
+    method: "POST", headers: { origin, "content-type": "application/json", ...headers }, body: JSON.stringify(body), redirect: "manual",
+  }));
+  expect((yield* post("/auth/sign-in/magic-link", { email, callbackURL: `${url}/start` })).status).toBe(200);
+  const inbox = yield* Effect.promise(() => fetch(`${endpoints.email}/__twin/messages`).then((r) => r.json()));
+  const messages = Schema.decodeUnknownSync(Schema.Struct({ messages: Schema.Array(Schema.Struct({ to: Schema.Array(Schema.String), links: Schema.Array(Schema.String) })) }))(inbox).messages;
+  const signInLink = messages.find((message) => message.to.includes(email))?.links.find((link) => link.includes("/auth/magic-link/verify"));
+  if (!signInLink) throw new Error("Expected a magic link for the checkout founder");
+  const signedIn = yield* Effect.promise(() => fetch(signInLink, { redirect: "manual" }));
+  const cookie = authCookies(signedIn);
+  expect(cookie).not.toBe("");
+
+  const create = yield* post("/auth/organization/create", { name: "Checkout founder", slug: "workerd-checkout-founder" }, { cookie });
+  expect(create.status).toBe(200);
+  const created = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }))(yield* Effect.promise(() => create.json()));
+  const org = ids.parse("OrgId", created.id);
+  if (!org) throw new Error("Expected a canonical organization ID");
+  const wallet = (sessionCookie: string) => Effect.gen(function* () {
+    const stop = new AbortController();
+    return yield* Effect.gen(function* () {
+      const next = yield* openWatch<{ readonly made: boolean; readonly balance: number; readonly trialGranted: boolean }>(watchOf(url, `${cellName({ kind: "org", org })}/billing/`), { cookie: sessionCookie }, stop.signal);
+      const first = yield* next();
+      if (!first?.frame) throw new Error("Expected a wallet frame for the founder");
+      const { made, balance, trialGranted } = first.frame.state;
+      return { made, balance, trialGranted };
+    }).pipe(Effect.ensuring(Effect.sync(() => stop.abort())));
+  });
+  expect(yield* wallet(cookie)).toEqual({ made: true, balance: 0, trialGranted: true });
+
+  const topUp = { org, amount: 1000 };
+  const idempotency = { "idempotency-key": "workerd-founder-checkout" };
+  const requested = yield* post("/api/v1/tools/billing_topUp", topUp, { cookie, ...idempotency });
+  expect(requested.status).toBe(403);
+  const askUrl = Schema.decodeUnknownSync(Schema.Struct({ why: Schema.Struct({ url: Schema.String }) }))(yield* Effect.promise(() => requested.json())).why.url;
+  const ask = ids.parse("AskId", new URL(askUrl, url).pathname.split("/").at(-1));
+  if (!ask) throw new Error("Expected a Checkout passkey challenge");
+  const device = new Authenticator(origin);
+  const challengeOf = (endpoint: string) => Effect.gen(function* () {
+    const reply = yield* Effect.promise(() => fetch(`${url}/auth/passkey/${endpoint}`, { headers: { cookie } }));
+    expect(reply.status).toBe(200);
+    const challenge = Schema.decodeUnknownSync(Schema.Struct({ challenge: Schema.String }))(yield* Effect.promise(() => reply.json()));
+    return { challenge, cookie: `${cookie}; ${authCookies(reply)}` };
+  });
+  const enrollment = yield* challengeOf("generate-register-options");
+  expect((yield* post("/auth/passkey/verify-registration", { response: device.register(enrollment.challenge), name: "Checkout test key" }, { cookie: enrollment.cookie })).status).toBe(200);
+  const assertion = yield* challengeOf("generate-authenticate-options");
+  const asserted = yield* post("/auth/passkey/verify-authentication", { response: device.assert(assertion.challenge) }, { cookie: assertion.cookie, "x-vibecloud-ask": ask });
+  expect(asserted.status).toBe(200);
+  const ownerCookie = authCookies(asserted);
+  const checkout = yield* post("/api/v1/tools/billing_topUp", topUp, { ...idempotency, cookie: ownerCookie, "x-vibecloud-ask": ask });
+  expect(checkout.status).toBe(200);
+  const { checkoutUrl } = Schema.decodeUnknownSync(Schema.Struct({ value: Schema.Struct({ checkoutUrl: Schema.String }) }))(yield* Effect.promise(() => checkout.json())).value;
+  const payment = yield* Effect.promise(() => fetch(checkoutUrl, { method: "POST", body: new URLSearchParams({ card: "4242424242424242" }), redirect: "manual" }));
+  expect(payment.status).toBe(303);
+  const sessionId = new URL(checkoutUrl).pathname.split("/").at(-1);
+  const paidSession = yield* Effect.promise(() => fetch(`${endpoints.stripe}/v1/checkout/sessions/${sessionId}`, { headers: { authorization: "Bearer sk_test_twin" } }).then((r) => r.json()));
+  const { now } = Schema.decodeUnknownSync(Schema.Struct({ now: Schema.Number }))(yield* Effect.promise(() => fetch(`${endpoints.clock}/now`).then((r) => r.json())));
+  const deliver = (event: string) => Effect.gen(function* () {
+    const body = { id: event, type: "checkout.session.completed", livemode: false, data: { object: paidSession } };
+    const time = Math.floor(now / 1000);
+    const signature = yield* Effect.promise(() => hmacOf("whsec_workerd_stage_test", `${time}.${JSON.stringify(body)}`));
+    return yield* post("/hooks/stripe", body, { "stripe-signature": `t=${time},v1=${signature}` });
+  });
+  expect((yield* deliver("evt_workerd_checkout")).status).toBe(200);
+  expect(yield* wallet(ownerCookie)).toEqual({ made: true, balance: 1000, trialGranted: true });
+  expect((yield* deliver("evt_workerd_checkout_replay")).status).toBe(200);
+  expect(yield* wallet(ownerCookie)).toEqual({ made: true, balance: 1000, trialGranted: true });
+}));
 
 test("Connect the agent I already use: in local workerd the control Worker answers its routes, sends an agent that has not signed in to where it signs in, and a signed-in CLI's tool call reaches each of the seven cells, which keeps it in its own SQLite (spec/handoff/index.md, \"Story: Connect the agent I already use\")", Effect.gen(function* () {
   const { control: url, stub } = yield* urls;

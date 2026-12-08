@@ -8,8 +8,9 @@ import { adminAc, memberAc, ownerAc } from "better-auth/plugins/organization/acc
 import { mcp } from "@better-auth/mcp"
 import { oauthDeviceAuthorization } from "@better-auth/oauth-provider"
 import { passkey } from "@better-auth/passkey"
-import { CloudflareEmailReply, cloudflareEmailAddress, cloudflareEmailOutcome, cloudflareEmailUrl, isReservedSlug } from "@vc/kit"
+import { CloudflareEmailReply, cloudflareEmailAddress, cloudflareEmailOutcome, cloudflareEmailUrl, ids, isReservedSlug } from "@vc/kit"
 import type { AskId, ClockShape, Endpoints, PersonId } from "@vc/kit"
+import type { OrganizationBootstrap } from "./organization.auth.vibe"
 
 export interface EmailDeliveryConfig {
   readonly endpoint: string
@@ -94,6 +95,7 @@ export interface AuthSetup {
   readonly turnstile?: TurnstileConfig
   readonly social?: SocialOAuthSecrets
   readonly passkeyStepUps?: AuthPasskeyStepUps
+  readonly organizationBootstrap?: OrganizationBootstrap
 }
 
 export error AuthMisconfigured { cause: unknown }
@@ -526,6 +528,19 @@ function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombs
   const extraPlugins: Array<BetterAuthPlugin> = []
   if (turnstileCfg !== undefined) extraPlugins.push(turnstileGuard(turnstileCfg))
   extraPlugins.push(magicLinkEmailRateLimit(setup.clock, setup.emailRateLimit ?? defaultEmailRateLimit))
+  const bootstrap = setup.organizationBootstrap
+  if (bootstrap !== undefined) extraPlugins.push({
+    id: "control-organization-bootstrap",
+    hooks: {
+      before: [{
+        matcher: (context) => context.path === "/organization/list",
+        handler: createAuthMiddleware(async (context) => {
+          const session = await getSessionFromCtx(context)
+          if (session?.user.emailVerified === true) await bootstrap.reconcile({ founder: session.user.id })
+        }),
+      }],
+    },
+  })
   if (genericConfigs.length > 0) extraPlugins.push(genericOAuth({ config: genericConfigs }))
   const nativeSocial = oauthEndpoint === "" ? nativeSocialProviders(social) : undefined
 
@@ -548,7 +563,22 @@ function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombs
         roles: orgRoles,
         disableOrganizationDeletion: true,
         organizationHooks: {
-          beforeCreateOrganization: ({ organization }) => slugAllowed(organization.slug, tombstones),
+          beforeCreateOrganization: async ({ organization, user }) => {
+            await slugAllowed(organization.slug, tombstones)
+            if (bootstrap === undefined) return
+            if (!user.emailVerified) throw new APIError("FORBIDDEN", { message: "Verify your email before creating an organization" })
+            if (organization.slug === undefined) throw new APIError("BAD_REQUEST", { message: "Organization slug is required" })
+            const id = await bootstrap.reserve({ founder: user.id, slug: organization.slug, email: user.email })
+            return { data: { id } }
+          },
+          afterCreateOrganization: async ({ organization, user, member }) => {
+            if (bootstrap === undefined) return
+            const org = ids.parse("OrgId", organization.id)
+            if (org === undefined || member.organizationId !== org || member.userId !== user.id || member.role !== "owner") {
+              throw new APIError("INTERNAL_SERVER_ERROR", { message: "Organization founder could not be confirmed" })
+            }
+            await bootstrap.reconcile({ founder: user.id, org })
+          },
           beforeUpdateOrganization: ({ organization, member }) => slugNeverFreed(organization.slug, member.organizationId, storedSlug),
           beforeAddMember: ({ member }) => oneRole(member.role),
           beforeUpdateMemberRole: ({ newRole }) => oneRole(newRole),

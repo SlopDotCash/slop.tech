@@ -1,0 +1,112 @@
+// spec/identity/index.md, "Story: Work as a team"; spec/billing/index.md, "Story: Try before paying"
+import { ids, type InstanceKey, type OrgId, type PersonId } from "@vc/kit"
+import type { Cells, MembershipCeiling } from "./cells.vibe"
+import type { D1DatabaseLike } from "./db.vibe"
+import { digest } from "./edge.web.ts"
+
+export interface OrganizationBootstrap {
+  readonly initialize: () => Promise<void>
+  readonly reserve: (entry: { readonly founder: string; readonly slug: string; readonly email: string }) => Promise<OrgId>
+  readonly reconcile: (entry: { readonly founder: string; readonly org?: OrgId }) => Promise<void>
+  readonly membershipCeiling: (entry: { readonly org: OrgId; readonly person: PersonId }) => Promise<MembershipCeiling>
+}
+
+interface PendingOrganization {
+  readonly org_id: string
+  readonly founder_id: string
+  readonly email_key: string
+}
+
+export function organizationBootstrap(db: D1DatabaseLike, cells: Pick<Cells.Shape, "command">): OrganizationBootstrap {
+  let ready: Promise<void> | undefined
+  const ensureTables = () => (ready ??= db.batch([
+    db.prepare(`CREATE TABLE IF NOT EXISTS control_organization_bootstrap (
+      org_id TEXT PRIMARY KEY, founder_id TEXT NOT NULL, slug TEXT NOT NULL, email_key TEXT NOT NULL,
+      ready INTEGER NOT NULL DEFAULT 0, UNIQUE (founder_id, slug)
+    )`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS control_trial_claim (
+      email_key TEXT PRIMARY KEY, founder_id TEXT NOT NULL UNIQUE, org_id TEXT NOT NULL UNIQUE
+    )`),
+    db.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS control_canonical_member_pair
+      ON member (organizationId, userId) WHERE organizationId GLOB 'org_*'`),
+  ]).then(() => undefined).catch(async (error: unknown) => {
+    ready = undefined
+    throw error
+  }))
+
+  return {
+    initialize: ensureTables,
+    reserve: async ({ founder, slug, email }) => {
+      await ensureTables()
+      const emailKey = await digest("organization-trial", email.trim().toLowerCase())
+      await db.prepare(`
+        INSERT INTO control_organization_bootstrap (org_id, founder_id, slug, email_key)
+        VALUES (?, ?, ?, ?) ON CONFLICT (founder_id, slug) DO NOTHING
+      `).bind(ids.make("OrgId"), founder, slug, emailKey).run()
+      const row = await db.prepare("SELECT org_id FROM control_organization_bootstrap WHERE founder_id = ? AND slug = ?")
+        .bind(founder, slug).first<Pick<PendingOrganization, "org_id">>()
+      const org = ids.parse("OrgId", row?.org_id)
+      if (org === undefined) throw new Error("Organization creation was not reserved")
+      return org
+    },
+    reconcile: async ({ founder, org }) => {
+      await ensureTables()
+      await db.prepare(`
+        INSERT INTO member (id, organizationId, userId, role, createdAt)
+        SELECT lower(hex(randomblob(16))), boot.org_id, boot.founder_id, 'owner', org.createdAt
+        FROM control_organization_bootstrap AS boot
+        JOIN organization AS org ON org.id = boot.org_id AND org.slug = boot.slug
+        WHERE boot.ready = 0 AND boot.founder_id = ? AND (? IS NULL OR boot.org_id = ?)
+          AND NOT EXISTS (SELECT 1 FROM member WHERE organizationId = boot.org_id)
+        ON CONFLICT DO NOTHING
+      `).bind(founder, org ?? null, org ?? null).run()
+      const pending = await db.prepare(`
+        SELECT boot.org_id, boot.founder_id, boot.email_key
+        FROM control_organization_bootstrap AS boot
+        JOIN organization AS org ON org.id = boot.org_id AND org.slug = boot.slug
+        JOIN member ON member.organizationId = boot.org_id AND member.userId = boot.founder_id AND member.role = 'owner'
+        WHERE boot.ready = 0 AND boot.founder_id = ? AND (? IS NULL OR boot.org_id = ?)
+      `).bind(founder, org ?? null, org ?? null).all<PendingOrganization>()
+      for (const row of pending.results) {
+        const id = ids.parse("OrgId", row.org_id)
+        if (id === undefined) throw new Error("Reserved organization has an invalid ID")
+        await db.prepare(`
+          INSERT INTO control_trial_claim (email_key, founder_id, org_id)
+          VALUES (?, ?, ?) ON CONFLICT DO NOTHING
+        `).bind(row.email_key, row.founder_id, id).run()
+        const trial = await db.prepare("SELECT org_id FROM control_trial_claim WHERE org_id = ?")
+          .bind(id).first<Pick<PendingOrganization, "org_id">>()
+        const cell = { kind: "org", org: id } as const
+        const foundingId = `identity.organizationFounded/${id}`
+        const founded = await Effect.runPromise(cells.command(cell, {
+          kind: "outside", type: "identity.organizationFounded", key: row.founder_id as InstanceKey,
+          body: {}, id: foundingId, receipt: foundingId,
+        }))
+        if (founded.kind !== "ack") throw new Error("Organization founder could not be seated")
+        const billingId = `billing.makeOrganization/${id}`
+        const wallet = await Effect.runPromise(cells.command(cell, {
+          kind: "outside", type: "billing.makeOrganization", body: { hadTrial: trial === null }, id: billingId, receipt: billingId,
+        }))
+        if (wallet.kind !== "ack") throw new Error("Organization wallet could not be initialized")
+        await db.prepare("UPDATE control_organization_bootstrap SET ready = 1 WHERE org_id = ?").bind(id).run()
+      }
+    },
+    membershipCeiling: async ({ org, person }) => {
+      await ensureTables()
+      const held = await db.prepare(`
+        SELECT CASE WHEN boot.ready = 1 THEN member.role END AS role
+        FROM control_organization_bootstrap AS boot
+        LEFT JOIN member ON member.organizationId = boot.org_id AND member.userId = ?
+        WHERE boot.org_id = ?
+      `).bind(person, org).first<{ readonly role: string | null }>()
+      if (held === null) return { kind: "unmanaged" }
+      switch (held.role) {
+        case "owner": return { kind: "member", role: "Owner" }
+        case "admin": return { kind: "member", role: "Admin" }
+        case "developer": return { kind: "member", role: "Developer" }
+        case "billing": return { kind: "member", role: "Billing" }
+        default: return { kind: "removed" }
+      }
+    },
+  }
+}

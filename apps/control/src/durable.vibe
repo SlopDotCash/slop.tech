@@ -37,6 +37,7 @@ export class PlatformCell extends Cloudflare.DurableObject<PlatformCell, Platfor
 
 export interface AuthWorkerDeps {
   readonly db: D1DatabaseLike
+  readonly cells?: Pick<Cells.Shape, "command">
   readonly clock: ClockShape
   readonly endpoints: Endpoints
   readonly secrets: Readonly<Record<string, string>>
@@ -47,6 +48,7 @@ export interface AuthWorkerBundle {
   readonly credentials: Credentials.Shape
   readonly reviewLinks: ReviewLinks.Shape
   readonly staffAudit: StaffAudit.Shape
+  readonly membershipCeiling?: Cells.Shape["membershipCeiling"]
 }
 
 export type AuthWorkerFactory = (deps: AuthWorkerDeps) => AuthWorkerBundle
@@ -317,12 +319,7 @@ export function controlWorker(
     const db = resolveDatabase(workerEnv, namespaces)
     const listsStore = d1ListsStore(db)
     const gitConfig = buildGitConfig(wired, db)
-    const authBundle = makeAuthBundle === undefined
-      ? undefined
-      : makeAuthBundle({ db, clock: wired.clock, endpoints: wired.inputs.endpoints, secrets: wired.inputs.secrets })
-    const resolvedCredentials = authBundle?.credentials ?? credentials
-
-    const cells: Cells.Shape = {
+    const runtimeCells: Cells.Shape = {
       command: (ref: CellRef, command: Command) => effect {
         const { name, stub } = try stubOf(namespaces, ref)
         return try stub.command(name, command)
@@ -343,6 +340,9 @@ export function controlWorker(
         )
       }),
     }
+    const authBundle = makeAuthBundle?.({ db, cells: runtimeCells, clock: wired.clock, endpoints: wired.inputs.endpoints, secrets: wired.inputs.secrets })
+    const cells = authBundle?.membershipCeiling === undefined ? runtimeCells : { ...runtimeCells, membershipCeiling: authBundle.membershipCeiling }
+    const resolvedCredentials = authBundle?.credentials ?? credentials
 
     const runtimeCtx = Option.getOrUndefined(try Effect.serviceOption(RuntimeContext)) as unknown as FunctionContext | undefined
     if (runtimeCtx !== undefined && typeof runtimeCtx.listen === "function") {

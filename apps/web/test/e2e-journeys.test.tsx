@@ -27,6 +27,8 @@ interface LoopbackOptions {
   readonly signedIn?: boolean
   readonly stepUpTools?: ReadonlySet<string>
   readonly checkoutOrg?: string
+  readonly firstOrg?: string
+  readonly needsPasskey?: boolean
 }
 
 interface ToolRecord {
@@ -96,6 +98,8 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   const role = options.role ?? "Owner"
   const staff = options.staff ?? true
   let signedIn = options.signedIn ?? true
+  let organization = options.firstOrg === undefined ? { id: options.checkoutOrg, slug: "tidewater", name: "Tidewater Studio" } : undefined
+  let hasPasskey = options.needsPasskey !== true
   const toolCalls: Array<ToolRecord> = []
   const checkoutUrl = "https://checkout.stripe.com/g/pay/cs_test_wallet"
   let checkoutAsk = ids.make("AskId")
@@ -362,11 +366,24 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
 
       if (path === "/auth/get-session") {
         if (!signedIn) return writeJson(req, res, 401, { error: "unauthorized" })
-        return writeJson(req, res, 200, { user: { id: "mara", name: "Mara Okafor", email: "mara@tidewater.example", staff } })
+        const user = options.firstOrg === undefined
+          ? { id: "mara", name: "Mara Okafor", email: "mara@tidewater.example", staff }
+          : { id: "mara", name: "mara.okafor@tidewater.example", email: "mara.okafor@tidewater.example", staff }
+        return writeJson(req, res, 200, { user })
       }
       if (path === "/auth/organization/list") {
         if (!signedIn) return writeJson(req, res, 401, [])
-        return writeJson(req, res, 200, [{ id: options.checkoutOrg, slug: "tidewater", name: "Tidewater Studio" }])
+        return writeJson(req, res, 200, organization === undefined ? [] : [organization])
+      }
+      if (path === "/auth/organization/create" && options.firstOrg !== undefined) {
+        const { name, slug } = await readJsonBody(req)
+        if (!signedIn || typeof name !== "string" || typeof slug !== "string" || organization !== undefined) {
+          return writeJson(req, res, 400, { error: "Could not create the organization." })
+        }
+        organization = { id: options.firstOrg, slug, name }
+        scenes[`org:${organization.id}/identity/mara`] = { name, role: "Owner" }
+        scenes[`org:${organization.id}/billing/`] = { spent: 0, cap: 20000, balance: 0 }
+        return writeJson(req, res, 503, { error: "Try again." })
       }
       if (path === "/auth/sign-in/magic-link") {
         return writeJson(req, res, 200, { ok: true })
@@ -375,13 +392,32 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         signedIn = true
         return writeJson(req, res, 200, { ok: true })
       }
+      if (path === "/auth/passkey/list-user-passkeys") {
+        return writeJson(req, res, 200, hasPasskey ? [{ id: "pk-1" }] : [])
+      }
+      if (path === "/auth/passkey/generate-register-options") {
+        return writeJson(req, res, 200, {
+          challenge: "dGVzdC1jaGFsbGVuZ2U",
+          rp: { id: "127.0.0.1", name: "slop.tech" },
+          user: { id: "bWFyYQ", name: "mara@tidewater.example", displayName: "Mara Okafor" },
+          pubKeyCredParams: [{ type: "public-key", alg: -7 }],
+        })
+      }
+      if (path === "/auth/passkey/verify-registration") {
+        const body = await readJsonBody(req)
+        if (!signedIn || hasPasskey || req.headers["x-vibecloud-ask"] !== undefined || !("response" in body)) {
+          return writeJson(req, res, 400, { error: "Could not add the passkey." })
+        }
+        hasPasskey = true
+        return writeJson(req, res, 200, { id: "pk-1" })
+      }
       if (path === "/auth/passkey/generate-authenticate-options") {
-        return writeJson(req, res, 200, { challenge: "dGVzdC1jaGFsbGVuZ2U", rpId: "127.0.0.1", allowCredentials: [{ id: "Y3JlZC0x" }] })
+        return writeJson(req, res, 200, { challenge: "dGVzdC1jaGFsbGVuZ2U", rpId: "127.0.0.1", allowCredentials: hasPasskey ? [{ id: "Y3JlZC0x" }] : [] })
       }
       if (path === "/auth/passkey/verify-authentication") {
         if (req.headers["x-vibecloud-ask"] !== undefined) {
           const body = await readJsonBody(req)
-          if (req.headers["x-vibecloud-ask"] !== checkoutAsk || checkoutIdem === undefined || !("response" in body)) {
+          if (!hasPasskey || req.headers["x-vibecloud-ask"] !== checkoutAsk || checkoutIdem === undefined || !("response" in body)) {
             return writeJson(req, res, 403, { error: "no approval" })
           }
           approvedCheckout = true
@@ -621,6 +657,14 @@ const fakePasskeyAssertion = () =>
     },
   } as unknown as PublicKeyCredential)
 
+const fakePasskeyRegistration = () => Promise.resolve({
+  id: "pk-1",
+  rawId: "cGstMQ",
+  type: "public-key",
+  authenticatorAttachment: "platform",
+  response: { attestationObject: "dGVzdA", clientDataJSON: "dGVzdA", transports: ["internal"] },
+})
+
 async function mountLoopback(to: string, options: LoopbackOptions = {}) {
   const srv = await startLoopbackServer(options)
   const stepUps: Array<string> = []
@@ -635,7 +679,7 @@ async function mountLoopback(to: string, options: LoopbackOptions = {}) {
   window.addEventListener("error", onWindowError)
 
   const layer = Layer.mergeAll(
-    makeHttpSession({ baseUrl: srv.baseUrl, getAssertion: fakePasskeyAssertion }),
+    makeHttpSession({ baseUrl: srv.baseUrl, getAssertion: fakePasskeyAssertion, createPasskey: fakePasskeyRegistration }),
     makeHttpTransport({
       baseUrl: srv.baseUrl,
       initialBackoffMs: 10,
@@ -739,7 +783,7 @@ it(`Journey 1 — First app from my agent: connect Claude, confirm device code o
   await page.close()
 }, journeyTimeout)
 
-it(`Journey 2 — First app in the browser: home prompt preserved through sign-up, create project, merge ready threads, and verify non-staff gating (spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/swarm/index.md, "Story: Give a goal and let it run")`, async () => {
+it(`Journey 2 — First app in the browser: sign up, create an organization and project, merge ready threads, and verify non-staff gating (spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/identity/index.md, "An organization is named by its maker, and only an Owner renames it")`, async () => {
   const page = await mountLoopback("/", { signedIn: false, staff: false })
   await page.shows("What do you want to build?")
   const homePrompt = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="What do you want to build?"]') ?? assert.fail("no home prompt")
@@ -758,6 +802,16 @@ it(`Journey 2 — First app in the browser: home prompt preserved through sign-u
   await page.shows("Check your email")
   await page.shows("sam@kayaks.example")
   await page.close()
+
+  const org = "org_00000000000000000000000002"
+  const setup = await mountLoopback("/", { firstOrg: org, staff: false })
+  await vi.waitFor(() => assert.exists(document.querySelector('a[href="/start"]')))
+  clickLink("Create organization")
+  await setup.lands("/start")
+  await clickButton("Create Mara Okafor")
+  await setup.lands(`/${org}`)
+  await vi.waitFor(() => assert.exists(document.querySelector(`a[href="/${org}/billing"]`)))
+  await setup.close()
 
   const authed = await mountLoopback("/tidewater", { signedIn: true, staff: false })
   await authed.shows("Harbor Booking")
@@ -952,7 +1006,7 @@ it(`Journey 7 — Out and about: notification channels, approval policy, HTTP 40
   }
 }, journeyTimeout)
 
-it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, SSE cap-exceeded banner, and a passkey-approved Checkout (spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "A top-up is at least $10")`, async () => {
+it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, SSE cap-exceeded banner, and a passkey-approved Checkout (spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "A top-up is at least $10"; spec/identity/index.md, "A person without a passkey adds one when a step asks for it, and the step goes on")`, async () => {
   const pub = await mountLoopback("/pricing", { signedIn: false })
   await pub.shows("Builder")
   await pub.shows("+20%")
@@ -976,7 +1030,7 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
   await page.close()
 
   const org = "org_00000000000000000000000001"
-  const checkout = await mountLoopback("/tidewater/billing", { checkoutOrg: org })
+  const checkout = await mountLoopback("/tidewater/billing", { checkoutOrg: org, needsPasskey: true })
   const redirect = vi.spyOn(window.location, "assign").mockImplementation(() => undefined)
   try {
     const wallet = () => document.querySelector('[aria-label="Wallet balance"]')?.textContent
@@ -991,8 +1045,12 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     assert.isEmpty(redirect.mock.calls)
 
     const oldAsk = checkout.srv.checkoutAsk()
+    await clickButton("Add a passkey to approve this")
+    const approve = await vi.waitFor(() => [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Approve with passkey" && !button.disabled) ?? assert.fail("no separate approval"))
+    assert.strictEqual(checkoutCalls().length, 1)
+    assert.isEmpty(redirect.mock.calls)
     checkout.srv.expireCheckout()
-    await clickButton("Approve with passkey")
+    act(() => approve.click())
     await checkout.shows("Checkout approval expired")
     assert.deepStrictEqual(checkoutCalls()[1], { ...first, ask: oldAsk })
     assert.isEmpty(redirect.mock.calls)

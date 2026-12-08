@@ -18,6 +18,7 @@ export interface Local {
   readonly reviewLinks?: ReviewLinks.Shape
   readonly staffAudit?: StaffAudit.Shape
   readonly providerInputs?: ProviderInputsShape
+  readonly membershipCeiling?: Cells.Shape["membershipCeiling"]
 }
 
 function localCells(local: Local): Cells.Shape {
@@ -31,6 +32,7 @@ function localCells(local: Local): Cells.Shape {
       return try firstFrame((try local.at(ref)).watch(area, key, viewer))
     },
     watch: (ref, area, key, viewer) => Stream.unwrap(Effect.map(local.at(ref), (runtime) => runtime.watch(area, key, viewer))),
+    membershipCeiling: local.membershipCeiling,
   }
 }
 

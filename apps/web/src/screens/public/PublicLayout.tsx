@@ -26,7 +26,7 @@ export function PublicLayout({ place, signinMode, viewer, children }: PublicLayo
         <nav aria-label="Site" className="ml-auto flex items-center gap-3 text-sm whitespace-nowrap sm:gap-5 sm:text-base">
           <Button asChild size="sm">
             <Link to={home ?? "/signin?mode=in"} aria-current={home === undefined && place === "signin" && signinMode !== "join" ? "page" : undefined}>
-              Sign in
+              {viewer !== undefined && viewer.orgs.length === 0 ? "Create organization" : "Sign in"}
             </Link>
           </Button>
         </nav>

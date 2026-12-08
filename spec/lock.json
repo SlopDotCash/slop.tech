@@ -294,8 +294,13 @@
         "a4544e6294d2"
       ],
       "Story: Work as a team / An organization counts the people in each role and watches one person": [
-        "8cccf971e450",
+        "44c7534f0b66",
         "e5e8ec20b20f"
+      ],
+      "Story: Work as a team / The signed-in founder takes the initial Owner seat once": [
+        "3d985b750c54",
+        "6c41d905e8a9",
+        "a830124a1784"
       ],
       "Story: Work as a team / Each role may do what its row of the permission table says, and nothing else": [
         "11516381e808",

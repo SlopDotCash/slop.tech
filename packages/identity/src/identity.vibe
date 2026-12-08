@@ -1,4 +1,4 @@
-// spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Remove someone completely"; spec/identity/index.md, "Story: Close the organization"; spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"
+// spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "The signed-in founder takes the initial Owner seat once"; spec/identity/index.md, "Story: Remove someone completely"; spec/identity/index.md, "Story: Close the organization"; spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"
 import {
   accept,
   bindTools,
@@ -534,7 +534,14 @@ const appleS2sListener: Listener<Event, Sender<Role>, undefined, AppleS2sEventMs
   sender: () => succeed(ownerSender()),
 }
 
-const identityListens = [cronPurgeListener, appleS2sListener]
+const organizationFounded: Listener<Event, Sender<Role>, undefined, EmptyWire> = {
+  type: "identity.organizationFounded",
+  decode: EmptyWire,
+  event: () => [{ event: { type: "foundOrganization" as const }, detail: undefined }],
+  sender: () => succeed(staffSender()),
+}
+
+const identityListens = [cronPurgeListener, appleS2sListener, organizationFounded]
 
 const appleS2sWebhook = {
   vendor: "apple-s2s",

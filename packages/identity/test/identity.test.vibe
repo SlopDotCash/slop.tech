@@ -1,6 +1,6 @@
 // spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Remove someone completely"; spec/identity/index.md, "Story: Close the organization"; spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"
 import { assert, it } from "@effect/vitest"
-import { Clock, ProviderInputs, ids, type Acting, type CellRef, type IdemKey, type Instant, type OrgId, type PersonId } from "@vc/kit"
+import { Clock, ProviderInputs, ids, type Acting, type CellRef, type Command, type IdemKey, type InstanceKey, type Instant, type OrgId, type PersonId } from "@vc/kit"
 import { inCells, scratchDir } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { makeHeaders } from "../src/codec.ts"
@@ -8,6 +8,7 @@ import { fetchTwinAppleS2sJwt } from "./helpers.ts"
 import {
   IdentityProviders,
   identity,
+  identityMachine,
   identityProvidersLayer,
   type Org,
 } from "../src/index.ts"
@@ -44,6 +45,15 @@ it.live(`Sign in, work as a team, remove/close/suspend/support: magic link email
     const owner = personActing("Owner", org, ownerPerson)
     const staff = personActing("Staff", org, staffPerson)
     const rt = try env.at(orgCell)
+
+    const founding = {
+      kind: "outside", type: "identity.organizationFounded", key: ownerPerson as unknown as InstanceKey,
+      body: {}, id: "org-created", receipt: `identity.organizationFounded/${org}`,
+    } satisfies Command
+    const founded = try rt.command(founding)
+    const repeated = try rt.command({ ...founding, id: "org-created-retry" })
+    const founderFrame = Option.getOrUndefined(try Stream.runHead(rt.watch("identity", founding.key, owner)))
+    const founder = try identityMachine.decodeState(founderFrame?.state)
 
     const signedIn = try rt.command({
       kind: "tool",
@@ -181,6 +191,10 @@ it.live(`Sign in, work as a team, remove/close/suspend/support: magic link email
     const obs = try promise(() => Promise.resolve(driver.observe("org-a")))
 
     try Effect.try(() => {
+      assert.deepStrictEqual(
+        [founded.kind, repeated.kind, founderFrame?.seq, founder.watched, founder.owners, founder.hasAccount, founder.devices],
+        ["ack", "ack", 1, "Owner", 1, true, 1],
+      )
       assert.strictEqual(signedIn.kind, "done")
       assert.strictEqual(sentLink.kind, "done")
       assert.strictEqual(linkSignIn.kind, "done")

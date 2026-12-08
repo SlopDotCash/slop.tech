@@ -4,9 +4,10 @@ import { cellName } from "@vc/kit"
 import type { CellRef } from "@vc/kit"
 import { inCells, openDatabase, scratchDir } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
+import type { MembershipCeiling } from "../src/cells.vibe"
 import { twinClock } from "../src/clock.vibe"
 import { MisnamedNeeds } from "../src/edge.auth.vibe"
-import { serveLocal } from "../src/local.vibe"
+import { type Local, serveLocal } from "../src/local.vibe"
 import { SharedVendor } from "../src/worker.vibe"
 import { policiesFor } from "../src/policies.vibe"
 import { hmacOf, openEvents, sendTo, sseEvents } from "./http.ts"
@@ -30,12 +31,12 @@ effect function ask(handler: Handler, path: string, init: Asked = {}) {
   return { status: received.status, body, headers: received.headers }
 }
 
-effect function served(areas = stubAreas) {
+effect function served(areas = stubAreas, membershipCeiling?: Local["membershipCeiling"]) {
   const { endpoints } = try Twins
   const dir = scratchDir()
   const cells = try inCells(areas, { policy: policiesFor("20"), dir })
   const clock = twinClock(endpoints.clock)
-  const handler = try serveLocal(areas, { at: cells.at, settle: cells.settle(), clock, credentials: stubCredentials })
+  const handler = try serveLocal(areas, { at: cells.at, settle: cells.settle(), clock, credentials: stubCredentials, membershipCeiling })
   return { handler, clock, dir }
 }
 
@@ -272,6 +273,51 @@ it.live(`Remove someone completely: a member removed while watching gets no fram
       assert.deepStrictEqual([watching.status, ownerWatching.status, added.status], [200, 200, 200])
       assert.deepStrictEqual(seen, [[["frame", { notes: [] }]], [["forbidden", sub]], [["frame", { notes: ["after the removal"] }]], undefined])
     })
+  }
+})
+
+it.live(`Work as a team: a managed roster only narrows Control's existing permissions, and revocation stops a live watch (spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/identity/index.md, "Story: Remove someone completely")`, () => effect {
+  provide startTwins(["clock"]) {
+    let ceiling: MembershipCeiling = { kind: "unmanaged" }
+    const { handler } = try served(stubAreas, (_, person) => succeed(person === member ? ceiling : { kind: "member", role: "Owner" }))
+    const cookie = `session:${member}`
+    const build = (as: string, text: string) => ask(handler, "/api/v1/tools/notes_add", { as, body: note(text) })
+    const checkout = () => ask(handler, "/api/v1/tools/billing_checkout", { as: cookie, body: { org } })
+    const prior = roster[member]
+    roster[member] = "Owner"
+    try ensuring(effect {
+      const legacy = try checkout()
+      ceiling = { kind: "member", role: "Developer" }
+      const limited = try checkout()
+      const retained = try build(cookie, "within both roles")
+      const absent = try build(`session:${outsider}`, "no model seat")
+
+      roster[member] = "Developer"
+      ceiling = { kind: "member", role: "Owner" }
+      const broad = try checkout()
+      roster[member] = "Billing"
+      ceiling = { kind: "member", role: "Admin" }
+      const incomparable = try checkout()
+      roster[member] = "Owner"
+      ceiling = { kind: "member", role: "Owner" }
+      const sub = subOf({ kind: "project", org, project })
+      const watching = try promise(() => openEvents(handler, `${base}${watchOf(sub)}`, { method: "GET", headers: { authorization: `Bearer ${cookie}` } }))
+      const before = try promise(() => watching.next())
+      ceiling = { kind: "removed" }
+      const revoked = try build(cookie, "revoked")
+      const updated = try build(`session:${owner}`, "after revocation")
+      const after = try promise(() => watching.next())
+      const ended = try promise(() => watching.next())
+      try promise(() => watching.close())
+      try Effect.try(() => {
+        assert.deepStrictEqual([legacy.status, limited.status, retained.status, absent.status, broad.status, incomparable.status, revoked.status, updated.status], [200, 403, 200, 403, 403, 403, 403, 200])
+        assert.deepStrictEqual(sseEvents(before ?? "").map(([name]) => name), ["frame"])
+        assert.deepStrictEqual(sseEvents(after ?? ""), [["forbidden", { sub }]])
+        assert.isUndefined(ended)
+      })
+    }, sync(() => {
+      roster[member] = prior
+    }))
   }
 })
 

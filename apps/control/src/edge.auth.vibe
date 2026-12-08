@@ -3,7 +3,7 @@ import type { Acting, BoundTool, CellRef, Evidence, InstanceKey, OrgId, PersonId
 import { Clock, cellName, verifiedFrom } from "@vc/kit"
 import type { Permission } from "../gen/identity.effect.vibe"
 import { Schemas, may, parseState, seated } from "../gen/identity.effect.vibe"
-import { Cells } from "./cells.vibe"
+import { Cells, type MemberRole } from "./cells.vibe"
 
 export service Credentials {
   readonly evidence: (request: HttpServerRequest.HttpServerRequest) => (Evidence | undefined)!!
@@ -104,9 +104,22 @@ function runReaches(run: Extract<Principal, { kind: "run" }>, cell: CellRef): bo
   }
 }
 
+function permittedRole(role: MemberRole, ceiling: MemberRole): MemberRole | undefined {
+  if (ceiling === "Owner" || role === ceiling) return role
+  if (role === "Owner") return ceiling
+  if ((role === "Admin" && ceiling === "Developer") || (role === "Developer" && ceiling === "Admin")) return "Developer"
+  return undefined
+}
+
 effect function roleOf(org: OrgId, person: PersonId) {
-  const frame = try (try Cells).read({ kind: "org", org }, identityArea, person as unknown as InstanceKey, edgeViewer)
-  return parseState(frame?.state)?.watched
+  const cells = try Cells
+  const frame = try cells.read({ kind: "org", org }, identityArea, person as unknown as InstanceKey, edgeViewer)
+  const role = parseState(frame?.state)?.watched
+  if (role === undefined || !seated(role)) return undefined
+  if (cells.membershipCeiling === undefined) return role
+  const admission = try cells.membershipCeiling(org, person)
+  if (admission.kind === "unmanaged") return role
+  return admission.kind === "member" ? permittedRole(role, admission.role) : undefined
 }
 
 effect function member(principal: Verified, cell: CellRef, person: PersonId): Acting!OutsideTenant!Cells {
@@ -118,7 +131,7 @@ effect function member(principal: Verified, cell: CellRef, person: PersonId): Ac
   const org = orgOf(cell)
   if (org === undefined) throw new OutsideTenant({ cell: cellName(cell) })
   const role = try roleOf(org, person)
-  if (role === undefined || !seated(role)) throw new OutsideTenant({ cell: cellName(cell) })
+  if (role === undefined) throw new OutsideTenant({ cell: cellName(cell) })
   return { principal, org, role }
 }
 

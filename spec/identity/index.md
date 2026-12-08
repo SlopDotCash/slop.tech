@@ -208,11 +208,12 @@ pure val eval_witness_canRemovePasskey =
 ### An organization counts the people in each role and watches one person
 
 A member is someone with a seat: an Owner, Admin, Developer or Billing
-member. The watched person is an outsider until invited, invited until they
-accept, and removed after leaving; their invite is sent either to the
-verified email of their account or to another address; the counts include them while they are a
-member, and no count is negative. A reviewer comments without an account, so
-none is counted and the watched person is never one. Only an invite that is
+member. The watched person starts as an outsider, then takes the initial
+Owner seat as founder or accepts an invitation, and is removed after leaving.
+Their invite goes to their verified email or to another address. The counts
+include them while they are a member, and no count is negative. A reviewer
+comments without an account, so none is counted and the watched person is
+never one. Only an invite that is
 cancelled, expires, or lapses when the invited person deletes their account
 makes someone an outsider again. Whoever acts is known
 by their role; VibeCloud's staff act as Staff and hold no seat.
@@ -268,6 +269,24 @@ pure def alwaysWatchedIsNeverAReviewer(o: Org): bool = o.watched != Reviewer
 
 pure def stepNobodyBecomesAnOutsider(before: Org, after: Org): bool =
   after.watched == Outsider implies (before.watched == Outsider or before.watched == Invited)
+```
+
+### The signed-in founder takes the initial Owner seat once
+
+When the control plane confirms a new organization and its signed-in founder,
+it fills that person's initial identity with the Owner role, an existing
+account and one signed-in device. The organization already has one Owner seat.
+Only the trusted Staff delivery can establish the founder, and only from the
+initial identity.
+
+```quint
+pure def canFoundOrganization(o: Org, by: Role): bool = by == Staff and o == initial
+pure def foundOrganization(o: Org, by: Role): Org =
+  { ...o, watched: Owner, hasAccount: true, devices: 1 }
+
+pure def stepFoundersTakeTheInitialOwnerSeat(before: Org, via: str, after: Org): bool =
+  via == "foundOrganization" implies
+    before == initial and after == { ...before, watched: Owner, hasAccount: true, devices: 1 }
 ```
 
 ### Each role may do what its row of the permission table says, and nothing else

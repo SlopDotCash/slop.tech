@@ -1,4 +1,4 @@
-// spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "A top-up is at least $10"; spec/keys/index.md, "Story: Redeem a key"
+// spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "A top-up is at least $10"; spec/identity/index.md, "A person without a passkey adds one when a step asks for it, and the step goes on"; spec/keys/index.md, "Story: Redeem a key"
 import {
   Badge,
   Button,
@@ -32,7 +32,7 @@ import { useState } from "react"
 import type { Watch } from "../../frames.vibe"
 import { dollars, usd } from "../../money.ts"
 import { attempt } from "../../run.ts"
-import { verifyStepUp } from "../../session.vibe"
+import { hasPasskey, registerPasskey, verifyStepUp } from "../../session.vibe"
 import { browserRedirect } from "../../shell/browser.ts"
 import { may } from "../../shell/may.ts"
 import { meterOf, useFrame, valueOf } from "../../shell/watches.ts"
@@ -94,7 +94,7 @@ interface CheckoutRequest {
 type CheckoutAttempt =
   | { readonly kind: "draft" }
   | { readonly kind: "retry"; readonly request: CheckoutRequest }
-  | { readonly kind: "passkey"; readonly request: CheckoutRequest; readonly ask: AskId }
+  | { readonly kind: "enroll" | "passkey"; readonly request: CheckoutRequest; readonly ask: AskId }
 
 const checkoutUrlOf = Schema.decodeUnknownOption(Schema.Struct({ checkoutUrl: Schema.String }))
 
@@ -324,7 +324,13 @@ function WalletTopUp({ where, disabled }: { readonly where: Where; readonly disa
     if (reply?.kind === "refused" && reply.why.kind === "NeedsBrowser") {
       const approval = checkoutAsk(reply.why.url)
       if (approval !== undefined) {
-        setCheckout({ kind: "passkey", request, ask: approval })
+        const held = await attempt(where.runtime, hasPasskey())
+        if (held.kind === "failed") {
+          setCheckout({ kind: "retry", request })
+          toast({ title: held.error?.reason ?? "Could not check your passkeys.", variant: "danger" })
+          return
+        }
+        setCheckout({ kind: held.value ? "passkey" : "enroll", request, ask: approval })
         return
       }
     }
@@ -339,6 +345,14 @@ function WalletTopUp({ where, disabled }: { readonly where: Where; readonly disa
 
   const submitTopUp = async () => {
     if (busy) return
+    if (checkout.kind === "enroll") {
+      setBusy(true)
+      const outcome = await attempt(where.runtime, registerPasskey())
+      if (outcome.kind === "ok") setCheckout({ ...checkout, kind: "passkey" })
+      else toast({ title: outcome.error?.reason ?? "Could not add the passkey.", variant: "danger" })
+      setBusy(false)
+      return
+    }
     if (checkout.kind === "passkey") {
       setBusy(true)
       const outcome = await attempt(where.runtime, verifyStepUp({ ask: checkout.ask, person: where.viewer.id }))
@@ -371,11 +385,13 @@ function WalletTopUp({ where, disabled }: { readonly where: Where; readonly disa
         <form className="flex flex-col gap-4" onSubmit={(e) => { e.preventDefault(); void submitTopUp() }}>
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="topup-amount">Amount (USD)</Label>
-            <Input id="topup-amount" inputMode="decimal" required value={topUpDollars} readOnly={checkout.kind === "passkey"} onChange={(e) => setTopUpDollars(e.target.value)} />
+            <Input id="topup-amount" inputMode="decimal" required value={topUpDollars} readOnly={checkout.kind === "passkey" || checkout.kind === "enroll"} onChange={(e) => setTopUpDollars(e.target.value)} />
           </div>
           <CardFooter>
             <DialogClose asChild><Button variant="ghost" disabled={busy}>Cancel</Button></DialogClose>
-            <Button type="submit" disabled={busy} loading={busy}>{checkout.kind === "passkey" ? "Approve with passkey" : "Continue to Stripe"}</Button>
+            <Button type="submit" disabled={busy} loading={busy}>
+              {checkout.kind === "enroll" ? "Add a passkey to approve this" : checkout.kind === "passkey" ? "Approve with passkey" : "Continue to Stripe"}
+            </Button>
           </CardFooter>
         </form>
       </DialogContent>

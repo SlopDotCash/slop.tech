@@ -521,12 +521,13 @@ effect function onOutside(r: Run, c: Extract<Command, { kind: "outside" }>) {
       const area = listenerArea(listener)
       const hosts = area === undefined ? r.cell.def.hosts : hostsOfArea(r.cell, area)
       const events = listener.event(decoded.value)
-      if (c.receipt !== undefined && events.length !== 1) return try fail({ kind: "NotAnInput", issues: "A receipt must identify one wallet transition" })
+      if (c.receipt !== undefined && events.length !== 1) return try fail({ kind: "NotAnInput", issues: "A receipt must identify one transition" })
+      const key = c.key ?? ("" as InstanceKey)
       for (const [i, each] of events.entries()) {
         const found = try decodedBy(hosts, each.event)
         const why = found === undefined
           ? "no machine here takes it"
-          : (step(r, found.host, "" as InstanceKey, found.event, by, cause, each.detail, true) |> Effect.map(%, () => undefined)) catch (error) => error
+          : (step(r, found.host, key, found.event, by, cause, each.detail, true) |> Effect.map(%, () => undefined)) catch (error) => error
         if (why !== undefined) {
           if (c.receipt !== undefined) return try fail(typeof why === "string" ? { kind: "NotAnInput", issues: why } : why)
           try note("refused", `${c.id}:${i}`, { type: c.type, event: typeOf(each.event), why })

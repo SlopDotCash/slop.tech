@@ -1,6 +1,6 @@
-// spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/handoff/index.md, "Story: Connect the agent I already use"; spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it"; spec/approvals/index.md, "Story: Step up for anything risky"
+// spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "A person without a passkey adds one when a step asks for it, and the step goes on"; spec/identity/index.md, "An organization is named by its maker, and only an Owner renames it"; spec/handoff/index.md, "Story: Connect the agent I already use"; spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it"; spec/approvals/index.md, "Story: Step up for anything risky"
 import { type AskId, ids, type OrgId, type PersonId } from "@vc/kit"
-import { browserRedirect, defaultFetch, requestPasskeyAssertion } from "./shell/browser.ts"
+import { browserRedirect, defaultFetch, fromBase64Url, requestPasskeyAssertion, requestPasskeyRegistration, toBase64Url } from "./shell/browser.ts"
 
 export interface OrgLink {
   readonly id: OrgId
@@ -42,10 +42,18 @@ export interface InviteAccepted {
   readonly orgName: string
 }
 
+interface OrganizationDraft {
+  readonly name: string
+  readonly slug: string
+}
+
 export service Session {
   readonly viewer: Stream.Stream<Viewer | undefined>
   signIn(door: Door, mode: "in" | "join"): Entry!SignInRefused
   readonly verifyStepUp?: (stepUp: StepUp) => void!SignInRefused
+  readonly hasPasskey?: () => boolean!SignInRefused
+  readonly registerPasskey?: () => void!SignInRefused
+  readonly createOrganization?: (draft: OrganizationDraft) => OrgLink!SignInRefused
   signOut(): void!!
   askOf(code: string): CodeAsk!!
   readonly acceptInvite?: (inviteId: string) => InviteAccepted!SignInRefused
@@ -60,6 +68,24 @@ export effect function verifyStepUp(stepUp: StepUp) {
   const session = try Session
   if (session.verifyStepUp === undefined) throw new SignInRefused({ reason: "Passkey approval is unavailable." })
   try session.verifyStepUp(stepUp)
+}
+
+export effect function hasPasskey() {
+  const session = try Session
+  if (session.hasPasskey === undefined) throw new SignInRefused({ reason: "Could not check your passkeys." })
+  return try session.hasPasskey()
+}
+
+export effect function registerPasskey() {
+  const session = try Session
+  if (session.registerPasskey === undefined) throw new SignInRefused({ reason: "Passkey registration is unavailable." })
+  try session.registerPasskey()
+}
+
+export effect function createOrganization(draft: OrganizationDraft) {
+  const session = try Session
+  if (session.createOrganization === undefined) throw new SignInRefused({ reason: "Organization setup is unavailable." })
+  return try session.createOrganization(draft)
 }
 
 export effect function signOut() {
@@ -87,25 +113,33 @@ export interface HttpSessionOptions {
   readonly fetch?: typeof globalThis.fetch
   readonly redirect?: (url: string) => void
   readonly getAssertion?: (options: CredentialRequestOptions) => Promise<Credential | null>
+  readonly createPasskey?: typeof requestPasskeyRegistration
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null
 
-const fromBase64Url = (encoded: string): ArrayBuffer => {
-  const padded = encoded.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (encoded.length % 4)) % 4)
-  const binary = atob(padded)
-  const bytes = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
-  return bytes.buffer
-}
+schema PasskeyId { readonly id: string }
 
-const toBase64Url = (buffer: ArrayBuffer): string => {
-  const bytes = new Uint8Array(buffer)
-  let binary = ""
-  for (const byte of bytes) binary += String.fromCharCode(byte)
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
-}
+const RegistrationOptions = Schema.Struct({
+  challenge: Schema.String,
+  rp: Schema.Struct({ id: Schema.optional(Schema.String), name: Schema.String }),
+  user: Schema.Struct({ id: Schema.String, name: Schema.String, displayName: Schema.String }),
+  pubKeyCredParams: Schema.Array(Schema.Struct({ type: Schema.Literal("public-key"), alg: Schema.Int })),
+  excludeCredentials: Schema.optional(Schema.Array(Schema.Struct({
+    id: Schema.String,
+    type: Schema.Literal("public-key"),
+    transports: Schema.optional(Schema.Array(Schema.Literals(["ble", "hybrid", "internal", "nfc", "usb"]))),
+  }))),
+  timeout: Schema.optional(Schema.Number),
+  attestation: Schema.optional(Schema.Literals(["none", "direct", "indirect", "enterprise"])),
+  authenticatorSelection: Schema.optional(Schema.Struct({
+    authenticatorAttachment: Schema.optional(Schema.Literals(["platform", "cross-platform"])),
+    residentKey: Schema.optional(Schema.Literals(["discouraged", "preferred", "required"])),
+    requireResidentKey: Schema.optional(Schema.Boolean),
+    userVerification: Schema.optional(Schema.Literals(["discouraged", "preferred", "required"])),
+  })),
+})
 
 const decodeOrgs = (raw: unknown): ReadonlyArray<OrgLink> => {
   const list = Array.isArray(raw) ? raw : isRecord(raw) && Array.isArray(raw.organizations) ? raw.organizations : []
@@ -161,6 +195,7 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
   const fetcher = options.fetch ?? defaultFetch
   const redirect = options.redirect ?? browserRedirect
   const getAssertion = options.getAssertion ?? requestPasskeyAssertion
+  const createPasskey = options.createPasskey ?? requestPasskeyRegistration
 
   const jsonReq = (path: string, { headers, ...init }: Omit<RequestInit, "headers"> & { readonly headers?: Readonly<Record<string, string>> } = {}) =>
     Effect.tryPromise({
@@ -188,6 +223,11 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
     return decodeViewer(sess.body, orgs.ok ? orgs.body : [])
   }
 
+  const passkeyBytes = (encoded: string) => Effect.try({
+    try: () => fromBase64Url(encoded),
+    catch: () => new SignInRefused({ reason: "Passkey verification is unavailable." }),
+  })
+
   const verifyPasskey = (stepUp?: StepUp) => effect {
     const challengeRes = try jsonReq("/auth/passkey/generate-authenticate-options", { method: "GET" })
     if (!challengeRes.ok || !isRecord(challengeRes.body) || typeof challengeRes.body.challenge !== "string") {
@@ -197,14 +237,14 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
     const allowCredentials: Array<PublicKeyCredentialDescriptor> = []
     for (const entry of allowRaw) {
       if (isRecord(entry) && typeof entry.id === "string") {
-        allowCredentials.push({ id: fromBase64Url(entry.id), type: "public-key" })
+        allowCredentials.push({ id: try passkeyBytes(entry.id), type: "public-key" })
       }
     }
     if (stepUp !== undefined && allowCredentials.length === 0) {
       throw new SignInRefused({ reason: "Set up a passkey for this account before topping up." })
     }
     const publicKey: PublicKeyCredentialRequestOptions = {
-      challenge: fromBase64Url(challengeRes.body.challenge),
+      challenge: try passkeyBytes(challengeRes.body.challenge),
       rpId: typeof challengeRes.body.rpId === "string" ? challengeRes.body.rpId : undefined,
       allowCredentials: allowCredentials.length > 0 ? allowCredentials : undefined,
       userVerification: stepUp === undefined ? "preferred" : "required",
@@ -286,6 +326,47 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
         const who = try fetchViewer
         try SubscriptionRef.set(ref, who)
         throw new SignInRefused({ reason: "Use a passkey for the account that requested the top-up." })
+      },
+      effect hasPasskey() {
+        const result = try jsonReq("/auth/passkey/list-user-passkeys")
+        const passkeys = Schema.decodeUnknownEffect(Schema.Array(PasskeyId))(result.body) catch () => undefined
+        if (!result.ok || passkeys === undefined) throw new SignInRefused({ reason: errorReason(result.body, "Could not check your passkeys.") })
+        return passkeys.length > 0
+      },
+      effect registerPasskey() {
+        const result = try jsonReq("/auth/passkey/generate-register-options")
+        const decoded = Schema.decodeUnknownEffect(RegistrationOptions)(result.body) catch () => undefined
+        if (!result.ok || decoded === undefined) throw new SignInRefused({ reason: errorReason(result.body, "Passkey registration is unavailable.") })
+        const response = try Effect.tryPromise({
+          try: () => createPasskey({
+            ...decoded,
+            challenge: fromBase64Url(decoded.challenge),
+            user: { ...decoded.user, id: fromBase64Url(decoded.user.id) },
+            pubKeyCredParams: [...decoded.pubKeyCredParams],
+            excludeCredentials: decoded.excludeCredentials?.map((entry) => ({
+              id: fromBase64Url(entry.id),
+              type: entry.type,
+              transports: entry.transports === undefined ? undefined : [...entry.transports],
+            })),
+          }),
+          catch: () => new SignInRefused({ reason: "Passkey registration was cancelled." }),
+        })
+        if (response === null) throw new SignInRefused({ reason: "Your browser could not add a passkey." })
+        const verified = try jsonReq("/auth/passkey/verify-registration", { method: "POST", body: JSON.stringify({ response }) })
+        if (!verified.ok || !Schema.is(PasskeyId)(verified.body)) {
+          throw new SignInRefused({ reason: errorReason(verified.body, "Could not add the passkey.") })
+        }
+      },
+      effect createOrganization(draft: OrganizationDraft) {
+        const result = try jsonReq("/auth/organization/create", { method: "POST", body: JSON.stringify(draft) })
+        const who = try fetchViewer
+        const org = who?.orgs.find((candidate) => candidate.slug === draft.slug && ids.parse("OrgId", candidate.id) !== undefined)
+        if (who === undefined || org === undefined) {
+          throw new SignInRefused({ reason: errorReason(result.body, "Could not create your organization.") })
+        }
+        loaded = true
+        try SubscriptionRef.set(ref, who)
+        return org
       },
       effect signOut() {
         jsonReq("/auth/sign-out", { method: "POST", body: "{}" }) catch () => undefined

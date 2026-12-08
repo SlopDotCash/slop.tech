@@ -19,14 +19,18 @@ function runOp(db: DatabaseSync, op: SqlOp): ReadonlyArray<Record<string, unknow
 }
 
 /** @throws {never} */
-export function memoryD1(): { readonly db: D1DatabaseLike; readonly raw: DatabaseSync; /** @throws {never} */ readonly close: () => void } {
+export function memoryD1(failQuery?: (operation: SqlOp) => boolean): { readonly db: D1DatabaseLike; readonly raw: DatabaseSync; /** @throws {never} */ readonly close: () => void } {
   const raw = new DatabaseSync(":memory:");
+  const run = (op: SqlOp) => {
+    if (failQuery?.(op)) throw new Error("Test database temporarily unavailable");
+    return runOp(raw, op);
+  };
   const db = d1FromBridge({
-    query: (op) => Promise.resolve(runOp(raw, op)),
+    query: async (op) => run(op),
     batch: (ops) => {
       raw.exec("BEGIN");
       try {
-        const out = ops.map((op) => runOp(raw, op));
+        const out = ops.map(run);
         raw.exec("COMMIT");
         return Promise.resolve(out);
       } catch (err) {

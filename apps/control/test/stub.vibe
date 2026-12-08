@@ -243,7 +243,7 @@ export const stubCredentials: Credentials.Shape = {
   evidence: (request) => succeed(evidenceOf((request.headers["authorization"] ?? "").replace(/^Bearer /, ""))),
 }
 
-export effect function clockTwin(scope: Scope.Scope): Endpoints!! {
-  const twins = try Effect.orDie(Layer.buildWithScope(startTwins(["clock"]), scope))
+export effect function checkoutTestEndpoints(scope: Scope.Scope): Endpoints!! {
+  const twins = try Effect.orDie(Layer.buildWithScope(startTwins(["clock", "email", "stripe"]), scope))
   return Context.get(twins, Twins).endpoints
 }

@@ -5,6 +5,7 @@ import { AuthMisconfigured, ensureAuthSchema, makeAuth, type Auth } from "./auth
 import { d1PasskeyStepUps, d1ReviewLinks, d1StaffAudit, ensurePasskeyStepUpsTable, productionCredentials } from "./credentials.auth.vibe"
 import { controlWorker, type AuthWorkerBundle, type AuthWorkerDeps } from "./durable.vibe"
 import { nobody } from "./edge.auth.vibe"
+import { organizationBootstrap } from "./organization.auth.vibe"
 import type { AuthService } from "./worker.vibe"
 
 function staffAllowlistFrom(raw: string | undefined): ReadonlySet<string> {
@@ -16,6 +17,7 @@ export function productionAuthBundle(deps: AuthWorkerDeps): AuthWorkerBundle {
   const reviewLinks = d1ReviewLinks(deps.db)
   const staffAudit = d1StaffAudit(deps.db)
   const passkeyStepUps = d1PasskeyStepUps(deps.db)
+  const bootstrap = deps.cells === undefined ? undefined : organizationBootstrap(deps.db, deps.cells)
   const authSecret = deps.secrets.AUTH_SECRET?.trim() ?? ""
   const staffSecret = deps.secrets.STAFF_SECRET?.trim() ?? ""
   const configuredOrigin = deps.secrets.VC_ORIGIN?.trim()
@@ -37,10 +39,12 @@ export function productionAuthBundle(deps: AuthWorkerDeps): AuthWorkerBundle {
         endpoints: deps.endpoints,
         secrets: deps.secrets,
         passkeyStepUps,
+        organizationBootstrap: bootstrap,
       }),
     ).then(async (instance) => {
       await ensureAuthSchema(instance, deps.db)
       await ensurePasskeyStepUpsTable(deps.db)
+      await bootstrap?.initialize()
       return instance
     }).catch((err: unknown) => {
       authPromise = undefined
@@ -74,7 +78,10 @@ export function productionAuthBundle(deps: AuthWorkerDeps): AuthWorkerBundle {
     passkeyStepUps,
   })
 
-  return { auth, credentials, reviewLinks, staffAudit }
+  const membershipCeiling: AuthWorkerBundle["membershipCeiling"] = bootstrap === undefined
+    ? undefined
+    : (org, person) => Effect.promise(() => bootstrap.membershipCeiling({ org, person }))
+  return { auth, credentials, reviewLinks, staffAudit, ...(membershipCeiling === undefined ? {} : { membershipCeiling }) }
 }
 
 export function productionControlWorker(areas: ReadonlyArray<AreaModule<string>>) {
