@@ -4,6 +4,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { ids } from "@vc/kit";
 import { afterEach, describe, expect, it } from "vitest";
 import { DEFAULT_CONTROL_URL, runGit, runVibecloudCli, saveSession, sessionFilePath } from "../src/index.ts";
 
@@ -302,21 +303,23 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
     }
   });
 
-  it(`git-credential mints scoped tokens only for slop.tech hosts and push uploads to a real bare git repository (spec/projects/index.md, "Story: Start a project from a prompt")`, async () => {
+  it(`git-credential serves Control only on its own host and push uploads to a real bare git repository (spec/projects/index.md, "Story: Start a project from a prompt")`, async () => {
     const configDir = makeTempDir("git-cfg");
     const repoDir = makeTempDir("git-repo");
     const bareRoot = makeTempDir("git-bare");
-    const bareRepo = path.join(bareRoot, "acme", "recipe-box.git");
+    const org = ids.make("OrgId");
+    const project = ids.make("ProjectId");
+    const bareRepo = path.join(bareRoot, org, `${project}.git`);
     fs.mkdirSync(bareRepo, { recursive: true });
     await runGit(["init", "--bare", bareRepo], bareRoot);
 
     const headSha = await initTempGitRepo(repoDir, "main");
-    const gitToken = "vc_git_scoped_secret_99";
+    const sessionToken = "vc_session_tok";
 
     const server = await startHttpServer(async (req, res, body) => {
       const parsed = new URL(req.url ?? "/", "http://127.0.0.1");
       if (parsed.pathname.startsWith("/git/")) {
-        if (req.headers.authorization !== `Bearer ${gitToken}`) {
+        if (req.headers.authorization !== `Bearer ${sessionToken}`) {
           res.writeHead(401, { "www-authenticate": "Basic realm=\"slop.tech\"" }).end();
           return;
         }
@@ -325,16 +328,9 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
         res.writeHead(cgi.status, cgi.headers).end(cgi.body);
         return;
       }
-      if (parsed.pathname === "/api/v1/git/repo-token" && req.method === "POST") {
-        const input = JSON.parse(body.toString("utf8")) as { org?: string; project?: string };
-        expect(input.org).toBe("acme");
-        expect(input.project).toBe("recipe-box");
-        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ token: gitToken }));
-        return;
-      }
       if (parsed.pathname === "/api/v1/tools/projects_create" && req.method === "POST") {
         const input = JSON.parse(body.toString("utf8")) as { org: string; project: string; origin: string };
-        expect(input.origin).toBe("Imported");
+        expect(input).toMatchObject({ org, project, origin: "Imported" });
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
           kind: "done",
           value: {
@@ -342,8 +338,7 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
             project: input.project,
             remoteUrl: `${server.url}/git/${input.org}/${input.project}.git`,
             projectUrl: `${server.url}/${input.org}/${input.project}`,
-            previewUrl: `https://${input.org}--${input.project}.preview.slop.test`,
-            gitToken,
+            previewUrl: "https://acme--recipe-box.preview.slop.test",
           },
         }));
         return;
@@ -354,19 +349,19 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
     try {
       saveSession({
         controlUrl: server.url,
-        accessToken: "vc_session_tok",
+        accessToken: sessionToken,
         tokenType: "Bearer",
-        user: { org: "acme" },
+        user: { org },
       }, configDir);
 
       const vcCred = await execCli(["git-credential", "get"], {
         cwd: repoDir,
         configDir,
-        stdin: `protocol=http\nhost=${server.host}\npath=git/acme/recipe-box.git\n\n`,
+        stdin: `protocol=http\nhost=${server.host}\npath=git/${org}/${project}.git\n\n`,
       });
       expect(vcCred.code).toBe(0);
       expect(vcCred.stdout).toContain("username=slop");
-      expect(vcCred.stdout).toContain(`password=${gitToken}`);
+      expect(vcCred.stdout).toContain(`password=${sessionToken}`);
 
       const ghCred = await execCli(["git-credential", "get"], {
         cwd: repoDir,
@@ -376,7 +371,7 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
       expect(ghCred.code).toBe(0);
       expect(ghCred.stdout).toBe("");
 
-      const pushRes = await execCli(["push", "--org", "acme", "--project", "recipe-box", "--name", "Recipe Box", "--dir", repoDir, "--json"], {
+      const pushRes = await execCli(["push", "--org", org, "--project", project, "--name", "Recipe Box", "--dir", repoDir, "--json"], {
         cwd: repoDir,
         configDir,
       });
@@ -389,7 +384,7 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
       expect(remoteHead.stdout.trim()).toBe(headSha);
 
       const remoteUrl = (await runGit(["remote", "get-url", "slop"], repoDir)).stdout.trim();
-      expect(remoteUrl).not.toContain(gitToken);
+      expect(remoteUrl).not.toContain(sessionToken);
     } finally {
       await server.close();
     }

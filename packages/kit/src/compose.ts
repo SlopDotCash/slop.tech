@@ -1,6 +1,6 @@
 import { Context, Effect, Layer } from "effect"
 import type { Permits } from "./cell.vibe"
-import type { AcceptRule, AreaDraft, AreaModule, BoundTool, CellDef, CellKind, EmitRule, GenMachine, Host, IdemKey, InstanceKey, Job, ToolHandler, ToolInstance, WireInstance } from "./kit.ts"
+import type { AcceptRule, AreaDraft, AreaModule, BoundTool, CellDef, CellKind, EmitRule, GenMachine, Host, IdemKey, InstanceKey, Job, JobContext, ToolHandler, ToolInstance, WireInstance } from "./kit.ts"
 import { wholeState } from "./lens.vibe"
 import { ProviderInputs } from "./services.ts"
 
@@ -84,10 +84,10 @@ export function defineArea<Name extends string, R>(area: AreaDraft<Name, R>): Ar
     const wrapped: Job<unknown, unknown, Permits | ProviderInputs> = {
       name: job.name,
       when: job.when,
-      perform: (key: InstanceKey, accepted: unknown, idem: IdemKey) =>
+      perform: (key: InstanceKey, accepted: unknown, idem: IdemKey, context: JobContext) =>
         ProviderInputs.use(({ secrets, endpoints }) => {
           const layer = Layer.catch(area.providers(own(secrets), endpoints), () => Layer.effectDiscard(Effect.fail(unbuilt)))
-          const inArea = Effect.provide(job.perform(key, accepted, idem), layer) as Effect.Effect<ReadonlyArray<unknown>, { readonly retryable: boolean }, Permits>
+          const inArea = Effect.provide(job.perform(key, accepted, idem, context), layer) as Effect.Effect<ReadonlyArray<unknown>, { readonly retryable: boolean }, Permits>
           return Effect.updateContext(inArea, (context: Context.Context<Permits | ProviderInputs>) => Context.omit(ProviderInputs)(context))
         }),
     }
