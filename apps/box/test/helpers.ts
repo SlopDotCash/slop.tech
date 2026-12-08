@@ -1,7 +1,9 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { mkdtempSync, readdirSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { Effect } from "effect";
 import {
   mintRunToken,
@@ -12,6 +14,8 @@ import {
   type HeartbeatPayload,
   type RunTokenClaims,
 } from "../src/index.ts";
+
+const runFile = promisify(execFile);
 
 export interface HttpJsonResponse {
   readonly status: number;
@@ -254,4 +258,35 @@ export function httpNdjson(
     },
     catch: (err) => (err instanceof Error ? err : new Error(String(err))),
   });
+}
+
+/** @throws {never} */
+export function boxPath(): string {
+  return `${resolve(import.meta.dirname, "../bin")}:${process.env.PATH ?? ""}`;
+}
+
+export interface ClonedBranch {
+  readonly files: ReadonlyArray<string>;
+  readonly subjects: ReadonlyArray<string>;
+}
+
+export function cloneBranch(remote: string, token: string, branch: string): Effect.Effect<ClonedBranch, Error> {
+  return Effect.tryPromise({
+    try: async () => {
+      const dir = mkdtempSync(join(tmpdir(), "vc-box-clone-"));
+      try {
+        await runFile("git", ["-c", `http.extraHeader=Authorization: Bearer ${token}`, "clone", "-q", "--branch", branch, remote, dir]);
+        const { stdout } = await runFile("git", ["log", "--format=%s"], { cwd: dir });
+        return { files: readdirSync(dir).filter((name) => name !== ".git").sort(), subjects: stdout.trim().split("\n") };
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    catch: (err) => (err instanceof Error ? err : new Error(String(err))),
+  });
+}
+
+/** @throws {never} */
+export function notServingYet(): Promise<Response> {
+  return Promise.resolve(new Response("starting", { status: 503 }))
 }

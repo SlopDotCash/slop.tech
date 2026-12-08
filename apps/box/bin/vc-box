@@ -1,0 +1,6 @@
+#!/bin/sh
+box="$(cd "$(dirname "$0")/.." && pwd)"
+case "$1" in
+  task) exec node --import "$box/node_modules/vibelang/register.mjs" "$box/src/task.vibe" ;;
+  *) echo "usage: vc-box task" >&2; exit 2 ;;
+esac

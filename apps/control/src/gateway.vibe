@@ -1,8 +1,8 @@
-// spec/models/index.md, "Story: Record every model call"; spec/system/index.md, "Story: Work runs only while the team may work"; spec/models/index.md, "Story: Read a call's record"; spec/identity/index.md, "Story: Answer a support question"
+// spec/models/index.md, "Story: Record every model call"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/system/index.md, "Story: Work runs only while the team may work"; spec/models/index.md, "Story: Read a call's record"; spec/identity/index.md, "Story: Answer a support question"
 import type { Acting, CellRef, Endpoints, Evidence, IdemKey, InstanceKey, OrgId, ProjectId } from "@vc/kit"
 import { Clock, ProviderInputs, ids } from "@vc/kit"
 import type { Call, CallPlace, Size, Tally } from "@vc/models"
-import { CallRecords, attemptOf, gatewayBase, gatewayBody, gatewayRequest, makeCallRecords, mayReadRecord, modelsMachine, parts, replyOf, sizeNamed, tallyEnd, tallyFeed, tallyStart } from "@vc/models"
+import { CallRecords, attemptOf, gatewayBase, gatewayBody, gatewayRequest, makeCallRecords, mayReadRecord, modelsMachine, parts, replyOf, sizeNamed, tallyEnd, tallyFeed, tallyStart, whole } from "@vc/models"
 import { Cells } from "./cells.vibe"
 import { Credentials, acting, platformActing } from "./edge.auth.vibe"
 import { ListsService } from "./lists.vibe"
@@ -194,4 +194,37 @@ export effect function readCall(request: Request, raw: string) {
   const state = modelsMachine.decodeState(frame?.state) catch () => modelsMachine.initial
   const stored = try storedCall(inputs.value.secrets, inputs.value.endpoints, { org, project, call })
   return json({ call, org, project, state: frame?.state, attempts: state.attempts, attempt: stored.attempt, record: stored.record, whole: stored.whole })
+}
+
+const HelperLog = Schema.Struct({
+  trace: Schema.String,
+  task: Schema.Number,
+  attempt: Schema.Number,
+  exec: Schema.Array(Schema.Unknown),
+  egress: Schema.Array(Schema.Unknown),
+})
+
+const helperLogLimit = 8 * 1024 * 1024
+
+export effect function keepHelperLog(request: Request) {
+  const evidence = try (try Credentials).evidence(request)
+  if (evidence === undefined || evidence.kind !== "runToken") return json({ error: "only a build helper's run token keeps a helper's log" }, 401)
+  const text = request.text catch () => ""
+  if (text.length > helperLogLimit) return json({ error: `a helper's log is at most ${helperLogLimit} characters` }, 413)
+  const log = Schema.decodeUnknownEffect(Schema.fromJsonString(HelperLog))(text) catch () => undefined
+  if (log === undefined || !tracePattern.test(log.trace) || !Number.isSafeInteger(log.task) || log.task < 0 || !Number.isSafeInteger(log.attempt) || log.attempt < 0) {
+    return json({ error: "the body is a helper's log: trace, task, attempt, exec frames and egress entries" }, 400)
+  }
+  const inputs = try Effect.serviceOption(ProviderInputs)
+  if (Option.isNone(inputs) || inputs.value.endpoints.r2 === "") return json({ error: "records are not configured" }, 503)
+  const place = { org: evidence.org, project: evidence.project, trace: log.trace, task: log.task, attempt: log.attempt }
+  provide makeCallRecords(inputs.value.secrets, inputs.value.endpoints) {
+    const records = try CallRecords
+    const kept = effect {
+      try records.putHelper(place, "exec", whole(log.exec))
+      try records.putHelper(place, "egress", whole(log.egress))
+      return true
+    } catch () => false
+    return kept ? json({ kept: true }) : json({ error: "the log could not be stored; send it again" }, 503)
+  }
 }

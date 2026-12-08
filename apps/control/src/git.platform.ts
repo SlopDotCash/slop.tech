@@ -376,6 +376,7 @@ export async function executePushProxy(
   headers: Headers,
   bodyBytes: Uint8Array,
   deliver: (pushed: PushedEvent) => Promise<unknown>,
+  mayUpdate: (ref: string) => boolean = () => true,
 ): Promise<Response> {
   const limit = config.pushBodyLimit ?? defaultPushBodyLimit;
   if (bodyBytes.byteLength > limit) {
@@ -387,6 +388,10 @@ export async function executePushProxy(
   const refusal = refusalOf(parsed);
   if (refusal !== undefined) {
     return new Response(`${refusal}\n`, { status: 400, headers: { "content-type": "text/plain" } });
+  }
+  const outside = (parsed?.commands ?? []).find((command) => !mayUpdate(command.ref));
+  if (outside !== undefined) {
+    return new Response(`this push may not update ${outside.ref}\n`, { status: 403, headers: { "content-type": "text/plain" } });
   }
   const { remote, token } = await edgeUpstreamOf(config, repo, subject, "write");
   const upstreamHeaders = new Headers({ authorization: `Basic ${btoa(`x:${token.plaintext}`)}` });

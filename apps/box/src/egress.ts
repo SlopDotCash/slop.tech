@@ -23,8 +23,11 @@ export interface EgressAuditEntry {
 
 export interface EgressGuard {
   readonly policy: EgressPolicy;
+  /** @throws {never} */
   readonly checkHost: (rawHostOrUrl: string, command?: string) => EgressDecision;
+  /** @throws {never} */
   readonly inspectCommand: (cmd: ReadonlyArray<string>, extraTargets?: ReadonlyArray<string>) => EgressDecision | undefined;
+  /** @throws {never} */
   readonly logs: () => ReadonlyArray<EgressAuditEntry>;
 }
 

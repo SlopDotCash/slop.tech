@@ -280,26 +280,6 @@ async function handleAuthorizedRoute(
     return;
   }
 
-  if (method === "POST" && (pathname === "/task/report" || pathname === "/task/handIn")) {
-    const task = numField(body, "task");
-    if (task === undefined) {
-      writeJson(res, 400, { ok: false, error: "task number is required" });
-      return;
-    }
-    const tool = pathname === "/task/report" ? "swarm_report" : "swarm_handIn";
-    const activity = strField(body, "activity");
-    const status = await rt.postToControl(`/api/v1/tools/${tool}`, {
-      org: claims.org,
-      project: claims.project,
-      goal: strField(body, "goal"),
-      task,
-      ...(activity === "" ? {} : { activity }),
-    });
-    const ok = status >= 200 && status < 300;
-    writeJson(res, ok ? 200 : 502, { ok, tool, controlStatus: status });
-    return;
-  }
-
   if (method === "POST" && pathname === "/heartbeat") {
     const payload = await rt.emitHeartbeat();
     writeJson(res, 200, { ok: true, heartbeat: payload });

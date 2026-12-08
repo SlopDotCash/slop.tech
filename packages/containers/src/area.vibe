@@ -1,4 +1,4 @@
-import { CellStore, Permits, accept, bindTools, defineArea, emit, host, wholeState } from "@vc/kit"
+import { CellStore, Clock as CellClock, Permits, accept, bindTools, defineArea, emit, host, ids, wholeState } from "@vc/kit"
 import type { Acting, CellRef, ContainerId, GenMachine, InstanceKey, Instant, Job, OrgId, ProjectId, ToolError } from "@vc/kit"
 import * as gen from "../gen/containers.effect.vibe"
 import type { AtProvider, Container, Event } from "../gen/containers.effect.vibe"
@@ -9,6 +9,7 @@ import { BoatProvider, PACKAGE_SOURCES, makeBoatProviderLayer, snapshotNameOf, v
 const SECOND_MS = 1000
 const MINUTE_MS = 60 * SECOND_MS
 const TASK_TTL_SECONDS = 6 * 60 * 60
+const launchedLabel = "program"
 
 export function sweepOrphanProviders(resources: ReadonlyArray<AtProvider>): ReadonlyArray<AtProvider> {
   return resources.map((resource) => gen.sweepProvider(resource))
@@ -260,6 +261,22 @@ effect function giveContainer(cell: CellRef, held: Held): boolean!{retryable: bo
   return true
 }
 
+effect function launchHeld(cell: CellRef, key: InstanceKey, held: ReadonlyArray<Held>): void!{retryable: boolean}!BoatProvider {
+  if (cell.kind !== "project" || held.length === 0) return
+  const boat = try BoatProvider
+  const clock = try Effect.serviceOption(CellClock)
+  const now = Option.isSome(clock) ? (try clock.value.now) : Date.now()
+  const byContainer = new Map(held.map((each) => [each.container, each] as const))
+  for (const sandbox of try boat.listSandboxes({ role: "task", project: key as string })) {
+    const each = byContainer.get(sandbox.labels?.container ?? "")
+    if (each === undefined || sandbox.labels?.[launchedLabel] !== undefined) continue
+    if (sandbox.state !== "provisioning" && sandbox.state !== "ready") continue
+    const start = { org: cell.org as string, project: cell.project as string, container: each.container, goal: each.goal, task: each.task, lease: ids.make("LeaseId") as string }
+    const started = try (boat.launchTask(sandbox.id, start, now) |> Effect.retry(%, { while: (error) => error.retryable, schedule: Schedule.spaced("250 millis"), times: 40 }))
+    if (started) try boat.relabelSandbox(sandbox.id, { ...taskLabels(cell, each), [launchedLabel]: "started" }, TASK_TTL_SECONDS)
+  }
+}
+
 const poolJobs: ReadonlyArray<Job<PoolEvent, Pool, BoatProvider | Permits | CellStore>> = [
   {
     name: "pool_tasks",
@@ -285,6 +302,7 @@ const poolJobs: ReadonlyArray<Job<PoolEvent, Pool, BoatProvider | Permits | Cell
         }
         if (!given) lost.push({ type: "loseTask", container: each.container })
       }
+      try launchHeld(cell, key, pool.held.filter((each) => !lost.some((gone) => gone.type === "loseTask" && gone.container === each.container)))
       return lost
     },
   },
@@ -492,6 +510,6 @@ export const containers = defineArea({
       verify: verifyBoatWebhook,
     },
   ],
-  secrets: ["BOAT_API_KEY", "BOAT_WEBHOOK_SECRET", "VC_ORIGIN"],
+  secrets: ["BOAT_API_KEY", "BOAT_WEBHOOK_SECRET", "VC_ORIGIN", "AUTH_SECRET"],
   providers: (secrets, endpoints) => makeBoatProviderLayer(secrets, endpoints),
 })

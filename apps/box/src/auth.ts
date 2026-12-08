@@ -1,8 +1,10 @@
 import { ids } from "@vc/kit";
 import type { ContainerId, LeaseId, OrgId, ProjectId } from "@vc/kit";
+import { mintRunToken, signRun, toBase64Url } from "@vc/containers";
+
+export { mintRunToken, toBase64Url };
 
 const runTokenPrefix = "vc_run_";
-const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
 export interface RunTokenClaims {
@@ -25,13 +27,6 @@ export type RunAuthOutcome =
   | { readonly ok: false; readonly status: 401 | 403; readonly error: string };
 
 /** @throws {never} */
-export function toBase64Url(bytes: Uint8Array): string {
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
-/** @throws {never} */
 export function fromBase64Url(text: string): Uint8Array | undefined {
   try {
     const padded = text.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (text.length % 4)) % 4);
@@ -52,18 +47,6 @@ export function timingSafeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
-async function hmacSignBase64Url(secret: string, payload: string): Promise<string> {
-  const key = await crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const sig = await crypto.subtle.sign("HMAC", key, encoder.encode(payload));
-  return toBase64Url(new Uint8Array(sig));
-}
-
-export async function mintRunToken(claims: RunTokenClaims, secret: string): Promise<string> {
-  const body = toBase64Url(encoder.encode(JSON.stringify(claims)));
-  const sig = await hmacSignBase64Url(secret, `run:${body}`);
-  return `${runTokenPrefix}${body}.${sig}`;
-}
-
 export async function verifyRunToken(
   token: string,
   secret: string,
@@ -73,7 +56,7 @@ export async function verifyRunToken(
   const rest = token.slice(runTokenPrefix.length);
   const [body = "", sig = "", ...extra] = rest.split(".");
   if (extra.length > 0 || body === "" || sig === "") return { valid: false, reason: "malformed" };
-  const expected = await hmacSignBase64Url(secret, `run:${body}`);
+  const expected = await signRun(secret, body);
   if (!timingSafeEqual(sig, expected)) return { valid: false, reason: "signature" };
   const decoded = fromBase64Url(body);
   if (decoded === undefined) return { valid: false, reason: "malformed" };

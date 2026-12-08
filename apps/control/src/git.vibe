@@ -1,4 +1,4 @@
-// spec/projects/index.md, "Story: Keep my work mine"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"
+// spec/projects/index.md, "Story: Keep my work mine"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"
 import type { Evidence } from "@vc/kit"
 import { ids } from "@vc/kit"
 import { Cells } from "./cells.vibe"
@@ -202,6 +202,8 @@ function mapGitError(cause: unknown, fallback: string) {
   return HttpServerResponse.jsonUnsafe({ error: cause instanceof Error ? cause.message : fallback }, { status: 502 })
 }
 
+const isTaskRef = (ref: string) => ref.startsWith("refs/heads/task/")
+
 export effect function handleGitSmartHttp(
   request: HttpServerRequest.HttpServerRequest,
   url: URL,
@@ -223,7 +225,8 @@ export effect function handleGitSmartHttp(
   const needed = pushing ? "Build" : "Clone"
   const mode = pushing ? "write" : "read"
   const who = try Effect.option(acting(evidence, { kind: "project", org, project }, mode, "git"))
-  if (Option.isNone(who) || !permits(who.value, needed, mode)) {
+  const helper = Option.isSome(who) && who.value.principal.kind === "run"
+  if (Option.isNone(who) || !(helper || permits(who.value, needed, mode))) {
     return HttpServerResponse.jsonUnsafe({ error: "forbidden", needs: needed }, { status: 403 })
   }
 
@@ -262,7 +265,9 @@ export effect function handleGitSmartHttp(
   const outcome = try Effect.result(
     Effect.tryPromise({
       try: () => pushing && !route.advertise
-        ? executePushProxy(config, repo, subject, route, headers, bytes ?? new Uint8Array(0), deliver)
+        ? helper
+          ? executePushProxy(config, repo, subject, route, headers, bytes ?? new Uint8Array(0), () => Promise.resolve(), isTaskRef)
+          : executePushProxy(config, repo, subject, route, headers, bytes ?? new Uint8Array(0), deliver)
         : executeReadProxy(config, repo, subject, route, request.method, headers, bytes),
       catch: (cause) => new GitUpstreamError({ cause }),
     }),

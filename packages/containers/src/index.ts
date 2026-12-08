@@ -1,5 +1,5 @@
 export { containers, containersMachine, poolMachine, sweepOrphanProviders } from "./area.vibe";
-export { box, createBoxRunner, type BoxRunnerConfig } from "./box.ts";
+export { box, createBoxRunner, mintRunToken, signRun, taskBranch, taskLaunch, taskProgram, taskTokenLifeMs, toBase64Url, type BoxRunnerConfig, type RunTokenClaims, type TaskLaunch, type TaskStart } from "./box.ts";
 export {
   BoatProvider,
   PACKAGE_SOURCES,

@@ -116,6 +116,7 @@ export {
   dispatchQueue,
   dispatchScheduled,
   dispatchSweep,
+  projectedNow,
   type ControlQueuePayload,
   type CronScheduleSpec,
   type DispatchedSweep,

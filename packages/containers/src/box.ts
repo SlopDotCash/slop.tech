@@ -2,6 +2,76 @@ import { Effect, Stream } from "effect";
 
 const encoder = new TextEncoder();
 
+export interface RunTokenClaims {
+  readonly org: string;
+  readonly project: string;
+  readonly container: string;
+  readonly lease: string;
+  readonly trusted: boolean;
+  readonly exp: number;
+}
+
+export interface TaskStart {
+  readonly org: string;
+  readonly project: string;
+  readonly container: string;
+  readonly goal: string;
+  readonly task: number;
+  readonly lease: string;
+}
+
+export interface TaskLaunch {
+  readonly command: string;
+  readonly env: Readonly<Record<string, string>>;
+}
+
+export const taskProgram = "vc-box task";
+
+export const taskTokenLifeMs = 6 * 60 * 60 * 1000;
+
+/** @throws {never} */
+export function taskBranch(goal: string, task: number): string {
+  return `task/${goal}/${task}`;
+}
+
+/** @throws {never} */
+export function toBase64Url(bytes: Uint8Array): string {
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+export async function signRun(secret: string, body: string): Promise<string> {
+  const key = await crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return toBase64Url(new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(`run:${body}`))));
+}
+
+export async function mintRunToken(claims: RunTokenClaims, secret: string): Promise<string> {
+  const body = toBase64Url(encoder.encode(JSON.stringify(claims)));
+  return `vc_run_${body}.${await signRun(secret, body)}`;
+}
+
+export async function taskLaunch(start: TaskStart, controlUrl: string, secret: string, now: number): Promise<TaskLaunch> {
+  const runToken = await mintRunToken(
+    { org: start.org, project: start.project, container: start.container, lease: start.lease, trusted: false, exp: now + taskTokenLifeMs },
+    secret,
+  );
+  return {
+    command: taskProgram,
+    env: {
+      VC_CONTROL_URL: controlUrl,
+      VC_RUN_TOKEN: runToken,
+      VC_ORG_ID: start.org,
+      VC_PROJECT_ID: start.project,
+      VC_CONTAINER_ID: start.container,
+      VC_GOAL: start.goal,
+      VC_TASK: String(start.task),
+      VC_TRACE: start.goal,
+      VC_BRANCH: taskBranch(start.goal, start.task),
+    },
+  };
+}
+
 export interface BoxRunnerConfig {
   readonly boatUrl: string;
   readonly sandboxId: string;

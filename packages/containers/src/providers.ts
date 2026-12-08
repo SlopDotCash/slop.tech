@@ -1,6 +1,7 @@
 import { Context, Effect, Layer, Option } from "effect";
 import { Clock, ProviderInputs } from "@vc/kit";
 import type { CellRef, ContainerId, Endpoints, OrgId, ProjectId } from "@vc/kit";
+import { taskLaunch, type TaskStart } from "./box.ts";
 
 const encoder = new TextEncoder();
 
@@ -94,6 +95,7 @@ export interface ExecCommandInput {
   readonly stdin?: string;
   readonly timeoutSeconds?: number;
   readonly egressTargets?: ReadonlyArray<string>;
+  readonly detached?: boolean;
 }
 
 export interface BoatProviderShape {
@@ -107,6 +109,7 @@ export interface BoatProviderShape {
   readonly listSandboxes: (labels?: Readonly<Record<string, string>>) => Effect.Effect<ReadonlyArray<BoatSandboxInfo>, { readonly retryable: boolean }>;
   readonly relabelSandbox: (sandboxId: string, labels: Readonly<Record<string, string>>, ttlSeconds: number) => Effect.Effect<boolean, { readonly retryable: boolean }>;
   readonly execCommand: (input: ExecCommandInput) => Effect.Effect<BoatCommandResult, { readonly retryable: boolean }>;
+  readonly launchTask: (sandboxId: string, start: TaskStart, now: number) => Effect.Effect<boolean, { readonly retryable: boolean }>;
   readonly getUsage: (sandboxId: string, sinceIso?: string, untilIso?: string) => Effect.Effect<BoatUsageResult, { readonly retryable: boolean }>;
   readonly saveSnapshot: (sandboxId: string, name: string) => Effect.Effect<{ readonly name: string }, { readonly retryable: boolean }>;
   readonly listSavedSnapshots: (olderThanDays?: number) => Effect.Effect<ReadonlyArray<BoatSavedSnapshotInfo>, { readonly retryable: boolean }>;
@@ -291,6 +294,7 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
   const baseUrl = trimSlash(endpoints.boat);
   const apiKey = secrets.BOAT_API_KEY ?? "";
   const controlOrigin = trimSlash(secrets.VC_ORIGIN ?? "");
+  const runSecret = (secrets.AUTH_SECRET ?? "").trim();
   const network = machineNetwork(controlOrigin);
   const controlEnv: Readonly<Record<string, string>> = gatewayHostOf(controlOrigin) === undefined ? {} : { VC_CONTROL_URL: controlOrigin };
   const baseHeaders: Record<string, string> = {
@@ -412,6 +416,7 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
         ...(input.stdin === undefined ? {} : { stdin: input.stdin }),
         ...(input.timeoutSeconds === undefined ? {} : { timeoutSeconds: input.timeoutSeconds }),
         ...(input.egressTargets === undefined ? {} : { egressTargets: input.egressTargets }),
+        ...(input.detached === undefined ? {} : { detached: input.detached }),
       }).pipe(
         Effect.map(({ data }) => ({
           commandId: str(data.commandId),
@@ -425,6 +430,16 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
           refusalReason: typeof data.refusalReason === "string" ? data.refusalReason : undefined,
         })),
       ),
+
+    launchTask: (sandboxId, start, now) =>
+      runSecret === "" || gatewayHostOf(controlOrigin) === undefined
+        ? Effect.succeed(false)
+        : Effect.promise(() => taskLaunch(start, controlOrigin, runSecret, now)).pipe(
+            Effect.flatMap((launch) =>
+              requestJson("POST", `/sandboxes/${encodeURIComponent(sandboxId)}/commands`, { command: launch.command, env: launch.env, detached: true }),
+            ),
+            Effect.as(true),
+          ),
 
     getUsage: (sandboxId, sinceIso, untilIso) => {
       const params = new URLSearchParams();

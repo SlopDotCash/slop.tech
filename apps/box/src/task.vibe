@@ -1,0 +1,28 @@
+// spec/swarm/index.md, "Story: Give a goal and let it run"
+import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { taskBranch } from "@vc/containers"
+import { helpTask } from "./runner.vibe"
+
+export effect function main() {
+  const path = try Path.Path
+  const goal = try Config.String("VC_GOAL")
+  const task = try Config.Int("VC_TASK")
+  const helper = {
+    controlUrl: try Config.String("VC_CONTROL_URL"),
+    runToken: try Config.String("VC_RUN_TOKEN"),
+    org: try Config.String("VC_ORG_ID"),
+    project: try Config.String("VC_PROJECT_ID"),
+    workspaceDir: try Config.withDefault(Config.String("VC_WORKSPACE_DIR"), path.resolve(".")),
+  }
+  const brief = {
+    goal,
+    task,
+    trace: try Config.withDefault(Config.String("VC_TRACE"), goal),
+    branch: try Config.withDefault(Config.String("VC_BRANCH"), taskBranch(goal, task)),
+    text: try Config.withDefault(Config.String("VC_TASK_BRIEF"), ""),
+  }
+  try helpTask(helper, brief)
+}
+
+NodeRuntime.runMain(Effect.provide(main(), NodeServices.layer))

@@ -1,6 +1,45 @@
-// spec/containers/index.md, "Story: Start working in seconds"; spec/containers/index.md, "Story: Clean up after me"; spec/checks/index.md, "Story: Check every change"; spec/cache/index.md, "Story: Never install twice"; spec/cache/index.md, "Story: Keep my cache mine"; spec/hosting/index.md, "Story: Open the preview"; spec/swarm/index.md, "Story: Give a goal and let it run"
+// spec/containers/index.md, "Story: Start working in seconds"; spec/containers/index.md, "Story: Clean up after me"; spec/checks/index.md, "Story: Check every change"; spec/cache/index.md, "Story: Never install twice"; spec/cache/index.md, "Story: Keep my cache mine"; spec/hosting/index.md, "Story: Open the preview"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/models/index.md, "Story: Record every model call"
 import { assert, it } from "@effect/vitest"
-import { ids } from "@vc/kit"
+import { cellName, ids } from "@vc/kit"
+import type { CellRef } from "@vc/kit"
+import { commands, runCli } from "@repo/cli"
+import { areas, d1ListsStore, memoryPermitStore, mintStaffToken, productionCredentials, policiesFor, projectedNow, serveLocal, twinClock } from "@vc/control"
+import { mintRunToken } from "@vc/containers"
+import { fullTwinLayer, inCells, openDatabase, scratchDir, sendHttp, startWorkerHttpServer } from "@vc/harness"
+import { initial as orgInitial } from "@vc/identity"
+import { CallRecords, makeCallRecords } from "@vc/models"
+import { Twins } from "@vc/twins"
+
+module node {
+  import { DatabaseSync, type SQLInputValue } from "node:sqlite"
+  import { d1FromBridge, type D1DatabaseLike, type SqlOp } from "@vc/control"
+
+  function sqlInput(value: unknown): SQLInputValue {
+    if (value === null || value === undefined) return null
+    if (typeof value === "string" || typeof value === "number" || value instanceof Uint8Array) return value
+    if (typeof value === "boolean") return value ? 1 : 0
+    return JSON.stringify(value)
+  }
+
+  function sqlRun(db: DatabaseSync, op: SqlOp): ReadonlyArray<Record<string, unknown>> {
+    const statement = db.prepare(op.sql)
+    const binds = op.binds.map(sqlInput)
+    const lowered = op.sql.trim().toLowerCase()
+    if (lowered.startsWith("select") || lowered.includes(" returning ")) return statement.all(...binds)
+    statement.run(...binds)
+    return []
+  }
+
+  /** @throws {never} */
+  export function memoryD1(): D1DatabaseLike {
+    const raw = new DatabaseSync(":memory:")
+    return d1FromBridge({
+      query: (op) => Promise.resolve(sqlRun(raw, op)),
+      batch: (ops) => Promise.resolve(ops.map((op) => sqlRun(raw, op))),
+    })
+  }
+}
+import { memoryD1 } from node
 import {
   configFromEnv,
   runBoxDaemon,
@@ -18,6 +57,9 @@ import {
   nodeBinary,
   startCacheGatewayEffect,
   startControlSinkEffect,
+  boxPath,
+  cloneBranch,
+  notServingYet,
   startDaemonEffect,
   utf8ToBase64,
 } from "./helpers.ts"
@@ -29,6 +71,7 @@ const neverInstall = `spec/cache/index.md, "Story: Never install twice"`
 const keepCacheMine = `spec/cache/index.md, "Story: Keep my cache mine"`
 const previewChange = `spec/hosting/index.md, "Story: Open the preview"`
 const runGoal = `spec/swarm/index.md, "Story: Give a goal and let it run"`
+const recordCalls = `spec/models/index.md, "Story: Record every model call"`
 
 it.live(`Start working in seconds: box daemon health, HMAC-SHA256 vc_run_ token auth, expiry, scope enforcement, and scoped Effect lifecycle (${startSeconds})`, () =>
   effect {
@@ -117,7 +160,7 @@ it.live(`Start working in seconds: box daemon health, HMAC-SHA256 vc_run_ token 
     }))
   })
 
-it.live(`Clean up after me: streaming NDJSON exec (stdout, stderr, exit code, cwd jail) live heartbeat delivery to Control, and a task's report and hand-in reaching Control under its container's run token (${cleanUp}; ${runGoal})`, () =>
+it.live(`Clean up after me: streaming NDJSON exec (stdout, stderr, exit code, cwd jail) and live heartbeat delivery to Control (${cleanUp})`, () =>
   effect {
     const workspaceDir = makeTempDir("vc-box-exec-ws-")
     const org = ids.make("OrgId")
@@ -206,16 +249,6 @@ it.live(`Clean up after me: streaming NDJSON exec (stdout, stderr, exit code, cw
           assert.strictEqual(controlSink.received[0]?.body.container, container)
           assert.isTrue(controlSink.received[0]?.authorization.startsWith("Bearer vc_run_"))
 
-          const reported = try httpJson(`${daemon.url}/task/report`, { method: "POST", token, body: { goal: "", task: 1, activity: "Testing" } })
-          const handedIn = try httpJson(`${daemon.url}/task/handIn`, { method: "POST", token, body: { goal: "", task: 1 } })
-          const unnumbered = try httpJson(`${daemon.url}/task/handIn`, { method: "POST", token, body: { goal: "" } })
-          assert.deepStrictEqual(
-            [reported.status, handedIn.status, unnumbered.status, controlSink.received.slice(2).map((r) => [r.path, r.body, r.authorization.startsWith("Bearer vc_run_")])],
-            [200, 200, 400, [
-              ["/api/v1/tools/swarm_report", { org, project, goal: "", task: 1, activity: "Testing" }, true],
-              ["/api/v1/tools/swarm_handIn", { org, project, goal: "", task: 1 }, true],
-            ]],
-          )
         }, closeDaemonEffect(daemon))
       }, controlSink.close())
     }, Effect.sync(() => {
@@ -564,3 +597,144 @@ it.live(`Keep my cache mine & Clean up after me: blocks cache SSRF/cross-tenant 
       cleanupDir(outsideDir)
     }))
   })
+
+const repoRoot = new URL("../../../", import.meta.url).pathname
+
+const fixtureBrief = "Add hello.txt saying hello, show it, and check the work."
+
+const fixtureReplies = [
+  { kind: "tool_use", name: "read_file", input: { path: "hello.txt" } },
+  { kind: "tool_use", name: "write_file", input: { path: "hello.txt", content: "hello\n" } },
+  { kind: "tool_use", name: "run", input: { command: ["cat", "hello.txt"] } },
+  { kind: "tool_use", name: "check", input: {} },
+  { kind: "text", text: "hello.txt says hello." },
+]
+
+interface Seen { readonly phase: string; readonly tasks: Readonly<Record<string, { readonly stage: string; readonly repairs: number; readonly container: string }>> }
+
+effect function cli(argv: ReadonlyArray<string>) {
+  const out: Array<string> = []
+  try promise(() => runCli({ argv, commands, rootDir: repoRoot, cwd: repoRoot, io: { writeOut: (text) => { out.push(text) }, writeErr: () => undefined } }))
+  return Effect.try(() => JSON.parse(out.join("")) as { readonly data?: { readonly calls?: ReadonlyArray<Record<string, unknown>> } }) catch () => ({ data: undefined })
+}
+
+it.live(`A helper builds a task (${runGoal}; ${recordCalls})`, () =>
+  effect {
+    provide fullTwinLayer() {
+      const { endpoints } = try Twins
+      const org = ids.make("OrgId")
+      const project = ids.make("ProjectId")
+      const staff = ids.make("PersonId")
+      const goal = "build-1"
+      const authSecret = "box-journey-run-secret"
+      const staffSecret = "box-journey-staff-secret"
+      const accountId = "00000000000000000000000000000001"
+      const artifactsToken = "cf_twin_token"
+      const dir = scratchDir()
+      const orgRef: CellRef = { kind: "org", org }
+      const projectRef: CellRef = { kind: "project", org, project }
+      const dbOf = (ref: CellRef) => openDatabase(`${dir}/${cellName(ref).replace(/[^A-Za-z0-9]/g, "_")}.db`)
+      const serving: { handler: (request: Request) => Promise<Response> } = { handler: notServingYet }
+      const control = try promise(() => startWorkerHttpServer((request) => serving.handler(request)))
+      const secrets = {
+        AUTH_SECRET: authSecret,
+        VC_ORIGIN: control.url,
+        BOAT_API_KEY: "boat_twin_box_key",
+        GATEWAY_BUILD_KEY: "inf_twin_build",
+        CALLS_BUCKET: "vc-calls",
+        R2_API_TOKEN: "",
+        ARTIFACTS_API_TOKEN: artifactsToken,
+      }
+      try promise(() => sendHttp("POST", `${endpoints.r2}/__twin/buckets`, { body: { name: "vc-calls" } }))
+      try promise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, { body: { reset: true, replies: fixtureReplies } }))
+      try promise(() => sendHttp("POST", `${endpoints.boat}/__twin/script`, { body: { accountEnv: { PATH: boxPath(), VC_TASK_BRIEF: fixtureBrief } } }))
+      const artifacts = { authorization: `Bearer ${artifactsToken}` }
+      try promise(() => sendHttp("POST", `${endpoints.artifacts}/client/v4/accounts/${accountId}/artifacts/namespaces`, { headers: artifacts, body: { namespace: "vibecloud" } }))
+      try promise(() => sendHttp("POST", `${endpoints.artifacts}/client/v4/accounts/${accountId}/artifacts/namespaces/vibecloud/repos`, { headers: artifacts, body: { name: `${org}--${project}` } }))
+
+      const lists = d1ListsStore(memoryD1())
+      const cells = try inCells(areas, { policy: policiesFor("20"), secrets, projector: projectedNow(lists), dir })
+      const clock = twinClock(endpoints.clock)
+      const settling = try Semaphore.make(1)
+      const settle = Semaphore.withPermit(settling, cells.settle())
+      serving.handler = try serveLocal(areas, {
+        at: cells.at,
+        settle,
+        clock,
+        credentials: productionCredentials({ auth: () => Promise.reject(new Error("no sign-in in this journey")), clock, secret: authSecret, staffSecret }),
+        lists,
+        staffAudit: { record: () => Effect.void },
+        providerInputs: { secrets, endpoints },
+        git: { apiUrl: endpoints.artifacts, accountId, namespace: "vibecloud", token: artifactsToken, permits: memoryPermitStore(), clock },
+      })
+      try cells.at(orgRef)
+      const orgDb = dbOf(orgRef)
+      orgDb.run("insert into machine (area, key, state, seq) values ('identity', '', ?, 1)", JSON.stringify(orgInitial))
+      orgDb.close()
+
+      const seen = effect {
+        const db = dbOf(projectRef)
+        const [row] = db.rows<{ readonly state: string }>("select state from machine where area = 'swarm' and key = ?", goal)
+        db.close()
+        return Effect.try(() => JSON.parse(row?.state ?? "") as Seen) catch () => undefined
+      }
+      const taskSandboxes = effect {
+        const listed = try promise(() => sendHttp("GET", `${endpoints.boat}/sandboxes?label=role%3Dtask&label=project%3D${project}`, { headers: { authorization: "Bearer boat_twin_box_key" } }))
+        return ((listed.json as { readonly sandboxes?: ReadonlyArray<unknown> }).sandboxes ?? []).length
+      }
+
+      try (try cells.at(projectRef)).command({ kind: "outside", type: "swarm.plan", id: "box-plan", body: { goal, tasks: [{ needs: [] }] } })
+      let finished: Seen | undefined = undefined
+      for (let round = 0; round < 1200 && finished === undefined; round++) {
+        try settle
+        const now = try seen
+        if (now !== undefined && now.phase !== "Draft" && now.phase !== "Running") finished = now
+        else try sleep("250 millis")
+      }
+      try settle
+      const left = try taskSandboxes
+
+      const task = finished?.tasks["0"]
+      const runToken = try promise(() => mintRunToken({ org, project, container: task?.container ?? "", lease: ids.make("LeaseId"), trusted: false, exp: Date.now() + 60_000 }, authSecret))
+      const branch = try cloneBranch(`${control.url}/git/${org}/${project}.git`, runToken, `task/${goal}/0`)
+
+      const projectDb = dbOf(projectRef)
+      const events = projectDb.rows<{ readonly event: string }>("select event from log where area = 'swarm' order by rowid")
+      const reported = try Effect.try(() => events
+        .map((row) => JSON.parse(row.event) as { readonly type: string; readonly activity?: string })
+        .filter((event) => event.type === "report")
+        .map((event) => event.activity))
+      projectDb.close()
+
+      const staffToken = try promise(() => mintStaffToken({ person: staff, exp: Date.now() + 60_000 }, staffSecret))
+      const listed = try cli(["calls", "list", "--trace", goal, "--reason", "follow a build", "--url", control.url, "--token", staffToken, "--json"])
+      const twinSaw = try promise(() => sendHttp("GET", `${endpoints.llm}/__twin/usage`))
+      const place = { org, project, trace: goal, task: 0, attempt: 0 }
+      const kept = effect {
+        provide makeCallRecords(secrets, endpoints) {
+          const records = try CallRecords
+          return { exec: try records.getHelper(place, "exec"), egress: try records.getHelper(place, "egress") }
+        }
+      }
+      const log = try kept
+      try promise(() => control.close())
+
+      const egress = (Effect.try(() => JSON.parse(log.egress ?? "[]") as ReadonlyArray<{ readonly host: string; readonly allowed: boolean }>) catch () => [])
+      const frames = (Effect.try(() => JSON.parse(log.exec ?? "[]") as ReadonlyArray<{ readonly type: string; readonly cmd?: ReadonlyArray<string>; readonly data?: string }>) catch () => [])
+      const commandsRun = frames.flatMap((frame) => frame.type === "started" ? [(frame.cmd ?? []).filter((arg) => !arg.startsWith("user.")).join(" ")] : [])
+      const calls = listed.data?.calls ?? []
+      try Effect.try(() => {
+        assert.deepStrictEqual([finished?.phase, task?.stage, task?.repairs, left], ["Done", "Merged", 0, 0])
+        assert.deepStrictEqual(reported, ["Reading", "Writing", "Commanding", "Testing"])
+        assert.deepStrictEqual([branch.files, branch.subjects[0]], [["hello.txt"], "Task 0 of build-1"])
+        assert.deepStrictEqual(
+          [calls.length, [...new Set(calls.map((call) => [call.trace, call.size, call.phase].join(" ")))], (twinSaw.json as { readonly totals: { readonly requests: number } }).totals.requests],
+          [fixtureReplies.length, [`${goal} Medium Answered`], fixtureReplies.length],
+        )
+        assert.isAbove(egress.length, fixtureReplies.length)
+        assert.deepStrictEqual([...new Set(egress.map((entry) => `${entry.host} ${entry.allowed}`))], [`${new URL(control.url).hostname} true`])
+        assert.includeMembers(commandsRun, ["cat hello.txt", "pnpm check", `git -c -c push -q ${control.url}/git/${org}/${project}.git HEAD:refs/heads/task/${goal}/0`])
+        assert.isFalse((log.exec ?? "").includes("vc_run_"))
+      })
+    }
+  }, 600_000)

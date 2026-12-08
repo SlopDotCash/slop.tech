@@ -298,9 +298,27 @@ importers:
       '@effect/vitest':
         specifier: 'catalog:'
         version: 4.1.1(effect@4.1.1)(vitest@5.1.0)
+      '@repo/cli':
+        specifier: workspace:*
+        version: link:../../packages/cli
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11
+      '@vc/control':
+        specifier: workspace:*
+        version: link:../control
+      '@vc/harness':
+        specifier: workspace:*
+        version: link:../../packages/harness
+      '@vc/identity':
+        specifier: workspace:*
+        version: link:../../packages/identity
+      '@vc/models':
+        specifier: workspace:*
+        version: link:../../packages/models
+      '@vc/twins':
+        specifier: workspace:*
+        version: link:../../packages/twins
       vibelang:
         specifier: 'catalog:'
         version: 0.0.13(@babel/core@7.29.17)(effect@4.1.1)(typescript@6.0.3)

@@ -1,0 +1,344 @@
+// spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "A task's helper says what it is doing in words of a fixed list, and only while the task works"; spec/models/index.md, "Story: Record every model call"; spec/containers/index.md, "Story: Clean up after me"
+import { ids } from "@vc/kit"
+import { createEgressGuard, type EgressGuard } from "./egress.ts"
+import { resolveWorkspaceCwd, runStreamingExec, type ExecNdjsonFrame } from "./exec.ts"
+
+export interface Helper {
+  readonly controlUrl: string
+  readonly runToken: string
+  readonly org: string
+  readonly project: string
+  readonly workspaceDir: string
+}
+
+export interface Brief {
+  readonly goal: string
+  readonly task: number
+  readonly trace: string
+  readonly branch: string
+  readonly text: string
+}
+
+type Activity = "Reading" | "Writing" | "Commanding" | "Testing"
+
+interface Attempt {
+  readonly helper: Helper
+  readonly brief: Brief
+  readonly repairs: number
+  readonly guard: EgressGuard
+  readonly frames: Array<ExecNdjsonFrame>
+  readonly said: { activity: Activity | undefined }
+}
+
+interface Ran {
+  readonly exitCode: number
+  readonly output: string
+}
+
+export error Unreachable { path: string }
+
+export error TaskEnded { status: number }
+
+schema ToolCall {
+  id: string
+  type?: string
+  function: { name: string; arguments: string }
+}
+
+schema Message {
+  content?: string | null
+  tool_calls?: ReadonlyArray<ToolCall>
+}
+
+schema Completion {
+  choices: ReadonlyArray<{ message: Message }>
+}
+
+schema PathArgs { path: string }
+
+schema WriteArgs { path: string; content: string }
+
+schema RunArgs { command: ReadonlyArray<string> }
+
+schema TaskView { stage: string; repairs: number }
+
+schema GoalReply { value: { phase: string; tasks: Record<string, TaskView> } }
+
+export const helperSize = "Medium"
+
+export const helperTurns = 40
+
+export const checkCommand: ReadonlyArray<string> = ["pnpm", "check"]
+
+const resultLimit = 8000
+
+const outputLimit = 262144
+
+const helperName = "slop.tech helper"
+
+const helperEmail = "helper@slop.tech"
+
+const activityOf: Readonly<Record<string, Activity>> = {
+  read_file: "Reading",
+  write_file: "Writing",
+  run: "Commanding",
+  check: "Testing",
+}
+
+const offered = [
+  {
+    type: "function",
+    function: {
+      name: "read_file",
+      description: "Read a file of the repository.",
+      parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "write_file",
+      description: "Write a whole file of the repository, making its folders.",
+      parameters: { type: "object", properties: { path: { type: "string" }, content: { type: "string" } }, required: ["path", "content"] },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "run",
+      description: "Run a command in the repository, as its program and arguments.",
+      parameters: { type: "object", properties: { command: { type: "array", items: { type: "string" } } }, required: ["command"] },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "check",
+      description: "Run the repository's checks.",
+      parameters: { type: "object", properties: {} },
+    },
+  },
+]
+
+const instructions = [
+  "You are a build helper of slop.tech. The repository of the app is the current directory.",
+  "Do the task below with the tools: read and write files, run commands and run the checks.",
+  "When the task is done and the checks pass, reply with one sentence and call no tool.",
+].join(" ")
+
+function remoteOf(helper: Helper): string {
+  return `${helper.controlUrl.replace(/\/+$/, "")}/git/${helper.org}/${helper.project}.git`
+}
+
+function clipped(text: string): string {
+  return text.length <= resultLimit ? text : `${text.slice(0, resultLimit)}\n[${text.length - resultLimit} characters cut]`
+}
+
+function said(frames: ReadonlyArray<ExecNdjsonFrame>): string {
+  return frames.map((frame) => frame.type === "stdout" || frame.type === "stderr" ? frame.data : "").join("")
+}
+
+effect function sent(attempt: Attempt, path: string, body: unknown, headers: Readonly<Record<string, string>> = {}) {
+  const decision = attempt.guard.checkHost(attempt.helper.controlUrl, `POST ${path}`)
+  if (!decision.allowed) throw new Unreachable({ path })
+  const asked = HttpClientRequest.post(`${attempt.helper.controlUrl.replace(/\/+$/, "")}${path}`)
+    |> HttpClientRequest.bodyText(%, JSON.stringify(body), "application/json")
+    |> HttpClientRequest.setHeaders(%, { ...headers, authorization: `Bearer ${attempt.helper.runToken}` })
+  provide FetchHttpClient.layer {
+    const answered = HttpClient.execute(asked) catch effect () => { throw new Unreachable({ path }) }
+    const text = answered.text catch () => ""
+    return { status: answered.status, text }
+  }
+}
+
+effect function tool(attempt: Attempt, name: string, input: Record<string, unknown>) {
+  const { helper, brief } = attempt
+  return try sent(attempt, `/api/v1/tools/${name}`, { org: helper.org, project: helper.project, goal: brief.goal, task: brief.task, ...input })
+}
+
+effect function report(attempt: Attempt, activity: Activity) {
+  if (attempt.said.activity === activity) return
+  const answered = try tool(attempt, "swarm_report", { activity })
+  if (answered.status >= 300) throw new TaskEnded({ status: answered.status })
+  attempt.said.activity = activity
+}
+
+effect function exec(attempt: Attempt, cmd: ReadonlyArray<string>, env: Readonly<Record<string, string>> = {}, egressTargets: ReadonlyArray<string> = []): Ran!! {
+  const frames: Array<ExecNdjsonFrame> = []
+  const ran = try promise(() => runStreamingExec(
+    { cmd, env, egressTargets, maxOutputBytes: outputLimit, timeoutMs: 300_000 },
+    attempt.helper.workspaceDir,
+    attempt.guard,
+    () => Date.now(),
+    (frame) => {
+      frames.push(frame)
+      attempt.frames.push(frame)
+    },
+  ))
+  return { exitCode: ran.exitCode ?? 1, output: said(frames) }
+}
+
+effect function git(attempt: Attempt, args: ReadonlyArray<string>) {
+  const env = {
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: "http.extraHeader",
+    GIT_CONFIG_VALUE_0: `Authorization: Bearer ${attempt.helper.runToken}`,
+  }
+  return try exec(attempt, ["git", "-c", `user.name=${helperName}`, "-c", `user.email=${helperEmail}`, ...args], env, [attempt.helper.controlUrl])
+}
+
+effect function checkOut(attempt: Attempt) {
+  const fs = try FileSystem.FileSystem
+  const path = try Path.Path
+  if (try fs.exists(path.join(attempt.helper.workspaceDir, ".git"))) return
+  const remote = remoteOf(attempt.helper)
+  try git(attempt, ["init", "-q"])
+  const own = try git(attempt, ["fetch", "-q", remote, `refs/heads/${attempt.brief.branch}`])
+  const base = own.exitCode === 0 ? own : try git(attempt, ["fetch", "-q", remote, "refs/heads/main"])
+  if (base.exitCode === 0) try git(attempt, ["checkout", "-q", "-B", attempt.brief.branch, "FETCH_HEAD"])
+  else try git(attempt, ["symbolic-ref", "HEAD", `refs/heads/${attempt.brief.branch}`])
+}
+
+effect function handOver(attempt: Attempt) {
+  try git(attempt, ["add", "-A"])
+  try git(attempt, ["commit", "-q", "--allow-empty", "-m", `Task ${attempt.brief.task} of ${attempt.brief.goal}`])
+  try git(attempt, ["push", "-q", remoteOf(attempt.helper), `HEAD:refs/heads/${attempt.brief.branch}`])
+}
+
+effect function inside(attempt: Attempt, raw: string) {
+  const at = resolveWorkspaceCwd(attempt.helper.workspaceDir, raw)
+  if (at === undefined || raw.split(/[\\/]/).includes(".git")) return undefined
+  return at
+}
+
+effect function readFile(attempt: Attempt, args: string) {
+  const asked = Schema.decodeUnknownEffect(Schema.fromJsonString(PathArgs))(args) catch () => undefined
+  if (asked === undefined) return "read_file takes a path."
+  const at = try inside(attempt, asked.path)
+  if (at === undefined) return `${asked.path} is not a file of the repository.`
+  const fs = try FileSystem.FileSystem
+  const text = fs.readFileString(at) catch () => `There is no file ${asked.path}.`
+  return clipped(text)
+}
+
+effect function writeFile(attempt: Attempt, args: string) {
+  const asked = Schema.decodeUnknownEffect(Schema.fromJsonString(WriteArgs))(args) catch () => undefined
+  if (asked === undefined) return "write_file takes a path and the whole content."
+  const at = try inside(attempt, asked.path)
+  if (at === undefined) return `${asked.path} is not a file of the repository.`
+  const fs = try FileSystem.FileSystem
+  const path = try Path.Path
+  const written = effect {
+    try fs.makeDirectory(path.dirname(at), { recursive: true })
+    try fs.writeFileString(at, asked.content)
+    return `Wrote ${asked.path}.`
+  } catch () => `Could not write ${asked.path}.`
+  return written
+}
+
+effect function runCommand(attempt: Attempt, args: string) {
+  const asked = Schema.decodeUnknownEffect(Schema.fromJsonString(RunArgs))(args) catch () => undefined
+  if (asked === undefined || asked.command.length === 0) return "run takes a command as its program and arguments."
+  const ran = try exec(attempt, asked.command)
+  return clipped(`exit ${ran.exitCode}\n${ran.output}`)
+}
+
+effect function use(attempt: Attempt, called: ToolCall) {
+  const name = called.function.name
+  const activity = activityOf[name]
+  if (activity === undefined) return `There is no tool ${name}.`
+  try report(attempt, activity)
+  return match (name) {
+    when "read_file": try readFile(attempt, called.function.arguments);
+    when "write_file": try writeFile(attempt, called.function.arguments);
+    when "run": try runCommand(attempt, called.function.arguments);
+    default: do {
+      const ran = try exec(attempt, checkCommand)
+      clipped(`exit ${ran.exitCode}\n${ran.output}`)
+    };
+  }
+}
+
+effect function ask(attempt: Attempt, messages: ReadonlyArray<unknown>) {
+  const call = ids.make("Call")
+  const body = { model: helperSize, stream: false, messages, tools: offered }
+  const headers = { "x-slop-call": call, "x-slop-trace": attempt.brief.trace }
+  const answered = try (sent(attempt, "/api/v1/gateway/chat/completions", body, headers)
+    |> Effect.flatMap(%, (reply) => reply.status === 503 || reply.status === 502 ? Effect.fail(new Unreachable({ path: "gateway" })) : Effect.succeed(reply))
+    |> Effect.retry(%, { schedule: Schedule.spaced("2 seconds"), times: 3 }))
+  if (answered.status >= 300) return undefined
+  const completion = Schema.decodeUnknownEffect(Schema.fromJsonString(Completion))(answered.text) catch () => undefined
+  return completion?.choices[0]?.message
+}
+
+effect function work(attempt: Attempt) {
+  if (attempt.brief.text.trim() === "") return
+  const asked = attempt.repairs === 0 ? attempt.brief.text : `${attempt.brief.text}\n\nThe checks did not pass on the work handed in. Run them, find what fails and fix it.`
+  const messages: Array<unknown> = [{ role: "system", content: instructions }, { role: "user", content: asked }]
+  for (let turn = 0; turn < helperTurns; turn++) {
+    const reply = ask(attempt, messages) catch () => undefined
+    const calls = reply?.tool_calls ?? []
+    if (reply === undefined || calls.length === 0) return
+    messages.push({ role: "assistant", content: reply.content ?? "", tool_calls: calls.map((called) => ({ id: called.id, type: "function", function: called.function })) })
+    for (const called of calls) messages.push({ role: "tool", tool_call_id: called.id, content: try use(attempt, called) })
+  }
+}
+
+effect function keepLog(attempt: Attempt) {
+  const body = { trace: attempt.brief.trace, task: attempt.brief.task, attempt: attempt.repairs, exec: attempt.frames, egress: attempt.guard.logs() }
+  const kept = (sent(attempt, "/api/v1/gateway/helper-log", body)
+    |> Effect.flatMap(%, (reply) => reply.status >= 500 ? Effect.fail(new Unreachable({ path: "helper-log" })) : Effect.succeed(reply))
+    |> Effect.retry(%, { schedule: Schedule.spaced("2 seconds"), times: 3 })) catch () => undefined
+  if (kept === undefined || kept.status >= 300) try (Effect.logWarning("a helper's log was not kept") |> Effect.annotateLogs(%, { trace: attempt.brief.trace, task: attempt.brief.task }))
+}
+
+function attemptOf(helper: Helper, brief: Brief, repairs: number): Attempt {
+  return { helper, brief, repairs, guard: createEgressGuard({ gateway: helper.controlUrl }), frames: [], said: { activity: undefined } }
+}
+
+effect function handIn(attempt: Attempt) {
+  const answered = try tool(attempt, "swarm_handIn", {})
+  if (answered.status >= 300) throw new TaskEnded({ status: answered.status })
+}
+
+effect function attempt(helper: Helper, brief: Brief, repairs: number) {
+  const each = attemptOf(helper, brief, repairs)
+  const built = effect {
+    try checkOut(each)
+    try work(each)
+    try report(each, "Testing")
+    try handOver(each)
+  }
+  try (built |> Effect.onError(%, () => keepLog(each)))
+  try keepLog(each)
+  try handIn(each)
+}
+
+effect function standing(helper: Helper, brief: Brief) {
+  const answered = try tool(attemptOf(helper, brief, 0), "swarm_readGoal", {})
+  const goal = Schema.decodeUnknownEffect(Schema.fromJsonString(GoalReply))(answered.text) catch () => undefined
+  if (goal === undefined) return undefined
+  return { phase: goal.value.phase, task: goal.value.tasks[String(brief.task)] }
+}
+
+effect function next(helper: Helper, brief: Brief, done: number) {
+  const seen = try standing(helper, brief)
+  if (seen === undefined || seen.task === undefined) return { kind: "wait" as const }
+  if (seen.phase !== "Running" || seen.task.stage === "Merged" || seen.task.stage === "Ended") return { kind: "finished" as const }
+  if (seen.task.stage === "Working" && seen.task.repairs > done) return { kind: "repair" as const, repairs: seen.task.repairs }
+  return { kind: "wait" as const }
+}
+
+export effect function helpTask(helper: Helper, brief: Brief) {
+  let done = 0
+  try attempt(helper, brief, done)
+  while (true) {
+    const step = try (next(helper, brief, done)
+      |> Effect.flatMap(%, (seen) => seen.kind === "wait" ? Effect.fail(new Unreachable({ path: "swarm_readGoal" })) : Effect.succeed(seen))
+      |> Effect.retry(%, { schedule: Schedule.spaced("3 seconds"), while: (error) => error._tag === "Unreachable" }))
+    if (step.kind === "finished") return
+    done = step.repairs
+    try attempt(helper, brief, done)
+  }
+}
