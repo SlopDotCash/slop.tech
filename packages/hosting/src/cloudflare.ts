@@ -58,7 +58,6 @@ export interface CustomHostnameResult {
   readonly status: string;
   readonly sslStatus: string;
   readonly active: boolean;
-  readonly app: string | undefined;
 }
 
 interface CfHostname {
@@ -66,19 +65,28 @@ interface CfHostname {
   readonly hostname: string;
   readonly status: string;
   readonly ssl?: { readonly status?: string };
-  readonly custom_metadata?: { readonly app?: unknown };
 }
 
 function hostnameOf(found: CfHostname): CustomHostnameResult {
-  const app = found.custom_metadata?.app;
   return {
     id: found.id,
     hostname: found.hostname,
     status: found.status,
     sslStatus: found.ssl?.status ?? "pending_validation",
     active: found.status === "active",
-    app: typeof app === "string" ? app : undefined,
   };
+}
+
+export interface AppScripts {
+  readonly preview: string;
+  readonly published: string;
+}
+
+export async function appScripts(app: string): Promise<AppScripts> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(app)));
+  let id = "";
+  for (const byte of digest.slice(0, 16)) id += byte.toString(16).padStart(2, "0");
+  return { preview: `app-${id}-preview`, published: `app-${id}-published` };
 }
 
 interface CfEnvelope<T> {
@@ -265,7 +273,6 @@ export async function deleteDispatchWorker(config: CloudflareConfig, scriptName:
 export async function createCustomHostname(
   config: CloudflareConfig,
   hostname: string,
-  app: string,
 ): Promise<CustomHostnameResult> {
   const url = `${trimSlash(config.apiUrl)}/client/v4/zones/${encodeURIComponent(config.zoneId)}/custom_hostnames`;
   const response = await fetch(url, {
@@ -274,7 +281,6 @@ export async function createCustomHostname(
     body: JSON.stringify({
       hostname,
       ssl: { method: "http", type: "dv" },
-      custom_metadata: { app },
     }),
   });
   return hostnameOf(await parseEnvelope<CfHostname>(response, "create custom hostname"));

@@ -1,6 +1,6 @@
 // spec/hosting/index.md, "Story: Open the preview"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/index.md, "Story: Keep the app up"; spec/hosting/domains.md, "Story: Use a domain I own"
 import { assert, it } from "@effect/vitest"
-import { appKey, appRoute, previewScript, publishedScript, routeKeys } from "@vc/hosting"
+import { appKey, appRoute, appScripts, routeKeys } from "@vc/hosting"
 import dispatchWorker, {
   LOG_RETENTION_MS,
   escapeHtml,
@@ -111,8 +111,8 @@ module node {
       get: (scriptName) => ({
         fetch: async (request) => {
           calls.push({ scriptName, request })
-          if (scriptName.includes("missing")) throw new Error(`Worker script ${scriptName} does not exist`)
-          if (scriptName.includes("limit")) throw new Error("Worker exceeded CPU limit")
+          if (new URL(request.url).hostname.startsWith("missing.")) throw new Error(`Worker script ${scriptName} does not exist`)
+          if (new URL(request.url).hostname.startsWith("limit.")) throw new Error("Worker exceeded CPU limit")
           throw new Error(`internal stack trace with ${scriptName}`)
         },
       }),
@@ -219,11 +219,17 @@ const checkedApp: App = {
   publishedDown: false,
 }
 
-function named(store: MemoryRouteStore, name: string, project: string, app: App): void {
+effect function scriptsOf(project: string) {
+  return try promise(() => appScripts(appKey(org, project)))
+}
+
+effect function named(store: MemoryRouteStore, name: string, project: string, app: App) {
   const key = appKey(org, project)
+  const scripts = try scriptsOf(project)
   store.put(routeKeys.name(name), { name, app: key })
   store.put(routeKeys.named(key), { name, app: key })
-  store.put(routeKeys.app(key), appRoute(org, project, app))
+  store.put(routeKeys.app(key), appRoute(org, project, app, scripts))
+  return scripts
 }
 
 function envOf(store: MemoryRouteStore, dispatcher: { readonly binding: DispatchEnv["DISPATCHER"] }): DispatchEnv {
@@ -232,10 +238,10 @@ function envOf(store: MemoryRouteStore, dispatcher: { readonly binding: Dispatch
 
 it.live(`Publish and go back: the published address and the preview address both route, and the old thread addresses are refused (spec/hosting/index.md, "Story: Publish and go back")`, () => effect {
   const store = memoryRouteStore()
-  named(store, "shop", "prj_shop", { ...checkedApp, audience: "Anyone" })
-  named(store, "stale", "prj_renamed", checkedApp)
+  const shop = try named(store, "shop", "prj_shop", { ...checkedApp, audience: "Anyone" })
+  try named(store, "stale", "prj_renamed", checkedApp)
   store.put(routeKeys.named(appKey(org, "prj_renamed")), { name: "fresh", app: appKey(org, "prj_renamed") })
-  named(store, "quiet", "prj_quiet", { ...checkedApp, online: false })
+  try named(store, "quiet", "prj_quiet", { ...checkedApp, online: false })
   const dispatcher = makeEchoDispatcher()
   const env = envOf(store, dispatcher)
   const waits = makeWaitCollector()
@@ -274,7 +280,7 @@ it.live(`Publish and go back: the published address and the preview address both
         "invalid",
         "custom",
       ],
-      served: [200, 200, [publishedScript("prj_shop"), previewScript("prj_shop")]],
+      served: [200, 200, [shop.published, shop.preview]],
       refused: [400, 400, 404, 404, 404],
       unreadable: [503, "30"],
     },
@@ -283,7 +289,7 @@ it.live(`Publish and go back: the published address and the preview address both
 
 it.live(`Publish and go back: the published app never sees the platform's cookies, headers or tokens, and WebSocket upgrades pass through (spec/hosting/index.md, "Story: Publish and go back")`, () => effect {
   const store = memoryRouteStore()
-  named(store, "chat", "prj_chat", checkedApp)
+  try named(store, "chat", "prj_chat", checkedApp)
   const dispatcher = makeHeaderAndWsDispatcher()
   const env = envOf(store, dispatcher)
   const waits = makeWaitCollector()
@@ -330,10 +336,10 @@ it.live(`Publish and go back: the published app never sees the platform's cookie
 
 it.live(`Open the preview: a preview for the people invited shows a private page, and one for anyone with the link opens (spec/hosting/index.md, "Story: Open the preview")`, () => effect {
   const store = memoryRouteStore()
-  named(store, "secret", "prj_secret", checkedApp)
-  named(store, "open", "prj_open", { ...checkedApp, audience: "Anyone" })
-  named(store, "fresh", "prj_fresh", { ...checkedApp, preview: 0, published: 0, online: false })
-  named(store, "banned", "prj_banned", { ...checkedApp, audience: "Anyone", previewDown: true })
+  const secret = try named(store, "secret", "prj_secret", checkedApp)
+  const open = try named(store, "open", "prj_open", { ...checkedApp, audience: "Anyone" })
+  try named(store, "fresh", "prj_fresh", { ...checkedApp, preview: 0, published: 0, online: false })
+  try named(store, "banned", "prj_banned", { ...checkedApp, audience: "Anyone", previewDown: true })
   const dispatcher = makeEchoDispatcher()
   const env = envOf(store, dispatcher)
   const waits = makeWaitCollector()
@@ -347,13 +353,13 @@ it.live(`Open the preview: a preview for the people invited shows a private page
 
   try same(
     {
-      invited: [invited.status, invitedPage.includes("This Preview Is Private"), invitedPage.includes(previewScript("prj_secret"))],
+      invited: [invited.status, invitedPage.includes("This Preview Is Private"), invitedPage.includes(secret.preview)],
       anyone: [anyone.status, dispatcher.calls.map((c) => c.scriptName)],
       others: [none.status, down.status],
     },
     {
       invited: [403, true, false],
-      anyone: [200, [previewScript("prj_open")]],
+      anyone: [200, [open.preview]],
       others: [404, 410],
     },
   )
@@ -361,11 +367,11 @@ it.live(`Open the preview: a preview for the people invited shows a private page
 
 it.live(`Keep the app up: a paused, taken-down or failing app shows a safe page, and served requests are metered without blocking (spec/hosting/index.md, "Story: Keep the app up")`, () => effect {
   const store = memoryRouteStore()
-  named(store, "paused", "prj_paused", { ...checkedApp, paused: true })
-  named(store, "down", "prj_down", { ...checkedApp, publishedDown: true })
-  named(store, "missing", "prj_missing", checkedApp)
-  named(store, "limit", "prj_limit", checkedApp)
-  named(store, "boom", "prj_boom", checkedApp)
+  try named(store, "paused", "prj_paused", { ...checkedApp, paused: true })
+  try named(store, "down", "prj_down", { ...checkedApp, publishedDown: true })
+  try named(store, "missing", "prj_missing", checkedApp)
+  try named(store, "limit", "prj_limit", checkedApp)
+  const boomed = try named(store, "boom", "prj_boom", checkedApp)
   const failing = makeFailingDispatcher()
   const waits = makeWaitCollector()
   const sink = memoryMeteringSink()
@@ -382,7 +388,7 @@ it.live(`Keep the app up: a paused, taken-down or failing app shows a safe page,
   try promise(() => waits.flush())
 
   const clock = { now: Date.UTC(2026, 11, 5, 10, 0, 0) }
-  named(store, "api", "prj_api", checkedApp)
+  const api = try named(store, "api", "prj_api", checkedApp)
   const timed = makeTimedDispatcher(() => {
     clock.now += 12
   })
@@ -409,7 +415,7 @@ it.live(`Keep the app up: a paused, taken-down or failing app shows a safe page,
     {
       paused: [paused.status, pausedJson.error, readHeader(paused, "retry-after")],
       down: down.status,
-      failures: [missing.status, limit.status, boom.status, boomBody.includes("internal stack trace"), boomBody.includes(publishedScript("prj_boom"))],
+      failures: [missing.status, limit.status, boom.status, boomBody.includes("internal stack trace"), boomBody.includes(boomed.published)],
       escaped: escapeHtml(`<script>"&'</script>`),
       errorLogs: sink.logs.filter((l) => l.level === "error").length,
       body: text,
@@ -428,7 +434,7 @@ it.live(`Keep the app up: a paused, taken-down or failing app shows a safe page,
       errorLogs: 2,
       body: "hello world payload",
       waitCount: 1,
-      usage: [org, "prj_api", publishedScript("prj_api"), "production", 200, 12, 19],
+      usage: [org, "prj_api", api.published, "production", 200, 12, 19],
       logRetentionMs: LOG_RETENTION_MS,
       aeIndexes: [org],
       httpPosted: ["https://metering.internal/logs", "https://metering.internal/usage"],
@@ -439,9 +445,10 @@ it.live(`Keep the app up: a paused, taken-down or failing app shows a safe page,
 
 it.live(`Use a domain I own: a connected domain shows Setting up until its record is seen, then serves the published app from the routes namespace (spec/hosting/domains.md, "Story: Use a domain I own")`, () => effect {
   const project = "prj_shop"
+  const scripts = try scriptsOf(project)
   const records = (standing: string): ReadonlyArray<readonly [string, unknown]> => [
     [routeKeys.domain("shop.example"), { host: "shop.example", app: appKey(org, project), standing }],
-    [routeKeys.app(appKey(org, project)), appRoute(org, project, checkedApp)],
+    [routeKeys.app(appKey(org, project)), appRoute(org, project, checkedApp, scripts)],
   ]
   const dispatcher = makeEchoDispatcher()
   const waits = makeWaitCollector()
@@ -465,7 +472,7 @@ it.live(`Use a domain I own: a connected domain shows Setting up until its recor
     {
       settingUp: [404, true],
       others: [404, 404],
-      active: [200, `served:${publishedScript(project)}`, "shop.example"],
+      active: [200, `served:${scripts.published}`, "shop.example"],
     },
   )
 })

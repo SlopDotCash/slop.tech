@@ -23,15 +23,20 @@ function plain(name: string): string {
 }
 
 /** @throws {never} */
-export function imitatesABrand(name: string): boolean {
-  const seen = plain(name)
+function isABrand(word: string): boolean {
+  const seen = plain(word)
   const asI = seen.replace(/l/g, "i")
-  return brands.some((brand) => brand.length >= 5 ? seen.includes(brand) || asI.includes(brand) : seen === brand || asI === brand)
+  return brands.some((brand) => seen === brand || asI === brand)
+}
+
+/** @throws {never} */
+export function imitatesABrand(name: string): boolean {
+  return isABrand(name) || name.split("-").some(isABrand)
 }
 
 /** @throws {never} */
 export function suggestion(name: string, free: (candidate: string) => boolean): string {
-  const base = name.toLowerCase().replace(/[^a-z0-9-]/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "").slice(0, 30)
+  const base = name.toLowerCase().replace(/[^a-z0-9-]/g, "-").split("-").filter((word) => word !== "" && !isABrand(word)).join("-").slice(0, 30).replace(/-$/, "")
   const stem = base.length >= 3 && !imitatesABrand(base) ? base : "my-app"
   for (const candidate of [stem, `${stem}-app`, `${stem}-site`]) if (wellFormed(candidate) && free(candidate)) return candidate
   let n = 2

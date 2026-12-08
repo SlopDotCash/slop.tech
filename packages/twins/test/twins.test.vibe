@@ -743,9 +743,10 @@ effect function previewsServed() {
       const refused = try call("GET", `${account}/dispatch/namespaces/vc-previews`)
       try promise(() => http("POST", `${endpoints.clock.replace(/\/clock$/, "/__twin")}/clock`, { body: { advance: 5 * 60_000 } }))
       const recovered = try call("GET", `${account}/dispatch/namespaces/vc-previews`)
+      const tagged = try call("POST", zone, { hostname: "meta.example.com", ssl: { method: "http", type: "dv" }, custom_metadata: { app: "o/p" } })
       try same(
-        { allowed: statuses["200"], limited: statuses["429"], refused: [refused.status, refused.json.errors[0].code, Number(refused.headers["retry-after"]) > 0], recovered: recovered.status },
-        { allowed: 1191, limited: 9, refused: [429, 971, true], recovered: 200 },
+        { allowed: statuses["200"], limited: statuses["429"], refused: [refused.status, refused.json.errors[0].code, Number(refused.headers["retry-after"]) > 0], recovered: recovered.status, metadata: [tagged.status, tagged.json.errors[0].code] },
+        { allowed: 1191, limited: 9, refused: [429, 971, true], recovered: 200, metadata: [403, 1450] },
       )
       try promise(() => multipart("PUT", `${account}/dispatch/namespaces/vc-previews/scripts/prj-1-t-3`, [
         { name: "metadata", content: JSON.stringify({ main_module: "worker.js" }), type: "application/json" },

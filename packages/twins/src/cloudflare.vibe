@@ -225,6 +225,7 @@ interface Zone {
   readonly account: string
   readonly status: string
   readonly createdOn: number
+  readonly customMetadata: boolean
 }
 
 interface DnsRecord {
@@ -730,10 +731,14 @@ effect function hostnameViewOf(w: CfWorld, entry: Hostname) {
   }
 }
 
+const customMetadataRefused = "Custom metadata is a paid add-on that is not enabled for this zone."
+
 effect function cfCustomHostnames(w: CfWorld, request: HttpServerRequest.HttpServerRequest, zone: string, id: string | undefined) {
   const method = request.method
+  const metadataAllowed = w.zones.get(zone)?.customMetadata === true
   if (id === undefined && method === "POST") {
     const input = try bodyJson(request)
+    if (input.custom_metadata !== undefined && !metadataAllowed) return try w.fail(403, 1450, customMetadataRefused)
     if (typeof input.hostname !== "string" || !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(input.hostname)) return try w.fail(400, 1411, "Invalid custom hostname")
     if ([...w.hostnames.values()].some((h) => h.zone === zone && h.hostname === input.hostname)) return try w.fail(409, 1406, "Duplicate custom hostname found.")
     const ssl = (input.ssl ?? {}) as Json
@@ -753,6 +758,7 @@ effect function cfCustomHostnames(w: CfWorld, request: HttpServerRequest.HttpSer
   if (method === "GET") return try w.ok(try hostnameViewOf(w, entry))
   if (method === "PATCH") {
     const input = try bodyJson(request)
+    if (input.custom_metadata !== undefined && !metadataAllowed) return try w.fail(403, 1450, customMetadataRefused)
     if (input.custom_metadata !== undefined) entry.metadata = input.custom_metadata as Json
     if (typeof input.custom_origin_server === "string") entry.customOrigin = input.custom_origin_server
     return try w.ok(try hostnameViewOf(w, entry))
@@ -846,7 +852,7 @@ effect function cfZones(w: CfWorld, request: HttpServerRequest.HttpServerRequest
     if (name === "" || !identifier.test(account)) return try w.fail(400, 1068, "name and account.id are required")
     if (!w.tokens.allows(grant.accounts, account)) return try w.fail(403, 10000, "Authentication error")
     if ([...w.zones.values()].some((z) => z.name === name)) return try w.fail(400, 1061, `${name} already exists`)
-    const zone: Zone = { id: randomToken(16), name, account, status: "active", createdOn: now }
+    const zone: Zone = { id: randomToken(16), name, account, status: "active", createdOn: now, customMetadata: false }
     w.zones.set(zone.id, zone)
     return try w.ok(zoneView(zone))
   }
@@ -1269,7 +1275,7 @@ effect function cfControl(w: CfWorld, request: HttpServerRequest.HttpServerReque
     const account = typeof input.account === "string" ? input.account : ""
     const id = typeof input.id === "string" && input.id !== "" ? input.id : randomToken(16)
     if (zoneName === "" || account === "") return try w.fail(400, 1068, "name and account are required")
-    const zone: Zone = { id, name: zoneName, account, status: "active", createdOn: try w.controls.now }
+    const zone: Zone = { id, name: zoneName, account, status: "active", createdOn: try w.controls.now, customMetadata: input.customMetadata === true }
     w.zones.set(id, zone)
     return try reply(zoneView(zone))
   }

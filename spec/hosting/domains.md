@@ -1,7 +1,9 @@
 # Domains
 
 A domain of the person's own on one app: connected by adding one record at
-their domain company, after which the published app answers on it. Where a
+their domain company, after which the published app answers on it. Which
+app holds a domain is kept by slop.tech itself, never by the provider that
+serves it. Where a
 domain stands is said in four words: Setting up, Active, Needs attention and
 Disconnecting.
 Why: [PRD, Preview, publish and domains](../product/prd.md#preview-publish-and-domains).
@@ -12,27 +14,37 @@ Why: [PRD, Preview, publish and domains](../product/prd.md#preview-publish-and-d
 > adding one record where I bought it, so that my app answers at my own
 > address without my learning how domains work.
 
-### An app has at most one domain, where it stands, and what needs doing when it needs attention
+### Each domain is held by at most one app: which app, where it stands, and what needs doing when it needs attention
 
-Someone who may manage the project's domains connects and disconnects it;
-the Platform reports what the domain company's record and the certificate
-say.
+The platform keeps every domain connected anywhere on slop.tech, one
+machine for each domain, so two apps never hold the same one. An app is
+named by its organization and its project together. Someone who may manage
+the project's domains connects and disconnects it, which is checked where
+they ask, against that project; the Platform reports what the domain
+company's record and the certificate say. An app connects one domain at a
+time: asking for a second while one is connected is refused where it is
+asked, with what to do.
 
 ```quint
 import identity as I from "../identity"
 type Sender = Owner | Admin | Developer | Outsider | Staff | Platform
 type Standing = NoDomain | SettingUp | Active | NeedsAttention | Disconnecting
-type Problem = NoProblem | RecordMissing | RecordWrong | Refused
-type Domain = { host: str, standing: Standing, problem: Problem, checks: int }
+type Problem = NoProblem | RecordMissing | RecordWrong
+type Domain = { host: str, app: str, standing: Standing, problem: Problem, checks: int }
 
-pure val initial: Domain = { host: "", standing: NoDomain, problem: NoProblem, checks: 0 }
+pure val initial: Domain = { host: "", app: "", standing: NoDomain, problem: NoProblem, checks: 0 }
 
-pure val hostValues = Set("shop.example", "www.shop.example")
+pure val hostValues = Set("shop.example")
+pure val appValues = Set("o1/p1", "o2/p1")
 
 pure def roleOf(by: Sender): I::Role =
   if (by == Owner) I::Owner else if (by == Admin) I::Admin else if (by == Developer) I::Developer
   else if (by == Staff) I::Staff else I::Outsider
 pure def mayManage(by: Sender): bool = by == Owner or by == Admin
+
+pure def heldElsewhere(d: Domain, app: str): bool = d.standing != NoDomain and d.app != app
+pure val inUseElsewhere: str = "This domain is already in use on another site. Remove it there, then try again."
+pure val oneAtATime: str = "This app already has a domain. Disconnect it first."
 ```
 
 ### Only a sender whose role may manage domains connects or disconnects one, as the permission table says
@@ -41,11 +53,23 @@ pure def mayManage(by: Sender): bool = by == Owner or by == Admin
 pure def lawMayManageIsIdentitys(by: Sender): bool = mayManage(by) iff I::may(roleOf(by), I::ManageDomains)
 ```
 
-### Connecting a domain shows its one record and waits until the record is seen
+### Connecting a domain no app holds shows its one record and waits until the record is seen
+
+A domain another app already holds is refused, and nothing of the app that
+holds it changes.
 
 ```quint
-pure def canConnect(d: Domain, host: str, by: Sender): bool = mayManage(by) and d.standing == NoDomain and host != ""
-pure def connect(d: Domain, host: str, by: Sender): Domain = { ...d, host: host, standing: SettingUp, problem: NoProblem }
+pure def canConnect(d: Domain, host: str, app: str, by: Sender): bool =
+  mayManage(by) and d.standing == NoDomain and host != "" and app != ""
+pure def connect(d: Domain, host: str, app: str, by: Sender): Domain =
+  { ...d, host: host, app: app, standing: SettingUp, problem: NoProblem, checks: 0 }
+```
+
+### Only the app that holds a domain lets it go, and nothing else changes which app holds it
+
+```quint
+pure def stepOnlyItsAppLetsADomainGo(before: Domain, via: str, after: Domain): bool =
+  before.app != "" implies (after.app == before.app or (via == "letGo" and after.app == ""))
 ```
 
 ### A domain becomes Active only once the Platform has seen its record
@@ -53,49 +77,53 @@ pure def connect(d: Domain, host: str, by: Sender): Domain = { ...d, host: host,
 ```quint
 pure def canSeeRecord(d: Domain, by: Sender): bool =
   by == Platform and (d.standing == SettingUp or d.standing == NeedsAttention)
-pure def seeRecord(d: Domain, by: Sender): Domain = { ...d, standing: Active, problem: NoProblem }
+pure def seeRecord(d: Domain, by: Sender): Domain = { ...d, standing: Active, problem: NoProblem, checks: 0 }
 
 pure def stepOnlyASeenRecordActivates(before: Domain, via: str, after: Domain): bool =
   (after.standing == Active and before.standing != Active) implies via == "seeRecord"
 ```
 
-### The Platform looks again at a connected domain, every minute while it is setting up or needs attention and every hour while it is Active
+### The Platform looks again at every connected domain: every minute for an hour after it is connected or a problem is found, then every hour; every hour while it is Active; and every minute while it is disconnecting, until it is let go
 
 A domain whose record was removed or changed after it became Active is
-found this way.
+found this way, and a disconnect that did not finish is tried again.
 
 ```quint
-pure def canCheckAgain(d: Domain, by: Sender): bool =
-  by == Platform and (d.standing == SettingUp or d.standing == Active or d.standing == NeedsAttention)
+pure def canCheckAgain(d: Domain, by: Sender): bool = by == Platform and d.standing != NoDomain
 pure def checkAgain(d: Domain, by: Sender): Domain = { ...d, checks: d.checks + 1 }
+
+pure def minutesToNextCheck(d: Domain): int =
+  if (d.standing == NoDomain) 0
+  else if (d.standing == Active) 60
+  else if (d.standing == Disconnecting) 1
+  else if (d.checks < 60) 1
+  else 60
 ```
 
 ### A domain whose record goes missing or wrong needs attention, and says what to do
 
-A domain another app already holds is refused, and nothing of the app that
-holds it changes.
-
 ```quint
 pure def canFindProblem(d: Domain, problem: Problem, by: Sender): bool =
   by == Platform and problem != NoProblem and (d.standing == SettingUp or d.standing == Active or d.standing == NeedsAttention)
-pure def findProblem(d: Domain, problem: Problem, by: Sender): Domain = { ...d, standing: NeedsAttention, problem: problem }
+pure def findProblem(d: Domain, problem: Problem, by: Sender): Domain = { ...d, standing: NeedsAttention, problem: problem, checks: 0 }
 
 pure def whatToDo(p: Problem): str =
   if (p == RecordMissing) "Add the record shown here at your domain company."
   else if (p == RecordWrong) "The record at your domain company does not match. Change it to the one shown here."
-  else if (p == Refused) "This domain is already in use on another site. Remove it there, then try again."
   else ""
 ```
 
 ### Disconnecting a domain stops the app answering on it, and the domain is gone once the Platform has let it go
 
+Only the app that holds the domain disconnects it.
+
 ```quint
-pure def canDisconnect(d: Domain, by: Sender): bool =
-  mayManage(by) and (d.standing == SettingUp or d.standing == Active or d.standing == NeedsAttention)
-pure def disconnect(d: Domain, by: Sender): Domain = { ...d, standing: Disconnecting, problem: NoProblem }
+pure def canDisconnect(d: Domain, app: str, by: Sender): bool =
+  mayManage(by) and d.app == app and (d.standing == SettingUp or d.standing == Active or d.standing == NeedsAttention)
+pure def disconnect(d: Domain, app: str, by: Sender): Domain = { ...d, standing: Disconnecting, problem: NoProblem }
 
 pure def canLetGo(d: Domain, by: Sender): bool = by == Platform and d.standing == Disconnecting
-pure def letGo(d: Domain, by: Sender): Domain = { ...d, host: "", standing: NoDomain, problem: NoProblem }
+pure def letGo(d: Domain, by: Sender): Domain = initial
 ```
 
 ### The published app answers on a domain only while it is Active
@@ -104,11 +132,12 @@ pure def letGo(d: Domain, by: Sender): Domain = { ...d, host: "", standing: NoDo
 pure def answersOn(d: Domain, host: str): bool = d.standing == Active and d.host == host and host != ""
 ```
 
-### A domain has a name exactly while it is connected, and a problem exactly while it needs attention
+### A domain has a name and an app exactly while it is connected, and a problem exactly while it needs attention
 
 ```quint
 pure def alwaysADomainIsWhereItStands(d: Domain): bool =
   ((d.standing == NoDomain) iff (d.host == "")) and
+  ((d.standing == NoDomain) iff (d.app == "")) and
   ((d.standing == NeedsAttention) iff (d.problem != NoProblem)) and
   d.checks >= 0
 ```
