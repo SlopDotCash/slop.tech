@@ -153,8 +153,8 @@
         "packages/twins/src/registrar.vibe"
       ],
       "status": "unverified",
-      "contractHash": "0f67a913d3df63a0b9a731f951e364342ddb87e9087af88559719c2002513493",
-      "notes": "Domain registrar emulator in the shape of the Name.com v4 API: availability and search with a yearly price, registration with a registrant contact, renewal, DNS records, unlock and transfer codes, with controls to mark names taken, change prices and make the registry refuse a name (mounted at /registrar)."
+      "contractHash": "224ed146e86568c9fdc11ffde82a1b42a6aa845065908e97daaddb0ba79a06bd",
+      "notes": "Domain registrar emulator in the shape of the Name.com v4 API: availability and search with a yearly price, registration with a registrant contact whose phone is in the registry form +CC.NNNN, renewal (no idempotency key, as Name.com documents none), DNS records refusing a duplicate, unlock and transfer codes, with controls to mark names taken, change prices and make the registry refuse a name (mounted at /registrar)."
     }
   ],
   "ignoreHosts": [

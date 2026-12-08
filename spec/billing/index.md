@@ -532,8 +532,10 @@ A purchase opens a one-off Checkout for the year's price, which keeps the
 card for renewals, and collects who registers it; a renewal is charged to
 that card. Only someone on a paid plan buys a domain, a renewal needs only
 that they have paid Stripe before, and a closed account pays for nothing:
-an order that cannot be paid ends at once and Domains is told. An order
-never changes the plan, its month or its calls.
+an order that cannot be paid ends at once and Domains is told. So does an
+order Stripe could not be asked to pay, such as a renewal after the buyer
+removed their card. An order never changes the plan, its month or its
+calls.
 
 ```quint
 pure def ordered(a: Account, order: str): bool = a.orders.some(o => o.id == order)
@@ -553,8 +555,11 @@ pure def canOrderOpened(a: Account, order: str, session: str, url: str, by: Part
 pure def orderOpened(a: Account, order: str, session: str, url: str, by: Party): Account =
   withOrder(order, { ...orderAt(a, order), stage: Open, session: session, checkout: url }, a)
 
+pure def canOrderFailed(a: Account, order: str, by: Party): bool = by == Platform and orderAt(a, order).stage == Opening
+pure def orderFailed(a: Account, order: str, by: Party): Account = withOrder(order, { ...orderAt(a, order), stage: Ended }, a)
+
 pure def isOrders(via: str): bool =
-  via == "openOrder" or via == "orderOpened" or via == "orderPaid" or via == "orderEnded" or
+  via == "openOrder" or via == "orderOpened" or via == "orderFailed" or via == "orderPaid" or via == "orderEnded" or
   via == "refund" or via == "refunded" or via == "remindRenewal"
 
 pure def stepAnOrderLeavesThePlan(before: Account, via: str, after: Account): bool =
@@ -563,7 +568,7 @@ pure def stepAnOrderLeavesThePlan(before: Account, via: str, after: Account): bo
      after.period == before.period and after.used == before.used and after.held == before.held and after.holds == before.holds)
 ```
 
-### Only Stripe says an order was paid or ended, and only while it waits for payment
+### Only Stripe says an order was paid or went unpaid, and only while it waits for payment
 
 A Checkout left unpaid ends when Stripe expires it, and a renewal Stripe
 cannot charge ends too; Domains is told either way.
@@ -742,7 +747,7 @@ pure val emitBillingPaidHosting: W::Wire = {
 }
 pure val emitBillingUnpaidHosting: W::Wire = {
   name: "billingUnpaidHosting", side: W::Emit, from: "billing",
-  after: Set("openOrder", "orderEnded"), to: "hosting__domains",
+  after: Set("openOrder", "orderEnded", "orderFailed"), to: "hosting__domains",
   does: "unpaid", as: "Billing", onRefused: W::Drop, machine: reflected
 }
 pure val acceptHostingRefundBilling: W::Wire = {

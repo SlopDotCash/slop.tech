@@ -243,7 +243,7 @@ export function billingProvidersLayer(
             "metadata[order]": input.order,
             "metadata[renewal]": "true",
           }, input.idempotencyKey)
-          if (status >= 500 || status === 429) throw failed("payment_intents", status)
+          if (status >= 400 && status !== 402) throw failed("payment_intents", status)
         },
         effect refundPayment(input) {
           try stripe<unknown>("POST", "/v1/refunds", { payment_intent: input.payment, reason: "requested_by_customer" }, input.idempotencyKey)

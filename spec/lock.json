@@ -215,12 +215,12 @@
       "Story: Choose a plan / A Stripe event is taken once": [
         "8da0e342c4ef",
         "701f27f842fd",
-        "4cca3361d1b0"
+        "089bdbce5f5e"
       ],
       "Story: Choose a plan / Only Stripe's events change the plan, and only a new month starts the calls again": [
         "e3b0c44298fc",
         "698fe0b77177",
-        "95d414f13579"
+        "ab2cd2d019e3"
       ],
       "Story: Choose a plan / Deleting the account cancels its subscription at once, and nothing new is held, bought or begun": [
         "c8f39900bd5b",
@@ -277,19 +277,19 @@
         "ea2e59bc65e9"
       ],
       "Story: Pay for a domain / A domain is paid for on its own Checkout, apart from the plan": [
-        "23487d7378b1",
-        "4b6c085a5484",
+        "fb911344651c",
+        "64985862e7b3",
         "b3e96508ad1b"
       ],
-      "Story: Pay for a domain / Only Stripe says an order was paid or ended, and only while it waits for payment": [
+      "Story: Pay for a domain / Only Stripe says an order was paid or went unpaid, and only while it waits for payment": [
         "caaadf21aecf",
         "d53535a79513",
-        "fb0ede2fb19f"
+        "96221522d791"
       ],
       "Story: Pay for a domain / A paid order is refunded in full when Domains asks, and only a paid order": [
         "9b3c07457db9",
         "77b42936e911",
-        "fb0ede2fb19f"
+        "96221522d791"
       ],
       "Story: Pay for a domain / A domain's renewal reminder goes by email to its buyer, at the address Stripe holds for them, with the amount": [
         "6c488655815a",
@@ -308,7 +308,7 @@
       ],
       "Story: Wire and tool bindings for billing / Billing declares its cross-area wires and tools": [
         "e3b0c44298fc",
-        "c977fcc4e7f8",
+        "27eabcdf07b8",
         "e42744123992"
       ]
     },
@@ -1627,92 +1627,92 @@
         "3822cdf27c3d"
       ],
       "Story: Use a domain I own / Each domain is held by at most one app: which app, where it stands, and what needs doing when it needs attention": [
-        "3a4d3afcecf5",
-        "c1743c32c95e",
+        "f860bbfedc9d",
+        "1606f21400f9",
         "6484cdf9a36c"
       ],
       "Story: Use a domain I own / Only a sender whose role may manage domains connects or disconnects one, as the permission table says": [
         "e3b0c44298fc",
         "5f98c20ec4d9",
-        "d106e5ce8fac"
+        "9909478a05e1"
       ],
       "Story: Use a domain I own / Connecting a domain no app holds shows its one record and waits until the record is seen": [
         "d9c69583e540",
-        "bc332b333338",
-        "8417f25b7afd"
+        "e1a29e040f21",
+        "61eca99ca340"
       ],
       "Story: Use a domain I own / Only the app that holds a domain lets it go, a purchase that ends unpaid or unregistered gives up the app it was for, and nothing else changes which app holds it": [
         "e3b0c44298fc",
         "0f32e7f18b30",
-        "8417f25b7afd"
+        "61eca99ca340"
       ],
       "Story: Use a domain I own / A domain becomes Active only once the Platform has seen its record": [
         "289d92d1e6ac",
         "d35b68db68c5",
-        "8417f25b7afd"
+        "61eca99ca340"
       ],
       "Story: Use a domain I own / The Platform looks again at every connected domain: every minute for an hour after it is connected or a problem is found, then every hour; every hour while it is Active; and every minute while it is disconnecting, until it is let go": [
         "6d3363cb7140",
         "ef8f47493f3e",
-        "b493bcd4027c"
+        "9a597f7053cb"
       ],
       "Story: Use a domain I own / A domain whose record goes missing or wrong, or that the provider refuses, needs attention, and says what to do": [
-        "6c38f3d5a273",
-        "cb73bd2e40b8",
-        "a417a9a03406"
+        "7723c38b9b12",
+        "da684b24c977",
+        "4efd6ff39b35"
       ],
-      "Story: Use a domain I own / Disconnecting a domain stops the app answering on it, and the domain is gone once the Platform has let it go": [
+      "Story: Use a domain I own / Disconnecting a domain stops the app answering on it; once the Platform has let it go, a connected domain is gone and a bought one is kept for its buyer": [
         "2a2041b67bd8",
         "7a32405d6075",
-        "b493bcd4027c"
+        "9a597f7053cb"
       ],
-      "Story: Use a domain I own / The published app answers on a domain only while it is Active, and its whole name forwards there": [
-        "72efb66f908a",
-        "c68cbbad48dc",
-        "8417f25b7afd"
+      "Story: Use a domain I own / The published app answers on a domain only while it is Active, and a bought domain's whole name forwards there": [
+        "3b6ef7879bb0",
+        "4c0453c2c7f0",
+        "611f7aa95239"
       ],
       "Story: Use a domain I own / A domain has a name exactly while it is connected or bought, an app exactly while it is connected, and a problem exactly while it needs attention": [
-        "49178e16c5a4",
-        "d632cae408d1",
-        "98cc945de21a"
+        "c662170a38b1",
+        "e443ab907737",
+        "611f7aa95239"
       ],
       "Story: Use a domain I own / A connected domain becomes Active": [
         "e3b0c44298fc",
         "abecdb4dadbe",
-        "8417f25b7afd"
+        "61eca99ca340"
       ],
       "## Story: Buy a domain": [
         "50bbc6fa47ec"
       ],
       "Story: Buy a domain / Buying a name no one holds is for one app and checks its price again before anything is paid": [
-        "a9eba7348bc1",
-        "5fb2163b452e",
-        "8417f25b7afd"
+        "43d4dd63539e",
+        "556f3328656d",
+        "61eca99ca340"
       ],
       "Story: Buy a domain / A bought domain is registered only after its payment clears, in its buyer's name": [
-        "fb92b3a91e80",
-        "69bdf827ef0f",
-        "98cc945de21a"
+        "71675c1de56a",
+        "a662ff539f5b",
+        "510d92e47210"
       ],
       "Story: Buy a domain / A payment for a domain that then cannot be registered is refunded in full, without being asked": [
-        "52f6364e8ea7",
-        "fe9827777eaf",
-        "8417f25b7afd"
+        "3d9e24052d93",
+        "69886ddde401",
+        "77ccd738520f"
       ],
       "Story: Buy a domain / A bought domain stays its buyer's: only they put it on an app, switch its renewal or move it out, and taken off an app it is kept for them": [
         "e3b0c44298fc",
         "c53b0657af6f",
-        "98cc945de21a"
+        "611f7aa95239"
       ],
       "Story: Buy a domain / A bought domain renews a day before it ends, at the price it cost, unless its buyer switched renewal off; a reminder with the amount goes 30 days and 7 days before": [
-        "04a165af16eb",
+        "09375e915672",
         "b58c3d136f80",
-        "98cc945de21a"
+        "611f7aa95239"
       ],
       "Story: Buy a domain / A domain is bought, renewed and kept for its buyer": [
         "e3b0c44298fc",
         "12d182a1d3a1",
-        "8417f25b7afd"
+        "61eca99ca340"
       ],
       "## Story: Wire and tool bindings for domains": [
         "2e1e273f4c40"
@@ -1724,7 +1724,7 @@
       ],
       "Story: Wire and tool bindings for domains / Domains asks Billing for each payment and refund and for each reminder, and hears back when a payment clears or does not": [
         "e3b0c44298fc",
-        "8ba4a30da585",
+        "ab506e605d00",
         "fc966a5e5039"
       ]
     },

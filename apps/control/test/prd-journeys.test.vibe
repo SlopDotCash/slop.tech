@@ -927,7 +927,18 @@ interface DomainView {
   readonly owner: string
   readonly expires: number
   readonly reminded: number
-  readonly registrant: { readonly name: string }
+  readonly renews: boolean
+  readonly renewalFailed: boolean
+  readonly registrant: { readonly name: string; readonly phone: string }
+}
+
+interface DomainRead {
+  readonly domain: DomainView
+  readonly whatToDo: string
+  readonly record?: { readonly type: string; readonly name: string; readonly value: string }
+  readonly forward?: { readonly from: string; readonly to: string; readonly how: string }
+  readonly kept: ReadonlyArray<{ readonly host: string; readonly bare: string; readonly renews: boolean }>
+  readonly notBought: ReadonlyArray<{ readonly name: string; readonly because: string }>
 }
 
 interface AccountView {
@@ -1190,7 +1201,7 @@ it.live(`Journey 13: Leaving slop.tech — a deleted project comes back within 3
   },
 )
 
-it.live(`Connect or buy a domain (spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/domains.md, "Story: Buy a domain"; spec/billing/index.md, "Story: Pay for a domain"): a whole domain connects its www name with the one record shown, goes Setting up then Active, the published app answers on it through dispatch and its whole name and the app's own address send visitors there; a bought name is checked again and registers nothing before its one-off Checkout is paid, is registered in the buyer's name with its records set, and goes Active with nothing to add; a registration the registry refuses is refunded in full without being asked; and a renewal reminder with the amount goes to the buyer 30 days before the domain ends`, () =>
+it.live(`Connect or buy a domain (spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/domains.md, "Story: Buy a domain"; spec/billing/index.md, "Story: Pay for a domain"): a name no one can own is refused; a whole domain connects its www name with the one record shown and how to forward the whole name, goes Setting up then Active, the published app answers on it through dispatch and the app's own address sends visitors there; a bought name is checked again and registers nothing before its one-off Checkout is paid, is registered in the buyer's name with the phone as the registry takes it and its records set, goes Active with nothing to add and its whole name forwards; a name whose price changed before paying is not bought and says why, with nothing paid; a registration the registry refuses is refunded in full without being asked and says why; taken off its app the bought domain is kept for its buyer, who puts it on another app, switches its renewal off and on and gets its transfer code; a renewal reminder with the amount goes to the buyer 30 days before the domain ends; a day before the end it renews from the kept card at cost; a declined renewal and a declined try again are marked, and a domain that reaches its end unrenewed is let go`, () =>
   effect {
     provide fullTwinLayer() {
       const env = try openFullStack("domains")
@@ -1202,6 +1213,7 @@ it.live(`Connect or buy a domain (spec/hosting/domains.md, "Story: Use a domain 
       const form = { "content-type": "application/x-www-form-urlencoded" }
       const buyer = "card=4242424242424242&email=ada%40example.com&name=Ada%20Lovelace&phone=%2B442071234567&line1=1%20High%20St&city=London&state=London&postal_code=N1%201AA&country=GB"
       const at = { org, project }
+      const elsewhere = { org, project: other }
 
       effect function tool<T>(name: string, body: unknown) {
         const answered = try env.apiTool(name, session, body)
@@ -1218,19 +1230,32 @@ it.live(`Connect or buy a domain (spec/hosting/domains.md, "Story: Use a domain 
         return answered.status
       }
       effect function domainOf(where: { readonly org: string; readonly project: string }) {
-        return try tool<{ readonly domain: DomainView; readonly record?: { readonly type: string; readonly name: string; readonly value: string } }>("hosting_readDomain", where)
+        return try tool<DomainRead>("hosting_readDomain", where)
       }
       effect function activate(host: string) {
         try env.stack.fetchTwin("cloudflare", "/__control/script", { method: "POST", body: { activateHostname: host } })
         try env.stack.advanceClock(2 * 60_000)
         try env.stack.deliverAll()
       }
+      effect function pass(ms: number) {
+        try env.stack.advanceClock(ms)
+        try env.stack.deliverAll()
+        try env.stack.cells.settle()
+        try env.stack.deliverAll()
+        try env.stack.cells.settle()
+      }
       effect function registrarHolds() {
-        const held = try env.stack.fetchTwin<{ readonly domains: ReadonlyArray<{ readonly domainName: string; readonly contacts: { readonly registrant: { readonly firstName: string; readonly lastName: string; readonly email: string } }; readonly records: ReadonlyArray<{ readonly host: string; readonly type: string; readonly answer: string }> }> }>("registrar", "/__control/domains")
+        const held = try env.stack.fetchTwin<{ readonly domains: ReadonlyArray<{ readonly domainName: string; readonly locked: boolean; readonly authCode: string; readonly expireDate: string; readonly contacts: { readonly registrant: { readonly firstName: string; readonly lastName: string; readonly email: string; readonly phone: string } }; readonly records: ReadonlyArray<{ readonly host: string; readonly type: string; readonly answer: string }> }> }>("registrar", "/__control/domains")
         return held.json.domains
       }
-      const orderOf = (a: Account, about: string) => a.orders.find((order) => order.about === about)
+      effect function registrarOrders() {
+        const held = try env.stack.fetchTwin<{ readonly orders: ReadonlyArray<{ readonly domainName: string; readonly kind: string; readonly totalPaid: number }> }>("registrar", "/__control/orders")
+        return held.json.orders.map((order) => `${order.kind} ${order.domainName} ${order.totalPaid}`)
+      }
+      const ordersOf = (a: Account, about: string) => a.orders.filter((order) => order.about === about)
+      const orderOf = (a: Account, about: string) => ordersOf(a, about)[0]
       const visit = (host: string) => env.stack.fetchDispatch<{ readonly error?: string }>(host, "/menu?table=4", { headers: { accept: "application/json" } })
+      const declineNextCharge = () => env.stack.fetchTwin("stripe", "/__twin/fail", { method: "POST", body: { route: "payment_intents", status: 402, code: "generic_decline", times: 1 } })
 
       try tool("billing_startCheckout", { person: owner, plan: "P20" })
       try pay((try account()).checkout)
@@ -1241,7 +1266,8 @@ it.live(`Connect or buy a domain (spec/hosting/domains.md, "Story: Use a domain 
       try tool("hosting_claimName", { ...at, name: "shopfront" })
       try tool("hosting_publish", at)
 
-      const connected = try tool<{ readonly connected: boolean; readonly host: string; readonly record: unknown }>("hosting_connectDomain", { ...at, host: "Mine.Example" })
+      const suffix = try tool<{ readonly connected: boolean; readonly whatToDo: string }>("hosting_connectDomain", { ...at, host: "co.uk" })
+      const connected = try tool<{ readonly connected: boolean; readonly host: string; readonly record: unknown; readonly forward?: { readonly from: string; readonly to: string } }>("hosting_connectDomain", { ...at, host: "Mine.Example" })
       const settingUp = try domainOf(at)
       const beforeSeen = try visit("www.mine.example")
       try activate("www.mine.example")
@@ -1249,7 +1275,8 @@ it.live(`Connect or buy a domain (spec/hosting/domains.md, "Story: Use a domain 
       const answered = try visit("www.mine.example")
       const whole = try visit("mine.example")
       const address = try visit("shopfront.slop.tech")
-      try tool("hosting_disconnectDomain", { ...at, host: "www.mine.example" })
+      const hostnames = try env.stack.fetchTwin<{ readonly result: ReadonlyArray<{ readonly hostname: string }> }>("cloudflare", "/client/v4/zones/zone_vibecloud/custom_hostnames", { headers: { authorization: "Bearer cf_twin_token" } })
+      try tool("hosting_disconnectDomain", { ...at, host: "mine.example" })
       try env.stack.advanceClock(60_000)
       try env.stack.deliverAll()
       const disconnected = try domainOf(at)
@@ -1267,40 +1294,86 @@ it.live(`Connect or buy a domain (spec/hosting/domains.md, "Story: Use a domain 
       try activate("www.shopfront.com")
       const boughtActive = try domainOf(at)
       const servedBought = try visit("www.shopfront.com")
+      const wholeBought = try visit("shopfront.com")
 
-      try expectStatus(try env.apiTool("projects_create", session, { org, project: other, origin: "Prompted", name: "Otherfront", prompt: "Another shop" }), 200, "domains second projects_create")
+      try expectStatus(try env.apiTool("projects_create", session, { ...elsewhere, origin: "Prompted", name: "Otherfront", prompt: "Another shop" }), 200, "domains second projects_create")
+      try env.stack.fetchTwin("registrar", "/__control/price", { method: "POST", body: { domainName: "pricey.com", purchasePrice: 15 } })
+      const repriced = try tool<{ readonly bought: boolean }>("hosting_buyDomain", { ...elsewhere, name: "pricey.com", price: 1200 })
+      try env.stack.deliverAll()
+      const priceChanged = try domainOf(elsewhere)
+      const repricedOrder = orderOf(try account(), "www.pricey.com")
       try env.stack.fetchTwin("registrar", "/__control/refuse", { method: "POST", body: { domainName: "otherfront.com" } })
-      try tool("hosting_buyDomain", { org, project: other, name: "otherfront.com", price: 1200 })
+      try tool("hosting_buyDomain", { ...elsewhere, name: "otherfront.com", price: 1200 })
       const refusedOrder = orderOf(try account(), "www.otherfront.com")
       try pay(refusedOrder?.checkout ?? "")
       try env.stack.deliverAll()
       try env.stack.cells.settle()
       const refunded = orderOf(try account(), "www.otherfront.com")
-      const refundedDomain = try domainOf({ org, project: other })
+      const refundedDomain = try domainOf(elsewhere)
       const refundEvents = try Effect.try(() => env.stack.cells.webhookDeliveries()
         .filter((d) => d.vendor === "stripe" && d.body.includes("\"charge.refunded\""))
         .map((d) => (JSON.parse(d.body) as { readonly data: { readonly object: { readonly amount: number; readonly amount_refunded: number; readonly payment_intent: string } } }).data.object))
 
-      try env.stack.advanceClock(345 * dayMs)
+      try tool("hosting_disconnectDomain", { ...at, host: "www.shopfront.com" })
+      try env.stack.advanceClock(60_000)
       try env.stack.deliverAll()
-      try env.stack.cells.settle()
-      const reminded = try domainOf(at)
+      const kept = try domainOf(at)
+      const connectKept = try tool<{ readonly connected: boolean; readonly whatToDo: string }>("hosting_connectDomain", { ...at, host: "shopfront.com" })
+      const used = try tool<{ readonly used: boolean }>("hosting_useDomain", { ...elsewhere, host: "shopfront.com" })
+      try activate("www.shopfront.com")
+      const movedOn = try domainOf(elsewhere)
+      try tool("hosting_setRenewal", { ...elsewhere, host: "shopfront.com", on: false })
+      const renewalOff = (try domainOf(elsewhere)).domain.renews
+      try tool("hosting_setRenewal", { ...elsewhere, host: "shopfront.com", on: true })
+      const renewalOn = (try domainOf(elsewhere)).domain.renews
+      const movingOut = try tool<{ readonly host: string; readonly name: string; readonly code: string }>("hosting_moveOutDomain", { ...elsewhere, host: "shopfront.com" })
+      const unlocked = (try registrarHolds()).find((held) => held.domainName === "shopfront.com")
+
+      const ends = registered.domain.expires
+      try pass(345 * dayMs)
+      const reminded = try domainOf(elsewhere)
       const mails = try env.stack.fetchTwin<{ readonly messages: ReadonlyArray<{ readonly to: ReadonlyArray<string>; readonly subject: string; readonly text: string }> }>("email", "/__twin/messages?subject=renews")
 
-      try same([connected.connected, connected.host, settingUp.domain.standing, settingUp.domain.bare, settingUp.record], [true, "www.mine.example", "SettingUp", "mine.example", { type: "CNAME", name: "www", value: "origin.slop.tech" }])
+      try pass(39 * dayMs / 2)
+      const renewed = try domainOf(elsewhere)
+      const renewals = ordersOf(try account(), "www.shopfront.com").filter((order) => order.renewal)
+
+      try declineNextCharge()
+      try pass(renewed.domain.expires - dayMs - (ends - dayMs / 2) + dayMs / 4)
+      const declined = try domainOf(elsewhere)
+      try declineNextCharge()
+      try tool("hosting_renewAgain", { ...elsewhere, host: "www.shopfront.com" })
+      try env.stack.deliverAll()
+      try env.stack.cells.settle()
+      const declinedAgain = try domainOf(elsewhere)
+      const declinedOrders = ordersOf(try account(), "www.shopfront.com").filter((order) => order.renewal).map((order) => order.stage)
+      try pass(dayMs)
+      const lapsed = try domainOf(elsewhere)
+
+      try same(suffix, { connected: false, whatToDo: "Enter a domain such as example.com." })
+      try same([connected.connected, connected.host, connected.forward?.from, connected.forward?.to, settingUp.domain.standing, settingUp.domain.bare, settingUp.record], [true, "www.mine.example", "mine.example", "www.mine.example", "SettingUp", "mine.example", { type: "CNAME", name: "www", value: "origin.slop.tech" }])
       try same([beforeSeen.status, beforeSeen.json?.error], [404, "domain_setting_up"])
       try same([active.domain.standing, answered.status], ["Active", 200])
-      try same([whole.status, whole.headers["location"], address.status, address.headers["location"]], [302, "https://www.mine.example/menu?table=4", 302, "https://www.mine.example/menu?table=4"])
+      try same([whole.status, address.status, address.headers["location"]], [404, 302, "https://www.mine.example/menu?table=4"])
+      try same(hostnames.json.result.map((h) => h.hostname).filter((h) => h.endsWith("mine.example")), ["www.mine.example"])
       try same([disconnected.domain.standing, addressAgain.status], ["NoDomain", 200])
       try check(offers.some((offer) => offer.name === "shopfront.com" && offer.price === 1200 && offer.available), `shopfront.com is offered at $12 a year: ${JSON.stringify(offers)}`)
       try same([bought.bought, bought.host, unpaid.domain.purchase, unpaid.domain.standing, unpaid.record], [true, "www.shopfront.com", "Paying", "SettingUp", undefined])
       try same([opened?.stage, opened?.amount, opened?.renewal, heldBeforePaying], ["Open", 1200, false, []])
-      try same([paidStatus, registered.domain.purchase, registered.domain.owner, registered.domain.registrant.name, registered.domain.expires > 0], [303, "Registered", owner, "Ada Lovelace", true])
-      try same(holds.map((held) => [held.domainName, held.contacts.registrant.lastName, held.contacts.registrant.email, held.records.map((r) => `${r.type} ${r.host} ${r.answer}`)]), [["shopfront.com", "Lovelace", "ada@example.com", ["CNAME www origin.slop.tech", "ANAME  origin.slop.tech"]]])
-      try same([boughtActive.domain.standing, servedBought.status], ["Active", 200])
-      try same([refunded?.stage, refundedDomain.domain.standing, refundedDomain.domain.purchase, (try registrarHolds()).length], ["Refunded", "NoDomain", "NotBought", 1])
+      try same([paidStatus, registered.domain.purchase, registered.domain.owner, registered.domain.registrant.name, registered.domain.expires > 0, registered.forward], [303, "Registered", owner, "Ada Lovelace", true, undefined])
+      try same(holds.map((held) => [held.domainName, held.contacts.registrant.lastName, held.contacts.registrant.email, held.contacts.registrant.phone, held.records.map((r) => `${r.type} ${r.host} ${r.answer}`)]), [["shopfront.com", "Lovelace", "ada@example.com", "+44.2071234567", ["CNAME www origin.slop.tech", "ANAME  origin.slop.tech"]]])
+      try same([boughtActive.domain.standing, servedBought.status, wholeBought.status, wholeBought.headers["location"]], ["Active", 200, 302, "https://www.shopfront.com/menu?table=4"])
+      try same([repriced.bought, priceChanged.domain.standing, priceChanged.notBought.map((n) => [n.name, n.because]), repricedOrder], [true, "NoDomain", [["pricey.com", "PriceChanged"]], undefined])
+      try same([refunded?.stage, refundedDomain.domain.standing, refundedDomain.domain.purchase, refundedDomain.notBought.map((n) => [n.name, n.because]).sort(), (try registrarHolds()).length], ["Refunded", "NoDomain", "NotBought", [["otherfront.com", "NotRegistered"], ["pricey.com", "PriceChanged"]], 1])
       try same(refundEvents.map((charge) => [charge.amount, charge.amount_refunded, charge.payment_intent]), [[1200, 1200, refunded?.payment]])
-      try same([reminded.domain.reminded, mails.json.messages.map((m) => [m.to, m.subject, m.text.includes("$12.00")])], [1, [[["ada@example.com"], `www.shopfront.com renews on ${new Date(registered.domain.expires).toISOString().slice(0, 10)}`, true]]])
+      try same([kept.domain.standing, kept.kept.map((k) => [k.host, k.bare, k.renews]), connectKept], ["NoDomain", [["www.shopfront.com", "shopfront.com", true]], { connected: false, whatToDo: "You bought this domain here. Use it on this app from your domains instead." }])
+      try same([used.used, movedOn.domain.standing, movedOn.domain.purchase, movedOn.kept, renewalOff, renewalOn], [true, "Active", "Registered", [], false, true])
+      try same([movingOut.host, movingOut.name, movingOut.code === unlocked?.authCode, movingOut.code !== "", unlocked?.locked], ["www.shopfront.com", "shopfront.com", true, true, false])
+      try same([reminded.domain.reminded, mails.json.messages.map((m) => [m.to, m.subject, m.text.includes("$12.00")])], [1, [[["ada@example.com"], `www.shopfront.com renews on ${new Date(ends).toISOString().slice(0, 10)}`, true]]])
+      try same([renewed.domain.purchase, renewed.domain.expires, renewed.domain.reminded, renewed.domain.renewalFailed, renewals.map((order) => [order.stage, order.amount])], ["Registered", ends + 365 * dayMs, 0, false, [["Paid", 1200]]])
+      try same(try registrarOrders(), ["registration shopfront.com 12", "renewal shopfront.com 12"])
+      try same([declined.domain.purchase, declined.domain.expires, declined.domain.renewalFailed, declinedAgain.domain.renewalFailed, declinedOrders], ["Registered", ends + 365 * dayMs, true, true, ["Paid", "Ended", "Ended"]])
+      try same([lapsed.domain.standing, lapsed.domain.purchase, lapsed.kept], ["NoDomain", "NotBought", []])
       try env.stack.close()
     }
   },

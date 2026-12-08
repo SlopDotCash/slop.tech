@@ -261,6 +261,10 @@ const billingJobs: ReadonlyArray<Job<Event, Account, BillingProviders | Projecto
       const opened = try (providers.openOrderCheckout({ ...paying, back: order.back }) |> Effect.mapError(%, retryableOf))
       return [{ type: "orderOpened" as const, order: order.id, session: opened.session, url: opened.url }]
     },
+    giveUp: (_key, accepted) => {
+      const order = accepted.orders[accepted.orders.length - 1]
+      return order === undefined || order.stage !== "Opening" ? [] : [{ type: "orderFailed" as const, order: order.id }]
+    },
   },
   {
     name: "billing_refund",
