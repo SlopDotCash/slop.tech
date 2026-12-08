@@ -34,7 +34,6 @@ import {
   graceEnded,
   initial,
   left,
-  lowestMarginFirst,
   marginOf,
   newPeriod,
   remind,
@@ -47,10 +46,10 @@ import {
   type Margin,
   type Party,
 } from "../gen/billing.effect.vibe"
-import { Schemas as PriceSchemas, costOfTokens, isPaid, priceOf, shownCalls, type PaidPlan, type Plan } from "../gen/billing__prices.effect.vibe"
-import { Schemas as SizeSchemas } from "../gen/models__sizes.effect.vibe"
+import { Schemas as PriceSchemas, isPaid, priceOf, rateOf, shownCalls, type PaidPlan, type Plan } from "../gen/billing__prices.effect.vibe"
+import { sizes, type Size } from "../gen/models__sizes.effect.vibe"
 import { decodeUtf8, signStripePayload, verifyStripeSignature } from "./crypto.ts"
-import { BillingProviders, billingProvidersLayer, lookupKeyOf, type BillingProviderError } from "./providers.vibe"
+import { BillingProviders, billingProvidersLayer, lookupKeyOf, stripeApiVersion, type BillingProviderError } from "./providers.vibe"
 import { senderOf } from "./sender.auth.ts"
 
 const month = 30 * day
@@ -104,14 +103,7 @@ export function marginRow(person: string, a: Account): MarginRow {
   return { kind: "margins", op: "upsert", personId: person, period: a.period, plan: a.plan, revenueCents: priceOf(a.plan), endsAt: a.periodEnds }
 }
 
-export function costOfCall(call: { readonly size: string; readonly input: number; readonly output: number; readonly cached: number }): number {
-  const size = Schema.decodeUnknownOption(SizeSchemas.Size)(call.size)
-  return Option.isNone(size) ? 0 : costOfTokens(size.value, call.input, call.output, call.cached)
-}
-
-export function sortLowestMarginFirst<T extends { readonly margin: Margin }>(rows: ReadonlyArray<T>): ReadonlyArray<T> {
-  return [...rows].sort((a, b) => (lowestMarginFirst(a.margin, b.margin) ? (lowestMarginFirst(b.margin, a.margin) ? 0 : -1) : 1))
-}
+export const callRates: ReadonlyArray<{ readonly size: Size; readonly input: number; readonly output: number; readonly cached: number }> = sizes.map((size) => ({ size, ...rateOf(size) }))
 
 const retryableOf = (error: BillingProviderError) => ({ retryable: error.retryable })
 
@@ -139,9 +131,11 @@ const billingJobs: ReadonlyArray<Job<Event, Account, BillingProviders | Projecto
       const asked = accepted.asked
       if (!isPaid(asked)) return []
       const providers = try BillingProviders
+      const closed = accepted.session === "" || (try (providers.closeCheckout(accepted.session) |> Effect.mapError(%, retryableOf)))
+      if (!closed) return []
       const price = try (providers.planPrice(asked) |> Effect.mapError(%, retryableOf))
-      const url = try (providers.openCheckout({ person, price, customer: accepted.customer, idempotencyKey: idem }) |> Effect.mapError(%, retryableOf))
-      return [{ type: "opened" as const, url }]
+      const opened = try (providers.openCheckout({ person, price, customer: accepted.customer, idempotencyKey: idem }) |> Effect.mapError(%, retryableOf))
+      return [{ type: "opened" as const, session: opened.session, url: opened.url }]
     },
   },
   {
@@ -272,6 +266,7 @@ const StripeFields = Schema.Struct({
   ends: Schema.optional(Schema.Number),
   ending: Schema.optional(Schema.Boolean),
   at: Schema.optional(Schema.Number),
+  paidFor: Schema.optional(Schema.Boolean),
 })
 type StripeMsg = typeof StripeFields.Type
 
@@ -283,29 +278,30 @@ const fromStripe = () => succeed(senderOf("Stripe"))
 
 const stripeListener = (
   type: string,
-  event: (m: StripeMsg) => Event | undefined,
+  events: (m: StripeMsg) => ReadonlyArray<Event | undefined>,
 ): Listener<Event, Sender<Party>, undefined, StripeMsg> => ({
   type: `stripe.${type}`,
   decode: StripeFields,
-  event: (m) => {
-    const made = event(m)
-    return made === undefined ? [] : [{ event: made, detail: undefined }]
-  },
+  event: (m) => events(m).flatMap((made) => (made === undefined ? [] : [{ event: made, detail: undefined }])),
   sender: fromStripe,
 })
 
+const subscribedBy = (m: StripeMsg): Event | undefined =>
+  m.paidFor !== true || m.plan === undefined || m.customer === undefined || m.ends === undefined
+    ? undefined
+    : { type: "subscribed", eventId: m.eventId, sub: m.sub, customer: m.customer, plan: m.plan, ends: m.ends }
+
 const billingListens = [
-  stripeListener("customer.subscription.created", (m) =>
-    m.plan === undefined || m.customer === undefined || m.ends === undefined
-      ? undefined
-      : { type: "subscribed", eventId: m.eventId, sub: m.sub, customer: m.customer, plan: m.plan, ends: m.ends }),
-  stripeListener("customer.subscription.updated", (m) =>
-    m.plan === undefined ? undefined : { type: "changed", eventId: m.eventId, sub: m.sub, plan: m.plan, ending: m.ending ?? false }),
+  stripeListener("customer.subscription.created", (m) => [subscribedBy(m)]),
+  stripeListener("customer.subscription.updated", (m) => [
+    subscribedBy(m),
+    m.plan === undefined ? undefined : { type: "changed", eventId: m.eventId, sub: m.sub, plan: m.plan, ending: m.ending ?? false },
+  ]),
   stripeListener("invoice.paid", (m) =>
-    m.plan === undefined || m.ends === undefined ? undefined : { type: "renewed", eventId: m.eventId, sub: m.sub, plan: m.plan, ends: m.ends }),
-  stripeListener("invoice.payment_failed", (m) => ({ type: "pastDue", eventId: m.eventId, sub: m.sub })),
+    [m.plan === undefined || m.ends === undefined ? undefined : { type: "renewed", eventId: m.eventId, sub: m.sub, plan: m.plan, ends: m.ends }]),
+  stripeListener("invoice.payment_failed", (m) => [{ type: "pastDue", eventId: m.eventId, sub: m.sub }]),
   stripeListener("customer.subscription.deleted", (m) =>
-    m.at === undefined ? undefined : { type: "lapsed", eventId: m.eventId, sub: m.sub, at: m.at, ends: m.at + month }),
+    [m.at === undefined ? undefined : { type: "lapsed", eventId: m.eventId, sub: m.sub, at: m.at, ends: m.at + month }]),
   {
     type: "billing.ownedApps",
     decode: OwnedApps,
@@ -314,49 +310,68 @@ const billingListens = [
   } satisfies Listener<Event, Sender<Party>, undefined, OwnedApps>,
 ]
 
-interface StripePrice { readonly lookup_key?: string | null }
-interface StripeObject {
+interface StripeSubscription {
   readonly id?: string
   readonly customer?: string
+  readonly status?: string
   readonly cancel_at_period_end?: boolean
-  readonly current_period_end?: number
   readonly ended_at?: number | null
-  readonly subscription?: string
-  readonly billing_reason?: string
-  readonly period_end?: number
   readonly metadata?: { readonly person?: string }
-  readonly subscription_details?: { readonly metadata?: { readonly person?: string } }
-  readonly items?: { readonly data?: ReadonlyArray<{ readonly price?: StripePrice }> }
-  readonly lines?: { readonly data?: ReadonlyArray<{ readonly price?: StripePrice; readonly period?: { readonly end?: number } }> }
+  readonly items?: { readonly data?: ReadonlyArray<{ readonly current_period_end?: number; readonly price?: { readonly product?: string } }> }
 }
-interface StripeEvent { readonly id?: string; readonly type?: string; readonly data?: { readonly object?: StripeObject } }
+interface StripeInvoiceLine {
+  readonly period?: { readonly end?: number }
+  readonly pricing?: { readonly price_details?: { readonly product?: string } }
+  readonly parent?: { readonly subscription_item_details?: { readonly proration?: boolean } }
+}
+interface StripeInvoice {
+  readonly billing_reason?: string
+  readonly parent?: { readonly subscription_details?: { readonly subscription?: string; readonly metadata?: { readonly person?: string } } }
+  readonly lines?: { readonly data?: ReadonlyArray<StripeInvoiceLine> }
+}
+interface StripeEvent { readonly id?: string; readonly type?: string; readonly api_version?: string; readonly data?: { readonly object?: StripeSubscription & StripeInvoice } }
 
 const paidPlans: ReadonlyArray<PaidPlan> = ["P20", "P100", "P200"]
+const paidFor: ReadonlySet<string> = new Set(["active", "trialing"])
 
-function planOf(price: StripePrice | undefined): PaidPlan | undefined {
-  return paidPlans.find((plan) => lookupKeyOf(plan) === price?.lookup_key)
+function planOf(product: string | undefined): PaidPlan | undefined {
+  return paidPlans.find((plan) => lookupKeyOf(plan) === product)
 }
 
 const seconds = (at: number | null | undefined) => (typeof at === "number" ? at * 1000 : undefined)
 
-function stripeBody(type: string, eventId: string, o: StripeObject): StripeMsg | undefined {
-  if (type.startsWith("customer.subscription.") && o.id !== undefined) {
-    return {
+function subscriptionBody(eventId: string, o: StripeSubscription): { readonly person?: string; readonly msg?: StripeMsg } {
+  const item = o.items?.data?.[0]
+  if (o.id === undefined) return {}
+  return {
+    person: o.metadata?.person,
+    msg: {
       eventId,
       sub: o.id,
       customer: o.customer,
-      plan: planOf(o.items?.data?.[0]?.price),
-      ends: seconds(o.current_period_end),
+      plan: planOf(item?.price?.product),
+      ends: seconds(item?.current_period_end),
       ending: o.cancel_at_period_end ?? false,
-      at: seconds(o.ended_at ?? o.current_period_end),
-    }
+      at: seconds(o.ended_at ?? item?.current_period_end),
+      paidFor: paidFor.has(o.status ?? ""),
+    },
   }
-  if (type === "invoice.paid" && o.billing_reason !== "subscription_cycle") return undefined
-  if (type.startsWith("invoice.") && o.subscription !== undefined) {
-    const line = o.lines?.data?.[0]
-    return { eventId, sub: o.subscription, plan: planOf(line?.price), ends: seconds(line?.period?.end ?? o.period_end) }
-  }
-  return undefined
+}
+
+function invoiceBody(type: string, eventId: string, o: StripeInvoice): { readonly person?: string; readonly msg?: StripeMsg } {
+  const of = o.parent?.subscription_details
+  if (of?.subscription === undefined || (type === "invoice.paid" && o.billing_reason !== "subscription_cycle")) return {}
+  const lines = o.lines?.data ?? []
+  const line = lines.find((each) => each.parent?.subscription_item_details?.proration !== true) ?? lines[0]
+  return { person: of.metadata?.person, msg: { eventId, sub: of.subscription, plan: planOf(line?.pricing?.price_details?.product), ends: seconds(line?.period?.end) } }
+}
+
+function stripeBody(event: StripeEvent): { readonly person?: string; readonly msg?: StripeMsg } {
+  const object = event.data?.object
+  if (object === undefined || typeof event.type !== "string" || typeof event.id !== "string") return {}
+  if (event.type.startsWith("customer.subscription.")) return subscriptionBody(event.id, object)
+  if (event.type.startsWith("invoice.")) return invoiceBody(event.type, event.id, object)
+  return {}
 }
 
 const stripeWebhook = {
@@ -371,10 +386,13 @@ const stripeWebhook = {
     const valid = try Effect.promise(() => verifyStripeSignature(headers.get("stripe-signature") ?? "", text, secret, now))
     if (!valid) throw { kind: "Unsigned" as const }
     const parsed = Effect.try(() => JSON.parse(text) as StripeEvent) catch () => undefined
-    const object = parsed?.data?.object
-    if (object === undefined || typeof parsed?.type !== "string" || typeof parsed.id !== "string") return []
-    const person = ids.parse("PersonId", object.metadata?.person ?? object.subscription_details?.metadata?.person)
-    const msg = stripeBody(parsed.type, parsed.id, object)
+    if (parsed === undefined) return []
+    if (parsed.api_version !== stripeApiVersion) {
+      try (Effect.logWarning("a Stripe event is not of the pinned API version, so it is not read") |> Effect.annotateLogs(%, { event: parsed.id, type: parsed.type, version: parsed.api_version, pinned: stripeApiVersion }))
+      return []
+    }
+    const { person: named, msg } = stripeBody(parsed)
+    const person = ids.parse("PersonId", named)
     if (person === undefined || msg === undefined) return []
     return [{ cell: { kind: "person", person } as CellRef, type: `stripe.${parsed.type}`, body: msg }]
   },
@@ -402,6 +420,7 @@ export {
   lookupKeyOf,
   marginOf,
   signStripePayload,
+  stripeApiVersion,
   verifyStripeSignature,
   type Account,
   type Event,

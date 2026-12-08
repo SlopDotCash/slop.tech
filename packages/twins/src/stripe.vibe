@@ -49,13 +49,33 @@ export const stripeTestPaymentMethods: Readonly<Record<string, string>> = {
   pm_card_authenticationRequired: stripeTestCards.authenticationRequired,
 }
 
-const apiVersion = "2026-11-17.clover"
+const apiVersion = "2025-03-31.basil"
 const idChars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 const currencyCode = /^[a-z]{3}$/
 const validIntervals = ["day", "week", "month", "year"] as const
 type Interval = (typeof validIntervals)[number]
 
 type StripeObject = Record<string, unknown> & { readonly id: string; readonly object: string }
+
+function itemsOf(subscription: StripeObject): ReadonlyArray<StripeObject> {
+  return (subscription.items as { readonly data: ReadonlyArray<StripeObject> }).data
+}
+
+function periodEndOf(subscription: StripeObject): number {
+  return Number(itemsOf(subscription)[0]?.current_period_end ?? 0)
+}
+
+function setPeriod(subscription: StripeObject, start: number, end: number) {
+  for (const item of itemsOf(subscription)) {
+    item.current_period_start = start
+    item.current_period_end = end
+  }
+}
+
+function subscriptionOfInvoice(invoice: StripeObject): string | undefined {
+  const parent = invoice.parent as { readonly subscription_details?: { readonly subscription?: unknown } } | null | undefined
+  return text(parent?.subscription_details?.subscription)
+}
 
 interface Remembered {
   readonly params: string
@@ -362,8 +382,10 @@ function stripeCatalog(w: StripeWorld) {
   effect function createProduct(input: Json) {
     const name = text(input.name)
     if (name === undefined) return try w.invalid("Missing required param: name.", "name", "parameter_missing")
+    const customId = text(input.id)
+    if (customId !== undefined && w.objects.has(customId)) return try w.invalid(`Product already exists: '${customId}'.`, "id", "resource_already_exists")
     const created = try w.now()
-    return try reply(w.keep({ id: w.idOf("prod"), object: "product", active: boolOf(input.active) ?? true, created, description: rawText(input.description) ?? null, livemode: false, metadata: metadata(input.metadata), name, updated: created }))
+    return try reply(w.keep({ id: customId ?? w.idOf("prod"), object: "product", active: boolOf(input.active) ?? true, created, description: rawText(input.description) ?? null, livemode: false, metadata: metadata(input.metadata), name, updated: created }))
   }
 
   effect function createPrice(input: Json) {
@@ -467,7 +489,8 @@ effect function payStripeInvoice(w: StripeWorld, invoice: StripeObject, input: J
   if (method === undefined) return try w.invalid("Customer has no payment method to pay this invoice.", "payment_method")
   const amount = invoice.amount_due as number
   invoice.attempt_count = (invoice.attempt_count as number) + 1
-  const sub = typeof invoice.subscription === "string" ? w.find(invoice.subscription, "subscription") : undefined
+  const subId = subscriptionOfInvoice(invoice)
+  const sub = subId === undefined ? undefined : w.find(subId, "subscription")
   if (amount === 0) {
     invoice.status = "paid"
     invoice.paid = true
@@ -509,12 +532,17 @@ effect function payStripeInvoice(w: StripeWorld, invoice: StripeObject, input: J
 function stripeSubscriptions(w: StripeWorld, catalog: StripeCatalog) {
   effect function createAndAttemptInvoice(subscription: StripeObject, billingReason: "subscription_create" | "subscription_cycle", cycle: number, base: string, overrideMethod?: StripeObject) {
     const created = try w.now()
-    const itemsList = (subscription.items as { readonly data: ReadonlyArray<StripeObject> }).data
-    const lines = itemsList.map((item) => {
+    const lines = itemsOf(subscription).map((item) => {
       const price = item.price as StripeObject
       const quantity = item.quantity as number
-      return { id: w.idOf("il"), object: "line_item", amount: (price.unit_amount as number) * quantity, currency: price.currency, description: `${quantity} × ${String(price.nickname ?? price.id)}`, period: { start: subscription.current_period_start, end: subscription.current_period_end }, price, quantity, subscription: subscription.id, subscription_item: item.id }
+      return {
+        id: w.idOf("il"), object: "line_item", amount: (price.unit_amount as number) * quantity, currency: price.currency, description: `${quantity} × ${String(price.nickname ?? price.id)}`,
+        metadata: subscription.metadata, period: { start: item.current_period_start, end: item.current_period_end }, quantity,
+        parent: { type: "subscription_item_details", invoice_item_details: null, subscription_item_details: { invoice_item: null, proration: false, proration_details: { credited_items: null }, subscription: subscription.id, subscription_item: item.id } },
+        pricing: { type: "price_details", price_details: { price: price.id, product: price.product }, unit_amount_decimal: String(price.unit_amount) },
+      }
     })
+    const first = itemsOf(subscription)[0]
     const subtotal = lines.reduce((sum, line) => sum + line.amount, 0)
     const currency = String(subscription.currency)
     const subDiscount = subscription.discount as StripeObject | null
@@ -526,8 +554,9 @@ function stripeSubscriptions(w: StripeWorld, catalog: StripeCatalog) {
       id: w.idOf("in"), object: "invoice", amount_due: computed.total, amount_paid: 0, amount_remaining: computed.total, attempt_count: 0, billing_reason: billingReason,
       collection_method: String(subscription.collection_method ?? "charge_automatically"), created, currency, customer: subscription.customer, default_payment_method: subscription.default_payment_method,
       discount: activeCoupon !== undefined ? subDiscount : null, hosted_invoice_url: `${base}/stripe/__twin/invoice/${seq}`, lines: list(lines, "/v1/invoices/lines"), livemode: false,
-      metadata: subscription.metadata, number: `INV-${String(seq).padStart(4, "0")}`, paid: false, payment_intent: null, period_start: subscription.current_period_start, period_end: subscription.current_period_end,
-      status: "open", subscription: subscription.id, subtotal, total: computed.total,
+      metadata: {}, number: `INV-${String(seq).padStart(4, "0")}`, paid: false, payment_intent: null, period_start: first?.current_period_start, period_end: first?.current_period_end,
+      parent: { type: "subscription_details", quote_details: null, subscription_details: { metadata: subscription.metadata, subscription: subscription.id } },
+      status: "open", subtotal, total: computed.total,
     })
     subscription.latest_invoice = invoice.id
     if (computed.total === 0) {
@@ -557,10 +586,11 @@ function stripeSubscriptions(w: StripeWorld, catalog: StripeCatalog) {
     const created = try w.now()
     const firstPrice = resolvedItems[0].price
     const rec = (firstPrice.recurring as { readonly interval: Interval; readonly interval_count: number } | null) ?? { interval: "month" as Interval, interval_count: 1 }
-    const subItems = resolvedItems.map((entry) => ({ id: w.idOf("si"), object: "subscription_item", created, price: entry.price, quantity: entry.quantity }))
+    const periodEnd = created + intervalSeconds(rec.interval, rec.interval_count)
+    const subItems = resolvedItems.map((entry) => ({ id: w.idOf("si"), object: "subscription_item", created, current_period_end: periodEnd, current_period_start: created, price: entry.price, quantity: entry.quantity }))
     const subscription: StripeObject = w.keep({
       id: w.idOf("sub"), object: "subscription", billing_cycle_count: 1, cancel_at_period_end: false, canceled_at: null, collection_method: collectionMethod, created, currency: firstPrice.currency,
-      current_period_end: created + intervalSeconds(rec.interval, rec.interval_count), current_period_start: created, customer: customerId, default_payment_method: defaultPmId,
+      customer: customerId, default_payment_method: defaultPmId,
       discount, discounts: discount === null ? [] : [discount], ended_at: null, items: list(subItems, "/v1/subscription_items"), latest_invoice: null, livemode: false, metadata: meta, start_date: created, status: "active",
     })
     const billed = try createAndAttemptInvoice(subscription, "subscription_create", 1, base, overrideMethod)
@@ -671,7 +701,7 @@ function stripeSubscriptions(w: StripeWorld, catalog: StripeCatalog) {
     const ts = try w.now()
     const candidates = targetSubId !== undefined
       ? [w.find(targetSubId, "subscription")].filter((s): s is StripeObject => s !== undefined)
-      : w.allOf("subscription").filter((s) => (s.status === "active" || s.status === "past_due") && (s.current_period_end as number) <= ts)
+      : w.allOf("subscription").filter((s) => (s.status === "active" || s.status === "past_due") && periodEndOf(s) <= ts)
     if (targetSubId !== undefined && candidates.length === 0) return try w.missing("subscription", targetSubId, "subscription")
     const processed: Array<{ readonly subscription: string; readonly status: string; readonly invoice?: string }> = []
     for (const sub of candidates) {
@@ -684,13 +714,11 @@ function stripeSubscriptions(w: StripeWorld, catalog: StripeCatalog) {
         processed.push({ subscription: sub.id, status: "canceled" })
         continue
       }
-      const itemsList = (sub.items as { readonly data: ReadonlyArray<StripeObject> }).data
-      const firstPrice = itemsList[0]?.price as StripeObject | undefined
+      const firstPrice = itemsOf(sub)[0]?.price as StripeObject | undefined
       const rec = (firstPrice?.recurring as { readonly interval: Interval; readonly interval_count: number } | null | undefined) ?? { interval: "month" as Interval, interval_count: 1 }
-      const nextStart = Math.max(ts, sub.current_period_end as number)
+      const nextStart = Math.max(ts, periodEndOf(sub))
       const nextCycle = (sub.billing_cycle_count as number) + 1
-      sub.current_period_start = nextStart
-      sub.current_period_end = nextStart + intervalSeconds(rec.interval, rec.interval_count)
+      setPeriod(sub, nextStart, nextStart + intervalSeconds(rec.interval, rec.interval_count))
       sub.billing_cycle_count = nextCycle
       const billed = try createAndAttemptInvoice(sub, "subscription_cycle", nextCycle, base)
       if (billed.paid) {
@@ -699,7 +727,7 @@ function stripeSubscriptions(w: StripeWorld, catalog: StripeCatalog) {
         try w.emit("customer.subscription.updated", sub)
         processed.push({ subscription: sub.id, status: "active", invoice: billed.invoice.id })
       } else {
-        const failedInvoices = w.allOf("invoice").filter((inv) => inv.subscription === sub.id && inv.status === "open").length
+        const failedInvoices = w.allOf("invoice").filter((inv) => subscriptionOfInvoice(inv) === sub.id && inv.status === "open").length
         try w.emit("invoice.payment_failed", billed.invoice)
         if (cancelAfterAttempts !== undefined && failedInvoices >= cancelAfterAttempts) {
           sub.status = "canceled"
@@ -977,8 +1005,9 @@ function stripeCheckout(w: StripeWorld, catalog: StripeCatalog, subs: StripeSubs
       subscription: null, invoice: null, success_url: successUrl ?? null, cancel_url: text(input.cancel_url) ?? null, url: `${base}/stripe/__twin/checkout/${id}`, created, expires_at: created + 86_400, livemode: false,
       payment_intent_data: { setup_future_usage: text((input.payment_intent_data as Json | undefined)?.setup_future_usage) ?? null, metadata: metadata((input.payment_intent_data as Json | undefined)?.metadata) },
       _resolved_line_items: resolvedLineItems, _coupon_id: resolvedDisc.coupon?.id ?? null, _promo_id: resolvedDisc.promo?.id ?? null,
+      _subscription_metadata: metadata((input.subscription_data as Json | undefined)?.metadata),
     })
-    return try reply({ ...session, payment_intent_data: undefined, _resolved_line_items: undefined, _coupon_id: undefined, _promo_id: undefined })
+    return try reply({ ...session, payment_intent_data: undefined, _resolved_line_items: undefined, _coupon_id: undefined, _promo_id: undefined, _subscription_metadata: undefined })
   }
 
   effect function pay(session: StripeObject, number: string, base: string) {
@@ -991,7 +1020,7 @@ function stripeCheckout(w: StripeWorld, catalog: StripeCatalog, subs: StripeSubs
       method.customer = session.customer
       session.status = "complete"
       session.setup_intent = w.keep({ id: w.idOf("seti"), object: "setup_intent", status: "succeeded", customer: session.customer, payment_method: method.id, created: try w.now(), livemode: false, metadata: session.metadata, usage: "off_session" }).id
-      try w.emit("checkout.session.completed", { ...session, payment_intent_data: undefined, _resolved_line_items: undefined, _coupon_id: undefined, _promo_id: undefined })
+      try w.emit("checkout.session.completed", { ...session, payment_intent_data: undefined, _resolved_line_items: undefined, _coupon_id: undefined, _promo_id: undefined, _subscription_metadata: undefined })
       return { status: 303, location: String(session.success_url).replace("{CHECKOUT_SESSION_ID}", session.id) }
     }
     if (session.mode === "subscription") {
@@ -1016,13 +1045,13 @@ function stripeCheckout(w: StripeWorld, catalog: StripeCatalog, subs: StripeSubs
       if (coupon !== undefined) coupon.times_redeemed = (coupon.times_redeemed as number) + 1
       if (promo !== undefined) promo.times_redeemed = (promo.times_redeemed as number) + 1
       const discount = catalog.buildDiscountObject(coupon, promo, try w.now())
-      const created = try subs.createSubscriptionFrom(customerId, subItems, discount, method.id, session.metadata as Readonly<Record<string, string>>, "charge_automatically", base, method)
+      const created = try subs.createSubscriptionFrom(customerId, subItems, discount, method.id, session._subscription_metadata as Readonly<Record<string, string>>, "charge_automatically", base, method)
       if (!created.paid) return { status: 402, location: undefined }
       session.subscription = created.subscription.id
       session.invoice = created.invoice.id
       session.status = "complete"
       session.payment_status = "paid"
-      try w.emit("checkout.session.completed", { ...session, payment_intent_data: undefined, _resolved_line_items: undefined, _coupon_id: undefined, _promo_id: undefined })
+      try w.emit("checkout.session.completed", { ...session, payment_intent_data: undefined, _resolved_line_items: undefined, _coupon_id: undefined, _promo_id: undefined, _subscription_metadata: undefined })
       return { status: 303, location: String(session.success_url).replace("{CHECKOUT_SESSION_ID}", session.id) }
     }
     const made = try w.intentFrom({ amount: session.amount_total, currency: session.currency, customer: session.customer ?? undefined, setup_future_usage: data.setup_future_usage ?? undefined, metadata: { ...(data.metadata as Json), ...(session.metadata as Json) } })
@@ -1033,7 +1062,7 @@ function stripeCheckout(w: StripeWorld, catalog: StripeCatalog, subs: StripeSubs
     if (outcome.kind !== "succeeded") return { status: 402, location: undefined }
     session.status = "complete"
     session.payment_status = "paid"
-    try w.emit("checkout.session.completed", { ...session, payment_intent_data: undefined, _resolved_line_items: undefined, _coupon_id: undefined, _promo_id: undefined })
+    try w.emit("checkout.session.completed", { ...session, payment_intent_data: undefined, _resolved_line_items: undefined, _coupon_id: undefined, _promo_id: undefined, _subscription_metadata: undefined })
     return { status: 303, location: String(session.success_url).replace("{CHECKOUT_SESSION_ID}", session.id) }
   }
 
@@ -1176,7 +1205,7 @@ effect function routeCatalogAndBilling(w: StripeWorld, catalog: StripeCatalog, s
     const custFilter = text(input.customer)
     const subFilter = text(input.subscription)
     const statusFilter = text(input.status)
-    return try reply(list(w.allOf("invoice").filter((inv) => (custFilter === undefined || inv.customer === custFilter) && (subFilter === undefined || inv.subscription === subFilter) && (statusFilter === undefined || inv.status === statusFilter)), "/v1/invoices"))
+    return try reply(list(w.allOf("invoice").filter((inv) => (custFilter === undefined || inv.customer === custFilter) && (subFilter === undefined || subscriptionOfInvoice(inv) === subFilter) && (statusFilter === undefined || inv.status === statusFilter)), "/v1/invoices"))
   }
   if (route === "GET invoices/:id") {
     const inv = w.find(id, "invoice")
@@ -1248,12 +1277,21 @@ effect function routeStripeV1(w: StripeWorld, catalog: StripeCatalog, subs: Stri
     return setup === undefined ? try w.missing("setup_intent", id) : try w.idempotent(request, raw, () => payments.confirmSetupIntent(setup, input, base))
   }
   if (route === "POST checkout/sessions") return try w.idempotent(request, raw, () => co.checkout(input, base))
+  if (route === "POST checkout/sessions/:id/expire") {
+    const session = w.find(id, "checkout.session")
+    if (session === undefined) return try w.missing("checkout.session", id)
+    if (session.status !== "open") return try w.invalid("Only Checkout Sessions with a status in [\"open\"] can be expired.", undefined, "checkout_session_not_open")
+    session.status = "expired"
+    const shown = { ...session, payment_intent_data: undefined, _resolved_line_items: undefined, _coupon_id: undefined, _promo_id: undefined, _subscription_metadata: undefined }
+    try w.emit("checkout.session.expired", shown)
+    return try reply(shown)
+  }
   if (route === "GET checkout/sessions/:id") {
     const session = w.find(id, "checkout.session")
     if (session === undefined) return try w.missing("checkout.session", id)
     const expand = query(request).getAll("expand[]").concat(query(request).getAll("expand[0]"))
     const intent = expand.includes("payment_intent") && typeof session.payment_intent === "string" ? w.objects.get(session.payment_intent) : undefined
-    return try reply({ ...session, payment_intent_data: undefined, _resolved_line_items: undefined, _coupon_id: undefined, _promo_id: undefined, payment_intent: intent ?? session.payment_intent })
+    return try reply({ ...session, payment_intent_data: undefined, _resolved_line_items: undefined, _coupon_id: undefined, _promo_id: undefined, _subscription_metadata: undefined, payment_intent: intent ?? session.payment_intent })
   }
   if (route === "POST payment_intents") return try w.idempotent(request, raw, () => payments.paymentIntent(input, declineOnCue, base))
   if (route === "GET payment_intents/:id") {

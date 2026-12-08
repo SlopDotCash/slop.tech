@@ -5,6 +5,11 @@ import { mayWork, quantum } from "../gen/system.effect.vibe"
 
 export const wholeOrg = "" as InstanceKey
 
+export function teamMayWork(state: unknown): boolean {
+  const org = orgOf(state)
+  return org !== undefined && mayWork(org)
+}
+
 const secondMs = 1000
 const minuteMs = 60 * secondMs
 const hourMs = 60 * minuteMs
@@ -27,8 +32,7 @@ export function policiesFor(plan: BoatPlan): Policies {
       quantumMs: quantum * minuteMs,
       renewAtFraction: 1 / 2,
       mayWork: (read) => effect {
-        const org = orgOf(try read("identity", wholeOrg))
-        return org !== undefined && mayWork(org)
+        return teamMayWork(try read("identity", wholeOrg))
       },
     },
     permits: {

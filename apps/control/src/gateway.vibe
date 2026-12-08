@@ -1,4 +1,4 @@
-// spec/models/index.md, "Story: Record every model call"; spec/models/index.md, "Story: Read a call's record"; spec/identity/index.md, "Story: Answer a support question"
+// spec/models/index.md, "Story: Record every model call"; spec/system/index.md, "Story: Work runs only while the team may work"; spec/models/index.md, "Story: Read a call's record"; spec/identity/index.md, "Story: Answer a support question"
 import type { Acting, CellRef, Endpoints, Evidence, IdemKey, InstanceKey, OrgId, ProjectId } from "@vc/kit"
 import { Clock, ProviderInputs, ids } from "@vc/kit"
 import type { Call, CallPlace, Size, Tally } from "@vc/models"
@@ -6,6 +6,7 @@ import { CallRecords, attemptOf, gatewayBase, gatewayBody, gatewayRequest, makeC
 import { Cells } from "./cells.vibe"
 import { Credentials, acting, platformActing } from "./edge.auth.vibe"
 import { ListsService } from "./lists.vibe"
+import { teamMayWork, wholeOrg } from "./policies.vibe"
 
 type Request = HttpServerRequest.HttpServerRequest
 type RunEvidence = Extract<Evidence, { readonly kind: "runToken" }>
@@ -75,6 +76,12 @@ effect function refusal(proxied: Proxied, size: Size) {
   return gatewayError(503, "record_unavailable", `The call ${proxied.call} could not be recorded; try it again.`)
 }
 
+effect function teamWorks(org: OrgId) {
+  const cell: CellRef = { kind: "org", org }
+  const frame = try (try Cells).read(cell, "identity", wholeOrg, platformActing(cell, "identity", wholeOrg, org))
+  return frame === undefined || teamMayWork(frame.state)
+}
+
 effect function fetched(asked: HttpClientRequest.HttpClientRequest) {
   provide FetchHttpClient.layer {
     return HttpClient.execute(asked) catch () => undefined
@@ -100,6 +107,7 @@ function endingOf(exit: Exit.Exit<unknown, unknown>, tally: Tally): Ending {
 export effect function proxyCompletion(request: Request) {
   const evidence = try (try Credentials).evidence(request)
   if (evidence === undefined || evidence.kind !== "runToken") return gatewayError(401, "run_token_required", "Only a build helper's run token reaches the gateway.")
+  if (!(try teamWorks(evidence.org))) return gatewayError(403, "team_may_not_work", "This team may not start work now.")
   const body = bodyOf(request.json catch () => undefined)
   if (body === undefined) return gatewayError(400, "invalid_request", "The body is a chat completion request.")
   const size = sizeNamed(body.model)

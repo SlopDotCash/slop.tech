@@ -4,7 +4,7 @@ import * as gen from "../gen/containers.effect.vibe"
 import type { AtProvider, Container, Event } from "../gen/containers.effect.vibe"
 import * as poolGen from "../gen/containers__pool.effect.vibe"
 import type { Event as PoolEvent, Held, Pool } from "../gen/containers__pool.effect.vibe"
-import { BoatProvider, MACHINE_NETWORK, makeBoatProviderLayer, snapshotNameOf, verifyBoatWebhook } from "./providers.ts"
+import { BoatProvider, PACKAGE_SOURCES, makeBoatProviderLayer, snapshotNameOf, verifyBoatWebhook } from "./providers.ts"
 
 const SECOND_MS = 1000
 const MINUTE_MS = 60 * SECOND_MS
@@ -329,7 +329,8 @@ const containerTools = bindTools(
         idleLimit: gen.idleLimit,
         retention: gen.retention,
         snapshotRetention: gen.snapshotRetention,
-        outbound: MACHINE_NETWORK.allow,
+        outbound: PACKAGE_SOURCES,
+        gatewayProxy: true,
       }),
     },
     saveSnapshot: {
@@ -491,6 +492,6 @@ export const containers = defineArea({
       verify: verifyBoatWebhook,
     },
   ],
-  secrets: ["BOAT_API_KEY", "BOAT_WEBHOOK_SECRET"],
+  secrets: ["BOAT_API_KEY", "BOAT_WEBHOOK_SECRET", "VC_ORIGIN"],
   providers: (secrets, endpoints) => makeBoatProviderLayer(secrets, endpoints),
 })

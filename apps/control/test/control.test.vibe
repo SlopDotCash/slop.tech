@@ -179,20 +179,26 @@ it.live(`Remove someone completely: a member removed while watching gets no fram
   }
 })
 
-it.live(`Work runs only while the team may work: a box works under its team's lease, and once the team is suspended it loses that lease within one quantum and is refused another (spec/system/index.md, "Story: Work runs only while the team may work")`, () => effect {
+it.live(`Work runs only while the team may work: a box works under its team's lease, and once the team is suspended it loses that lease within one quantum, is refused another, and its run token no longer reaches the model gateway (spec/system/index.md, "Story: Work runs only while the team may work")`, () => effect {
   provide startTwins(["clock"]) {
-    const { handler, cells } = try served()
+    const { handler, cells } = try served([...stubAreas, models])
     const start = () => ask(handler, "/api/v1/tools/containers_start", { as: `session:${owner}`, body: { org, project, container } })
+    const gateway = () => ask(handler, "/api/v1/gateway/chat/completions", { as: `run:${org}:${project}:${container}`, headers: { "x-slop-call": ids.make("Call") }, body: { model: "Small", messages: [{ role: "user", content: "hi" }] } })
+    const codeOf = (answered: { readonly status: number; readonly body: unknown }) => [answered.status, (answered.body as { readonly error?: { readonly code?: string } }).error?.code]
     const asked = try start()
     const working = try start()
+    const reaches = try gateway()
     const suspended = try ask(handler, "/api/v1/tools/identity_suspend", { as: `staff:${owner}`, body: { org } })
+    const cutOff = try gateway()
     try cells.advance(quantum * 60_000)
     const box = try firstFrame((try cells.at({ kind: "container", org, project, container })).watch("containers", "" as InstanceKey, edgeViewer))
     const refused = try start()
     try Effect.try(() => {
       assert.deepStrictEqual([asked.status, kindOf(asked)], [409, "NoLease"])
       assert.deepStrictEqual([working.status, (working.body as { readonly value: unknown }).value], [200, { running: true }])
+      assert.deepStrictEqual(codeOf(reaches), [503, "gateway_unconfigured"])
       assert.strictEqual(suspended.status, 200)
+      assert.deepStrictEqual(codeOf(cutOff), [403, "team_may_not_work"])
       assert.deepStrictEqual(box?.state, { running: false })
       assert.deepStrictEqual([refused.status, kindOf(refused)], [409, "NoLease"])
     })

@@ -381,7 +381,9 @@ it.live(`Choose a plan: stripe emulator covers products, prices and their lookup
       const goodCard = try postForm("/v1/payment_methods/pm_card_visa/attach", { customer: String(cust.json.id) })
       const paidInv3 = try postForm(`/v1/invoices/${inv3Id}/pay`, { payment_method: String(goodCard.json.id) })
       const subRecovered = try getApi(`/v1/subscriptions/${subId}`)
-      const planFields = { currency: "usd", unit_amount: "10000", "recurring[interval]": "month", lookup_key: "slop_p100", "product_data[name]": "slop.tech $100 a month" }
+      const planProduct = try postForm("/v1/products", { id: "slop_p100", name: "slop.tech $100 a month" })
+      const sameProduct = try postForm("/v1/products", { id: "slop_p100", name: "slop.tech $100 a month" })
+      const planFields = { currency: "usd", unit_amount: "10000", "recurring[interval]": "month", lookup_key: "slop_p100", product: "slop_p100" }
       const planPrice = try postForm("/v1/prices", planFields)
       const sameKey = try postForm("/v1/prices", planFields)
       const byKey = try getApi("/v1/prices?active=true&lookup_keys[]=slop_p100")
@@ -391,12 +393,30 @@ it.live(`Choose a plan: stripe emulator covers products, prices and their lookup
       const subSwitched = try getApi(`/v1/subscriptions/${subId}`)
       const cancelledAtEnd = try portalForm("action=cancel")
       const subEnding = try getApi(`/v1/subscriptions/${subId}`)
+      const subInvoices = try getApi(`/v1/invoices?subscription=${subId}`)
+      const openSession = try postForm("/v1/checkout/sessions", { mode: "subscription", customer: String(cust.json.id), success_url: "https://vibecloud.test/plan", "line_items[0][price]": String(planPrice.json.id), "line_items[0][quantity]": "1" })
+      const expired = try postForm(`/v1/checkout/sessions/${String(openSession.json.id)}/expire`, {})
+      const expiredAgain = try postForm(`/v1/checkout/sessions/${String(openSession.json.id)}/expire`, {})
+      const expiredPaid = try promise(() => http("POST", String(openSession.json.url), { raw: `card=${stripeTestCards.visa}`, headers: { ...nsA, "content-type": "application/x-www-form-urlencoded" } }))
+      const line = subInvoices.json.data[0].lines.data[0]
       try same(
         {
+          shape: [typeof subEnding.json.items.data[0].current_period_end, subEnding.json.current_period_end, subInvoices.json.data.length, subInvoices.json.data[0].subscription, subInvoices.json.data[0].parent.subscription_details.subscription, line.price, line.pricing.price_details.product, line.parent.subscription_item_details.subscription],
+          expire: [expired.status, expired.json.status, expiredAgain.status, expiredPaid.status],
+        },
+        {
+          shape: ["number", undefined, 3, undefined, subId, undefined, price.json.product, subId],
+          expire: [200, "expired", 400, 409],
+        },
+      )
+      try same(
+        {
+          product: [planProduct.status, planProduct.json.id, sameProduct.status, planPrice.json.product],
           lookup: [planPrice.status, planPrice.json.lookup_key, sameKey.status, byKey.json.data.length, byKey.json.data[0].id],
           portal: [switched.status, switched.headers.location, subSwitched.json.items.data[0].price.lookup_key, cancelledAtEnd.status, subEnding.json.cancel_at_period_end, subEnding.json.status],
         },
         {
+          product: [200, "slop_p100", 400, "slop_p100"],
           lookup: [200, "slop_p100", 400, 1, planPrice.json.id],
           portal: [303, "https://vibecloud.test/plan", "slop_p100", 303, true, "active"],
         },

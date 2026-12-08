@@ -49,7 +49,7 @@ it.live(`Start working in seconds & Clean up after me: drives Boat sandbox lifec
   effect {
     const cells = try inCells([containers], { schedule: "manual" })
     try ensuring(effect {
-      const boatLayer = try Effect.try(() => makeBoatProviderLayer({ BOAT_API_KEY: "boat_test_key" }, cells.endpoints))
+      const boatLayer = try Effect.try(() => makeBoatProviderLayer({ BOAT_API_KEY: "boat_test_key", VC_ORIGIN: "https://api.staging.slop.tech/" }, cells.endpoints))
 
       const created = try (BoatProvider.use((boat) => boat.createSandbox({
         name: "proj-box-1",
@@ -65,12 +65,13 @@ it.live(`Start working in seconds & Clean up after me: drives Boat sandbox lifec
       }
 
       const allowedEgress = try (BoatProvider.use((boat) => boat.checkEgress(created.id, "registry.npmjs.org")) |> Effect.provide(%, boatLayer))
-      const gatewayEgress = try (BoatProvider.use((boat) => boat.checkEgress(created.id, "slop.tech")) |> Effect.provide(%, boatLayer))
+      const gatewayEgress = try (BoatProvider.use((boat) => boat.checkEgress(created.id, "api.staging.slop.tech")) |> Effect.provide(%, boatLayer))
+      const otherStage = try (BoatProvider.use((boat) => boat.checkEgress(created.id, "slop.tech")) |> Effect.provide(%, boatLayer))
       const vendorEgress = try (BoatProvider.use((boat) => boat.checkEgress(created.id, "api.anthropic.com")) |> Effect.provide(%, boatLayer))
       const blockedEgress = try (BoatProvider.use((boat) => boat.checkEgress(created.id, "evil.example.net")) |> Effect.provide(%, boatLayer))
       const egressLogs = try (BoatProvider.use((boat) => boat.getEgressLogs(created.id)) |> Effect.provide(%, boatLayer))
       try Effect.try(() => {
-        assert.deepStrictEqual([allowedEgress.allowed, gatewayEgress.allowed, vendorEgress.allowed], [true, true, false])
+        assert.deepStrictEqual([allowedEgress.allowed, gatewayEgress.allowed, otherStage.allowed, vendorEgress.allowed], [true, true, false, false])
         assert.strictEqual(blockedEgress.allowed, false)
         assert.isTrue(egressLogs.some((entry) => entry.host === "evil.example.net" && !entry.allowed && entry.reason.length > 0))
       })

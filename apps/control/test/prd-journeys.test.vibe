@@ -542,7 +542,7 @@ interface AccountView {
   readonly calls: number
 }
 
-it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new person is on Free with 10 calls at Medium only, Checkout gives 300 calls at every size, a Stripe event delivered twice changes nothing, cancelling in the portal lapses the plan at the end of the paid month, 30 days later the person's published app is paused, and a new plan resumes it (${j11Cite})`, () =>
+it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new person is on Free with 10 calls at Medium only, a second Checkout closes the first so only one is paid, Checkout gives 300 calls at every size, a Stripe event delivered twice changes nothing, the published app answers, the paid month renews with its calls back, a larger plan in the portal takes effect at once, cancelling in the portal lapses the plan at the end of the paid month while the app keeps answering, 30 days later the person's published app is paused and refused, and a new plan resumes it (${j11Cite})`, () =>
   effect {
     provide fullTwinLayer() {
       const env = try openFullStack("j11")
@@ -552,7 +552,10 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new pe
       try env.seatMember(org, owner, "Owner")
       try expectStatus(try env.apiTool("projects_create", `session:${owner}`, { org, project, origin: "Prompted", name: "Plan App", prompt: "An app to keep up" }), 200, "j11 projects_create")
       const projRef: CellRef = { kind: "project", org, project }
+      const personRef: CellRef = { kind: "person", person: owner }
       const app = `${org}/${project}`
+      const form = { "content-type": "application/x-www-form-urlencoded" }
+      const stripeKey = { ...form, authorization: "Bearer sk_test_twin" }
 
       effect function account() {
         const read = try env.apiTool("billing_readAccount", `session:${owner}`, { person: owner })
@@ -563,25 +566,38 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new pe
         const after = try Effect.orDie(billingMachine.apply(from, { type: "reserve", hold: "call_1", work: "Send", modelSize }, senderOf("Chat")))
         return after.held - from.held
       }
-      effect function paid(url: string) {
-        const answered = try env.stack.http.post(url, undefined, { raw: "card=4242424242424242", headers: { "content-type": "application/x-www-form-urlencoded" } })
-        try check(answered.status === 303, `j11 checkout paid: ${answered.status}`)
+      effect function pay(url: string) {
+        const answered = try env.stack.http.post(url, undefined, { raw: "card=4242424242424242", headers: form })
         try env.stack.cells.settle()
+        return answered.status
       }
-      effect function checkout(plan: "P20" | "P100") {
+      effect function opened(plan: "P20" | "P100") {
         try expectStatus(try env.apiTool("billing_startCheckout", `session:${owner}`, { person: owner, plan }), 200, `j11 startCheckout ${plan}`)
-        const opened = try account()
-        try check(opened.account.checkout !== "", "j11 Checkout opened")
-        try paid(opened.account.checkout)
+        try env.stack.cells.settle()
+        const url = (try account()).account.checkout
+        try check(url !== "", "j11 Checkout opened")
+        return url
       }
+      effect function used(quarters: number) {
+        const current = try env.readMachineState<Account>(personRef, "billing", "" as InstanceKey)
+        const db = openDatabase(dbPathFor(env.dir, personRef))
+        db.run("update machine set state = ? where area = 'billing' and key = ''", JSON.stringify({ ...current, used: quarters }))
+        db.close()
+      }
+      const published = () => env.stack.fetchDispatch<{ readonly error?: string }>("keepup.slop.tech", "/index.html", { headers: { accept: "application/json" } })
+      const refusal = (answered: { readonly status: number; readonly json?: { readonly error?: string } }) => [answered.status, answered.status === 200 ? "answers" : answered.json?.error]
 
       const free = try account()
       const freeLarge = try reserved(free.account, "Large")
       const freeMedium = try reserved(free.account, "Medium")
 
-      try checkout("P20")
+      const abandoned = try opened("P20")
+      const checkoutUrl = try opened("P20")
+      const abandonedPaid = try pay(abandoned)
+      const firstPaid = try pay(checkoutUrl)
       const subscribed = try account()
       const paidLarge = try reserved(subscribed.account, "Large")
+      const subscriptions = try env.stack.fetchTwin<{ readonly data: ReadonlyArray<unknown> }>("stripe", `/v1/subscriptions?customer=${subscribed.account.customer}`, { headers: stripeKey })
 
       const deliveries = env.stack.cells.webhookDeliveries().filter((d) => d.vendor === "stripe" && d.body.includes("customer.subscription.created"))
       const first = deliveries[0]
@@ -589,9 +605,32 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new pe
       if (first !== undefined) try env.stack.deliverWebhook("stripe", first.body, first.headers)
       const twice = try account()
 
+      const projRt = try env.stack.cells.at(projRef)
+      try projRt.command({ kind: "signal", signal: wireSignal(projRef, projRef, "" as InstanceKey, "checksPassMainHosting", { runKey: "main-1", billed: 0, reused: 0 }, 1) })
+      try env.stack.cells.settle()
+      try same(((try env.apiTool("hosting_claimName", `session:${owner}`, { org, project, name: "keepup" })).json.value as { readonly named: boolean }).named, true)
+      try expectStatus(try env.apiTool("hosting_publish", `session:${owner}`, { org, project }), 200, "j11 hosting_publish")
+      const live = try published()
+
+      try used(400)
+      const spent = try account()
+      try env.stack.advanceClock(31 * dayMs)
+      try env.stack.fetchTwin("stripe", "/__twin/advance-billing-cycle", { method: "POST", body: {} })
+      try env.stack.cells.settle()
+      const renewed = try account()
+
+      try env.stack.fetchTwin("stripe", "/v1/products", { method: "POST", raw: "id=slop_p200&name=slop.tech%20%24200%20a%20month", headers: stripeKey })
+      const largest = try env.stack.fetchTwin<{ readonly id: string }>("stripe", "/v1/prices", { method: "POST", raw: "currency=usd&unit_amount=20000&recurring[interval]=month&lookup_key=slop_p200&product=slop_p200", headers: stripeKey })
+      try used(400)
       try expectStatus(try env.apiTool("billing_openPortal", `session:${owner}`, { person: owner }), 200, "j11 openPortal")
+      try env.stack.cells.settle()
       const portal = (try account()).account.portal
-      const cancelled = try env.stack.http.post(portal, undefined, { raw: "action=cancel", headers: { "content-type": "application/x-www-form-urlencoded" } })
+      const upgraded = try env.stack.http.post(portal, undefined, { raw: `action=switch&price=${largest.json.id}`, headers: form })
+      try check(upgraded.status === 303, `j11 upgraded in the portal: ${upgraded.status}`)
+      try env.stack.cells.settle()
+      const larger = try account()
+
+      const cancelled = try env.stack.http.post(portal, undefined, { raw: "action=cancel", headers: form })
       try check(cancelled.status === 303, `j11 cancelled in the portal: ${cancelled.status}`)
       try env.stack.cells.settle()
       const ending = try account()
@@ -600,32 +639,39 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new pe
       try env.stack.fetchTwin("stripe", "/__twin/advance-billing-cycle", { method: "POST", body: {} })
       try env.stack.cells.settle()
       const lapsed = try account()
-      const hostingBefore = try env.readMachineState<{ readonly paused: boolean }>(projRef, "hosting", "" as InstanceKey)
+      const stillLive = try published()
 
       try env.stack.advanceClock(31 * dayMs)
       try env.stack.cells.settle()
       try env.stack.deliverAll()
       const graceOver = try account()
-      const hostingPaused = try env.readMachineState<{ readonly paused: boolean }>(projRef, "hosting", "" as InstanceKey)
+      const paused = try published()
 
-      try checkout("P100")
+      const resumedPaid = try pay(try opened("P100"))
       try env.stack.deliverAll()
       const again = try account()
-      const hostingResumed = try env.readMachineState<{ readonly paused: boolean }>(projRef, "hosting", "" as InstanceKey)
+      const resumed = try published()
 
       try same(
         [free.account.plan, free.calls, freeLarge, freeMedium],
         ["Free", 10, 0, 4],
       )
+      try same([abandonedPaid, firstPaid, subscriptions.json.data.length], [409, 303, 1])
       try same(
-        [subscribed.account.plan, subscribed.calls, subscribed.account.subscription !== "", paidLarge],
-        ["P20", 300, true, 12],
+        [subscribed.account.plan, subscribed.calls, subscribed.account.subscription !== "", subscribed.account.session, paidLarge],
+        ["P20", 300, true, "", 12],
       )
       try same(twice, subscribed)
-      try same([ending.account.plan, ending.account.ending], ["P20", true])
-      try same([lapsed.account.plan, lapsed.account.subscription, lapsed.account.lapsedAt >= 0, lapsed.account.appsPaused, hostingBefore?.paused ?? false], ["Free", "", true, false, false])
-      try same([graceOver.account.reminded, graceOver.account.appsPaused, graceOver.account.paused, hostingPaused?.paused], [3, true, [app], true])
-      try same([again.account.plan, again.calls, again.account.appsPaused, again.account.paused, hostingResumed?.paused], ["P100", 2000, false, [], false])
+      try same(refusal(live), [200, "answers"])
+      try same([spent.calls, renewed.account.plan, renewed.account.period, renewed.calls, renewed.account.periodEnds > spent.account.periodEnds], [200, "P20", spent.account.period + 1, 300, true])
+      try same([larger.account.plan, larger.account.next, larger.calls], ["P200", "P200", 4900])
+      try same([ending.account.plan, ending.account.ending], ["P200", true])
+      try same([lapsed.account.plan, lapsed.account.subscription, lapsed.account.lapsedAt >= 0, lapsed.account.appsPaused, lapsed.account.ended.length], ["Free", "", true, false, 1])
+      try same(refusal(stillLive), [200, "answers"])
+      try same([graceOver.account.reminded, graceOver.account.appsPaused, graceOver.account.paused], [3, true, [app]])
+      try same(refusal(paused), [503, "app_paused"])
+      try same([resumedPaid, again.account.plan, again.calls, again.account.appsPaused, again.account.paused], [303, "P100", 2000, false, []])
+      try same(refusal(resumed), [200, "answers"])
       try env.stack.close()
     }
   },

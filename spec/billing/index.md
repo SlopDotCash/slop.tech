@@ -16,16 +16,19 @@ milliseconds. Why: [PRD, Plans and payments](../product/prd.md#plans-and-payment
 Plan and billing shows the plan, the calls left this month as a whole
 number, the day they return, and Change plan and Cancel, which open the
 portal. A paid plan's month follows its Stripe subscription; Free's month
-starts the first time the person uses their account.
+starts the first time the person uses their account. A subscription counts
+once Stripe says it is active or trialing: a Checkout whose payment is not
+done yet gives nothing.
 
 ### An account holds its plan, its Stripe subscription, its month, and the calls used and held in it
 
 It also holds the plan that takes effect at the next month, whether the
 subscription ends at the end of the paid month or its payment is past due,
-the Stripe customer, the plan a Checkout was started for and the addresses
-of the last Checkout and portal opened, when a paid plan lapsed and how many
-reminders followed, whether the person's published apps are paused and
-which apps were, and the Stripe events it has taken. Each holding of calls
+the Stripe customer, the plan a Checkout was started for, the Checkout
+session still open and the addresses of the last Checkout and portal
+opened, when a paid plan lapsed and how many reminders followed, whether
+the person's published apps are paused and which apps were, the
+subscriptions that have ended, and the Stripe events it has taken. Each holding of calls
 names who holds it and the month it was made in. The person sends to their
 own account; a chat send and a build hold and settle calls on the account
 of the person who pressed the button; Stripe's events arrive as Stripe's;
@@ -40,18 +43,18 @@ type Hold = { id: str, quarters: int, period: int, by: Party }
 type Account = {
   plan: Plan, next: Plan, subscription: str, customer: str, ending: bool, pastDue: bool,
   period: int, periodEnds: int, used: int, held: int, holds: List[Hold],
-  asked: Plan, checkout: str, portal: str,
+  asked: Plan, session: str, checkout: str, portal: str,
   lapsedAt: int, reminded: int, appsPaused: bool, paused: List[str],
-  taken: Set[str]
+  ended: Set[str], taken: Set[str]
 }
 
 pure val noHold: Hold = { id: "", quarters: 0, period: -1, by: Platform }
 pure val initial: Account = {
   plan: Free, next: Free, subscription: "", customer: "", ending: false, pastDue: false,
   period: 0, periodEnds: 0, used: 0, held: 0, holds: List(),
-  asked: Free, checkout: "", portal: "",
+  asked: Free, session: "", checkout: "", portal: "",
   lapsedAt: -1, reminded: 0, appsPaused: false, paused: List(),
-  taken: Set()
+  ended: Set(), taken: Set()
 }
 
 pure val day = 86400000
@@ -62,6 +65,7 @@ pure val endsValues = Set(2592000000, 5184000000, 7776000000)
 pure val nowValues = Set(0, 2592000000, 5184000000, 7776000000, 10368000000)
 pure val atValues = Set(2592000000, 5184000000)
 pure val urlValues = Set("https://checkout.stripe.com/c/pay/cs_1")
+pure val sessionValues = Set("cs_1", "cs_2")
 pure val appValues = Set("org_1/prj_1", "org_1/prj_2")
 pure val holdValues = Set("call_1", "call_2", "build_1")
 
@@ -73,16 +77,19 @@ pure def holdAt(a: Account, hold: str): Hold = a.holds.select(h => h.id == hold)
 ### A person starts their first paid plan on Stripe's Checkout
 
 Only a person without a subscription starts one, and only for a paid plan.
-The platform then opens a Checkout for that plan and keeps its address for
-the person's browser.
+The platform then opens a Checkout for that plan and keeps its session and
+address for the person's browser. Starting another first closes the one
+still open, and opens none if that one was paid already, so one person never
+pays for two subscriptions.
 
 ```quint
 pure def canStartCheckout(a: Account, plan: Plan, by: Party): bool =
   by == Person and isPaid(plan) and a.subscription == ""
 pure def startCheckout(a: Account, plan: Plan, by: Party): Account = { ...a, asked: plan, checkout: "" }
 
-pure def canOpened(a: Account, url: str, by: Party): bool = by == Platform and isPaid(a.asked) and url != ""
-pure def opened(a: Account, url: str, by: Party): Account = { ...a, checkout: url }
+pure def canOpened(a: Account, session: str, url: str, by: Party): bool =
+  by == Platform and isPaid(a.asked) and session != "" and url != ""
+pure def opened(a: Account, session: str, url: str, by: Party): Account = { ...a, session: session, checkout: url }
 ```
 
 ### Changing the plan or the card, cancelling and reading receipts happen in Stripe's portal
@@ -100,8 +107,8 @@ pure def portalOpened(a: Account, url: str, by: Party): Account = { ...a, portal
 
 ### A person's plan is whatever their Stripe subscription says, and an event that matches no subscription changes nothing
 
-A new subscription is taken only while the account has none, and starts a
-paid month with all its calls. Every later event must name the account's
+A new subscription is taken only while the account has none, never one
+that has ended, and starts a paid month with all its calls. Every later event must name the account's
 subscription. The plan is read from the subscription Stripe sent, never
 from what the person asked for, and a person has a paid plan exactly while
 they have a subscription.
@@ -114,10 +121,11 @@ pure def newMonth(plan: Plan, ends: int, a: Account): Account =
   { ...a, plan: plan, next: plan, period: a.period + 1, periodEnds: ends, used: 0, held: 0 }
 
 pure def canSubscribed(a: Account, eventId: str, sub: str, customer: str, plan: Plan, ends: int, by: Party): bool =
-  by == Stripe and fresh(a, eventId) and sub != "" and a.subscription == "" and customer != "" and isPaid(plan)
+  by == Stripe and fresh(a, eventId) and sub != "" and a.subscription == "" and not(a.ended.contains(sub)) and
+  customer != "" and isPaid(plan)
 pure def subscribed(a: Account, eventId: str, sub: str, customer: str, plan: Plan, ends: int, by: Party): Account =
   { ...newMonth(plan, ends, a), subscription: sub, customer: customer, ending: false, pastDue: false,
-    asked: Free, checkout: "", lapsedAt: -1, reminded: 0, appsPaused: false, taken: a.taken.union(Set(eventId)) }
+    asked: Free, session: "", checkout: "", lapsedAt: -1, reminded: 0, appsPaused: false, taken: a.taken.union(Set(eventId)) }
 
 pure def alwaysPaidExactlyWhileSubscribed(a: Account): bool = (a.subscription != "") iff isPaid(a.plan)
 
@@ -144,9 +152,11 @@ pure def changed(a: Account, eventId: str, sub: str, plan: Plan, ending: bool, b
 ### Calls return to the plan's full number each month, and unused calls do not carry over
 
 A paid month begins when Stripe is paid for it, with the plan Stripe
-charged for. Free's month begins again on its own once the last one ended.
-What a month began holding is left behind with it: work that held calls in
-an earlier month settles without counting in this one.
+charged for. Free's first month begins the first time the account is used
+and keeps what was held before it began; after that, Free's month begins
+again on its own once the last one ended. What a month began holding is
+left behind with it: work that held calls in an earlier month settles
+without counting in this one.
 
 ```quint
 pure def canRenewed(a: Account, eventId: str, sub: str, plan: Plan, ends: int, by: Party): bool =
@@ -156,7 +166,12 @@ pure def renewed(a: Account, eventId: str, sub: str, plan: Plan, ends: int, by: 
 
 pure def canNewPeriod(a: Account, now: int, ends: int, by: Party): bool =
   by == Platform and a.subscription == "" and now >= a.periodEnds and ends > now
-pure def newPeriod(a: Account, now: int, ends: int, by: Party): Account = newMonth(Free, ends, a)
+pure def newPeriod(a: Account, now: int, ends: int, by: Party): Account =
+  if (a.period == 0) { ...a, periodEnds: ends } else newMonth(Free, ends, a)
+
+pure def stepFreesFirstMonthKeepsWhatWasHeld(before: Account, via: str, after: Account): bool =
+  (via == "newPeriod" and before.period == 0) implies
+    (after.used == before.used and after.held == before.held and after.holds == before.holds)
 ```
 
 ### A failed monthly payment keeps the plan while Stripe retries
@@ -174,13 +189,17 @@ pure def pastDue(a: Account, eventId: str, sub: str, by: Party): Account =
 ### When a subscription ends, the plan lapses to Free with Free's month
 
 A cancelled plan lasts to the end of the paid month, when Stripe ends it.
+An ended subscription is never taken again.
 
 ```quint
 pure def canLapsed(a: Account, eventId: str, sub: str, at: int, ends: int, by: Party): bool =
   by == Stripe and fresh(a, eventId) and matches(a, sub) and at >= 0 and ends > at
 pure def lapsed(a: Account, eventId: str, sub: str, at: int, ends: int, by: Party): Account =
   { ...newMonth(Free, ends, a), subscription: "", ending: false, pastDue: false,
-    lapsedAt: at, reminded: 0, taken: a.taken.union(Set(eventId)) }
+    lapsedAt: at, reminded: 0, ended: a.ended.union(Set(sub)), taken: a.taken.union(Set(eventId)) }
+
+pure def lawAnEndedSubscriptionIsNeverTakenAgain(a: Account, eventId: str, sub: str, customer: str, plan: Plan, ends: int): bool =
+  a.ended.contains(sub) implies not(canSubscribed(a, eventId, sub, customer, plan, ends, Stripe))
 ```
 
 ### A Stripe event is taken once

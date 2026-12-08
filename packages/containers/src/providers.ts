@@ -13,8 +13,6 @@ export const PACKAGE_SOURCES: ReadonlyArray<string> = [
   "static.crates.io",
 ];
 
-export const GATEWAY_PROXY_HOST = "slop.tech";
-
 export interface BoatNetworkPolicy {
   readonly mode: "allowlist" | "denylist" | "open";
   readonly allow?: ReadonlyArray<string>;
@@ -250,7 +248,16 @@ export function verifyBoatWebhook(
   });
 }
 
-export const MACHINE_NETWORK: BoatNetworkPolicy = { mode: "allowlist", allow: [...PACKAGE_SOURCES, GATEWAY_PROXY_HOST] };
+/** @throws {never} */
+export function gatewayHostOf(controlOrigin: string): string | undefined {
+  return URL.canParse(controlOrigin) ? new URL(controlOrigin).hostname : undefined;
+}
+
+/** @throws {never} */
+export function machineNetwork(controlOrigin: string): BoatNetworkPolicy {
+  const gateway = gatewayHostOf(controlOrigin);
+  return { mode: "allowlist", allow: gateway === undefined ? PACKAGE_SOURCES : [...PACKAGE_SOURCES, gateway] };
+}
 
 /** @throws {never} */
 export function snapshotNameOf(containerKey: string): string {
@@ -283,6 +290,9 @@ function parseSandbox(raw: unknown): BoatSandboxInfo {
 export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>, endpoints: Endpoints): Layer.Layer<BoatProvider> {
   const baseUrl = trimSlash(endpoints.boat);
   const apiKey = secrets.BOAT_API_KEY ?? "";
+  const controlOrigin = trimSlash(secrets.VC_ORIGIN ?? "");
+  const network = machineNetwork(controlOrigin);
+  const controlEnv: Readonly<Record<string, string>> = gatewayHostOf(controlOrigin) === undefined ? {} : { VC_CONTROL_URL: controlOrigin };
   const baseHeaders: Record<string, string> = {
     "content-type": "application/json",
     ...(apiKey !== "" ? { authorization: `Bearer ${apiKey}` } : {}),
@@ -329,9 +339,9 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
           ...(input.from === undefined ? {} : { from: input.from }),
           ttlSeconds: input.ttlSeconds === undefined ? 600 : input.ttlSeconds,
           ...(input.labels === undefined ? {} : { labels: input.labels }),
-          ...(input.env === undefined ? {} : { env: input.env }),
+          env: { ...input.env, ...controlEnv },
           ...(input.noEnv === undefined ? {} : { noEnv: input.noEnv }),
-          network: MACHINE_NETWORK,
+          network,
         },
         input.idempotencyKey === undefined ? undefined : { "idempotency-key": input.idempotencyKey },
       ).pipe(Effect.map(({ data }) => parseSandbox(data))),
@@ -343,7 +353,7 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
         {
           ...(input.name === undefined ? {} : { name: input.name }),
           ...(input.ttlSeconds === undefined ? {} : { ttlSeconds: input.ttlSeconds }),
-          network: MACHINE_NETWORK,
+          network,
         },
         input.idempotencyKey === undefined ? undefined : { "idempotency-key": input.idempotencyKey },
       ).pipe(Effect.map(({ data }) => parseSandbox(data))),

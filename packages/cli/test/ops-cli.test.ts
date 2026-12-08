@@ -305,10 +305,6 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
         sendJson(res, 200, { projectId: "prj_01", ...(call.json as Record<string, unknown>) });
         return;
       }
-      if (call.method === "POST" && call.path === "/api/v1/tools/billing_topUp") {
-        sendJson(res, 200, { balanceCents: 5000 });
-        return;
-      }
       sendJson(res, 404, { error: `unexpected control route ${call.method} ${call.path}` });
     });
 
