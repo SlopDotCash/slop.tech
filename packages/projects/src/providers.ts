@@ -295,9 +295,9 @@ export function makeProjectsProviderLayer(secrets: Readonly<Record<string, strin
   const r2Base = trimSlash(endpoints.r2);
   const cfBase = trimSlash(endpoints.cloudflare);
 
-  const accountId = secrets.CF_ACCOUNT_ID ?? secrets.CLOUDFLARE_ACCOUNT_ID ?? "0123456789abcdef0123456789abcdef";
+  const accountId = secrets.CF_ACCOUNT_ID ?? "0123456789abcdef0123456789abcdef";
   const artifactsNs = secrets.ARTIFACTS_NAMESPACE ?? "vibecloud";
-  const artifactsToken = secrets.ARTIFACTS_TOKEN ?? secrets.ARTIFACTS_API_TOKEN ?? secrets.CLOUDFLARE_API_TOKEN ?? "";
+  const artifactsToken = secrets.ARTIFACTS_TOKEN ?? "";
   const githubToken = secrets.GITHUB_INSTALLATION_TOKEN ?? "";
   const exportBucket = secrets.EXPORT_BUCKET ?? "vc-exports";
   const cacheBucket = secrets.CACHE_BUCKET ?? "vc-cache";

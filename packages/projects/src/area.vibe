@@ -456,9 +456,8 @@ export const projects = defineArea({
     },
   ],
   secrets: [
-    "CLOUDFLARE_ACCOUNT_ID",
-    "CLOUDFLARE_API_TOKEN",
-    "ARTIFACTS_API_TOKEN",
+    "CF_ACCOUNT_ID",
+    "ARTIFACTS_TOKEN",
     "ARTIFACTS_NAMESPACE",
     "ARTIFACTS_WEBHOOK_SECRET",
     "GITHUB_INSTALLATION_TOKEN",

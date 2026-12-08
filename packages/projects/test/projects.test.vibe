@@ -37,7 +37,7 @@ it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 ste
       schedule: "eager",
       namespace: `proj-full-${ids.make("IdemKey")}`,
       secrets: {
-        CLOUDFLARE_ACCOUNT_ID: accountId,
+        CF_ACCOUNT_ID: accountId,
         ARTIFACTS_NAMESPACE: "vibecloud",
         EXPORT_BUCKET: "vc-exports",
         CACHE_BUCKET: "vc-cache",
@@ -70,8 +70,8 @@ it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 ste
       const providerLayer = try Effect.try(() =>
         makeProjectsProviderLayer(
           {
-            CLOUDFLARE_ACCOUNT_ID: accountId,
-            ARTIFACTS_API_TOKEN: artToken,
+            CF_ACCOUNT_ID: accountId,
+            ARTIFACTS_TOKEN: artToken,
             ARTIFACTS_NAMESPACE: "vibecloud",
             EXPORT_BUCKET: "vc-exports",
             CACHE_BUCKET: "vc-cache",
@@ -128,8 +128,8 @@ it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 ste
         schedule: "eager",
         namespace: `proj-step4-${ids.make("IdemKey")}`,
         secrets: {
-          CLOUDFLARE_ACCOUNT_ID: accountId,
-          ARTIFACTS_API_TOKEN: artToken,
+          CF_ACCOUNT_ID: accountId,
+          ARTIFACTS_TOKEN: artToken,
           ARTIFACTS_NAMESPACE: "vibecloud",
           EXPORT_BUCKET: "vc-exports",
           CACHE_BUCKET: "vc-cache",

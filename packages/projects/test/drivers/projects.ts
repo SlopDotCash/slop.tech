@@ -144,7 +144,7 @@ export const driver: Driver = {
     const state = active();
     const key = keyOf(state, rawKey);
     const frames = await Effect.runPromise(
-      state.runtime.watch("projects", key as InstanceKey, state.viewer).pipe(
+      state.runtime.watch("projects", key as unknown as InstanceKey, state.viewer).pipe(
         Stream.take(1),
         Stream.runCollect,
       ),

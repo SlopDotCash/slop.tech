@@ -92,6 +92,13 @@ const settingsOf = (org: OrgId, project: ProjectId): Watch<SettingsFrame> => ({
   key: "settings" as InstanceKey,
 })
 
+const repositoryOf = (org: OrgId, project: ProjectId): Watch<{ readonly provisioned: number }> => ({
+  schema: Schema.Struct({ provisioned: Schema.Number }),
+  cell: { kind: "project", org, project },
+  area: "projects",
+  key: project as unknown as InstanceKey,
+})
+
 const validSections = new Set(["general", "secrets", "machines", "code", "delete"])
 
 const parseEnvScope = (raw: string): EnvScope =>
@@ -305,8 +312,10 @@ export function SettingsScreen({ where }: { readonly where: Where }) {
   const project = where.project
   const projectId = (project?.id ?? where.route.params.project ?? "") as ProjectId
   const live = valueOf(useFrame(where.runtime, projectId ? settingsOf(where.org, projectId) : undefined, "missing"))
-
   const rawSection = where.route.params.section ?? "general"
+  const repo = valueOf(useFrame(where.runtime, projectId && rawSection === "code" ? repositoryOf(where.org, projectId) : undefined))
+
+
   const activeSection = validSections.has(rawSection) ? rawSection : "general"
 
   const [nameDraft, setNameDraft] = useState(project?.name ?? projectId)
@@ -327,7 +336,9 @@ export function SettingsScreen({ where }: { readonly where: Where }) {
   const secrets = localSecrets ?? live?.secrets ?? []
   const containers = localContainers ?? live?.containers ?? []
   const sweeps = live?.sweeps ?? []
-  const cloneUrl = live?.cloneUrl ?? `https://slop.tech/${where.org}/${projectId}.git`
+  const cloneUrl = live?.cloneUrl ?? (repo !== undefined && repo.provisioned > 0
+    ? `${window.location.origin}/git/${encodeURIComponent(where.org)}/${encodeURIComponent(projectId)}.git`
+    : undefined)
   const githubSync = githubSyncOverride ?? live?.githubSync ?? false
   const isDeleted = deletedOverride ?? (live?.deletedDaysLeft !== undefined)
 
@@ -443,7 +454,9 @@ export function SettingsScreen({ where }: { readonly where: Where }) {
         </TabsContent>
 
         <TabsContent value="code" className="flex flex-col gap-4 pt-2">
-          <CodeBlock code={`git clone ${cloneUrl}`} filename="Clone repository" copyable />
+          {cloneUrl
+            ? <CodeBlock code={`git clone ${cloneUrl}`} filename="Clone repository" copyable />
+            : <span role="status">Setting up repository…</span>}
           <Card className="gap-4">
             <div className="flex items-center justify-between gap-4">
               <div className="flex flex-col gap-0.5">

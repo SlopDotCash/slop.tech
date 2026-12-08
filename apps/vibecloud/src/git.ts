@@ -1,6 +1,8 @@
 import { execFile } from "node:child_process";
 import path from "node:path";
 import { promisify } from "node:util";
+import { ids } from "@vc/kit";
+import { Effect, Schedule } from "effect";
 import { callControlTool, type FetchLike } from "./client.ts";
 import { allowedGitHosts, hostKeyOf, loadSession, saveSession } from "./config.ts";
 
@@ -41,7 +43,7 @@ export interface PushResult {
   readonly remoteName: string;
   readonly remoteUrl: string;
   readonly projectUrl: string;
-  readonly previewUrl: string;
+  readonly previewUrl?: string;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -111,6 +113,10 @@ function parseGitRepoPath(rawPath: string | undefined, fallbackOrg?: string): { 
   if (rawPath === undefined || rawPath === "") return { org: fallbackOrg };
   const cleaned = rawPath.replace(/^\/+/, "").replace(/^git\//, "").replace(/\.git$/, "");
   const parts = cleaned.split("/").filter((part) => part !== "");
+  const [repoOrg, repoProject, extra] = parts.at(-1)?.split("--") ?? [];
+  const org = ids.parse("OrgId", repoOrg);
+  const project = ids.parse("ProjectId", repoProject);
+  if (extra === undefined && org !== undefined && project !== undefined) return { org, project };
   if (parts.length >= 2) return { org: parts[0], project: parts[1] };
   return { org: fallbackOrg, project: parts[0] };
 }
@@ -120,7 +126,7 @@ async function mintRepoToken(
   accessToken: string,
   coords: { readonly org?: string; readonly project?: string; readonly host?: string; readonly path?: string },
   fetchImpl?: FetchLike,
-): Promise<string | undefined> {
+): Promise<{ readonly token: string; readonly remote: string } | undefined> {
   const fetcher = fetchImpl ?? fetch;
   try {
     const response = await fetcher(`${controlUrl}/api/v1/git/repo-token`, {
@@ -141,7 +147,9 @@ async function mintRepoToken(
     const raw = JSON.parse(await response.text()) as unknown;
     const rec = asRecord(raw);
     const val = rec?.kind === "done" ? asRecord(rec.value) : rec;
-    return asString(val?.token) ?? asString(val?.password);
+    const token = asString(val?.token);
+    const remote = asString(val?.remote);
+    return token === undefined || remote === undefined ? undefined : { token, remote };
   } catch {
     return undefined;
   }
@@ -165,19 +173,38 @@ export async function handleGitCredential(
   if (!allowed.has(request.host.toLowerCase())) return "";
 
   const coords = parseGitRepoPath(request.path, session.user?.org);
-  const minted = await mintRepoToken(
-    session.controlUrl,
-    session.accessToken,
-    { org: coords.org, project: coords.project, host: request.host, path: request.path },
-    options.fetchImpl,
-  );
-  const token = minted ?? session.accessToken;
+  const host = request.host.toLowerCase();
+  const controlHost = hostKeyOf(session.controlUrl);
+  const minted = host === controlHost ? undefined : await mintRepoToken(session.controlUrl, session.accessToken, coords, options.fetchImpl);
+  const expectedRemote = request.path === undefined ? undefined : `/${request.path.replace(/^\/+/, "")}`;
+  const token = host === controlHost ? session.accessToken
+    : minted !== undefined && hostKeyOf(minted.remote) === host && new URL(minted.remote).pathname === expectedRemote
+      ? minted.token.split("?expires=", 1)[0]
+    : undefined;
+  if (token === undefined) return "";
   return formatGitCredentialOutput({
     protocol: request.protocol ?? "https",
     host: request.host,
     username: "slop",
     password: token,
   });
+}
+
+async function waitForRepository(remote: string, accessToken: string, fetcher: FetchLike): Promise<void> {
+  const unavailable = Symbol("repository is provisioning");
+  await Effect.runPromise(Effect.tryPromise({
+    try: async () => {
+      const url = `${remote}/info/refs?service=git-upload-pack`;
+      const response = await fetcher(url, { headers: { authorization: `Bearer ${accessToken}` }, redirect: "error" });
+      await response.body?.cancel();
+      if (response.status === 404) throw unavailable;
+      if (!response.ok) throw new Error(`Repository is unavailable (HTTP ${response.status}).`);
+    },
+    catch: (error) => error,
+  }).pipe(
+    Effect.retry({ schedule: Schedule.spaced("1 second"), times: 30, while: (error) => error === unavailable }),
+    Effect.mapError((error) => error === unavailable ? new Error("Repository setup is still in progress. Try again shortly.") : error),
+  ));
 }
 
 export async function pushRepository(options: PushOptions): Promise<PushResult> {
@@ -198,41 +225,36 @@ export async function pushRepository(options: PushOptions): Promise<PushResult> 
   const commitSha = shaRes.stdout.trim();
 
   const name = options.name?.trim() || path.basename(repoRoot);
-  const projectSlug = options.project?.trim() || slugifyName(name);
-  const orgSlug = options.org?.trim() || session.user?.org || "default";
+  const remoteName = options.remoteName?.trim() || "slop";
+  const validBranch = await runGit(["check-ref-format", `refs/heads/${branch}`], repoRoot);
+  if (validBranch.code !== 0) throw new Error(`Invalid target branch '${branch}'.`);
+  const currentRemote = await runGit(["remote", "get-url", remoteName], repoRoot);
+  const oldRemote = currentRemote.code === 0 ? currentRemote.stdout.trim() : undefined;
+  const oldTarget = oldRemote?.startsWith(`${session.controlUrl}/git/`) ? parseGitRepoPath(new URL(oldRemote).pathname) : undefined;
+  const finalOrg = ids.parse("OrgId", options.org?.trim() || oldTarget?.org || session.user?.org);
+  if (finalOrg === undefined) throw new Error("Pass the organization ID from its Slop URL with --org.");
+  const requestedProject = options.project?.trim() || (finalOrg === oldTarget?.org ? oldTarget.project : undefined);
+  const finalProject = requestedProject === undefined ? ids.make("ProjectId") : ids.parse("ProjectId", requestedProject);
+  if (finalProject === undefined) throw new Error("Pass the project ID from its Slop URL with --project.");
 
   let resolved = await callControlTool<Record<string, unknown>>(
-    session.controlUrl,
-    session.accessToken,
-    "projects_create",
-    { org: orgSlug, project: projectSlug, origin: "Imported", name },
-    { fetchImpl: options.fetchImpl },
+    session.controlUrl, session.accessToken, "projects_create",
+    { org: finalOrg, project: finalProject, origin: "Imported", name },
+    { fetchImpl: options.fetchImpl, idempotencyKey: `create/${finalProject}` },
   );
-  if (!resolved.ok && (resolved.status === 409 || resolved.status === 422)) {
+  if (!resolved.ok && resolved.status === 409) {
     resolved = await callControlTool<Record<string, unknown>>(
-      session.controlUrl,
-      session.accessToken,
-      "projects_readProject",
-      { org: orgSlug, project: projectSlug },
-      { fetchImpl: options.fetchImpl },
+      session.controlUrl, session.accessToken, "projects_readProject",
+      { org: finalOrg, project: finalProject }, { fetchImpl: options.fetchImpl },
     );
   }
   if (!resolved.ok) throw new Error(`Failed to resolve slop.tech project: ${resolved.error}`);
 
-  const val = asRecord(resolved.value) ?? {};
-  const finalOrg = asString(val.org) ?? orgSlug;
-  const finalProject = asString(val.project) ?? projectSlug;
-  const remoteUrl = asString(val.remoteUrl) ?? `${session.controlUrl}/git/${finalOrg}/${finalProject}.git`;
-  const projectUrl = asString(val.projectUrl) ?? `${session.controlUrl}/${finalOrg}/${finalProject}`;
-  const previewUrl = asString(val.previewUrl) ?? `https://${finalOrg}--${finalProject}.preview.slop.tech`;
-  const mintedToken = asString(val.gitToken)
-    ?? (await mintRepoToken(session.controlUrl, session.accessToken, { org: finalOrg, project: finalProject }, options.fetchImpl))
-    ?? session.accessToken;
-  const gitToken = mintedToken;
+  const remoteUrl = `${session.controlUrl}/git/${finalOrg}/${finalProject}.git`;
+  const projectUrl = `${session.controlUrl}/${finalOrg}/${finalProject}`;
+  const previewUrl = asString(asRecord(resolved.value)?.previewUrl);
 
-  const remoteName = options.remoteName?.trim() || "slop";
-  const existingRemote = await runGit(["remote", "get-url", remoteName], repoRoot);
-  const setRemote = existingRemote.code === 0
+  const setRemote = currentRemote.code === 0
     ? await runGit(["remote", "set-url", remoteName, remoteUrl], repoRoot)
     : await runGit(["remote", "add", remoteName, remoteUrl], repoRoot);
   if (setRemote.code !== 0) throw new Error(`Failed to configure git remote '${remoteName}': ${setRemote.stderr.trim()}`);
@@ -246,10 +268,14 @@ export async function pushRepository(options: PushOptions): Promise<PushResult> 
     }
   }
 
-  const pushed = await runGit(
-    ["-c", `http.extraHeader=Authorization: Bearer ${gitToken}`, "push", "-u", remoteName, `${branch}:${branch}`],
-    repoRoot,
-  );
+  await waitForRepository(remoteUrl, session.accessToken, options.fetchImpl ?? fetch);
+  const pushed = await runGit(["push", "-u", remoteName, `HEAD:refs/heads/${branch}`], repoRoot, {
+    GIT_CONFIG_COUNT: "2",
+    GIT_CONFIG_KEY_0: `http.${remoteUrl}.extraHeader`,
+    GIT_CONFIG_VALUE_0: `Authorization: Bearer ${session.accessToken}`,
+    GIT_CONFIG_KEY_1: "http.followRedirects",
+    GIT_CONFIG_VALUE_1: "false",
+  });
   if (pushed.code !== 0) throw new Error(`git push failed: ${pushed.stderr.trim() || pushed.stdout.trim()}`);
 
   return {
@@ -261,6 +287,6 @@ export async function pushRepository(options: PushOptions): Promise<PushResult> 
     remoteName,
     remoteUrl,
     projectUrl,
-    previewUrl,
+    ...(previewUrl === undefined ? {} : { previewUrl }),
   };
 }
