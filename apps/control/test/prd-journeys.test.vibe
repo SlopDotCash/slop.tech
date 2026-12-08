@@ -1,7 +1,7 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Close the organization"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/keys/index.md, "Story: Redeem a key"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Take it back"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/checks/index.md, "Story: Check every change"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/review/index.md, "Story: Comment and approve as a client"; spec/handoff/index.md, "Story: Start on my computer, continue in the browser"; spec/agents/index.md, "Story: Keep working when a limit hits"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "Story: Answer from anywhere"; spec/builds/index.md, "Story: Build for every screen"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own"; spec/cache/index.md, "Story: Never install twice"
 import { assert, it } from "@effect/vitest"
 import { signStripePayload, type Wallet } from "@vc/billing"
-import { cellName, ids } from "@vc/kit"
+import { cellName, ids, verifiedFrom } from "@vc/kit"
 import type { CellRef, InstanceKey, Instant, OrgId, PersonId, Signal } from "@vc/kit"
 import { fullTwinLayer, inStack, openDatabase, scratchDir, sendHttp } from "@vc/harness"
 import { Twins } from "@vc/twins"
@@ -134,7 +134,7 @@ const j7Cite = `spec/swarm/index.md, "Story: Give a goal and let it run"; spec/s
 const j8Cite = `spec/review/index.md, "Story: Comment and approve as a client"`
 const j9Cite = `spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "Story: Answer from anywhere"`
 const j10Cite = `spec/builds/index.md, "Story: Build for every screen"`
-const j11Cite = `spec/identity/index.md, "Story: Work as a team"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/keys/index.md, "Story: Redeem a key"; spec/hosting/index.md, "Story: Run a long-lived backend"`
+const j11Cite = `spec/identity/index.md, "Story: Work as a team"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "A refund pays back only the paid balance, never trial credit or included usage"; spec/billing/index.md, "Story: Try before paying"; spec/keys/index.md, "Story: Redeem a key"; spec/hosting/index.md, "Story: Run a long-lived backend"`
 const j12Cite = `spec/billing/index.md, "Story: Watch each organization's margin"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"; spec/keys/index.md, "Story: Issue and revoke keys"`
 const j13Cite = `spec/projects/index.md, "Story: Keep my work mine"; spec/identity/index.md, "Story: Close the organization"`
 
@@ -878,14 +878,15 @@ it.live(`Journey 11: Team, Billing and Data — 4 roles, Trial to Builder top-up
         return stripe.json
       }
       const stripe = try completeCheckout(checkoutUrl)
-      const webhook = (eventId: string, checkout = stripe) => effect {
-        const raw = JSON.stringify({ id: eventId, type: "checkout.session.completed", livemode: false, data: { object: checkout } })
+      const signedNotice = (raw: string) => effect {
         const now = Math.floor(env.stack.clockNow() / 1000)
         const signature = try promise(() => signStripePayload("whsec_twin_e2e", now, raw))
-        return try env.stack.fetchControl("/hooks/stripe", {
+        return try env.stack.fetchControl<{ readonly accepted: number }>("/hooks/stripe", {
           method: "POST", raw, headers: { "content-type": "application/json", "stripe-signature": signature },
         })
       }
+      const webhook = (id: string, checkout = stripe) =>
+        signedNotice(JSON.stringify({ id, type: "checkout.session.completed", livemode: false, data: { object: checkout } }))
       try expectStatus(try webhook("evt_checkout_paid"), 200, "j11 Stripe wallet top-up")
       const credited = try wallet()
       try same({ balance: credited.balance, card: credited.card }, { balance: 2500, card: 0 })
@@ -894,8 +895,8 @@ it.live(`Journey 11: Team, Billing and Data — 4 roles, Trial to Builder top-up
       try env.stack.advanceClock(15 * minuteMs)
       const expired = try env.apiTool("billing_topUp", `session:${biller}`, topUp, checkoutIdem)
       try expectStatus(expired, 409, "j11 expired Checkout approval")
-      try expectStatus(try env.apiTool("billing_replaceCard", `session:${biller}`, { org, card: 4242 }), 200, "j11 replaceCard")
-      try expectStatus(try env.apiTool("billing_chooseAutoTopUp", `session:${biller}`, { org, wanted: true }), 200, "j11 autoTopUp")
+      try expectStatus(try env.apiTool("billing_replaceCard", `session:${biller}`, { org, card: 4242 }), 400, "j11 saved card cannot be fabricated")
+      try expectStatus(try env.apiTool("billing_chooseAutoTopUp", `session:${biller}`, { org, wanted: true }), 400, "j11 automatic charges unavailable")
       try expectStatus(try env.apiTool("billing_changeCap", `session:${owner}`, { org, cap: 8000 }), 200, "j11 changeCap")
       try expectStatus(try env.apiTool("billing_changeProjectCap", `session:${owner}`, { org, cap: 2000 }), 200, "j11 changeProjectCap")
 
@@ -929,6 +930,55 @@ it.live(`Journey 11: Team, Billing and Data — 4 roles, Trial to Builder top-up
       const balanceAfterInboxExpiry = (try wallet()).balance
       try expectStatus(try webhook("evt_checkout_duplicate_after_inbox_expiry"), 200, "j11 Stripe wallet receipt retained")
       try same((try wallet()).balance, balanceAfterInboxExpiry)
+
+      try env.stepMachine(orgRef, "billing", "" as InstanceKey, [{ type: "charge", meter: "MeteredInference", cost: 100, inProject: false }])
+      const beforeRefund = try wallet()
+      try check(beforeRefund.balance > 0 && beforeRefund.balance < 2500, "a refund after real wallet spend must be partial")
+      const refundInput = { org, amount: beforeRefund.balance }
+      const refundIdem = ids.make("IdemKey")
+      try expectStatus(try env.apiTool("billing_refund", `session:${admin}`, refundInput), 403, "j11 administrator cannot request a wallet refund")
+      const delivery = try env.stack.http.post(`${env.endpoints.stripe}/__twin/webhook`, { url: `${env.stack.urls.webhooks}/hooks/stripe` }, { namespace: "" })
+      try expectStatus(delivery, 200, "j11 attach test Stripe refund delivery")
+      const requested = try env.apiPasskeyTool("billing_refund", biller, refundInput, refundIdem)
+      try same(requested.json.value, { kind: "refundRequested", amount: beforeRefund.balance })
+      try env.stack.cells.settle()
+      const afterRefund = try wallet()
+      try same({ balance: afterRefund.balance, spent: afterRefund.spent, trial: afterRefund.trialCredit, included: afterRefund.included }, {
+        balance: 0, spent: beforeRefund.spent, trial: beforeRefund.trialCredit, included: beforeRefund.included,
+      })
+      const repeated = try env.apiTool("billing_refund", `session:${biller}`, refundInput, refundIdem)
+      try expectStatus(repeated, 200, "j11 approved refund replay")
+      try same(repeated.json.value, requested.json.value)
+      try env.stack.cells.settle()
+      const originalPayment = try Schema.decodeUnknownEffect(Schema.Struct({ payment_intent: Schema.String }))(stripe)
+      const originalIntent = try stripeGet(`payment_intents/${originalPayment.payment_intent}`)
+      const originalChargeId = try Schema.decodeUnknownEffect(Schema.Struct({ latest_charge: Schema.String }))(originalIntent.json)
+      const originalCharge = try stripeGet(`charges/${originalChargeId.latest_charge}`)
+      const partial = try Schema.decodeUnknownEffect(Schema.Struct({ amount_refunded: Schema.Number, refunded: Schema.Boolean }))(originalCharge.json)
+      try same(partial, { refunded: false, amount_refunded: beforeRefund.balance })
+      const captured = env.stack.cells.webhookDeliveries().find((item) => item.vendor === "stripe" && item.body.includes('"type":"refund.created"'))
+      if (captured === undefined) return try Effect.die(new Error("j11 Stripe emitted no refund receipt"))
+      const refundNotice = try Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({
+        id: Schema.String, created: Schema.Int, livemode: Schema.Boolean,
+        data: Schema.Struct({ object: Schema.Struct({
+          object: Schema.String, id: Schema.String, payment_intent: Schema.String, amount: Schema.Int, status: Schema.String,
+          metadata: Schema.Struct({ orgId: Schema.String, walletRefund: Schema.String }),
+        }) }),
+      })))(captured.body)
+      const accepted = try signedNotice(captured.body)
+      try expectStatus(accepted, 200, "j11 signed Stripe refund receipt")
+      try same(accepted.json, { accepted: 1 })
+      try expectStatus(try signedNotice(captured.body), 200, "j11 repeated refund receipt")
+      const failed = JSON.stringify({
+        ...refundNotice, id: "evt_refund_stale_failure", type: "refund.failed", created: refundNotice.created - 1,
+        data: { object: { ...refundNotice.data.object, status: "failed" } },
+      })
+      try expectStatus(try signedNotice(failed), 200, "j11 out-of-order refund delivery")
+      const runtime = try env.stack.cells.at(orgRef)
+      const frame = try Stream.runHead(runtime.watch("billing", "" as InstanceKey, { org, role: "Billing", principal: verifiedFrom({ kind: "session", person: biller, via: "web" }) }))
+      try same(Option.isSome(frame) ? frame.value.rows : undefined, [
+        { kind: "walletRefunds", refundableCents: 0, latest: { amount: beforeRefund.balance, status: "succeeded" } },
+      ])
 
       const closingOrg = ids.make("OrgId")
       const closingRef: CellRef = { kind: "org", org: closingOrg }

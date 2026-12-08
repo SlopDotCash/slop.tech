@@ -70,10 +70,6 @@ function makeFakeServer(options: FakeServerOptions = {}) {
       planCentsPerSeat: 2000,
       seats: 2,
       includedCents: 1000,
-      cardLabel: "Card ending 4242",
-      autoTopUpOn: true,
-      autoTopUpAmountCents: 2500,
-      autoTopUpBelowCents: 1000,
       lines: [
         { line: "Machines", providerCents: 900, markupCents: 180 },
         { line: "Hosting", providerCents: 300, markupCents: 60 },
@@ -476,7 +472,7 @@ it(`Billing screen renders caps, wallet, itemized usage, deal keys, and blocks D
   const page = mountApp("/tidewater/billing")
   await page.shows("$165.00")
   await page.shows("80% alert")
-  await page.shows("Card ending 4242")
+  await page.shows("Top up")
   await page.shows("Machines")
   await page.shows("November")
 

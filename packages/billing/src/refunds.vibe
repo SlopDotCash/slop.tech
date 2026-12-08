@@ -1,0 +1,167 @@
+// spec/billing/index.md, "A refund pays back only the paid balance, never trial credit or included usage"
+import { CellStore, ids, type SqlDriver, type InstanceKey, type Job, type JobPlan } from "@vc/kit"
+import { decodeState, type Event, type Wallet } from "../gen/billing.effect.vibe"
+import { StripeBilling, StripePaymentIntentId, StripeRefundId } from "./providers.vibe"
+
+const RefundableCents = Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(99_999_999))
+const RefundStatus = Schema.Literals(["succeeded", "pending", "review"])
+const Leg = Schema.Struct({ paymentIntent: StripePaymentIntentId, amount: RefundableCents })
+const RequestId = Schema.String.check(Schema.makeFilter((value) => ids.parse("IdemKey", value) !== undefined))
+const Plan = Schema.Struct({
+  id: RequestId,
+  createdAt: Schema.Int,
+  legs: Schema.Array(Leg),
+})
+const LegResolution = Schema.Struct({ ...Leg.fields, status: RefundStatus, refundId: Schema.optional(Schema.String) })
+const Resolution = Schema.Array(LegResolution)
+const PaidCheckout = Schema.Struct({ kind: Schema.Literal("paidCheckout"), ...Leg.fields })
+export const RefundAmount = Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER))
+const RequestedRefund = Schema.Struct({ kind: Schema.Literal("requestedRefund"), amount: RefundAmount })
+const StripeRefundUpdate = Schema.Struct({
+  requestId: RequestId, paymentIntent: StripePaymentIntentId, amount: RefundableCents,
+  refundId: StripeRefundId, observedAt: Schema.Int, status: Schema.Literals(["succeeded", "review"]),
+})
+export const StripeRefundNotice = Schema.Struct({
+  object: Schema.Literal("refund"), id: StripeRefundId, payment_intent: StripePaymentIntentId, amount: RefundableCents,
+  status: Schema.Literals(["succeeded", "failed", "canceled", "requires_action"]),
+  metadata: Schema.Struct({ orgId: Schema.String, walletRefund: RequestId }),
+})
+const skip: JobPlan = { kind: "skip" }
+
+type LegResolution = Schema.Schema.Type<typeof LegResolution>
+type RefundStatus = Schema.Schema.Type<typeof RefundStatus>
+
+const stripeReplayWindowMs = 23 * 60 * 60 * 1000
+
+effect function ledger() {
+  const store = try CellStore
+  store.run("create table if not exists billing_checkout_payment (payment_intent text primary key, wallet text not null, available integer not null check (available >= 0))")
+  store.run("create table if not exists billing_wallet_refund (id text primary key, wallet text not null, amount integer not null check (amount > 0), unresolved integer not null check (unresolved >= 0), status text not null)")
+  store.run("create table if not exists billing_wallet_refund_leg (request_id text not null, payment_intent text not null, amount integer not null check (amount > 0), status text not null, refund_id text, observed_at integer, primary key (request_id, payment_intent))")
+  return store
+}
+
+function summarize(db: SqlDriver, id: string) {
+  db.run(`update billing_wallet_refund set status = case
+    when unresolved > 0 or exists (select 1 from billing_wallet_refund_leg where request_id = ? and status = 'review') then 'review'
+    when exists (select 1 from billing_wallet_refund_leg where request_id = ? and status = 'pending') then 'pending'
+    else 'succeeded' end where id = ?`, id, id, id)
+}
+
+function isRefund(event: Event) {
+  return event.type === "refund" || event.type === "refundAtPurge" || event.type === "closeDormantAndRefund"
+}
+
+export const walletRefund: Job<Event, Wallet, StripeBilling> = {
+  name: "refundCheckoutBalance",
+  when: (_after, event) => event.type === "creditCheckout" || event.type === "charge" || event.type === "chargeFee" || isRefund(event) || event.type === "recordRefundReceipt",
+  prepare: (context) => effect {
+    const { key, before, accepted, detail, event, now } = context
+    if (event.type === "recordRefundReceipt") {
+      const update = Schema.decodeUnknownOption(StripeRefundUpdate)(detail)
+      if (!Option.isSome(update)) throw { kind: "NotAnInput" as const, issues: "Invalid Stripe refund receipt" }
+      const { requestId, paymentIntent, amount, refundId, observedAt, status } = update.value
+      const db = try ledger()
+      db.run(`update billing_wallet_refund_leg set status = ?, refund_id = ?, observed_at = ?
+        where request_id = ? and payment_intent = ? and amount = ? and (refund_id is null or refund_id = ?)
+        and (observed_at is null or observed_at < ? or (observed_at = ? and ? = 'review'))`,
+        status, refundId, observedAt, requestId, paymentIntent, amount, refundId, observedAt, observedAt, status)
+      summarize(db, requestId)
+      return skip
+    }
+    if (event.type === "creditCheckout") {
+      const payment = Schema.decodeUnknownOption(PaidCheckout)(detail)
+      if (!Option.isSome(payment) || payment.value.amount !== event.amount || key !== "") {
+        throw { kind: "NotAnInput" as const, issues: "Missing original Checkout payment" }
+      }
+      const { paymentIntent, amount } = payment.value
+      const db = try ledger()
+      const [recorded] = db.rows("select payment_intent from billing_checkout_payment where payment_intent = ?", paymentIntent)
+      if (recorded !== undefined) throw { kind: "NotAnInput" as const, issues: "Checkout payment is already recorded" }
+      db.run("insert into billing_checkout_payment (wallet, payment_intent, available) values (?, ?, ?)", key, paymentIntent, amount)
+      return skip
+    }
+    const prior = try orDie(decodeState(before))
+    const spent = prior.balance - accepted.balance
+    if (spent <= 0) return skip
+
+    const db = try ledger()
+    const available = db.rows<{ readonly paymentIntent: string; readonly available: number }>(
+      "select payment_intent as paymentIntent, available from billing_checkout_payment where wallet = ? and available > 0 order by rowid", key,
+    )
+    let remaining = spent
+    const legs: Array<Schema.Schema.Type<typeof Leg>> = []
+    for (const payment of available) {
+      const amount = Math.min(remaining, payment.available)
+      db.run("update billing_checkout_payment set available = available - ? where payment_intent = ?", amount, payment.paymentIntent)
+      legs.push({ paymentIntent: payment.paymentIntent, amount })
+      remaining -= amount
+      if (remaining === 0) break
+    }
+    if (!isRefund(event)) return skip
+    if (event.type === "refund") {
+      const requested = Schema.decodeUnknownOption(RequestedRefund)(detail)
+      if (!Option.isSome(requested) || requested.value.amount !== spent) {
+        throw { kind: "NotAnInput" as const, issues: "Wallet balance changed before the refund was approved" }
+      }
+      if (remaining > 0) throw { kind: "NotAnInput" as const, issues: "Part of the wallet balance needs manual refund review" }
+    }
+    const id = ids.make("IdemKey")
+    db.run("insert into billing_wallet_refund (id, wallet, amount, unresolved, status) values (?, ?, ?, ?, ?)", id, key, spent, remaining, legs.length === 0 ? "review" : "pending")
+    for (const leg of legs) {
+      db.run("insert into billing_wallet_refund_leg (request_id, payment_intent, amount, status) values (?, ?, ?, 'pending')", id, leg.paymentIntent, leg.amount)
+    }
+    return legs.length === 0 ? skip : { kind: "run" as const, input: { id, createdAt: now, legs } }
+  },
+  perform: (_key, _accepted, _idem, { cell, input, now, lastAttempt }) => effect {
+    if (cell.kind !== "org") throw { retryable: false }
+    const plan = Schema.decodeUnknownOption(Plan)(input)
+    if (!Option.isSome(plan)) throw { retryable: false }
+    const stripe = try StripeBilling
+    const results: Array<LegResolution> = []
+    for (const leg of plan.value.legs) {
+      if (now >= plan.value.createdAt + stripeReplayWindowMs) {
+        results.push({ ...leg, status: "review" })
+        continue
+      }
+      const refund = try (stripe.createRefund({
+        ...leg,
+        correlation: { orgId: cell.org, requestId: plan.value.id },
+        idempotencyKey: `wallet-refund:${plan.value.id}:${leg.paymentIntent}`,
+      }) |> Effect.result(%))
+      if (refund._tag === "Failure") {
+        if (refund.failure.retryable && !lastAttempt) throw { retryable: true }
+        results.push({ ...leg, status: "review" })
+        continue
+      }
+      const receipt = refund.success
+      if (receipt.payment_intent !== leg.paymentIntent || receipt.amount !== leg.amount) {
+        results.push({ ...leg, status: "review" })
+        continue
+      }
+      const status = receipt.status === "succeeded" ? "succeeded" : receipt.status === "pending" ? "pending" : "review"
+      results.push({ ...leg, status, refundId: receipt.id })
+    }
+    return { events: [], result: results }
+  },
+  complete: (_key, input, result) => effect {
+    const plan = try orDie(Schema.decodeUnknownEffect(Plan)(input))
+    const resolved = try orDie(Schema.decodeUnknownEffect(Resolution)(result))
+    const db = try ledger()
+    for (const leg of resolved) {
+      db.run(`update billing_wallet_refund_leg set status = ?, refund_id = ?
+        where request_id = ? and payment_intent = ? and amount = ? and observed_at is null`,
+        leg.status, leg.refundId ?? null, plan.id, leg.paymentIntent, leg.amount)
+    }
+    summarize(db, plan.id)
+  },
+}
+
+export effect function walletRefundRows(key: InstanceKey) {
+  const db = try CellStore
+  const [present] = db.rows("select name from sqlite_master where type = 'table' and name = 'billing_wallet_refund'")
+  if (present === undefined) return [{ kind: "walletRefunds", refundableCents: 0 }]
+  const [balance] = db.rows<{ readonly total: number }>("select coalesce(sum(available), 0) as total from billing_checkout_payment where wallet = ?", key)
+  const [latest] = db.rows<{ readonly amount: number; readonly status: RefundStatus }>("select amount, status from billing_wallet_refund where wallet = ? order by rowid desc limit 1", key)
+  return [{ kind: "walletRefunds", refundableCents: balance?.total ?? 0, latest }]
+}

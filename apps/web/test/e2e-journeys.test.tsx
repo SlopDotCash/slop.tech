@@ -147,10 +147,6 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
       planCentsPerSeat: 2000,
       seats: 2,
       includedCents: 1000,
-      cardLabel: "Card ending 4242",
-      autoTopUpOn: true,
-      autoTopUpAmountCents: 2500,
-      autoTopUpBelowCents: 1000,
       lines: [
         { line: "Machines", providerCents: 900, markupCents: 180 },
         { line: "Hosting", providerCents: 300, markupCents: 60 },
@@ -342,10 +338,15 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     },
   }
 
-  const publish = (sub: string, nextState: unknown) => {
+  const rowsBySub = new Map<string, ReadonlyArray<unknown>>()
+  if (options.checkoutOrg !== undefined) {
+    rowsBySub.set(`org:${options.checkoutOrg}/billing/`, [{ kind: "walletRefunds", refundableCents: 4200 }])
+  }
+  const publish = (sub: string, nextState: unknown, rows?: ReadonlyArray<unknown>) => {
     scenes[sub] = nextState
+    if (rows !== undefined) rowsBySub.set(sub, rows)
     seq += 1
-    const frame = { seq, state: nextState }
+    const frame = { seq, state: nextState, rows: rowsBySub.get(sub) }
     const payload = `event: frame\ndata: ${JSON.stringify({ sub, frame })}\n\n`
     const clients = watchers.get(sub)
     if (!clients) return
@@ -481,7 +482,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           res.end(`event: forbidden\ndata: ${JSON.stringify({ sub })}\n\n`)
           return
         }
-        const frame = { seq, state: scenes[sub] }
+        const frame = { seq, state: scenes[sub], rows: rowsBySub.get(sub) }
         res.write(`event: frame\ndata: ${JSON.stringify({ sub, frame })}\n\n`)
         const bucket = watchers.get(sub) ?? new Set<ServerResponse>()
         bucket.add(res)
@@ -499,7 +500,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         const ask = req.headers["x-vibecloud-ask"]
         toolCalls.push({ tool, input: body, idem, ask })
 
-        if (tool === "billing_topUp" && options.checkoutOrg !== undefined) {
+        if ((tool === "billing_topUp" || tool === "billing_refund") && options.checkoutOrg !== undefined) {
           if (body.org !== options.checkoutOrg || typeof body.amount !== "number" || !Number.isInteger(body.amount) || idem === undefined) {
             return writeJson(req, res, 400, { kind: "refused", why: { kind: "NotAnInput", issues: "expected organization and amount in cents" } })
           }
@@ -508,7 +509,8 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
               expireCheckout = false
               return writeJson(req, res, 409, { kind: "refused", why: { kind: "NotAnInput", issues: "Wallet Checkout approval expired" } })
             }
-            return writeJson(req, res, 200, { kind: "done", seq: 0, value: { checkoutUrl } })
+            const value = tool === "billing_refund" ? { kind: "refundRequested", amount: body.amount } : { checkoutUrl }
+            return writeJson(req, res, 200, { kind: "done", seq: 0, value })
           }
           if (checkoutIdem !== idem) {
             checkoutAsk = ids.make("AskId")
@@ -982,14 +984,13 @@ it(`Journey 7 — Out and about: notification channels, approval policy, HTTP 40
     value: { get: fakePasskeyAssertion },
   })
   try {
-    const page = await mountLoopback("/account/notifications", { stepUpTools: new Set(["billing_replaceCard"]) })
+    const page = await mountLoopback("/account/notifications", { stepUpTools: new Set(["builds_publishDownload"]) })
     await page.shows("K7M-4QD")
     await clickButton("Approvals")
     await page.shows("Production deploys")
 
-    act(() => navigate("/tidewater/billing"))
-    await page.shows("Card ending 4242")
-    await clickButton("Replace card")
+    act(() => navigate("/tidewater/harbor/ship/macos"))
+    await clickButton("Release download")
     await vi.waitFor(() => assert.deepStrictEqual(page.stepUps, ["/approve/ask-cap"]))
     await page.lands("/approve/ask-cap")
     await page.shows("Raise the Fieldnotes cap from $5 to $20")
@@ -1009,7 +1010,7 @@ it(`Journey 7 — Out and about: notification channels, approval policy, HTTP 40
   }
 }, journeyTimeout)
 
-it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, SSE cap-exceeded banner, and a passkey-approved Checkout (spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "A top-up is at least $10"; spec/identity/index.md, "A person without a passkey adds one when a step asks for it, and the step goes on")`, async () => {
+it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, SSE cap-exceeded banner, passkey-approved Checkout and refunds (spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "A top-up is at least $10"; spec/billing/index.md, "A refund pays back only the paid balance, never trial credit or included usage"; spec/identity/index.md, "A person without a passkey adds one when a step asks for it, and the step goes on")`, async () => {
   const pub = await mountLoopback("/pricing", { signedIn: false })
   await pub.shows("Builder")
   await pub.shows("+20%")
@@ -1019,7 +1020,7 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
   await page.shows("Machines")
   await page.shows("$9.00")
   await page.shows("$1.80")
-  await page.shows("Card ending 4242")
+  await page.shows("Top up")
 
   act(() => {
     page.srv.publish("org:tidewater/billing/", {
@@ -1068,8 +1069,27 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     assert.deepStrictEqual(checkoutCalls()[3], { ...fresh, ask: checkout.srv.checkoutAsk() })
     await checkout.lands("/tidewater/billing")
     assert.strictEqual(wallet(), "$42.00")
-    act(() => checkout.srv.publish(`org:${org}/billing/`, { spent: 4200, cap: 20000, balance: 5434 }))
+    act(() => checkout.srv.publish(`org:${org}/billing/`, { spent: 4200, cap: 20000, balance: 5434 }, [{ kind: "walletRefunds", refundableCents: 5434 }]))
     await vi.waitFor(() => assert.strictEqual(wallet(), "$54.34"))
+    await clickButton("Cancel")
+    await clickButton("Request refund")
+    await checkout.shows("$54.34")
+    await clickButton("Continue to approval")
+    const refundCalls = () => checkout.srv.toolCalls.filter((call) => call.tool === "billing_refund")
+    const refund = await vi.waitFor(() => refundCalls()[0] ?? assert.fail("no refund request"))
+    assert.deepStrictEqual(refund.input, { org, amount: 5434 })
+    assert.isUndefined(refund.ask)
+    await clickButton("Approve with passkey")
+    await checkout.shows("Refund requested")
+    assert.deepStrictEqual(refundCalls()[1], { ...refund, ask: checkout.srv.checkoutAsk() })
+    act(() => checkout.srv.publish(`org:${org}/billing/`, { spent: 4200, cap: 20000, balance: 0 }, [
+      { kind: "walletRefunds", refundableCents: 0, latest: { amount: 5434, status: "pending" } },
+    ]))
+    await checkout.shows("Refund pending for $54.34")
+    act(() => checkout.srv.publish(`org:${org}/billing/`, { spent: 4200, cap: 20000, balance: 0 }, [
+      { kind: "walletRefunds", refundableCents: 0, latest: { amount: 5434, status: "succeeded" } },
+    ]))
+    await checkout.shows("Stripe refunded $54.34")
   } finally {
     redirect.mockRestore()
   }

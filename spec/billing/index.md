@@ -227,8 +227,11 @@ becomes Ask to raise the cap, a request sent to the Owners and Billing
 members, an empty wallet says that an Owner or a Billing member tops up, and
 a declined plan charge says that one of them replaces the card. While
 production is stopping or stopped, every screen of the organization says so,
-with a top-up. Billing shows the card on file, with Replace, to whoever may
-manage cards, and a declined top-up offers Use another card.
+with a top-up. Billing opens Stripe Checkout for a top-up and shows whether
+a requested refund is pending, paid, or needs support review. Checkout does
+not enroll a saved payment method. Saved-card replacement and automatic
+top-up enrollment stay unavailable until Stripe supports a verified saved
+payment method for the organization.
 
 ### Only an Owner or a Billing member tops up, refunds or changes a cap
 
@@ -393,9 +396,10 @@ pure def sometimesPausedByADeclinedPlan(w: Wallet): bool =
 
 ### A refund pays back only the paid balance, never trial credit or included usage
 
-An Owner or a Billing member may have the paid balance refunded at any time
-it holds anything, and all of it is refunded at once. Purging an organization refunds
-its paid balance to the card with the final invoice
+An Owner or a Billing member approves the amount of the paid balance using
+a passkey. The wallet reserves that balance as a single request. It returns
+each unspent amount to the Stripe payment that funded it. Purging an organization
+reserves its remaining paid balance for return to the original payments
 ([Identity](../identity/index.md#a-closed-organization-is-purged-after-30-days-with-a-final-invoice-and-its-paid-balance-refunded)),
 without anyone asking. The final invoice charges no new plan month: it lists
 the month to date, already paid, and shows the paid balance refunded to the
@@ -403,7 +407,19 @@ card. Trial credit and the plan's included usage have no
 cash value and stay as they were. A refund turns automatic top-up off, so the
 wallet does not refill straight away.
 
+The wallet records the paid Checkout PaymentIntent with the credited amount
+and spends from those tracked payments in their original order. Only unspent
+amounts from those records can go to Stripe. Balances from older payments
+without a recorded PaymentIntent require support review. A refund reserves
+both the cash and its payment allocations in one transaction. Retries pass
+the same request key to Stripe and never create a new request after the
+provider's idempotency window. A signed Stripe refund notice updates the
+matching request without changing wallet credit. Refunds with an ambiguous
+or failed provider result keep the reservation for review.
+
 ```quint
+pure def canRecordRefundReceipt(w: Wallet, by: Role): bool = by == Staff
+pure def recordRefundReceipt(w: Wallet, by: Role): Wallet = w
 pure def canRefund(w: Wallet, by: Role): bool = movesMoney(by) and w.balance > 0
 pure def refund(w: Wallet, by: Role): Wallet =
   reckoned(w.emptyHours, { ...w, balance: 0, autoTopUp: false, recorded: w.recorded + 1 })

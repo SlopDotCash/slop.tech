@@ -220,7 +220,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
         orgId: org,
         offSession: true,
       }) |> Effect.result(%))
-      const ref = try stripe.createRefund({ paymentIntent: pi.id, amount: 500 })
+      const ref = try stripe.createRefund({ paymentIntent: pi.id, amount: 500, idempotencyKey: `refund:${pi.id}` })
       const invs = try stripe.listInvoices(cust.id)
       return { cust, sess, pi, declined, ref, invs }
     } |> Effect.provide(%, stripeBillingLayer({ STRIPE_SECRET_KEY: "sk_test_twin" }, twins.endpoints)))
@@ -249,7 +249,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       assert.strictEqual(pauseGraceSeconds, 600)
       assert.strictEqual(invoicesDenied.kind, "refused")
       assert.strictEqual(invoicesAllowed.kind, "done")
-      assert.strictEqual(cardReplaced.kind, "done")
+      assert.strictEqual(cardReplaced.kind === "refused" ? cardReplaced.why.kind : cardReplaced.kind, "NotAnInput")
       assert.deepStrictEqual([legacyTopUp, afterLegacyTopUp.balance, afterLegacyTopUp.chargedCard], ["accepted", 1000, 1])
       assert.strictEqual(topUpStepUp.kind, "refused")
       assert.strictEqual(topUpStepUp.kind === "refused" ? topUpStepUp.why.kind : "", "NeedsBrowser")
@@ -258,7 +258,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       assert.strictEqual(webhookFailClosed.status, 401)
       assert.strictEqual(webhookStale.status, 401)
       assert.deepStrictEqual(uncreditedPayments, [[401, 0], [200, 0], [200, 0], [200, 0]])
-      assert.strictEqual(autoOn.kind, "done")
+      assert.strictEqual(autoOn.kind === "refused" ? autoOn.why.kind : autoOn.kind, "NotAnInput")
       assert.strictEqual(feeQuoted.kind, "done")
       assert.strictEqual(feeAccepted.kind, "done")
       assert.strictEqual(capSet.kind, "done")
