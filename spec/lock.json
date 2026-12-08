@@ -1675,87 +1675,87 @@
         "b91551c0ff8d"
       ],
       "Story: Open the preview / An app has a preview, a published version and the one published before it, whether the published app is up, who may open the preview, and what billing or staff took down": [
-        "7f76d33b646d",
-        "c30acf3fa953",
+        "984c09054e60",
+        "582f2c998b93",
         "6484cdf9a36c"
       ],
       "Story: Open the preview / Only a sender whose role may build publishes, as the permission table says": [
         "e3b0c44298fc",
         "f9d3f1d65ed1",
-        "5b330617fc3b"
+        "8397e8a9dda2"
       ],
       "Story: Open the preview / Every version that passed its checks becomes the preview": [
         "43e0f8db979b",
         "92d1989ccfea",
-        "349d18fee540"
+        "1c810cea8e15"
       ],
       "Story: Open the preview / A version goes live at the preview address once it is uploaded, and only a version that passed its checks": [
         "dfd8948fb0fb",
         "dfeb32a6d84c",
-        "349d18fee540"
+        "1c810cea8e15"
       ],
       "Story: Open the preview / The preview answers only while it has a version, its project is not deleted, and staff have not taken it down": [
         "e3b0c44298fc",
-        "21bb008d88fb",
-        "349d18fee540"
+        "06e7c68403b0",
+        "1c810cea8e15"
       ],
       "Story: Open the preview / Who opens the preview is chosen in the Share dialog: only the people invited, or anyone with the link": [
-        "50cab769b8dc",
-        "bd06ed08f0d6",
-        "acaeb8390980"
+        "8ef9dfa60030",
+        "a2fd4123fc19",
+        "4e0c55d31909"
       ],
       "Story: Open the preview / A preview opens for anyone with the link": [
         "e3b0c44298fc",
         "222fadfd69dc",
-        "a18a4d5264ba"
+        "9038c6c89950"
       ],
       "## Story: Publish and go back": [
         "a170fe3e15eb"
       ],
       "Story: Publish and go back / Publish makes the preview the published app, in one press, by someone who may build": [
         "c18337cae645",
-        "9ed0d56acd1a",
-        "349d18fee540"
+        "e3a5cdf99bac",
+        "1c810cea8e15"
       ],
       "Story: Publish and go back / The published app answers while it is online, its project is not deleted, and neither billing nor staff took it down": [
         "e3b0c44298fc",
-        "3e6e4884dd19",
-        "349d18fee540"
+        "d403a13cc07f",
+        "1c810cea8e15"
       ],
       "Story: Publish and go back / The published app is behind whenever the preview is newer": [
         "c9a718a52a03",
         "246ab479848e",
-        "349d18fee540"
+        "1c810cea8e15"
       ],
       "Story: Publish and go back / Only a version that passed its checks is ever published, the version kept to go back to is older than it, and the published app is up only with a version": [
         "e3b0c44298fc",
         "99fa5bf04e30",
-        "349d18fee540"
+        "1c810cea8e15"
       ],
       "Story: Publish and go back / Go back makes the version published before live again, in one press": [
         "9f560390aca7",
-        "7e2c7138441e",
-        "349d18fee540"
+        "9c30d14ecb35",
+        "1c810cea8e15"
       ],
       "Story: Publish and go back / Stop publishing takes the published app offline, keeps its version, and publishing again brings that version back": [
         "7318cbcacf45",
-        "14104f8b9a6f",
-        "349d18fee540"
+        "c057bb929c22",
+        "1c810cea8e15"
       ],
       "Story: Publish and go back / Only a person who may build changes what is published": [
         "a930cd9cc766",
         "d2f0517c7158",
-        "349d18fee540"
+        "1c810cea8e15"
       ],
       "Story: Publish and go back / A version is published, a newer one replaces it, and the person goes back": [
         "e3b0c44298fc",
         "dda1230f2073",
-        "349d18fee540"
+        "1c810cea8e15"
       ],
       "Story: Publish and go back / A published app is stopped and keeps its version": [
         "e3b0c44298fc",
         "5dde6c1c0462",
-        "349d18fee540"
+        "1c810cea8e15"
       ],
       "## Story: Keep the app up": [
         "b1f8edc12cfd"
@@ -1763,22 +1763,22 @@
       "Story: Keep the app up / Billing pauses the published app once a cancelled plan's grace has ended, and resumes it on a new plan": [
         "66e61e59ddaf",
         "7e330eae255e",
-        "349d18fee540"
+        "1c810cea8e15"
       ],
       "Story: Keep the app up / Deleting the project withdraws its preview and published app at once, and restoring it brings them back as they were": [
         "e9f1cb96d0cc",
         "55a84747b431",
-        "1869ef3447ab"
+        "783e905f0821"
       ],
       "Story: Keep the app up / Purging the project takes its preview and published app away for good": [
         "8f78a3f12ab8",
         "b717a1b0289b",
-        "349d18fee540"
+        "1c810cea8e15"
       ],
       "Story: Keep the app up / Staff take down a preview or a published app that breaks the rules, saying why, and only staff put it back": [
         "ef7fc4ed4584",
-        "393161bcbb10",
-        "349d18fee540"
+        "c7100fc5a5a8",
+        "1c810cea8e15"
       ],
       "## Story: Wire and tool bindings for hosting": [
         "1c0564668dec"

@@ -35,8 +35,8 @@ export effect function dispatchEffect(request: WebRequest, env: DispatchEnv, ctx
   const resolved = tryPromise(() => resolveRoute(store, parsed)) catch () => undefined
   if (resolved === undefined) return refusalResponse(request, unreadable)
   if (resolved.kind === "refuse") return refusalResponse(request, resolved.refusal)
-  if (resolved.kind === "invited") {
-    const admitted = tryPromise(() => admit(request, { host: parsed.host, epoch: resolved.epoch, secret: env.PREVIEW_PASS_SECRET ?? "", control: controlFromEnv(env), now: clockNow(env) })) catch () => undefined
+  if (resolved.kind === "preview") {
+    const admitted = tryPromise(() => admit(request, { host: parsed.host, audience: resolved.audience, epoch: resolved.epoch, secret: env.PREVIEW_PASS_SECRET ?? "", control: controlFromEnv(env), now: clockNow(env) })) catch () => undefined
     if (admitted === undefined) return refusalResponse(request, unreadable)
     if (admitted.kind === "answer") return admitted.response
   }

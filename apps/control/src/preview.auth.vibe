@@ -52,19 +52,29 @@ export effect function previewTicket(request: Request, url: URL) {
   const inputs = try Effect.serviceOption(ProviderInputs)
   const secret = Option.isNone(inputs) ? "" : (inputs.value.secrets.PREVIEW_PASS_SECRET ?? "").trim()
   if (secret === "") return page(request, url, unwired)
-  const evidence = try (try Credentials).evidence(request)
-  if (evidence?.kind !== "session") return away(`/signin?next=${encodeURIComponent(`${url.pathname}${url.search}`)}`)
   const cell = try projectNamed(host.name)
   if (cell === undefined) return page(request, url, notAnswering)
   const app = previewOf((try (try Cells).read(cell, "hosting", "" as InstanceKey, platformActing(cell, "hosting", "" as InstanceKey, cell.org)))?.state)
   if (app === undefined || !app.answers) return page(request, url, notAnswering)
-  const who = try Effect.option(acting(evidence, cell, "read", "hosting"))
-  const opens = Option.isSome(who) && (who.value.role === "Owner" || (who.value.opens ?? []).includes("AppPreview"))
-  if (!opens) return page(request, url, privatePreview)
+  const visitor = app.anyone ? anyone : try visitorOf(request, cell)
+  if (visitor.kind === "signedOut") return away(`/signin?next=${encodeURIComponent(`${url.pathname}${url.search}`)}`)
+  if (visitor.kind === "uninvited") return page(request, url, privatePreview)
   const now = try (try Clock).now
-  const pass = try promise(() => mintPass(secret, { host: host.host, person: evidence.person, epoch: app.epoch, exp: now + passLifeMs, nonce }))
+  const pass = try promise(() => mintPass(secret, { host: host.host, person: visitor.person, epoch: app.epoch, exp: now + passLifeMs, nonce }))
   const back = new URL(`https://${host.host}${ticketPath}`)
   back.searchParams.set("pass", pass)
   back.searchParams.set("back", pathBack(url.searchParams.get("back")))
   return away(back.toString())
+}
+
+type Visitor = { readonly kind: "signedOut" } | { readonly kind: "uninvited" } | { readonly kind: "admitted"; readonly person: string }
+
+const anyone: Visitor = { kind: "admitted", person: "" }
+
+effect function visitorOf(request: Request, cell: CellRef) {
+  const evidence = try (try Credentials).evidence(request)
+  if (evidence?.kind !== "session") return { kind: "signedOut" } satisfies Visitor
+  const who = try Effect.option(acting(evidence, cell, "read", "hosting"))
+  const opens = Option.isSome(who) && (who.value.role === "Owner" || (who.value.opens ?? []).includes("AppPreview"))
+  return (opens ? { kind: "admitted", person: evidence.person } : { kind: "uninvited" }) satisfies Visitor
 }

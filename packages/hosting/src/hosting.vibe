@@ -2,7 +2,7 @@
 import { CellStore, Clock, Projector, accept, bindTools, defineArea, emit, host, recordRow, wholeState } from "@vc/kit"
 import type { Acting, AreaModule, CellRef, Endpoints, GenMachine, InstanceKey, Instant, Lens, OrgId, ProjectId } from "@vc/kit"
 import * as Hosting from "../gen/hosting.effect.vibe"
-import type { App, Event as HostingEvent, Part, Sender as HostingSender } from "../gen/hosting.effect.vibe"
+import type { App, Event as HostingEvent, Sender as HostingSender } from "../gen/hosting.effect.vibe"
 import * as Names from "../gen/hosting__names.effect.vibe"
 import type { Event as NamesEvent, Names as NamesState, Refusal, Sender as NamesSender } from "../gen/hosting__names.effect.vibe"
 import * as Domains from "../gen/hosting__domains.effect.vibe"
@@ -182,14 +182,14 @@ export function appOfName(raw: unknown, name: string): string | undefined {
   return Option.isSome(names) ? names.value.claims.find((claim) => claim.name === name)?.project : undefined
 }
 
-export function previewOf(raw: unknown): { readonly answers: boolean; readonly epoch: number } | undefined {
+export function previewOf(raw: unknown): { readonly answers: boolean; readonly anyone: boolean; readonly epoch: number } | undefined {
   const app = Schema.decodeUnknownOption(Hosting.Schemas.App)(raw)
-  return Option.isSome(app) ? { answers: Hosting.previewAnswers(app.value), epoch: app.value.epoch } : undefined
+  return Option.isSome(app) ? { answers: Hosting.previewAnswers(app.value), anyone: Hosting.mayOpenPreview(app.value, false), epoch: app.value.epoch } : undefined
 }
 
 export function appRoute(org: string, project: string, app: App, scripts: AppScripts): AppRoute {
   const publishedState = app.published === 0 || app.withdrawn ? "none"
-    : app.publishedDown ? "down"
+    : app.publishedDown !== "" ? "down"
     : !app.online ? "stopped"
     : app.paused ? "paused"
     : "answers"
@@ -200,7 +200,7 @@ export function appRoute(org: string, project: string, app: App, scripts: AppScr
     published: app.published > 0 && !app.withdrawn ? scripts.published : "",
     audience: app.audience,
     epoch: app.epoch,
-    previewDown: app.previewDown,
+    previewDown: app.previewDown !== "",
     publishedState,
   }
 }
@@ -217,15 +217,6 @@ const hostingMachine: GenMachine<App, HostingEvent, HostingSender, App> = {
 }
 
 const appNow = stateOf("hosting", Hosting.decodeState, Hosting.initial, "")
-
-effect function takenDownFor(app: App) {
-  const store = try Effect.serviceOption(CellStore)
-  const rows = Option.isNone(store) ? [] : store.value.rows<{ readonly part: string; readonly why: string }>(
-    "select json_extract(event, '$.part') as part, json_extract(event, '$.why') as why from log where area = 'hosting' and key = '' and json_extract(event, '$.type') = 'takeDown' order by seq desc",
-  )
-  const why = (part: Part) => Hosting.isDown(app, part) ? rows.find((row) => row.part === part)?.why ?? "" : ""
-  return { preview: why("ThePreview"), published: why("ThePublished") }
-}
 
 effect function uploaded(cell: CellRef, part: keyof AppScripts, version: (app: App) => number) {
   if (cell.kind !== "project") return 0
@@ -633,7 +624,7 @@ const hostingTools = bindTools(
             mayGoBack: Hosting.mayGoBack(app),
             previewAnswers: Hosting.previewAnswers(app),
             publishedAnswers: Hosting.publishedAnswers(app),
-            takenDown: try takenDownFor(app),
+            takenDown: { preview: app.previewDown, published: app.publishedDown },
           }
         },
     },

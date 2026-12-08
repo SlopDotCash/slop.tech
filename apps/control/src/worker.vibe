@@ -386,11 +386,13 @@ function sharedVendors(areas: ReadonlyArray<AreaModule<string>>): ReadonlyArray<
 
 const safeMethods: ReadonlySet<string> = new Set(["GET", "HEAD", "OPTIONS"])
 
+const signInReturn = /^\/auth\/callback\/[^/]+$/
+
 effect function fromElsewhere(request: Request, url: URL) {
   const origin = request.headers.origin
-  if (safeMethods.has(request.method) || origin === undefined) return false
+  if (safeMethods.has(request.method) || origin === undefined || signInReturn.test(url.pathname)) return false
   const inputs = try Effect.serviceOption(ProviderInputs)
-  const configured = Option.isNone(inputs) ? undefined : inputs.value.secrets.VC_ORIGIN
+  const configured = Option.isNone(inputs) ? undefined : absoluteUrl(inputs.value.secrets.VC_ORIGIN ?? "")?.origin
   return origin !== url.origin && origin !== configured
 }
 

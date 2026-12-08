@@ -6,7 +6,7 @@ export const ticketRoute = "/api/v1/preview-ticket"
 export const passCookie = "__Host-slop_pass"
 export const nonceCookie = "__Host-slop_nonce"
 export const passLifeMs = 60_000
-export const keptLifeMs = 3_600_000
+export const keptLifeMs = 600_000
 
 const PreviewPass = Schema.Struct({ host: Schema.String, person: Schema.String, epoch: Schema.Number, exp: Schema.Number, nonce: Schema.String })
 export type PreviewPass = typeof PreviewPass.Type

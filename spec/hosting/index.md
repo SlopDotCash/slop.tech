@@ -22,7 +22,8 @@ long-running service or a secret to set.
 ### An app has a preview, a published version and the one published before it, whether the published app is up, who may open the preview, and what billing or staff took down
 
 The app also knows the run whose checks made its newest preview, and the
-newest version uploaded to answer at the preview address.
+newest version uploaded to answer at the preview address. What staff took
+down is kept as the reason they gave, and nothing while it is up.
 
 Who is asking is what they are to the project, its owner, someone who can
 edit or someone who can view, and what that may do is the permission table
@@ -40,13 +41,13 @@ type Part = ThePreview | ThePublished
 type App = {
   preview: int, passed: str, live: int, published: int, previous: int, online: bool,
   audience: Audience, epoch: int,
-  paused: bool, previewDown: bool, publishedDown: bool, withdrawn: bool, gone: bool
+  paused: bool, previewDown: str, publishedDown: str, withdrawn: bool, gone: bool
 }
 
 pure val initial: App = {
   preview: 0, passed: "", live: 0, published: 0, previous: 0, online: false,
   audience: Invited, epoch: 0,
-  paused: false, previewDown: false, publishedDown: false, withdrawn: false, gone: false
+  paused: false, previewDown: "", publishedDown: "", withdrawn: false, gone: false
 }
 
 pure def roleOf(by: Sender): I::Role =
@@ -100,14 +101,16 @@ pure val eval_witness_sometimesLive = (("passMainChecks", "build-1/main-0", Owne
 ### The preview answers only while it has a version, its project is not deleted, and staff have not taken it down
 
 ```quint
-pure def previewAnswers(a: App): bool = a.preview > 0 and not(a.previewDown) and not(a.withdrawn)
+pure def previewAnswers(a: App): bool = a.preview > 0 and a.previewDown == "" and not(a.withdrawn)
 ```
 
 ### Who opens the preview is chosen in the Share dialog: only the people invited, or anyone with the link
 
 Each change of who may open the project's parts reaches hosting with a newer
 epoch, so a change delivered late or twice is refused, and a pass to the
-preview made under an older epoch is no longer good. Someone invited is
+preview made under an older epoch is no longer good. A pass made under a
+newer epoch than the preview address has heard of yet is good: slop.tech
+made it from the newer choice. Someone invited is
 decided by [Review](../review/index.md); this machine only says whether an
 invitation is needed.
 
@@ -115,9 +118,12 @@ A visitor of a preview that needs an invitation is sent to slop.tech, which
 signs them in once and, if they are the owner or invited, sends them back
 with a pass. The pass names the preview's address, the person and the epoch,
 is good for one minute, and works once, only in the browser that was sent
-for it; the preview address turns it into a pass of its own kept for an hour
-while the epoch holds. Anyone else sees a plain page saying the preview is
-private. The app never sees the pass, slop.tech's own sign-in, or a cookie
+for it; the preview address turns it into a pass of its own kept for ten
+minutes while the epoch holds, so someone whose access ends without a new
+epoch, by leaving or losing a team that was invited, loses the preview
+within ten minutes. While the preview is open to anyone, slop.tech gives a
+pass that names no one, without asking anyone to sign in. Anyone else sees
+a plain page saying the preview is private. The app never sees the pass, slop.tech's own sign-in, or a cookie
 it could set for slop.tech as a whole.
 
 ```quint
@@ -130,7 +136,7 @@ pure def setAudience(a: App, audience: Audience, epoch: int, by: Sender): App =
 
 pure def mayOpenPreview(a: App, invited: bool): bool =
   previewAnswers(a) and (a.audience == Anyone or invited)
-pure def passStillGood(a: App, epoch: int): bool = epoch == a.epoch
+pure def passStillGood(a: App, epoch: int): bool = epoch >= a.epoch
 
 pure def stepTheAudienceMovesOnlyForward(before: App, via: str, after: App): bool =
   after.epoch >= before.epoch and
@@ -161,7 +167,7 @@ by its maker.
 
 ```quint
 pure def canPublish(a: App, by: Sender): bool =
-  mayBuild(by) and a.preview > 0 and not(a.publishedDown) and (a.preview != a.published or not(a.online))
+  mayBuild(by) and a.preview > 0 and a.publishedDown == "" and (a.preview != a.published or not(a.online))
 pure def publish(a: App, by: Sender): App = {
   ...a, published: a.preview, online: true,
   previous: if (a.published > 0 and a.published != a.preview) a.published else a.previous
@@ -172,7 +178,7 @@ pure def publish(a: App, by: Sender): App = {
 
 ```quint
 pure def publishedAnswers(a: App): bool =
-  a.published > 0 and a.online and not(a.paused) and not(a.publishedDown) and not(a.withdrawn)
+  a.published > 0 and a.online and not(a.paused) and a.publishedDown == "" and not(a.withdrawn)
 ```
 
 ### The published app is behind whenever the preview is newer
@@ -200,7 +206,7 @@ as it is. There is one version to go back to, so going back again needs a
 newer publish first. It is not offered for a published app staff took down.
 
 ```quint
-pure def mayGoBack(a: App): bool = a.previous > 0 and not(a.publishedDown)
+pure def mayGoBack(a: App): bool = a.previous > 0 and a.publishedDown == ""
 
 pure def canGoBack(a: App, by: Sender): bool = mayBuild(by) and mayGoBack(a)
 pure def goBack(a: App, by: Sender): App = { ...a, published: a.previous, previous: 0, online: true }
@@ -215,11 +221,11 @@ The preview stays. The toast's Undo, and publishing again later, are
 Republish: the version that was stopped answers again.
 
 ```quint
-pure def canStopPublishing(a: App, by: Sender): bool = mayBuild(by) and a.online and not(a.publishedDown)
+pure def canStopPublishing(a: App, by: Sender): bool = mayBuild(by) and a.online and a.publishedDown == ""
 pure def stopPublishing(a: App, by: Sender): App = { ...a, online: false }
 
 pure def canRepublish(a: App, by: Sender): bool =
-  mayBuild(by) and a.published > 0 and not(a.online) and not(a.publishedDown)
+  mayBuild(by) and a.published > 0 and not(a.online) and a.publishedDown == ""
 pure def republish(a: App, by: Sender): App = { ...a, online: true }
 
 pure def stepRepublishingBringsBackTheSameVersion(before: App, via: str, after: App): bool =
@@ -323,23 +329,23 @@ The maker is told why on the App tab, and cannot put it back. A published
 app taken down shows the takedown as its one status.
 
 ```quint
-pure def isDown(a: App, part: Part): bool = if (part == ThePreview) a.previewDown else a.publishedDown
-pure def withDown(part: Part, down: bool, a: App): App =
-  if (part == ThePreview) { ...a, previewDown: down } else { ...a, publishedDown: down }
+pure def isDown(a: App, part: Part): bool = (if (part == ThePreview) a.previewDown else a.publishedDown) != ""
+pure def withDown(part: Part, why: str, a: App): App =
+  if (part == ThePreview) { ...a, previewDown: why } else { ...a, publishedDown: why }
 
 pure val whyValues = Set("it copies a shop", "")
 
 pure def canTakeDown(a: App, part: Part, why: str, by: Sender): bool = by == Staff and why != "" and not(isDown(a, part))
-pure def takeDown(a: App, part: Part, why: str, by: Sender): App = withDown(part, true, a)
+pure def takeDown(a: App, part: Part, why: str, by: Sender): App = withDown(part, why, a)
 
 pure def canReinstate(a: App, part: Part, by: Sender): bool = by == Staff and isDown(a, part)
-pure def reinstate(a: App, part: Part, by: Sender): App = withDown(part, false, a)
+pure def reinstate(a: App, part: Part, by: Sender): App = withDown(part, "", a)
 
 pure def stepOnlyStaffTakeDown(before: App, via: str, after: App): bool =
   (after.previewDown != before.previewDown or after.publishedDown != before.publishedDown) implies
     (via == "takeDown" or via == "reinstate")
 
-pure def sometimesTakenDown(a: App): bool = a.publishedDown and a.published > 0
+pure def sometimesTakenDown(a: App): bool = a.publishedDown != "" and a.published > 0
 ```
 
 ## Story: Wire and tool bindings for hosting
