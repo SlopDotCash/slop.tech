@@ -1,5 +1,5 @@
 // spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"
-import type { Endpoints } from "@vc/kit"
+import { readSurplusMessage, surplusModel, type Endpoints } from "@vc/kit"
 
 export interface DraftedStory {
   readonly text: string
@@ -10,21 +10,6 @@ export interface DraftedStory {
 export service PrdProviders {
   draftStory(sectionKey: string, storyId: number): DraftedStory!{ readonly retryable: boolean }
   repoRefs(account: string, namespace: string, repo: string): ReadonlyArray<string>!{ readonly retryable: boolean }
-}
-
-schema AnthropicContent {
-  type: string
-  text?: string
-}
-
-schema AnthropicUsage {
-  input_tokens?: number
-  output_tokens?: number
-}
-
-schema AnthropicResponse {
-  content?: ReadonlyArray<AnthropicContent>
-  usage?: AnthropicUsage
 }
 
 schema RefsResponse {
@@ -59,23 +44,19 @@ effect function getJson(url: string, headers: Readonly<Record<string, string>>):
 export function makePrdProviders(secrets: Readonly<Record<string, string>>, endpoints: Endpoints) {
   const llmBase = trimSlash(endpoints.llm)
   const artifactsBase = trimSlash(endpoints.artifacts)
-  const llmKey = secrets.LLM_API_KEY ?? "sk-ant-twin"
+  const llmKey = secrets.LLM_API_KEY?.trim()
   const artifactsToken = secrets.ARTIFACTS_TOKEN ?? "cf_twin_token"
 
   return Layer.succeed(PrdProviders, {
     draftStory: (sectionKey, storyId) => Effect.provide(effect {
+      if (!llmBase || !llmKey) throw { retryable: false }
       const raw = try postJson(
         `${llmBase}/anthropic/v1/messages`,
         { "x-api-key": llmKey, "anthropic-version": "2023-06-01" },
-        { model: "claude-sonnet-4-6", max_tokens: 512, messages: [{ role: "user", content: `Reconcile PRD section ${sectionKey} with story ${storyId}` }] },
+        { model: surplusModel, max_tokens: 512, messages: [{ role: "user", content: `Reconcile PRD section ${sectionKey} with story ${storyId}` }] },
       )
-      const parsed = Schema.decodeUnknownEffect(AnthropicResponse)(raw) catch effect () => { throw retryable }
-      const text = (parsed.content ?? []).flatMap((b) => (b.type === "text" && b.text !== undefined ? [b.text] : [])).join("\n")
-      return {
-        text,
-        inputTokens: parsed.usage?.input_tokens ?? 0,
-        outputTokens: parsed.usage?.output_tokens ?? 0,
-      }
+      const { text, inputTokens, outputTokens } = try readSurplusMessage(raw)
+      return { text, inputTokens, outputTokens }
     }, FetchHttpClient.layer),
     repoRefs: (account, namespace, repo) => Effect.provide(effect {
       const raw = try getJson(

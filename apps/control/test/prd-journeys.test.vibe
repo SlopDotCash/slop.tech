@@ -2,7 +2,8 @@
 import { assert, it } from "@effect/vitest"
 import { billing, signStripePayload, type Wallet } from "@vc/billing"
 import { builds } from "@vc/builds"
-import { leasedChecks } from "@vc/checks"
+import { checksRunKey, leasedChecks } from "@vc/checks"
+import { d1RouteStore } from "@vc/dispatch"
 import { leasedContainers } from "@vc/containers"
 import { ensureDispatchNamespace, hostingWithPublication, previewScriptNameForCell } from "@vc/hosting"
 import { identity } from "@vc/identity"
@@ -18,7 +19,7 @@ import { serveLocal } from "../src/local.vibe"
 import { policiesFor } from "../src/policies.vibe"
 import { makeLeasedRevisionWork } from "../src/revision-work.vibe"
 import { buildRevision } from "../src/revision.build.vibe"
-import { stagingPublication } from "../src/revision.publish.vibe"
+import { tenantPublication } from "../src/revision.publish.vibe"
 import { sendTo, sseEvents } from "./http.ts"
 import { releaseOwner } from "./revision.auth.vibe"
 import { stubBoatRevision } from "./revision.fixture.ts"
@@ -419,7 +420,67 @@ it.live(`spec/checks/index.md, "Story: Check every change" — build the confirm
   },
 )
 
-it.live(`spec/checks/index.md, "Story: Check every change"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/hosting/index.md, "A verified update to main is checked, and main's checked version is its newest update whose run passed" — prepare the pushed revision only under the organization's build lease`, () =>
+it.live(`spec/checks/index.md, "Story: Check every change"; spec/containers/index.md, "Story: Pay only for seconds that work" — a refused Boat start fails only the originating revision without billing a stage`, () =>
+  effect {
+    provide fullTwinLayer(["clock", "boat", "cloudflare"]) {
+      const { endpoints } = try Twins
+      const org = ids.make("OrgId")
+      const project = ids.make("ProjectId")
+      const namespace = `refusal-${ids.make("RunId")}`
+      const dispatch = { apiUrl: endpoints.cloudflare, accountId: "00000000000000000000000000000001", namespace, token: "cf_twin_token", dispatchNamespace: "vibecloud-tenants-test" }
+      const git = { ...dispatch, permits: memoryPermitStore(), clock: { now: Effect.sync(() => Date.now() as Instant) } }
+      const work = makeLeasedRevisionWork({ apiKey: "boat_fixture", endpoints }, git, dispatch)
+      const cells = try inCells([leasedChecks, leasedContainers(work), billing, identity], { namespace, policy: policiesFor("20"), webhooks: false })
+      try ensuring(effect {
+        const wallet = try cells.at({ kind: "org", org })
+        try wallet.command({ kind: "outside", type: "billing.makeOrganization", id: "create-wallet", body: { hadTrial: false } })
+        const ref = { kind: "project" as const, org, project }
+        const owner = releaseOwner(org, ids.make("PersonId"))
+        for (const status of [402, 503]) {
+          const refused = try Effect.promise(() => sendHttp("POST", `${endpoints.boat}/__twin/fail`, {
+            body: { route: "/sandboxes", status, times: status === 402 ? 1 : 20 },
+          }))
+          try expectStatus(refused, 200, "Boat refusal")
+          const id = `run-${status}`
+          const sha = (status === 402 ? "a" : "b").repeat(40)
+          const key = checksRunKey("refs/heads/main", sha)
+          const push = {
+            kind: "outside" as const, type: "repo.pushed", id,
+            body: { id, org, project, thread: "main", ref: "refs/heads/main", sha, via: "edge" },
+          }
+          const projectCell = try cells.at(ref)
+          try projectCell.command(push)
+          try cells.settle()
+          try cells.advance(2_000)
+          if (status === 503) {
+            const pending = try (projectCell.watch("checks", key, owner) |> Stream.take(%, 1) |> Stream.runCollect(%))
+            try same(Schema.decodeUnknownSync(Schema.Struct({ result: Schema.String }))(pending[0]?.state), { result: "Running" })
+            for (let minute = 0; minute < 9; minute += 1) try cells.advance(minuteMs)
+          }
+          try cells.crash(ref)
+          const reopened = try cells.at(ref)
+          try reopened.command(push)
+          try cells.settle()
+          const frames = try (reopened.watch("checks", key, owner) |> Stream.take(%, 1) |> Stream.runCollect(%))
+          const run = try Schema.decodeUnknownEffect(Schema.Struct({
+            result: Schema.String, position: Schema.Number, billed: Schema.Number, opened: Schema.Boolean,
+          }))(frames[0]?.state)
+          try same(run, { result: "Failed", position: 0, billed: 0, opened: true })
+          const detail = try Schema.decodeUnknownEffect(Schema.Struct({
+            runKey: Schema.String, sha: Schema.String, checkLog: Schema.NonEmptyString,
+            stages: Schema.Array(Schema.Struct({ status: Schema.String, secs: Schema.optional(Schema.Number) })),
+          }))(frames[0]?.rows?.[0])
+          try same([detail.runKey, detail.sha, detail.stages[0]], [key, sha, { status: "fail", secs: 0 }])
+          try check(detail.stages.slice(1).every((stage) => stage.status === "wait"), "no checks can run after a refused start")
+        }
+        const balances = try (wallet.watch("billing", "" as InstanceKey, owner) |> Stream.take(%, 1) |> Stream.runCollect(%))
+        try same(Schema.decodeUnknownSync(Schema.Struct({ spent: Schema.Number }))(balances[0]?.state), { spent: 0 })
+      }, cells.close())
+    }
+  },
+)
+
+for (const stage of ["staging", "production"]) it.live(`spec/checks/index.md, "Story: Check every change"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/hosting/index.md, "A verified update to main is checked, and main's checked version is its newest update whose run passed" — prepare the pushed revision only under the organization's build lease in ${stage}`, () =>
   effect {
     provide leasedRevisionTwins {
       const { endpoints } = try Twins
@@ -445,13 +506,15 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/system/index.md
           apiKey: "boat_fixture", endpoints: { ...endpoints, boat: "https://boat.example/api/v1" },
         }, git, dispatch)
         const dir = scratchDir()
-        const hostname = "tenant-stage.slop.tech"
+        const orgSlug = `org-${org.slice(4).toLowerCase()}`
+        const projectSlug = `prj-${project.slice(4).toLowerCase()}`
+        const hostname = stage === "staging" ? "tenant-stage.slop.tech" : `${orgSlug}--${projectSlug}.slop.tech`
         const routesDb = openDatabase(`${dir}/routes.db`)
         const routes = d1FromBridge({
           query: (op) => Promise.resolve(routesDb.rows<Record<string, unknown>>(op.sql, ...op.binds)),
           batch: (ops) => Promise.resolve(ops.map((op) => routesDb.rows<Record<string, unknown>>(op.sql, ...op.binds))),
         })
-        const hosting = hostingWithPublication(stagingPublication({ org, project, sha, hostname }, git, routes))
+        const hosting = hostingWithPublication(tenantPublication(git, routes, stage === "production" ? "production" : { org, project, sha, hostname }))
         const cells = try inCells([leasedChecks, leasedContainers(work), billing, identity, hosting, builds], { dir, namespace, policy: policiesFor("20"), webhooks: false })
         try ensuring(effect {
           const projectRef = { kind: "project" as const, org, project }
@@ -535,6 +598,10 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/system/index.md
             const after = try usage()
             try same([after.machinePaid - before.machinePaid, after.machineProviderMilli - before.machineProviderMilli, before.trialCredit - after.trialCredit], expected)
           }
+          const publicRoute = try Effect.promise(() => d1RouteStore(routes).lookupProduction(orgSlug, projectSlug))
+          if (stage === "production") {
+            try same([publicRoute?.orgId, publicRoute?.projectId, publicRoute?.scriptName, publicRoute?.revisionSha], [org, project, tenant.name, sha])
+          } else try same(publicRoute, undefined)
         }, effect {
           routesDb.close()
           try cells.close()
@@ -1103,6 +1170,19 @@ it.live(`Journey 11: Team, Billing and Data — 4 roles, Trial to Builder top-up
         return current
       }
       try same((try wallet()).balance, 0)
+      const readId = ids.make("IdemKey")
+      const readWallet = (person: PersonId) => env.apiTool("billing_readWallet", `session:${person}`, { org }, readId)
+      try expectStatus(try readWallet(dev), 403, "j11 builder cannot inspect wallet")
+      try same((try readWallet(admin)).json.value, try wallet())
+      const feeId = ids.make("IdemKey")
+      const quote = () => env.apiTool("billing_quoteFee", `session:${dev}`, { org, cost: 200 }, feeId)
+      const quoted = try quote()
+      try same(quoted.json.value, { fee: "Quoted", feeCost: 200 })
+      try same(Object.keys(quoted.json).sort(), ["kind", "seq", "value"])
+      try same((try quote()).json, quoted.json)
+      const acceptedFee = try env.apiTool("billing_acceptFee", `session:${dev}`, { org })
+      try same(acceptedFee.json.value, { fee: "Accepted", feeCost: 200 })
+      try same(Object.keys(acceptedFee.json).sort(), ["kind", "seq", "value"])
       const stripeGet = (path: string) => Effect.tryPromise(() => sendHttp("GET", `${env.endpoints.stripe}/v1/${path}`, {
         headers: { authorization: "Bearer sk_test_twin" },
       }))
@@ -1139,6 +1219,7 @@ it.live(`Journey 11: Team, Billing and Data — 4 roles, Trial to Builder top-up
       try same({ balance: credited.balance, card: credited.card }, { balance: 2500, card: 0 })
       try expectStatus(try webhook("evt_checkout_duplicate"), 200, "j11 Stripe wallet replay")
       try same((try wallet()).balance, 2500)
+      try same((try readWallet(admin)).json.value, try wallet())
       try env.stack.advanceClock(15 * minuteMs)
       const expired = try env.apiTool("billing_topUp", `session:${biller}`, topUp, checkoutIdem)
       try expectStatus(expired, 409, "j11 expired Checkout approval")

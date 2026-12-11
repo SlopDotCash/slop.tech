@@ -3,6 +3,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 import type { AddressInfo } from "node:net"
 import { assert, it } from "@effect/vitest"
+import { initial as initialWallet } from "@vc/billing"
 import { ids } from "@vc/kit"
 import { Layer, ManagedRuntime } from "effect"
 import { act } from "react"
@@ -148,23 +149,28 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     ],
   }
 
+  const wallet = {
+    made: true, spent: 4200, cap: 20000, balance: 4200, trialCredit: 0, included: 0,
+    cashSpent: 3200, markupSpent: 700, paidFor: 2, planCharged: 3000, buildsPaused: false,
+    projectCap: 6543, projectSpent: 347, dormantClosed: false,
+  }
   const scenes: Record<string, unknown> = {
     "org:tidewater/identity/mara": { name: "Tidewater Studio", role },
-    "org:tidewater/billing/": { spentCents: 4200, capCents: 20000, balanceCents: 4200, month: "December" },
     ...(options.checkoutOrg === undefined ? {} : {
       [`org:${options.checkoutOrg}/identity/mara`]: { name: "Tidewater Studio", role },
-      [`org:${options.checkoutOrg}/billing/`]: { spent: 4200, cap: 20000, balance: 4200 },
+      [`org:${options.checkoutOrg}/billing/`]: wallet,
     }),
     "project:tidewater/deleted/projects/deleted": { deleted: deletedProjects },
-    "org:tidewater/billing/detail": {
-      walletBalanceCents: 4200,
-      planName: "Builder",
-      planCentsPerSeat: 1500,
-      seats: 2,
+    "org:tidewater/keys/": { held: false, kind: "Percent", percent: 50, allowance: 0, label: "Launch promo" },
+    "org:tidewater/billing/": {
+      spentCents: 4200,
+      capCents: 20000,
+      balanceCents: 4200,
+      month: "December",
       includedCents: 1000,
       lines: [
         { line: "Machines", providerCents: 900, markupCents: 180 },
-        { line: "Hosting", providerCents: 300, markupCents: 60 },
+        { line: "Hosting", providerCents: 2600, markupCents: 520 },
       ],
       projectCaps: [
         { id: "harbor", name: "Harbor Booking", spentCents: 1200, capCents: 5000 },
@@ -184,6 +190,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         { id: "a1", what: "Deployed v12 of Harbor Booking", by: "Mara Okafor", channel: "Browser", kind: "shipping", minutesAgo: 15 },
       ],
     },
+    "project:tidewater/harbor/hosting/": { pushed: 1, production: 0, paused: false, stopped: false },
     "thread:tidewater/harbor/t1/chat/": {
       autoMerge: false,
       goal: { id: "g1", title: "Ship berth deposits", done: 1, total: 2, running: true },
@@ -194,7 +201,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           state: "review",
           harness: "Claude Code",
           where: "MacBook Air",
-          previewUrl: "t1.harbor.slop.example",
+          checksPassed: true,
           diffFilename: "src/deposits.ts",
           diff: "@@ -1,2 +1,3 @@\n export const minDays = 2\n-export const refundPct = 50\n+export const refundPct = 80\n+export const graceHours = 24",
           checkLog: "pnpm check: all green",
@@ -208,7 +215,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
             { id: "m2", from: "agent", text: "Updated deposit policy and tests." },
           ],
         },
-        { id: "t2", title: "Berth calendar", state: "review", previewUrl: "t2.harbor.slop.example", messages: [] },
+        { id: "t2", title: "Berth calendar", state: "review", previewUrl: "tidewater--harbor--t2.preview.slop.tech", messages: [] },
       ],
     },
     "project:tidewater/harbor/prd/": {
@@ -241,7 +248,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     "project:tidewater/harbor/hosting/ship": {
       web: {
         production: { version: "v12", url: "harbor.slop.example", state: "live" },
-        previews: [{ version: "v13", title: "Grace period refund", url: "v13.harbor.slop.example", state: "ok" }],
+        previews: [{ version: "v13", title: "Grace period refund", url: "tidewater--harbor--t13.preview.slop.tech", state: "ok" }],
         deploys: [
           { v: "v12", what: "Berth calendar", minutesAgo: 60, live: true },
           { v: "v11", what: "Initial launch", minutesAgo: 400 },
@@ -359,8 +366,12 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     ["ios", { activeDeviceSessionId: "sim-1", lastRecordingUrl: "https://r2.slop.example/rec-1.mp4" }],
     ["macos", { activeDeviceSessionId: "mac-1" }],
   ])
+  rowsBySub.set("project:tidewater/harbor/hosting/", [{
+    kind: "hosting_detail",
+    previews: [{ thread: 1, threadId: "t1", previewUrl: "https://tidewater--harbor--t1.preview.slop.tech", state: "Live" }],
+  }])
   if (options.checkoutOrg !== undefined) {
-    rowsBySub.set(`org:${options.checkoutOrg}/billing/`, [{ kind: "walletRefunds", refundableCents: 4200 }])
+    rowsBySub.set(`org:${options.checkoutOrg}/billing/`, [{ kind: "walletRefunds", organizationActive: true, refundableCents: 4200 }])
   }
   const publish = (sub: string, nextState: unknown, rows?: ReadonlyArray<unknown>) => {
     scenes[sub] = nextState
@@ -544,8 +555,11 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
 
         if (tool === "builds_readTarget") {
           const { org, project, key, target } = body
+          if (typeof org !== "string" || typeof project !== "string" || typeof key !== "string" || typeof target !== "string") {
+            return writeJson(req, res, 400, { error: "Invalid device target" })
+          }
           const state = scenes[`project:${org}/${project}/builds/${key}`]
-          const metadata = { org, project, key, ...devices.get(String(key)) }
+          const metadata = { org, project, key, ...devices.get(key) }
           return writeJson(req, res, 200, { kind: "done", seq, value: { state, metadata, platform: target, deviceAvailable: key !== "android" } })
         }
 
@@ -576,6 +590,25 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           } else if (tool === "hosting_promote" && releaseStatus === "approved") releaseStatus = "publishing"
           else return writeJson(req, res, 409, { kind: "refused", why: { kind: "Rejected", event: tool } })
           return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: { ok: true } })
+        }
+
+        if (tool === "billing_changeCap" && options.checkoutOrg !== undefined) {
+          if (body.org !== options.checkoutOrg || typeof body.cap !== "number" || !Number.isInteger(body.cap) || idem === undefined) {
+            return writeJson(req, res, 400, { kind: "refused", why: { kind: "NotAnInput", issues: "expected organization and cap in cents" } })
+          }
+          const next = { ...wallet, cap: body.cap }
+          publish(`org:${options.checkoutOrg}/billing/`, next)
+          return writeJson(req, res, 200, { kind: "done", seq, value: next })
+        }
+
+        if (tool === "keys_redeem" || tool === "keys_giveUp") {
+          const held = tool === "keys_redeem"
+          if (body.org !== "tidewater" || (held && body.code !== "VC-LAUNCH-0050")) {
+            return writeJson(req, res, 400, { kind: "refused", why: { kind: "NotAnInput", issues: "No such key" } })
+          }
+          const next = { held, kind: "Percent", percent: 50, allowance: 0, label: "Launch promo" }
+          publish("org:tidewater/keys/", next)
+          return writeJson(req, res, 200, { kind: "done", seq, value: next })
         }
 
         if ((tool === "billing_topUp" || tool === "billing_refund") && options.checkoutOrg !== undefined) {
@@ -874,7 +907,7 @@ it(`Journey 1 — First app from my agent: connect Claude, confirm device code o
   act(() => navigate("/tidewater/harbor/chat/t1"))
   await page.shows("Deposit refund flow")
   await clickButton("Preview")
-  await page.shows("t1.harbor.slop.example")
+  await page.shows("tidewater--harbor--t1.preview.slop.tech")
   await page.close()
 
   const direct = await mountLoopback("/signin?user_code=KQ7M2298&back=https%3A%2F%2Fother.example&agent=untrusted", { signedIn: false })
@@ -984,6 +1017,14 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   await clickButton("New project")
   const dialogName = await vi.waitFor(() => document.querySelector<HTMLInputElement>("#project-name") ?? assert.fail("no dialog project name"))
   setInput(dialogName, "Todo App")
+  act(() => failing.srv.publish("org:tidewater/billing/", { spent: 4200, cap: 4200, balance: 4200, buildsPaused: true }))
+  await failing.shows("Paused at the spend cap")
+  const create = [...document.querySelectorAll("button")].find((button) => button.textContent === "Create project") ?? assert.fail("no create button")
+  assert.isTrue(create.disabled)
+  assert.isFalse(failing.srv.toolCalls.some((call) => call.tool === "projects_create"))
+  act(() => failing.srv.publish("org:tidewater/billing/", { spent: 4200, cap: 20000, balance: 4200, buildsPaused: false }))
+  await vi.waitFor(() => assert.isFalse(create.disabled))
+  assert.strictEqual(dialogName.value, "Todo App")
   await clickButton("Create project")
   await failing.shows("Project name is required by control")
   assert.notInclude(failing.text(), "Check your limits and try again.")
@@ -1260,6 +1301,21 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
   await page.shows("$1.80")
   await page.shows("Top up")
 
+  const priced = { ...initialWallet, made: true, spent: 4205, cashSpent: 4205, markupSpent: 700, machinePaid: 5, machineProviderMilli: 3600 }
+  const amounts = () => [...document.querySelectorAll('table[aria-label="Itemized usage table"] tbody tr')].map((row) =>
+    [...row.querySelectorAll("td")].slice(1).map((cell) => cell.textContent))
+  act(() => page.srv.publish("org:tidewater/billing/", priced))
+  await vi.waitFor(() => assert.deepStrictEqual(amounts(), [
+    ["$35.00", "$7.00", "$42.00"], ["$0.03", "$0.02", "$0.05"],
+  ]))
+  act(() => page.srv.publish("org:tidewater/billing/", { ...priced, cap: 4201, spent: 4201, cashSpent: 4201, machinePaid: 1 }))
+  await vi.waitFor(() => assert.deepStrictEqual(amounts(), [
+    ["$35.00", "$7.00", "$42.00"], ["$0.03", "−$0.02", "$0.01"],
+  ]))
+  act(() => page.srv.publish("org:tidewater/billing/", { ...priced, machineProviderMilli: undefined }))
+  await vi.waitFor(() => assert.isEmpty(amounts()))
+  assert.include(page.text(), "$42.05")
+
   act(() => {
     page.srv.publish("org:tidewater/billing/", {
       spentCents: 20500,
@@ -1277,6 +1333,26 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
   try {
     const wallet = () => document.querySelector('[aria-label="Wallet balance"]')?.textContent
     await vi.waitFor(() => assert.strictEqual(wallet(), "$42.00"))
+    await checkout.shows("Provider cost$35.00")
+    await checkout.shows("Markup$7.00")
+    await checkout.shows("Usage paid from wallet$32.00")
+    await checkout.shows("Included usage remaining$0.00")
+    await checkout.shows("Plan charged · 2 builders$30.00")
+    assert.notInclude(checkout.text(), "Project spend caps")
+    assert.notInclude(checkout.text(), "$50.00")
+    assert.notInclude(checkout.text(), "$65.43")
+    assert.notInclude(checkout.text(), "No metered usage")
+    await clickButton("Cap $200.00")
+    const input = await vi.waitFor(() => document.querySelector<HTMLInputElement>("#cap-amount") ?? assert.fail("no cap input"))
+    setInput(input, "123.45")
+    await clickButton("Save cap")
+    await checkout.shows("$42.00 of $123.45")
+    assert.deepStrictEqual(checkout.srv.toolCalls.find((call) => call.tool === "billing_changeCap")?.input, { org, cap: 12345 })
+    await clickButton("Cap $123.45")
+    await vi.waitFor(() => assert.strictEqual(document.querySelector<HTMLInputElement>("#cap-amount")?.value, "123.45"))
+    await clickButton("Cancel")
+    act(() => checkout.srv.publish(`org:${org}/billing/`, { spent: 4200, cap: 20000, balance: 4200 }))
+    await checkout.shows("$42.00 of $200.00")
     await clickButton("Top up")
     setInput(await vi.waitFor(() => document.querySelector<HTMLInputElement>("#topup-amount") ?? assert.fail("no top-up amount")), "12.34")
     await clickButton("Continue to Stripe")
@@ -1328,6 +1404,14 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
       { kind: "walletRefunds", refundableCents: 0, latest: { amount: 5434, status: "succeeded" } },
     ]))
     await checkout.shows("Stripe refunded $54.34")
+    act(() => checkout.srv.publish(`org:${org}/billing/`, { made: true, dormantClosed: true, spent: 4200, cap: 20000, balance: 0 }))
+    await checkout.shows("This wallet is inactive.")
+    assert.notInclude(checkout.text(), "Top up")
+    assert.notInclude(checkout.text(), "Cap $200.00")
+    act(() => checkout.srv.publish(`org:${org}/billing/`, { made: false, spent: 0, cap: 5000, balance: 0 }))
+    await checkout.shows("Wallet information is unavailable.")
+    assert.isUndefined(wallet())
+    assert.notInclude(checkout.text(), "$50.00")
   } finally {
     redirect.mockRestore()
   }
@@ -1339,14 +1423,19 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
   await dev.close()
 }, journeyTimeout)
 
-it(`Journey 9 — A deal key: redeem VC-LAUNCH-50 over loopback HTTP and see live discount confirmation (spec/keys/index.md, "Story: Redeem a key"; spec/billing/index.md, "Story: Know what everything costs")`, async () => {
+it(`Journey 9 — A deal key: redeem VC-LAUNCH-0050 over loopback HTTP and see live discount confirmation (spec/keys/index.md, "Story: Redeem a key"; spec/billing/index.md, "Story: Know what everything costs")`, async () => {
   const page = await mountLoopback("/tidewater/billing")
   await page.shows("Redeem key")
   const keyInput = document.querySelector<HTMLInputElement>('input[aria-label="Deal key"]') ?? assert.fail("no deal key input")
-  setInput(keyInput, "VC-LAUNCH-50")
+  setInput(keyInput, "VC-LAUNCH-0050")
   await clickButton("Redeem key")
-  await vi.waitFor(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "keys_redeem")))
-  await page.shows("VC-LAUNCH-50")
+  await page.shows("Launch promo")
+  await page.shows("50% off plan and markup")
+  assert.deepStrictEqual(page.srv.toolCalls.find((c) => c.tool === "keys_redeem")?.input, { org: "tidewater", code: "VC-LAUNCH-0050" })
+  await clickButton("Remove key")
+  await page.shows("Redeem key")
+  assert.notInclude(page.text(), "Launch promo")
+  assert.deepStrictEqual(page.srv.toolCalls.find((c) => c.tool === "keys_giveUp")?.input, { org: "tidewater" })
   await page.close()
 }, journeyTimeout)
 

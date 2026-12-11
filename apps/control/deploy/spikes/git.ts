@@ -148,6 +148,7 @@ const refusedUpstream = (host: RepoHost, repo: RepoRef, response: Response) => {
 };
 
 type Metered = "complete" | "cut" | "tooLarge";
+const maxDiscardBytes = 4 * 1024 * 1024;
 
 type Head = { readonly reader: ReadableStreamDefaultReader<Uint8Array>; readonly chunks: ReadonlyArray<Uint8Array>; readonly commands: Commands | undefined };
 
@@ -189,9 +190,9 @@ function meter({ reader, chunks }: Head, limit: number) {
       seen += chunk.byteLength;
       if (seen > limit) {
         const refused = new PushTooLarge(limit);
+        await drainBounded(reader, maxDiscardBytes - seen);
         verdict.resolve("tooLarge");
         upstream.abort(refused);
-        reader.cancel(refused).catch(() => undefined);
         return controller.error(refused);
       }
       controller.enqueue(chunk);
@@ -217,9 +218,7 @@ const badPush = (why: string) => new Response(`${why}\n`, { status: 400, headers
 
 const tooLarge = (limit: number) => new Response(`${new PushTooLarge(limit).message}\n`, { status: 413, headers: { "content-type": "text/plain", connection: "close" } });
 
-async function drainBounded(body: ReadableStream<Uint8Array> | null, maxBytes: number) {
-  if (body === null) return;
-  const reader = body.getReader();
+async function drainBounded(reader: Head["reader"], maxBytes: number) {
   let seen = 0;
   try {
     while (seen < maxBytes) {
@@ -267,7 +266,7 @@ export async function proxyGit({ request, host, repo, route, limit, deliver, wai
   const pushing = isPush(route);
   const declared = Number(request.headers.get("content-length") ?? "0");
   if (pushing && declared > limit) {
-    await drainBounded(request.body, Math.min(declared, 4 * 1024 * 1024));
+    if (request.body) await drainBounded(request.body.getReader(), Math.min(declared, maxDiscardBytes));
     return tooLarge(limit);
   }
   const head = pushing && !route.advertise ? await headOf(request.body ?? new Blob().stream()) : undefined;

@@ -93,7 +93,6 @@ const controlSecretNames: ReadonlyArray<string> = [
   "WFP_RUNTIME_TOKEN",
   "BOAT_API_KEY",
   "LLM_API_KEY",
-  "LLM_API_BASE_URL",
   "PREVIEW_DOMAIN",
   "SLOP_PREVIEW_DOMAIN",
   "EMAIL_FROM",
@@ -134,6 +133,7 @@ effect function wiring(areas: ReadonlyArray<AreaModule<string>>) {
     const secret = try Effect.orDie(Config.option(Config.String(name)))
     if (Option.isSome(secret)) secrets[name] = secret.value
   }
+  const surplus = secrets.LLM_API_KEY?.trim()
   const endpoints: Endpoints = {
     ...unwired,
     artifacts: secrets.ARTIFACTS_TOKEN?.trim() && secrets.ARTIFACTS_NAMESPACE?.trim() && secrets.CF_ACCOUNT_ID?.trim()
@@ -141,10 +141,10 @@ effect function wiring(areas: ReadonlyArray<AreaModule<string>>) {
     boat: secrets.BOAT_API_KEY?.trim() ? "https://boat.dev/api/v1" : unwired.boat,
     cloudflare: (secrets.WFP_RUNTIME_TOKEN?.trim() || secrets.CLOUDFLARE_API_TOKEN?.trim())
       ? "https://api.cloudflare.com" : unwired.cloudflare,
-    llm: secrets.LLM_API_BASE_URL?.trim() || unwired.llm,
     stripe: secrets.STRIPE_SECRET_KEY?.trim() ? "https://api.stripe.com" : unwired.stripe,
     email: secrets.CF_EMAIL_TOKEN?.trim() ? "https://api.cloudflare.com" : unwired.email,
     ...(Option.isNone(configured) ? {} : (try Effect.orDie(Schema.decodeUnknownEffect(Schema.fromJsonString(Wired))(configured.value)))),
+    llm: surplus ? "https://api.surplusintelligence.ai" : unwired.llm,
   }
   const plan = try Effect.orDie(Config.option(Config.String("BOAT_PLAN")))
   return {
@@ -344,7 +344,9 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
     const enabled = boatKey !== "" && git !== undefined && isD1Like(routes) && Boolean(accountId) && Boolean(token) && Boolean(dispatchNamespace)
     let active = areas
     if (enabled && accountId && token && dispatchNamespace) {
-      const smokeTarget = Option.isSome(smoke) ? smoke.value.target : undefined
+      const publicationTarget = dispatchNamespace === "vibecloud-tenants-production"
+        ? "production" as const
+        : Option.isSome(smoke) ? smoke.value.target : undefined
       const build = makeLeasedRevisionWork(
         { apiKey: boatKey, endpoints: { ...endpoints, boat: endpoints.boat || "https://boat.dev/api/v1" } },
         git,
@@ -353,7 +355,7 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
       active = areas.map((area) => {
         if (area.name === "checks") return checksForRevision(() => true)
         if (area.name === "containers") return leasedContainers(build)
-        if (area.name === "hosting") return hostingWithPublication(tenantPublication(git, routes, smokeTarget))
+        if (area.name === "hosting") return hostingWithPublication(tenantPublication(git, routes, publicationTarget))
         return area
       })
     }

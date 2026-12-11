@@ -93,7 +93,7 @@ const watchOf = (url: string, ...subs: ReadonlyArray<string>) => {
 
 const projectNotes = `${cellName({ kind: "project", org, project })}/notes/${notesKey}`;
 
-interface Event<State> { readonly event: string; readonly sub: string; readonly frame?: { readonly seq: number; readonly state: State } }
+interface Event<State> { readonly event: string; readonly sub: string; readonly frame?: { readonly seq: number; readonly state: State; readonly rows?: readonly unknown[] } }
 
 const openWatch = <State = { readonly notes: ReadonlyArray<string> }>(watched: URL, headers: Record<string, string>, signal: AbortSignal) => Effect.gen(function* () {
   const sse = yield* Effect.promise(() => fetch(watched, { headers, signal }));
@@ -279,7 +279,11 @@ test("Work as a team and fund the wallet: a founder signs in, keeps one credit a
     org, project: todoProject, thread: rootThread, mode: "build", prompt: "Build a new todo app", message: "Build a new todo app",
   }, { cookie: ownerCookie, "idempotency-key": "workerd-founder-thread" });
   expect(threadReply.status).toBe(200);
-  expect(Schema.decodeUnknownSync(Schema.Struct({ kind: Schema.Literal("done") }))(yield* Effect.promise(() => threadReply.json())).kind).toBe("done");
+  const started = Schema.decodeUnknownSync(Schema.Struct({
+    kind: Schema.Literal("done"),
+    value: Schema.Struct({ state: Schema.Struct({ stage: Schema.String }) }),
+  }))(yield* Effect.promise(() => threadReply.json()));
+  expect(started.value.state.stage).toBe("Working");
   const listedProjects = yield* Effect.promise(() => fetch(`${url}/api/v1/lists/projects?org=${encodeURIComponent(org)}`, { headers: { cookie: ownerCookie } }));
   expect(listedProjects.status).toBe(200);
   const projectItems = Schema.decodeUnknownSync(Schema.Struct({ items: Schema.Array(Schema.Struct({ project_id: Schema.String, name: Schema.String })) }))(yield* Effect.promise(() => listedProjects.json())).items;
@@ -287,11 +291,21 @@ test("Work as a team and fund the wallet: a founder signs in, keeps one credit a
   const listedWaiting = yield* Effect.promise(() => fetch(`${url}/api/v1/lists/waiting?org=${encodeURIComponent(org)}&person=${encodeURIComponent(founderId)}`, { headers: { cookie: ownerCookie } }));
   expect(listedWaiting.status).toBe(200);
   const threadStop = new AbortController();
-  const threadStage = yield* Effect.gen(function* () {
+  const threadFrame = yield* Effect.gen(function* () {
     const next = yield* openWatch<{ readonly stage: string }>(watchOf(url, `thread:${org}/${todoProject}/${rootThread}/chat/${rootThread}`), { cookie: ownerCookie }, threadStop.signal);
-    return (yield* next())?.frame?.state.stage;
+    let frame = (yield* next())?.frame;
+    while (frame?.state.stage === "Working") frame = (yield* next())?.frame;
+    return frame;
   }).pipe(Effect.ensuring(Effect.sync(() => threadStop.abort())));
-  expect(threadStage).toBe("Working");
+  expect(threadFrame?.state.stage).toBe("Waiting");
+  const { buildState } = Schema.decodeUnknownSync(Schema.Struct({
+    kind: Schema.Literal("chat_meta"),
+    buildState: Schema.Struct({
+      phase: Schema.String, error: Schema.NonEmptyString,
+      sha: Schema.optional(Schema.String), previewUrl: Schema.optional(Schema.String),
+    }),
+  }))(threadFrame?.rows?.[0]);
+  expect([buildState.phase, buildState.sha, buildState.previewUrl]).toEqual(["failed", undefined, undefined]);
 }));
 
 test("Connect the agent I already use: in local workerd the control Worker answers its routes, sends an agent that has not signed in to where it signs in, and a signed-in CLI's tool call reaches each of the seven cells, which keeps it in its own SQLite (spec/handoff/index.md, \"Story: Connect the agent I already use\")", Effect.gen(function* () {

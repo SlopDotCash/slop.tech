@@ -1,4 +1,4 @@
-// spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Decide what waits on me"; spec/chat/index.md, "Story: Attach files to a prompt or message"
+// spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Decide what waits on me"; spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/billing/index.md, "Story: Never be surprised by a bill"
 import {
   Alert,
   Badge,
@@ -30,7 +30,7 @@ import { navigate } from "../../location.ts"
 import { agoText } from "../../money.ts"
 import { createProjectAndThread, type CreateSource } from "../../projects.ts"
 import { attempt } from "../../run.ts"
-import { may } from "../../shell/may.ts"
+import { may, walletActive } from "../../shell/may.ts"
 import { meterOf, useFrame, valueOf, waitingOf } from "../../shell/watches.ts"
 import { to, type Where } from "../../shell/where.ts"
 import { callTool } from "../../transport.vibe"
@@ -63,13 +63,14 @@ const statusOf = (project: ProjectRow, stopped: boolean): { readonly variant: "d
 
 interface NewProjectDialogProps {
   readonly where: Where
+  readonly pauseReason: string | undefined
   readonly open: boolean
   readonly onOpenChange: (open: boolean) => void
   readonly initialSource: CreateSource
   readonly onCreated: (project: ProjectRow) => void
 }
 
-function NewProjectDialog({ where, open, onOpenChange, initialSource, onCreated }: NewProjectDialogProps) {
+function NewProjectDialog({ where, pauseReason, open, onOpenChange, initialSource, onCreated }: NewProjectDialogProps) {
   const { toast } = useToast()
   const [source, setSource] = useState<CreateSource>(initialSource)
   const [name, setName] = useState("")
@@ -80,6 +81,7 @@ function NewProjectDialog({ where, open, onOpenChange, initialSource, onCreated 
   const [error, setError] = useState<string | undefined>(undefined)
 
   const submit = async () => {
+    if (busy || pauseReason) return
     const cleanName = name.trim() || (source === "prompt" ? prompt.trim().split(/\s+/).slice(0, 3).join(" ") : template)
     if (!cleanName) {
       setError("Give your project a name or prompt.")
@@ -126,7 +128,7 @@ function NewProjectDialog({ where, open, onOpenChange, initialSource, onCreated 
             void submit()
           }}
         >
-          {error ? <Alert variant="destructive">{error}</Alert> : null}
+          {pauseReason ? <Alert variant="warn">{pauseReason}</Alert> : error ? <Alert variant="destructive">{error}</Alert> : null}
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="project-source">Start from</Label>
             <Select id="project-source" value={source} onValueChange={(v) => setSource(v as CreateSource)}>
@@ -169,7 +171,7 @@ function NewProjectDialog({ where, open, onOpenChange, initialSource, onCreated 
             <DialogClose asChild>
               <Button variant="ghost">Cancel</Button>
             </DialogClose>
-            <Button type="submit" disabled={busy} loading={busy}>Create project</Button>
+            <Button type="submit" disabled={busy || !!pauseReason} loading={busy}>Create project</Button>
           </CardFooter>
         </form>
       </DialogContent>
@@ -182,7 +184,7 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
   const role = where.orgFrame?.role
   const canBuild = may(role, "build")
   const canManage = may(role, "manage")
-  const meter = valueOf(useFrame(where.runtime, meterOf(where.org), "missing"))
+  const meter = valueOf(useFrame(where.runtime, may(role, "billing") ? meterOf(where.org) : undefined, "missing"))
   const waiting = valueOf(useFrame(where.runtime, waitingOf(where.org, where.viewer.id)))?.waiting ?? []
   const deleted = valueOf(useFrame(where.runtime, canManage && !ids.parse("OrgId", where.org) ? deletedOf(where.org) : undefined, "missing"))?.deleted ?? []
   const [quickPrompt, setQuickPrompt] = useState(() => loadHomeDraft().prompt)
@@ -196,7 +198,12 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
   const projects = [...createdLocal.filter((c) => !baseProjects.some((p) => p.id === c.id)), ...baseProjects]
   const stopped = meter?.stop?.stopped === true
   const capReached = meter !== undefined && meter.capCents > 0 && meter.spentCents >= meter.capCents
-  const blocked = stopped || capReached
+  const pauseReason = meter && !walletActive(meter) ? "The wallet is inactive. Check Billing before starting a new project."
+    : stopped ? "Production is stopped."
+    : capReached ? "Paused at the spend cap. New projects start when builds resume."
+    : meter?.buildsPaused ? "Builds are paused. Check Billing before starting a new project."
+    : undefined
+  const blocked = pauseReason !== undefined
   const orgProjectIds = new Set(projects.map((p) => p.id))
   const orgWaits = waiting.filter((item) => item.project === undefined || orgProjectIds.has(item.project))
 
@@ -253,7 +260,7 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
       {blocked ? (
         <Alert variant="warn">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span>{stopped ? "Production is stopped. Top up to resume." : "Paused at the spend cap. New projects start when builds resume."}</span>
+            <span>{pauseReason}</span>
             {may(role, "billing") ? (
               <Button asChild size="sm" variant="outline">
                 <Link to={to.orgPlace(where.org, "billing")}>Open billing</Link>
@@ -404,7 +411,8 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
       <NewProjectDialog
         key={`${modal.open}-${modal.source}`}
         where={where}
-        open={modal.open}
+        open={modal.open && canBuild}
+        pauseReason={pauseReason}
         onOpenChange={(open) => setModal((prev) => ({ ...prev, open }))}
         initialSource={modal.source}
         onCreated={(created) => setCreatedLocal((prev) => [created, ...prev])}

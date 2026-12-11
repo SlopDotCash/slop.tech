@@ -17,6 +17,7 @@ import {
   TabsTrigger,
 } from "@repo/ui"
 import { useState } from "react"
+import { PreviewFrame } from "../PreviewFrame.tsx"
 import type { DiffFile, ResolvedChecks, ResolvedPreview } from "./chatFrames.ts"
 
 export type InspectionTab = "changes" | "checks" | "preview"
@@ -31,15 +32,12 @@ const stageBadgeVariant = (state: "ok" | "run" | "fail" | "wait" | "off") => {
   }
 }
 
-const previewBadgeVariant = (state: ResolvedPreview["state"]) => {
-  switch (state) {
-    case "Live": return "success" as const
-    case "Building": return "info" as const
-    case "Lapsed": return "warning" as const
-    case "Failed": return "danger" as const
-    case "None": return "neutral" as const
-  }
-}
+const previewStatus = {
+  Building: "Building live preview…",
+  Lapsed: "This preview has expired.",
+  Failed: "This preview is unavailable.",
+  None: "Waiting for a published preview.",
+} as const
 
 interface InspectionPanelProps {
   readonly tab: InspectionTab
@@ -162,18 +160,18 @@ export function InspectionPanel({
         </TabsContent>
 
         <TabsContent value="preview" className="flex flex-col gap-3 pt-2">
-          {preview.url ? (
+          {preview.state === "Live" ? (
             <div className="flex flex-col gap-3">
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted px-3 py-2">
                 <div className="flex min-w-0 flex-1 items-center gap-2">
-                  <Badge variant={previewBadgeVariant(preview.state)} dot>{preview.state}</Badge>
+                  <Badge variant="success" dot>{preview.state}</Badge>
                   <a
                     href={preview.url}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="min-w-0 truncate font-mono text-xs text-foreground"
                   >
-                    {preview.displayUrl ?? preview.url}
+                    {preview.displayUrl}
                   </a>
                 </div>
                 <CopyButton value={preview.url} label="Copy preview URL" />
@@ -216,11 +214,10 @@ export function InspectionPanel({
               </div>
 
               <div className="overflow-hidden rounded-lg border border-border bg-muted p-1">
-                <iframe
+                <PreviewFrame
                   key={`${preview.url}#${previewVersion ?? ""}#${reloadTick}`}
                   title="Live preview"
-                  src={preview.url}
-                  sandbox="allow-scripts allow-forms allow-popups"
+                  url={preview.url}
                   className={cn(
                     "block h-96 rounded-md border-0 bg-background transition-all",
                     viewport === "mobile" ? "mx-auto w-[375px] max-w-full shadow-sm" : "w-full",
@@ -230,7 +227,7 @@ export function InspectionPanel({
             </div>
           ) : (
             <EmptyState
-              title={preview.state === "Building" || isWorking ? "Building live preview…" : "Preview appears after checks pass"}
+              title={previewStatus[preview.state]}
             />
           )}
         </TabsContent>

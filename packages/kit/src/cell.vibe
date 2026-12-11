@@ -470,12 +470,12 @@ function steppedUpFor(acting: Acting, ask: Ask, now: number) {
 effect function askedFor(def: AnyDef, c: Command, key: string) {
   if (c.kind !== "tool") return undefined
   const bound = def.tools.find((t) => t.instance.fullName === c.tool)
-  if (bound?.instance.stepUp !== "Passkey") return undefined
+  if (bound === undefined || bound.instance.does.tag === "Reads") return undefined
   const decoded = (decodeWith(bound.input, c.input) |> Effect.map(%, (value) => ({ value }))) catch () => undefined
   if (decoded === undefined) return undefined
   const asked: Asked = {
     digest: try hmac(key, `${c.tool}\u0000${exactForm(decoded.value)}`),
-    shown: fromJson(toJson(shownForm(bound.input, decoded.value))),
+    shown: bound.instance.stepUp === "Passkey" ? fromJson(toJson(shownForm(bound.input, decoded.value))) : undefined,
   }
   return asked
 }
@@ -488,17 +488,37 @@ effect function askKey() {
   return made
 }
 
+const SavedCommand = Schema.fromJsonString(Schema.Struct({
+  digest: Schema.String,
+  reply: Schema.Struct({
+    kind: Schema.Literal("done"),
+    value: Schema.optional(Schema.Unknown),
+    before: Schema.optional(Schema.Unknown),
+    after: Schema.optional(Schema.Unknown),
+    seq: Schema.Int,
+  }),
+}))
+
 effect function onTool(r: Run, c: ToolCommand, asked: Asked | undefined): Reply!ToolError!Store {
   const key = commandKey(c)
-  const [done] = try rows<{ readonly result: string }>("select result from commands where key = ?", key)
-  if (done !== undefined) return fromJson(done.result) as Reply
   const bound = r.cell.def.tools.find((t) => t.instance.fullName === c.tool)
   if (bound === undefined) return try fail({ kind: "NotAnInput", issues: `no tool ${c.tool} in this cell` })
   const input = decodeWith(bound.input, c.input) catch effect (error) => { try fail({ kind: "NotAnInput", issues: String(error) }) }
+  if (asked !== undefined) {
+    const [done] = try rows<{ readonly result: string }>("select result from commands where key = ?", key)
+    if (done !== undefined) {
+      const saved = Schema.decodeUnknownOption(SavedCommand)(done.result)
+      if (Option.isNone(saved) || saved.value.digest !== asked.digest) {
+        return try fail({ kind: "NotAnInput", issues: "Cannot reuse an idempotency key without matching the original input" })
+      }
+      return { ...saved.value.reply, value: saved.value.reply.value }
+    }
+  }
   const approval = bound.instance.stepUp === "Passkey" ? try stepUp(r, c, key, asked) : undefined
   if (approval !== undefined && approval.kind === "refused") return approval
   const store = try CellStore
-  const hosts = hostsOfArea(r.cell, c.tool.split("_")[0] ?? "")
+  const area = c.tool.split("_")[0] ?? ""
+  const hosts = hostsOfArea(r.cell, area)
   const cause = position(r.cell, "~tool", c.idem, 0)
   const first: { stepped?: Stepped } = {}
   const send = (target: InstanceKey, event: unknown, by: unknown, detail?: unknown) => Effect.provideService(effect {
@@ -508,9 +528,12 @@ effect function onTool(r: Run, c: ToolCommand, asked: Asked | undefined): Reply!
     first.stepped ??= stepped
     return { before: stepped.before, after: stepped.after }
   }, CellStore, store)
-  const value = try bound.handler.run(c.acting, input, send)
+  const read = Effect.provideService(effect {
+    return try frameOf(r.cell, area, bound.handler.at(input).key)
+  }, CellStore, store)
+  const value = try bound.handler.run(c.acting, input, send, read)
   const reply: Reply = { kind: "done", value, before: first.stepped?.before, after: first.stepped?.after, seq: first.stepped?.seq ?? 0 }
-  try run("insert into commands (key, result, at) values (?, ?, ?)", key, toJson(reply), r.now)
+  if (asked !== undefined) try run("insert into commands (key, result, at) values (?, ?, ?)", key, toJson({ digest: asked.digest, reply }), r.now)
   if (approval !== undefined) {
     try dropAsks(r, "id = ?", approval.ask.id)
     const passkey = c.acting.principal.kind === "person" ? c.acting.principal.passkey : undefined

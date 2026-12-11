@@ -364,6 +364,8 @@ effect function projectToolOutcome(name: string, validated: unknown, reply: Extr
   }))
 }
 
+const FeeReceipt = Schema.Struct({ fee: Schema.Literals(["Quoted", "Accepted"]), feeCost: Schema.Int })
+
 effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown, evidence: Evidence, idem: IdemKey, url: URL) {
   const tool = tools.find((t) => t.instance.fullName === name)
   if (tool === undefined) return { status: 404, reply: refused({ kind: "NotAnInput", issues: `no tool named ${name}` }) }
@@ -378,6 +380,10 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
   if (name === "builds_openDevice" && !(try mayOpenDevice(at.cell, who.value))) return { status: 409, reply: refused({ kind: "NoLease" }) }
   const reply = try (try Cells).command(at.cell, { kind: "tool", tool: name, acting: who.value, input: raw, idem })
   if (name === "billing_topUp" && reply.kind === "done") return try openWalletCheckout(at.cell, who.value, reply.value, idem, url)
+  if ((name === "billing_quoteFee" || name === "billing_acceptFee") && reply.kind === "done") {
+    const { fee, feeCost } = try orDie(Schema.decodeUnknownEffect(FeeReceipt)(reply.value))
+    return { status: 200, reply: { kind: "done" as const, value: { fee, feeCost }, seq: reply.seq } }
+  }
   if (reply.kind === "done") try projectToolOutcome(name, input.value, reply, who.value)
   return { status: reply.kind === "refused" ? statusOf(reply.why) : 200, reply }
 }
@@ -537,9 +543,9 @@ effect function watcher(edge: Edge, evidence: Evidence, { cell, area, key }: Cel
   return who.value
 }
 
-effect function stillWatching(edge: Edge, subscription: CellSubscription) {
+effect function currentViewer(edge: Edge, subscription: CellSubscription) {
   const evidence = try signedIn(edge)
-  return evidence !== undefined && (try watcher(edge, evidence, subscription)) !== undefined
+  return evidence === undefined ? undefined : try watcher(edge, evidence, subscription)
 }
 
 effect function watch(edge: Edge) {
@@ -582,7 +588,14 @@ effect function watch(edge: Edge) {
     allowed += 1
     streams.push(cells.watch(cell, area, key, who).pipe(
       Stream.mapEffect((frame) => effect {
-        if (!(try Effect.provideContext(stillWatching(edge, subscription), context))) throw { kind: "Forbidden" as const }
+        const current = try Effect.provideContext(currentViewer(edge, subscription), context)
+        if (current === undefined) throw { kind: "Forbidden" as const }
+        if (area === "identity" && cell.kind === "org" && current.role !== undefined &&
+            (current.principal.kind === "person" || current.principal.kind === "agent") &&
+            String(key) === current.principal.person && frame.state !== null && typeof frame.state === "object") {
+          const state = { ...frame.state, role: current.role, watched: current.role }
+          return try sse("frame", { sub, frame: { ...frame, state } })
+        }
         return try sse("frame", { sub, frame })
       }),
       Stream.catch(() => refusedWatch(sub)),

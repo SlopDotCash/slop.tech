@@ -11,6 +11,7 @@ export interface RouteRecord {
   readonly orgId: string
   readonly projectId: string
   readonly scriptName: string
+  readonly revisionSha?: string
   readonly env: RouteEnv
   readonly status: RouteStatus
   readonly threadId?: string
@@ -139,6 +140,7 @@ export function decodeRouteRecord(raw: unknown): RouteRecord | undefined {
     orgId: rec.orgId,
     projectId: rec.projectId,
     scriptName: rec.scriptName,
+    ...(typeof rec.revisionSha === "string" ? { revisionSha: rec.revisionSha } : {}),
     env: rec.env,
     status: rec.status,
     ...(typeof rec.threadId === "string" ? { threadId: rec.threadId } : {}),

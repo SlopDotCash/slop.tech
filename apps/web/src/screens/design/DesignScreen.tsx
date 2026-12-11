@@ -21,7 +21,7 @@ import { may } from "../../shell/may.ts"
 import { useFrame, valueOf } from "../../shell/watches.ts"
 import { to, type Where } from "../../shell/where.ts"
 import { callTool } from "../../transport.vibe"
-import { CommentSchema, type CommentRow, commentVariant, type ReplyRow, threadOf, VersionSchema } from "./frames.ts"
+import { CommentSchema, type CommentRow, commentVariant, isPrototypeVersion, type ReplyRow, threadOf, VersionSchema } from "./frames.ts"
 import { CommentThread, PrototypeViewer } from "./Prototype.tsx"
 
 const DesignFrameSchema = Schema.Struct({
@@ -48,7 +48,7 @@ export function DesignScreen({ where }: { readonly where: Where }) {
   const { toast } = useToast()
   const projectId = (where.route.params.project ?? "") as ProjectId
   const canBuild = may(where.orgFrame?.role, "build")
-  const live = useFrame(where.runtime, projectId ? designOf(where.org, projectId) : undefined, "missing")
+  const live = useFrame(where.runtime, canBuild && projectId ? designOf(where.org, projectId) : undefined, "missing")
   const frame = valueOf(live)
   const [versionPick, setVersionPick] = useState<number | undefined>(undefined)
   const [selected, setSelected] = useState<number | undefined>(undefined)
@@ -57,12 +57,14 @@ export function DesignScreen({ where }: { readonly where: Where }) {
   const [replies, setReplies] = useState<Readonly<Record<number, ReadonlyArray<ReplyRow>>>>({})
   const [busy, setBusy] = useState(false)
 
+  if (where.orgFrame && !canBuild) return <EmptyState title="This account cannot open project previews." />
   if (live.kind === "waiting") return <EmptyState title="Loading the prototype" />
   const versions = [...(frame?.versions ?? [])].sort((a, b) => b.n - a.n)
   const newest = versions[0]
   if (!frame || !newest) return <EmptyState title="No prototype yet. The first thread that builds a screen adds version 1." />
 
   const version = versions.find((v) => v.n === versionPick) ?? newest
+  if (!isPrototypeVersion(version)) return <EmptyState title="This preview is unavailable." />
   const shareOn = shareOverride ?? frame.share.on
   const comments = frame.comments
     .filter((c) => c.v <= version.n)

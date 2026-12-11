@@ -1038,7 +1038,7 @@ pure val acceptProjectsRestoreBilling: W::Wire = {
 
 pure val toolReadWallet: T::Tool = {
   name: "readWallet", fullName: "billing_readWallet", does: T::Reads, as: Set(),
-  needs: "Nothing", surfaces: Set(T::Web, T::Agent, T::Cli), stepUp: T::NoStepUp, machine: reflected
+  needs: "SeeUsage", surfaces: Set(T::Web, T::Agent, T::Cli), stepUp: T::NoStepUp, machine: reflected
 }
 pure val toolReadInvoices: T::Tool = {
   name: "readInvoices", fullName: "billing_readInvoices", does: T::Reads, as: Set(),

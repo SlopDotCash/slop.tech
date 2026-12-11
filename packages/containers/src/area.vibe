@@ -418,7 +418,8 @@ function containersArea(revisionWork?: LeasedRevisionWork) {
   emits: [
     ...(revisionWork === undefined ? [] : [emit<Container, unknown, RevisionChecks & { readonly runKey?: string }>(
       gen.emitContainersReportRevisionChecks.instance,
-      (_accepted, _before, detail) => {
+      (accepted, before, detail) => {
+        if (accepted.phase === "Destroyed" && (before as Container).phase !== "Provisioning") return undefined
         const report = Schema.decodeUnknownOption(RevisionChecksSchema)(detail)
         if (Option.isNone(report)) return undefined
         const runKey = typeof detail === "object" && detail !== null && "runKey" in detail && typeof (detail as { readonly runKey?: unknown }).runKey === "string"

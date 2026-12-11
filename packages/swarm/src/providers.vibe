@@ -1,5 +1,5 @@
 // spec/swarm/index.md, "Story: Give a goal and let it run"
-import type { Endpoints } from "@vc/kit"
+import { readSurplusMessage, surplusModel, type Endpoints } from "@vc/kit"
 
 export interface PlannedDecomposition {
   readonly summary: string
@@ -16,21 +16,6 @@ export service SwarmProviders {
   decompose(goalKey: string, tasks: number): PlannedDecomposition!{ readonly retryable: boolean }
   dispatchWorker(vendor: "codex" | "grok", taskKey: string, branch: string): WorkerLaunch!{ readonly retryable: boolean }
   repoRefs(account: string, namespace: string, repo: string): ReadonlyArray<string>!{ readonly retryable: boolean }
-}
-
-schema AnthropicContent {
-  type: string
-  text?: string
-}
-
-schema AnthropicUsage {
-  input_tokens?: number
-  output_tokens?: number
-}
-
-schema AnthropicResponse {
-  content?: ReadonlyArray<AnthropicContent>
-  usage?: AnthropicUsage
 }
 
 schema HarnessResponse {
@@ -72,24 +57,20 @@ export function makeSwarmProviders(secrets: Readonly<Record<string, string>>, en
   const llmBase = trimSlash(endpoints.llm)
   const harnessBase = trimSlash(endpoints.harness)
   const artifactsBase = trimSlash(endpoints.artifacts)
-  const llmKey = secrets.LLM_API_KEY ?? "sk-ant-twin"
+  const llmKey = secrets.LLM_API_KEY?.trim()
   const harnessToken = secrets.HARNESS_TOKEN ?? "twin-harness-token"
   const artifactsToken = secrets.ARTIFACTS_TOKEN ?? "cf_twin_token"
 
   return Layer.succeed(SwarmProviders, {
     decompose: (goalKey, tasks) => Effect.provide(effect {
+      if (!llmBase || !llmKey) throw { retryable: false }
       const raw = try postJson(
         `${llmBase}/anthropic/v1/messages`,
         { "x-api-key": llmKey, "anthropic-version": "2023-06-01" },
-        { model: "claude-sonnet-4-6", max_tokens: 512, messages: [{ role: "user", content: `Plan DAG for goal ${goalKey} with ${tasks} tasks` }] },
+        { model: surplusModel, max_tokens: 512, messages: [{ role: "user", content: `Plan DAG for goal ${goalKey} with ${tasks} tasks` }] },
       )
-      const parsed = Schema.decodeUnknownEffect(AnthropicResponse)(raw) catch effect () => { throw retryable }
-      const summary = (parsed.content ?? []).flatMap((b) => (b.type === "text" && b.text !== undefined ? [b.text] : [])).join("\n")
-      return {
-        summary,
-        inputTokens: parsed.usage?.input_tokens ?? 0,
-        outputTokens: parsed.usage?.output_tokens ?? 0,
-      }
+      const { text, inputTokens, outputTokens } = try readSurplusMessage(raw)
+      return { summary: text, inputTokens, outputTokens }
     }, FetchHttpClient.layer),
     dispatchWorker: (vendor, taskKey, branch) => Effect.provide(effect {
       const url = vendor === "grok" ? `${harnessBase}/grok/v1/agents` : `${harnessBase}/codex/v1/handoff`

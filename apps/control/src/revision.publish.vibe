@@ -15,7 +15,7 @@ export const SmokeTarget = Schema.Struct({
 
 export type SmokeTargetConfig = typeof SmokeTarget.Type
 
-export function smokeRevision(target: SmokeTargetConfig, source: SourceRevision): boolean {
+function smokeRevision(target: SmokeTargetConfig, source: SourceRevision): boolean {
   return source.org === target.org && source.project === target.project &&
     source.sha === target.sha && source.ref === "refs/heads/main"
 }
@@ -42,62 +42,16 @@ function makeRegisterPreview(database: D1DatabaseLike) {
   }
 }
 
-export function stagingPublication(target: SmokeTargetConfig, git: GitEdgeConfig, database: D1DatabaseLike): PublicationWork {
-  return {
-    registerPreview: makeRegisterPreview(database),
-    activate: (candidate) => effect {
-      const source = candidate.source
-      const org = ids.parse("OrgId", source.org)
-      const project = ids.parse("ProjectId", source.project)
-      if (org === undefined || project === undefined || !smokeRevision(target, source)) throw { retryable: false }
-      const liveSha = try Effect.tryPromise({
-        try: () => advertisedShaOf(git, { org, project }, `release:${project}`, source.ref),
-        catch: () => ({ retryable: true }),
-      })
-      if (liveSha !== source.sha) throw { retryable: false }
-      const active = try Effect.tryPromise({
-        try: async () => {
-          const routes = await d1ReleaseRouteStore(database)
-          const intent = {
-            id: source.id, sha: source.sha, generation: candidate.version,
-            route: { kind: "custom" as const, hostname: target.hostname },
-          }
-          await routes.reserve(intent)
-          return await routes.activate(intent, {
-            orgId: org,
-            projectId: project,
-            scriptName: candidate.artifact.scriptName,
-            customHostname: target.hostname,
-            env: "production",
-            status: "active",
-            deployedAt: Date.now(),
-          })
-        },
-        catch: () => ({ retryable: true }),
-      })
-      if (active?.scriptName !== candidate.artifact.scriptName || active.orgId !== org || active.projectId !== project) throw { retryable: false }
-      return `https://${target.hostname}`
-    },
-  }
-}
-
-function slugPart(raw: string): string {
-  return raw.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").replace(/--+/g, "-").slice(0, 48) || "app"
-}
-
 export function tenantPublication(
   git: GitEdgeConfig,
   database: D1DatabaseLike,
-  smoke?: SmokeTargetConfig,
-  prodDomain = "slop.tech",
+  target: "production" | SmokeTargetConfig | undefined,
 ): PublicationWork {
   return {
     registerPreview: makeRegisterPreview(database),
     activate: (candidate) => effect {
       const source = candidate.source
-      if (smoke !== undefined && smokeRevision(smoke, source)) {
-        return try stagingPublication(smoke, git, database).activate(candidate)
-      }
+      if (!target || (target !== "production" && !smokeRevision(target, source))) throw { retryable: false }
       const org = ids.parse("OrgId", source.org)
       const project = ids.parse("ProjectId", source.project)
       if (org === undefined || project === undefined || source.ref !== "refs/heads/main") throw { retryable: false }
@@ -106,20 +60,23 @@ export function tenantPublication(
         catch: () => ({ retryable: true }),
       })
       if (liveSha !== source.sha) throw { retryable: false }
-      const orgSlug = slugPart(org)
-      const projectSlug = slugPart(project)
+      const orgSlug = org.toLowerCase().replace("_", "-")
+      const projectSlug = project.toLowerCase().replace("_", "-")
+      const route = target === "production"
+        ? { kind: "production" as const, orgSlug, projectSlug }
+        : { kind: "custom" as const, hostname: target.hostname }
       const active = try Effect.tryPromise({
         try: async () => {
           const routes = await d1ReleaseRouteStore(database)
           const intent = {
-            id: source.id, sha: source.sha, generation: candidate.version,
-            route: { kind: "production" as const, orgSlug, projectSlug },
+            id: source.id, sha: source.sha, generation: candidate.version, route,
           }
           await routes.reserve(intent)
           return await routes.activate(intent, {
             orgId: org,
             projectId: project,
             scriptName: candidate.artifact.scriptName,
+            ...(route.kind === "custom" ? { customHostname: route.hostname } : { revisionSha: source.sha }),
             env: "production",
             status: "active",
             deployedAt: Date.now(),
@@ -128,7 +85,12 @@ export function tenantPublication(
         catch: () => ({ retryable: true }),
       })
       if (active?.scriptName !== candidate.artifact.scriptName || active.orgId !== org || active.projectId !== project) throw { retryable: false }
-      return `https://${orgSlug}--${projectSlug}.${prodDomain}`
+      if (route.kind === "custom") {
+        if (active.customHostname !== route.hostname) throw { retryable: false }
+        return `https://${route.hostname}`
+      }
+      if (active.revisionSha !== source.sha) throw { retryable: false }
+      return `https://${orgSlug}--${projectSlug}.slop.tech`
     },
   }
 }

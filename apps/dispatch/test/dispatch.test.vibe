@@ -16,12 +16,14 @@ import dispatchWorker, {
 } from "../src/index.ts"
 
 module node {
+  import { chromium } from "playwright"
   import {
     analyticsEngineSink,
     d1RouteStore,
     httpMeteringSink,
     kvRouteStore,
     type AnalyticsEngineDataPoint,
+    type D1DatabaseLike,
     type DispatchNamespaceBinding,
     type ExecutionContextLike,
     type MeteringSink,
@@ -63,8 +65,8 @@ module node {
   }
 
   /** @throws {never} */
-  export function makeReq(url: string, headers?: Readonly<Record<string, string>>): Request {
-    return new Request(url, headers === undefined ? undefined : { headers })
+  export function makeReq(url: string, headers?: Readonly<Record<string, string>>, method = "GET"): Request {
+    return new Request(url, { headers, method })
   }
 
   /** @throws {never} */
@@ -143,10 +145,10 @@ module node {
   }
 
   /** @throws {never} */
-  export function makeKvAndD1Stores(entries: ReadonlyArray<readonly [string, unknown]>): { readonly kvStore: RouteStore; readonly d1Store: RouteStore } {
+  export function makeKvAndD1Stores(entries: ReadonlyArray<readonly [string, unknown]>): { readonly kvStore: RouteStore; readonly d1Store: RouteStore; readonly db: D1DatabaseLike } {
     const map = new Map<string, string>(entries.map(([k, v]) => [k, JSON.stringify(v)]))
     const kvStore = kvRouteStore({ get: async (key) => map.get(key) ?? null })
-    const d1Store = d1RouteStore({
+    const db: D1DatabaseLike = {
       prepare: () => ({
         bind: (key) => ({
           first: async <T,>() => {
@@ -155,8 +157,25 @@ module node {
           },
         }),
       }),
-    })
-    return { kvStore, d1Store }
+    }
+    return { kvStore, d1Store: d1RouteStore(db), db }
+  }
+
+  export async function openTenant(origin: string, serve: (request: Request) => Promise<Response>) {
+    const browser = await chromium.launch()
+    try {
+      const page = await browser.newPage()
+      await page.route("**/*", async (route) => {
+        const request = route.request()
+        const response = await serve(makeReq(request.url(), request.headers(), request.method()))
+        await route.fulfill({ status: response.status, headers: Object.fromEntries(response.headers), body: await response.text() })
+      })
+      await page.goto(origin)
+      await page.getByRole("button").click()
+      return { active: await page.getByRole("button").isDisabled(), isolated: await page.evaluate("self.origin") === "null" }
+    } finally {
+      await browser.close()
+    }
   }
 
   /** @throws {never} */
@@ -214,6 +233,7 @@ import {
   makeTextRes,
   makeTimedDispatcher,
   makeWaitCollector,
+  openTenant,
   readHeader,
   readWsId,
 } from node
@@ -491,6 +511,79 @@ it.live(`Ship to production safely: stopped production, suspended orgs, deleted 
       errorLogsRecorded: 4,
     },
   )
+})
+
+it.live(`Ship to production safely: the published D1 revision serves its interactive assets only at the owning tenant address (spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Keep secrets in their environment")`, () => effect {
+  const org = "01JMA9X45HH3S3BS4Z6CE00DZE"
+  const project = "01JMA9X45HH3S3BS4Z6CE00DZF"
+  const orgSlug = `org-${org.toLowerCase()}`
+  const projectSlug = `prj-${project.toLowerCase()}`
+  const host = `${orgSlug}--${projectSlug}.slop.tech`
+  const origin = `https://${host}`
+  const key = productionRouteKey(orgSlug, projectSlug)
+  const sha = "abc123456789abcdef123456789abcdef1234567"
+  const record: RouteRecord = {
+    orgId: `org_${org}`, projectId: `prj_${project}`, env: "production", status: "active",
+    revisionSha: sha, scriptName: `tenant-${sha.slice(0, 12)}-${"b".repeat(36)}`,
+  }
+  const calls: Array<Request> = []
+  const env: DispatchEnv = {
+    STATIC_PRODUCTION_DOMAIN: "slop.tech",
+    DISPATCH_INGRESS_HOST: "tenant-stage.slop.tech",
+    ROUTES_DB: makeKvAndD1Stores([
+      [key, record],
+      [customDomainKey("tenant-stage.slop.tech"), { ...record, scriptName: "exact" }],
+      [customDomainKey("customer.example"), record],
+      [previewRouteKey("acme", "todo", "7"), { ...record, env: "preview" }],
+    ]).db,
+    ROUTES: { get: async () => JSON.stringify({ ...record, scriptName: "stale" }) },
+    DISPATCHER: {
+      get: (script) => ({
+        fetch: async (req) => {
+          calls.push(req)
+          const headers = {
+            "set-cookie": "danger=1; Domain=slop.tech",
+            "x-slop-revision": req.url.endsWith("/mismatch") ? "a".repeat(40) : sha,
+          }
+          if (script !== record.scriptName) return makeTextRes(script)
+          if (req.url.endsWith("/redirect")) return makeTextRes("", 302, { ...headers, location: "https://slop.tech/" })
+          if (req.url.endsWith("/app.js")) return makeTextRes('import { activate } from "./button.js"; activate()', 200, { ...headers, "content-type": "text/javascript" })
+          if (req.url.endsWith("/button.js")) return makeTextRes('export function activate(){const b=document.querySelector("button");b.onclick=()=>b.disabled=true}', 200, { ...headers, "content-type": "text/javascript" })
+          return makeTextRes('<button>Go</button><script type="module" src="/app.js"></script>', 200, { ...headers, "content-type": "text/html" })
+        },
+      }),
+    },
+  }
+  const serve = (req: Request) => dispatchWorker.fetch(req, env)
+  const page = try promise(() => serve(makeReq(origin, { cookie: "private=1", authorization: "Bearer secret", "x-api-key": "private", referer: "https://slop.tech/" })))
+  try same([page.status, readHeader(page, "x-slop-revision"), readHeader(page, "set-cookie")], [200, sha, null])
+  try same(["cookie", "authorization", "x-api-key", "referer"].map((name) => readHeader(calls[0], name)), [null, null, null, null])
+  const rendered = try promise(() => openTenant(origin, serve))
+  try same(rendered, { active: true, isolated: true })
+  const exact = try promise(() => serve(makeReq("https://tenant-stage.slop.tech/")))
+  try same(try promise(() => exact.text()), "exact")
+  const head = try promise(() => serve(makeReq(origin, {}, "HEAD")))
+  try same([head.status, try promise(() => head.text())], [200, ""])
+  for (const path of ["/mismatch", "/redirect"]) {
+    const refused = try promise(() => serve(makeReq(origin + path)))
+    try same([refused.status, readHeader(refused, "location"), readHeader(refused, "x-slop-revision")], [502, null, null])
+  }
+  for (const request of [makeReq(origin, {}, "POST"), makeReq(origin, { upgrade: "websocket" }), makeReq(origin, { upgrade: "h2c" })]) {
+    try same((try promise(() => serve(request))).status, 405)
+  }
+  for (const other of ["customer.example", "dispatch.account.workers.dev", "acme--todo--t7.preview.slop.tech", "acme--todo.slop.tech"]) {
+    try same((try promise(() => serve(makeReq(`https://${other}/`, { host })))).status, 404)
+  }
+  for (const bad of [{ ...record, orgId: `org_${project}` }, { ...record, env: "preview" }, { ...record, scriptName: "exact" }, { ...record, revisionSha: undefined }]) {
+    const rejected = try promise(() => dispatchWorker.fetch(makeReq(origin), { ...env, ROUTES_DB: makeKvAndD1Stores([[key, bad]]).db }))
+    try same(rejected.status, 404)
+  }
+  const suspended = try promise(() => dispatchWorker.fetch(makeReq(origin), { ...env, ROUTES_DB: makeKvAndD1Stores([[key, { ...record, status: "suspended" }]]).db }))
+  try same(suspended.status, 503)
+  const noDb = try promise(() => dispatchWorker.fetch(makeReq(origin), { ...env, ROUTES_DB: undefined, DISPATCH_INGRESS_HOST: undefined }))
+  try same(noDb.status, 404)
+  const noExact = try promise(() => dispatchWorker.fetch(makeReq(origin), { ...env, DISPATCH_INGRESS_HOST: undefined }))
+  try same([noExact.status, readHeader(noExact, "x-slop-revision")], [200, sha])
 })
 
 it.live(`Keep secrets in their environment: dispatch strips slop.tech auth headers and cookies and passes through WebSocket upgrades (spec/hosting/index.md, "Story: Keep secrets in their environment")`, () => effect {

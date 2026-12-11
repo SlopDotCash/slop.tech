@@ -267,6 +267,13 @@ deployed on its own. A newer pass on a thread closes only that thread's
 request ([above](#a-pass-closes-only-the-request-for-the-branch-that-passed)),
 so one thread can ship while another's newer push is being checked.
 
+Slop serves a static production release at `org-<id>--prj-<id>.slop.tech`.
+The public route identifies the organization, project, checked commit and
+immutable Worker. Dispatch serves only the matching release, strips credentials
+and isolates scripts from the Slop session. The wildcard excludes staging,
+both cache services and both dedicated tenant hosts. Staging can publish
+its configured test release only to its own dedicated tenant host.
+
 A thread's checked version can go to production before the thread is
 merged. The deploy then merges it, and the request and its approval say so
 ("Merge and deploy …"): an approved deploy is the person's merge

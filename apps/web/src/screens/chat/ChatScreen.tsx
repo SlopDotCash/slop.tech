@@ -272,22 +272,6 @@ function ChatMessagesCard({
                 {msg.kind === "error" ? <span className="mb-1 block text-xs font-medium text-destructive">Build error</span> : null}
                 {msg.text ? <p className="whitespace-pre-wrap">{msg.text}</p> : null}
                 {msg.diffSummary ? <p className="mt-1.5 font-mono text-xs text-muted-foreground">{msg.diffSummary}</p> : null}
-                {msg.previewUrl ? (
-                  <div className="mt-2 flex flex-wrap items-center gap-2">
-                    <Badge variant="success" dot>Preview ready</Badge>
-                    <Button type="button" size="sm" variant="outline" onClick={() => onOpenPanel("preview")}>
-                      View preview
-                    </Button>
-                    <a
-                      href={msg.previewUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="truncate font-mono text-xs underline"
-                    >
-                      {msg.previewUrl.replace(/^https?:\/\//i, "")}
-                    </a>
-                  </div>
-                ) : null}
                 {msg.attachments && msg.attachments.length > 0 ? (
                   <AttachmentChips
                     attachments={msg.attachments}
@@ -331,7 +315,7 @@ function ChatMessagesCard({
               </Alert>
             ) : null}
 
-            {active.state === "review" && preview.url && !hasBuildError && !messages.some((msg) => msg.previewUrl === preview.url) ? (
+            {active.state === "review" && preview.url && !hasBuildError ? (
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card px-3.5 py-3 text-sm">
                 <div className="flex min-w-0 flex-col gap-0.5">
                   <div className="flex items-center gap-2">
@@ -348,7 +332,7 @@ function ChatMessagesCard({
                     rel="noopener noreferrer"
                     className="truncate font-mono text-xs text-muted-foreground hover:text-foreground"
                   >
-                    {preview.displayUrl ?? preview.url}
+                    {preview.displayUrl}
                   </a>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -1088,7 +1072,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
   const activeTab: InspectionTab = panelTabState?.threadId === active.id ? panelTabState.tab : initialPanel
   const setActiveTab = (tab: InspectionTab) => setPanelTabState({ threadId: active.id, tab })
   const checksLive = valueOf(useFrame(where.runtime, projectId && active.state !== "unstarted" ? checksOf(where.org, projectId, threadId, active.steers ?? 0) : undefined, "missing"))
-  const needHosting = Boolean(projectId) && (activeTab === "preview" || (active.state === "review" && !active.previewUrl && !checksLive?.previewUrl))
+  const needHosting = canBuild && Boolean(projectId) && (activeTab === "preview" || active.state === "review")
   const hostingLive = valueOf(useFrame(where.runtime, needHosting ? hostingOf(where.org, projectId) : undefined, "missing"))
   const needHandoff = projectId && (active.state === "working" || active.state === "waiting")
   const handoffLive = valueOf(useFrame(where.runtime, needHandoff ? handoffOf(where.org, projectId, threadId) : undefined, "missing"))
