@@ -222,8 +222,10 @@ async function readUpload(input: PutInput, limit: number): Promise<Uint8Array | 
   let size = 0;
   try {
     while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      const value: unknown = chunk.value;
+      if (!(value instanceof Uint8Array)) throw new TypeError("Expected upload bytes");
       size += value.byteLength;
       if (size > limit) {
         await reader.cancel();

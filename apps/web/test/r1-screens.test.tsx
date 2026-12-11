@@ -399,25 +399,25 @@ it(`Recover the requested account page after session and organization failures a
   const failureCount = sessionFailures.length + organizationFailures.length
   const failedSignOuts = signOutFailures.length
   const destination = "/account/closed?org=tidewater"
-  const page = await act(async () => mountApp(destination, {
+  const page = await act(() => Promise.resolve(mountApp(destination, {
     authResponse(path) {
       if (path === "/auth/get-session") return sessionFailures.shift()
       if (path === "/auth/organization/list") return organizationFailures.shift()
       if (path === "/auth/sign-out") return signOutFailures.shift()
       return undefined
     },
-  }))
+  })))
   for (let retry = 0; retry < failureCount; retry++) {
     assert.strictEqual(window.location.pathname + window.location.search, destination)
-    await act(async () => clickByText("Try again"))
+    await act(() => Promise.resolve(clickByText("Try again")))
   }
   assert.strictEqual((await currentViewer(page.runtime))?.orgs[0]?.id, "tidewater")
   for (let retry = 0; retry < failedSignOuts; retry++) {
-    await act(async () => clickByText("Sign out"))
+    await act(() => Promise.resolve(clickByText("Sign out")))
     assert.strictEqual(window.location.pathname + window.location.search, destination)
     assert.strictEqual((await currentViewer(page.runtime))?.id, "mara")
   }
-  await act(async () => clickByText("Sign out"))
+  await act(() => Promise.resolve(clickByText("Sign out")))
   assert.strictEqual(window.location.pathname, "/signin")
   assert.isUndefined(await currentViewer(page.runtime))
 })

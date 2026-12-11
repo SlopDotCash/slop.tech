@@ -290,6 +290,7 @@ async function* commandFrames(response: Response, sse: boolean): AsyncGenerator<
   let buffer = "";
   const data: string[] = [];
   for await (const chunk of response.body) {
+    if (!(chunk instanceof Uint8Array)) throw new TypeError("Expected command output bytes");
     buffer += decoder.decode(chunk, { stream: true });
     let boundary: number;
     while ((boundary = buffer.indexOf("\n")) !== -1) {

@@ -535,14 +535,14 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
             });
             return prepared;
           },
-          async first<T>() { return (statement.get(...bindings) ?? null) as T | null; },
-          async all<T>() { return { results: allRows() as T[] }; },
-          async run() { return statement.run(...bindings); },
+          first<T>() { return Promise.resolve((statement.get(...bindings) ?? null) as T | null); },
+          all<T>() { return Promise.resolve({ results: allRows() as T[] }); },
+          run() { return Promise.resolve(statement.run(...bindings)); },
         };
         queries.set(prepared, allRows);
         return prepared;
       },
-      async batch<T>(statements: readonly D1PreparedStatementLike[]) {
+      batch<T>(statements: readonly D1PreparedStatementLike[]) {
         sqlite.exec("BEGIN");
         try {
           const results = statements.map((statement) => {
@@ -551,10 +551,10 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
             return { results: execute() as T[] };
           });
           sqlite.exec("COMMIT");
-          return results;
+          return Promise.resolve(results);
         } catch (error) {
           sqlite.exec("ROLLBACK");
-          throw error;
+          return Promise.reject(error);
         }
       },
     };
@@ -587,7 +587,7 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
     const blobStore = createMemoryBlobStore();
     const unavailable = {
       ...blobStore,
-      async delete() { throw new Error("Bucket unavailable"); },
+      delete() { return Promise.reject(new Error("Bucket unavailable")); },
     };
     let bucket = blobStore;
     const headers = { authorization: `Bearer ${token}` };

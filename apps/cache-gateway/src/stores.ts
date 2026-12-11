@@ -97,20 +97,21 @@ function localIndex(store: MetadataStore): MetadataIndex {
   };
   return {
     ...store,
-    async pendingBlobDeletes(limit) {
+    pendingBlobDeletes(limit) {
       const keys: string[] = [];
       for (const key of deletions) {
         if (keys.length >= limit) break;
         keys.push(key);
       }
-      return keys;
+      return Promise.resolve(keys);
     },
-    async settleBlobDeletes({ deleted, retry }) {
+    settleBlobDeletes({ deleted, retry }) {
       for (const key of deleted) deletions.delete(key);
       for (const key of retry) {
         deletions.delete(key);
         deletions.add(key);
       }
+      return Promise.resolve();
     },
     admit: (record, quotaBytes) => change(record.namespace, async () => {
       if (await store.get(record.namespace, record.key)) return null;

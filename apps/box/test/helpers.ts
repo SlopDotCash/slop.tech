@@ -263,7 +263,7 @@ export function runCommandTree(
           : `${connect}.once("data", () => process.send("done"))`;
         const command = `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(descendant)}],
           {detached: ${detached}, stdio: ["ignore", "inherit", "inherit", "ipc"]}).once("message", () => process.exit(0))`;
-        const [response, [socket]] = await Promise.all([
+        const [response, connection] = await Promise.all([
           globalThis.fetch(`${daemon.url}/exec`, {
             method: "POST",
             headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
@@ -272,6 +272,7 @@ export function runCommandTree(
           }),
           once(listener, "connection", { signal }),
         ]);
+        const socket: unknown = connection[0];
         if (!(socket instanceof Socket)) throw new Error("Missing child connection");
         peer = socket;
         const stopped = once(peer, "close", { signal });

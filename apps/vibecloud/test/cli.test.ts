@@ -289,7 +289,7 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
       const login = await execCli(["login", "--url", server.url, "--org", "acme", "--computer", "ada-mac", "--poll-interval", "10"], {
         cwd,
         configDir,
-        sleepImpl: async (ms) => { waits.push(ms); },
+        sleepImpl: (ms) => { waits.push(ms); return Promise.resolve(); },
       });
       expect(login.code).toBe(0);
       expect(login.stdout).toContain("WDJB-MJHT");
