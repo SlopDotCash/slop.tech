@@ -1,4 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { once } from "node:events";
+import { createServer as createSocketServer, Socket } from "node:net";
 import { existsSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -235,6 +237,68 @@ export function httpJson(
   });
 }
 
+function parseFrames(text: string): ReadonlyArray<ExecNdjsonFrame> {
+  return text.split("\n").filter((line) => line.trim() !== "").map((line) => JSON.parse(line) as ExecNdjsonFrame);
+}
+
+export function runCommandTree(
+  daemon: BoxDaemonHandle,
+  token: string,
+  action: "finish" | "disconnect" | "shutdown" | "detached",
+): Effect.Effect<ReadonlyArray<ExecNdjsonFrame>, Error> {
+  return Effect.tryPromise({
+    try: async () => {
+      const listener = createSocketServer();
+      const signal = AbortSignal.timeout(10_000);
+      let peer: Socket | undefined;
+      try {
+        listener.listen(0, "127.0.0.1");
+        await once(listener, "listening", { signal });
+        const address = listener.address();
+        if (!address || typeof address === "string") throw new Error("Missing child connection port");
+        const detached = action === "detached";
+        const connect = `require('node:net').connect(${address.port}, "127.0.0.1")`;
+        const descendant = detached
+          ? `process.once("disconnect", () => ${connect}.resume()); AbortSignal.timeout(3000).onabort = () => process.exit(0); process.send("ready")`
+          : `${connect}.once("data", () => process.send("done"))`;
+        const command = `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(descendant)}],
+          {detached: ${detached}, stdio: ["ignore", "inherit", "inherit", "ipc"]}).once("message", () => process.exit(0))`;
+        const [response, [socket]] = await Promise.all([
+          globalThis.fetch(`${daemon.url}/exec`, {
+            method: "POST",
+            headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+            body: JSON.stringify({ cmd: [nodeBinary(), "-e", command], timeoutMs: detached ? 1000 : undefined }),
+            signal,
+          }),
+          once(listener, "connection", { signal }),
+        ]);
+        if (!(socket instanceof Socket)) throw new Error("Missing child connection");
+        peer = socket;
+        const stopped = once(peer, "close", { signal });
+        peer.resume();
+        if (detached) {
+          const text = await response.text();
+          peer.end();
+          await stopped;
+          return parseFrames(text);
+        }
+        if (action === "disconnect") {
+          await response.body?.cancel();
+          await stopped;
+          return [];
+        }
+        if (action === "finish") peer.write("finish");
+        const [text] = await Promise.all([response.text(), stopped, action === "shutdown" && daemon.close()]);
+        return parseFrames(text);
+      } finally {
+        peer?.destroy();
+        listener.close();
+      }
+    },
+    catch: (err) => (err instanceof Error ? err : new Error(String(err))),
+  });
+}
+
 export function httpNdjson(
   url: string,
   options: { readonly token: string; readonly body: unknown },
@@ -250,11 +314,7 @@ export function httpNdjson(
         body: JSON.stringify(options.body),
       });
       const text = await response.text();
-      const frames = text
-        .split("\n")
-        .map((line) => line.trim())
-        .filter((line) => line !== "")
-        .map((line) => JSON.parse(line) as ExecNdjsonFrame);
+      const frames = parseFrames(text);
       return { status: response.status, frames };
     },
     catch: (err) => (err instanceof Error ? err : new Error(String(err))),

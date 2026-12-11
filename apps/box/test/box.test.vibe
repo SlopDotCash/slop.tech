@@ -3,7 +3,10 @@ import { assert, it } from "@effect/vitest"
 import { ids } from "@vc/kit"
 import {
   configFromEnv,
+  createEgressGuard,
+  type ExecNdjsonFrame,
   runBoxDaemon,
+  runStreamingExec,
   TRIAL_EGRESS_ALLOWLIST,
 } from "../src/index.ts"
 import {
@@ -12,6 +15,7 @@ import {
   emitHeartbeatEffect,
   httpJson,
   httpNdjson,
+  runCommandTree,
   makeSymlink,
   makeTempDir,
   mintTokenEffect,
@@ -193,6 +197,49 @@ it.live(`Pay only for seconds that work: streaming NDJSON exec (stdout, stderr, 
             assert.strictEqual(failExit.success, false)
           }
 
+          const missingFrames: Array<ExecNdjsonFrame> = []
+          const missing = try Effect.tryPromise(() => runStreamingExec(
+            { cmd: ["./missing-build-command"] },
+            workspaceDir,
+            createEgressGuard({ mode: "open" }),
+            () => nowMs,
+            (frame) => missingFrames.push(frame),
+          ))
+          assert.strictEqual(missing.exitCode, 127)
+
+          const invalid = try httpNdjson(`${daemon.url}/exec`, {
+            token,
+            body: { cmd: [nodeBinary(), "\u0000"] },
+          })
+          assert.deepStrictEqual(invalid.frames.map((f) => f.type), ["started", "stderr", "exit"])
+          assert.deepStrictEqual(missingFrames.map((f) => f.type), ["started", "stderr", "exit"])
+          const missingExit = missingFrames.at(-1)
+          assert.strictEqual(missingExit?.type === "exit" && missingExit.exitCode, 127)
+
+          const killed = try httpNdjson(`${daemon.url}/exec`, {
+            token,
+            body: { cmd: [nodeBinary(), "-e", "process.kill(process.pid, 'SIGKILL')"] },
+          })
+          const killedExit = killed.frames.at(-1)
+          assert.strictEqual(killedExit?.type === "exit" && killedExit.exitCode, 137)
+          assert.strictEqual(killedExit?.type === "exit" && killedExit.signal, "SIGKILL")
+          assert.isFalse(killedExit?.type === "exit" && Boolean(killedExit.timedOut))
+
+          const unicode = try httpNdjson(`${daemon.url}/exec`, {
+            token,
+            body: { cmd: [nodeBinary(), "-e", "process.stdout.write('€'.repeat(50000))"] },
+          })
+          const text = unicode.frames.map((f) => f.type === "stdout" ? f.data : "").join("")
+          assert.strictEqual(text, "€".repeat(50000))
+
+          const timed = try httpNdjson(`${daemon.url}/exec`, {
+            token,
+            body: { cmd: [nodeBinary(), "-e", "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000)"], timeoutMs: 100 },
+          })
+          const timedExit = timed.frames.at(-1)
+          assert.strictEqual(timedExit?.type === "exit" && timedExit.exitCode, 124)
+          assert.strictEqual(timedExit?.type === "exit" && timedExit.timedOut, true)
+
           const escapedExec = try httpNdjson(`${daemon.url}/exec`, {
             token,
             body: {
@@ -206,6 +253,15 @@ it.live(`Pay only for seconds that work: streaming NDJSON exec (stdout, stderr, 
             .join("")
           assert.include(escapedStderr, "must stay inside workspace")
 
+          const background = try runCommandTree(daemon, token, "finish")
+          const backgroundExit = background.at(-1)
+          assert.strictEqual(backgroundExit?.type === "exit" && backgroundExit.success, true)
+          const detached = try runCommandTree(daemon, token, "detached")
+          assert.deepStrictEqual(detached.map((f) => f.type), ["started", "exit"])
+          const detachedExit = detached.at(-1)
+          assert.strictEqual(detachedExit?.type === "exit" && detachedExit.exitCode, 124)
+          assert.strictEqual(detachedExit?.type === "exit" && detachedExit.timedOut, true)
+          try runCommandTree(daemon, token, "disconnect")
           const hb1 = try emitHeartbeatEffect(daemon)
           assert.strictEqual(hb1.seq, 1)
           assert.strictEqual(hb1.controlDelivered, true)
@@ -215,6 +271,11 @@ it.live(`Pay only for seconds that work: streaming NDJSON exec (stdout, stderr, 
           assert.strictEqual(controlSink.received.length, 2)
           assert.strictEqual(controlSink.received[0]?.body.container, container)
           assert.isTrue(controlSink.received[0]?.authorization.startsWith("Bearer vc_run_"))
+          const interrupted = try runCommandTree(daemon, token, "shutdown")
+          assert.deepStrictEqual(interrupted.map((f) => f.type), ["started", "exit"])
+          const interruptedExit = interrupted.at(-1)
+          assert.strictEqual(interruptedExit?.type === "exit" && interruptedExit.exitCode, 130)
+          assert.strictEqual(interruptedExit?.type === "exit" && interruptedExit.interrupted, true)
         }, closeDaemonEffect(daemon))
       }, controlSink.close())
     }, Effect.sync(() => {

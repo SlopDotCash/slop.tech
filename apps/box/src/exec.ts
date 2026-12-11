@@ -1,7 +1,9 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
+import { constants } from "node:os";
 import { dirname, resolve, sep } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import type { EgressGuard } from "./egress.ts";
 
 export const DEFAULT_EXEC_TIMEOUT_MS = 60_000;
@@ -60,6 +62,8 @@ export type ExecNdjsonFrame =
       readonly refusalReason?: string;
       readonly outputTruncated?: boolean;
       readonly timedOut?: boolean;
+      readonly interrupted?: boolean;
+      readonly signal?: NodeJS.Signals;
       readonly durationMs: number;
     };
 
@@ -117,40 +121,34 @@ export async function runStreamingExec(
   egressGuard: EgressGuard,
   now: () => number,
   onFrame: (frame: ExecNdjsonFrame) => void,
+  cancellation?: AbortSignal,
 ): Promise<{ readonly exitCode: number | null; readonly egressBlocked: boolean }> {
   const commandId = `cmd_${randomBytes(6).toString("hex")}`;
   const startedAtMs = now();
   const cwd = resolveWorkspaceCwd(workspaceDir, request.cwd);
-  if (cwd === undefined) {
-    onFrame({ type: "started", commandId, cmd: request.cmd, cwd: workspaceDir, at: new Date(startedAtMs).toISOString() });
-    onFrame({ type: "stderr", data: "invalid cwd: must stay inside workspace\n" });
-    onFrame({ type: "exit", commandId, exitCode: 2, success: false, durationMs: 0 });
-    return { exitCode: 2, egressBlocked: false };
+  onFrame({ type: "started", commandId, cmd: request.cmd, cwd: cwd ?? workspaceDir, at: new Date(startedAtMs).toISOString() });
+  type Exit = Extract<ExecNdjsonFrame, { type: "exit" }>;
+  type Status = Omit<Exit, "type" | "commandId" | "success" | "durationMs">;
+  const finish = (status: Status) => {
+    onFrame({ type: "exit", commandId, ...status, success: status.exitCode === 0, durationMs: Math.max(0, now() - startedAtMs) });
+    return { exitCode: status.exitCode, egressBlocked: status.egressBlocked === true };
+  };
+  if (cancellation?.aborted) return finish({ exitCode: 130, interrupted: true });
+  if (cwd === undefined || !request.cmd[0]) {
+    onFrame({ type: "stderr", data: cwd === undefined ? "invalid cwd: must stay inside workspace\n" : "command must not be empty\n" });
+    return finish({ exitCode: 2 });
   }
-  if (request.cmd.length === 0 || request.cmd[0] === "") {
-    onFrame({ type: "started", commandId, cmd: request.cmd, cwd, at: new Date(startedAtMs).toISOString() });
-    onFrame({ type: "stderr", data: "command must not be empty\n" });
-    onFrame({ type: "exit", commandId, exitCode: 2, success: false, durationMs: 0 });
-    return { exitCode: 2, egressBlocked: false };
-  }
-
-  onFrame({ type: "started", commandId, cmd: request.cmd, cwd, at: new Date(startedAtMs).toISOString() });
 
   const blocked = egressGuard.inspectCommand(request.cmd, request.egressTargets);
   if (blocked !== undefined && !blocked.allowed) {
     const line = blocked.stderrLine ?? `[box-egress] blocked outbound connection to ${blocked.host}: ${blocked.reason}\n`;
     onFrame({ type: "stderr", data: line });
-    onFrame({
-      type: "exit",
-      commandId,
+    return finish({
       exitCode: 7,
-      success: false,
       egressBlocked: true,
       blockedHost: blocked.host,
       refusalReason: blocked.reason,
-      durationMs: Math.max(0, now() - startedAtMs),
     });
-    return { exitCode: 7, egressBlocked: true };
   }
 
   const [binary = "", ...args] = request.cmd;
@@ -170,55 +168,74 @@ export async function runStreamingExec(
     ...(egressGuard.policy.mode === "allowlist" ? { VC_EGRESS_MODE: "allowlist" } : {}),
   };
 
-  return new Promise<{ readonly exitCode: number | null; readonly egressBlocked: boolean }>((resolvePromise) => {
-    const child = spawn(binary, args, {
-      cwd,
-      env: childEnv,
-      stdio: ["pipe", "pipe", "pipe"],
-      timeout: timeoutMs,
-      killSignal: "SIGKILL",
-    });
-    let outputBytes = 0;
-    let outputTruncated = false;
+  const grouped = process.platform !== "win32";
+  let child: ChildProcessWithoutNullStreams;
+  try {
+    child = spawn(binary, args, { cwd, env: childEnv, detached: grouped });
+  } catch (error) {
+    onFrame({ type: "stderr", data: `${error instanceof Error ? error.message : "Failed to spawn command"}\n` });
+    return finish({ exitCode: 127 });
+  }
 
-    const emitChunk = (stream: "stdout" | "stderr", chunk: Buffer): void => {
-      if (outputTruncated) return;
-      outputBytes += chunk.byteLength;
-      if (outputBytes > maxOutputBytes) {
-        outputTruncated = true;
-        onFrame({ type: "stderr", data: `[box-exec] output cap exceeded (${maxOutputBytes} bytes); terminating process\n` });
+  return new Promise((resolvePromise) => {
+    const deadline = AbortSignal.timeout(timeoutMs);
+    const stop = cancellation ? AbortSignal.any([cancellation, deadline]) : deadline;
+    let status: Status | undefined;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      if (child.pid === undefined) return;
+      if (grouped) {
+        try {
+          process.kill(-child.pid, "SIGKILL");
+        } catch (error) {
+          if (error instanceof Error && "code" in error && error.code === "ESRCH") return;
+          onFrame({ type: "stderr", data: "Could not stop command process group\n" });
+          status ??= { exitCode: 1 };
+          if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+        }
+      } else if (child.exitCode === null && child.signalCode === null) {
         child.kill("SIGKILL");
-        return;
       }
-      onFrame({ type: stream, data: chunk.toString("utf8") });
     };
-
-    child.stdout.on("data", (chunk: Buffer) => emitChunk("stdout", chunk));
-    child.stderr.on("data", (chunk: Buffer) => emitChunk("stderr", chunk));
-    child.on("error", (err) => {
+    const terminate = (reason: Status) => {
+      status ??= reason;
+      release();
+      child.stdin.destroy();
+      child.stdout.destroy();
+      child.stderr.destroy();
+    };
+    const abort = () => terminate(deadline.aborted ? { exitCode: 124, timedOut: true } : { exitCode: 130, interrupted: true });
+    stop.addEventListener("abort", abort, { once: true });
+    let outputBytes = 0;
+    for (const type of ["stdout", "stderr"] as const) {
+      const decoder = new StringDecoder("utf8");
+      child[type].on("data", (chunk: Buffer) => {
+        if (status !== undefined) return;
+        const remaining = maxOutputBytes - outputBytes;
+        const data = decoder.write(chunk.subarray(0, remaining));
+        if (data) onFrame({ type, data });
+        outputBytes += chunk.byteLength;
+        if (outputBytes > maxOutputBytes) {
+          onFrame({ type: "stderr", data: `[box-exec] output cap exceeded (${maxOutputBytes} bytes); terminating process\n` });
+          terminate({ exitCode: 137, outputTruncated: true });
+        }
+      });
+      child[type].once("end", () => {
+        const data = decoder.end();
+        if (data && status === undefined) onFrame({ type, data });
+      });
+    }
+    child.once("error", (err) => {
       onFrame({ type: "stderr", data: `${err.message}\n` });
-      onFrame({
-        type: "exit",
-        commandId,
-        exitCode: 127,
-        success: false,
-        durationMs: Math.max(0, now() - startedAtMs),
-      });
-      resolvePromise({ exitCode: 127, egressBlocked: false });
+      terminate({ exitCode: 127 });
     });
-    child.on("close", (code, signal) => {
-      const timedOut = !outputTruncated && signal === "SIGKILL" && code === null;
-      const exitCode = outputTruncated ? 137 : timedOut ? 124 : (code ?? 1);
-      onFrame({
-        type: "exit",
-        commandId,
-        exitCode,
-        success: exitCode === 0 && !outputTruncated && !timedOut,
-        ...(outputTruncated ? { outputTruncated: true } : {}),
-        ...(timedOut ? { timedOut: true } : {}),
-        durationMs: Math.max(0, now() - startedAtMs),
-      });
-      resolvePromise({ exitCode, egressBlocked: false });
+    child.once("exit", release);
+    child.once("close", (code, signal) => {
+      stop.removeEventListener("abort", abort);
+      release();
+      resolvePromise(finish(status ?? (signal ? { exitCode: 128 + constants.signals[signal], signal } : { exitCode: code })));
     });
     child.stdin.on("error", () => undefined);
     child.stdin.end(request.stdin);
