@@ -519,7 +519,7 @@ effect function cloudflareWorld(controls: Controls) {
   const logMetrics: Array<LogMetric> = []
   const apiCalls: Array<ApiCall> = []
   const calls = new Map<string, Array<number>>()
-  const settings = { hostnameActivationMs: 60_000, maxHyperdriveConfigs: 100, requireAssetsBinding: false, strictMigrations: false }
+  const settings = { hostnameActivationMs: 60_000, hostnameCertificateActivationMs: 60_000, omitPendingHostnameStatus: false, maxHyperdriveConfigs: 100, requireAssetsBinding: false, strictMigrations: false }
   const refused = try refusals()
   const tokens = try apiTokens()
   try addFinalizer(() => sync(() => {
@@ -720,8 +720,10 @@ effect function hostnameViewOf(w: CfWorld, entry: Hostname) {
   const now = try w.controls.now
   if (!entry.active && now >= entry.createdAt + w.settings.hostnameActivationMs) entry.active = true
   const status = entry.active ? "active" : "pending"
+  const sslStatus = now >= entry.createdAt + w.settings.hostnameCertificateActivationMs ? "active" : "pending_validation"
   return {
-    id: entry.id, hostname: entry.hostname, ssl: { ...entry.ssl, status: entry.active ? "active" : "pending_validation" }, status, custom_metadata: entry.metadata,
+    id: entry.id, hostname: entry.hostname, ssl: { ...entry.ssl, status: sslStatus }, custom_metadata: entry.metadata,
+    ...(entry.active || !w.settings.omitPendingHostnameStatus ? { status } : {}),
     custom_origin_server: entry.customOrigin, created_at: iso(entry.createdAt),
     ownership_verification: { type: "txt", name: `_cf-custom-hostname.${entry.hostname}`, value: entry.id },
     ownership_verification_http: { http_url: `http://${entry.hostname}/.well-known/cf-custom-hostname-challenge/${entry.id}`, http_body: entry.id },
@@ -741,7 +743,8 @@ effect function cfCustomHostnames(w: CfWorld, request: HttpServerRequest.HttpSer
     return try w.ok(try hostnameViewOf(w, entry))
   }
   if (id === undefined && method === "GET") {
-    const wanted = query(request).get("hostname")
+    const params = query(request)
+    const wanted = params.get("hostname.exact") ?? params.get("hostname")
     const found = [...w.hostnames.values()].filter((h) => h.zone === zone && (wanted === null || h.hostname === wanted))
     const views = []
     for (const h of found) views.push(try hostnameViewOf(w, h))
@@ -1248,6 +1251,8 @@ effect function cfControl(w: CfWorld, request: HttpServerRequest.HttpServerReque
   if (name === "script" && request.method === "POST") {
     const input = try bodyJson(request)
     if (typeof input.hostnameActivationMs === "number") w.settings.hostnameActivationMs = input.hostnameActivationMs
+    if (typeof input.hostnameCertificateActivationMs === "number") w.settings.hostnameCertificateActivationMs = input.hostnameCertificateActivationMs
+    if (typeof input.omitPendingHostnameStatus === "boolean") w.settings.omitPendingHostnameStatus = input.omitPendingHostnameStatus
     if (typeof input.maxHyperdriveConfigs === "number") w.settings.maxHyperdriveConfigs = input.maxHyperdriveConfigs
     if (typeof input.requireAssetsBinding === "boolean") w.settings.requireAssetsBinding = input.requireAssetsBinding
     if (typeof input.strictMigrations === "boolean") w.settings.strictMigrations = input.strictMigrations
