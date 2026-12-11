@@ -153,12 +153,6 @@ function agentClientOf(raw: unknown): AgentClient {
   return "hosted-connector";
 }
 
-function scopesOf(raw: unknown): ReadonlySet<string> {
-  if (typeof raw === "string") return new Set(raw.split(/\s+/).filter((item) => item !== ""));
-  if (Array.isArray(raw)) return new Set(raw.filter((item): item is string => typeof item === "string" && item !== ""));
-  return new Set();
-}
-
 /** @throws {never} */
 export async function verifyOAuthBearerWithMcp(
   auth: Parameters<typeof requireMcpAuth>[0],
@@ -172,20 +166,12 @@ export async function verifyOAuthBearerWithMcp(
   const check = requireMcpAuth(
     auth,
     (_verified, claims) => {
-      const sub = typeof claims.sub === "string" && claims.sub !== "" ? claims.sub : undefined;
-      if (sub === undefined) return Promise.resolve(new Response("unauthorized", { status: 401 }));
-      const rawClient = (claims as Record<string, unknown>).client_id ?? (claims as Record<string, unknown>).azp;
-      const scopes = scopesOf((claims as Record<string, unknown>).scope ?? (claims as Record<string, unknown>).scp);
-      if (!scopes.has(requiredScope)) {
-        const merged = new Set(scopes);
-        merged.add(requiredScope);
-        resolved = { kind: "oauth", person: sub as PersonId, client: agentClientOf(rawClient), scopes: merged };
-      } else {
-        resolved = { kind: "oauth", person: sub as PersonId, client: agentClientOf(rawClient), scopes };
-      }
+      const { sub, scope, client_id, azp } = claims;
+      if (typeof sub !== "string" || sub === "" || typeof scope !== "string") return Promise.resolve(new Response("unauthorized", { status: 401 }));
+      resolved = { kind: "oauth", person: sub as PersonId, client: agentClientOf(client_id ?? azp), scopes: new Set(scope.split(" ")) };
       return Promise.resolve(new Response("ok", { status: 200 }));
     },
-    { resource },
+    { resource, requiredScopes: [requiredScope] },
   );
   try {
     await check(probe);
