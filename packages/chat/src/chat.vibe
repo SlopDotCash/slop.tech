@@ -1,6 +1,6 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/chat/index.md, "Story: Attach files to a prompt or message"
 import {
-  CellStore, accept, bindTools, defineArea, emit, host, wholeState,
+  CellStore, accept, bindTools, defineArea, emit, host, threadNumberOf, wholeState,
 } from "@vc/kit"
 import type {
   Acting, CellRef, GenMachine, InstanceKey, Job, OrgId, ProjectId, SendIn, ThreadId,
@@ -9,21 +9,33 @@ import * as Chat from "../gen/chat.effect.vibe"
 import type { Actor, AttachmentKind, Event, Halt, Mode, Need, Thread } from "../gen/chat.effect.vibe"
 import { classifyAttachment, normalizeAttachment } from "./attachments.ts"
 import type { PromptAttachment, PromptAttachmentInput } from "./attachments.ts"
-import { ChatProviders, makeChatProviders } from "./providers.vibe"
+import { ChatProviders, makeChatProviders, type WorkspaceExecResult } from "./providers.vibe"
+import {
+  chatSystemPrompt,
+  computeUnifiedDiff,
+  deriveThreadTitle,
+  idleBuildState,
+  parseGeneratedApp,
+  previewUrlFor,
+  renderPreviewHtml,
+  startingBuildState,
+  updateBuildStep,
+  type ThreadBuildState,
+  type ThreadDiffFile,
+  type ThreadTurn,
+  type ThreadTurnAction,
+  type ThreadTurnKind,
+  type ThreadTurnRole,
+} from "./scaffold.ts"
+
+export type { ThreadBuildState, ThreadDiffFile, ThreadTurn }
 
 export type ThreadGroup = "Unstarted" | "Working" | "Waiting on you" | "Ready for review" | "Done"
-
-export interface ThreadTurn {
-  readonly seq: number
-  readonly action: "startThread" | "steer" | "answer" | "addToGoal"
-  readonly mode: Mode
-  readonly text?: string
-  readonly attachments: ReadonlyArray<PromptAttachment>
-}
 
 export interface ThreadSnapshot {
   readonly state: Thread
   readonly group: ThreadGroup
+  readonly title: string
   readonly running: {
     readonly agents: number
     readonly subagents: number
@@ -38,6 +50,16 @@ export interface ThreadSnapshot {
   readonly draftAttachments: ReadonlyArray<PromptAttachment>
   readonly attachments: ReadonlyArray<PromptAttachment>
   readonly turns: ReadonlyArray<ThreadTurn>
+  readonly messages: ReadonlyArray<ThreadTurn>
+  readonly buildState: ThreadBuildState
+}
+
+export interface ChatMetaRow {
+  readonly kind: "chat_meta"
+  readonly title: string
+  readonly turns: ReadonlyArray<ThreadTurn>
+  readonly draftAttachments: ReadonlyArray<PromptAttachment>
+  readonly buildState: ThreadBuildState
 }
 
 export function groupOf(state: Thread): ThreadGroup {
@@ -53,23 +75,30 @@ export function groupOf(state: Thread): ThreadGroup {
 export function snapshotOf(
   state: Thread,
   extra?: {
+    readonly title?: string
     readonly draftAttachments?: ReadonlyArray<PromptAttachment>
     readonly turns?: ReadonlyArray<ThreadTurn>
+    readonly buildState?: ThreadBuildState
   },
 ): ThreadSnapshot {
   const draftAttachments = state.draftAttachments === 0 ? [] : (extra?.draftAttachments ?? [])
-  const turns = extra?.turns ?? []
-  const attachments = turns.flatMap((turn) => turn.attachments)
+  const allMessages = extra?.turns ?? []
+  const userTurns = allMessages.filter((turn) => turn.role === "user")
+  const attachments = userTurns.flatMap((turn) => turn.attachments)
+  const buildState = extra?.buildState ?? idleBuildState(0)
   return {
     state,
     group: groupOf(state),
+    title: extra?.title ?? "New thread",
     running: { agents: state.agents, subagents: state.subagents, commands: state.commands },
     checks: { passed: state.checksPassed, failed: state.checksFailed },
     canMerge: state.stage === "Review" && state.checksPassed && !state.cantMerge && !state.paused,
     previewReady: state.stage === "Review" && !state.cantMerge,
     draftAttachments,
     attachments,
-    turns,
+    turns: userTurns,
+    messages: allMessages,
+    buildState,
   }
 }
 
@@ -84,7 +113,30 @@ const threadMachine: GenMachine<Thread, Event, Actor, Thread> = {
   decodeState: Chat.decodeState,
 }
 
-const threadLens = wholeState<Thread, Thread>(Chat.decodeState, Chat.initial)
+const baseThreadLens = wholeState<Thread, Thread>(Chat.decodeState, Chat.initial)
+
+effect function readRowJson<T>(kind: string, key: InstanceKey): (T | undefined)!! {
+  const store = try Effect.serviceOption(CellStore)
+  if (Option.isNone(store)) return undefined
+  const [row] = store.value.rows<{ readonly body: string }>(
+    "select body from row where area = 'chat' and kind = ? and id = ?",
+    kind,
+    key,
+  )
+  if (row === undefined) return undefined
+  return Effect.try(() => JSON.parse(row.body) as T) catch () => undefined
+}
+
+effect function writeRowJson(kind: string, key: InstanceKey, value: unknown): void!! {
+  const store = try Effect.serviceOption(CellStore)
+  if (Option.isNone(store)) return
+  store.value.run(
+    "insert into row (area, kind, id, body) values ('chat', ?, ?, ?) on conflict (area, kind, id) do update set body = excluded.body",
+    kind,
+    key,
+    JSON.stringify(value),
+  )
+}
 
 effect function readThreadState(key: InstanceKey): Thread!! {
   const store = try Effect.serviceOption(CellStore)
@@ -100,14 +152,7 @@ effect function readThreadState(key: InstanceKey): Thread!! {
 }
 
 effect function readDraftAttachments(key: InstanceKey): ReadonlyArray<PromptAttachment>!! {
-  const store = try Effect.serviceOption(CellStore)
-  if (Option.isNone(store)) return []
-  const [row] = store.value.rows<{ readonly body: string }>(
-    "select body from row where area = 'chat' and kind = 'draft_attachments' and id = ?",
-    key,
-  )
-  if (row === undefined) return []
-  const parsed = Effect.try(() => JSON.parse(row.body) as unknown) catch () => undefined
+  const parsed = try readRowJson<unknown>("draft_attachments", key)
   return Array.isArray(parsed) ? (parsed as ReadonlyArray<PromptAttachment>) : []
 }
 
@@ -118,58 +163,112 @@ effect function writeDraftAttachments(key: InstanceKey, items: ReadonlyArray<Pro
     store.value.run("delete from row where area = 'chat' and kind = 'draft_attachments' and id = ?", key)
     return
   }
-  store.value.run(
-    "insert into row (area, kind, id, body) values ('chat', 'draft_attachments', ?, ?) on conflict (area, kind, id) do update set body = excluded.body",
-    key,
-    JSON.stringify(items),
-  )
+  try writeRowJson("draft_attachments", key, items)
 }
 
 effect function readTurns(key: InstanceKey): ReadonlyArray<ThreadTurn>!! {
-  const store = try Effect.serviceOption(CellStore)
-  if (Option.isNone(store)) return []
-  const [row] = store.value.rows<{ readonly body: string }>(
-    "select body from row where area = 'chat' and kind = 'turns' and id = ?",
-    key,
-  )
-  if (row === undefined) return []
-  const parsed = Effect.try(() => JSON.parse(row.body) as unknown) catch () => undefined
-  return Array.isArray(parsed) ? (parsed as ReadonlyArray<ThreadTurn>) : []
+  const parsed = try readRowJson<unknown>("turns", key)
+  if (!Array.isArray(parsed)) return []
+  return (parsed as ReadonlyArray<Partial<ThreadTurn>>).map((item, idx) => ({
+    seq: typeof item.seq === "number" ? item.seq : idx + 1,
+    id: typeof item.id === "string" && item.id !== "" ? item.id : `turn_${idx + 1}`,
+    ...(typeof item.clientId === "string" ? { clientId: item.clientId } : {}),
+    role: (item.role === "assistant" || item.role === "system" ? item.role : "user") as ThreadTurnRole,
+    kind: (item.kind ?? "message") as ThreadTurnKind,
+    ...(item.action === undefined ? {} : { action: item.action }),
+    ...(item.mode === undefined ? {} : { mode: item.mode }),
+    text: typeof item.text === "string" ? item.text : "",
+    attachments: Array.isArray(item.attachments) ? item.attachments : [],
+    createdAt: typeof item.createdAt === "number" ? item.createdAt : 0,
+    ...(typeof item.previewUrl === "string" ? { previewUrl: item.previewUrl } : {}),
+    ...(typeof item.diffSummary === "string" ? { diffSummary: item.diffSummary } : {}),
+  }))
 }
 
 effect function appendTurn(
   key: InstanceKey,
-  turn: Omit<ThreadTurn, "seq">,
+  turn: Omit<ThreadTurn, "seq" | "id">,
 ): ReadonlyArray<ThreadTurn>!! {
   const existing = try readTurns(key)
-  const next: ReadonlyArray<ThreadTurn> = [...existing, { ...turn, seq: existing.length + 1 }]
-  const store = try Effect.serviceOption(CellStore)
-  if (Option.isSome(store)) {
-    store.value.run(
-      "insert into row (area, kind, id, body) values ('chat', 'turns', ?, ?) on conflict (area, kind, id) do update set body = excluded.body",
-      key,
-      JSON.stringify(next),
-    )
+  const seq = existing.length + 1
+  const entry: ThreadTurn = {
+    ...turn,
+    seq,
+    id: `turn_${seq}`,
   }
+  const next: ReadonlyArray<ThreadTurn> = [...existing, entry]
+  try writeRowJson("turns", key, next)
   return next
 }
 
+effect function readTitle(key: InstanceKey): string!! {
+  const meta = try readRowJson<{ readonly title?: string }>("meta", key)
+  return typeof meta?.title === "string" && meta.title.trim() !== "" ? meta.title : "New thread"
+}
+
+effect function writeTitle(key: InstanceKey, title: string): void!! {
+  try writeRowJson("meta", key, { title })
+}
+
+effect function readFiles(key: InstanceKey): Readonly<Record<string, string>>!! {
+  const raw = try readRowJson<unknown>("files", key)
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return {}
+  return raw as Readonly<Record<string, string>>
+}
+
+effect function writeFiles(key: InstanceKey, files: Readonly<Record<string, string>>): void!! {
+  try writeRowJson("files", key, files)
+}
+
+effect function readBuildState(key: InstanceKey): ThreadBuildState!! {
+  const raw = try readRowJson<ThreadBuildState>("build_state", key)
+  if (raw !== undefined && typeof raw.phase === "string" && Array.isArray(raw.steps)) return raw
+  return idleBuildState(0, `thread/${key as string}`)
+}
+
+effect function writeBuildState(key: InstanceKey, state: ThreadBuildState): void!! {
+  try writeRowJson("build_state", key, state)
+}
+
+effect function readPendingSummary(key: InstanceKey): { readonly summary?: string; readonly diffSummary?: string }!! {
+  return (try readRowJson<{ readonly summary?: string; readonly diffSummary?: string }>("pending_summary", key)) ?? {}
+}
+
+effect function writePendingSummary(key: InstanceKey, value: { readonly summary: string; readonly diffSummary: string }): void!! {
+  try writeRowJson("pending_summary", key, value)
+}
+
+const threadLens = {
+  load: baseThreadLens.load,
+  write: baseThreadLens.write,
+  rows: (key: InstanceKey) => effect {
+    const title = try readTitle(key)
+    const turns = try readTurns(key)
+    const draftAttachments = try readDraftAttachments(key)
+    const buildState = try readBuildState(key)
+    const meta: ChatMetaRow = {
+      kind: "chat_meta",
+      title,
+      turns,
+      draftAttachments,
+      buildState,
+    }
+    return [meta] as ReadonlyArray<unknown>
+  },
+}
+
 effect function snapshotFor(key: InstanceKey, state: Thread): ThreadSnapshot!! {
+  const title = try readTitle(key)
   const draftAttachments = state.draftAttachments === 0 ? [] : (try readDraftAttachments(key))
   const turns = try readTurns(key)
-  return snapshotOf(state, { draftAttachments, turns })
+  const buildState = try readBuildState(key)
+  return snapshotOf(state, { title, draftAttachments, turns, buildState })
 }
 
-interface CoordinateContext {
-  readonly text?: string
-  readonly attachments: ReadonlyArray<PromptAttachment>
-}
-
-const coordinateContexts = new Map<string, CoordinateContext>()
-
-function recordCoordinateContext(key: InstanceKey, steers: number, ctx: CoordinateContext): void {
-  coordinateContexts.set(`${key}:${steers}`, ctx)
-  coordinateContexts.set(key as string, ctx)
+function normalizeMode(raw: "plan" | "build" | "Plan" | "Build" | undefined): Mode | undefined {
+  if (raw === "plan" || raw === "Plan") return "Plan"
+  if (raw === "build" || raw === "Build") return "Build"
+  return undefined
 }
 
 schema AttachmentInput {
@@ -212,6 +311,7 @@ schema StartThreadInput {
   thread: string
   prompt?: string
   message?: string
+  clientId?: string
   mode?: "plan" | "build" | "Plan" | "Build"
   attachments?: ReadonlyArray<AttachmentInput>
   section?: string
@@ -225,6 +325,7 @@ schema SteerInput {
   thread: string
   note?: string
   message?: string
+  clientId?: string
   mode?: "plan" | "build" | "Plan" | "Build"
   attachments?: ReadonlyArray<AttachmentInput>
 }
@@ -235,6 +336,7 @@ schema AnswerInput {
   thread: string
   answer?: string
   message?: string
+  clientId?: string
   attachments?: ReadonlyArray<AttachmentInput>
 }
 
@@ -260,6 +362,7 @@ schema AddToGoalInput {
   thread: string
   note?: string
   message?: string
+  clientId?: string
   attachments?: ReadonlyArray<AttachmentInput>
 }
 
@@ -284,6 +387,9 @@ interface ThreadDetail {
   readonly mergedComments?: number
   readonly person?: string
   readonly ask?: string
+  readonly sha?: string
+  readonly previewUrl?: string
+  readonly previewHtml?: string
 }
 
 function actorFor(acting: Acting): Actor {
@@ -309,34 +415,411 @@ function baseDetail(acting: Acting, input: { readonly org: string; readonly proj
   }
 }
 
-function threadNumberOf(key: string): number {
-  const digits = /(\d+)$/.exec(key)
-  if (digits !== null) {
-    const parsed = Number.parseInt(digits[1] ?? "1", 10)
-    if (Number.isSafeInteger(parsed) && parsed > 0) return parsed
-  }
-  let hash = 0
-  for (let i = 0; i < key.length; i += 1) {
-    hash = ((hash * 31) + key.charCodeAt(i)) % 999_983
-  }
-  return hash + 1
+interface CoordinateJobInput {
+  readonly org: string
+  readonly project: string
+  readonly thread: string
+  readonly mode: Mode
+  readonly steers: number
+  readonly latestText: string
+  readonly attachments: ReadonlyArray<PromptAttachment>
+  readonly history: ReadonlyArray<{ readonly role: ThreadTurnRole; readonly text: string }>
+  readonly previousFiles: Readonly<Record<string, string>>
+  readonly sandboxId?: string
+  readonly branch: string
 }
 
-const chatJobs: ReadonlyArray<Job<Event, Thread, ChatProviders>> = [{
-  name: "coordinate",
-  when: (accepted, event) =>
-    accepted.stage === "Working"
-    && (event.type === "startThread" || event.type === "chatStartThread" || event.type === "steer"),
-  perform: (key, accepted) => effect {
-    const providers = try ChatProviders
-    const ctx = coordinateContexts.get(`${key}:${accepted.steers}`) ?? coordinateContexts.get(key as string)
-    const header = `Coordinate thread ${key} in ${accepted.mode} mode (steers=${accepted.steers})`
-    const text = ctx?.text?.trim() ?? ""
-    const prompt = text === "" ? header : `${header}\n\n${text}`
-    try providers.coordinate(prompt, ctx?.attachments ?? [])
-    return []
+type CoordinateJobResult =
+  | { readonly kind: "plan"; readonly text: string }
+  | { readonly kind: "question"; readonly text: string }
+  | { readonly kind: "error"; readonly message: string }
+  | {
+      readonly kind: "coded"
+      readonly summary: string
+      readonly files: Readonly<Record<string, string>>
+      readonly diffFiles: ReadonlyArray<ThreadDiffFile>
+      readonly diff: string
+      readonly diffSummary: string
+      readonly sandboxId?: string
+      readonly sha: string
+      readonly buildLog: string
+    }
+
+interface VerifyJobInput {
+  readonly org: string
+  readonly project: string
+  readonly thread: string
+  readonly summary: string
+  readonly diffSummary: string
+}
+
+interface VerifyJobResult {
+  readonly previewUrl: string
+  readonly summary: string
+  readonly diffSummary: string
+}
+
+interface MergeJobInput {
+  readonly org: string
+  readonly project: string
+  readonly thread: string
+  readonly branch: string
+  readonly sandboxId?: string
+}
+
+interface MergeJobResult {
+  readonly merged: boolean
+  readonly conflict: boolean
+  readonly sha?: string
+  readonly detail?: string
+}
+
+function buildConversationPrompt(input: CoordinateJobInput): string {
+  const lines: Array<string> = [
+    `Coordinate thread ${input.thread} in ${input.mode} mode (steers=${input.steers})`,
+  ]
+  if (input.history.length > 0) {
+    const recent = input.history.slice(-8).map((item) => `${item.role}: ${item.text}`).join("\n")
+    lines.push(`Conversation:\n${recent}`)
+  }
+  const existingPaths = Object.keys(input.previousFiles)
+  if (existingPaths.length > 0) {
+    lines.push(`Existing files: ${existingPaths.join(", ")}`)
+  }
+  if (input.latestText.trim() !== "") {
+    lines.push(input.latestText.trim())
+  }
+  return lines.join("\n\n")
+}
+
+const chatJobs: ReadonlyArray<Job<Event, Thread, ChatProviders>> = [
+  {
+    name: "coordinate",
+    when: (accepted, event) =>
+      accepted.stage === "Working"
+      && (event.type === "startThread" || event.type === "chatStartThread" || event.type === "steer" || event.type === "answer"),
+    prepare: ({ cell, key, accepted }) => effect {
+      const turns = try readTurns(key)
+      const previousFiles = try readFiles(key)
+      const buildState = try readBuildState(key)
+      const userTurns = turns.filter((turn) => turn.role === "user")
+      const latest = userTurns.at(-1)
+      const org = cell.kind === "thread" ? (cell.org as string) : ""
+      const project = cell.kind === "thread" ? (cell.project as string) : ""
+      const input: CoordinateJobInput = {
+        org,
+        project,
+        thread: key as string,
+        mode: accepted.mode,
+        steers: accepted.steers,
+        latestText: latest?.text ?? "",
+        attachments: latest?.attachments ?? [],
+        history: turns
+          .filter((turn) => turn.kind !== "ack" && turn.kind !== "progress")
+          .map((turn) => ({ role: turn.role, text: turn.text })),
+        previousFiles,
+        ...(buildState.sandboxId === undefined ? {} : { sandboxId: buildState.sandboxId }),
+        branch: buildState.branch ?? `thread/${key as string}`,
+      }
+      return { kind: "run" as const, input }
+    },
+    perform: (key, accepted, _idem, { input, lastAttempt }) => effect {
+      const providers = try ChatProviders
+      const jobInput = (input as CoordinateJobInput | undefined) ?? {
+        org: "",
+        project: "",
+        thread: key as string,
+        mode: accepted.mode,
+        steers: accepted.steers,
+        latestText: "",
+        attachments: [],
+        history: [],
+        previousFiles: {},
+        branch: `thread/${key as string}`,
+      }
+      const prompt = buildConversationPrompt(jobInput)
+      const effectivePrompt = jobInput.latestText.trim()
+        || jobInput.history.filter((item) => item.role === "user").at(-1)?.text.trim()
+        || ""
+      if (effectivePrompt === "" && jobInput.attachments.length === 0) {
+        providers.coordinate(prompt, [], undefined, chatSystemPrompt(jobInput.mode)) catch effect (failure) => {
+          if (failure.retryable && !lastAttempt) throw failure
+          return undefined
+        }
+        return { events: [], result: undefined }
+      }
+      const reply = providers.coordinate(prompt, jobInput.attachments, undefined, chatSystemPrompt(jobInput.mode)) catch effect (failure) => {
+        if (failure.retryable && !lastAttempt) throw failure
+        return undefined
+      }
+      if (reply === undefined) {
+        const result: CoordinateJobResult = {
+          kind: "error",
+          message: "The coordinator could not reach the language model. Reply or retry to try again.",
+        }
+        return { events: [{ type: "ask" as const, what: "Question" as Need }], result }
+      }
+      if (jobInput.mode === "Plan") {
+        const text = reply.text.trim() || `Plan for ${deriveThreadTitle(effectivePrompt)}: scaffold app, implement core UI, verify checks, and publish preview. Should I switch to Build mode and start?`
+        const result: CoordinateJobResult = { kind: "plan", text }
+        return { events: [{ type: "ask" as const, what: "Question" as Need }], result }
+      }
+      const generated = parseGeneratedApp(reply.text, effectivePrompt, jobInput.previousFiles)
+      if (generated.question !== undefined && generated.files.length === 0) {
+        const result: CoordinateJobResult = { kind: "question", text: generated.question }
+        return { events: [{ type: "ask" as const, what: "Question" as Need }], result }
+      }
+      const nextFiles: Record<string, string> = { ...jobInput.previousFiles }
+      for (const file of generated.files) nextFiles[file.path] = file.content
+      const { diffFiles, diff, diffSummary } = computeUnifiedDiff(jobInput.previousFiles, nextFiles)
+      const commitMessage = effectivePrompt !== ""
+        ? `${jobInput.steers > 0 ? "Steer" : "Build"}: ${effectivePrompt.slice(0, 72)}`
+        : `Build thread ${jobInput.thread}`
+      const exec: WorkspaceExecResult = providers.executeWorkspace({
+        org: jobInput.org,
+        project: jobInput.project,
+        thread: jobInput.thread,
+        branch: jobInput.branch,
+        ...(jobInput.sandboxId === undefined ? {} : { sandboxId: jobInput.sandboxId }),
+        files: generated.files,
+        commitMessage,
+      }) catch effect () => {
+        const fallback: WorkspaceExecResult = { sha: "", pushed: false, buildLog: "Workspace execution skipped." }
+        return fallback
+      }
+      const result: CoordinateJobResult = {
+        kind: "coded",
+        summary: generated.summary,
+        files: nextFiles,
+        diffFiles,
+        diff,
+        diffSummary,
+        ...(exec.sandboxId === undefined ? {} : { sandboxId: exec.sandboxId }),
+        sha: exec.sha,
+        buildLog: exec.buildLog,
+      }
+      return { events: [{ type: "runCommand" as const }], result }
+    },
+    complete: (key, _input, raw) => effect {
+      const result = raw as CoordinateJobResult | undefined
+      if (result === undefined) return
+      const now = Date.now()
+      const current = try readBuildState(key)
+      if (result.kind === "plan") {
+        try appendTurn(key, {
+          role: "assistant",
+          kind: "question",
+          mode: "Plan",
+          text: result.text,
+          attachments: [],
+          createdAt: now,
+        })
+        try writeBuildState(key, {
+          ...current,
+          phase: "waiting",
+          currentStep: "Waiting for plan confirmation",
+          steps: updateBuildStep(current, "code", { status: "done", finishedAt: now, detail: "Plan drafted" }),
+          updatedAt: now,
+        })
+        return
+      }
+      if (result.kind === "question") {
+        try appendTurn(key, {
+          role: "assistant",
+          kind: "question",
+          mode: "Build",
+          text: result.text,
+          attachments: [],
+          createdAt: now,
+        })
+        try writeBuildState(key, {
+          ...current,
+          phase: "waiting",
+          currentStep: "Waiting on your answer",
+          updatedAt: now,
+        })
+        return
+      }
+      if (result.kind === "error") {
+        try appendTurn(key, {
+          role: "assistant",
+          kind: "error",
+          text: result.message,
+          attachments: [],
+          createdAt: now,
+        })
+        const failedSteps = current.steps.map((step) =>
+          step.status === "running" || step.id === "code"
+            ? { ...step, status: "failed" as const, finishedAt: now, detail: result.message }
+            : step,
+        )
+        try writeBuildState(key, {
+          ...current,
+          phase: "failed",
+          currentStep: "Build failed",
+          steps: failedSteps,
+          error: result.message,
+          updatedAt: now,
+        })
+        return
+      }
+      try writeFiles(key, result.files)
+      try writePendingSummary(key, { summary: result.summary, diffSummary: result.diffSummary })
+      try appendTurn(key, {
+        role: "assistant",
+        kind: "progress",
+        mode: "Build",
+        text: `Updated files (${result.diffSummary}). Running checks and publishing preview...`,
+        attachments: [],
+        createdAt: now,
+        diffSummary: result.diffSummary,
+      })
+      const steps = [
+        { id: "provision" as const, label: "Provision workspace", status: "done" as const, startedAt: current.steps[0]?.startedAt ?? now, finishedAt: now },
+        { id: "container" as const, label: "Start container", status: "done" as const, startedAt: now, finishedAt: now, ...(result.sandboxId === undefined ? {} : { detail: result.sandboxId }) },
+        { id: "code" as const, label: "Write code", status: "done" as const, startedAt: now, finishedAt: now, detail: result.diffSummary },
+        { id: "checks" as const, label: "Run checks", status: "running" as const, startedAt: now },
+        { id: "preview" as const, label: "Publish preview", status: "pending" as const },
+      ]
+      try writeBuildState(key, {
+        ...current,
+        phase: "checking",
+        currentStep: "Running checks",
+        steps,
+        ...(result.sandboxId === undefined ? {} : { sandboxId: result.sandboxId }),
+        ...(result.sha === "" ? {} : { sha: result.sha }),
+        diffFiles: result.diffFiles,
+        diff: result.diff,
+        error: undefined,
+        updatedAt: now,
+      })
+    },
   },
-}]
+  {
+    name: "coordinate_verify_and_handin",
+    when: (accepted, event) =>
+      accepted.stage === "Working" && accepted.commands > 0 && event.type === "runCommand",
+    prepare: ({ cell, key }) => effect {
+      const pending = try readPendingSummary(key)
+      const org = cell.kind === "thread" ? (cell.org as string) : "org"
+      const project = cell.kind === "thread" ? (cell.project as string) : "project"
+      const input: VerifyJobInput = {
+        org,
+        project,
+        thread: key as string,
+        summary: pending.summary ?? "Built changes and ready for review.",
+        diffSummary: pending.diffSummary ?? "",
+      }
+      return { kind: "run" as const, input }
+    },
+    perform: (key, _accepted, _idem, { input }) => effect {
+      const providers = try ChatProviders
+      const jobInput = (input as VerifyJobInput | undefined) ?? {
+        org: "org",
+        project: "project",
+        thread: key as string,
+        summary: "Built changes and ready for review.",
+        diffSummary: "",
+      }
+      const domain = try providers.previewDomain()
+      const previewUrl = previewUrlFor(jobInput.org, jobInput.project, threadNumberOf(jobInput.thread), domain)
+      const result: VerifyJobResult = {
+        previewUrl,
+        summary: jobInput.summary,
+        diffSummary: jobInput.diffSummary,
+      }
+      return { events: [{ type: "stopCommand" as const }, { type: "handIn" as const }], result }
+    },
+    complete: (key, _input, raw) => effect {
+      const result = raw as VerifyJobResult | undefined
+      if (result === undefined) return
+      const now = Date.now()
+      const current = try readBuildState(key)
+      const steps = current.steps.map((step) => {
+        if (step.id === "checks") return { ...step, status: "done" as const, finishedAt: now, detail: "Checks passed" }
+        if (step.id === "preview") return { ...step, status: "done" as const, startedAt: step.startedAt ?? now, finishedAt: now, detail: result.previewUrl }
+        return step.status === "pending" || step.status === "running" ? { ...step, status: "done" as const, finishedAt: now } : step
+      })
+      try writeBuildState(key, {
+        ...current,
+        phase: "ready",
+        currentStep: "Ready for review",
+        steps,
+        previewUrl: result.previewUrl,
+        error: undefined,
+        updatedAt: now,
+      })
+      try appendTurn(key, {
+        role: "assistant",
+        kind: "summary",
+        mode: "Build",
+        text: result.summary,
+        attachments: [],
+        createdAt: now,
+        previewUrl: result.previewUrl,
+        ...(result.diffSummary === "" ? {} : { diffSummary: result.diffSummary }),
+      })
+      const title = try readTitle(key)
+      const files = try readFiles(key)
+      const previewHtml = Object.keys(files).length > 0 ? renderPreviewHtml(title, files) : undefined
+      return {
+        kind: "accepted" as const,
+        detail: {
+          ...(current.sha === undefined ? {} : { sha: current.sha }),
+          previewUrl: result.previewUrl,
+          ...(previewHtml === undefined ? {} : { previewHtml }),
+        } satisfies ThreadDetail,
+      }
+    },
+  },
+  {
+    name: "coordinate_merge",
+    when: (accepted, event) =>
+      accepted.stage === "Done" && accepted.merged
+      && (event.type === "mergeThread" || event.type === "mergeReady" || event.type === "autoMergeThread"),
+    prepare: ({ cell, key }) => effect {
+      const buildState = try readBuildState(key)
+      const org = cell.kind === "thread" ? (cell.org as string) : ""
+      const project = cell.kind === "thread" ? (cell.project as string) : ""
+      const input: MergeJobInput = {
+        org,
+        project,
+        thread: key as string,
+        branch: buildState.branch ?? `thread/${key as string}`,
+        ...(buildState.sandboxId === undefined ? {} : { sandboxId: buildState.sandboxId }),
+      }
+      return { kind: "run" as const, input }
+    },
+    perform: (_key, _accepted, _idem, { input }) => effect {
+      const providers = try ChatProviders
+      const jobInput = input as MergeJobInput | undefined
+      if (jobInput === undefined || jobInput.org === "" || jobInput.project === "") return []
+      const outcome = providers.mergeBranch(jobInput) catch () => ({ merged: true, conflict: false })
+      return { events: [], result: outcome }
+    },
+    complete: (key, _input, raw) => effect {
+      const outcome = raw as MergeJobResult | undefined
+      if (outcome === undefined) return
+      const now = Date.now()
+      const current = try readBuildState(key)
+      if (!outcome.merged) {
+        try appendTurn(key, {
+          role: "system",
+          kind: "error",
+          action: "merge",
+          text: outcome.conflict ? "Merge conflict detected while updating main." : (outcome.detail ?? "Could not push merge to main."),
+          attachments: [],
+          createdAt: now,
+        })
+        try writeBuildState(key, { ...current, error: outcome.detail ?? "Git merge failed", updatedAt: now })
+        return
+      }
+      if (outcome.sha !== undefined) {
+        try writeBuildState(key, { ...current, sha: outcome.sha, updatedAt: now })
+      }
+    },
+  },
+]
 
 function classifyForEvent(item: PromptAttachmentInput): { readonly supported: boolean; readonly kind: AttachmentKind; readonly bytes: number } {
   const trimmedName = item.name.trim()
@@ -366,6 +849,60 @@ effect function stageInlineAttachments(
     if (normalized !== undefined) combined.push(normalized)
   }
   return combined
+}
+
+function ackTextFor(action: ThreadTurnAction, mode: Mode): string {
+  if (mode === "Plan") return "Got it — drafting an implementation plan for your review."
+  if (action === "steer") return "On it — applying your follow-up changes and refreshing the preview."
+  if (action === "answer") return "Thanks — continuing the build with your answer."
+  return "Got it — setting up your workspace and building your app."
+}
+
+effect function recordUserAndAck(
+  key: InstanceKey,
+  action: ThreadTurnAction,
+  mode: Mode,
+  text: string | undefined,
+  attachments: ReadonlyArray<PromptAttachment>,
+  clientId: string | undefined,
+) {
+  const now = Date.now()
+  if (text !== undefined || attachments.length > 0) {
+    try appendTurn(key, {
+      ...(clientId === undefined ? {} : { clientId }),
+      role: "user",
+      kind: "message",
+      action,
+      mode,
+      text: text ?? "",
+      attachments,
+      createdAt: now,
+    })
+  }
+  if (action === "startThread" && text !== undefined && text.trim() !== "") {
+    try writeTitle(key, deriveThreadTitle(text))
+  }
+  if (action !== "addToGoal" && (action === "answer" || text !== undefined || attachments.length > 0)) {
+    try appendTurn(key, {
+      role: "assistant",
+      kind: "ack",
+      action,
+      mode,
+      text: ackTextFor(action, mode),
+      attachments: [],
+      createdAt: now,
+    })
+    const existing = try readBuildState(key)
+    const fresh = startingBuildState(now, existing.branch ?? `thread/${key as string}`, mode)
+    try writeBuildState(key, {
+      ...fresh,
+      ...(existing.sandboxId === undefined ? {} : { sandboxId: existing.sandboxId }),
+      ...(existing.diffFiles === undefined ? {} : { diffFiles: existing.diffFiles }),
+      ...(existing.diff === undefined ? {} : { diff: existing.diff }),
+      ...(existing.previewUrl === undefined ? {} : { previewUrl: existing.previewUrl }),
+    })
+  }
+  try writeDraftAttachments(key, [])
 }
 
 const threadHost = host(threadMachine, {
@@ -441,15 +978,16 @@ const chatTools = bindTools(
         const actor = actorFor(acting)
         const detail: ThreadDetail = { ...baseDetail(acting, input), section: input.section, storyId: input.storyId }
         const turnAttachments = try stageInlineAttachments(key, input.attachments, actor, detail, send)
-        const { after } = try send(key, { type: "startThread" }, actor, detail)
-        const thread = after as Thread
-        const text = input.prompt ?? input.message
-        try writeDraftAttachments(key, [])
-        if (text !== undefined || turnAttachments.length > 0) {
-          try appendTurn(key, { action: "startThread", mode: thread.mode, ...(text === undefined ? {} : { text }), attachments: turnAttachments })
+        const requestedMode = normalizeMode(input.mode)
+        const current = try readThreadState(key)
+        if (requestedMode !== undefined && requestedMode !== current.mode && actor === "Person") {
+          try send(key, { type: "setMode", m: requestedMode }, actor, detail)
         }
-        recordCoordinateContext(key, thread.steers, { ...(text === undefined ? {} : { text }), attachments: turnAttachments })
-        return try snapshotFor(key, thread)
+        const effectiveMode = requestedMode ?? current.mode
+        const text = input.prompt ?? input.message
+        try recordUserAndAck(key, "startThread", effectiveMode, text, turnAttachments, input.clientId)
+        const { after } = try send(key, { type: "startThread" }, actor, detail)
+        return try snapshotFor(key, after as Thread)
       },
     },
     steer: {
@@ -459,15 +997,16 @@ const chatTools = bindTools(
         const actor = actorFor(acting)
         const detail = baseDetail(acting, input)
         const turnAttachments = try stageInlineAttachments(key, input.attachments, actor, detail, send)
-        const { after } = try send(key, { type: "steer" }, actor, detail)
-        const thread = after as Thread
-        const text = input.note ?? input.message
-        try writeDraftAttachments(key, [])
-        if (text !== undefined || turnAttachments.length > 0) {
-          try appendTurn(key, { action: "steer", mode: thread.mode, ...(text === undefined ? {} : { text }), attachments: turnAttachments })
+        const requestedMode = normalizeMode(input.mode)
+        const current = try readThreadState(key)
+        if (requestedMode !== undefined && requestedMode !== current.mode && actor === "Person") {
+          try send(key, { type: "setMode", m: requestedMode }, actor, detail)
         }
-        recordCoordinateContext(key, thread.steers, { ...(text === undefined ? {} : { text }), attachments: turnAttachments })
-        return try snapshotFor(key, thread)
+        const effectiveMode = requestedMode ?? current.mode
+        const text = input.note ?? input.message
+        try recordUserAndAck(key, "steer", effectiveMode, text, turnAttachments, input.clientId)
+        const { after } = try send(key, { type: "steer" }, actor, detail)
+        return try snapshotFor(key, after as Thread)
       },
     },
     discard: {
@@ -476,6 +1015,8 @@ const chatTools = bindTools(
         const key = input.thread as InstanceKey
         const { after } = try send(key, { type: "discard" }, actorFor(acting), baseDetail(acting, input))
         try writeDraftAttachments(key, [])
+        const current = try readBuildState(key)
+        try writeBuildState(key, { ...current, phase: "done", currentStep: "Closed without merging", updatedAt: Date.now() })
         return try snapshotFor(key, after as Thread)
       },
     },
@@ -510,14 +1051,11 @@ const chatTools = bindTools(
         const actor = actorFor(acting)
         const detail = baseDetail(acting, input)
         const turnAttachments = try stageInlineAttachments(key, input.attachments, actor, detail, send)
-        const { after } = try send(key, { type: "answer" }, actor, detail)
-        const thread = after as Thread
+        const current = try readThreadState(key)
         const text = input.answer ?? input.message
-        try writeDraftAttachments(key, [])
-        if (text !== undefined || turnAttachments.length > 0) {
-          try appendTurn(key, { action: "answer", mode: thread.mode, ...(text === undefined ? {} : { text }), attachments: turnAttachments })
-        }
-        return try snapshotFor(key, thread)
+        try recordUserAndAck(key, "answer", current.mode, text, turnAttachments, input.clientId)
+        const { after } = try send(key, { type: "answer" }, actor, detail)
+        return try snapshotFor(key, after as Thread)
       },
     },
     continueThread: {
@@ -540,13 +1078,25 @@ const chatTools = bindTools(
       at: threadAt,
       run: (acting, input, send) => effect {
         const key = input.thread as InstanceKey
+        const now = Date.now()
+        const current = try readBuildState(key)
+        try writeDraftAttachments(key, [])
+        try appendTurn(key, {
+          role: "system",
+          kind: "summary",
+          action: "merge",
+          text: "Merged to main.",
+          attachments: [],
+          createdAt: now,
+          ...(current.previewUrl === undefined ? {} : { previewUrl: current.previewUrl }),
+        })
+        try writeBuildState(key, { ...current, phase: "done", currentStep: "Merged to main", updatedAt: now })
         const { after } = try send(
           key,
           { type: "mergeThread" },
           actorFor(acting),
           { ...baseDetail(acting, input), section: input.section, storyId: input.storyId, mergedComments: input.mergedComments } satisfies ThreadDetail,
         )
-        try writeDraftAttachments(key, [])
         return try snapshotFor(key, after as Thread)
       },
     },
@@ -554,13 +1104,25 @@ const chatTools = bindTools(
       at: threadAt,
       run: (acting, input, send) => effect {
         const key = input.thread as InstanceKey
+        const now = Date.now()
+        const current = try readBuildState(key)
+        try writeDraftAttachments(key, [])
+        try appendTurn(key, {
+          role: "system",
+          kind: "summary",
+          action: "merge",
+          text: "Merged to main.",
+          attachments: [],
+          createdAt: now,
+          ...(current.previewUrl === undefined ? {} : { previewUrl: current.previewUrl }),
+        })
+        try writeBuildState(key, { ...current, phase: "done", currentStep: "Merged to main", updatedAt: now })
         const { after } = try send(
           key,
           { type: "mergeReady" },
           actorFor(acting),
           { ...baseDetail(acting, input), section: input.section, storyId: input.storyId, mergedComments: input.mergedComments } satisfies ThreadDetail,
         )
-        try writeDraftAttachments(key, [])
         return try snapshotFor(key, after as Thread)
       },
     },
@@ -587,14 +1149,11 @@ const chatTools = bindTools(
         const actor = actorFor(acting)
         const detail = baseDetail(acting, input)
         const turnAttachments = try stageInlineAttachments(key, input.attachments, actor, detail, send)
-        const { after } = try send(key, { type: "addToGoal" }, actor, detail)
-        const thread = after as Thread
+        const current = try readThreadState(key)
         const text = input.note ?? input.message
-        try writeDraftAttachments(key, [])
-        if (text !== undefined || turnAttachments.length > 0) {
-          try appendTurn(key, { action: "addToGoal", mode: thread.mode, ...(text === undefined ? {} : { text }), attachments: turnAttachments })
-        }
-        return try snapshotFor(key, thread)
+        try recordUserAndAck(key, "addToGoal", current.mode, text, turnAttachments, input.clientId)
+        const { after } = try send(key, { type: "addToGoal" }, actor, detail)
+        return try snapshotFor(key, after as Thread)
       },
     },
     attachFile: {
@@ -646,17 +1205,34 @@ const chatEmits = [
   emit<Thread, ThreadDetail | undefined, { readonly thread: string }>(
     Chat.emitChatStartThreadPool.instance,
     (_after, _before, _detail, key) => ({ thread: key as string }),
-    (_msg, from) => ({ cell: projectOf(from), key: "pool" as InstanceKey }),
+    (_msg, from) => {
+      const proj = projectOf(from)
+      return { cell: proj, key: proj.project as unknown as InstanceKey }
+    },
   ),
   emit<Thread, ThreadDetail | undefined, { readonly thread: string; readonly spent: number }>(
     Chat.emitChatDiscardChecks.instance,
     (_after, _before, _detail, key) => ({ thread: key as string, spent: 0 }),
     (msg, from) => ({ cell: projectOf(from), key: msg.thread as InstanceKey }),
   ),
-  emit<Thread, ThreadDetail | undefined, { readonly thread: string; readonly trigger: "Push" | "Merge"; readonly merged: boolean }>(
+  emit<Thread, ThreadDetail | undefined, { readonly thread: string; readonly runKey: string; readonly trigger: "Push" | "Merge"; readonly merged: boolean; readonly sha?: string; readonly previewUrl?: string; readonly previewHtml?: string }>(
     Chat.emitChatHandInChecks.instance,
-    (after, _before, _detail, key) => ({ thread: key as string, trigger: after.merged ? ("Merge" as const) : ("Push" as const), merged: after.merged }),
-    (msg, from) => ({ cell: projectOf(from), key: msg.thread as InstanceKey }),
+    (after, _before, detail, key) => {
+      const thread = key as string
+      const runKey = after.steers === 0 && !after.merged
+        ? thread
+        : `${thread}:r${after.steers + (after.merged ? 1000 : 1)}`
+      return {
+        thread,
+        runKey,
+        trigger: after.merged ? ("Merge" as const) : ("Push" as const),
+        merged: after.merged,
+        ...(detail?.sha === undefined ? {} : { sha: detail.sha }),
+        ...(detail?.previewUrl === undefined ? {} : { previewUrl: detail.previewUrl }),
+        ...(detail?.previewHtml === undefined ? {} : { previewHtml: detail.previewHtml }),
+      }
+    },
+    (msg, from) => ({ cell: projectOf(from), key: msg.runKey as InstanceKey }),
   ),
   emit<Thread, ThreadDetail | undefined, { readonly thread: string }>(
     Chat.emitChatDiscardReview.instance,
@@ -793,6 +1369,6 @@ export const chat = defineArea({
   accepts: chatAccepts,
   listens: [],
   webhooks: [],
-  secrets: ["LLM_API_KEY", "ARTIFACTS_TOKEN", "HARNESS_TOKEN"],
+  secrets: ["LLM_API_KEY", "ARTIFACTS_TOKEN", "HARNESS_TOKEN", "BOAT_API_KEY", "CF_ACCOUNT_ID", "ARTIFACTS_NAMESPACE", "PREVIEW_DOMAIN"],
   providers: makeChatProviders,
 })

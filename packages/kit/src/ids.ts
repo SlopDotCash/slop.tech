@@ -88,3 +88,26 @@ export function parseCellName(name: string): CellRef | undefined {
 export function sameCell(a: CellRef, b: CellRef): boolean {
   return cellName(a) === cellName(b)
 }
+
+/** @throws {never} */
+export function threadNumberOf(threadId: string): number {
+  const colon = threadId.indexOf(":")
+  const base = colon >= 0 ? threadId.slice(0, colon) : threadId
+  const trimmed = base.trim()
+  if (/^\d+$/.test(trimmed)) {
+    const parsed = Number.parseInt(trimmed, 10)
+    if (Number.isSafeInteger(parsed) && parsed > 0) return parsed
+  }
+  if (ids.parse("ThreadId", trimmed) === undefined) {
+    const delimited = /(?:^|[:/_-])t?(\d+)$/.exec(trimmed)
+    if (delimited !== null) {
+      const parsed = Number.parseInt(delimited[1] ?? "1", 10)
+      if (Number.isSafeInteger(parsed) && parsed > 0) return parsed
+    }
+  }
+  let hash = 0
+  for (let i = 0; i < trimmed.length; i += 1) {
+    hash = ((hash * 31) + trimmed.charCodeAt(i)) % 999_983
+  }
+  return hash + 1
+}

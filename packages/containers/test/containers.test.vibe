@@ -342,3 +342,56 @@ it.effect(`Clean up after me & Start the next thread on a warm spare: box defaul
     })
   },
 )
+
+it.live(`Start working in seconds & Start the next thread on a warm spare: pool_warm_spare uses per-project sandbox name and containerLens.rows exposes container_detail (${startSeconds}; ${warmSpare})`, () =>
+  effect {
+    const cells = try inCells([containers], {
+      schedule: "eager",
+      namespace: `cont-detail-${ids.make("IdemKey")}`,
+      secrets: { BOAT_API_KEY: "boat_test_key" },
+    })
+    try ensuring(effect {
+      const org: OrgId = ids.make("OrgId")
+      const project: ProjectId = ids.make("ProjectId")
+      const projectRef: CellRef = { kind: "project", org, project }
+      const pRuntime = try cells.at(projectRef)
+      try pRuntime.command({
+        kind: "signal",
+        signal: {
+          id: `chat:pool:${ids.make("IdemKey")}`,
+          from: projectRef,
+          to: projectRef,
+          key: "pool" as InstanceKey,
+          body: { kind: "wire", wire: "chatStartThreadPool", msg: { threadId: "thr_1" } },
+          cause: { cell: projectRef, area: "chat", key: "" as InstanceKey, seq: 1 },
+        },
+      })
+      try cells.settle()
+      const boatLayer = makeBoatProviderLayer({ BOAT_API_KEY: "boat_test_key" }, cells.endpoints)
+      const sandboxes = try (BoatProvider.use((b) => b.listSandboxes()) |> Effect.provide(%, boatLayer))
+      try Effect.try(() => {
+        assert.isTrue(sandboxes.some((s) => s.name === `spare-${project}`), "spare sandbox must be scoped to project")
+        assert.isFalse(sandboxes.some((s) => s.name === "spare-pool"), "spare sandbox must never collide on spare-pool")
+      })
+
+      const containerId: ContainerId = ids.make("ContainerId")
+      const containerRef: CellRef = { kind: "container", org, project, container: containerId }
+      const cRuntime = try cells.at(containerRef)
+      try cRuntime.command({
+        kind: "signal",
+        signal: {
+          id: `billing:trial-detail:${ids.make("IdemKey")}`,
+          from: { kind: "org", org },
+          to: containerRef,
+          key: containerId as unknown as InstanceKey,
+          body: { kind: "wire", wire: "billingTrialContainers", msg: { onTrial: false } },
+          cause: { cell: { kind: "org", org }, area: "billing", key: "" as InstanceKey, seq: 1 },
+        },
+      })
+      const frames = try (cRuntime.watch("containers", containerId as unknown as InstanceKey, staffActing()) |> Stream.take(%, 1) |> Stream.runCollect(%))
+      try Effect.try(() => {
+        assert.isArray(frames[0]?.rows)
+      })
+    }, cells.close())
+  } |> Effect.provide(%, fullTwinLayer(["boat", "clock"])),
+)

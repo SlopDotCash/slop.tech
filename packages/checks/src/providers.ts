@@ -1,4 +1,6 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"
+import { threadNumberOf } from "@vc/kit";
+import type { InstanceKey } from "@vc/kit";
 import type { Stage, Trigger } from "../gen/checks.ts";
 
 export interface ChecksProviderConfig {
@@ -53,16 +55,16 @@ export const stageDisplayNames: Readonly<Record<Stage, string>> = {
 };
 
 const stageCommands: Readonly<Record<Stage, string>> = {
-  Restore: "if [ -f package.json ]; then pnpm install --frozen-lockfile --prefer-offline; else printf 'restore:ready\\n'; fi",
-  Generate: "if [ -f package.json ]; then pnpm exec vibestack gen; else printf 'generate:ready\\n'; fi",
-  Model: "if [ -f package.json ]; then pnpm exec vibestack check --skip-tests; else printf 'model:ready\\n'; fi",
-  Simulate: "if [ -f package.json ]; then pnpm exec vibestack check --skip-tests; else printf 'simulate:ready\\n'; fi",
-  Replay: "if [ -f package.json ]; then pnpm exec vibestack conformance; else printf 'replay:ready\\n'; fi",
-  Types: "if [ -f package.json ]; then pnpm typecheck; else printf 'types:ready\\n'; fi",
-  Proofs: "if [ -f package.json ]; then pnpm exec vibestack check --skip-tests; else printf 'proofs:ready\\n'; fi",
-  Tests: "if [ -f package.json ]; then pnpm test; else printf 'tests:ready\\n'; fi",
-  Exploration: "if [ -f package.json ]; then pnpm exec vibestack explore; else printf 'exploration:ready\\n'; fi",
-  Preview: "if [ -f package.json ]; then pnpm build; else printf 'preview:ready\\n'; fi",
+  Restore: "if [ -f package.json ]; then if [ -f pnpm-lock.yaml ]; then pnpm install --frozen-lockfile --prefer-offline; else pnpm install --prefer-offline; fi; else printf 'restore:ready\\n'; fi",
+  Generate: "if [ -f package.json ] && [ -d spec ]; then pnpm exec vibestack gen; elif [ -f package.json ]; then printf 'generate:skipped (no spec/)\\n'; else printf 'generate:ready\\n'; fi",
+  Model: "if [ -f package.json ] && [ -d spec ]; then pnpm exec vibestack check --skip-tests; elif [ -f package.json ]; then printf 'model:skipped (no spec/)\\n'; else printf 'model:ready\\n'; fi",
+  Simulate: "if [ -f package.json ] && [ -d spec ]; then pnpm exec vibestack check --skip-tests; elif [ -f package.json ]; then printf 'simulate:skipped (no spec/)\\n'; else printf 'simulate:ready\\n'; fi",
+  Replay: "if [ -f package.json ] && [ -d spec ]; then pnpm exec vibestack conformance; elif [ -f package.json ]; then printf 'replay:skipped (no spec/)\\n'; else printf 'replay:ready\\n'; fi",
+  Types: "if [ -f package.json ]; then if grep -q '\"typecheck\"' package.json; then pnpm typecheck; elif [ -f tsconfig.json ]; then pnpm exec tsc --noEmit; else printf 'types:skipped (no spec/)\\n'; fi; else printf 'types:ready\\n'; fi",
+  Proofs: "if [ -f package.json ] && [ -d spec ]; then pnpm exec vibestack check --skip-tests; elif [ -f package.json ]; then printf 'proofs:skipped (no spec/)\\n'; else printf 'proofs:ready\\n'; fi",
+  Tests: "if [ -f package.json ]; then if grep -q '\"test\"' package.json; then pnpm test; else printf 'tests:skipped (no spec/)\\n'; fi; else printf 'tests:ready\\n'; fi",
+  Exploration: "if [ -f package.json ] && [ -d spec ]; then pnpm exec vibestack explore; elif [ -f package.json ]; then printf 'exploration:skipped (no spec/)\\n'; else printf 'exploration:ready\\n'; fi",
+  Preview: "if [ -f package.json ]; then if grep -q '\"build\"' package.json; then pnpm build; else printf 'preview:ready\\n'; fi; else printf 'preview:ready\\n'; fi",
 };
 
 /** @throws {never} */
@@ -77,13 +79,25 @@ export function cacheObjectKey(runKey: string, stage: Stage): string {
 }
 
 /** @throws {never} */
+export function checksRunKey(thread: string, runId: string | number): InstanceKey {
+  return `${thread}:${runId}` as InstanceKey;
+}
+
+/** @throws {never} */
+export function threadFromRunKey(runKey: string): string {
+  const colon = runKey.indexOf(":");
+  const base = colon >= 0 ? runKey.slice(0, colon) : runKey;
+  return base.replace(/^refs\/heads\/(?:thread\/)?/, "");
+}
+
+/** @throws {never} */
 export function parseThreadNumber(runKey: string): number {
-  const match = /(?:^|[:/_-])(\d+)$/.exec(runKey);
-  if (match !== null) {
-    const parsed = Number(match[1]);
-    if (Number.isSafeInteger(parsed) && parsed > 0) return parsed;
-  }
-  return 1;
+  return threadNumberOf(threadFromRunKey(runKey));
+}
+
+/** @throws {never} */
+export function isLocalBoatUrl(url: string): boolean {
+  return /^https?:\/\/(?:127\.0\.0\.1|localhost)(?=[:/]|$)/i.test(url.trim());
 }
 
 /** @throws {never} */
@@ -152,6 +166,9 @@ export async function createBoatSandbox(
   config: ChecksProviderConfig,
   name: string,
 ): Promise<{ readonly id: string; readonly ready: boolean }> {
+  if (config.boatUrl.trim() === "") {
+    throw new Error("boat endpoint is not configured");
+  }
   const response = await fetch(`${trimSlash(config.boatUrl)}/sandboxes`, {
     method: "POST",
     headers: baseHeaders(config, {

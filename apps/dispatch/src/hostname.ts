@@ -62,9 +62,12 @@ export function parseDispatchHost(rawHost: string, domains: DispatchDomains = DE
   if (!normalized.ok) return { kind: "invalid", host: rawHost, reason: normalized.reason }
 
   const host = normalized.host
-  if (domains.exactHost !== undefined) return { kind: "custom", host }
   const previewDomain = domains.previewDomain.trim().toLowerCase()
   const prodDomain = domains.prodDomain.trim().toLowerCase()
+
+  if (domains.exactHost !== undefined && host === domains.exactHost) {
+    return { kind: "custom", host }
+  }
 
   if (host === previewDomain || host === prodDomain) {
     return { kind: "invalid", host, reason: "bare_platform_domain" }
@@ -84,6 +87,8 @@ export function parseDispatchHost(rawHost: string, domains: DispatchDomains = DE
     if (!isValidThreadId(threadId)) return { kind: "invalid", host, reason: "invalid_thread_id" }
     return { kind: "preview", orgSlug, projectSlug, threadId, host }
   }
+
+  if (domains.exactHost !== undefined) return { kind: "custom", host }
 
   const prodSuffix = `.${prodDomain}`
   if (host.endsWith(prodSuffix)) {

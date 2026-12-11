@@ -3,7 +3,7 @@ import { assert, it } from "@effect/vitest"
 import { billing, signStripePayload, type Wallet } from "@vc/billing"
 import { leasedChecks } from "@vc/checks"
 import { leasedContainers } from "@vc/containers"
-import { ensureDispatchNamespace, hostingWithPublication } from "@vc/hosting"
+import { ensureDispatchNamespace, hostingWithPublication, previewScriptNameForCell } from "@vc/hosting"
 import { identity } from "@vc/identity"
 import { artifactsRepoName, cellName, ids } from "@vc/kit"
 import type { CellRef, InstanceKey, Instant, OrgId, PersonId, Signal } from "@vc/kit"
@@ -583,7 +583,7 @@ it.live(`Journey 1: First app from my agent — MCP connect, project create, PRD
       try same(app.previews[1]?.state, "Live")
 
       const previewRes = try env.stack.fetchDispatch("yoga.preview.slop.tech", "/index.html", {
-        headers: { "x-vc-script": "app-prev-1", cookie: "vc_session=secret", authorization: "Bearer secret" },
+        headers: { "x-vc-script": previewScriptNameForCell(projRef, "", 1), cookie: "vc_session=secret", authorization: "Bearer secret" },
       })
       try same(previewRes.status, 200)
       try check(previewRes.text.includes("v1"), "Dispatch serves live preview HTML from Cloudflare workerd")

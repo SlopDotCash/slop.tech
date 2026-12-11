@@ -1,4 +1,4 @@
-// spec/chat/index.md, "Story: See what is running"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/chat/index.md, "Story: Decide what waits on me"; spec/billing/index.md, "Story: Never be surprised by a bill"
+// spec/chat/index.md, "Story: See what is running"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/chat/index.md, "Story: Decide what waits on me"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Preview every change"; spec/containers/index.md, "Story: Start working in seconds"; spec/projects/index.md, "Story: Start a project from a prompt"
 import { type CellRef, type Frame, type InstanceKey, type OrgId, type PersonId, type ProjectId, Transport } from "@vc/kit"
 
 export schema OrgFrame {
@@ -61,6 +61,20 @@ export schema RunningFrame {
   readonly running: ReadonlyArray<RunningRow>
 }
 
+export schema ThreadRow {
+  readonly id: string
+  readonly project: string
+  readonly title: string
+  readonly state: "unstarted" | "working" | "waiting" | "review" | "done"
+  readonly need?: "NoNeed" | "Question" | "Approval" | "Retry"
+  readonly mode?: "Plan" | "Build"
+  readonly updatedAt?: number
+}
+
+export schema ThreadsFrame {
+  readonly threads: ReadonlyArray<ThreadRow>
+}
+
 export schema PrdLink {
   readonly spec: string
   readonly story: string
@@ -76,6 +90,76 @@ export schema PrdFrame {
   readonly sections: ReadonlyArray<PrdSection>
 }
 
+export schema ProjectCellFrame {
+  readonly name: string
+  readonly phase: "Absent" | "Provisioning" | "Active" | "Deleted" | "Purged"
+  readonly provisioned: number
+  readonly running: number
+  readonly waiting: number
+  readonly mirrored: boolean
+  readonly prompt?: string
+  readonly createdAt?: number
+}
+
+export schema CheckStageRow {
+  readonly name: string
+  readonly label?: string
+  readonly state: "ok" | "run" | "fail" | "wait" | "off"
+  readonly secs?: number
+  readonly cached?: boolean
+  readonly log?: string
+}
+
+export schema ChecksCellFrame {
+  readonly trigger: "NotArrived" | "Push" | "Merge"
+  readonly position: number
+  readonly result: "Running" | "Passed" | "Failed" | "Cancelled"
+  readonly reused: number
+  readonly billed: number
+  readonly shows: string
+  readonly opened: boolean
+  readonly stages: ReadonlyArray<CheckStageRow>
+  readonly checkLog?: string
+  readonly previewUrl?: string
+  readonly sha?: string
+}
+
+export schema HostingPreviewRow {
+  readonly thread: number
+  readonly threadId?: string
+  readonly scriptName?: string
+  readonly sha?: string
+  readonly previewUrl: string
+  readonly state: "Live" | "Lapsed" | "Building" | "Failed"
+  readonly updatedAt?: number
+}
+
+export schema HostingCellFrame {
+  readonly pushed: number
+  readonly production: number
+  readonly paused: boolean
+  readonly stopped: boolean
+  readonly previews: ReadonlyArray<HostingPreviewRow>
+}
+
+export schema ContainerCellFrame {
+  readonly phase: "Cold" | "Provisioning" | "Ready" | "Busy" | "Hibernated" | "Destroyed"
+  readonly restored: boolean
+  readonly runs: number
+  readonly stopped: boolean
+  readonly sandboxId?: string
+  readonly currentCommand?: string
+  readonly lastOutput?: string
+  readonly updatedAt?: number
+}
+
+export schema HandoffCellFrame {
+  readonly driver: "Nobody" | "Local" | "Cloud"
+  readonly machineAway: boolean
+  readonly turn: boolean
+  readonly asleepDevice?: string
+}
+
 export error Forbidden
 
 export error WatchFailed { cause: unknown }
@@ -87,6 +171,7 @@ export type ListRef =
   | { readonly kind: "running"; readonly org: OrgId; readonly project: ProjectId }
   | { readonly kind: "waiting"; readonly org: OrgId; readonly person: PersonId }
   | { readonly kind: "sections"; readonly org: OrgId; readonly project: ProjectId }
+  | { readonly kind: "threads"; readonly org: OrgId; readonly project: ProjectId }
 
 export service Lists {
   readonly watch: (list: ListRef) => Stream.Stream<Frame, { readonly kind: "Forbidden" }>
@@ -110,12 +195,164 @@ export const nameOf = <A>(watch: Watch<A>) => ("list" in watch ? watch.list.kind
 
 export const addressOf = <A>(watch: Watch<A>) => JSON.stringify("list" in watch ? watch.list : [watch.cell, watch.area, watch.key])
 
+export const normalizePreviewUrl = (raw: string | undefined): string | undefined => {
+  if (typeof raw !== "string") return undefined
+  const trimmed = raw.trim()
+  if (trimmed === "") return undefined
+  if (/^https?:\/\//i.test(trimmed)) return trimmed
+  return `https://${trimmed}`
+}
+
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null
+
+const str = (value: unknown, fallback = ""): string => (typeof value === "string" ? value : fallback)
+
+const num = (value: unknown, fallback = 0): number => (typeof value === "number" && Number.isFinite(value) ? value : fallback)
 
 const seatedRole = (value: unknown): "Owner" | "Admin" | "Developer" | "Billing" =>
   value === "Owner" || value === "Admin" || value === "Developer" || value === "Billing" ? value : "Owner"
 
 const currentMonthName = () => new Intl.DateTimeFormat("en-US", { month: "long" }).format(new Date())
+
+const ORDERED_CHECK_STAGES: ReadonlyArray<readonly [string, string]> = [
+  ["Restore", "Set up"],
+  ["Generate", "Generate"],
+  ["Model", "Model"],
+  ["Simulate", "Simulate"],
+  ["Replay", "Replay"],
+  ["Types", "Types"],
+  ["Proofs", "Proofs"],
+  ["Tests", "Tests"],
+  ["Exploration", "Click-through"],
+  ["Preview", "Deploy preview"],
+]
+
+const normalizeStageState = (value: unknown): "ok" | "run" | "fail" | "wait" | "off" => {
+  if (value === "ok" || value === "passed") return "ok"
+  if (value === "run" || value === "running") return "run"
+  if (value === "fail" || value === "failed") return "fail"
+  if (value === "off" || value === "cancelled" || value === "skipped") return "off"
+  return "wait"
+}
+
+const deriveCheckStages = (raw: Record<string, unknown>): ReadonlyArray<CheckStageRow> => {
+  const trigger = str(raw.trigger, "NotArrived")
+  const position = num(raw.position)
+  const result = str(raw.result, "Running")
+  return ORDERED_CHECK_STAGES.map(([name, label], idx) => {
+    const place = idx + 1
+    let state: CheckStageRow["state"] = "wait"
+    if (trigger === "NotArrived") state = "wait"
+    else if (place <= position) state = "ok"
+    else if (result === "Failed" && place === position + 1) state = "fail"
+    else if (result === "Cancelled" && place === position + 1) state = "off"
+    else if (result === "Running" && place === position + 1) state = "run"
+    return { name, label, state }
+  })
+}
+
+const normalizeThreadNeed = (value: unknown): "NoNeed" | "Question" | "Approval" | "Retry" =>
+  value === "Question" || value === "Approval" || value === "Retry" ? value : "NoNeed"
+
+const normalizeChatMessages = (turns: unknown): ReadonlyArray<Record<string, unknown>> => {
+  if (!Array.isArray(turns)) return []
+  const items: Array<Record<string, unknown>> = []
+  for (let i = 0; i < turns.length; i += 1) {
+    const entry = turns[i]
+    if (!isRecord(entry)) continue
+    const role = entry.role
+    const from = role === "assistant" || entry.from === "agent"
+      ? "agent"
+      : role === "system" || entry.from === "system"
+        ? "system"
+        : "user"
+    const rawMode = typeof entry.mode === "string" ? entry.mode.toLowerCase() : undefined
+    const mode = rawMode === "plan" ? "plan" : rawMode === "build" ? "build" : undefined
+    const kind = typeof entry.kind === "string"
+      && ["message", "ack", "progress", "question", "summary", "error"].includes(entry.kind)
+      ? entry.kind
+      : undefined
+    const text = str(entry.text)
+    const attachments = Array.isArray(entry.attachments) ? entry.attachments : undefined
+    const id = str(entry.id) || (typeof entry.seq === "number" ? `turn-${entry.seq}` : `turn-${i + 1}`)
+    const previewUrl = normalizePreviewUrl(typeof entry.previewUrl === "string" ? entry.previewUrl : undefined)
+    items.push({
+      id,
+      from,
+      text,
+      ...(typeof entry.clientId === "string" ? { clientId: entry.clientId } : {}),
+      ...(kind !== undefined ? { kind } : {}),
+      ...(mode !== undefined ? { mode } : {}),
+      ...(attachments !== undefined && attachments.length > 0 ? { attachments } : {}),
+      ...(typeof entry.createdAt === "number" ? { createdAt: entry.createdAt } : {}),
+      ...(previewUrl !== undefined ? { previewUrl } : {}),
+      ...(typeof entry.diffSummary === "string" ? { diffSummary: entry.diffSummary } : {}),
+    })
+  }
+  return items
+}
+
+const titleFromMessages = (messages: ReadonlyArray<Record<string, unknown>>): string => {
+  const firstUser = messages.find((msg) => msg.from === "user" && typeof msg.text === "string" && msg.text.trim() !== "")
+  if (!firstUser || typeof firstUser.text !== "string") return ""
+  const words = firstUser.text.trim().split(/\s+/)
+  return words.length > 6 ? `${words.slice(0, 6).join(" ")}…` : words.join(" ")
+}
+
+const normalizeDiffFiles = (value: unknown): ReadonlyArray<Record<string, unknown>> | undefined => {
+  if (!Array.isArray(value)) return undefined
+  const files = value.filter(isRecord).flatMap((entry) => {
+    const filePath = str(entry.path)
+    const patch = str(entry.patch)
+    if (!filePath && !patch) return []
+    return [{
+      path: filePath || "changes.diff",
+      additions: num(entry.additions),
+      deletions: num(entry.deletions),
+      patch,
+    }]
+  })
+  return files.length > 0 ? files : undefined
+}
+
+const normalizeBuildState = (value: unknown): Record<string, unknown> | undefined => {
+  if (!isRecord(value)) return undefined
+  const rawSteps = Array.isArray(value.steps) ? value.steps.filter(isRecord) : []
+  const steps = rawSteps.flatMap((step) => {
+    const id = str(step.id)
+    const label = str(step.label)
+    if (!id || !label) return []
+    const status = step.status === "running" || step.status === "done" || step.status === "failed" ? step.status : "pending"
+    return [{
+      id,
+      label,
+      status,
+      ...(typeof step.detail === "string" ? { detail: step.detail } : {}),
+      ...(typeof step.startedAt === "number" ? { startedAt: step.startedAt } : {}),
+      ...(typeof step.finishedAt === "number" ? { finishedAt: step.finishedAt } : {}),
+    }]
+  })
+  const phase = typeof value.phase === "string"
+    && ["idle", "provisioning", "container", "writing", "checking", "previewing", "ready", "waiting", "failed", "done"].includes(value.phase)
+    ? value.phase
+    : "idle"
+  const diffFiles = normalizeDiffFiles(value.diffFiles)
+  const previewUrl = normalizePreviewUrl(typeof value.previewUrl === "string" ? value.previewUrl : undefined)
+  return {
+    phase,
+    currentStep: str(value.currentStep),
+    steps,
+    ...(typeof value.containerId === "string" ? { containerId: value.containerId } : {}),
+    ...(typeof value.sandboxId === "string" ? { sandboxId: value.sandboxId } : {}),
+    ...(typeof value.branch === "string" ? { branch: value.branch } : {}),
+    ...(typeof value.sha === "string" ? { sha: value.sha } : {}),
+    ...(diffFiles !== undefined ? { diffFiles } : {}),
+    ...(typeof value.diff === "string" && value.diff !== "" ? { diff: value.diff } : {}),
+    ...(previewUrl !== undefined ? { previewUrl } : {}),
+    ...(typeof value.error === "string" && value.error !== "" ? { error: value.error } : {}),
+    ...(typeof value.updatedAt === "number" ? { updatedAt: value.updatedAt } : {}),
+  }
+}
 
 export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: ReadonlyArray<unknown>): unknown {
   if ("list" in watch || !isRecord(raw)) return raw
@@ -148,22 +385,165 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
       }
     }
   }
+  if (watch.area === "projects" && watch.schema === (ProjectCellFrame as unknown)) {
+    const meta = rows?.find((row) => isRecord(row) && row.kind === "project_meta")
+    const metaRec = isRecord(meta) ? meta : undefined
+    const phase = raw.phase === "Absent" || raw.phase === "Provisioning" || raw.phase === "Active" || raw.phase === "Deleted" || raw.phase === "Purged"
+      ? raw.phase
+      : "Absent"
+    return {
+      name: str(metaRec?.name) || str(raw.name),
+      phase,
+      provisioned: num(raw.provisioned),
+      running: num(raw.running),
+      waiting: num(raw.waiting),
+      mirrored: raw.mirrored === true,
+      ...(typeof metaRec?.prompt === "string" ? { prompt: metaRec.prompt } : {}),
+      ...(typeof metaRec?.createdAt === "number" ? { createdAt: metaRec.createdAt } : {}),
+    }
+  }
+  if (watch.area === "checks" && watch.schema === (ChecksCellFrame as unknown)) {
+    const detail = rows?.find((row) => isRecord(row) && row.kind === "checks_detail")
+    const detailRec = isRecord(detail) ? detail : undefined
+    const detailStages = Array.isArray(detailRec?.stages)
+      ? detailRec.stages.filter(isRecord).map((stage) => ({
+        name: str(stage.name, "Stage"),
+        ...(typeof stage.label === "string" ? { label: stage.label } : {}),
+        state: normalizeStageState(stage.status ?? stage.state),
+        ...(typeof stage.secs === "number" ? { secs: stage.secs } : {}),
+        ...(typeof stage.cached === "boolean" ? { cached: stage.cached } : {}),
+        ...(typeof stage.log === "string" ? { log: stage.log } : {}),
+      }))
+      : []
+    const trigger = raw.trigger === "Push" || raw.trigger === "Merge" ? raw.trigger : "NotArrived"
+    const result = raw.result === "Passed" || raw.result === "Failed" || raw.result === "Cancelled" ? raw.result : "Running"
+    const previewUrl = normalizePreviewUrl(typeof detailRec?.previewUrl === "string" ? detailRec.previewUrl : undefined)
+    return {
+      trigger,
+      position: num(raw.position),
+      result,
+      reused: num(raw.reused),
+      billed: num(raw.billed),
+      shows: str(raw.shows, "NoEvidence"),
+      opened: raw.opened === true,
+      stages: detailStages.length > 0 ? detailStages : deriveCheckStages(raw),
+      ...(typeof detailRec?.checkLog === "string" && detailRec.checkLog !== "" ? { checkLog: detailRec.checkLog } : {}),
+      ...(previewUrl !== undefined ? { previewUrl } : {}),
+      ...(typeof detailRec?.sha === "string" ? { sha: detailRec.sha } : {}),
+    }
+  }
+  if (watch.area === "hosting" && watch.schema === (HostingCellFrame as unknown)) {
+    const detail = rows?.find((row) => isRecord(row) && row.kind === "hosting_detail")
+    const detailRec = isRecord(detail) ? detail : undefined
+    const rawPreviews = Array.isArray(detailRec?.previews) ? detailRec.previews.filter(isRecord) : []
+    const previews = rawPreviews.flatMap((entry) => {
+      const previewUrl = normalizePreviewUrl(typeof entry.previewUrl === "string" ? entry.previewUrl : undefined)
+      if (previewUrl === undefined) return []
+      const state = entry.state === "Live" || entry.state === "Lapsed" || entry.state === "Building" || entry.state === "Failed"
+        ? entry.state
+        : "Live"
+      return [{
+        thread: num(entry.thread, 1),
+        ...(typeof entry.threadId === "string" ? { threadId: entry.threadId } : {}),
+        ...(typeof entry.scriptName === "string" ? { scriptName: entry.scriptName } : {}),
+        ...(typeof entry.sha === "string" ? { sha: entry.sha } : {}),
+        previewUrl,
+        state,
+        ...(typeof entry.updatedAt === "number" ? { updatedAt: entry.updatedAt } : {}),
+      }]
+    })
+    return {
+      pushed: num(raw.pushed),
+      production: num(raw.production),
+      paused: raw.paused === true,
+      stopped: raw.stopped === true,
+      previews,
+    }
+  }
+  if (watch.area === "containers" && watch.schema === (ContainerCellFrame as unknown)) {
+    const detail = rows?.find((row) => isRecord(row) && row.kind === "container_detail")
+    const detailRec = isRecord(detail) ? detail : undefined
+    const phase = raw.phase === "Cold" || raw.phase === "Provisioning" || raw.phase === "Ready" || raw.phase === "Busy" || raw.phase === "Hibernated" || raw.phase === "Destroyed"
+      ? raw.phase
+      : "Cold"
+    return {
+      phase,
+      restored: raw.restored === true,
+      runs: num(raw.runs),
+      stopped: raw.stopped === true,
+      ...(typeof detailRec?.sandboxId === "string" ? { sandboxId: detailRec.sandboxId } : {}),
+      ...(typeof detailRec?.currentCommand === "string" ? { currentCommand: detailRec.currentCommand } : {}),
+      ...(typeof detailRec?.lastOutput === "string" ? { lastOutput: detailRec.lastOutput } : {}),
+      ...(typeof detailRec?.updatedAt === "number" ? { updatedAt: detailRec.updatedAt } : {}),
+    }
+  }
+  if (watch.area === "handoff" && watch.schema === (HandoffCellFrame as unknown)) {
+    const driver = raw.driver === "Local" || raw.driver === "Cloud" ? raw.driver : "Nobody"
+    const machineAway = raw.machineAway === true
+    return {
+      driver,
+      machineAway,
+      turn: raw.turn === true,
+      ...(driver === "Local" && machineAway ? { asleepDevice: "Your computer" } : {}),
+    }
+  }
   if (watch.area === "chat" && typeof raw.stage === "string" && !("threads" in raw)) {
-    const state = raw.stage === "Waiting"
-      ? "waiting"
-      : raw.stage === "Review"
-        ? "review"
-        : raw.stage === "Done"
-          ? "done"
-          : "working"
+    const state = raw.stage === "Unstarted"
+      ? "unstarted"
+      : raw.stage === "Waiting"
+        ? "waiting"
+        : raw.stage === "Review"
+          ? "review"
+          : raw.stage === "Done"
+            ? "done"
+            : "working"
+    const meta = rows?.find((row) => isRecord(row) && row.kind === "chat_meta")
+    const metaRec = isRecord(meta) ? meta : undefined
+    const messages = normalizeChatMessages(metaRec?.turns)
+    const draftAttachments = Array.isArray(metaRec?.draftAttachments) ? metaRec.draftAttachments : undefined
+    const buildState = normalizeBuildState(metaRec?.buildState)
+    const buildDiffFiles = buildState && Array.isArray(buildState.diffFiles) ? buildState.diffFiles : undefined
+    const firstDiffFile = buildDiffFiles && isRecord(buildDiffFiles[0]) ? buildDiffFiles[0] : undefined
+    const diff = buildState && typeof buildState.diff === "string"
+      ? buildState.diff
+      : firstDiffFile && typeof firstDiffFile.patch === "string"
+        ? firstDiffFile.patch
+        : undefined
+    const diffFilename = firstDiffFile && typeof firstDiffFile.path === "string" ? firstDiffFile.path : undefined
+    const previewUrl = buildState && typeof buildState.previewUrl === "string" ? buildState.previewUrl : undefined
+    const title = str(metaRec?.title) || titleFromMessages(messages) || ""
     return {
       autoMerge: raw.autoMerge === true,
       threads: [{
         id: String(watch.key),
-        title: "Coordinator",
+        title,
         state,
+        need: normalizeThreadNeed(raw.need),
+        mode: raw.mode === "Plan" ? "plan" : "build",
         unstarted: raw.stage === "Unstarted",
-        messages: [],
+        conflict: raw.cantMerge === true,
+        checksPassed: raw.checksPassed === true,
+        checksFailed: raw.checksFailed === true,
+        agents: num(raw.agents),
+        subagents: num(raw.subagents),
+        commands: num(raw.commands),
+        failures: num(raw.failures),
+        steers: num(raw.steers),
+        stopped: raw.stopped === true,
+        restarted: raw.restarted === true,
+        paused: raw.paused === true,
+        starterLeft: raw.starterLeft === true,
+        merged: raw.merged === true,
+        messages,
+        ...(draftAttachments !== undefined ? { draftAttachments } : {}),
+        ...(buildState !== undefined ? { buildState } : {}),
+        ...(buildDiffFiles !== undefined ? { diffFiles: buildDiffFiles } : {}),
+        ...(diff !== undefined ? { diff } : {}),
+        ...(diffFilename !== undefined ? { diffFilename } : {}),
+        ...(previewUrl !== undefined ? { previewUrl } : {}),
+        ...(buildState && typeof buildState.containerId === "string" ? { containerId: buildState.containerId } : {}),
+        ...(buildState && typeof buildState.sandboxId === "string" ? { sandboxId: buildState.sandboxId } : {}),
+        ...(buildState && typeof buildState.error === "string" ? { error: buildState.error } : {}),
       }],
     }
   }

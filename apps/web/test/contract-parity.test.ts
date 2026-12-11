@@ -5,15 +5,23 @@ import { assert, it } from "@effect/vitest"
 import type { InstanceKey, OrgId, PersonId, ProjectId } from "@vc/kit"
 import { Schema } from "effect"
 import {
+  ChecksCellFrame,
+  ContainerCellFrame,
+  HandoffCellFrame,
+  HostingCellFrame,
   MeterFrame,
   normalizeCellState,
+  normalizePreviewUrl,
   OrgFrame,
   PrdFrame,
+  ProjectCellFrame,
   ProjectsFrame,
   RunningFrame,
+  ThreadsFrame,
   WaitingFrame,
 } from "../src/frames.vibe"
 import { listUrl, normalizeListEnvelope } from "../src/lists.vibe"
+import { ChatFrameSchema } from "../src/screens/chat/chatFrames.ts"
 
 const repoRoot = path.resolve(import.meta.dirname, "../../..")
 const areas = [
@@ -69,6 +77,14 @@ const loadControlRegistry = () => {
 }
 
 const isIdPrefix = (token: string) => /^(?:org|prj|thr|per|ask|key|run|cnt)_/.test(token)
+const nonToolSnakeTokens = new Set([
+  "chat_meta",
+  "project_meta",
+  "checks_detail",
+  "hosting_detail",
+  "container_detail",
+  "list_invalidated",
+])
 
 it(`Web tool names and watch targets match Control's real 189-tool and 16-area host registry (spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"; spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it")`, () => {
   const { tools, hostPairs } = loadControlRegistry()
@@ -86,7 +102,7 @@ it(`Web tool names and watch targets match Control's real 189-tool and 16-area h
     const content = readFileSync(file, "utf8")
     for (const match of content.matchAll(/["']([a-z]+_[a-zA-Z0-9_]+)["']/g)) {
       const token = match[1]
-      if (!token || isIdPrefix(token)) continue
+      if (!token || isIdPrefix(token) || nonToolSnakeTokens.has(token)) continue
       checkedToolRefs += 1
       if (!tools.has(token)) unknownTools.push(`${rel}: ${token}`)
     }
@@ -110,6 +126,12 @@ it(`Web tool names and watch targets match Control's real 189-tool and 16-area h
   assert.match(deviceSource, /org:\s*target\.org/)
   assert.match(deviceSource, /project:\s*target\.project/)
   assert.match(deviceSource, /thread:\s*target\.thread/)
+
+  const chatSource = readFileSync(path.join(webSrc, "screens/chat/ChatScreen.tsx"), "utf8")
+  assert.match(chatSource, /"chat_setAutoMerge",\s*\{\s*thread:\s*active\.id,\s*allowed:\s*checked\s*\}/)
+  assert.match(chatSource, /"chat_mergeReady",\s*\{\s*thread:\s*active\.id\s*\}/)
+  assert.match(chatSource, /"handoff_handOff",\s*\{\s*thread:\s*active\.id,\s*target:\s*"Cloud"\s*\}/)
+  assert.match(chatSource, /"chat_setMode",\s*\{[\s\S]*?thread:\s*active\.id[\s\S]*?mode:/)
 })
 
 it(`Web list URLs, Control D1 list envelopes, and Quint Org/Wallet cell states decode cleanly (spec/billing/index.md, "Story: Never be surprised by a bill"; spec/identity/index.md, "Story: Work as a team")`, () => {
@@ -193,4 +215,82 @@ it(`Web list URLs, Control D1 list envelopes, and Quint Org/Wallet cell states d
   assert.strictEqual(decodedMeter.capCents, 20000)
   assert.strictEqual(decodedMeter.trialDaysLeft, 12)
   assert.deepStrictEqual(decodedMeter.stop, { stopped: true, leftMinutes: 0 })
+
+  const threadId = "thr_01J00000000000000000000001" as InstanceKey
+  const threadsUrl = listUrl("https://slop.example", { kind: "threads", org, project })
+  assert.strictEqual(new URL(threadsUrl).pathname, "/api/v1/lists/threads")
+  const threadsFrame = normalizeListEnvelope("threads", {
+    kind: "threads",
+    org,
+    items: [{ thread_id: threadId, project_id: project, title: "Simple todo app", stage: "Review", need: "NoNeed", mode: "Build", updated_at: 1700000000000 }],
+    limit: 50,
+    offset: 0,
+  }, 1)
+  assert.deepStrictEqual(Schema.decodeUnknownSync(ThreadsFrame)(threadsFrame.state), {
+    threads: [{ id: threadId, project, title: "Simple todo app", state: "review", need: "NoNeed", mode: "Build", updatedAt: 1700000000000 }],
+  })
+
+  const fiveMinsAgo = Date.now() - 5 * 60_000
+  const runningTimestampFrame = normalizeListEnvelope("running", {
+    kind: "running",
+    org,
+    items: [{ container_id: "ctr_01J00000000000000000000001", status: "running", started_at: fiveMinsAgo, data: { thread: threadId, title: "Simple todo app" } }],
+  }, 1)
+  const decodedRunningTs = Schema.decodeUnknownSync(RunningFrame)(runningTimestampFrame.state)
+  assert.isAtLeast(decodedRunningTs.running[0]?.minutes ?? 0, 4)
+
+  const chatWatch = { schema: ChatFrameSchema, cell: { kind: "thread" as const, org, project, thread: threadId as never }, area: "chat", key: threadId }
+  const normalizedChat = normalizeCellState(
+    chatWatch,
+    { stage: "Review", need: "NoNeed", mode: "Build", autoMerge: true, cantMerge: false, checksPassed: true, checksFailed: false, agents: 0, subagents: 0, commands: 0, failures: 0, steers: 1, stopped: false, restarted: false, paused: false, starterLeft: false, merged: false },
+    [{
+      kind: "chat_meta",
+      title: "Simple todo app",
+      turns: [
+        { id: "u1", role: "user", kind: "message", mode: "Build", text: "a simple todo app", createdAt: 1 },
+        { id: "a1", role: "assistant", kind: "ack", text: "Building your todo app.", createdAt: 2 },
+      ],
+      draftAttachments: [],
+      buildState: {
+        phase: "ready",
+        currentStep: "Preview ready",
+        steps: [{ id: "provision", label: "Provision workspace", status: "done" }],
+        previewUrl: "https://todo.preview.slop.example",
+        diffFiles: [{ path: "src/App.tsx", additions: 12, deletions: 1, patch: "@@ -1 +1 @@\n-old\n+new" }],
+      },
+    }],
+  )
+  const decodedChat = Schema.decodeUnknownSync(ChatFrameSchema)(normalizedChat)
+  assert.strictEqual(decodedChat.autoMerge, true)
+  assert.strictEqual(decodedChat.threads[0]?.title, "Simple todo app")
+  assert.strictEqual(decodedChat.threads[0]?.state, "review")
+  assert.strictEqual(decodedChat.threads[0]?.checksPassed, true)
+  assert.strictEqual(decodedChat.threads[0]?.messages?.length, 2)
+  assert.strictEqual(decodedChat.threads[0]?.previewUrl, "https://todo.preview.slop.example")
+
+  const projectWatch = { schema: ProjectCellFrame, cell: { kind: "project" as const, org, project }, area: "projects", key: project as unknown as InstanceKey }
+  const decodedProject = Schema.decodeUnknownSync(ProjectCellFrame)(normalizeCellState(projectWatch, { name: "", phase: "Provisioning", provisioned: 2, running: 1, waiting: 0, mirrored: false }, [{ kind: "project_meta", name: "Simple todo", prompt: "a simple todo app", createdAt: 1 }]))
+  assert.strictEqual(decodedProject.name, "Simple todo")
+  assert.strictEqual(decodedProject.provisioned, 2)
+
+  const checksWatch = { schema: ChecksCellFrame, cell: { kind: "project" as const, org, project }, area: "checks", key: threadId }
+  const decodedChecks = Schema.decodeUnknownSync(ChecksCellFrame)(normalizeCellState(checksWatch, { trigger: "Push", position: 6, result: "Running", reused: 1, billed: 14, shows: "NoEvidence", opened: false }))
+  assert.strictEqual(decodedChecks.stages.length, 10)
+  assert.strictEqual(decodedChecks.stages[5]?.state, "ok")
+  assert.strictEqual(decodedChecks.stages[6]?.state, "run")
+
+  const hostingWatch = { schema: HostingCellFrame, cell: { kind: "project" as const, org, project }, area: "hosting", key: "" as InstanceKey }
+  const decodedHosting = Schema.decodeUnknownSync(HostingCellFrame)(normalizeCellState(hostingWatch, { pushed: 1, production: 0, paused: false, stopped: false }, [{ kind: "hosting_detail", previews: [{ thread: 1, threadId, previewUrl: "https://todo.preview.slop.example", state: "Live" }] }]))
+  assert.strictEqual(decodedHosting.previews[0]?.previewUrl, "https://todo.preview.slop.example")
+  assert.strictEqual(normalizePreviewUrl("https://todo.preview.slop.example"), "https://todo.preview.slop.example")
+  assert.strictEqual(normalizePreviewUrl("todo.preview.slop.example"), "https://todo.preview.slop.example")
+
+  const containerWatch = { schema: ContainerCellFrame, cell: { kind: "container" as const, org, project, container: "ctr_01J00000000000000000000001" as never }, area: "containers", key: "ctr_01J00000000000000000000001" as InstanceKey }
+  const decodedContainer = Schema.decodeUnknownSync(ContainerCellFrame)(normalizeCellState(containerWatch, { phase: "Busy", restored: true, runs: 1, stopped: false }, [{ kind: "container_detail", sandboxId: "sbx-1", currentCommand: "pnpm test" }]))
+  assert.strictEqual(decodedContainer.phase, "Busy")
+  assert.strictEqual(decodedContainer.sandboxId, "sbx-1")
+
+  const handoffWatch = { schema: HandoffCellFrame, cell: { kind: "thread" as const, org, project, thread: threadId as never }, area: "handoff", key: "" as InstanceKey }
+  const decodedHandoff = Schema.decodeUnknownSync(HandoffCellFrame)(normalizeCellState(handoffWatch, { driver: "Local", machineAway: true, turn: false }))
+  assert.strictEqual(decodedHandoff.asleepDevice, "Your computer")
 })

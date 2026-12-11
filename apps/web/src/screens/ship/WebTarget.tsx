@@ -22,6 +22,7 @@ import {
   TableRow,
 } from "@repo/ui"
 import { useState } from "react"
+import { normalizePreviewUrl } from "../../frames.vibe"
 import { agoText, usd } from "../../money.ts"
 import type { Where } from "../../shell/where.ts"
 import { type ShipAct, stateVariant, type WebFrame } from "./frames.ts"
@@ -37,13 +38,16 @@ function ReleaseHistory({ web, act, canApprove }: { readonly web: WebFrame; read
       <Card className="gap-0 p-0">
         <div className="px-4 pt-4 pb-2 text-sm font-medium text-muted-foreground">Previews</div>
         {web.previews.length === 0 ? <p className="px-4 pb-4 text-sm text-muted-foreground">A merged thread's preview appears here.</p> : null}
-        {web.previews.map((p) => (
-          <div key={p.version} className="flex flex-wrap items-center gap-3 border-t border-border px-4 py-2.5 text-sm">
-            <Badge variant={stateVariant[p.state]} dot>{p.version}</Badge>
-            <span className="min-w-0 flex-1 truncate">{p.title}</span>
-            <a href={`https://${p.url}`} target="_blank" rel="noopener noreferrer" className="truncate font-mono text-xs">{p.url}</a>
-          </div>
-        ))}
+        {web.previews.map((p) => {
+          const previewHref = normalizePreviewUrl(p.url)
+          return (
+            <div key={p.version} className="flex flex-wrap items-center gap-3 border-t border-border px-4 py-2.5 text-sm">
+              <Badge variant={stateVariant[p.state]} dot>{p.version}</Badge>
+              <span className="min-w-0 flex-1 truncate">{p.title}</span>
+              {previewHref ? <a href={previewHref} target="_blank" rel="noopener noreferrer" className="truncate font-mono text-xs">{p.url}</a> : null}
+            </div>
+          )
+        })}
         {earlier.length > 0 ? <div className="border-t border-border px-4 pt-3 pb-2 text-sm font-medium text-muted-foreground">Earlier</div> : null}
         {earlier.map((d) => (
           <div key={d.v} className="flex flex-wrap items-center gap-3 border-t border-border px-4 py-2.5 text-sm">

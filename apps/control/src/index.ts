@@ -114,10 +114,12 @@ export {
   isListKind,
   listKinds,
   parseListSubscription,
+  projectThreadState,
   type ListInvalidation,
   type ListKind,
   type ListProjectionUpdate,
   type ListSubscription,
+  type ThreadListProjection,
   type ListsStore,
 } from "./lists.vibe";
 export { serveLocal } from "./local.vibe";

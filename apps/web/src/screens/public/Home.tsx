@@ -204,7 +204,13 @@ export function Home({ runtime, viewer, kept }: { readonly runtime: AppRuntime; 
       navigate(to.chat(home.id, outcome.id), { kept: { sentTurn: { text, attachments } } })
       return
     }
-    navigate(to.chat(home.id, outcome.id), { kept: { prompt: text, attachments } })
+    navigate(to.chat(home.id, outcome.id), {
+      kept: {
+        prompt: text,
+        attachments,
+        ...(outcome.threadError ? { threadError: outcome.threadError } : {}),
+      },
+    })
   }
 
   return (

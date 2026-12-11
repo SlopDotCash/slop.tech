@@ -1,6 +1,6 @@
 // spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Take it back"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Watch logs, requests, errors and cost"; spec/hosting/index.md, "Story: Wire and tool bindings for hosting"
 import { assert, it } from "@effect/vitest"
-import { cellName, ids } from "@vc/kit"
+import { cellName, ids, threadNumberOf } from "@vc/kit"
 import type { Acting, AskId, CellRef, IdemKey, InstanceKey, OrgId, ProjectId, Reply, ToolError } from "@vc/kit"
 import { inCells, openDatabase, scratchDir, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
@@ -10,12 +10,15 @@ import {
   checkCustomHostname,
   ensureDispatchNamespace,
   hosting,
+  hostingWithPublication,
   previewScriptName,
+  previewScriptNameForCell,
   productionScriptName,
   putWorkerSecret,
   queryCloudflareObservability,
   quoteMonthlyFee,
   uploadRevision,
+  type HostingDetailRow,
 } from "../src/index.ts"
 import type { App } from "../gen/hosting.ts"
 import { memberOf, memberWithPasskey } from "./session.auth.vibe"
@@ -539,5 +542,99 @@ it.live(`${storyWires} — box.buildPreview, billing wires, and conformance driv
       assert.strictEqual(obs.production, 1)
       assert.strictEqual(await driver.receive!("app1", { type: "invalidEvent" }, "Owner"), "refused")
     })
+  },
+)
+
+it.live(`${storyPreview} — checksReceiveThreadPush + checksPassHosting deploys unique per-project preview with custom HTML, route registration, WFP secrets, and hostingLens.rows`, () =>
+  effect {
+    provide twinsLayer {
+      const { endpoints } = try Twins
+      const namespace = `hosting-e2e-prev-${ids.make("RunId")}`
+      const dir = scratchDir()
+      const accountId = "acc_wfp_preview"
+      const zoneId = "zone_wfp_preview"
+      try setupCloudflareZone(endpoints.cloudflare, namespace, accountId, zoneId)
+
+      const registeredRoutes: Array<{ readonly scriptName: string; readonly thread: number; readonly threadId?: string }> = []
+      const hostingArea = hostingWithPublication({
+        activate: () => Effect.succeed("https://prod.slop.tech"),
+        registerPreview: (target) => {
+          registeredRoutes.push({ scriptName: target.scriptName, thread: target.thread, threadId: target.threadId })
+          return Effect.succeed(`https://${target.orgSlug}--${target.projectSlug}--t${target.thread}.${target.previewDomain ?? "preview.slop.tech"}`)
+        },
+      })
+
+      const cells = try inCells([hostingArea], {
+        dir,
+        namespace,
+        webhooks: false,
+        secrets: {
+          WFP_RUNTIME_TOKEN: "cf_twin_token",
+          WFP_ACCOUNT_ID: accountId,
+          CLOUDFLARE_ZONE_ID: zoneId,
+          CLOUDFLARE_DISPATCH_NAMESPACE: "vc-wfp-prev-ns",
+          SLOP_PREVIEW_DOMAIN: "preview-staging.slop.tech",
+          TWIN_NAMESPACE: namespace,
+        },
+      })
+
+      const org = ids.make("OrgId")
+      const project = ids.make("ProjectId")
+      const threadId = ids.make("ThreadId")
+      const threadNum = threadNumberOf(threadId)
+      const ref: CellRef = { kind: "project", org, project }
+      const runtime = try cells.at(ref)
+
+      try runtime.command({
+        kind: "signal",
+        signal: {
+          id: "sig-push-thread",
+          from: ref,
+          to: ref,
+          key: "" as InstanceKey,
+          body: { kind: "wire", wire: "checksReceiveThreadPush", msg: { thread: threadNum, threadId, sha: "d".repeat(40) } },
+          cause: { cell: ref, area: "checks", key: `${threadId}:1` as InstanceKey, seq: 1 },
+        },
+      })
+      try runtime.command({
+        kind: "signal",
+        signal: {
+          id: "sig-pass-thread",
+          from: ref,
+          to: ref,
+          key: "" as InstanceKey,
+          body: {
+            kind: "wire",
+            wire: "checksPassHosting",
+            msg: {
+              thread: threadNum,
+              threadId,
+              sha: "d".repeat(40),
+              previewHtml: "<!doctype html><html><body><h1>Todo App</h1></body></html>",
+            },
+          },
+          cause: { cell: ref, area: "checks", key: `${threadId}:1` as InstanceKey, seq: 11 },
+        },
+      })
+      try cells.settle()
+
+      const expectedScript = previewScriptNameForCell(ref, "", threadNum)
+      try check(expectedScript.startsWith("prev-") && expectedScript !== "app-prev-1", `expected unique preview script name, got ${expectedScript}`)
+      try same(registeredRoutes.length, 1)
+      try same(registeredRoutes[0]?.scriptName, expectedScript)
+      try same(registeredRoutes[0]?.threadId, threadId)
+
+      const frames = try (runtime.watch("hosting", "" as InstanceKey, memberOf(org, "Owner")) |> Stream.take(%, 1) |> Stream.runCollect(%))
+      const detail = frames[0]?.rows?.[0] as HostingDetailRow | undefined
+      try same(detail?.kind, "hosting_detail")
+      try same(detail?.previews.length, 1)
+      try same(detail?.previews[0]?.thread, threadNum)
+      try same(detail?.previews[0]?.threadId, threadId)
+      try same(detail?.previews[0]?.scriptName, expectedScript)
+      try same(detail?.previews[0]?.sha, "d".repeat(40))
+      try same(detail?.previews[0]?.state, "Live")
+      try check(detail?.previews[0]?.previewUrl.endsWith(".preview-staging.slop.tech") === true, `expected staging preview domain, got ${detail?.previews[0]?.previewUrl}`)
+      try cells.close()
+    }
   },
 )

@@ -4,6 +4,7 @@ import type { OrgId } from "@vc/kit"
 import { type ReactNode, useId, useState } from "react"
 import { Icon } from "../Icon.tsx"
 import { Link } from "../Link.tsx"
+import { mergeSeededProjects } from "../lists.vibe"
 import { navigate } from "../location.ts"
 import type { Route } from "../routes.ts"
 import type { Viewer } from "../session.vibe"
@@ -41,7 +42,7 @@ export function Shell({ runtime, viewer, route, org, href, children }: ShellProp
   const orgLive = useFrame(runtime, orgOf(org, viewer.id), "missing")
   const member = orgLive.kind === "value"
   const projectsLive = useFrame(runtime, member ? projectsOf(org) : undefined)
-  const projects = valueOf(projectsLive)?.projects
+  const projects = mergeSeededProjects(org, valueOf(projectsLive)?.projects)
   const meter = valueOf(useFrame(runtime, member ? meterOf(org) : undefined, "missing"))
   const waitingLive = useFrame(runtime, waitingOf(org, viewer.id))
   const where: Where = {

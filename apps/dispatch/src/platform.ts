@@ -64,8 +64,11 @@ export function domainsFromEnv(env: DispatchEnv): DispatchDomains {
 }
 
 /** @throws {never} */
-export function routeStoreFromEnv(env: DispatchEnv): RouteStore | undefined {
-  if (env.DISPATCH_INGRESS_HOST) return env.ROUTES_DB === undefined ? undefined : d1RouteStore(env.ROUTES_DB)
+export function routeStoreFromEnv(env: DispatchEnv, allowPreviewFallback = false): RouteStore | undefined {
+  if (env.DISPATCH_INGRESS_HOST) {
+    if (env.ROUTES_DB !== undefined) return d1RouteStore(env.ROUTES_DB)
+    if (!allowPreviewFallback) return undefined
+  }
   if (env.ROUTE_STORE !== undefined) return env.ROUTE_STORE
   if (env.ROUTES !== undefined) return kvRouteStore(env.ROUTES)
   if (env.ROUTES_DB !== undefined) return d1RouteStore(env.ROUTES_DB)

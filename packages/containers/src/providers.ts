@@ -299,6 +299,9 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
     extraHeaders?: Readonly<Record<string, string>>,
     allowStatuses: ReadonlyArray<number> = [],
   ): Effect.Effect<{ readonly status: number; readonly data: Record<string, unknown> }, { readonly retryable: boolean }> {
+    if (baseUrl === "") {
+      return Effect.fail({ retryable: false });
+    }
     return Effect.tryPromise({
       try: async () => {
         const response = await globalThis.fetch(`${baseUrl}${path}`, {

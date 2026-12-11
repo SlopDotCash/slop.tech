@@ -25,6 +25,28 @@ export type {
   PromptAttachmentInput,
 } from "./attachments.ts"
 export { chat, groupOf, snapshotOf } from "./chat.vibe"
-export type { ThreadGroup, ThreadSnapshot, ThreadTurn } from "./chat.vibe"
+export type { ChatMetaRow, ThreadBuildState, ThreadDiffFile, ThreadGroup, ThreadSnapshot, ThreadTurn } from "./chat.vibe"
 export { ChatProviders, makeChatProviders } from "./providers.vibe"
-export type { HarnessDispatch, LlmReply } from "./providers.vibe"
+export type { HarnessDispatch, LlmReply, WorkspaceExecInput, WorkspaceExecResult, WorkspaceMergeInput, WorkspaceMergeResult } from "./providers.vibe"
+export {
+  chatSystemPrompt,
+  computeUnifiedDiff,
+  defaultBuildSteps,
+  deriveThreadTitle,
+  idleBuildState,
+  parseGeneratedApp,
+  previewUrlFor,
+  startingBuildState,
+  updateBuildStep,
+} from "./scaffold.ts"
+export type {
+  GeneratedAppFile,
+  ParsedCodePlan,
+  ThreadBuildPhase,
+  ThreadBuildStep,
+  ThreadBuildStepId,
+  ThreadBuildStepStatus,
+  ThreadTurnAction,
+  ThreadTurnKind,
+  ThreadTurnRole,
+} from "./scaffold.ts"

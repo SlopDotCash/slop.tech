@@ -148,6 +148,10 @@ export effect function dispatchQueue(
       if (payload.kind === "list_projection") {
         if (Option.isNone(lists)) throw new QueueStepFailed({ cause: "lists service unavailable" })
         try Effect.tryPromise({ try: () => lists.value.store.project(payload.update), catch: (cause) => new QueueStepFailed({ cause }) })
+        const u = payload.update
+        if ((u.kind === "running" || u.kind === "threads") && "orgId" in u && "projectId" in u) {
+          try Effect.tryPromise({ try: () => lists.value.store.syncProjectCounts(u.orgId, u.projectId, u.updatedAt), catch: (cause) => new QueueStepFailed({ cause }) })
+        }
         return
       }
       try cells.command(payload.cell, { kind: "outside", type: payload.type, body: payload.body, id: payload.id })

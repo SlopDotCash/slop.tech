@@ -128,6 +128,15 @@ export function isolatedStaticResponse(response: Response): Response {
 }
 
 /** @throws {never} */
+export function previewEmbeddableResponse(response: Response): Response {
+  const xfo = response.headers.get("x-frame-options")
+  if (xfo === null || !/deny/i.test(xfo)) return response
+  const output = new Response(response.body, response)
+  output.headers.delete("x-frame-options")
+  return output
+}
+
+/** @throws {never} */
 function wantsJson(request: Request): boolean {
   const accept = (request.headers.get("accept") ?? "").toLowerCase()
   if (accept.includes("application/json") && !accept.includes("text/html")) return true

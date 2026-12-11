@@ -295,7 +295,20 @@ export function makeProjectsProviderLayer(secrets: Readonly<Record<string, strin
   const r2Base = trimSlash(endpoints.r2);
   const cfBase = trimSlash(endpoints.cloudflare);
 
+  const configuredSecret = (key: string): string => {
+    const raw = secrets[key]?.trim() ?? "";
+    return raw === "" || raw === `twin-${key}` ? "" : raw;
+  };
   const accountId = secrets.CF_ACCOUNT_ID ?? "0123456789abcdef0123456789abcdef";
+  const cfAccountId =
+    configuredSecret("WFP_ACCOUNT_ID")
+    || configuredSecret("CLOUDFLARE_ACCOUNT_ID")
+    || configuredSecret("CF_ACCOUNT_ID")
+    || accountId;
+  const cfToken =
+    configuredSecret("WFP_RUNTIME_TOKEN")
+    || configuredSecret("CLOUDFLARE_API_TOKEN")
+    || "";
   const artifactsNs = secrets.ARTIFACTS_NAMESPACE ?? "vibecloud";
   const artifactsToken = secrets.ARTIFACTS_TOKEN ?? "";
   const githubToken = secrets.GITHUB_INSTALLATION_TOKEN ?? "";
@@ -305,6 +318,10 @@ export function makeProjectsProviderLayer(secrets: Readonly<Record<string, strin
   const artifactsHeaders: Record<string, string> = {
     "content-type": "application/json",
     ...(artifactsToken !== "" ? { authorization: `Bearer ${artifactsToken}` } : {}),
+  };
+  const cfHeaders: Record<string, string> = {
+    "content-type": "application/json",
+    ...(cfToken !== "" ? { authorization: `Bearer ${cfToken}` } : {}),
   };
   const githubHeaders: Record<string, string> = {
     "content-type": "application/json",
@@ -334,9 +351,12 @@ export function makeProjectsProviderLayer(secrets: Readonly<Record<string, strin
       Effect.tryPromise({
         try: async () => {
           const name = artifactsRepoName(repo);
+          if (artifactsBase === "") {
+            return { id: `local-${name}`, name, cloneUrl: "", defaultBranch: "main" };
+          }
           const create = () => artRequest(`${artifactsNamespace}/repos`, "POST", { name, default_branch: "main" });
           let response = await create();
-          if (response.status === 404 && /^http:\/\/(?:127\.0\.0\.1|localhost)(?=[:/]|$)/.test(artifactsBase)) {
+          if (response.status === 404) {
             const namespace = await artRequest(artifactsAccount, "POST", { namespace: artifactsNs });
             if (namespace.status !== 409) requireSuccess(namespace);
             response = await create();
@@ -353,6 +373,7 @@ export function makeProjectsProviderLayer(secrets: Readonly<Record<string, strin
     deleteArtifactsRepo: (repo) =>
       Effect.tryPromise({
         try: async () => {
+          if (artifactsBase === "") return;
           const response = await artRequest(repoEndpoint(artifactsRepoName(repo)), "DELETE");
           if (response.status !== 404) requireSuccess(response);
         },
@@ -378,6 +399,7 @@ export function makeProjectsProviderLayer(secrets: Readonly<Record<string, strin
     ensureCacheNamespace: (projectKey) =>
       Effect.tryPromise({
         try: async () => {
+          if (r2Base === "") return;
           const markerKey = `namespaces/${sanitizeRepoName(projectKey)}/.ready`;
           await globalThis.fetch(`${r2Base}/${cacheBucket}/${markerKey}`, {
             method: "PUT",
@@ -391,9 +413,10 @@ export function makeProjectsProviderLayer(secrets: Readonly<Record<string, strin
     preparePreviewEnvironment: (projectKey) =>
       Effect.tryPromise({
         try: async () => {
-          await globalThis.fetch(`${cfBase}/client/v4/accounts/${accountId}/workers/scripts`, {
+          if (cfBase === "") return;
+          await globalThis.fetch(`${cfBase}/client/v4/accounts/${encodeURIComponent(cfAccountId)}/workers/scripts`, {
             method: "GET",
-            headers: artifactsHeaders,
+            headers: cfHeaders,
           });
           void projectKey;
         },
@@ -480,6 +503,7 @@ export function makeProjectsProviderLayer(secrets: Readonly<Record<string, strin
           const generatedAt = new Date().toISOString();
           const r2Key = `exports/${sanitizeRepoName(projectKey)}/export.json`;
           const bundle: ProjectExportBundle = { projectKey, generatedAt, files, r2Key };
+          if (r2Base === "") return bundle;
           const response = await globalThis.fetch(`${r2Base}/${exportBucket}/${r2Key}`, {
             method: "PUT",
             headers: { "content-type": "application/json" },
@@ -499,6 +523,7 @@ export function makeProjectsProviderLayer(secrets: Readonly<Record<string, strin
     deleteExportArchive: (projectKey) =>
       Effect.tryPromise({
         try: async () => {
+          if (r2Base === "") return;
           const r2Key = `exports/${sanitizeRepoName(projectKey)}/export.json`;
           await globalThis.fetch(`${r2Base}/${exportBucket}/${r2Key}`, { method: "DELETE" });
         },

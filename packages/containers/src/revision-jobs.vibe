@@ -7,9 +7,25 @@ schema ProvisionedRevision {
   sandboxId: string
 }
 
+export const SourceRevisionWithRunKey = Schema.Struct({
+  ...SourceRevisionSchema.fields,
+  runKey: Schema.optional(Schema.String),
+})
+
+schema ContainerDetailRow {
+  sandboxId?: string
+  currentCommand?: string
+  lastOutput?: string
+  updatedAt: number
+}
+const StoredContainerDetail = Schema.fromJsonString(ContainerDetailRow)
+
+export type ContainerDetail = typeof ContainerDetailRow.Type
+
 schema LeasedRevision {
   source: SourceRevisionSchema
   sandbox: ProvisionedRevision
+  runKey?: string
 }
 const StoredRevision = Schema.fromJsonString(LeasedRevision)
 
@@ -25,6 +41,47 @@ effect function storedRevision(key: InstanceKey) {
   return row === undefined ? Option.none() : Schema.decodeUnknownOption(StoredRevision)(row.body)
 }
 
+export effect function readContainerDetail(key: InstanceKey) {
+  const store = try CellStore
+  const [row] = store.rows<{ readonly body: string }>("SELECT body FROM row WHERE area = 'containers' AND kind = 'detail' AND id = ?", key)
+  const stored = row === undefined ? Option.none() : Schema.decodeUnknownOption(StoredContainerDetail)(row.body)
+  if (Option.isSome(stored)) return stored.value
+  const revision = try storedRevision(key)
+  if (Option.isSome(revision)) {
+    return {
+      sandboxId: revision.value.sandbox.sandboxId,
+      currentCommand: `build ${revision.value.source.sha.slice(0, 8)}`,
+      updatedAt: 0,
+    } satisfies ContainerDetail
+  }
+  return undefined
+}
+
+export effect function writeContainerDetail(
+  key: InstanceKey,
+  patch: {
+    readonly sandboxId?: string
+    readonly currentCommand?: string
+    readonly lastOutput?: string
+    readonly updatedAt?: number
+  },
+) {
+  const store = try CellStore
+  const [row] = store.rows<{ readonly body: string }>("SELECT body FROM row WHERE area = 'containers' AND kind = 'detail' AND id = ?", key)
+  const existing = row === undefined ? undefined : Option.getOrUndefined(Schema.decodeUnknownOption(StoredContainerDetail)(row.body))
+  const next: ContainerDetail = {
+    ...(patch.sandboxId ?? existing?.sandboxId ? { sandboxId: patch.sandboxId ?? existing?.sandboxId } : {}),
+    ...(patch.currentCommand ?? existing?.currentCommand ? { currentCommand: patch.currentCommand ?? existing?.currentCommand } : {}),
+    ...(patch.lastOutput ?? existing?.lastOutput ? { lastOutput: patch.lastOutput ?? existing?.lastOutput } : {}),
+    updatedAt: patch.updatedAt ?? Date.now(),
+  }
+  store.run(
+    "INSERT INTO row (area, kind, id, body) VALUES ('containers', 'detail', ?, ?) ON CONFLICT (area, kind, id) DO UPDATE SET body = excluded.body",
+    key,
+    JSON.stringify(next),
+  )
+}
+
 export effect function legacyContainerJob(key: InstanceKey, detail: unknown): JobPlan!never!CellStore {
   const held = try storedRevision(key)
   return Schema.is(SourceRevisionSchema)(detail) || Option.isSome(held) ? { kind: "skip" } : { kind: "run", input: undefined }
@@ -36,7 +93,7 @@ export function revisionJobs(work: LeasedRevisionWork): ReadonlyArray<Job<Event,
       name: "boat_provision_revision",
       when: (_accepted, event) => event.type === "provision",
       prepare: ({ cell, detail }) => effect {
-        const source = Schema.decodeUnknownOption(SourceRevisionSchema)(detail)
+        const source = Schema.decodeUnknownOption(SourceRevisionWithRunKey)(detail)
         if (cell.kind !== "container" || Option.isNone(source) || cell.org !== source.value.org || cell.project !== source.value.project) {
           return { kind: "skip" as const }
         }
@@ -54,12 +111,19 @@ export function revisionJobs(work: LeasedRevisionWork): ReadonlyArray<Job<Event,
         return { events: [{ type: "restore" as const }, { type: "startRun" as const }], result: sandbox }
       },
       complete: (key, input, result) => effect {
-        const source = Schema.decodeUnknownOption(SourceRevisionSchema)(input)
+        const source = Schema.decodeUnknownOption(SourceRevisionWithRunKey)(input)
         const sandbox = Schema.decodeUnknownOption(ProvisionedRevision)(result)
         if (Option.isSome(source) && Option.isSome(sandbox)) {
           const store = try CellStore
+          const { runKey, ...baseSource } = source.value
           store.run("INSERT OR IGNORE INTO row (area, kind, id, body) VALUES ('containers', 'leasedRevision', ?, ?)",
-            key, JSON.stringify({ source: source.value, sandbox: sandbox.value }))
+            key, JSON.stringify({ source: baseSource, sandbox: sandbox.value, ...(runKey !== undefined ? { runKey } : {}) }))
+          try writeContainerDetail(key, {
+            sandboxId: sandbox.value.sandboxId,
+            currentCommand: `checkout ${baseSource.ref} @ ${baseSource.sha.slice(0, 8)}`,
+            lastOutput: "Sandbox ready",
+            updatedAt: Date.now(),
+          })
         }
       },
     },
@@ -81,13 +145,23 @@ export function revisionJobs(work: LeasedRevisionWork): ReadonlyArray<Job<Event,
         const events = [{ type: "endRun" as const }, { type: "destroy" as const }]
         return { events, result: checks }
       },
-      complete: (key, _input, result) => effect {
+      complete: (key, input, result) => effect {
         const checks = Schema.decodeUnknownOption(RevisionChecksSchema)(result)
+        const revision = Schema.decodeUnknownOption(LeasedRevision)(input)
         if (Option.isSome(checks)) {
           const store = try CellStore
           store.run("INSERT OR IGNORE INTO row (area, kind, id, body) VALUES ('containers', 'revisionChecks', ?, ?)",
             key, JSON.stringify(checks.value))
-          return { kind: "accepted" as const, detail: checks.value }
+          try writeContainerDetail(key, {
+            ...(Option.isSome(revision) ? { sandboxId: revision.value.sandbox.sandboxId } : {}),
+            currentCommand: `check ${checks.value.source.sha.slice(0, 8)}`,
+            lastOutput: checks.value.outcome.kind === "passed"
+              ? `Passed (${checks.value.outcome.seconds.length} stages)`
+              : `Failed at stage ${checks.value.outcome.seconds.length + 1}`,
+            updatedAt: Date.now(),
+          })
+          const runKey = Option.isSome(revision) ? revision.value.runKey : undefined
+          return { kind: "accepted" as const, detail: { ...checks.value, ...(runKey !== undefined ? { runKey } : {}) } }
         }
       },
     },
