@@ -1,5 +1,5 @@
 // spec/handoff/index.md, "Story: Connect the agent I already use"; spec/billing/index.md, "Story: Know what everything costs"
-import { defaultHourlyMillicents, largeHourlyMillicents, machineHourlyCents, smallHourlyMillicents } from "@vc/billing"
+import { defaultHourlyMillicents, largeHourlyMillicents, machineHourlyCents, milliPerCent, nativeMinuteCents, smallHourlyMillicents } from "@vc/billing"
 
 export const vendors = {
   claude: { name: "Claude", harness: "Claude Code", short: "Cl", install: "/plugin install slop", or: "Claude Desktop: Settings → Connectors → add slop.tech" },
@@ -37,7 +37,7 @@ export const prices = [
   hourly("Machine, 8 vCPU and 16 GB (when available)", largeHourlyMillicents),
   { group: "Build", item: "Apple build", unit: "a minute", millicents: 8000 },
   { group: "Build", item: "Windows build", unit: "a minute", millicents: 800 },
-  { group: "Build", item: "Device test", unit: "a minute", millicents: 10000 },
+  { group: "Build", item: "Device test", unit: "a minute", millicents: nativeMinuteCents * milliPerCent },
   hourly("Browser test", smallHourlyMillicents),
   { group: "Build", item: "Cache", unit: "per GB a month", millicents: 1500 },
   { group: "Build", item: "Code storage", unit: "per GB a month", millicents: 50000 },

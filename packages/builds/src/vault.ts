@@ -74,6 +74,7 @@ export interface TargetMetadata {
   publishedFeedUrl?: string;
   publishedDownloadUrl?: string;
   activeDeviceSessionId?: string;
+  lastDeviceSeconds?: number;
   lastRecordingUrl?: string;
   lastRejectionReason?: string;
   lastState?: StoreTarget;
@@ -100,6 +101,7 @@ export interface TargetMetadataView {
   readonly publishedFeedUrl?: string;
   readonly publishedDownloadUrl?: string;
   readonly activeDeviceSessionId?: string;
+  readonly lastDeviceSeconds?: number;
   readonly lastRecordingUrl?: string;
   readonly lastRejectionReason?: string;
   readonly invitedTesterEmails: readonly string[];
@@ -221,6 +223,7 @@ export class BuildVault {
       publishedFeedUrl: meta.publishedFeedUrl,
       publishedDownloadUrl: meta.publishedDownloadUrl,
       activeDeviceSessionId: meta.activeDeviceSessionId,
+      lastDeviceSeconds: meta.lastDeviceSeconds,
       lastRecordingUrl: meta.lastRecordingUrl,
       lastRejectionReason: meta.lastRejectionReason,
       invitedTesterEmails: [...meta.invitedTesterEmails],

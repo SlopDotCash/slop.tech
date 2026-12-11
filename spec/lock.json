@@ -652,12 +652,18 @@
       ],
       "Arithmetic of a bill / A machine's hourly quote rounds up once and splitting a reading never changes the bill": [
         "ce1e594b8917",
-        "7e182677a87d",
+        "c58905c6c9de",
         "d963d7a0c38e"
+      ],
+      "Arithmetic of a bill / Device sessions pay by the second without rounding each reading": [
+        "113017e48b78",
+        "234a592bf8a1",
+        "c0e0d2f217cc"
       ],
       "Arithmetic of a bill / A meter's line for a day is what it accrued, rounded down to whole cents, with the fraction carried to its next day": [
         "0ffc9289a56b",
-        "e68974c5eba5"
+        "0ed3f3cf72fd",
+        "c0e0d2f217cc"
       ],
       "Arithmetic of a bill / A line of the bill is the provider's price and the markup apart, and never more than the wallet held": [
         "f3c007464740",
@@ -687,9 +693,14 @@
         "7ed1af756a50"
       ],
       "Story: Know what everything costs / A machine pays its quoted hourly rate once, taking only the funds available": [
-        "98cef184d2f0",
-        "d516965dcfba",
-        "b80fa82088d6"
+        "06ba85dc5109",
+        "800feb1f9c4f",
+        "fdd6850b840e"
+      ],
+      "Story: Know what everything costs / A device reading debits only its quoted price and records its provider cost": [
+        "25f6355f03a2",
+        "84c1a524a776",
+        "929559637317"
       ],
       "Story: Know what everything costs / Inference on the user's own subscription or key is charged nothing": [
         "f02e0e54f1dd",
@@ -703,7 +714,7 @@
       ],
       "Story: Know what everything costs / The month's spend grows by exactly what charges took from the wallet": [
         "5f9da8dfcf1d",
-        "43b294d7f082",
+        "b075d17079c4",
         "f451fb932682"
       ],
       "Story: Know what everything costs / Each charge adds its line to the month's spend, and the month's markup is never more than 20% of the provider's price": [
@@ -761,13 +772,13 @@
       ],
       "Story: Never be surprised by a bill / The balance goes down only by a charge or a refund, and up only by a top-up": [
         "e3b0c44298fc",
-        "43e60f5e1278",
+        "79c699c446ae",
         "f451fb932682"
       ],
       "Story: Never be surprised by a bill / Every top-up, automatic top-up, card replaced, refund, cap change and trial started is recorded once": [
         "52da533d97c6",
         "cb867c1929ca",
-        "b1bf5ffe8878"
+        "e4b266f17530"
       ],
       "Story: Never be surprised by a bill / Builds and previews are paused exactly when the month's spend has reached the cap, the wallet is empty or the plan charge was declined": [
         "8b3d16567da0",
@@ -802,17 +813,17 @@
       "Story: Never be surprised by a bill / Only raising a cap, topping up, paying the plan, making the organization or a new month resumes builds": [
         "87bd306abd6d",
         "a5cdb85c16d8",
-        "b1bf5ffe8878"
+        "e4b266f17530"
       ],
       "Story: Never be surprised by a bill / A project's builds resume only as everyone's do, or when its own cap changes": [
         "e3b0c44298fc",
         "42fc3890f4e8",
-        "3ca8fff23536"
+        "f56c5be13933"
       ],
       "Story: Never be surprised by a bill / Only topping up, paying the plan or restoring a deleted project restarts production": [
         "adf3a9dc3332",
         "c6e430b1879c",
-        "b1bf5ffe8878"
+        "e4b266f17530"
       ],
       "Story: Never be surprised by a bill / Alerts go out at 50%, 80% and 100% of the cap, and never go quiet as spend grows": [
         "03812c4ea046",
@@ -853,7 +864,7 @@
       "Story: Watch each organization's margin / Staff compare each organization's cash revenue against its provider cost, sorted lowest margin first": [
         "401c21e8df8d",
         "7b3758c85f28",
-        "2a1f307dcb3c"
+        "71c3f222fac2"
       ],
       "Story: Watch each organization's margin / Closing a dormant account happens only after prior notice and refunds the full paid balance": [
         "316ff030ce0d",
@@ -865,7 +876,7 @@
       ],
       "Story: Wire and tool bindings for billing / Billing declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "cb157bfc8841",
+        "6ddc055450e0",
         "678a048cc563"
       ]
     },
@@ -887,38 +898,38 @@
       ],
       "Story: Build for every screen / A target starts with only what its organization does not hold yet open on its checklist, and no build": [
         "95b65aa381d3",
-        "414f823c2d73",
+        "696eff4efe7c",
         "1c8223ee1bf7"
       ],
       "Story: Build for every screen / Only a person, never the agent, ticks off a checklist item or adds the signing key": [
         "ed919b6feef2",
         "fd69cfcd03f3",
-        "8563b15e9ba2"
+        "8853170e12a7"
       ],
       "Story: Build for every screen / A Windows target may ship unsigned: choosing it completes its checklist and adds no key": [
         "39b265e6da77",
         "e5cc7fafc215",
-        "e3d932d6f351"
+        "9bd266474ba8"
       ],
       "Story: Build for every screen / A store build cannot start until the checklist is complete and a signing key is present": [
         "d14e8855dcae",
         "2b76b3031fc8",
-        "e3d932d6f351"
+        "9bd266474ba8"
       ],
       "Story: Build for every screen / A build can start once the user has done their part": [
         "e3b0c44298fc",
         "0043f0206c05",
-        "e3d932d6f351"
+        "9bd266474ba8"
       ],
       "Story: Build for every screen / While builds are paused no store build, desktop build or device session starts": [
         "c5eef39f6876",
         "63f0da929dda",
-        "8563b15e9ba2"
+        "8853170e12a7"
       ],
       "Story: Build for every screen / A build asked for while builds are paused waits on its target, and starts when they resume": [
         "33f6e25aefa6",
         "de1860114c54",
-        "8563b15e9ba2"
+        "8853170e12a7"
       ],
       "## Story: Reach the store": [
         "94d5c30ef454"
@@ -926,37 +937,37 @@
       "Story: Reach the store / The signing key is released only to the step that signs, and taken back when that step ends": [
         "9891161d0ec6",
         "d17ccadc5dbc",
-        "8563b15e9ba2"
+        "8853170e12a7"
       ],
       "Story: Reach the store / A member who may build can stop a build underway, and the key comes back": [
         "52eae1689fd2",
         "5a8bf5fe8739",
-        "8563b15e9ba2"
+        "8853170e12a7"
       ],
       "Story: Reach the store / A build that signs, or a Windows build that ships unsigned, goes to the test track, and no other build is there": [
         "4b263eb7ef0b",
         "fa4ab4750812",
-        "e3d932d6f351"
+        "9bd266474ba8"
       ],
       "Story: Reach the store / A build that starts, fails or is stopped leaves the test track as it was": [
         "bd350687961a",
         "be736757b26d",
-        "e3d932d6f351"
+        "9bd266474ba8"
       ],
       "Story: Reach the store / A released key always comes back": [
         "1254339385c1",
         "4241c0b465e5",
-        "e3d932d6f351"
+        "9bd266474ba8"
       ],
       "Story: Reach the store / Submitting for review waits for a person's approval": [
         "c239d0472719",
         "25816f5bd77f",
-        "e3d932d6f351"
+        "9bd266474ba8"
       ],
       "Story: Reach the store / A build sent for store review stays with the store until the store answers": [
         "079c72b4f6e9",
         "f72a6ea08380",
-        "e3d932d6f351"
+        "9bd266474ba8"
       ],
       "Story: Reach the store / A submission names one release track: App Store or TestFlight external testers for iOS, Google Play or Closed testing for Android": [
         "bca28c459bbe",
@@ -966,42 +977,42 @@
       "Story: Reach the store / The store's approval puts the build live with no second approval": [
         "278a237fa7f5",
         "77c9691d7198",
-        "314dda70b5e7"
+        "a3386cded6c7"
       ],
       "Story: Reach the store / The store's rejection shows on the target and in the thread that submitted it, and waits on the person": [
         "0aaedc10f444",
         "62ceb63ec0eb",
-        "e3d932d6f351"
+        "9bd266474ba8"
       ],
       "Story: Reach the store / A desktop build becomes the public download only when a member who may build releases it, and installed apps update to it from the feed": [
         "db968ebc22c8",
         "37c57a78f896",
-        "a622ad53a127"
+        "7ca77bcb504d"
       ],
       "Story: Reach the store / Every submission uses up one approval": [
         "e3b0c44298fc",
         "7a392f4075e6",
-        "e3d932d6f351"
+        "9bd266474ba8"
       ],
       "Story: Reach the store / Each approval here is for one submission or one desktop release": [
         "7e40dd2b61eb",
         "a8e038a864ec",
-        "e3d932d6f351"
+        "9bd266474ba8"
       ],
       "Story: Reach the store / A second build can be submitted, with a second approval": [
         "e3b0c44298fc",
         "f14fdc7f822d",
-        "e3d932d6f351"
+        "9bd266474ba8"
       ],
       "Story: Reach the store / Every store submission, store answer and desktop release is recorded once": [
         "4f1e72560ca7",
         "c8afc0f1c391",
-        "e3d932d6f351"
+        "9bd266474ba8"
       ],
       "Story: Reach the store / Nothing else in builds adds an entry to the record, and nothing takes one away": [
         "e3b0c44298fc",
         "df28774a36a7",
-        "a230b81e471f"
+        "0c1e0f4f2d3e"
       ],
       "## Story: Try it on a device I don't own": [
         "c4a3764129de"
@@ -1012,44 +1023,49 @@
         "1f8922cad59c"
       ],
       "Story: Try it on a device I don't own / A run opens a session, using it starts its idle time again, and it ends when the run ends": [
-        "1f3a41df16db",
-        "6162690cdd65",
-        "e3d932d6f351"
+        "4d165145699b",
+        "9b15f8cd4efd",
+        "9bd266474ba8"
       ],
       "Story: Try it on a device I don't own / Time passing bills a live session by the second, and closes it after 10 idle minutes": [
-        "d439db13654d",
-        "9296605e83cc",
-        "e3d932d6f351"
+        "a3ca321f57e4",
+        "8d019b318a2e",
+        "9bd266474ba8"
+      ],
+      "Story: Try it on a device I don't own / A session pays only for eligible seconds the provider confirms": [
+        "7d5ffd701d4f",
+        "e9ecb17eb068",
+        "610ca8587733"
       ],
       "Story: Try it on a device I don't own / A live session has been idle for less than the limit": [
         "e3b0c44298fc",
         "e2d713f4ff64",
-        "0b429d58b569"
+        "610ca8587733"
       ],
       "Story: Try it on a device I don't own / Only a live session is billed, one second for each second it stayed open": [
         "e3b0c44298fc",
         "c9968383a482",
-        "e3d932d6f351"
+        "9bd266474ba8"
       ],
       "Story: Try it on a device I don't own / A session open when builds pause goes on, its seconds billed and charged nothing": [
         "ea0015ef5f8e",
-        "503a6fbaa546",
-        "e3d932d6f351"
+        "78723ef83eff",
+        "9bd266474ba8"
       ],
       "Story: Try it on a device I don't own / A session can end with its run, or be closed for idling": [
         "e3b0c44298fc",
-        "bda0b57da257",
-        "0b429d58b569"
+        "1d5bc49d20aa",
+        "610ca8587733"
       ],
       "Story: Try it on a device I don't own / Every session that ends leaves a recording": [
         "6e059962ff6d",
-        "8137d06453d7",
-        "0b429d58b569"
+        "e0a2c369da2d",
+        "610ca8587733"
       ],
       "Story: Try it on a device I don't own / Session recordings and unreleased builds are deleted after 30 days, and released builds stay kept": [
         "bb7083890c08",
-        "945ffebb0e7a",
-        "27fdb6180b4b"
+        "7b502f2bf481",
+        "17fb13f4700a"
       ],
       "## Story: Manage store testers": [
         "1150d2383edb"
@@ -1057,14 +1073,14 @@
       "Story: Manage store testers / Only a builder invites, cancels or removes testers, and only on a store target whose checklist is complete": [
         "db325d2dd7c0",
         "150188310c3f",
-        "a622ad53a127"
+        "7ca77bcb504d"
       ],
       "## Story: Wire and tool bindings for app builds and stores": [
         "27954a27a8e4"
       ],
       "Story: Wire and tool bindings for app builds and stores / Builds declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "d5ce665d80f4",
+        "187d9f31197a",
         "678a048cc563"
       ]
     },
@@ -1499,7 +1515,7 @@
       ],
       "Story: Wire and tool bindings for chat / Chat declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "eac9f4e5f25c",
+        "df66c36415de",
         "678a048cc563"
       ]
     },
@@ -1672,7 +1688,7 @@
       ],
       "Story: Wire and tool bindings for checks / Checks declares its cross-area wires and read tool": [
         "859efaf31999",
-        "1087206b1808",
+        "ab2924a5ec27",
         "678a048cc563"
       ]
     },
@@ -1921,7 +1937,7 @@
       ],
       "Story: Wire and tool bindings for containers / Containers declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "247346e1c020",
+        "3c733ba48206",
         "678a048cc563"
       ]
     },
@@ -2020,7 +2036,7 @@
       ],
       "Story: Wire and tool bindings for the container pool / Container pool declares its cross-area wires and read tool": [
         "e3b0c44298fc",
-        "779059ee2728",
+        "de79e0684c7a",
         "678a048cc563"
       ]
     },
@@ -2273,7 +2289,7 @@
       ],
       "Story: Wire and tool bindings for handoff / Handoff declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "e73b26796d32",
+        "5fa79d7fccad",
         "678a048cc563"
       ]
     },
@@ -2641,7 +2657,7 @@
       ],
       "Story: Wire and tool bindings for hosting / Hosting declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "cb6f6db28af7",
+        "e05beedca55b",
         "678a048cc563"
       ]
     },
@@ -3079,7 +3095,7 @@
       ],
       "Story: Wire and tool bindings for projects / Projects declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "6c8180b0325a",
+        "b1af5eb8b66c",
         "678a048cc563"
       ]
     },
@@ -3411,7 +3427,7 @@
       ],
       "Story: Wire and tool bindings for goals and swarm / Swarm declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "966a41c50c3d",
+        "8d12492df5fc",
         "678a048cc563"
       ]
     },
@@ -3493,12 +3509,12 @@
       "Story: Pay once for what was used / A reading is taken once; a repeat changes nothing; a reading the wallet refuses is absorbed": [
         "6cf757f6db92",
         "a7dc5ab3e2d3",
-        "64c3cc5ad2d2"
+        "510182e8b51e"
       ],
       "Story: Pay once for what was used / Each reading is charged or absorbed once, and what was read is all charged, absorbed or still in flight": [
         "e3b0c44298fc",
         "d2939befbde0",
-        "82d416c0cf8d"
+        "f882a7581bcc"
       ],
       "Story: Pay once for what was used / A reading reports some work, and no box reports more than it did": [
         "e3b0c44298fc",

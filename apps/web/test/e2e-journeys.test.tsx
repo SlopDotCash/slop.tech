@@ -292,11 +292,12 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           feedUrl: "https://releases.slop.example/harbor/windows/latest.json",
         },
       ],
-      sessions: [
-        { id: "sim-1", device: "ios", state: "run", idleMinutes: 8 },
-        { id: "rec-1", device: "ios", state: "ended", idleMinutes: 0, recordingUrl: "https://r2.slop.example/rec-1.mp4", daysLeft: 29 },
-      ],
     },
+    "project:tidewater/harbor/builds/ios": { platform: "Ios", added: true, device: "Live", paused: false, idle: 480, keptRecordings: 1 },
+    "project:tidewater/harbor/builds/android": { platform: "Android", added: true, device: "NoDevice", paused: false, idle: 0, keptRecordings: 0 },
+    "project:tidewater/harbor/builds/macos": { platform: "MacOs", added: true, device: "Live", paused: false, idle: 0, keptRecordings: 0 },
+    "project:tidewater/harbor/builds/windows": { platform: "Windows", added: true, device: "NoDevice", paused: false, idle: 0, keptRecordings: 0 },
+    "project:tidewater/harbor/builds/pwa": { platform: "Ios", added: false, device: "NoDevice", paused: false, idle: 0, keptRecordings: 0 },
     "project:tidewater/harbor/projects/settings": {
       autoMerge: false,
       maxParallel: 8,
@@ -354,6 +355,10 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   }
 
   const rowsBySub = new Map<string, ReadonlyArray<unknown>>()
+  const devices = new Map<string, { activeDeviceSessionId?: string; lastRecordingUrl?: string; lastDeviceSeconds?: number }>([
+    ["ios", { activeDeviceSessionId: "sim-1", lastRecordingUrl: "https://r2.slop.example/rec-1.mp4" }],
+    ["macos", { activeDeviceSessionId: "mac-1" }],
+  ])
   if (options.checkoutOrg !== undefined) {
     rowsBySub.set(`org:${options.checkoutOrg}/billing/`, [{ kind: "walletRefunds", refundableCents: 4200 }])
   }
@@ -536,6 +541,13 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         const idem = req.headers["idempotency-key"]
         const ask = req.headers["x-vibecloud-ask"]
         toolCalls.push({ tool, input: body, idem, ask })
+
+        if (tool === "builds_readTarget") {
+          const { org, project, key, target } = body
+          const state = scenes[`project:${org}/${project}/builds/${key}`]
+          const metadata = { org, project, key, ...devices.get(String(key)) }
+          return writeJson(req, res, 200, { kind: "done", seq, value: { state, metadata, platform: target, deviceAvailable: key !== "android" } })
+        }
 
         if (options.publishRelease && tool === "hosting_readHosting") {
           if (releaseRead === "drop-next") {
@@ -722,6 +734,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
       liveRelease = { revisionId: releaseCandidate.revisionId, sha: releaseCandidate.sha, version: releaseCandidate.version, url: liveRelease.url, status: "live" }
     },
     scenes,
+    devices,
     reviewState,
     publish,
     setSignedIn: (next: boolean) => { signedIn = next },
@@ -1114,12 +1127,26 @@ it(`Journey 6 — Ship to the stores: iOS/Android/macOS/Windows/PWA targets, che
   await page.shows("Reused from your organization")
   await page.shows("Demo account missing (Guideline 2.1)")
   await page.shows("Idle 8m of 10m")
-  await page.shows("Recording rec-1")
+  assert.isNotNull(document.querySelector('a[href="https://r2.slop.example/rec-1.mp4"]'))
+  const project = { org: "tidewater", project: "harbor" }
+  const stops = () => page.srv.toolCalls.filter((c) => c.tool === "builds_endRun").map((c) => c.input)
+  const launches = () => page.srv.toolCalls.filter((c) => c.tool === "builds_openDevice").map((c) => c.input)
   await clickButton("Stop")
-  await vi.waitFor(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "builds_endRun")))
+  await vi.waitFor(() => assert.deepStrictEqual(stops(), [{ ...project, key: "ios", session: "sim-1" }]))
+  const ios = { platform: "Ios", added: true, paused: false, idle: 480, keptRecordings: 1 }
+  page.srv.publish("project:tidewater/harbor/builds/ios", { ...ios, device: "Closing" })
+  await page.shows("Stopping the session")
+  assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent === "Try on iPhone"))
+  page.srv.devices.set("ios", { lastDeviceSeconds: 83, lastRecordingUrl: "javascript:alert(1)" })
+  page.srv.publish("project:tidewater/harbor/builds/ios", { ...ios, device: "Ended", charged: 480 })
+  await page.shows("83 seconds")
+  assert.isNull(document.querySelector('a[href^="javascript:"]'))
+  assert.isNull(document.querySelector('a[href="https://r2.slop.example/rec-1.mp4"]'))
 
   await clickButton("Android")
   await page.shows("Submit to Google Play")
+  await page.shows("Build this target before starting a device test")
+  assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent === "Try on Android"))
   await clickButton("Submit to Google Play")
   await vi.waitFor(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "builds_submitForReview")))
 
@@ -1130,10 +1157,26 @@ it(`Journey 6 — Ship to the stores: iOS/Android/macOS/Windows/PWA targets, che
 
   await clickButton("Windows")
   await page.shows("https://releases.slop.example/harbor/windows/latest.json")
+  await clickButton("Try on PC")
+  await vi.waitFor(() => assert.deepStrictEqual(launches(), [{ ...project, key: "windows", target: "Windows", device: "desktop" }]))
+  const windows = { platform: "Windows", added: true, paused: false, idle: 0, keptRecordings: 0 }
+  page.srv.publish("project:tidewater/harbor/builds/windows", { ...windows, device: "Starting" })
+  await page.shows("Waiting for the device")
+  page.srv.devices.set("windows", { activeDeviceSessionId: "win-1" })
+  page.srv.publish("project:tidewater/harbor/builds/windows", { ...windows, device: "Live", paused: true })
+  await clickButton("Stop")
+  await vi.waitFor(() => assert.deepStrictEqual(stops().at(-1), { ...project, key: "windows", session: "win-1" }))
 
   await clickButton("PWA")
   await clickButton("Make it installable")
   await vi.waitFor(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "builds_addTarget")))
+  page.srv.publish("project:tidewater/harbor/hosting/ship", { paused: false })
+  await page.shows("Shipping is not set up")
+  await clickButton("Try PWA in browser")
+  await vi.waitFor(() => assert.deepStrictEqual(launches().at(-1), { ...project, key: "pwa", target: "WebApp", device: "browser" }))
+  page.srv.publish("project:tidewater/harbor/builds/pwa", { platform: "WebApp", added: true, device: "Unavailable", paused: true, idle: 0, keptRecordings: 0 })
+  await page.shows("Session unavailable")
+  assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent === "Try PWA in browser"))
   await page.close()
 }, journeyTimeout)
 

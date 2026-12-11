@@ -1,8 +1,8 @@
 // spec/billing/index.md, "A refund pays back only the paid balance, never trial credit or included usage"
 import { CellStore, ids, type SqlDriver, type InstanceKey, type Job, type JobPlan } from "@vc/kit"
-import type { Event, Wallet } from "../gen/billing.effect.vibe"
+import { emitBillingPauseBuilds, type Event, type Wallet } from "../gen/billing.effect.vibe"
 import { StripeBilling, StripePaymentIntentId, StripeRefundId } from "./providers.vibe"
-import { decodeWallet, recordMachineCharge } from "./wallet.vibe"
+import { decodeWallet, recordDevicePause, recordMachineCharge } from "./wallet.vibe"
 
 const RefundableCents = Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(99_999_999))
 const refundStatusSchema = Schema.Literals(["succeeded", "pending", "review"])
@@ -71,7 +71,8 @@ function isRefund(event: Event) {
 
 export const walletRefund: Job<Event, Wallet, StripeBilling> = {
   name: "refundCheckoutBalance",
-  when: (_after, event) => event.type === "creditCheckout" || event.type === "charge" || event.type === "chargeMachine" || event.type === "chargeDevice" || event.type === "chargeFee" || isRefund(event) || event.type === "recordRefundReceipt" || event.type === "returnCheckoutPayment",
+  when: (_after, event) => emitBillingPauseBuilds.instance.after.some((name) => name === event.type) ||
+    isRefund(event) || event.type === "recordRefundReceipt" || event.type === "returnCheckoutPayment",
   prepare: (context) => effect {
     const { key, before, accepted, detail, event, now } = context
     if (event.type === "recordRefundReceipt") {
@@ -96,10 +97,12 @@ export const walletRefund: Job<Event, Wallet, StripeBilling> = {
       if (event.type === "creditCheckout" && !checkoutAllowed(db)) throw { kind: "Rejected" as const, event: event.type }
       const [recorded] = db.rows("select payment_intent from billing_checkout_payment where payment_intent = ?", paymentIntent)
       if (recorded !== undefined) throw { kind: "NotAnInput" as const, issues: "Checkout payment is already recorded" }
+      if (event.type === "creditCheckout" && (before as Wallet).projectPaused !== accepted.projectPaused) try recordDevicePause(now, accepted.projectPaused)
       db.run("insert into billing_checkout_payment (wallet, payment_intent, available) values (?, ?, ?)", key, paymentIntent, event.type === "creditCheckout" ? amount : 0)
       return event.type === "creditCheckout" ? skip : try scheduleRefund(db, key, amount, 0, [{ paymentIntent, amount }], now)
     }
     const prior = try orDie(decodeWallet(before))
+    if (key === "" && prior.projectPaused !== accepted.projectPaused) try recordDevicePause(now, accepted.projectPaused)
     if (event.type === "chargeMachine" || event.type === "chargeDevice") try recordMachineCharge(context.cell, key, event, detail)
     const spent = prior.balance - accepted.balance
     if (spent <= 0) return skip
@@ -174,9 +177,10 @@ export const walletRefund: Job<Event, Wallet, StripeBilling> = {
 export effect function walletRefundRows(key: InstanceKey) {
   const db = try CellStore
   const [present] = db.rows("select name from sqlite_master where type = 'table' and name = 'billing_wallet_refund'")
-  const organizationActive = checkoutAllowed(db)
-  if (present === undefined) return [{ kind: "walletRefunds", refundableCents: 0, organizationActive }]
+  const [suspended] = db.rows("select key from machine where area = 'identity' and json_extract(state, '$.suspended') = 1 limit 1")
+  const org = { organizationActive: checkoutAllowed(db), ...(suspended ? { organizationSuspended: true } : {}) }
+  if (present === undefined) return [{ kind: "walletRefunds", refundableCents: 0, ...org }]
   const [balance] = db.rows<{ readonly total: number }>("select coalesce(sum(available), 0) as total from billing_checkout_payment where wallet = ?", key)
   const [latest] = db.rows<{ readonly amount: number; readonly status: RefundStatus }>("select amount, status from billing_wallet_refund where wallet = ? order by rowid desc limit 1", key)
-  return [{ kind: "walletRefunds", refundableCents: balance?.total ?? 0, latest, organizationActive }]
+  return [{ kind: "walletRefunds", refundableCents: balance?.total ?? 0, latest, ...org }]
 }

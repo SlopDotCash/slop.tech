@@ -100,13 +100,17 @@ pure def lawCreditAndIncludedUsageGoFirst(w: Wallet, cost: int, meter: Meter, in
 Each default machine reports seconds. The recipient adds only accepted
 seconds to that project's machine meter. Its price already includes markup, so the
 wallet pays whole cents directly, using the same funding order as builds.
-If the wallet runs out, the rest of that debit is forgiven. A default
+If the wallet runs out or either spending cap is reached, the rest
+of that debit is forgiven. A default
 machine costs one thousandth of a cent per accepted second before markup.
 Provider cost includes every accepted second even when credit runs out.
 
 ```quint
+pure def machineBudget(w: Wallet): int =
+  val room = atMost(w.cap - w.spent, w.projectCap - w.projectSpent)
+  if (room <= 0) 0 else room
 pure def payQuotedUsage(due: int, providerMilli: int, w: Wallet): Wallet =
-  val paid = atMost(due, funds(w))
+  val paid = atMost(atMost(due, machineBudget(w)), funds(w))
   val after = takeUsage(paid, 0, Building, true, w)
   { ...after, machinePaid: w.machinePaid + paid,
     machineProviderMilli: w.machineProviderMilli + providerMilli }
@@ -117,9 +121,10 @@ pure def chargeMachine(w: Wallet, carry: int, seconds: int): Wallet =
 
 pure def lawMachineChargeMatchesQuote(w: Wallet, carry: int, seconds: int): bool =
   val after = chargeMachine(w, carry, seconds)
-  val paid = atMost(machineDue(carry, seconds), funds(w))
+  val paid = atMost(atMost(machineDue(carry, seconds), machineBudget(w)), funds(w))
   canChargeMachine(w, carry, seconds) implies and {
     funds(w) - funds(after) == paid,
+    after.spent - w.spent <= machineBudget(w),
     after.machinePaid - w.machinePaid == paid,
     after.machineProviderMilli - w.machineProviderMilli == seconds,
     after.markupSpent == w.markupSpent,
@@ -133,9 +138,11 @@ pure def alwaysMachineUsageIsAccountedFor(w: Wallet): bool =
 
 ### A device reading debits only its quoted price and records its provider cost
 
-Browser and native device sessions add only eligible seconds. Both use
-the same funding order and spending limits as a machine. The quoted rate
-already includes markup. No debt or extra seconds accrue on a refused reading.
+Browser and native device sessions add only eligible seconds confirmed
+by the provider. Both use the same funding order as a machine and debit
+at most the unused portion of the organization and project caps.
+The quoted rate already includes markup. No debt or extra seconds accrue
+on a refused reading.
 
 ```quint
 pure def canChargeDevice(w: Wallet, browser: bool, carry: int, seconds: int): bool =
@@ -145,9 +152,10 @@ pure def chargeDevice(w: Wallet, browser: bool, carry: int, seconds: int): Walle
 
 pure def lawDeviceChargeMatchesQuote(w: Wallet, browser: bool, carry: int, seconds: int): bool =
   val after = chargeDevice(w, browser, carry, seconds)
-  val paid = atMost(deviceDue(browser, carry, seconds), funds(w))
+  val paid = atMost(atMost(deviceDue(browser, carry, seconds), machineBudget(w)), funds(w))
   canChargeDevice(w, browser, carry, seconds) implies and {
     funds(w) - funds(after) == paid,
+    after.spent - w.spent <= machineBudget(w),
     after.machinePaid - w.machinePaid == paid,
     after.machineProviderMilli - w.machineProviderMilli == deviceProviderMilli(browser, carry, seconds),
     after.markupSpent == w.markupSpent,
@@ -999,7 +1007,7 @@ pure val acceptContainersChargeBilling: W::Wire = {
 }
 pure val acceptBuildsChargeBilling: W::Wire = {
   name: "buildsChargeBilling", side: W::Accept, from: "builds",
-  after: Set("elapse"), to: "billing",
+  after: Set("deviceClosed"), to: "billing",
   does: "chargeDevice", as: "Staff", onRefused: W::Absorb, machine: reflected
 }
 pure val acceptCacheChargeBilling: W::Wire = {

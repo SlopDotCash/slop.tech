@@ -1,5 +1,5 @@
 import { Effect, Option } from "effect";
-import { Clock, ProviderInputs, type AreaModule, type CellRef } from "@vc/kit";
+import { Clock, ProviderInputs, parseCellName, type AreaModule, type CellRef } from "@vc/kit";
 import { verifySignedWebhook } from "./crypto.ts";
 import {
   BUILDS_WEBHOOK_SECRET_ENV,
@@ -34,11 +34,20 @@ function resolveCell(vendor: string, externalId: string | undefined): CellRef | 
   return hit === undefined ? undefined : { kind: "project", org: hit.org, project: hit.project };
 }
 
+function providerTarget(reference: unknown) {
+  if (typeof reference !== "string") return undefined;
+  const locator = parseJson(new TextEncoder().encode(reference));
+  const source = asString(locator?.source);
+  const cell = source === undefined ? undefined : parseCellName(source);
+  if (cell?.kind !== "project" || typeof locator?.key !== "string") return undefined;
+  return { cell, source, key: locator.key };
+}
+
 function makeWebhook(
   vendor: BuildsWebhookVendor,
   sigHeaderName: string,
   eventType: string,
-  extract: (payload: Record<string, unknown>) => { readonly externalId?: string; readonly body: unknown } | undefined,
+  extract: (payload: Record<string, unknown>) => { readonly externalId?: string; readonly cell?: CellRef; readonly body: unknown } | undefined,
 ): WebhookDef {
   return {
     vendor,
@@ -62,7 +71,7 @@ function makeWebhook(
         if (payload === undefined) return yield* Effect.fail({ kind: "Unsigned" as const });
         const extracted = extract(payload);
         if (extracted === undefined) return [];
-        const cell = resolveCell(vendor, extracted.externalId);
+        const cell = extracted.cell ?? resolveCell(vendor, extracted.externalId);
         if (cell === undefined) return [];
         return [{ cell, type: eventType, body: extracted.body }];
       }),
@@ -102,10 +111,13 @@ export const buildsWebhooks: ReadonlyArray<WebhookDef> = [
     const type = asString(payload.type);
     const job = asRecord(payload.job);
     const jobId = asString(job?.id);
-    if (type === undefined || jobId === undefined) return undefined;
+    const target = providerTarget(job?.clientReference);
+    if (type === undefined || jobId === undefined || target === undefined) return undefined;
     return {
-      externalId: jobId,
+      cell: target.cell,
       body: {
+        source: target.source,
+        key: target.key,
         jobId,
         event: type,
         status: asString(job?.status) ?? "",
@@ -114,16 +126,16 @@ export const buildsWebhooks: ReadonlyArray<WebhookDef> = [
   }),
   makeWebhook("devices", "x-devices-signature", "builds.devices.session", (payload) => {
     const session = asRecord(payload.session);
-    const sessionId = asString(session?.id);
-    const billedSeconds = typeof session?.billedSeconds === "number" ? session.billedSeconds : 0;
-    if (sessionId === undefined) return undefined;
+    if (payload.type !== "session.ended" || session?.status !== "ended") return undefined;
+    const { id, billedSeconds, clientReference, recordingUrl } = session;
+    const target = providerTarget(clientReference);
+    if (!asString(id) || typeof billedSeconds !== "number" || !Number.isSafeInteger(billedSeconds) || billedSeconds < 0 || target === undefined) return undefined;
     return {
-      externalId: sessionId,
+      cell: target.cell,
       body: {
-        sessionId,
-        status: asString(session?.status) ?? "ended",
-        billedSeconds,
-        ...(asString(session?.recordingUrl) === undefined ? {} : { recordingUrl: asString(session?.recordingUrl) }),
+        source: target.source,
+        key: target.key,
+        receipt: { id, status: "ended", billedSeconds, recordingUrl: asString(recordingUrl) },
       },
     };
   }),

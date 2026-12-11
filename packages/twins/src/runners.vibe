@@ -25,6 +25,7 @@ interface ArtifactEntry {
 
 interface RunnerJob {
   readonly id: string
+  readonly clientReference: string | null
   readonly platform: RunnerPlatform
   readonly target: string | null
   readonly repo: string
@@ -150,6 +151,7 @@ function wipeSecrets(job: RunnerJob): void {
 function jobView(job: RunnerJob, now: number, base: string) {
   return {
     id: job.id,
+    clientReference: job.clientReference,
     status: job.status,
     platform: job.platform,
     target: job.target,
@@ -311,7 +313,8 @@ effect function handleRunnerRequest(world: RunnersWorld, request: HttpServerRequ
       const requestedArtifacts = stringArray(body.artifactNames)
       const artifactNames = requestedArtifacts.length > 0 ? requestedArtifacts : defaultArtifactNames(platform, target)
       const idemKey = header(request, "idempotency-key")
-      const fingerprint = sha256Hex(JSON.stringify({ platform, target, repo, ref, commands, env, unsigned, artifactNames, secretKeys: Object.keys(signingSecrets).sort() }))
+      const clientReference = asString(body.clientReference) ?? null
+      const fingerprint = sha256Hex(JSON.stringify({ platform, target, repo, ref, commands, env, unsigned, artifactNames, clientReference, secretKeys: Object.keys(signingSecrets).sort() }))
       if (idemKey !== undefined && idemKey !== "") {
         const previous = world.idempotent.get(idemKey)
         if (previous !== undefined) {
@@ -323,6 +326,7 @@ effect function handleRunnerRequest(world: RunnersWorld, request: HttpServerRequ
       const hasSecrets = Object.keys(signingSecrets).length > 0
       const job: RunnerJob = {
         id: `job_${randomToken(8)}`,
+        clientReference,
         platform,
         target,
         repo,

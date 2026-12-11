@@ -1,6 +1,7 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Close the organization"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/keys/index.md, "Story: Redeem a key"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Take it back"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/checks/index.md, "Story: Check every change"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/review/index.md, "Story: Comment and approve as a client"; spec/handoff/index.md, "Story: Start on my computer, continue in the browser"; spec/agents/index.md, "Story: Keep working when a limit hits"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "Story: Answer from anywhere"; spec/builds/index.md, "Story: Build for every screen"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own"; spec/cache/index.md, "Story: Never install twice"
 import { assert, it } from "@effect/vitest"
 import { billing, signStripePayload, type Wallet } from "@vc/billing"
+import { builds } from "@vc/builds"
 import { leasedChecks } from "@vc/checks"
 import { leasedContainers } from "@vc/containers"
 import { ensureDispatchNamespace, hostingWithPublication, previewScriptNameForCell } from "@vc/hosting"
@@ -250,7 +251,7 @@ effect function openFullStack(tag: string) {
     GITHUB_WEBHOOK_SECRET: "whsec_github_e2e",
     APPSTORE_WEBHOOK_SECRET: "whsec_appstore_e2e",
     PLAY_WEBHOOK_SECRET: "whsec_play_e2e",
-    RUNNERS_WEBHOOK_SECRET: "whsec_runners_e2e",
+    RUNNERS_WEBHOOK_SECRET: "whsec_runners_twin",
     DEVICES_WEBHOOK_SECRET: "whsec_devices_e2e",
     R2_CACHE_BUCKET: cacheBucket,
     CACHE_BUCKET: cacheBucket,
@@ -382,7 +383,7 @@ effect function openFullStack(tag: string) {
 }
 
 const revisionTwinLayer = startTwins(["boat"])
-const leasedRevisionTwins = startTwins(["clock", "cloudflare"])
+const leasedRevisionTwins = startTwins(["clock", "cloudflare", "devices"])
 
 it.live(`spec/checks/index.md, "Story: Check every change" — build the confirmed Git commit and reject a different artifact revision`, () =>
   effect {
@@ -451,7 +452,7 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/system/index.md
           batch: (ops) => Promise.resolve(ops.map((op) => routesDb.rows<Record<string, unknown>>(op.sql, ...op.binds))),
         })
         const hosting = hostingWithPublication(stagingPublication({ org, project, sha, hostname }, git, routes))
-        const cells = try inCells([leasedChecks, leasedContainers(work), billing, identity, hosting], { dir, namespace, policy: policiesFor("20"), webhooks: false })
+        const cells = try inCells([leasedChecks, leasedContainers(work), billing, identity, hosting, builds], { dir, namespace, policy: policiesFor("20"), webhooks: false })
         try ensuring(effect {
           const projectRef = { kind: "project" as const, org, project }
           const projectCell = try cells.at(projectRef)
@@ -514,6 +515,26 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/system/index.md
             }) }),
           }))(published.value)
           try same(body.release.production, { revisionId: id, sha, version: 1, url: `https://${hostname}`, status: "live" })
+          const usage = () => effect {
+            const frames = try (session.watch({ kind: "org", org }, "billing", "" as InstanceKey) |> Stream.take(%, 1) |> Stream.runCollect(%))
+            return frames[0]?.state as Wallet
+          }
+          const before = try usage()
+          for (const [target, expected] of [["Web", [0, 300, 0]], ["WebApp", [1, 600, 1]]] as const) {
+            const coord = { org, project, key: target === "Web" ? "web" : "pwa", device: "browser", target }
+            const request = ids.make("IdemKey")
+            try session.tool("builds_openDevice", coord, request)
+            try session.tool("builds_openDevice", coord, request)
+            const current = try Effect.promise(() => sendHttp("GET", `${endpoints.devices}/v1/sessions`))
+            const live = try Schema.decodeUnknownEffect(Schema.Struct({
+              sessions: Schema.Array(Schema.Struct({ status: Schema.String, url: Schema.String, platform: Schema.String })),
+            }))(current.json)
+            try same(live.sessions.filter((s) => s.status === "live").map((s) => [s.platform, s.url]), [["browser", body.release.production.url]])
+            try Effect.promise(() => sendHttp("POST", endpoints.clock.replace(/\/clock$/, "/__control/clock"), { body: { advance: 10 * minuteMs } }))
+            try cells.advance(10 * minuteMs)
+            const after = try usage()
+            try same([after.machinePaid - before.machinePaid, after.machineProviderMilli - before.machineProviderMilli, before.trialCredit - after.trialCredit], expected)
+          }
         }, effect {
           routesDb.close()
           try cells.close()
@@ -784,7 +805,10 @@ it.live(`Journey 6: Mobile Capacitor iOS and Android build — checklists, signi
       const owner = ids.make("PersonId")
       try env.seatMember(org, owner, "Owner")
       const projRef: CellRef = { kind: "project", org, project }
-      const rt = try env.stack.cells.at(projRef)
+      const developer = ids.make("PersonId")
+      try env.seatMember(org, developer, "Developer")
+      const iosDevice = { org, project, key: "ios", device: "ios", target: "Ios" }
+      try expectStatus(try env.apiTool("builds_openDevice", `session:${owner}`, iosDevice), 409, "j6 no wallet")
       const wallet: CellRef = { kind: "org", org }
       const billingCell = try env.stack.cells.at(wallet)
       try billingCell.command({ kind: "outside", type: "billing.makeOrganization", body: { hadTrial: false }, id: "j6-wallet" })
@@ -793,28 +817,30 @@ it.live(`Journey 6: Mobile Capacitor iOS and Android build — checklists, signi
         return [state?.machinePaid, state?.machineProviderMilli, state?.trialCredit]
       }
 
-      try expectStatus(try env.apiTool("builds_addTarget", `session:${owner}`, { org, project, key: "ios", target: "Ios", bundleId: "app.vibe.ios" }), 200, "j6 ios addTarget")
+      try expectStatus(try env.apiTool("builds_addTarget", `session:${owner}`, { org, project, key: "ios", target: "Ios", bundleId: "app.vibe.ios", repo: "acme/ios" }), 200, "j6 ios addTarget")
       try expectStatus(try env.apiTool("builds_addKey", `session:${owner}`, { org, project, key: "ios", platform: "Ios", secret: "-----BEGIN PRIVATE KEY-----\ntest\n-----END PRIVATE KEY-----" }), 200, "j6 ios addKey")
       for (let i = 0; i < 4; i++) {
         try expectStatus(try env.apiTool("builds_completeItem", `session:${owner}`, { org, project, key: "ios" }), 200, `j6 ios completeItem ${i}`)
       }
       try expectStatus(try env.apiTool("builds_startBuild", `session:${owner}`, { org, project, key: "ios" }), 200, "j6 ios startBuild")
 
-      try rt.command({ kind: "outside", type: "builds.runners.job", id: "j6-ios-done", body: { jobId: "job_ios_1", event: "completed", status: "passed" } })
-      try env.stack.cells.settle()
-
-      try env.stepMachine(projRef, "builds", "ios" as InstanceKey, [{ type: "beginSigning" }, { type: "finishBuild" }])
-      try expectStatus(try env.apiTool("builds_openDevice", `session:${owner}`, { org, project, key: "ios" }), 200, "j6 ios openDevice")
-      try env.stack.advanceClock(11 * minuteMs)
-      try same(try usage(), [120, 100000, 380])
-      for (const [target, expected] of [["Web", [120, 100300, 380]], ["WebApp", [121, 100600, 379]]] as const) {
-        const coord = { org, project, key: target, device: "browser", target }
-        const request = ids.make("IdemKey")
-        try expectStatus(try env.apiTool("builds_openDevice", `session:${owner}`, coord, request), 200, "j6 browser session")
-        try expectStatus(try env.apiTool("builds_openDevice", `session:${owner}`, coord, request), 200, "j6 retry session")
-        try env.stack.advanceClock(10 * minuteMs)
-        try same(try usage(), expected)
+      try (try Twins).webhookTo("runners", `${env.stack.urls.webhooks}/hooks/runners`)
+      const runner = try env.apiTool("builds_readTarget", `session:${owner}`, { org, project, key: "ios" })
+      const started = try Schema.decodeUnknownEffect(Schema.Struct({ metadata: Schema.Struct({ activeJobId: Schema.String }) }))(runner.json.value)
+      const root = env.endpoints.clock.replace(/\/clock$/, "")
+      for (const to of ["running", "signing", "succeeded"]) {
+        const response = try Effect.promise(() => sendHttp("POST", `${root}/__control/runners/advance`, { body: { id: started.metadata.activeJobId, to } }))
+        try same(response.status, 200)
       }
+      const idem = ids.make("IdemKey")
+      try expectStatus(try env.apiTool("builds_openDevice", `session:${developer}`, iosDevice, idem), 200, "j6 ios openDevice")
+      try expectStatus(try env.apiTool("builds_openDevice", `session:${developer}`, iosDevice, idem), 200, "j6 retry ios openDevice")
+      const advanceDevice = (ms: number) => effect {
+        try Effect.promise(() => sendHttp("POST", `${root}/__control/clock`, { body: { advance: ms } }))
+        try env.stack.advanceClock(ms)
+      }
+      try advanceDevice(11 * minuteMs)
+      try same(try usage(), [120, 100000, 380])
       try expectStatus(try env.apiTool("builds_inviteTester", `session:${owner}`, { org, project, key: "ios", email: "qa@vibe.test" }), 200, "j6 ios inviteTester")
       try env.apiPasskeyTool("builds_submitForReview", owner, { org, project, key: "ios", track: "TestFlightExternal", versionString: "1.0.0" })
 
@@ -836,6 +862,38 @@ it.live(`Journey 6: Mobile Capacitor iOS and Android build — checklists, signi
       try same(iosRead.state.submission, "Submitted")
       try same(iosRead.state.device, "Ended")
       try same(androidRead.state.submission, "Submitted")
+      try expectStatus(try env.apiTool("billing_changeCap", `session:${owner}`, { org, cap: 120 }), 200, "j6 stop paid work")
+      try expectStatus(try env.apiTool("builds_openDevice", `session:${developer}`, { ...iosDevice, key: "other" }), 409, "j6 cap applies to new keys")
+      try expectStatus(try env.apiTool("billing_changeCap", `session:${owner}`, { org, cap: 500 }), 200, "j6 resume paid work")
+      try same(try usage(), [120, 100000, 380])
+      try expectStatus(try env.apiTool("builds_openDevice", `session:${developer}`, iosDevice), 200, "j6 second device")
+      const liveTarget = try env.apiTool("builds_readTarget", `session:${developer}`, iosDevice)
+      const live = try Schema.decodeUnknownEffect(Schema.Struct({ metadata: Schema.Struct({ activeDeviceSessionId: Schema.String }) }))(liveTarget.json.value)
+      try advanceDevice(10_000)
+      try expectStatus(try env.apiTool("billing_changeCap", `session:${owner}`, { org, cap: 120 }), 200, "j6 pause active device")
+      try advanceDevice(10_000)
+      try expectStatus(try env.apiTool("billing_changeCap", `session:${owner}`, { org, cap: 500 }), 200, "j6 resume active device")
+      try advanceDevice(10_000)
+      try expectStatus(try env.apiTool("builds_endRun", `session:${developer}`, {
+        ...iosDevice, session: live.metadata.activeDeviceSessionId,
+      }), 200, "j6 stop after pause")
+      const endedTarget = try env.apiTool("builds_readTarget", `session:${developer}`, iosDevice)
+      const ended = try Schema.decodeUnknownEffect(Schema.Struct({ metadata: Schema.Struct({ lastDeviceSeconds: Schema.Int }) }))(endedTarget.json.value)
+      const ledger = openDatabase(dbPathFor(env.dir, wallet))
+      const [resumed, paused] = ledger.rows<{ readonly at: number }>(
+        "select at from log where area = 'billing' and key = '' and json_extract(event, '$.type') = 'changeCap' order by seq desc limit 2",
+      )
+      ledger.close()
+      if (!resumed || !paused || resumed.at - paused.at < 10_000) return try Effect.die("Expected a recorded device pause")
+      const seconds = ended.metadata.lastDeviceSeconds - Math.ceil((resumed.at - paused.at) / 1000)
+      try check(ended.metadata.lastDeviceSeconds >= 30 && seconds >= 19, "device ran before and after the recorded pause")
+      const cents = Math.floor(seconds * 12 / 60)
+      const settled = [120 + cents, 100000 + Math.floor(seconds * 10000 / 60), 380 - cents]
+      try same(try usage(), settled)
+      const staff = ids.make("PersonId")
+      try expectStatus(try env.apiTool("identity_suspend", `staff:${staff}`, { org, key: owner }), 200, "j6 suspend organization")
+      try expectStatus(try env.apiTool("builds_openDevice", `session:${developer}`, iosDevice), 409, "j6 suspended owner blocks paid work")
+      try same(try usage(), settled)
       try env.stack.close()
     }
   },

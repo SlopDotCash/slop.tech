@@ -224,6 +224,10 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       input: { org },
       idem: "margin-1" as IdemKey,
     })
+    try env.transport(owner).tool("billing_changeCap", { org, cap: 601 }, ids.make("IdemKey"))
+    try reading(replacement, 4, 3600)
+    const capped = try spending()
+    try Effect.try(() => assert.strictEqual(capped, 601))
 
     const hour = 3_600_000
     const day = 24 * hour
@@ -269,6 +273,19 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       assert.strictEqual(invalid.kind, "refused")
       assert.deepStrictEqual([beforeCent, firstCents, minute].map((w) => [w.spent, w.machinePaid, w.machineProviderMilli, w.trialCredit]), [
         [0, 0, 1265, 500], [2, 2, 1433, 498], [13, 13, 10600, 487],
+      ])
+    })
+    const projectCap = (cap: number) => env.transport(trialOwner).tool("billing_changeProjectCap", { org: trialOrg, cap }, ids.make("IdemKey"))
+    try projectCap(14)
+    try device(devices, 8, "Ios", 2, 60)
+    const atLimit = try walletAt(0)
+    try device(devices, 9, "Ios", 3, 60)
+    try projectCap(minute.projectCap)
+    try device(devices, 10, "Ios", 3, 60)
+    const afterCapLifted = try walletAt(0)
+    try Effect.try(() => {
+      assert.deepStrictEqual([atLimit, afterCapLifted].map((w) => [w.spent, w.machinePaid, w.machineProviderMilli, w.trialCredit, w.projectPaused]), [
+        [14, 14, 20600, 486, true], [14, 14, 20600, 486, false],
       ])
     })
     try env.advance(12 * hour)
