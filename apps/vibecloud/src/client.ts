@@ -8,6 +8,8 @@ function defaultSleep(ms: number): Promise<void> {
 }
 
 export interface DeviceCodeResponse {
+  readonly clientId: string;
+  readonly tokenEndpoint: string;
   readonly deviceCode: string;
   readonly userCode: string;
   readonly verificationUri: string;
@@ -63,6 +65,35 @@ function parseJson(text: string): unknown {
   }
 }
 
+const deviceGrant = "urn:ietf:params:oauth:grant-type:device_code";
+
+function controlEndpoint(controlUrl: string, candidate: unknown): string {
+  const url = typeof candidate === "string" ? URL.parse(candidate) : null;
+  if (!url || url.origin !== new URL(controlUrl).origin || url.username || url.password || url.hash) {
+    throw new Error("Control advertised an invalid or unrelated OAuth endpoint.");
+  }
+  return url.href;
+}
+
+async function registerDevice(endpoint: string, computerName: string, fetcher: FetchLike): Promise<string> {
+  const response = await fetcher(endpoint, {
+    method: "POST",
+    redirect: "error",
+    headers: { "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify({
+      client_name: `Slop CLI on ${computerName}`,
+      redirect_uris: ["http://127.0.0.1:33418/callback"],
+      token_endpoint_auth_method: "none",
+      grant_types: [deviceGrant],
+      response_types: [],
+    }),
+  });
+  const registration = asRecord(parseJson(await response.text()));
+  const clientId = asString(registration?.client_id);
+  if (!response.ok || !clientId) throw new Error(`Device registration failed (HTTP ${response.status}).`);
+  return clientId;
+}
+
 export async function requestDeviceCode(
   controlUrl: string,
   options: {
@@ -73,13 +104,26 @@ export async function requestDeviceCode(
   } = {},
 ): Promise<DeviceCodeResponse> {
   const fetcher = options.fetchImpl ?? fetch;
-  const params = new URLSearchParams({
-    client_id: options.clientId ?? "vibecloud-cli",
-    scope: options.scope ?? "openid profile email offline_access mcp",
-    ...(options.computerName === undefined ? {} : { computer_name: options.computerName }),
+  const discovery = await fetcher(`${controlUrl}/.well-known/oauth-authorization-server/auth`, {
+    redirect: "error", headers: { accept: "application/json" },
   });
-  const response = await fetcher(`${controlUrl}/auth/device/code`, {
+  const metadata = asRecord(parseJson(await discovery.text()));
+  if (!discovery.ok || metadata?.issuer !== `${controlUrl}/auth`) {
+    throw new Error("Control did not return its OAuth issuer.");
+  }
+  const deviceEndpoint = controlEndpoint(controlUrl, metadata.device_authorization_endpoint);
+  const tokenEndpoint = controlEndpoint(controlUrl, metadata.token_endpoint);
+  const clientId = options.clientId ?? await registerDevice(
+    controlEndpoint(controlUrl, metadata.registration_endpoint), options.computerName ?? "local", fetcher,
+  );
+  const params = new URLSearchParams({
+    client_id: clientId,
+    resource: `${controlUrl}/mcp`,
+    scope: options.scope ?? "openid profile email offline_access mcp",
+  });
+  const response = await fetcher(deviceEndpoint, {
     method: "POST",
+    redirect: "error",
     headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
     body: params.toString(),
   });
@@ -91,15 +135,19 @@ export async function requestDeviceCode(
   }
   const deviceCode = asString(rec.device_code);
   const userCode = asString(rec.user_code);
-  const verificationUri = asString(rec.verification_uri);
-  if (deviceCode === undefined || userCode === undefined || verificationUri === undefined) {
+  const verificationUri = controlEndpoint(controlUrl, rec.verification_uri);
+  const verificationUriComplete = rec.verification_uri_complete === undefined
+    ? undefined : controlEndpoint(controlUrl, rec.verification_uri_complete);
+  if (!deviceCode || !userCode || (verificationUriComplete && new URL(verificationUriComplete).searchParams.get("user_code") !== userCode)) {
     throw new Error("Control returned an incomplete device code response.");
   }
   return {
+    clientId,
+    tokenEndpoint,
     deviceCode,
     userCode,
     verificationUri,
-    verificationUriComplete: asString(rec.verification_uri_complete),
+    verificationUriComplete,
     expiresIn: asNumber(rec.expires_in) ?? 900,
     interval: asNumber(rec.interval) ?? 5,
   };
@@ -109,7 +157,9 @@ export async function pollDeviceToken(
   controlUrl: string,
   options: {
     readonly deviceCode: string;
-    readonly clientId?: string;
+    readonly clientId: string;
+    readonly tokenEndpoint: string;
+    readonly expiresIn: number;
     readonly intervalMs?: number;
     readonly maxAttempts?: number;
     readonly fetchImpl?: FetchLike;
@@ -118,17 +168,26 @@ export async function pollDeviceToken(
 ): Promise<DeviceTokenResponse> {
   const fetcher = options.fetchImpl ?? fetch;
   const sleep = options.sleepImpl ?? defaultSleep;
+  const endpoint = controlEndpoint(controlUrl, options.tokenEndpoint);
+  const expiresAt = Date.now() + options.expiresIn * 1000;
   let waitMs = Math.max(10, options.intervalMs ?? 5000);
   const limit = Math.max(1, options.maxAttempts ?? 180);
 
   for (let attempt = 0; attempt < limit; attempt += 1) {
+    if (Date.now() + waitMs >= expiresAt) throw new Error("Device code expired before confirmation.");
+    await sleep(waitMs);
+    const remaining = expiresAt - Date.now();
+    if (remaining <= 0) throw new Error("Device code expired before confirmation.");
     const params = new URLSearchParams({
-      grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+      grant_type: deviceGrant,
       device_code: options.deviceCode,
-      client_id: options.clientId ?? "vibecloud-cli",
+      client_id: options.clientId,
+      resource: `${controlUrl}/mcp`,
     });
-    const response = await fetcher(`${controlUrl}/auth/device/token`, {
+    const response = await fetcher(endpoint, {
       method: "POST",
+      redirect: "error",
+      signal: AbortSignal.timeout(Math.min(remaining, 30000)),
       headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
       body: params.toString(),
     });
@@ -145,13 +204,9 @@ export async function pollDeviceToken(
       };
     }
     const err = asString(rec?.error) ?? `http_${response.status}`;
-    if (err === "authorization_pending") {
-      if (attempt + 1 < limit) await sleep(waitMs);
-      continue;
-    }
+    if (err === "authorization_pending") continue;
     if (err === "slow_down") {
-      waitMs += 1000;
-      if (attempt + 1 < limit) await sleep(waitMs);
+      waitMs += 5000;
       continue;
     }
     if (err === "expired_token") throw new Error("Device code expired before confirmation.");
@@ -205,7 +260,7 @@ export async function callControlTool<T = Record<string, unknown>>(
   if (rec?.kind === "done" && "value" in rec) {
     return { ok: true, status: response.status, value: rec.value as T };
   }
-  return { ok: true, status: response.status, value: (parsed ?? {}) as T };
+  return { ok: false, status: response.status, error: "Control did not confirm the operation." };
 }
 
 function extractUrls(text: string, sink: Set<string>, onUrl?: (url: string) => void): void {
@@ -220,23 +275,97 @@ function extractUrls(text: string, sink: Set<string>, onUrl?: (url: string) => v
   }
 }
 
+interface RunState {
+  stdout: string;
+  stderr: string;
+  readonly partialLines: Record<"stdout" | "stderr", string>;
+  commandId?: string;
+  exitCode?: number;
+  error?: string;
+}
+
+async function* commandFrames(response: Response, sse: boolean): AsyncGenerator<string> {
+  if (!response.body) return;
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let buffer = "";
+  const data: string[] = [];
+  for await (const chunk of response.body) {
+    buffer += decoder.decode(chunk, { stream: true });
+    let boundary: number;
+    while ((boundary = buffer.indexOf("\n")) !== -1) {
+      const line = buffer.slice(0, boundary).replace(/\r$/, "");
+      buffer = buffer.slice(boundary + 1);
+      if (!sse) {
+        if (line.trim()) yield line;
+      } else if (line === "" && data.length > 0) {
+        yield data.join("\n");
+        data.length = 0;
+      } else if (line.startsWith("data:") || line === "data") {
+        data.push(line.slice(5).replace(/^ /, ""));
+      }
+    }
+  }
+  buffer += decoder.decode();
+  if (sse && (data.length > 0 || buffer.startsWith("data:"))) throw new Error("Remote command ended during an event.");
+  if (!sse && buffer.trim()) yield buffer;
+}
+
+function reportsFailure(frame: Record<string, unknown>): boolean {
+  return (frame.success !== undefined && frame.success !== true)
+    || (frame.ok !== undefined && frame.ok !== true)
+    || (frame.error != null && frame.error !== "")
+    || frame.signal != null
+    || ["timedOut", "interrupted", "outputTruncated", "egressBlocked"].some((key) => frame[key] !== undefined && frame[key] !== false);
+}
+
+function setExit(frame: Record<string, unknown>, state: RunState): void {
+  const code = asNumber(frame.exitCode);
+  if (code === undefined || !Number.isInteger(code) || code < 0 || code > 255) {
+    state.error = "Remote command returned no valid exit code.";
+  } else if (code === 0 && reportsFailure(frame)) {
+    state.error = asString(frame.error) ?? "Remote command reported failure with exit code 0.";
+  } else {
+    state.exitCode = code;
+  }
+}
+
 function handleStreamFrame(
   frame: Record<string, unknown>,
-  state: { stdout: string; stderr: string; exitCode: number; error?: string },
+  state: RunState,
   urls: Set<string>,
   callbacks: StreamCallbacks,
 ): void {
   const type = asString(frame.type);
-  if (type === "stdout" && typeof frame.data === "string") {
-    state.stdout += frame.data;
-    callbacks.onStdout?.(frame.data);
-    extractUrls(frame.data, urls, callbacks.onUrl);
+  if (state.exitCode !== undefined) {
+    state.error = "Remote command sent data after exit.";
     return;
   }
-  if (type === "stderr" && typeof frame.data === "string") {
-    state.stderr += frame.data;
-    callbacks.onStderr?.(frame.data);
-    extractUrls(frame.data, urls, callbacks.onUrl);
+  const commandId = asString(frame.commandId);
+  if (type === "started") {
+    if (!commandId || state.commandId !== undefined || state.stdout || state.stderr || urls.size) {
+      state.error = "Invalid remote command start.";
+    } else {
+      state.commandId = commandId;
+    }
+    return;
+  }
+  if ((frame.commandId !== undefined && !commandId)
+    || (state.commandId !== undefined && (type === "exit" || commandId !== undefined) && commandId !== state.commandId)) {
+    state.error = "Remote command identifier did not match.";
+    return;
+  }
+  state.commandId ??= commandId;
+  if ((type === "stdout" || type === "stderr") && typeof frame.data === "string") {
+    const chunk = frame.data;
+    state[type] += chunk;
+    if (type === "stdout") callbacks.onStdout?.(chunk);
+    else callbacks.onStderr?.(chunk);
+    const boundary = Math.max(chunk.lastIndexOf("\n"), chunk.lastIndexOf("\r")) + 1;
+    if (boundary > 0) {
+      extractUrls(state.partialLines[type] + chunk.slice(0, boundary), urls, callbacks.onUrl);
+      state.partialLines[type] = "";
+    }
+    state.partialLines[type] += chunk.slice(boundary);
     return;
   }
   if (type === "url" && typeof frame.url === "string") {
@@ -247,13 +376,14 @@ function handleStreamFrame(
     return;
   }
   if (type === "exit") {
-    state.exitCode = asNumber(frame.exitCode) ?? (frame.success === false ? 1 : 0);
+    setExit(frame, state);
     return;
   }
   if (type === "error") {
-    state.exitCode = 1;
     state.error = asString(frame.message) ?? asString(frame.error) ?? "Remote command error";
+    return;
   }
+  state.error = "Invalid remote command frame.";
 }
 
 export async function streamControlTool(
@@ -275,7 +405,7 @@ export async function streamControlTool(
     body: JSON.stringify(input),
   });
   const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
-  const state: { stdout: string; stderr: string; exitCode: number; error?: string } = { stdout: "", stderr: "", exitCode: 0 };
+  const state: RunState = { stdout: "", stderr: "", partialLines: { stdout: "", stderr: "" } };
   const urls = new Set<string>();
 
   if (!response.ok) {
@@ -288,40 +418,44 @@ export async function streamControlTool(
   }
 
   if (contentType.includes("ndjson") || contentType.includes("event-stream")) {
-    const rawText = await response.text();
-    for (const rawLine of rawText.split(/\r?\n/)) {
-      const trimmed = rawLine.trim();
-      if (trimmed === "" || trimmed.startsWith(":") || trimmed.startsWith("event:")) continue;
-      const jsonText = trimmed.startsWith("data:") ? trimmed.slice(5).trim() : trimmed;
-      const frame = asRecord(parseJson(jsonText));
-      if (frame !== undefined) handleStreamFrame(frame, state, urls, callbacks);
+    try {
+      for await (const text of commandFrames(response, contentType.includes("event-stream"))) {
+        const frame = asRecord(parseJson(text));
+        if (!frame) {
+          state.error = "Invalid remote command frame.";
+          break;
+        }
+        handleStreamFrame(frame, state, urls, callbacks);
+        if (state.error) break;
+      }
+    } catch (error) {
+      state.error = error instanceof Error ? error.message : "Remote command stream interrupted.";
     }
-    return { ok: state.exitCode === 0 && state.error === undefined, exitCode: state.exitCode, stdout: state.stdout, stderr: state.stderr, urls: [...urls], error: state.error };
-  }
-
-  const parsed = asRecord(parseJson(await response.text()));
-  if (parsed?.kind === "refused") {
-    return { ok: false, exitCode: 1, stdout: "", stderr: "", urls: [], error: formatToolRefusal(parsed.why, response.status) };
-  }
-  const value = parsed?.kind === "done" ? (asRecord(parsed.value) ?? {}) : (parsed ?? {});
-  const stdout = typeof value.stdout === "string" ? value.stdout : "";
-  const stderr = typeof value.stderr === "string" ? value.stderr : "";
-  if (stdout !== "") {
-    callbacks.onStdout?.(stdout);
-    extractUrls(stdout, urls, callbacks.onUrl);
-  }
-  if (stderr !== "") {
-    callbacks.onStderr?.(stderr);
-    extractUrls(stderr, urls, callbacks.onUrl);
-  }
-  if (Array.isArray(value.urls)) {
-    for (const entry of value.urls) {
-      if (typeof entry === "string" && entry !== "" && !urls.has(entry)) {
-        urls.add(entry);
-        callbacks.onUrl?.(entry);
+  } else {
+    const parsed = asRecord(parseJson(await response.text()));
+    if (parsed?.kind === "refused") {
+      state.error = formatToolRefusal(parsed.why, response.status);
+    } else if (parsed?.kind !== undefined && (parsed.kind !== "done" || reportsFailure(parsed))) {
+      state.error = "Remote command did not complete.";
+    } else {
+      const value = parsed?.kind === "done" ? asRecord(parsed.value) : parsed;
+      if (value) {
+        for (const type of ["stdout", "stderr"]) {
+          if (asString(value[type])) handleStreamFrame({ type, data: value[type] }, state, urls, callbacks);
+        }
+        if (Array.isArray(value.urls)) {
+          for (const url of value.urls) {
+            if (asString(url)) handleStreamFrame({ type: "url", url }, state, urls, callbacks);
+          }
+        }
+        setExit(value, state);
       }
     }
   }
-  const exitCode = asNumber(value.exitCode) ?? (value.ok === false ? 1 : 0);
-  return { ok: exitCode === 0, exitCode, stdout, stderr, urls: [...urls] };
+  if (state.exitCode === undefined) state.error ??= "Remote command ended before reporting an exit code.";
+  if (state.error === undefined) {
+    for (const line of Object.values(state.partialLines)) extractUrls(line, urls, callbacks.onUrl);
+  }
+  const exitCode = state.error === undefined ? state.exitCode ?? 1 : 1;
+  return { ok: exitCode === 0, exitCode, stdout: state.stdout, stderr: state.stderr, urls: [...urls], error: state.error };
 }

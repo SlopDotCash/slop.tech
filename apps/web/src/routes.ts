@@ -223,7 +223,7 @@ const addressOf = (to: string): Address => {
   return { pathname, search, hash }
 }
 
-const signinOnly = (route: Route | undefined) => route?.place === "signin" && !route.query.has("code") && !route.query.has("device")
+const signinOnly = (route: Route | undefined) => route?.place === "signin" && !route.query.has("user_code") && !route.query.has("code") && !route.query.has("device")
 
 export type Awaited = { readonly fact: "running" | "sections"; readonly org: string; readonly project: string } | { readonly fact: "home" }
 

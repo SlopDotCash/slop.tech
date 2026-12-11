@@ -17,17 +17,17 @@ interface ClosedProps {
 }
 
 export function Closed({ runtime, viewer, closedOrg }: ClosedProps) {
-  const [busy, setBusy] = useState(false)
+  const [pending, setPending] = useState<"restore" | "leave">()
   const [status, setStatus] = useState<string | undefined>(undefined)
   const [error, setError] = useState<string | undefined>(undefined)
   const targetOrg = closedOrg ?? viewer.orgs[0]?.id
 
   const restore = async () => {
     if (!targetOrg) return
-    setBusy(true)
+    setPending("restore")
     setError(undefined)
     const outcome = await attempt(runtime, callTool("identity_restore", { org: targetOrg }))
-    setBusy(false)
+    setPending(undefined)
     if (outcome.kind === "failed" || outcome.value.kind === "refused") {
       setError("Could not restore this organization. Try again or contact support.")
       return
@@ -37,7 +37,14 @@ export function Closed({ runtime, viewer, closedOrg }: ClosedProps) {
   }
 
   const leave = async () => {
-    await runtime.runPromise(signOut())
+    setPending("leave")
+    setError(undefined)
+    const outcome = await attempt(runtime, signOut())
+    if (outcome.kind === "failed") {
+      setPending(undefined)
+      setError("Could not sign out. Try again.")
+      return
+    }
     navigate("/signin?mode=in", { replace: true })
   }
 
@@ -56,14 +63,14 @@ export function Closed({ runtime, viewer, closedOrg }: ClosedProps) {
         </p>
         <div className="flex flex-wrap items-center gap-2 pt-2">
           {targetOrg ? (
-            <Button disabled={busy} loading={busy} onClick={() => void restore()}>
+            <Button disabled={pending !== undefined} loading={pending === "restore"} onClick={() => void restore()}>
               Restore organization
             </Button>
           ) : null}
-          <Button asChild variant="outline">
+          <Button asChild variant="outline" disabled={pending !== undefined}>
             <Link to="/start">Start a new organization</Link>
           </Button>
-          <Button variant="ghost" onClick={() => void leave()}>
+          <Button variant="ghost" disabled={pending !== undefined} loading={pending === "leave"} onClick={() => void leave()}>
             Sign out
           </Button>
         </div>

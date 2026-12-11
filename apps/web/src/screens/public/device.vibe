@@ -1,13 +1,35 @@
 // spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it"
-import { type IdemKey, type OrgId, type ProjectId, type ThreadId, Transport } from "@vc/kit"
+import type { PersonId } from "@vc/kit"
 
-export interface ConfirmCodeTarget {
-  readonly org: OrgId
-  readonly project: ProjectId
-  readonly thread: ThreadId
+const decodeRequest = Schema.decodeUnknownOption(Schema.Struct({
+  user_code: Schema.NonEmptyString,
+  status: Schema.Literal("pending"),
+  client_id: Schema.optional(Schema.NonEmptyString),
+  scope: Schema.optional(Schema.NonEmptyString),
+  resource: Schema.optional(Schema.Union([Schema.String, Schema.Tuple([Schema.String])])),
+}))
+const decodeScopes = Schema.decodeUnknownOption(Schema.Array(Schema.Literals(["openid", "profile", "email", "offline_access", "mcp"])))
+
+export type DeviceDecision = "approve" | "deny"
+export interface DeviceRequest {
+  readonly kind: "review"
+  readonly code: string
+  readonly person: PersonId
+  readonly clientId: string
+  readonly clientName?: string
+  readonly scopes: ReadonlyArray<string>
 }
 
-export effect function confirmCode(code: string, idem: IdemKey, target: ConfirmCodeTarget) {
-  const transport = try Transport
-  return try transport.tool("handoff_confirmCode", { org: target.org, project: target.project, thread: target.thread, code }, idem)
+export type CodeAsk = { readonly kind: "unknown" } | { readonly kind: "signIn" } | DeviceRequest
+
+export function reviewDevice(raw: unknown, code: string, audience: string, person: PersonId | undefined): CodeAsk {
+  const request = decodeRequest(raw)
+  if (Option.isNone(request) || request.value.user_code !== code) return { kind: "unknown" }
+  if (person === undefined) return { kind: "signIn" }
+  const { client_id, scope, resource } = request.value
+  const target = typeof resource === "string" ? resource : resource?.[0]
+  if (!client_id || !scope || target !== audience) return { kind: "unknown" }
+  const scopes = decodeScopes(scope.split(" "))
+  if (Option.isNone(scopes) || !scopes.value.includes("mcp")) return { kind: "unknown" }
+  return { kind: "review", person, code, clientId: client_id, scopes: scopes.value }
 }

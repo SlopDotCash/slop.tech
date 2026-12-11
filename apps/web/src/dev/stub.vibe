@@ -1,7 +1,8 @@
 // spec/handoff/index.md, "Story: Connect the agent I already use"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"
 import { type CellRef, type IdemKey, type InstanceKey, type OrgId, type PersonId, type Reply, Transport } from "@vc/kit"
 import { type ListRef, Lists } from "../frames.vibe"
-import { type CodeAsk, type Door, type Entry, Session, type Viewer } from "../session.vibe"
+import type { CodeAsk, DeviceRequest } from "../screens/public/device.vibe"
+import { type Door, type Entry, Session, SignInRefused, type Viewer } from "../session.vibe"
 
 const org = (id: string) => id as OrgId
 
@@ -121,11 +122,6 @@ const listed: Readonly<Record<string, unknown>> = {
   },
 }
 
-const asks: ReadonlyMap<string, CodeAsk> = new Map([
-  ["HBRK-4471", { kind: "signIn", harness: "Claude Code", computer: "MacBook Air" }],
-  ["KQ7M-2290", { kind: "pair", computer: "MacBook Pro", harness: "Codex CLI" }],
-])
-
 const addressOf = (cell: CellRef) => {
   switch (cell.kind) {
     case "org": return `org:${cell.org}`
@@ -140,6 +136,7 @@ const addressOf = (cell: CellRef) => {
 
 const stubSession = Layer.effect(Session, effect {
   const signedIn = try SubscriptionRef.make<Viewer | undefined>(undefined)
+  const pending = new Set(["HBRK4471", "KQ7M2290"])
   return {
     viewer: SubscriptionRef.changes(signedIn),
     effect signIn(door: Door, _mode: "in" | "join") {
@@ -148,16 +145,23 @@ const stubSession = Layer.effect(Session, effect {
       return { kind: "signedIn", viewer: mara } satisfies Entry
     },
     signOut: () => SubscriptionRef.set(signedIn, undefined),
-    askOf: (code: string) => succeed(asks.get(code) ?? ({ kind: "unknown" } satisfies CodeAsk)),
+    effect askOf(code: string) {
+      if (!pending.has(code)) return { kind: "unknown" } satisfies CodeAsk
+      const person = try SubscriptionRef.get(signedIn)
+      if (!person) return { kind: "signIn" } satisfies CodeAsk
+      return { kind: "review", code, person: person.id, clientId: "local-demo", scopes: ["mcp"] } satisfies CodeAsk
+    },
+    effect respondToDevice(request: DeviceRequest) {
+      const person = try SubscriptionRef.get(signedIn)
+      if (person?.id !== request.person || !pending.delete(request.code)) throw new SignInRefused({ reason: "Invalid device code." })
+    },
   }
 })
 
 const stubTransport = Layer.effect(Transport, effect {
   const session = try Session
   return {
-    effect tool(fullName: string, input: unknown, _idem: IdemKey) {
-      const code = typeof input === "object" && input !== null && "code" in input ? input.code : undefined
-      if (fullName === "handoff_confirmCode" && typeof code === "string" && asks.has(code)) return { kind: "done", value: { code }, seq: 1 } satisfies Reply
+    effect tool(fullName: string, _input: unknown, _idem: IdemKey) {
       if (
         fullName === "projects_create" ||
         fullName === "chat_attachFile" ||
@@ -185,9 +189,9 @@ const listOf = (list: ListRef) => {
   }
 }
 
-function served(session: { readonly viewer: Stream.Stream<Viewer | undefined> }, state: (who: Viewer) => unknown) {
+function served(session: Session.Shape, state: (who: Viewer) => unknown) {
   return Stream.unwrap(effect {
-    const who = try Stream.runHead(session.viewer)
+    const who = Stream.runHead(session.viewer) catch () => Option.none()
     if (Option.isNone(who) || who.value === undefined) return Stream.fail({ kind: "Forbidden" } as const)
     const shown = state(who.value)
     if (shown === undefined) return Stream.fail({ kind: "Forbidden" } as const)

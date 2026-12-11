@@ -1,8 +1,8 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/handoff/index.md, "Story: Connect the agent I already use"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/review/index.md, "Story: Share a prototype with a client"; spec/approvals/index.md, "Story: Step up for anything risky"
-import { EmptyState } from "@repo/ui"
+import { Button, EmptyState, Spinner } from "@repo/ui"
 import type { OrgId, ProjectId } from "@vc/kit"
 import { Stream } from "effect"
-import type { ReactNode } from "react"
+import { type ReactNode, useReducer } from "react"
 import { Icon } from "./Icon.tsx"
 import { Link } from "./Link.tsx"
 import { useLive } from "./live.ts"
@@ -17,7 +17,7 @@ import { DesignScreen } from "./screens/design/DesignScreen.tsx"
 import { PrdScreen } from "./screens/prd/PrdScreen.tsx"
 import { ProjectsScreen } from "./screens/projects/ProjectsScreen.tsx"
 import { Closed } from "./screens/public/Closed.tsx"
-import { isCode } from "./screens/public/code.ts"
+import { deviceCode } from "./screens/public/code.ts"
 import { Connect } from "./screens/public/Connect.tsx"
 import { BadCode, Device, EnterCode } from "./screens/public/Device.tsx"
 import { Home } from "./screens/public/Home.tsx"
@@ -50,10 +50,13 @@ function NotFound({ viewer }: { readonly viewer: Viewer | undefined }) {
 }
 
 function SignInPage({ runtime, viewer, route, kept }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly route: Route; readonly kept: Kept }) {
-  const code = route.query.get("code")
+  const codes = [...route.query.getAll("user_code"), ...route.query.getAll("code")]
   const back = route.query.get("back")
   const invite = route.query.get("invite")
-  if (code !== null) return isCode(code) ? <Device runtime={runtime} viewer={viewer} code={code} back={back} kept={kept} /> : <BadCode />
+  if (codes.length > 0) {
+    const code = codes.length === 1 ? deviceCode(codes[0] ?? "") : undefined
+    return code ? <Device key={code} runtime={runtime} viewer={viewer} code={code} back={back} kept={kept} /> : <BadCode />
+  }
   if (route.query.get("device") !== null) return <EnterCode back={back} kept={kept} />
   if (viewer && invite) {
     return (
@@ -190,16 +193,29 @@ function Page({ runtime, viewer, here }: { readonly runtime: AppRuntime; readonl
   return layout(route.who === "person" ? signIn : <PublicPage runtime={runtime} viewer={viewer} route={route} here={here} />)
 }
 
-export function App({ runtime }: { readonly runtime: AppRuntime }) {
-  const here = useHere()
+function SessionPage({ runtime, retry }: { readonly runtime: AppRuntime; readonly retry: () => void }) {
   const viewer = useLive(runtime, "viewer", () => viewerStream)
-  if (viewer.kind === "waiting") return null
-  const who = viewer.kind === "value" ? viewer.value : undefined
+  const here = useHere()
+  if (viewer.kind === "waiting") return <Bare><Spinner className="mx-auto mt-8" label="Checking your session" /></Bare>
+  if (viewer.kind === "failed") {
+    return (
+      <Bare>
+        <EmptyState role="alert" title={viewer.error?.reason ?? "Could not check your session."}>
+          <Button onClick={retry}>Try again</Button>
+        </EmptyState>
+      </Bare>
+    )
+  }
   const title = here.route?.title ? `${here.route.title} · slop.tech` : "slop.tech"
   return (
     <>
       <title>{title}</title>
-      <Page runtime={runtime} viewer={who} here={here} />
+      <Page runtime={runtime} viewer={viewer.value} here={here} />
     </>
   )
+}
+
+export function App({ runtime }: { readonly runtime: AppRuntime }) {
+  const [attempt, retry] = useReducer((previous: number) => previous + 1, 0)
+  return <SessionPage key={attempt} runtime={runtime} retry={retry} />
 }

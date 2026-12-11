@@ -22,6 +22,7 @@ import {
 } from "../src/frames.vibe"
 import { listUrl, normalizeListEnvelope } from "../src/lists.vibe"
 import { ChatFrameSchema } from "../src/screens/chat/chatFrames.ts"
+import { reviewDevice } from "../src/screens/public/device.vibe"
 
 const repoRoot = path.resolve(import.meta.dirname, "../../..")
 const areas = [
@@ -84,6 +85,8 @@ const nonToolSnakeTokens = new Set([
   "hosting_detail",
   "container_detail",
   "list_invalidated",
+  "user_code",
+  "offline_access",
 ])
 
 it(`Web tool names and watch targets match Control's real 189-tool and 16-area host registry (spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"; spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it")`, () => {
@@ -121,11 +124,16 @@ it(`Web tool names and watch targets match Control's real 189-tool and 16-area h
   assert.deepStrictEqual(unknownTools, [], `non-existent tool names in apps/web/src: ${unknownTools.join(", ")}`)
   assert.deepStrictEqual(invalidWatches, [], `invalid (cell.kind, area) watch pairs in apps/web/src: ${invalidWatches.join(", ")}`)
 
-  const deviceSource = readFileSync(path.join(webSrc, "screens/public/device.vibe"), "utf8")
-  assert.include(deviceSource, '"handoff_confirmCode"')
-  assert.match(deviceSource, /org:\s*target\.org/)
-  assert.match(deviceSource, /project:\s*target\.project/)
-  assert.match(deviceSource, /thread:\s*target\.thread/)
+  const person = "per_01J00000000000000000000001" as PersonId
+  const resource = "https://slop.example/mcp"
+  const pending = { user_code: "HBRK4472", status: "pending", client_id: "cli", scope: "openid mcp", resource }
+  const grant = (changes: Record<string, unknown>) => reviewDevice({ ...pending, ...changes }, pending.user_code, resource, person)
+  assert.strictEqual(grant({ resource: [resource] }).kind, "review")
+  for (const changes of [
+    { status: "approved" }, { status: "denied" }, { user_code: "DIFFERNT" }, { client_id: "" },
+    { scope: "openid" }, { scope: "admin mcp" }, { resource: "https://other.example/mcp" },
+    { resource: [resource, "https://other.example/mcp"] }, { resource: undefined },
+  ]) assert.strictEqual(grant(changes).kind, "unknown")
 
   const chatSource = readFileSync(path.join(webSrc, "screens/chat/ChatScreen.tsx"), "utf8")
   assert.match(chatSource, /"chat_setAutoMerge",\s*\{\s*thread:\s*active\.id,\s*allowed:\s*checked\s*\}/)

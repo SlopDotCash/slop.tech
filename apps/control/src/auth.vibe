@@ -579,7 +579,7 @@ function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombs
         clientRegistrationDefaultResources: [mcpResource(setup.origin)],
         clientRegistrationAllowedResources: [mcpResource(setup.origin)],
       }),
-      oauthDeviceAuthorization({ verificationUri: authPaths.signIn }),
+      oauthDeviceAuthorization({ verificationUri: authPaths.signIn, expiresIn: "15m" }),
       deviceCodesSealed(setup.secret),
       ...extraPlugins,
     ],

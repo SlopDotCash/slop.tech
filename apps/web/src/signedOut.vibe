@@ -8,6 +8,7 @@ const noSession = Layer.succeed(Session, {
   signIn: () => Effect.fail(new SignInRefused({ reason: "Sign-in is not open yet" })),
   signOut: () => Effect.void,
   askOf: () => succeed({ kind: "unknown" } as const),
+  respondToDevice: () => Effect.fail(new SignInRefused({ reason: "Sign in to review this request." })),
 })
 
 const noTransport = Layer.succeed(Transport, {

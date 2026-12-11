@@ -20,6 +20,7 @@ export interface SessionUser {
 
 export interface SessionData {
   readonly controlUrl: string;
+  readonly clientId?: string;
   readonly accessToken: string;
   readonly refreshToken?: string;
   readonly tokenType: string;

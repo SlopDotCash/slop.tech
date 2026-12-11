@@ -150,6 +150,7 @@ async function handleAuthCommands(cmd: string, rest: readonly string[], options:
     const logged = await loginWithDeviceCode({
       controlUrl: strFlag(flags, "url"),
       computerName: strFlag(flags, "computer") ?? strFlag(flags, "name"),
+      org: strFlag(flags, "org"),
       pollIntervalMs: numFlag(flags, "poll-interval"),
       configDir: options.configDir,
       env: options.env,
@@ -157,9 +158,9 @@ async function handleAuthCommands(cmd: string, rest: readonly string[], options:
       nowImpl: options.nowImpl,
       sleepImpl: options.sleepImpl,
       onDeviceCode: (code, computer) => {
-        if (!jsonMode) {
-          options.io.writeOut(`Confirm code ${code.userCode} for ${computer} at ${code.verificationUriComplete ?? code.verificationUri}\n`);
-        }
+        const message = `Confirm code ${code.userCode} for ${computer} at ${code.verificationUriComplete ?? code.verificationUri}\n`;
+        if (jsonMode) options.io.writeErr(message);
+        else options.io.writeOut(message);
       },
     });
     printResult(options.io, jsonMode, {
@@ -205,9 +206,9 @@ async function handleAuthCommands(cmd: string, rest: readonly string[], options:
       nowImpl: options.nowImpl,
       sleepImpl: options.sleepImpl,
       onDeviceCode: (code, computer) => {
-        if (!jsonMode) {
-          options.io.writeOut(`Pair ${computer}: confirm code ${code.userCode} at ${code.verificationUriComplete ?? code.verificationUri}\n`);
-        }
+        const message = `Pair ${computer}: confirm code ${code.userCode} at ${code.verificationUriComplete ?? code.verificationUri}\n`;
+        if (jsonMode) options.io.writeErr(message);
+        else options.io.writeOut(message);
       },
     });
     printResult(options.io, jsonMode, paired, [`Paired computer ${paired.computer.name} (${paired.computer.id})`]);

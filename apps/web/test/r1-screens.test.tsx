@@ -2,7 +2,7 @@
 // @vitest-environment happy-dom
 import { assert, it } from "@effect/vitest"
 import { type IdemKey, type InstanceKey, type OrgId, Transport } from "@vc/kit"
-import { Layer, ManagedRuntime, Stream } from "effect"
+import { Layer, ManagedRuntime, Option, Stream } from "effect"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, vi } from "vitest"
@@ -10,7 +10,8 @@ import { App } from "../src/App.tsx"
 import { Lists } from "../src/frames.vibe"
 import { makeHttpLists } from "../src/lists.vibe"
 import { navigate } from "../src/location.ts"
-import { acceptInvite, askOf, makeHttpSession, signIn, signOut } from "../src/session.vibe"
+import { acceptInvite, askOf, makeHttpSession, respondToDevice, signIn, signOut, viewer } from "../src/session.vibe"
+import type { AppRuntime } from "../src/shell/watches.ts"
 import { connectionState, makeHttpTransport, setConnectionState } from "../src/transport.vibe"
 
 declare global {
@@ -19,6 +20,7 @@ declare global {
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
 const mounted: Array<() => Promise<void>> = []
+const currentViewer = async (runtime: AppRuntime) => Option.getOrThrow(await runtime.runPromise(Stream.runHead(viewer)))
 
 afterEach(async () => {
   setConnectionState("connected")
@@ -43,6 +45,7 @@ const sseResponse = (chunks: ReadonlyArray<string>, keepOpen = false) =>
 type Role = "Owner" | "Admin" | "Developer" | "Billing"
 
 interface FakeServerOptions {
+  readonly authResponse?: (path: string) => Response | undefined
   readonly role?: Role
   readonly signedIn?: boolean
   readonly projects?: ReadonlyArray<{ readonly id: string; readonly name: string; readonly running: number; readonly waiting: number }>
@@ -146,9 +149,11 @@ function makeFakeServer(options: FakeServerOptions = {}) {
     const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url
     const url = new URL(rawUrl, "https://slop.example")
     const path = url.pathname
+    const auth = path.startsWith("/auth/") ? options.authResponse?.(path) : undefined
+    if (auth) return auth
 
     if (path === "/auth/get-session") {
-      if (!isSignedIn) return jsonResponse({ error: "unauthorized" }, 401)
+      if (!isSignedIn) return jsonResponse(null)
       return jsonResponse({ user: { id: "mara", name: "Mara Okafor", email: "mara@tidewater.example", staff: true } })
     }
     if (path === "/auth/organization/list") {
@@ -170,12 +175,16 @@ function makeFakeServer(options: FakeServerOptions = {}) {
     }
     if (path === "/auth/sign-out") {
       isSignedIn = false
-      return jsonResponse({ ok: true })
+      return jsonResponse({ success: true })
     }
     if (path === "/auth/device") {
       const code = url.searchParams.get("user_code")
-      if (code === "HBRK-4471") return jsonResponse({ kind: "signIn", harness: "Claude Code", computer: "MacBook Air" })
-      return jsonResponse({ kind: "unknown" })
+      if (code !== "HBRK4472") return jsonResponse({ error: "invalid_request" }, 400)
+      const grant = isSignedIn ? { client_id: "cli", scope: "openid mcp", resource: `${url.origin}/mcp` } : {}
+      return jsonResponse({ user_code: code, status: "pending", ...grant })
+    }
+    if (path === "/auth/oauth2/public-client" && isSignedIn && url.searchParams.get("client_id") === "cli") {
+      return jsonResponse({ client_id: "cli" })
     }
     if (path === "/auth/organization/accept-invitation") {
       return jsonResponse({ organization: { slug: "tidewater", name: "Tidewater Studio" } })
@@ -285,7 +294,24 @@ const clickByText = (label: string, tag: "button" | "a" = "button") => {
 }
 
 it(`Real Transport, Lists, and Better Auth Session handle HTTP tools, step-up redirects, SSE reconnect, passkey, OAuth, magic link, and invite acceptance (spec/identity/index.md, "Story: Sign in and stay signed in"; spec/approvals/index.md, "Story: Step up for anything risky")`, async () => {
-  const server = makeFakeServer({ signedIn: false, dropFirstWatch: true, stepUpTools: new Set(["billing_refund"]) })
+  let organizationReads = 0
+  let accountChanged = false
+  let deviceDecisions = 0
+  const server = makeFakeServer({
+    signedIn: false,
+    dropFirstWatch: true,
+    stepUpTools: new Set(["billing_refund"]),
+    authResponse(path) {
+      if (accountChanged && path === "/auth/get-session") return jsonResponse({ user: { id: "devon", email: "devon@tidewater.example" } })
+      if (path === "/auth/device/approve" || path === "/auth/device/deny") {
+        deviceDecisions++
+        return jsonResponse({ success: false })
+      }
+      if (path !== "/auth/organization/list") return undefined
+      organizationReads++
+      return organizationReads === 1 ? jsonResponse([]) : undefined
+    },
+  })
   const redirects: Array<string> = []
   const stepUps: Array<string> = []
 
@@ -314,6 +340,8 @@ it(`Real Transport, Lists, and Better Auth Session handle HTTP tools, step-up re
   })
   const listsLayer = makeHttpLists({ baseUrl: "https://slop.example", fetch: server.fetcher })
   const rt = ManagedRuntime.make(Layer.mergeAll(sessionLayer, transportLayer, listsLayer))
+  assert.isUndefined(await currentViewer(rt))
+  assert.strictEqual(organizationReads, 0)
 
   const linkEntry = await rt.runPromise(signIn({ kind: "email", email: "mara@tidewater.example" }, "in"))
   assert.deepStrictEqual(linkEntry, { kind: "linkSent", email: "mara@tidewater.example" })
@@ -322,14 +350,25 @@ it(`Real Transport, Lists, and Better Auth Session handle HTTP tools, step-up re
   assert.strictEqual(providerExit._tag, "Failure")
   assert.strictEqual(redirects[0], "https://github.com/login/oauth/authorize?state=abc")
 
-  const deviceAsk = await rt.runPromise(askOf("HBRK-4471"))
-  assert.deepStrictEqual(deviceAsk, { kind: "signIn", harness: "Claude Code", computer: "MacBook Air" })
+  const deviceAsk = await rt.runPromise(askOf("HBRK4472"))
+  assert.deepStrictEqual(deviceAsk, { kind: "signIn" })
 
   const passkeyEntry = await rt.runPromise(signIn({ kind: "passkey" }, "in"))
   assert.strictEqual(passkeyEntry.kind, "signedIn")
+  assert.strictEqual(organizationReads, 1)
+  assert.deepStrictEqual((await currentViewer(rt))?.orgs, [])
+  const request = await rt.runPromise(askOf("HBRK4472"))
+  if (request.kind !== "review") assert.fail("The signed-in account could not review its device code")
+  accountChanged = true
+  assert.strictEqual((await rt.runPromiseExit(respondToDevice(request, "approve")))._tag, "Failure")
+  assert.strictEqual(deviceDecisions, 0)
+  accountChanged = false
+  assert.strictEqual((await rt.runPromiseExit(respondToDevice(request, "approve")))._tag, "Failure")
+  assert.strictEqual(deviceDecisions, 1)
 
   const inviteResult = await rt.runPromise(acceptInvite("inv-123"))
   assert.strictEqual(inviteResult.orgId, "tidewater")
+  assert.strictEqual((await currentViewer(rt))?.orgs[0]?.id, "tidewater")
 
   const stepUpReply = await rt.runPromise(Transport.use((t) => t.tool("billing_refund", { org: "tidewater" }, "idem-1" as IdemKey)))
   assert.strictEqual(stepUpReply.kind, "refused")
@@ -349,7 +388,38 @@ it(`Real Transport, Lists, and Better Auth Session handle HTTP tools, step-up re
   assert.strictEqual(listFrame._tag, "Some")
 
   await rt.runPromise(signOut())
+  assert.isUndefined(await currentViewer(rt))
   await rt.dispose()
+})
+
+it(`Recover the requested account page after session and organization failures and keep it open until sign-out succeeds (spec/identity/index.md, "Story: Sign in and stay signed in")`, async () => {
+  const sessionFailures = [jsonResponse(null, 503), jsonResponse({ user: {} })]
+  const organizationFailures = [jsonResponse([], 503), jsonResponse([{ name: "Invalid organization" }])]
+  const signOutFailures = [jsonResponse({ success: true }, 503), jsonResponse({ success: false })]
+  const failureCount = sessionFailures.length + organizationFailures.length
+  const failedSignOuts = signOutFailures.length
+  const destination = "/account/closed?org=tidewater"
+  const page = await act(async () => mountApp(destination, {
+    authResponse(path) {
+      if (path === "/auth/get-session") return sessionFailures.shift()
+      if (path === "/auth/organization/list") return organizationFailures.shift()
+      if (path === "/auth/sign-out") return signOutFailures.shift()
+      return undefined
+    },
+  }))
+  for (let retry = 0; retry < failureCount; retry++) {
+    assert.strictEqual(window.location.pathname + window.location.search, destination)
+    await act(async () => clickByText("Try again"))
+  }
+  assert.strictEqual((await currentViewer(page.runtime))?.orgs[0]?.id, "tidewater")
+  for (let retry = 0; retry < failedSignOuts; retry++) {
+    await act(async () => clickByText("Sign out"))
+    assert.strictEqual(window.location.pathname + window.location.search, destination)
+    assert.strictEqual((await currentViewer(page.runtime))?.id, "mara")
+  }
+  await act(async () => clickByText("Sign out"))
+  assert.strictEqual(window.location.pathname, "/signin")
+  assert.isUndefined(await currentViewer(page.runtime))
 })
 
 it(`Projects screen renders grid, waiting-on-you list, prompt creation, deleted restore, and missing-resource toast (spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Decide what waits on me")`, async () => {
