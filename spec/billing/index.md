@@ -519,7 +519,7 @@ pure val eval_witness_sometimesResumedOnANewPlan = (
 ## Story: Pay for a domain
 
 > As a person buying a domain, I want to pay for it once on Stripe's page,
-> apart from my plan, have it renewed from my card at the price it cost
+> apart from my plan, have it renewed from my card at the registrar's price
 > unless I switch that off, and have my money back without asking when it
 > cannot be registered, so that a domain costs exactly what it says.
 
@@ -568,19 +568,24 @@ pure def stepAnOrderLeavesThePlan(before: Account, via: str, after: Account): bo
      after.period == before.period and after.used == before.used and after.held == before.held and after.holds == before.holds)
 ```
 
-### Only Stripe says an order was paid or went unpaid, and only while it waits for payment
+### Only Stripe says an order was paid or went unpaid, and a payment for an order that already ended is refunded in full
 
 A Checkout left unpaid ends when Stripe expires it, and a renewal Stripe
-cannot charge ends too; Domains is told either way.
+cannot charge ends too; Domains is told either way. A Checkout is paid by
+card only, so a completed Checkout is a cleared payment. A charge Stripe
+makes after its order ended, such as one whose answer was lost while the
+order gave up, goes back to the buyer without Domains being told.
 
 ```quint
 pure def waitsForPayment(a: Account, order: str): bool =
   orderAt(a, order).stage == Opening or orderAt(a, order).stage == Open
 
 pure def canOrderPaid(a: Account, eventId: str, order: str, payment: str, by: Party): bool =
-  by == Stripe and fresh(a, eventId) and payment != "" and waitsForPayment(a, order)
+  by == Stripe and fresh(a, eventId) and payment != "" and ordered(a, order) and
+  (waitsForPayment(a, order) or orderAt(a, order).stage == Ended)
 pure def orderPaid(a: Account, eventId: str, order: str, payment: str, by: Party): Account =
-  { ...withOrder(order, { ...orderAt(a, order), stage: Paid, payment: payment }, a), taken: a.taken.union(Set(eventId)) }
+  { ...withOrder(order, { ...orderAt(a, order), stage: if (waitsForPayment(a, order)) Paid else Refunding, payment: payment }, a),
+    taken: a.taken.union(Set(eventId)) }
 
 pure def canOrderEnded(a: Account, eventId: str, order: str, by: Party): bool =
   by == Stripe and fresh(a, eventId) and waitsForPayment(a, order)
@@ -737,7 +742,7 @@ pure val acceptBuildsTellBilling: W::Wire = {
 
 pure val acceptHostingOrderBilling: W::Wire = {
   name: "hostingOrderBilling", side: W::Accept, from: "hosting__domains",
-  after: Set("priced", "renew", "renewAgain"), to: "billing",
+  after: Set("priced", "quoted"), to: "billing",
   does: "openOrder", as: "Hosting", onRefused: W::Drop, machine: reflected
 }
 pure val emitBillingPaidHosting: W::Wire = {
@@ -752,12 +757,12 @@ pure val emitBillingUnpaidHosting: W::Wire = {
 }
 pure val acceptHostingRefundBilling: W::Wire = {
   name: "hostingRefundBilling", side: W::Accept, from: "hosting__domains",
-  after: Set("failRegistration", "failRenewal"), to: "billing",
+  after: Set("failRegistration", "failRenewal", "paid"), to: "billing",
   does: "refund", as: "Hosting", onRefused: W::Drop, machine: reflected
 }
 pure val acceptHostingRemindBilling: W::Wire = {
   name: "hostingRemindBilling", side: W::Accept, from: "hosting__domains",
-  after: Set("remind"), to: "billing",
+  after: Set("quoted"), to: "billing",
   does: "remindRenewal", as: "Hosting", onRefused: W::Drop, machine: reflected
 }
 

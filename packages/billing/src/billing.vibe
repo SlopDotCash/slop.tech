@@ -268,7 +268,7 @@ const billingJobs: ReadonlyArray<Job<Event, Account, BillingProviders | Projecto
   },
   {
     name: "billing_refund",
-    when: (_accepted, event) => event.type === "refund",
+    when: (accepted, event) => (event.type === "refund" || event.type === "orderPaid") && accepted.orders.some((order) => order.stage === "Refunding"),
     perform: (_key, accepted) => effect {
       const providers = try BillingProviders
       const refunding = accepted.orders.filter((order) => order.stage === "Refunding")
@@ -452,11 +452,11 @@ const billingEmits = [
     },
     (msg) => domainAt(msg.about),
   ),
-  emit<Account, void, { readonly order: string; readonly about: string }>(
+  emit<Account, void, { readonly order: string; readonly about: string; readonly opened: boolean }>(
     emitBillingUnpaidHosting.instance,
     (after, before) => {
       const ended = settled(after, before, "Ended")
-      return ended === undefined ? undefined : { order: ended.id, about: ended.about }
+      return ended === undefined ? undefined : { order: ended.id, about: ended.about, opened: (before as Account).orders.some((order) => order.id === ended.id) }
     },
     (msg) => domainAt(msg.about),
   ),
@@ -587,6 +587,7 @@ interface StripeInvoice {
 interface StripeAddress { readonly line1?: string | null; readonly city?: string | null; readonly state?: string | null; readonly postal_code?: string | null; readonly country?: string | null }
 interface StripePayment {
   readonly mode?: string
+  readonly payment_status?: string
   readonly payment_intent?: string | null
   readonly customer_details?: { readonly name?: string | null; readonly email?: string | null; readonly phone?: string | null; readonly address?: StripeAddress | null } | null
   readonly metadata?: { readonly person?: string; readonly order?: string; readonly renewal?: string }
@@ -639,7 +640,8 @@ function registrantFrom(details: StripePayment["customer_details"]): Registrant 
 function checkoutBody(eventId: string, o: StripePayment): { readonly person?: string; readonly msg?: OrderMsg } {
   const order = o.metadata?.order
   if (o.mode !== "payment" || order === undefined) return {}
-  return { person: o.metadata?.person, msg: { eventId, order, payment: o.payment_intent ?? undefined, registrant: registrantFrom(o.customer_details) } }
+  const payment = o.payment_status === "paid" ? o.payment_intent ?? undefined : undefined
+  return { person: o.metadata?.person, msg: { eventId, order, payment, registrant: registrantFrom(o.customer_details) } }
 }
 
 function renewalBody(eventId: string, o: StripeSubscription & StripePayment): { readonly person?: string; readonly msg?: OrderMsg } {

@@ -1009,6 +1009,7 @@ function stripeCheckout(w: StripeWorld, catalog: StripeCatalog, subs: StripeSubs
       billing_address_collection: text(input.billing_address_collection) ?? null,
       phone_number_collection: { enabled: String((input.phone_number_collection as Json | undefined)?.enabled) === "true" },
       customer_details: null,
+      payment_method_types: Array.isArray(input.payment_method_types) ? input.payment_method_types.map(String) : ["card"],
     })
     return try reply({ ...session, payment_intent_data: undefined, _resolved_line_items: undefined, _coupon_id: undefined, _promo_id: undefined, _subscription_metadata: undefined })
   }

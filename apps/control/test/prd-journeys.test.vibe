@@ -1201,7 +1201,7 @@ it.live(`Journey 13: Leaving slop.tech — a deleted project comes back within 3
   },
 )
 
-it.live(`Connect or buy a domain (spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/domains.md, "Story: Buy a domain"; spec/billing/index.md, "Story: Pay for a domain"): a name no one can own is refused; a whole domain connects its www name with the one record shown and how to forward the whole name, goes Setting up then Active, the published app answers on it through dispatch and the app's own address sends visitors there; a bought name is checked again and registers nothing before its one-off Checkout is paid, is registered in the buyer's name with the phone as the registry takes it and its records set, goes Active with nothing to add and its whole name forwards; a name whose price changed before paying is not bought and says why, with nothing paid; a registration the registry refuses is refunded in full without being asked and says why; taken off its app the bought domain is kept for its buyer, who puts it on another app, switches its renewal off and on and gets its transfer code; a renewal reminder with the amount goes to the buyer 30 days before the domain ends; a day before the end it renews from the kept card at cost; a declined renewal and a declined try again are marked, and a domain that reaches its end unrenewed is let go`, () =>
+it.live(`Connect or buy a domain (spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/domains.md, "Story: Buy a domain"; spec/billing/index.md, "Story: Pay for a domain"): a name no one can own is refused; a whole domain connects its www name with the one record shown and how to forward the whole name, goes Setting up then Active, the published app answers on it through dispatch and the app's own address sends visitors there; a bought name is checked again and registers nothing before its one-off Checkout is paid, is registered in the buyer's name with the phone as the registry takes it and its records set, goes Active with nothing to add and its whole name forwards; a name whose price changed before paying is not bought and says why, with nothing paid; a registration the registry refuses is refunded in full without being asked and says why; taken off its app the bought domain is kept for its buyer, who puts it on another app, switches its renewal off and on and gets its transfer code; a domain its buyer moved to another company is let go with no reminder and nothing charged; a renewal reminder with the registrar's renewal price, changed since the purchase, goes to the buyer 30 days before the domain ends; a day before the end it renews from the kept card at that price; a declined renewal and a declined try again are marked, and a domain that reaches its end unrenewed is let go`, () =>
   effect {
     provide fullTwinLayer() {
       const env = try openFullStack("domains")
@@ -1238,11 +1238,11 @@ it.live(`Connect or buy a domain (spec/hosting/domains.md, "Story: Use a domain 
         try env.stack.deliverAll()
       }
       effect function pass(ms: number) {
-        try env.stack.advanceClock(ms)
-        try env.stack.deliverAll()
-        try env.stack.cells.settle()
-        try env.stack.deliverAll()
-        try env.stack.cells.settle()
+        for (const step of [ms, 60_000, 60_000, 60_000]) {
+          try env.stack.advanceClock(step)
+          try env.stack.deliverAll()
+          try env.stack.cells.settle()
+        }
       }
       effect function registrarHolds() {
         const held = try env.stack.fetchTwin<{ readonly domains: ReadonlyArray<{ readonly domainName: string; readonly locked: boolean; readonly authCode: string; readonly expireDate: string; readonly contacts: { readonly registrant: { readonly firstName: string; readonly lastName: string; readonly email: string; readonly phone: string } }; readonly records: ReadonlyArray<{ readonly host: string; readonly type: string; readonly answer: string }> }> }>("registrar", "/__control/domains")
@@ -1328,11 +1328,19 @@ it.live(`Connect or buy a domain (spec/hosting/domains.md, "Story: Use a domain 
       const renewalOn = (try domainOf(elsewhere)).domain.renews
       const movingOut = try tool<{ readonly host: string; readonly name: string; readonly code: string }>("hosting_moveOutDomain", { ...elsewhere, host: "shopfront.com" })
       const unlocked = (try registrarHolds()).find((held) => held.domainName === "shopfront.com")
+      const boughtNet = try tool<{ readonly bought: boolean }>("hosting_buyDomain", { ...at, name: "shopfront.net", price: 1400 })
+      try pay(orderOf(try account(), "www.shopfront.net")?.checkout ?? "")
+      try env.stack.deliverAll()
+      const netRegistered = (try domainOf(at)).domain.purchase
+      try env.stack.fetchTwin("registrar", "/__control/transferOut", { method: "POST", body: { domainName: "shopfront.net" } })
+      try env.stack.fetchTwin("registrar", "/__control/price", { method: "POST", body: { domainName: "shopfront.com", renewalPrice: 14 } })
 
       const ends = registered.domain.expires
       try pass(345 * dayMs)
       const reminded = try domainOf(elsewhere)
       const mails = try env.stack.fetchTwin<{ readonly messages: ReadonlyArray<{ readonly to: ReadonlyArray<string>; readonly subject: string; readonly text: string }> }>("email", "/__twin/messages?subject=renews")
+      const movedAway = try domainOf(at)
+      const netOrders = ordersOf(try account(), "www.shopfront.net").map((order) => [order.stage, order.renewal])
 
       try pass(39 * dayMs / 2)
       const renewed = try domainOf(elsewhere)
@@ -1369,9 +1377,10 @@ it.live(`Connect or buy a domain (spec/hosting/domains.md, "Story: Use a domain 
       try same([kept.domain.standing, kept.kept.map((k) => [k.host, k.bare, k.renews]), connectKept], ["NoDomain", [["www.shopfront.com", "shopfront.com", true]], { connected: false, whatToDo: "You bought this domain here. Use it on this app from your domains instead." }])
       try same([used.used, movedOn.domain.standing, movedOn.domain.purchase, movedOn.kept, renewalOff, renewalOn], [true, "Active", "Registered", [], false, true])
       try same([movingOut.host, movingOut.name, movingOut.code === unlocked?.authCode, movingOut.code !== "", unlocked?.locked], ["www.shopfront.com", "shopfront.com", true, true, false])
-      try same([reminded.domain.reminded, mails.json.messages.map((m) => [m.to, m.subject, m.text.includes("$12.00")])], [1, [[["ada@example.com"], `www.shopfront.com renews on ${new Date(ends).toISOString().slice(0, 10)}`, true]]])
-      try same([renewed.domain.purchase, renewed.domain.expires, renewed.domain.reminded, renewed.domain.renewalFailed, renewals.map((order) => [order.stage, order.amount])], ["Registered", ends + 365 * dayMs, 0, false, [["Paid", 1200]]])
-      try same(try registrarOrders(), ["registration shopfront.com 12", "renewal shopfront.com 12"])
+      try same([reminded.domain.reminded, mails.json.messages.map((m) => [m.to, m.subject, m.text.includes("$14.00")])], [1, [[["ada@example.com"], `www.shopfront.com renews on ${new Date(ends).toISOString().slice(0, 10)}`, true]]])
+      try same([renewed.domain.purchase, renewed.domain.expires, renewed.domain.reminded, renewed.domain.renewalFailed, renewals.map((order) => [order.stage, order.amount])], ["Registered", ends + 365 * dayMs, 0, false, [["Paid", 1400]]])
+      try same(try registrarOrders(), ["registration shopfront.com 12", "registration shopfront.net 14", "renewal shopfront.com 14"])
+      try same([boughtNet.bought, netRegistered, movedAway.domain.standing, movedAway.domain.purchase, netOrders], [true, "Registered", "NoDomain", "NotBought", [["Paid", false]]])
       try same([declined.domain.purchase, declined.domain.expires, declined.domain.renewalFailed, declinedAgain.domain.renewalFailed, declinedOrders], ["Registered", ends + 365 * dayMs, true, true, ["Paid", "Ended", "Ended"]])
       try same([lapsed.domain.standing, lapsed.domain.purchase, lapsed.kept], ["NoDomain", "NotBought", []])
       try env.stack.close()

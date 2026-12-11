@@ -208,6 +208,7 @@ export function billingProvidersLayer(
         effect openOrderCheckout(input) {
           const session = try stripe<{ readonly id: string; readonly url: string }>("POST", "/v1/checkout/sessions", {
             mode: "payment",
+            "payment_method_types[0]": "card",
             customer: input.customer,
             "line_items[0][quantity]": 1,
             "line_items[0][price_data][currency]": "usd",
