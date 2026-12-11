@@ -1331,6 +1331,7 @@ it.live(`Connect or buy a domain (spec/hosting/domains.md, "Story: Use a domain 
       try pay((try account()).checkout)
       try expectStatus(try env.apiTool("projects_create", session, { ...at, origin: "Prompted", name: "Shopfront", prompt: "A shop front" }), 200, "domains projects_create")
       const projRef: CellRef = { kind: "project", org, project }
+      try builtFromMain(env, at, "main-1", "<h1>Shopfront</h1>")
       try (try env.stack.cells.at(projRef)).command({ kind: "signal", signal: wireSignal(projRef, projRef, "" as InstanceKey, "checksPassMainHosting", { runKey: "main-1", billed: 0, reused: 0 }, 1) })
       try env.stack.cells.settle()
       try tool("hosting_claimName", { ...at, name: "shopfront" })

@@ -4,7 +4,7 @@ module node {
   import { spawn } from "node:child_process"
   import { createHash, createHmac, generateKeyPairSync, randomBytes, sign as signWith, timingSafeEqual } from "node:crypto"
   import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
-  import { tmpdir } from "node:os"
+  import { homedir, tmpdir } from "node:os"
   import { dirname, join, resolve, sep } from "node:path"
 
   export interface Ran {
@@ -243,9 +243,14 @@ module node {
     })
   }
 
+  const imageTools = {
+    PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
+    COREPACK_HOME: process.env.COREPACK_HOME ?? join(process.env.XDG_CACHE_HOME ?? join(homedir(), ".cache"), "node", "corepack"),
+  }
+
   /** @throws {never} */
   function sandboxEnv(command: Command): Record<string, string> {
-    return { PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin", LANG: "C.UTF-8", ...command.env }
+    return { ...imageTools, LANG: "C.UTF-8", ...command.env }
   }
 
   function start(command: Command) {
