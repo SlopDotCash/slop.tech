@@ -134,14 +134,14 @@
       "service": "llm",
       "kind": "llm",
       "provider": "vibestack-custom",
-      "baseUrlEnv": "LLM_API_BASE_URL",
-      "docsUrl": "https://docs.anthropic.com/en/api/messages",
+      "baseUrlEnv": "SURPLUSINTELLIGENCE_BASE_URL",
+      "docsUrl": "https://www.surplusintelligence.ai/docs/api-reference/messages",
       "files": [
         "packages/twins/src/llm.vibe"
       ],
       "status": "unverified",
       "contractHash": "00f4e10af55678fdf61a9a6043a27d63e16a3287a00d368d39256b59ff81b0ed",
-      "notes": "Deterministic LLM emulator covering Anthropic Messages, OpenAI Responses/Chat, Gemini generateContent, SSE streaming, token usage, and strict QA mode (mounted at /llm)."
+      "notes": "Surplus Intelligence Messages at /anthropic/v1/messages, plus OpenAI Responses/Chat, Gemini generateContent, SSE streaming, token usage, and strict QA mode (mounted at /llm)."
     },
     {
       "service": "oauth",

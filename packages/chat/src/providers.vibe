@@ -1,8 +1,8 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: Attach files to a prompt or message"
-import { artifactsRepoName } from "@vc/kit"
+import { ArtifactsRepoReply, ArtifactsTokenReply, SourceRevisionSchema, artifactsRepoName, readSurplusMessage, surplusModel } from "@vc/kit"
 import type { Endpoints, OrgId, ProjectId } from "@vc/kit"
 import { formatAttachmentPromptContext, stripDataUrlPrefix, type PromptAttachment } from "./attachments.ts"
-import { deterministicHex40, type GeneratedAppFile } from "./scaffold.ts"
+import type { GeneratedAppFile } from "./scaffold.ts"
 
 export interface LlmReply {
   readonly text: string
@@ -16,37 +16,30 @@ export interface HarnessDispatch {
   readonly status: string
 }
 
-export interface WorkspaceExecInput {
+interface Workspace {
   readonly org: string
   readonly project: string
   readonly thread: string
   readonly branch: string
   readonly sandboxId?: string
+}
+
+export interface WorkspaceExecInput extends Workspace {
   readonly files: ReadonlyArray<GeneratedAppFile>
   readonly commitMessage: string
 }
 
-export interface WorkspaceExecResult {
-  readonly sandboxId?: string
+export type WorkspaceExecResult =
+  | { readonly pushed: true; readonly sandboxId: string; readonly sha: string }
+  | { readonly pushed: false; readonly message: string; readonly conflict?: boolean }
+
+export interface WorkspaceMergeInput extends Workspace {
   readonly sha: string
-  readonly pushed: boolean
-  readonly buildLog: string
 }
 
-export interface WorkspaceMergeInput {
-  readonly org: string
-  readonly project: string
-  readonly thread: string
-  readonly branch: string
-  readonly sandboxId?: string
-}
-
-export interface WorkspaceMergeResult {
-  readonly merged: boolean
-  readonly conflict: boolean
-  readonly sha?: string
-  readonly detail?: string
-}
+export type WorkspaceMergeResult =
+  | { readonly merged: true; readonly sha: string }
+  | { readonly merged: false; readonly conflict: boolean; readonly detail: string }
 
 export service ChatProviders {
   complete(prompt: string, model?: string): LlmReply!{ readonly retryable: boolean }
@@ -56,22 +49,6 @@ export service ChatProviders {
   executeWorkspace(input: WorkspaceExecInput): WorkspaceExecResult!{ readonly retryable: boolean }
   mergeBranch(input: WorkspaceMergeInput): WorkspaceMergeResult!{ readonly retryable: boolean }
   previewDomain(): string!!
-}
-
-schema AnthropicContent {
-  type: string
-  text?: string
-}
-
-schema AnthropicUsage {
-  input_tokens?: number
-  output_tokens?: number
-}
-
-schema AnthropicResponse {
-  content?: ReadonlyArray<AnthropicContent>
-  stop_reason?: string
-  usage?: AnthropicUsage
 }
 
 schema RefsResponse {
@@ -100,17 +77,9 @@ schema BoatCommandReply {
   stderr?: string
 }
 
-schema ArtifactsRepoLookup {
-  result?: {
-    remote?: string
-    name?: string
-  }
-}
-
-schema ArtifactsTokenLookup {
-  result?: {
-    plaintext?: string
-  }
+interface ProviderFailure {
+  readonly retryable: boolean
+  readonly paymentRequired?: boolean
 }
 
 const retryable = { retryable: true } as const
@@ -120,20 +89,12 @@ function trimSlash(url: string): string {
   return url.endsWith("/") ? url.slice(0, -1) : url
 }
 
-function anthropicMessagesUrl(llmBase: string): string {
-  const trimmed = trimSlash(llmBase)
-  if (trimmed === "") return ""
-  if (trimmed.includes("api.anthropic.com") || trimmed.endsWith("/anthropic")) {
-    return `${trimmed}/v1/messages`
-  }
-  return `${trimmed}/anthropic/v1/messages`
-}
-
-effect function postJson(url: string, headers: Readonly<Record<string, string>>, body: unknown): unknown!{ readonly retryable: boolean }!HttpClient.HttpClient {
+effect function postJson(url: string, headers: Readonly<Record<string, string>>, body: unknown): unknown!ProviderFailure!HttpClient.HttpClient {
   if (url === "" || (!url.startsWith("http://") && !url.startsWith("https://"))) throw retryable
   let req = HttpClientRequest.bodyText(HttpClientRequest.post(url), JSON.stringify(body), "application/json")
   for (const [k, v] of Object.entries(headers)) req = HttpClientRequest.setHeader(req, k, v)
   const response = HttpClient.execute(req) catch effect () => { throw retryable }
+  if (response.status === 402) throw { retryable: false, paymentRequired: true }
   if (response.status >= 500 || response.status === 429 || response.status === 408 || response.status === 404) throw retryable
   if (response.status >= 400) throw terminal
   return response.json catch effect () => { throw retryable }
@@ -178,52 +139,74 @@ function sandboxFromReply(parsed: typeof BoatSandboxReply.Type): { readonly id: 
   return { id, state }
 }
 
-function writeFilesScript(files: ReadonlyArray<GeneratedAppFile>, branch: string, commitMessage: string, hasRemote: boolean): string {
-  const payload = JSON.stringify({ files, branch, commitMessage })
-  return [
-    "set -eu",
-    "mkdir -p .slop-work && cd .slop-work",
-    "if [ ! -d .git ]; then git init -q && git config user.name 'VibeCloud' && git config user.email 'coordinator@slop.tech'; fi",
-    `node --input-type=module -e '
+const gitSetup = [
+  "set -eu",
+  'work="$(mktemp -d)"',
+  'trap \'rm -rf "$work"\' EXIT',
+  'cd "$work"',
+  "git init -q",
+  "git config user.name 'VibeCloud'",
+  "git config user.email 'coordinator@slop.tech'",
+  "git config core.hooksPath /dev/null",
+  'upstream() { git -c credential.helper= -c "http.extraHeader=Authorization: Bearer $SLOP_REPO_AUTH" -c http.followRedirects=false "$@"; }',
+  'threadRef="refs/heads/$SLOP_BRANCH"',
+  'git check-ref-format "$threadRef"',
+  'refs="$(upstream ls-remote --heads "$SLOP_REPO_URL" "$threadRef" refs/heads/main)"',
+  'hasRef() { printf "%s\\n" "$refs" | cut -f2 | grep -Fxq "$1"; }',
+]
+
+const publishHead = [
+  'upstream push "$SLOP_REPO_URL" "HEAD:$target"',
+  'published="$(upstream ls-remote --exit-code "$SLOP_REPO_URL" "$target")"',
+  'test "$(printf "%s" "$published" | cut -f1)" = "$(git rev-parse HEAD)"',
+  "git rev-parse HEAD",
+]
+
+const writeFilesScript = [
+  ...gitSetup,
+  'target="$threadRef"',
+  'if hasRef "$target"; then base="$target"; else base=refs/heads/main; fi',
+  'if hasRef "$base"; then upstream fetch --no-tags "$SLOP_REPO_URL" "$base"; git reset --mixed -q FETCH_HEAD; fi',
+  `node --input-type=module -e '
 import fs from "node:fs";
 import path from "node:path";
-const data = ${JSON.stringify(payload)};
-const parsed = JSON.parse(data);
-for (const f of parsed.files) {
-  fs.mkdirSync(path.dirname(f.path), { recursive: true });
-  fs.writeFileSync(f.path, f.content, "utf8");
+for (const file of JSON.parse(fs.readFileSync(0, "utf8"))) {
+  fs.mkdirSync(path.dirname(file.path), { recursive: true });
+  fs.writeFileSync(file.path, file.content, "utf8");
 }
 '`,
-    `git checkout -B ${JSON.stringify(branch)}`,
-    "git add -A",
-    `if ! git diff --cached --quiet; then git commit -q -m ${JSON.stringify(commitMessage)}; fi`,
-    ...(hasRemote
-      ? [
-          `git -c credential.helper= -c "http.extraHeader=Authorization: Bearer $SLOP_REPO_AUTH" -c http.followRedirects=false push --force-with-lease "$SLOP_REPO_URL" "HEAD:refs/heads/${branch}" || git -c credential.helper= -c "http.extraHeader=Authorization: Bearer $SLOP_REPO_AUTH" -c http.followRedirects=false push "$SLOP_REPO_URL" "HEAD:refs/heads/${branch}"`,
-        ]
-      : []),
-    'git rev-parse HEAD',
-  ].join("\n")
-}
+  "git add --force --ignore-removal -- .",
+  'if ! git diff --cached --quiet; then git commit -q -m "$SLOP_MESSAGE"; fi',
+  ...publishHead,
+].join("\n")
+
+const mergeScript = [
+  ...gitSetup,
+  "target=refs/heads/main",
+  'if hasRef "$target"; then upstream fetch --no-tags "$SLOP_REPO_URL" "$target"; git checkout -q -B main FETCH_HEAD; fi',
+  'upstream fetch --no-tags "$SLOP_REPO_URL" "$threadRef"',
+  'test "$(git rev-parse FETCH_HEAD)" = "$SLOP_SHA"',
+  'if hasRef "$target"; then git merge --no-edit FETCH_HEAD; else git reset --hard FETCH_HEAD; fi',
+  ...publishHead,
+].join("\n")
 
 export function makeChatProviders(secrets: Readonly<Record<string, string>>, endpoints: Endpoints) {
   const llmBase = trimSlash(endpoints.llm)
   const artifactsBase = trimSlash(endpoints.artifacts)
   const harnessBase = trimSlash(endpoints.harness)
   const boatBase = trimSlash(endpoints.boat)
-  const llmKey = secrets.LLM_API_KEY ?? "sk-ant-twin"
-  const artifactsToken = secrets.ARTIFACTS_TOKEN ?? "cf_twin_token"
+  const llmKey = secrets.LLM_API_KEY?.trim() ?? ""
+  const artifactsToken = secrets.ARTIFACTS_TOKEN?.trim() ?? ""
   const harnessToken = secrets.HARNESS_TOKEN ?? "twin-harness-token"
-  const boatKey = secrets.BOAT_API_KEY ?? ""
+  const boatKey = secrets.BOAT_API_KEY?.trim() ?? ""
   const cfAccountId = secrets.CF_ACCOUNT_ID ?? ""
   const artifactsNamespace = secrets.ARTIFACTS_NAMESPACE ?? "vibecloud"
   const domain = secrets.PREVIEW_DOMAIN?.trim() || "preview.slop.tech"
 
-  const runAnthropic = (content: unknown, model: string, system?: string) => Effect.provide(effect {
-    const url = anthropicMessagesUrl(llmBase)
-    if (url === "") throw retryable
+  const runSurplus = (content: unknown, model: string, system?: string) => Effect.provide(effect {
+    if (llmBase === "" || llmKey === "") throw terminal
     const raw = try postJson(
-      url,
+      `${llmBase}/anthropic/v1/messages`,
       { "x-api-key": llmKey, "anthropic-version": "2023-06-01" },
       {
         model,
@@ -232,32 +215,25 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
         messages: [{ role: "user", content }],
       },
     )
-    const parsed = Schema.decodeUnknownEffect(AnthropicResponse)(raw) catch effect () => { throw retryable }
-    const text = (parsed.content ?? []).flatMap((block) => (block.type === "text" && block.text !== undefined ? [block.text] : [])).join("\n")
-    return {
-      text,
-      inputTokens: parsed.usage?.input_tokens ?? 0,
-      outputTokens: parsed.usage?.output_tokens ?? 0,
-      stopReason: parsed.stop_reason ?? "end_turn",
-    }
+    return try readSurplusMessage(raw)
   }, FetchHttpClient.layer)
 
   const boatHeaders: Record<string, string> = {
     ...(boatKey === "" ? {} : { authorization: `Bearer ${boatKey}` }),
   }
 
-  effect function ensureBoatSandbox(name: string, existingId?: string): string!{ readonly retryable: boolean }!HttpClient.HttpClient {
+  effect function ensureBoatSandbox(name: string, existingId?: string): string!ProviderFailure!HttpClient.HttpClient {
     if (existingId !== undefined && existingId !== "") {
       const checkRaw = getJson(`${boatBase}/sandboxes/${encodeURIComponent(existingId)}`, boatHeaders) catch () => undefined
       if (checkRaw !== undefined) {
         const checked = Schema.decodeUnknownOption(BoatSandboxReply)(checkRaw)
         if (Option.isSome(checked)) {
           const info = sandboxFromReply(checked.value)
-          if (info.id !== "" && info.state === "ready") return info.id
+          if (info.id === existingId && info.state === "ready") return info.id
         }
       }
     }
-    const createdRaw = try postJson(`${boatBase}/sandboxes`, boatHeaders, { name, type: "default", ttlSeconds: 600 })
+    const createdRaw = try postJson(`${boatBase}/sandboxes`, boatHeaders, { name, type: "default", ttlSeconds: 600, noEnv: true })
     const createdParsed = Schema.decodeUnknownEffect(BoatSandboxReply)(createdRaw) catch effect () => { throw retryable }
     const info = sandboxFromReply(createdParsed)
     if (info.id === "") throw retryable
@@ -267,11 +243,13 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
       const statusRaw = getJson(`${boatBase}/sandboxes/${encodeURIComponent(info.id)}`, boatHeaders) catch () => undefined
       if (statusRaw !== undefined) {
         const statusParsed = Schema.decodeUnknownOption(BoatSandboxReply)(statusRaw)
-        if (Option.isSome(statusParsed) && sandboxFromReply(statusParsed.value).state === "ready") {
-          ready = true
+        if (Option.isSome(statusParsed)) {
+          const status = sandboxFromReply(statusParsed.value)
+          ready = status.id === info.id && status.state === "ready"
         }
       }
     }
+    if (!ready) throw retryable
     return info.id
   }
 
@@ -282,21 +260,72 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
     const auth = { authorization: `Bearer ${artifactsToken}` }
     const repoRaw = getJson(`${nsUrl}/repos/${encodeURIComponent(repo)}`, auth) catch () => undefined
     if (repoRaw === undefined) return undefined
-    const repoParsed = Schema.decodeUnknownOption(ArtifactsRepoLookup)(repoRaw)
-    const remote = Option.isSome(repoParsed) ? repoParsed.value.result?.remote : undefined
-    if (remote === undefined || remote === "") return undefined
+    const repoParsed = Schema.decodeUnknownOption(ArtifactsRepoReply)(repoRaw)
+    if (Option.isNone(repoParsed) || repoParsed.value.result.name !== repo) return undefined
+    const remote = Effect.try(() => new URL(repoParsed.value.result.remote)) catch () => undefined
+    const api = Effect.try(() => new URL(artifactsBase)) catch () => undefined
+    if (remote === undefined || api === undefined || remote.username || remote.password || remote.search || remote.hash) return undefined
+    const origin = api.hostname === "api.cloudflare.com" ? `https://${cfAccountId.toLowerCase()}.artifacts.cloudflare.net` : api.origin
+    if (remote.origin !== origin) return undefined
     const tokenRaw = postJson(`${nsUrl}/tokens`, auth, { repo, scope: "write", ttl: 300 }) catch () => undefined
-    if (tokenRaw === undefined) return undefined
-    const tokenParsed = Schema.decodeUnknownOption(ArtifactsTokenLookup)(tokenRaw)
-    const token = Option.isSome(tokenParsed) ? tokenParsed.value.result?.plaintext : undefined
-    if (token === undefined || token === "") return undefined
-    return { remote, token }
+    const tokenParsed = Schema.decodeUnknownOption(ArtifactsTokenReply)(tokenRaw)
+    if (Option.isNone(tokenParsed) || tokenParsed.value.result.scope !== "write") return undefined
+    return { remote: remote.href, token: tokenParsed.value.result.plaintext }
+  }
+
+  effect function publish(input: WorkspaceExecInput | WorkspaceMergeInput): WorkspaceExecResult!!HttpClient.HttpClient {
+    if (!boatKey || !boatBase) return { pushed: false, message: "Build machines are not configured. Ask your administrator to connect Boat and retry." }
+    if (input.branch !== `thread/${input.thread}`) return { pushed: false, message: "The workspace branch does not match the thread. Reopen the thread and retry." }
+    const repo = try artifactsRemoteFor(input.org, input.project)
+    if (repo === undefined) return { pushed: false, message: "Could not access the project repository. Check repository permissions and retry." }
+    const name = `thr-${input.thread.replace(/[^a-z0-9-]/gi, "").toLowerCase().slice(0, 28) || "work"}`
+    const sandbox = ensureBoatSandbox(name, input.sandboxId) catch (failure) => failure
+    if (typeof sandbox !== "string") {
+      const message = sandbox.paymentRequired
+        ? "Boat declined the build. Ask your administrator to check the plan and build credits, then retry."
+        : "Could not start a build machine. Check Boat availability and retry."
+      return { pushed: false, message }
+    }
+    const writing = "files" in input
+    const execRaw = postJson(
+      `${boatBase}/sandboxes/${encodeURIComponent(sandbox)}/commands`,
+      boatHeaders,
+      {
+        command: writing ? writeFilesScript : mergeScript,
+        timeoutSeconds: 120,
+        ...(writing ? { stdin: JSON.stringify(input.files) } : {}),
+        env: {
+          SLOP_REPO_URL: repo.remote,
+          SLOP_REPO_AUTH: repo.token,
+          SLOP_BRANCH: input.branch,
+          GIT_TERMINAL_PROMPT: "0",
+          ...(writing ? { SLOP_MESSAGE: input.commitMessage } : { SLOP_SHA: input.sha }),
+        },
+      },
+    ) catch () => undefined
+    const parsed = Schema.decodeUnknownOption(BoatCommandReply)(execRaw)
+    if (Option.isSome(parsed)) {
+      const { stdout, stderr, success, exitCode } = parsed.value
+      const sha = stdout?.trim().split("\n").at(-1)?.trim()
+      if (success === true && exitCode === 0 && Schema.is(SourceRevisionSchema.fields.sha)(sha)) {
+        return { pushed: true, sha, sandboxId: sandbox }
+      }
+      if (!writing && /CONFLICT|Automatic merge failed/i.test(`${stdout}\n${stderr}`)) {
+        return { pushed: false, conflict: true, message: "Merge conflict detected. Rebase the thread on main and retry." }
+      }
+    }
+    return {
+      pushed: false,
+      message: writing
+        ? "Could not confirm a push to the project repository. Check branch access and retry."
+        : "Could not confirm a merge to main. Check the branches in the project repository.",
+    }
   }
 
   return Layer.succeed(ChatProviders, {
-    complete: (prompt, model = "claude-sonnet-4-6") => runAnthropic(prompt, model),
-    coordinate: (prompt, attachments = [], model = "claude-sonnet-4-6", system) =>
-      runAnthropic(attachments.length === 0 ? prompt : buildCoordinateBlocks(prompt, attachments), model, system),
+    complete: (prompt, model = surplusModel) => runSurplus(prompt, model),
+    coordinate: (prompt, attachments = [], model = surplusModel, system) =>
+      runSurplus(attachments.length === 0 ? prompt : buildCoordinateBlocks(prompt, attachments), model, system),
     repoRefs: (account, namespace, repo) => Effect.provide(effect {
       const raw = try getJson(
         `${artifactsBase}/client/v4/accounts/${encodeURIComponent(account)}/artifacts/namespaces/${encodeURIComponent(namespace)}/repos/${encodeURIComponent(repo)}/refs`,
@@ -318,87 +347,12 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
         status: parsed.status ?? "queued",
       }
     }, FetchHttpClient.layer),
-    executeWorkspace: (input) => Effect.provide(effect {
-      const fallbackSha = deterministicHex40(`${input.org}:${input.project}:${input.thread}:${input.files.map((f) => `${f.path}:${f.content.length}`).join("|")}`)
-      if (boatBase === "" || boatKey === "") {
-        return { sha: fallbackSha, pushed: false, buildLog: "Prepared workspace files locally." }
-      }
-      const safeName = `thr-${input.thread.replace(/[^a-z0-9-]/gi, "").toLowerCase().slice(0, 28) || "work"}`
-      const sandboxId = ensureBoatSandbox(safeName, input.sandboxId) catch () => undefined
-      if (sandboxId === undefined) {
-        return { sha: fallbackSha, pushed: false, buildLog: "Container unavailable; prepared generated files." }
-      }
-      const gitRemote = try artifactsRemoteFor(input.org, input.project)
-      const command = writeFilesScript(input.files, input.branch, input.commitMessage, gitRemote !== undefined)
-      const execRaw = postJson(
-        `${boatBase}/sandboxes/${encodeURIComponent(sandboxId)}/commands`,
-        boatHeaders,
-        {
-          command,
-          timeoutSeconds: 120,
-          ...(gitRemote === undefined ? {} : {
-            env: { SLOP_REPO_URL: gitRemote.remote, SLOP_REPO_AUTH: gitRemote.token, GIT_TERMINAL_PROMPT: "0" },
-          }),
-        },
-      ) catch () => undefined
-      if (execRaw === undefined) {
-        return { sandboxId, sha: fallbackSha, pushed: false, buildLog: "Container started." }
-      }
-      const parsed = Schema.decodeUnknownOption(BoatCommandReply)(execRaw)
-      const stdout = Option.isSome(parsed) ? (parsed.value.stdout ?? "").trim() : ""
-      const stderr = Option.isSome(parsed) ? (parsed.value.stderr ?? "").trim() : ""
-      const lastLine = stdout.split("\n").at(-1)?.trim() ?? ""
-      const sha = /^[a-f0-9]{40}$/.test(lastLine) ? lastLine : fallbackSha
-      const ok = Option.isSome(parsed) && parsed.value.success === true && parsed.value.exitCode === 0
-      return {
-        sandboxId,
-        sha,
-        pushed: ok && gitRemote !== undefined,
-        buildLog: [stdout, stderr].filter((part) => part !== "").join("\n") || "Container command finished.",
-      }
-    }, FetchHttpClient.layer),
+    executeWorkspace: (input) => Effect.provide(publish(input), FetchHttpClient.layer),
     mergeBranch: (input) => Effect.provide(effect {
-      if (boatBase === "" || boatKey === "") return { merged: true, conflict: false }
-      const gitRemote = try artifactsRemoteFor(input.org, input.project)
-      if (gitRemote === undefined) return { merged: true, conflict: false }
-      const safeName = `mrg-${input.thread.replace(/[^a-z0-9-]/gi, "").toLowerCase().slice(0, 28) || "work"}`
-      const sandboxId = ensureBoatSandbox(safeName, input.sandboxId) catch () => undefined
-      if (sandboxId === undefined) return { merged: true, conflict: false }
-      const mergeCmd = [
-        "set -eu",
-        "rm -rf .slop-merge && mkdir -p .slop-merge && cd .slop-merge",
-        "git init -q && git config user.name 'VibeCloud' && git config user.email 'coordinator@slop.tech'",
-        'git -c credential.helper= -c "http.extraHeader=Authorization: Bearer $SLOP_REPO_AUTH" -c http.followRedirects=false fetch "$SLOP_REPO_URL" refs/heads/main || true',
-        "if git rev-parse --verify FETCH_HEAD >/dev/null 2>&1; then git checkout -q -B main FETCH_HEAD; else git checkout -q -b main; fi",
-        `git -c credential.helper= -c "http.extraHeader=Authorization: Bearer $SLOP_REPO_AUTH" -c http.followRedirects=false fetch "$SLOP_REPO_URL" "refs/heads/${input.branch}"`,
-        "if git rev-parse --verify HEAD >/dev/null 2>&1; then git merge --no-edit FETCH_HEAD; else git reset --hard FETCH_HEAD; fi",
-        'git -c credential.helper= -c "http.extraHeader=Authorization: Bearer $SLOP_REPO_AUTH" -c http.followRedirects=false push "$SLOP_REPO_URL" HEAD:refs/heads/main',
-        "git rev-parse HEAD",
-      ].join("\n")
-      const execRaw = postJson(
-        `${boatBase}/sandboxes/${encodeURIComponent(sandboxId)}/commands`,
-        boatHeaders,
-        {
-          command: mergeCmd,
-          timeoutSeconds: 90,
-          env: { SLOP_REPO_URL: gitRemote.remote, SLOP_REPO_AUTH: gitRemote.token, GIT_TERMINAL_PROMPT: "0" },
-        },
-      ) catch () => undefined
-      if (execRaw === undefined) return { merged: true, conflict: false }
-      const parsed = Schema.decodeUnknownOption(BoatCommandReply)(execRaw)
-      const stdout = Option.isSome(parsed) ? (parsed.value.stdout ?? "").trim() : ""
-      const stderr = Option.isSome(parsed) ? (parsed.value.stderr ?? "").trim() : ""
-      const ok = Option.isSome(parsed) && parsed.value.success === true && parsed.value.exitCode === 0
-      if (!ok) {
-        const isConflict = /CONFLICT|Automatic merge failed/i.test(`${stdout}\n${stderr}`)
-        return { merged: false, conflict: isConflict, detail: stderr || stdout || "Git merge failed." }
-      }
-      const lastLine = stdout.split("\n").at(-1)?.trim() ?? ""
-      return {
-        merged: true,
-        conflict: false,
-        ...(/^[a-f0-9]{40}$/.test(lastLine) ? { sha: lastLine } : {}),
-      }
+      const result = try publish(input)
+      return result.pushed
+        ? { merged: true as const, sha: result.sha }
+        : { merged: false as const, conflict: result.conflict ?? false, detail: result.message }
     }, FetchHttpClient.layer),
     previewDomain: () => Effect.succeed(domain),
   })

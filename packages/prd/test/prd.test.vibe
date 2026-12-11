@@ -4,7 +4,7 @@ import { ids } from "@vc/kit"
 import type { CellRef, InstanceKey, Reply, Signal } from "@vc/kit"
 import { inCells, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
-import { prd, sectionSnapshotOf } from "../src/index.ts"
+import { PrdProviders, makePrdProviders, prd, sectionSnapshotOf } from "../src/index.ts"
 import type { SectionSnapshot } from "../src/index.ts"
 import { memberOf } from "./session.auth.vibe"
 
@@ -66,6 +66,16 @@ it.live(`Edit the PRD and keep the specs in step: drift badges, sendToAgent LLM 
     const llmLog = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
     const recorded = (llmLog.json as { readonly messages?: ReadonlyArray<unknown> }).messages ?? []
     try check(recorded.length >= 1, "draftStory job called real endpoints.llm")
+
+    provide makePrdProviders(cells.secrets, endpoints) {
+      const providers = try PrdProviders
+      const scripted = try Effect.tryPromise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, {
+        body: { reply: { kind: "text", text: "   " } },
+      }))
+      try same(scripted.status, 200)
+      const draft = providers.draftStory(section, 1) catch () => undefined
+      try same(draft, undefined)
+    }
 
     const rt = try cells.at(projectCell)
     try rt.command({ kind: "signal", signal: wireSignal(threadCell, projectCell, key, "chatMergePrd", { section, id: 1 }, 1) })

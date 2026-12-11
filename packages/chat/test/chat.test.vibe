@@ -1,7 +1,7 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/chat/index.md, "Story: Wire and tool bindings for chat"
 import { assert, it } from "@effect/vitest"
-import { ids } from "@vc/kit"
-import type { CellRef, InstanceKey, Reply, Signal } from "@vc/kit"
+import { artifactsRepoName, ids } from "@vc/kit"
+import type { CellRef, InstanceKey, OrgId, ProjectId, Reply, Signal } from "@vc/kit"
 import { inCells, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import {
@@ -40,6 +40,50 @@ effect function done<T>(reply: Reply, label: string): T!unknown {
   return reply.value as T
 }
 
+const buildSecrets = {
+  LLM_API_KEY: "sk-ant-twin",
+  BOAT_API_KEY: "boat_twin_key",
+  ARTIFACTS_TOKEN: "cf_twin_token",
+  CF_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
+  ARTIFACTS_NAMESPACE: "default",
+  HARNESS_TOKEN: "twin-harness-token",
+  PREVIEW_DOMAIN: "preview-staging.slop.tech",
+}
+const repoHeaders = { authorization: `Bearer ${buildSecrets.ARTIFACTS_TOKEN}` }
+
+function appReply(title: string, source = "export function App() { return <main /> }") {
+  return {
+    kind: "text",
+    text: JSON.stringify({
+      summary: `Implemented ${title}.`,
+      files: [
+        { path: "index.html", content: `<!doctype html><html><body><main>${title}</main></body></html>` },
+        { path: "src/App.tsx", content: source },
+        { path: "src/styles.css", content: "main { display: grid }" },
+      ],
+    }),
+  }
+}
+
+effect function scriptReplies(llm: string, ...replies: ReadonlyArray<unknown>) {
+  const result = try Effect.tryPromise(() => sendHttp("POST", `${llm}/__twin/script`, { body: { replies } }))
+  try same(result.status, 200)
+}
+
+effect function createRepo(artifacts: string, org: OrgId, project: ProjectId) {
+  const repos = `${artifacts}/client/v4/accounts/${buildSecrets.CF_ACCOUNT_ID}/artifacts/namespaces/${buildSecrets.ARTIFACTS_NAMESPACE}/repos`
+  const name = artifactsRepoName({ org, project })
+  const created = try Effect.tryPromise(() => sendHttp("POST", repos, { headers: repoHeaders, body: { name, default_branch: "main" } }))
+  try same(created.status, 200)
+  return `${repos}/${name}`
+}
+
+effect function head(repo: string, branch: string) {
+  const log = try Effect.tryPromise(() => sendHttp("GET", `${repo}/log?ref=${encodeURIComponent(branch)}&limit=1`, { headers: repoHeaders }))
+  const history = try Schema.decodeUnknownEffect(Schema.Struct({ result: Schema.Array(Schema.Struct({ sha: Schema.NonEmptyString })) }))(log.json)
+  return history.result[0]?.sha
+}
+
 function wireSignal(from: CellRef, to: CellRef, key: InstanceKey, wire: string, msg: unknown, seq: number): Signal {
   return {
     id: `sig:${wire}:${seq}`,
@@ -52,12 +96,13 @@ function wireSignal(from: CellRef, to: CellRef, key: InstanceKey, wire: string, 
 }
 
 it.live(`Talk to one chat per project: mode switching, thread start triggers coordinator LLM job via endpoints.llm, steering, and discard (${storyChat}; ${storyWires})`, () => effect {
-  provide startTwins(["clock", "llm", "artifacts", "harness"]) {
+  provide startTwins(["clock", "llm", "artifacts", "boat", "harness"]) {
     const { endpoints } = try Twins
-    const cells = try inCells([chat], { secrets: { LLM_API_KEY: "sk-ant-twin", ARTIFACTS_TOKEN: "cf_twin_token", HARNESS_TOKEN: "twin-harness-token" } })
+    const cells = try inCells([chat], { secrets: buildSecrets })
     const org = ids.make("OrgId")
     const project = ids.make("ProjectId")
     const thread = ids.make("ThreadId")
+    try createRepo(endpoints.artifacts, org, project)
     const acting = memberOf(org)
     const transport = cells.transport(acting)
     const base = { org, project, thread }
@@ -70,6 +115,7 @@ it.live(`Talk to one chat per project: mode switching, thread start triggers coo
 
     try done<ThreadSnapshot>(try transport.tool("chat_setMode", { ...base, mode: "Build" }, ids.make("IdemKey")), "setMode Build")
 
+    try scriptReplies(endpoints.llm, appReply("Recipes"), appReply("Compact recipes"))
     const snap1 = try done<ThreadSnapshot>(try transport.tool("chat_startThread", { ...base, prompt: "Add recipes screen" }, ids.make("IdemKey")), "startThread")
     try same(snap1.group, "Working")
     try same(snap1.running.agents, 1)
@@ -198,12 +244,13 @@ it.live(`Attach files to a prompt or message: images, HTML, PDFs, Markdown, and 
   ])
   try check(!overTotal.ok && overTotal.reason === "total_size_exceeded", "combined size above 25 MiB refused")
 
-  provide startTwins(["clock", "llm", "artifacts", "harness"]) {
+  provide startTwins(["clock", "llm", "artifacts", "boat", "harness"]) {
     const { endpoints } = try Twins
-    const cells = try inCells([chat], { secrets: { LLM_API_KEY: "sk-ant-twin", ARTIFACTS_TOKEN: "cf_twin_token", HARNESS_TOKEN: "twin-harness-token" } })
+    const cells = try inCells([chat], { secrets: buildSecrets })
     const org = ids.make("OrgId")
     const project = ids.make("ProjectId")
     const thread = ids.make("ThreadId")
+    try createRepo(endpoints.artifacts, org, project)
     const acting = memberOf(org)
     const transport = cells.transport(acting)
     const base = { org, project, thread }
@@ -299,6 +346,7 @@ it.live(`Attach files to a prompt or message: images, HTML, PDFs, Markdown, and 
     try same(stillUnstarted.state.attachments, 0)
     try same(stillUnstarted.state.draftAttachments, 0)
 
+    try scriptReplies(endpoints.llm, appReply("Yoga studio"), appReply("Yoga studio with badge"))
     const started = try done<ThreadSnapshot>(try transport.tool("chat_startThread", {
       ...base,
       prompt: "Build the yoga studio booking app from these files",
@@ -346,18 +394,11 @@ interface ChatMetaRow {
 it.live(`Talk to one chat per project: building a todo app streams immediate ack and buildState via threadLens rows, produces real diff and preview URL, applies follow-up steer, and merges cleanly (${storyChat}; ${storyRunning})`, () => effect {
   provide startTwins(["clock", "llm", "artifacts", "boat", "harness"]) {
     const { endpoints } = try Twins
-    const cells = try inCells([chat], {
-      secrets: {
-        LLM_API_KEY: "sk-ant-twin",
-        BOAT_API_KEY: "boat_twin_key",
-        ARTIFACTS_TOKEN: "cf_twin_token",
-        HARNESS_TOKEN: "twin-harness-token",
-        PREVIEW_DOMAIN: "preview-staging.slop.tech",
-      },
-    })
+    const cells = try inCells([chat], { secrets: buildSecrets })
     const org = ids.make("OrgId")
     const project = ids.make("ProjectId")
     const thread = ids.make("ThreadId")
+    const repo = try createRepo(endpoints.artifacts, org, project)
     const acting = memberOf(org)
     const transport = cells.transport(acting)
     const base = { org, project, thread }
@@ -365,6 +406,13 @@ it.live(`Talk to one chat per project: building a todo app streams immediate ack
     const key = thread as unknown as InstanceKey
 
     const threadRt = try cells.at(threadCell)
+    try scriptReplies(endpoints.llm,
+      appReply("Todo", "export function TodoItem() { return <li>Buy bread</li> }"),
+      { kind: "text", text: JSON.stringify({
+        summary: "Each task now shows its due date.",
+        files: [{ path: "src/App.tsx", content: "export function TodoItem({dueDate}: {dueDate: string}) { return <li>Buy bread by {dueDate}</li> }" }],
+      }) },
+    )
     const started = try done<ThreadSnapshot>(try threadRt.command({
       kind: "tool",
       tool: "chat_startThread",
@@ -396,6 +444,11 @@ it.live(`Talk to one chat per project: building a todo app streams immediate ack
     try cells.deliverAll()
 
     const built = try done<ThreadSnapshot>(try transport.tool("chat_readThread", base, ids.make("IdemKey")), "readThread after build")
+    const branchHead = try head(repo, `thread/${thread}`)
+    try check(branchHead !== undefined, "a commit reached the project repository")
+    try same(built.buildState.sha, branchHead)
+    try same(built.checks.passed, false)
+    try same(built.previewReady, false)
     try same(built.state.stage, "Review")
     try same(built.group, "Ready for review")
     try same(built.buildState.phase, "ready")
@@ -416,7 +469,19 @@ it.live(`Talk to one chat per project: building a todo app streams immediate ack
     try same(afterSteer.state.stage, "Review")
     try check((afterSteer.buildState.diff ?? "").includes("dueDate"), "follow-up steer updates diff with due dates")
 
-    const merged = try done<ThreadSnapshot>(try transport.tool("chat_mergeThread", base, ids.make("IdemKey")), "mergeThread")
+    const updatedHead = try head(repo, `thread/${thread}`)
+    try check(updatedHead !== undefined && updatedHead !== branchHead, "the follow-up reached the same branch")
+    try same(afterSteer.buildState.sha, updatedHead)
+
+    const requested = try done<ThreadSnapshot>(try transport.tool("chat_mergeThread", base, ids.make("IdemKey")), "mergeThread")
+    try check(!requested.messages.some((m) => m.text.includes("Merged to main")), "the request alone never announces a merge")
+    try cells.deliverAll()
+    const merged = try done<ThreadSnapshot>(try transport.tool("chat_readThread", base, ids.make("IdemKey")), "read after merge")
+    try same(try head(repo, "main"), updatedHead)
+    const source = try Effect.tryPromise(() => sendHttp("GET", `${repo}/file?ref=main&path=src/App.tsx`, { headers: repoHeaders }))
+    try check(source.ok && source.text.includes("dueDate"), "merged Git source contains the steered change")
+    const index = try Effect.tryPromise(() => sendHttp("GET", `${repo}/file?ref=main&path=index.html`, { headers: repoHeaders }))
+    try check(index.ok, "an unchanged entry point survives the follow-up push")
     try same(merged.state.stage, "Done")
     try same(merged.group, "Done")
     try same(merged.buildState.phase, "done")
@@ -429,16 +494,19 @@ it.live(`Talk to one chat per project: building a todo app streams immediate ack
 })
 
 it.live(`Decide what waits on me: Plan mode asks for confirmation before building, and terminal LLM errors surface cleanly as Waiting instead of hanging in Working (${storyChat}; ${storyDecide})`, () => effect {
-  provide startTwins(["clock", "llm", "artifacts", "harness"]) {
+  provide startTwins(["clock", "llm", "artifacts", "boat", "harness"]) {
     const { endpoints } = try Twins
-    const cells = try inCells([chat], {
-      secrets: { LLM_API_KEY: "sk-ant-twin", ARTIFACTS_TOKEN: "cf_twin_token", HARNESS_TOKEN: "twin-harness-token" },
-    })
+    const cells = try inCells([chat], { secrets: buildSecrets })
     const org = ids.make("OrgId")
     const project = ids.make("ProjectId")
+    const repo = try createRepo(endpoints.artifacts, org, project)
     const acting = memberOf(org)
     const transport = cells.transport(acting)
 
+    try scriptReplies(endpoints.llm,
+      { kind: "text", text: "Track a daily goal and mark each completion. Shall I build it?" },
+      appReply("Habit tracker"),
+    )
     const planThread = ids.make("ThreadId")
     const planBase = { org, project, thread: planThread }
     try done<ThreadSnapshot>(try transport.tool("chat_startThread", {
@@ -485,12 +553,70 @@ it.live(`Decide what waits on me: Plan mode asks for confirmation before buildin
     try same(failed.buildState.phase, "failed")
     try check(failed.messages.some((m) => m.role === "assistant" && m.kind === "error"), "terminal LLM error appends assistant error turn")
 
+    const delayedError = try Effect.tryPromise(() => sendHttp("POST", `${twinOrigin}/__control/fault`, {
+      body: { method: "POST", path: "/llm/anthropic/v1/messages", status: 200, count: 1, body: { type: "error", error: { type: "api_error", message: "No completion" } } },
+    }))
+    try same(delayedError.status, 200)
+    const malformed = [
+      { kind: "text", text: "  " },
+      { ...appReply("Partial forecast"), stopReason: "max_tokens" },
+      { kind: "text", text: "I made a dashboard without returning files." },
+      { kind: "text", text: JSON.stringify({ files: [{ path: "index.html", content: "<main>Incomplete</main>" }, { path: "../outside", content: "invalid" }] }) },
+    ]
+    try scriptReplies(endpoints.llm, ...malformed, appReply("Weather"), appReply("Planner"), appReply("Today's forecast"))
+    for (const failure of ["delayed error", "empty message", "truncation", "invalid JSON", "invalid file"]) {
+      try done<ThreadSnapshot>(try transport.tool("chat_answer", { ...errBase, answer: "Retry build" }, ids.make("IdemKey")), `retry during ${failure}`)
+      const refused = try done<ThreadSnapshot>(try transport.tool("chat_readThread", errBase, ids.make("IdemKey")), `read during ${failure}`)
+      try same([refused.state.stage, refused.buildState.phase, refused.messages.at(-1)?.kind, refused.buildState.sha, refused.buildState.previewUrl], ["Waiting", "failed", "error", undefined, undefined])
+      try same(try head(repo, `thread/${errThread}`), undefined)
+    }
+
     try done<ThreadSnapshot>(try transport.tool("chat_answer", { ...errBase, answer: "Retry build" }, ids.make("IdemKey")), "retry after LLM error")
     try cells.deliverAll()
 
     const recovered = try done<ThreadSnapshot>(try transport.tool("chat_readThread", errBase, ids.make("IdemKey")), "readThread after retry")
     try same(recovered.state.stage, "Review")
+    try same(recovered.messages.at(-1)?.text, "Implemented Weather.")
+    try same(recovered.buildState.sha, try head(repo, `thread/${errThread}`))
     try same(recovered.buildState.phase, "ready")
     try check((recovered.buildState.previewUrl ?? "").startsWith("https://"), "retry recovers with live preview URL")
+
+    const unavailable = try Effect.tryPromise(() => sendHttp("POST", `${twinOrigin}/__control/fault`, {
+      body: { method: "POST", path: "/boat/sandboxes", status: 402, count: 1 },
+    }))
+    try same(unavailable.status, 200)
+    const blockedBase = { org, project, thread: ids.make("ThreadId") }
+    try done<ThreadSnapshot>(try transport.tool("chat_startThread", { ...blockedBase, prompt: "Create a planner" }, ids.make("IdemKey")), "start during exhausted build credit")
+    try cells.deliverAll()
+    const blocked = try done<ThreadSnapshot>(try transport.tool("chat_readThread", blockedBase, ids.make("IdemKey")), "read after Boat rejection")
+    try same(blocked.state.stage, "Waiting")
+    try same(blocked.buildState.phase, "failed")
+    try same(blocked.buildState.sha, undefined)
+    try same(blocked.buildState.previewUrl, undefined)
+    try same(blocked.previewReady, false)
+    try same(blocked.checks.passed, false)
+    try check(blocked.messages.some((m) => m.kind === "error" && m.role === "assistant"), "a rejected sandbox explains the failure")
+    try same(try head(repo, `thread/${blockedBase.thread}`), undefined)
+
+    const rejected = try Effect.tryPromise(() => sendHttp("POST", `${endpoints.artifacts}/__twin/limits`, { body: { maxPushBytes: 1 } }))
+    try same(rejected.status, 200)
+    try done<ThreadSnapshot>(try transport.tool("chat_steer", { ...errBase, note: "Add today's forecast" }, ids.make("IdemKey")), "steer during rejected push")
+    try cells.deliverAll()
+    const unpushed = try done<ThreadSnapshot>(try transport.tool("chat_readThread", errBase, ids.make("IdemKey")), "read after rejected push")
+    try same(unpushed.state.stage, "Waiting")
+    try same(unpushed.buildState.phase, "failed")
+    try same(unpushed.buildState.sha, undefined)
+    try same(unpushed.buildState.previewUrl, undefined)
+    try same(unpushed.previewReady, false)
+    try same(unpushed.checks.passed, false)
+    try same(try head(repo, `thread/${errThread}`), recovered.buildState.sha)
+    try check(unpushed.messages.at(-1)?.kind === "error", "a rejected push never produces another successful summary")
+
+    try done<ThreadSnapshot>(try transport.tool("chat_mergeThread", planBase, ids.make("IdemKey")), "merge during rejected push")
+    try cells.deliverAll()
+    const unmerged = try done<ThreadSnapshot>(try transport.tool("chat_readThread", planBase, ids.make("IdemKey")), "read after rejected merge")
+    try same(unmerged.buildState.phase, "failed")
+    try same(try head(repo, "main"), undefined)
+    try check(unmerged.messages.at(-1)?.kind === "error" && !unmerged.messages.some((m) => m.action === "merge" && m.kind === "summary"), "an unconfirmed merge only reports failure")
   }
 })

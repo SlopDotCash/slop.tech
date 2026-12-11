@@ -52,6 +52,9 @@ it.live('Bring my own subscriptions: Vendor Terms matrix, encrypted API keys, cl
     const me = builderActing(org, person)
     const tx = world.transport(me)
 
+    const unavailable = storeEncryptedApiKey(person, "claude", "sk-ant-user-secret") catch () => undefined
+    assert.isUndefined(unavailable)
+    assert.strictEqual(hasEncryptedApiKey(person), false)
     configureAgentsVaultSecret("vault-master-secret-test")
     try storeEncryptedApiKey(person, "claude", "sk-ant-user-secret")
     assert.strictEqual(hasEncryptedApiKey(person), true)
@@ -73,6 +76,14 @@ it.live('Bring my own subscriptions: Vendor Terms matrix, encrypted API keys, cl
       assert.strictEqual(muse.ok, true)
       assert.strictEqual(inf.ok, true)
       assert.isAtLeast(inf.costCents, 1)
+      const origin = world.endpoints.llm.replace(/\/llm$/, "")
+      const fault = try tryPromise(() => sendHttp("POST", `${origin}/__control/fault`, {
+        body: { method: "POST", path: "/llm/anthropic/v1/messages", status: 200, body: { type: "error", error: { type: "api_error" } } },
+      }))
+      assert.strictEqual(fault.status, 200)
+      const invalid = provider.runInference("Summarize open approvals") catch () => undefined
+      assert.isUndefined(invalid)
+      assert.strictEqual(try decryptStoredApiKey(person), "sk-ant-user-secret")
     }
 
     const rt = try world.at(cell)
