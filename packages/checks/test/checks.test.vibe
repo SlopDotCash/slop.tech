@@ -9,6 +9,7 @@ import {
   checks,
   checksRunKey,
   commandForStage,
+  leasedChecks,
   lookupStageCache,
   orderedStages,
   parseThreadNumber,
@@ -189,6 +190,66 @@ it.live(`${storyStale} — push reuses untrusted cache while main merge requires
       const trustedProofs = try Effect.tryPromise(() => lookupStageCache(config, "default", "Proofs"))
       try check(trustedModel.hit && trustedModel.trusted, "main run should promote Model cache to trusted")
       try check(trustedProofs.hit && trustedProofs.trusted, "main run should promote Proofs cache to trusted")
+    }
+  },
+)
+
+it.live(`${storyCheck}; ${storyStale} — another push starts a fresh run on that branch and a late result cannot replace it`, () =>
+  effect {
+    provide twinsLayer {
+      const cells = try inCells([leasedChecks], { webhooks: false })
+      try ensuring(effect {
+        const org = ids.make("OrgId")
+        const project = ids.make("ProjectId")
+        const ref = { kind: "project" as const, org, project }
+        const runtime = try cells.at(ref)
+        const revision = (branch: string, digit: string) => ({
+          org, project, id: `push-${digit}`, ref: `refs/heads/${branch}`, sha: digit.repeat(40),
+        })
+        const first = revision("main", "1")
+        const other = revision("side", "2")
+        const next = revision("main", "3")
+        const push = (source: typeof first) => runtime.command({
+          kind: "outside", type: "repo.pushed", id: source.id,
+          body: { ...source, thread: source.ref.slice("refs/heads/".length), via: "edge" },
+        })
+        const boxRef: CellRef = { kind: "container", org, project, container: ids.make("ContainerId") }
+        const result = (source: typeof first) => runtime.command({
+          kind: "signal",
+          signal: {
+            id: `report-${source.id}`, from: boxRef, to: ref, key: checksRunKey(source.ref, source.sha),
+            body: { kind: "wire", wire: "containersReportRevisionChecks", msg: {
+              source, outcome: { kind: "failed", seconds: [], failedSeconds: 0 },
+            } },
+            cause: { cell: boxRef, area: "containers", key: "" as InstanceKey, seq: 1 },
+          },
+        })
+        try push(first)
+        try push(other)
+        try push(next)
+        try result(first)
+        try push(first)
+        const previous = try callReadChecks(cells, org, project, checksRunKey(first.ref, first.sha))
+        const active = try callReadChecks(cells, org, project, "main")
+        const side = try callReadChecks(cells, org, project, other.ref)
+        try same([previous.run.result, active.run.result, active.run.trigger, side.run.result, side.run.trigger],
+          ["Cancelled", "Running", "Merge", "Running", "Push"])
+        try result(other)
+        const latest = try (runtime.watch("checks", "" as InstanceKey, builderOf(org, "Developer")) |> Stream.take(%, 1) |> Stream.runCollect(%))
+        const detail = latest[0]?.rows?.[0] as ChecksDetailRow | undefined
+        try same([detail?.runKey, detail?.sha], [checksRunKey(next.ref, next.sha), next.sha])
+        try same((try callReadChecks(cells, org, project, "side")).run.result, "Failed")
+        const from: CellRef = { kind: "org", org }
+        try runtime.command({
+          kind: "signal",
+          signal: {
+            id: "stop-latest", from, to: ref, key: "" as InstanceKey,
+            body: { kind: "wire", wire: "identityStopChecks", msg: { spent: 0 } },
+            cause: { cell: from, area: "identity", key: "" as InstanceKey, seq: 1 },
+          },
+        })
+        try same((try callReadChecks(cells, org, project, checksRunKey(next.ref, next.sha))).run.result, "Cancelled")
+      }, cells.close())
     }
   },
 )

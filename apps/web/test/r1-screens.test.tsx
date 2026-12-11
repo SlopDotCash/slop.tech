@@ -30,12 +30,13 @@ afterEach(async () => {
 const jsonResponse = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
 
-const sseResponse = (chunks: ReadonlyArray<string>, keepOpen = false) =>
+const sseResponse = (chunks: ReadonlyArray<string>, keepOpen = false, subscribe?: (send: (text: string) => void) => void) =>
   new Response(
     new ReadableStream({
       start(controller) {
         const encoder = new TextEncoder()
         for (const chunk of chunks) controller.enqueue(encoder.encode(chunk))
+        subscribe?.((text) => controller.enqueue(encoder.encode(text)))
         if (!keepOpen) controller.close()
       },
     }),
@@ -45,6 +46,7 @@ const sseResponse = (chunks: ReadonlyArray<string>, keepOpen = false) =>
 type Role = "Owner" | "Admin" | "Developer" | "Billing"
 
 interface FakeServerOptions {
+  readonly membership?: unknown
   readonly authResponse?: (path: string) => Response | undefined
   readonly role?: Role
   readonly signedIn?: boolean
@@ -62,20 +64,21 @@ function makeFakeServer(options: FakeServerOptions = {}) {
     { id: "fieldnotes", name: "Fieldnotes", running: 0, waiting: 0 },
   ]
   const watchCounts = new Map<string, number>()
+  let sendDeal: ((text: string) => void) | undefined
 
   const scenes: Record<string, unknown> = {
-    "org:tidewater/identity/mara": { name: "Tidewater Studio", role },
-    "org:tidewater/billing/": { spentCents: 16500, capCents: 20000, month: "December" },
+    "org:tidewater/identity/mara": options.membership ?? { name: "Tidewater Studio", role },
     "project:tidewater/deleted/projects/deleted": { deleted: [{ id: "old-site", name: "Old Landing", daysLeft: 18 }] },
-    "org:tidewater/billing/detail": {
-      walletBalanceCents: 4200,
-      planName: "Builder",
-      planCentsPerSeat: 2000,
-      seats: 2,
+    "org:tidewater/keys/": { held: false, kind: "Percent", percent: 50, allowance: 0, label: "Launch promo" },
+    "org:tidewater/billing/": {
+      spentCents: 16500,
+      capCents: 20000,
+      balanceCents: 4200,
+      month: "December",
       includedCents: 1000,
       lines: [
         { line: "Machines", providerCents: 900, markupCents: 180 },
-        { line: "Hosting", providerCents: 300, markupCents: 60 },
+        { line: "Hosting", providerCents: 12850, markupCents: 2570 },
       ],
       projectCaps: [
         { id: "harbor", name: "Harbor Booking", spentCents: 1200, capCents: 5000 },
@@ -96,6 +99,7 @@ function makeFakeServer(options: FakeServerOptions = {}) {
         { id: "a2", what: "Invited sam@tidewater.example", by: "Mara Okafor", channel: "Browser", kind: "members", minutesAgo: 90 },
       ],
     },
+    "project:tidewater/harbor/hosting/": { pushed: 1, production: 0, paused: false, stopped: false },
     "thread:tidewater/harbor/t1/chat/": {
       autoMerge: false,
       goal: { id: "g1", title: "Ship berth deposits", done: 2, total: 3, running: true },
@@ -108,7 +112,7 @@ function makeFakeServer(options: FakeServerOptions = {}) {
           where: "MacBook Air",
           conflict: true,
           asleepDevice: "MacBook Air",
-          previewUrl: "t1.harbor.slop.example",
+          checksPassed: true,
           diffFilename: "src/deposits.ts",
           diff: "@@ -1,2 +1,3 @@\n export const minDays = 2\n-export const refundPct = 50\n+export const refundPct = 80\n+export const graceHours = 24",
           checkLog: "pnpm check: all green",
@@ -199,6 +203,12 @@ function makeFakeServer(options: FakeServerOptions = {}) {
       if (options.stepUpTools?.has(tool)) {
         return jsonResponse({ kind: "refused", why: { kind: "NeedsBrowser", url: "/approve/ask-1" } }, 403)
       }
+      if (tool === "keys_redeem") {
+        const sub = "org:tidewater/keys/"
+        const state = { kind: "Percent", held: true, label: "Launch promo", percent: 50, allowance: 0 }
+        sendDeal?.(`event: frame\ndata: ${JSON.stringify({ sub, frame: { seq: 2, state } })}\n\n`)
+        return jsonResponse({ kind: "done", value: state, seq: 2 })
+      }
       if (tool === "projects_create" && typeof parsed === "object" && parsed !== null && "project" in parsed && "name" in parsed && "origin" in parsed) {
         const record = parsed as Record<string, unknown>
         const created = { id: String(record.project), name: String(record.name), running: 1, waiting: 0 }
@@ -234,8 +244,14 @@ function makeFakeServer(options: FakeServerOptions = {}) {
         return sseResponse([], false)
       }
       if (Object.hasOwn(scenes, sub)) {
-        const frame = { seq: count, state: scenes[sub] }
-        return sseResponse([`event: frame\ndata: ${JSON.stringify({ sub, frame })}\n\n`], true)
+        const rows = sub === "project:tidewater/harbor/hosting/" ? [{
+          kind: "hosting_detail",
+          previews: [{ thread: 1, threadId: "t1", previewUrl: "tidewater--harbor--t1.preview.slop.tech", state: "Live" }],
+        }] : undefined
+        const frame = { seq: count, state: scenes[sub], rows }
+        return sseResponse([`event: frame\ndata: ${JSON.stringify({ sub, frame })}\n\n`], true, (send) => {
+          if (sub === "org:tidewater/keys/") sendDeal = send
+        })
       }
       return sseResponse([`event: forbidden\ndata: ${JSON.stringify({ sub })}\n\n`], false)
     }
@@ -245,7 +261,7 @@ function makeFakeServer(options: FakeServerOptions = {}) {
 
   const fetcher: typeof globalThis.fetch = (input, init) => Promise.resolve(handleFetch(input, init))
 
-  return { fetcher, toolCalls }
+  return { fetcher, toolCalls, watchCounts }
 }
 
 const mountApp = (to: string, options: FakeServerOptions = {}) => {
@@ -496,7 +512,7 @@ it(`Chat screen renders grouped threads, swarm goal, handoff banner, conflict re
   await page.shows("pnpm check: all green")
 
   clickByText("Preview")
-  await page.shows("t1.harbor.slop.example")
+  await page.shows("tidewater--harbor--t1.preview.slop.tech")
 
   clickByText("Plan")
   const composer = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message coordinator"]') ?? assert.fail("no composer")
@@ -504,6 +520,13 @@ it(`Chat screen renders grouped threads, swarm goal, handoff banner, conflict re
   clickByText("Send plan")
   await vi.waitFor(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "chat_steer")))
   await page.close()
+
+  const billing = mountApp("/tidewater/harbor/chat/t1?panel=preview", { role: "Billing" })
+  await billing.shows("Deposit refund flow")
+  assert.isFalse(billing.server.watchCounts.has("project:tidewater/harbor/hosting/"))
+  assert.isNull(document.querySelector('iframe[title="Live preview"]'))
+  assert.isNull(document.querySelector('a[href*=".preview.slop.tech"]'))
+  await billing.close()
 })
 
 it(`Settings screen manages General, write-only Secrets, Machines, Code, and Delete/Restore with role gating (spec/projects/index.md, "Story: Keep my work mine"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/containers/index.md, "Story: Pay only for seconds that work")`, async () => {
@@ -546,17 +569,50 @@ it(`Billing screen renders caps, wallet, itemized usage, deal keys, and blocks D
   await page.shows("Top up")
   await page.shows("Machines")
   await page.shows("November")
+  await page.shows("$12.00 / $50.00")
+  assert.isFalse(page.server.watchCounts.has("org:tidewater/billing/detail"))
+  assert.isFalse([...document.querySelectorAll("button")].some((button) => ["Edit", "Email"].includes(button.textContent?.trim() ?? "")))
 
+  await page.shows("Redeem key")
   const keyInput = document.querySelector<HTMLInputElement>('input[aria-label="Deal key"]') ?? assert.fail("no deal key input")
-  setInputValue(keyInput, "LAUNCH50")
+  setInputValue(keyInput, "VC-LAUNCH-0050")
   clickByText("Redeem key")
-  await vi.waitFor(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "keys_redeem")))
-  await page.shows("LAUNCH50")
+  await page.shows("Launch promo")
+  assert.deepStrictEqual(page.server.toolCalls.find((c) => c.tool === "keys_redeem")?.input, { org: "tidewater", code: "VC-LAUNCH-0050" })
+
+  clickByText("Cap $200.00")
+  const cap = await vi.waitFor(() => document.querySelector<HTMLInputElement>("#cap-amount") ?? assert.fail("no cap input"))
+  setInputValue(cap, "99.999")
+  clickByText("Save cap")
+  await page.shows("Enter a positive amount")
+  assert.isFalse(page.server.toolCalls.some((c) => c.tool === "billing_changeCap"))
+  setInputValue(cap, "99.99")
+  clickByText("Save cap")
+  await page.shows("Could not confirm the new organization cap.")
+  assert.strictEqual(document.querySelector<HTMLInputElement>("#cap-amount")?.value, "99.99")
+  assert.include(page.text(), "Cap $200.00")
   await page.close()
 
-  const devPage = mountApp("/tidewater/billing", { role: "Developer" })
+  const admin = mountApp("/tidewater/billing", { role: "Admin" })
+  await admin.shows("November")
+  await admin.shows("$165.00 of $200.00")
+  assert.notInclude(admin.text(), "Cap $200.00")
+  assert.notInclude(admin.text(), "Top up")
+  assert.notInclude(admin.text(), "Redeem key")
+  await admin.close()
+
+  const devPage = mountApp("/tidewater/billing", { role: "Developer", membership: { role: "Developer", watched: "Owner", name: "Tidewater Labs" } })
   await devPage.shows("Billing is only visible to Owners, Admins, and Billing members.")
+  await devPage.shows("Tidewater Labs")
+  assert.isTrue(devPage.server.watchCounts.has("org:tidewater/identity/mara"))
+  assert.isFalse(devPage.server.watchCounts.has("org:tidewater/billing/"))
   await devPage.close()
+
+  const unknown = mountApp("/tidewater/billing", { membership: { owners: 1, watched: "Outsider" } })
+  await unknown.shows("This page could not load.")
+  assert.isFalse(unknown.server.watchCounts.has("org:tidewater/billing/"))
+  assert.notInclude(unknown.text(), "Top up")
+  await unknown.close()
 })
 
 it(`Team screen renders 4 seated roles, invites, activity log export, #closed landing, and ?invite= banner (spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Close the organization")`, async () => {

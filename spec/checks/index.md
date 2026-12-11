@@ -49,7 +49,7 @@ pure val initial: Run = {
   trigger: NotArrived, position: 0, result: Running, reused: 0, billed: 0, cutOff: false,
   reusedUntrusted: false, opened: false, shows: NoEvidence, openedIn: NotOpened, pausedGrace: false
 }
-pure val secondsValues = Set(1, 30, 600)
+pure val secondsValues = Set(0, 1, 30, 600)
 pure val triggerValues = Set(Push, Merge)
 
 pure def stageAt(place: int): Stage =
@@ -80,11 +80,13 @@ The report belongs to one accepted push. Restoring dependencies and verifying
 the project happen on that commit. The final stage also needs the built
 artifact uploaded. A report from an earlier push leaves the current run alone.
 Accepting a report records the restore outcome immediately, then subsequent
-stage results advance the run in order.
+stage results advance the run in order. If provisioning fails before any
+stage starts, the initial report fails the run with zero elapsed seconds.
 
 ```quint
 pure def canReportRevisionChecks(r: Run, seconds: int, restored: bool): bool =
-  r.position == 0 and (if (restored) canRunStage(r, seconds) else canFailStage(r, seconds))
+  r.position == 0 and (if (restored) canRunStage(r, seconds)
+    else canFailStage(r, seconds) or (arrived(r) and r.result == Running and seconds == 0))
 pure def reportRevisionChecks(r: Run, seconds: int, restored: bool): Run =
   if (restored) runStage(r, seconds) else failStage(r, seconds)
 ```
@@ -428,14 +430,15 @@ pure def alwaysMainReliesOnlyOnTrustedResults(r: Run): bool =
 ### Seconds are billed only for stages that really ran
 
 The stages that ran are the passed ones that were not reused, the one that
-failed and the one a cancel cut off. Each of them billed at least a second,
+failed and the one a cancel cut off. A provisioning failure at position
+zero with no billed seconds ran no stage. Each stage that ran billed at least a second,
 and nothing else billed anything: a step either runs no stage and bills
 nothing, or runs one stage and bills its seconds, and nothing billed is
 taken back.
 
 ```quint
 pure def stagesRun(r: Run): int =
-  r.position - r.reused + (if (r.result == Failed) 1 else 0) + (if (r.cutOff) 1 else 0)
+  r.position - r.reused + (if (r.result == Failed and (r.position > 0 or r.billed > 0)) 1 else 0) + (if (r.cutOff) 1 else 0)
 
 pure def alwaysBilledOnlyForWork(r: Run): bool =
   0 <= r.reused and r.reused <= r.position and r.billed >= 0 and
@@ -554,7 +557,7 @@ pure val emitChecksReceiveMainPush: W::Wire = {
 }
 pure val acceptContainersReportRevisionChecks: W::Wire = {
   name: "containersReportRevisionChecks", side: W::Accept, from: "containers",
-  after: Set("endRun"), to: "checks",
+  after: Set("endRun", "destroy"), to: "checks",
   does: "reportRevisionChecks", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val emitChecksPassHosting: W::Wire = {

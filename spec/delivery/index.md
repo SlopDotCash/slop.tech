@@ -12,6 +12,12 @@ The receiving cell forgets an inbox row 30 days after it applied it. That
 is outside this model, and safe only while no copy of a message is still in
 flight, and no outbox still holds it, 30 days after the receiver applied it.
 
+For a tool request, the cell remembers a successful write for 24 hours
+under the caller, tool and idempotency key. Only a matching input may
+replay that result. A different input with the same key is refused before
+any list or wallet update. Another caller has a separate key space.
+Read requests always see current state.
+
 ## Story: A message between cells is applied once
 
 > As an area that sends another area a message, I want it applied exactly

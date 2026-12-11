@@ -99,7 +99,7 @@ function makeServer(options: ServerOptions = {}) {
     "project:tidewater/harbor/hosting/ship": {
       web: {
         production: { version: "v12", url: "harbor.slop.example", state: "live" },
-        previews: [{ version: "v13", title: "Grace period refund", url: "v13.harbor.slop.example", state: "ok" }],
+        previews: [{ version: "v13", title: "Grace period refund", url: "tidewater--harbor--t13.preview.slop.tech", state: "ok" }],
         deploys: [
           { v: "v12", what: "Berth calendar", minutesAgo: 60, live: true },
           { v: "v11", what: "Initial launch", minutesAgo: 400 },
@@ -234,7 +234,7 @@ function makeServer(options: ServerOptions = {}) {
           seq: 1,
           value: {
             project: "Harbor Booking",
-            versions: [{ n: 2, minutesAgo: 5, url: "https://proto.slop.example/harbor/v2" }],
+            versions: [{ n: 2, minutesAgo: 5, url: body.link === "invalid-preview" ? "https://tidewater--harbor--t2.preview.slop.tech" : "https://proto.slop.example/harbor/v2" }],
             comments: [{ n: 1, v: 2, x: 40, y: 30, by: "Mara", text: "Check mobile spacing", state: "open", replies: [] }],
             since: { versions: [2], fixed: [1] },
           },
@@ -369,6 +369,10 @@ it(`Design screen and bare Client Review surface handle versions, share links, c
   await design.shows("https://slop.example/r/harbor-abc")
   await design.shows("opened 3 times")
   await design.shows("Make the deposit total bolder")
+  const frame = document.querySelector<HTMLIFrameElement>('iframe[title="Prototype version 2"]') ?? assert.fail("no prototype frame")
+  assert.strictEqual(frame.getAttribute("src"), "https://proto.slop.example/harbor/v2")
+  assert.strictEqual(frame.getAttribute("sandbox"), "allow-scripts allow-forms")
+  assert.strictEqual(frame.getAttribute("referrerpolicy"), "no-referrer")
 
   const pin = document.querySelector<HTMLButtonElement>('button[aria-label="Comment 1"]') ?? assert.fail("no comment pin")
   act(() => pin.click())
@@ -390,6 +394,13 @@ it(`Design screen and bare Client Review surface handle versions, share links, c
   await review.shows("You approved v2")
   await review.close()
 
+  const invalid = mountApp("/r/invalid-preview", { signedIn: false })
+  await invalid.shows("This preview is unavailable.")
+  assert.isNull(document.querySelector("iframe"))
+  assert.isNull(document.querySelector("#review-name"))
+  assert.notInclude(invalid.text(), "Looks good")
+  await invalid.close()
+
   const ended = mountApp("/r/ended", { signedIn: false })
   await ended.shows("This link has ended")
   await ended.close()
@@ -397,7 +408,7 @@ it(`Design screen and bare Client Review surface handle versions, share links, c
 
 it(`Ship screen covers all 6 targets (Web, PWA, iOS, Android, macOS, Windows), domains, Railway quote, keys upload, and device sessions (spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/builds/index.md, "Story: Build for every screen"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own")`, async () => {
   const web = mountApp("/tidewater/harbor/ship/web")
-  await web.shows("v13.harbor.slop.example")
+  await web.shows("tidewater--harbor--t13.preview.slop.tech")
   await web.shows("book.tidewater.example")
   await web.shows("Before v12 migration")
   await web.shows("14,200")

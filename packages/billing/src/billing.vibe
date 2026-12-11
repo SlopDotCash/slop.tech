@@ -155,8 +155,8 @@ export const billingMachine: GenMachine<Wallet, Event, Sender<Role>, Wallet> = {
 }
 
 function billingReads(_key: InstanceKey, viewer: Acting): string {
-  if (viewer.role === "Staff" || viewer.role === "Owner" || viewer.role === "Billing") return "Nothing"
-  return "SeeInvoices"
+  if (viewer.role === "Staff" || viewer.role === "Owner" || viewer.role === "Admin" || viewer.role === "Billing") return "Nothing"
+  return "SeeUsage"
 }
 
 function billingClock(state: Wallet, _last: Instant, _now: Instant, ticks: TimerTicks) {
@@ -269,15 +269,18 @@ const billingTools = bindTools(
   {
     readWallet: {
       at: (i) => orgCell(i.org, i.key),
-      run: (_acting, i) => succeed({ org: i.org, key: keyOf(i.key), ok: true }),
+      run: (acting, i, _send, read) => effect {
+        if (billingReads(keyOf(i.key), acting) !== "Nothing") throw { kind: "NotPermitted" as const, needs: "SeeUsage" }
+        return (try read).state
+      },
     },
     readInvoices: {
       at: (i) => orgCell(i.org, i.key),
       run: (acting, i) => effect {
-        if (acting.role !== "Owner" && acting.role !== "Billing" && acting.role !== "Staff") {
+        if (billingReads(keyOf(i.key), acting) !== "Nothing") {
           throw { kind: "NotPermitted" as const, needs: "SeeInvoices" }
         }
-        return { org: i.org, key: keyOf(i.key), ok: true }
+        return { available: false, invoices: [] }
       },
     },
     readStaffMargin: {

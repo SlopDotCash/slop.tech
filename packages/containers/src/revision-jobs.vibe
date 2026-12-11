@@ -28,6 +28,7 @@ schema LeasedRevision {
   runKey?: string
 }
 const StoredRevision = Schema.fromJsonString(LeasedRevision)
+const sameRevision = Schema.toEquivalence(SourceRevisionSchema)
 
 export interface LeasedRevisionWork {
   readonly provision: (source: SourceRevision, operation: IdemKey, lastAttempt: boolean) => ProvisionedRevision!{ readonly retryable: boolean }
@@ -83,8 +84,31 @@ export effect function writeContainerDetail(
 }
 
 export effect function legacyContainerJob(key: InstanceKey, detail: unknown): JobPlan!never!CellStore {
-  const held = try storedRevision(key)
-  return Schema.is(SourceRevisionSchema)(detail) || Option.isSome(held) ? { kind: "skip" } : { kind: "run", input: undefined }
+  if (Schema.is(SourceRevisionSchema)(detail) || Schema.is(RevisionChecksSchema)(detail)) return { kind: "skip" }
+  return Option.isSome(try storedRevision(key)) ? { kind: "skip" } : { kind: "run", input: undefined }
+}
+
+function unreportedChecks(source: SourceRevision): RevisionChecks {
+  return { source, outcome: { kind: "failed", seconds: [], failedSeconds: 0 } }
+}
+
+effect function recordChecks(key: InstanceKey, request: typeof SourceRevisionWithRunKey.Type, result: unknown, sandboxId?: string) {
+  const { runKey, ...source } = request
+  const reported = Schema.decodeUnknownOption(RevisionChecksSchema)(result)
+  const checks = Option.isSome(reported) && sameRevision(source, reported.value.source)
+    ? reported.value : unreportedChecks(source)
+  const store = try CellStore
+  store.run("INSERT OR IGNORE INTO row (area, kind, id, body) VALUES ('containers', 'revisionChecks', ?, ?)",
+    key, JSON.stringify(checks))
+  const { outcome } = checks
+  try writeContainerDetail(key, {
+    ...(sandboxId !== undefined ? { sandboxId } : {}),
+    currentCommand: `${sandboxId === undefined ? "prepare" : "check"} ${source.sha.slice(0, 8)}`,
+    lastOutput: outcome.kind === "passed"
+      ? `Passed (${outcome.seconds.length} stages)`
+      : outcome.failedSeconds === 0 ? "Could not complete the build" : `Failed at stage ${outcome.seconds.length + 1}`,
+  })
+  return { kind: "accepted" as const, detail: { ...checks, ...(runKey !== undefined ? { runKey } : {}) } }
 }
 
 export function revisionJobs(work: LeasedRevisionWork): ReadonlyArray<Job<Event, Container, Permits>> {
@@ -107,24 +131,23 @@ export function revisionJobs(work: LeasedRevisionWork): ReadonlyArray<Job<Event,
           if (failure.retryable && !lastAttempt) throw failure
           return undefined
         }
-        if (sandbox === undefined) return [{ type: "destroy" as const }]
+        if (sandbox === undefined) return { events: [{ type: "destroy" as const }], result: unreportedChecks(source) }
         return { events: [{ type: "restore" as const }, { type: "startRun" as const }], result: sandbox }
       },
       complete: (key, input, result) => effect {
         const source = Schema.decodeUnknownOption(SourceRevisionWithRunKey)(input)
+        if (Option.isNone(source)) return { kind: "stale" as const }
         const sandbox = Schema.decodeUnknownOption(ProvisionedRevision)(result)
-        if (Option.isSome(source) && Option.isSome(sandbox)) {
-          const store = try CellStore
-          const { runKey, ...baseSource } = source.value
-          store.run("INSERT OR IGNORE INTO row (area, kind, id, body) VALUES ('containers', 'leasedRevision', ?, ?)",
-            key, JSON.stringify({ source: baseSource, sandbox: sandbox.value, ...(runKey !== undefined ? { runKey } : {}) }))
-          try writeContainerDetail(key, {
-            sandboxId: sandbox.value.sandboxId,
-            currentCommand: `checkout ${baseSource.ref} @ ${baseSource.sha.slice(0, 8)}`,
-            lastOutput: "Sandbox ready",
-            updatedAt: Date.now(),
-          })
-        }
+        if (Option.isNone(sandbox)) return try recordChecks(key, source.value, result)
+        const { runKey, ...baseSource } = source.value
+        const store = try CellStore
+        store.run("INSERT OR IGNORE INTO row (area, kind, id, body) VALUES ('containers', 'leasedRevision', ?, ?)",
+          key, JSON.stringify({ source: baseSource, sandbox: sandbox.value, ...(runKey !== undefined ? { runKey } : {}) }))
+        try writeContainerDetail(key, {
+          sandboxId: sandbox.value.sandboxId,
+          currentCommand: `checkout ${baseSource.ref} @ ${baseSource.sha.slice(0, 8)}`,
+          lastOutput: "Sandbox ready",
+        })
       },
     },
     {
@@ -140,29 +163,16 @@ export function revisionJobs(work: LeasedRevisionWork): ReadonlyArray<Job<Event,
         try (try Permits).take("cloudflare")
         const checks = work.build(revision.source, revision.sandbox.sandboxId) catch effect (failure) => {
           if (failure.retryable && !lastAttempt) throw failure
-          return { source: revision.source, outcome: { kind: "failed" as const, seconds: [], failedSeconds: 1 } }
+          return unreportedChecks(revision.source)
         }
         const events = [{ type: "endRun" as const }, { type: "destroy" as const }]
         return { events, result: checks }
       },
       complete: (key, input, result) => effect {
-        const checks = Schema.decodeUnknownOption(RevisionChecksSchema)(result)
         const revision = Schema.decodeUnknownOption(LeasedRevision)(input)
-        if (Option.isSome(checks)) {
-          const store = try CellStore
-          store.run("INSERT OR IGNORE INTO row (area, kind, id, body) VALUES ('containers', 'revisionChecks', ?, ?)",
-            key, JSON.stringify(checks.value))
-          try writeContainerDetail(key, {
-            ...(Option.isSome(revision) ? { sandboxId: revision.value.sandbox.sandboxId } : {}),
-            currentCommand: `check ${checks.value.source.sha.slice(0, 8)}`,
-            lastOutput: checks.value.outcome.kind === "passed"
-              ? `Passed (${checks.value.outcome.seconds.length} stages)`
-              : `Failed at stage ${checks.value.outcome.seconds.length + 1}`,
-            updatedAt: Date.now(),
-          })
-          const runKey = Option.isSome(revision) ? revision.value.runKey : undefined
-          return { kind: "accepted" as const, detail: { ...checks.value, ...(runKey !== undefined ? { runKey } : {}) } }
-        }
+        if (Option.isNone(revision)) return { kind: "stale" as const }
+        const { source, runKey, sandbox } = revision.value
+        return try recordChecks(key, { ...source, runKey }, result, sandbox.sandboxId)
       },
     },
     {

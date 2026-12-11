@@ -11,7 +11,7 @@ import type { Viewer } from "../session.vibe"
 import { YourAccount } from "./Account.tsx"
 import { Banner } from "./banner/Banner.tsx"
 import { BellDrawer, RunningDrawer } from "./Drawers.tsx"
-import { may } from "./may.ts"
+import { may, walletActive } from "./may.ts"
 import { Rail } from "./Rail.tsx"
 import { TabBar, TopBar } from "./TopBar.tsx"
 import { type AppRuntime, meterOf, orgOf, projectsOf, useFrame, valueOf, waitingOf } from "./watches.ts"
@@ -43,7 +43,8 @@ export function Shell({ runtime, viewer, route, org, href, children }: ShellProp
   const member = orgLive.kind === "value"
   const projectsLive = useFrame(runtime, member ? projectsOf(org) : undefined)
   const projects = mergeSeededProjects(org, valueOf(projectsLive)?.projects)
-  const meter = valueOf(useFrame(runtime, member ? meterOf(org) : undefined, "missing"))
+  const wallet = valueOf(useFrame(runtime, may(valueOf(orgLive)?.role, "billing") ? meterOf(org) : undefined, "missing"))
+  const meter = wallet?.made === false ? undefined : wallet
   const waitingLive = useFrame(runtime, waitingOf(org, viewer.id))
   const where: Where = {
     runtime, viewer, route, org,
@@ -76,7 +77,7 @@ export function Shell({ runtime, viewer, route, org, href, children }: ShellProp
         </div>
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <TopBar where={where} railId={railId} meter={meter} waiting={waitingLive} openRunning={() => toggle("running")(true)} openBell={() => toggle("bell")(true)} />
-          <Banner meter={meter} billing={may(where.orgFrame?.role, "billing") ? to.orgPlace(org, "billing") : undefined} />
+          <Banner meter={meter} billing={meter && walletActive(meter) && may(where.orgFrame?.role, "topUp") ? to.orgPlace(org, "billing") : undefined} />
           <main id="view" className="min-h-0 flex-1 overflow-y-auto px-4 pt-5 pb-12 md:pt-8 md:pb-16">
             {gone || (!broken && missing) ? (
               <EmptyState title="Not found">

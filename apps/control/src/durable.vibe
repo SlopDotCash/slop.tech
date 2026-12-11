@@ -344,7 +344,9 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
     const enabled = boatKey !== "" && git !== undefined && isD1Like(routes) && Boolean(accountId) && Boolean(token) && Boolean(dispatchNamespace)
     let active = areas
     if (enabled && accountId && token && dispatchNamespace) {
-      const smokeTarget = Option.isSome(smoke) ? smoke.value.target : undefined
+      const publicationTarget = dispatchNamespace === "vibecloud-tenants-production"
+        ? "production" as const
+        : Option.isSome(smoke) ? smoke.value.target : undefined
       const build = makeLeasedRevisionWork(
         { apiKey: boatKey, endpoints: { ...endpoints, boat: endpoints.boat || "https://boat.dev/api/v1" } },
         git,
@@ -353,7 +355,7 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
       active = areas.map((area) => {
         if (area.name === "checks") return checksForRevision(() => true)
         if (area.name === "containers") return leasedContainers(build)
-        if (area.name === "hosting") return hostingWithPublication(tenantPublication(git, routes, smokeTarget))
+        if (area.name === "hosting") return hostingWithPublication(tenantPublication(git, routes, publicationTarget))
         return area
       })
     }

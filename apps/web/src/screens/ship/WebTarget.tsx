@@ -39,7 +39,7 @@ function ReleaseHistory({ web, act, canApprove }: { readonly web: WebFrame; read
         <div className="px-4 pt-4 pb-2 text-sm font-medium text-muted-foreground">Previews</div>
         {web.previews.length === 0 ? <p className="px-4 pb-4 text-sm text-muted-foreground">A merged thread's preview appears here.</p> : null}
         {web.previews.map((p) => {
-          const previewHref = normalizePreviewUrl(p.url)
+          const previewHref = p.state === "ok" ? normalizePreviewUrl(p.url) : undefined
           return (
             <div key={p.version} className="flex flex-wrap items-center gap-3 border-t border-border px-4 py-2.5 text-sm">
               <Badge variant={stateVariant[p.state]} dot>{p.version}</Badge>
@@ -206,7 +206,7 @@ export function WebTarget({ where, project, web, act, canApprove, canBuild }: {
       <ProductionRelease key={`${project.org}/${project.project}`} where={where} project={project} canApprove={canApprove} canBuild={canBuild} />
       {web?.production?.state === "stopped" ? <Alert variant="destructive">Production stopped · data, domains and secrets kept 30 days</Alert> : null}
       {web ? <>
-        <ReleaseHistory web={web} act={act} canApprove={canApprove} />
+        {canBuild ? <ReleaseHistory web={web} act={act} canApprove={canApprove} /> : null}
         <div className="grid grid-cols-1 gap-8 lg:grid-cols-2">
           <div className="flex flex-col gap-8">
             <Health web={web} />

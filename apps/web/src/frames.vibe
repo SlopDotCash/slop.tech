@@ -24,6 +24,7 @@ export schema Stop {
 
 schema WalletRefund {
   readonly kind: "walletRefunds"
+  readonly organizationActive?: boolean
   readonly refundableCents: number
   readonly latest?: { readonly amount: number; readonly status: "pending" | "succeeded" | "review" }
 }
@@ -32,6 +33,19 @@ export schema MeterFrame {
   readonly spentCents: number
   readonly capCents: number
   readonly balanceCents?: number
+  readonly trialCreditCents?: number
+  readonly includedCents?: number
+  readonly cashSpentCents?: number
+  readonly markupSpentCents?: number
+  readonly planChargedCents?: number
+  readonly paidFor?: number
+  readonly buildsPaused?: boolean
+  readonly planDeclined?: boolean
+  readonly made?: boolean
+  readonly dormantClosed?: boolean
+  readonly lines?: ReadonlyArray<{ readonly line: string; readonly providerCents: number; readonly markupCents: number }>
+  readonly projectCaps?: ReadonlyArray<{ readonly id: string; readonly name: string; readonly spentCents: number; readonly capCents: number }>
+  readonly invoices?: ReadonlyArray<{ readonly month: string; readonly totalCents: number; readonly providerCents: number; readonly status: string }>
   readonly refunds?: WalletRefund
   readonly month: string
   readonly trialDaysLeft?: number
@@ -129,7 +143,7 @@ export schema HostingPreviewRow {
   readonly threadId?: string
   readonly scriptName?: string
   readonly sha?: string
-  readonly previewUrl: string
+  readonly previewUrl?: string
   readonly state: "Live" | "Lapsed" | "Building" | "Failed"
   readonly updatedAt?: number
 }
@@ -195,12 +209,16 @@ export const nameOf = <A>(watch: Watch<A>) => ("list" in watch ? watch.list.kind
 
 export const addressOf = <A>(watch: Watch<A>) => JSON.stringify("list" in watch ? watch.list : [watch.cell, watch.area, watch.key])
 
-export const normalizePreviewUrl = (raw: string | undefined): string | undefined => {
-  if (typeof raw !== "string") return undefined
-  const trimmed = raw.trim()
-  if (trimmed === "") return undefined
-  if (/^https?:\/\//i.test(trimmed)) return trimmed
-  return `https://${trimmed}`
+const previewHost = /^(?:https:\/\/)?([a-z0-9-]{1,20})--([a-z0-9-]{1,20})--t([1-9][0-9]{0,15})\.(preview(?:-staging)?\.slop\.tech)\/?$/i
+const previewSlug = /^[a-z0-9]+(?:-[a-z0-9]+)*$/i
+
+export const normalizePreviewUrl = (raw: string | undefined, thread?: number): string | undefined => {
+  const match = previewHost.exec(raw?.trim() ?? "")
+  if (!match) return undefined
+  const [, org, project, number, domain] = match
+  if (!org || !project || !previewSlug.test(org) || !previewSlug.test(project)) return undefined
+  if (!Number.isSafeInteger(Number(number)) || (thread !== undefined && Number(number) !== thread)) return undefined
+  return `https://${org}--${project}--t${number}.${domain}`.toLowerCase()
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null
@@ -208,9 +226,6 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 const str = (value: unknown, fallback = ""): string => (typeof value === "string" ? value : fallback)
 
 const num = (value: unknown, fallback = 0): number => (typeof value === "number" && Number.isFinite(value) ? value : fallback)
-
-const seatedRole = (value: unknown): "Owner" | "Admin" | "Developer" | "Billing" =>
-  value === "Owner" || value === "Admin" || value === "Developer" || value === "Billing" ? value : "Owner"
 
 const currentMonthName = () => new Intl.DateTimeFormat("en-US", { month: "long" }).format(new Date())
 
@@ -357,12 +372,9 @@ const normalizeBuildState = (value: unknown): Record<string, unknown> | undefine
 export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: ReadonlyArray<unknown>): unknown {
   if ("list" in watch || !isRecord(raw)) return raw
   if (watch.area === "identity" && watch.schema === (OrgFrame as unknown)) {
-    if (typeof raw.name === "string" && typeof raw.role === "string") return raw
-    if ("watched" in raw || "owners" in raw) {
-      return {
-        name: typeof raw.name === "string" ? raw.name : "",
-        role: seatedRole(raw.role ?? raw.watched),
-      }
+    return {
+      name: str(raw.name),
+      role: "role" in raw ? raw.role : raw.watched,
     }
   }
   if (watch.area === "billing" && watch.schema === (MeterFrame as unknown)) {
@@ -373,11 +385,21 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
       const stop = !productionUp || emptyHours > 0
         ? { stopped: !productionUp, leftMinutes: Math.max(0, (72 - emptyHours) * 60) }
         : undefined
-      const trialDaysLeft = raw.trialGranted === true && typeof raw.trialDays === "number" ? raw.trialDays : undefined
+      const trialDaysLeft = raw.trialGranted === true && typeof raw.trialDays === "number" && raw.trialDays > 0 && raw.trialCredit !== 0 ? raw.trialDays : undefined
       return {
         spentCents: raw.spent,
         capCents: raw.cap,
         ...(typeof raw.balance === "number" ? { balanceCents: raw.balance } : {}),
+        ...(typeof raw.trialCredit === "number" ? { trialCreditCents: raw.trialCredit } : {}),
+        ...(typeof raw.included === "number" ? { includedCents: raw.included } : {}),
+        ...(typeof raw.cashSpent === "number" ? { cashSpentCents: raw.cashSpent } : {}),
+        ...(typeof raw.markupSpent === "number" ? { markupSpentCents: raw.markupSpent } : {}),
+        ...(typeof raw.planCharged === "number" ? { planChargedCents: raw.planCharged } : {}),
+        ...(typeof raw.paidFor === "number" ? { paidFor: raw.paidFor } : {}),
+        ...(typeof raw.buildsPaused === "boolean" ? { buildsPaused: raw.buildsPaused } : {}),
+        ...(typeof raw.planDeclined === "boolean" ? { planDeclined: raw.planDeclined } : {}),
+        ...(typeof raw.made === "boolean" ? { made: raw.made } : {}),
+        ...(typeof raw.dormantClosed === "boolean" ? { dormantClosed: raw.dormantClosed } : {}),
         refunds: rows?.find((row) => isRecord(row) && row.kind === "walletRefunds"),
         month: typeof raw.month === "string" ? raw.month : currentMonthName(),
         ...(trialDaysLeft !== undefined ? { trialDaysLeft } : {}),
@@ -437,17 +459,15 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
     const detailRec = isRecord(detail) ? detail : undefined
     const rawPreviews = Array.isArray(detailRec?.previews) ? detailRec.previews.filter(isRecord) : []
     const previews = rawPreviews.flatMap((entry) => {
-      const previewUrl = normalizePreviewUrl(typeof entry.previewUrl === "string" ? entry.previewUrl : undefined)
-      if (previewUrl === undefined) return []
-      const state = entry.state === "Live" || entry.state === "Lapsed" || entry.state === "Building" || entry.state === "Failed"
-        ? entry.state
-        : "Live"
+      if (typeof entry.thread !== "number" || !Number.isSafeInteger(entry.thread) || entry.thread < 1) return []
+      const previewUrl = entry.state === "Live" && typeof entry.previewUrl === "string" ? normalizePreviewUrl(entry.previewUrl, entry.thread) : undefined
+      const state = entry.state === "Lapsed" || entry.state === "Building" ? entry.state : previewUrl ? "Live" : "Failed"
       return [{
-        thread: num(entry.thread, 1),
+        thread: entry.thread,
         ...(typeof entry.threadId === "string" ? { threadId: entry.threadId } : {}),
         ...(typeof entry.scriptName === "string" ? { scriptName: entry.scriptName } : {}),
         ...(typeof entry.sha === "string" ? { sha: entry.sha } : {}),
-        previewUrl,
+        ...(previewUrl === undefined ? {} : { previewUrl }),
         state,
         ...(typeof entry.updatedAt === "number" ? { updatedAt: entry.updatedAt } : {}),
       }]
