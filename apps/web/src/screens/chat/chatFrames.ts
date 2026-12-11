@@ -171,10 +171,12 @@ export const checksOf = (org: OrgId, project: ProjectId, thread: ThreadId, steer
       }
     : undefined
 
-export const hostingOf = (org: OrgId, project: ProjectId): Watch<HostingCellFrame> | undefined =>
-  ids.parse("OrgId", org) && ids.parse("ProjectId", project)
-    ? { schema: HostingCellFrame, cell: { kind: "project", org, project }, area: "hosting", key: "" as InstanceKey }
-    : undefined
+export const hostingOf = (org: OrgId, project: ProjectId): Watch<HostingCellFrame> => ({
+  schema: HostingCellFrame,
+  cell: { kind: "project", org, project },
+  area: "hosting",
+  key: "" as InstanceKey,
+})
 
 export const containerOf = (org: OrgId, project: ProjectId, containerId: string | undefined): Watch<ContainerCellFrame> | undefined => {
   if (!containerId) return undefined
@@ -268,39 +270,26 @@ export const buildSendInput = (
   return text ? { ...base, mode, note: text, message: text } : { ...base, mode }
 }
 
-export interface ResolvedPreview {
-  readonly url: string | undefined
-  readonly displayUrl: string | undefined
-  readonly state: "Live" | "Building" | "Lapsed" | "Failed" | "None"
-}
-
-const stripProtocol = (url: string): string => url.replace(/^https?:\/\//i, "")
+export type ResolvedPreview =
+  | { readonly state: "Live"; readonly url: string; readonly displayUrl: string }
+  | { readonly state: "Building" | "Lapsed" | "Failed" | "None"; readonly url?: never; readonly displayUrl?: never }
 
 export const resolvePreview = (
   active: Thread,
-  checksState: ChecksCellFrame | undefined,
-  hostingState: HostingCellFrame | undefined,
+  checks: ChecksCellFrame | undefined,
+  hosting: HostingCellFrame | undefined,
 ): ResolvedPreview => {
-  const activeThreadNum = threadNumberOf(active.id)
-  const hostingMatch = hostingState?.previews.find((p) => p.threadId === active.id || p.thread === activeThreadNum)
-    ?? hostingState?.previews.find((p) => p.threadId === undefined)
-  if (hostingMatch) {
-    const url = normalizePreviewUrl(hostingMatch.previewUrl)
-    return { url, displayUrl: url ? stripProtocol(url) : undefined, state: hostingMatch.state }
-  }
-  const rawUrl = checksState?.previewUrl ?? active.previewUrl ?? active.buildState?.previewUrl
-  const url = normalizePreviewUrl(rawUrl)
-  if (url) {
-    return {
-      url,
-      displayUrl: stripProtocol(url),
-      state: active.buildState?.phase === "previewing" ? "Building" : "Live",
-    }
-  }
-  if (active.buildState?.phase === "previewing" || (checksState?.trigger !== "NotArrived" && checksState?.position === 9 && checksState?.result === "Running")) {
-    return { url: undefined, displayUrl: undefined, state: "Building" }
-  }
-  return { url: undefined, displayUrl: undefined, state: "None" }
+  if (active.checksFailed || active.buildState?.phase === "failed" || checks?.result === "Failed") return { state: "Failed" }
+  if (active.state === "working" || active.buildState?.phase === "previewing") return { state: "Building" }
+  if (!active.checksPassed || active.paused || hosting?.paused || hosting?.stopped) return { state: "None" }
+  if (checks && checks.trigger !== "NotArrived" && checks.result !== "Passed") return { state: checks.result === "Running" ? "Building" : "None" }
+  const thread = threadNumberOf(active.id)
+  const current = hosting?.previews.find((p) => p.thread === thread && (p.threadId === undefined || p.threadId === active.id))
+  if (!current) return { state: "None" }
+  if ((active.buildState?.sha && active.buildState.sha !== current.sha) || (checks?.sha && checks.sha !== current.sha)) return { state: "None" }
+  if (current.state !== "Live") return { state: current.state }
+  const url = normalizePreviewUrl(current.previewUrl, thread)
+  return url ? { state: "Live", url, displayUrl: new URL(url).host } : { state: "Failed" }
 }
 
 const countDiffStats = (patch: string): { readonly additions: number; readonly deletions: number } => {

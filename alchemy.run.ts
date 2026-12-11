@@ -254,7 +254,10 @@ export default Alchemy.Stack(
       routesDb: dispatchRoutesDb,
       exactHost,
       ...(previewDomain ? { previewDomain } : {}),
-      env: { USAGE_ANALYTICS: dispatchUsage },
+      env: {
+        USAGE_ANALYTICS: dispatchUsage,
+        ...(!ctx.dev && stageTarget.kind === "production" ? { STATIC_PRODUCTION_DOMAIN: "slop.tech" } : {}),
+      },
     }).pipe(Alchemy.AdoptPolicy.adopt(true));
 
     const cacheBucket = yield* retainStateful(Cloudflare.R2.Bucket("CacheBucket", {}));

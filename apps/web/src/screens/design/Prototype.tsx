@@ -1,6 +1,7 @@
 // spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client"
 import { Badge, Button, Card, Input } from "@repo/ui"
 import { useState } from "react"
+import { PreviewFrame } from "../PreviewFrame.tsx"
 import { type CommentRow, commentVariant, type VersionRow } from "./frames.ts"
 
 interface ViewerProps {
@@ -13,7 +14,7 @@ interface ViewerProps {
 export function PrototypeViewer({ version, comments, selected, onSelect }: ViewerProps) {
   return (
     <div className="relative overflow-hidden rounded-lg border border-border bg-muted">
-      <iframe title={`Prototype version ${version.n}`} src={version.url} className="block aspect-video w-full border-0 bg-background" sandbox="allow-scripts allow-forms" />
+      <PreviewFrame title={`Prototype version ${version.n}`} url={version.url} className="block aspect-video w-full border-0 bg-background" />
       {comments.map((c) => (
         <button
           key={c.n}

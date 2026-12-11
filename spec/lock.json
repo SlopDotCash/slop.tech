@@ -855,7 +855,7 @@
       ],
       "Story: Wire and tool bindings for billing / Billing declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "5360dfd197fd",
+        "2252bc04de52",
         "678a048cc563"
       ]
     },
@@ -1502,87 +1502,87 @@
       ],
       "Story: Check every change / A run takes a push or a merge through ten stages in order, and is running, passed, failed or cancelled": [
         "6cab9bf177d4",
-        "7358c8459a25"
+        "5262a0f7eafb"
       ],
       "Story: Check every change / The leased container reports results for the revision it actually checked": [
-        "6998824782fa",
-        "1972b965e96e",
-        "5970e40d4ae4"
+        "22d5739e38f6",
+        "7cf76abaeaed",
+        "803c5123d5f9"
       ],
       "Story: Check every change / A stage runs only when every stage before it passed": [
         "4f7cf7f07589",
         "1726cac15e80",
-        "e37408147c63"
+        "383c99a46841"
       ],
       "Story: Check every change / A stage that fails ends the run where it stands": [
         "2dae5b4380e0",
         "6551c1b03125",
-        "e37408147c63"
+        "383c99a46841"
       ],
       "Story: Check every change / A run passes only when all ten stages passed": [
         "e3b0c44298fc",
         "b90891f7bcc9",
-        "e37408147c63"
+        "383c99a46841"
       ],
       "Story: Check every change / The position only advances, one stage at a time, and never past the last stage": [
         "e3b0c44298fc",
         "0b2d558ee760",
-        "e37408147c63"
+        "383c99a46841"
       ],
       "Story: Check every change / Every run ends: it passes, fails or is cancelled": [
         "33b3ee7c1536",
         "faee84d0adfc",
-        "e37408147c63"
+        "383c99a46841"
       ],
       "Story: Check every change / A run can pass all ten stages": [
         "e3b0c44298fc",
         "8f653cf888ad",
-        "e37408147c63"
+        "383c99a46841"
       ],
       "Story: Check every change / A run can fail at its proofs, with the six stages before them passed": [
         "e3b0c44298fc",
         "d331e38d4600",
-        "e37408147c63"
+        "383c99a46841"
       ],
       "Story: Check every change / A failed run is opened once, at the stage that failed: a push's in its thread, a merge's in the project chat and on the merged thread": [
         "a6d89d9f3bf4",
         "e719235cd36d",
-        "9361addc6bb2"
+        "b7affc82253a"
       ],
       "Story: Check every change / A failure carries what its stage found": [
         "9989f6b477a3",
         "0a50ec56e0af",
-        "3b64713cfc1d"
+        "58571cfa5d60"
       ],
       "Story: Check every change / A run finds each rule broken, held on traces or held by proof, and a rule it did not reach keeps its last finished state": [
         "e418125f0f01",
         "88f18649333c",
-        "e37408147c63"
+        "383c99a46841"
       ],
       "Story: Check every change / The PRD shows each rule as main's latest finished run found it, and a run on a thread's branch shows only in its thread": [
         "d96d90d20fc7",
         "a0b45a25607a",
-        "9fe23587a5df"
+        "d661d28390b5"
       ],
       "Story: Check every change / A run on main can prove a rule on the PRD, and can find one broken": [
         "e3b0c44298fc",
         "363ed85f091f",
-        "313ad5c7e42f"
+        "f6c108709837"
       ],
       "Story: Check every change / Every failed run is opened": [
         "c1ccfb9aabd6",
         "a13ffb8dcfe3",
-        "e37408147c63"
+        "383c99a46841"
       ],
       "Story: Check every change / A run that failed at its proofs can be opened there": [
         "e3b0c44298fc",
         "b30bc8ede720",
-        "e37408147c63"
+        "383c99a46841"
       ],
       "Story: Check every change / A failed run on main can be opened in the project chat": [
         "e3b0c44298fc",
         "5c5468d66140",
-        "e37408147c63"
+        "383c99a46841"
       ],
       "## Story: Stop paying for stale runs": [
         "5d136791f0b3"
@@ -1590,79 +1590,79 @@
       "Story: Stop paying for stale runs / A newer push to the same branch, or a newer merge to main, cancels a run that is still running": [
         "2f559033ab4c",
         "3de233f128dd",
-        "e37408147c63"
+        "383c99a46841"
       ],
       "Story: Stop paying for stale runs / Closing its thread, deleting its project or suspending its organization cancels a run that is still running": [
         "3f46cea2d340",
         "3da91929cfee",
-        "e37408147c63"
+        "383c99a46841"
       ],
       "Story: Stop paying for stale runs / At a pause, a stage already running finishes within 10 minutes and nothing new starts": [
         "f4898034df06",
         "e5b8983cf347",
-        "9fe23587a5df"
+        "d661d28390b5"
       ],
       "Story: Stop paying for stale runs / Only a cancelled run has a stage cut off": [
         "e3b0c44298fc",
         "fd4694bddb05",
-        "e37408147c63"
+        "383c99a46841"
       ],
       "Story: Stop paying for stale runs / A stage whose inputs did not change is reused from the cache and bills nothing": [
         "d0e32032c477",
         "d41e3b653840",
-        "e37408147c63"
+        "383c99a46841"
       ],
       "Story: Stop paying for stale runs / A run on main reuses its model and proof results only when a trusted run wrote them": [
         "22c6ac2d84f7",
         "bcd3efe1b04a",
-        "e37408147c63"
+        "383c99a46841"
       ],
       "Story: Stop paying for stale runs / Seconds are billed only for stages that really ran": [
-        "bc1560c1e784",
-        "c2b31db09a48",
-        "e37408147c63"
+        "d73842eff76f",
+        "2898cc1299bc",
+        "383c99a46841"
       ],
       "Story: Stop paying for stale runs / A finished run never changes, except that a failed one is opened": [
         "7eda429f7e73",
         "e2f946665576",
-        "e37408147c63"
+        "383c99a46841"
       ],
       "Story: Stop paying for stale runs / Nothing happens to a passed or cancelled run": [
         "b072a16fcf22",
         "58b3b6807860",
-        "5e16976c5383"
+        "6eb3e15961fa"
       ],
       "Story: Stop paying for stale runs / A run can be cancelled part way, with stages still to run": [
         "e3b0c44298fc",
         "ac61c2f863c2",
-        "e37408147c63"
+        "383c99a46841"
       ],
       "Story: Stop paying for stale runs / A cancel can cut a stage off, and can land before anything was billed": [
         "e3b0c44298fc",
         "7fa6fe5c8682",
-        "e37408147c63"
+        "383c99a46841"
       ],
       "Story: Stop paying for stale runs / A run whose inputs did not change passes and bills nothing": [
         "e3b0c44298fc",
         "75380b2c773f",
-        "e37408147c63"
+        "383c99a46841"
       ],
       "Story: Stop paying for stale runs / A push may reuse a model or proof result an ordinary run wrote": [
         "e3b0c44298fc",
         "d9b3826a37c4",
-        "e37408147c63"
+        "383c99a46841"
       ],
       "Story: Stop paying for stale runs / A run on main can reuse every stage when trusted runs wrote its results": [
         "e3b0c44298fc",
         "bf364cc8bfad",
-        "e37408147c63"
+        "383c99a46841"
       ],
       "## Story: Wire and tool bindings for checks": [
         "a3364d028444"
       ],
       "Story: Wire and tool bindings for checks / Checks declares its cross-area wires and read tool": [
         "859efaf31999",
-        "75e50944ba2b",
+        "2a40b5061775",
         "678a048cc563"
       ]
     },
@@ -1911,7 +1911,7 @@
       ],
       "Story: Wire and tool bindings for containers / Containers declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "1099ce2576f5",
+        "bc950dce30f9",
         "678a048cc563"
       ]
     },
@@ -2016,7 +2016,7 @@
     },
     "spec/delivery/index.md": {
       "@document": [
-        "2b9f4dfb3bf9"
+        "e2c9bdf79e8d"
       ],
       "## Story: A message between cells is applied once": [
         "dedf8612e056"
@@ -2339,7 +2339,7 @@
         "3fcf1c0d0452"
       ],
       "## Story: Ship to production safely": [
-        "03a061a40225"
+        "1aee468ba629"
       ],
       "Story: Ship to production safely / A version is offered for production only while it can reach main": [
         "09069338fca7",

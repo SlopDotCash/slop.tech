@@ -747,7 +747,7 @@ pure val acceptChecksBuildRevision: W::Wire = {
 }
 pure val emitContainersReportRevisionChecks: W::Wire = {
   name: "containersReportRevisionChecks", side: W::Emit, from: "containers",
-  after: Set("endRun"), to: "checks",
+  after: Set("endRun", "destroy"), to: "checks",
   does: "reportRevisionChecks", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val acceptIdentityStopContainers: W::Wire = {

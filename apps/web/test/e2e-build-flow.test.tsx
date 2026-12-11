@@ -3,7 +3,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
 import type { AddressInfo } from "node:net"
 import { assert, it } from "@effect/vitest"
-import { ids } from "@vc/kit"
+import { ids, threadNumberOf } from "@vc/kit"
 import { Layer, ManagedRuntime } from "effect"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
@@ -341,6 +341,15 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
   const chatSub = `thread:${srv.orgId}/${projectId}/${threadId}/chat/${threadId}`
   const checksSub = `project:${srv.orgId}/${projectId}/checks/${threadId}`
   const hostingSub = `project:${srv.orgId}/${projectId}/hosting/`
+  const thread = threadNumberOf(threadId)
+  const sha = "a".repeat(40)
+  const previewUrl = `https://acme--todo--t${thread}.preview-staging.slop.tech`
+  const hosting = (state: string, url = previewUrl, revision = sha, owner = threadId) => {
+    srv.publish(hostingSub, { pushed: 1, production: 0, paused: false, stopped: false }, [{
+      kind: "hosting_detail",
+      previews: [{ thread, threadId: owner, sha: revision, scriptName: "prev-todo-t1", previewUrl: url, state, updatedAt: Date.now() }],
+    }])
+  }
   const containerSub = `container:${srv.orgId}/${projectId}/${srv.containerId}/containers/${srv.containerId}`
 
   act(() => {
@@ -349,6 +358,7 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
       kind: "checks_detail",
       runKey: threadId,
       thread: threadId,
+      sha,
       stages: [
         { name: "Restore", label: "Set up", status: "ok", cached: true, secs: 1 },
         { name: "Generate", label: "Generate", status: "ok", secs: 2 },
@@ -362,12 +372,9 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
         { name: "Preview", label: "Deploy preview", status: "ok", secs: 2 },
       ],
       checkLog: "All 10 stages passed in 19s",
-      previewUrl: "https://todo-prev.slop.example",
+      previewUrl,
     }])
-    srv.publish(hostingSub, { pushed: 1, production: 0, paused: false, stopped: false }, [{
-      kind: "hosting_detail",
-      previews: [{ thread: 1, threadId, scriptName: "prev-todo-t1", previewUrl: "https://todo-prev.slop.example", state: "Live", updatedAt: Date.now() }],
-    }])
+    hosting("Live", previewUrl, sha, "other-thread")
     srv.publish(chatSub, {
       stage: "Review", need: "NoNeed", mode: "Build", autoMerge: false, cantMerge: false, checksPassed: true, checksFailed: false,
       agents: 0, subagents: 0, commands: 0, failures: 0, steers: 0, stopped: false, restarted: false, paused: false, starterLeft: false, merged: false,
@@ -377,15 +384,16 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
       turns: [
         { id: "t-user-1", role: "user", kind: "message", mode: "Build", text: "a simple todo app", createdAt: 1 },
         { id: "t-ack-1", role: "assistant", kind: "ack", text: "Got it — spinning up a container and building your simple todo app.", createdAt: 2 },
-        { id: "t-sum-1", role: "assistant", kind: "summary", text: "Built the todo app with add, complete, and filter actions.", previewUrl: "https://todo-prev.slop.example", diffSummary: "2 files changed (+48 / -0)", createdAt: 3 },
+        { id: "t-sum-1", role: "assistant", kind: "summary", text: "Built the todo app with add, complete, and filter actions.", previewUrl, diffSummary: "2 files changed (+48 / -0)", createdAt: 3 },
       ],
       draftAttachments: [],
       buildState: {
         phase: "ready",
+        sha,
         currentStep: "Preview live",
         containerId: srv.containerId,
         sandboxId: "sbx_todo_1",
-        previewUrl: "https://todo-prev.slop.example",
+        previewUrl,
         diffFiles: [
           { path: "src/App.tsx", additions: 28, deletions: 0, patch: "@@ -0,0 +1,2 @@\n+export function App() {\n+  return <h1>Todos</h1>\n+}" },
           { path: "src/TodoList.tsx", additions: 20, deletions: 0, patch: "@@ -0,0 +1,2 @@\n+export function TodoList() {\n+  return <ul />\n+}" },
@@ -404,6 +412,27 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
   await page.shows("2 files changed")
   await page.shows("src/App.tsx")
   await page.shows("src/TodoList.tsx")
+  await clickButton("Preview")
+  await page.shows("Waiting for a published preview.")
+  const noPreview = () => {
+    assert.isNull(document.querySelector('iframe[title="Live preview"]'))
+    assert.isNull(document.querySelector('a[href*="preview-staging.slop.tech"]'))
+    assert.notInclude(document.body.textContent ?? "", "Preview ready")
+  }
+  noPreview()
+  act(() => hosting("Failed"))
+  await page.shows("This preview is unavailable.")
+  noPreview()
+  act(() => hosting("Live", previewUrl, "b".repeat(40)))
+  await page.shows("Waiting for a published preview.")
+  noPreview()
+  act(() => hosting("Live", "https://slop.tech/signin"))
+  await page.shows("This preview is unavailable.")
+  noPreview()
+  act(() => hosting("Building"))
+  await page.shows("Building live preview…")
+  noPreview()
+  act(() => hosting("Live"))
   await page.shows("Preview ready")
 
   await clickButton("Checks")
@@ -413,9 +442,15 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
 
   await clickButton("View preview")
   const iframe = await vi.waitFor(() => document.querySelector<HTMLIFrameElement>('iframe[title="Live preview"]') ?? assert.fail("no preview iframe"), { timeout: 4000 })
-  assert.strictEqual(iframe.getAttribute("src"), "https://todo-prev.slop.example")
+  assert.strictEqual(iframe.getAttribute("src"), previewUrl)
+  assert.strictEqual(iframe.getAttribute("sandbox"), "allow-scripts allow-forms")
+  assert.strictEqual(iframe.getAttribute("referrerpolicy"), "no-referrer")
+  assert.isFalse(iframe.hasAttribute("srcdoc"))
   await clickButton("Mobile")
   assert.include(iframe.className, "w-[375px]")
+  act(() => hosting("Lapsed"))
+  await page.shows("This preview has expired.")
+  noPreview()
 
   const composer = await vi.waitFor(() => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message coordinator"]') ?? assert.fail("no composer"), { timeout: 4000 })
   setInput(composer, "add due dates and dark mode")
@@ -436,10 +471,10 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
       turns: [
         { id: "t-user-1", role: "user", kind: "message", mode: "Build", text: "a simple todo app", createdAt: 1 },
         { id: "t-user-2", role: "user", kind: "message", mode: "Build", text: "add due dates and dark mode", createdAt: 4 },
-        { id: "t-sum-2", role: "assistant", kind: "summary", text: "Added due dates and dark mode toggle.", previewUrl: "https://todo-prev.slop.example", createdAt: 5 },
+        { id: "t-sum-2", role: "assistant", kind: "summary", text: "Added due dates and dark mode toggle.", previewUrl, createdAt: 5 },
       ],
       draftAttachments: [],
-      buildState: { phase: "ready", currentStep: "Preview live", previewUrl: "https://todo-prev.slop.example", steps: [] },
+      buildState: { phase: "ready", currentStep: "Preview live", previewUrl, steps: [] },
     }])
   })
 

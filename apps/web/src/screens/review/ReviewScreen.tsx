@@ -2,7 +2,7 @@
 import { Alert, Badge, Button, Card, EmptyState, Input, Label, Select, SelectOption, Textarea } from "@repo/ui"
 import { Effect, Schema, Stream } from "effect"
 import { useState } from "react"
-import { CommentSchema, type ReplyRow, VersionSchema } from "../design/frames.ts"
+import { CommentSchema, isPrototypeVersion, type ReplyRow, VersionSchema } from "../design/frames.ts"
 import { CommentThread, PrototypeViewer } from "../design/Prototype.tsx"
 import { useLive } from "../../live.ts"
 import { attempt } from "../../run.ts"
@@ -95,6 +95,7 @@ function ReviewBody({ runtime, link, review }: { readonly runtime: AppRuntime; r
     )
   }
   const version = versions.find((v) => v.n === versionPick) ?? newest
+  if (!isPrototypeVersion(version)) return <EmptyState title="This preview is unavailable." />
   const comments = [...review.comments, ...added]
     .filter((c) => c.v <= version.n)
     .map((c) => ({ ...c, replies: [...c.replies, ...(replies[c.n] ?? [])] }))

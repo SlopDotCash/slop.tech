@@ -31,6 +31,11 @@ export const RevisionChecksSchema = Schema.Struct({
       seconds: Schema.Array(stageSeconds).check(Schema.isMaxLength(9)),
       failedSeconds: stageSeconds,
     }),
+    Schema.Struct({
+      kind: Schema.Literal("failed"),
+      seconds: Schema.Tuple([]),
+      failedSeconds: Schema.Literal(0),
+    }),
   ]),
 })
 

@@ -145,10 +145,12 @@ export const accept: <Ev, By, Detail, Msg>(
   sender: AcceptRule<Ev, By, Detail, Msg>["sender"],
 ) => AcceptRule<Ev, By, Detail, Msg> = accepting
 
+type ListenerEvents<Ev, Detail> = ReadonlyArray<{ readonly key?: InstanceKey; readonly event: Ev; readonly detail: Detail }>
+
 export interface Listener<Ev, By, Detail, Outside> {
   readonly type: string
   readonly decode: Schema.Schema<Outside>
-  /** @throws {never} */ readonly event: (o: Outside) => ReadonlyArray<{ readonly event: Ev; readonly detail: Detail }>
+  /** @throws {never} */ readonly event: (o: Outside, key: InstanceKey) => ListenerEvents<Ev, Detail> | Effect.Effect<ListenerEvents<Ev, Detail>, never, CellStore>
   /** @throws {never} */ readonly onRejected?: (o: Outside) => { readonly event: Ev; readonly detail: Detail }
   readonly sender: (delivered: Verified<Extract<Principal, { kind: "service" }>>) => Effect.Effect<By>
 }
@@ -167,7 +169,7 @@ export interface ToolInstance {
 
 export interface ToolHandler<Input, Out> {
   /** @throws {never} */ readonly at: (input: Input) => { readonly cell: CellRef; readonly key: InstanceKey }
-  readonly run: (acting: Acting, input: Input, send: SendIn) => Effect.Effect<Out, ToolError>
+  readonly run: (acting: Acting, input: Input, send: SendIn, read: Effect.Effect<Frame>) => Effect.Effect<Out, ToolError>
 }
 export type SendIn = <Ev, By>(key: InstanceKey, event: Ev, by: By, detail?: unknown) => Effect.Effect<{ readonly before: unknown; readonly after: unknown }, ToolError>
 

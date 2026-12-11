@@ -74,8 +74,10 @@ it.effect(`A message between cells is applied once: a step commits with its outb
   try same(count(project, "outbox"), 1)
   try same(try state(org, "toy__tally", "tally"), { total: 0 })
 
-  const replayed = try callTool(project, "add", { key, note: "first" }, "idem-1")
+  const replayed = try callTool(project, "add", { note: "first", key }, "idem-1")
   try same(replayed, added)
+  const changed = try callTool(project, "add", { key, note: "different" }, "idem-1")
+  try same(changed.kind === "refused" && changed.why.kind, "NotAnInput")
   try same(try state(project, "toy__ledger", key), { count: 1, secrets: 0 })
 
   const refused = try callTool(project, "addThenRefuse", { key, note: "never" })
@@ -391,7 +393,10 @@ it.effect(`Work as a team: two people who send the same tool with the same idemp
   try check(mine.kind === "done" && mine.value === "mine", "the first person's add was not done")
   try check(theirs.kind === "done" && theirs.value === "theirs", "the second person got the first person's result")
   try same(try state(project, "toy__ledger", key), { count: 2, secrets: 0 })
-  try same(try callTool(project, "add", { key, note: "again" }, "shared-key"), mine)
+  const conflict = try callTool(project, "add", { key, note: "again" }, "shared-key")
+  try same(conflict.kind === "refused" && conflict.why.kind, "NotAnInput")
+  try same(try callTool(project, "add", { key, note: "mine" }, "shared-key"), mine)
+  try same(try state(project, "toy__ledger", key), { count: 2, secrets: 0 })
 })
 
 

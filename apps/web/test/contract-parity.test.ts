@@ -205,9 +205,12 @@ it(`Web list URLs, Control D1 list envelopes, and Quint Org/Wallet cell states d
     sections: [{ id: "deposits", title: "Deposits", links: [{ spec: "payments", story: "s4" }] }],
   })
 
-  const orgWatch = { schema: OrgFrame, cell: { kind: "org" as const, org }, area: "identity", key: "" as InstanceKey }
+  const orgWatch = { schema: OrgFrame, cell: { kind: "org" as const, org }, area: "identity", key: String(person) as InstanceKey }
   const normalizedOrg = normalizeCellState(orgWatch, { owners: 1, admins: 0, developers: 1, billers: 0, watched: "Admin", suspended: false })
   assert.deepStrictEqual(Schema.decodeUnknownSync(OrgFrame)(normalizedOrg), { name: "", role: "Admin" })
+  for (const malformed of [{ owners: 1 }, { watched: "Outsider" }, { watched: "Owner", role: null }, { watched: "Owner", role: "Unknown" }]) {
+    assert.strictEqual(Schema.decodeUnknownOption(OrgFrame)(normalizeCellState(orgWatch, malformed))._tag, "None")
+  }
 
   const meterWatch = { schema: MeterFrame, cell: { kind: "org" as const, org }, area: "billing", key: "" as InstanceKey }
   const normalizedMeter = normalizeCellState(meterWatch, {
@@ -263,7 +266,7 @@ it(`Web list URLs, Control D1 list envelopes, and Quint Org/Wallet cell states d
         phase: "ready",
         currentStep: "Preview ready",
         steps: [{ id: "provision", label: "Provision workspace", status: "done" }],
-        previewUrl: "https://todo.preview.slop.example",
+        previewUrl: "https://acme--todo--t1.preview.slop.tech",
         diffFiles: [{ path: "src/App.tsx", additions: 12, deletions: 1, patch: "@@ -1 +1 @@\n-old\n+new" }],
       },
     }],
@@ -274,7 +277,7 @@ it(`Web list URLs, Control D1 list envelopes, and Quint Org/Wallet cell states d
   assert.strictEqual(decodedChat.threads[0]?.state, "review")
   assert.strictEqual(decodedChat.threads[0]?.checksPassed, true)
   assert.strictEqual(decodedChat.threads[0]?.messages?.length, 2)
-  assert.strictEqual(decodedChat.threads[0]?.previewUrl, "https://todo.preview.slop.example")
+  assert.strictEqual(decodedChat.threads[0]?.previewUrl, "https://acme--todo--t1.preview.slop.tech")
 
   const projectWatch = { schema: ProjectCellFrame, cell: { kind: "project" as const, org, project }, area: "projects", key: project as unknown as InstanceKey }
   const decodedProject = Schema.decodeUnknownSync(ProjectCellFrame)(normalizeCellState(projectWatch, { name: "", phase: "Provisioning", provisioned: 2, running: 1, waiting: 0, mirrored: false }, [{ kind: "project_meta", name: "Simple todo", prompt: "a simple todo app", createdAt: 1 }]))
@@ -288,10 +291,20 @@ it(`Web list URLs, Control D1 list envelopes, and Quint Org/Wallet cell states d
   assert.strictEqual(decodedChecks.stages[6]?.state, "run")
 
   const hostingWatch = { schema: HostingCellFrame, cell: { kind: "project" as const, org, project }, area: "hosting", key: "" as InstanceKey }
-  const decodedHosting = Schema.decodeUnknownSync(HostingCellFrame)(normalizeCellState(hostingWatch, { pushed: 1, production: 0, paused: false, stopped: false }, [{ kind: "hosting_detail", previews: [{ thread: 1, threadId, previewUrl: "https://todo.preview.slop.example", state: "Live" }] }]))
-  assert.strictEqual(decodedHosting.previews[0]?.previewUrl, "https://todo.preview.slop.example")
-  assert.strictEqual(normalizePreviewUrl("https://todo.preview.slop.example"), "https://todo.preview.slop.example")
-  assert.strictEqual(normalizePreviewUrl("todo.preview.slop.example"), "https://todo.preview.slop.example")
+  const decodedHosting = Schema.decodeUnknownSync(HostingCellFrame)(normalizeCellState(hostingWatch, { pushed: 1, production: 0, paused: false, stopped: false }, [{ kind: "hosting_detail", previews: [{ thread: 1, threadId, previewUrl: "https://acme--todo--t1.preview.slop.tech", state: "Live" }] }]))
+  assert.strictEqual(decodedHosting.previews[0]?.previewUrl, "https://acme--todo--t1.preview.slop.tech")
+  assert.strictEqual(normalizePreviewUrl("https://acme--todo--t1.preview.slop.tech"), "https://acme--todo--t1.preview.slop.tech")
+  assert.strictEqual(normalizePreviewUrl("acme--todo--t1.preview.slop.tech"), "https://acme--todo--t1.preview.slop.tech")
+  const invalid = [
+    "https://slop.tech/signin", "https://staging.slop.tech", "http://acme--todo--t1.preview.slop.tech",
+    "https://user@acme--todo--t1.preview.slop.tech", "https://acme--todo--t1.preview.slop.tech.example",
+    "https://acme--todo--t1.preview.slop.tech:443/login", "https://acme--todo--t2.preview.slop.tech",
+    "javascript:alert(1)", "data:text/html,preview", "//acme--todo--t1.preview.slop.tech",
+  ]
+  const blocked = Schema.decodeUnknownSync(HostingCellFrame)(normalizeCellState(hostingWatch, {}, [{
+    kind: "hosting_detail", previews: invalid.map((previewUrl) => ({ thread: 1, threadId, previewUrl, state: "Live" })),
+  }]))
+  assert.isFalse(blocked.previews.some((entry) => entry.state === "Live" || entry.previewUrl !== undefined))
 
   const containerWatch = { schema: ContainerCellFrame, cell: { kind: "container" as const, org, project, container: "ctr_01J00000000000000000000001" as never }, area: "containers", key: "ctr_01J00000000000000000000001" as InstanceKey }
   const decodedContainer = Schema.decodeUnknownSync(ContainerCellFrame)(normalizeCellState(containerWatch, { phase: "Busy", restored: true, runs: 1, stopped: false }, [{ kind: "container_detail", sandboxId: "sbx-1", currentCommand: "pnpm test" }]))
