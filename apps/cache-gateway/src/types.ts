@@ -90,7 +90,7 @@ export interface MeteringRecord {
 }
 
 export interface BlobObject {
-  readonly body: Uint8Array;
+  readonly body: Uint8Array<ArrayBuffer>;
   readonly customMetadata?: Readonly<Record<string, string>>;
 }
 
@@ -113,7 +113,7 @@ export interface BlobStore {
   delete(key: string): Promise<void>;
 }
 
-export interface MetadataIndex {
+export interface MetadataStore {
   get(namespace: string, key: string): Promise<CacheEntryRecord | null>;
   put(record: CacheEntryRecord): Promise<void>;
   delete(namespace: string, key: string): Promise<boolean>;
@@ -123,6 +123,18 @@ export interface MetadataIndex {
   listEvents(orgId?: string): Promise<readonly ArtifactEventRecord[]>;
   recordMetering(reading: MeteringRecord): Promise<void>;
   listMetering(orgId?: string): Promise<readonly MeteringRecord[]>;
+}
+
+export interface MetadataIndex extends MetadataStore {
+  admit(record: CacheEntryRecord, quotaBytes: number): Promise<readonly CacheEntryRecord[] | null>;
+  touch(record: CacheEntryRecord, access: CacheAccess): Promise<CacheEntryRecord | null>;
+  remove(record: CacheEntryRecord): Promise<boolean>;
+}
+
+export interface CacheAccess {
+  readonly at: number;
+  readonly isLent: boolean;
+  readonly isRelied: boolean;
 }
 
 export interface R2ObjectLike {
@@ -158,7 +170,7 @@ export interface D1PreparedStatementLike {
 
 export interface D1DatabaseLike {
   prepare(query: string): D1PreparedStatementLike;
-  exec(query: string): Promise<unknown>;
+  batch<T>(statements: readonly D1PreparedStatementLike[]): Promise<readonly { readonly results: readonly T[] }[]>;
 }
 
 export interface ExecutionContextLike {
@@ -216,11 +228,16 @@ export function isShareableKind(kind: CacheKind): boolean {
   return kind === "PackageStore" || kind === "Toolchains";
 }
 
-export function ttlMsFor(kind: CacheKind, trusted: boolean): number {
-  if ((kind === "BuildOutput" || kind === "InstalledPackages") && !trusted) {
-    return SHORT_LIFE_MS;
-  }
-  return LONG_LIFE_MS;
+export function ttlMsFor(kind: CacheKind): number {
+  return kind === "BuildOutput" || kind === "InstalledPackages" ? SHORT_LIFE_MS : LONG_LIFE_MS;
+}
+
+export function isExpired(record: CacheEntryRecord, nowMs: number): boolean {
+  return nowMs - record.lastAccessedAtMs >= ttlMsFor(record.kind);
+}
+
+export function lruOrder(a: CacheEntryRecord, b: CacheEntryRecord): number {
+  return a.lastAccessedAtMs - b.lastAccessedAtMs || a.createdAtMs - b.createdAtMs || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
 }
 
 export function orgNamespace(orgId: string): string {

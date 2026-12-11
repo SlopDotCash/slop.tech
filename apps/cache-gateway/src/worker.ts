@@ -177,18 +177,16 @@ async function handleTurbo(request: Request, url: URL, principal: CachePrincipal
       ...(read.entry.manifestSignature !== undefined ? { "x-cache-manifest-signature": read.entry.manifestSignature } : {}),
     };
     if (request.method === "HEAD") return new Response(null, { status: 200, headers });
-    const out = new Uint8Array(read.body?.byteLength ?? 0);
-    if (read.body !== undefined) out.set(read.body);
-    return new Response(out.buffer, { status: 200, headers });
+    return new Response(read.body, { status: 200, headers });
   }
   if (request.method === "PUT") {
-    const body = new Uint8Array(await request.arrayBuffer());
     const stored = await runtime.engine.put({
       principal,
       namespace: resolved.namespace,
       key,
       kind: "BuildOutput",
-      body,
+      body: request.body,
+      contentLength: parseOptionalInt(request.headers.get("content-length")),
       declaredSha256: extractDeclaredSha(request),
       durationMs: parseOptionalInt(request.headers.get("x-artifact-duration")),
       tag: request.headers.get("x-artifact-tag") ?? undefined,
@@ -255,13 +253,13 @@ async function handleV1Entries(
   if (request.method === "PUT") {
     const kind = resolveKind(url, request);
     if (kind === null) return jsonResponse({ ok: false, error: "invalid_kind", message: "Unsupported cache entry kind." }, 400);
-    const body = new Uint8Array(await request.arrayBuffer());
     const stored = await runtime.engine.put({
       principal,
       namespace,
       key,
       kind,
-      body,
+      body: request.body,
+      contentLength: parseOptionalInt(request.headers.get("content-length")),
       declaredSha256: extractDeclaredSha(request),
       tag: request.headers.get("x-artifact-tag") ?? undefined,
     });
@@ -308,9 +306,7 @@ async function handleV1Entries(
       ...(read.entry.manifestSignature !== undefined ? { "x-cache-manifest-signature": read.entry.manifestSignature } : {}),
     };
     if (request.method === "HEAD") return new Response(null, { status: 200, headers });
-    const out = new Uint8Array(read.body?.byteLength ?? 0);
-    if (read.body !== undefined) out.set(read.body);
-    return new Response(out.buffer, { status: 200, headers });
+    return new Response(read.body, { status: 200, headers });
   }
   if (request.method === "DELETE") {
     const deleted = await runtime.engine.remove({ principal, namespace, key });
