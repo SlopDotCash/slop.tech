@@ -397,6 +397,36 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
       body: JSON.stringify({ org, project, text: "signed in by real cookie" }),
     }))
 
+    const grant_type = "urn:ietf:params:oauth:grant-type:device_code"
+    const resource = `${base}/mcp`
+    const { client_id } = try promise(() => auth.api.registerOAuthClient({ body: {
+      client_name: "vibecloud", redirect_uris: ["http://127.0.0.1:33418/callback"], token_endpoint_auth_method: "none",
+      grant_types: [grant_type], response_types: [],
+    } }))
+    const grant = (scope: string) => promise(async () => {
+      const code = await auth.api.deviceCode({ body: { client_id, scope, resource } })
+      const prompted = await httpCall(handler, `${base}/auth/device?user_code=${code.user_code}`, { headers: { cookie } })
+      assert.strictEqual(prompted.status, 200)
+      const approved = await httpCall(handler, `${base}/auth/device/approve`, {
+        method: "POST", headers: { "content-type": "application/json", cookie, origin: base },
+        body: JSON.stringify({ userCode: code.user_code }),
+      })
+      assert.strictEqual(approved.status, 200)
+      const token = await auth.api.oauth2Token({ body: { grant_type, device_code: code.device_code, client_id, resource } })
+      return token.access_token
+    })
+    const identityOnly = try grant("openid")
+    const authorized = try grant("openid mcp")
+    const addNote = (token: string, extra: Record<string, string> = {}) => promise(() => httpCall(handler, `${base}/api/v1/tools/notes_add`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}`, origin: base, ...extra },
+      body: JSON.stringify({ org, project, text: "from agent" }),
+    }))
+    const deniedAgent = try addNote(identityOnly)
+    const deniedWithCookie = try addNote(identityOnly, { cookie })
+    const malformedWithCookie = try addNote("", { cookie })
+    const calledByAgent = try addNote(authorized)
+
     const mintTs = () => promise(async () => {
       const res = await twinJson(`${endpoints.turnstile}/__twin/tokens`, {
         method: "POST",
@@ -470,6 +500,8 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
       assert.deepStrictEqual(refusedOrigins.map(({ status }) => status), [401, 401, 401])
       assert.strictEqual(calledWithSession.status, 200)
       assert.deepStrictEqual((calledWithSession.body as { readonly value?: { readonly notes: ReadonlyArray<string> } }).value, { notes: ["signed in by real cookie"] })
+      assert.deepStrictEqual([deniedAgent.status, deniedWithCookie.status, malformedWithCookie.status, calledByAgent.status], [401, 401, 401, 200])
+      assert.deepStrictEqual((calledByAgent.body as { readonly value?: unknown }).value, { notes: ["signed in by real cookie", "from agent"] })
       assert.strictEqual(tsReplay.status, 403)
       assert.deepStrictEqual([rate2.status, rate3.status, rate4.status], [200, 200, 429])
       assert.strictEqual(tombstonedOrg.status, 400)
