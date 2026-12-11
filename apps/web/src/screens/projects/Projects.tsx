@@ -1,4 +1,4 @@
-// spec/web/index.md, "Story: Find and manage my projects"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Shared with me lists the live projects others shared with the person, and someone invited to edit acts as a viewer until they have a paid plan"
+// spec/web/index.md, "Story: Find and manage my projects"; spec/web/index.md, "Story: Create the app, follow its build and publish it"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Shared with me lists the live projects others shared with the person, and someone invited to edit acts as a viewer until they have a paid plan"
 import {
   Alert,
   Button,
@@ -17,13 +17,14 @@ import { ids, type OrgId } from "@vc/kit"
 import { Stream } from "effect"
 import { useState } from "react"
 import { useMachine } from "../../../gen/web.react.ts"
-import { actionsOn, daysLeft, enoughToStart, sharedAccess, type Shelf, teamsOf } from "../../../gen/web.effect.vibe"
+import { actionsOn, type CardSaid, daysLeft, dotOn, enoughToStart, sharedAccess, type Shelf, teamsOf } from "../../../gen/web.effect.vibe"
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
 import { mine, onShelf, type ProjectCard } from "../../lists.vibe"
 import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
 import { accountOf, spacesOf } from "../../account.vibe"
+import { cardSaidNow, cardViewOf, primaryNow } from "../../building.vibe"
 import { createProject, restoreProject, startKept } from "../../projects.vibe"
 import { to } from "../../routes.ts"
 import { attempt } from "../../run.ts"
@@ -132,8 +133,33 @@ function Tile({ runtime, card, now, owner, onOpen }: { readonly runtime: AppRunt
       <div className="flex items-center justify-between gap-2">
         <span className="text-sm text-muted-foreground">{owner === undefined ? where : `${owner} · ${card.access === "Editor" ? "Can edit" : "Can view"}`}</span>
         {actions.includes("Restore") ? <div className="relative z-10"><RestoreButton runtime={runtime} card={card} /></div> : null}
+        {card.phase === "Active" ? <AppStatus runtime={runtime} card={card} /> : null}
       </div>
     </li>
+  )
+}
+
+const cardWords: Readonly<Record<CardSaid, string>> = {
+  SaysNothing: "",
+  SaysBuilding: "Building the app",
+  SaysFailed: "The build failed",
+  SaysPreviewReady: "Preview ready",
+  SaysDesignChanged: "The design changed since the app was built",
+  SaysPublished: "Published",
+  SaysPaused: "Paused",
+  SaysTakenDown: "Taken down",
+}
+
+function AppStatus({ runtime, card }: { readonly runtime: AppRuntime; readonly card: ProjectCard }) {
+  const app = useLive(runtime, `app-card/${card.org}/${card.project}`, () => cardViewOf(card.org, card.project))
+  if (app.kind !== "value") return null
+  const said = cardWords[cardSaidNow(app.value)]
+  if (said === "") return null
+  return (
+    <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+      {dotOn(primaryNow(app.value)) ? <span role="img" aria-label="Something new" className="size-2 rounded-full bg-primary" /> : null}
+      {said}
+    </span>
   )
 }
 

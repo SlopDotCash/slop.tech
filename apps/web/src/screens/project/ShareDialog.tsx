@@ -6,6 +6,7 @@ import { type FormEvent, useState } from "react"
 import type { Audience, Can, Part, Share } from "../../../gen/review.effect.vibe"
 import { linkShown, previewLinkShown, type ShareOffer, shareOffers, teamsOf } from "../../../gen/web.effect.vibe"
 import { spacesOf } from "../../account.vibe"
+import { appViewOf } from "../../building.vibe"
 import { Link } from "../../Link.tsx"
 import type { ProjectCard } from "../../lists.vibe"
 import { useLive } from "../../live.ts"
@@ -13,7 +14,7 @@ import { to } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import type { AppRuntime, AppServices } from "../../runtime.vibe"
 import type { Viewer } from "../../session.vibe"
-import { appOf, chooseWho, type Grantee, granteesOf, invite, type Invitee, sharingOf, uninvite } from "../../sharing.vibe"
+import { chooseWho, type Grantee, granteesOf, invite, type Invitee, sharingOf, uninvite } from "../../sharing.vibe"
 import { LoadFailed } from "../../shell/Notices.tsx"
 import type { Refused } from "../../transport.vibe"
 
@@ -139,7 +140,7 @@ function PartShare({ runtime, card, owner, part, label, share, grantees, teams, 
 export function ShareDialog({ runtime, viewer, card, owner, onClose }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly card: ProjectCard; readonly owner: string; readonly onClose: () => void }) {
   const sharing = useLive(runtime, `sharing/${card.project}`, () => sharingOf(card.org, card.project))
   const grantees = useLive(runtime, `grantees/${card.project}`, () => granteesOf(card.org, card.project))
-  const app = useLive(runtime, `app/${card.project}`, () => appOf(card.org, card.project))
+  const app = useLive(runtime, `app/${card.org}/${card.project}`, () => appViewOf(card.org, card.project))
   const spaces = useLive(runtime, `spaces/${viewer.id}`, () => spacesOf(viewer.id))
   const teams = spaces.kind === "value" ? teamsOf([...spaces.value]).flatMap((t) => (t.org === "" ? [] : [{ org: t.org as OrgId, name: t.name }])) : []
   return (
@@ -161,7 +162,7 @@ export function ShareDialog({ runtime, viewer, card, owner, onClose }: { readonl
                 share={part === "Design" ? sharing.value.design : sharing.value.preview}
                 grantees={grantees.kind === "value" ? grantees.value.filter((g) => g.part === part) : []}
                 teams={teams}
-                app={app.kind === "value" ? app.value : ""}
+                app={app.kind === "value" ? app.value.name.name : ""}
               />
             ))}
           </div>

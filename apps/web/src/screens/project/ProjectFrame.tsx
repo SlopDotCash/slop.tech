@@ -1,10 +1,11 @@
-// spec/web/index.md, "Story: Find and manage my projects"; spec/web/index.md, "Story: Share a project and open what is shared"; spec/web/index.md, "Shared with me lists the live projects others shared with the person, and someone invited to edit acts as a viewer until they have a paid plan"; spec/web/index.md, "The owner and anyone who can edit download a copy of the design and its stories; someone who can view does not"; spec/web/index.md, "Story: Work on the design on its canvas"; spec/web/index.md, "On a phone the project shows the chat or the tab's canvas, one at a time"; spec/web/index.md, "Story: Write the stories and link them to the design"; spec/web/index.md, "Story: Send from the workspace"; spec/projects/index.md, "Story: Keep my work mine"; spec/design/index.md, "Story: Undo, redo and restore"
-import { Alert, Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, EmptyState, Skeleton, useToast } from "@repo/ui"
+// spec/web/index.md, "Story: Find and manage my projects"; spec/web/index.md, "Story: Create the app, follow its build and publish it"; spec/web/index.md, "Story: Share a project and open what is shared"; spec/web/index.md, "Shared with me lists the live projects others shared with the person, and someone invited to edit acts as a viewer until they have a paid plan"; spec/web/index.md, "The owner and anyone who can edit download a copy of the design and its stories; someone who can view does not"; spec/web/index.md, "Story: Work on the design on its canvas"; spec/web/index.md, "On a phone the project shows the chat or the tab's canvas, one at a time"; spec/web/index.md, "Story: Write the stories and link them to the design"; spec/web/index.md, "Story: Send from the workspace"; spec/projects/index.md, "Story: Keep my work mine"; spec/design/index.md, "Story: Undo, redo and restore"
+import { Alert, Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, Skeleton, useToast } from "@repo/ui"
 import { ids, type ProjectId } from "@vc/kit"
 import { useCallback, useState } from "react"
 import { actionsOn, downloads, planLine, sharedAccess, shareOffers, type Side } from "../../../gen/web.effect.vibe"
 import { useMachine } from "../../../gen/web.react.ts"
 import { accountOf, membersOf } from "../../account.vibe"
+import { appViewOf } from "../../building.vibe"
 import { talkOf } from "../../chat.vibe"
 import { designOf } from "../../design.vibe"
 import { Icon, type IconName } from "../../Icon.tsx"
@@ -23,6 +24,7 @@ import { Shell } from "../../shell/Shell.tsx"
 import { DeleteProject, RenameProject } from "../projects/ProjectDialogs.tsx"
 import { useDuplicate } from "../projects/useDuplicate.ts"
 import { type Place, undoOrRedo } from "./acting.tsx"
+import { type AppDialog, AppDialogs, AppPane, BuildNotice, PrimaryAction } from "./App.tsx"
 import { Composer } from "./Composer.tsx"
 import { DesignCanvas } from "./Design.tsx"
 import { HistoryPane } from "./History.tsx"
@@ -96,6 +98,9 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
   const canEdit = actions.includes("Rename")
   const chat = useLive(runtime, `chat/${org}/${project}/${canEdit ? "edit" : "view"}`, () => talkOf(org, project, canEdit))
   const talk = chat.kind === "value" ? chat.value : undefined
+  const app = useLive(runtime, `app/${org}/${project}`, () => appViewOf(org, project))
+  const view = app.kind === "value" ? app.value : undefined
+  const [appDialog, setAppDialog] = useState<AppDialog>("none")
   const account = useLive(runtime, `account/${viewer.id}`, () => accountOf(viewer.id))
   const members = useLive(runtime, `members/${org}`, () => membersOf(org))
   const grantees = useLive(runtime, `grantees/${project}`, () => granteesOf(org, project))
@@ -203,19 +208,29 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
       <Presence runtime={runtime} org={org} project={project} as={viewer.id} />
       {shares ? <Button asChild size="sm" variant="outline"><Link to={to.share(project, pane)}><Icon name="share" />Share</Link></Button> : null}
       {undo}
+      {canEdit && pane !== "app" && view !== undefined ? <PrimaryAction place={place} view={view} account={account.kind === "value" ? account.value.account : undefined} shown={shown} onOpen={setAppDialog} /> : null}
     </div>
   )
 
   const canvas = pane === "history" ? (
     <HistoryPane place={place} viewer={viewer.id} canEdit={canEdit} />
   ) : pane === "app" ? (
-    <div className="flex flex-1 items-center justify-center p-6"><EmptyState title="No app yet" /></div>
+    <AppPane
+      place={place}
+      view={view}
+      failed={app.kind === "failed" ? <LoadFailed why={app.error} retry={app.retry} subject="The app" /> : design.kind === "failed" ? <LoadFailed why={design.error} retry={design.retry} subject="The design" /> : null}
+      shown={shown}
+      account={account.kind === "value" ? account.value.account : undefined}
+      canEdit={canEdit}
+      gate={state?.gate ?? "Unread"}
+      onOpen={setAppDialog}
+    />
   ) : design.kind === "failed" ? (
     <div className="flex-1 p-4"><LoadFailed why={design.error} retry={design.retry} subject="The design" /></div>
   ) : shown === undefined ? (
     <Skeleton className="m-4 flex-1 rounded-xl" />
   ) : pane === "stories" ? (
-    <StoriesPane place={place} shown={shown} talk={talk} account={account.kind === "value" ? account.value.account : undefined} canEdit={canEdit} />
+    <StoriesPane place={place} shown={shown} talk={talk} account={account.kind === "value" ? account.value.account : undefined} canEdit={canEdit} builds={view?.build.builds} />
   ) : (
     <DesignCanvas place={{ runtime, org, project }} shown={shown} talk={talk} canEdit={canEdit} />
   )
@@ -247,12 +262,14 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
               <Link to={to.place("pricing")}>See plans</Link>
             </Alert>
           ) : null}
+          {canEdit && view !== undefined ? <BuildNotice place={place} view={view} onApp={pane === "app"} onOpen={setAppDialog} /> : null}
           {canvas}
         </div>
       </div>
       {open === "rename" ? <RenameProject runtime={runtime} card={card} onClose={() => setOpen("none")} /> : null}
       {open === "delete" ? <DeleteProject runtime={runtime} card={card} onClose={() => setOpen("none")} /> : null}
       {sharing && shares ? <ShareDialog runtime={runtime} viewer={viewer} card={card} owner={owner} onClose={() => navigate(to.tab(project, pane), { replace: true })} /> : null}
+      {view === undefined ? null : <AppDialogs place={place} view={view} shown={shown} account={account.kind === "value" ? account.value.account : undefined} viewer={viewer.id} name={card.name} open={appDialog} onClose={() => setAppDialog("none")} />}
       {copy === undefined ? null : <SavedCopy copy={copy} name={card.name} />}
     </Shell>
   )

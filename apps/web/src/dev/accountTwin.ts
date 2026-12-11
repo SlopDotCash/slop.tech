@@ -1,7 +1,7 @@
 // spec/web/index.md, "Story: Choose a plan and know what is left"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Story: Choose what I see"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Work as a team"
 import { ids, type RecordRow, spaceOf } from "@vc/kit"
-import { type Account, canCancelPlan, canChanged, canCommit, canOpenPortal, canRelease, canReserve, canStartCheckout, canSubscribed, changed, commit, initial as noAccount, left, newPeriod, opened, openPortal, portalOpened, release, reserve, startCheckout, subscribed } from "../../gen/billing.ts"
-import { allowanceOf, allowed, type PaidPlan, shownCalls } from "../../gen/billing__prices.ts"
+import { type Account, type Party, canCancelPlan, canChanged, canCommit, canOpenPortal, canRelease, canReserve, canStartCheckout, canSubscribed, changed, commit, initial as noAccount, left, newPeriod, opened, openPortal, portalOpened, release, reserve, startCheckout, subscribed } from "../../gen/billing.ts"
+import { allowanceOf, allowed, type PaidPlan, shownCalls, type Work } from "../../gen/billing__prices.ts"
 import type { Why } from "../../gen/chat.ts"
 import type { Size } from "../../gen/models__sizes.ts"
 import type { Phase, Role } from "../../gen/identity.ts"
@@ -52,6 +52,8 @@ export interface AccountKept {
   passkeys: Record<string, Array<Passkey>>
   passkeyAt: Record<string, number>
 }
+
+export type Spender = Extract<Party, "Chat" | "Builds">
 
 export interface TwinClock {
   readonly now: () => number
@@ -136,19 +138,19 @@ export function makeBillingTwin(kept: AccountKept, { now, next, save, tell }: Tw
 
   const billingFrame = (sub: string, who: Person) => (sub === billingSub(who.id) ? frameEvent(next(), accountOf(who.id)) : undefined)
 
-  const hold = (id: string, held: string, size: Size): Why => {
+  const hold = (id: string, held: string, size: Size, work: Work = "Send", party: Spender = "Chat"): Why => {
     const a = accountOf(id)
-    if (!canReserve(a, held, "Send", size, "Chat")) return "NoReason"
-    const after = reserve(a, held, "Send", size, "Chat")
-    if (after === a) return a.closed ? "Closed" : allowed(a.plan, "Send", size) ? "OutOfCalls" : "NotOnPlan"
+    if (!canReserve(a, held, work, size, party)) return "NoReason"
+    const after = reserve(a, held, work, size, party)
+    if (after === a) return a.closed ? "Closed" : allowed(a.plan, work, size) ? "OutOfCalls" : "NotOnPlan"
     setAccount(id, after)
     return "NoReason"
   }
 
-  const settle = (id: string, held: string, used: boolean) => {
+  const settle = (id: string, held: string, used: boolean, party: Spender = "Chat") => {
     const a = accountOf(id)
-    if (used && canCommit(a, held, "Chat")) setAccount(id, commit(a, held, "Chat"))
-    else if (!used && canRelease(a, held, "Chat")) setAccount(id, release(a, held, "Chat"))
+    if (used && canCommit(a, held, party)) setAccount(id, commit(a, held, party))
+    else if (!used && canRelease(a, held, party)) setAccount(id, release(a, held, party))
   }
 
   return { billingTool, stripe, billingFrame, hold, settle }

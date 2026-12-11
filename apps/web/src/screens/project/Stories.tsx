@@ -1,8 +1,9 @@
-// spec/web/index.md, "Story: Write the stories and link them to the design"; spec/web/index.md, "One story at a time is written as a draft of its title, sentence and steps, and a draft with changes is not set aside for another"; spec/web/index.md, "A step lights the parts linked to it, and each part it lights names that step when picked"; spec/web/index.md, "Save and update design, with Save only beside it, is what a draft offers when a step it keeps is new or has no part, or its story is already ahead of the design"; spec/web/index.md, "Story: Send from the workspace"; spec/web/index.md, "A draft with changes is left only by Save only, by Save and update design once its change lands, by setting it aside, or by opening another project"; spec/web/index.md, "A draft saves what the design still holds, and as new what went while it was open"; spec/design/index.md, "Story: Write a story by hand"; spec/web/index.md, "With Advanced mode off, no advanced detail is shown, from a menu or from an address typed by hand"
+// spec/web/index.md, "Story: Write the stories and link them to the design"; spec/web/index.md, "One story at a time is written as a draft of its title, sentence and steps, and a draft with changes is not set aside for another"; spec/web/index.md, "A step lights the parts linked to it, and each part it lights names that step when picked"; spec/web/index.md, "Save and update design, with Save only beside it, is what a draft offers when a step it keeps is new or has no part, or its story is already ahead of the design"; spec/web/index.md, "Story: Send from the workspace"; spec/web/index.md, "A draft with changes is left only by Save only, by Save and update design once its change lands, by setting it aside, or by opening another project"; spec/web/index.md, "A draft saves what the design still holds, and as new what went while it was open"; spec/design/index.md, "Story: Write a story by hand"; spec/web/index.md, "With Advanced mode off, no advanced detail is shown, from a menu or from an address typed by hand"; spec/web/index.md, "With Advanced mode on, each story shows the rules its app's build wrote for it, each with its state and, on request, its formal model, and before any are written says so"
 import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, EmptyState, Input, Label } from "@repo/ui"
 import { type FormEvent, useState } from "react"
 import type { Account } from "../../../gen/billing.effect.vibe"
 import { weightOf } from "../../../gen/billing__prices.ts"
+import type { Builds } from "../../../gen/builds.ts"
 import type { Conversation } from "../../../gen/chat.ts"
 import type { Story } from "../../../gen/design.effect.vibe"
 import type { Size } from "../../../gen/models__sizes.ts"
@@ -14,6 +15,7 @@ import { Icon } from "../../Icon.tsx"
 import { navigate } from "../../location.ts"
 import { to } from "../../routes.ts"
 import { acted, type Place, sent } from "./acting.tsx"
+import { StoryRules } from "./App.tsx"
 import { litDocument } from "./bridge.ts"
 import { capital, elementIn, offerSaid, partName, usesSaid } from "./words.ts"
 
@@ -23,6 +25,7 @@ interface StoriesProps {
   readonly talk: Conversation | undefined
   readonly account: Account | undefined
   readonly canEdit: boolean
+  readonly builds: Builds | undefined
 }
 
 interface Cost {
@@ -39,7 +42,7 @@ type Send = ReturnType<typeof useMachine>["send"]
 
 const firstLinked = (shown: Shown) => shown.view.doc.stories.flatMap((s) => s.steps).find((p) => litBy(shown.view.doc, p.id).length > 0)?.id ?? 0
 
-export function StoriesPane({ place, shown, talk, account, canEdit }: StoriesProps) {
+export function StoriesPane({ place, shown, talk, account, canEdit, builds }: StoriesProps) {
   const { state, send, can } = useMachine(place.runtime)
   const size = sizeFor(account?.plan ?? "Free", state?.modelSize ?? "Medium")
   const offer = account === undefined ? undefined : offerOf(account, size)
@@ -90,6 +93,7 @@ export function StoriesPane({ place, shown, talk, account, canEdit }: StoriesPro
                 cost={cost}
                 updating={updating(talk, story.id)}
                 rules={rules}
+                builds={builds}
                 lost={canEdit && offTrack(doc, leads, story)}
                 pointed={peek}
                 onPoint={setPointed}
@@ -118,6 +122,7 @@ interface CardProps {
   readonly cost: Cost
   readonly updating: boolean
   readonly rules: boolean
+  readonly builds: Builds | undefined
   readonly lost: boolean
   readonly pointed: number
   readonly onPoint: (step: number) => void
@@ -125,7 +130,7 @@ interface CardProps {
   readonly onEdit: () => void
 }
 
-function StoryCard({ place, shown, story, at, canEdit, cost, updating, rules, lost, pointed, onPoint, onOpen, onEdit }: CardProps) {
+function StoryCard({ place, shown, story, at, canEdit, cost, updating, rules, builds, lost, pointed, onPoint, onOpen, onEdit }: CardProps) {
   const { doc } = shown.view
   const said = (after: Shown) => capital(after.view.undo?.note ?? "Changed the stories")
   return (
@@ -192,12 +197,7 @@ function StoryCard({ place, shown, story, at, canEdit, cost, updating, rules, lo
         </div>
       ) : null}
       {lost ? <Flag>Nothing in the design leads to this story yet</Flag> : null}
-      {rules ? (
-        <section data-advanced aria-label={`Rules of ${story.title}`} className="flex flex-col gap-1 border-t border-border pt-3">
-          <h3 className="text-xs font-medium text-muted-foreground">Rules</h3>
-          <p className="text-sm text-muted-foreground">No rules yet. They are written when the app is created.</p>
-        </section>
-      ) : null}
+      {rules ? <StoryRules builds={builds} story={story} /> : null}
     </article>
   )
 }

@@ -1,6 +1,7 @@
 // spec/web/index.md, "Story: Find and manage my projects"; spec/web/index.md, "Story: Send from the workspace"; spec/chat/index.md, "Story: Design by chatting"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/design/index.md, "Story: Reach the design from the web"; spec/web/index.md, "Story: Choose a plan and know what is left"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Story: Choose what I see"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Work as a team"
 import { ids } from "@vc/kit"
-import { type AccountKept, frameEvent, isRecord, json, makeBillingTwin, makePeopleTwin, pageOf, type Person, type Team, text } from "./accountTwin.ts"
+import { type AccountKept, frameEvent, type RecordEntry, isRecord, json, makeBillingTwin, makePeopleTwin, pageOf, type Person, type Team, text } from "./accountTwin.ts"
+import { type AppKept, makeAppTwin } from "./appTwin.ts"
 import { type ChatKept, type HelperChange, type Helper, type Landed, makeChatTwin } from "./chatTwin.ts"
 import { type Done, designTool, freshDesign, landTurn, reads, type TwinDesign, wholeOf } from "./designTwin.vibe"
 import { parseJson } from "../shell/browser.ts"
@@ -17,7 +18,7 @@ export interface TwinProject {
   readonly prompt?: string
 }
 
-interface Kept extends AccountKept, ChatKept, ShareKept {
+interface Kept extends AccountKept, ChatKept, ShareKept, AppKept {
   projects: Array<TwinProject>
   replies: Record<string, unknown>
   designs: Record<string, TwinDesign>
@@ -37,12 +38,17 @@ export interface ControlTwin {
   readonly passkey: (email: string, id: string) => void
   readonly published: (email: string, times: number) => void
   readonly teams: () => ReadonlyArray<Team>
+  readonly advanceBuild: (project: string) => boolean
+  readonly failBuild: (project: string) => boolean
+  readonly takeDown: (project: string, part: "ThePreview" | "ThePublished", why: string) => boolean
+  readonly reinstate: (project: string, part: "ThePreview" | "ThePublished") => boolean
 }
 
 export interface ControlTwinOptions {
   readonly storage?: Storage
   readonly now?: () => number
   readonly helper?: Helper
+  readonly buildByHand?: boolean
 }
 
 const storageKey = "slop.control-twin"
@@ -50,17 +56,19 @@ const storageKey = "slop.control-twin"
 const restore = (storage: Storage | undefined): Kept => {
   const raw = storage?.getItem(storageKey)
   const parsed = raw ? parseJson(raw) : undefined
-  const fresh: Kept = { person: undefined, people: [], signedIn: false, here: "", projects: [], replies: {}, designs: {}, pages: {}, talks: {}, drafts: {}, teams: [], accounts: {}, advanced: {}, devices: {}, record: {}, passkeys: {}, passkeyAt: {}, sharing: {} }
+  const fresh: Kept = { person: undefined, people: [], signedIn: false, here: "", projects: [], replies: {}, designs: {}, pages: {}, talks: {}, drafts: {}, teams: [], accounts: {}, advanced: {}, devices: {}, record: {}, passkeys: {}, passkeyAt: {}, sharing: {}, builds: {}, hosting: {}, names: {} }
   return isRecord(parsed) ? { ...fresh, ...(parsed as unknown as Partial<Kept>) } : fresh
 }
 
 const added = (now: ReadonlyArray<{ readonly id: number }>, was: ReadonlyArray<{ readonly id: number }>) => now.map((x) => x.id).filter((id) => !was.some((w) => w.id === id))
 
-const readTools = new Set([...reads, "billing_readAccount", "chat_readConversation", "review_readSharing"])
+const appReads = ["builds_readBuild", "hosting_readHosting", "hosting_checkName"]
+
+const readTools = new Set([...reads, ...appReads, "billing_readAccount", "chat_readConversation", "review_readSharing"])
 
 const ownerOnly = new Set(["projects_remove", "projects_restore", "review_choose", "review_invite", "review_uninvite"])
 
-const viewerMay = new Set([...reads, "chat_readConversation", "design_comment", "review_report"])
+const viewerMay = new Set([...reads, ...appReads, "chat_readConversation", "design_comment", "review_report"])
 
 const mayUse = (tool: string, role: Role) => (role === "Owner" ? tool !== "review_report" : role === "Editor" ? !ownerOnly.has(tool) : viewerMay.has(tool) && tool !== "design_download")
 
@@ -156,8 +164,10 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
   const shownIn = (at: { readonly project: string }) => {
     const p = projectAt(at)
     const d = p === undefined ? freshDesign(now()) : designOf(p)
-    return { doc: d.state.doc, comments: d.state.comments, design: wholeOf(d, kept.pages) }
+    return { doc: d.state.doc, comments: d.state.comments, design: wholeOf(d, kept.pages), version: d.state.cursor }
   }
+
+  const app = makeAppTwin(kept, clock, { hold, settle }, shownIn, projectAt, options.buildByHand === true)
 
   const chat = makeChatTwin(kept, clock, { hold, settle }, { shown: shownIn, land: landFor }, chatSub, options.helper)
 
@@ -216,6 +226,7 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     if (at === undefined || role === undefined || !mayUse(tool, role)) return undefined
     if (tool.startsWith("review_")) return share.reviewTool(tool, input, role, who, at)
     if (tool === "projects_duplicate") return duplicate(at, who)
+    if (tool.startsWith("builds_") || tool.startsWith("hosting_")) return at.phase === "Deleted" ? undefined : app.appTool(tool, input, who, at, role)
     if (!tool.startsWith("design_") && !tool.startsWith("chat_")) return projectTool(tool, input, who) ? { value: null, seq: called.length } : undefined
     if (at.phase === "Deleted") return undefined
     if (!tool.startsWith("chat_")) return told(at, designTool(tool, input, designOf(at), kept.pages, who.id, now()))
@@ -265,6 +276,8 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
   const projectWatch = (sub: string, open: ReadonlyArray<TwinProject>, here: Person | Visitor, signal: AbortSignal | undefined, talks: (p: TwinProject) => boolean): Response | undefined => {
     const watched = open.find((p) => designSub(p) === sub)
     if (watched !== undefined) return watch(sub, signal, frameEvent(designOf(watched).seq))
+    const building = open.map((p) => app.firstFrame(p, sub)).find((first) => first !== undefined)
+    if (building !== undefined) return watch(sub, signal, building)
     const named = open.find((p) => projectSub(p, "projects", p.project) === sub)
     if (named !== undefined) return watch(sub, signal, frameEvent(next(), { name: named.name, phase: named.phase }))
     if (open.some((p) => projectSub(p, "presence", "here") === sub)) {
@@ -324,6 +337,14 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     return lists(url, who) ?? share.lists(url, who) ?? json({ error: "not found" }, 404)
   }
 
+  const recorded = (email: string, times: number, entry: (p: Person, at: number) => RecordEntry) => {
+    const p = someone(email)
+    const at = now()
+    kept.record[p.id] = [...(kept.record[p.id] ?? []), ...Array.from({ length: times }, (_, n) => entry(p, at + n))]
+    save()
+    tell(`list:${p.org}:record`, `event: list_invalidated\ndata: ${JSON.stringify({ kind: "record", updatedAt: now() })}\n\n`)
+  }
+
   const fetch: typeof globalThis.fetch = (input, init) => {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url, "http://slop.localhost")
     const raw = typeof init?.body === "string" ? init.body : ""
@@ -349,25 +370,14 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
       addDevice(someone(email), userAgent)
       save()
     },
-    staffRead: (email, what, about, times = 1) => {
-      const p = someone(email)
-      const at = now()
-      kept.record[p.id] = [...(kept.record[p.id] ?? []), ...Array.from({ length: times }, (_, n) => ({ entry: ids.make("IdemKey"), area: "Staff" as const, who: `staff:${ids.make("PersonId")}`, what, about, at: at + n }))]
-      save()
-      tell(`list:${p.org}:record`, `event: list_invalidated\ndata: ${JSON.stringify({ kind: "record", updatedAt: now() })}\n\n`)
-    },
-    published: (email, times) => {
-      const p = someone(email)
-      const at = now()
-      kept.record[p.id] = [...(kept.record[p.id] ?? []), ...Array.from({ length: times }, (_, n) => ({ entry: ids.make("IdemKey"), area: "Publishing" as const, who: `person:${p.id}`, what: "publish", about: "shop", at: at + n + 1 }))]
-      save()
-      tell(`list:${p.org}:record`, `event: list_invalidated\ndata: ${JSON.stringify({ kind: "record", updatedAt: now() })}\n\n`)
-    },
+    staffRead: (email, what, about, times = 1) => recorded(email, times, (p, at) => ({ entry: ids.make("IdemKey"), area: "Staff", who: `staff:${ids.make("PersonId")}`, what, about, at })),
+    published: (email, times) => recorded(email, times, (p, at) => ({ entry: ids.make("IdemKey"), area: "Publishing", who: `person:${p.id}`, what: "publish", about: "shop", at: at + 1 })),
     passkey: (email, id) => {
       const p = someone(email)
       kept.passkeys[p.id] = [...(kept.passkeys[p.id] ?? []), { id, createdAt: now() }]
       save()
     },
     teams: () => kept.teams,
+    ...app.controls,
   }
 }
