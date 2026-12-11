@@ -9,7 +9,7 @@ import * as Chat from "../gen/chat.effect.vibe"
 import type { Actor, AttachmentKind, Event, Halt, Mode, Need, Thread } from "../gen/chat.effect.vibe"
 import { classifyAttachment, normalizeAttachment } from "./attachments.ts"
 import type { PromptAttachment, PromptAttachmentInput } from "./attachments.ts"
-import { ChatProviders, makeChatProviders, type WorkspaceExecResult } from "./providers.vibe"
+import { ChatProviders, makeChatProviders, type WorkspaceExecResult, type WorkspaceMergeInput, type WorkspaceMergeResult } from "./providers.vibe"
 import {
   chatSystemPrompt,
   computeUnifiedDiff,
@@ -17,7 +17,6 @@ import {
   idleBuildState,
   parseGeneratedApp,
   previewUrlFor,
-  renderPreviewHtml,
   startingBuildState,
   updateBuildStep,
   type ThreadBuildState,
@@ -93,7 +92,7 @@ export function snapshotOf(
     running: { agents: state.agents, subagents: state.subagents, commands: state.commands },
     checks: { passed: state.checksPassed, failed: state.checksFailed },
     canMerge: state.stage === "Review" && state.checksPassed && !state.cantMerge && !state.paused,
-    previewReady: state.stage === "Review" && !state.cantMerge,
+    previewReady: state.stage === "Review" && state.checksPassed && !state.cantMerge && buildState.phase === "ready" && !!buildState.previewUrl,
     draftAttachments,
     attachments,
     turns: userTurns,
@@ -228,14 +227,6 @@ effect function readBuildState(key: InstanceKey): ThreadBuildState!! {
 
 effect function writeBuildState(key: InstanceKey, state: ThreadBuildState): void!! {
   try writeRowJson("build_state", key, state)
-}
-
-effect function readPendingSummary(key: InstanceKey): { readonly summary?: string; readonly diffSummary?: string }!! {
-  return (try readRowJson<{ readonly summary?: string; readonly diffSummary?: string }>("pending_summary", key)) ?? {}
-}
-
-effect function writePendingSummary(key: InstanceKey, value: { readonly summary: string; readonly diffSummary: string }): void!! {
-  try writeRowJson("pending_summary", key, value)
 }
 
 const threadLens = {
@@ -440,39 +431,10 @@ type CoordinateJobResult =
       readonly diffFiles: ReadonlyArray<ThreadDiffFile>
       readonly diff: string
       readonly diffSummary: string
-      readonly sandboxId?: string
+      readonly sandboxId: string
       readonly sha: string
-      readonly buildLog: string
+      readonly previewUrl: string
     }
-
-interface VerifyJobInput {
-  readonly org: string
-  readonly project: string
-  readonly thread: string
-  readonly summary: string
-  readonly diffSummary: string
-}
-
-interface VerifyJobResult {
-  readonly previewUrl: string
-  readonly summary: string
-  readonly diffSummary: string
-}
-
-interface MergeJobInput {
-  readonly org: string
-  readonly project: string
-  readonly thread: string
-  readonly branch: string
-  readonly sandboxId?: string
-}
-
-interface MergeJobResult {
-  readonly merged: boolean
-  readonly conflict: boolean
-  readonly sha?: string
-  readonly detail?: string
-}
 
 function buildConversationPrompt(input: CoordinateJobInput): string {
   const lines: Array<string> = [
@@ -555,23 +517,32 @@ const chatJobs: ReadonlyArray<Job<Event, Thread, ChatProviders>> = [
       if (reply === undefined) {
         const result: CoordinateJobResult = {
           kind: "error",
-          message: "The coordinator could not reach the language model. Reply or retry to try again.",
+          message: "The coordinator could not get a complete response from the language model. Retry or ask for a smaller change.",
         }
         return { events: [{ type: "ask" as const, what: "Question" as Need }], result }
       }
       if (jobInput.mode === "Plan") {
-        const text = reply.text.trim() || `Plan for ${deriveThreadTitle(effectivePrompt)}: scaffold app, implement core UI, verify checks, and publish preview. Should I switch to Build mode and start?`
-        const result: CoordinateJobResult = { kind: "plan", text }
+        const result: CoordinateJobResult = { kind: "plan", text: reply.text }
         return { events: [{ type: "ask" as const, what: "Question" as Need }], result }
       }
-      const generated = parseGeneratedApp(reply.text, effectivePrompt, jobInput.previousFiles)
-      if (generated.question !== undefined && generated.files.length === 0) {
-        const result: CoordinateJobResult = { kind: "question", text: generated.question }
+      const generated = parseGeneratedApp(reply.text)
+      if (generated?.kind !== "changes") {
+        const result: CoordinateJobResult = generated ?? {
+          kind: "error",
+          message: "The model did not return a valid set of project files. Retry or describe the change in smaller steps.",
+        }
         return { events: [{ type: "ask" as const, what: "Question" as Need }], result }
       }
       const nextFiles: Record<string, string> = { ...jobInput.previousFiles }
       for (const file of generated.files) nextFiles[file.path] = file.content
       const { diffFiles, diff, diffSummary } = computeUnifiedDiff(jobInput.previousFiles, nextFiles)
+      if (!nextFiles["index.html"]?.trim() || diffFiles.length === 0) {
+        const result: CoordinateJobResult = {
+          kind: "error",
+          message: "The model returned no changes or an incomplete app. Retry with a description of the expected page.",
+        }
+        return { events: [{ type: "ask" as const, what: "Question" as Need }], result }
+      }
       const commitMessage = effectivePrompt !== ""
         ? `${jobInput.steers > 0 ? "Steer" : "Build"}: ${effectivePrompt.slice(0, 72)}`
         : `Build thread ${jobInput.thread}`
@@ -583,26 +554,31 @@ const chatJobs: ReadonlyArray<Job<Event, Thread, ChatProviders>> = [
         ...(jobInput.sandboxId === undefined ? {} : { sandboxId: jobInput.sandboxId }),
         files: generated.files,
         commitMessage,
-      }) catch effect () => {
-        const fallback: WorkspaceExecResult = { sha: "", pushed: false, buildLog: "Workspace execution skipped." }
-        return fallback
+      }) catch () => ({ pushed: false as const, message: "Could not reach the build machine. Check the connection and retry." })
+      if (!exec.pushed) {
+        const result: CoordinateJobResult = { kind: "error", message: exec.message }
+        return { events: [{ type: "ask" as const, what: "Question" as Need }], result }
       }
+      const domain = try providers.previewDomain()
       const result: CoordinateJobResult = {
         kind: "coded",
+        previewUrl: previewUrlFor(jobInput.org, jobInput.project, threadNumberOf(jobInput.thread), domain),
         summary: generated.summary,
         files: nextFiles,
         diffFiles,
         diff,
         diffSummary,
-        ...(exec.sandboxId === undefined ? {} : { sandboxId: exec.sandboxId }),
+        sandboxId: exec.sandboxId,
         sha: exec.sha,
-        buildLog: exec.buildLog,
       }
-      return { events: [{ type: "runCommand" as const }], result }
+      return { events: [{ type: "handIn" as const }], result }
     },
-    complete: (key, _input, raw) => effect {
+    complete: (key, input, raw) => effect {
       const result = raw as CoordinateJobResult | undefined
       if (result === undefined) return
+      const state = try readThreadState(key)
+      const job = input as CoordinateJobInput | undefined
+      if (state.stage !== "Working" || state.agents === 0 || state.steers !== job?.steers) return { kind: "stale" as const }
       const now = Date.now()
       const current = try readBuildState(key)
       if (result.kind === "plan") {
@@ -657,6 +633,8 @@ const chatJobs: ReadonlyArray<Job<Event, Thread, ChatProviders>> = [
           ...current,
           phase: "failed",
           currentStep: "Build failed",
+          previewUrl: undefined,
+          sha: undefined,
           steps: failedSteps,
           error: result.message,
           updatedAt: now,
@@ -664,84 +642,19 @@ const chatJobs: ReadonlyArray<Job<Event, Thread, ChatProviders>> = [
         return
       }
       try writeFiles(key, result.files)
-      try writePendingSummary(key, { summary: result.summary, diffSummary: result.diffSummary })
-      try appendTurn(key, {
-        role: "assistant",
-        kind: "progress",
-        mode: "Build",
-        text: `Updated files (${result.diffSummary}). Running checks and publishing preview...`,
-        attachments: [],
-        createdAt: now,
-        diffSummary: result.diffSummary,
-      })
       const steps = [
         { id: "provision" as const, label: "Provision workspace", status: "done" as const, startedAt: current.steps[0]?.startedAt ?? now, finishedAt: now },
-        { id: "container" as const, label: "Start container", status: "done" as const, startedAt: now, finishedAt: now, ...(result.sandboxId === undefined ? {} : { detail: result.sandboxId }) },
+        { id: "container" as const, label: "Start container", status: "done" as const, startedAt: now, finishedAt: now, detail: result.sandboxId },
         { id: "code" as const, label: "Write code", status: "done" as const, startedAt: now, finishedAt: now, detail: result.diffSummary },
-        { id: "checks" as const, label: "Run checks", status: "running" as const, startedAt: now },
-        { id: "preview" as const, label: "Publish preview", status: "pending" as const },
+        { id: "checks" as const, label: "Submit for checks", status: "done" as const, startedAt: now, finishedAt: now, detail: result.sha },
+        { id: "preview" as const, label: "Prepare preview", status: "done" as const, startedAt: now, finishedAt: now, detail: result.previewUrl },
       ]
       try writeBuildState(key, {
         ...current,
-        phase: "checking",
-        currentStep: "Running checks",
-        steps,
-        ...(result.sandboxId === undefined ? {} : { sandboxId: result.sandboxId }),
-        ...(result.sha === "" ? {} : { sha: result.sha }),
+        sandboxId: result.sandboxId,
+        sha: result.sha,
         diffFiles: result.diffFiles,
         diff: result.diff,
-        error: undefined,
-        updatedAt: now,
-      })
-    },
-  },
-  {
-    name: "coordinate_verify_and_handin",
-    when: (accepted, event) =>
-      accepted.stage === "Working" && accepted.commands > 0 && event.type === "runCommand",
-    prepare: ({ cell, key }) => effect {
-      const pending = try readPendingSummary(key)
-      const org = cell.kind === "thread" ? (cell.org as string) : "org"
-      const project = cell.kind === "thread" ? (cell.project as string) : "project"
-      const input: VerifyJobInput = {
-        org,
-        project,
-        thread: key as string,
-        summary: pending.summary ?? "Built changes and ready for review.",
-        diffSummary: pending.diffSummary ?? "",
-      }
-      return { kind: "run" as const, input }
-    },
-    perform: (key, _accepted, _idem, { input }) => effect {
-      const providers = try ChatProviders
-      const jobInput = (input as VerifyJobInput | undefined) ?? {
-        org: "org",
-        project: "project",
-        thread: key as string,
-        summary: "Built changes and ready for review.",
-        diffSummary: "",
-      }
-      const domain = try providers.previewDomain()
-      const previewUrl = previewUrlFor(jobInput.org, jobInput.project, threadNumberOf(jobInput.thread), domain)
-      const result: VerifyJobResult = {
-        previewUrl,
-        summary: jobInput.summary,
-        diffSummary: jobInput.diffSummary,
-      }
-      return { events: [{ type: "stopCommand" as const }, { type: "handIn" as const }], result }
-    },
-    complete: (key, _input, raw) => effect {
-      const result = raw as VerifyJobResult | undefined
-      if (result === undefined) return
-      const now = Date.now()
-      const current = try readBuildState(key)
-      const steps = current.steps.map((step) => {
-        if (step.id === "checks") return { ...step, status: "done" as const, finishedAt: now, detail: "Checks passed" }
-        if (step.id === "preview") return { ...step, status: "done" as const, startedAt: step.startedAt ?? now, finishedAt: now, detail: result.previewUrl }
-        return step.status === "pending" || step.status === "running" ? { ...step, status: "done" as const, finishedAt: now } : step
-      })
-      try writeBuildState(key, {
-        ...current,
         phase: "ready",
         currentStep: "Ready for review",
         steps,
@@ -759,15 +672,12 @@ const chatJobs: ReadonlyArray<Job<Event, Thread, ChatProviders>> = [
         previewUrl: result.previewUrl,
         ...(result.diffSummary === "" ? {} : { diffSummary: result.diffSummary }),
       })
-      const title = try readTitle(key)
-      const files = try readFiles(key)
-      const previewHtml = Object.keys(files).length > 0 ? renderPreviewHtml(title, files) : undefined
       return {
         kind: "accepted" as const,
         detail: {
-          ...(current.sha === undefined ? {} : { sha: current.sha }),
+          sha: result.sha,
           previewUrl: result.previewUrl,
-          ...(previewHtml === undefined ? {} : { previewHtml }),
+          previewHtml: result.files["index.html"],
         } satisfies ThreadDetail,
       }
     },
@@ -781,42 +691,46 @@ const chatJobs: ReadonlyArray<Job<Event, Thread, ChatProviders>> = [
       const buildState = try readBuildState(key)
       const org = cell.kind === "thread" ? (cell.org as string) : ""
       const project = cell.kind === "thread" ? (cell.project as string) : ""
-      const input: MergeJobInput = {
+      const input: WorkspaceMergeInput = {
         org,
         project,
         thread: key as string,
+        sha: buildState.sha ?? "",
         branch: buildState.branch ?? `thread/${key as string}`,
         ...(buildState.sandboxId === undefined ? {} : { sandboxId: buildState.sandboxId }),
       }
+      try writeDraftAttachments(key, [])
+      try writeBuildState(key, { ...buildState, phase: "checking", currentStep: "Merging to main", updatedAt: Date.now() })
       return { kind: "run" as const, input }
     },
     perform: (_key, _accepted, _idem, { input }) => effect {
       const providers = try ChatProviders
-      const jobInput = input as MergeJobInput | undefined
-      if (jobInput === undefined || jobInput.org === "" || jobInput.project === "") return []
-      const outcome = providers.mergeBranch(jobInput) catch () => ({ merged: true, conflict: false })
+      const jobInput = input as WorkspaceMergeInput | undefined
+      const failed: WorkspaceMergeResult = { merged: false, conflict: false, detail: "Could not confirm a merge to main. Check the project repository." }
+      if (!jobInput?.sha || !jobInput.org || !jobInput.project) return { events: [], result: failed }
+      const outcome = providers.mergeBranch(jobInput) catch () => failed
       return { events: [], result: outcome }
     },
     complete: (key, _input, raw) => effect {
-      const outcome = raw as MergeJobResult | undefined
-      if (outcome === undefined) return
+      const outcome = raw as WorkspaceMergeResult
       const now = Date.now()
       const current = try readBuildState(key)
-      if (!outcome.merged) {
-        try appendTurn(key, {
-          role: "system",
-          kind: "error",
-          action: "merge",
-          text: outcome.conflict ? "Merge conflict detected while updating main." : (outcome.detail ?? "Could not push merge to main."),
-          attachments: [],
-          createdAt: now,
-        })
-        try writeBuildState(key, { ...current, error: outcome.detail ?? "Git merge failed", updatedAt: now })
-        return
-      }
-      if (outcome.sha !== undefined) {
-        try writeBuildState(key, { ...current, sha: outcome.sha, updatedAt: now })
-      }
+      try appendTurn(key, {
+        role: "system",
+        kind: outcome.merged ? "summary" : "error",
+        action: "merge",
+        text: outcome.merged ? "Merged to main." : outcome.detail,
+        attachments: [],
+        createdAt: now,
+        ...(outcome.merged && current.previewUrl !== undefined ? { previewUrl: current.previewUrl } : {}),
+      })
+      try writeBuildState(key, {
+        ...current,
+        ...(outcome.merged
+          ? { phase: "done" as const, currentStep: "Merged to main", sha: outcome.sha, error: undefined }
+          : { phase: "failed" as const, currentStep: "Merge failed", error: outcome.detail }),
+        updatedAt: now,
+      })
     },
   },
 ]
@@ -899,7 +813,6 @@ effect function recordUserAndAck(
       ...(existing.sandboxId === undefined ? {} : { sandboxId: existing.sandboxId }),
       ...(existing.diffFiles === undefined ? {} : { diffFiles: existing.diffFiles }),
       ...(existing.diff === undefined ? {} : { diff: existing.diff }),
-      ...(existing.previewUrl === undefined ? {} : { previewUrl: existing.previewUrl }),
     })
   }
   try writeDraftAttachments(key, [])
@@ -1078,19 +991,6 @@ const chatTools = bindTools(
       at: threadAt,
       run: (acting, input, send) => effect {
         const key = input.thread as InstanceKey
-        const now = Date.now()
-        const current = try readBuildState(key)
-        try writeDraftAttachments(key, [])
-        try appendTurn(key, {
-          role: "system",
-          kind: "summary",
-          action: "merge",
-          text: "Merged to main.",
-          attachments: [],
-          createdAt: now,
-          ...(current.previewUrl === undefined ? {} : { previewUrl: current.previewUrl }),
-        })
-        try writeBuildState(key, { ...current, phase: "done", currentStep: "Merged to main", updatedAt: now })
         const { after } = try send(
           key,
           { type: "mergeThread" },
@@ -1104,19 +1004,6 @@ const chatTools = bindTools(
       at: threadAt,
       run: (acting, input, send) => effect {
         const key = input.thread as InstanceKey
-        const now = Date.now()
-        const current = try readBuildState(key)
-        try writeDraftAttachments(key, [])
-        try appendTurn(key, {
-          role: "system",
-          kind: "summary",
-          action: "merge",
-          text: "Merged to main.",
-          attachments: [],
-          createdAt: now,
-          ...(current.previewUrl === undefined ? {} : { previewUrl: current.previewUrl }),
-        })
-        try writeBuildState(key, { ...current, phase: "done", currentStep: "Merged to main", updatedAt: now })
         const { after } = try send(
           key,
           { type: "mergeReady" },

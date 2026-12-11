@@ -1,4 +1,4 @@
-import type { Endpoints, SqlDriver } from "@vc/kit"
+import { readSurplusMessage, surplusModel, type Endpoints, type SqlDriver } from "@vc/kit"
 
 export type HarnessVendor = "claude" | "codex" | "antigravity" | "grok" | "muse"
 export type RunWay = "OnMyMachine" | "InMyCloudBox" | "ByApiKey" | "PayAsYouGo" | "VendorCloud"
@@ -105,33 +105,26 @@ module webcrypto {
   }
 
   const derivedKeys = new Map<string, Promise<CryptoKey>>()
-  let fallbackKeyPromise: Promise<CryptoKey> | undefined
 
-  function vaultKey(masterSecret?: string): Promise<CryptoKey> {
-    if (masterSecret !== undefined && masterSecret !== "") {
-      const existing = derivedKeys.get(masterSecret)
-      if (existing !== undefined) return existing
-      const derived = (async () => {
-        const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`vc-agents-vault:${masterSecret}`))
-        return crypto.subtle.importKey("raw", digest, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"])
-      })()
-      derivedKeys.set(masterSecret, derived)
-      return derived
-    }
-    if (fallbackKeyPromise === undefined) {
-      fallbackKeyPromise = crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"])
-    }
-    return fallbackKeyPromise
+  function vaultKey(masterSecret: string): Promise<CryptoKey> {
+    const existing = derivedKeys.get(masterSecret)
+    if (existing !== undefined) return existing
+    const derived = (async () => {
+      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`vc-agents-vault:${masterSecret}`))
+      return crypto.subtle.importKey("raw", digest, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"])
+    })()
+    derivedKeys.set(masterSecret, derived)
+    return derived
   }
 
-  export async function sealSecret(plaintext: string, masterSecret?: string): Promise<{ readonly ciphertext: string; readonly iv: string }> {
+  export async function sealSecret(plaintext: string, masterSecret: string): Promise<{ readonly ciphertext: string; readonly iv: string }> {
     const iv = crypto.getRandomValues(new Uint8Array(12))
     const key = await vaultKey(masterSecret)
     const buf = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(plaintext))
     return { ciphertext: toBase64(new Uint8Array(buf)), iv: toBase64(iv) }
   }
 
-  export async function unsealSecret(ciphertext: string, iv: string, masterSecret?: string): Promise<string> {
+  export async function unsealSecret(ciphertext: string, iv: string, masterSecret: string): Promise<string> {
     const key = await vaultKey(masterSecret)
     const buf = await crypto.subtle.decrypt({ name: "AES-GCM", iv: fromBase64(iv) }, key, fromBase64(ciphertext))
     return new TextDecoder().decode(buf)
@@ -162,7 +155,9 @@ module webcrypto {
 import { requestJson, sealSecret, unsealSecret } from webcrypto
 
 export effect function storeEncryptedApiKey(personKey: string, vendor: HarnessVendor, rawKey: string, store?: SqlDriver) {
-  const sealed = try orDie(tryPromise(() => sealSecret(rawKey, vaultConfig.masterSecret)))
+  const { masterSecret } = vaultConfig
+  if (!masterSecret) throw { retryable: false }
+  const sealed = tryPromise(() => sealSecret(rawKey, masterSecret)) catch effect () => { throw { retryable: false } }
   const record: SealedApiKeyRecord = { ...sealed, vendor }
   encryptedApiKeys.set(personKey, record)
   if (store !== undefined) {
@@ -187,7 +182,9 @@ export effect function decryptStoredApiKey(personKey: string, store?: SqlDriver)
     }
   }
   if (record === undefined) return undefined
-  return try orDie(tryPromise(() => unsealSecret(record.ciphertext, record.iv, vaultConfig.masterSecret)))
+  const { masterSecret } = vaultConfig
+  if (!masterSecret) throw { retryable: false }
+  return tryPromise(() => unsealSecret(record.ciphertext, record.iv, masterSecret)) catch effect () => { throw { retryable: false } }
 }
 
 export function hasEncryptedApiKey(personKey: string): boolean {
@@ -209,9 +206,8 @@ function asRec(value: unknown): Record<string, unknown> | undefined {
 export function makeAgentsProviderLayer(secrets: Readonly<Record<string, string>>, endpoints: Endpoints) {
   const rawBoat = secrets.BOAT_API_KEY ?? ""
   const boatKey = rawBoat.startsWith("boat_") ? rawBoat : "boat_twin_key"
-  const llmKey = secrets.LLM_API_KEY ?? "sk-ant-twin-key"
+  const llmKey = secrets.LLM_API_KEY?.trim()
   if (secrets.LLM_VAULT_SECRET !== undefined) configureAgentsVaultSecret(secrets.LLM_VAULT_SECRET)
-  else if (secrets.LLM_API_KEY !== undefined) configureAgentsVaultSecret(secrets.LLM_API_KEY)
 
   return Layer.succeed(AgentsProvider, {
     pollUsage: (vendor) => effect {
@@ -285,8 +281,8 @@ export function makeAgentsProviderLayer(secrets: Readonly<Record<string, string>
       }
       return res.ok || res.status === 404
     },
-    runInference: (prompt, model = "claude-sonnet-4-20250514") => effect {
-      if (endpoints.llm === "") return { ok: true, status: 200, inputTokens: 10, outputTokens: 10, costCents: 1 }
+    runInference: (prompt, model = surplusModel) => effect {
+      if (!endpoints.llm || !llmKey) throw { retryable: false }
       const base = endpoints.llm.replace(/\/+$/, "")
       const res = tryPromise(() =>
         requestJson(
@@ -299,11 +295,10 @@ export function makeAgentsProviderLayer(secrets: Readonly<Record<string, string>
         throw { retryable: true }
       }
       if (!res.ok && (res.status === 429 || res.status === 529 || res.status >= 500)) throw { retryable: true }
-      const usage = asRec(res.json?.usage)
-      const inputTokens = typeof usage?.input_tokens === "number" ? usage.input_tokens : 0
-      const outputTokens = typeof usage?.output_tokens === "number" ? usage.output_tokens : 0
+      if (!res.ok) return { ok: false, status: res.status, inputTokens: 0, outputTokens: 0, costCents: 0 }
+      const { inputTokens, outputTokens } = try readSurplusMessage(res.json)
       const costCents = Math.max(1, Math.ceil((inputTokens + outputTokens * 3) / 1000))
-      return { ok: res.ok, status: res.status, inputTokens, outputTokens, costCents }
+      return { ok: true, status: res.status, inputTokens, outputTokens, costCents }
     },
   })
 }

@@ -1296,6 +1296,8 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
       secrets: {
         LLM_API_KEY: "sk-ant-twin",
         BOAT_API_KEY: "boat_twin_key",
+        CF_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
+        ARTIFACTS_NAMESPACE: "default",
         ARTIFACTS_TOKEN: "cf_twin_token",
         PREVIEW_DOMAIN: "preview-staging.slop.tech",
       },
@@ -1349,6 +1351,18 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
       headers: { "content-type": "application/json", cookie, origin: base, "idempotency-key": "e2e-create-todo" },
       body: JSON.stringify({ org: createdOrg, project: projectId, origin: "Prompted", name: "Simple Todo", prompt: "a simple todo app" }),
     }))
+    try cells.deliverAll()
+    try promise(() => twinJson(`${endpoints.llm}/__twin/script`, {
+      method: "POST",
+      body: JSON.stringify({ reply: { kind: "text", text: JSON.stringify({
+        summary: "Created the task list.",
+        files: [
+          { path: "index.html", content: "<!doctype html><main><ul><li>Buy bread</li></ul></main>" },
+          { path: "src/App.tsx", content: "export function App() { return <main><ul><li>Buy bread</li></ul></main> }" },
+          { path: "src/styles.css", content: "ul { display: grid }" },
+        ],
+      }) } }),
+    }))
     const started = try promise(() => httpCall(handler, `${base}/api/v1/tools/chat_startThread`, {
       method: "POST",
       headers: { "content-type": "application/json", cookie, origin: base, "idempotency-key": "e2e-start-todo" },
@@ -1382,6 +1396,7 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
       headers: { "content-type": "application/json", cookie, origin: base, "idempotency-key": "e2e-merge-todo" },
       body: JSON.stringify({ org: createdOrg, project: projectId, thread: threadId }),
     }))
+    try cells.deliverAll()
     const threadsAfterMerge = try promise(() => httpCall(handler, `${base}/api/v1/lists/threads?org=${createdOrg}&project=${projectId}`, { headers: { cookie } }))
     const runningAfterMerge = try promise(() => httpCall(handler, `${base}/api/v1/lists/running?org=${createdOrg}`, { headers: { cookie } }))
     const projectsAfterMerge = try promise(() => httpCall(handler, `${base}/api/v1/lists/projects?org=${createdOrg}`, { headers: { cookie } }))
