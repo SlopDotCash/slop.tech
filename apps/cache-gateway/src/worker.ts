@@ -113,9 +113,7 @@ function parseOptionalInt(value: string | null): number | undefined {
 function resolveTurboNamespace(url: URL, principal: CachePrincipal | null): { readonly ok: true; readonly namespace: string; readonly orgId: string } | EngineFailure {
   if (principal === null) return { ok: false, status: 401, code: "unauthorized", message: "Bearer token required for Turborepo remote cache." };
   if (principal.kind === "platform" || principal.kind === "sweeper") {
-    const team = url.searchParams.get("teamId") ?? url.searchParams.get("slug");
-    if (team === null || team === "") return { ok: false, status: 400, code: "invalid_namespace", message: "teamId or slug is required." };
-    return { ok: true, namespace: orgNamespace(team), orgId: team };
+    return { ok: false, status: 403, code: "forbidden", message: "A project or organization token is required for Turborepo." };
   }
   const requestedTeam = url.searchParams.get("teamId") ?? url.searchParams.get("slug");
   if (requestedTeam !== null && requestedTeam !== "" && requestedTeam !== principal.orgId) {

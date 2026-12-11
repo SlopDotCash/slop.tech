@@ -173,6 +173,20 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
       method: "PUT", headers: { authorization: `Bearer ${orgARun2}` }, body: "same-content",
     });
     expect(sibling.status).toBe(403);
+    const sweeper = await mintCacheToken(AUTH_SECRET, { kind: "sweeper" });
+    for (const token of [platformToken, sweeper]) {
+      const headers = { authorization: `Bearer ${token}` };
+      for (const method of ["GET", "HEAD"]) {
+        for (const path of ["/v1/entries/secret-1?namespace=org:org-a", "/v8/artifacts/shared-hash?teamId=org-a"]) {
+          expect((await fx.call(path, { method, headers })).status).toBe(403);
+        }
+      }
+    }
+    const removed = await fx.call("/v1/entries/secret-1?namespace=org:org-a", {
+      method: "DELETE", headers: { authorization: `Bearer ${sweeper}` },
+    });
+    expect(removed.status).toBe(200);
+    expect((await fx.call("/v1/entries/secret-1", { headers: owner })).status).toBe(404);
 
     const nonPlatformShared = await fx.call("/v1/entries/node-26?namespace=shared&kind=Toolchains", {
       method: "PUT",
@@ -202,6 +216,9 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
     expect(readByOrgB.status).toBe(200);
     expect(await readByOrgB.text()).toBe("dafny-binary-image");
     expect(readByOrgB.headers.get("x-cache-lent")).toBe("1");
+    const published = await fx.call("/v1/entries/dafny-4.9?namespace=shared");
+    expect(await published.text()).toBe("dafny-binary-image");
+    expect(published.headers.get("x-cache-lent")).toBe("2");
 
     const usageB = await fx.call("/v1/usage/org-b", {
       method: "GET",
@@ -568,10 +585,15 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
 
     const token = await mintCacheToken(AUTH_SECRET, { kind: "run", orgId: "org-a", projectId: "proj-1" });
     const blobStore = createMemoryBlobStore();
+    const unavailable = {
+      ...blobStore,
+      async delete() { throw new Error("Bucket unavailable"); },
+    };
+    let bucket = blobStore;
     const headers = { authorization: `Bearer ${token}` };
     const call = (key: string, method: string, body?: string) =>
       cacheGatewayWorker.fetch(new Request(`https://cache.example/v1/entries/${key}`, { method, headers, body }), {
-        AUTH_SECRET, CACHE_DB: d1, blobStore, QUOTA_BYTES: 10,
+        AUTH_SECRET, CACHE_DB: d1, blobStore: bucket, QUOTA_BYTES: 10,
       });
     const contenders = ["first!", "second"];
     const writes = await Promise.all(contenders.map((body) => call("same", "PUT", body)));
@@ -614,6 +636,49 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
     expect(await (await call(remaining[0].key, "GET")).text()).toBe("1234567");
     expect((await call(remaining[0].key, "DELETE")).status).toBe(200);
     expect(blobStore.rawMap.size).toBe(0);
+
+    for (const key of ["replace", "oldest", "next"]) {
+      expect((await call(key, "PUT", "abc")).status).toBe(201);
+    }
+    bucket = unavailable;
+    expect((await call("replace", "DELETE")).status).toBe(200);
+    const replacement = await call("replace", "PUT", "new-value");
+    expect(replacement.status).toBe(201);
+    expect(await replacement.json()).toMatchObject({ evictedBytes: 6 });
+    for (const key of ["oldest", "next"]) expect((await call(key, "GET")).status).toBe(404);
+    expect(blobStore.rawMap.size).toBe(4);
+    const sweep = () => cacheGatewayWorker.scheduled({}, { AUTH_SECRET, CACHE_DB: d1, QUOTA_BYTES: 10, blobStore: bucket });
+    await sweep();
+    expect(blobStore.rawMap.size).toBe(4);
+    bucket = blobStore;
+    await sweep();
+    await sweep();
+    expect(blobStore.rawMap.size).toBe(1);
+    expect(await (await call("replace", "GET")).text()).toBe("new-value");
+
+    const deleting = Promise.withResolvers<void>();
+    const finishDelete = Promise.withResolvers<void>();
+    bucket = {
+      ...blobStore,
+      async delete(key) {
+        deleting.resolve();
+        await finishDelete.promise;
+        await blobStore.delete(key);
+      },
+    };
+    const writing = call("other", "PUT", "ab");
+    await deleting.promise;
+    try {
+      bucket = blobStore;
+      await sweep();
+      expect(blobStore.rawMap.size).toBe(1);
+      expect((await call("replace", "PUT", "second")).status).toBe(201);
+    } finally {
+      finishDelete.resolve();
+    }
+    expect((await writing).status).toBe(201);
+    expect(await (await call("replace", "GET")).text()).toBe("second");
+    expect(await (await call("other", "GET")).text()).toBe("ab");
   });
 
   it(`rejects malformed URI percent-encoding with 400 and rejects bearer tokens missing finite exp (spec/cache/index.md, "Story: Keep my cache mine")`, async () => {

@@ -80,6 +80,12 @@ function entryMapKey(namespace: string, key: string): string {
 
 function localIndex(store: MetadataStore): MetadataIndex {
   const pending = new Map<string, Promise<void>>();
+  const deletions = new Set<string>();
+  async function drop(entry: CacheEntryRecord) {
+    if (!await store.delete(entry.namespace, entry.key)) return false;
+    deletions.add(entry.r2Key);
+    return true;
+  }
   const change = <T>(namespace: string, run: () => Promise<T>): Promise<T> => {
     const result = (pending.get(namespace) ?? Promise.resolve()).then(run);
     const release = () => {
@@ -91,6 +97,21 @@ function localIndex(store: MetadataStore): MetadataIndex {
   };
   return {
     ...store,
+    async pendingBlobDeletes(limit) {
+      const keys: string[] = [];
+      for (const key of deletions) {
+        if (keys.length >= limit) break;
+        keys.push(key);
+      }
+      return keys;
+    },
+    async settleBlobDeletes({ deleted, retry }) {
+      for (const key of deleted) deletions.delete(key);
+      for (const key of retry) {
+        deletions.delete(key);
+        deletions.add(key);
+      }
+    },
     admit: (record, quotaBytes) => change(record.namespace, async () => {
       if (await store.get(record.namespace, record.key)) return null;
       const removed: CacheEntryRecord[] = [];
@@ -102,7 +123,7 @@ function localIndex(store: MetadataStore): MetadataIndex {
           if (isExpired(entry, record.createdAtMs) || used > quotaBytes) removed.push(entry);
         }
         removed.reverse();
-        for (const entry of removed) await store.delete(entry.namespace, entry.key);
+        for (const entry of removed) await drop(entry);
       }
       await store.put(record);
       return removed;
@@ -123,7 +144,7 @@ function localIndex(store: MetadataStore): MetadataIndex {
     remove: (record) => change(record.namespace, async () => {
       const current = await store.get(record.namespace, record.key);
       if (current?.r2Key !== record.r2Key || current.lastAccessedAtMs !== record.lastAccessedAtMs) return false;
-      return store.delete(record.namespace, record.key);
+      return drop(record);
     }),
   };
 }
@@ -236,6 +257,10 @@ export function createKvMetadataIndex(kv: KvNamespaceLike): MetadataIndex {
 
 const D1_SCHEMA_STATEMENTS: readonly string[] = [
   "CREATE TABLE IF NOT EXISTS cache_entries (namespace TEXT NOT NULL, key TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (namespace, key))",
+  "CREATE TABLE IF NOT EXISTS cache_blob_deletes (r2_key TEXT PRIMARY KEY NOT NULL)",
+  `CREATE TRIGGER IF NOT EXISTS cache_retire_blob AFTER DELETE ON cache_entries BEGIN
+    INSERT OR IGNORE INTO cache_blob_deletes (r2_key) VALUES (json_extract(OLD.data, '$.r2Key'));
+  END`,
   "CREATE INDEX IF NOT EXISTS cache_lru ON cache_entries (namespace, json_extract(data,'$.lastAccessedAtMs'), json_extract(data,'$.createdAtMs'), key)",
   "CREATE TABLE IF NOT EXISTS cache_events (id INTEGER PRIMARY KEY AUTOINCREMENT, org_id TEXT NOT NULL, data TEXT NOT NULL)",
   "CREATE TABLE IF NOT EXISTS cache_metering (id TEXT PRIMARY KEY, org_id TEXT NOT NULL, data TEXT NOT NULL)",
@@ -269,6 +294,23 @@ export function createD1MetadataIndex(db: D1DatabaseLike): MetadataIndex {
     initialized = true;
   }
   return {
+    async pendingBlobDeletes(limit) {
+      await ensureInit();
+      const rows = await db.prepare("SELECT r2_key FROM cache_blob_deletes ORDER BY rowid LIMIT ?")
+        .bind(limit).all<{ r2_key: string }>();
+      return rows.results.map(({ r2_key }) => r2_key);
+    },
+    async settleBlobDeletes({ deleted, retry }) {
+      await ensureInit();
+      const statements = [];
+      if (deleted.length > 0) statements.push(db.prepare(
+        "DELETE FROM cache_blob_deletes WHERE r2_key IN (SELECT value FROM json_each(?))",
+      ).bind(JSON.stringify(deleted)));
+      if (retry.length > 0) statements.push(db.prepare(
+        "INSERT OR REPLACE INTO cache_blob_deletes (r2_key) SELECT value FROM json_each(?)",
+      ).bind(JSON.stringify(retry)));
+      if (statements.length > 0) await db.batch(statements);
+    },
     async admit(record, quotaBytes) {
       await ensureInit();
       const insert = db.prepare("INSERT OR IGNORE INTO cache_entries (namespace, key, data) VALUES (?, ?, ?) RETURNING key")

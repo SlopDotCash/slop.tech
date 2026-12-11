@@ -129,6 +129,8 @@ export interface MetadataIndex extends MetadataStore {
   admit(record: CacheEntryRecord, quotaBytes: number): Promise<readonly CacheEntryRecord[] | null>;
   touch(record: CacheEntryRecord, access: CacheAccess): Promise<CacheEntryRecord | null>;
   remove(record: CacheEntryRecord): Promise<boolean>;
+  pendingBlobDeletes(limit: number): Promise<readonly string[]>;
+  settleBlobDeletes(result: { readonly deleted: readonly string[]; readonly retry: readonly string[] }): Promise<void>;
 }
 
 export interface CacheAccess {
