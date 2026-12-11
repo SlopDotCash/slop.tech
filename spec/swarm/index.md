@@ -235,7 +235,9 @@ pure def stepMergedStaysMerged(before: Goal, after: Goal): bool =
 A stopped goal runs nothing again. Each task that was working, being
 checked or being merged is ended, its container let go and its check run
 discarded; tasks already merged stay merged and the others keep waiting. A
-merged task's container is let go as soon as it is merged.
+merged task's container is let go as soon as it is merged. When every task
+was merged, the checks on the result are discarded too, so a stopped goal
+never makes a preview.
 
 ```quint
 pure def canStopGoal(g: Goal, by: Actor): bool = by == Builds and g.phase == Running
@@ -463,7 +465,7 @@ pure val emitSwarmHandInChecks: W::Wire = {
 }
 pure val emitSwarmDiscardChecks: W::Wire = {
   name: "swarmDiscardChecks", side: W::Emit, from: "swarm",
-  after: Set("stopTask"), to: "checks",
+  after: Set("stopTask", "stopGoal", "setSuspended"), to: "checks",
   does: "stopWithItsWork", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val emitSwarmReleasePool: W::Wire = {

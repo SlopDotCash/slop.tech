@@ -314,6 +314,7 @@ const swarmEmits = [
   emit<Goal, void, { readonly runKey: InstanceKey; readonly spent: number }>(
     Swarm.emitSwarmDiscardChecks.instance,
     (after, before, _detail, goal) => {
+      if ((before as Goal).phase === "Running" && after.phase === "Stopped") return Swarm.allMerged(after) ? { runKey: mainRunKey(goal, after.fixes), spent: 0 } : undefined
       const task = changedTask(after, before as Goal, ["Checking", "Merging"], "Ended")
       return task === undefined ? undefined : { runKey: taskRunKey(goal, task, Swarm.taskAt(after, task).repairs), spent: 0 }
     },

@@ -50,17 +50,23 @@ export const stageDisplayNames: Readonly<Record<Stage, string>> = {
   Preview: "Deploy preview",
 };
 
+const restored = "pnpm install --frozen-lockfile --prefer-offline";
+
+function inApp(name: string, command: string): string {
+  return `if [ -f package.json ]; then ${command}; else printf '${name}:ready\\n'; fi`;
+}
+
 const stageCommands: Readonly<Record<Stage, string>> = {
-  Restore: "if [ -f package.json ]; then pnpm install --frozen-lockfile --prefer-offline; else printf 'restore:ready\\n'; fi",
-  Generate: "if [ -f package.json ]; then pnpm exec vibestack gen; else printf 'generate:ready\\n'; fi",
-  Model: "if [ -f package.json ]; then pnpm exec vibestack check --skip-tests; else printf 'model:ready\\n'; fi",
-  Simulate: "if [ -f package.json ]; then pnpm exec vibestack check --skip-tests; else printf 'simulate:ready\\n'; fi",
-  Replay: "if [ -f package.json ]; then pnpm exec vibestack conformance; else printf 'replay:ready\\n'; fi",
-  Types: "if [ -f package.json ]; then pnpm typecheck; else printf 'types:ready\\n'; fi",
-  Proofs: "if [ -f package.json ]; then pnpm exec vibestack check --skip-tests; else printf 'proofs:ready\\n'; fi",
-  Tests: "if [ -f package.json ]; then pnpm test; else printf 'tests:ready\\n'; fi",
-  Exploration: "if [ -f package.json ]; then pnpm exec vibestack explore; else printf 'exploration:ready\\n'; fi",
-  Preview: "if [ -f package.json ]; then pnpm build; else printf 'preview:ready\\n'; fi",
+  Restore: inApp("restore", restored),
+  Generate: inApp("generate", `${restored} && pnpm exec vibestack gen`),
+  Model: inApp("model", `${restored} && pnpm exec vibestack check --skip-tests`),
+  Simulate: inApp("simulate", `${restored} && pnpm exec vibestack check --skip-tests`),
+  Replay: inApp("replay", `${restored} && pnpm exec vibestack conformance`),
+  Types: inApp("types", `${restored} && pnpm typecheck`),
+  Proofs: inApp("proofs", `${restored} && pnpm exec vibestack check --skip-tests`),
+  Tests: inApp("tests", `${restored} && pnpm test`),
+  Exploration: inApp("exploration", `${restored} && pnpm exec vibestack explore`),
+  Preview: inApp("preview", `${restored} && pnpm build`),
 };
 
 /** @throws {never} */
@@ -80,30 +86,101 @@ export function buildsTheApp(stage: Stage, trigger: Trigger): boolean {
 }
 
 const bundleLimit = 25 * 1024 * 1024;
+const batchLimit = 3 * 1024 * 1024;
 
-export const packScript = [
+const intoSite = [
   "cd app || exit 1",
-  "if [ -f package.json ]; then cd dist || { echo 'the build wrote no dist folder' >&2; exit 4; }; fi",
-  "find . -path ./.git -prune -o -path ./node_modules -prune -o -type f -print | LC_ALL=C sort | while IFS= read -r file; do",
-  "  printf '%s\\t' \"${file#./}\"",
-  "  base64 < \"$file\" | tr -d '\\n'",
-  "  printf '\\n'",
+  "if [ -f package.json ]; then",
+  "  site=$(node -e 'const p = require(\"./package.json\"); process.stdout.write(String((p.slop && p.slop.dist) || \"dist\"))') || exit 1",
+  "  case \"$site\" in /*|*..*) echo \"package.json names $site as the built app, outside the app\" >&2; exit 4;; esac",
+  "  cd \"$site\" || { echo \"the build wrote no $site folder\" >&2; exit 4; }",
+  "fi",
+].join("\n");
+
+const siteFiles = "find . -path ./.git -prune -o -path ./node_modules -prune -o -type f -print | LC_ALL=C sort";
+
+export const listScript = [
+  intoSite,
+  `${siteFiles} | while IFS= read -r file; do`,
+  "  printf '%s\\t%s\\n' \"$(wc -c < \"$file\" | tr -d ' ')\" \"${file#./}\"",
   "done",
 ].join("\n");
 
+export interface SiteFile {
+  readonly path: string;
+  readonly size: number;
+}
+
+export interface Batch {
+  readonly from: number;
+  readonly to: number;
+}
+
+export type Listed =
+  | { readonly kind: "files"; readonly files: ReadonlyArray<SiteFile> }
+  | { readonly kind: "refused"; readonly why: string };
+
+function safePath(path: string): boolean {
+  return path !== "" && !path.startsWith("/") && !path.split("/").includes("..");
+}
+
 /** @throws {never} */
-export function unpacked(listing: string): { readonly files: ReadonlyArray<{ readonly path: string; readonly base64: string }> } | undefined {
-  if (listing.length > bundleLimit) return undefined;
-  const files: Array<{ readonly path: string; readonly base64: string }> = [];
+export function listed(listing: string): Listed {
+  const files: Array<SiteFile> = [];
   for (const line of listing.split("\n")) {
+    if (line === "") continue;
+    const tab = line.indexOf("\t");
+    const size = Number(line.slice(0, tab));
+    const path = line.slice(tab + 1);
+    if (tab <= 0 || !Number.isInteger(size) || size < 0 || !safePath(path)) return { kind: "refused", why: `the built app lists a file it cannot serve: ${line.slice(0, 200)}` };
+    files.push({ path, size });
+  }
+  const total = files.reduce((sum, file) => sum + file.size, 0);
+  return total > bundleLimit ? { kind: "refused", why: `the built app is ${Math.ceil(total / 1024 / 1024)} MiB, more than 25 MiB` } : { kind: "files", files };
+}
+
+/** @throws {never} */
+export function batchesOf(files: ReadonlyArray<SiteFile>): ReadonlyArray<Batch> {
+  const batches: Array<Batch> = [];
+  let from = 1;
+  let size = 0;
+  files.forEach((file, index) => {
+    const line = index + 1;
+    if (line > from && size + file.size > batchLimit) {
+      batches.push({ from, to: line - 1 });
+      from = line;
+      size = 0;
+    }
+    size += file.size;
+  });
+  if (files.length >= from) batches.push({ from, to: files.length });
+  return batches;
+}
+
+/** @throws {never} */
+export function packScript(batch: Batch): string {
+  return [
+    intoSite,
+    `${siteFiles} | sed -n '${String(batch.from)},${String(batch.to)}p' | while IFS= read -r file; do`,
+    "  printf '%s\\t' \"${file#./}\"",
+    "  base64 < \"$file\" | tr -d '\\n'",
+    "  printf '\\n'",
+    "done",
+  ].join("\n");
+}
+
+/** @throws {never} */
+export function unpacked(packed: string, batch: ReadonlyArray<SiteFile>): ReadonlyArray<{ readonly path: string; readonly base64: string }> | undefined {
+  const files: Array<{ readonly path: string; readonly base64: string }> = [];
+  for (const line of packed.split("\n")) {
     if (line === "") continue;
     const tab = line.indexOf("\t");
     const path = line.slice(0, tab);
     const base64 = line.slice(tab + 1);
-    if (tab <= 0 || path.split("/").includes("..") || !/^[A-Za-z0-9+/]*={0,2}$/.test(base64)) return undefined;
+    if (tab <= 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(base64)) return undefined;
     files.push({ path, base64 });
   }
-  return { files };
+  return files.length === batch.length && files.every((file, index) => file.path === batch[index]?.path) ? files : undefined;
 }
 
 /** @throws {never} */

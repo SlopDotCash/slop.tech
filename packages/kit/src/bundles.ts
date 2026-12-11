@@ -88,18 +88,32 @@ export async function getBundle(store: BundleStore, key: string): Promise<AppBun
   return parsed.value
 }
 
-/** @throws {BundleRefused} */
-export async function dropBundles(store: BundleStore, app: AppAt): Promise<void> {
-  const prefix = folderOf(app)
-  for (;;) {
+const listRounds = 50
+
+async function dropUnder(store: BundleStore, prefix: string, keeps: ReadonlySet<string>): Promise<void> {
+  for (let round = 0; round < listRounds; round++) {
     const listed = await fetch(`${store.bucket}?${new URLSearchParams({ prefix }).toString()}`, { headers: headersOf(store) })
     if (listed.status === 404) return
     if (!listed.ok) throw refusedBy(listed.status, "listing the built app")
-    const keys = Array.from((await listed.text()).matchAll(/<Key>([^<]*)<\/Key>/g), (found) => found[1] ?? "")
+    const keys = Array.from((await listed.text()).matchAll(/<Key>([^<]*)<\/Key>/g), (found) => found[1] ?? "").filter((key) => key !== "" && !keeps.has(key))
     if (keys.length === 0) return
-    for (const key of keys) {
-      const dropped = await fetch(`${store.bucket}/${key}`, { method: "DELETE", headers: headersOf(store) })
-      if (!dropped.ok && dropped.status !== 404) throw refusedBy(dropped.status, "deleting the built app")
-    }
+    for (const key of keys) await dropBundle(store, key)
   }
+  throw new BundleRefused(`the built app under ${prefix} is still listed after ${String(listRounds)} rounds of deleting it`, true)
+}
+
+/** @throws {BundleRefused} */
+export async function dropBundle(store: BundleStore, key: string): Promise<void> {
+  const dropped = await fetch(`${store.bucket}/${key}`, { method: "DELETE", headers: headersOf(store) })
+  if (!dropped.ok && dropped.status !== 404) throw refusedBy(dropped.status, "deleting the built app")
+}
+
+/** @throws {BundleRefused} */
+export async function dropBundles(store: BundleStore, app: AppAt): Promise<void> {
+  await dropUnder(store, folderOf(app), new Set())
+}
+
+/** @throws {BundleRefused} */
+export async function dropVersionsBut(store: BundleStore, app: AppAt, kept: ReadonlyArray<number>): Promise<void> {
+  await dropUnder(store, `${folderOf(app)}versions/`, new Set(kept.map((version) => versionBundle(app, version))))
 }

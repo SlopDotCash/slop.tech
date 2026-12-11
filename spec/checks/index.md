@@ -253,7 +253,8 @@ deleting a project stops everything it runs
 closing the organization deletes each of its projects, and suspending it
 stops its containers
 ([Identity](../identity/index.md#suspending-an-account-stops-its-work-and-nothing-new-starts-until-it-is-reinstated)).
-A run on main has no task to end. The run ends cancelled and is billed
+A run on main that checks a goal's result is cancelled when that goal
+stops. The run ends cancelled and is billed
 as a run a newer push cancelled: the stage cut off is billed for the
 seconds it had run, nothing after it is, and a cancel that lands before a
 stage has run for a second bills nothing. A stage result that arrives after
@@ -275,14 +276,17 @@ pure def alwaysOnlyACancelCutsOff(r: Run): bool = r.cutOff implies r.result == C
 
 It counts as passed, as if it had run, and is shown as reused, free. The
 cache says whether the result it holds was written by a trusted run, a
-check on a merged change.
+check on a merged change. A run on main never reuses its preview deploy: it
+builds the app from main every time, since that build is what hosting puts
+up.
 
 ```quint
 pure def trustSensitive(s: Stage): bool = s == Model or s == Proofs
 
 pure def canReuseStage(r: Run, trustedResult: bool): bool =
   arrived(r) and r.result == Running and
-  ((r.trigger == Merge and trustSensitive(upNext(r))) implies trustedResult)
+  ((r.trigger == Merge and trustSensitive(upNext(r))) implies trustedResult) and
+  not(r.trigger == Merge and upNext(r) == Preview)
 pure def reuseStage(r: Run, trustedResult: bool): Run =
   { ...r, position: r.position + 1, result: resultAt(r.position + 1), reused: r.reused + 1,
     reusedUntrusted: r.reusedUntrusted or (trustSensitive(upNext(r)) and not(trustedResult)) }
@@ -393,18 +397,25 @@ pure val eval_witness_sometimesFreeRerun = (
 pure def sometimesPushReusedUntrusted(r: Run): bool = r.trigger == Push and r.reusedUntrusted
 ```
 
-### A run on main can reuse every stage when trusted runs wrote its results
+### A run on main can reuse every stage but its preview deploy when trusted runs wrote their results
 
 ```quint
-pure def sometimesMainFreeRerun(r: Run): bool =
-  r.trigger == Merge and r.result == Passed and r.reused == stageCount
+pure def sometimesMainRebuildsOnlyItsPreview(r: Run): bool =
+  r.trigger == Merge and r.result == Passed and r.reused == stageCount - 1
 
-pure val eval_witness_sometimesMainFreeRerun = (
+pure val eval_witness_sometimesMainRebuildsOnlyItsPreview = (
   ("arrive", Merge),
   ("reuseStage", true), ("reuseStage", true), ("reuseStage", true), ("reuseStage", true),
   ("reuseStage", true), ("reuseStage", true), ("reuseStage", true), ("reuseStage", true),
-  ("reuseStage", true), ("reuseStage", true)
+  ("reuseStage", true), ("runStage", 1)
 )
+```
+
+### A run on main always builds its preview
+
+```quint
+pure def alwaysMainBuildsItsPreview(r: Run): bool =
+  (r.trigger == Merge and r.position == stageCount) implies r.reused < stageCount
 ```
 
 ## Story: Wire and tool bindings for checks
@@ -462,7 +473,7 @@ pure val acceptProjectsStopChecks: W::Wire = {
 }
 pure val acceptSwarmDiscardChecks: W::Wire = {
   name: "swarmDiscardChecks", side: W::Accept, from: "swarm",
-  after: Set("stopTask"), to: "checks",
+  after: Set("stopTask", "stopGoal", "setSuspended"), to: "checks",
   does: "stopWithItsWork", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val acceptSwarmHandInChecks: W::Wire = {

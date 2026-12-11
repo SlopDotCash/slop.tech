@@ -402,6 +402,7 @@ effect function chatted(env: FullStack, as: string, at: { readonly org: string; 
 
 const shownTurn = (turn: Turn) => ({ phase: turn.phase, why: turn.why, revision: turn.revision, screens: turn.screens, stories: turn.stories })
 
+
 it.live(`Journey 1: First app checked and previewed — project create, 10-stage Boat checks of main, the app built from main published on Dispatch, and R2 cache (${j1Cite})`, () =>
   effect {
     provide fullTwinLayer() {
@@ -614,7 +615,7 @@ const stopCite = `spec/builds/index.md, "Story: Stop a build"`
 
 interface CallSeen { readonly phase: string; readonly origin: string; readonly whose: string; readonly trace: string }
 
-it.live(`Create the app and watch it build (${buildsCite}): Create app waits for the app's name; on Free it is refused before any model is asked; on a paid plan it holds 25 calls, and a plan with one step it may not take is refused whole, ends failed and gives the calls back; its one recorded planning call names a step per story, titled after the story, with each story's rules and formal models, each helper reads only its own task's brief and works under the build's trace for the person who pressed the button, a step whose checks fail is shown being tidied up and then done, the rules come out proved and tested, the helpers' work is merged into main in git, and the build reaches Preview ready using its 25 calls, with an email for each end, and the preview answers with what the helpers wrote, and after Update app with the change; a build whose preview never goes live ends failed half an hour after its work was checked, with its calls given back; a build whose work can never be merged into main is repaired twice, then ends failed with its calls given back and is listed for staff; a design change marks the app out of date until it is undone, Update app builds only the changed story for 5 calls, and taking a story out is out of date too and is built by a step named after no story; a build stopped before its calls are held, stopped while it builds or whose project is deleted uses none and lets its machines go (${stopCite})`, () =>
+it.live(`Create the app and watch it build (${buildsCite}): Create app waits for the app's name; on Free it is refused before any model is asked; on a paid plan it holds 25 calls, and a plan with one step it may not take is refused whole, ends failed and gives the calls back; its one recorded planning call names a step per story, titled after the story, with each story's rules and formal models, each helper reads only its own task's brief and works under the build's trace for the person who pressed the button, a step whose checks fail is shown being tidied up and then done, the rules come out proved and tested, the helpers' work is merged into main in git, and the build reaches Preview ready using its 25 calls, with an email for each end, and the preview answers with what the helpers wrote, and after Update app with the change; a build whose preview never goes live ends failed half an hour after its work was checked, with its calls given back; a build whose work can never be merged into main is repaired twice, then ends failed with its calls given back and is listed for staff; a build whose first step is merged and whose second never passes its checks ends failed with its calls given back and the preview as it was; a build stopped while the checks on its merged work wait for a machine cancels those checks, uses no calls and leaves the preview as it was; a design change marks the app out of date until it is undone, Update app builds only the changed story for 5 calls, and taking a story out is out of date too and is built by a step named after no story; a build stopped before its calls are held, stopped while it builds or whose project is deleted uses none and lets its machines go (${stopCite})`, () =>
   effect {
     provide fullTwinLayer() {
       const twins = try Twins
@@ -868,13 +869,47 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
         const staffFailures = try env.stack.fetchControl<{ readonly items: ReadonlyArray<{ readonly project: string; readonly trace: string; readonly why: string; readonly who: string }> }>("/api/v1/lists/failures", { headers: { authorization: `Bearer staff:${ids.make("PersonId")}` } })
         const failuresForOwner = (try env.stack.fetchControl("/api/v1/lists/failures", { headers: { authorization: `Bearer ${as}` } })).status
 
+        const previewBefore = try previewed
+        try scripted(env, [
+          { kind: "tool_use", name: "plan_app", input: { steps: [
+            { story: 0, needs: [], brief: "Booking says Book in two.", rules: [] },
+            { story: 0, needs: [0], brief: "The bookings screen says so too.", rules: [] },
+          ] } },
+          ...helper("book.txt", "book in two\n", "Booking says Book in two."),
+          ...helper("bookings.txt", "book in two\n", "The bookings screen says so."),
+          ...helper("bookings.txt", "book in two\n", "The bookings screen says so."),
+          ...helper("bookings.txt", "book in two\n", "The bookings screen says so."),
+        ])
+        try expectStatus(try env.stack.fetchTwin("boat", "/__twin/fail", { method: "POST", body: { route: "/sandboxes", status: 403, times: 3, named: "chk-build-8task-1-" } }), 200, "Boat refuses every check of the second step")
+        try read<unknown>("builds_update", at)
+        const halfBuilt = try builtUntil(8)
+        try env.settle
+        const halfBuiltGoal = try env.readMachineState<Goal>(projRef, "swarm", "build-8" as InstanceKey)
+        const halfBuiltOutcome = [viewOf(halfBuilt).stage, try calls, try onMain(env.repos, at, "book.txt"), halfBuiltGoal?.phase, halfBuiltGoal?.tasks[0]?.stage, try previewed]
+
+        try scripted(env, [
+          { kind: "tool_use", name: "plan_app", input: { steps: [
+            { story: 0, needs: [], brief: "Booking says Book in three.", rules: [] },
+          ] } },
+          ...helper("book.txt", "book in three\n", "Booking says Book in three."),
+        ])
+        try expectStatus(try env.stack.fetchTwin("boat", "/__twin/fail", { method: "POST", body: { route: "/sandboxes", status: 503, times: 1, named: "chk-build-9main-0" } }), 200, "Boat has no machine for the checks on the result yet")
+        try read<unknown>("builds_update", at)
+        try until((now) => now.builds.current.number === 9 && now.builds.current.stage === "Checking")
+        try read<unknown>("builds_stop", at)
+        try env.settle
+        try env.stack.advanceClock(60_000)
+        try env.settle
+        const stoppedResult = try env.readMachineState<{ readonly result: string }>(projRef, "checks", "build-9/main-0" as InstanceKey)
+        const stoppedChecking = [viewOf(try shown).stage, try calls, try onMain(env.repos, at, "book.txt"), stoppedResult?.result, try previewed]
+
         try read<unknown>("design_editText", { ...at, element: design.doc.stories[0]?.steps[0]?.links[0] ?? 0, words: "Book now" })
         env.flags.settling = false
         try read<unknown>("builds_update", at)
         try read<unknown>("builds_stop", at)
         env.flags.settling = true
         try env.settle
-        const stopped = [viewOf(try shown), try calls, try traced("build-8")]
+        const stopped = [viewOf(try shown), try calls, try traced("build-10")]
 
         const blocked = (number: number) => effect {
           try scripted(env, [
@@ -888,22 +923,22 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
           try read<unknown>("builds_update", at)
           return try until((now) => now.builds.current.number === number && Object.values(now.builds.current.steps).some((step) => step.state === "Working"))
         }
-        const whileBuilding = try blocked(9)
+        const whileBuilding = try blocked(11)
         try read<unknown>("builds_stop", at)
         try env.settle
         const stoppedBuilding = [viewOf(try shown).stage, try calls]
         gate.open()
-        const stoppedGoal = try goalEnded("build-9")
+        const stoppedGoal = try goalEnded("build-11")
 
-        const beforeDelete = try blocked(10)
+        const beforeDelete = try blocked(12)
         try expectStatus(try env.apiTool("projects_remove", as, at), 200, "the project is deleted mid-build")
         try env.settle
         const deleted = [(try kept).builds.current.stage, try calls]
         gate.open()
-        const deletedGoal = try goalEnded("build-10")
+        const deletedGoal = try goalEnded("build-12")
 
         const used: Array<string> = []
-        for (const goal of ["build-3", "build-4", "build-5", "build-6", "build-7", "build-9", "build-10"]) used.push(...(try containersOf(goal)))
+        for (const goal of ["build-3", "build-4", "build-5", "build-6", "build-7", "build-8", "build-9", "build-11", "build-12"]) used.push(...(try containersOf(goal)))
         dropWorkspaces(used)
         try env.closeRunner
         try promise(() => gateway.close())
@@ -940,6 +975,8 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
         try same([staffFailures.status, staffFailures.json.items.map((row) => [row.project, row.trace, row.why, row.who]), failuresForOwner], [200, [[project, "build-7", "Broken", owner], [project, "build-6", "Broken", owner], [project, "build-2", "Unplanned", owner]], 403])
         try same([awaiting.builds.current.stage, awaiting.builds.current.merged, viewOf(expired).stage, viewOf(expired).why, expiredCalls, expiredMails.filter((subject) => subject === "Your app could not be built").length, expiredMain], ["Checking", true, "Failed", "Broken", paidCalls - 35, 2, "cancel\n"])
         try same([viewOf(unmerged).stage, viewOf(unmerged).why, unmergedCalls, unmergedMain, unmergedGoal?.phase, unmergedGoal?.tasks[0]?.repairs], ["Failed", "Broken", paidCalls - 35, "cancel\n", "Failed", 2])
+        try same(halfBuiltOutcome, ["Failed", paidCalls - 35, "book in two\n", "Failed", "Merged", previewBefore])
+        try same(stoppedChecking, ["Stopped", paidCalls - 35, "book in three\n", "Cancelled", previewBefore])
         try same(stopped, [{ stage: "Stopped", why: "NoReason", kind: "Update", asked: [book], repaired: false, steps: [], rules: [], outOfDate: true }, paidCalls - 35, []])
         try same([whileBuilding.builds.current.stage, stoppedBuilding, stoppedGoal], ["Building", ["Stopped", paidCalls - 35], ["Stopped", []]])
         try same([beforeDelete.builds.current.stage, deleted, deletedGoal], ["Building", ["Stopped", paidCalls - 35], ["Stopped", []]])

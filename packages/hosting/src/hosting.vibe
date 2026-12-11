@@ -1,5 +1,5 @@
 // spec/hosting/index.md, "Story: Open the preview"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/index.md, "Story: Keep the app up"; spec/hosting/index.md, "Story: Wire and tool bindings for hosting"; spec/hosting/names.md, "Story: Name my app"; spec/hosting/names.md, "Story: Wire and tool bindings for names"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/domains.md, "Story: Wire and tool bindings for domains"
-import { BundleRefused, CellStore, Clock, Projector, Reason, accept, bindTools, bundleStoreOf, bundleStoreSecrets, defineArea, dropBundles, emit, getBundle, host, putBundle, recordRow, runBundle, versionBundle, wholeState } from "@vc/kit"
+import { BundleRefused, CellStore, Clock, Projector, Reason, accept, bindTools, bundleStoreOf, bundleStoreSecrets, defineArea, dropBundle, dropBundles, dropVersionsBut, emit, getBundle, host, putBundle, recordRow, runBundle, versionBundle, wholeState } from "@vc/kit"
 import type { Acting, AppAt, AppBundle, AreaModule, CellRef, Endpoints, GenMachine, InstanceKey, Instant, Lens, OrgId, ProjectId } from "@vc/kit"
 import * as Hosting from "../gen/hosting.effect.vibe"
 import type { App, Event as HostingEvent, Sender as HostingSender } from "../gen/hosting.effect.vibe"
@@ -61,6 +61,8 @@ export service HostingProvider {
   upload(script: string, version: number, built: AppBundle): void!HostingProviderError
   builtApp(key: string): (AppBundle | undefined)!HostingProviderError
   keepBuiltApp(key: string, built: AppBundle): void!HostingProviderError
+  dropBuiltApp(key: string): void!HostingProviderError
+  keepOnlyVersions(app: AppAt, versions: ReadonlyArray<number>): void!HostingProviderError
   dropBuiltApps(app: AppAt): void!HostingProviderError
   putRoute(key: string, record: unknown): void!HostingProviderError
   deleteRoute(key: string): void!HostingProviderError
@@ -147,6 +149,8 @@ export function makeHostingProvider(secrets: Readonly<Record<string, string>>, e
         try: () => work(bundles.store),
         catch: (cause) => new HostingProviderError({ retryable: cause instanceof BundleRefused ? cause.retryable : true, message: String(cause) }),
       })
+  const tidying = (work: (store: Extract<typeof bundles, { readonly kind: "wired" }>["store"]) => Promise<void>) =>
+    bundles.kind === "unwired" ? Effect.void : storing(work)
   return {
     upload: (script, version, built) =>
       calling(async (cf) => {
@@ -161,7 +165,9 @@ export function makeHostingProvider(secrets: Readonly<Record<string, string>>, e
       }),
     builtApp: (key) => storing(async (store) => await getBundle(store, key)),
     keepBuiltApp: (key, built) => storing(async (store) => { await putBundle(store, key, built) }),
-    dropBuiltApps: (app) => storing(async (store) => { await dropBundles(store, app) }),
+    dropBuiltApp: (key) => tidying(async (store) => { await dropBundle(store, key) }),
+    keepOnlyVersions: (app, versions) => tidying(async (store) => { await dropVersionsBut(store, app, versions) }),
+    dropBuiltApps: (app) => tidying(async (store) => { await dropBundles(store, app) }),
     putRoute: (key, record) => calling((cf) => putRoute(cf, key, record)),
     deleteRoute: (key) => calling((cf) => deleteRoute(cf, key)),
     deleteScript: (script) => calling(async (cf) => { await deleteDispatchWorker(cf, script) }),
@@ -290,7 +296,14 @@ effect function builtVersion(app: AppAt, version: number) {
   const staged = run === undefined ? undefined : try provider.builtApp(runBundle(app, run))
   if (staged === undefined) throw new HostingProviderError({ retryable: false, message: `version ${version} of the app was never built` })
   try provider.keepBuiltApp(versionBundle(app, version), staged)
+  try provider.dropBuiltApp(runBundle(app, run ?? ""))
   return staged
+}
+
+effect function tidied(cell: CellRef) {
+  if (cell.kind !== "project") return
+  const app = try appNow
+  try (try HostingProvider).keepOnlyVersions(cell, [app.preview, app.live, app.published, app.previous].filter((version) => version > 0))
 }
 
 effect function uploaded(cell: CellRef, part: keyof AppScripts, version: (app: App) => number) {
@@ -346,23 +359,26 @@ const hostingJobs = [
       retrying(effect {
         const upTo = try uploaded(cell, "preview", (app) => app.preview)
         try routed(cell)
+        try tidied(cell)
         return upTo === 0 ? [] : [{ type: "goLive", upTo } satisfies HostingEvent]
       }),
   },
   {
     name: "hosting_publish",
-    when: (_accepted: App, event: HostingEvent) => event.type === "publish" || event.type === "goBack",
+    when: (_accepted: App, event: HostingEvent) => event.type === "publish" || event.type === "goBack" || event.type === "republish",
     perform: (_key: InstanceKey, _accepted: App, _idem: unknown, cell: CellRef) =>
       retrying(effect {
         try uploaded(cell, "published", (app) => app.published)
         try routed(cell)
+        try tidied(cell)
         return [] as ReadonlyArray<HostingEvent>
       }),
+    giveUp: (_key: InstanceKey, accepted: App): ReadonlyArray<HostingEvent> => accepted.online ? [{ type: "stopPublishing" }] : [],
   },
   {
     name: "hosting_route",
     when: (_accepted: App, event: HostingEvent) =>
-      event.type !== "passMainChecks" && event.type !== "goLive" && event.type !== "publish" && event.type !== "goBack" && event.type !== "forget",
+      event.type !== "passMainChecks" && event.type !== "goLive" && event.type !== "publish" && event.type !== "goBack" && event.type !== "republish" && event.type !== "forget",
     perform: (_key: InstanceKey, _accepted: App, _idem: unknown, cell: CellRef) =>
       retrying(effect {
         try routed(cell)
@@ -896,7 +912,3 @@ export const hosting: AreaModule<"hosting"> = defineArea({
   secrets: [...new Set([...Object.values(cloudflareSecrets), "TWIN_NAMESPACE", ...bundleStoreSecrets])],
   providers: (secrets, endpoints) => Layer.succeed(HostingProvider, makeHostingProvider(secrets, endpoints)),
 })
-
-export const box = {
-  buildPreview: (_version: number): { readonly bundle: string }!! => Effect.succeed({ bundle: servesItsFiles }),
-}

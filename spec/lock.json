@@ -367,7 +367,7 @@
         "e65ae1eea174"
       ],
       "Story: Create the app / A build reaches Preview ready once its work is merged and checked and its preview went live, and only then uses its calls and becomes what the app was built from": [
-        "b3bd048bd2fc",
+        "304a4e74236f",
         "ca17479c9b77",
         "e65ae1eea174"
       ],
@@ -400,8 +400,8 @@
         "5e373a76df58"
       ],
       "Story: Stop a build / Stopping a build, or deleting its project, ends it, uses no calls and changes nothing": [
-        "89a2fd251e8c",
-        "27b4d3a054f2",
+        "adcfc0aa1be2",
+        "178cfb5988d0",
         "e65ae1eea174"
       ],
       "## Story: Wire and tool bindings for builds": [
@@ -756,7 +756,7 @@
         "cfedbbb1f671"
       ],
       "Story: Stop paying for stale runs / Ending its task, deleting its project or suspending its organization cancels a run that is still running": [
-        "51cb61abfb89",
+        "695f045937e2",
         "3da91929cfee",
         "cfedbbb1f671"
       ],
@@ -766,8 +766,8 @@
         "cfedbbb1f671"
       ],
       "Story: Stop paying for stale runs / A stage whose inputs did not change is reused from the cache and bills nothing": [
-        "d0e32032c477",
-        "d41e3b653840",
+        "b37e7b970183",
+        "c1f7133c5edf",
         "cfedbbb1f671"
       ],
       "Story: Stop paying for stale runs / A run on main reuses its model and proof results only when a trusted run wrote them": [
@@ -788,7 +788,7 @@
       "Story: Stop paying for stale runs / Nothing happens to a passed or cancelled run": [
         "9218cbfc1c28",
         "21e6f96e6570",
-        "f4aec4bd0ef3"
+        "84f3e2a43d47"
       ],
       "Story: Stop paying for stale runs / A run can be cancelled part way, with stages still to run": [
         "e3b0c44298fc",
@@ -810,9 +810,14 @@
         "d9b3826a37c4",
         "cfedbbb1f671"
       ],
-      "Story: Stop paying for stale runs / A run on main can reuse every stage when trusted runs wrote its results": [
+      "Story: Stop paying for stale runs / A run on main can reuse every stage but its preview deploy when trusted runs wrote their results": [
         "e3b0c44298fc",
-        "bf364cc8bfad",
+        "1133b0337975",
+        "cfedbbb1f671"
+      ],
+      "Story: Stop paying for stale runs / A run on main always builds its preview": [
+        "e3b0c44298fc",
+        "f0e010240c45",
         "cfedbbb1f671"
       ],
       "## Story: Wire and tool bindings for checks": [
@@ -820,7 +825,7 @@
       ],
       "Story: Wire and tool bindings for checks / Checks declares its cross-area wires and read tool": [
         "e3b0c44298fc",
-        "77ed6ea1910d",
+        "ba3ab1b9e465",
         "e42744123992"
       ]
     },
@@ -2226,7 +2231,7 @@
         "037f8543ba0d"
       ],
       "Story: Give a goal and let it run / The build stops a goal, and slop.tech ends each task that was still at work": [
-        "b2221228a3bf",
+        "816ad9922834",
         "8d078639e19c",
         "037f8543ba0d"
       ],
@@ -2303,7 +2308,7 @@
       ],
       "Story: Wire and tool bindings for goals and swarm / Swarm declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "adabab1aec42",
+        "dffbfe540f41",
         "e42744123992"
       ]
     },

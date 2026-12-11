@@ -4,7 +4,6 @@ export {
   appKey,
   appOfName,
   appRoute,
-  box,
   domainTarget,
   hosting,
   HostingProvider,

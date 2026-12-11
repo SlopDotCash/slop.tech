@@ -251,13 +251,6 @@ async function handleAuthorizedRoute(
     return;
   }
 
-  if (method === "POST" && pathname === "/preview/build") {
-    const version = typeof body.version === "number" ? body.version : 1;
-    const built = await Effect.runPromise(programs.hosting.buildPreview(version));
-    writeJson(res, 200, { ok: true, version, bundle: built.bundle });
-    return;
-  }
-
   if (method === "POST" && pathname === "/cache/restore") {
     await handleCacheEndpoint(rt, "restore", body, claims, res);
     return;

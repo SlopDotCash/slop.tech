@@ -117,7 +117,7 @@ it.live(`${storyCheck} — push runs all 10 stages in Boat and stores cache, and
   },
 )
 
-it.live(`${storyStale} — push reuses its project's untrusted cache while main merge requires trusted Model and Proofs and always builds the app it keeps for its preview (${storyCheck})`, () =>
+it.live(`${storyStale} — push reuses its project's untrusted cache while main merge requires trusted Model and Proofs and always builds the app it keeps for its preview, an app with a package.json restoring its packages and building into the folder it names (${storyCheck})`, () =>
   effect {
     provide twinsLayer {
       const { endpoints } = try Twins
@@ -210,6 +210,50 @@ it.live(`${storyStale} — push reuses its project's untrusted cache while main 
       const trustedProofs = try Effect.tryPromise(() => lookupStageCache(config, scope2, "default", "Proofs"))
       try check(trustedModel.hit && trustedModel.trusted, "main run should promote Model cache to trusted")
       try check(trustedProofs.hit && trustedProofs.trusted, "main run should promote Proofs cache to trusted")
+
+      const proj3 = ids.make("ProjectId")
+      const ref3: CellRef = { kind: "project", org: org2, project: proj3 }
+      const appRun = "build-1/main-0"
+      for (const stage of orderedStages.filter((each) => each !== "Preview")) {
+        try check(try Effect.tryPromise(() => storeStageCache(config, `${org2}/${proj3}`, appRun, stage, "Merge", "cached")), `seed trusted ${stage}`)
+      }
+      try makeRepo(repos, { org: org2, project: proj3 })
+      try pushBranch(repos, { org: org2, project: proj3 }, "main", {
+        "package.json": JSON.stringify({ name: "kayaks", private: true, scripts: { build: "mkdir -p site/out && cp index.html site/out/index.html" }, slop: { dist: "site/out" } }),
+        "pnpm-lock.yaml": "lockfileVersion: '9.0'\n\nimporters:\n\n  .: {}\n",
+        "index.html": "<h1>Kayaks to go</h1>",
+      }, false)
+      const cellsApp = try inCells([checks], {
+        namespace,
+        webhooks: false,
+        secrets: {
+          BOAT_API_KEY: "boat_twin_cache_key",
+          R2_CACHE_BUCKET: bucket,
+          TWIN_NAMESPACE: namespace,
+          ARTIFACTS_API_TOKEN: repos.token,
+          CLOUDFLARE_ACCOUNT_ID: repos.accountId,
+          ARTIFACTS_NAMESPACE: repos.namespace,
+        },
+      })
+      try (try cellsApp.at(ref3)).command({
+        kind: "signal",
+        signal: {
+          id: "sig-handin-app",
+          from: ref3,
+          to: ref3,
+          key: appRun as InstanceKey,
+          body: { kind: "wire", wire: "swarmHandInChecks", msg: { runKey: appRun, trigger: "Merge" } },
+          cause: { cell: ref3, area: "swarm", key: "build-1" as InstanceKey, seq: 1 },
+        },
+      })
+      try cellsApp.settle()
+      const appSummary = try callReadChecks(cellsApp, org2, proj3, appRun)
+      try cellsApp.close()
+      const appBuilt = try Effect.tryPromise(() => getBundle({ bucket: `${endpoints.r2.replace(/\/+$/, "")}/${bucket}`, token: "", namespace }, runBundle({ org: org2, project: proj3 }, appRun)))
+      try same(
+        [appSummary.run.trigger, appSummary.run.result, appSummary.run.reused, appSummary.stages[9]?.status, appBuilt?.files.map((file) => [file.path, atob(file.base64)])],
+        ["Merge", "Passed", 9, "passed", [["index.html", "<h1>Kayaks to go</h1>"]]],
+      )
     }
   },
 )

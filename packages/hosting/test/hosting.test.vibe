@@ -1,6 +1,6 @@
 // spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/names.md, "Story: Name my app"; spec/hosting/domains.md, "Story: Use a domain I own"
 import { assert, it } from "@effect/vitest"
-import { ids, putBundle, runBundle } from "@vc/kit"
+import { dropBundle, ids, putBundle, runBundle, versionBundle } from "@vc/kit"
 import type { Acting, CellRef, IdemKey, InstanceKey, OrgId, ProjectId, Reply, ToolError } from "@vc/kit"
 import { inCells, scratchDir, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
@@ -122,6 +122,14 @@ effect function servedPage(endpoints: { readonly cloudflare: string }, config: C
   return page === undefined ? undefined : atob(page)
 }
 
+effect function builtKeys(cells: Cells, ref: CellRef) {
+  const { endpoints } = try Twins
+  if (ref.kind !== "project") return []
+  const prefix = `previews/${ref.org}/${ref.project}/`
+  const res = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.r2.replace(/\/+$/, "")}/vibecloud-cache?${new URLSearchParams({ prefix }).toString()}`, { namespace: cells.namespace }))
+  return Array.from(res.text.matchAll(/<Key>([^<]*)<\/Key>/g), (found) => (found[1] ?? "").slice(prefix.length)).sort()
+}
+
 effect function scriptsOf(org: OrgId, project: ProjectId) {
   return try Effect.promise(() => appScripts(appKey(org, project)))
 }
@@ -237,6 +245,17 @@ it.live(`Publish and go back (${storyPublish}; ${storyName})`, () =>
       const stopped = (try route(config, routeKeys.app(app))) as { readonly publishedState: string }
       try same(stopped.publishedState, "stopped")
       try check((try scriptTags(endpoints, config, scripts.published)).includes("version:2"), "the retried publish still uploads version 2")
+
+      for (const seq of [3, 4, 5]) try passMain(cells, ref, seq)
+      const keptBuilt = try builtKeys(cells, ref)
+      try Effect.tryPromise(() => dropBundle({ bucket: `${endpoints.r2.replace(/\/+$/, "")}/vibecloud-cache`, token: "", namespace: cells.namespace }, versionBundle(ref, 5)))
+      try value(cells, owner, "hosting_publish", at)
+      try cells.settle()
+      const unbuilt = try value<Read>(cells, owner, "hosting_readHosting", at)
+      try same(
+        [keptBuilt, unbuilt.app.published, unbuilt.publishedAnswers, (try scriptTags(endpoints, config, scripts.published)).includes("version:2")],
+        [["versions/1.json", "versions/2.json", "versions/4.json", "versions/5.json"], 5, false, true],
+      )
       try cells.close()
     }
   },

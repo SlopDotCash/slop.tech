@@ -385,8 +385,9 @@ build whose work it is, so a word about another build changes nothing.
 Either may come first. The
 build then uses the calls it held, and records the version of the design
 and the stories it was made from. A failed, stopped or refused build
-changes nothing the app was built from, and the published app stays as it
-was.
+changes nothing the app was built from, and the preview and the published
+app stay as they were; only a build whose preview was late (below) may
+still show up in the preview.
 
 ```quint
 pure def readied(b: Build, bs: Builds): Builds =
@@ -604,10 +605,16 @@ pure val eval_witness_sometimesStoppedWhileBuilding = (
 ### Stopping a build, or deleting its project, ends it, uses no calls and changes nothing
 
 The work under it is stopped, and the preview and the published app stay
-as they were.
+as they were. Once its work is merged and checked, or its preview has gone
+live, the build is finishing: its new version is already on its way to the
+preview, so neither Stop nor deleting the project ends it, and it finishes
+as any build does.
 
 ```quint
-pure def canStop(bs: Builds, by: Sender): bool = (by == Person or by == Projects) and running(bs.current)
+pure def finishing(b: Build): bool = b.merged or b.previewed
+
+pure def canStop(bs: Builds, by: Sender): bool =
+  (by == Person or by == Projects) and running(bs.current) and not(finishing(bs.current))
 pure def stop(bs: Builds, by: Sender): Builds = { ...bs, current: { ...bs.current, stage: Stopped, why: NoReason } }
 ```
 
