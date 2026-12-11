@@ -12,6 +12,7 @@ import * as Redacted from "effect/Redacted";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
+import { chromium } from "playwright";
 import { expect } from "vitest";
 import { hashAssetDirectory, resolveStage, workerOnlyProviders } from "vibestack/alchemy";
 import { pollDeviceToken, requestDeviceCode } from "vibecloud";
@@ -140,6 +141,20 @@ test("Work as a team and fund the wallet: a founder signs in, keeps one credit a
       await response.body?.cancel();
       return response.status;
     };
+    await using browser = await chromium.launch();
+    const page = await browser.newPage();
+    const anonymous = new Set<string>();
+    const record = (request: { url(): string }) => anonymous.add(new URL(request.url()).pathname);
+    page.on("request", record);
+    await page.goto(`${origin}/signin`);
+    await page.getByRole("button", { name: /github/i }).waitFor({ timeout: 10000 });
+    page.off("request", record);
+    expect(anonymous.has("/auth/get-session")).toBe(true);
+    expect(anonymous.has("/auth/organization/list")).toBe(false);
+    await page.context().addCookies(cookie.split("; ").map((pair) => {
+      const separator = pair.indexOf("=");
+      return { name: pair.slice(0, separator), value: pair.slice(separator + 1), url: origin };
+    }));
     for (const [decision, scope] of [["deny", "openid mcp"], ["approve", "openid profile email offline_access mcp"], ["approve", "openid"]] as const) {
       const code = await requestDeviceCode(origin, { computerName: "Founder laptop", scope });
       expect(code.expiresIn).toBe(900);
@@ -150,10 +165,22 @@ test("Work as a team and fund the wallet: a founder signs in, keeps one credit a
       });
       const app = await fetch(`${origin}/auth/oauth2/public-client?client_id=${encodeURIComponent(code.clientId)}`, { headers: { cookie } });
       expect(await app.json()).toMatchObject({ client_id: code.clientId, client_name: "Slop CLI on Founder laptop" });
-      const answer = await fetch(`${origin}/auth/device/${decision}`, {
-        method: "POST", headers: { cookie, origin, "content-type": "application/json" }, body: JSON.stringify({ userCode: code.userCode }),
-      });
-      expect(await answer.json()).toEqual({ success: true });
+      const target = `${origin}/auth/device/${decision}`;
+      if (scope === "openid") {
+        const answer = await fetch(target, {
+          method: "POST", headers: { cookie, origin, "content-type": "application/json" }, body: JSON.stringify({ userCode: code.userCode }),
+        });
+        expect(await answer.json()).toEqual({ success: true });
+      } else {
+        if (!code.verificationUriComplete) throw new Error("The CLI is missing its verification URL");
+        await page.goto(code.verificationUriComplete);
+        const choice = page.getByRole("button", { name: decision === "approve" ? "Approve" : "Deny", exact: true });
+        const [answer] = await Promise.all([
+          page.waitForResponse((response) => response.url() === target && response.request().method() === "POST", { timeout: 15000 }),
+          choice.click({ timeout: 10000 }),
+        ]);
+        expect(await answer.json()).toEqual({ success: true });
+      }
       const redeem = () => pollDeviceToken(origin, { ...code, maxAttempts: 1, sleepImpl: async () => {} });
       if (decision === "deny") {
         await expect(redeem()).rejects.toThrow(/denied/);

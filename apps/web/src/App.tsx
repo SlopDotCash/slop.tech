@@ -196,13 +196,16 @@ function Page({ runtime, viewer, here }: { readonly runtime: AppRuntime; readonl
 function SessionPage({ runtime, retry }: { readonly runtime: AppRuntime; readonly retry: () => void }) {
   const viewer = useLive(runtime, "viewer", () => viewerStream)
   const here = useHere()
-  if (viewer.kind === "waiting") return <Bare><Spinner className="mx-auto mt-8" label="Checking your session" /></Bare>
-  if (viewer.kind === "failed") {
+  if (viewer.kind === "waiting" || viewer.kind === "failed") {
+    const waiting = viewer.kind === "waiting"
     return (
       <Bare>
-        <EmptyState role="alert" title={viewer.error?.reason ?? "Could not check your session."}>
-          <Button onClick={retry}>Try again</Button>
-        </EmptyState>
+        <div className="flex flex-col items-center gap-4 p-8 text-center" role={waiting ? "status" : "alert"}>
+          <h1 className="text-sm font-medium text-muted-foreground">
+            {waiting ? "Checking your session" : viewer.error?.reason ?? "Could not check your session."}
+          </h1>
+          {waiting ? <Spinner aria-hidden /> : <Button onClick={retry}>Try again</Button>}
+        </div>
       </Bare>
     )
   }

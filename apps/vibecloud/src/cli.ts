@@ -98,10 +98,10 @@ function usageText(): string {
     "",
     "Commands:",
     "  connect <claude|codex|antigravity|grok|muse> [--all] [--dir <path>] [--url <url>] [--dry-run]",
-    "  login [--url <url>] [--computer <name>]",
+    "  login [--url <url>] [--computer <name>] [--org <id>]",
     "  logout",
     "  whoami",
-    "  pair [--name <computer>] [--url <url>]",
+    "  pair --org <id> [--name <computer>] [--url <url>]",
     "  unpair",
     "  push [--org <slug>] [--project <slug>] [--name <name>] [--branch <branch>] [--dir <path>]",
     "  git-credential <get|store|erase>",
@@ -170,7 +170,7 @@ async function handleAuthCommands(cmd: string, rest: readonly string[], options:
       computer: logged.session.computer,
       sessionPath: logged.sessionPath,
     }, [
-      `Signed in to ${logged.session.controlUrl} (computer: ${logged.session.computer?.name ?? "local"})`,
+      `Signed in to ${logged.session.controlUrl}`,
     ]);
     return 0;
   }

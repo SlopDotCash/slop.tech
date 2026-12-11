@@ -302,11 +302,10 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
 
       const who = await execCli(["whoami", "--json"], { cwd, configDir });
       expect(who.code).toBe(0);
-      const whoJson = JSON.parse(who.stdout) as { user: { email: string; org: string }; computer: { name: string } };
+      const whoJson = JSON.parse(who.stdout) as { user: { email: string; org: string }; computer?: { name: string } };
       expect(whoJson.user.email).toBe("ada@slop.test");
       expect(whoJson.user.org).toBe("acme");
-      expect(whoJson.computer.name).toBe("ada-mac");
-      expect(whoJson.computer).toMatchObject({ id: "registered-device" });
+      expect(whoJson.computer).toBeUndefined();
       revoked = true;
       expect((await execCli(["whoami"], { cwd, configDir })).code).toBe(1);
       revoked = false;
@@ -314,7 +313,7 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
       const saved = fs.readFileSync(file);
       refusePairing = true;
       expect((await execCli(["pair", "--name", "other"], { cwd, configDir })).code).toBe(1);
-      expect((await execCli(["unpair"], { cwd, configDir })).code).toBe(1);
+      expect(JSON.parse((await execCli(["unpair", "--json"], { cwd, configDir })).stdout)).toMatchObject({ unpaired: false });
       expect(fs.readFileSync(file).equals(saved)).toBe(true);
       refusePairing = false;
 
@@ -323,12 +322,20 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
       expect((JSON.parse(paired.stdout) as { computer: { name: string } }).computer.name).toBe("ada-studio");
       expect(fs.statSync(file).mode & 0o777).toBe(0o600);
 
+      const pairedInfo = await execCli(["whoami", "--json"], { cwd, configDir });
+      expect(JSON.parse(pairedInfo.stdout)).toMatchObject({ computer: { name: "ada-studio", id: "registered-device" } });
+      const savedPair = fs.readFileSync(file);
+      refusePairing = true;
+      expect((await execCli(["unpair"], { cwd, configDir })).code).toBe(1);
+      expect(fs.readFileSync(file).equals(savedPair)).toBe(true);
+      refusePairing = false;
+
       const pairedThread = await execCli(["pair", "--org", "acme", "--project", "recipes", "--thread", "th_42", "--name", "ada-studio", "--json"], { cwd, configDir });
       expect(pairedThread.code).toBe(0);
 
       const unpaired = await execCli(["unpair", "--json"], { cwd, configDir });
       expect(unpaired.code).toBe(0);
-      expect(userinfo).toBe(3);
+      expect(userinfo).toBe(4);
       expect(seenTools).toContain("identity_pairComputer");
       expect(seenTools).toContain("handoff_confirmCode");
       expect(seenTools).toContain("identity_forgetComputer");
