@@ -9,7 +9,7 @@ import {
   type CellRef,
   type GenMachine,
   type InstanceKey,
-  type Instant,
+  type Instant, type TimerTicks,
   type Job,
   type OrgId,
   type PersonId,
@@ -104,37 +104,25 @@ function personKeyFromIdem(idem: string, key: InstanceKey): string {
   return (key as string) === "" ? "default" : (key as string)
 }
 
-function agentsClock(state: Work, last: Instant, now: Instant): { readonly events: ReadonlyArray<Event>; readonly next?: Instant } {
+function agentsClock(state: Work, _last: Instant, _now: Instant, ticks: TimerTicks, event?: Event) {
   const events: Array<Event> = []
   let didReset = false
-  const elapsedMin = Math.floor(Math.max(0, (now as number) - (last as number)) / MINUTE_MS)
-  let soonestMin: number | undefined
-  const check = (account: Account, resetMin: number, used: number) => {
-    if (resetMin <= 0) return
-    if (elapsedMin >= resetMin) {
-      if (used > 0) {
-        events.push({ type: "resetWindow", account })
-        didReset = true
-      } else {
-        events.push({ type: "reportReset", account, minutes: 0 })
-      }
-    } else {
-      const remaining = resetMin - elapsedMin
-      if (elapsedMin > 0) {
-        events.push({ type: "reportReset", account, minutes: remaining })
-      }
-      if (soonestMin === undefined || remaining < soonestMin) {
-        soonestMin = remaining
-      }
+  const check = (account: Account, remaining: number, used: number) => {
+    if (remaining <= 0) return
+    const restart = event?.type === "reportReset" && event.account === account
+    const minutes = ticks(account, MINUTE_MS, { restart, wakeAfter: remaining })
+    if (minutes >= remaining && used > 0) {
+      events.push({ type: "resetWindow", account })
+      didReset = true
+    } else if (minutes > 0) {
+      events.push({ type: "reportReset", account, minutes: Math.max(0, remaining - minutes) })
     }
   }
   check("FirstA", state.resetFirst, state.usedFirst)
   check("SecondA", state.resetSecond, state.usedSecond)
   check("OnlyB", state.resetOther, state.usedOther)
-  if (didReset && (state.way === "Waiting" || state.way === "ByKey")) {
-    events.push({ type: "resume" })
-  }
-  return soonestMin === undefined ? { events } : { events, next: ((now as number) + soonestMin * MINUTE_MS) as Instant }
+  if (didReset && (state.way === "Waiting" || state.way === "ByKey")) events.push({ type: "resume" })
+  return { events }
 }
 
 const agentsJobs: ReadonlyArray<Job<Event, Work, AgentsProvider>> = [{

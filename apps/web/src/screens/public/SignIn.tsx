@@ -9,6 +9,7 @@ import { attempt } from "../../run.ts"
 import { acceptInvite, type Door, type Provider, signIn, type Viewer } from "../../session.vibe"
 import type { AppRuntime } from "../../shell/watches.ts"
 import { trial } from "./catalog.ts"
+import type { DeviceReturn } from "./code.ts"
 import { Said } from "./Said.tsx"
 
 export type Mode = "in" | "join"
@@ -25,16 +26,17 @@ interface DoorsProps {
   readonly runtime: AppRuntime
   readonly mode: Mode
   readonly passkey: boolean
+  readonly deviceReturn?: DeviceReturn
   readonly onEntered: (viewer: Viewer) => void
 }
 
-export function Doors({ runtime, mode, passkey, onEntered }: DoorsProps) {
+export function Doors({ runtime, mode, passkey, deviceReturn, onEntered }: DoorsProps) {
   const [step, setStep] = useState<Step>({ kind: "choose" })
   const [email, setEmail] = useState("")
   const [typo, setTypo] = useState(false)
   const enter = async (door: Door) => {
     setStep({ kind: "busy" })
-    const outcome = await attempt(runtime, signIn(door, mode))
+    const outcome = await attempt(runtime, signIn(door, mode, deviceReturn))
     if (outcome.kind === "failed") return setStep({ kind: "choose", note: outcome.error?.reason ?? "Sign-in did not finish. Try again." })
     if (outcome.value.kind === "linkSent") return setStep({ kind: "sent", email: outcome.value.email })
     setStep({ kind: "choose" })

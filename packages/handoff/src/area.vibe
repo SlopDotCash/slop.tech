@@ -9,7 +9,7 @@ import {
   type CellRef,
   type GenMachine,
   type InstanceKey,
-  type Instant,
+  type Instant, type TimerTicks,
   type Job,
   type OrgId,
   type PersonId,
@@ -115,22 +115,13 @@ function threadParts(from: CellRef): { readonly org: OrgId; readonly project: Pr
   return { org: ("org" in from ? from.org : ("org_default" as OrgId)), project: "prj_default" as ProjectId, thread: "thr_default" as ThreadId }
 }
 
-function handoffClock(state: Work, last: Instant, now: Instant): { readonly events: ReadonlyArray<Event>; readonly next?: Instant } {
+function handoffClock(state: Work, _last: Instant, _now: Instant, ticks: TimerTicks) {
   const events: Array<Event> = []
-  const elapsed = Math.max(0, (now as number) - (last as number))
-  if (state.access === "CodeShown" && elapsed >= DEVICE_CODE_EXPIRY_MS) {
-    events.push({ type: "expireCode" })
-  }
-  if (state.driver === "Local" && !state.machineAway && !state.turn && elapsed >= HEARTBEAT_QUIET_MS) {
+  if (state.access === "CodeShown" && ticks("deviceCode", DEVICE_CODE_EXPIRY_MS) > 0) events.push({ type: "expireCode" })
+  if (state.driver === "Local" && !state.machineAway && !state.turn && ticks("heartbeat", HEARTBEAT_QUIET_MS) > 0) {
     events.push({ type: "leaveMachine" })
   }
-  let next: Instant | undefined
-  if (state.access === "CodeShown") {
-    next = ((now as number) + DEVICE_CODE_EXPIRY_MS) as Instant
-  } else if (state.driver === "Local" && !state.machineAway && !state.turn) {
-    next = ((now as number) + HEARTBEAT_QUIET_MS) as Instant
-  }
-  return next === undefined ? { events } : { events, next }
+  return { events }
 }
 
 const handoffJobs: ReadonlyArray<Job<Event, Work, HandoffProvider>> = [{

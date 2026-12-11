@@ -120,14 +120,14 @@ it(`Connect the agent I already use: home shows slop.tech branding, Open in your
     const page = open(`/signin?device=1&back=${encodeURIComponent(back)}`)
     await page.shows("Enter the code")
     typeCode("hbrk-4471")
-    await page.lands("/signin?code=HBRK-4471")
+    await page.lands("/signin?user_code=HBRK4471")
     await page.close()
   }
   for (const [back, kept] of [[`${origin}/tidewater/agents?x=1`, "/tidewater/agents?x=1"], ["/tidewater/harbor/chat", "/tidewater/harbor/chat"]] as const) {
     const page = open(`/signin?device=1&back=${encodeURIComponent(back)}`)
     await page.shows("Enter the code")
     typeCode("HBRK-4471")
-    await page.lands(`/signin?${new URLSearchParams({ code: "HBRK-4471", back: kept })}`)
+    await page.lands(`/signin?${new URLSearchParams({ user_code: "HBRK4471", back: kept })}`)
     await page.close()
   }
 }, journey)

@@ -1,5 +1,5 @@
 import { Permits, RevisionChecksSchema, accept, bindTools, defineArea, emit, host, wholeState } from "@vc/kit"
-import type { Acting, CellRef, ContainerId, GenMachine, InstanceKey, Instant, Job, Lens, OrgId, ProjectId, RevisionChecks, ToolError } from "@vc/kit"
+import type { Acting, CellRef, ContainerId, GenMachine, InstanceKey, Instant, TimerTicks, Job, Lens, OrgId, ProjectId, RevisionChecks, ToolError } from "@vc/kit"
 import * as gen from "../gen/containers.effect.vibe"
 import type { AtProvider, Container, Event, Role } from "../gen/containers.effect.vibe"
 import * as poolGen from "../gen/containers__pool.effect.vibe"
@@ -110,80 +110,50 @@ schema OrphanSweepPayload {
   target: string
 }
 
-function containerClock(state: Container, last: Instant, now: Instant): { readonly events: ReadonlyArray<Event>; readonly next?: Instant } {
-  const secs = Math.floor(Math.max(0, now - last) / SECOND_MS)
+function containerClock(state: Container, _last: Instant, _now: Instant, ticks: TimerTicks, event?: Event) {
   const events: Array<Event> = []
-  const awakePhase = state.phase === "Ready" || state.phase === "Busy"
-  if (secs > 0 && (awakePhase || state.phase === "Hibernated")) {
-    events.push({ type: "elapse", seconds: secs })
-  }
   if (state.phase === "Ready") {
-    if (state.stopped) {
-      events.push({ type: "sleepStopped" })
-    } else if (state.idle + secs >= gen.idleLimit) {
-      events.push({ type: "sleepIdle" })
-    }
-  } else if (state.phase === "Busy" && state.stopped) {
-    if (state.pausedBusy + secs >= gen.pauseGrace) {
+    const remaining = state.stopped ? 1 : gen.idleLimit - state.idle
+    const seconds = ticks("ready", SECOND_MS, { wakeAfter: remaining, endsAfter: remaining })
+    if (seconds > 0) events.push({ type: "elapse", seconds })
+    if (state.stopped) events.push({ type: "sleepStopped" })
+    else if (seconds >= remaining) events.push({ type: "sleepIdle" })
+  } else if (state.phase === "Busy") {
+    const remaining = gen.pauseGrace - state.pausedBusy
+    const seconds = state.stopped
+      ? ticks("paused", SECOND_MS, { wakeAfter: remaining, endsAfter: remaining })
+      : ticks("busy", SECOND_MS, { wakeAfter: MINUTE_MS / SECOND_MS })
+    if (seconds > 0) events.push({ type: "elapse", seconds })
+    if (state.stopped && seconds >= remaining) {
       events.push({ type: "cutOffPausedRun" })
       events.push({ type: "sleepStopped" })
     }
   } else if (state.phase === "Hibernated") {
-    if (state.asleep + secs >= gen.retention) {
-      events.push({ type: "sweep" })
-    }
-  }
-  if (state.snapshotLive && secs > 0) {
-    events.push({ type: "ageSnapshot", seconds: secs })
-  }
-  if (state.snapshotLive && state.snapshotUnused + secs >= gen.snapshotRetention) {
-    events.push({ type: "sweepSnapshot" })
-  }
-
-  let nextMs: number | undefined
-  const schedule = (at: number) => {
-    nextMs = nextMs === undefined ? at : Math.min(nextMs, at)
-  }
-  if (state.phase === "Ready") {
-    if (state.stopped) {
-      schedule(now + SECOND_MS)
-    } else {
-      const remain = Math.max(1, gen.idleLimit - state.idle)
-      schedule(now + remain * SECOND_MS)
-    }
-  } else if (state.phase === "Busy") {
-    if (state.stopped) {
-      const remain = Math.max(1, gen.pauseGrace - state.pausedBusy)
-      schedule(now + remain * SECOND_MS)
-    } else {
-      schedule(now + MINUTE_MS)
-    }
-  } else if (state.phase === "Hibernated") {
-    const remain = Math.max(1, gen.retention - state.asleep)
-    schedule(now + remain * SECOND_MS)
+    const remaining = gen.retention - state.asleep
+    const seconds = ticks("asleep", SECOND_MS, { wakeAfter: remaining })
+    if (seconds > 0) events.push({ type: "elapse", seconds })
+    if (seconds >= remaining) events.push({ type: "sweep" })
   }
   if (state.snapshotLive) {
-    const remainSnap = Math.max(1, gen.snapshotRetention - state.snapshotUnused)
-    schedule(now + remainSnap * SECOND_MS)
+    const remaining = gen.snapshotRetention - state.snapshotUnused
+    const restart = event?.type === "saveSnapshot" || event?.type === "provision" || event?.type === "restore"
+    const seconds = ticks("snapshot", SECOND_MS, { restart, wakeAfter: remaining })
+    if (seconds > 0) events.push({ type: "ageSnapshot", seconds })
+    if (seconds >= remaining) events.push({ type: "sweepSnapshot" })
   }
-  return nextMs === undefined ? { events } : { events, next: nextMs as Instant }
+  return { events }
 }
 
-function poolClock(state: Pool, last: Instant, now: Instant): { readonly events: ReadonlyArray<PoolEvent>; readonly next?: Instant } {
-  const secs = Math.floor(Math.max(0, now - last) / SECOND_MS)
+function poolClock(state: Pool, _last: Instant, _now: Instant, ticks: TimerTicks, event?: PoolEvent) {
   const events: Array<PoolEvent> = []
-  if (secs > 0) {
-    events.push({ type: "elapse", seconds: secs })
+  if (state.spares > 0 || state.quiet < gen.idleLimit) {
+    const remaining = gen.idleLimit - state.waited
+    const restart = event?.type === "startThread" || event?.type === "warm"
+    const seconds = ticks("pool", SECOND_MS, { restart, wakeAfter: state.spares > 0 ? remaining : false })
+    if (seconds > 0) events.push({ type: "elapse", seconds })
+    if (state.spares > 0 && seconds >= remaining) events.push({ type: "sleepSpare" })
   }
-  if (state.spares > 0 && state.waited + secs >= gen.idleLimit) {
-    events.push({ type: "sleepSpare" })
-  }
-  let nextMs: number | undefined
-  if (state.spares > 0) {
-    const remain = Math.max(1, gen.idleLimit - state.waited)
-    nextMs = now + remain * SECOND_MS
-  }
-  return nextMs === undefined ? { events } : { events, next: nextMs as Instant }
+  return { events }
 }
 
 const baseContainerLens = wholeState<Container, Container>(gen.decodeState, gen.initial)

@@ -374,7 +374,11 @@ effect function body(edge: Edge) {
 }
 
 effect function health() {
-  return json({ ok: true })
+  const config = try Effect.serviceOption(ProviderInputs)
+  const revision = Option.isSome(config) ? config.value.secrets.DEPLOY_SHA : undefined
+  const headers: Record<string, string> = { "cache-control": "no-store" }
+  if (revision && /^[a-f0-9]{40}$/.test(revision)) headers["x-commit-sha"] = revision
+  return json({ ok: true }, 200, headers)
 }
 
 effect function listTools(edge: Edge) {

@@ -1,3 +1,4 @@
+import { isExpired, lruOrder, ttlMsFor, VALID_CACHE_KINDS } from "./types.ts";
 import type {
   ArtifactEventRecord,
   BlobHead,
@@ -7,6 +8,7 @@ import type {
   D1DatabaseLike,
   KvNamespaceLike,
   MetadataIndex,
+  MetadataStore,
   MeteringRecord,
   R2BucketLike,
 } from "./types.ts";
@@ -76,11 +78,83 @@ function entryMapKey(namespace: string, key: string): string {
   return `${namespace}\0${key}`;
 }
 
+function localIndex(store: MetadataStore): MetadataIndex {
+  const pending = new Map<string, Promise<void>>();
+  const deletions = new Set<string>();
+  async function drop(entry: CacheEntryRecord) {
+    if (!await store.delete(entry.namespace, entry.key)) return false;
+    deletions.add(entry.r2Key);
+    return true;
+  }
+  const change = <T>(namespace: string, run: () => Promise<T>): Promise<T> => {
+    const result = (pending.get(namespace) ?? Promise.resolve()).then(run);
+    const release = () => {
+      if (pending.get(namespace) === done) pending.delete(namespace);
+    };
+    const done = result.then(release, release);
+    pending.set(namespace, done);
+    return result;
+  };
+  return {
+    ...store,
+    pendingBlobDeletes(limit) {
+      const keys: string[] = [];
+      for (const key of deletions) {
+        if (keys.length >= limit) break;
+        keys.push(key);
+      }
+      return Promise.resolve(keys);
+    },
+    settleBlobDeletes({ deleted, retry }) {
+      for (const key of deleted) deletions.delete(key);
+      for (const key of retry) {
+        deletions.delete(key);
+        deletions.add(key);
+      }
+      return Promise.resolve();
+    },
+    admit: (record, quotaBytes) => change(record.namespace, async () => {
+      if (await store.get(record.namespace, record.key)) return null;
+      const removed: CacheEntryRecord[] = [];
+      if (record.orgId !== null) {
+        const entries = await store.listNamespace(record.namespace);
+        let used = record.sizeBytes;
+        for (const entry of [...entries].sort(lruOrder).reverse()) {
+          if (!isExpired(entry, record.createdAtMs)) used += entry.sizeBytes;
+          if (isExpired(entry, record.createdAtMs) || used > quotaBytes) removed.push(entry);
+        }
+        removed.reverse();
+        for (const entry of removed) await drop(entry);
+      }
+      await store.put(record);
+      return removed;
+    }),
+    touch: (record, access) => change(record.namespace, async () => {
+      const current = await store.get(record.namespace, record.key);
+      if (current?.r2Key !== record.r2Key) return null;
+      const touched = {
+        ...current,
+        lastAccessedAtMs: Math.max(current.lastAccessedAtMs, access.at),
+        hits: current.hits + Number(!access.isLent),
+        lent: current.lent + Number(access.isLent),
+        relied: current.relied + Number(access.isRelied),
+      };
+      await store.put(touched);
+      return touched;
+    }),
+    remove: (record) => change(record.namespace, async () => {
+      const current = await store.get(record.namespace, record.key);
+      if (current?.r2Key !== record.r2Key || current.lastAccessedAtMs !== record.lastAccessedAtMs) return false;
+      return drop(record);
+    }),
+  };
+}
+
 export function createMemoryMetadataIndex(): MetadataIndex {
   const entries = new Map<string, CacheEntryRecord>();
   const events: ArtifactEventRecord[] = [];
   const metering: MeteringRecord[] = [];
-  return {
+  return localIndex({
     get(namespace: string, key: string): Promise<CacheEntryRecord | null> {
       return Promise.resolve(entries.get(entryMapKey(namespace, key)) ?? null);
     },
@@ -115,14 +189,14 @@ export function createMemoryMetadataIndex(): MetadataIndex {
     listMetering(orgId?: string): Promise<readonly MeteringRecord[]> {
       return Promise.resolve(orgId === undefined ? [...metering] : metering.filter((m) => m.orgId === orgId));
     },
-  };
+  });
 }
 
 export function createKvMetadataIndex(kv: KvNamespaceLike): MetadataIndex {
   const entryPrefix = (ns: string) => `entry:${ns}:`;
   const entryKey = (ns: string, k: string) => `entry:${ns}:${k}`;
   const eventSeq = { n: 0 };
-  return {
+  return localIndex({
     async get(namespace: string, key: string): Promise<CacheEntryRecord | null> {
       const raw = await kv.get(entryKey(namespace, key));
       return raw === null ? null : (JSON.parse(raw) as CacheEntryRecord);
@@ -179,14 +253,37 @@ export function createKvMetadataIndex(kv: KvNamespaceLike): MetadataIndex {
       }
       return out;
     },
-  };
+  });
 }
 
 const D1_SCHEMA_STATEMENTS: readonly string[] = [
   "CREATE TABLE IF NOT EXISTS cache_entries (namespace TEXT NOT NULL, key TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (namespace, key))",
+  "CREATE TABLE IF NOT EXISTS cache_blob_deletes (r2_key TEXT PRIMARY KEY NOT NULL)",
+  `CREATE TRIGGER IF NOT EXISTS cache_retire_blob AFTER DELETE ON cache_entries BEGIN
+    INSERT OR IGNORE INTO cache_blob_deletes (r2_key) VALUES (json_extract(OLD.data, '$.r2Key'));
+  END`,
+  "CREATE INDEX IF NOT EXISTS cache_lru ON cache_entries (namespace, json_extract(data,'$.lastAccessedAtMs'), json_extract(data,'$.createdAtMs'), key)",
   "CREATE TABLE IF NOT EXISTS cache_events (id INTEGER PRIMARY KEY AUTOINCREMENT, org_id TEXT NOT NULL, data TEXT NOT NULL)",
   "CREATE TABLE IF NOT EXISTS cache_metering (id TEXT PRIMARY KEY, org_id TEXT NOT NULL, data TEXT NOT NULL)",
 ];
+
+const retentionMs = `CASE json_extract(data,'$.kind') ${[...VALID_CACHE_KINDS].map((kind) => `WHEN '${kind}' THEN ${ttlMsFor(kind)}`).join(" ")} END`;
+const admissionEvictions = `
+  DELETE FROM cache_entries
+  WHERE namespace = ?1
+    AND EXISTS (
+      SELECT 1 FROM cache_entries WHERE namespace = ?1 AND key = ?2 AND json_extract(data,'$.r2Key') = ?3
+    )
+    AND key IN (
+      SELECT key FROM (
+        SELECT key, expired, SUM(CASE WHEN expired THEN 0 ELSE size END) OVER (ORDER BY accessed DESC, created DESC, key DESC) AS used
+        FROM (
+          SELECT key, json_extract(data,'$.sizeBytes') AS size, json_extract(data,'$.lastAccessedAtMs') AS accessed,
+            json_extract(data,'$.createdAtMs') AS created, json_extract(data,'$.lastAccessedAtMs') + ${retentionMs} <= ?4 AS expired
+          FROM cache_entries WHERE namespace = ?1 AND key != ?2
+        )
+      ) WHERE expired OR used > ?5
+    ) RETURNING data`;
 
 export function createD1MetadataIndex(db: D1DatabaseLike): MetadataIndex {
   let initialized = false;
@@ -198,6 +295,54 @@ export function createD1MetadataIndex(db: D1DatabaseLike): MetadataIndex {
     initialized = true;
   }
   return {
+    async pendingBlobDeletes(limit) {
+      await ensureInit();
+      const rows = await db.prepare("SELECT r2_key FROM cache_blob_deletes ORDER BY rowid LIMIT ?")
+        .bind(limit).all<{ r2_key: string }>();
+      return rows.results.map(({ r2_key }) => r2_key);
+    },
+    async settleBlobDeletes({ deleted, retry }) {
+      await ensureInit();
+      const statements = [];
+      if (deleted.length > 0) statements.push(db.prepare(
+        "DELETE FROM cache_blob_deletes WHERE r2_key IN (SELECT value FROM json_each(?))",
+      ).bind(JSON.stringify(deleted)));
+      if (retry.length > 0) statements.push(db.prepare(
+        "INSERT OR REPLACE INTO cache_blob_deletes (r2_key) SELECT value FROM json_each(?)",
+      ).bind(JSON.stringify(retry)));
+      if (statements.length > 0) await db.batch(statements);
+    },
+    async admit(record, quotaBytes) {
+      await ensureInit();
+      const insert = db.prepare("INSERT OR IGNORE INTO cache_entries (namespace, key, data) VALUES (?, ?, ?) RETURNING key")
+        .bind(record.namespace, record.key, JSON.stringify(record));
+      if (record.orgId === null) return (await insert.first()) === null ? null : [];
+      const evict = db.prepare(admissionEvictions).bind(
+        record.namespace, record.key, record.r2Key, record.createdAtMs, quotaBytes - record.sizeBytes,
+      );
+      const [added, removed] = await db.batch<{ data: string }>([insert, evict]);
+      if (added.results.length === 0) return null;
+      return removed.results.map(({ data }) => JSON.parse(data) as CacheEntryRecord).sort(lruOrder);
+    },
+    async touch(record, access) {
+      await ensureInit();
+      const row = await db.prepare(`
+        UPDATE cache_entries SET data = json_set(data,
+          '$.lastAccessedAtMs', MAX(json_extract(data,'$.lastAccessedAtMs'), ?),
+          '$.hits', json_extract(data,'$.hits') + ?,
+          '$.lent', json_extract(data,'$.lent') + ?,
+          '$.relied', json_extract(data,'$.relied') + ?)
+        WHERE namespace = ? AND key = ? AND json_extract(data,'$.r2Key') = ? RETURNING data`)
+        .bind(access.at, Number(!access.isLent), Number(access.isLent), Number(access.isRelied), record.namespace, record.key, record.r2Key)
+        .first<{ data: string }>();
+      return row === null ? null : JSON.parse(row.data) as CacheEntryRecord;
+    },
+    async remove(record) {
+      await ensureInit();
+      return (await db.prepare(`DELETE FROM cache_entries WHERE namespace = ? AND key = ?
+        AND json_extract(data,'$.r2Key') = ? AND json_extract(data,'$.lastAccessedAtMs') = ? RETURNING key`)
+        .bind(record.namespace, record.key, record.r2Key, record.lastAccessedAtMs).first()) !== null;
+    },
     async get(namespace: string, key: string): Promise<CacheEntryRecord | null> {
       await ensureInit();
       const row = await db.prepare("SELECT data FROM cache_entries WHERE namespace = ? AND key = ?").bind(namespace, key).first<{ data: string }>();

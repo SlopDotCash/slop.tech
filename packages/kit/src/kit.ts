@@ -194,6 +194,11 @@ export type ToolError =
   | { readonly kind: "NoLease" }
   | { readonly kind: "NeedsBrowser"; readonly url: string }
 
+export interface TimerTicks {
+  /** @throws {never} */
+  (name: string, unitMs: number, options?: { readonly restart?: boolean; readonly wakeAfter?: number | false; readonly endsAfter?: number }): number
+}
+
 export interface Host<S, Ev extends { readonly type: string }, By, Proof, Detail, R = Permits | ProviderInputs> {
   readonly module: string
   readonly cell: CellKind
@@ -202,7 +207,7 @@ export interface Host<S, Ev extends { readonly type: string }, By, Proof, Detail
   readonly decodeEvent: (raw: unknown) => Effect.Effect<Ev, unknown>
   readonly self: Effect.Effect<By>
   /** @throws {never} */ readonly reads: (key: InstanceKey, viewer: Acting) => string
-  /** @throws {never} */ readonly clock?: (state: S, last: Instant, now: Instant) => { readonly events: ReadonlyArray<Ev>; readonly next?: Instant }
+  /** @throws {never} */ readonly clock?: (state: S, last: Instant, now: Instant, ticks: TimerTicks, event?: Ev) => { readonly events: ReadonlyArray<Ev>; readonly next?: Instant }
   readonly jobs: ReadonlyArray<Job<Ev, Proof, R>>
   readonly lease?: {
     readonly gated: ReadonlyArray<Ev["type"]>

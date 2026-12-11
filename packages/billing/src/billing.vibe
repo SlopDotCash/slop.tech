@@ -14,7 +14,7 @@ import {
   type CellRef,
   type ContainerId,
   type GenMachine,
-  type Instant,
+  type Instant, type TimerTicks,
   type InstanceKey,
   type Listener,
   type OrgId,
@@ -159,41 +159,18 @@ function billingReads(_key: InstanceKey, viewer: Acting): string {
   return "SeeInvoices"
 }
 
-function billingClock(state: Wallet, last: Instant, now: Instant): { readonly events: ReadonlyArray<Event>; readonly next?: Instant } {
-  if (!state.made) return { events: [] }
+function billingClock(state: Wallet, _last: Instant, _now: Instant, ticks: TimerTicks) {
   const events: Array<Event> = []
-  let next: Instant | undefined = undefined
-  const pushNext = (at: Instant) => {
-    if (next === undefined || at < next) next = at
-  }
-  const elapsedHours = Math.floor((now - last) / hourMs)
-  const elapsedDays = Math.floor((now - last) / dayMs)
-
+  if (!state.made) return { events }
   if (state.trialDays > 0) {
-    if (elapsedDays >= 1) {
-      const days = Math.min(elapsedDays, state.trialDays)
-      events.push({ type: "passDays", days })
-      if (state.trialDays - days > 0) pushNext((now + dayMs) as Instant)
-    } else {
-      pushNext((last + dayMs) as Instant)
-    }
+    const days = ticks("trial", dayMs, { endsAfter: state.trialDays })
+    if (days > 0) events.push({ type: "passDays", days })
   }
-
   if (funds(state) === 0 && !state.productionDeleted) {
-    const maxHours = graceHours + keptHours
-    if (elapsedHours >= 1) {
-      const remaining = Math.max(0, maxHours - state.emptyHours)
-      if (remaining > 0) {
-        const hours = Math.min(elapsedHours, remaining)
-        events.push({ type: "passHours", hours })
-        if (state.emptyHours + hours < maxHours) pushNext((now + hourMs) as Instant)
-      }
-    } else {
-      pushNext((last + hourMs) as Instant)
-    }
+    const hours = ticks("empty", hourMs)
+    if (hours > 0) events.push({ type: "passHours", hours: Math.min(hours, graceHours + keptHours - state.emptyHours) })
   }
-
-  return next === undefined ? { events } : { events, next }
+  return { events }
 }
 
 export const billingHost = host(billingMachine, {

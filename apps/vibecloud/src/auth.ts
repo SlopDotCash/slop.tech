@@ -1,4 +1,3 @@
-import crypto from "node:crypto";
 import os from "node:os";
 import { callControlTool, pollDeviceToken, requestDeviceCode, type DeviceCodeResponse, type FetchLike } from "./client.ts";
 import { clearSession, loadSession, resolveControlUrl, saveSession, type PairedComputer, type SessionData, type SessionUser } from "./config.ts";
@@ -38,26 +37,16 @@ async function resolveUserInfo(
   orgHint?: string,
   fetchImpl?: FetchLike,
 ): Promise<SessionUser> {
-  const org = orgHint?.trim() || "default";
-  const outcome = await callControlTool<Record<string, unknown>>(
-    controlUrl,
-    accessToken,
-    "identity_readOrg",
-    { org },
-    { fetchImpl },
-  );
-  if (outcome.ok) {
-    const val = asRecord(outcome.value) ?? {};
-    const user = asRecord(val.user) ?? val;
-    return {
-      id: asString(user.id),
-      email: asString(user.email),
-      name: asString(user.name),
-      org: asString(val.org) ?? asString(user.org) ?? orgHint,
-      role: asString(val.role) ?? asString(user.role),
-    };
-  }
-  return {};
+  const response = await (fetchImpl ?? fetch)(`${controlUrl}/auth/oauth2/userinfo`, {
+    headers: { authorization: `Bearer ${accessToken}`, accept: "application/json" },
+    redirect: "error",
+  });
+  if (response.status === 401) throw new Error("Session expired. Run `slop login` again.");
+  if (!response.ok) throw new Error(`Cannot verify your identity (HTTP ${response.status}).`);
+  const user = asRecord(await response.json());
+  const id = asString(user?.sub);
+  if (!id) throw new Error("Control did not confirm your identity.");
+  return { id, email: asString(user?.email), name: asString(user?.name), org: orgHint?.trim() || undefined };
 }
 
 export async function loginWithDeviceCode(
@@ -80,31 +69,27 @@ export async function loginWithDeviceCode(
   options.onDeviceCode?.(deviceCode, computerName);
 
   const token = await pollDeviceToken(controlUrl, {
+    clientId: deviceCode.clientId,
+    tokenEndpoint: deviceCode.tokenEndpoint,
+    expiresIn: deviceCode.expiresIn,
     deviceCode: deviceCode.deviceCode,
-    intervalMs: options.pollIntervalMs ?? deviceCode.interval * 1000,
+    intervalMs: Math.max(options.pollIntervalMs ?? 0, deviceCode.interval * 1000),
     maxAttempts: options.maxAttempts,
     fetchImpl: options.fetchImpl,
     sleepImpl: options.sleepImpl,
   });
 
   const now = (options.nowImpl ?? Date.now)();
-  const user = await resolveUserInfo(controlUrl, token.accessToken, options.org ?? existing?.user?.org, options.fetchImpl);
-  const computer: PairedComputer = {
-    id: existing?.computer?.id ?? `cmp_${crypto.randomBytes(6).toString("hex")}`,
-    name: computerName,
-    pairedAt: new Date(now).toISOString(),
-  };
-
+  const user = await resolveUserInfo(controlUrl, token.accessToken, options.org, options.fetchImpl);
   const session: SessionData = {
     controlUrl,
+    clientId: deviceCode.clientId,
     accessToken: token.accessToken,
     refreshToken: token.refreshToken,
     tokenType: token.tokenType,
     scope: token.scope,
     expiresAt: token.expiresIn === undefined ? undefined : new Date(now + token.expiresIn * 1000).toISOString(),
     user,
-    computer,
-    gitHosts: existing?.gitHosts,
   };
   const sessionPath = saveSession(session, options.configDir, env);
   return { session, sessionPath, deviceCode };
@@ -120,14 +105,8 @@ export async function whoamiSession(
   const session = loadSession(deps.configDir, deps.env);
   if (session === undefined) throw new Error("Not signed in. Run `slop login` first.");
   const live = await resolveUserInfo(session.controlUrl, session.accessToken, deps.org ?? session.user?.org, deps.fetchImpl);
-  const merged: SessionUser = {
-    id: live.id ?? session.user?.id,
-    email: live.email ?? session.user?.email,
-    name: live.name ?? session.user?.name,
-    org: live.org ?? session.user?.org,
-    role: live.role ?? session.user?.role,
-  };
-  return { controlUrl: session.controlUrl, user: merged, computer: session.computer };
+  if (session.user?.id && session.user.id !== live.id) throw new Error("Session identity changed. Run `slop login` again.");
+  return { controlUrl: session.controlUrl, user: live, computer: session.computer };
 }
 
 export async function pairComputer(
@@ -142,40 +121,46 @@ export async function pairComputer(
   } & AuthDeps = {},
 ): Promise<{ readonly computer: PairedComputer; readonly sessionPath: string }> {
   const env = options.env ?? process.env;
-  const existing = loadSession(options.configDir, env);
-  if (existing === undefined) {
-    const logged = await loginWithDeviceCode(options);
-    return { computer: logged.session.computer!, sessionPath: logged.sessionPath };
-  }
+  const current = loadSession(options.configDir, env);
+  const target = resolveControlUrl(options.controlUrl, current, env);
+  const existing = current?.controlUrl === target && current.clientId
+    ? current : (await loginWithDeviceCode(options)).session;
   const computerName = options.computerName?.trim() || os.hostname();
-  const computerId = existing.computer?.id ?? `cmp_${crypto.randomBytes(6).toString("hex")}`;
-  const targetOrg = options.org?.trim() || existing.user?.org || "default";
+  const key = existing.computer?.id ?? existing.clientId;
+  if (!key) throw new Error("Missing registered OAuth client.");
+  const targetOrg = options.org?.trim() || existing.user?.org;
+  if (!targetOrg) throw new Error("Choose the organization to pair with using --org.");
   const hasThreadTarget = options.project !== undefined && options.project !== "" && options.thread !== undefined && options.thread !== "";
   const outcome = hasThreadTarget
     ? await callControlTool<Record<string, unknown>>(
       existing.controlUrl,
       existing.accessToken,
       "handoff_confirmCode",
-      { org: targetOrg, project: options.project, thread: options.thread, key: computerId },
+      { org: targetOrg, project: options.project, thread: options.thread, key },
       { fetchImpl: options.fetchImpl },
     )
     : await callControlTool<Record<string, unknown>>(
       existing.controlUrl,
       existing.accessToken,
       "identity_pairComputer",
-      { org: targetOrg, key: computerId },
+      { org: targetOrg, key },
       { fetchImpl: options.fetchImpl },
     );
-  if (!outcome.ok && outcome.status !== 404) {
+  if (!outcome.ok) {
     throw new Error(`Failed to pair computer: ${outcome.error}`);
+  }
+  const receipt = asRecord(outcome.value);
+  const id = asString(receipt?.computerId);
+  if (!id || receipt?.org !== targetOrg || (hasThreadTarget && (receipt.project !== options.project || receipt.thread !== options.thread))) {
+    throw new Error("Control did not confirm the computer and target.");
   }
   const now = (options.nowImpl ?? Date.now)();
   const computer: PairedComputer = {
-    id: asString(asRecord(outcome.ok ? outcome.value : undefined)?.computerId) ?? computerId,
+    id,
     name: computerName,
     pairedAt: new Date(now).toISOString(),
   };
-  const sessionPath = saveSession({ ...existing, computer }, options.configDir, env);
+  const sessionPath = saveSession({ ...existing, user: { ...existing.user, org: targetOrg }, computer }, options.configDir, env);
   return { computer, sessionPath };
 }
 
@@ -188,9 +173,10 @@ export async function unpairComputer(
 ): Promise<{ readonly unpaired: boolean; readonly computerId?: string }> {
   const env = deps.env ?? process.env;
   const existing = loadSession(deps.configDir, env);
-  if (existing === undefined) return { unpaired: false };
-  const computerId = existing.computer?.id;
-  const targetOrg = deps.org?.trim() || existing.user?.org || "default";
+  if (!existing?.computer) return { unpaired: false };
+  const computerId = existing.computer.id;
+  const targetOrg = deps.org?.trim() || existing.user?.org;
+  if (!targetOrg) throw new Error("Choose the organization to unpair from using --org.");
   const hasThreadTarget = deps.project !== undefined && deps.project !== "" && deps.thread !== undefined && deps.thread !== "";
   const outcome = hasThreadTarget
     ? await callControlTool<Record<string, unknown>>(
@@ -201,7 +187,7 @@ export async function unpairComputer(
         org: targetOrg,
         project: deps.project,
         thread: deps.thread,
-        ...(computerId === undefined ? {} : { key: computerId }),
+        key: computerId,
       },
       { fetchImpl: deps.fetchImpl },
     )
@@ -211,13 +197,14 @@ export async function unpairComputer(
       "identity_forgetComputer",
       {
         org: targetOrg,
-        ...(computerId === undefined ? {} : { key: computerId }),
+        key: computerId,
       },
       { fetchImpl: deps.fetchImpl },
     );
-  if (!outcome.ok && outcome.status !== 404) {
+  if (!outcome.ok) {
     throw new Error(`Failed to unpair computer: ${outcome.error}`);
   }
+  if (asRecord(outcome.value)?.forgotten !== true) throw new Error("Control did not confirm removal.");
   clearSession(deps.configDir, env);
   return { unpaired: true, computerId };
 }

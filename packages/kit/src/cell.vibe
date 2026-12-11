@@ -223,7 +223,8 @@ effect function step(r: Run, host: AnyHost, key: InstanceKey, event: { readonly 
   const seq = try logged(r, area, key, host.redact(event), by, cause)
   if (host.clock !== undefined) {
     try run("insert into clock (area, key, last) values (?, ?, ?) on conflict (area, key) do nothing", area, key, r.now)
-    wake(r, area, key, host.clock(after, r.now as Instant, r.now as Instant).next)
+    const plannedTime = try measure(host.clock, area, key, after, r.now, r.now, cause.area === "~clock" ? undefined : event)
+    wake(r, area, key, plannedTime.next)
   }
   const startsWork = planned.length > 0 && host.lease !== undefined && host.lease.gated.includes(event.type)
   const lease = startsWork ? (try liveLease(r))?.id ?? "" : undefined
@@ -560,21 +561,60 @@ effect function keysOf(area: string) {
   return (try rows<{ readonly key: InstanceKey }>("select distinct key from log where area = ?", area)).map((row) => row.key)
 }
 
+effect function measure(clock: NonNullable<AnyHost["clock"]>, area: string, key: InstanceKey, state: unknown, last: number, to: number, event?: { readonly type: string }, crossed?: Set<string>) {
+  const id = toJson([area, key])
+  const prior = (try kept<Record<string, number>>("timers", id)) ?? {}
+  function read(at: number) {
+    const cursors: Record<string, number> = {}
+    let next = Infinity
+    let until = at
+    let ending: string | undefined
+    const plan = clock(state, last as Instant, at as Instant, (name, unitMs, options) => {
+      const from = options?.restart ? at : prior[name] ?? last
+      const count = Math.floor(Math.max(0, at - from) / unitMs)
+      const consumed = from + count * unitMs
+      cursors[name] = consumed
+      const after = options?.wakeAfter ?? 1
+      if (after !== false) next = Math.min(next, consumed + Math.max(1, after - count) * unitMs)
+      if (options?.endsAfter !== undefined && !crossed?.has(name)) {
+        const end = from + options.endsAfter * unitMs
+        if (end > last && end < until) {
+          until = end
+          ending = name
+        }
+      }
+      return count
+    }, event)
+    if (plan.next !== undefined) next = Math.min(next, plan.next)
+    return { events: plan.events, cursors, until, ending, next: Number.isFinite(next) ? next : undefined }
+  }
+  const elapsed = read(to)
+  if (elapsed.ending !== undefined) crossed?.add(elapsed.ending)
+  const result = elapsed.until < to ? read(elapsed.until) : elapsed
+  if (toJson(prior) !== toJson(result.cursors)) try note("timers", id, result.cursors)
+  return result
+}
+
 effect function elapse(r: Run, host: AnyHost, key: InstanceKey, to: number) {
   const clock = host.clock
   if (clock === undefined) return
   const [row] = try rows<{ readonly last: number }>("select last from clock where area = ? and key = ?", host.module, key)
   if (row === undefined || row.last >= to) return
-  const at: Run = { ...r, now: to }
-  const state = try inArea(host.module, host.lens.load(key))
   const by = try host.self
-  const cause = position(r.cell, "~clock", key, to)
-  try run("update clock set last = ? where area = ? and key = ?", to, host.module, key)
-  for (const event of clock(state, row.last as Instant, to as Instant).events) {
-    (step(at, host, key, event, by, cause, undefined, true) |> Effect.map(%, () => undefined)) catch () => undefined
+  const crossed = new Set<string>()
+  let last = row.last
+  while (last < to) {
+    const state = try inArea(host.module, host.lens.load(key))
+    const { events, next, until } = try measure(clock, host.module, key, state, last, to, undefined, crossed)
+    const at: Run = { ...r, now: until }
+    const cause = position(r.cell, "~clock", key, until)
+    try run("update clock set last = ? where area = ? and key = ?", until, host.module, key)
+    wake(r, host.module, key, next)
+    for (const event of events) {
+      (step(at, host, key, event, by, cause, undefined, true) |> Effect.map(%, () => undefined)) catch () => undefined
+    }
+    last = until
   }
-  const next = clock(try inArea(host.module, host.lens.load(key)), to as Instant, to as Instant).next
-  wake(r, host.module, key, next)
 }
 
 effect function elapseAll(r: Run) {
@@ -768,7 +808,7 @@ effect function wakesOf(cell: Cell) {
     const host = hostOf(cell, row.area)
     const clock = host?.clock
     if (host === undefined || clock === undefined) continue
-    const next = clock(try inArea(host.module, host.lens.load(row.key)), row.last as Instant, row.last as Instant).next
+    const { next } = try measure(clock, row.area, row.key, try inArea(host.module, host.lens.load(row.key)), row.last, row.last)
     if (next !== undefined) cell.wakes.set(wakeKey(row.area, row.key), next)
   }
 }

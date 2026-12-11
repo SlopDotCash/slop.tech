@@ -10,7 +10,7 @@ import {
   type CellRef,
   type GenMachine,
   type InstanceKey,
-  type Instant,
+  type Instant, type TimerTicks,
   type Job,
   type OrgId,
   type ProjectId,
@@ -218,29 +218,17 @@ const notifyJobs: ReadonlyArray<Job<Event, Ask, NotifyProvider>> = [{
   },
 }]
 
-function approvalsClock(state: Ask, last: Instant, now: Instant): { readonly events: ReadonlyArray<Event>; readonly next?: Instant } {
+function approvalsClock(state: Ask, _last: Instant, _now: Instant, ticks: TimerTicks, event?: Event) {
   const events: Array<Event> = []
-  const elapsedMs = Math.max(0, (now as number) - (last as number))
   if (state.pairing !== "NoChannel") {
-    const minutes = Math.floor(elapsedMs / MINUTE_MS)
-    if (minutes > 0) {
-      events.push({ type: "waitMinutes", minutes: Math.min(minutes, codeLife) })
-    }
+    const minutes = ticks("pairing", MINUTE_MS, { restart: event?.type === "sendPairingCode" })
+    if (minutes > 0) events.push({ type: "waitMinutes", minutes: Math.min(minutes, codeLife) })
   }
-  const approvalLive = state.kind === "Approval" && (state.status === "Pending" || (state.status === "Approved" && !state.spent))
-  if (approvalLive) {
-    const hours = Math.floor(elapsedMs / HOUR_MS)
-    if (hours > 0) {
-      events.push({ type: "elapse", hours: Math.min(hours, expiry) })
-    }
+  if (state.kind === "Approval" && (state.status === "Pending" || (state.status === "Approved" && !state.spent))) {
+    const hours = ticks("approval", HOUR_MS)
+    if (hours > 0) events.push({ type: "elapse", hours: Math.min(hours, expiry) })
   }
-  let next: Instant | undefined
-  if (state.pairing !== "NoChannel") {
-    next = ((now as number) + MINUTE_MS) as Instant
-  } else if (approvalLive) {
-    next = ((now as number) + HOUR_MS) as Instant
-  }
-  return next === undefined ? { events } : { events, next }
+  return { events }
 }
 
 const approvalTools = bindTools(

@@ -7,7 +7,7 @@ import {
   type Acting,
   type CellRef,
   type GenMachine,
-  type Instant,
+  type Instant, type TimerTicks,
   type InstanceKey,
   type Listener,
   type OrgId,
@@ -26,6 +26,7 @@ import {
   includedPerBuilder,
   includedUsage,
   initial,
+  live,
   planFee,
   planPrice,
   termsOf,
@@ -79,18 +80,10 @@ function keysReads(_key: InstanceKey, viewer: Acting): string {
   return viewer.role === "Staff" ? "Nothing" : "SeeUsage"
 }
 
-function keysClock(state: Deal, last: Instant, now: Instant): { readonly events: ReadonlyArray<Event>; readonly next?: Instant } {
-  if (state.status !== "Active" || state.daysLeft <= 0) return { events: [] }
-  const elapsedDays = Math.floor((now - last) / dayMs)
-  if (elapsedDays >= 1) {
-    const stepDays = Math.min(elapsedDays, state.daysLeft)
-    const remaining = state.daysLeft - stepDays
-    return {
-      events: [{ type: "elapse", days: stepDays }],
-      ...(remaining > 0 ? { next: (now + dayMs) as Instant } : {}),
-    }
-  }
-  return { events: [], next: (last + dayMs) as Instant }
+function keysClock(state: Deal, _last: Instant, _now: Instant, ticks: TimerTicks) {
+  if (!live(state) || state.daysLeft <= 0) return { events: [] }
+  const days = ticks("offer", dayMs)
+  return { events: days > 0 ? [{ type: "elapse" as const, days: Math.min(days, state.daysLeft) }] : [] }
 }
 
 export const keysHost = host(keysMachine, {

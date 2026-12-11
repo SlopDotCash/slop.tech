@@ -1,11 +1,10 @@
 import { accept, bindTools, defineArea, emit, host } from "@vc/kit"
-import type { Acting, CellRef, GenMachine, InstanceKey, Instant, Job, OrgId, ToolError } from "@vc/kit"
+import type { Acting, CellRef, GenMachine, InstanceKey, Job, OrgId, ToolError } from "@vc/kit"
 import * as gen from "../gen/cache.effect.vibe"
 import type { Actor, Entry, Event, Kind } from "../gen/cache.effect.vibe"
 import { CacheR2, makeCacheR2Layer } from "./providers.ts"
 
 const DAY_MS = 24 * 60 * 60 * 1000
-const HOUR_MS = 60 * 60 * 1000
 const GB_MONTH_MILLICENTS = 1500
 const HOURS_PER_MONTH = 720
 
@@ -202,21 +201,15 @@ export const cache = defineArea({
       self: succeed("Sweeper" as Actor),
       reads: () => "Nothing",
       jobs: cacheJobs,
-      clock: (state: Entry, last: Instant, now: Instant) => {
-        if (state.phase !== "Cached") return { events: [] }
-        const limit = gen.limitOf(state.kind)
-        const elapsedMs = Math.max(0, now - last)
-        const elapsedDays = Math.floor(elapsedMs / DAY_MS)
+      clock: (state, _last, _now, ticks, event) => {
         const events: Array<Event> = []
-        if (elapsedDays > 0) {
-          events.push({ type: "elapse", days: elapsedDays })
+        if (state.phase === "Cached") {
+          const restart = event?.type === "hit" || event?.type === "hitTrusted" || event?.type === "hitShared"
+          const days = ticks("unused", DAY_MS, { restart })
+          if (days > 0) events.push({ type: "elapse", days })
+          if (state.unused + days >= gen.limitOf(state.kind)) events.push({ type: "expire" })
         }
-        if (state.unused + elapsedDays >= limit) {
-          events.push({ type: "expire" })
-          return { events }
-        }
-        const nextWake = elapsedDays > 0 ? now + DAY_MS : Math.min(last + DAY_MS, now + HOUR_MS)
-        return { events, next: nextWake as Instant }
+        return { events }
       },
     }),
   ],

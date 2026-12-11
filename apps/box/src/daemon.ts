@@ -1,4 +1,4 @@
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -69,6 +69,7 @@ interface DaemonRuntime {
   readonly expectedScope: ExpectedRunScope;
   readonly emitHeartbeat: () => Promise<HeartbeatPayload>;
   readonly requestShutdown: () => void;
+  readonly shutdown: AbortSignal;
   readonly getHeartbeatCount: () => number;
 }
 
@@ -237,25 +238,34 @@ async function handleAuthorizedRoute(
       writeJson(res, 400, { ok: false, error: "cmd array of strings is required" });
       return;
     }
+    if (res.destroyed) return;
+    const client = new AbortController();
+    const disconnect = () => client.abort();
+    res.once("close", disconnect);
     res.writeHead(200, { "content-type": "application/x-ndjson" });
-    await runStreamingExec(
-      {
-        cmd,
-        cwd: strField(body, "cwd") || undefined,
-        env: stringRecord(body.env),
-        stdin: strField(body, "stdin") || undefined,
-        egressTargets: stringArray(body.egressTargets),
-        timeoutMs: numField(body, "timeoutMs"),
-        maxOutputBytes: numField(body, "maxOutputBytes"),
-      },
-      rt.config.workspaceDir,
-      rt.egressGuard,
-      rt.now,
-      (frame) => {
-        res.write(`${JSON.stringify(frame)}\n`);
-      },
-    );
-    res.end();
+    try {
+      await runStreamingExec(
+        {
+          cmd,
+          cwd: strField(body, "cwd") || undefined,
+          env: stringRecord(body.env),
+          stdin: strField(body, "stdin") || undefined,
+          egressTargets: stringArray(body.egressTargets),
+          timeoutMs: numField(body, "timeoutMs"),
+          maxOutputBytes: numField(body, "maxOutputBytes"),
+        },
+        rt.config.workspaceDir,
+        rt.egressGuard,
+        rt.now,
+        (frame) => {
+          if (!res.destroyed) res.write(`${JSON.stringify(frame)}\n`);
+        },
+        AbortSignal.any([rt.shutdown, client.signal]),
+      );
+    } finally {
+      res.off("close", disconnect);
+      if (!res.destroyed) res.end();
+    }
     return;
   }
 
@@ -397,8 +407,8 @@ export async function startBoxDaemon(config: BoxDaemonConfig): Promise<BoxDaemon
   const daemonLease = config.lease ?? ids.make("LeaseId");
   const maxBodyBytes = config.maxBodyBytes ?? MAX_REQUEST_BODY_BYTES;
   let heartbeatSeq = 0;
-  const serverRef: { current?: Server } = {};
-  let closing = false;
+  const shutdown = new AbortController();
+  let closed: Promise<void> | undefined;
 
   async function emitHeartbeat(): Promise<HeartbeatPayload> {
     if (config.boatUrl !== undefined && config.sandboxId !== undefined) {
@@ -471,12 +481,8 @@ export async function startBoxDaemon(config: BoxDaemonConfig): Promise<BoxDaemon
     harness,
     expectedScope,
     emitHeartbeat,
-    requestShutdown: () => {
-      if (!closing) {
-        closing = true;
-        serverRef.current?.close();
-      }
-    },
+    requestShutdown: () => { void close(); },
+    shutdown: shutdown.signal,
     getHeartbeatCount: () => heartbeatSeq,
   };
 
@@ -487,7 +493,6 @@ export async function startBoxDaemon(config: BoxDaemonConfig): Promise<BoxDaemon
       }
     });
   });
-  serverRef.current = httpServer;
 
   const listenHost = config.host ?? "127.0.0.1";
   const listenPort = config.port ?? 0;
@@ -504,14 +509,9 @@ export async function startBoxDaemon(config: BoxDaemonConfig): Promise<BoxDaemon
   const actualPort = typeof address === "object" && address !== null ? address.port : listenPort;
   const url = `http://${listenHost}:${actualPort}`;
 
-  const close = async (): Promise<void> => {
-    if (closing && !httpServer.listening) return;
-    closing = true;
-    await new Promise<void>((resolveClose) => {
-      if (!httpServer.listening) {
-        resolveClose();
-        return;
-      }
+  const close = (): Promise<void> => {
+    shutdown.abort();
+    return closed ??= new Promise<void>((resolveClose) => {
       httpServer.close(() => resolveClose());
     });
   };

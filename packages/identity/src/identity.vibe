@@ -12,7 +12,7 @@ import {
   type CellRef,
   type ContainerId,
   type GenMachine,
-  type Instant,
+  type Instant, type TimerTicks,
   type InstanceKey,
   type Job,
   type Listener,
@@ -115,47 +115,25 @@ function identityReads(key: InstanceKey, viewer: Acting): string {
   return "ReadRecord"
 }
 
-function identityClock(state: Org, last: Instant, now: Instant): { readonly events: ReadonlyArray<Event>; readonly next?: Instant } {
+function identityClock(state: Org, last: Instant, now: Instant, ticks: TimerTicks, event?: Event) {
   const events: Array<Event> = []
-  let next: Instant | undefined = undefined
-  const pushNext = (at: Instant) => {
-    if (next === undefined || at < next) next = at
-  }
-  const elapsedMin = Math.floor((now - last) / minuteMs)
-  const elapsedDays = Math.floor((now - last) / dayMs)
-
   if (state.linkSent && state.linkMinutes < linkLifeMinutes) {
-    if (elapsedMin >= 1) {
-      const add = Math.min(elapsedMin, linkLifeMinutes - state.linkMinutes)
-      events.push({ type: "ageLink", minutes: add })
-      if (state.linkMinutes + add < linkLifeMinutes) pushNext((now + minuteMs) as Instant)
-    } else {
-      pushNext((last + minuteMs) as Instant)
-    }
+    const minutes = ticks("link", minuteMs, { restart: event?.type === "sendLink" })
+    if (minutes > 0) events.push({ type: "ageLink", minutes: Math.min(minutes, linkLifeMinutes - state.linkMinutes) })
   }
-
   if (state.invitedAs !== "Outsider") {
-    if (elapsedDays >= 1) {
-      const add = Math.min(elapsedDays, Math.max(0, inviteLifeDays - state.inviteDays))
-      if (add > 0) events.push({ type: "ageInvite", days: add })
-      if (state.inviteDays + add >= inviteLifeDays) events.push({ type: "expireInvite" })
-      else pushNext((now + dayMs) as Instant)
-    } else {
-      pushNext((last + dayMs) as Instant)
-    }
+    const days = ticks("invite", dayMs, { restart: event?.type === "invite" || event?.type === "adminInvite" })
+    const remaining = inviteLifeDays - state.inviteDays
+    if (days > 0 && remaining > 0) events.push({ type: "ageInvite", days: Math.min(days, remaining) })
+    if (days >= remaining) events.push({ type: "expireInvite" })
   }
-
   if (state.phase === "Deleted") {
-    if (elapsedDays >= 1) {
-      const add = Math.min(elapsedDays, Math.max(0, retentionDays - state.daysDeleted))
-      if (add > 0) events.push({ type: "elapse", days: add })
-      if (state.daysDeleted + add >= retentionDays) events.push({ type: "purge" })
-      else pushNext((now + dayMs) as Instant)
-    } else {
-      pushNext((last + dayMs) as Instant)
-    }
+    const days = ticks("deleted", dayMs)
+    const remaining = retentionDays - state.daysDeleted
+    if (days > 0 && remaining > 0) events.push({ type: "elapse", days: Math.min(days, remaining) })
+    if (days >= remaining) events.push({ type: "purge" })
   }
-
+  const elapsedDays = Math.floor((now - last) / dayMs)
   if (state.phase === "Active" && !state.suspended && elapsedDays >= 1) {
     if (!state.dormancyNoticed) {
       const add = Math.min(elapsedDays, Math.max(0, dormancyLimit - state.dormantDays))
@@ -168,7 +146,7 @@ function identityClock(state: Org, last: Instant, now: Instant): { readonly even
     }
   }
 
-  return next === undefined ? { events } : { events, next }
+  return { events }
 }
 
 const identityJobs: ReadonlyArray<Job<Event, Org, IdentityProviders>> = [

@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { ids } from "@vc/kit";
 import { afterEach, describe, expect, it } from "vitest";
-import { DEFAULT_CONTROL_URL, runGit, runVibecloudCli, saveSession, sessionFilePath } from "../src/index.ts";
+import { DEFAULT_CONTROL_URL, runGit, runInContainer, runVibecloudCli, saveSession, sessionFilePath } from "../src/index.ts";
 
 const tempDirs: string[] = [];
 
@@ -222,31 +222,59 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
     const configDir = makeTempDir("auth-cfg");
     const cwd = makeTempDir("auth-cwd");
     let tokenPolls = 0;
+    let refusePairing = false;
+    let wrongIssuer = false;
+    let revoked = false;
+    let userinfo = 0;
     const seenTools: string[] = [];
 
     const server = await startHttpServer((req, res, body) => {
       const json = (status: number, value: unknown) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
+      const origin = `http://${req.headers.host}`;
+      if (req.url === "/auth/oauth2/userinfo") {
+        userinfo += 1;
+        if (revoked || req.headers.authorization !== "Bearer vc_tok_ada_1") return json(401, { error: "invalid_token" });
+        return json(200, { sub: "usr_1", email: "ada@slop.test", name: "Ada" });
+      }
+      if (req.url === "/.well-known/oauth-authorization-server/auth") {
+        return json(200, {
+          issuer: wrongIssuer ? "https://unrelated.test/auth" : `${origin}/auth`,
+          registration_endpoint: `${origin}/register`,
+          token_endpoint: `${origin}/token`,
+          device_authorization_endpoint: `${origin}/auth/device/code`,
+        });
+      }
+      if (req.url === "/register" && req.method === "POST") {
+        return json(201, { client_id: "registered-device" });
+      }
+      if (req.url === "/auth/device/code" || req.url === "/token") {
+        const form = new URLSearchParams(body.toString("utf8"));
+        if (form.get("resource") !== `${origin}/mcp` || form.get("client_id") !== "registered-device") {
+          return json(400, { error: "invalid_client" });
+        }
+      }
       if (req.url === "/auth/device/code" && req.method === "POST") {
         return json(200, {
           device_code: "dev_code_1",
           user_code: "WDJB-MJHT",
-          verification_uri: "https://slop.test/device",
-          verification_uri_complete: "https://slop.test/device?user_code=WDJB-MJHT",
+          verification_uri: `${origin}/signin`,
+          verification_uri_complete: `${origin}/signin?user_code=WDJB-MJHT`,
           expires_in: 900,
           interval: 1,
         });
       }
-      if (req.url === "/auth/device/token" && req.method === "POST") {
+      if (req.url === "/token" && req.method === "POST") {
         tokenPolls += 1;
         if (tokenPolls === 1) return json(400, { error: "authorization_pending" });
+        if (tokenPolls === 2) return json(400, { error: "slow_down" });
         return json(200, { access_token: "vc_tok_ada_1", refresh_token: "vc_ref_1", token_type: "Bearer", expires_in: 3600, scope: "openid mcp" });
       }
       if (req.url?.startsWith("/api/v1/tools/") && req.method === "POST") {
         if (req.headers.authorization !== "Bearer vc_tok_ada_1") return json(401, { error: "unauthorized" });
         const tool = decodeURIComponent(req.url.slice("/api/v1/tools/".length));
         seenTools.push(tool);
+        if (refusePairing && tool !== "identity_readOrg") return json(404, { error: "not found" });
         const input = JSON.parse(body.toString("utf8")) as Record<string, unknown>;
-        if (tool === "identity_readOrg") return json(200, { kind: "done", value: { user: { id: "usr_1", email: "ada@slop.test", name: "Ada" }, org: "acme", role: "Owner" } });
         if (tool === "identity_pairComputer") return json(200, { kind: "done", value: { computerId: input.key, org: input.org } });
         if (tool === "handoff_confirmCode") return json(200, { kind: "done", value: { computerId: input.key, org: input.org, project: input.project, thread: input.thread } });
         if (tool === "identity_forgetComputer") return json(200, { kind: "done", value: { forgotten: true } });
@@ -257,14 +285,16 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
     });
 
     try {
-      const login = await execCli(["login", "--url", server.url, "--computer", "ada-mac", "--poll-interval", "10"], {
+      const waits: number[] = [];
+      const login = await execCli(["login", "--url", server.url, "--org", "acme", "--computer", "ada-mac", "--poll-interval", "10"], {
         cwd,
         configDir,
-        sleepImpl: () => Promise.resolve(),
+        sleepImpl: (ms) => { waits.push(ms); return Promise.resolve(); },
       });
       expect(login.code).toBe(0);
       expect(login.stdout).toContain("WDJB-MJHT");
-      expect(tokenPolls).toBe(2);
+      expect(tokenPolls).toBe(3);
+      expect(waits).toEqual([1000, 1000, 6000]);
 
       const file = sessionFilePath(configDir);
       const mode = fs.statSync(file).mode & 0o777;
@@ -272,22 +302,40 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
 
       const who = await execCli(["whoami", "--json"], { cwd, configDir });
       expect(who.code).toBe(0);
-      const whoJson = JSON.parse(who.stdout) as { user: { email: string; org: string }; computer: { name: string } };
+      const whoJson = JSON.parse(who.stdout) as { user: { email: string; org: string }; computer?: { name: string } };
       expect(whoJson.user.email).toBe("ada@slop.test");
       expect(whoJson.user.org).toBe("acme");
-      expect(whoJson.computer.name).toBe("ada-mac");
+      expect(whoJson.computer).toBeUndefined();
+      revoked = true;
+      expect((await execCli(["whoami"], { cwd, configDir })).code).toBe(1);
+      revoked = false;
+
+      const saved = fs.readFileSync(file);
+      refusePairing = true;
+      expect((await execCli(["pair", "--name", "other"], { cwd, configDir })).code).toBe(1);
+      expect(JSON.parse((await execCli(["unpair", "--json"], { cwd, configDir })).stdout)).toMatchObject({ unpaired: false });
+      expect(fs.readFileSync(file).equals(saved)).toBe(true);
+      refusePairing = false;
 
       const paired = await execCli(["pair", "--name", "ada-studio", "--json"], { cwd, configDir });
       expect(paired.code).toBe(0);
       expect((JSON.parse(paired.stdout) as { computer: { name: string } }).computer.name).toBe("ada-studio");
       expect(fs.statSync(file).mode & 0o777).toBe(0o600);
 
+      const pairedInfo = await execCli(["whoami", "--json"], { cwd, configDir });
+      expect(JSON.parse(pairedInfo.stdout)).toMatchObject({ computer: { name: "ada-studio", id: "registered-device" } });
+      const savedPair = fs.readFileSync(file);
+      refusePairing = true;
+      expect((await execCli(["unpair"], { cwd, configDir })).code).toBe(1);
+      expect(fs.readFileSync(file).equals(savedPair)).toBe(true);
+      refusePairing = false;
+
       const pairedThread = await execCli(["pair", "--org", "acme", "--project", "recipes", "--thread", "th_42", "--name", "ada-studio", "--json"], { cwd, configDir });
       expect(pairedThread.code).toBe(0);
 
       const unpaired = await execCli(["unpair", "--json"], { cwd, configDir });
       expect(unpaired.code).toBe(0);
-      expect(seenTools).toContain("identity_readOrg");
+      expect(userinfo).toBe(4);
       expect(seenTools).toContain("identity_pairComputer");
       expect(seenTools).toContain("handoff_confirmCode");
       expect(seenTools).toContain("identity_forgetComputer");
@@ -298,6 +346,18 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
 
       const loggedOut = await execCli(["logout"], { cwd, configDir });
       expect(loggedOut.code).toBe(0);
+      const pairedAgain = await execCli(["pair", "--json", "--url", server.url, "--org", "acme"], {
+        cwd, configDir, sleepImpl: async () => {},
+      });
+      expect(pairedAgain.stderr).toContain("WDJB-MJHT");
+      expect(pairedAgain.code).toBe(0);
+      expect(JSON.parse(pairedAgain.stdout)).toMatchObject({ computer: { id: "registered-device" } });
+      expect(seenTools.filter((name) => name === "identity_pairComputer")).toHaveLength(3);
+      expect((await execCli(["logout"], { cwd, configDir })).code).toBe(0);
+      wrongIssuer = true;
+      const misdirected = await execCli(["login", "--url", server.url], { cwd, configDir, sleepImpl: async () => {} });
+      expect(misdirected.code).toBe(1);
+      expect(fs.existsSync(file)).toBe(false);
     } finally {
       await server.close();
     }
@@ -393,18 +453,65 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
   it(`run, exec, status, and logs stream container output and surface forwarded dev URLs (spec/containers/index.md, "Story: Start working in seconds")`, async () => {
     const configDir = makeTempDir("run-cfg");
     const cwd = makeTempDir("run-cwd");
+    const finish = Promise.withResolvers<void>();
+    const started = { type: "started", commandId: "build-1" };
+    const exit = { type: "exit", exitCode: 0, success: true };
+    const ndjson = (...frames: readonly unknown[]) =>
+      ["application/x-ndjson", frames.map((frame) => JSON.stringify(frame)).join("\n") + "\n"] as const;
+    const failures = new Map<string, readonly [string, string]>([
+      ["interrupted", ndjson({ type: "stdout", data: "Started" })],
+      ["invalid", ndjson({ type: "exit", exitCode: 256 })],
+      ["contradiction", ndjson({ type: "error", message: "Build failed" }, exit)],
+      ["pending", ["application/json", '{"kind":"done","value":{"driver":"Cloud"}}']],
+      ["misrouted", ["text/html", "<html>Sign in</html>"]],
+      ["wrong-command", ndjson(started, { ...exit, commandId: "build-2" })],
+      ["unidentified-exit", ndjson(started, exit)],
+      ["duplicate-start", ndjson(started, started, { ...exit, commandId: started.commandId })],
+      ["wrong-output", ndjson(started, { type: "stdout", commandId: "build-2", data: "wrong" }, { ...exit, commandId: started.commandId })],
+      ["after-exit", ndjson(exit, { type: "stderr", data: "late" })],
+      ["partial-event", ["text/event-stream", 'data: {"type":"exit","exitCode":0}\n\ndata: {"type":"error"}\n']],
+      ["killed", ndjson({ ...exit, signal: "SIGKILL" })],
+      ["failed-json", ["application/json", '{"kind":"done","value":{"exitCode":0,"timedOut":true}}']],
+    ]);
+    for (const flag of ["timedOut", "interrupted", "outputTruncated", "egressBlocked"]) {
+      failures.set(`false-success-${flag}`, ndjson({ ...exit, [flag]: true }));
+    }
 
-    const server = await startHttpServer((req, res, body) => {
+    const server = await startHttpServer(async (req, res, body) => {
       const tool = req.url?.startsWith("/api/v1/tools/") ? decodeURIComponent(req.url.slice("/api/v1/tools/".length)) : "";
       const input = body.byteLength > 0 ? (JSON.parse(body.toString("utf8")) as Record<string, unknown>) : {};
       if (tool === "handoff_runHeavyCommand" && input.mode === "run") {
-        const frames = [
+        if (input.command === "watch") {
+          res.writeHead(200, { "content-type": "text/event-stream" });
+          const first = Buffer.from('event: output\r\ndata: {"type":"stdout",\r\ndata: "data":"café"}\r\n\r\n');
+          const split = first.indexOf("é") + 1;
+          res.write(first.subarray(0, split));
+          res.write(first.subarray(split));
+          await finish.promise;
+          res.end('data: {"type":"exit","exitCode":0}\r\n\r\n');
+          return;
+        }
+        const failure = failures.get(String(input.command));
+        if (failure) {
+          res.writeHead(200, { "content-type": failure[0] }).end(failure[1]);
+          return;
+        }
+        const frames = input.command === "urls" ? [
+          started,
+          { type: "stdout", data: "Preview ht" },
+          { type: "stderr", data: "Docs https://doc" },
+          { type: "stdout", data: "tp://localhost:5" },
+          { type: "stderr", data: "s.example/help" },
+          { type: "stdout", data: "173/app\n" },
+          { type: "url", url: "http://localhost:5173/app" },
+          { ...exit, commandId: started.commandId },
+        ] : [
           { type: "stdout", data: "Starting vite dev server...\n" },
           { type: "url", url: "http://localhost:5173" },
           { type: "stderr", data: "warn: warm cache miss\n" },
           { type: "exit", exitCode: input.command === "false" ? 1 : 0 },
         ];
-        res.writeHead(200, { "content-type": "application/x-ndjson" }).end(frames.map((f) => JSON.stringify(f)).join("\n") + "\n");
+        res.writeHead(200, { "content-type": "application/x-ndjson" }).end(ndjson(...frames)[1]);
         return;
       }
       if (tool === "handoff_runHeavyCommand" && input.mode === "exec") {
@@ -440,6 +547,32 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
       const failedRun = await execCli(["run", "false"], { cwd, configDir });
       expect(failedRun.code).toBe(1);
 
+      for (const command of failures.keys()) {
+        const result = await execCli(["run", command], { cwd, configDir });
+        expect(result.code, command).toBe(1);
+        if (command === "interrupted") {
+          expect(result.stdout).toBe("Started");
+          expect(result.stderr).toMatch(/exit/i);
+        }
+        if (command === "wrong-output") expect(result.stdout).toBe("");
+      }
+
+      const forwarded: string[] = [];
+      const split = await runInContainer({ mode: "run", command: ["urls"], configDir, onUrl: (url) => forwarded.push(url) });
+      expect(split.exitCode).toBe(0);
+      expect(forwarded).toEqual(["http://localhost:5173/app", "https://docs.example/help"]);
+      expect(split.urls).toEqual(forwarded);
+
+      const observed: string[] = [];
+      const stream = await runInContainer({
+        mode: "run", command: ["watch"], configDir,
+        onStdout: (chunk) => {
+          observed.push(chunk);
+          finish.resolve();
+        },
+      });
+      expect([observed, stream.stdout, stream.exitCode]).toEqual([["café"], "café", 0]);
+
       const execRes = await execCli(["exec", "node", "-v"], { cwd, configDir });
       expect(execRes.code).toBe(0);
       expect(execRes.stdout).toContain("node v26.13.0");
@@ -452,6 +585,7 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
       expect(logsRes.code).toBe(0);
       expect(logsRes.stdout).toContain("[check] all green");
     } finally {
+      finish.resolve();
       await server.close();
     }
   });

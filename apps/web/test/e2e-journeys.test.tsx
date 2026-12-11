@@ -105,6 +105,10 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   let organization = options.firstOrg === undefined ? { id: options.checkoutOrg, slug: "tidewater", name: "Tidewater Studio" } : undefined
   let hasPasskey = options.needsPasskey !== true
   const toolCalls: Array<ToolRecord> = []
+  const pending = new Set(["HBRK4472", "KQ7M2298"])
+  const claimed = new Set<string>()
+  const decisions: Array<{ readonly path: string; readonly body: Record<string, unknown> }> = []
+  const signInReturns: Array<unknown> = []
   const checkoutUrl = "https://checkout.stripe.com/g/pay/cs_test_wallet"
   let checkoutAsk = ids.make("AskId")
   let checkoutIdem: string | ReadonlyArray<string> | undefined
@@ -401,9 +405,11 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         return writeJson(req, res, 503, { error: "Try again." })
       }
       if (path === "/auth/sign-in/magic-link") {
+        signInReturns.push((await readJsonBody(req)).callbackURL)
         return writeJson(req, res, 200, { ok: true })
       }
       if (path === "/auth/sign-in/social") {
+        signInReturns.push((await readJsonBody(req)).callbackURL)
         signedIn = true
         return writeJson(req, res, 200, { ok: true })
       }
@@ -445,12 +451,26 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
       }
       if (path === "/auth/sign-out") {
         signedIn = false
-        return writeJson(req, res, 200, { ok: true })
+        return writeJson(req, res, 200, { success: true })
       }
       if (path === "/auth/device") {
         const code = url.searchParams.get("user_code")
-        if (code === "HBRK-4471") return writeJson(req, res, 200, { kind: "signIn", harness: "Claude Code", computer: "MacBook Air" })
-        return writeJson(req, res, 200, { kind: "unknown" })
+        if (!code || !pending.has(code)) return writeJson(req, res, 400, { error: "invalid_request" })
+        const status = { user_code: code, status: "pending" }
+        if (!signedIn) return writeJson(req, res, 200, status)
+        claimed.add(code)
+        return writeJson(req, res, 200, { ...status, client_id: "cli", scope: "openid profile email offline_access mcp", resource: `${baseUrl}/mcp` })
+      }
+      if (path === "/auth/oauth2/public-client" && signedIn && url.searchParams.get("client_id") === "cli") {
+        return writeJson(req, res, 200, { client_id: "cli", client_name: "Slop CLI on MacBook Air" })
+      }
+      if (req.method === "POST" && (path === "/auth/device/approve" || path === "/auth/device/deny")) {
+        const body = await readJsonBody(req)
+        decisions.push({ path, body })
+        if (!signedIn || typeof body.userCode !== "string" || !claimed.has(body.userCode) || !pending.delete(body.userCode)) {
+          return writeJson(req, res, 400, { error: "invalid_request" })
+        }
+        return writeJson(req, res, 200, { success: true })
       }
       if (path === "/auth/organization/accept-invitation") {
         return writeJson(req, res, 200, { organization: { slug: "tidewater", name: "Tidewater Studio" } })
@@ -690,6 +710,8 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   return {
     baseUrl,
     toolCalls,
+    decisions,
+    signInReturns,
     checkoutUrl,
     checkoutAsk: () => checkoutAsk,
     expireCheckout: () => { expireCheckout = true },
@@ -824,26 +846,36 @@ it(`Journey 1 — First app from my agent: connect Claude, confirm device code o
   clickLink("Enter the code")
   await page.lands("/signin?device=1&back=%2Fconnect")
   const codeField = await vi.waitFor(() => document.querySelector<HTMLInputElement>("#device-code") ?? assert.fail("no device code field"))
-  setInput(codeField, "hbrk-4471")
+  setInput(codeField, "hbrk-4472")
   await clickButton("Continue")
-  await page.lands("/signin?code=HBRK-4471&back=%2Fconnect")
-  await page.shows("Claude Code on MacBook Air")
+  await page.lands("/signin?user_code=HBRK4472&back=%2Fconnect")
 
   await clickButton("Sign in with passkey")
-  await page.shows("Approve")
+  await page.shows("Slop CLI on MacBook Air")
+  assert.deepStrictEqual(page.srv.decisions, [])
   await clickButton("Approve")
-  await vi.waitFor(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "handoff_confirmCode")))
-  const confirmCall = page.srv.toolCalls.find((c) => c.tool === "handoff_confirmCode")
-  assert.isString(confirmCall?.input.org)
-  assert.isString(confirmCall?.input.project)
-  assert.isString(confirmCall?.input.thread)
   await page.lands("/connect")
+  assert.deepStrictEqual(page.srv.decisions, [{ path: "/auth/device/approve", body: { userCode: "HBRK4472" } }])
+  assert.deepStrictEqual(page.srv.toolCalls, [])
 
   act(() => navigate("/tidewater/harbor/chat/t1"))
   await page.shows("Deposit refund flow")
   await clickButton("Preview")
   await page.shows("t1.harbor.slop.example")
   await page.close()
+
+  const direct = await mountLoopback("/signin?user_code=KQ7M2298&back=https%3A%2F%2Fother.example&agent=untrusted", { signedIn: false })
+  const email = await vi.waitFor(() => document.querySelector<HTMLInputElement>('input[aria-label="Email"]') ?? assert.fail("no email field"))
+  setInput(email, "mara@tidewater.example")
+  await clickButton("Email me a link")
+  await clickButton("Back")
+  await clickButton("Google")
+  await direct.shows("Slop CLI on MacBook Air")
+  assert.deepStrictEqual(direct.srv.signInReturns, ["/signin?user_code=KQ7M2298", "/signin?user_code=KQ7M2298"])
+  assert.deepStrictEqual(direct.srv.decisions, [])
+  await clickButton("Deny")
+  await vi.waitFor(() => assert.deepStrictEqual(direct.srv.decisions, [{ path: "/auth/device/deny", body: { userCode: "KQ7M2298" } }]))
+  await direct.close()
 }, journeyTimeout)
 
 it(`Journey 2 — First app in the browser: sign up, create an organization and project, merge ready threads, and verify non-staff gating (spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/identity/index.md, "An organization is named by its maker, and only an Owner renames it")`, async () => {

@@ -12,14 +12,16 @@ import * as Redacted from "effect/Redacted";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
+import { chromium } from "playwright";
 import { expect } from "vitest";
-import { resolveStage, workerOnlyProviders } from "vibestack/alchemy";
+import { hashAssetDirectory, resolveStage, workerOnlyProviders } from "vibestack/alchemy";
+import { pollDeviceToken, requestDeviceCode } from "vibecloud";
 import { controlWorker } from "../src/durable.vibe";
 import { cellName, ids } from "@vc/kit";
 import { hmacOf } from "../test/http.ts";
 import { capped, cappedContainer, checkoutTestEndpoints, container, everyCell, misnamed, notesKey, org, outsider, owner, payer, project, stubAreas, stubCredentials } from "../test/stub.vibe";
 import { prebuild } from "./build.ts";
-import { control } from "./control.ts";
+import { control, verifyControl } from "./control.ts";
 import { Authenticator } from "./spikes/webauthn.ts";
 
 const twinScope = Effect.runSync(Scope.make());
@@ -27,6 +29,8 @@ const endpoints = await Effect.runPromise(checkoutTestEndpoints(twinScope));
 process.env.VC_ENDPOINTS = JSON.stringify(endpoints);
 
 const localCells = path.resolve(import.meta.dirname, "..", ".alchemy", "local");
+const webDist = path.resolve(import.meta.dirname, "../../web/dist");
+const revision = "a".repeat(40);
 
 const baseStage = resolveStage({ mode: "test", cwd: path.resolve(import.meta.dirname, "..") }).stage;
 const stage = `${baseStage}-worker-${process.pid}`;
@@ -40,9 +44,10 @@ const ControlStack = Alchemy.Stack(
   "ControlWorkerdTest",
   { providers, state: Alchemy.localState() },
   Effect.gen(function* () {
-    const worker = yield* control(undefined, {
+    const worker = yield* control(hashAssetDirectory(webDist), {
       port: 14100,
       env: {
+        DEPLOY_SHA: revision,
         AUTH_SECRET: Redacted.make("vibecloud-control-workerd-test-secret-0123456789"),
         VC_ENDPOINTS: Redacted.make(JSON.stringify(endpoints)),
         CF_ACCOUNT_ID: Redacted.make("00000000000000000000000000000001"),
@@ -125,6 +130,74 @@ test("Work as a team and fund the wallet: a founder signs in, keeps one credit a
   const signedIn = yield* Effect.promise(() => fetch(signInLink, { redirect: "manual" }));
   const cookie = authCookies(signedIn);
   expect(cookie).not.toBe("");
+
+  yield* Effect.promise(async () => {
+    const initialize = async (token: string, extra: Record<string, string> = {}) => {
+      const response = await fetch(`${origin}/mcp`, {
+        method: "POST",
+        headers: { ...as(token), ...extra },
+        body: JSON.stringify({ jsonrpc: "2.0", method: "initialize", id: 1 }),
+      });
+      await response.body?.cancel();
+      return response.status;
+    };
+    await using browser = await chromium.launch();
+    const page = await browser.newPage();
+    const anonymous = new Set<string>();
+    const record = (request: { url(): string }) => anonymous.add(new URL(request.url()).pathname);
+    page.on("request", record);
+    await page.goto(`${origin}/signin`);
+    await page.getByRole("button", { name: /github/i }).waitFor({ timeout: 10000 });
+    page.off("request", record);
+    expect(anonymous.has("/auth/get-session")).toBe(true);
+    expect(anonymous.has("/auth/organization/list")).toBe(false);
+    await page.context().addCookies(cookie.split("; ").map((pair) => {
+      const separator = pair.indexOf("=");
+      return { name: pair.slice(0, separator), value: pair.slice(separator + 1), url: origin };
+    }));
+    for (const [decision, scope] of [["deny", "openid mcp"], ["approve", "openid profile email offline_access mcp"], ["approve", "openid"]] as const) {
+      const code = await requestDeviceCode(origin, { computerName: "Founder laptop", scope });
+      expect(code.expiresIn).toBe(900);
+      expect(new URL(code.verificationUri).pathname).toBe("/signin");
+      const review = await fetch(`${origin}/auth/device?user_code=${encodeURIComponent(code.userCode)}`, { headers: { cookie } });
+      expect(await review.json()).toMatchObject({
+        status: "pending", user_code: code.userCode, client_id: code.clientId, scope, resource: `${origin}/mcp`,
+      });
+      const app = await fetch(`${origin}/auth/oauth2/public-client?client_id=${encodeURIComponent(code.clientId)}`, { headers: { cookie } });
+      expect(await app.json()).toMatchObject({ client_id: code.clientId, client_name: "Slop CLI on Founder laptop" });
+      const target = `${origin}/auth/device/${decision}`;
+      if (scope === "openid") {
+        const answer = await fetch(target, {
+          method: "POST", headers: { cookie, origin, "content-type": "application/json" }, body: JSON.stringify({ userCode: code.userCode }),
+        });
+        expect(await answer.json()).toEqual({ success: true });
+      } else {
+        if (!code.verificationUriComplete) throw new Error("The CLI is missing its verification URL");
+        await page.goto(code.verificationUriComplete);
+        const choice = page.getByRole("button", { name: decision === "approve" ? "Approve" : "Deny", exact: true });
+        const [answer] = await Promise.all([
+          page.waitForResponse((response) => response.url() === target && response.request().method() === "POST", { timeout: 15000 }),
+          choice.click({ timeout: 10000 }),
+        ]);
+        expect(await answer.json()).toEqual({ success: true });
+      }
+      const redeem = () => pollDeviceToken(origin, { ...code, maxAttempts: 1, sleepImpl: async () => {} });
+      if (decision === "deny") {
+        await expect(redeem()).rejects.toThrow(/denied/);
+        continue;
+      }
+      const { accessToken } = await redeem();
+      await expect(redeem()).rejects.toThrow();
+      const user = await fetch(`${origin}/auth/oauth2/userinfo`, { headers: as(accessToken) });
+      expect(user.status).toBe(200);
+      expect(await user.json()).toMatchObject(scope.includes("email") ? { sub: expect.any(String), email } : { sub: expect.any(String) });
+      if (scope === "openid") {
+        expect([await initialize(accessToken), await initialize(accessToken, { cookie })]).toEqual([401, 401]);
+      } else {
+        expect(await initialize(accessToken)).toBe(200);
+      }
+    }
+  });
 
   const create = yield* post("/auth/organization/create", { name: "Checkout founder", slug: "workerd-checkout-founder" }, { cookie });
   expect(create.status).toBe(200);
@@ -224,7 +297,10 @@ test("Work as a team and fund the wallet: a founder signs in, keeps one credit a
 test("Connect the agent I already use: in local workerd the control Worker answers its routes, sends an agent that has not signed in to where it signs in, and a signed-in CLI's tool call reaches each of the seven cells, which keeps it in its own SQLite (spec/handoff/index.md, \"Story: Connect the agent I already use\")", Effect.gen(function* () {
   const { control: url, stub } = yield* urls;
   expect(url).toMatch(/^http:\/\/(?:localhost|127\.0\.0\.1):/);
+  const receipt = yield* Effect.promise(() => verifyControl(url, hashAssetDirectory(webDist), revision));
+  expect(receipt.ok).toBe(true);
   const health = yield* Effect.promise(() => fetch(`${url}/api/v1/health`));
+  expect(health.headers.get("x-commit-sha")).toBe(revision);
   expect({ status: health.status, body: yield* Effect.promise(() => health.json()) }).toEqual({ status: 200, body: { ok: true } });
   const session = yield* Effect.promise(() => fetch(`${url}/auth/get-session`));
   expect({ status: session.status, body: yield* Effect.promise(() => session.json()) }).toEqual({ status: 200, body: null });

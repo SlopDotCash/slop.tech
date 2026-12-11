@@ -18,6 +18,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
@@ -33,6 +35,17 @@ jobs:
           restore-keys: vibestack-tools-${{ runner.os }}-${{ runner.arch }}-
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec vibestack doctor --install
+      - uses: actions/cache/restore@v6
+        id: verification
+        with:
+          path: .spec-cache/action-*.json.zst
+          key: verification-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'vibestack.json') }}-${{ github.sha }}
+          restore-keys: verification-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'vibestack.json') }}-
       - run: pnpm check --frozen
       - run: pnpm lint
       - run: pnpm test:deploy
+      - uses: actions/cache/save@v6
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.verification.outputs.cache-hit != 'true'
+        with:
+          path: .spec-cache/action-*.json.zst
+          key: ${{ steps.verification.outputs.cache-primary-key }}

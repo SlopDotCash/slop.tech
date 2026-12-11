@@ -31,7 +31,7 @@
     "lint:js": "node eslint.config.js",
     "lint:css": "stylelint \"**/*.css\" --allow-empty-input --cache --cache-location .cache/stylelint",
     "quick": "spec tasks typecheck test //#lint:js //#lint:css",
-    "verify": "spec tasks build typecheck test test:browser check //#lint:js //#lint:css",
+    "verify": "spec tasks //#citations build typecheck test test:browser //#lint:js //#lint:css && spec check",
     "all": "spec tasks"
   },
   "devDependencies": {

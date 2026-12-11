@@ -197,6 +197,29 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       idem: "margin-1" as IdemKey,
     })
 
+    const hour = 3_600_000
+    const day = 24 * hour
+    const trialOrg = ids.make("OrgId")
+    const trialOwner = personActing("Owner", trialOrg, ownerPerson)
+    const trial = try env.at({ kind: "org", org: trialOrg })
+    try trial.command({ kind: "outside", type: "billing.makeOrganization", body: { hadTrial: false }, id: "make-trial-org" })
+    const createdAt = env.clockNow()
+    const walletAt = (at: number) => effect {
+      try env.setClock(createdAt + at)
+      const frames = try (trial.watch("billing", "" as InstanceKey, trialOwner) |> Stream.take(%, 1) |> Stream.runCollect(%))
+      return frames[0]?.state as Wallet
+    }
+    try env.advance(12 * hour)
+    try env.transport(trialOwner).tool("billing_changeCap", { org: trialOrg, cap: 9000 }, ids.make("IdemKey"))
+    const firstDay = try walletAt(day + 1000)
+    try Effect.try(() => assert.strictEqual(firstDay.trialDays, 29))
+    const secondDay = try walletAt(2 * day + 13 * hour)
+    const thirdDay = try walletAt(3 * day + 1000)
+    try Effect.try(() => assert.deepStrictEqual([secondDay.trialDays, thirdDay.trialDays], [28, 27]))
+    const lastHour = try walletAt(33 * day - hour / 2)
+    const stopped = try walletAt(33 * day + 1000)
+    try Effect.try(() => assert.deepStrictEqual([lastHour.emptyHours, lastHour.productionUp, stopped.emptyHours, stopped.productionUp], [71, true, 72, false]))
+
     const stripeOut = try (effect {
       const stripe = try StripeBilling
       const cust = try stripe.createCustomer({ email: "owner@slop.tech", orgId: org })

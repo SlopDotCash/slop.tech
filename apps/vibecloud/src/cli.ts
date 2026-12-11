@@ -98,10 +98,10 @@ function usageText(): string {
     "",
     "Commands:",
     "  connect <claude|codex|antigravity|grok|muse> [--all] [--dir <path>] [--url <url>] [--dry-run]",
-    "  login [--url <url>] [--computer <name>]",
+    "  login [--url <url>] [--computer <name>] [--org <id>]",
     "  logout",
     "  whoami",
-    "  pair [--name <computer>] [--url <url>]",
+    "  pair --org <id> [--name <computer>] [--url <url>]",
     "  unpair",
     "  push [--org <slug>] [--project <slug>] [--name <name>] [--branch <branch>] [--dir <path>]",
     "  git-credential <get|store|erase>",
@@ -150,6 +150,7 @@ async function handleAuthCommands(cmd: string, rest: readonly string[], options:
     const logged = await loginWithDeviceCode({
       controlUrl: strFlag(flags, "url"),
       computerName: strFlag(flags, "computer") ?? strFlag(flags, "name"),
+      org: strFlag(flags, "org"),
       pollIntervalMs: numFlag(flags, "poll-interval"),
       configDir: options.configDir,
       env: options.env,
@@ -157,9 +158,9 @@ async function handleAuthCommands(cmd: string, rest: readonly string[], options:
       nowImpl: options.nowImpl,
       sleepImpl: options.sleepImpl,
       onDeviceCode: (code, computer) => {
-        if (!jsonMode) {
-          options.io.writeOut(`Confirm code ${code.userCode} for ${computer} at ${code.verificationUriComplete ?? code.verificationUri}\n`);
-        }
+        const message = `Confirm code ${code.userCode} for ${computer} at ${code.verificationUriComplete ?? code.verificationUri}\n`;
+        if (jsonMode) options.io.writeErr(message);
+        else options.io.writeOut(message);
       },
     });
     printResult(options.io, jsonMode, {
@@ -169,7 +170,7 @@ async function handleAuthCommands(cmd: string, rest: readonly string[], options:
       computer: logged.session.computer,
       sessionPath: logged.sessionPath,
     }, [
-      `Signed in to ${logged.session.controlUrl} (computer: ${logged.session.computer?.name ?? "local"})`,
+      `Signed in to ${logged.session.controlUrl}`,
     ]);
     return 0;
   }
@@ -205,9 +206,9 @@ async function handleAuthCommands(cmd: string, rest: readonly string[], options:
       nowImpl: options.nowImpl,
       sleepImpl: options.sleepImpl,
       onDeviceCode: (code, computer) => {
-        if (!jsonMode) {
-          options.io.writeOut(`Pair ${computer}: confirm code ${code.userCode} at ${code.verificationUriComplete ?? code.verificationUri}\n`);
-        }
+        const message = `Pair ${computer}: confirm code ${code.userCode} at ${code.verificationUriComplete ?? code.verificationUri}\n`;
+        if (jsonMode) options.io.writeErr(message);
+        else options.io.writeOut(message);
       },
     });
     printResult(options.io, jsonMode, paired, [`Paired computer ${paired.computer.name} (${paired.computer.id})`]);

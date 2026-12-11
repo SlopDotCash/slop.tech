@@ -1,7 +1,9 @@
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import type * as D1 from "@alchemy.run/cloudflare/D1";
 import * as Effect from "effect/Effect";
-import type { HashedAssetDirectory } from "vibestack/alchemy";
+import { type HashedAssetDirectory, verifyDeploymentEndpoints } from "vibestack/alchemy";
 import { areas } from "../src/areas.vibe";
 import { productionControlWorker } from "../src/production.vibe";
 import { controlCrons } from "../src/scheduled.vibe";
@@ -12,6 +14,35 @@ export interface ControlDeployOptions extends Pick<Cloudflare.Workers.WorkerProp
   readonly env?: Record<string, unknown>;
   readonly crons?: ReadonlyArray<string>;
   readonly port?: number;
+}
+
+export async function verifyControl(url: string, assets: HashedAssetDirectory, revision?: string) {
+  const root = assets.directory;
+  const entry = readFileSync(path.join(root, "index.html"), "utf8");
+  const files = readdirSync(path.join(root, "assets")).filter((name) => /\.(js|css)$/.test(name));
+  const paths = files.map((name) => `/assets/${name}`);
+  const linked = paths.filter((file) => entry.includes(file));
+  if (!linked.some((file) => file.endsWith(".js"))) throw new Error("The web build has no application entry.");
+  const resources = new Set(paths);
+  return verifyDeploymentEndpoints(url, [
+    { path: "/api/v1/health", expectedCommitSha: revision, expectJson: (body) => typeof body === "object" && body !== null && "ok" in body && body.ok === true },
+    { path: "/", bodyIncludes: ['id="root"', ...linked] },
+    { path: "/signin", headers: { accept: "text/html" }, expectedHeaders: { "content-type": "text/html" }, bodyIncludes: linked },
+    { path: "/auth/get-session", expectJson: (session) => session === null },
+    ...paths.map((file) => ({ path: file, expectedHeaders: { "content-type": file.endsWith(".js") ? /javascript/ : /text\/css/ } })),
+  ], {
+    assetHash: assets.hash,
+    fetch: async (input, init) => {
+      const response = await fetch(input, { ...init, redirect: "error" });
+      const pathname = new URL(response.url).pathname;
+      if (!response.ok || !resources.has(pathname)) return response;
+      const bytes = await response.arrayBuffer();
+      if (!Buffer.from(bytes).equals(readFileSync(path.join(root, pathname)))) {
+        throw new Error(`Deployed bundle does not match the build at ${pathname}`);
+      }
+      return new Response(null, { status: response.status, headers: response.headers });
+    },
+  });
 }
 
 export const control = (assets?: HashedAssetDirectory, options?: ControlDeployOptions) =>

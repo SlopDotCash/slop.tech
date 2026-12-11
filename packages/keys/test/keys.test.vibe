@@ -105,6 +105,21 @@ it.live(`Redeem a key & Issue and revoke keys: staff issues VC-<WORD>-<4> percen
       idem: "idem-revoke-1" as IdemKey,
     })
 
+    const offer = { org, key: "limited" }
+    const limited = try env.transport(staff).tool("keys_issueUnlimited", { ...offer, uses: 1, allowance: 5000, days: 14 }, ids.make("IdemKey"))
+    const code = limited.kind === "done" ? (limited.value as { readonly code: string }).code : ""
+    const day = 24 * 3_600_000
+    const issuedAt = env.clockNow()
+    try env.advance(day / 2)
+    const lastUse = try env.transport(owner).tool("keys_redeem", { ...offer, code }, ids.make("IdemKey"))
+    try env.setClock(issuedAt + 14 * day + 1000)
+    const ended = try (rt.watch("keys", offer.key as InstanceKey, owner) |> Stream.take(%, 1) |> Stream.runCollect(%))
+    const expired = ended[0]?.state as Deal
+    try Effect.try(() => {
+      assert.strictEqual(lastUse.kind === "done" && (lastUse.value as Deal).status, "Exhausted")
+      assert.deepStrictEqual([expired.status, expired.daysLeft, expired.held], ["Expired", 0, false])
+    })
+
     try promise(() => Promise.resolve(driver.reset()))
     const d1 = try promise(() => Promise.resolve(driver.dispatch("k1", { type: "issueUnlimited", allowance: 5000, uses: 1, days: 14, label: "Free 50" }, "Staff")))
     const d2 = try promise(() => Promise.resolve(driver.dispatch("k1", { type: "redeem", typed: "OtherCaseOrSpaces" }, "Owner")))

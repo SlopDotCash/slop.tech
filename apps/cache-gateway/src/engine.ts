@@ -11,7 +11,9 @@ import {
   DEFAULT_ORG_QUOTA_BYTES,
   HOURS_PER_MONTH,
   SHARED_NAMESPACE,
+  isExpired,
   isShareableKind,
+  lruOrder,
   orgNamespace,
   parseNamespace,
   ttlMsFor,
@@ -68,7 +70,8 @@ export interface PutInput {
   readonly namespace: string;
   readonly key: string;
   readonly kind: CacheKind;
-  readonly body: Uint8Array;
+  readonly body: Uint8Array | Request["body"];
+  readonly contentLength?: number;
   readonly declaredSha256?: string;
   readonly durationMs?: number;
   readonly tag?: string;
@@ -94,7 +97,7 @@ export interface ReadInput {
 export interface ReadResult {
   readonly ok: true;
   readonly entry: CacheEntryRecord;
-  readonly body?: Uint8Array;
+  readonly body?: Uint8Array<ArrayBuffer>;
 }
 
 export interface DeleteInput {
@@ -152,10 +155,6 @@ function isValidKey(key: string): boolean {
   return key.length >= 1 && key.length <= 256 && !key.includes("..") && !key.includes("\0") && /^[A-Za-z0-9._:@/-]+$/.test(key);
 }
 
-function isExpired(record: CacheEntryRecord, nowMs: number): boolean {
-  return nowMs - record.lastAccessedAtMs >= record.ttlMs;
-}
-
 function checkWriteAuth(
   principal: CachePrincipal | null,
   ns: NonNullable<ReturnType<typeof parseNamespace>>,
@@ -174,31 +173,6 @@ function checkWriteAuth(
   return { ok: true, writer: principal.actor, trusted: principal.trusted, projectId };
 }
 
-function checkReadAuth(
-  principal: CachePrincipal | null,
-  ns: NonNullable<ReturnType<typeof parseNamespace>>,
-  record: CacheEntryRecord,
-): { readonly ok: true; readonly isLent: boolean; readonly isRelied: boolean } | EngineFailure {
-  if (ns.kind === "shared") {
-    const isLent = principal === null || principal.kind !== "platform";
-    return { ok: true, isLent, isRelied: false };
-  }
-  if (principal === null) return fail(401, "unauthorized", "Authentication required to read private org cache entries.");
-  if (principal.kind === "platform" || principal.kind === "sweeper") return { ok: true, isLent: false, isRelied: false };
-  if (principal.orgId !== ns.orgId) return fail(403, "cross_org_forbidden", "Cross-organization cache reads are forbidden.");
-  if (principal.kind === "run" && record.projectId !== null && record.projectId !== principal.projectId) {
-    return fail(403, "cross_project_forbidden", "Cross-project private cache reads are forbidden.");
-  }
-  if (principal.actor === "TrustedRun" && record.kind === "ProofResults" && record.writer !== "TrustedRun") {
-    return fail(403, "untrusted_proof_not_reusable", "A trusted run on main may only rely on proof results written by a trusted run.");
-  }
-  return { ok: true, isLent: false, isRelied: principal.actor === "TrustedRun" };
-}
-
-function lruOrder(a: CacheEntryRecord, b: CacheEntryRecord): number {
-  return a.lastAccessedAtMs - b.lastAccessedAtMs || a.createdAtMs - b.createdAtMs || a.key.localeCompare(b.key);
-}
-
 interface ResolvedEngineConfig {
   readonly blobStore: BlobStore;
   readonly metadataIndex: MetadataIndex;
@@ -210,36 +184,84 @@ interface ResolvedEngineConfig {
   readonly verifyKey: string | undefined;
 }
 
-async function purgeEntry(cfg: ResolvedEngineConfig, entry: CacheEntryRecord): Promise<void> {
-  await cfg.blobStore.delete(entry.r2Key);
-  await cfg.metadataIndex.delete(entry.namespace, entry.key);
+const DELETE_BATCH_SIZE = 32;
+
+async function deleteRetiredBlobs(cfg: ResolvedEngineConfig, keys: readonly string[]): Promise<void> {
+  if (keys.length === 0) return;
+  const deleted: string[] = [];
+  const retry: string[] = [];
+  for (const key of keys) {
+    try {
+      await cfg.blobStore.delete(key);
+      deleted.push(key);
+    } catch {
+      retry.push(key);
+    }
+  }
+  await cfg.metadataIndex.settleBlobDeletes({ deleted, retry }).catch(() => undefined);
 }
 
-async function makeRoomInOrg(
-  cfg: ResolvedEngineConfig,
-  namespace: string,
-  incomingBytes: number,
-  nowMs: number,
-): Promise<{ readonly evictedKeys: readonly string[]; readonly evictedBytes: number }> {
-  const all = await cfg.metadataIndex.listNamespace(namespace);
-  const active: CacheEntryRecord[] = [];
-  for (const entry of all) {
-    if (isExpired(entry, nowMs)) await purgeEntry(cfg, entry);
-    else active.push(entry);
+async function discardUpload(cfg: ResolvedEngineConfig, key: string): Promise<void> {
+  await cfg.metadataIndex.settleBlobDeletes({ deleted: [], retry: [key] });
+  await deleteRetiredBlobs(cfg, [key]);
+}
+
+async function purgeEntry(cfg: ResolvedEngineConfig, entry: CacheEntryRecord): Promise<boolean> {
+  if (!await cfg.metadataIndex.remove(entry)) return false;
+  await deleteRetiredBlobs(cfg, [entry.r2Key]);
+  return true;
+}
+
+async function readUpload(input: PutInput, limit: number): Promise<Uint8Array | EngineFailure> {
+  const tooLarge = () => fail(413, "entry_exceeds_quota", `Entry exceeds the organization quota of ${limit} bytes.`);
+  if (input.body === null) return new Uint8Array();
+  if (input.body instanceof Uint8Array) return input.body.byteLength > limit ? tooLarge() : input.body;
+  if (input.contentLength !== undefined && input.contentLength > limit) return tooLarge();
+  const reader = input.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (true) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      const value: unknown = chunk.value;
+      if (!(value instanceof Uint8Array)) throw new TypeError("Expected upload bytes");
+      size += value.byteLength;
+      if (size > limit) {
+        await reader.cancel();
+        return tooLarge();
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
   }
-  let usedBytes = active.reduce((sum, e) => sum + e.sizeBytes, 0);
-  if (usedBytes + incomingBytes <= cfg.quotaBytes) return { evictedKeys: [], evictedBytes: 0 };
-  active.sort(lruOrder);
-  const evictedKeys: string[] = [];
-  let evictedBytes = 0;
-  for (const candidate of active) {
-    if (usedBytes + incomingBytes <= cfg.quotaBytes) break;
-    await purgeEntry(cfg, candidate);
-    usedBytes -= candidate.sizeBytes;
-    evictedBytes += candidate.sizeBytes;
-    evictedKeys.push(candidate.key);
+  if (chunks.length === 1) return chunks[0];
+  const body = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.byteLength;
   }
-  return { evictedKeys, evictedBytes };
+  return body;
+}
+
+function existingWrite(
+  existing: CacheEntryRecord,
+  input: PutInput,
+  auth: { readonly writer: CacheWriter; readonly projectId: string | null },
+  digest?: string,
+): PutResult | EngineFailure {
+  if (existing.projectId !== auth.projectId) {
+    return fail(403, "cross_project_forbidden", "Cross-project private cache writes are forbidden.");
+  }
+  if ((existing.trusted || existing.manifestSignature !== undefined) && auth.writer !== "TrustedRun") {
+    return fail(403, "trusted_overwrite_forbidden", "An untrusted branch run may not overwrite a trusted cache entry.");
+  }
+  if (input.allowIdempotentSameDigest && existing.kind === input.kind && existing.sha256 === digest) {
+    return { ok: true, entry: existing, alreadyCached: true, evictedKeys: [], evictedBytes: 0 };
+  }
+  return fail(409, "already_cached", `Cache entry ${input.key} is already cached.`);
 }
 
 async function putEntry(cfg: ResolvedEngineConfig, input: PutInput): Promise<PutResult | EngineFailure> {
@@ -248,34 +270,23 @@ async function putEntry(cfg: ResolvedEngineConfig, input: PutInput): Promise<Put
   if (!isValidKey(input.key)) return fail(400, "invalid_key", `Invalid cache key: ${input.key}`);
   const auth = checkWriteAuth(input.principal, ns, input.kind);
   if (!auth.ok) return auth;
-  if (input.body.byteLength === 0) return fail(400, "empty_body", "Cache entry body must not be empty.");
-  if (ns.kind === "org" && input.body.byteLength > cfg.quotaBytes) {
-    return fail(413, "entry_exceeds_quota", `Entry size ${String(input.body.byteLength)} exceeds org quota ${String(cfg.quotaBytes)}.`);
+  const nowMs = cfg.now();
+  const existing = await cfg.metadataIndex.get(ns.namespace, input.key);
+  if (existing && (!isExpired(existing, nowMs) || existing.projectId !== auth.projectId)) {
+    const conflict = existingWrite(existing, input, auth);
+    if (!input.allowIdempotentSameDigest || !conflict.ok && conflict.status === 403) return conflict;
   }
   if (input.declaredSha256 !== undefined && !isValidSha256Hex(input.declaredSha256)) {
     return fail(400, "invalid_digest", "Declared SHA-256 digest must be 64 hexadecimal characters.");
   }
-  const actualSha256 = await sha256Hex(input.body);
+  const body = await readUpload(input, ns.kind === "org" ? cfg.quotaBytes : Number.POSITIVE_INFINITY);
+  if (!(body instanceof Uint8Array)) return body;
+  if (body.byteLength === 0) return fail(400, "empty_body", "Cache entry body must not be empty.");
+  const actualSha256 = await sha256Hex(body);
   if (input.declaredSha256 !== undefined && input.declaredSha256.toLowerCase() !== actualSha256) {
     return fail(422, "digest_mismatch", `SHA-256 mismatch: expected ${input.declaredSha256.toLowerCase()}, got ${actualSha256}.`);
   }
-  const nowMs = cfg.now();
-  const existing = await cfg.metadataIndex.get(ns.namespace, input.key);
-  let priorWrites = 0;
-  if (existing !== null) {
-    if (isExpired(existing, nowMs)) {
-      priorWrites = existing.writes;
-      await purgeEntry(cfg, existing);
-    } else {
-      if ((existing.trusted || existing.manifestSignature !== undefined) && auth.writer !== "TrustedRun") {
-        return fail(403, "trusted_overwrite_forbidden", "An untrusted branch run may not overwrite a trusted cache entry.");
-      }
-      if (input.allowIdempotentSameDigest === true && existing.sha256 === actualSha256) {
-        return { ok: true, entry: existing, alreadyCached: true, evictedKeys: [], evictedBytes: 0 };
-      }
-      return fail(409, "already_cached", `Cache entry ${input.key} is already cached.`);
-    }
-  }
+  if (existing && !isExpired(existing, nowMs)) return existingWrite(existing, input, auth, actualSha256);
   let manifestPayload: string | undefined;
   let manifestSignature: string | undefined;
   if (auth.writer === "TrustedRun") {
@@ -287,7 +298,7 @@ async function putEntry(cfg: ResolvedEngineConfig, input: PutInput): Promise<Put
         key: input.key,
         kind: input.kind,
         sha256: actualSha256,
-        sizeBytes: input.body.byteLength,
+        sizeBytes: body.byteLength,
         orgId: ns.orgId,
         projectId: auth.projectId,
         createdAtMs: nowMs,
@@ -295,9 +306,8 @@ async function putEntry(cfg: ResolvedEngineConfig, input: PutInput): Promise<Put
       manifestSignature = await signTrustedManifest(cfg.signingKey, manifestPayload);
     }
   }
-  const room = ns.kind === "org" ? await makeRoomInOrg(cfg, ns.namespace, input.body.byteLength, nowMs) : { evictedKeys: [], evictedBytes: 0 };
-  const r2Key = `${ns.namespace}/${input.key}`;
-  await cfg.blobStore.put(r2Key, input.body, {
+  const r2Key = `upload/${crypto.randomUUID()}`;
+  await cfg.blobStore.put(r2Key, body, {
     customMetadata: {
       sha256: actualSha256,
       kind: input.kind,
@@ -316,11 +326,11 @@ async function putEntry(cfg: ResolvedEngineConfig, input: PutInput): Promise<Put
     writer: auth.writer,
     trusted: auth.trusted,
     sha256: actualSha256,
-    sizeBytes: input.body.byteLength,
+    sizeBytes: body.byteLength,
     createdAtMs: nowMs,
     lastAccessedAtMs: nowMs,
-    ttlMs: ttlMsFor(input.kind, auth.trusted),
-    writes: priorWrites + 1,
+    ttlMs: ttlMsFor(input.kind),
+    writes: (existing?.writes ?? 0) + 1,
     hits: 0,
     relied: 0,
     lent: 0,
@@ -330,26 +340,55 @@ async function putEntry(cfg: ResolvedEngineConfig, input: PutInput): Promise<Put
     ...(manifestPayload !== undefined ? { manifestPayload } : {}),
     ...(manifestSignature !== undefined ? { manifestSignature } : {}),
   };
-  await cfg.metadataIndex.put(record);
-  return { ok: true, entry: record, alreadyCached: false, evictedKeys: room.evictedKeys, evictedBytes: room.evictedBytes };
+  let removed: readonly CacheEntryRecord[] | null;
+  try {
+    if (existing) await purgeEntry(cfg, existing);
+    removed = await cfg.metadataIndex.admit(record, cfg.quotaBytes);
+  } catch (error) {
+    const current = await cfg.metadataIndex.get(ns.namespace, input.key);
+    if (current?.r2Key !== r2Key) await discardUpload(cfg, r2Key);
+    throw error;
+  }
+  if (removed === null) {
+    await discardUpload(cfg, r2Key);
+    const winner = await cfg.metadataIndex.get(ns.namespace, input.key);
+    return winner ? existingWrite(winner, input, auth, actualSha256) : fail(409, "already_cached", "Concurrent cache update.");
+  }
+  const evictedKeys: string[] = [];
+  let evictedBytes = 0;
+  await deleteRetiredBlobs(cfg, removed.slice(0, DELETE_BATCH_SIZE).map((entry) => entry.r2Key));
+  for (const entry of removed) {
+    if (!isExpired(entry, nowMs)) {
+      if (entry.projectId === record.projectId) evictedKeys.push(entry.key);
+      evictedBytes += entry.sizeBytes;
+    }
+  }
+  return { ok: true, entry: record, alreadyCached: false, evictedKeys, evictedBytes };
 }
 
 async function readEntry(cfg: ResolvedEngineConfig, input: ReadInput): Promise<ReadResult | EngineFailure> {
   const ns = parseNamespace(input.namespace);
   if (ns === null) return fail(400, "invalid_namespace", `Invalid namespace: ${input.namespace}`);
   if (!isValidKey(input.key)) return fail(400, "invalid_key", `Invalid cache key: ${input.key}`);
+  const principal = input.principal;
+  if (principal?.kind === "platform" || principal?.kind === "sweeper") {
+    return fail(403, "forbidden", "Maintenance credentials cannot restore cache entries.");
+  }
   if (ns.kind === "org") {
-    if (input.principal === null) return fail(401, "unauthorized", "Authentication required to read private org cache entries.");
-    if ((input.principal.kind === "run" || input.principal.kind === "org") && input.principal.orgId !== ns.orgId) {
-      return fail(403, "cross_org_forbidden", "Cross-organization cache reads are forbidden.");
-    }
+    if (principal === null) return fail(401, "unauthorized", "Authentication required to read private org cache entries.");
+    if (principal.orgId !== ns.orgId) return fail(403, "cross_org_forbidden", "Cross-organization cache reads are forbidden.");
   }
   const record = await cfg.metadataIndex.get(ns.namespace, input.key);
   if (record === null) return fail(404, "not_found", `Cache entry ${input.key} not found.`);
+  if (ns.kind === "org" && record.projectId !== (principal?.projectId ?? null)) {
+    return fail(403, "cross_project_forbidden", "Cross-project private cache reads are forbidden.");
+  }
   const nowMs = cfg.now();
   if (isExpired(record, nowMs)) return fail(404, "cache_expired", `Cache entry ${input.key} has expired.`);
-  const auth = checkReadAuth(input.principal, ns, record);
-  if (!auth.ok) return auth;
+  const isRelied = ns.kind === "org" && principal?.actor === "TrustedRun";
+  if (isRelied && record.kind === "ProofResults" && record.writer !== "TrustedRun") {
+    return fail(403, "untrusted_proof_not_reusable", "A trusted run on main may only rely on proof results written by a trusted run.");
+  }
   if (record.manifestSignature !== undefined) {
     if (cfg.verifyKey === undefined || record.manifestPayload === undefined) {
       return fail(422, "invalid_manifest_signature", "Signed manifest cannot be verified.");
@@ -367,10 +406,10 @@ async function readEntry(cfg: ResolvedEngineConfig, input: ReadInput): Promise<R
     if (record.manifestPayload !== expectedPayload) return fail(422, "invalid_manifest_signature", "Manifest metadata does not match signed payload.");
     const validSig = await verifyTrustedManifest(cfg.verifyKey, record.manifestPayload, record.manifestSignature);
     if (!validSig) return fail(422, "invalid_manifest_signature", "Ed25519 manifest signature verification failed.");
-  } else if (input.principal?.kind === "run" && input.principal.actor === "TrustedRun" && record.kind === "ProofResults") {
+  } else if (isRelied && record.kind === "ProofResults") {
     return fail(422, "invalid_manifest_signature", "Trusted proof result is missing an Ed25519 manifest signature.");
   }
-  let body: Uint8Array | undefined;
+  let body: Uint8Array<ArrayBuffer> | undefined;
   if (input.includeBody) {
     const blob = await cfg.blobStore.get(record.r2Key);
     if (blob === null) return fail(404, "not_found", "Stored cache blob is missing.");
@@ -383,14 +422,8 @@ async function readEntry(cfg: ResolvedEngineConfig, input: ReadInput): Promise<R
     const head = await cfg.blobStore.head(record.r2Key);
     if (head === null) return fail(404, "not_found", "Stored cache blob is missing.");
   }
-  const updated: CacheEntryRecord = {
-    ...record,
-    lastAccessedAtMs: nowMs,
-    hits: auth.isLent ? record.hits : record.hits + 1,
-    relied: auth.isRelied ? record.relied + 1 : record.relied,
-    lent: auth.isLent ? record.lent + 1 : record.lent,
-  };
-  await cfg.metadataIndex.put(updated);
+  const updated = await cfg.metadataIndex.touch(record, { at: nowMs, isLent: ns.kind === "shared", isRelied });
+  if (updated === null) return fail(404, "not_found", "The cache entry changed during the restore.");
   return { ok: true, entry: updated, ...(body !== undefined ? { body } : {}) };
 }
 
@@ -407,6 +440,9 @@ async function removeEntry(cfg: ResolvedEngineConfig, input: DeleteInput): Promi
   }
   const existing = await cfg.metadataIndex.get(ns.namespace, input.key);
   if (existing === null) return { ok: true, deleted: false };
+  if ((input.principal.kind === "run" || input.principal.kind === "org") && existing.projectId !== (input.principal.projectId ?? null)) {
+    return fail(403, "cross_project_forbidden", "Cross-project private cache deletes are forbidden.");
+  }
   if (
     (existing.trusted || existing.manifestSignature !== undefined) &&
     input.principal.kind !== "platform" &&
@@ -415,12 +451,11 @@ async function removeEntry(cfg: ResolvedEngineConfig, input: DeleteInput): Promi
   ) {
     return fail(403, "trusted_overwrite_forbidden", "An untrusted run may not delete a trusted cache entry.");
   }
-  await purgeEntry(cfg, existing);
-  return { ok: true, deleted: true };
+  return { ok: true, deleted: await purgeEntry(cfg, existing) };
 }
 
-async function emitMetering(cfg: ResolvedEngineConfig, nowMs: number): Promise<readonly MeteringRecord[]> {
-  const all = await cfg.metadataIndex.listAll();
+async function emitMetering(cfg: ResolvedEngineConfig, nowMs: number, snapshot?: readonly CacheEntryRecord[]): Promise<readonly MeteringRecord[]> {
+  const all = snapshot ?? await cfg.metadataIndex.listAll();
   const byOrg = new Map<string, { bytes: number; count: number; byProject: Record<string, number> }>();
   for (const entry of all) {
     if (entry.namespace === SHARED_NAMESPACE || entry.orgId === null || isExpired(entry, nowMs)) continue;
@@ -462,7 +497,7 @@ async function sweepEntries(cfg: ResolvedEngineConfig, nowMs: number): Promise<S
   const orgEntries = new Map<string, CacheEntryRecord[]>();
   for (const entry of all) {
     if (isExpired(entry, nowMs)) {
-      await purgeEntry(cfg, entry);
+      if (!await cfg.metadataIndex.remove(entry)) continue;
       expiredCount += 1;
       expiredBytes += entry.sizeBytes;
     } else if (entry.namespace !== SHARED_NAMESPACE && entry.orgId !== null) {
@@ -471,7 +506,7 @@ async function sweepEntries(cfg: ResolvedEngineConfig, nowMs: number): Promise<S
       orgEntries.set(entry.namespace, list);
     }
   }
-  let evictedCount = 0;
+  const evicted = new Set<string>();
   let evictedBytes = 0;
   for (const list of orgEntries.values()) {
     let used = list.reduce((sum, e) => sum + e.sizeBytes, 0);
@@ -479,14 +514,15 @@ async function sweepEntries(cfg: ResolvedEngineConfig, nowMs: number): Promise<S
     list.sort(lruOrder);
     for (const candidate of list) {
       if (used <= cfg.quotaBytes) break;
-      await purgeEntry(cfg, candidate);
+      if (!await cfg.metadataIndex.remove(candidate)) continue;
       used -= candidate.sizeBytes;
-      evictedCount += 1;
+      evicted.add(candidate.r2Key);
       evictedBytes += candidate.sizeBytes;
     }
   }
-  const metering = await emitMetering(cfg, nowMs);
-  return { ok: true, sweptAtMs: nowMs, expiredCount, expiredBytes, evictedCount, evictedBytes, metering };
+  await deleteRetiredBlobs(cfg, await cfg.metadataIndex.pendingBlobDeletes(DELETE_BATCH_SIZE));
+  const metering = await emitMetering(cfg, nowMs, all.filter((entry) => !evicted.has(entry.r2Key)));
+  return { ok: true, sweptAtMs: nowMs, expiredCount, expiredBytes, evictedCount: evicted.size, evictedBytes, metering };
 }
 
 async function usageSummary(cfg: ResolvedEngineConfig, orgId: string, nowMs: number): Promise<OrgUsageSummary> {
