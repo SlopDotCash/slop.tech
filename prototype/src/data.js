@@ -15,7 +15,6 @@ const VC_VENDORS = {
   muse: { name: "Muse", harness: "Muse", short: "Mu", maker: "Meta", windows: "5-hour and weekly", usageSource: "muse usage" },
 };
 
-/* The public price list. provider is list price in dollars; the page adds the markup as its own column. */
 const VC_PRICES = [
   { group: "Build", item: "Container, 4 vCPU and 8 GB", unit: "hour", provider: 0.036, via: "boat.dev" },
   { group: "Build", item: "Container, 8 vCPU and 16 GB", unit: "hour", provider: 0.072, via: "boat.dev" },
@@ -47,16 +46,24 @@ const VC_PRICES = [
   { group: "Think", item: "Inference, your subscription or key", unit: "", provider: 0, via: "your vendor", own: true },
   { group: "Think", item: "Inference, metered on our key", unit: "vendor list price", provider: null, via: "Anthropic" },
 ];
-/* What a container costs the user, in cents per hour: its price-list row plus the markup. */
-const VC_RATE = (item, perHour) => Math.round(VC_PRICES.find((p) => p.item === item).provider * perHour * (1 + VC_MARKUP) * 1e6) / 1e4;
+const VC_HOURLY = (row) => Math.ceil((Math.round(row.provider * 100000) * (100 + VC_MARKUP * 100)) / 100000);
+const VC_RATE = (item, perHour) => {
+  const row = VC_PRICES.find((p) => p.item === item);
+  return row.via === "boat.dev" ? VC_HOURLY(row) : Math.round(row.provider * perHour * (1 + VC_MARKUP) * 1e6) / 1e4;
+};
+const VC_METER = (row, qty, fixedCents) => {
+  const provider = fixedCents ?? Math.floor(Math.round(row.provider * 100000 * qty) / 1000);
+  const markup = VC_PRICED(provider) - provider;
+  const rounding = row?.via === "boat.dev" ? Math.floor(VC_HOURLY(row) * qty) - provider - markup : 0;
+  return { provider, markup, rounding };
+};
 const VC_RATES = { "4 vCPU, 8 GB": VC_RATE("Container, 4 vCPU and 8 GB", 1), "8 vCPU, 16 GB": VC_RATE("Container, 8 vCPU and 16 GB", 1), "M4, 8 cores": VC_RATE("Mac runner", 60), "Windows, 4 cores": VC_RATE("Windows runner", 60) };
-/* What a check costs: its seconds on its own 8 vCPU box, as the bill meters it. */
-const VC_RUN_CENTS = (secs) => (secs * VC_RATES["8 vCPU, 16 GB"]) / 3600;
+const VC_RUN_CENTS = (secs) => (secs * VC_RATES["4 vCPU, 8 GB"]) / 3600;
 /* What a build's runner costs a second: a Mac or Windows runner's rate, else its box's size. */
 /* A bill line's quantity in its unit, and how many seconds make one of that unit for what the clock meters. */
 const VC_UNIT_SECS = { hours: 3600, minutes: 60 };
 const VC_QTY = (unit, qty) => (unit === "hours" || unit === "GB" ? `${qty.toFixed(1)} ${unit}` : `${Math.round(qty)} ${Math.round(qty) === 1 ? unit.slice(0, -1) : unit}`);
-const VC_BUILD_RATE = (where, boxes) => VC_RATES[/^mac/.test(where) ? "M4, 8 cores" : /^win/.test(where) ? "Windows, 4 cores" : (boxes.find((c) => c.id === where) || { size: "8 vCPU, 16 GB" }).size] / 3600;
+const VC_BUILD_RATE = (where, boxes) => VC_RATES[/^mac/.test(where) ? "M4, 8 cores" : /^win/.test(where) ? "Windows, 4 cores" : (boxes.find((c) => c.id === where) || { size: "4 vCPU, 8 GB" }).size] / 3600;
 
 const VC_SEED = {
   ui: {
@@ -359,12 +366,11 @@ const VC_SEED = {
     { id: "b-8", target: "android", n: 8, state: "ok", secs: 301, costCents: 2, where: "hb-5", step: "In Play testing" },
   ],
 
-  /* Containers. rate is what the user pays, in cents per hour: the price list plus the markup, and 0 while asleep. */
   containers: [
     { id: "hb-2", role: "Agent workspace", size: "4 vCPU, 8 GB", state: "busy", thread: "t1", idleSecs: 0, billedSecs: 2760, rate: VC_RATES["4 vCPU, 8 GB"], start: "snapshot", startSecs: 4 },
     { id: "hb-3", role: "Agent workspace", size: "4 vCPU, 8 GB", state: "ready", thread: "t2", idleSecs: 410, billedSecs: 11400, rate: VC_RATES["4 vCPU, 8 GB"], start: "snapshot", startSecs: 3 },
     { id: "hb-4", role: "Agent workspace", size: "4 vCPU, 8 GB", state: "hibernated", thread: "t4", idleSecs: 0, billedSecs: 6900, rate: 0, start: "snapshot", startSecs: 4, asleepMin: 14 },
-    { id: "hb-c482", role: "Check", size: "8 vCPU, 16 GB", state: "busy", thread: "t1", idleSecs: 0, billedSecs: 131, rate: VC_RATES["8 vCPU, 16 GB"], start: "snapshot", startSecs: 3 },
+    { id: "hb-c482", role: "Check", size: "4 vCPU, 8 GB", state: "busy", thread: "t1", idleSecs: 0, billedSecs: 131, rate: VC_RATES["4 vCPU, 8 GB"], start: "snapshot", startSecs: 3 },
     { id: "hb-5", role: "Android build", size: "8 vCPU, 16 GB", state: "busy", thread: "t7", idleSecs: 0, billedSecs: 360, rate: VC_RATES["8 vCPU, 16 GB"], start: "snapshot", startSecs: 5 },
     { id: "hb-6", role: "Agent workspace", size: "4 vCPU, 8 GB", state: "busy", thread: "t3", idleSecs: 0, billedSecs: 540, rate: VC_RATES["4 vCPU, 8 GB"], start: "warm pool", startSecs: 1 },
     { id: "mac-1", role: "Mac runner", size: "M4, 8 cores", state: "busy", thread: null, idleSecs: 0, billedSecs: 242, rate: VC_RATES["M4, 8 cores"], start: "pool", startSecs: 12 },
@@ -407,8 +413,6 @@ const VC_SEED = {
     changeFiles: { t4: [["spec/reports/index.md", 96, 0], ["apps/app/src/report/DailyReport.tsx", 118, 0], ["apps/app/src/report/print.css", 41, 0], ["apps/api/src/report.vibe", 57, 12], ["apps/app/src/nav.tsx", 0, 28]] },
   },
 
-  /* Billing. Every line is the sum of its meter readings (readings, worked out below): what the provider charged in whole cents (costCents) and the markup apart, each reading's markup rounded down.
-     spentCents, the projects' spentCents and daily's two December days all add up from the same readings. */
   billing: {
     month: "December", day: 2, spentCents: 0, capCents: 10000, card: "Card ending 4242", stop: null, trial: null, autoTopUp: { on: true, belowCents: 500, amountCents: 2500 },
     planCents: 1500, planIncludedCents: 500, paidFor: 3, markup: VC_MARKUP, key: null, keyOff: { provider: 0, markup: 0 }, redeemed: [],
@@ -897,14 +901,16 @@ const VC_DERIVE = (o) => {
   const price = (item) => VC_PRICES.find((p) => p.item === item).provider * 100;
   const sum = (list) => list.reduce((n, x) => n + x, 0);
   const b = o.billing;
-  const DEFAULT = { Containers: "Container, 4 vCPU and 8 GB", "Mac runners": "Mac runner", "Windows runners": "Windows runner", Devices: "Simulator or emulator session", Checks: "Container, 8 vCPU and 16 GB", Cache: "Cache", "Custom domains": "Custom domain", Hosting: "App" };
+  const DEFAULT = { Containers: "Container, 4 vCPU and 8 GB", "Mac runners": "Mac runner", "Windows runners": "Windows runner", Devices: "Simulator or emulator session", Checks: "Container, 4 vCPU and 8 GB", Cache: "Cache", "Custom domains": "Custom domain", Hosting: "App" };
   const TARGET = { ios: "iOS", macos: "macOS", windows: "Windows" };
   const PER = { hours: 1, minutes: 1, GB: b.day / 30, domains: 1, apps: 1 };
   const reading = (line, project, what, day, qty, item = DEFAULT[line], cents) => {
     const unit = b.lines.find((l) => l.cat === line).unit;
     const per = item === "Browser session" ? 1 / 60 : PER[unit];
-    const costCents = Math.round(cents ?? qty * price(item) * per);
-    return { line, project, what, day, qty, costCents, markupCents: VC_PRICED(costCents) - costCents };
+    const row = VC_PRICES.find((p) => p.item === item);
+    const fixed = row?.via === "boat.dev" ? undefined : Math.round(cents ?? qty * row.provider * 100 * per);
+    const { provider, markup, rounding } = VC_METER(row, qty * per, fixed);
+    return { line, project, what, day, qty, costCents: provider, markupCents: markup + rounding, roundingCents: rounding };
   };
   const sizeOf = (box) => (box.size === "8 vCPU, 16 GB" ? "Container, 8 vCPU and 16 GB" : "Container, 4 vCPU and 8 GB");
   const all = [[o.here, o], ...Object.entries(o.records)].filter(([id]) => id);
@@ -951,7 +957,7 @@ const VC_DERIVE = (o) => {
   b.lines.forEach((l) => {
     const mine = b.readings.filter((r) => r.line === l.cat);
     const qty = sum(mine.map((r) => r.qty));
-    Object.assign(l, { costCents: sum(mine.map((r) => r.costCents)), markupCents: l.own ? 0 : sum(mine.map((r) => r.markupCents)) });
+    Object.assign(l, { costCents: sum(mine.map((r) => r.costCents)), markupCents: l.own ? 0 : sum(mine.map((r) => r.markupCents)), roundingCents: sum(mine.map((r) => r.roundingCents)) });
     if (!l.own) Object.assign(l, { amount: qty, qty: VC_QTY(l.unit, qty) });
   });
   const spentOf = (list) => sum(list.map((r) => r.costCents + r.markupCents));
@@ -983,7 +989,7 @@ const VC_DERIVE = (o) => {
     audit: [{ icon: "receipt", what: "Started the trial", by: s.me.name, channel: "web", minutesAgo: 9 * 1440 }],
     billing: { ...s.billing, spentCents: 0, capCents: 5000, card: null, trial: { daysLeft: 21, creditCents: 500 }, autoTopUp: { ...s.billing.autoTopUp, on: false }, stop: null,
       planCents: 0, planIncludedCents: 0, key: null, keyOff: { provider: 0, markup: 0 }, redeemed: [],
-      lines: s.billing.lines.map((l) => ({ ...l, costCents: 0, markupCents: 0, qty: l.own ? "" : `0 ${l.unit}` })),
+      lines: s.billing.lines.map((l) => ({ ...l, costCents: 0, markupCents: 0, roundingCents: 0, qty: l.own ? "" : `0 ${l.unit}` })),
       earlier: [["Containers", tide.id, "tc-1", 1, 696 / 3600], ["Checks", tide.id, "r-1", 1, 96 / 3600]], daily: s.billing.daily.map(() => 0), invoices: [], ledger: [], fixed: [] },
     ...VC_FRESH(tide, "A tide clock for the Astoria waterfront that shows the next high and low water", s.me.name),
   };

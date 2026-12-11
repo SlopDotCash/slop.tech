@@ -6,7 +6,7 @@ import type {
 import { CellStore, Clock, Courier, CurrentArea, ProviderInputs } from "./services.ts"
 import type { CellStore as Store } from "./services.ts"
 import { atomically, cellSchema, decodeWith, fromJson, hmac, randomKey, stepUpUrl, toJson } from "./store.ts"
-import { cellName, ids, sameCell } from "./ids.ts"
+import { cellName, ids, parseCellName, sameCell } from "./ids.ts"
 import { mayWatch, principalKey, verifiedFrom } from "./principal.ts"
 import { definedByArea, listenerArea } from "./compose.ts"
 import { exactForm, revealed, shownForm } from "./shown.ts"
@@ -274,7 +274,8 @@ effect function acceptWire(r: Run, wire: string, msg: unknown, key: InstanceKey,
     try refused(rule.wire.onRefused, id, { wire, key, why: "not a message of this wire" })
     return "refused"
   }
-  const { event, detail } = rule.event(decoded.value)
+  const planned = rule.event(decoded.value, cause)
+  const { event, detail } = "event" in planned ? planned : try inArea(host.module, planned)
   const by = try rule.sender(delivered("platform", cause))
   const outcome = (step(r, host, key, event as { readonly type: string }, by, cause, detail, true) |> Effect.map(%, () => undefined)) catch (error) => error
   if (outcome === undefined) return "applied"
@@ -304,11 +305,18 @@ effect function answered() {
   if (last !== undefined) try note("ask", "box", { ...last, open: false } satisfies BoxAsk)
 }
 
-effect function took(r: Run, s: Signal) {
-  if (r.cell.ref.kind !== "org" || s.from.kind !== "container") return
+function boxReading(cell: Cell, s: Signal, wire: string) {
+  if (cell.ref.kind !== "org" || s.to?.kind !== "org" || s.to.org !== cell.ref.org ||
+    s.from?.kind !== "container" || s.from.org !== cell.ref.org ||
+    s.cause?.cell?.kind !== "container" || !sameCell(s.from, s.cause.cell) ||
+    typeof s.cause.key !== "string" || !Number.isSafeInteger(s.cause.seq) || s.cause.seq <= 0 ||
+    typeof s.id !== "string" || (wire === "containersChargeBilling" && s.key !== "")) return undefined
+  const rule = cell.def.accepts.find((a) => a.wire.name === wire)
+  if (rule === undefined || s.cause.area !== rule.wire.from) return undefined
   const box = cellName(s.from)
-  const taken = (try kept<number>("taken", box)) ?? 0
-  try note("taken", box, Math.max(taken, numberOf(s.id)))
+  const sequence = numberOf(s.id)
+  if (!parseCellName(box) || !Number.isSafeInteger(sequence) || sequence <= 0 || s.id !== `${box}:${sequence}`) return undefined
+  return { box, sequence, source: toJson([box, wire, s.cause.area, s.cause.key]) }
 }
 
 effect function answerAsk(r: Run, s: Signal, asked: AskBodyOf) {
@@ -375,16 +383,26 @@ effect function answeredPermit(r: Run, ask: string, until: number | undefined) {
 }
 
 effect function onSignal(r: Run, s: Signal) {
+  const body = s.body
+  const ordered = body.kind === "wire" && (body.wire === "containersChargeBilling" || (r.cell.ref.kind === "org" && s.from?.kind === "container"))
+  const reading = ordered ? boxReading(r.cell, s, body.wire) : undefined
+  if (ordered && reading === undefined) return { kind: "refused", why: { kind: "NotAnInput", issues: "Invalid container reading source" } } satisfies Reply
+  if (reading !== undefined) {
+    if (reading.sequence <= ((try kept<number>("taken", reading.box)) ?? 0)) return ack
+    if (s.cause.seq <= ((try kept<number>("takenSource", reading.source)) ?? 0)) return ack
+  }
   const [seen] = try rows<{ readonly id: string }>("select id from inbox where id = ?", s.id)
   if (seen !== undefined) return ack
-  const body = s.body
   if (body.kind === "wire") {
     const outcome = try acceptWire(r, body.wire, body.msg, s.key, s.cause, s.id)
     if (outcome === "noLease") {
       try ask(r)
       return { kind: "refused", why: { kind: "NoLease" } } satisfies Reply
     }
-    try took(r, s)
+    if (reading !== undefined) {
+      try note("taken", reading.box, reading.sequence)
+      try note("takenSource", reading.source, s.cause.seq)
+    }
   } else if (body.kind === "ask") {
     if ((try answerAsk(r, s, body)) === "waiting") return { kind: "refused", why: { kind: "NoLease" } } satisfies Reply
   } else if (body.kind === "grant") {

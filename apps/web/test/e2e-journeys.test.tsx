@@ -159,7 +159,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     "org:tidewater/billing/detail": {
       walletBalanceCents: 4200,
       planName: "Builder",
-      planCentsPerSeat: 2000,
+      planCentsPerSeat: 1500,
       seats: 2,
       includedCents: 1000,
       lines: [
@@ -306,7 +306,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
       cacheHitPercent: 94,
       secrets: [{ name: "STRIPE_SECRET_KEY", env: "Production", setMinutesAgo: 30 }],
       containers: [
-        { id: "harbor-1", role: "Agent workspace", size: "4 vCPU, 8 GB", state: "ready", rateCentsPerHour: 18 },
+        { id: "harbor-1", role: "Agent workspace", size: "4 vCPU, 8 GB", state: "ready", rateCentsPerHour: 5 },
       ],
       sweeps: [{ id: "sw1", what: "Slept idle container harbor-0", savedCents: 420, minutesAgo: 120 }],
     },
@@ -1174,6 +1174,41 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
   const pub = await mountLoopback("/pricing", { signedIn: false })
   await pub.shows("Builder")
   await pub.shows("+20%")
+  const total = () => document.querySelector('output[aria-label="Monthly total"]')?.textContent
+  const example = (name: string) => {
+    const button = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Examples"] button')].find((b) => b.textContent?.startsWith(name))
+    if (!button) assert.fail(`no pricing example for ${name}`)
+    act(() => button.click())
+  }
+  const expand = (name: string) => {
+    const control = [...document.querySelectorAll("summary")].find((node) => node.textContent?.includes(name))
+    if (!control) assert.fail(`no pricing disclosure for ${name}`)
+    act(() => control.click())
+  }
+  assert.strictEqual(total(), "$15.00")
+  example("Busy app")
+  assert.strictEqual(total(), "$184.98")
+  example("First version")
+  assert.strictEqual(total(), "$15.26")
+  const receipt = document.querySelector('[aria-label="Receipt"]') ?? assert.fail("missing estimate")
+  assert.include(receipt.textContent ?? "", "$0.45")
+  expand("Every line")
+  assert.include(receipt.textContent ?? "", "$0.26")
+  expand("Adjust")
+  const adjust = (name: string, value: string) => {
+    const label = [...document.querySelectorAll('[aria-label="Estimate"] label')].find((l) => l.textContent?.startsWith(name))
+    setInput(label?.querySelector("input") ?? assert.fail(`no control for ${name}`), value)
+  }
+  adjust("Visits", "1")
+  adjust("GB of database", "1")
+  adjust("GB of files", "10")
+  adjust("Custom domains", "1")
+  assert.strictEqual(total(), "$19.17")
+  expand("Full price list")
+  const rates = [...document.querySelectorAll("tbody tr")].map((row) => [...row.querySelectorAll("td")].map((cell) => cell.textContent))
+  assert.deepStrictEqual(rates.filter(([name]) => name?.includes("vCPU and") || name?.startsWith("Browser test")).map((row) => row.slice(1)), [
+    ["$0.036", "$0.05"], ["$0.072", "$0.09"], ["$0.018", "$0.03"],
+  ])
   await pub.close()
 
   const page = await mountLoopback("/tidewater/billing")

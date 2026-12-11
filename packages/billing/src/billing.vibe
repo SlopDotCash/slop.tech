@@ -40,7 +40,6 @@ import {
   autoTopUpBelow,
   cashRevenueOf,
   decodeEvent,
-  decodeState,
   emitBillingChargeKeys,
   emitBillingDeleteStoppedProjects,
   emitBillingEmptyWalletProjects,
@@ -111,6 +110,7 @@ import { decodeUtf8, signStripePayload, verifyStripeSignature } from "./crypto.t
 import { StripeBilling, StripePaymentIntentId, stripeBillingLayer, stripeLivemode, walletCheckoutPurpose } from "./providers.vibe"
 import { RefundAmount, StripeRefundNotice, walletRefund, walletRefundRows } from "./refunds.vibe"
 import { ownerSender, roleOfActing, staffSender } from "./sender.auth.ts"
+import { MachineReading, decodeWallet, machineCharge } from "./wallet.vibe"
 
 const hourMs = 60 * 60 * 1000
 const dayMs = 24 * hourMs
@@ -151,7 +151,7 @@ export const billingMachine: GenMachine<Wallet, Event, Sender<Role>, Wallet> = {
       Effect.mapError(() => ({ kind: "Rejected" as const })),
     ),
   decodeEvent,
-  decodeState,
+  decodeState: decodeWallet,
 }
 
 function billingReads(_key: InstanceKey, viewer: Acting): string {
@@ -178,7 +178,7 @@ export const billingHost = host(billingMachine, {
   self: succeed(staffSender()),
   reads: billingReads,
   clock: billingClock,
-  lens: { ...wholeState<Wallet, Wallet>(decodeState, initial), rows: walletRefundRows },
+  lens: { ...wholeState<Wallet, Wallet>(decodeWallet, initial), rows: walletRefundRows },
   jobs: [walletRefund],
 })
 
@@ -394,20 +394,31 @@ function isTrialActive(w: Wallet): boolean {
   return w.trialCredit > 0 && w.trialDays > 0 && w.balance === 0 && w.paidFor === 0
 }
 
+function walletStatus<Msg>(status: (wallet: Wallet) => boolean, message: (value: boolean) => Msg) {
+  return (after: Wallet, before: unknown, detail?: { readonly kind?: string }) => {
+    const next = status(after)
+    if (detail?.kind === "machineReading" && status(before as Wallet) === next) return undefined
+    return message(next)
+  }
+}
+
+const stopBuilding = walletStatus((w) => w.buildsPaused, (stopped) => ({ stopped }))
+const pauseBuilding = walletStatus((w) => w.buildsPaused, (paused) => ({ paused }))
+
 const billingEmits = [
   emit(
     emitBillingStopContainers.instance,
-    (after: Wallet) => ({ stopped: after.buildsPaused }),
+    stopBuilding,
     (_msg, from) => containerTargetForOrg(from),
   ),
   emit(
     emitBillingTrialContainers.instance,
-    (after: Wallet) => ({ onTrial: isTrialActive(after) }),
+    walletStatus(isTrialActive, (onTrial) => ({ onTrial })),
     (_msg, from) => containerTargetForOrg(from),
   ),
   emit(
     emitBillingStopPool.instance,
-    (after: Wallet) => ({ stopped: after.buildsPaused }),
+    stopBuilding,
     (_msg, from) => projectTargetForOrg(from, defaultProjectForOrg(orgOf(from)) as unknown as InstanceKey),
   ),
   emit(
@@ -457,22 +468,22 @@ const billingEmits = [
   ),
   emit(
     emitBillingPauseChat.instance,
-    (after: Wallet) => ({ paused: after.buildsPaused }),
+    pauseBuilding,
     (_msg, from) => threadTargetForOrg(from),
   ),
   emit(
     emitBillingPauseSwarm.instance,
-    (after: Wallet) => ({ paused: after.projectPaused }),
+    walletStatus((w) => w.projectPaused, (paused) => ({ paused })),
     (_msg, from) => projectTargetForOrg(from),
   ),
   emit(
     emitBillingPauseHandoff.instance,
-    (after: Wallet) => ({ paused: after.buildsPaused }),
+    pauseBuilding,
     (_msg, from) => threadTargetForOrg(from),
   ),
   emit(
     emitBillingPauseBuilds.instance,
-    (after: Wallet) => ({ paused: after.buildsPaused }),
+    pauseBuilding,
     (_msg, from) => projectTargetForOrg(from),
   ),
   emit(
@@ -522,8 +533,8 @@ const billingAccepts = [
   ),
   accept(
     acceptContainersChargeBilling.instance,
-    ChargeWire,
-    (msg) => ({ event: { type: "charge" as const, cost: msg.cost, meter: msg.meter ?? "Building", inProject: msg.inProject ?? true }, detail: undefined }),
+    MachineReading,
+    machineCharge,
     () => succeed(staffSender()),
   ),
   accept(

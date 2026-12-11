@@ -186,16 +186,22 @@ lemma chargeReading_ensures(s: System, j: int)
   if inv(s) && canChargeReading(s, j) {
     var m := msgAt(s, j);
     var rest := s.(net := removeAt0_system(s.net, j));
-    var cost := boxAt(s, m.box).pending;
+    var b := boxAt(s, m.box);
+    var seconds := b.pending;
     if reporting(s, m.box) && m.reading == takenOf(s, m.box) + 1 {
       var t := tookOne(m.box, rest);
       if m.box != 0 {
         assert boxAt(s, m.box) == s.box1 && takenOf(s, m.box) == s.taken1;
       }
-      assert cost > 0;
-      if billing_canCharge(s.wallet, cost, billing__prices_Meter.Building, true) {
-        ChargeKeepsTheWalletsRules(t.wallet, cost, true);
-        StopFollowsTheParts(billing_charge(t.wallet, cost, billing__prices_Meter.Building, true), t.org, t.(charged := t.charged + cost));
+      assert seconds > 0;
+      assert 0 <= s.carry < billing__prices_secondsPerCent;
+      if billing_canChargeMachine(s.wallet, s.carry, seconds) {
+        var carry := billing__prices_machineCarry(s.carry, seconds);
+        assert 0 <= carry < billing__prices_secondsPerCent;
+        var updated := t.(charged := t.charged + seconds, carry := carry);
+        var paid := billing_chargeMachine(t.wallet, s.carry, seconds);
+        MachineKeepsTheWalletsRules(t.wallet, s.carry, seconds);
+        StopFollowsTheParts(paid, t.org, updated);
       } else {
         assert !s.wallet.made || s.wallet.projectPaused;
         assert !mayWork(s.wallet, s.org);
@@ -234,6 +240,23 @@ lemma ChargeKeepsTheWalletsRules(w: billing_Wallet, cost: int, inProject: bool)
   var fromIncluded := billing__prices_atMost(paid - fromTrial, w.included);
   assert 0 <= fromIncluded <= w.included;
   assert paid - fromTrial - fromIncluded <= w.balance;
+}
+
+lemma MachineKeepsTheWalletsRules(w: billing_Wallet, carry: int, seconds: int)
+  requires billing_canChargeMachine(w, carry, seconds) && billing_alwaysNothingIsNegative(w)
+  requires billing_alwaysIncludedUsageWithinWhatWasPaidFor(w) && billing_alwaysADeclinedPlanIsUnpaid(w)
+  ensures billing_alwaysNothingIsNegative(billing_chargeMachine(w, carry, seconds))
+  ensures billing_alwaysADeclinedPlanIsUnpaid(billing_chargeMachine(w, carry, seconds))
+  ensures billing_alwaysPausedAtTheCap(billing_chargeMachine(w, carry, seconds))
+  ensures billing_alwaysIncludedUsageWithinWhatWasPaidFor(billing_chargeMachine(w, carry, seconds))
+{
+  var paid := billing__prices_atMost(billing__prices_machineDue(carry, seconds), billing_funds(w));
+  assert 0 <= paid <= billing_funds(w);
+  var trial := billing__prices_atMost(paid, w.trialCredit);
+  assert 0 <= trial <= w.trialCredit;
+  var included := billing__prices_atMost(paid - trial, w.included);
+  assert 0 <= included <= w.included;
+  assert paid - trial - included <= w.balance;
 }
 
 lemma InitialPartsHold()
@@ -279,7 +302,7 @@ lemma InitialReadingsHold()
 
 lemma ReadingsHoldAtRest(s: System)
   requires s.box0 == noBox && s.box1 == noBox && s.taken0 == 0 && s.taken1 == 0 && s.net == []
-  requires s.charged == 0 && s.absorbed == 0 && s.metered == 0
+  requires s.charged == 0 && s.absorbed == 0 && s.metered == 0 && s.carry == 0
   ensures alwaysEachReadingCountedOnce(s) && alwaysAReadingReportsSomeWork(s)
   ensures alwaysAnAskCoversTheWorkBeforeIt(s)
 {

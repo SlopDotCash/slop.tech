@@ -1,18 +1,18 @@
 (() => {
   const { ui, esc } = VC;
-  /* What the estimate asks, and what one of each uses: [price-list item, quantity in that item's unit, once]. A check run is eight minutes of the larger machine.
+  /* What the estimate asks, and what one of each uses: [price-list item, quantity in that item's unit, once].
      A million requests is the PRD's small app: 5 ms of compute, one database call that reads 20 rows and writes 1, a tenth of a file write,
      one file read and 1.5 KB of logs; an app that serves any requests is hosted once. Monthly lines run whether or not anyone uses the app. */
   const UNITS = [
     { key: "containerHours", label: "Machine hours", max: 500, step: 5, of: [["Container, 4 vCPU and 8 GB", 1]] },
-    { key: "ciRuns", label: "Check runs", max: 500, step: 10, of: [["Container, 8 vCPU and 16 GB", 8 / 60]] },
+    { key: "ciRuns", label: "Check runs (8 min each)", max: 500, step: 10, of: [["Container, 4 vCPU and 8 GB", 8 / 60]] },
     { key: "macMinutes", label: "Apple build minutes", max: 300, step: 5, of: [["Mac runner", 1]] },
     { key: "requestsM", label: "Visits (millions of requests)", max: 100, step: 1, of: [["Requests", 1], ["Compute", 5], ["Database requests", 1], ["Database active time", 2.56], ["Database reads", 20], ["Database writes", 1], ["File writes", 0.1], ["File reads", 1], ["Logs", 1.5], ["Log storage", 0.35], ["App", 1, true]] },
     { key: "dbGb", label: "GB of database", max: 50, step: 1, of: [["Database storage", 1]] },
     { key: "cacheGb", label: "GB of cache", max: 20, step: 1, of: [["Cache", 1]] },
     { key: "storageGb", label: "GB of files", max: 500, step: 5, of: [["Files", 1]] },
-    { key: "domains", label: "Custom domains", max: 10, step: 1, fixed: true, of: [["Custom domain", 1]] },
-    { key: "postgres", label: "Postgres", fixed: true, of: [["CPU", 0.025], ["Memory", 0.5], ["Disk", 1], ["Egress", 1]] },
+    { key: "domains", label: "Custom domains", max: 10, step: 1, of: [["Custom domain", 1]] },
+    { key: "postgres", label: "Postgres", of: [["CPU", 0.025], ["Memory", 0.5], ["Disk", 1], ["Egress", 1]] },
   ];
   const RECEIPT = { containerHours: "Machines", macMinutes: "Apple and Windows builds", ciRuns: "Checks", requestsM: "Hosting", dbGb: "Hosting", storageGb: "Hosting", postgres: "Hosting", cacheGb: "Cache", domains: "Custom domains" };
   const ZERO = Object.fromEntries(UNITS.map((u) => [u.key, u.max ? 0 : false]));
@@ -25,7 +25,7 @@
 
   const GROUPS = [["Think", "Your agent"], ["Build", "Building"], ["Run", "Your live app"], ["Service or Postgres", "Servers and Postgres"]];
   const NAMES = {
-    "Container, 4 vCPU and 8 GB": "Machine, 4 vCPU and 8 GB", "Container, 8 vCPU and 16 GB": "Machine, 8 vCPU and 16 GB",
+    "Container, 4 vCPU and 8 GB": "Machine, 4 vCPU and 8 GB", "Container, 8 vCPU and 16 GB": "Machine, 8 vCPU and 16 GB (when available)",
     "Mac runner": "Apple build", "Windows runner": "Windows build", "Simulator or emulator session": "Device test", "Browser session": "Browser test",
     Repository: "Code storage", "Repository operations": "Code operations",
     "Inference, your subscription or key": "Your subscription or API key", "Inference, metered on our key": "Pay as you go",
@@ -69,7 +69,11 @@
     return `<span class="money">$${whole}.${part.padEnd(2, "0")}</span>`;
   };
   const pct = (rate) => `${+(rate * 100).toFixed(1)}%`;
-  const listed = (s, item) => s.prices.find((p) => p.item === item).provider * 100;
+  const pays = (row, t) => {
+    const cents = row.provider * 100;
+    if (t.key?.kind === "unlimited") return cents;
+    return row.via === "boat.dev" ? VC_HOURLY(row) - cents * (VC_MARKUP - t.rate) : cents * (1 + t.rate);
+  };
   const fee = (cents) => ui.usd(cents, cents % 100 ? 2 : 0);
 
   const keyOf = (s) => (s.me.signedIn ? s.billing.key : s.ui.joinKey || null);
@@ -80,25 +84,28 @@
   const was = (before, now) => (before === now ? now : `<s class="quiet">${before}</s> ${now}`);
 
   const quote = (s, calc) => {
-    const lines = [];
+    const key = keyOf(s);
+    const plan = s.plans.find((p) => p.id === "builder");
+    const costs = { plan: plan.price * 100, provider: 0, markup: 0, rounding: 0, included: plan.includedCents };
+    const rows = new Map();
+    let bill = VC.applyKey(key, costs);
     UNITS.forEach((u) => u.of.forEach(([item, each, once]) => {
       const n = Number(calc[u.key]);
       const qty = once ? Math.min(n, 1) * each : n * each;
       if (!qty) return;
-      const name = u.key === "postgres" ? `Postgres ${item.toLowerCase()}` : nameOf(item);
-      const line = lines.find((l) => l.name === name) || lines[lines.push({ item, name, receipt: RECEIPT[u.key], fixed: u.fixed || once, cents: listed(s, item), qty: 0 }) - 1];
-      line.qty += qty;
+      const name = RECEIPT[u.key];
+      const line = rows.get(name) || { name, total: 0, pay: 0 };
+      const { provider, markup, rounding } = VC_METER(s.prices.find((p) => p.item === item), qty);
+      costs.provider += provider;
+      costs.markup += markup;
+      costs.rounding += rounding;
+      const next = VC.applyKey(key, costs);
+      line.total += provider;
+      line.pay += provider + next.markup - bill.markup + next.rounding - bill.rounding;
+      if (line.pay) rows.set(name, line);
+      bill = next;
     }));
-    const { rate } = terms(s);
-    lines.forEach((l) => { l.total = Math.floor(Math.round(l.qty * l.cents * 1000) / 1000); l.pay = l.total + Math.floor(l.total * rate); });
-    const provider = lines.reduce((n, l) => n + l.total, 0);
-    const plan = s.plans.find((p) => p.id === "builder");
-    const bill = VC.applyKey(keyOf(s), { plan: plan.price * 100, provider, markup: lines.reduce((n, l) => n + Math.floor(l.total * s.billing.markup), 0), included: plan.includedCents });
-    const rows = [...new Set(Object.values(RECEIPT))].map((name) => {
-      const mine = lines.filter((l) => l.receipt === name);
-      return { name, total: mine.reduce((n, l) => n + l.total, 0), pay: mine.reduce((n, l) => n + l.pay, 0) };
-    }).filter((r) => r.total);
-    return { lines, rows, provider, markup: bill.markup, usage: provider + bill.markup, free: bill.allowance + bill.included, planCents: bill.plan, total: bill.total };
+    return { rows: [...rows.values()], provider: costs.provider, markup: bill.markup, rounding: bill.rounding, usage: bill.spend + bill.allowance, free: bill.allowance + bill.included, planCents: bill.plan, total: bill.total };
   };
 
   const applied = (s) => {
@@ -108,7 +115,7 @@
 
   ui.deal = {
     terms, pct,
-    pays: (s, item) => listed(s, item) * (1 + terms(s).rate),
+    pays: (s, item) => pays(s.prices.find((p) => p.item === item), terms(s)),
     field: (s, id) => (keyOf(s) ? applied(s)
       : `<div class="stack tight">${ui.dealKey({ id, model: "ui.keyDraft", act: "redeem-key" })}${s.ui.keyNote && s.ui.dealOpen === id ? `<span class="small tone-fail" role="alert">${esc(s.ui.keyNote)}</span>` : ""}</div>`),
   };
@@ -123,7 +130,7 @@
         <ul><li>30 days</li><li>No card</li></ul>${start}</div>
       <div class="card"><strong>Builder</strong>
         <div class="row base wrap"><span class="huge">${was(fee(builder.price * 100), fee(t.planCents))}</span><span class="quiet">per builder, a month</span></div>
-        <ul><li>${ui.dollars(builder.includedCents)} of usage included</li><li>${was(`+${pct(s.billing.markup)}`, `+${pct(t.rate)}`)} on hosting and builds</li><li>+$0 on your agent</li></ul>${start}</div>
+        <ul><li>${ui.dollars(builder.includedCents)} of usage included</li><li>${was(`+${pct(s.billing.markup)}`, `+${pct(t.rate)}`)} on hosting and builds. Machine and browser rates round up to the next cent per hour before discounts.</li><li>+$0 on your agent</li></ul>${start}</div>
     </div>`;
   };
 
@@ -140,14 +147,14 @@
     const q = quote(s, s.ui.calc);
     const t = terms(s);
     const paid = q.usage ? (q.usage - q.free) / q.usage : 0;
-    const covered = q.usage > 0 && q.free >= q.usage;
     const first = Object.keys(ZERO).every((k) => s.ui.calc[k] === { ...ZERO, ...PRESETS[0][2] }[k]);
     return `<div class="row between base"><span class="quiet">${first ? "To build, with the plan" : "A month"}</span><span class="huge">${ui.money(q.total)}</span></div>
-      ${ui.bar([{ value: q.provider * paid, tone: "s1", label: "Provider price" }, { value: q.markup * paid, tone: "s2", label: "Markup" }, { value: q.free, tone: "pricing-free", label: "Included usage" }, { value: q.planCents, tone: "s5", label: "Builder plan" }], "What you pay: provider price, markup and the Builder plan, with the included usage outlined")}
+      ${ui.bar([{ value: q.provider * paid, tone: "s1", label: "Provider price" }, { value: q.markup * paid, tone: "s2", label: "Markup" }, { value: q.rounding * paid, tone: "s3", label: "Hourly rate rounding" }, { value: q.free, tone: "pricing-free", label: "Included usage" }, { value: q.planCents, tone: "s5", label: "Builder plan" }], "Monthly costs with included usage outlined")}
       <div class="stack tight">
-        ${covered ? "" : `<div class="line"><span class="swatch s1"></span><span>Provider price</span>${ui.money(q.provider)}</div>
-        <div class="line"><span class="swatch s2"></span><span>Markup ${was(pct(s.billing.markup), pct(t.rate))}</span>${ui.money(q.markup)}</div>`}
-        <div class="line"><span class="swatch pricing-free"></span><span>${t.key && t.key.kind === "unlimited" ? "Free usage" : "Included usage"}</span>${covered ? `<span><span class="quiet">covers </span>${ui.money(q.usage)}</span>` : ui.money(-q.free)}</div>
+        <div class="line"><span class="swatch s1"></span><span>Provider price</span>${ui.money(q.provider)}</div>
+        <div class="line"><span class="swatch s2"></span><span>Markup ${was(pct(s.billing.markup), pct(t.rate))}</span>${ui.money(q.markup)}</div>
+        ${q.rounding ? `<div class="line"><span class="swatch s3"></span><span>Hourly rate rounding</span>${ui.money(q.rounding)}</div>` : ""}
+        <div class="line"><span class="swatch pricing-free"></span><span>${t.key && t.key.kind === "unlimited" ? "Free usage" : "Included usage"}</span>${ui.money(-q.free)}</div>
         <div class="line"><span class="swatch s5"></span><span>Builder plan</span><span>${was(ui.money(s.plans.find((p) => p.id === "builder").price * 100), ui.money(q.planCents))}</span></div>
       </div>`;
   };
@@ -157,13 +164,13 @@
     if (!q.rows.length) return `<span class="small quiet">Nothing yet</span>`;
     const line = (l) => `<div class="line small"><span class="clip">${esc(l.name)}</span><span class="quiet pricing-provider">${ui.money(l.total)}</span>${ui.money(l.pay)}</div>`;
     return `<div class="line tiny quiet"><span class="pricing-provider">Provider</span><span>You pay</span></div>
-      ${q.rows.map(line).join("")}<p class="tiny quiet">Markup is ${pct(terms(s).rate)} of each priced item, rounded down to the cent, so a row can be a few cents under ${pct(terms(s).rate)}.</p>`;
+      ${q.rows.map(line).join("")}<p class="tiny quiet">We round the hourly rate up once and bill by the second. Other items use whole cents of markup per item.</p>`;
   };
 
   const estimate = (s) => `<section class="pricing-est" aria-label="Estimate">
       <div class="stack loose">
         <div class="pricing-presets" data-tick="pricing-presets" role="group" aria-label="Examples">${presets(s)}</div>
-        ${ui.disclosure("pricing-adjust", "Adjust", `<div class="pricing-sliders">${UNITS.filter((u) => u.max).map((u) => slider(s, u)).join("")}
+        ${ui.disclosure("pricing-adjust", "Adjust", `<p class="small quiet">Machines and checks use 4 vCPU and 8 GB at ${price(ui.deal.pays(s, "Container, 4 vCPU and 8 GB"))} an hour, billed by the second. We add up time across machines in the same project. Every 12 minutes costs one cent. Leftover seconds count toward your next run.</p><div class="pricing-sliders">${UNITS.filter((u) => u.max).map((u) => slider(s, u)).join("")}
           <label class="row between" for="pricing-postgres"><span>Postgres</span><input type="checkbox" class="switch" id="pricing-postgres" data-model="ui.calc.postgres"${s.ui.calc.postgres ? " checked" : ""}></label></div>`)}
       </div>
       <div class="card stack pricing-receipt" aria-label="Receipt">
@@ -179,10 +186,10 @@
       const cents = p.provider === null ? null : p.provider * 100;
       const cells = p.own ? [`<span class="quiet">yours</span>`, `<strong>${ui.money(0)}</strong>`]
         : cents === null ? [`<span class="quiet">list price</span>`, `<strong>list +${pct(t.rate)}</strong>`]
-        : [price(cents), `<strong>${price(cents * (1 + t.rate))}</strong>`];
+        : [price(cents), `<strong>${price(pays(p, t))}</strong>`];
       return `<tr><td><span>${esc(nameOf(p.item))}</span> ${cents !== null && !p.own ? `<span class="small quiet unit nowrap">${esc(unitOf(p.unit))}</span>` : ""}</td>${cells.map((c) => `<td class="r nowrap">${c}</td>`).join("")}</tr>`;
     };
-    const table = `<div class="stack"><span class="small quiet">You pay = provider + ${pct(t.rate)}</span>
+    const table = `<div class="stack"><span class="small quiet">We add ${pct(VC_MARKUP)} to the provider price. For machines and browser tests, we round the hourly rate up to a whole cent once before discounts and bill by the second.</span>
       <div class="card flush scroll-x"><table class="table pricing-table"><thead><tr><th>Item</th><th class="r">Provider</th><th class="r">You pay</th></tr></thead>
       ${GROUPS.map(([g, label]) => `<tbody><tr><th colspan="3" scope="rowgroup">${label}</th></tr>${s.prices.filter((p) => p.group === g).map(row).join("")}</tbody>`).join("")}</table></div></div>`;
     return ui.disclosure("pricing-list", "Full price list", table);

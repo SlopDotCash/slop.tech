@@ -56,7 +56,7 @@ type Box = {
 }
 type System = {
   wallet: B::Wallet, org: I::Org, c0: C::Container, c1: C::Container, box0: Box, box1: Box, now: int, net: List[Msg],
-  taken0: int, taken1: int, metered: int, charged: int, absorbed: int,
+  taken0: int, taken1: int, metered: int, charged: int, absorbed: int, carry: int,
   repeats: int, stoppedSince: int, stops: int
 }
 
@@ -66,7 +66,7 @@ pure val noBox: Box = { worked: 0, until: 0, asking: false, reported: 0, reading
 pure val noMsg: Msg = { kind: Reading, box: -1, until: 0, reading: 0, at: 0, work: 0 }
 pure val initial: System = {
   wallet: B::initial, org: I::initial, c0: C::initial, c1: C::initial, box0: noBox, box1: noBox, now: 0, net: List(),
-  taken0: 0, taken1: 0, metered: 0, charged: 0, absorbed: 0,
+  taken0: 0, taken1: 0, metered: 0, charged: 0, absorbed: 0, carry: 0,
   repeats: 0, stoppedSince: 0, stops: 0
 }
 pure val iValues = Set(0, 1)
@@ -311,8 +311,10 @@ pure def alwaysNothingAwakeAQuantumAfterAStop(s: System): bool =
 
 ### A box reports its work since its last report under a new number, one report at a time
 
-A reading costs one cent a second of the work it reports. The box keeps
-the reading until its organization has taken it.
+A reading reports seconds, and the box keeps it until the organization
+has taken it. The wallet charges the [quoted hourly machine rate](../billing/prices.md)
+for eligible time. The two boxes share this project's carry at the same
+hourly rate. The work counters below are in seconds, including carried time.
 
 ```quint
 pure def reporting(s: System, i: int): bool = takenOf(s, i) < boxAt(s, i).readings
@@ -333,29 +335,31 @@ The organization's cell takes a box's readings in order and keeps the
 number of the last it took, so a repeat of a reading it took is ignored.
 Billing refuses a building charge while builds are paused, yet the work
 the reading reports ran on a lease granted before the pause: the platform
-absorbs it, and the next rules bound what that costs.
+absorbs it without increasing the carry, and the next rules bound what that costs.
 
 ```quint
 pure def tookOne(i: int, s: System): System = if (i == 0) { ...s, taken0: s.taken0 + 1 } else { ...s, taken1: s.taken1 + 1 }
-pure def absorbing(i: int, cost: int, s: System): System =
-  placed(i, { ...s, absorbed: s.absorbed + cost }, { ...boxAt(s, i), absorbedThisStop: boxAt(s, i).absorbedThisStop + cost })
-pure def chargedFor(cost: int, s: System): System =
-  withParts(B::charge(s.wallet, cost, P::Building, true), s.org, { ...s, charged: s.charged + cost })
+pure def absorbing(i: int, seconds: int, s: System): System =
+  placed(i, { ...s, absorbed: s.absorbed + seconds }, { ...boxAt(s, i), absorbedThisStop: boxAt(s, i).absorbedThisStop + seconds })
+pure def chargedFor(seconds: int, s: System): System =
+  val paid = B::chargeMachine(s.wallet, s.carry, seconds)
+  withParts(paid, s.org, { ...s, charged: s.charged + seconds, carry: P::machineCarry(s.carry, seconds) })
 
 pure def canChargeReading(s: System, j: int): bool = inNet(s, j) and msgAt(s, j).kind == Reading
 pure def chargeReading(s: System, j: int): System =
   val m = msgAt(s, j)
   val rest = { ...s, net: s.net.removeAt(j) }
-  val cost = boxAt(s, m.box).pending
+  val b = boxAt(s, m.box)
   if (not(reporting(s, m.box)) or m.reading != takenOf(s, m.box) + 1) { ...rest, repeats: s.repeats + 1 }
-  else if (B::canCharge(s.wallet, cost, P::Building, true)) chargedFor(cost, tookOne(m.box, rest))
-  else absorbing(m.box, cost, tookOne(m.box, rest))
+  else if (B::canChargeMachine(s.wallet, s.carry, b.pending)) chargedFor(b.pending, tookOne(m.box, rest))
+  else absorbing(m.box, b.pending, tookOne(m.box, rest))
 ```
 
 ### Each reading is charged or absorbed once, and what was read is all charged, absorbed or still in flight
 
 ```quint
 pure def alwaysEachReadingCountedOnce(s: System): bool = and {
+  0 <= s.carry, s.carry < P::secondsPerCent,
   s.taken0 <= s.box0.readings, s.box0.readings <= s.taken0 + 1,
   s.taken1 <= s.box1.readings, s.box1.readings <= s.taken1 + 1,
   s.charged + s.absorbed + inFlight(s, 0) + inFlight(s, 1) == s.metered,

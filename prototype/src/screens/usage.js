@@ -212,23 +212,24 @@
   };
   const linesOf = (b) => LINES.map(([name, cats]) => {
     const rows = b.rows.filter((r) => cats.includes(r.cat));
-    return { name, cats, own: rows.find((r) => r.own), provider: total(rows.map((r) => r.provider)), markup: total(rows.map((r) => r.markup)) };
+    return { name, cats, own: rows.find((r) => r.own), provider: total(rows.map((r) => r.provider)), markup: total(rows.map((r) => r.markup)), rounding: total(rows.map((r) => r.roundingCents || 0)) };
   }).filter((l) => l.provider + l.markup || (l.own && l.own.qty));
 
   const markupNote = (bl) => {
     const pct = Math.round(bl.markup * 100);
     const k = bl.key;
-    if (!k) return `Markup is ${pct}% of each day's line, rounded down to the cent, so a row can be a few cents under ${pct}%.`;
+    const hourly = "We round machine and browser rates up to a whole cent per hour once before discounts and bill by the second.";
+    if (!k) return `Markup is ${pct}% of the provider price. ${hourly}`;
     const from = new Date(2026, 11, k.day || bl.day).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
     const now = k.kind === "unlimited" ? 0 : Math.round(pct * (1 - k.percent / 100));
-    return `Markup is ${now}% from ${from} with ${k.label}, ${pct}% before, of each day's line, rounded down to the cent.`;
+    return `Markup is ${now}% from ${from} with ${esc(k.label)}, ${pct}% before. ${hourly}`;
   };
   const receipt = (s, month) => {
     const bl = s.billing;
     const k = bl.key;
     const seats = `${VC.paidSeats(s)} × ${ui.dollars(bl.planCents)}`;
     const tr = (cells, cls = "") => `<tr${cls ? ` class="${cls}"` : ""}>${cells.map((c, i) => `<td${i ? ' class="r"' : ""}>${c}</td>`).join("")}</tr>`;
-    const head = `<thead><tr><th>Line</th><th class="r">Provider</th><th class="r">Markup</th><th class="r">You pay</th></tr></thead>`;
+    const head = `<thead><tr><th>Line</th><th class="r">Provider</th><th class="r">Markup + rounding</th><th class="r">You pay</th></tr></thead>`;
     if (month !== bl.month) {
       const invoice = bl.invoices.find(([m]) => m === month);
       const paid = invoice ? invoice[1] : 0;
@@ -245,12 +246,14 @@
     const off = bl.keyOff;
     const next = MONTHS[(MONTHS.indexOf(bl.month) + 1) % 12];
     const plan = k ? VC.applyKey(k, { plan: bl.planCents, provider: 0, markup: 0 }).plan : bl.planCents;
-    const lines = linesOf(b).map((l) => {
+    const costs = linesOf(b);
+    const fees = (markup, rounding) => rounding ? `${ui.money(markup - rounding)}<span class="usage-sub">+${ui.money(rounding)} hourly rounding</span>` : ui.money(markup);
+    const lines = costs.map((l) => {
       const label = `<button type="button" class="plain usage-line" data-act="usage-line" data-line="${esc(l.name)}">${esc(l.name)}</button>${l.name === "Cache" ? cacheMeter(s) : ""}${l.own ? `<span class="usage-sub usage-own-sub">${esc(l.own.qty)}</span>` : ""}`;
-      return l.own ? tr([label, `<span class="small usage-own">${esc(l.own.qty)}</span>`, "—", `<span class="money">$0</span>`]) : tr([label, ui.money(l.provider), ui.money(l.markup), ui.money(l.provider + l.markup)]);
+      return l.own ? tr([label, `<span class="small usage-own">${esc(l.own.qty)}</span>`, "—", `<span class="money">$0</span>`]) : tr([label, ui.money(l.provider), fees(l.markup, l.rounding), ui.money(l.provider + l.markup)]);
     }).join("");
     return `<div class="scroll-x"><table class="table usage-receipt">${head}<tbody>${lines}
-      ${tr(["Subtotal", ui.money(b.provider), ui.money(b.markup), ui.money(b.provider + b.markup)], "sum")}
+      ${tr(["Subtotal", ui.money(b.provider), fees(b.markup, total(costs.map((l) => l.rounding))), ui.money(b.provider + b.markup)], "sum")}
       ${k || off.provider + off.markup ? tr([k ? esc(k.label) : "Deal key", ui.money(-off.provider), ui.money(-off.markup), ui.money(-off.provider - off.markup)]) : ""}
       ${!bl.planCents ? "" : tr([`Builder plan<span class="usage-sub">${seats}${bl.planDeclined ? " · declined" : plan !== bl.planCents ? ` · ${price(plan)} from ${next}` : ""}</span>`, "", "", bl.planDeclined ? `<span class="tone-fail">Unpaid</span>` : ui.money(b.plan)])}
       ${b.included ? tr(["Included usage", "", "", ui.money(-b.included)]) : ""}
@@ -433,7 +436,7 @@
       return `<div class="stack loose">
         <div class="row base"><span class="huge">${ui.dollars(builder.price * 100)}</span><span class="small quiet">per builder, a month</span></div>
         <p class="small">${ui.dollars(builder.price * 100 * n)} charged now for ${ui.plural(n, "builder")}${s.billing.trial ? `. Your ${usd(Math.max(0, s.billing.trial.creditCents - s.billing.spentCents))} trial credit is used first, until ${new Date(2026, 11, s.billing.day + s.billing.trial.daysLeft).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}.` : `; ${ui.dollars(k && k.kind === "unlimited" ? included : included * n)} of usage included this month.`}${k ? ` ${price(terms.plan)} a builder from ${MONTHS[(MONTHS.indexOf(s.billing.month) + 1) % 12]} with ${esc(k.label)}.` : ""}</p>
-        <table class="table"><tbody><tr><td>Included each month</td><td class="r">${ui.dollars(included)}</td></tr><tr><td>Hosting and builds</td><td class="r">+${Math.round(s.billing.markup * 100 * (1 - terms.off))}%</td></tr><tr><td>Your agent</td><td class="r">+$0</td></tr></tbody></table>
+        <table class="table"><tbody><tr><td>Included each month</td><td class="r">${ui.dollars(included)}</td></tr><tr><td>Hosting and builds<span class="usage-sub">Machine and browser rates round up to whole cents per hour before discounts.</span></td><td class="r">+${Math.round(s.billing.markup * 100 * (1 - terms.off))}%</td></tr><tr><td>Your agent</td><td class="r">+$0</td></tr></tbody></table>
         <div class="row end">${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}${VC.needs("spend", builder.price * 100 * n) ? ui.passkey("add-card", {}, "Builder plan", "", { label: "Add a card" }) : ui.btn("Add a card", "add-card", { kind: "primary" })}</div></div>`;
     },
   });
@@ -517,6 +520,7 @@
       const own = rows.find((r) => r.own);
       const provider = total(rows.map((r) => r.provider));
       const markup = total(rows.map((r) => r.markup));
+      const rounding = total(rows.map((r) => r.roundingCents || 0));
       const unit = (cat) => (s.billing.lines.find((x) => x.cat === cat) || {}).unit;
       const list = s.billing.readings.filter((r) => cats.includes(r.line)).map((r) => ({ ...r, unit: unit(r.line) })).sort((a, b) => b.costCents - a.costCents);
       cats.forEach((cat) => Object.entries((s.billing.live || {})[cat] || {}).forEach(([project, c]) => {
@@ -536,7 +540,7 @@
       };
       const fees = s.billing.fixed.filter((f) => f.line === name && f.cents > 0);
       return `<div class="stack loose">
-        <div class="stack tight"><span class="huge">${ui.money(provider + markup)}</span><span class="small quiet">${own ? esc(own.qty) : `${usd(provider)} provider + ${usd(markup)} markup`}</span></div>
+        <div class="stack tight"><span class="huge">${ui.money(provider + markup)}</span><span class="small quiet">${own ? esc(own.qty) : `${usd(provider)} provider + ${usd(markup - rounding)} markup${rounding ? ` + ${usd(rounding)} hourly rounding` : ""}`}</span></div>
         ${list.length ? `<div class="card flush list" aria-label="Readings">${list.map((r) => `<div>${r.live ? ui.dot("run", "metering now") : ""}<div class="stack tight grow"><span class="row">${thread(r)}</span><span class="tiny quiet">${esc(projectName(r.project))}${r.qty != null && QTY[r.unit] ? ` · ${QTY[r.unit](r.qty)}` : ""}</span></div>
           ${own ? "" : `<span class="money">${ui.cents(r.costCents + r.markupCents)}</span>`}</div>`).join("")}</div>` : ""}
         ${fees.length ? `<div class="stack tight"><span class="field-label">Monthly fees</span><div class="card flush list">${fees.map((f) => `<div><span class="grow clip">${esc(f.what)}</span>${ui.money(f.cents)}</div>`).join("")}</div></div>` : ""}

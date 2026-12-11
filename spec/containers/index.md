@@ -737,7 +737,7 @@ import tool as T from "../kinds/tool"
 pure val emitContainersChargeBilling: W::Wire = {
   name: "containersChargeBilling", side: W::Emit, from: "containers",
   after: Set("elapse"), to: "billing",
-  does: "charge", as: "Staff", onRefused: W::Absorb, machine: reflected
+  does: "chargeMachine", as: "Staff", onRefused: W::Absorb, machine: reflected
 }
 
 pure val acceptChecksBuildRevision: W::Wire = {
@@ -757,12 +757,12 @@ pure val acceptIdentityStopContainers: W::Wire = {
 }
 pure val acceptBillingStopContainers: W::Wire = {
   name: "billingStopContainers", side: W::Accept, from: "billing",
-  after: Set("charge", "chargeFee", "declinePlan", "topUp", "creditCheckout", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeFee", "declinePlan", "topUp", "creditCheckout", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
   to: "containers", does: "setStopped", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 pure val acceptBillingTrialContainers: W::Wire = {
   name: "billingTrialContainers", side: W::Accept, from: "billing",
-  after: Set("makeOrganization", "passDays", "charge", "topUp", "creditCheckout", "payPlan"),
+  after: Set("makeOrganization", "passDays", "charge", "chargeMachine", "topUp", "creditCheckout", "payPlan"),
   to: "containers", does: "setTrial", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 pure val acceptProjectsStopContainers: W::Wire = {

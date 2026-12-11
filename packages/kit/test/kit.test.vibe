@@ -465,7 +465,7 @@ function asksOf(served: Served) {
 }
 
 function readingsOf(served: Served) {
-  return sentBy(served).flatMap((signal) => (signal.body.kind === "wire" && signal.body.wire === "boxUsed" ? [{ number: Number(signal.id.slice(signal.id.lastIndexOf(":") + 1)), msg: signal.body.msg }] : []))
+  return sentBy(served).flatMap((signal) => (signal.body.kind === "wire" && signal.body.wire === "boxUsed" ? [{ signal, number: Number(signal.id.slice(signal.id.lastIndexOf(":") + 1)), msg: signal.body.msg }] : []))
 }
 
 function leaseUntil(served: Served) {
@@ -534,6 +534,18 @@ it.effect(`Pay once for what was used: a box's work up to an event that ends it 
   try check(halted.kind === "done", `halt was ${halted.kind}`)
   try same(readingsOf(container).map((reading) => reading.msg), [{ ms: 240_000 }])
   try same(try state<BoxState>(container, "toy__box", key), { running: false, since: start + 240_000, worked: 240_000 })
+  const first = readingsOf(container)[0]!.signal
+  for (const signal of [
+    { ...first, id: `${cellName(at.container)}:1.5` },
+    { ...first, id: `${cellName(at.project)}:1` },
+    { ...first, to: at.project },
+    { ...first, cause: { ...first.cause, cell: at.project } },
+    { ...first, cause: { ...first.cause, area: "toy__worker" } },
+    { ...first, cause: { ...first.cause, seq: 0 } },
+  ]) {
+    try same((try org.runtime.command({ kind: "signal", signal })).kind, "refused")
+  }
+  try same(try state<WalletState>(org, "toy__wallet", ""), { paused: false, charged: 0, absorbed: 0 })
   try drain(made)
   try same(try state<WalletState>(org, "toy__wallet", ""), { paused: false, charged: 240_000, absorbed: 0 })
   made.cells.delete(cellName(at.org))
@@ -553,6 +565,15 @@ it.effect(`Pay once for what was used: a box's work up to an event that ends it 
   try alarm(made, container)
   try drain(made)
   try same(try state<WalletState>(org, "toy__wallet", ""), { paused: false, charged: 300_600, absorbed: 0 })
+  made.time.now += 31 * 24 * 60 * 60 * 1000
+  try org.runtime.command({ kind: "alarm", now: made.time.now as Instant })
+  org.db.close()
+  const reopened = try serve(made, at.org)
+  try same(count(reopened, "inbox"), 0)
+  for (const signal of [first, { ...first, id: `${cellName(at.container)}:999` }]) {
+    try same(try reopened.runtime.command({ kind: "signal", signal }), { kind: "ack" })
+  }
+  try same(try state<WalletState>(reopened, "toy__wallet", ""), { paused: false, charged: 300_600, absorbed: 0 })
 })
 
 it.effect(`Pay once for what was used: time a box's clock has read is never read again, even when what it read waits for a lease the box then asks for (${paidOnce}; ${chargedOnce})`, () => effect {

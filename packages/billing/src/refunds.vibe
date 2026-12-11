@@ -1,7 +1,8 @@
 // spec/billing/index.md, "A refund pays back only the paid balance, never trial credit or included usage"
 import { CellStore, ids, type SqlDriver, type InstanceKey, type Job, type JobPlan } from "@vc/kit"
-import { decodeState, type Event, type Wallet } from "../gen/billing.effect.vibe"
+import type { Event, Wallet } from "../gen/billing.effect.vibe"
 import { StripeBilling, StripePaymentIntentId, StripeRefundId } from "./providers.vibe"
+import { decodeWallet, recordMachineCharge } from "./wallet.vibe"
 
 const RefundableCents = Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(99_999_999))
 const refundStatusSchema = Schema.Literals(["succeeded", "pending", "review"])
@@ -70,7 +71,7 @@ function isRefund(event: Event) {
 
 export const walletRefund: Job<Event, Wallet, StripeBilling> = {
   name: "refundCheckoutBalance",
-  when: (_after, event) => event.type === "creditCheckout" || event.type === "charge" || event.type === "chargeFee" || isRefund(event) || event.type === "recordRefundReceipt" || event.type === "returnCheckoutPayment",
+  when: (_after, event) => event.type === "creditCheckout" || event.type === "charge" || event.type === "chargeMachine" || event.type === "chargeFee" || isRefund(event) || event.type === "recordRefundReceipt" || event.type === "returnCheckoutPayment",
   prepare: (context) => effect {
     const { key, before, accepted, detail, event, now } = context
     if (event.type === "recordRefundReceipt") {
@@ -98,7 +99,8 @@ export const walletRefund: Job<Event, Wallet, StripeBilling> = {
       db.run("insert into billing_checkout_payment (wallet, payment_intent, available) values (?, ?, ?)", key, paymentIntent, event.type === "creditCheckout" ? amount : 0)
       return event.type === "creditCheckout" ? skip : try scheduleRefund(db, key, amount, 0, [{ paymentIntent, amount }], now)
     }
-    const prior = try orDie(decodeState(before))
+    const prior = try orDie(decodeWallet(before))
+    if (event.type === "chargeMachine") try recordMachineCharge(context.cell, key, event, detail)
     const spent = prior.balance - accepted.balance
     if (spent <= 0) return skip
 

@@ -1,5 +1,17 @@
 // spec/billing/index.md, "Story: Know what everything costs"
 export {
+  dayLine,
+  defaultHourlyMillicents,
+  hourSeconds,
+  largeHourlyMillicents,
+  machineDue,
+  machineHourlyCents,
+  markup,
+  markupPercent,
+  milliPerCent,
+  smallHourlyMillicents,
+} from "../gen/billing__prices.ts";
+export {
   Schemas,
   StripeBilling,
   WalletCheckoutIntent,
@@ -14,7 +26,6 @@ export {
   billingMachine,
   carriedOver,
   cashRevenueOf,
-  dayLine,
   funds,
   graceHours,
   includedPerBuilder,
@@ -22,9 +33,6 @@ export {
   keptHours,
   lowestMarginFirst,
   marginOf,
-  markup,
-  markupPercent,
-  milliPerCent,
   minimumTopUp,
   orgMargin,
   pauseGraceSeconds,

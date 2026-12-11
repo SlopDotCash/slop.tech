@@ -1,6 +1,6 @@
 // spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "Story: Watch each organization's margin"
 import { assert, it } from "@effect/vitest"
-import { Clock, ProviderInputs, ids, type Acting, type CellRef, type IdemKey, type InstanceKey, type OrgId, type PersonId } from "@vc/kit"
+import { Clock, ProviderInputs, cellName, ids, type Acting, type CellRef, type IdemKey, type InstanceKey, type OrgId, type PersonId } from "@vc/kit"
 import { inCells, scratchDir } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { makeHeaders } from "../src/crypto.ts"
@@ -177,19 +177,47 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       idem: "cap-1" as IdemKey,
     })
 
-    const charged = try rt.command({
-      kind: "signal",
-      signal: {
-        id: "sig-charge-1",
-        from: orgCell,
-        to: orgCell,
-        key: "" as InstanceKey,
-        body: { kind: "wire", wire: "containersChargeBilling", msg: { cost: 500, meter: "Building", inProject: true } },
-        cause: { cell: orgCell, area: "containers", key: "" as InstanceKey, seq: 1 },
-      },
-    })
-
-    const staffMargin = try rt.command({
+    const project = ids.make("ProjectId")
+    const machine = (scope = project): CellRef => ({ kind: "container", org, project: scope, container: ids.make("ContainerId") })
+    const first = machine()
+    const replacement = machine()
+    const second = machine(ids.make("ProjectId"))
+    const reading = (from: CellRef, seq: number, seconds: number, delivery = seq) => effect {
+      const live = try env.at(orgCell)
+      return try live.command({
+        kind: "signal",
+        signal: {
+          id: `${cellName(from)}:${delivery}`,
+          from,
+          to: orgCell,
+          key: "" as InstanceKey,
+          body: { kind: "wire", wire: "containersChargeBilling", msg: { seconds, cost: 500, meter: "Building" } },
+          cause: { cell: from, area: "containers", key: "" as InstanceKey, seq },
+        },
+      })
+    }
+    const spending = () => effect {
+      const live = try env.at(orgCell)
+      const frames = try (live.watch("billing", "" as InstanceKey, owner) |> Stream.take(%, 1) |> Stream.runCollect(%))
+      return (frames[0]?.state as Wallet).spent
+    }
+    try reading(first, 1, 719)
+    try reading(second, 1, 719)
+    const fractional = try spending()
+    try env.crash(orgCell)
+    try reading(first, 1, 719)
+    try reading(first, 1, 719, 2)
+    try reading(replacement, 1, 1)
+    const cent = try spending()
+    try reading(replacement, 2, 2880)
+    const hourCost = try spending()
+    try reading(second, 2, 1)
+    const anotherMachine = try spending()
+    const charged = try reading(replacement, 3, 594 * 720)
+    const resumed = try env.at(orgCell)
+    const paidFrames = try (resumed.watch("billing", "" as InstanceKey, owner) |> Stream.take(%, 1) |> Stream.runCollect(%))
+    const refundable = paidFrames[0]?.rows?.find((row) => typeof row === "object" && row !== null && "refundableCents" in row)
+    const staffMargin = try resumed.command({
       kind: "tool",
       tool: "billing_readStaffMargin",
       acting: staff,
@@ -285,8 +313,11 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       assert.strictEqual(feeQuoted.kind, "done")
       assert.strictEqual(feeAccepted.kind, "done")
       assert.strictEqual(capSet.kind, "done")
+      assert.deepStrictEqual([fractional, cent, hourCost, anotherMachine], [0, 1, 5, 6])
       assert.strictEqual(charged.kind, "ack")
+      assert.strictEqual((refundable as { readonly refundableCents?: number } | undefined)?.refundableCents, 1900)
       assert.strictEqual(staffMargin.kind, "done")
+      assert.deepStrictEqual(staffMargin.kind === "done" ? (staffMargin.value as { readonly margin: unknown }).margin : undefined, { revenue: 100, providerCost: 432 })
       assert.strictEqual((staffMargin.kind === "done" ? (staffMargin.value as { readonly wallet: Wallet }).wallet.balance : 0), 1900)
       assert.ok(stripeOut.cust.id.startsWith("cus_"))
       assert.ok(stripeOut.sess.id.startsWith("cs_"))
