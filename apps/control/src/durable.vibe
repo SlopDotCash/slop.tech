@@ -64,6 +64,7 @@ schema Wired {
   readonly cloudflare: string
   readonly oauth: string; readonly clock: string
   readonly email?: string; readonly llm?: string; readonly turnstile?: string; readonly r2?: string
+  readonly registrar?: string
 }
 
 const controlSecretNames: ReadonlyArray<string> = [

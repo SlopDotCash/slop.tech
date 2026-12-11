@@ -1,6 +1,6 @@
-// spec/hosting/index.md, "Story: Open the preview"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/index.md, "Story: Keep the app up"; spec/hosting/index.md, "Story: Wire and tool bindings for hosting"; spec/hosting/names.md, "Story: Name my app"; spec/hosting/names.md, "Story: Wire and tool bindings for names"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/domains.md, "Story: Wire and tool bindings for domains"
-import { BundleRefused, CellStore, Clock, Projector, Reason, accept, bindTools, bundleStoreOf, bundleStoreSecrets, defineArea, dropBundle, dropBundles, dropVersionsBut, emit, getBundle, host, putBundle, recordRow, runBundle, versionBundle, wholeState } from "@vc/kit"
-import type { Acting, AppAt, AppBundle, AreaModule, CellRef, Endpoints, GenMachine, InstanceKey, Instant, Lens, OrgId, ProjectId } from "@vc/kit"
+// spec/hosting/index.md, "Story: Open the preview"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/index.md, "Story: Keep the app up"; spec/hosting/index.md, "Story: Wire and tool bindings for hosting"; spec/hosting/names.md, "Story: Name my app"; spec/hosting/names.md, "Story: Wire and tool bindings for names"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/domains.md, "Story: Buy a domain"; spec/hosting/domains.md, "Story: Wire and tool bindings for domains"
+import { BundleRefused, CellStore, Clock, Projector, ProviderInputs, Reason, accept, bindTools, bundleStoreOf, bundleStoreSecrets, defineArea, dropBundle, dropBundles, dropVersionsBut, emit, getBundle, host, ids, putBundle, recordRow, runBundle, versionBundle, wholeState } from "@vc/kit"
+import type { Acting, AppAt, AppBundle, AreaModule, CellRef, Endpoints, GenMachine, InstanceKey, Instant, Lens, OrgId, PersonId, ProjectId, ToolError } from "@vc/kit"
 import * as Hosting from "../gen/hosting.effect.vibe"
 import type { App, Event as HostingEvent, Sender as HostingSender } from "../gen/hosting.effect.vibe"
 import * as Names from "../gen/hosting__names.effect.vibe"
@@ -22,7 +22,8 @@ import {
   type CloudflareConfig,
   type CustomHostnameResult,
 } from "./cloudflare.ts"
-import { imitatesABrand, ownedHost, partBeforeDomain, suggestion, wellFormed } from "./names.ts"
+import { imitatesABrand, ownedHost, partBeforeDomain, suggestion, wellFormed, wholeDomainOf } from "./names.ts"
+import { Registrar, registrarLayer, registrarSecrets, type Offer } from "./registrar.vibe"
 
 Names.opaque.wellFormed = wellFormed
 Names.opaque.imitatesABrand = imitatesABrand
@@ -44,7 +45,8 @@ export interface AppRoute {
 }
 
 export interface NameRoute { readonly name: string; readonly app: string }
-export interface DomainRoute { readonly host: string; readonly app: string; readonly standing: "setting_up" | "active" | "needs_attention" | "disconnecting" }
+export interface DomainRoute { readonly host: string; readonly bare: string; readonly app: string; readonly standing: "setting_up" | "active" | "needs_attention" | "disconnecting" }
+export interface ForwardRoute { readonly app: string; readonly host: string }
 
 export function appKey(org: string, project: string): string {
   return `${org}/${project}`
@@ -55,6 +57,7 @@ export const routeKeys = {
   name: (name: string) => `name:${name.toLowerCase()}`,
   named: (app: string) => `named:${app}`,
   domain: (host: string) => `domain:${host.toLowerCase()}`,
+  forwards: (app: string) => `forwards:${app}`,
 }
 
 export service HostingProvider {
@@ -177,7 +180,7 @@ export function makeHostingProvider(secrets: Readonly<Record<string, string>>, e
   }
 }
 
-function retrying<A, R>(work: A!HostingProviderError!R): A!{ readonly retryable: boolean }!R {
+function retrying<A, E extends { readonly retryable: boolean }, R>(work: A!E!R): A!{ readonly retryable: boolean }!R {
   return work |> Effect.mapError(%, (e) => ({ retryable: e.retryable }))
 }
 
@@ -541,13 +544,34 @@ function shownOf(held: ReadonlyArray<Domain>): Domain {
 
 function domainRoute(domain: Domain): DomainRoute | undefined {
   return domain.standing === "NoDomain" || domain.standing === "Disconnecting" ? undefined
-    : { host: domain.host, app: domain.app, standing: standingOfRoute[domain.standing] }
+    : { host: domain.host, bare: domain.bare, app: domain.app, standing: standingOfRoute[domain.standing] }
 }
 
-effect function routeDomain(host: string) {
+interface Routed { readonly key: string; readonly route?: DomainRoute | ForwardRoute }
+
+effect function domainRoutesAt(key: string): ReadonlyArray<Routed>!! {
+  const domain = try domainAt(key)
+  const route = domainRoute(domain)
+  const served = namesOf(domain)
+  const byName = [domain.host, domain.bare].filter((name) => name !== "").map((name) =>
+    route === undefined || !served.includes(name) ? { key: routeKeys.domain(name) } : { key: routeKeys.domain(name), route })
+  if (domain.app === "") return byName
+  const active = (try domainsOf(domain.app)).find((held) => held.standing === "Active")
+  const forwards = active === undefined
+    ? { key: routeKeys.forwards(domain.app) }
+    : { key: routeKeys.forwards(domain.app), route: { app: domain.app, host: active.host } }
+  return [...byName, forwards]
+}
+
+effect function routeDomain(key: string) {
   const provider = try HostingProvider
-  try converge(domainAt(host) |> Effect.map(%, domainRoute), (route) =>
-    route === undefined ? provider.deleteRoute(routeKeys.domain(host)) : provider.putRoute(routeKeys.domain(host), route))
+  try converge(domainRoutesAt(key), (routes) =>
+    effect {
+      for (const { key: at, route } of routes) {
+        if (route === undefined) try provider.deleteRoute(at)
+        else try provider.putRoute(at, route)
+      }
+    })
 }
 
 function seen(domain: Domain, found: CustomHostnameResult | "refused"): ReadonlyArray<DomainEvent> {
@@ -558,6 +582,8 @@ function seen(domain: Domain, found: CustomHostnameResult | "refused"): Readonly
 
 const letGoing = (domain: Domain) => domain.standing === "NoDomain" || domain.standing === "Disconnecting"
 
+const namesOf = (domain: Domain) => [domain.host, ...(Domains.wholeNameServed(domain) ? [domain.bare] : [])].filter((name) => name !== "")
+
 effect function added(key: InstanceKey, host: string) {
   const provider = try HostingProvider
   const result = try provider.addHostname(host)
@@ -567,26 +593,59 @@ effect function added(key: InstanceKey, host: string) {
   return undefined
 }
 
-const minuteMs = 60_000
-
-function domainsClock(domain: Domain, _last: Instant, now: Instant): { readonly events: ReadonlyArray<DomainEvent>; readonly next?: Instant } {
-  const minutes = Domains.minutesToNextCheck(domain)
-  return minutes === 0 ? { events: [] } : { events: [{ type: "checkAgain" }], next: (now + minutes * minuteMs) as Instant }
+effect function hostnameOf(key: InstanceKey, name: string) {
+  const provider = try HostingProvider
+  return (try provider.checkHostname(name)) ?? (try added(key, name))
 }
 
+
+const minuteMs = 60_000
+const platform: DomainSender = "Platform"
+
+function renewalOrder(domain: Domain, now: Instant): string {
+  return `${domain.host}@${domain.expires}@${now}`
+}
+
+function domainsClock(domain: Domain, last: Instant, now: Instant): { readonly events: ReadonlyArray<DomainEvent>; readonly next?: Instant } {
+  const events: Array<DomainEvent> = []
+  let d = domain
+  const order = renewalOrder(d, now)
+  if (Domains.canRemind(d, now, platform)) {
+    events.push({ type: "remind", now })
+    d = Domains.remind(d, now, platform)
+  } else if (Domains.canRenew(d, order, now, platform)) {
+    events.push({ type: "renew", order, now })
+    d = Domains.renew(d, order, now, platform)
+  } else if (Domains.canExpire(d, now, platform)) {
+    events.push({ type: "expire", now })
+    d = Domains.expire(d, now, platform)
+  }
+  const minutes = Domains.minutesToNextCheck(d)
+  if (minutes > 0 && now - last >= minutes * minuteMs) events.push({ type: "checkAgain" })
+  const due = Domains.dueAt(domain)
+  const wakes = [
+    ...(minutes > 0 ? [now + minutes * minuteMs] : []),
+    ...(due >= 0 ? [Math.max(due, now + 1)] : []),
+  ]
+  return wakes.length === 0 ? { events } : { events, next: Math.min(...wakes) as Instant }
+}
+
+const registrarWork = <A>(work: (registrar: Registrar.Shape) => A!{ readonly retryable: boolean }) =>
+  retrying(effect { return try work(try Registrar) })
+
 const domainsJobs = [
-  ...recordingJobs<Domain, DomainEvent>(["connect", "disconnect"], (domain) => domain.app === "" ? undefined : domain.app),
+  ...recordingJobs<Domain, DomainEvent>(["connect", "disconnect", "buy", "use"], (domain) => domain.app === "" ? undefined : domain.app),
   {
     name: "hosting_domain_check",
     when: (accepted: Domain, event: DomainEvent) =>
-      (event.type === "connect" || event.type === "checkAgain") && accepted.standing !== "Disconnecting",
+      (event.type === "connect" || event.type === "checkAgain" || event.type === "registered" || event.type === "use") &&
+      !letGoing(accepted) && Domains.serving(accepted),
     perform: (key: InstanceKey) =>
       retrying(effect {
         const domain = try domainAt(key)
-        if (letGoing(domain)) return [] as ReadonlyArray<DomainEvent>
-        const provider = try HostingProvider
-        const found = try provider.checkHostname(domain.host)
-        const held = found ?? (try added(key, domain.host))
+        if (letGoing(domain) || !Domains.serving(domain)) return [] as ReadonlyArray<DomainEvent>
+        const held = try hostnameOf(key, domain.host)
+        if (Domains.wholeNameServed(domain)) try hostnameOf(key, domain.bare)
         try routeDomain(key)
         return held === undefined ? [] as ReadonlyArray<DomainEvent> : seen(domain, held)
       }),
@@ -603,24 +662,88 @@ const domainsJobs = [
   {
     name: "hosting_domain_disconnect",
     when: (accepted: Domain, event: DomainEvent) =>
-      event.type === "disconnect" || (event.type === "checkAgain" && accepted.standing === "Disconnecting"),
+      event.type === "disconnect" || event.type === "expire" || (event.type === "checkAgain" && accepted.standing === "Disconnecting"),
     perform: (key: InstanceKey) =>
       retrying(effect {
         const domain = try domainAt(key)
         if (domain.standing !== "Disconnecting") return [] as ReadonlyArray<DomainEvent>
         const provider = try HostingProvider
         try routeDomain(key)
-        const found = try provider.checkHostname(domain.host)
-        if (found !== undefined) try provider.removeHostname(found.id)
+        for (const name of [domain.host, domain.bare].filter((each) => each !== "")) {
+          const found = try provider.checkHostname(name)
+          if (found !== undefined) try provider.removeHostname(found.id)
+        }
         return [{ type: "letGo" as const }]
       }),
   },
+  {
+    name: "hosting_domain_recheck",
+    when: (_accepted: Domain, event: DomainEvent) => event.type === "buy",
+    perform: (key: InstanceKey) =>
+      registrarWork((registrar) => effect {
+        const domain = try domainAt(key)
+        if (domain.purchase !== "Checking") return [] as ReadonlyArray<DomainEvent>
+        const offer = try registrar.check(domain.bare)
+        if (!offer.available) return [{ type: "unavailable" as const, because: "NoLongerFree" as const }]
+        return [offer.price === domain.price ? { type: "priced" as const } : { type: "unavailable" as const, because: "PriceChanged" as const }]
+      }),
+    giveUp: (): ReadonlyArray<DomainEvent> => [{ type: "unavailable", because: "NotChecked" }],
+  },
+  {
+    name: "hosting_domain_register",
+    when: (accepted: Domain, event: DomainEvent) => event.type === "paid" && accepted.purchase === "Registering",
+    perform: (key: InstanceKey) =>
+      registrarWork((registrar) => effect {
+        const domain = try domainAt(key)
+        if (domain.purchase !== "Registering") return [] as ReadonlyArray<DomainEvent>
+        const expires = try registrar.register({ name: domain.bare, price: domain.price, registrant: domain.registrant })
+        return [{ type: "registered" as const, expires }]
+      }),
+    giveUp: (): ReadonlyArray<DomainEvent> => [{ type: "failRegistration" }],
+  },
+  {
+    name: "hosting_domain_records",
+    when: (accepted: Domain, event: DomainEvent) =>
+      event.type === "registered" || (event.type === "checkAgain" && Domains.owned(accepted) && accepted.standing === "NeedsAttention" && accepted.problem !== "DomainRefused"),
+    perform: (key: InstanceKey) =>
+      registrarWork((registrar) => effect {
+        const domain = try domainAt(key)
+        if (domain.bare === "" || !Domains.owned(domain)) return [] as ReadonlyArray<DomainEvent>
+        const held = try registrar.pointAt(domain.bare, domainTarget)
+        return held ? [] as ReadonlyArray<DomainEvent> : [{ type: "movedOut" as const }]
+      }),
+  },
+  {
+    name: "hosting_domain_quote",
+    when: (accepted: Domain, event: DomainEvent) => accepted.asking && (event.type === "remind" || event.type === "renew" || event.type === "renewAgain"),
+    perform: (key: InstanceKey) =>
+      registrarWork((registrar) => effect {
+        const domain = try domainAt(key)
+        if (!domain.asking) return [] as ReadonlyArray<DomainEvent>
+        const price = try registrar.renewalPriceOf(domain.bare)
+        return [price === undefined ? { type: "movedOut" as const } : { type: "quoted" as const, price }]
+      }),
+    giveUp: (_key: InstanceKey, accepted: Domain): ReadonlyArray<DomainEvent> =>
+      [accepted.order === "" ? { type: "quoted", price: accepted.price } : { type: "notQuoted" }],
+  },
+  {
+    name: "hosting_domain_renew",
+    when: (accepted: Domain, event: DomainEvent) => event.type === "paid" && accepted.purchase === "Renewing",
+    perform: (key: InstanceKey) =>
+      registrarWork((registrar) => effect {
+        const domain = try domainAt(key)
+        if (domain.purchase !== "Renewing") return [] as ReadonlyArray<DomainEvent>
+        const expires = try registrar.renew({ name: domain.bare, price: domain.price, ends: domain.expires })
+        return [{ type: "renewed" as const, expires }]
+      }),
+    giveUp: (): ReadonlyArray<DomainEvent> => [{ type: "failRenewal" }],
+  },
 ]
 
-const domainsHost = host<Domain, DomainEvent, DomainSender, Domain, void, HostingProvider | Projector>(domainsMachine, {
+const domainsHost = host<Domain, DomainEvent, DomainSender, Domain, void, HostingProvider | Registrar | Projector>(domainsMachine, {
   cell: "platform",
   lens: wholeState<Domain, Domain>(Domains.decodeState, Domains.initial),
-  self: Effect.succeed("Platform" as DomainSender),
+  self: Effect.succeed(platform),
   reads: () => "Nothing",
   clock: domainsClock,
   jobs: domainsJobs,
@@ -632,11 +755,12 @@ const TakeDownInput = Schema.Struct({ ...PartInput.fields, why: Reason })
 schema NameInput { org: string; project: string; name?: string }
 schema ClaimInput { org: string; project: string; name: string }
 schema ReservedInput { name: string }
-const HostInput = Schema.Struct({
-  org: Schema.String,
-  project: Schema.String,
-  host: Schema.String.check(Schema.makeFilter((host: string) => ownedHost(host.trim().toLowerCase(), platformDomain), { description: `a domain of your own, such as www.example.com, not on ${platformDomain}` })),
-})
+const ownDomain = Schema.makeFilter((host: string) => ownedHost(host.trim().toLowerCase(), platformDomain), { description: `a domain of your own, such as example.com, not on ${platformDomain}` })
+const HostInput = Schema.Struct({ org: Schema.String, project: Schema.String, host: Schema.String.check(ownDomain) })
+const BuyInput = Schema.Struct({ org: Schema.String, project: Schema.String, name: Schema.String.check(ownDomain), price: Schema.Int.check(Schema.isGreaterThan(0)) })
+const RenewalInput = Schema.Struct({ ...HostInput.fields, on: Schema.Boolean })
+schema SearchInput { org: string; project: string; query: string }
+schema MovingOut { host: string; name: string }
 
 function projectAt(input: { readonly org: string; readonly project: string }) {
   return { cell: { kind: "project" as const, org: input.org as OrgId, project: input.project as ProjectId }, key: "" as InstanceKey }
@@ -648,7 +772,7 @@ function hostOf(input: { readonly host: string }): string {
   return input.host.trim().toLowerCase()
 }
 
-const domainKeyAt = (input: { readonly host: string }) => ({ cell: { kind: "platform" as const } as CellRef, key: hostOf(input) as InstanceKey })
+const domainKeyAt = (input: { readonly host: string }) => ({ cell: { kind: "platform" as const } as CellRef, key: namesAsked(hostOf(input)).host as InstanceKey })
 
 export function addressOf(name: string): { readonly published: string; readonly preview: string } {
   return { published: `${name}.${platformDomain}`, preview: `${name}--preview.${platformDomain}` }
@@ -672,6 +796,71 @@ export function recordFor(host: string): { readonly type: "CNAME"; readonly name
   return name === undefined ? undefined : { type: "CNAME", name, value: domainTarget }
 }
 
+function namesAsked(asked: string): { readonly host: string; readonly bare: string } {
+  const whole = wholeDomainOf(asked)
+  return whole === asked ? { host: `www.${asked}`, bare: asked } : { host: asked, bare: "" }
+}
+
+function hostAsked(input: { readonly host: string }): string {
+  return namesAsked(hostOf(input)).host
+}
+
+function forwarding(domain: Domain): { readonly forward?: { readonly from: string; readonly to: string; readonly how: string } } {
+  return domain.purchase !== "NotBought" || domain.bare === "" ? {} : { forward: { from: domain.bare, to: domain.host, how: Domains.forwardTheWholeName } }
+}
+
+effect function personOf(acting: Acting): PersonId!ToolError {
+  if (acting.principal.kind !== "person") throw { kind: "NotPermitted" as const, needs: "ManageDomains" }
+  return acting.principal.person
+}
+
+effect function keptFor(person: string): ReadonlyArray<Domain>!! {
+  const store = try Effect.serviceOption(CellStore)
+  if (Option.isNone(store)) return []
+  const rows = store.value.rows<{ readonly state: string }>(
+    "select state from machine where area = ? and json_extract(state, '$.owner') = ? and json_extract(state, '$.standing') = 'NoDomain'",
+    "hosting__domains",
+    person,
+  )
+  const kept: Array<Domain> = []
+  for (const row of rows) {
+    const domain = (Effect.try(() => JSON.parse(row.state) as unknown) |> Effect.flatMap(%, Domains.decodeState)) catch () => Domains.initial
+    if (domain.owner === person) kept.push(domain)
+  }
+  return kept
+}
+
+effect function notBoughtFor(app: string): ReadonlyArray<{ readonly name: string; readonly because: Domain["because"]; readonly why: string }>!! {
+  const store = try Effect.serviceOption(CellStore)
+  if (Option.isNone(store)) return []
+  const rows = store.value.rows<{ readonly key: string; readonly state: string }>(
+    "select key, state from machine where area = ? and json_extract(state, '$.triedFor') = ?",
+    "hosting__domains",
+    app,
+  )
+  const tried: Array<{ readonly name: string; readonly because: Domain["because"]; readonly why: string }> = []
+  for (const row of rows) {
+    const domain = (Effect.try(() => JSON.parse(row.state) as unknown) |> Effect.flatMap(%, Domains.decodeState)) catch () => Domains.initial
+    if (domain.triedFor === app) tried.push({ name: wholeDomainOf(row.key) ?? row.key, because: domain.because, why: Domains.whyNotBought(domain.because) })
+  }
+  return tried
+}
+
+effect function askRegistrar<A>(work: (registrar: Registrar.Shape) => A!{ readonly reached: boolean; readonly message: string }): (A | undefined)!ToolError!(ProviderInputs) {
+  const { secrets, endpoints } = try ProviderInputs
+  const asked = effect { return try work(try Registrar) } |> Effect.provide(%, registrarLayer(secrets, endpoints))
+  return try (asked |> Effect.catch(%, (e) => e.reached ? Effect.fail({ kind: "NotAnInput" as const, issues: e.message }) : Effect.succeed(undefined)))
+}
+
+effect function heldBy(app: string, host: string): string!! {
+  const held = try domainsOf(app)
+  return held.some((d) => d.host !== host && d.standing !== "Disconnecting") ? Domains.oneAtATime : ""
+}
+
+function shownOffers(offers: ReadonlyArray<Offer>): ReadonlyArray<Offer> {
+  return offers.filter((offer) => offer.available)
+}
+
 const hostingTools = bindTools(
   {
     readHosting: Hosting.toolReadHosting.instance,
@@ -689,6 +878,12 @@ const hostingTools = bindTools(
     readDomain: Domains.toolReadDomain.instance,
     connectDomain: Domains.toolConnectDomain.instance,
     disconnectDomain: Domains.toolDisconnectDomain.instance,
+    searchDomains: Domains.toolSearchDomains.instance,
+    buyDomain: Domains.toolBuyDomain.instance,
+    useDomain: Domains.toolUseDomain.instance,
+    setRenewal: Domains.toolSetRenewal.instance,
+    renewAgain: Domains.toolRenewAgain.instance,
+    moveOutDomain: Domains.toolMoveOutDomain.instance,
   },
   {
     readHosting: ProjectInput,
@@ -706,6 +901,12 @@ const hostingTools = bindTools(
     readDomain: ProjectInput,
     connectDomain: HostInput,
     disconnectDomain: HostInput,
+    searchDomains: SearchInput,
+    buyDomain: BuyInput,
+    useDomain: HostInput,
+    setRenewal: RenewalInput,
+    renewAgain: HostInput,
+    moveOutDomain: HostInput,
   },
   {
     readHosting: {
@@ -780,11 +981,23 @@ const hostingTools = bindTools(
     readDomain: {
       at: platformAt,
       whose: (input) => projectAt(input).cell,
-      run: (_acting, input) =>
+      run: (acting, input) =>
         effect {
-          const domain = shownOf(try domainsOf(appKey(input.org, input.project)))
-          const record = recordFor(domain.host)
-          return { domain, whatToDo: Domains.whatToDo(domain.problem), ...(record === undefined ? {} : { record }) }
+          const app = appKey(input.org, input.project)
+          const domain = shownOf(try domainsOf(app))
+          const record = domain.purchase === "NotBought" ? recordFor(domain.host) : undefined
+          const person = acting.principal.kind === "person" ? acting.principal.person : ""
+          const kept = person === "" ? [] : try keptFor(person)
+          const notBought = try notBoughtFor(app)
+          return {
+            domain,
+            whatToDo: Domains.whatToDo(domain),
+            ...(record === undefined ? {} : { record }),
+            ...forwarding(domain),
+            notBought,
+            mayMoveOut: Domains.mayMoveOut(domain, person),
+            kept: kept.map((each) => ({ host: each.host, bare: each.bare, price: each.price, renews: each.renews, expires: each.expires, renewalFailed: each.renewalFailed })),
+          }
         },
     },
     connectDomain: {
@@ -792,23 +1005,106 @@ const hostingTools = bindTools(
       whose: (input) => projectAt(input).cell,
       run: (acting, input, send) =>
         effect {
-          const host = hostOf(input)
+          const { host, bare } = namesAsked(hostOf(input))
           const app = appKey(input.org, input.project)
           const record = recordFor(host)
-          if (record === undefined) return { connected: false, whatToDo: Domains.needsAPart }
+          if (wholeDomainOf(host) === undefined || record === undefined) return { connected: false, whatToDo: Domains.needsADomain }
           const domain = try domainAt(host)
+          const person = acting.principal.kind === "person" ? acting.principal.person : ""
           if (domain.standing === "Disconnecting") return { connected: false, whatToDo: Domains.stillDisconnecting }
-          if (Domains.heldElsewhere(domain, app)) return { connected: false, whatToDo: Domains.inUseElsewhere }
-          const held = try domainsOf(app)
-          if (held.some((d) => d.host !== host && d.standing !== "Disconnecting")) return { connected: false, whatToDo: Domains.oneAtATime }
-          if (domain.standing === "NoDomain") try send(host as InstanceKey, { type: "connect", host, app }, domainSenderOf(acting))
-          return { connected: true, whatToDo: "", record }
+          if (domain.standing === "NoDomain" && Domains.owned(domain) && domain.owner === person) return { connected: false, whatToDo: Domains.useItHere }
+          if (Domains.heldElsewhere(domain, app) || domain.purchase !== "NotBought") return { connected: false, whatToDo: Domains.inUseElsewhere }
+          const another = try heldBy(app, host)
+          if (another !== "") return { connected: false, whatToDo: another }
+          if (domain.standing === "NoDomain") try send(host as InstanceKey, { type: "connect", host, bare, app }, domainSenderOf(acting))
+          return { connected: true, whatToDo: "", host, record, ...forwarding({ ...domain, host, bare }) }
         },
     },
     disconnectDomain: {
       at: domainKeyAt,
       whose: (input) => projectAt(input).cell,
-      run: (acting, input, send) => send(hostOf(input) as InstanceKey, { type: "disconnect", app: appKey(input.org, input.project) }, domainSenderOf(acting)),
+      run: (acting, input, send) =>
+        send(hostAsked(input) as InstanceKey, { type: "disconnect", app: appKey(input.org, input.project) }, domainSenderOf(acting)),
+    },
+    searchDomains: {
+      at: platformAt,
+      whose: (input) => projectAt(input).cell,
+      run: () => Effect.succeed({ offers: [] as ReadonlyArray<Offer> }),
+      outside: (_decided, input) =>
+        effect {
+          const query = input.query.trim().toLowerCase()
+          if (query === "") return { offers: [] as ReadonlyArray<Offer>, whatToDo: "" }
+          const offers = try askRegistrar((registrar) => registrar.search(query))
+          return offers === undefined ? { offers: [] as ReadonlyArray<Offer>, whatToDo: Domains.registrarAway } : { offers: shownOffers(offers), whatToDo: "" }
+        },
+    },
+    buyDomain: {
+      at: (input) => domainKeyAt({ host: namesAsked(hostOf({ host: input.name })).host }),
+      whose: (input) => projectAt(input).cell,
+      run: (acting, input, send) =>
+        effect {
+          const person = try personOf(acting)
+          const { host, bare } = namesAsked(hostOf({ host: input.name }))
+          if (bare === "") throw { kind: "NotAnInput" as const, issues: "buy a whole domain, such as example.com" }
+          const app = appKey(input.org, input.project)
+          const domain = try domainAt(host)
+          if (domain.standing === "NoDomain" && Domains.owned(domain) && domain.owner === person) return { bought: false, whatToDo: Domains.useItHere }
+          if (domain.standing !== "NoDomain" || domain.purchase !== "NotBought") return { bought: false, whatToDo: Domains.inUseElsewhere }
+          const another = try heldBy(app, host)
+          if (another !== "") return { bought: false, whatToDo: another }
+          const order = ids.make("OrderId")
+          try send(host as InstanceKey, { type: "buy", host, bare, app, person, order, price: input.price }, domainSenderOf(acting))
+          return { bought: true, whatToDo: "", host, order }
+        },
+    },
+    useDomain: {
+      at: domainKeyAt,
+      whose: (input) => projectAt(input).cell,
+      run: (acting, input, send) =>
+        effect {
+          const person = try personOf(acting)
+          const host = hostAsked(input)
+          const app = appKey(input.org, input.project)
+          const another = try heldBy(app, host)
+          if (another !== "") return { used: false, whatToDo: another }
+          try send(host as InstanceKey, { type: "use", app, person }, domainSenderOf(acting))
+          return { used: true, whatToDo: "" }
+        },
+    },
+    setRenewal: {
+      at: domainKeyAt,
+      whose: (input) => projectAt(input).cell,
+      run: (acting, input, send) =>
+        effect {
+          const person = try personOf(acting)
+          return try send(hostAsked(input) as InstanceKey, { type: "setRenews", on: input.on, person }, domainSenderOf(acting))
+        },
+    },
+    renewAgain: {
+      at: domainKeyAt,
+      whose: (input) => projectAt(input).cell,
+      run: (acting, input, send) =>
+        effect {
+          const person = try personOf(acting)
+          return try send(hostAsked(input) as InstanceKey, { type: "renewAgain", order: ids.make("OrderId"), person }, domainSenderOf(acting))
+        },
+    },
+    moveOutDomain: {
+      at: domainKeyAt,
+      whose: (input) => projectAt(input).cell,
+      run: (acting, input) =>
+        effect {
+          const person = try personOf(acting)
+          const domain = try domainAt(hostAsked(input))
+          if (!Domains.mayMoveOut(domain, person)) throw { kind: "NotPermitted" as const, needs: "ManageDomains" }
+          return { host: domain.host, name: domain.bare }
+        },
+      outside: (decided) =>
+        effect {
+          const moving = Schema.decodeUnknownEffect(MovingOut)(decided) catch effect (error) => { throw { kind: "NotAnInput" as const, issues: String(error) } }
+          const code = try askRegistrar((registrar) => registrar.transferCode(moving.name))
+          return code === undefined ? { ...moving, code: "", whatToDo: Domains.registrarAway } : { ...moving, code, whatToDo: "" }
+        },
     },
   },
 )
@@ -834,7 +1130,35 @@ const hostingEmits = [
     (after, before) => (after.live > (before as App).live && after.live === after.preview ? { runKey: after.passed } : undefined),
     (_msg, from) => ({ cell: from, key: "builds" as InstanceKey }),
   ),
+  emit<Domain, void, { readonly person: string; readonly order: string; readonly about: string; readonly back: string; readonly amount: number; readonly renewal: boolean }>(
+    Domains.emitHostingOrderBilling.instance,
+    (after) => after.order === "" || after.owner === "" ? undefined
+      : { person: after.owner, order: after.order, about: after.host, back: backTo(after.app), amount: after.price, renewal: after.purchase !== "Paying" },
+    (msg) => buyerAt(msg.person),
+  ),
+  emit<Domain, void, { readonly person: string; readonly order: string }>(
+    Domains.emitHostingRefundBilling.instance,
+    (after, before) => {
+      const was = before as Domain
+      return was.order === "" || was.owner === "" || after.order !== "" ? undefined : { person: was.owner, order: was.order }
+    },
+    (msg) => buyerAt(msg.person),
+  ),
+  emit<Domain, void, { readonly person: string; readonly about: string; readonly amount: number; readonly renews: boolean; readonly ends: number }>(
+    Domains.emitHostingRemindBilling.instance,
+    (after, before) => after.owner === "" || (before as Domain).order !== "" ? undefined : { person: after.owner, about: after.host, amount: after.price, renews: after.renews, ends: after.expires },
+    (msg) => buyerAt(msg.person),
+  ),
 ]
+
+function backTo(app: string): string {
+  const project = app.split("/")[1] ?? ""
+  return `/p/${encodeURIComponent(project)}/app/domain`
+}
+
+function buyerAt(person: string): { readonly cell: CellRef; readonly key: InstanceKey } {
+  return { cell: { kind: "person", person: person as PersonId }, key: "" as InstanceKey }
+}
 
 schema PassedRun { runKey?: string }
 schema ChosenAudience { anyone: boolean; epoch: number }
@@ -842,6 +1166,8 @@ schema BillingApp { app: string }
 schema Withdrawn {}
 schema ReleasedApp { project: string }
 schema ReleasedDomainApp { app: string }
+const PaidOrder = Schema.Struct({ order: Schema.String, registrant: Domains.Schemas.Registrant })
+schema UnpaidOrder { order: string; opened: boolean }
 
 const hostingAccepts = [
   accept<HostingEvent, HostingSender, Passed, PassedRun>(
@@ -881,6 +1207,18 @@ const hostingAccepts = [
     () => Effect.succeed("Projects" as DomainSender),
     (msg) => domainKeysOf(msg.app),
   ),
+  accept<DomainEvent, DomainSender, void, typeof PaidOrder.Type>(
+    Domains.acceptBillingPaidHosting.instance,
+    PaidOrder,
+    (msg) => ({ event: { type: "paid", order: msg.order, registrant: msg.registrant }, detail: undefined }),
+    () => Effect.succeed("Billing" as DomainSender),
+  ),
+  accept<DomainEvent, DomainSender, void, UnpaidOrder>(
+    Domains.acceptBillingUnpaidHosting.instance,
+    UnpaidOrder,
+    (msg) => ({ event: { type: "unpaid", order: msg.order, opened: msg.opened }, detail: undefined }),
+    () => Effect.succeed("Billing" as DomainSender),
+  ),
   accept<HostingEvent, HostingSender, void, ChosenAudience>(
     Hosting.acceptReviewAudienceHosting.instance,
     ChosenAudience,
@@ -901,7 +1239,7 @@ const hostingAccepts = [
   ),
 ]
 
-export const hosting: AreaModule<"hosting"> = defineArea({
+export const hosting: AreaModule<"hosting"> = defineArea<"hosting", HostingProvider | Registrar>({
   name: "hosting",
   hosts: [hostingHost, namesHost, domainsHost],
   tools: hostingTools,
@@ -909,6 +1247,6 @@ export const hosting: AreaModule<"hosting"> = defineArea({
   accepts: hostingAccepts,
   listens: [],
   webhooks: [],
-  secrets: [...new Set([...Object.values(cloudflareSecrets), "TWIN_NAMESPACE", ...bundleStoreSecrets])],
-  providers: (secrets, endpoints) => Layer.succeed(HostingProvider, makeHostingProvider(secrets, endpoints)),
+  secrets: [...new Set([...Object.values(cloudflareSecrets), ...Object.values(registrarSecrets), "TWIN_NAMESPACE", ...bundleStoreSecrets])],
+  providers: (secrets, endpoints) => Layer.merge(Layer.succeed(HostingProvider, makeHostingProvider(secrets, endpoints)), registrarLayer(secrets, endpoints)),
 })

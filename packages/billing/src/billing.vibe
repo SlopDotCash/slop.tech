@@ -1,4 +1,4 @@
-// spec/billing/index.md, "Story: Choose a plan"; spec/billing/index.md, "Story: Use calls"; spec/billing/index.md, "Story: Keep published apps up after cancelling"; spec/billing/index.md, "Story: Watch each person's margin"; spec/billing/index.md, "Story: Wire and tool bindings for billing"
+// spec/billing/index.md, "Story: Choose a plan"; spec/billing/index.md, "Story: Use calls"; spec/billing/index.md, "Story: Keep published apps up after cancelling"; spec/billing/index.md, "Story: Pay for a domain"; spec/billing/index.md, "Story: Watch each person's margin"; spec/billing/index.md, "Story: Wire and tool bindings for billing"
 import {
   CellStore,
   Clock,
@@ -32,6 +32,9 @@ import {
   acceptChatCommitBilling,
   acceptChatReleaseBilling,
   acceptChatReserveBilling,
+  acceptHostingOrderBilling,
+  acceptHostingRefundBilling,
+  acceptHostingRemindBilling,
   acceptIdentityClosedBilling,
   apply,
   canGraceEnded,
@@ -42,6 +45,8 @@ import {
   day,
   emitBillingDecideBuilds,
   emitBillingDecideChat,
+  emitBillingPaidHosting,
+  emitBillingUnpaidHosting,
   emitBillingPauseHosting,
   emitBillingResumeHosting,
   grace,
@@ -60,7 +65,9 @@ import {
   type Account,
   type Event,
   type Margin,
+  type Order,
   type Party,
+  type Reminder,
 } from "../gen/billing.effect.vibe"
 import { Schemas as PriceSchemas, allowed, isPaid, priceOf, rateOf, shownCalls, type PaidPlan, type Plan } from "../gen/billing__prices.effect.vibe"
 import { Schemas as SizeSchemas, sizes, type Size } from "../gen/models__sizes.effect.vibe"
@@ -140,6 +147,15 @@ const pastDueText = { subject: "Your slop.tech payment failed", text: "Your mont
 const buildText = {
   ready: { subject: "Your app is ready", text: "Your app is built and ready to try at its preview address. Open the project on slop.tech to see it." },
   failed: { subject: "Your app could not be built", text: "Something went wrong. Try again: no calls were used, and your preview and published app are as they were." },
+}
+
+const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`
+
+export function renewalText(r: Reminder): { readonly subject: string; readonly text: string } {
+  const on = new Date(r.ends).toISOString().slice(0, 10)
+  return r.renews
+    ? { subject: `${r.about} renews on ${on}`, text: `Your domain ${r.about} renews on ${on} for ${dollars(r.amount)} a year, charged to the card you paid with. To let it end instead, switch renewal off under Domain in your app.` }
+    : { subject: `${r.about} ends on ${on}`, text: `Your domain ${r.about} ends on ${on}. Renewal is off; switch it on under Domain in your app to keep it for another year at ${dollars(r.amount)}.` }
 }
 
 const projectedOn: ReadonlySet<Event["type"]> = new Set(["subscribed", "changed", "renewed", "newPeriod", "lapsed"])
@@ -228,6 +244,48 @@ const billingJobs: ReadonlyArray<Job<Event, Account, BillingProviders | Projecto
     name: "billing_resume",
     when: (accepted, event) => event.type === "subscribed" && accepted.paused.length > 0,
     perform: (_key, accepted) => Effect.succeed(accepted.paused.map((app) => ({ type: "resumeApp" as const, app }))),
+  },
+  {
+    name: "billing_order",
+    when: (_accepted, event) => event.type === "openOrder",
+    perform: (_key, accepted, _idem, cell) => effect {
+      const person = try personOf(cell)
+      const order = accepted.orders[accepted.orders.length - 1]
+      if (order === undefined || order.stage !== "Opening") return []
+      const providers = try BillingProviders
+      const paying = { person, order: order.id, about: order.about, amount: order.amount, customer: accepted.customer, idempotencyKey: `order-${order.id}` }
+      if (order.renewal) {
+        try (providers.chargeRenewal(paying) |> Effect.mapError(%, retryableOf))
+        return []
+      }
+      const opened = try (providers.openOrderCheckout({ ...paying, back: order.back }) |> Effect.mapError(%, retryableOf))
+      return [{ type: "orderOpened" as const, order: order.id, session: opened.session, url: opened.url }]
+    },
+    giveUp: (_key, accepted) => {
+      const order = accepted.orders[accepted.orders.length - 1]
+      return order === undefined || order.stage !== "Opening" ? [] : [{ type: "orderFailed" as const, order: order.id }]
+    },
+  },
+  {
+    name: "billing_refund",
+    when: (accepted, event) => (event.type === "refund" || event.type === "orderPaid") && accepted.orders.some((order) => order.stage === "Refunding"),
+    perform: (_key, accepted) => effect {
+      const providers = try BillingProviders
+      const refunding = accepted.orders.filter((order) => order.stage === "Refunding")
+      for (const order of refunding) try (providers.refundPayment({ payment: order.payment, idempotencyKey: `refund-${order.id}` }) |> Effect.mapError(%, retryableOf))
+      return refunding.map((order) => ({ type: "refunded" as const, order: order.id }))
+    },
+  },
+  {
+    name: "billing_domain_reminder",
+    when: (_accepted, event) => event.type === "remindRenewal",
+    perform: (_key, accepted, idem) => effect {
+      const providers = try BillingProviders
+      const to = try (providers.customerEmail(accepted.customer) |> Effect.mapError(%, retryableOf))
+      if (to === undefined) return []
+      try (providers.sendEmail({ to, ...renewalText(accepted.reminder), idempotencyKey: idem }) |> Effect.mapError(%, retryableOf))
+      return []
+    },
   },
   {
     name: "billing_margin",
@@ -351,6 +409,21 @@ const fromChat = () => succeed(senderOf("Chat"))
 
 const fromBuilds = () => succeed(senderOf("Builds"))
 
+const fromHosting = () => succeed(senderOf("Hosting"))
+
+schema Registrant { name: string; email: string; phone: string; street: string; city: string; region: string; postcode: string; country: string }
+
+const noRegistrant: Registrant = { name: "", email: "", phone: "", street: "", city: "", region: "", postcode: "", country: "" }
+
+const registrantOf = (detail: unknown): Registrant => Option.getOrElse(Schema.decodeUnknownOption(Registrant)(detail), () => noRegistrant)
+
+const domainAt = (about: string) => ({ cell: { kind: "platform" } as CellRef, key: about as InstanceKey })
+
+function settled(after: Account, before: unknown, stage: Order["stage"]): Order | undefined {
+  const was = (before as Account).orders
+  return after.orders.find((order) => order.stage === stage && !was.some((each) => each.id === order.id && each.stage === stage))
+}
+
 const billingEmits = [
   emit<Account, unknown, NonNullable<ReturnType<typeof decided>>>(
     emitBillingDecideChat.instance,
@@ -370,6 +443,22 @@ const billingEmits = [
       return app === undefined ? undefined : { app }
     },
     (msg) => appCell(msg.app),
+  ),
+  emit<Account, unknown, { readonly order: string; readonly about: string; readonly registrant: Registrant }>(
+    emitBillingPaidHosting.instance,
+    (after, before, detail) => {
+      const paid = settled(after, before, "Paid")
+      return paid === undefined ? undefined : { order: paid.id, about: paid.about, registrant: registrantOf(detail) }
+    },
+    (msg) => domainAt(msg.about),
+  ),
+  emit<Account, void, { readonly order: string; readonly about: string; readonly opened: boolean }>(
+    emitBillingUnpaidHosting.instance,
+    (after, before) => {
+      const ended = settled(after, before, "Ended")
+      return ended === undefined ? undefined : { order: ended.id, about: ended.about, opened: (before as Account).orders.some((order) => order.id === ended.id) }
+    },
+    (msg) => domainAt(msg.about),
   ),
   emit<Account, void, { readonly app: string }>(
     emitBillingResumeHosting.instance,
@@ -394,6 +483,14 @@ const StripeFields = Schema.Struct({
 })
 type StripeMsg = typeof StripeFields.Type
 
+const OrderFields = Schema.Struct({
+  eventId: Schema.String,
+  order: Schema.String,
+  payment: Schema.optional(Schema.String),
+  registrant: Schema.optional(Registrant),
+})
+type OrderMsg = typeof OrderFields.Type
+
 schema OwnedApps {
   readonly apps: ReadonlyArray<string>
 }
@@ -414,6 +511,24 @@ const stripeListener = (
   sender: fromStripe,
 })
 
+const orderListener = (
+  type: string,
+  made: (m: OrderMsg) => Event | undefined,
+): Listener<Event, Sender<Party>, Registrant | undefined, OrderMsg> => ({
+  type: `stripe.${type}`,
+  decode: OrderFields,
+  event: (m) => {
+    const event = made(m)
+    return event === undefined ? [] : [{ event, detail: m.registrant }]
+  },
+  sender: fromStripe,
+})
+
+const paidBy = (m: OrderMsg): Event | undefined =>
+  m.payment === undefined || m.payment === "" ? undefined : { type: "orderPaid", eventId: m.eventId, order: m.order, payment: m.payment }
+
+const endedBy = (m: OrderMsg): Event => ({ type: "orderEnded", eventId: m.eventId, order: m.order })
+
 const subscribedBy = (m: StripeMsg): Event | undefined =>
   m.paidFor !== true || m.plan === undefined || m.customer === undefined || m.starts === undefined || m.ends === undefined
     ? undefined
@@ -428,6 +543,10 @@ const billingListens = [
   stripeListener("invoice.paid", (m) =>
     [m.plan === undefined || m.ends === undefined ? undefined : { type: "renewed", eventId: m.eventId, sub: m.sub, plan: m.plan, ends: m.ends }]),
   stripeListener("invoice.payment_failed", (m) => [{ type: "pastDue", eventId: m.eventId, sub: m.sub }]),
+  orderListener("checkout.session.completed", paidBy),
+  orderListener("checkout.session.expired", endedBy),
+  orderListener("payment_intent.succeeded", paidBy),
+  orderListener("payment_intent.payment_failed", endedBy),
   stripeListener("customer.subscription.deleted", (m) => [
     m.at === undefined ? undefined : { type: "lapsed", eventId: m.eventId, sub: m.sub, at: m.at, ends: m.at + month },
     { type: "endedFirst", eventId: m.eventId, sub: m.sub },
@@ -465,7 +584,15 @@ interface StripeInvoice {
   readonly parent?: { readonly subscription_details?: { readonly subscription?: string; readonly metadata?: { readonly person?: string } } }
   readonly lines?: { readonly data?: ReadonlyArray<StripeInvoiceLine> }
 }
-interface StripeEvent { readonly id?: string; readonly type?: string; readonly api_version?: string; readonly data?: { readonly object?: StripeSubscription & StripeInvoice } }
+interface StripeAddress { readonly line1?: string | null; readonly city?: string | null; readonly state?: string | null; readonly postal_code?: string | null; readonly country?: string | null }
+interface StripePayment {
+  readonly mode?: string
+  readonly payment_status?: string
+  readonly payment_intent?: string | null
+  readonly customer_details?: { readonly name?: string | null; readonly email?: string | null; readonly phone?: string | null; readonly address?: StripeAddress | null } | null
+  readonly metadata?: { readonly person?: string; readonly order?: string; readonly renewal?: string }
+}
+interface StripeEvent { readonly id?: string; readonly type?: string; readonly api_version?: string; readonly data?: { readonly object?: StripeSubscription & StripeInvoice & StripePayment } }
 
 const paidFor: ReadonlySet<string> = new Set(["active", "trialing"])
 
@@ -502,11 +629,34 @@ function invoiceBody(eventId: string, o: StripeInvoice): { readonly person?: str
   return { person: of.metadata?.person, msg: { eventId, sub: of.subscription, plan: planOf(line?.pricing?.price_details?.product), ends: seconds(line?.period?.end) } }
 }
 
-function stripeBody(event: StripeEvent): { readonly person?: string; readonly msg?: StripeMsg } {
+function registrantFrom(details: StripePayment["customer_details"]): Registrant {
+  const address = details?.address
+  return {
+    name: details?.name ?? "", email: details?.email ?? "", phone: details?.phone ?? "", street: address?.line1 ?? "",
+    city: address?.city ?? "", region: address?.state ?? "", postcode: address?.postal_code ?? "", country: address?.country ?? "",
+  }
+}
+
+function checkoutBody(eventId: string, o: StripePayment): { readonly person?: string; readonly msg?: OrderMsg } {
+  const order = o.metadata?.order
+  if (o.mode !== "payment" || order === undefined) return {}
+  const payment = o.payment_status === "paid" ? o.payment_intent ?? undefined : undefined
+  return { person: o.metadata?.person, msg: { eventId, order, payment, registrant: registrantFrom(o.customer_details) } }
+}
+
+function renewalBody(eventId: string, o: StripeSubscription & StripePayment): { readonly person?: string; readonly msg?: OrderMsg } {
+  const order = o.metadata?.order
+  if (o.metadata?.renewal !== "true" || order === undefined || o.id === undefined) return {}
+  return { person: o.metadata.person, msg: { eventId, order, payment: o.id } }
+}
+
+function stripeBody(event: StripeEvent): { readonly person?: string; readonly msg?: StripeMsg | OrderMsg } {
   const object = event.data?.object
   if (object === undefined || typeof event.type !== "string" || typeof event.id !== "string") return {}
   if (event.type.startsWith("customer.subscription.")) return subscriptionBody(event.id, object)
   if (event.type.startsWith("invoice.")) return invoiceBody(event.id, object)
+  if (event.type.startsWith("checkout.session.")) return checkoutBody(event.id, object)
+  if (event.type.startsWith("payment_intent.")) return renewalBody(event.id, object)
   return {}
 }
 
@@ -581,6 +731,24 @@ export const billing = defineArea({
       Schema.Struct({ ready: Schema.Boolean }),
       (m) => ({ event: { type: "tell" as const, ready: m.ready } satisfies Event, detail: undefined }),
       fromBuilds,
+    ),
+    accept(
+      acceptHostingOrderBilling.instance,
+      Schema.Struct({ order: Schema.String, about: Schema.String, back: Schema.String, amount: Schema.Int, renewal: Schema.Boolean }),
+      (m) => ({ event: { type: "openOrder" as const, order: m.order, about: m.about, back: m.back, amount: m.amount, renewal: m.renewal } satisfies Event, detail: undefined }),
+      fromHosting,
+    ),
+    accept(
+      acceptHostingRefundBilling.instance,
+      Schema.Struct({ order: Schema.String }),
+      (m) => ({ event: { type: "refund" as const, order: m.order } satisfies Event, detail: undefined }),
+      fromHosting,
+    ),
+    accept(
+      acceptHostingRemindBilling.instance,
+      Schema.Struct({ about: Schema.String, amount: Schema.Int, renews: Schema.Boolean, ends: Schema.Number }),
+      (m) => ({ event: { type: "remindRenewal" as const, about: m.about, amount: m.amount, renews: m.renews, ends: m.ends } satisfies Event, detail: undefined }),
+      fromHosting,
     ),
     accept(
       acceptIdentityClosedBilling.instance,

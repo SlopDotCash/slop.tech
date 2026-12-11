@@ -1,5 +1,5 @@
 // spec/delivery/index.md, "Story: A message between cells is applied once"
-import { CellStore, Clock, Courier, Projector, ProviderInputs, cellName, cellsOf, serveCell } from "@vc/kit"
+import { CellStore, Clock, Courier, Projector, ProviderInputs, answeredOutside, cellName, cellsOf, serveCell } from "@vc/kit"
 import type { Acting, AreaModule, BoundTool, CellRef, CellRuntime, ClockShape, Command, CourierShape, IdemKey, Instant, Policies, ProjectorShape, ProviderInputsShape, Reply, Signal, ToolError, TransportShape } from "@vc/kit"
 import { DEFAULT_NAMESPACE, NAMESPACE_HEADER, Twins } from "@vc/twins"
 import { openDatabase, scratchDir } from "./sqlite.ts"
@@ -349,7 +349,7 @@ export effect function inCells(areas: ReadonlyArray<AreaModule<string>>, options
           throw { kind: "NotAnInput", issues: String(error) } satisfies ToolError
         }
         const target = try cell(bound.handler.at(decoded).cell)
-        const reply = try target.runtime.command({ kind: "tool", tool: fullName, acting, input, idem })
+        const reply = try (target.runtime.command({ kind: "tool", tool: fullName, acting, input, idem }) |> Effect.flatMap(%, (done) => answeredOutside(bound, input, done)) |> Effect.provideService(%, ProviderInputs, { secrets, endpoints }))
         try settle()
         if (reply.kind === "refused") throw reply.why
         return reply

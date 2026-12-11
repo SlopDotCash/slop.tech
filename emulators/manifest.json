@@ -43,7 +43,7 @@
         "packages/twins/src/twin.vibe"
       ],
       "status": "unverified",
-      "contractHash": "521a4c7d8b7496679354fc8f4cbc3ca920ad2913143ff2401775cdb1d90a6549",
+      "contractHash": "1823d4852a59fa12acf80bfb08e4c6d501ecdc399b41756bdb4eb8518b5d8d80",
       "notes": "Per-namespace deterministic virtual clock and shared /__control/* emulator runtime (mounted at /clock; health /clock/now)."
     },
     {
@@ -122,7 +122,7 @@
         "packages/twins/src/stripe.vibe"
       ],
       "status": "unverified",
-      "contractHash": "eb826ecf1bf7b613f6ad362f9f55e0c4cae15fae148ad971d5ed92f79d46284c",
+      "contractHash": "89e518ec7a2f7c19ee19ea59163c5b401b91cb31af2f2f3a62a5bf64ffe21a32",
       "notes": "Stripe API 2025-03-31.basil: Billing subscriptions (periods on their items), invoices (subscription under parent, line prices under pricing), products with chosen ids and prices with lookup keys, Checkout Sessions that expire, PaymentIntents, SetupIntents, Refunds, a Customer Portal that switches and cancels a plan under a portal configuration it keeps, and HMAC-signed webhook emulator (mounted at /stripe)."
     },
     {
@@ -142,6 +142,19 @@
         "POST /turnstile/v0/siteverify"
       ],
       "capturesDir": "emulators/captures/turnstile"
+    },
+    {
+      "service": "registrar",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "REGISTRAR_BASE_URL",
+      "docsUrl": "https://docs.name.com/docs/api-reference",
+      "files": [
+        "packages/twins/src/registrar.vibe"
+      ],
+      "status": "unverified",
+      "contractHash": "d530a63f32cdfe3eeddd3556ace099a70518928aeedc4767a032db5d9535107a",
+      "notes": "Domain registrar emulator in the shape of the Name.com v4 API: availability and search with a yearly price, registration with a registrant contact whose phone is in the registry form +CC.NNNN, renewal (no idempotency key, as Name.com documents none), DNS records refusing a duplicate, unlock and transfer codes, each domain's renewal price on its record and in availability, with controls to mark names taken, change purchase and renewal prices, make the registry refuse a name and transfer a domain out of the account (mounted at /registrar)."
     }
   ],
   "ignoreHosts": [

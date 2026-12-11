@@ -1,6 +1,6 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/projects/index.md, "Story: Keep my work mine"
 import type { Acting, AreaModule, BoundTool, CellRef, Clock, Evidence, IdemKey, InstanceKey, OrgId, Reply, ReservedSlug, ToolError } from "@vc/kit"
-import { ProviderInputs, cellName, ids, parseCellName, spaceOf } from "@vc/kit"
+import { ProviderInputs, answeredOutside, cellName, ids, parseCellName, spaceOf, unwiredEndpoints } from "@vc/kit"
 import { makeWebRequest } from "./auth.platform.ts"
 import { Cells, sure } from "./cells.vibe"
 import { Credentials, Invites, MisnamedNeeds, TakedownNotice, acting, addressOf, belongsTo, invitesInto, misnamedNeeds, needsNothing, offers, orgOf, ownSpaceTaken, permits, readByReasonOnly } from "./edge.auth.vibe"
@@ -172,7 +172,8 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, asked: unkno
   if (name === "identity_invite" && asking.email === undefined) return { status: 400, reply: refused({ kind: "NotAnInput", issues: "an invite names the address it goes to" }) }
   const raw = try addressedInput(name, asking.raw, asking.email, orgOf(at.cell), who.value)
   if (raw === undefined) return refusedHere(name === "identity_invite" ? "invite" : "share")
-  const reply = try (try Cells).command(at.cell, { kind: "tool", tool: name, acting: who.value, input: raw, idem })
+  const inputs = Option.getOrElse(try Effect.serviceOption(ProviderInputs), () => ({ secrets: {}, endpoints: unwiredEndpoints }))
+  const reply = try (answeredOutside(tool, raw, try (try Cells).command(at.cell, { kind: "tool", tool: name, acting: who.value, input: raw, idem })) |> Effect.provideService(%, ProviderInputs, inputs))
   if (reply.kind === "done" && asking.email !== undefined) try invited(raw, asking.email, origin, idem)
   if (reply.kind === "done" && takedownTools.has(name)) try toldWhy(raw, origin, idem)
   return { status: reply.kind === "refused" ? statusOf(reply.why) : 200, reply }

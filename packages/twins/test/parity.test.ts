@@ -38,6 +38,7 @@ const smokeProbes: Readonly<Record<TwinName, SmokeProbe>> = {
   llm: { method: "GET", subPath: "/openai/v1/models" },
   oauth: { method: "GET", subPath: "/google/.well-known/openid-configuration" },
   r2: { method: "GET", subPath: "/client/v4/accounts/acc_1/r2/buckets" },
+  registrar: { method: "POST", subPath: "/v4/domains:checkAvailability", body: { domainNames: ["shop.example"] } },
   stripe: { method: "GET", subPath: "/v1/customers" },
   turnstile: { method: "POST", subPath: "/v0/siteverify", body: { secret: "1x0000000000000000000000000000000AA", response: "XXXX.DUMMY.TOKEN.XXXX" } },
 };

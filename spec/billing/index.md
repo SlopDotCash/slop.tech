@@ -28,34 +28,47 @@ the Stripe customer, the plan a Checkout was started for, the Checkout
 session still open and the addresses of the last Checkout and portal
 opened, when a paid plan lapsed and how many reminders followed, whether
 the person's published apps are paused and which apps were, the
-subscriptions that have ended, the Stripe events it has taken, and whether
-the person deleted their account. Each holding of calls
+subscriptions that have ended, the Stripe events it has taken, whether
+the person deleted their account, the one-off orders it was asked to
+pay for domains, and the last domain renewal it was asked to remind the
+person of. Each holding of calls
 names who holds it and the month it was made in. The person sends to their
 own account; a chat send and a build hold and settle calls on the account
-of the person who pressed the button; Stripe's events arrive as Stripe's;
-and the passing of time is the platform's.
+of the person who pressed the button; Hosting asks for a domain's
+payments, refunds and reminders on its buyer's account; Stripe's events
+arrive as Stripe's; and the passing of time is the platform's.
 
 ```quint
 import prices.* from "./prices"
 import sizes.* from "../models/sizes"
 
-type Party = Person | Chat | Builds | Stripe | Platform
+type Party = Person | Chat | Builds | Hosting | Stripe | Platform
 type Hold = { id: str, quarters: int, period: int, by: Party }
+type OrderStage = Opening | Open | Paid | Refunding | Refunded | Ended
+type Order = {
+  id: str, about: str, back: str, amount: int, renewal: bool, stage: OrderStage,
+  session: str, checkout: str, payment: str
+}
+type Reminder = { about: str, amount: int, renews: bool, ends: int }
 type Account = {
   plan: Plan, next: Plan, subscription: str, customer: str, ending: bool, pastDue: bool,
   period: int, periodStarts: int, periodEnds: int, used: int, held: int, holds: List[Hold],
   asked: Plan, session: str, checkout: str, portal: str,
   lapsedAt: int, reminded: int, appsPaused: bool, paused: List[str],
-  ended: Set[str], taken: Set[str], closed: bool
+  ended: Set[str], taken: Set[str], closed: bool, orders: List[Order], reminder: Reminder
 }
 
 pure val noHold: Hold = { id: "", quarters: 0, period: -1, by: Platform }
+pure val noOrder: Order = {
+  id: "", about: "", back: "", amount: 0, renewal: false, stage: Ended, session: "", checkout: "", payment: ""
+}
+pure val noReminder: Reminder = { about: "", amount: 0, renews: false, ends: 0 }
 pure val initial: Account = {
   plan: Free, next: Free, subscription: "", customer: "", ending: false, pastDue: false,
   period: 0, periodStarts: 0, periodEnds: 0, used: 0, held: 0, holds: List(),
   asked: Free, session: "", checkout: "", portal: "",
   lapsedAt: -1, reminded: 0, appsPaused: false, paused: List(),
-  ended: Set(), taken: Set(), closed: false
+  ended: Set(), taken: Set(), closed: false, orders: List(), reminder: noReminder
 }
 
 pure val day = 86400000
@@ -70,6 +83,11 @@ pure val urlValues = Set("https://checkout.stripe.com/c/pay/cs_1")
 pure val sessionValues = Set("cs_1", "cs_2")
 pure val appValues = Set("org_1/prj_1", "org_1/prj_2")
 pure val holdValues = Set("call_1", "call_2", "build_1")
+pure val orderValues = Set("ord_1", "ord_2")
+pure val aboutValues = Set("www.shop.example")
+pure val backValues = Set("/p/prj_1/app/domain")
+pure val amountValues = Set(1200)
+pure val paymentValues = Set("pi_1")
 
 pure def left(a: Account): int = allowanceOf(a.plan) - a.used - a.held
 pure def holding(a: Account, hold: str): bool = a.holds.some(h => h.id == hold)
@@ -249,13 +267,15 @@ taken again changes nothing.
 
 ```quint
 pure def isStripes(via: str): bool =
-  via == "subscribed" or via == "changed" or via == "renewed" or via == "pastDue" or via == "lapsed" or via == "endedFirst"
+  via == "subscribed" or via == "changed" or via == "renewed" or via == "pastDue" or via == "lapsed" or via == "endedFirst" or
+  via == "orderPaid" or via == "orderEnded"
 
-pure def lawATakenEventChangesNothing(a: Account, eventId: str, sub: str, customer: str, plan: Plan, starts: int, ends: int, at: int): bool =
+pure def lawATakenEventChangesNothing(a: Account, eventId: str, sub: str, customer: str, plan: Plan, starts: int, ends: int, at: int, order: str, payment: str): bool =
   a.taken.contains(eventId) implies
     not(canSubscribed(a, eventId, sub, customer, plan, starts, ends, Stripe) or canChanged(a, eventId, sub, plan, false, Stripe) or
         canRenewed(a, eventId, sub, plan, ends, Stripe) or canPastDue(a, eventId, sub, Stripe) or
-        canLapsed(a, eventId, sub, at, ends, Stripe) or canEndedFirst(a, eventId, sub, Stripe))
+        canLapsed(a, eventId, sub, at, ends, Stripe) or canEndedFirst(a, eventId, sub, Stripe) or
+        canOrderPaid(a, eventId, order, payment, Stripe) or canOrderEnded(a, eventId, order, Stripe))
 
 pure def stepEachStripeEventIsKept(before: Account, via: str, after: Account): bool =
   before.taken.subseteq(after.taken) and (isStripes(via) or after.taken.subseteq(before.taken))
@@ -496,6 +516,133 @@ pure val eval_witness_sometimesResumedOnANewPlan = (
 )
 ```
 
+## Story: Pay for a domain
+
+> As a person buying a domain, I want to pay for it once on Stripe's page,
+> apart from my plan, have it renewed from my card at the registrar's price
+> unless I switch that off, and have my money back without asking when it
+> cannot be registered, so that a domain costs exactly what it says.
+
+[Domains](../hosting/domains.md#story-buy-a-domain) asks for each payment,
+refund and reminder; Billing only takes the money and says how it went.
+
+### A domain is paid for on its own Checkout, apart from the plan
+
+A purchase opens a one-off Checkout for the year's price, which keeps the
+card for renewals, and collects who registers it; a renewal is charged to
+that card. Only someone on a paid plan buys a domain, a renewal needs only
+that they have paid Stripe before, and a closed account pays for nothing:
+an order that cannot be paid ends at once and Domains is told. So does an
+order Stripe could not be asked to pay, such as a renewal after the buyer
+removed their card. An order never changes the plan, its month or its
+calls.
+
+```quint
+pure def ordered(a: Account, order: str): bool = a.orders.some(o => o.id == order)
+pure def orderAt(a: Account, order: str): Order = a.orders.select(o => o.id == order).nthOr(0, noOrder)
+pure def withOrder(order: str, changed: Order, a: Account): Account =
+  { ...a, orders: a.orders.listMap(o => if (o.id == order) changed else o) }
+pure def mayOrder(a: Account, renewal: bool): bool = not(a.closed) and a.customer != "" and (renewal or isPaid(a.plan))
+
+pure def canOpenOrder(a: Account, order: str, about: str, back: str, amount: int, renewal: bool, by: Party): bool =
+  by == Hosting and order != "" and about != "" and amount > 0 and not(ordered(a, order))
+pure def openOrder(a: Account, order: str, about: str, back: str, amount: int, renewal: bool, by: Party): Account =
+  { ...a, orders: a.orders.append({ id: order, about: about, back: back, amount: amount, renewal: renewal,
+    stage: if (mayOrder(a, renewal)) Opening else Ended, session: "", checkout: "", payment: "" }) }
+
+pure def canOrderOpened(a: Account, order: str, session: str, url: str, by: Party): bool =
+  by == Platform and session != "" and url != "" and orderAt(a, order).stage == Opening and not(orderAt(a, order).renewal)
+pure def orderOpened(a: Account, order: str, session: str, url: str, by: Party): Account =
+  withOrder(order, { ...orderAt(a, order), stage: Open, session: session, checkout: url }, a)
+
+pure def canOrderFailed(a: Account, order: str, by: Party): bool = by == Platform and orderAt(a, order).stage == Opening
+pure def orderFailed(a: Account, order: str, by: Party): Account = withOrder(order, { ...orderAt(a, order), stage: Ended }, a)
+
+pure def isOrders(via: str): bool =
+  via == "openOrder" or via == "orderOpened" or via == "orderFailed" or via == "orderPaid" or via == "orderEnded" or
+  via == "refund" or via == "refunded" or via == "remindRenewal"
+
+pure def stepAnOrderLeavesThePlan(before: Account, via: str, after: Account): bool =
+  isOrders(via) implies
+    (after.plan == before.plan and after.next == before.next and after.subscription == before.subscription and
+     after.period == before.period and after.used == before.used and after.held == before.held and after.holds == before.holds)
+```
+
+### Only Stripe says an order was paid or went unpaid, and a payment for an order that already ended is refunded in full
+
+A Checkout left unpaid ends when Stripe expires it, and a renewal Stripe
+cannot charge ends too; Domains is told either way. A Checkout is paid by
+card only, so a completed Checkout is a cleared payment. A charge Stripe
+makes after its order ended, such as one whose answer was lost while the
+order gave up, goes back to the buyer without Domains being told.
+
+```quint
+pure def waitsForPayment(a: Account, order: str): bool =
+  orderAt(a, order).stage == Opening or orderAt(a, order).stage == Open
+
+pure def canOrderPaid(a: Account, eventId: str, order: str, payment: str, by: Party): bool =
+  by == Stripe and fresh(a, eventId) and payment != "" and ordered(a, order) and
+  (waitsForPayment(a, order) or orderAt(a, order).stage == Ended)
+pure def orderPaid(a: Account, eventId: str, order: str, payment: str, by: Party): Account =
+  { ...withOrder(order, { ...orderAt(a, order), stage: if (waitsForPayment(a, order)) Paid else Refunding, payment: payment }, a),
+    taken: a.taken.union(Set(eventId)) }
+
+pure def canOrderEnded(a: Account, eventId: str, order: str, by: Party): bool =
+  by == Stripe and fresh(a, eventId) and waitsForPayment(a, order)
+pure def orderEnded(a: Account, eventId: str, order: str, by: Party): Account =
+  { ...withOrder(order, { ...orderAt(a, order), stage: Ended }, a), taken: a.taken.union(Set(eventId)) }
+
+pure def lawOnlyStripeSettlesAnOrder(a: Account, eventId: str, order: str, payment: str, by: Party): bool =
+  (canOrderPaid(a, eventId, order, payment, by) or canOrderEnded(a, eventId, order, by)) implies by == Stripe
+```
+
+### A paid order is refunded in full when Domains asks, and only a paid order
+
+The whole payment goes back; Stripe's answer that the refund was made marks
+it refunded.
+
+```quint
+pure def canRefund(a: Account, order: str, by: Party): bool = by == Hosting and orderAt(a, order).stage == Paid
+pure def refund(a: Account, order: str, by: Party): Account = withOrder(order, { ...orderAt(a, order), stage: Refunding }, a)
+
+pure def canRefunded(a: Account, order: str, by: Party): bool = by == Platform and orderAt(a, order).stage == Refunding
+pure def refunded(a: Account, order: str, by: Party): Account = withOrder(order, { ...orderAt(a, order), stage: Refunded }, a)
+
+pure def lawOnlyAPaidOrderIsRefunded(a: Account, order: str, by: Party): bool =
+  canRefund(a, order, by) implies (by == Hosting and orderAt(a, order).stage == Paid)
+
+pure def sometimesARefundedOrder(a: Account): bool = a.orders.some(o => o.stage == Refunded) and a.used == 0
+
+pure val eval_witness_sometimesARefundedOrder = (
+  ("subscribed", "evt_1", "sub_1", "cus_1", P20, 0, 2592000000, Stripe),
+  ("openOrder", "ord_1", "www.shop.example", "/p/prj_1/app/domain", 1200, false, Hosting),
+  ("orderOpened", "ord_1", "cs_1", "https://checkout.stripe.com/c/pay/cs_1", Platform),
+  ("orderPaid", "evt_2", "ord_1", "pi_1", Stripe),
+  ("refund", "ord_1", Hosting),
+  ("refunded", "ord_1", Platform)
+)
+```
+
+### A domain's renewal reminder goes by email to its buyer, at the address Stripe holds for them, with the amount
+
+Telling only notes the reminder as the last one asked for, and a closed
+account is told nothing.
+
+```quint
+pure def canRemindRenewal(a: Account, about: str, amount: int, renews: bool, ends: int, by: Party): bool =
+  by == Hosting and a.customer != "" and not(a.closed)
+pure def remindRenewal(a: Account, about: str, amount: int, renews: bool, ends: int, by: Party): Account =
+  { ...a, reminder: { about: about, amount: amount, renews: renews, ends: ends } }
+
+pure def sometimesAPaidOrder(a: Account): bool = a.orders.some(o => o.stage == Paid and o.renewal)
+
+pure val eval_witness_sometimesAPaidOrder = (
+  ("subscribed", "evt_1", "sub_1", "cus_1", P20, 0, 2592000000, Stripe),
+  ("openOrder", "ord_2", "www.shop.example", "/p/prj_1/app/domain", 1200, true, Hosting),
+  ("orderPaid", "evt_2", "ord_2", "pi_1", Stripe)
+)
+```
+
 ## Story: Watch each person's margin
 
 > As staff, I want each person's revenue for the month set against what
@@ -529,7 +676,7 @@ pure def lawLowestMarginFirstOrdersByMargin(m: Margin, m1: Margin, m2: Margin): 
 
 > As the control plane, I want billing's wires and tools declared beside
 > the account, so that pausing apps, opening Checkout and the portal, cancelling
-> the plan and reading the account are checked against the spec.
+> the plan, paying for domains and reading the account are checked against the spec.
 
 ### Billing declares its cross-area wires and tools
 
@@ -591,6 +738,32 @@ pure val acceptBuildsTellBilling: W::Wire = {
   name: "buildsTellBilling", side: W::Accept, from: "builds",
   after: Set("giveUp", "ready", "finish", "expire"), to: "billing",
   does: "tell", as: "Builds", onRefused: W::Drop, machine: reflected
+}
+
+pure val acceptHostingOrderBilling: W::Wire = {
+  name: "hostingOrderBilling", side: W::Accept, from: "hosting__domains",
+  after: Set("priced", "quoted"), to: "billing",
+  does: "openOrder", as: "Hosting", onRefused: W::Drop, machine: reflected
+}
+pure val emitBillingPaidHosting: W::Wire = {
+  name: "billingPaidHosting", side: W::Emit, from: "billing",
+  after: Set("orderPaid"), to: "hosting__domains",
+  does: "paid", as: "Billing", onRefused: W::Drop, machine: reflected
+}
+pure val emitBillingUnpaidHosting: W::Wire = {
+  name: "billingUnpaidHosting", side: W::Emit, from: "billing",
+  after: Set("openOrder", "orderEnded", "orderFailed"), to: "hosting__domains",
+  does: "unpaid", as: "Billing", onRefused: W::Drop, machine: reflected
+}
+pure val acceptHostingRefundBilling: W::Wire = {
+  name: "hostingRefundBilling", side: W::Accept, from: "hosting__domains",
+  after: Set("failRegistration", "failRenewal", "paid"), to: "billing",
+  does: "refund", as: "Hosting", onRefused: W::Drop, machine: reflected
+}
+pure val acceptHostingRemindBilling: W::Wire = {
+  name: "hostingRemindBilling", side: W::Accept, from: "hosting__domains",
+  after: Set("quoted"), to: "billing",
+  does: "remindRenewal", as: "Hosting", onRefused: W::Drop, machine: reflected
 }
 
 pure val acceptIdentityClosedBilling: W::Wire = {

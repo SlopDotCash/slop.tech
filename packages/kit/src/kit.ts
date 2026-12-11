@@ -2,7 +2,7 @@
 import type { Context, Effect, Layer, Schema, Stream } from "effect"
 import { serveCell as serving } from "./cell.vibe"
 import type { Permits } from "./cell.vibe"
-import { accept as accepting, bindTools as binding, cellsOf as grouping, defineArea as defining, emit as emitting, host as hosting } from "./compose.ts"
+import { accept as accepting, answeredOutside as answering, bindTools as binding, cellsOf as grouping, defineArea as defining, emit as emitting, host as hosting } from "./compose.ts"
 import { cellName as naming, everyInstance as anyKey, everyProject as allProjects, ids as minting, ownerOfSpace as spaceOwner, parseCellName as parsing, spaceOf as spaceOfPerson } from "./ids.ts"
 import { lifted as lifting, wholeState as whole } from "./lens.vibe"
 import { verifiedFrom as verifying } from "./principal.ts"
@@ -181,6 +181,7 @@ export interface ToolHandler<Input, Out> {
   /** @throws {never} */ readonly at: (input: Input) => { readonly cell: CellRef; readonly key: InstanceKey }
   /** @throws {never} */ readonly whose?: (input: Input) => CellRef
   readonly run: (acting: Acting, input: Input, send: SendIn) => Effect.Effect<Out, ToolError>
+  readonly outside?: (decided: Out, input: Input) => Effect.Effect<unknown, ToolError, ProviderInputs>
 }
 export type SendIn = <Ev, By>(key: InstanceKey, event: Ev, by: By, detail?: unknown) => Effect.Effect<{ readonly before: unknown; readonly after: unknown }, ToolError>
 
@@ -263,6 +264,8 @@ export interface AreaDraft<Name extends string, R> extends Omit<AreaModule<Name>
 }
 /** @throws {never} */
 export const defineArea: <Name extends string, R>(area: AreaDraft<Name, R>) => AreaModule<Name> = defining
+/** @throws {never} */
+export const answeredOutside: (tool: BoundTool, input: unknown, reply: Reply) => Effect.Effect<Reply, never, ProviderInputs> = answering
 
 export interface ProviderInputsShape {
   readonly secrets: Readonly<Record<string, string>>
@@ -294,11 +297,13 @@ export interface Endpoints {
   readonly cloudflare: string
   readonly oauth: string; readonly clock: string
   readonly email: string; readonly llm: string; readonly turnstile: string; readonly r2: string
+  readonly registrar: string
 }
 export const unwiredEndpoints: Endpoints = {
   stripe: "", boat: "", artifacts: "", cloudflare: "",
   oauth: "", clock: "",
   email: "", llm: "", turnstile: "", r2: "",
+  registrar: "",
 }
 
 export interface CellDef<K extends CellKind> {

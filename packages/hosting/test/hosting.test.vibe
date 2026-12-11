@@ -278,13 +278,11 @@ it.live(`Use a domain I own (${storyDomain})`, () =>
       }
       const developer = try call(cells, memberOf(org, "Editor"), "hosting_connectDomain", { ...at, host: shop })
       try check(!developer.ok, "a developer cannot connect a domain")
-      const whole = try value<Connected>(cells, owner, "hosting_connectDomain", { ...at, host: "example.co.uk" })
-      try same([whole.connected, whole.whatToDo.includes("a part before your domain")], [false, true])
       try control(endpoints, config, "script", { hostnameActivationMs: 10 * 3_600_000 })
       try value(cells, owner, "hosting_connectDomain", { ...at, host: "Shop.Example.co.uk" })
       const waiting = try value<{ readonly domain: Domain; readonly record: { readonly type: string; readonly name: string; readonly value: string } }>(cells, owner, "hosting_readDomain", at)
       try same([waiting.domain.standing, waiting.domain.host, waiting.record], ["SettingUp", shop, { type: "CNAME", name: "shop", value: "origin.slop.tech" }])
-      try same(try route(config, routeKeys.domain(shop)), { host: shop, app, standing: "setting_up" })
+      try same(try route(config, routeKeys.domain(shop)), { host: shop, bare: "", app, standing: "setting_up" })
 
       for (let minute = 0; minute < 60; minute++) try cells.advance(60_000)
       const unseen = try value<{ readonly domain: Domain; readonly whatToDo: string }>(cells, owner, "hosting_readDomain", at)
@@ -293,7 +291,7 @@ it.live(`Use a domain I own (${storyDomain})`, () =>
       try cells.advance(120_000)
       const active = try value<{ readonly domain: Domain }>(cells, owner, "hosting_readDomain", at)
       try same(active.domain.standing, "Active")
-      try same(try route(config, routeKeys.domain(shop)), { host: shop, app, standing: "active" })
+      try same(try route(config, routeKeys.domain(shop)), { host: shop, bare: "", app, standing: "active" })
 
       const rival: OrgId = ids.make("OrgId")
       const rivalAt = { org: rival, project }
@@ -307,13 +305,13 @@ it.live(`Use a domain I own (${storyDomain})`, () =>
       const kept = try value<{ readonly domain: Domain }>(cells, owner, "hosting_readDomain", at)
       const rivals = try value<{ readonly domain: Domain }>(cells, rivalOwner, "hosting_readDomain", rivalAt)
       try same([kept.domain.standing, rivals.domain.standing], ["Active", "NoDomain"])
-      try same(try route(config, routeKeys.domain(shop)), { host: shop, app, standing: "active" })
+      try same(try route(config, routeKeys.domain(shop)), { host: shop, bare: "", app, standing: "active" })
 
       try control(endpoints, config, "script", { moveHostname: shop })
       try cells.advance(3_600_000)
       const moved = try value<{ readonly domain: Domain; readonly whatToDo: string }>(cells, owner, "hosting_readDomain", at)
       try same([moved.domain.standing, moved.domain.problem], ["NeedsAttention", "RecordWrong"])
-      try same(try route(config, routeKeys.domain(shop)), { host: shop, app, standing: "needs_attention" })
+      try same(try route(config, routeKeys.domain(shop)), { host: shop, bare: "", app, standing: "needs_attention" })
 
       try removeHostname(endpoints, config, shop)
       try value(cells, memberOf(org, "Owner"), "hosting_disconnectDomain", { ...at, host: shop })
@@ -326,13 +324,17 @@ it.live(`Use a domain I own (${storyDomain})`, () =>
       try value(cells, owner, "hosting_disconnectDomain", { ...at, host: shop })
       const again = try value<Connected>(cells, owner, "hosting_connectDomain", { ...at, host: shop })
       try same([again.connected, again.whatToDo.includes("still disconnecting")], [false, true])
-      const www = try value<Connected>(cells, owner, "hosting_connectDomain", { ...at, host: "www.example.co.uk" })
-      try same([www.connected, www.whatToDo], [true, ""])
+      const suffix = try value<Connected>(cells, owner, "hosting_connectDomain", { ...at, host: "co.uk" })
+      try same([suffix.connected, suffix.whatToDo], [false, "Enter a domain such as example.com."])
+      const whole = try value<Connected & { readonly host: string; readonly forward?: { readonly from: string; readonly to: string } }>(cells, owner, "hosting_connectDomain", { ...at, host: "example.co.uk" })
+      try same([whole.connected, whole.whatToDo, whole.host, whole.forward?.from, whole.forward?.to], [true, "", "www.example.co.uk", "example.co.uk", "www.example.co.uk"])
       const moving = try value<{ readonly domain: Domain; readonly record: { readonly name: string } }>(cells, owner, "hosting_readDomain", at)
-      try same([moving.domain.host, moving.domain.standing, moving.record.name], ["www.example.co.uk", "SettingUp", "www"])
+      try same([moving.domain.host, moving.domain.bare, moving.domain.standing, moving.record.name], ["www.example.co.uk", "example.co.uk", "SettingUp", "www"])
+      const settingUp = { host: "www.example.co.uk", bare: "example.co.uk", app, standing: "setting_up" }
+      try same([try route(config, routeKeys.domain("www.example.co.uk")), try route(config, routeKeys.domain("example.co.uk"))], [settingUp, undefined])
       try cells.advance(60_000)
       const shopNow = try value<Connected>(cells, rivalOwner, "hosting_connectDomain", { ...rivalAt, host: shop })
-      try same([try route(config, routeKeys.domain(shop)), shopNow.connected], [{ host: shop, app: appKey(rival, project), standing: "setting_up" }, true])
+      try same([try route(config, routeKeys.domain(shop)), shopNow.connected], [{ host: shop, bare: "", app: appKey(rival, project), standing: "setting_up" }, true])
       try cells.close()
     }
   },

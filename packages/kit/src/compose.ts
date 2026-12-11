@@ -1,6 +1,6 @@
-import { Context, Effect, Layer } from "effect"
+import { Context, Effect, Layer, Schema } from "effect"
 import type { Permits } from "./cell.vibe"
-import type { AcceptRule, AreaDraft, AreaModule, BoundTool, CellDef, CellKind, CellRef, EmitRule, GenMachine, Host, IdemKey, InstanceKey, Job, ToolHandler, ToolInstance, WireInstance } from "./kit.ts"
+import type { AcceptRule, AreaDraft, AreaModule, BoundTool, CellDef, CellKind, CellRef, EmitRule, GenMachine, Host, IdemKey, InstanceKey, Job, Reply, ToolError, ToolHandler, ToolInstance, WireInstance } from "./kit.ts"
 import { wholeState } from "./lens.vibe"
 import { ProviderInputs } from "./services.ts"
 import type { CellStore, Clock, Peers, Progress, Projector } from "./services.ts"
@@ -100,7 +100,31 @@ export function defineArea<Name extends string, R>(area: AreaDraft<Name, R>): Ar
     areaJobs.add(wrapped)
     return wrapped
   }
-  return { ...area, hosts: area.hosts.map((h) => ({ ...h, jobs: h.jobs.map(provided) })) }
+  const outsideOwn = (tool: BoundTool): BoundTool => {
+    const outside = tool.handler.outside
+    if (outside === undefined) return tool
+    return {
+      ...tool,
+      handler: {
+        ...tool.handler,
+        outside: (decided: unknown, input: unknown) =>
+          ProviderInputs.use(({ secrets, endpoints }) => Effect.provideService(outside(decided, input), ProviderInputs, { secrets: own(secrets), endpoints })),
+      },
+    }
+  }
+  return { ...area, hosts: area.hosts.map((h) => ({ ...h, jobs: h.jobs.map(provided) })), tools: area.tools.map(outsideOwn) }
+}
+
+/** @throws {never} */
+export function answeredOutside(tool: BoundTool, input: unknown, reply: Reply): Effect.Effect<Reply, never, ProviderInputs> {
+  const outside = tool.handler.outside
+  if (reply.kind !== "done" || outside === undefined) return Effect.succeed(reply)
+  return Schema.decodeUnknownEffect(tool.input as Schema.Codec<unknown>)(input).pipe(
+    Effect.mapError((error): ToolError => ({ kind: "NotAnInput", issues: String(error) })),
+    Effect.flatMap((decoded) => outside(reply.value, decoded)),
+    Effect.map((value): Reply => ({ ...reply, value })),
+    Effect.catch((why: ToolError) => Effect.succeed<Reply>({ kind: "refused", why })),
+  )
 }
 
 const ownsHost = (area: AreaModule<string>, kind: CellKind) => area.hosts.some((h: AnyHost) => h.cell === kind)

@@ -148,6 +148,13 @@ export interface RefusalSpec {
 }
 
 /** @throws {never} */
+export function forwardResponse(request: Request, host: string): Response {
+  const asked = URL.parse(request.url)
+  const rest = asked === null ? "/" : `${asked.pathname}${asked.search}`
+  return new Response(null, { status: 302, headers: { location: `https://${host}${rest}`, "cache-control": "no-store", "referrer-policy": "no-referrer" } })
+}
+
+/** @throws {never} */
 export function refusalResponse(request: Request, spec: RefusalSpec): Response {
   const baseHeaders: Record<string, string> = {
     "cache-control": "no-store",

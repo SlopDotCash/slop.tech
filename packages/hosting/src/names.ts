@@ -62,3 +62,8 @@ export function partBeforeDomain(host: string): string | undefined {
   const { domain, subdomain } = parse(host)
   return domain === null || subdomain === null || subdomain === "" ? undefined : subdomain
 }
+
+/** @throws {never} */
+export function wholeDomainOf(host: string): string | undefined {
+  return parse(host).domain ?? undefined
+}

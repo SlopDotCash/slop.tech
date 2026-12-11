@@ -10,17 +10,18 @@ import { email } from "./email.vibe";
 import { llm } from "./llm.vibe";
 import { turnstile } from "./turnstile.vibe";
 import { r2 } from "./r2.vibe";
+import { registrar } from "./registrar.vibe";
 
 export const twins = {
   stripe, boat, artifacts, cloudflare,
   oauth, clock,
-  email, llm, turnstile, r2,
+  email, llm, turnstile, r2, registrar,
 } satisfies Record<string, Twin>;
 export type TwinName = keyof typeof twins;
 export const twinNames: ReadonlyArray<TwinName> = [
   "stripe", "boat", "artifacts", "cloudflare",
   "oauth", "clock",
-  "email", "llm", "turnstile", "r2",
+  "email", "llm", "turnstile", "r2", "registrar",
 ];
 export const startTwins = (which: ReadonlyArray<TwinName> = twinNames, port?: number) => serveTwins(which.map((name) => twins[name]), port);
 export { DEFAULT_NAMESPACE, NAMESPACE_COOKIE, NAMESPACE_HEADER, Twins } from "./server.vibe";

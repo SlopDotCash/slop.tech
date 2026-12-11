@@ -1,4 +1,4 @@
-// spec/hosting/index.md, "Story: Open the preview"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/index.md, "Story: Keep the app up"; spec/hosting/domains.md, "Story: Use a domain I own"
+// spec/hosting/index.md, "Story: Open the preview"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/index.md, "Story: Keep the app up"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/domains.md, "Story: Buy a domain"
 import { assert, it } from "@effect/vitest"
 import { appKey, appRoute, appScripts, routeKeys } from "@vc/hosting"
 import dispatchWorker, {
@@ -488,36 +488,54 @@ it.live(`Keep the app up: a paused, taken-down or failing app shows a safe page,
   )
 })
 
-it.live(`Use a domain I own: a connected domain shows Setting up until its record is seen, then serves the published app from the routes namespace (spec/hosting/domains.md, "Story: Use a domain I own")`, () => effect {
+it.live(`Use a domain I own: a connected domain shows Setting up until its record is seen, then serves the published app from the routes namespace, its whole name and the app's own address forward to it while it is Active, and the preview stays where it was (spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/domains.md, "Story: Buy a domain")`, () => effect {
   const project = "prj_shop"
   const scripts = try scriptsOf(project)
-  const records = (standing: string): ReadonlyArray<readonly [string, unknown]> => [
-    [routeKeys.domain("shop.example"), { host: "shop.example", app: appKey(org, project), standing }],
-    [routeKeys.app(appKey(org, project)), appRoute(org, project, checkedApp, scripts)],
-  ]
+  const app = appKey(org, project)
+  const records = (standing: string): ReadonlyArray<readonly [string, unknown]> => {
+    const route = { host: "www.shop.example", bare: "shop.example", app, standing }
+    return [
+      [routeKeys.domain("www.shop.example"), route],
+      [routeKeys.domain("shop.example"), route],
+      [routeKeys.name("shop"), { name: "shop", app }],
+      [routeKeys.named(app), { name: "shop", app }],
+      [routeKeys.app(app), appRoute(org, project, checkedApp, scripts)],
+      ...(standing === "active" ? [[routeKeys.forwards(app), { app, host: "www.shop.example" }] as const] : []),
+    ]
+  }
   const dispatcher = makeEchoDispatcher()
   const waits = makeWaitCollector()
-  const fetchDomain = (standing: string) =>
-    promise(() => dispatchWorker.fetch(makeReq("https://Shop.Example/menu"), { DISPATCHER: dispatcher.binding, ROUTE_STORE: makeKvStore(records(standing)), CLOCK_NOW: () => 0 }, waits.ctx))
+  const fetchAt = (standing: string, url: string) =>
+    promise(() => dispatchWorker.fetch(makeReq(url), { DISPATCHER: dispatcher.binding, ROUTE_STORE: makeKvStore(records(standing)), CLOCK_NOW: () => 0 }, waits.ctx))
+  const fetchDomain = (standing: string) => fetchAt(standing, "https://WWW.Shop.Example/menu")
 
   const settingUp = try fetchDomain("setting_up")
   const settingUpPage = try promise(() => settingUp.text())
+  const bareSettingUp = try fetchAt("setting_up", "https://shop.example/menu")
+  const addressSettingUp = try fetchAt("setting_up", "https://shop.slop.tech/menu")
   const attention = try fetchDomain("needs_attention")
   const leaving = try fetchDomain("disconnecting")
   const active = try fetchDomain("active")
   const activeBody = try promise(() => active.text())
+  const bare = try fetchAt("active", "https://shop.example/menu?table=4")
+  const address = try fetchAt("active", "https://shop.slop.tech/menu")
+  const preview = try fetchAt("active", "https://shop--preview.slop.tech/menu")
   try promise(() => waits.flush())
 
   try same(
     {
-      settingUp: [settingUp.status, settingUpPage.includes("Setting Up")],
+      settingUp: [settingUp.status, settingUpPage.includes("Setting Up"), bareSettingUp.status, addressSettingUp.status],
       others: [attention.status, leaving.status],
-      active: [active.status, activeBody, readHeader(dispatcher.calls[0]?.request, "x-forwarded-host")],
+      active: [active.status, activeBody, readHeader(dispatcher.calls[1]?.request, "x-forwarded-host")],
+      forwarded: [bare.status, bare.headers.get("location"), address.status, address.headers.get("location")],
+      preview: (preview.headers.get("location") ?? "").startsWith("https://www.shop.example"),
     },
     {
-      settingUp: [404, true],
+      settingUp: [404, true, 404, 200],
       others: [404, 404],
-      active: [200, `served:${scripts.published}`, "shop.example"],
+      active: [200, `served:${scripts.published}`, "www.shop.example"],
+      forwarded: [302, "https://www.shop.example/menu?table=4", 302, "https://www.shop.example/menu"],
+      preview: false,
     },
   )
 })

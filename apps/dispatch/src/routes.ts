@@ -22,16 +22,21 @@ export type NameRoute = typeof NameRoute.Type
 
 const DomainRoute = Schema.Struct({
   host: Schema.String,
+  bare: Schema.String,
   app: Schema.String,
   standing: Schema.Literals(["setting_up", "active", "needs_attention", "disconnecting"]),
 })
 export type DomainRoute = typeof DomainRoute.Type
+
+const ForwardRoute = Schema.Struct({ app: Schema.String, host: Schema.String })
+export type ForwardRoute = typeof ForwardRoute.Type
 
 export const routeKeys = {
   app: (app: string): string => `app:${app}`,
   name: (name: string): string => `name:${name.toLowerCase()}`,
   named: (app: string): string => `named:${app}`,
   domain: (host: string): string => `domain:${host.toLowerCase()}`,
+  forwards: (app: string): string => `forwards:${app}`,
 }
 
 export interface RouteStore {
@@ -84,6 +89,7 @@ export type Resolved =
   | { readonly kind: "serve"; readonly org: string; readonly project: string; readonly script: string; readonly env: RouteEnv }
   | { readonly kind: "preview"; readonly org: string; readonly project: string; readonly script: string; readonly env: RouteEnv; readonly audience: AppRoute["audience"]; readonly epoch: number }
   | { readonly kind: "refuse"; readonly org?: string; readonly project?: string; readonly refusal: RefusalSpec }
+  | { readonly kind: "forward"; readonly host: string }
 
 const notFound: Resolved = {
   kind: "refuse",
@@ -121,22 +127,31 @@ function servePreview(app: AppRoute): Resolved {
   return { kind: "preview", org: app.org, project: app.project, script: app.preview, env: "preview", audience: app.audience, epoch: app.epoch }
 }
 
-async function appNamed(store: RouteStore, name: string): Promise<AppRoute | undefined> {
+async function appNamed(store: RouteStore, name: string): Promise<string | undefined> {
   const claim = await readAs(store, NameRoute, routeKeys.name(name))
   if (claim === undefined) return undefined
   const current = await readAs(store, NameRoute, routeKeys.named(claim.app))
-  if (current === undefined || current.name !== claim.name) return undefined
-  return readAs(store, AppRoute, routeKeys.app(claim.app))
+  return current === undefined || current.name !== claim.name ? undefined : claim.app
+}
+
+async function servedApp(store: RouteStore, named: string, part: "preview" | "published"): Promise<Resolved> {
+  if (part === "published") {
+    const forwarded = await readAs(store, ForwardRoute, routeKeys.forwards(named))
+    if (forwarded !== undefined && forwarded.app === named) return { kind: "forward", host: forwarded.host }
+  }
+  const app = await readAs(store, AppRoute, routeKeys.app(named))
+  if (app === undefined) return notFound
+  return part === "preview" ? servePreview(app) : servePublished(app)
 }
 
 export async function resolveRoute(store: RouteStore, host: Exclude<ParsedHost, { readonly kind: "invalid" }>): Promise<Resolved> {
   if (host.kind === "app") {
-    const app = await appNamed(store, host.name)
-    if (app === undefined) return notFound
-    return host.part === "preview" ? servePreview(app) : servePublished(app)
+    const named = await appNamed(store, host.name)
+    return named === undefined ? notFound : servedApp(store, named, host.part)
   }
   const domain = await readAs(store, DomainRoute, routeKeys.domain(host.host))
   if (domain === undefined || domain.standing === "disconnecting") return notFound
+  if (domain.standing === "active" && domain.host !== host.host) return { kind: "forward", host: domain.host }
   if (domain.standing === "setting_up") {
     return {
       kind: "refuse",

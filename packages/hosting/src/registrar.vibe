@@ -1,0 +1,186 @@
+// spec/hosting/domains.md, "Story: Buy a domain"
+import type { Endpoints } from "@vc/kit"
+import type { Registrant } from "../gen/hosting__domains.effect.vibe"
+
+export error RegistrarError { retryable: boolean; reached: boolean; message: string }
+
+export interface Offer {
+  readonly name: string
+  readonly price: number
+  readonly renewalPrice: number
+  readonly available: boolean
+}
+
+export service Registrar {
+  search(query: string): ReadonlyArray<Offer>!RegistrarError
+  check(name: string): Offer!RegistrarError
+  register(input: { readonly name: string; readonly price: number; readonly registrant: Registrant }): number!RegistrarError
+  pointAt(name: string, target: string): boolean!RegistrarError
+  renewalPriceOf(name: string): (number | undefined)!RegistrarError
+  renew(input: { readonly name: string; readonly price: number; readonly ends: number }): number!RegistrarError
+  transferCode(name: string): string!RegistrarError
+}
+
+export const registrarSecrets = { username: "REGISTRAR_USERNAME", token: "REGISTRAR_TOKEN" } as const
+
+interface Answered { readonly status: number; readonly json: unknown }
+
+interface NameComOffer {
+  readonly domainName?: string
+  readonly purchasable?: boolean
+  readonly purchasePrice?: number
+  readonly renewalPrice?: number
+}
+
+interface NameComDomain { readonly domain?: { readonly expireDate?: string; readonly renewalPrice?: number } }
+
+interface NameComRecord { readonly host?: string; readonly type?: string; readonly answer?: string }
+
+const twoDigitCallingCodes: ReadonlySet<string> = new Set([
+  "20", "27", "30", "31", "32", "33", "34", "36", "39", "40", "41", "43", "44", "45", "46", "47", "48", "49",
+  "51", "52", "53", "54", "55", "56", "57", "58", "60", "61", "62", "63", "64", "65", "66",
+  "81", "82", "84", "86", "90", "91", "92", "93", "94", "95", "98",
+])
+
+function registryPhone(phone: string): string {
+  const digits = phone.replace(/[^\d+]/g, "")
+  if (!/^\+\d{5,15}$/.test(digits)) return phone
+  const number = digits.slice(1)
+  const codeLength = number.startsWith("1") || number.startsWith("7") ? 1 : twoDigitCallingCodes.has(number.slice(0, 2)) ? 2 : 3
+  return `+${number.slice(0, codeLength)}.${number.slice(codeLength)}`
+}
+
+const cents = (dollars: number | undefined) => (dollars === undefined ? 0 : Math.round(dollars * 100))
+
+function offerOf(raw: NameComOffer): Offer | undefined {
+  if (raw.domainName === undefined) return undefined
+  const price = cents(raw.purchasePrice)
+  return { name: raw.domainName.toLowerCase(), price, renewalPrice: cents(raw.renewalPrice), available: raw.purchasable === true && price > 0 }
+}
+
+function contactOf(registrant: Registrant) {
+  const words = registrant.name.trim().split(/\s+/)
+  const lastName = words.length > 1 ? words[words.length - 1] ?? "" : registrant.name.trim()
+  const firstName = words.length > 1 ? words.slice(0, -1).join(" ") : registrant.name.trim()
+  return {
+    firstName, lastName, address1: registrant.street, city: registrant.city, state: registrant.region,
+    zip: registrant.postcode, country: registrant.country, phone: registryPhone(registrant.phone), email: registrant.email,
+  }
+}
+
+export function registrarLayer(secrets: Readonly<Record<string, string>>, endpoints: Endpoints): Layer.Layer<Registrar> {
+  const base = endpoints.registrar.replace(/\/+$/, "")
+  const username = secrets[registrarSecrets.username] ?? ""
+  const token = secrets[registrarSecrets.token] ?? ""
+  const namespaced: Record<string, string> = secrets.TWIN_NAMESPACE !== undefined && secrets.TWIN_NAMESPACE !== "" ? { "x-vibestack-namespace": secrets.TWIN_NAMESPACE } : {}
+  const missing = [...(base === "" ? ["VC_ENDPOINTS.registrar"] : []), ...(username === "" ? [registrarSecrets.username] : []), ...(token === "" ? [registrarSecrets.token] : [])]
+
+  return Layer.effect(
+    Registrar,
+    effect {
+      const http = try HttpClient.HttpClient
+
+      effect function answered(method: "GET" | "POST", path: string, body?: unknown): Answered!RegistrarError {
+        if (missing.length > 0) throw new RegistrarError({ retryable: false, reached: false, message: `the registrar is not wired: ${missing.join(", ")} missing` })
+        const headers: Record<string, string> = { ...namespaced, authorization: `Basic ${btoa(`${username}:${token}`)}` }
+        const request = method === "GET"
+          ? HttpClientRequest.get(`${base}${path}`) |> HttpClientRequest.setHeaders(%, headers)
+          : HttpClientRequest.post(`${base}${path}`)
+            |> HttpClientRequest.setHeaders(%, headers)
+            |> HttpClientRequest.bodyText(%, JSON.stringify(body ?? {}), "application/json")
+        const response = http.execute(request) catch effect () => {
+          throw new RegistrarError({ retryable: true, reached: false, message: `the registrar is unreachable at ${path}` })
+        }
+        const json = response.json catch () => ({})
+        return { status: response.status, json }
+      }
+
+      function refused(path: string, said: Answered) {
+        const why = said.json as { readonly message?: string; readonly details?: string }
+        const retryable = said.status >= 500 || said.status === 429
+        return new RegistrarError({ retryable, reached: !retryable, message: `registrar ${path} failed (${said.status}): ${why.message ?? ""} ${why.details ?? ""}`.trim() })
+      }
+
+      effect function call<T>(method: "GET" | "POST", path: string, body?: unknown): T!RegistrarError {
+        const said = try answered(method, path, body)
+        if (said.status >= 400) throw refused(path, said)
+        return said.json as T
+      }
+
+      effect function held(name: string): (NameComDomain | undefined)!RegistrarError {
+        const path = `/v4/domains/${encodeURIComponent(name)}`
+        const said = try answered("GET", path)
+        if (said.status === 404) return undefined
+        if (said.status >= 400) throw refused(path, said)
+        return { domain: said.json as NameComDomain["domain"] }
+      }
+
+      effect function expiryOf(answered: NameComDomain) {
+        const at = Date.parse(answered.domain?.expireDate ?? "")
+        if (Number.isNaN(at)) throw new RegistrarError({ retryable: false, reached: true, message: "the registrar did not say when the domain ends" })
+        return at
+      }
+
+      effect function check(name: string) {
+        const found = try call<{ readonly results?: ReadonlyArray<NameComOffer> }>("POST", "/v4/domains:checkAvailability", { domainNames: [name] })
+        const offer = (found.results ?? []).map(offerOf).find((each) => each?.name === name)
+        return offer ?? { name, price: 0, renewalPrice: 0, available: false }
+      }
+
+      return {
+        effect search(query) {
+          const found = try call<{ readonly results?: ReadonlyArray<NameComOffer> }>("POST", "/v4/domains:search", { keyword: query })
+          return (found.results ?? []).flatMap((raw) => {
+            const offer = offerOf(raw)
+            return offer === undefined ? [] : [offer]
+          })
+        },
+        check,
+        effect register(input) {
+          const already = try held(input.name)
+          if (already !== undefined) return try expiryOf(already)
+          const made = try call<NameComDomain>("POST", "/v4/domains", {
+            domain: { domainName: input.name, contacts: { registrant: contactOf(input.registrant) }, privacyEnabled: true, autorenewEnabled: false },
+            purchasePrice: input.price / 100,
+            years: 1,
+          })
+          return try expiryOf(made)
+        },
+        effect pointAt(name, target) {
+          const path = `/v4/domains/${encodeURIComponent(name)}/records`
+          const said = try answered("GET", path)
+          if (said.status === 404) return false
+          if (said.status >= 400) throw refused(path, said)
+          const listed = said.json as { readonly records?: ReadonlyArray<NameComRecord> }
+          const wanted = [{ host: "www", type: "CNAME", answer: target, ttl: 300 }, { host: "", type: "ANAME", answer: target, ttl: 300 }]
+          for (const record of wanted) {
+            const there = (listed.records ?? []).some((r) => (r.host ?? "") === record.host && r.type === record.type && r.answer?.replace(/\.$/, "") === target)
+            if (!there) try call<unknown>("POST", path, record)
+          }
+          return true
+        },
+        effect renewalPriceOf(name) {
+          const already = try held(name)
+          if (already === undefined) return undefined
+          const price = cents(already.domain?.renewalPrice)
+          if (price <= 0) throw new RegistrarError({ retryable: false, reached: true, message: `the registrar gave no renewal price for ${name}` })
+          return price
+        },
+        effect renew(input) {
+          const already = try held(input.name)
+          if (already === undefined) throw new RegistrarError({ retryable: false, reached: true, message: `${input.name} is not on the registrar account` })
+          const ends = try expiryOf(already)
+          if (ends > input.ends) return ends
+          const renewed = try call<NameComDomain>("POST", `/v4/domains/${encodeURIComponent(input.name)}:renew`, { purchasePrice: input.price / 100, years: 1 })
+          return try expiryOf(renewed)
+        },
+        effect transferCode(name) {
+          try call<unknown>("POST", `/v4/domains/${encodeURIComponent(name)}:unlock`, {})
+          const code = try call<{ readonly authCode?: string }>("GET", `/v4/domains/${encodeURIComponent(name)}:getAuthCode`)
+          if (code.authCode === undefined || code.authCode === "") throw new RegistrarError({ retryable: true, reached: true, message: "the registrar gave no transfer code" })
+          return code.authCode
+        },
+      }
+    },
+  ) |> Layer.provide(%, FetchHttpClient.layer)
+}
