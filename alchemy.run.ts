@@ -19,7 +19,7 @@ import { cacheGateway } from "./apps/cache-gateway/deploy/cache-gateway.ts";
 import { dispatch } from "./apps/dispatch/deploy/dispatch.ts";
 
 await import("vibelang/register");
-const { control } = await import("./apps/control/deploy/control.ts");
+const { control, verifyControl } = await import("./apps/control/deploy/control.ts");
 
 const webDist = path.resolve(import.meta.dirname, "apps/web/dist");
 
@@ -47,16 +47,10 @@ const VerifySlopTech = Alchemy.Action(
     readonly cacheGatewayVersion: string | undefined;
   }) =>
     Effect.tryPromise(async () => {
+      const assets = hashAssetDirectory(webDist);
+      if (assets.hash !== input.assetHash) throw new Error("Web assets changed during deployment.");
       const [controlReceipt, dispatchReceipt, cacheReceipt] = await Promise.all([
-        verifyDeploymentEndpoints(
-          input.controlUrl,
-          [
-            { path: "/api/v1/health", expectedStatus: 200, expectJson: Schema.is(Schema.Struct({ ok: Schema.Literal(true) })) },
-            { path: "/", expectedStatus: 200, bodyIncludes: ['id="root"'] },
-            { path: "/auth/get-session", expectedStatus: 200, expectJson: (session) => session === null },
-          ],
-          { assetHash: input.assetHash },
-        ),
+        verifyControl(input.controlUrl, assets, input.revision),
         verifyDeploymentEndpoints(input.dispatchUrl, [{
           path: "/",
           headers: { accept: "application/json" },
@@ -194,6 +188,8 @@ export default Alchemy.Stack(
     }
     const cacheConfig = runtimeConfig("SLOP_CACHE_CONFIG", !ctx.dev);
     const assets = hashAssetDirectory(webDist);
+    const revision = process.env.DEPLOY_SHA ?? process.env.GITHUB_SHA;
+    if (revision !== undefined && !/^[a-f0-9]{40}$/.test(revision)) throw new Error("Deploy requires a full Git commit SHA.");
     const dispatchNamespaceName = `vibecloud-tenants-${stageTarget.stage}`;
     const controlRouting = controlDomain === "slop.tech"
       ? { routes: [{ pattern: "slop.tech/*", zoneName: "slop.tech" }] }
@@ -213,6 +209,7 @@ export default Alchemy.Stack(
       ...controlRouting,
       env: {
         ...controlConfig,
+        ...(revision ? { DEPLOY_SHA: revision } : {}),
         ...(controlDomain ? { VC_ORIGIN: `https://${controlDomain}` } : {}),
         CLOUDFLARE_DISPATCH_NAMESPACE: dispatchNamespaceName,
         STORAGE: controlStorage,
@@ -271,7 +268,7 @@ export default Alchemy.Stack(
       dispatchUrl,
       cacheGatewayUrl,
       assetHash: assets.hash,
-      revision: process.env.DEPLOY_SHA ?? process.env.GITHUB_SHA,
+      revision,
       controlVersion: controlWorker.versionId,
       dispatchVersion: dispatchWorker.versionId,
       cacheGatewayVersion: cacheGatewayWorker.versionId,

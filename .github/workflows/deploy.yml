@@ -40,16 +40,6 @@ jobs:
       ALCHEMY_FAST_DISTILLED: '1'
       ALCHEMY_STATE_STORE: cloudflare
     steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ env.DEPLOY_SHA }}
-          persist-credentials: false
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
-        with:
-          node-version-file: .nvmrc
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm all build --force
       - name: Confirm main and CI
         env:
           GH_TOKEN: ${{ github.token }}
@@ -75,6 +65,24 @@ jobs:
               echo '::error::The main commit must pass a staging deployment before it can go to production.'
               exit 1
             fi
+          fi
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.DEPLOY_SHA }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm all build
+      - name: Check that main did not move during the build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" != "$DEPLOY_SHA" ]]; then
+            echo '::error::A newer commit reached main during the build. Deploy the latest checked commit.'
+            exit 1
           fi
       - name: Deploy and verify ${{ env.DEPLOY_STAGE }}
         env:

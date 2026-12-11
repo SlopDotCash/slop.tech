@@ -81,6 +81,7 @@ const controlSecretNames: ReadonlyArray<string> = [
   "STAFF_SECRET",
   "STAFF_ALLOWLIST",
   "VC_ORIGIN",
+  "DEPLOY_SHA",
   "CF_ACCOUNT_ID",
   "CF_API_TOKEN",
   "CF_EMAIL_TOKEN",

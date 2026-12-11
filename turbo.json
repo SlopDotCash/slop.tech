@@ -98,6 +98,13 @@
         "ALCHEMY_TEST_STAGE"
       ]
     },
+    "@vc/control#test:deploy": {
+      "dependsOn": [
+        "@vc/web#build",
+        "build"
+      ],
+      "cache": false
+    },
     "deploy": {
       "dependsOn": [
         "build",
