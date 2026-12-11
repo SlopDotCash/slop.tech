@@ -95,5 +95,16 @@ it.live(`Share a prototype and comment/approve as a client: share link, anonymou
     const afterExpiry = try done<ReviewSnapshot>(try builder.tool("review_readReview", base, ids.make("IdemKey")), "readReview after expiry")
     try same(afterExpiry.state.expiry, "Expired")
     try check(!afterExpiry.linkOpens, "expired link is closed")
+    try builder.tool("review_setExpiry", base, ids.make("IdemKey"))
+    const day = 24 * 3_600_000
+    try cells.advance(3 * day)
+    try builder.tool("review_setExpiry", base, ids.make("IdemKey"))
+    const renewedAt = cells.clockNow()
+    try cells.advance(5 * day)
+    const renewed = try done<ReviewSnapshot>(try client.tool("review_openLink", { ...base, who: 1, member: false }, ids.make("IdemKey")), "open renewed link")
+    try check(renewed.linkOpens, "renewal replaced the old expiry")
+    try cells.setClock(renewedAt + 7 * day + 1000)
+    const closed = try done<ReviewSnapshot>(try builder.tool("review_readReview", { ...base, who: 1 }, ids.make("IdemKey")), "read renewed link at expiry")
+    try same(closed.state.expiry, "Expired")
   }
 })

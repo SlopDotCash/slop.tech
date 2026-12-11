@@ -3,7 +3,7 @@ import {
   CellStore, accept, bindTools, defineArea, emit, host, parseCellName, wholeState,
 } from "@vc/kit"
 import type {
-  CellRef, GenMachine, Instant, InstanceKey, Job, OrgId, ProjectId, ThreadId,
+  CellRef, GenMachine, InstanceKey, Job, OrgId, ProjectId, ThreadId,
 } from "@vc/kit"
 import * as Review from "../gen/review.effect.vibe"
 import type { Actor, Event, Outcome, Review as ReviewState } from "../gen/review.effect.vibe"
@@ -222,13 +222,10 @@ const reviewHost = host(reviewMachine, {
   lens: reviewLens,
   self: Effect.succeed("Platform" as Actor),
   reads: () => "Comment",
-  clock: (state, last, now) => (
-    state.expiry !== "ExpiresLater"
-      ? { events: [] }
-      : now - last >= defaultExpiryMs
-        ? { events: [{ type: "expire" as const }] }
-        : { events: [], next: (last + defaultExpiryMs) as Instant }
-  ),
+  clock: (state, _last, _now, ticks, event) => ({
+    events: state.expiry === "ExpiresLater" && ticks("link", defaultExpiryMs, { restart: event?.type === "setExpiry" }) > 0
+      ? [{ type: "expire" as const }] : [],
+  }),
   jobs: reviewJobs,
 })
 

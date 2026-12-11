@@ -1,6 +1,6 @@
 import {
   CellStore, accept, bindTools, defineArea, emit, host, parseCellName, shown,
-  type Acting, type AreaModule, type CellRef, type GenMachine, type InstanceKey, type Instant, type Job, type OrgId, type ProjectId, type ToolError,
+  type Acting, type AreaModule, type CellRef, type GenMachine, type InstanceKey, type Instant, type TimerTicks, type Job, type OrgId, type ProjectId, type ToolError,
 } from "@vc/kit"
 import {
   apply as genApply,
@@ -209,36 +209,26 @@ function targetMetaForJob(idem: string, key: InstanceKey): TargetMetadata | unde
   return buildsVault.getTarget(ref.org, ref.project, key as string)
 }
 
-function clockStep(state: StoreTarget, last: Instant, now: Instant): { readonly events: ReadonlyArray<Event>; readonly next?: Instant } {
+function clockStep(state: StoreTarget, _last: Instant, _now: Instant, ticks: TimerTicks, event?: Event) {
   const events: Array<Event> = []
-  let nextAlarm: number | undefined = undefined
-
   if (state.device === "Live") {
-    const elapsedSec = Math.floor((now - last) / 1000)
-    if (elapsedSec > 0) events.push({ type: "elapse", seconds: elapsedSec })
-    const remainingSec = Math.max(1, idleLimit - state.idle)
-    nextAlarm = now + remainingSec * 1000
+    const remaining = idleLimit - state.idle
+    const seconds = ticks("device", 1000, { restart: event?.type === "useDevice", wakeAfter: remaining, endsAfter: remaining })
+    if (seconds > 0) events.push({ type: "elapse", seconds })
   }
-
   if (state.keptRecordings > 0 || state.unreleasedKept) {
-    const elapsedDays = Math.floor((now - last) / msPerDay)
-    if (elapsedDays > 0) events.push({ type: "ageArtifacts", days: elapsedDays })
-    const recAge = state.keptRecordings > 0 ? Math.min(artifactRetentionDays, state.recordingAgeDays + Math.max(0, elapsedDays)) : 0
-    const buildAge = state.unreleasedKept ? Math.min(artifactRetentionDays, state.unreleasedAgeDays + Math.max(0, elapsedDays)) : 0
-    if (state.keptRecordings > 0 && recAge >= artifactRetentionDays) events.push({ type: "expireRecording" })
-    const canDropUnreleased = state.unreleasedKept && buildAge >= artifactRetentionDays && state.tracked > state.released && state.tracked > state.download && state.submission !== "Submitted" && state.submission !== "InReview"
-    if (canDropUnreleased) events.push({ type: "expireUnreleasedBuild" })
     const daysLeft = Math.min(
-      state.keptRecordings > 0 && recAge < artifactRetentionDays ? artifactRetentionDays - recAge : Number.POSITIVE_INFINITY,
-      state.unreleasedKept && buildAge < artifactRetentionDays ? artifactRetentionDays - buildAge : Number.POSITIVE_INFINITY,
+      state.keptRecordings > 0 ? artifactRetentionDays - state.recordingAgeDays : Infinity,
+      state.unreleasedKept && state.unreleasedAgeDays < artifactRetentionDays ? artifactRetentionDays - state.unreleasedAgeDays : Infinity,
     )
-    if (Number.isFinite(daysLeft) && daysLeft > 0) {
-      const due = now + daysLeft * msPerDay
-      nextAlarm = nextAlarm === undefined ? due : Math.min(nextAlarm, due)
+    const days = ticks("artifacts", msPerDay, { wakeAfter: Number.isFinite(daysLeft) ? daysLeft : false })
+    if (days > 0 && Number.isFinite(daysLeft)) events.push({ type: "ageArtifacts", days })
+    if (state.keptRecordings > 0 && state.recordingAgeDays + days >= artifactRetentionDays) events.push({ type: "expireRecording" })
+    if (state.unreleasedKept && state.unreleasedAgeDays + days >= artifactRetentionDays && state.tracked > state.released && state.tracked > state.download && state.submission !== "Submitted" && state.submission !== "InReview") {
+      events.push({ type: "expireUnreleasedBuild" })
     }
   }
-
-  return nextAlarm === undefined ? { events } : { events, next: nextAlarm as Instant }
+  return { events }
 }
 
 const buildsJobs: ReadonlyArray<Job<Event, StoreTarget, BuildsProviders>> = [

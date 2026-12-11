@@ -1,6 +1,6 @@
 // spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Take it back"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Watch logs, requests, errors and cost"; spec/hosting/index.md, "Story: Wire and tool bindings for hosting"
 import { CellStore, RevisionChecksSchema, SourceRevisionSchema, accept, bindTools, defineArea, emit, host, shown, threadNumberOf, wholeState } from "@vc/kit"
-import type { Acting, AreaModule, CellRef, Endpoints, GenMachine, InstanceKey, Instant, Job, Lens, OrgId, ProjectId, RevisionChecks, SourceRevision, WireInstance } from "@vc/kit"
+import type { Acting, AreaModule, CellRef, Endpoints, GenMachine, InstanceKey, Instant, TimerTicks, Job, Lens, OrgId, ProjectId, RevisionChecks, SourceRevision, WireInstance } from "@vc/kit"
 import {
   acceptApprovalsApproveHosting,
   acceptApprovalsRefuseHosting,
@@ -653,26 +653,19 @@ function redactHostingEvent(event: HostingEvent): HostingEvent {
   return event
 }
 
-function hostingClock(state: App, last: Instant, now: Instant): { readonly events: ReadonlyArray<HostingEvent>; readonly next?: Instant } {
+function hostingClock(state: App, _last: Instant, _now: Instant, ticks: TimerTicks) {
   const events: Array<HostingEvent> = []
-  const elapsedDays = Math.floor((now - last) / dayMs)
-  let projected = state
-  if (elapsedDays > 0) {
-    events.push({ type: "elapse", days: elapsedDays })
-    projected = { ...state, day: state.day + elapsedDays, requests: [] }
-  }
-  for (const thread of projected.threads) {
-    if (isLive(projected, thread) && isStale(projected, thread)) {
-      events.push({ type: "expirePreview", thread })
+  if (state.requests.length === 0 && state.logs.length === 0 && !state.threads.some((thread) => isLive(state, thread))) return { events }
+  const days = ticks("hosting", dayMs)
+  if (days > 0) {
+    events.push({ type: "elapse", days })
+    const projected = { ...state, day: state.day + days, requests: [] }
+    for (const thread of projected.threads) {
+      if (isLive(projected, thread) && isStale(projected, thread)) events.push({ type: "expirePreview", thread })
     }
+    if (projected.logs.some((d) => projected.day - d >= logRetentionDays)) events.push({ type: "purgeExpiredLogs" })
   }
-  if (projected.logs.some((d) => projected.day - d >= logRetentionDays)) {
-    events.push({ type: "purgeExpiredLogs" })
-  }
-  const hasLivePreviews = projected.threads.some((t) => isLive(projected, t) && !isStale(projected, t))
-  const hasPendingLogs = projected.logs.some((d) => projected.day - d < logRetentionDays)
-  const next = hasLivePreviews || hasPendingLogs ? ((now + dayMs) as Instant) : undefined
-  return next === undefined ? { events } : { events, next }
+  return { events }
 }
 
 schema DeployPreviewJobInput {

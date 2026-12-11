@@ -1,5 +1,5 @@
 import { CellStore, accept, bindTools, defineArea, emit, host, ids, shown, wholeState } from "@vc/kit"
-import type { Acting, CellRef, ContainerId, GenMachine, InstanceKey, Instant, Job, Lens, OrgId, ProjectId, ThreadId, ToolError } from "@vc/kit"
+import type { Acting, CellRef, ContainerId, GenMachine, InstanceKey, Instant, TimerTicks, Job, Lens, OrgId, ProjectId, ThreadId, ToolError } from "@vc/kit"
 import * as gen from "../gen/projects.effect.vibe"
 import type { Actor, Event, Project } from "../gen/projects.effect.vibe"
 import {
@@ -169,19 +169,15 @@ const projectsLens: Lens<Project, Project, ProjectDetail> = {
   },
 }
 
-function projectClock(state: Project, last: Instant, now: Instant): { readonly events: ReadonlyArray<Event>; readonly next?: Instant } {
-  if (state.phase !== "Deleted") return { events: [] }
-  const elapsedDays = Math.floor(Math.max(0, now - last) / DAY_MS)
+function projectClock(state: Project, _last: Instant, _now: Instant, ticks: TimerTicks) {
   const events: Array<Event> = []
-  if (elapsedDays > 0) {
-    events.push({ type: "elapse", days: elapsedDays })
+  if (state.phase === "Deleted") {
+    const remaining = gen.retentionDays - state.daysDeleted
+    const days = ticks("deleted", DAY_MS, { wakeAfter: remaining })
+    if (days > 0) events.push({ type: "elapse", days })
+    if (days >= remaining) events.push({ type: "purge" })
   }
-  if (state.daysDeleted + elapsedDays >= gen.retentionDays) {
-    events.push({ type: "purge" })
-    return { events }
-  }
-  const remainDays = Math.max(1, gen.retentionDays - (state.daysDeleted + elapsedDays))
-  return { events, next: (now + remainDays * DAY_MS) as Instant }
+  return { events }
 }
 
 const projectJobs: ReadonlyArray<Job<Event, Project, ProjectsProvider>> = [
