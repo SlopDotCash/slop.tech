@@ -94,6 +94,7 @@ export interface BuildsProvidersShape {
   readonly deleteR2Object: (bucket: string, key: string) => Effect.Effect<void, ProviderError>;
   readonly openDeviceSession: (input: {
     readonly target: Platform;
+    readonly idempotencyKey: string;
     readonly artifactUrl?: string;
     readonly url?: string;
     readonly idleTimeoutSeconds?: number;
@@ -131,7 +132,8 @@ function runnerTargetOf(target: Platform): "ios" | "android" | "macos" | "window
   return "windows";
 }
 
-function devicePlatformOf(target: Platform): "ios" | "android" | "browser" | "desktop" {
+/** @throws {never} */
+export function devicePlatformOf(target: Platform): "ios" | "android" | "browser" | "desktop" {
   const kind = triedOn(target);
   if (kind === "Simulator") return "ios";
   if (kind === "Emulator") return "android";
@@ -366,18 +368,19 @@ export function makeBuildsProviders(endpoints: Endpoints): BuildsProvidersShape 
       const res = await fetch(`${endpoints.r2}/${bucket}/${key}`, { method: "DELETE" });
       if (!res.ok && res.status !== 404) throw providerFail(`R2 delete failed (${res.status})`, res.status);
     }),
-    openDeviceSession: (input) => tryProvider(() =>
-      fetchJson<DeviceSessionSummary>(`${endpoints.devices}/v1/sessions`, {
+    openDeviceSession: (input) => tryProvider(() => {
+      if (!endpoints.devices.trim()) throw providerFail("Device testing is unavailable", 400);
+      return fetchJson<DeviceSessionSummary>(`${endpoints.devices}/v1/sessions`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", "idempotency-key": input.idempotencyKey },
         body: JSON.stringify({
           platform: devicePlatformOf(input.target),
           ...(input.artifactUrl === undefined ? {} : { artifactUrl: input.artifactUrl }),
           ...(input.url === undefined ? {} : { url: input.url }),
           idleTimeoutSeconds: input.idleTimeoutSeconds ?? 600,
         }),
-      }),
-    ),
+      });
+    }),
     endDeviceSession: (sessionId) => tryProvider(() =>
       fetchJson<DeviceSessionSummary>(`${endpoints.devices}/v1/sessions/${encodeURIComponent(sessionId)}/end`, { method: "POST" }),
     ),

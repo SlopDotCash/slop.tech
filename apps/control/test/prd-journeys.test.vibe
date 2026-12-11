@@ -785,6 +785,13 @@ it.live(`Journey 6: Mobile Capacitor iOS and Android build — checklists, signi
       try env.seatMember(org, owner, "Owner")
       const projRef: CellRef = { kind: "project", org, project }
       const rt = try env.stack.cells.at(projRef)
+      const wallet: CellRef = { kind: "org", org }
+      const billingCell = try env.stack.cells.at(wallet)
+      try billingCell.command({ kind: "outside", type: "billing.makeOrganization", body: { hadTrial: false }, id: "j6-wallet" })
+      const usage = () => effect {
+        const state = try env.readMachineState<Wallet>(wallet, "billing", "" as InstanceKey)
+        return [state?.machinePaid, state?.machineProviderMilli, state?.trialCredit]
+      }
 
       try expectStatus(try env.apiTool("builds_addTarget", `session:${owner}`, { org, project, key: "ios", target: "Ios", bundleId: "app.vibe.ios" }), 200, "j6 ios addTarget")
       try expectStatus(try env.apiTool("builds_addKey", `session:${owner}`, { org, project, key: "ios", platform: "Ios", secret: "-----BEGIN PRIVATE KEY-----\ntest\n-----END PRIVATE KEY-----" }), 200, "j6 ios addKey")
@@ -799,6 +806,15 @@ it.live(`Journey 6: Mobile Capacitor iOS and Android build — checklists, signi
       try env.stepMachine(projRef, "builds", "ios" as InstanceKey, [{ type: "beginSigning" }, { type: "finishBuild" }])
       try expectStatus(try env.apiTool("builds_openDevice", `session:${owner}`, { org, project, key: "ios" }), 200, "j6 ios openDevice")
       try env.stack.advanceClock(11 * minuteMs)
+      try same(try usage(), [120, 100000, 380])
+      for (const [target, expected] of [["Web", [120, 100300, 380]], ["WebApp", [121, 100600, 379]]] as const) {
+        const coord = { org, project, key: target, device: "browser", target }
+        const request = ids.make("IdemKey")
+        try expectStatus(try env.apiTool("builds_openDevice", `session:${owner}`, coord, request), 200, "j6 browser session")
+        try expectStatus(try env.apiTool("builds_openDevice", `session:${owner}`, coord, request), 200, "j6 retry session")
+        try env.stack.advanceClock(10 * minuteMs)
+        try same(try usage(), expected)
+      }
       try expectStatus(try env.apiTool("builds_inviteTester", `session:${owner}`, { org, project, key: "ios", email: "qa@vibe.test" }), 200, "j6 ios inviteTester")
       try env.apiPasskeyTool("builds_submitForReview", owner, { org, project, key: "ios", track: "TestFlightExternal", versionString: "1.0.0" })
 

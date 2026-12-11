@@ -105,13 +105,15 @@ machine costs one thousandth of a cent per accepted second before markup.
 Provider cost includes every accepted second even when credit runs out.
 
 ```quint
+pure def payQuotedUsage(due: int, providerMilli: int, w: Wallet): Wallet =
+  val paid = atMost(due, funds(w))
+  val after = takeUsage(paid, 0, Building, true, w)
+  { ...after, machinePaid: w.machinePaid + paid,
+    machineProviderMilli: w.machineProviderMilli + providerMilli }
 pure def canChargeMachine(w: Wallet, carry: int, seconds: int): bool =
   carry >= 0 and carry < secondsPerCent and canCharge(w, seconds, Building, true)
 pure def chargeMachine(w: Wallet, carry: int, seconds: int): Wallet =
-  val paid = atMost(machineDue(carry, seconds), funds(w))
-  val after = takeUsage(paid, 0, Building, true, w)
-  { ...after, machinePaid: w.machinePaid + paid,
-    machineProviderMilli: w.machineProviderMilli + seconds * defaultHourlyMillicents / hourSeconds }
+  payQuotedUsage(machineDue(carry, seconds), seconds * defaultHourlyMillicents / hourSeconds, w)
 
 pure def lawMachineChargeMatchesQuote(w: Wallet, carry: int, seconds: int): bool =
   val after = chargeMachine(w, carry, seconds)
@@ -127,6 +129,29 @@ pure def lawMachineChargeMatchesQuote(w: Wallet, carry: int, seconds: int): bool
 pure def alwaysMachineUsageIsAccountedFor(w: Wallet): bool =
   w.machineProviderMilli >= 0 and w.machinePaid >= 0 and
   w.markupSpent * 100 <= (w.spent - w.machinePaid - w.markupSpent) * markupPercent
+```
+
+### A device reading debits only its quoted price and records its provider cost
+
+Browser and native device sessions add only eligible seconds. Both use
+the same funding order and spending limits as a machine. The quoted rate
+already includes markup. No debt or extra seconds accrue on a refused reading.
+
+```quint
+pure def canChargeDevice(w: Wallet, browser: bool, carry: int, seconds: int): bool =
+  carry >= 0 and carry < devicePeriod(browser) and canCharge(w, seconds, Building, true)
+pure def chargeDevice(w: Wallet, browser: bool, carry: int, seconds: int): Wallet =
+  payQuotedUsage(deviceDue(browser, carry, seconds), deviceProviderMilli(browser, carry, seconds), w)
+
+pure def lawDeviceChargeMatchesQuote(w: Wallet, browser: bool, carry: int, seconds: int): bool =
+  val after = chargeDevice(w, browser, carry, seconds)
+  val paid = atMost(deviceDue(browser, carry, seconds), funds(w))
+  canChargeDevice(w, browser, carry, seconds) implies and {
+    funds(w) - funds(after) == paid,
+    after.machinePaid - w.machinePaid == paid,
+    after.machineProviderMilli - w.machineProviderMilli == deviceProviderMilli(browser, carry, seconds),
+    after.markupSpent == w.markupSpent,
+  }
 ```
 
 ### Inference on the user's own subscription or key is charged nothing
@@ -153,7 +178,7 @@ Only a new month starts it again, at zero.
 
 ```quint
 pure def stepSpendIsWhatChargesTook(before: Wallet, via: str, after: Wallet): bool =
-  if (via == "charge" or via == "chargeMachine" or via == "chargeFee") after.spent - before.spent == funds(before) - funds(after)
+  if (via == "charge" or via == "chargeMachine" or via == "chargeDevice" or via == "chargeFee") after.spent - before.spent == funds(before) - funds(after)
   else if (via == "newMonth") after.spent == 0
   else after.spent == before.spent
 ```
@@ -482,7 +507,7 @@ pure def stepRefundKeepsCredit(before: Wallet, via: str, after: Wallet): bool =
 pure def refills(via: str): bool = via == "topUp" or via == "creditCheckout" or via == "topUpAutomatically"
 pure def stepBalanceMovesOnlyByChargeOrTopUp(before: Wallet, via: str, after: Wallet): bool =
   (after.balance < before.balance implies
-    (via == "charge" or via == "chargeMachine" or via == "chargeFee" or refunds(via))) and
+    (via == "charge" or via == "chargeMachine" or via == "chargeDevice" or via == "chargeFee" or refunds(via))) and
   (after.balance > before.balance implies refills(via))
 ```
 
@@ -858,27 +883,27 @@ import tool as T from "../kinds/tool"
 
 pure val emitBillingStopContainers: W::Wire = {
   name: "billingStopContainers", side: W::Emit, from: "billing",
-  after: Set("charge", "chargeMachine", "chargeFee", "declinePlan", "topUp", "creditCheckout", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "declinePlan", "topUp", "creditCheckout", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
   to: "containers", does: "setStopped", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 pure val emitBillingTrialContainers: W::Wire = {
   name: "billingTrialContainers", side: W::Emit, from: "billing",
-  after: Set("makeOrganization", "passDays", "charge", "chargeMachine", "topUp", "creditCheckout", "payPlan"),
+  after: Set("makeOrganization", "passDays", "charge", "chargeMachine", "chargeDevice", "topUp", "creditCheckout", "payPlan"),
   to: "containers", does: "setTrial", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 pure val emitBillingStopPool: W::Wire = {
   name: "billingStopPool", side: W::Emit, from: "billing",
-  after: Set("charge", "chargeMachine", "chargeFee", "declinePlan", "topUp", "creditCheckout", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "declinePlan", "topUp", "creditCheckout", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
   to: "containers__pool", does: "setStopped", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val emitBillingPauseChecks: W::Wire = {
   name: "billingPauseChecks", side: W::Emit, from: "billing",
-  after: Set("charge", "chargeMachine", "chargeFee", "declinePlan", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "declinePlan", "passDays", "refund", "closeDormantAndRefund"),
   to: "checks", does: "pauseRun", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val emitBillingPauseHostingBuilds: W::Wire = {
   name: "billingPauseHostingBuilds", side: W::Emit, from: "billing",
-  after: Set("charge", "chargeMachine", "chargeFee", "declinePlan", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "declinePlan", "passDays", "refund", "closeDormantAndRefund"),
   to: "hosting", does: "pauseBuilds", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 pure val emitBillingResumeHostingBuilds: W::Wire = {
@@ -898,7 +923,7 @@ pure val emitBillingRestartHostingProd: W::Wire = {
 }
 pure val emitBillingEmptyWalletProjects: W::Wire = {
   name: "billingEmptyWalletProjects", side: W::Emit, from: "billing",
-  after: Set("charge", "chargeMachine", "chargeFee", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "passDays", "refund", "closeDormantAndRefund"),
   to: "projects", does: "emptyWallet", as: "Sweeper", onRefused: W::Drop, machine: reflected
 }
 pure val emitBillingFillWalletProjects: W::Wire = {
@@ -918,22 +943,22 @@ pure val emitBillingDeleteStoppedProjects: W::Wire = {
 }
 pure val emitBillingPauseChat: W::Wire = {
   name: "billingPauseChat", side: W::Emit, from: "billing",
-  after: Set("charge", "chargeMachine", "chargeFee", "declinePlan", "topUp", "creditCheckout", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "declinePlan", "topUp", "creditCheckout", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
   to: "chat", does: "setPaused", as: "VibeCloud", onRefused: W::Drop, machine: reflected
 }
 pure val emitBillingPauseSwarm: W::Wire = {
   name: "billingPauseSwarm", side: W::Emit, from: "billing",
-  after: Set("charge", "chargeMachine", "chargeFee", "declinePlan", "topUp", "creditCheckout", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "declinePlan", "topUp", "creditCheckout", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
   to: "swarm", does: "pauseProject", as: "VibeCloud", onRefused: W::Drop, machine: reflected
 }
 pure val emitBillingPauseHandoff: W::Wire = {
   name: "billingPauseHandoff", side: W::Emit, from: "billing",
-  after: Set("charge", "chargeMachine", "chargeFee", "declinePlan", "topUp", "creditCheckout", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "declinePlan", "topUp", "creditCheckout", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
   to: "handoff", does: "setPaused", as: "VibeCloud", onRefused: W::Drop, machine: reflected
 }
 pure val emitBillingPauseBuilds: W::Wire = {
   name: "billingPauseBuilds", side: W::Emit, from: "billing",
-  after: Set("charge", "chargeMachine", "chargeFee", "declinePlan", "topUp", "creditCheckout", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "declinePlan", "topUp", "creditCheckout", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
   to: "builds", does: "setPaused", as: "Staff", onRefused: W::Drop, machine: reflected
 }
 pure val emitBillingChargeKeys: W::Wire = {
@@ -975,7 +1000,7 @@ pure val acceptContainersChargeBilling: W::Wire = {
 pure val acceptBuildsChargeBilling: W::Wire = {
   name: "buildsChargeBilling", side: W::Accept, from: "builds",
   after: Set("elapse"), to: "billing",
-  does: "charge", as: "Staff", onRefused: W::Absorb, machine: reflected
+  does: "chargeDevice", as: "Staff", onRefused: W::Absorb, machine: reflected
 }
 pure val acceptCacheChargeBilling: W::Wire = {
   name: "cacheChargeBilling", side: W::Accept, from: "cache",

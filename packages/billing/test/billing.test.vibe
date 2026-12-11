@@ -229,14 +229,48 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
     const day = 24 * hour
     const trialOrg = ids.make("OrgId")
     const trialOwner = personActing("Owner", trialOrg, ownerPerson)
-    const trial = try env.at({ kind: "org", org: trialOrg })
+    const trialCell: CellRef = { kind: "org", org: trialOrg }
+    const trial = try env.at(trialCell)
     try trial.command({ kind: "outside", type: "billing.makeOrganization", body: { hadTrial: false }, id: "make-trial-org" })
     const createdAt = env.clockNow()
     const walletAt = (at: number) => effect {
       try env.setClock(createdAt + at)
-      const frames = try (trial.watch("billing", "" as InstanceKey, trialOwner) |> Stream.take(%, 1) |> Stream.runCollect(%))
+      const current = try env.at(trialCell)
+      const frames = try (current.watch("billing", "" as InstanceKey, trialOwner) |> Stream.take(%, 1) |> Stream.runCollect(%))
       return frames[0]?.state as Wallet
     }
+    const devices: CellRef = { kind: "project", org: trialOrg, project: ids.make("ProjectId") }
+    const device = (from: CellRef, delivery: number, key: string, seq: number, seconds: number) => effect {
+      const current = try env.at(trialCell)
+      return try current.command({
+        kind: "signal",
+        signal: {
+          id: `${cellName(from)}:${delivery}`, from, to: trialCell, key: "" as InstanceKey,
+          body: { kind: "wire", wire: "buildsChargeBilling", msg: { platform: key, seconds, cost: 800 } },
+          cause: { cell: from, area: "builds", key: key as InstanceKey, seq },
+        },
+      })
+    }
+    const invalid = try device({ ...devices, org }, 1, "Android", 1, 60)
+    try device(devices, 1, "Web", 1, 600)
+    try device(devices, 2, "Web", 2, 599)
+    try device(devices, 3, "Ios", 1, 4)
+    try device({ ...devices, project: ids.make("ProjectId") }, 1, "Web", 1, 1)
+    const beforeCent = try walletAt(0)
+    try env.crash(trialCell)
+    try device(devices, 3, "Ios", 1, 4)
+    try device(devices, 4, "Web", 2, 599)
+    try device(devices, 5, "WebApp", 1, 1)
+    try device(devices, 6, "Android", 1, 1)
+    const firstCents = try walletAt(0)
+    try device(devices, 7, "Android", 2, 55)
+    const minute = try walletAt(0)
+    try Effect.try(() => {
+      assert.strictEqual(invalid.kind, "refused")
+      assert.deepStrictEqual([beforeCent, firstCents, minute].map((w) => [w.spent, w.machinePaid, w.machineProviderMilli, w.trialCredit]), [
+        [0, 0, 1265, 500], [2, 2, 1433, 498], [13, 13, 10600, 487],
+      ])
+    })
     try env.advance(12 * hour)
     try env.transport(trialOwner).tool("billing_changeCap", { org: trialOrg, cap: 9000 }, ids.make("IdemKey"))
     const firstDay = try walletAt(day + 1000)

@@ -71,7 +71,7 @@ function isRefund(event: Event) {
 
 export const walletRefund: Job<Event, Wallet, StripeBilling> = {
   name: "refundCheckoutBalance",
-  when: (_after, event) => event.type === "creditCheckout" || event.type === "charge" || event.type === "chargeMachine" || event.type === "chargeFee" || isRefund(event) || event.type === "recordRefundReceipt" || event.type === "returnCheckoutPayment",
+  when: (_after, event) => event.type === "creditCheckout" || event.type === "charge" || event.type === "chargeMachine" || event.type === "chargeDevice" || event.type === "chargeFee" || isRefund(event) || event.type === "recordRefundReceipt" || event.type === "returnCheckoutPayment",
   prepare: (context) => effect {
     const { key, before, accepted, detail, event, now } = context
     if (event.type === "recordRefundReceipt") {
@@ -100,7 +100,7 @@ export const walletRefund: Job<Event, Wallet, StripeBilling> = {
       return event.type === "creditCheckout" ? skip : try scheduleRefund(db, key, amount, 0, [{ paymentIntent, amount }], now)
     }
     const prior = try orDie(decodeWallet(before))
-    if (event.type === "chargeMachine") try recordMachineCharge(context.cell, key, event, detail)
+    if (event.type === "chargeMachine" || event.type === "chargeDevice") try recordMachineCharge(context.cell, key, event, detail)
     const spent = prior.balance - accepted.balance
     if (spent <= 0) return skip
 

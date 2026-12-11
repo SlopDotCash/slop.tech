@@ -48,6 +48,7 @@ Discard the last fraction when the project ends. A rejected reading adds
 no seconds. A retry never adds seconds twice.
 
 ```quint
+pure val milliPerCent = 1000
 pure val smallHourlyMillicents = 1800
 pure val defaultHourlyMillicents = 3600
 pure val largeHourlyMillicents = 7200
@@ -79,6 +80,43 @@ pure def lawMachineReadingsAreAdditive(carry: int, seconds: int, later: int): bo
   }
 ```
 
+### Device sessions pay by the second without rounding each reading
+
+Browser testing uses the small machine at $0.03 per hour, with a provider
+cost of $0.018. Other device tests cost $0.12 per minute, including the
+markup on $0.10. Each project carries browser seconds and other device
+seconds separately across sessions. Count the new whole cents and the new
+whole thousandths of a cent of provider cost since the last reading.
+One complete hour or minute leaves no fraction of either.
+
+```quint
+pure val nativeMinuteCents = 10
+pure val minuteSeconds = 60
+pure def devicePeriod(browser: bool): int = if (browser) hourSeconds else minuteSeconds
+pure def deviceCarry(browser: bool, carry: int, seconds: int): int =
+  val period = devicePeriod(browser)
+  carry + seconds - (carry + seconds) / period * period
+pure def deviceCents(browser: bool, elapsed: int): int =
+  if (browser) elapsed * machineHourlyCents(smallHourlyMillicents) / hourSeconds
+  else elapsed * price(nativeMinuteCents, Building) / minuteSeconds
+pure def deviceProvider(browser: bool, elapsed: int): int =
+  if (browser) elapsed * smallHourlyMillicents / hourSeconds
+  else elapsed * nativeMinuteCents * milliPerCent / minuteSeconds
+pure def deviceDue(browser: bool, carry: int, seconds: int): int =
+  deviceCents(browser, carry + seconds) - deviceCents(browser, carry)
+pure def deviceProviderMilli(browser: bool, carry: int, seconds: int): int =
+  deviceProvider(browser, carry + seconds) - deviceProvider(browser, carry)
+
+pure def lawDeviceReadingsAreAdditive(browser: bool, carry: int, seconds: int, later: int): bool =
+  val rest = deviceCarry(browser, carry, seconds)
+  (carry >= 0 and carry < devicePeriod(browser) and seconds >= 0 and later >= 0) implies and {
+    0 <= rest, rest < devicePeriod(browser),
+    deviceDue(browser, carry, seconds) + deviceDue(browser, rest, later) == deviceDue(browser, carry, seconds + later),
+    deviceProviderMilli(browser, carry, seconds) + deviceProviderMilli(browser, rest, later) == deviceProviderMilli(browser, carry, seconds + later),
+    deviceCarry(browser, rest, later) == deviceCarry(browser, carry, seconds + later),
+  }
+```
+
 ### A meter's line for a day is what it accrued, rounded down to whole cents, with the fraction carried to its next day
 
 A variable-price meter accrues what the provider charges in thousandths of a cent, one
@@ -97,7 +135,6 @@ A default machine running all day costs $1.20 at the quoted rate. Over
 credits. It never passes through the variable-price calculation a second time.
 
 ```quint
-pure val milliPerCent = 1000
 pure val accruedValues = Set(0, 999, 86400, 86800, 2592000)
 pure val carriedInValues = Set(0, 400, 999)
 pure val nextDayValues = Set(0, 600, 86400)

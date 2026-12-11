@@ -90,7 +90,7 @@ chosen at submission, "App Store" or "Google Play" before any submission.
 type Actor = Person | Agent | Staff
 type Build = NotBuilt | Building | Signing | Built | Failed | Stopped
 type Submission = NotSubmitted | Submitted | InReview | Rejected | Released
-type Device = NoDevice | Live | Ended
+type Device = NoDevice | Starting | Unavailable | Live | Ended
 type StoreTarget = {
   platform: Platform, added: bool,
   todo: int, hasKey: bool, unsigned: bool, build: Build, keyOut: bool, started: int, tracked: int,
@@ -114,7 +114,7 @@ pure val initial: StoreTarget = {
 }
 
 pure def canAddTarget(t: StoreTarget, target: Platform, held: bool, by: Actor): bool =
-  by == Person and not(t.added) and itemsFor(target) > 0
+  by == Person and not(t.added) and itemsFor(target) > 0 and t.device != Starting and t.device != Live
 pure def addTarget(t: StoreTarget, target: Platform, held: bool, by: Actor): StoreTarget =
   { ...t, platform: target, added: true, hasKey: held,
     todo: if (held) itemsFor(target) - orgItemsFor(target) else itemsFor(target) }
@@ -611,12 +611,28 @@ pure def lawADeviceRunsWhereItsTargetIsBuilt(target: Platform): bool =
 
 ### A run opens a session, using it starts its idle time again, and it ends when the run ends
 
-Only a member who may build opens one. No session opens while builds are
-paused.
+Only a member who may build requests a session. A browser needs no store
+checklist. An existing target must match the requested platform, and a
+target cannot change while a session is starting or live. The clock starts
+only once the provider confirms a live session of the right kind. A failed
+request costs nothing and leaves no recording. No session opens while
+builds are paused, including one whose confirmation arrives during a pause.
 
 ```quint
-pure def canOpenDevice(t: StoreTarget, by: Actor): bool = by == Person and t.device != Live and not(t.paused)
-pure def openDevice(t: StoreTarget, by: Actor): StoreTarget = { ...t, device: Live, idle: 0, opened: t.opened + 1 }
+pure def canOpenDevice(t: StoreTarget, target: Platform, by: Actor): bool =
+  by == Person and t.device != Live and t.device != Starting and not(t.paused) and
+    (not(t.added) or t.platform == target)
+pure def openDevice(t: StoreTarget, target: Platform, by: Actor): StoreTarget =
+  { ...t, device: Starting, platform: target }
+
+pure def canDeviceReady(t: StoreTarget, ready: bool, by: Actor): bool = by == Staff and t.device == Starting
+pure def deviceReady(t: StoreTarget, ready: bool, by: Actor): StoreTarget =
+  if (ready and not(t.paused)) { ...t, device: Live, idle: 0, opened: t.opened + 1 }
+  else { ...t, device: Unavailable }
+
+pure def stepOnlyConfirmedDevicesOpen(before: StoreTarget, via: str, after: StoreTarget): bool =
+  (before.device != Live and after.device == Live) implies
+    (via == "deviceReady" and before.device == Starting and not(before.paused) and after.opened == before.opened + 1)
 
 pure def canUseDevice(t: StoreTarget): bool = t.device == Live
 pure def useDevice(t: StoreTarget): StoreTarget = { ...t, idle: 0 }
@@ -629,7 +645,9 @@ pure def endRun(t: StoreTarget): StoreTarget =
 ### Time passing bills a live session by the second, and closes it after 10 idle minutes
 
 Seconds past the limit are not billed: the session was already gone. Each
-billed second is charged, except while builds are paused.
+billed second is sent to [the device meter](../billing/prices.md#device-sessions-pay-by-the-second-without-rounding-each-reading),
+except while builds are paused. A provider's terminal report closes the
+session without adding its elapsed time a second time.
 
 ```quint
 pure val idleLimit = 600
@@ -681,7 +699,7 @@ pure def sometimesASessionWentOnWhilePaused(t: StoreTarget): bool =
   t.paused and t.device == Live and t.billed > t.charged
 
 pure val eval_witness_sometimesASessionWentOnWhilePaused = (
-  ("openDevice", Person), ("setPaused", true, Person), ("elapse", 60, Person))
+  ("openDevice", Ios, Person), ("deviceReady", true, Staff), ("setPaused", true, Person), ("elapse", 60, Person))
 ```
 
 ### A session can end with its run, or be closed for idling
@@ -689,6 +707,11 @@ pure val eval_witness_sometimesASessionWentOnWhilePaused = (
 ```quint
 pure def sometimesEndedWithItsRun(t: StoreTarget): bool = t.device == Ended and t.idle < idleLimit and t.billed > 0
 pure def sometimesClosedAtTheIdleLimit(t: StoreTarget): bool = t.device == Ended and t.idle >= idleLimit
+
+pure val eval_witness_sometimesEndedWithItsRun = (
+  ("openDevice", WebApp, Person), ("deviceReady", true, Staff), ("elapse", 60, Person), ("endRun", Person))
+pure val eval_witness_sometimesClosedAtTheIdleLimit = (
+  ("openDevice", Android, Person), ("deviceReady", true, Staff), ("elapse", 600, Person))
 ```
 
 ### Every session that ends leaves a recording
@@ -706,6 +729,10 @@ pure def stepARecordingIsNeverLost(before: StoreTarget, after: StoreTarget): boo
 
 pure def sometimesBothEndingsWereRecorded(t: StoreTarget): bool =
   t.device == Ended and t.idle >= idleLimit and t.recordings >= 2
+
+pure val eval_witness_sometimesBothEndingsWereRecorded = (
+  ("openDevice", Windows, Person), ("deviceReady", true, Staff), ("endRun", Person),
+  ("openDevice", Windows, Person), ("deviceReady", true, Staff), ("elapse", 600, Person))
 ```
 
 ### Session recordings and unreleased builds are deleted after 30 days, and released builds stay kept
@@ -761,7 +788,7 @@ pure def sometimesUnreleasedBuildExpiredAfterThirtyDays(t: StoreTarget): bool =
   t.tracked > 0 and not(t.unreleasedKept) and t.released == 0 and t.download == 0 and t.expiredArtifacts > 0
 
 pure val eval_witness_sometimesRecordingExpiredAfterThirtyDays = (
-  ("openDevice", Person), ("endRun", Person), ("ageArtifacts", 30, Person), ("expireRecording", Person)
+  ("openDevice", Web, Person), ("deviceReady", true, Staff), ("endRun", Person), ("ageArtifacts", 30, Person), ("expireRecording", Person)
 )
 pure val eval_witness_sometimesUnreleasedBuildExpiredAfterThirtyDays = (
   ("addTarget", Ios, true, Person), ("completeItem", Person), ("completeItem", Person),
@@ -832,7 +859,7 @@ import tool as T from "../kinds/tool"
 pure val emitBuildsChargeBilling: W::Wire = {
   name: "buildsChargeBilling", side: W::Emit, from: "builds",
   after: Set("elapse"), to: "billing",
-  does: "charge", as: "Staff", onRefused: W::Absorb, machine: reflected
+  does: "chargeDevice", as: "Staff", onRefused: W::Absorb, machine: reflected
 }
 
 pure val acceptIdentityStopBuilds: W::Wire = {
@@ -842,7 +869,7 @@ pure val acceptIdentityStopBuilds: W::Wire = {
 }
 pure val acceptBillingPauseBuilds: W::Wire = {
   name: "billingPauseBuilds", side: W::Accept, from: "billing",
-  after: Set("charge", "chargeMachine", "chargeFee", "declinePlan", "topUp", "creditCheckout", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "declinePlan", "topUp", "creditCheckout", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
   to: "builds", does: "setPaused", as: "Staff", onRefused: W::Drop, machine: reflected
 }
 

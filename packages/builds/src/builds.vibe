@@ -1,5 +1,5 @@
 import {
-  CellStore, accept, bindTools, defineArea, emit, host, parseCellName, shown,
+  CellStore, accept, bindTools, cellName, defineArea, emit, host, parseCellName, shown,
   type Acting, type AreaModule, type CellRef, type GenMachine, type InstanceKey, type Instant, type TimerTicks, type Job, type OrgId, type ProjectId, type ToolError,
 } from "@vc/kit"
 import {
@@ -45,7 +45,7 @@ const [
   toolCancelTesterInvite,
   toolRemoveTester,
 ] = instances.Tool
-import { BuildsProviders, buildsProvidersLayer, playTrackOf } from "./providers.ts"
+import { BuildsProviders, buildsProvidersLayer, devicePlatformOf, playTrackOf } from "./providers.ts"
 import { buildsVault, configureBuildsWebhookSecrets, type OrgSigningKey, type TargetMetadata } from "./vault.ts"
 import { buildsWebhooks } from "./webhooks.ts"
 
@@ -61,6 +61,17 @@ schema TargetCoord {
   project: string
   key?: string
 }
+
+schema OpenDeviceInput {
+  org: string
+  project: string
+  key?: string
+  target?: "Web" | "WebApp" | "Ios" | "Android" | "MacOs" | "Windows"
+  device?: "browser" | "ios" | "android" | "desktop"
+}
+
+schema DeviceRequest { source: string; artifactUrl?: string }
+schema LiveDevice { id: string; status: "live"; platform: "browser" | "ios" | "android" | "desktop" }
 
 schema AddTargetInput {
   org: string
@@ -348,32 +359,60 @@ const buildsJobs: ReadonlyArray<Job<Event, StoreTarget, BuildsProviders>> = [
   {
     name: "launchDevice",
     when: (_accepted, event) => event.type === "openDevice",
-    perform: (key, accepted, idem) => effect {
-      const meta = targetMetaForJob(idem as string, key)
-      if (meta === undefined) return []
+    prepare: ({ cell, key }) => effect {
+      if (cell.kind !== "project") throw { kind: "Rejected", event: "openDevice" } satisfies ToolError
+      const meta = buildsVault.hydrateTarget(try CellStore, cell.org, cell.project, key)
+      const input = { source: cellName(cell), artifactUrl: meta.publishedDownloadUrl }
+      return { kind: "run" as const, input }
+    },
+    perform: (_key, accepted, idem, { input, lastAttempt }) => effect {
+      const request = Schema.decodeUnknownOption(DeviceRequest)(input)
+      const unavailable = [{ type: "deviceReady" as const, ready: false }]
+      if (Option.isNone(request)) return unavailable
       const providers = try BuildsProviders
-      const session = try providers.openDeviceSession({
+      const session = providers.openDeviceSession({
         target: accepted.platform,
-        artifactUrl: meta.publishedDownloadUrl,
+        idempotencyKey: idem,
+        artifactUrl: request.value.artifactUrl,
         idleTimeoutSeconds: idleLimit,
-      })
-      meta.activeDeviceSessionId = session.id
-      buildsVault.indexExternal("devices", session.id, meta.org, meta.project, meta.key)
-      return []
+      }) catch effect (err) => {
+        if (err.retryable && !lastAttempt) throw err
+        return undefined
+      }
+      const live = Schema.decodeUnknownOption(LiveDevice)(session)
+      if (Option.isNone(live) || !live.value.id.trim() || live.value.platform !== devicePlatformOf(accepted.platform)) return unavailable
+      return { events: [{ type: "deviceReady" as const, ready: true }], result: live.value.id }
+    },
+    complete: (key, input, result) => effect {
+      const request = try orDie(Schema.decodeUnknownEffect(DeviceRequest)(input))
+      const cell = parseCellName(request.source)
+      if (cell?.kind !== "project" || typeof result !== "string" || (try readBuildsState(key)).device !== "Starting") return { kind: "stale" as const }
+      const store = try CellStore
+      const meta = buildsVault.hydrateTarget(store, cell.org, cell.project, key)
+      meta.activeDeviceSessionId = result
+      buildsVault.indexExternal("devices", result, cell.org, cell.project, key)
+      buildsVault.persistTarget(store, meta)
     },
   },
   {
     name: "closeDevice",
-    when: (_accepted, event) => event.type === "endRun",
-    perform: (key, _accepted, idem) => effect {
-      const meta = targetMetaForJob(idem as string, key)
-      if (meta === undefined || meta.activeDeviceSessionId === undefined) return []
+    when: (accepted, event) => event.type === "endRun" || (event.type === "elapse" && accepted.device === "Ended") ||
+      (event.type === "deviceReady" && event.ready && accepted.device === "Unavailable"),
+    prepare: ({ cell, key }) => effect {
+      if (cell.kind !== "project") return { kind: "skip" as const }
+      const meta = buildsVault.hydrateTarget(try CellStore, cell.org, cell.project, key)
+      const sessionId = meta.activeDeviceSessionId
+      return sessionId === undefined ? { kind: "skip" as const } : { kind: "run" as const, input: sessionId }
+    },
+    perform: (key, _accepted, idem, { input }) => effect {
+      if (typeof input !== "string") return []
       const providers = try BuildsProviders
-      const ended = providers.endDeviceSession(meta.activeDeviceSessionId) catch effect (err) => {
+      const ended = providers.endDeviceSession(input) catch effect (err) => {
         if (err.status === 404) return undefined
         throw err
       }
-      if (ended?.recordingUrl !== undefined && ended.recordingUrl !== null) meta.lastRecordingUrl = ended.recordingUrl
+      const meta = targetMetaForJob(idem as string, key)
+      if (meta?.activeDeviceSessionId === input && ended?.recordingUrl) meta.lastRecordingUrl = ended.recordingUrl
       return []
     },
   },
@@ -423,7 +462,7 @@ const buildsTools = bindTools(
     stopBuild: TargetCoord,
     submitForReview: SubmitForReviewInput,
     publishDownload: PublishDownloadInput,
-    openDevice: TargetCoord,
+    openDevice: OpenDeviceInput,
     endRun: TargetCoord,
     inviteTester: TesterInput,
     cancelTesterInvite: TesterInput,
@@ -555,7 +594,11 @@ const buildsTools = bindTools(
       at: cellOf,
       run: (acting, input, send) => effect {
         const k = keyOf(input.key)
-        const stepped = try send(k, { type: "openDevice" } satisfies Event, actorFrom(acting))
+        const current = try readBuildsState(k)
+        const choices = { browser: "Web", ios: "Ios", android: "Android", desktop: "MacOs" } as const
+        const target = input.target ?? (current.added || !input.device ? current.platform : choices[input.device])
+        if (input.device && input.device !== devicePlatformOf(target)) throw { kind: "NotAnInput", issues: "Device does not match the target" } satisfies ToolError
+        const stepped = try send(k, { type: "openDevice", target } satisfies Event, actorFrom(acting))
         return try rememberState(input.org, input.project, k, stepped.after)
       },
     },
@@ -621,12 +664,10 @@ export const builds: AreaModule<"builds"> = defineArea({
   emits: [
     emit(
       emitBuildsChargeBilling,
-      (accepted: StoreTarget, before: unknown, _detail, key) => {
+      (accepted: StoreTarget, before: unknown) => {
         const prev = before as StoreTarget
         const delta = accepted.charged - prev.charged
-        return delta > 0
-          ? { cost: delta, seconds: delta, meter: "Building" as const, inProject: true, platform: accepted.platform, targetKey: key as string }
-          : undefined
+        return delta > 0 ? { seconds: delta, platform: accepted.platform } : undefined
       },
       (_msg, from) => ({
         cell: { kind: "org", org: (from as Extract<CellRef, { kind: "project" }>).org },
@@ -694,15 +735,18 @@ export const builds: AreaModule<"builds"> = defineArea({
     {
       type: "builds.devices.session",
       decode: DeviceSessionOutside,
-      event: (o) => {
+      event: (o) => effect {
         const hit = buildsVault.resolveExternal("devices", o.sessionId)
-        if (hit !== undefined && o.recordingUrl !== undefined) {
-          buildsVault.target(hit.org, hit.project, hit.key).lastRecordingUrl = o.recordingUrl
-        }
-        const out: Array<{ readonly event: Event; readonly detail: undefined }> = []
-        if (o.billedSeconds > 0) out.push({ event: { type: "elapse" as const, seconds: o.billedSeconds }, detail: undefined })
-        out.push({ event: { type: "endRun" as const }, detail: undefined })
-        return out
+        if (hit === undefined || o.status !== "ended") return []
+        const store = try CellStore
+        const meta = buildsVault.hydrateTarget(store, hit.org, hit.project, hit.key)
+        if (meta.activeDeviceSessionId !== o.sessionId) return []
+        if (o.recordingUrl !== undefined) meta.lastRecordingUrl = o.recordingUrl
+        meta.activeDeviceSessionId = undefined
+        buildsVault.persistTarget(store, meta)
+        const key = keyOf(hit.key)
+        if ((try readBuildsState(key)).device !== "Live") return []
+        return [{ key, event: { type: "endRun" as const } satisfies Event, detail: undefined }]
       },
       sender: () => staffActor,
     },

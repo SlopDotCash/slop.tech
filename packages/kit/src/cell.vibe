@@ -140,7 +140,7 @@ function commit(r: Run) {
 }
 
 function orgOf(ref: CellRef): CellRef | undefined {
-  return ref.kind === "container" ? { kind: "org", org: ref.org } : undefined
+  return ref.kind === "container" || ref.kind === "project" ? { kind: "org", org: ref.org } : undefined
 }
 
 const sendable = "not (kind = 'signal' and target = ? and rowid > (select min(rowid) from outbox where kind = 'signal' and target = ?))"
@@ -188,7 +188,7 @@ effect function signal(r: Run, to: CellRef, key: InstanceKey, body: Signal["body
   const sent: Signal = { id, from: r.cell.ref, to, key, body, cause }
   try run("insert into outbox (id, kind, target, body, due, attempts) values (?, 'signal', ?, ?, ?, 0)", id, cellName(to), toJson(sent), due)
   const org = orgOf(r.cell.ref)
-  if (body.kind === "wire" && org !== undefined && sameCell(to, org)) try note("reading", "last", numberOf(id))
+  if (r.cell.ref.kind === "container" && body.kind === "wire" && org !== undefined && sameCell(to, org)) try note("reading", "last", numberOf(id))
 }
 
 effect function liveLease(r: Run) {
@@ -305,18 +305,19 @@ effect function answered() {
   if (last !== undefined) try note("ask", "box", { ...last, open: false } satisfies BoxAsk)
 }
 
-function boxReading(cell: Cell, s: Signal, wire: string) {
+function orderedReading(cell: Cell, s: Signal, wire: string) {
+  const sender = wire === "buildsChargeBilling" ? "project" : "container"
   if (cell.ref.kind !== "org" || s.to?.kind !== "org" || s.to.org !== cell.ref.org ||
-    s.from?.kind !== "container" || s.from.org !== cell.ref.org ||
-    s.cause?.cell?.kind !== "container" || !sameCell(s.from, s.cause.cell) ||
+    s.from?.kind !== sender || s.from.org !== cell.ref.org ||
+    s.cause?.cell?.kind !== sender || !sameCell(s.from, s.cause.cell) ||
     typeof s.cause.key !== "string" || !Number.isSafeInteger(s.cause.seq) || s.cause.seq <= 0 ||
-    typeof s.id !== "string" || (wire === "containersChargeBilling" && s.key !== "")) return undefined
+    typeof s.id !== "string" || ((wire === "containersChargeBilling" || wire === "buildsChargeBilling") && s.key !== "")) return undefined
   const rule = cell.def.accepts.find((a) => a.wire.name === wire)
   if (rule === undefined || s.cause.area !== rule.wire.from) return undefined
-  const box = cellName(s.from)
+  const origin = cellName(s.from)
   const sequence = numberOf(s.id)
-  if (!parseCellName(box) || !Number.isSafeInteger(sequence) || sequence <= 0 || s.id !== `${box}:${sequence}`) return undefined
-  return { box, sequence, source: toJson([box, wire, s.cause.area, s.cause.key]) }
+  if (!parseCellName(origin) || !Number.isSafeInteger(sequence) || sequence <= 0 || s.id !== `${origin}:${sequence}`) return undefined
+  return { origin, sequence, source: toJson([origin, wire, s.cause.area, s.cause.key]) }
 }
 
 effect function answerAsk(r: Run, s: Signal, asked: AskBodyOf) {
@@ -384,11 +385,11 @@ effect function answeredPermit(r: Run, ask: string, until: number | undefined) {
 
 effect function onSignal(r: Run, s: Signal) {
   const body = s.body
-  const ordered = body.kind === "wire" && (body.wire === "containersChargeBilling" || (r.cell.ref.kind === "org" && s.from?.kind === "container"))
-  const reading = ordered ? boxReading(r.cell, s, body.wire) : undefined
-  if (ordered && reading === undefined) return { kind: "refused", why: { kind: "NotAnInput", issues: "Invalid container reading source" } } satisfies Reply
+  const ordered = body.kind === "wire" && (body.wire === "containersChargeBilling" || body.wire === "buildsChargeBilling" || (r.cell.ref.kind === "org" && s.from?.kind === "container"))
+  const reading = ordered ? orderedReading(r.cell, s, body.wire) : undefined
+  if (ordered && reading === undefined) return { kind: "refused", why: { kind: "NotAnInput", issues: "Invalid reading source" } } satisfies Reply
   if (reading !== undefined) {
-    if (reading.sequence <= ((try kept<number>("taken", reading.box)) ?? 0)) return ack
+    if (reading.sequence <= ((try kept<number>("taken", reading.origin)) ?? 0)) return ack
     if (s.cause.seq <= ((try kept<number>("takenSource", reading.source)) ?? 0)) return ack
   }
   const [seen] = try rows<{ readonly id: string }>("select id from inbox where id = ?", s.id)
@@ -400,7 +401,7 @@ effect function onSignal(r: Run, s: Signal) {
       return { kind: "refused", why: { kind: "NoLease" } } satisfies Reply
     }
     if (reading !== undefined) {
-      try note("taken", reading.box, reading.sequence)
+      try note("taken", reading.origin, reading.sequence)
       try note("takenSource", reading.source, s.cause.seq)
     }
   } else if (body.kind === "ask") {
@@ -549,13 +550,14 @@ effect function onOutside(r: Run, c: Extract<Command, { kind: "outside" }>) {
       const by = try listener.sender(delivered(c.type.startsWith("repo.") ? "repo" : "platform", cause))
       const area = listenerArea(listener)
       const hosts = area === undefined ? r.cell.def.hosts : hostsOfArea(r.cell, area)
-      const events = listener.event(decoded.value)
-      if (c.receipt !== undefined && events.length !== 1) return try fail({ kind: "NotAnInput", issues: "A receipt must identify one transition" })
       const key = c.key ?? ("" as InstanceKey)
-      effect function applyOutside(each: { readonly event: unknown; readonly detail: unknown }) {
+      const plan = listener.event(decoded.value, key)
+      const events = Effect.isEffect(plan) ? try inArea(area ?? kitArea, plan) : plan
+      if (c.receipt !== undefined && events.length !== 1) return try fail({ kind: "NotAnInput", issues: "A receipt must identify one transition" })
+      effect function applyOutside(each: { readonly key?: InstanceKey; readonly event: unknown; readonly detail: unknown }) {
         const found = try decodedBy(hosts, each.event)
         if (found === undefined) return "no machine here takes it"
-        return (step(r, found.host, key, found.event, by, cause, each.detail, true) |> Effect.map(%, () => undefined)) catch (error) => error
+        return (step(r, found.host, each.key ?? key, found.event, by, cause, each.detail, true) |> Effect.map(%, () => undefined)) catch (error) => error
       }
       for (const [i, each] of events.entries()) {
         const rejected = try applyOutside(each)

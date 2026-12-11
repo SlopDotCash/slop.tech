@@ -110,7 +110,7 @@ import { decodeUtf8, signStripePayload, verifyStripeSignature } from "./crypto.t
 import { StripeBilling, StripePaymentIntentId, stripeBillingLayer, stripeLivemode, walletCheckoutPurpose } from "./providers.vibe"
 import { RefundAmount, StripeRefundNotice, walletRefund, walletRefundRows } from "./refunds.vibe"
 import { ownerSender, roleOfActing, staffSender } from "./sender.auth.ts"
-import { MachineReading, decodeWallet, machineCharge } from "./wallet.vibe"
+import { DeviceReading, MachineReading, decodeWallet, deviceCharge, machineCharge } from "./wallet.vibe"
 
 const hourMs = 60 * 60 * 1000
 const dayMs = 24 * hourMs
@@ -539,8 +539,8 @@ const billingAccepts = [
   ),
   accept(
     acceptBuildsChargeBilling.instance,
-    ChargeWire,
-    (msg) => ({ event: { type: "charge" as const, cost: msg.cost, meter: msg.meter ?? "Building", inProject: msg.inProject ?? true }, detail: undefined }),
+    DeviceReading,
+    deviceCharge,
     () => succeed(staffSender()),
   ),
   accept(
