@@ -554,7 +554,7 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
           return Promise.resolve(results);
         } catch (error) {
           sqlite.exec("ROLLBACK");
-          return Promise.reject(error);
+          return Promise.reject(error instanceof Error ? error : new Error("D1 batch failed", { cause: error }));
         }
       },
     };
