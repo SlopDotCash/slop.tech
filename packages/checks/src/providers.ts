@@ -88,6 +88,8 @@ export function buildsTheApp(stage: Stage, trigger: Trigger): boolean {
 const bundleLimit = 25 * 1024 * 1024;
 const batchLimit = 3 * 1024 * 1024;
 
+export const mostBatches = 2 * Math.ceil(bundleLimit / batchLimit) + 1;
+
 const intoSite = [
   "cd app || exit 1",
   "if [ -f package.json ]; then",

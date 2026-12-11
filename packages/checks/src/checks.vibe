@@ -28,6 +28,7 @@ import {
   listScript,
   listed,
   lookupStageCache,
+  mostBatches,
   orderedStages,
   packScript,
   stageDisplayNames,
@@ -172,6 +173,7 @@ function scopeOf(repo: RepoAt | undefined): string {
 
 const quickSeconds = 60
 const stageSeconds = 540
+const machineSeconds = (collects: boolean) => quickSeconds + stageSeconds + (collects ? quickSeconds * (mostBatches + 1) : 0) + quickSeconds
 
 export function makeChecksRunner(secrets: Readonly<Record<string, string>>, endpoints: Endpoints): ChecksRunner.Shape {
   const config = configFrom(secrets, endpoints)
@@ -250,7 +252,7 @@ export function makeChecksRunner(secrets: Readonly<Record<string, string>>, endp
         const shipTo = checkout !== undefined && repo !== undefined && buildsTheApp(stage, trigger) ? { repo, runKey } : undefined
         const name = `chk-${runKey.replace(/[^a-z0-9-]/gi, "").toLowerCase().slice(0, 18) || "run"}-${stage.toLowerCase()}`
         const sandbox = try Effect.tryPromise({
-          try: () => makeOneOff(boat, { name, ttlSeconds: 600, labels: { role: "check" } }),
+          try: () => makeOneOff(boat, { name, ttlSeconds: machineSeconds(shipTo !== undefined), labels: { role: "check" } }),
           catch: runnerFailed,
         })
         return try ensuring(stageIn(boat, sandbox, stage, checkout, shipTo), Effect.promise(() => dropOneOff(boat, sandbox)))

@@ -4,9 +4,9 @@ import type { Effect } from "effect"
 import { type ReactNode, useState } from "react"
 import type { Account } from "../../../gen/billing.effect.vibe"
 import { costOf, type Work } from "../../../gen/billing__prices.ts"
-import { type Build, type Builds, type Rule, running } from "../../../gen/builds.ts"
-import { behind } from "../../../gen/hosting.ts"
-import { bringsBackATakedown, buildDetailOn, callsLeft, changesSince, type Doing, dotOn, estimate, type Gate, heldFor, type Line, linesOf, minutesLeft, nameToUse, previewOffered, type Primary, publishedOffered, publishOffered, republishOffered, rulesSaid, seePlansFor, type StageSeen, stageSeen, storyRules, toldOf } from "../../../gen/web.effect.vibe"
+import { type Build, type Builds, canStop, type Rule, running } from "../../../gen/builds.ts"
+import { behind, canPublish, canRepublish } from "../../../gen/hosting.ts"
+import { bringsBackATakedown, buildDetailOn, callsLeft, changesSince, type Doing, dotOn, estimate, type Gate, heldFor, type Line, linesOf, minutesLeft, nameToUse, previewOffered, type Primary, publishedOffered, rulesSaid, seePlansFor, type StageSeen, stageSeen, storyRules, toldOf } from "../../../gen/web.effect.vibe"
 import { type AppView, createApp, primaryNow, dismissBuild, goBack, NameRefused, publishApp, type Refusal, renameApp, republish, stopBuild, stopPublishing, updateApp } from "../../building.vibe"
 import { historyOf, type Shown } from "../../design.vibe"
 import { Icon } from "../../Icon.tsx"
@@ -139,13 +139,15 @@ function LineRow({ line }: { readonly line: Line }) {
   )
 }
 
-function Progress({ build, onStop }: { readonly build: Build; readonly onStop: () => void }) {
+function Progress({ builds, canEdit, onStop }: { readonly builds: Builds; readonly canEdit: boolean; readonly onStop: () => void }) {
+  const build = builds.current
   const title = build.kind === "Create" ? "Creating your app" : "Updating your app"
+  const stoppable = canStop(builds, "Person")
   return (
     <section aria-label={title} className="flex flex-col gap-4 rounded-xl border border-border p-4">
       <div className="flex items-center justify-between gap-2">
         <h2 className="text-lg font-semibold tracking-tight">{title}</h2>
-        <Button size="sm" variant="ghost" onClick={onStop}>Stop</Button>
+        {!stoppable ? <span className="text-sm text-muted-foreground">Almost done</span> : canEdit ? <Button size="sm" variant="ghost" onClick={onStop}>Stop</Button> : null}
       </div>
       <Stages build={build} />
       <p className="text-sm">{`${minutesSaid(minutesLeft(build)).replace(/^a/, "A")} left`}</p>
@@ -157,7 +159,7 @@ function Progress({ build, onStop }: { readonly build: Build; readonly onStop: (
   )
 }
 
-function Failure({ place, build, built, onRetry }: { readonly place: Place; readonly build: Build; readonly built: boolean; readonly onRetry: () => void }) {
+function Failure({ place, build, built, canEdit, onRetry }: { readonly place: Place; readonly build: Build; readonly built: boolean; readonly canEdit: boolean; readonly onRetry: () => void }) {
   return (
     <section role="alert" className="flex flex-col gap-4 rounded-xl border border-border p-4">
       <Stages build={build} />
@@ -165,10 +167,12 @@ function Failure({ place, build, built, onRetry }: { readonly place: Place; read
         <h2 className="text-lg font-semibold tracking-tight">Something went wrong.</h2>
         <p className="text-sm text-muted-foreground">{`No calls were used${built ? ", and your preview and published app are as they were" : ""}. Our team has been told.`}</p>
       </div>
-      <div className="flex gap-2">
-        <Button onClick={onRetry}>Try again</Button>
-        <Button variant="ghost" onClick={() => void done(place, dismissBuild(place.org, place.project))}>Close</Button>
-      </div>
+      {canEdit ? (
+        <div className="flex gap-2">
+          <Button onClick={onRetry}>Try again</Button>
+          <Button variant="ghost" onClick={() => void done(place, dismissBuild(place.org, place.project))}>Close</Button>
+        </div>
+      ) : null}
     </section>
   )
 }
@@ -194,7 +198,7 @@ function Track({ place, view, canEdit }: { readonly place: Place; readonly view:
   const building = running(view.build.builds.current)
   const publish = <Button size="sm" onClick={() => void done(place, publishApp(place.org, place.project), "Published")}>Publish{behind(app) ? <Dot label="The preview is newer" /> : null}</Button>
   const again = app.published > 0 && app.published === app.preview
-  const publishAgain = <Button size="sm" onClick={() => void done(place, republish(place.org, place.project), "Published again")}>Publish</Button>
+  const publishAgain = <Button size="sm" variant={again ? "primary" : "outline"} onClick={() => void done(place, republish(place.org, place.project), "Published again")}>{again ? "Publish" : `Publish version ${app.published} again`}</Button>
   const stop = async () => {
     if (!(await done(place, stopPublishing(place.org, place.project)))) return
     place.toast({ id: "app", title: "Stopped publishing", ...(bringsBackATakedown(app) ? {} : { action: <Button size="sm" variant="ghost" onClick={() => void done(place, republish(place.org, place.project), "Published again")}>Undo</Button> }) })
@@ -232,7 +236,7 @@ function Track({ place, view, canEdit }: { readonly place: Place; readonly view:
             {app.paused ? <p className="text-sm">Paused with your plan. It opens again once your plan is back.</p> : null}
             {app.published < app.preview ? <p className="text-sm">The preview is newer.</p> : null}
             <div className="flex flex-wrap gap-2">
-              {canEdit && publishOffered(app) ? publish : null}
+              {canEdit && canPublish(app, "Owner") ? publish : null}
               {publishedOffered(app) ? <Button asChild size="sm" variant="outline"><a href={`https://${addresses.published}`} target="_blank" rel="noreferrer" aria-label="Open the published app">Open</a></Button> : null}
               {canEdit ? <Button size="sm" variant="ghost" onClick={() => void stop()}>Stop publishing</Button> : null}
             </div>
@@ -241,7 +245,12 @@ function Track({ place, view, canEdit }: { readonly place: Place; readonly view:
           <>
             <strong>{app.published > 0 ? "Not published" : "Not published yet"}</strong>
             <p className="text-sm text-muted-foreground">{`Publishing opens it to anyone at ${addresses.published}. It uses no calls.`}</p>
-            {canEdit && (again ? republishOffered(app) : publishOffered(app)) ? <div>{again ? publishAgain : publish}</div> : null}
+            {canEdit ? (
+              <div className="flex flex-wrap gap-2">
+                {canRepublish(app, "Owner") ? publishAgain : null}
+                {!again && canPublish(app, "Owner") ? publish : null}
+              </div>
+            ) : null}
           </>
         )}
       </Part>
@@ -335,8 +344,8 @@ export function AppPane({ place, view, failed, shown, account, canEdit, gate, on
   const primary = primaryNow(view)
   const technical = buildDetailOn(gate, "AppPage") ? <Technical builds={builds} /> : null
   const retry = () => onOpen(build.kind === "Create" ? "create" : "update")
-  const top = running(build) ? <Progress build={build} onStop={() => onOpen("stop")} />
-    : toldOf(builds) === "BuildFailed" ? <Failure place={place} build={build} built={builds.built >= 0} onRetry={retry} />
+  const top = running(build) ? <Progress builds={builds} canEdit={canEdit} onStop={() => onOpen("stop")} />
+    : toldOf(builds) === "BuildFailed" ? <Failure place={place} build={build} built={builds.built >= 0} canEdit={canEdit} onRetry={retry} />
     : build.stage === "Refused" ? <Alert variant="destructive">{refusedSaid[build.why] ?? "The build did not start."}</Alert>
     : null
   const screens = shown.view.doc.screens.length

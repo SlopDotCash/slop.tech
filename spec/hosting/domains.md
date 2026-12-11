@@ -75,6 +75,8 @@ pure val needsADomain: str = "Enter a domain such as example.com."
 pure val useItHere: str = "You bought this domain here. Use it on this app from your domains instead."
 pure val forwardTheWholeName: str = "To open the app at the whole name too, forward it to the www name at your domain company."
 pure val registrarAway: str = "We could not reach the domain registrar just now. Nothing changed; try again in a minute."
+pure val searchRefused: str = "The domain registrar would not search for that. Try another name."
+pure val notMovableYet: str = "The domain registrar will not let this domain move yet. A domain can move 60 days after it was registered or last moved; nothing changed."
 ```
 
 ### Only a sender whose role may manage domains connects or disconnects one, as the permission table says
@@ -242,7 +244,7 @@ pure def sometimesNeedsAttention(d: Domain): bool = d.standing == NeedsAttention
 > my app has its own address and the domain stays mine.
 
 Search shows each name's price for a year and never offers a name someone
-already holds. Buying pays on a one-off Stripe Checkout apart from the plan
+already holds; a search the registrar refuses asks for another name. Buying pays on a one-off Stripe Checkout apart from the plan
 ([Billing](../billing/index.md#a-domain-is-paid-for-on-its-own-checkout-apart-from-the-plan)),
 and the person is the registrant. Once registered the domain's records are
 set at the registrar, so it reads Setting up and then Active with nothing
@@ -299,7 +301,9 @@ Billing says when the Checkout is paid, with the registrant Stripe
 collected; a Checkout that ends unpaid, or that Billing would not open,
 gives the name up, and nothing is registered. The app it was for is told
 which: a Checkout Billing would not open needs a paid plan, and one that
-was opened and ended unpaid was not finished. Registration then sets the
+was opened and ended unpaid was not finished. A Checkout left unfinished
+ends about half an hour after it opens, so a purchase waiting on it keeps
+the app from connecting or buying another domain for no longer than that. Registration then sets the
 domain's records, so it goes on setting up like a connected domain with no
 record for the person to add.
 
@@ -346,7 +350,10 @@ pure def stepAFailedRegistrationKeepsNothing(before: Domain, via: str, after: Do
 ### A bought domain stays its buyer's: only they put it on an app, switch its renewal or move it out, and taken off an app it is kept for them
 
 It stops being kept here only when it ends unrenewed, or when the registrar
-no longer holds it because its buyer moved it to another company.
+no longer holds it because its buyer moved it to another company. Moving it
+out unlocks it at the registrar and gives its buyer the transfer code; one
+the registrar will not let move yet, such as in the 60 days after it was
+registered, says so in plain words and nothing changes.
 
 ```quint
 pure def canUse(d: Domain, app: str, person: str, by: Sender): bool =
@@ -488,6 +495,28 @@ pure val eval_witness_sometimesRenewed = (
 )
 ```
 
+### A renewal that was paid and that the registrar then refuses is refunded, and the domain waits for its buyer to renew it again
+
+```quint
+pure def sometimesARenewalFailedAfterPaying(d: Domain): bool =
+  d.purchase == Registered and d.renewalFailed and d.order == "" and d.expires == 31536000000 and d.reminded == 2
+
+pure val eval_witness_sometimesARenewalFailedAfterPaying = (
+  ("buy", "www.shop.example", "shop.example", "o1/p1", "per_1", "ord_1", 1200, Owner),
+  ("priced", Platform),
+  ("paid", "ord_1", { name: "Ada Lovelace", email: "ada@example.com", phone: "+44.2071234567", street: "1 High St", city: "London", region: "London", postcode: "N1 1AA", country: "GB" }, Billing),
+  ("registered", 31536000000, Platform),
+  ("remind", 28944000000, Platform),
+  ("quoted", 1500, Platform),
+  ("remind", 30931200000, Platform),
+  ("quoted", 1500, Platform),
+  ("renew", "ord_2", 31449600000, Platform),
+  ("quoted", 1500, Platform),
+  ("paid", "ord_2", { name: "Ada Lovelace", email: "ada@example.com", phone: "+44.2071234567", street: "1 High St", city: "London", region: "London", postcode: "N1 1AA", country: "GB" }, Billing),
+  ("failRenewal", Platform)
+)
+```
+
 ## Story: Wire and tool bindings for domains
 
 > As the control plane, I want the domain tools and wires declared beside
@@ -522,7 +551,8 @@ pure val toolSearchDomains: T::Tool = {
   needs: "ManageDomains", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolMoveOutDomain: T::Tool = {
-  name: "moveOutDomain", fullName: "hosting_moveOutDomain", does: T::Reads, as: Set(),
+  name: "moveOutDomain", fullName: "hosting_moveOutDomain",
+  does: T::Unmodeled("unlocks the domain at the registrar and hands its buyer the transfer code; the move itself is heard when the registrar no longer holds it"), as: Set(),
   needs: "ManageDomains", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolBuyDomain: T::Tool = {

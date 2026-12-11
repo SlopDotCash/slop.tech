@@ -1516,7 +1516,7 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
     const reasonTooLong = (try env.toolAs(previewStaff, "hosting_takeDown", { ...at, part: "ThePreview", why: "x".repeat(501) })).status
     const previewTakenDown = (try env.toolAs(previewStaff, "hosting_takeDown", { ...at, part: "ThePreview", why: "It copies a shop" })).status
     const ownerTold = ((try env.tool("hosting_readHosting", ada, at)).body as { readonly value: { readonly takenDown: unknown } }).value.takenDown
-    const whileTakenDown = [(try openPreview("/menu")).status, (try ticketAs(`Bearer session:${ada}`, sentTo)).status]
+    const whileTakenDown = [(try openPreview("/menu")).status, (try ticketAs(`Bearer session:${ada}`, sentTo)).status, try env.status("hosting_publish", ada, at)]
     const previewReinstated = (try env.toolAs(previewStaff, "hosting_reinstate", { ...at, part: "ThePreview" })).status
     const afterReinstated = (try openPreview("/menu")).status
     const openToAnyone = (try env.tool("review_choose", ada, { ...at, part: "AppPreview", audience: "Anyone" })).status
@@ -1632,7 +1632,7 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
       assert.deepStrictEqual([exchanged.status, exchanged.headers.location, served.status, seenWhenServed, replayed.status], [302, "/menu", 200, ["theme=dark"], 403])
       assert.deepStrictEqual(origins, [403, 403, 200])
       assert.deepStrictEqual([previewChosen, keptAfterChange, afterChange], [200, 302, [302, 403]])
-      assert.deepStrictEqual([ownerTakesDown, reasonTooLong, previewTakenDown, ownerTold, whileTakenDown, previewReinstated, afterReinstated], [409, 400, 200, { preview: "It copies a shop", published: "" }, [410, 404], 200, 302])
+      assert.deepStrictEqual([ownerTakesDown, reasonTooLong, previewTakenDown, ownerTold, whileTakenDown, previewReinstated, afterReinstated], [409, 400, 200, { preview: "It copies a shop", published: "" }, [410, 404, 409], 200, 302])
       assert.deepStrictEqual(adaToldWhy, [
         ["The app preview of Yoga was taken down", "Why: It copies a shop", [`${base}/p/${project}/app`]],
         ["The shared link to the design of Yoga was taken down", "Why: It copies a shop", [`${base}/p/${project}/design`]],

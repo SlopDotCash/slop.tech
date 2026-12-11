@@ -170,11 +170,12 @@ pure val eval_witness_sometimesAnyoneMayOpenThePreview =
 It needs no second person and uses no calls. The version that was
 published before is kept to go back to, unless it is the one being
 published again. A published app staff took down cannot be published again
-by its maker.
+by its maker, and a preview staff took down is not published while it is
+down.
 
 ```quint
 pure def canPublish(a: App, by: Sender): bool =
-  mayBuild(by) and a.preview > 0 and a.publishedDown == "" and (a.preview != a.published or not(a.online))
+  mayBuild(by) and a.preview > 0 and a.publishedDown == "" and a.previewDown == "" and (a.preview != a.published or not(a.online))
 pure def publish(a: App, by: Sender): App = {
   ...a, published: a.preview, online: true,
   previous: if (a.published > 0 and a.published != a.preview) a.published else a.previous
@@ -225,14 +226,21 @@ pure def stepGoingBackRestoresThePreviousVersion(before: App, via: str, after: A
 ### Stop publishing takes the published app offline, keeps its version, and publishing again brings that version back
 
 The preview stays. The toast's Undo, and publishing again later, are
-Republish: the version that was stopped answers again.
+Republish: the version that was stopped answers again. While that version is
+also a preview staff took down, it is not published again. Hosting stops
+publishing for the person when it cannot put up the version they published,
+went back to or published again, because that version was never kept or
+the upload is refused for about four minutes, so the App tab never shows a
+version as published that does not answer; publishing again tries once
+more.
 
 ```quint
 pure def canStopPublishing(a: App, by: Sender): bool = mayBuild(by) and a.online and a.publishedDown == ""
 pure def stopPublishing(a: App, by: Sender): App = { ...a, online: false }
 
 pure def canRepublish(a: App, by: Sender): bool =
-  mayBuild(by) and a.published > 0 and not(a.online) and a.publishedDown == ""
+  mayBuild(by) and a.published > 0 and not(a.online) and a.publishedDown == "" and
+  not(a.previewDown != "" and a.published == a.preview)
 pure def republish(a: App, by: Sender): App = { ...a, online: true }
 
 pure def stepRepublishingBringsBackTheSameVersion(before: App, via: str, after: App): bool =

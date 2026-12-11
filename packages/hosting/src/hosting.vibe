@@ -846,10 +846,12 @@ effect function notBoughtFor(app: string): ReadonlyArray<{ readonly name: string
   return tried
 }
 
-effect function askRegistrar<A>(work: (registrar: Registrar.Shape) => A!{ readonly reached: boolean; readonly message: string }): (A | undefined)!ToolError!(ProviderInputs) {
+type Asked<A> = { readonly kind: "answered"; readonly value: A } | { readonly kind: "refused"; readonly whatToDo: string }
+
+effect function askRegistrar<A>(refused: string, work: (registrar: Registrar.Shape) => A!{ readonly reached: boolean; readonly message: string }): Asked<A>!!(ProviderInputs) {
   const { secrets, endpoints } = try ProviderInputs
-  const asked = effect { return try work(try Registrar) } |> Effect.provide(%, registrarLayer(secrets, endpoints))
-  return try (asked |> Effect.catch(%, (e) => e.reached ? Effect.fail({ kind: "NotAnInput" as const, issues: e.message }) : Effect.succeed(undefined)))
+  const asked = effect { return { kind: "answered" as const, value: try work(try Registrar) } } |> Effect.provide(%, registrarLayer(secrets, endpoints))
+  return try (asked |> Effect.catch(%, (e) => Effect.succeed({ kind: "refused" as const, whatToDo: e.reached ? refused : Domains.registrarAway })))
 }
 
 effect function heldBy(app: string, host: string): string!! {
@@ -1034,8 +1036,8 @@ const hostingTools = bindTools(
         effect {
           const query = input.query.trim().toLowerCase()
           if (query === "") return { offers: [] as ReadonlyArray<Offer>, whatToDo: "" }
-          const offers = try askRegistrar((registrar) => registrar.search(query))
-          return offers === undefined ? { offers: [] as ReadonlyArray<Offer>, whatToDo: Domains.registrarAway } : { offers: shownOffers(offers), whatToDo: "" }
+          const offers = try askRegistrar(Domains.searchRefused, (registrar) => registrar.search(query))
+          return offers.kind === "refused" ? { offers: [] as ReadonlyArray<Offer>, whatToDo: offers.whatToDo } : { offers: shownOffers(offers.value), whatToDo: "" }
         },
     },
     buyDomain: {
@@ -1102,8 +1104,8 @@ const hostingTools = bindTools(
       outside: (decided) =>
         effect {
           const moving = Schema.decodeUnknownEffect(MovingOut)(decided) catch effect (error) => { throw { kind: "NotAnInput" as const, issues: String(error) } }
-          const code = try askRegistrar((registrar) => registrar.transferCode(moving.name))
-          return code === undefined ? { ...moving, code: "", whatToDo: Domains.registrarAway } : { ...moving, code, whatToDo: "" }
+          const code = try askRegistrar(Domains.notMovableYet, (registrar) => registrar.transferCode(moving.name))
+          return code.kind === "refused" ? { ...moving, code: "", whatToDo: code.whatToDo } : { ...moving, code: code.value, whatToDo: "" }
         },
     },
   },
@@ -1130,10 +1132,10 @@ const hostingEmits = [
     (after, before) => (after.live > (before as App).live && after.live === after.preview ? { runKey: after.passed } : undefined),
     (_msg, from) => ({ cell: from, key: "builds" as InstanceKey }),
   ),
-  emit<Domain, void, { readonly person: string; readonly order: string; readonly about: string; readonly back: string; readonly amount: number; readonly renewal: boolean }>(
+  emit<Domain, void, { readonly person: string; readonly order: string; readonly about: string; readonly name: string; readonly back: string; readonly amount: number; readonly renewal: boolean }>(
     Domains.emitHostingOrderBilling.instance,
     (after) => after.order === "" || after.owner === "" ? undefined
-      : { person: after.owner, order: after.order, about: after.host, back: backTo(after.app), amount: after.price, renewal: after.purchase !== "Paying" },
+      : { person: after.owner, order: after.order, about: after.host, name: after.bare, back: backTo(after.app), amount: after.price, renewal: after.purchase !== "Paying" },
     (msg) => buyerAt(msg.person),
   ),
   emit<Domain, void, { readonly person: string; readonly order: string }>(
@@ -1146,7 +1148,7 @@ const hostingEmits = [
   ),
   emit<Domain, void, { readonly person: string; readonly about: string; readonly amount: number; readonly renews: boolean; readonly ends: number }>(
     Domains.emitHostingRemindBilling.instance,
-    (after, before) => after.owner === "" || (before as Domain).order !== "" ? undefined : { person: after.owner, about: after.host, amount: after.price, renews: after.renews, ends: after.expires },
+    (after, before) => after.owner === "" || (before as Domain).order !== "" ? undefined : { person: after.owner, about: after.bare, amount: after.price, renews: after.renews, ends: after.expires },
     (msg) => buyerAt(msg.person),
   ),
 ]

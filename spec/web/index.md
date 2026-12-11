@@ -1340,7 +1340,9 @@ after it; a name that cannot be had is refused with the reason and a free
 name to use instead, and the build starts from the design and stories as
 they are. A build shows its four stages and, under the current one, a line
 for each story it works on, waiting, working, being tidied up ("Nothing for
-you to do") or done, with a rough time left; Stop ends it, using nothing.
+you to do") or done, with a rough time left; Stop ends it, using nothing,
+until its work is merged and checked: then it says "Almost done" and offers
+no Stop. Only someone who may build sees Stop, Try again or Close.
 Leaving and coming back, on any device, shows it where it is. A finished
 build shows a banner in the project until it is dismissed, and the project's
 card says so; a failed one says "Something went wrong. Try again" and used
@@ -1349,7 +1351,8 @@ build names only the stories that changed. The preview shows its address
 with Open and Share; the published app its address, Publish while the
 preview is newer, "Go back to the previous version", which changes the app
 and not what its users saved, and Stop publishing, whose Undo publishes it
-again. A preview or published app staff took down says so, with the reason
+again; once stopped, it offers to publish that version again and, while the
+preview is newer, to publish the preview instead. A preview or published app staff took down says so, with the reason
 they gave, and offers nothing that opens it: a preview taken down answers
 nobody, its owner included. The app's name can be changed, after a warning that its old
 addresses stop working. The build's own rules are in [Builds](../builds/),
@@ -1361,9 +1364,9 @@ what is published in [Hosting](../hosting/) and names in
 Update app and Publish carry a dot. The first that holds, in that order,
 decides. A published app that billing paused or staff took down answers
 nobody, so the top bar offers no button for it. A preview staff took down is
-never published, from the top bar or the App tab: neither Publish nor
-publishing again offers it while its version is the one that would go
-online.
+never published, from the top bar or the App tab: hosting refuses it, so
+neither Publish nor publishing again offers it while its version is the one
+that would go online.
 
 ```quint
 import hosting as H from "../hosting"
@@ -1372,15 +1375,11 @@ type Primary = CreateTheApp | BuildingIt | UpdateTheApp | PublishIt | OpenTheApp
 
 pure def bringsBackATakedown(a: H::App): bool = H::isDown(a, H::ThePreview) and a.published == a.preview
 
-pure def publishOffered(a: H::App): bool = H::canPublish(a, H::Owner) and not(H::isDown(a, H::ThePreview))
-
-pure def republishOffered(a: H::App): bool = H::canRepublish(a, H::Owner) and not(bringsBackATakedown(a))
-
 pure def primaryOf(bs: Bu::Builds, outOfDate: bool, a: H::App): Primary =
   if (Bu::running(bs.current)) BuildingIt
   else if (bs.built < 0) CreateTheApp
   else if (outOfDate) UpdateTheApp
-  else if (publishOffered(a)) PublishIt
+  else if (H::canPublish(a, H::Owner)) PublishIt
   else if (H::publishedAnswers(a)) OpenTheApp
   else NoAction
 
@@ -1405,9 +1404,9 @@ pure def lawOpenAppOnlyWhileItAnswers(bs: Bu::Builds, outOfDate: bool, a: H::App
   primaryOf(bs, outOfDate, a) == OpenTheApp implies H::publishedAnswers(a)
 
 pure def lawATakenDownPreviewIsNeverPublished(bs: Bu::Builds, outOfDate: bool, a: H::App): bool =
-  H::isDown(a, H::ThePreview) implies (primaryOf(bs, outOfDate, a) != PublishIt and not(publishOffered(a)) and not(republishOffered(a) and a.published == a.preview))
+  H::isDown(a, H::ThePreview) implies (primaryOf(bs, outOfDate, a) != PublishIt and not(H::canPublish(a, H::Owner)) and not(H::canRepublish(a, H::Owner) and a.published == a.preview))
 
-pure val unbuilt = { current: { ...planned, stage: Bu::NotStarted, number: 0, count: 0, held: false }, built: -1, marks: planned.marks, whole: "", app: "", next: 1, notice: false }
+pure val unbuilt = { current: { ...planned, stage: Bu::NotStarted, number: 0, count: 0, held: false }, built: -1, marks: planned.marks, whole: "", rules: Bu::noRules, app: "", next: 1, notice: false }
 pure val bsValues = Set(
   unbuilt,
   { ...unbuilt, app: "yoga" },
@@ -1730,17 +1729,20 @@ pure def lawEachStoryShowsItsRulesWithTheSwitchOn(p: Page): bool =
 ### With Advanced mode on, each story shows the rules its app's build wrote for it, each with its state and, on request, its formal model, and before any are written says so
 
 A rule is proved, tested, failing or not checked yet, as the checks found.
-Advanced mode shows them and changes none. Builds holds the rules of the
-build now or last shown, so a story that build did not plan, after an update
-of other stories or a build that ended early, shows none. Before the app was
-first built a story says its rules are written when the app is created;
-after, a story without rules says the last build wrote none for it, never
-that they wait for Create app.
+Advanced mode shows them and changes none. While a build runs, a story it
+has written rules for shows those as they are checked; otherwise each story
+shows the rules the app was last built with, which an update of other
+stories, or a build that failed or was stopped, leaves as they were. Before
+the app was first built a story says its rules are written when the app is
+created; after, a story without rules says the last build wrote none for
+it, never that they wait for Create app.
 
 ```quint
 type RulesSaid = RulesShown | WrittenWhenCreated | NoneInTheLastBuild
 
-pure def storyRules(bs: Bu::Builds, storyId: int): List[Bu::Rule] = rulesFor(bs.current, storyId)
+pure def storyRules(bs: Bu::Builds, storyId: int): List[Bu::Rule] =
+  if (Bu::running(bs.current) and ruled(bs.current, storyId)) rulesFor(bs.current, storyId)
+  else bs.rules.select(r => r.story == storyId)
 
 pure def rulesSaid(bs: Bu::Builds, storyId: int): RulesSaid =
   if (storyRules(bs, storyId).length() > 0) RulesShown

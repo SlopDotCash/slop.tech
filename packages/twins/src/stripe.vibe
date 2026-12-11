@@ -997,12 +997,14 @@ function stripeCheckout(w: StripeWorld, catalog: StripeCatalog, subs: StripeSubs
     const subtotal = resolvedLineItems.reduce((sum, item) => sum + item.unitAmount * item.quantity, 0)
     const discounted = computeDiscount(subtotal, resolvedDisc.coupon, currency)
     const created = try w.now()
+    const expiresAt = integer(input.expires_at) ?? created + 86_400
+    if (expiresAt < created + 1800 || expiresAt > created + 86_400) return try w.invalid("The `expires_at` timestamp must be between 30 minutes and 24 hours from Checkout Session creation.", "expires_at")
     const id = `cs_test_${randomFrom(idChars, 58)}`
     const session = w.keep({
       id, object: "checkout.session", mode, status: "open", payment_status: "unpaid", amount_total: discounted.total, amount_subtotal: subtotal,
       currency, customer: customerId ?? null, customer_email: text(input.customer_email) ?? null, client_reference_id: text(input.client_reference_id) ?? null,
       customer_creation: customerId === undefined ? text(input.customer_creation) ?? "if_required" : null, metadata: metadata(input.metadata), payment_intent: null, setup_intent: null,
-      subscription: null, invoice: null, success_url: successUrl ?? null, cancel_url: text(input.cancel_url) ?? null, url: `${base}/stripe/__twin/checkout/${id}`, created, expires_at: created + 86_400, livemode: false,
+      subscription: null, invoice: null, success_url: successUrl ?? null, cancel_url: text(input.cancel_url) ?? null, url: `${base}/stripe/__twin/checkout/${id}`, created, expires_at: expiresAt, livemode: false,
       payment_intent_data: { setup_future_usage: text((input.payment_intent_data as Json | undefined)?.setup_future_usage) ?? null, metadata: metadata((input.payment_intent_data as Json | undefined)?.metadata) },
       _resolved_line_items: resolvedLineItems, _coupon_id: resolvedDisc.coupon?.id ?? null, _promo_id: resolvedDisc.promo?.id ?? null,
       _subscription_metadata: metadata((input.subscription_data as Json | undefined)?.metadata),

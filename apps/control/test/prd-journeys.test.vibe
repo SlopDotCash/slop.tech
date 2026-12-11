@@ -618,7 +618,7 @@ const stopCite = `spec/builds/index.md, "Story: Stop a build"`
 
 interface CallSeen { readonly phase: string; readonly origin: string; readonly whose: string; readonly trace: string }
 
-it.live(`Create the app and watch it build (${buildsCite}): Create app waits for the app's name; on Free it is refused before any model is asked; on a paid plan it holds 25 calls, and a plan with one step it may not take is refused whole, ends failed and gives the calls back; its one recorded planning call names a step per story, titled after the story, with each story's rules and formal models, each helper reads only its own task's brief and works under the build's trace for the person who pressed the button, a step whose checks fail is shown being tidied up and then done, the rules come out proved and tested, the helpers' work is merged into main in git, and the build reaches Preview ready using its 25 calls, with an email for each end, and the preview answers with what the helpers wrote, and after Update app with the change; a build whose preview never goes live ends failed half an hour after its work was checked, with its calls given back; a build whose work can never be merged into main is repaired twice, then ends failed with its calls given back and is listed for staff; a build whose first step is merged and whose second never passes its checks ends failed with its calls given back and the preview as it was; a build stopped while the checks on its merged work wait for a machine cancels those checks, uses no calls and leaves the preview as it was; a design change marks the app out of date until it is undone, Update app builds only the changed story for 5 calls, and taking a story out is out of date too and is built by a step named after no story; a build stopped before its calls are held, stopped while it builds or whose project is deleted uses none and lets its machines go (${stopCite})`, () =>
+it.live(`Create the app and watch it build (${buildsCite}): Create app waits for the app's name; on Free it is refused before any model is asked; on a paid plan it holds 25 calls, and a plan with one step it may not take is refused whole, ends failed and gives the calls back; its one recorded planning call names a step per story, titled after the story, with each story's rules and formal models, each helper reads only its own task's brief and works under the build's trace for the person who pressed the button, a step whose checks fail is shown being tidied up and then done, the rules come out proved and tested, the helpers' work is merged into main in git, and the build reaches Preview ready using its 25 calls, with an email for each end, and the preview answers with what the helpers wrote, and after Update app with the change; a build whose preview never goes live cannot be stopped once its work is checked and ends failed half an hour after, with its calls given back; a build whose work can never be merged into main is repaired twice, then ends failed with its calls given back and is listed for staff; a build whose first step is merged and whose second never passes its checks ends failed with its calls given back and the preview as it was; a build stopped while the checks on its merged work wait for a machine cancels those checks, uses no calls and leaves the preview as it was; a design change marks the app out of date until it is undone, Update app builds only the changed story for 5 calls and the other story keeps its rules, and taking a story out is out of date too and is built by a step named after no story; a build stopped before its calls are held, stopped while it builds or whose project is deleted uses none and lets its machines go (${stopCite})`, () =>
   effect {
     provide fullTwinLayer() {
       const twins = try Twins
@@ -847,6 +847,7 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
         try until((now) => now.builds.current.number === 6 && now.builds.current.merged && now.builds.current.stage === "Checking")
         try env.stack.advanceClock(1000)
         const awaiting = try until((now) => now.builds.current.number === 6 && now.builds.current.waited > 0)
+        const stopWhileFinishing = (try env.apiTool("builds_stop", as, at)).status
         try env.stack.advanceClock(31 * 60_000)
         const expired = try until((now) => now.builds.current.number === 6 && now.builds.current.stage !== "Checking")
         try env.settle
@@ -972,11 +973,12 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
           rules: [[...cancelRule, "Tested"]],
           outOfDate: false,
         })
+        try same([updated.builds.rules.map((r) => [r.story, r.state]), trimmed.builds.rules.map((r) => [r.story, r.state])], [[[cancel, "Tested"], [book, "Proved"]], [[book, "Proved"]]])
         try same([updatedCalls, updatedTrace], [paidCalls - 30, ["BuildPlan the person Answered", "Run the person Answered", "Run the person Answered"]])
         try same([createdPreview, updatedPreview], [["200 book a table\n", "200 cancel\n"], ["200 book a table\n", "200 cancel this booking\n"]])
         try same([storyTakenOut, viewOf(trimmed), trimmedCalls, trimmedBrief], [true, { stage: "PreviewReady", why: "NoReason", kind: "Update", asked: [], repaired: false, steps: [["", "Done"]], rules: [], outOfDate: false }, paidCalls - 35, "Cancelling a booking was taken out of the design: take it out of the app."])
         try same([staffFailures.status, staffFailures.json.items.map((row) => [row.project, row.trace, row.why, row.who]), failuresForOwner], [200, [[project, "build-7", "Broken", owner], [project, "build-6", "Broken", owner], [project, "build-2", "Unplanned", owner]], 403])
-        try same([awaiting.builds.current.stage, awaiting.builds.current.merged, viewOf(expired).stage, viewOf(expired).why, expiredCalls, expiredMails.filter((subject) => subject === "Your app could not be built").length, expiredMain], ["Checking", true, "Failed", "Broken", paidCalls - 35, 2, "cancel\n"])
+        try same([awaiting.builds.current.stage, awaiting.builds.current.merged, stopWhileFinishing, viewOf(expired).stage, viewOf(expired).why, expiredCalls, expiredMails.filter((subject) => subject === "Your app could not be built").length, expiredMain], ["Checking", true, 409, "Failed", "Broken", paidCalls - 35, 2, "cancel\n"])
         try same([viewOf(unmerged).stage, viewOf(unmerged).why, unmergedCalls, unmergedMain, unmergedGoal?.phase, unmergedGoal?.tasks[0]?.repairs], ["Failed", "Broken", paidCalls - 35, "cancel\n", "Failed", 2])
         try same(halfBuiltOutcome, ["Failed", paidCalls - 35, "book in two\n", "Failed", "Merged", previewBefore])
         try same(stoppedChecking, ["Stopped", paidCalls - 35, "book in three\n", "Cancelled", previewBefore])
@@ -1357,6 +1359,7 @@ it.live(`Connect or buy a domain (spec/hosting/domains.md, "Story: Use a domain 
       const bought = try tool<{ readonly bought: boolean; readonly host: string }>("hosting_buyDomain", { ...at, name: "shopfront.com", price: 1200 })
       const unpaid = try domainOf(at)
       const opened = orderOf(try account(), "www.shopfront.com")
+      const checkout = (try env.stack.fetchTwin<{ readonly created: number; readonly expires_at: number }>("stripe", `/v1/checkout/sessions/${opened?.session ?? ""}`, { headers: { authorization: "Bearer sk_test_twin" } })).json
       const heldBeforePaying = try registrarHolds()
       const paidStatus = try pay(opened?.checkout ?? "")
       try env.stack.deliverAll()
@@ -1397,8 +1400,8 @@ it.live(`Connect or buy a domain (spec/hosting/domains.md, "Story: Use a domain 
       const renewalOff = (try domainOf(elsewhere)).domain.renews
       try tool("hosting_setRenewal", { ...elsewhere, host: "shopfront.com", on: true })
       const renewalOn = (try domainOf(elsewhere)).domain.renews
-      const movingOut = try tool<{ readonly host: string; readonly name: string; readonly code: string }>("hosting_moveOutDomain", { ...elsewhere, host: "shopfront.com" })
-      const unlocked = (try registrarHolds()).find((held) => held.domainName === "shopfront.com")
+      const tooSoon = try tool<{ readonly code: string; readonly whatToDo: string }>("hosting_moveOutDomain", { ...elsewhere, host: "shopfront.com" })
+      const stillLocked = (try registrarHolds()).find((held) => held.domainName === "shopfront.com")?.locked
       const boughtNet = try tool<{ readonly bought: boolean }>("hosting_buyDomain", { ...at, name: "shopfront.net", price: 1400 })
       try pay(orderOf(try account(), "www.shopfront.net")?.checkout ?? "")
       try env.stack.deliverAll()
@@ -1409,6 +1412,8 @@ it.live(`Connect or buy a domain (spec/hosting/domains.md, "Story: Use a domain 
       const ends = registered.domain.expires
       try pass(345 * dayMs)
       const reminded = try domainOf(elsewhere)
+      const movingOut = try tool<{ readonly host: string; readonly name: string; readonly code: string }>("hosting_moveOutDomain", { ...elsewhere, host: "shopfront.com" })
+      const unlocked = (try registrarHolds()).find((held) => held.domainName === "shopfront.com")
       const mails = try env.stack.fetchTwin<{ readonly messages: ReadonlyArray<{ readonly to: ReadonlyArray<string>; readonly subject: string; readonly text: string }> }>("email", "/__twin/messages?subject=renews")
       const movedAway = try domainOf(at)
       const netOrders = ordersOf(try account(), "www.shopfront.net").map((order) => [order.stage, order.renewal])
@@ -1438,7 +1443,7 @@ it.live(`Connect or buy a domain (spec/hosting/domains.md, "Story: Use a domain 
       try same([disconnected.domain.standing, addressAgain.status], ["NoDomain", 200])
       try check(offers.some((offer) => offer.name === "shopfront.com" && offer.price === 1200 && offer.available), `shopfront.com is offered at $12 a year: ${JSON.stringify(offers)}`)
       try same([bought.bought, bought.host, unpaid.domain.purchase, unpaid.domain.standing, unpaid.record], [true, "www.shopfront.com", "Paying", "SettingUp", undefined])
-      try same([opened?.stage, opened?.amount, opened?.renewal, heldBeforePaying], ["Open", 1200, false, []])
+      try same([opened?.stage, opened?.amount, opened?.renewal, opened?.name, checkout.expires_at - checkout.created, heldBeforePaying], ["Open", 1200, false, "shopfront.com", 31 * 60, []])
       try same([paidStatus, registered.domain.purchase, registered.domain.owner, registered.domain.registrant.name, registered.domain.expires > 0, registered.forward], [303, "Registered", owner, "Ada Lovelace", true, undefined])
       try same(holds.map((held) => [held.domainName, held.contacts.registrant.lastName, held.contacts.registrant.email, held.contacts.registrant.phone, held.records.map((r) => `${r.type} ${r.host} ${r.answer}`)]), [["shopfront.com", "Lovelace", "ada@example.com", "+44.2071234567", ["CNAME www origin.slop.tech", "ANAME  origin.slop.tech"]]])
       try same([boughtActive.domain.standing, servedBought.status, wholeBought.status, wholeBought.headers["location"]], ["Active", 200, 302, "https://www.shopfront.com/menu?table=4"])
@@ -1447,8 +1452,9 @@ it.live(`Connect or buy a domain (spec/hosting/domains.md, "Story: Use a domain 
       try same(refundEvents.map((charge) => [charge.amount, charge.amount_refunded, charge.payment_intent]), [[1200, 1200, refunded?.payment]])
       try same([kept.domain.standing, kept.kept.map((k) => [k.host, k.bare, k.renews]), connectKept], ["NoDomain", [["www.shopfront.com", "shopfront.com", true]], { connected: false, whatToDo: "You bought this domain here. Use it on this app from your domains instead." }])
       try same([used.used, movedOn.domain.standing, movedOn.domain.purchase, movedOn.kept, renewalOff, renewalOn], [true, "Active", "Registered", [], false, true])
+      try same([tooSoon.code, tooSoon.whatToDo, stillLocked], ["", "The domain registrar will not let this domain move yet. A domain can move 60 days after it was registered or last moved; nothing changed.", true])
       try same([movingOut.host, movingOut.name, movingOut.code === unlocked?.authCode, movingOut.code !== "", unlocked?.locked], ["www.shopfront.com", "shopfront.com", true, true, false])
-      try same([reminded.domain.reminded, mails.json.messages.map((m) => [m.to, m.subject, m.text.includes("$14.00")])], [1, [[["ada@example.com"], `www.shopfront.com renews on ${new Date(ends).toISOString().slice(0, 10)}`, true]]])
+      try same([reminded.domain.reminded, mails.json.messages.map((m) => [m.to, m.subject, m.text.includes("$14.00")])], [1, [[["ada@example.com"], `shopfront.com renews on ${new Date(ends).toISOString().slice(0, 10)}`, true]]])
       try same([renewed.domain.purchase, renewed.domain.expires, renewed.domain.reminded, renewed.domain.renewalFailed, renewals.map((order) => [order.stage, order.amount])], ["Registered", ends + 365 * dayMs, 0, false, [["Paid", 1400]]])
       try same(try registrarOrders(), ["registration shopfront.com 12", "registration shopfront.net 14", "renewal shopfront.com 14"])
       try same([boughtNet.bought, netRegistered, movedAway.domain.standing, movedAway.domain.purchase, netOrders], [true, "Registered", "NoDomain", "NotBought", [["Paid", false]]])

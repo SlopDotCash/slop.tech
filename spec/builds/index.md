@@ -25,7 +25,7 @@ a short live list of what the helpers are doing, named after the stories.
 It keeps going when the person leaves; opening the project shows it where
 it now is.
 
-### A project's builds are the build now or last shown, the design and stories the app was last built from, the app's name, the next build's number, and whether a notice waits
+### A project's builds are the build now or last shown, the design, stories and rules the app was last built from, the app's name, the next build's number, and whether a notice waits
 
 A build knows its number, whether it creates or updates the app, who
 pressed the button, the version of the design it was made from with a mark
@@ -66,7 +66,7 @@ type Build = {
   marks: List[Mark], asked: List[int], call: str, recorded: bool, steps: int -> Step, count: int,
   rules: List[Rule], merged: bool, previewed: bool, waited: int, repaired: bool, why: Why
 }
-type Builds = { current: Build, built: int, marks: List[Mark], whole: str, app: str, next: int, notice: bool }
+type Builds = { current: Build, built: int, marks: List[Mark], whole: str, rules: List[Rule], app: str, next: int, notice: bool }
 
 pure val noMarks: List[Mark] = List()
 pure val noStories: List[int] = List()
@@ -78,7 +78,7 @@ pure val noBuild: Build = {
   marks: noMarks, asked: noStories, call: "", recorded: false, steps: Map(), count: 0,
   rules: noRules, merged: false, previewed: false, waited: 0, repaired: false, why: NoReason
 }
-pure val initial: Builds = { current: noBuild, built: -1, marks: noMarks, whole: "", app: "", next: 1, notice: false }
+pure val initial: Builds = { current: noBuild, built: -1, marks: noMarks, whole: "", rules: noRules, app: "", next: 1, notice: false }
 
 pure def running(b: Build): bool = b.stage == Planning or b.stage == Building or b.stage == Checking
 pure def isCurrent(bs: Builds, number: int): bool = number >= 1 and bs.current.number == number
@@ -384,14 +384,19 @@ hosting says the preview went live with it, once it is uploaded, naming the
 build whose work it is, so a word about another build changes nothing.
 Either may come first. The
 build then uses the calls it held, and records the version of the design
-and the stories it was made from. A failed, stopped or refused build
-changes nothing the app was built from, and the preview and the published
+and the stories it was made from, with each story's rules: those it wrote
+for the stories it was asked to build, and, for each other story still in
+the design, the rules the app was built with before. A failed, stopped or
+refused build changes nothing the app was built from, and the preview and the published
 app stay as they were; only a build whose preview was late (below) may
 still show up in the preview.
 
 ```quint
+pure def keptRules(b: Build, bs: Builds): List[Rule] =
+  b.rules.concat(bs.rules.select(r => not(b.asked.includes(r.story)) and storiesOf(b.marks).includes(r.story)))
+
 pure def readied(b: Build, bs: Builds): Builds =
-  { ...bs, current: { ...b, stage: PreviewReady }, built: b.revision, marks: b.marks, whole: b.whole, notice: true }
+  { ...bs, current: { ...b, stage: PreviewReady }, built: b.revision, marks: b.marks, whole: b.whole, rules: keptRules(b, bs), notice: true }
 
 pure def canReady(bs: Builds, number: int, by: Sender): bool = by == Hosting and number >= 1
 pure def ready(bs: Builds, number: int, by: Sender): Builds =
@@ -414,7 +419,7 @@ pure def givesBack(before: Builds, after: Builds): bool =
   (after.current.stage == Failed or after.current.stage == Stopped)
 
 pure def stepOnlyAReadyBuildChangesTheApp(before: Builds, after: Builds): bool =
-  (after.built != before.built or after.marks != before.marks or after.whole != before.whole) implies
+  (after.built != before.built or after.marks != before.marks or after.whole != before.whole or after.rules != before.rules) implies
     (uses(before, after) and after.built == after.current.revision and after.marks == after.current.marks and after.whole == after.current.whole)
 
 pure def stepAStoppedOrFailedBuildUsesNothing(before: Builds, after: Builds): bool =
@@ -602,20 +607,25 @@ pure val eval_witness_sometimesStoppedWhileBuilding = (
 > As a person building an app, I want to stop a build I no longer want, so
 > that it changes nothing and costs me nothing.
 
-### Stopping a build, or deleting its project, ends it, uses no calls and changes nothing
+### Stopping a build before it is finishing, or deleting its project, ends it and uses no calls
 
 The work under it is stopped, and the preview and the published app stay
-as they were. Once its work is merged and checked, or its preview has gone
-live, the build is finishing: its new version is already on its way to the
-preview, so neither Stop nor deleting the project ends it, and it finishes
-as any build does.
+as they were. Steps whose work was already merged into the app's code stay
+merged: the next build starts from them, and its preview shows them. Once
+its work is merged and checked, or its preview has gone live, the build is
+finishing: its new version is already on its way to the preview, so Stop is
+no longer offered, the build says it is almost done, and it finishes as any
+build does. Deleting the project still ends a finishing build, with no calls
+used: the app goes with the project.
 
 ```quint
 pure def finishing(b: Build): bool = b.merged or b.previewed
 
-pure def canStop(bs: Builds, by: Sender): bool =
-  (by == Person or by == Projects) and running(bs.current) and not(finishing(bs.current))
+pure def canStop(bs: Builds, by: Sender): bool = by == Person and running(bs.current) and not(finishing(bs.current))
 pure def stop(bs: Builds, by: Sender): Builds = { ...bs, current: { ...bs.current, stage: Stopped, why: NoReason } }
+
+pure def canWithdraw(bs: Builds, by: Sender): bool = by == Projects and running(bs.current)
+pure def withdraw(bs: Builds, by: Sender): Builds = { ...bs, current: { ...bs.current, stage: Stopped, why: NoReason } }
 ```
 
 ## Story: Wire and tool bindings for builds
@@ -663,7 +673,7 @@ pure val emitBuildsCommitBilling: W::Wire = {
 }
 pure val emitBuildsReleaseBilling: W::Wire = {
   name: "buildsReleaseBilling", side: W::Emit, from: "builds",
-  after: Set("decide", "giveUp", "finish", "expire", "stop"), to: "billing",
+  after: Set("decide", "giveUp", "finish", "expire", "stop", "withdraw"), to: "billing",
   does: "release", as: "Builds", onRefused: W::Drop, machine: reflected
 }
 pure val emitBuildsAskModels: W::Wire = {
@@ -688,7 +698,7 @@ pure val emitBuildsRunSwarm: W::Wire = {
 }
 pure val emitBuildsStopSwarm: W::Wire = {
   name: "buildsStopSwarm", side: W::Emit, from: "builds",
-  after: Set("stop"), to: "swarm",
+  after: Set("stop", "withdraw"), to: "swarm",
   does: "stopGoal", as: "Builds", onRefused: W::Drop, machine: reflected
 }
 pure val acceptSwarmStepBuilds: W::Wire = {
@@ -724,7 +734,7 @@ pure val emitBuildsTellBilling: W::Wire = {
 pure val acceptProjectsStopBuilds: W::Wire = {
   name: "projectsStopBuilds", side: W::Accept, from: "projects",
   after: Set("remove", "removeWithOrganization"), to: "builds",
-  does: "stop", as: "Projects", onRefused: W::Drop, machine: reflected
+  does: "withdraw", as: "Projects", onRefused: W::Drop, machine: reflected
 }
 
 pure val toolCreate: T::Tool = {

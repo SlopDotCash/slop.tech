@@ -440,7 +440,7 @@ pure val acceptBuildsRunSwarm: W::Wire = {
 }
 pure val acceptBuildsStopSwarm: W::Wire = {
   name: "buildsStopSwarm", side: W::Accept, from: "builds",
-  after: Set("stop"), to: "swarm",
+  after: Set("stop", "withdraw"), to: "swarm",
   does: "stopGoal", as: "Builds", onRefused: W::Drop, machine: reflected
 }
 pure val emitSwarmStepBuilds: W::Wire = {

@@ -46,7 +46,7 @@ type Party = Person | Chat | Builds | Hosting | Stripe | Platform
 type Hold = { id: str, quarters: int, period: int, by: Party }
 type OrderStage = Opening | Open | Paid | Refunding | Refunded | Ended
 type Order = {
-  id: str, about: str, back: str, amount: int, renewal: bool, stage: OrderStage,
+  id: str, about: str, name: str, back: str, amount: int, renewal: bool, stage: OrderStage,
   session: str, checkout: str, payment: str
 }
 type Reminder = { about: str, amount: int, renews: bool, ends: int }
@@ -60,7 +60,7 @@ type Account = {
 
 pure val noHold: Hold = { id: "", quarters: 0, period: -1, by: Platform }
 pure val noOrder: Order = {
-  id: "", about: "", back: "", amount: 0, renewal: false, stage: Ended, session: "", checkout: "", payment: ""
+  id: "", about: "", name: "", back: "", amount: 0, renewal: false, stage: Ended, session: "", checkout: "", payment: ""
 }
 pure val noReminder: Reminder = { about: "", amount: 0, renews: false, ends: 0 }
 pure val initial: Account = {
@@ -85,6 +85,7 @@ pure val appValues = Set("org_1/prj_1", "org_1/prj_2")
 pure val holdValues = Set("call_1", "call_2", "build_1")
 pure val orderValues = Set("ord_1", "ord_2")
 pure val aboutValues = Set("www.shop.example")
+pure val nameValues = Set("shop.example")
 pure val backValues = Set("/p/prj_1/app/domain")
 pure val amountValues = Set(1200)
 pure val paymentValues = Set("pi_1")
@@ -528,9 +529,9 @@ refund and reminder; Billing only takes the money and says how it went.
 
 ### A domain is paid for on its own Checkout, apart from the plan
 
-A purchase opens a one-off Checkout for the year's price, which keeps the
-card for renewals, and collects who registers it; a renewal is charged to
-that card. Only someone on a paid plan buys a domain, a renewal needs only
+A purchase opens a one-off Checkout for the year's price, named after the
+domain the person bought, which keeps the card for renewals, and collects
+who registers it; a renewal is charged to that card under the same name. Only someone on a paid plan buys a domain, a renewal needs only
 that they have paid Stripe before, and a closed account pays for nothing:
 an order that cannot be paid ends at once and Domains is told. So does an
 order Stripe could not be asked to pay, such as a renewal after the buyer
@@ -544,10 +545,10 @@ pure def withOrder(order: str, changed: Order, a: Account): Account =
   { ...a, orders: a.orders.listMap(o => if (o.id == order) changed else o) }
 pure def mayOrder(a: Account, renewal: bool): bool = not(a.closed) and a.customer != "" and (renewal or isPaid(a.plan))
 
-pure def canOpenOrder(a: Account, order: str, about: str, back: str, amount: int, renewal: bool, by: Party): bool =
-  by == Hosting and order != "" and about != "" and amount > 0 and not(ordered(a, order))
-pure def openOrder(a: Account, order: str, about: str, back: str, amount: int, renewal: bool, by: Party): Account =
-  { ...a, orders: a.orders.append({ id: order, about: about, back: back, amount: amount, renewal: renewal,
+pure def canOpenOrder(a: Account, order: str, about: str, name: str, back: str, amount: int, renewal: bool, by: Party): bool =
+  by == Hosting and order != "" and about != "" and name != "" and amount > 0 and not(ordered(a, order))
+pure def openOrder(a: Account, order: str, about: str, name: str, back: str, amount: int, renewal: bool, by: Party): Account =
+  { ...a, orders: a.orders.append({ id: order, about: about, name: name, back: back, amount: amount, renewal: renewal,
     stage: if (mayOrder(a, renewal)) Opening else Ended, session: "", checkout: "", payment: "" }) }
 
 pure def canOrderOpened(a: Account, order: str, session: str, url: str, by: Party): bool =
@@ -615,7 +616,7 @@ pure def sometimesARefundedOrder(a: Account): bool = a.orders.some(o => o.stage 
 
 pure val eval_witness_sometimesARefundedOrder = (
   ("subscribed", "evt_1", "sub_1", "cus_1", P20, 0, 2592000000, Stripe),
-  ("openOrder", "ord_1", "www.shop.example", "/p/prj_1/app/domain", 1200, false, Hosting),
+  ("openOrder", "ord_1", "www.shop.example", "shop.example", "/p/prj_1/app/domain", 1200, false, Hosting),
   ("orderOpened", "ord_1", "cs_1", "https://checkout.stripe.com/c/pay/cs_1", Platform),
   ("orderPaid", "evt_2", "ord_1", "pi_1", Stripe),
   ("refund", "ord_1", Hosting),
@@ -638,7 +639,7 @@ pure def sometimesAPaidOrder(a: Account): bool = a.orders.some(o => o.stage == P
 
 pure val eval_witness_sometimesAPaidOrder = (
   ("subscribed", "evt_1", "sub_1", "cus_1", P20, 0, 2592000000, Stripe),
-  ("openOrder", "ord_2", "www.shop.example", "/p/prj_1/app/domain", 1200, true, Hosting),
+  ("openOrder", "ord_2", "www.shop.example", "shop.example", "/p/prj_1/app/domain", 1200, true, Hosting),
   ("orderPaid", "evt_2", "ord_2", "pi_1", Stripe)
 )
 ```
@@ -731,7 +732,7 @@ pure val acceptBuildsCommitBilling: W::Wire = {
 }
 pure val acceptBuildsReleaseBilling: W::Wire = {
   name: "buildsReleaseBilling", side: W::Accept, from: "builds",
-  after: Set("decide", "giveUp", "finish", "expire", "stop"), to: "billing",
+  after: Set("decide", "giveUp", "finish", "expire", "stop", "withdraw"), to: "billing",
   does: "release", as: "Builds", onRefused: W::Drop, machine: reflected
 }
 pure val acceptBuildsTellBilling: W::Wire = {

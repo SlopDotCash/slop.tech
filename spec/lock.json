@@ -169,63 +169,63 @@
       ],
       "Story: Choose a plan / An account holds its plan, its Stripe subscription, its month, and the calls used and held in it": [
         "1b13e375f197",
-        "a44cda5cdfe6",
+        "6a339ec4ba02",
         "691041162b05"
       ],
       "Story: Choose a plan / A person starts their first paid plan on Stripe's Checkout": [
         "4974220ebc55",
         "b3decac5210e",
-        "b3e96508ad1b"
+        "44730e94af8d"
       ],
       "Story: Choose a plan / Changing the plan or the card, cancelling and reading receipts happen in Stripe's portal": [
         "5fb64b5f9886",
         "aec5f2c47bc5",
-        "b3e96508ad1b"
+        "44730e94af8d"
       ],
       "Story: Choose a plan / A person cancels their paid plan from Plan and billing, and Stripe ends it at the end of the paid month": [
         "07b00891bdfa",
         "44e4b1f6faf5",
-        "b3e96508ad1b"
+        "44730e94af8d"
       ],
       "Story: Choose a plan / A person's plan is whatever their Stripe subscription says, and an event that matches no subscription leaves the plan as it is": [
         "b0da5928ba9d",
         "fc76b6a76509",
-        "b55a38116485"
+        "46a320cb1829"
       ],
       "Story: Choose a plan / A larger plan takes effect at once, and a smaller one at the end of the paid month": [
         "2ae307405a2a",
         "eb0cad9a271b",
-        "dcdfb6fd4633"
+        "4bd4316f611f"
       ],
       "Story: Choose a plan / Calls return to the plan's full number each month, and unused calls do not carry over": [
         "0773d5e7ef5d",
         "1779bdce0f34",
-        "b15c517548df"
+        "cbd1970af1c5"
       ],
       "Story: Choose a plan / A failed monthly payment keeps the plan while Stripe retries": [
         "1d32a021d448",
         "9f2a6ca79d27",
-        "6df8f5593688"
+        "d790e8b7b120"
       ],
       "Story: Choose a plan / When a subscription ends, the plan lapses to Free with Free's month": [
         "9fe69d9f83ca",
         "c94b4f0f7b41",
-        "244631bcc525"
+        "199e27b8b354"
       ],
       "Story: Choose a plan / A Stripe event is taken once": [
         "8da0e342c4ef",
         "701f27f842fd",
-        "cd81fc580afe"
+        "5eaf8a3ef9d1"
       ],
       "Story: Choose a plan / Only Stripe's events change the plan, and only a new month starts the calls again": [
         "e3b0c44298fc",
         "698fe0b77177",
-        "70e656968dc4"
+        "758c97242c2f"
       ],
       "Story: Choose a plan / Deleting the account cancels its subscription at once, and nothing new is held, bought or begun": [
         "c8f39900bd5b",
         "59888c6ad2ad",
-        "b3e96508ad1b"
+        "44730e94af8d"
       ],
       "## Story: Use calls": [
         "770ee9f569e4"
@@ -233,27 +233,27 @@
       "Story: Use calls / A send or a build holds its calls before it starts, only if the plan allows it and they are left": [
         "76e656a061f8",
         "fc033008bb75",
-        "b3e96508ad1b"
+        "44730e94af8d"
       ],
       "Story: Use calls / Calls held and used this month never come to more than the plan gives": [
         "e3b0c44298fc",
         "75adda6c3142",
-        "b3e96508ad1b"
+        "44730e94af8d"
       ],
       "Story: Use calls / Finished work uses what it held, and failed or stopped work gives it back at no cost": [
         "a32b401dd049",
         "685c17c560b9",
-        "b3e96508ad1b"
+        "44730e94af8d"
       ],
       "Story: Use calls / A build's end is told by email to the person who started it, at the address Stripe holds for them": [
         "62c8f58ffbe2",
         "02210f12cbb0",
-        "b3e96508ad1b"
+        "44730e94af8d"
       ],
       "Story: Use calls / At zero calls sending stops, and nothing made is hidden": [
         "82700de69b26",
         "02bf548ae939",
-        "508c7329bbb1"
+        "b78615a5c2ad"
       ],
       "## Story: Keep published apps up after cancelling": [
         "8b57b95bd88a"
@@ -261,40 +261,40 @@
       "Story: Keep published apps up after cancelling / After a paid plan lapses, a reminder goes by email at once, at 14 days left and at 3 days left": [
         "e3b0c44298fc",
         "8f240c2b681e",
-        "b3e96508ad1b"
+        "44730e94af8d"
       ],
       "Story: Keep published apps up after cancelling / Published apps are paused 30 days after the paid month ends, after the three reminders, and never while a paid plan runs": [
         "6834e902b212",
         "9fec19a34798",
-        "c3206bbfada7"
+        "c3ea2aaa1ff2"
       ],
       "Story: Keep published apps up after cancelling / The apps paused are each of the person's own published apps, and a new plan resumes the same ones": [
         "0cd368ee95aa",
         "8baacbb34c7d",
-        "b3e96508ad1b"
+        "44730e94af8d"
       ],
       "## Story: Pay for a domain": [
         "e2917820c768"
       ],
       "Story: Pay for a domain / A domain is paid for on its own Checkout, apart from the plan": [
-        "fb911344651c",
-        "64985862e7b3",
-        "b3e96508ad1b"
+        "dd966a41d99c",
+        "912d4f384e32",
+        "44730e94af8d"
       ],
       "Story: Pay for a domain / Only Stripe says an order was paid or went unpaid, and a payment for an order that already ended is refunded in full": [
         "ec13fd50476c",
         "790a89fc56b8",
-        "96221522d791"
+        "fceaf8e7bf55"
       ],
       "Story: Pay for a domain / A paid order is refunded in full when Domains asks, and only a paid order": [
         "9b3c07457db9",
-        "77b42936e911",
-        "96221522d791"
+        "3012ef441a0c",
+        "fceaf8e7bf55"
       ],
       "Story: Pay for a domain / A domain's renewal reminder goes by email to its buyer, at the address Stripe holds for them, with the amount": [
         "6c488655815a",
-        "707773f58bfe",
-        "b3e96508ad1b"
+        "2f1fa9b0c11d",
+        "44730e94af8d"
       ],
       "## Story: Watch each person's margin": [
         "05b3c831e9ff"
@@ -308,7 +308,7 @@
       ],
       "Story: Wire and tool bindings for billing / Billing declares its cross-area wires and tools": [
         "e3b0c44298fc",
-        "075361184e11",
+        "c12eb50696e1",
         "e42744123992"
       ]
     },
@@ -319,120 +319,120 @@
       "## Story: Create the app": [
         "0614bbcf43e7"
       ],
-      "Story: Create the app / A project's builds are the build now or last shown, the design and stories the app was last built from, the app's name, the next build's number, and whether a notice waits": [
+      "Story: Create the app / A project's builds are the build now or last shown, the design, stories and rules the app was last built from, the app's name, the next build's number, and whether a notice waits": [
         "cb36e694b89e",
-        "c358fe67416e",
+        "f5208b084c90",
         "c3e11f8f1215"
       ],
       "Story: Create the app / Each build has a number of its own, and only a running build has started": [
         "e3b0c44298fc",
         "f857df22d0dd",
-        "e65ae1eea174"
+        "03bbd924a041"
       ],
       "Story: Create the app / A project has one build at a time": [
         "ab5dc774700e",
         "8b37380ed214",
-        "e65ae1eea174"
+        "03bbd924a041"
       ],
       "Story: Create the app / The app's name is the one Names says the project claimed": [
         "673a66865df3",
         "2b9ec5e11716",
-        "e65ae1eea174"
+        "03bbd924a041"
       ],
       "Story: Create the app / Create app builds every story of the design, and is offered only before the app was first built and once it has its name": [
         "83c47139b836",
         "6bc0f45ea3a0",
-        "e65ae1eea174"
+        "03bbd924a041"
       ],
       "Story: Create the app / Update app is offered exactly when the app is out of date, and builds only what changed since the app was last built": [
         "8acb8f33dfda",
         "65dd6009a60a",
-        "12a56214fc0b"
+        "0d8e19635e8a"
       ],
       "Story: Create the app / Create app holds 25 calls and Update app 5, which billing grants only on a plan that builds": [
         "39540a269492",
         "aa2011f5a7fd",
-        "a3dca4eff87c"
+        "eb55f6e716c1"
       ],
       "Story: Create the app / Nothing is planned or built before the calls are held": [
         "e3b0c44298fc",
         "1cb402ea0012",
-        "e65ae1eea174"
+        "03bbd924a041"
       ],
       "Story: Create the app / Planning is one recorded call, opened before the model is asked and recorded once, whatever became of the build": [
         "e3b0c44298fc",
         "57e378790201",
-        "e65ae1eea174"
+        "03bbd924a041"
       ],
       "Story: Create the app / Planning writes the steps, each named after a story it was asked to build or after none, and each story's rules and formal models": [
         "68102a06005c",
         "5f06c0b5d5a0",
-        "759b1b10de3b"
+        "00b1c993ab39"
       ],
       "Story: Create the app / A build whose planning fails ends failed and uses nothing": [
         "5631fdf1e97b",
         "3c163af4bebb",
-        "759b1b10de3b"
+        "00b1c993ab39"
       ],
       "Story: Create the app / Progress is read from the state of the work: each step is waiting, working, being tidied up or done, with what its helper does from a fixed list": [
         "60830622019f",
         "3240d596797c",
-        "e65ae1eea174"
+        "03bbd924a041"
       ],
       "Story: Create the app / A step that fails is tidied up by the system, with no person and no extra calls": [
         "e4d5e9794762",
         "8e08faa56f47",
-        "e65ae1eea174"
+        "03bbd924a041"
       ],
       "Story: Create the app / Checks set each rule's state: proved, tested or failing": [
         "a28a549d49a5",
         "26b4b255a0d4",
-        "e65ae1eea174"
+        "03bbd924a041"
       ],
       "Story: Create the app / A build reaches Preview ready once its work is merged and checked and its preview went live, and only then uses its calls and becomes what the app was built from": [
-        "304a4e74236f",
-        "ca17479c9b77",
-        "e65ae1eea174"
+        "b4213ae4f5f6",
+        "bd7995dc9e97",
+        "03bbd924a041"
       ],
       "Story: Create the app / A build whose preview does not go live within half an hour of its work being checked ends failed": [
         "3ea254842eaf",
         "04c27efe3b31",
-        "e65ae1eea174"
+        "03bbd924a041"
       ],
       "Story: Create the app / The app is out of date exactly when the design differs from the one it was last built from": [
         "3bfbfa4827e3",
         "cb4c2d08b297",
-        "e65ae1eea174"
+        "03bbd924a041"
       ],
       "Story: Create the app / A finish is noticed: the person gets an email and a notice in the project, until they dismiss it": [
         "ead86b7626da",
         "b31d6aee95c9",
-        "e65ae1eea174"
+        "03bbd924a041"
       ],
       "Story: Create the app / A build can be created, repaired and reach its preview, and the app updated": [
         "e3b0c44298fc",
         "918f7381cc78",
-        "e65ae1eea174"
+        "03bbd924a041"
       ],
       "Story: Create the app / A build can fail, be refused or be stopped, and uses nothing": [
         "e3b0c44298fc",
         "25a54af0f5fb",
-        "1d8a05325aeb"
+        "11aa60fb7e7b"
       ],
       "## Story: Stop a build": [
         "5e373a76df58"
       ],
-      "Story: Stop a build / Stopping a build, or deleting its project, ends it, uses no calls and changes nothing": [
-        "adcfc0aa1be2",
-        "178cfb5988d0",
-        "e65ae1eea174"
+      "Story: Stop a build / Stopping a build before it is finishing, or deleting its project, ends it and uses no calls": [
+        "e5d7e071d551",
+        "f6fbf6909176",
+        "03bbd924a041"
       ],
       "## Story: Wire and tool bindings for builds": [
         "2997bab50809"
       ],
       "Story: Wire and tool bindings for builds / Builds declares its cross-area wires and tools": [
         "ac7b51a2e9bc",
-        "9bef5f6da658",
+        "1c7d7a4a89ef",
         "e42744123992"
       ]
     },
@@ -1633,98 +1633,103 @@
       ],
       "Story: Use a domain I own / Each domain is held by at most one app: which app, where it stands, and what needs doing when it needs attention": [
         "f860bbfedc9d",
-        "e2c2f98abb0b",
+        "ae0123a0736e",
         "6484cdf9a36c"
       ],
       "Story: Use a domain I own / Only a sender whose role may manage domains connects or disconnects one, as the permission table says": [
         "e3b0c44298fc",
         "5f98c20ec4d9",
-        "b35fa6294b7d"
+        "4be06ca57940"
       ],
       "Story: Use a domain I own / Connecting a domain no app holds shows its one record and waits until the record is seen": [
         "d9c69583e540",
         "e1a29e040f21",
-        "582a0d68a6b4"
+        "9124bf85ec0e"
       ],
       "Story: Use a domain I own / Only the app that holds a domain lets it go, a purchase that ends unpaid or unregistered gives up the app it was for, and nothing else changes which app holds it": [
         "e3b0c44298fc",
         "0f32e7f18b30",
-        "582a0d68a6b4"
+        "9124bf85ec0e"
       ],
       "Story: Use a domain I own / A domain becomes Active only once the Platform has seen its record": [
         "289d92d1e6ac",
         "d35b68db68c5",
-        "582a0d68a6b4"
+        "9124bf85ec0e"
       ],
       "Story: Use a domain I own / The Platform looks again at every connected domain: every minute for an hour after it is connected or a problem is found, then every hour; every hour while it is Active; and every minute while it is disconnecting, until it is let go": [
         "6d3363cb7140",
         "ef8f47493f3e",
-        "a71cb8715920"
+        "938fd110323f"
       ],
       "Story: Use a domain I own / A domain whose record goes missing or wrong, or that the provider refuses, needs attention, and says what to do": [
         "7723c38b9b12",
         "da684b24c977",
-        "dc5c9a9e4a86"
+        "0cc542b9b988"
       ],
       "Story: Use a domain I own / Disconnecting a domain stops the app answering on it; once the Platform has let it go, a connected domain is gone and a bought one is kept for its buyer": [
         "2a2041b67bd8",
         "7a32405d6075",
-        "a71cb8715920"
+        "938fd110323f"
       ],
       "Story: Use a domain I own / The published app answers on a domain only while it is Active, and a bought domain's whole name forwards there": [
         "3b6ef7879bb0",
         "4c0453c2c7f0",
-        "69814a055ade"
+        "c669f319ca73"
       ],
       "Story: Use a domain I own / A domain has a name exactly while it is connected or bought, an app exactly while it is connected, and a problem exactly while it needs attention": [
         "c662170a38b1",
         "d85e3dfa15dc",
-        "69814a055ade"
+        "c669f319ca73"
       ],
       "Story: Use a domain I own / A connected domain becomes Active": [
         "e3b0c44298fc",
         "abecdb4dadbe",
-        "582a0d68a6b4"
+        "9124bf85ec0e"
       ],
       "## Story: Buy a domain": [
-        "50bbc6fa47ec"
+        "d83042cbed7d"
       ],
       "Story: Buy a domain / Buying a name no one holds is for one app and checks its price again before anything is paid": [
         "43d4dd63539e",
         "ebbac56727be",
-        "582a0d68a6b4"
+        "9124bf85ec0e"
       ],
       "Story: Buy a domain / A bought domain is registered only after its payment clears, in its buyer's name": [
-        "8f01e62b8385",
+        "b2ed8f223524",
         "7c4d15f2048c",
-        "93cd04c326a8"
+        "7e0ee486f2a6"
       ],
       "Story: Buy a domain / A payment for a domain that then cannot be registered is refunded in full, without being asked": [
         "3d9e24052d93",
         "69886ddde401",
-        "5e4e8c9c6dfa"
+        "a130ad539ac6"
       ],
       "Story: Buy a domain / A bought domain stays its buyer's: only they put it on an app, switch its renewal or move it out, and taken off an app it is kept for them": [
-        "645fff9d461e",
+        "39d9cf1949e1",
         "b2b15f42fef1",
-        "69814a055ade"
+        "c669f319ca73"
       ],
       "Story: Buy a domain / A bought domain renews a day before it ends, at the registrar's renewal price then, unless its buyer switched renewal off; a reminder with that price goes 30 days and 7 days before": [
         "afc8f407207c",
         "16d82c4be852",
-        "69814a055ade"
+        "c669f319ca73"
       ],
       "Story: Buy a domain / A domain is bought, renewed and kept for its buyer": [
         "e3b0c44298fc",
         "bb813757c837",
-        "582a0d68a6b4"
+        "9124bf85ec0e"
+      ],
+      "Story: Buy a domain / A renewal that was paid and that the registrar then refuses is refunded, and the domain waits for its buyer to renew it again": [
+        "e3b0c44298fc",
+        "9a7ff81e0eae",
+        "9124bf85ec0e"
       ],
       "## Story: Wire and tool bindings for domains": [
         "2e1e273f4c40"
       ],
       "Story: Wire and tool bindings for domains / Domains declares its tools": [
         "e3b0c44298fc",
-        "c9b946d560ac",
+        "01def6c0796a",
         "e42744123992"
       ],
       "Story: Wire and tool bindings for domains / Domains asks Billing for each payment and refund and for each reminder, and hears back when a payment clears or does not": [
@@ -1779,8 +1784,8 @@
         "a170fe3e15eb"
       ],
       "Story: Publish and go back / Publish makes the preview the published app, in one press, by someone who may build": [
-        "c18337cae645",
-        "e3a5cdf99bac",
+        "7b469f3118ed",
+        "8f648c3a3e53",
         "1c810cea8e15"
       ],
       "Story: Publish and go back / The published app answers while it is online, its project is not deleted, and neither billing nor staff took it down": [
@@ -1804,8 +1809,8 @@
         "1c810cea8e15"
       ],
       "Story: Publish and go back / Stop publishing takes the published app offline, keeps its version, and publishing again brings that version back": [
-        "7318cbcacf45",
-        "c057bb929c22",
+        "e0457b546d38",
+        "a09ea5f54979",
         "1c810cea8e15"
       ],
       "Story: Publish and go back / Only a person who may build changes what is published": [
@@ -2143,7 +2148,7 @@
       ],
       "Story: Wire and tool bindings for projects / Projects declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "46ad1340cb32",
+        "c2a00862a592",
         "e42744123992"
       ]
     },
@@ -2369,7 +2374,7 @@
       ],
       "Story: Wire and tool bindings for goals and swarm / Swarm declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "dffbfe540f41",
+        "c1f3379e4509",
         "e42744123992"
       ]
     },
@@ -2600,17 +2605,17 @@
       "Story: Choose a plan and know what is left / The calls left are shown as a whole number, never below zero and never above what the plan gives": [
         "e3b0c44298fc",
         "9a3185da1f80",
-        "b3e96508ad1b"
+        "44730e94af8d"
       ],
       "Story: Choose a plan and know what is left / A plan's button asks a signed-out person to sign in, takes a person with no subscription to Stripe's Checkout and one with a subscription to Stripe's portal": [
         "c8284308b8f3",
         "32e9f291688c",
-        "6a73f5d9e28a"
+        "6b98320fe21d"
       ],
       "Story: Choose a plan and know what is left / Plan and billing offers the card and receipts to a Stripe customer, Cancel plan only while a paid plan runs and is not already ending, and Keep my plan while it ends or moves": [
         "f52da8ee0fb1",
         "65f8f78bca07",
-        "5dea1e4c7d4b"
+        "bc81b30157c5"
       ],
       "## Story: Send from the workspace": [
         "b1f125d90c9b"
@@ -2633,7 +2638,7 @@
       "Story: Send from the workspace / Send is offered only when billing would hold what it uses, and otherwise the composer says why": [
         "4217bcaf2aef",
         "f50b8397e92c",
-        "508c7329bbb1"
+        "b78615a5c2ad"
       ],
       "## Story: Work with my teams": [
         "1d891e843a5c"
@@ -2674,7 +2679,7 @@
       "Story: Share a project and open what is shared / A part shows its link to copy only while anyone with the link may open it, and the app preview's link is its address once the app has one": [
         "48532bfc34c3",
         "546b5c6406cc",
-        "5677ef6ed595"
+        "8cf1badd8f2c"
       ],
       "Story: Share a project and open what is shared / Shared with me lists the live projects others shared with the person, and someone invited to edit acts as a viewer until they have a paid plan": [
         "b244502fc5c6",
@@ -2697,37 +2702,37 @@
         "b91182abf932"
       ],
       "## Story: Create the app, follow its build and publish it": [
-        "d52c98660536"
+        "1ce21ea3651d"
       ],
       "Story: Create the app, follow its build and publish it / The project's one button is Building while a build runs, then Create app before the app was first built, Update app while the design differs from what was built, Publish while hosting would publish the preview, Open app while the published app answers, and otherwise none": [
-        "40edd4bbab30",
-        "61ecd5578b63",
-        "c1870495ecd8"
+        "a84810781acf",
+        "c558751c148d",
+        "0560a88768ef"
       ],
       "Story: Create the app, follow its build and publish it / On a plan that builds no app, Create app and Update app are See plans, and a build's button is filled only while billing would hold what it uses": [
         "084c7f186157",
         "f15d6537f730",
-        "464e9c14ffab"
+        "ab1a2416bd6b"
       ],
       "Story: Create the app, follow its build and publish it / A build shows four stages, Planning, Building, Checking and Preview ready: those before the current one done, the current one working or, for a build that failed, was stopped or was refused, where it stopped, and those after waiting": [
         "e3b0c44298fc",
         "4e22d13e8ac2",
-        "e65ae1eea174"
+        "03bbd924a041"
       ],
       "Story: Create the app, follow its build and publish it / Under the current stage the build lists what its helpers are doing, each line named after a story or after none, and waiting, working, being tidied up or done": [
         "7e871acd50bd",
         "1ad1c0409af1",
-        "ad50cc1bcc06"
+        "fb06a973a080"
       ],
       "Story: Create the app, follow its build and publish it / The time left is worked out from the work still to do, the same way before a build starts and while it runs": [
         "e259df755d47",
         "0c06ef617937",
-        "a55d0525e6ed"
+        "b66b37210366"
       ],
       "Story: Create the app, follow its build and publish it / A finished build is told in the project until the person dismisses it, and the project's card says whether its app is building or its preview is ready": [
         "859fe2ab1371",
         "796f0d45e90f",
-        "77b6a9698440"
+        "bcec132125df"
       ],
       "Story: Create the app, follow its build and publish it / Update app lists the versions of the design made since the one the app was built from": [
         "e3b0c44298fc",
@@ -2756,9 +2761,9 @@
         "b8a876c0f0f0"
       ],
       "Story: Choose what I see / With Advanced mode on, each story shows the rules its app's build wrote for it, each with its state and, on request, its formal model, and before any are written says so": [
-        "22ee5575e630",
-        "b1a94f7dd5d4",
-        "a55d0525e6ed"
+        "32cb9e441e59",
+        "a43db618d9e1",
+        "b66b37210366"
       ]
     }
   },

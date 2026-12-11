@@ -23,7 +23,7 @@ export interface Checkout {
 export interface OrderPayment {
   readonly person: string
   readonly order: string
-  readonly about: string
+  readonly name: string
   readonly amount: number
   readonly customer: string
   readonly idempotencyKey: string
@@ -39,7 +39,7 @@ export service BillingProviders {
   sendEmail(mail: Mail): void!BillingProviderError
   cancelSubscription(subscription: string): void!BillingProviderError
   endAtPeriodEnd(input: { readonly subscription: string; readonly idempotencyKey: string }): void!BillingProviderError
-  openOrderCheckout(input: OrderPayment & { readonly back: string }): Checkout!BillingProviderError
+  openOrderCheckout(input: OrderPayment & { readonly back: string; readonly expiresAt: number }): Checkout!BillingProviderError
   chargeRenewal(input: OrderPayment): void!BillingProviderError
   refundPayment(input: { readonly payment: string; readonly idempotencyKey: string }): void!BillingProviderError
 }
@@ -213,7 +213,7 @@ export function billingProvidersLayer(
             "line_items[0][quantity]": 1,
             "line_items[0][price_data][currency]": "usd",
             "line_items[0][price_data][unit_amount]": input.amount,
-            "line_items[0][price_data][product_data][name]": `${input.about}, one year`,
+            "line_items[0][price_data][product_data][name]": `${input.name}, one year`,
             "payment_intent_data[setup_future_usage]": "off_session",
             "payment_intent_data[metadata][person]": input.person,
             "payment_intent_data[metadata][order]": input.order,
@@ -224,6 +224,7 @@ export function billingProvidersLayer(
             "metadata[order]": input.order,
             success_url: `${origin}${input.back}?checkout=done`,
             cancel_url: `${origin}${input.back}`,
+            expires_at: input.expiresAt,
           }, input.idempotencyKey)
           return { session: session.id, url: session.url }
         },
@@ -239,7 +240,7 @@ export function billingProvidersLayer(
             payment_method: method,
             off_session: "true",
             confirm: "true",
-            description: `${input.about}, one more year`,
+            description: `${input.name}, one more year`,
             "metadata[person]": input.person,
             "metadata[order]": input.order,
             "metadata[renewal]": "true",

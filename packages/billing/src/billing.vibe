@@ -76,6 +76,7 @@ import { BillingProviders, billingProvidersLayer, lookupKeyOf, paidPlans, stripe
 import { senderOf } from "./sender.auth.ts"
 
 const month = 30 * day
+const checkoutMinutes = 31
 const account = "" as InstanceKey
 const platform: Party = "Platform"
 
@@ -253,12 +254,14 @@ const billingJobs: ReadonlyArray<Job<Event, Account, BillingProviders | Projecto
       const order = accepted.orders[accepted.orders.length - 1]
       if (order === undefined || order.stage !== "Opening") return []
       const providers = try BillingProviders
-      const paying = { person, order: order.id, about: order.about, amount: order.amount, customer: accepted.customer, idempotencyKey: `order-${order.id}` }
+      const paying = { person, order: order.id, name: order.name, amount: order.amount, customer: accepted.customer, idempotencyKey: `order-${order.id}` }
       if (order.renewal) {
         try (providers.chargeRenewal(paying) |> Effect.mapError(%, retryableOf))
         return []
       }
-      const opened = try (providers.openOrderCheckout({ ...paying, back: order.back }) |> Effect.mapError(%, retryableOf))
+      const clock = try Effect.serviceOption(Clock)
+      const now = Option.isSome(clock) ? (try clock.value.now) : Date.now()
+      const opened = try (providers.openOrderCheckout({ ...paying, back: order.back, expiresAt: Math.floor(now / 1000) + checkoutMinutes * 60 }) |> Effect.mapError(%, retryableOf))
       return [{ type: "orderOpened" as const, order: order.id, session: opened.session, url: opened.url }]
     },
     giveUp: (_key, accepted) => {
@@ -734,8 +737,8 @@ export const billing = defineArea({
     ),
     accept(
       acceptHostingOrderBilling.instance,
-      Schema.Struct({ order: Schema.String, about: Schema.String, back: Schema.String, amount: Schema.Int, renewal: Schema.Boolean }),
-      (m) => ({ event: { type: "openOrder" as const, order: m.order, about: m.about, back: m.back, amount: m.amount, renewal: m.renewal } satisfies Event, detail: undefined }),
+      Schema.Struct({ order: Schema.String, about: Schema.String, name: Schema.String, back: Schema.String, amount: Schema.Int, renewal: Schema.Boolean }),
+      (m) => ({ event: { type: "openOrder" as const, order: m.order, about: m.about, name: m.name, back: m.back, amount: m.amount, renewal: m.renewal } satisfies Event, detail: undefined }),
       fromHosting,
     ),
     accept(

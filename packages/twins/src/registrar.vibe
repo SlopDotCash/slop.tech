@@ -5,6 +5,7 @@ export const registrarTwinUser = "slop-twin"
 export const registrarTwinToken = "registrar_twin_token"
 
 const yearMs = 365 * 24 * 60 * 60 * 1000
+const transferLockMs = 60 * 24 * 60 * 60 * 1000
 
 const yearlyPrices: Readonly<Record<string, number>> = {
   com: 12, net: 14, org: 11, dev: 15, app: 17, io: 39, co: 29, example: 12, tech: 49,
@@ -217,6 +218,7 @@ effect function domains(w: World, request: HttpServerRequest.HttpServerRequest, 
   if (action === "" && request.method === "GET") return try reply(domainView(w, held))
   if (action === "renew" && request.method === "POST") return try renew(w, request, held)
   if (action === "unlock" && request.method === "POST") {
+    if ((try w.controls.now) < held.createDate + transferLockMs) return try failure("Transfer Locked", `${held.domainName} cannot be transferred within 60 days of its registration`, 400)
     held.locked = false
     return try reply({ domain: domainView(w, held) })
   }

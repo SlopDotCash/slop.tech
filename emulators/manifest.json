@@ -122,8 +122,8 @@
         "packages/twins/src/stripe.vibe"
       ],
       "status": "unverified",
-      "contractHash": "89e518ec7a2f7c19ee19ea59163c5b401b91cb31af2f2f3a62a5bf64ffe21a32",
-      "notes": "Stripe API 2025-03-31.basil: Billing subscriptions (periods on their items), invoices (subscription under parent, line prices under pricing), products with chosen ids and prices with lookup keys, Checkout Sessions that expire, PaymentIntents, SetupIntents, Refunds, a Customer Portal that switches and cancels a plan under a portal configuration it keeps, and HMAC-signed webhook emulator (mounted at /stripe)."
+      "contractHash": "538232f9598b93513e0cd7919388cb3d745a57a840559e2ee8b39d61901733b7",
+      "notes": "Stripe API 2025-03-31.basil: Billing subscriptions (periods on their items), invoices (subscription under parent, line prices under pricing), products with chosen ids and prices with lookup keys, Checkout Sessions that expire (at the expires_at asked, 30 minutes to 24 hours out), PaymentIntents, SetupIntents, Refunds, a Customer Portal that switches and cancels a plan under a portal configuration it keeps, and HMAC-signed webhook emulator (mounted at /stripe)."
     },
     {
       "service": "turnstile",
@@ -153,8 +153,8 @@
         "packages/twins/src/registrar.vibe"
       ],
       "status": "unverified",
-      "contractHash": "d530a63f32cdfe3eeddd3556ace099a70518928aeedc4767a032db5d9535107a",
-      "notes": "Domain registrar emulator in the shape of the Name.com v4 API: availability and search with a yearly price, registration with a registrant contact whose phone is in the registry form +CC.NNNN, renewal (no idempotency key, as Name.com documents none), DNS records refusing a duplicate, unlock and transfer codes, each domain's renewal price on its record and in availability, with controls to mark names taken, change purchase and renewal prices, make the registry refuse a name and transfer a domain out of the account (mounted at /registrar)."
+      "contractHash": "5e241878ab3d7a2d7e727c0c7bbd0485d44f7ef79238cf5a864e73e77a7ae317",
+      "notes": "Domain registrar emulator in the shape of the Name.com v4 API: availability and search with a yearly price, registration with a registrant contact whose phone is in the registry form +CC.NNNN, renewal (no idempotency key, as Name.com documents none), DNS records refusing a duplicate, unlock (refused in the 60 days after registration) and transfer codes, each domain's renewal price on its record and in availability, with controls to mark names taken, change purchase and renewal prices, make the registry refuse a name and transfer a domain out of the account (mounted at /registrar)."
     }
   ],
   "ignoreHosts": [

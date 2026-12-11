@@ -431,7 +431,7 @@ const buildsAccepts = [
   accept(
     Builds.acceptProjectsStopBuilds.instance,
     Schema.Struct({}),
-    () => ({ event: { type: "stop" } satisfies Event, detail: undefined }),
+    () => ({ event: { type: "withdraw" } satisfies Event, detail: undefined }),
     () => succeed(senderOf("Projects")),
   ),
 ]
