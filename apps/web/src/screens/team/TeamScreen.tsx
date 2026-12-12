@@ -210,8 +210,16 @@ function ActivityPanel({ entries, where }: { readonly entries: ReadonlyArray<Aud
   )
 }
 
+function ActivityView({ where }: { readonly where: Where }) {
+  const audit = useFrame(where.runtime, activityOf(where.org), "missing")
+  if (audit.kind === "waiting") return <Spinner aria-label="Loading activity" />
+  if (audit.kind === "value" && "activity" in audit.value) return <ActivityPanel entries={audit.value.activity} where={where} />
+  return <Alert variant="destructive">Recent activity is unavailable. Reopen this tab to try again.</Alert>
+}
+
 export function TeamScreen({ where }: { readonly where: Where }) {
   const role = where.orgFrame?.role
+  if (where.orgFrame?.suspended) return may(role, "audit") ? <ActivityView where={where} /> : null
   if (!role || !may(role, "team")) return <EmptyState title="Team management is available to Owners, Admins, and Developers." />
   return <Team key={`${where.org}/${where.viewer.id}/${role}`} where={where} role={role} />
 }
@@ -224,7 +232,6 @@ function Team({ where, role }: { readonly where: Where; readonly role: Role }) {
   const [revision, refresh] = useReducer((prior: boolean) => !prior, false)
   const team = useLive(where.runtime, `roster/${where.org}/${where.viewer.id}/${role}/${revision}`, () => Stream.fromEffect(roster(where.org, role, canManage)))
   const activeTab = canAudit && where.route.params.section === "activity" ? "activity" : "members"
-  const audit = useFrame(where.runtime, activeTab === "activity" ? activityOf(where.org) : undefined, "missing")
   const status = useFrame(where.runtime, canManage ? orgStatus(where.org) : undefined, "missing")
   const org = valueOf(status)
   const orgName = where.viewer.orgs.find((o) => o.id === where.org)?.name || where.orgFrame?.name || where.org
@@ -282,7 +289,6 @@ function Team({ where, role }: { readonly where: Where; readonly role: Role }) {
       </div>
       {!inviteOpen && !renameOpen ? feedback : null}
       {status.kind === "failed" ? <Alert variant="warn">Could not verify the organization’s status. Changes are unavailable.</Alert> : null}
-      {org?.suspended ? <Alert variant="warn">Team changes are paused while this organization is suspended.</Alert> : null}
       {org?.phase === "Deleted" ? (
         <Alert variant="warn">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -340,9 +346,7 @@ function Team({ where, role }: { readonly where: Where; readonly role: Role }) {
 
         {canAudit ? (
           <TabsContent value="activity">
-            {audit.kind === "waiting" ? <Spinner aria-label="Loading activity" />
-              : audit.kind === "value" && "activity" in audit.value ? <ActivityPanel entries={audit.value.activity} where={where} />
-              : <Alert variant="destructive">Recent activity is unavailable. Reopen this tab to try again.</Alert>}
+            {activeTab === "activity" ? <ActivityView where={where} /> : null}
           </TabsContent>
         ) : null}
       </Tabs>

@@ -502,10 +502,19 @@ test("Work as a team and fund the wallet: a founder signs in, keeps one credit a
   const confirmed = yield* post("/auth/passkey/verify-authentication", { response: device.assert(challenged.challenge) }, { cookie: challenged.cookie, "x-vibecloud-ask": closeAsk });
   expect(confirmed.status).toBe(200);
   const recovery = { cookie: authCookies(confirmed) };
+  const liveSession = new AbortController();
+  yield* Effect.addFinalizer(() => Effect.sync(() => liveSession.abort()));
+  const nextIdentity = yield* openWatch<{ readonly phase: string }>(
+    watchOf(url, `${cellName({ kind: "org", org })}/identity/${founderId}`), recovery, liveSession.signal,
+  );
+  expect((yield* nextIdentity())?.frame?.state.phase).toBe("Active");
   expect((yield* close({ ...recovery, "x-vibecloud-ask": closeAsk })).status).toBe(200);
+  expect((yield* nextIdentity())?.frame?.state.phase).toBe("Deleted");
   const projects = () => Effect.promise(() => fetch(`${url}/api/v1/lists/projects?org=${encodeURIComponent(org)}`, { headers: recovery }));
   expect((yield* projects()).status).toBe(403);
   expect((yield* post("/api/v1/tools/identity_restore", { org }, recovery)).status).toBe(200);
+  expect((yield* nextIdentity())?.frame?.state.phase).toBe("Active");
+  liveSession.abort();
   const reopened = yield* projects();
   expect(reopened.status).toBe(200);
   expect(Schema.decodeUnknownSync(Schema.Struct({ items: Schema.Array(Schema.Struct({ project_id: Schema.String })) }))(yield* Effect.promise(() => reopened.json())).items).toEqual([{ project_id: todoProject }]);

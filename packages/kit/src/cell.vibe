@@ -927,8 +927,9 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
     else watchers.delete(area)
   }
 
-  function sharesState(area: string) {
+  function sharesState(area: string, key: InstanceKey) {
     const host = area === kitArea ? undefined : hostOf(cell, area)
+    if (host?.lens.sharedKey !== undefined) return host.lens.sharedKey === key
     return host !== undefined && !loadsOnlyItsKey(host.lens)
   }
 
@@ -936,7 +937,7 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
     const all = new Map<string, { readonly area: string; readonly key: InstanceKey }>()
     for (const { area, key } of touched) {
       all.set(wakeKey(area, key), { area, key })
-      if (!sharesState(area)) continue
+      if (!sharesState(area, key)) continue
       for (const other of watchers.get(area)?.keys() ?? []) all.set(wakeKey(area, other), { area, key: other })
     }
     return all.values()

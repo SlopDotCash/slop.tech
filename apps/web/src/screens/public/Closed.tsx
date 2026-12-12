@@ -35,7 +35,7 @@ function OrganizationRecovery({ runtime, viewer, org, pending, restore }: {
       {waiting ? <Spinner aria-label="Checking organization" />
         : member.kind === "failed" ? <Alert variant="warn">You no longer have access to this organization.</Alert>
         : !state ? <Alert variant="warn">Could not verify the organization’s status.</Alert>
-        : state.suspended ? <p>Contact support about this organization’s suspension.</p>
+        : state.phase === "Active" && state.suspended ? <Link to={to.org(org.id)}>Open {org.name} with limited access</Link>
         : state.phase === "Active" ? <Link to={to.org(org.id)}>Open {org.name}</Link>
         : state.phase === "Deleted" && days > 0 ? (
           <>
@@ -81,7 +81,7 @@ export function Closed({ runtime, viewer, closedOrg }: ClosedProps) {
 
   return (
     <div className="mx-auto flex max-w-lg flex-col gap-6 pt-4">
-      <h1 className="text-2xl font-semibold tracking-tight">{closedOrg ? "Organization recovery" : "Your organizations are closed"}</h1>
+      <h1 className="text-2xl font-semibold tracking-tight">{closedOrg ? "Organization recovery" : "Your organizations"}</h1>
       {error ? <Alert variant="destructive">{error}</Alert> : null}
       {targets.length === 0 ? <Alert variant="warn">This organization is unavailable for your account.</Alert> : null}
       {targets.map((org) => (

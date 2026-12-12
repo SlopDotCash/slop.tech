@@ -2,7 +2,7 @@
 import type { Acting, BoundTool, CellRef, Evidence, InstanceKey, OrgId, PersonId, Principal, ProjectId, Surface, Verified } from "@vc/kit"
 import { Clock, cellName, verifiedFrom } from "@vc/kit"
 import type { Permission } from "../gen/identity.effect.vibe"
-import { Schemas, may, parseState, seated } from "../gen/identity.effect.vibe"
+import { Schemas, may, openWhileSuspended, parseState, seated } from "../gen/identity.effect.vibe"
 import { Cells, type MemberRole } from "./cells.vibe"
 
 export service Credentials {
@@ -186,6 +186,18 @@ export effect function organizationState(cells: Cells.Shape, org: OrgId) {
   return parseState(frame?.state)
 }
 
+function duringSuspension(mode: AccessMode, area: string | undefined) {
+  if (mode === "read") {
+    if (area === "git") return openWhileSuspended("Clone")
+    if (area === "lists:activity") return openWhileSuspended("ReadRecord")
+    if (area === "billing_readInvoices") return openWhileSuspended("SeeInvoices")
+    return (area === "billing" || area === "billing_readWallet") && openWhileSuspended("SeeUsage")
+  }
+  if (area === "identity_exportRecord") return openWhileSuspended("ReadRecord")
+  return (area === "billing_topUp" || area === "billing_refund" || area === "billing_replaceCard" ||
+    area === "billing_chooseAutoTopUp") && openWhileSuspended("ManageCards")
+}
+
 export effect function acting(evidence: Evidence, cell: CellRef, mode: AccessMode = "write", area?: string, staffAction = false): Acting!OutsideTenant!Cells {
   const principal = verifiedFrom(evidence)
   const outside = fail(new OutsideTenant({ cell: cellName(cell) }))
@@ -203,7 +215,7 @@ export effect function acting(evidence: Evidence, cell: CellRef, mode: AccessMod
     const cells = try Cells
     if (cells.membershipCeiling !== undefined) {
       const state = try organizationState(cells, org)
-      if (!state || state.phase !== "Active" || state.suspended) return try outside
+      if (!state || state.phase !== "Active" || (state.suspended && !duringSuspension(mode, area))) return try outside
     }
   }
   return viewer

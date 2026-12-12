@@ -97,6 +97,7 @@ export type SqlValue = string | number | null | Uint8Array
 export const cellSchema: typeof schema = schema
 
 export interface Lens<S, Proof, Detail> {
+  readonly sharedKey?: InstanceKey
   readonly load: (key: InstanceKey) => Effect.Effect<S, never, CellStore>
   readonly write: (key: InstanceKey, accepted: Proof, detail: Detail) => Effect.Effect<void, never, CellStore>
   readonly rows?: (key: InstanceKey) => Effect.Effect<ReadonlyArray<unknown>, never, CellStore>

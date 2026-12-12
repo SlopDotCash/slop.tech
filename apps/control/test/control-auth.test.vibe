@@ -227,7 +227,7 @@ function readCells(cells: Effect.Success<ReturnType<typeof inCells>>): Cells.Sha
   }
 }
 
-it.live(`Work as a team: resume interrupted setup, give the verified founder one trial and recover the accepted roster after a restart (spec/identity/index.md, "Story: Work as a team"; spec/billing/index.md, "Story: Try before paying"; spec/identity/index.md, "Story: Remove someone completely"; spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit")`, () => effect {
+it.live(`Work as a team: resume interrupted setup, give the verified founder one trial and recover the accepted roster after a restart (spec/identity/index.md, "Story: Work as a team"; spec/billing/index.md, "Story: Try before paying"; spec/identity/index.md, "Story: Remove someone completely"; spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"; spec/identity/index.md, "Only an Owner closes or restores the organization"; spec/identity/index.md, "While suspended, members only read and pay")`, () => effect {
   provide startTwins(["clock", "email"]) {
     const { endpoints } = try Twins
     const clock = twinClock(endpoints.clock)
@@ -239,6 +239,7 @@ it.live(`Work as a team: resume interrupted setup, give the verified founder one
     })
     const modules = [identity, billing]
     const cells = try inCells(modules, { policy: policiesFor("20"), dir: scratchDir() })
+    const lists = d1ListsStore(mem.db)
     let unavailable = true
     let membershipInterrupted = false
     const control = () => effect {
@@ -246,7 +247,7 @@ it.live(`Work as a team: resume interrupted setup, give the verified founder one
         db: mem.db,
         clock,
         endpoints,
-        secrets: { AUTH_SECRET: authSecret, VC_ORIGIN: base, CF_EMAIL_TOKEN: emailTwinToken, EMAIL_FROM: "auth@slop.test" },
+        secrets: { AUTH_SECRET: authSecret, STAFF_SECRET: staffSecret, VC_ORIGIN: base, CF_EMAIL_TOKEN: emailTwinToken, EMAIL_FROM: "auth@slop.test" },
         cells: {
           read: readCells(cells),
           command: (ref, command) => effect {
@@ -263,7 +264,7 @@ it.live(`Work as a team: resume interrupted setup, give the verified founder one
         },
       })
       return try serveLocal(modules, {
-        at: cells.at, settle: cells.settle(), clock, credentials: bundle.credentials, auth: bundle.auth, membershipCeiling: bundle.membershipCeiling,
+        at: cells.at, settle: cells.settle(), clock, credentials: bundle.credentials, auth: bundle.auth, membershipCeiling: bundle.membershipCeiling, lists,
       })
     }
     const firstWorker = try control()
@@ -309,7 +310,9 @@ it.live(`Work as a team: resume interrupted setup, give the verified founder one
     const secondWallet = try wallet(secondOrg)
     const recoveredFounder = try promise(() => mem.db.prepare("SELECT role FROM member WHERE organizationId = ?").bind(firstOrg).all<{ readonly role: string }>())
     const recovered = try control()
-    try tryPromise(async () => {
+    const now = try clock.now
+    const staff = try promise(() => mintStaffToken({ person: ids.make("PersonId"), exp: now + 60_000 }, staffSecret))
+    const pending = try tryPromise(async () => {
       const organizationId = ids.parse("OrgId", firstOrg)
       if (!organizationId) throw new Error("Organization ID is missing")
       const recipient = "teammate@vibecloud.test"
@@ -396,6 +399,39 @@ it.live(`Work as a team: resume interrupted setup, give the verified founder one
       }) }))(await frame("billing/", cookie)).state
       const identityFrame = () => frame(`identity/${joined.userId}`, joinedCookie)
       const role = (role: string) => post("update-member-role", { organizationId, memberId: joined.id, role })
+      const tool = (name: string, headers: Record<string, string>, input = {}) =>
+        httpCall(recovered, `${base}/api/v1/tools/${name}`, {
+          method: "POST", headers: { ...headers, origin: base, "content-type": "application/json" },
+          body: JSON.stringify({ org: organizationId, ...input }),
+        })
+      const staffHeaders = { authorization: `Bearer ${staff}` }
+      const activity = (cookie: string) => httpCall(recovered, `${base}/api/v1/lists/activity?org=${organizationId}`, { headers: { cookie } })
+      const confirmTopUp = async (cookie: string) => {
+        const response = await tool("billing_topUp", { cookie }, { amount: 1_000 })
+        const { why } = Schema.decodeUnknownSync(Schema.Struct({ why: Schema.Struct({ kind: Schema.String }) }))(response.body)
+        return why.kind
+      }
+      const suspension = async (as: "admin" | "billing") => {
+        assert.strictEqual((await tool("identity_suspend", staffHeaders)).status, 200)
+        const suspended = async () => Schema.decodeUnknownSync(Schema.Struct({ state: Schema.Struct({
+          suspended: Schema.Boolean,
+        }) }))(await identityFrame()).state.suspended
+        assert.isTrue(await suspended())
+        for (const memberCookie of [cookie, joinedCookie]) {
+          assert.isDefined(await frame("billing/", memberCookie))
+          assert.strictEqual((await tool("billing_readWallet", { cookie: memberCookie })).status, 200)
+          assert.strictEqual((await tool("billing_readInvoices", { cookie: memberCookie })).status, 200)
+          assert.strictEqual((await tool("billing_changeCap", { cookie: memberCookie }, { cap: 8_000 })).status, 403)
+          assert.strictEqual((await tool("billing_quoteFee", { cookie: memberCookie }, { cost: 200 })).status, 403)
+        }
+        assert.strictEqual((await activity(cookie)).status, 200)
+        assert.strictEqual((await activity(joinedCookie)).status, as === "admin" ? 200 : 403)
+        assert.strictEqual(await confirmTopUp(cookie), "NeedsBrowser")
+        assert.strictEqual(await confirmTopUp(joinedCookie), as === "billing" ? "NeedsBrowser" : "NotPermitted")
+        assert.strictEqual((await role("developer")).status, 403)
+        assert.strictEqual((await tool("identity_reinstate", staffHeaders)).status, 200)
+        assert.isFalse(await suspended())
+      }
       const paid = { paidFor: 0, included: 0 }
       const twoBuilders = { builders: 2, billers: 0, ...paid }
       assert.deepStrictEqual(await seats(), twoBuilders)
@@ -410,6 +446,8 @@ it.live(`Work as a team: resume interrupted setup, give the verified founder one
       const ownerReview = () => getTeam(`get-invitation?id=${ownerInvite.invitationId}`, colleagueCookie)
       assert.strictEqual((await ownerReview()).status, 200)
       assert.strictEqual((await role("admin")).status, 200)
+      await suspension("admin")
+      assert.strictEqual((await tool("billing_quoteFee", { cookie: joinedCookie }, { cost: 200 })).status, 200)
       assert.strictEqual((await ownerReview()).status, 409)
       assert.strictEqual((await post("accept-invitation", ownerInvite, colleagueCookie)).status, 409)
       assert.strictEqual((await post("cancel-invitation", ownerInvite)).status, 200)
@@ -423,6 +461,8 @@ it.live(`Work as a team: resume interrupted setup, give the verified founder one
       assert.strictEqual((await post("invite-member", { organizationId, email: "owner@vibecloud.test", role: "owner" }, joinedCookie)).status, 403)
       assert.notStrictEqual((await post("leave", { organizationId })).status, 200)
       assert.strictEqual((await role("billing")).status, 200)
+      await suspension("billing")
+      assert.strictEqual((await tool("billing_changeCap", { cookie: joinedCookie }, { cap: 8_000 })).status, 200)
       assert.isNull((await member())?.tenure)
       assert.strictEqual((await getTeam(`list-members?organizationId=${organizationId}`)).status, 403)
       assert.strictEqual((await getTeam("get-full-organization?organizationSlug=first-studio")).status, 403)
@@ -450,7 +490,40 @@ it.live(`Work as a team: resume interrupted setup, give the verified founder one
       assert.strictEqual((await post("leave", { organizationId }, joinedCookie)).status, 200)
       assert.deepStrictEqual(await seats(), oneBuilder)
       assert.isUndefined(await identityFrame())
+      const old = await invite()
+      const pendingIds = async () => Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ id: Schema.NonEmptyString })))(
+        (await getTeam("list-user-invitations")).body,
+      ).map((item) => item.id)
+      assert.deepStrictEqual(await pendingIds(), [old.invitationId])
+      return {
+        org: organizationId,
+        founder: founder.userId as PersonId,
+        verifyAfterRestore: async () => {
+          assert.strictEqual((await post("accept-invitation", old, joinedCookie, restarted)).status, 409)
+          assert.notStrictEqual((await getTeam(`get-invitation?id=${old.invitationId}`)).status, 200)
+          assert.deepStrictEqual(await pendingIds(), [])
+          assert.deepStrictEqual(await seats(), oneBuilder)
+          const fresh = await invite()
+          assert.notStrictEqual(fresh.invitationId, old.invitationId)
+          assert.deepStrictEqual(await pendingIds(), [fresh.invitationId])
+          assert.strictEqual((await getTeam(`get-invitation?id=${fresh.invitationId}`)).status, 200)
+          assert.strictEqual((await post("accept-invitation", fresh, joinedCookie)).status, 200)
+          assert.deepStrictEqual(await seats(), twoBuilders)
+        },
+      }
     })
+    const team = cells.transport(releaseOwner(pending.org, pending.founder))
+    const closeInput = { org: pending.org }
+    const closeId = ids.make("IdemKey")
+    const closing = try Effect.result(team.tool("identity_closeOrganization", closeInput, closeId))
+    if (closing._tag !== "Failure" || closing.failure.kind !== "NeedsBrowser") return try Effect.die("Expected a closure challenge")
+    const ask = ids.parse("AskId", new URL(closing.failure.url, base).pathname.split("/").at(-1))
+    if (!ask) return try Effect.die("Expected a passkey challenge")
+    const closer = cells.transport(releaseOwner(pending.org, pending.founder, { ask, at: try cells.clock.now }))
+    try closer.tool("identity_closeOrganization", closeInput, closeId)
+    try cells.crash({ kind: "org", org: pending.org })
+    try team.tool("identity_restore", closeInput, ids.make("IdemKey"))
+    try tryPromise(pending.verifyAfterRestore)
     try cells.close()
     try Effect.try(() => mem.close())
     try Effect.try(() => {

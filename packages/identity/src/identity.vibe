@@ -2,12 +2,14 @@
 import {
   accept,
   bindTools,
+  CellStore,
   Clock,
   defineArea,
   emit,
   host,
   ProviderInputs,
   shown,
+  wholeState,
   type Acting,
   type CellRef,
   type ContainerId,
@@ -184,6 +186,18 @@ export const identityHost = host(identityMachine, {
   self: succeed(staffSender()),
   reads: identityReads,
   clock: identityClock,
+  lens: {
+    ...wholeState<Org, Org>(decodeState, initial),
+    sharedKey: defaultKey,
+    rows: (key: InstanceKey) => effect {
+      if (key !== defaultKey) return []
+      const db = try CellStore
+      const [last] = db.rows<{ readonly seq: number }>(
+        "select seq from log where area = 'identity' and key = '' and json_extract(event, '$.type') in ('closeOrganization', 'closeDormant') order by seq desc limit 1",
+      )
+      return [{ kind: "organizationClosure", closureRevision: last?.seq ?? null }]
+    },
+  },
   jobs: identityJobs,
 })
 

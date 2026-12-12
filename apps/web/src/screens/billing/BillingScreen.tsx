@@ -408,7 +408,7 @@ export function BillingScreen({ where }: { readonly where: Where }) {
   const capBadge = capAlertOf(spentCents, capCents)
   const active = walletActive(meter)
   const canTopUp = active && may(role, "topUp")
-  const canCaps = active && may(role, "caps")
+  const canCaps = active && !where.orgFrame?.suspended && may(role, "caps")
 
   return (
     <div key={where.org} className="mx-auto flex w-full max-w-6xl flex-col gap-6">

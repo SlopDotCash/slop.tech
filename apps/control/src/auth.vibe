@@ -113,8 +113,8 @@ const orgRoles = { owner: ownerAc, admin: adminAc, developer: memberAc, billing:
 schema OrganizationTarget { readonly organizationId?: string; readonly organizationSlug?: string; readonly userId?: string }
 schema ActiveOrganization { readonly activeOrganizationId: string }
 schema OrganizationReference { readonly organizationId: string }
-schema InvitationGrant { readonly organizationId: string; readonly inviterId: string; readonly role: string }
-const rosterPaths = new Set(["/organization/list-members", "/organization/get-full-organization", "/organization/get-active-member-role"])
+schema InvitationGrant { readonly id: string; readonly organizationId: string; readonly inviterId: string; readonly role: string }
+const rosterPaths = new Set(["/organization/list-members", "/organization/get-full-organization", "/organization/get-active-member-role", "/organization/list-invitations"])
 
 export const agentScope = "mcp"
 
@@ -628,8 +628,18 @@ function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombs
       throw new APIError("FORBIDDEN", { message: "This organization cannot change members right now" })
     }
   }
-  const requireInviter = async ({ organizationId, inviterId, role }: InvitationGrant) => {
+  const invitationWindow = async (organizationId: string, invitationId?: string) => {
+    if (!bootstrap) return { closureRevision: null }
+    const window = await bootstrap.invitationWindow(organizationId, invitationId)
+    if (!window) throw new APIError("CONFLICT", {
+      code: "ORGANIZATION_NOT_OPEN",
+      message: invitationId ? "This invitation is unavailable. Ask the inviter for a new one." : "This organization cannot accept new members right now",
+    })
+    return window
+  }
+  const requireInviter = async ({ id, organizationId, inviterId, role }: InvitationGrant) => {
     if (!bootstrap) return oneRole(role)
+    await invitationWindow(organizationId, id)
     const org = ids.parse("OrgId", organizationId)
     const inviter = org && inviterId ? await bootstrap.membershipCeiling({ org, person: inviterId as PersonId }) : undefined
     if (inviter?.kind !== "member" || !isMemberRole(role) || !appoints(inviter.role, memberRoles[role])) {
@@ -662,6 +672,9 @@ function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombs
           const org = ids.parse("OrgId", id)
           const member = org === undefined ? undefined : await bootstrap.membershipCeiling({ org, person: session.user.id as PersonId })
           if (member?.kind !== "member" || !builds(member.role)) throw new APIError("FORBIDDEN", { message: "You cannot view this team" })
+          if (org && (context.path === "/organization/list-invitations" || context.path === "/organization/get-full-organization")) {
+            await invitationWindow(org)
+          }
         }),
       }, {
         matcher: (context) => context.path === "/organization/leave" || context.path === "/organization/invite-member",
@@ -675,7 +688,8 @@ function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombs
           const current = Schema.decodeUnknownOption(ActiveOrganization)(session.session)
           const id = Option.getOrUndefined(body)?.organizationId ?? Option.getOrUndefined(current)?.activeOrganizationId
           if (!id) throw new APIError("BAD_REQUEST", { message: "Organization is required" })
-          await requireOpen(id, context.path === "/organization/leave")
+          if (context.path === "/organization/leave") await requireOpen(id, true)
+          else await invitationWindow(id)
         }),
       }],
       after: [{
@@ -685,13 +699,21 @@ function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombs
           if (Option.isSome(member)) await bootstrap.project(member.value.organizationId)
         }),
       }, {
+        matcher: (context) => context.path === "/organization/list-user-invitations",
+        handler: createAuthMiddleware(async (context) => {
+          const invitations: unknown = context.context.returned
+          if (!Schema.is(Schema.Array(InvitationGrant))(invitations)) return
+          const pending: InvitationGrant[] = []
+          for (const invitation of invitations) {
+            if (await bootstrap.invitationWindow(invitation.organizationId, invitation.id)) pending.push(invitation)
+          }
+          return context.json(pending)
+        }),
+      }, {
         matcher: (context) => context.path === "/organization/get-invitation",
         handler: createAuthMiddleware(async (context) => {
           const invite = Schema.decodeUnknownOption(InvitationGrant)(context.context.returned)
           if (Option.isNone(invite)) return
-          if (!await bootstrap.active(invite.value.organizationId)) {
-            throw new APIError("CONFLICT", { code: "ORGANIZATION_NOT_OPEN", message: "This organization cannot accept new members right now" })
-          }
           await requireInviter(invite.value)
         }),
       }, {
@@ -741,6 +763,9 @@ function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombs
       magicLink({ storeToken: "hashed", sendMagicLink: ({ email, url }) => sendMagicLink({ email, url }) }),
       organization({
         roles: orgRoles,
+        schema: { invitation: { additionalFields: {
+          issuedAfterClosure: { type: "number", required: false, input: false, returned: false },
+        } } },
         disableOrganizationDeletion: true,
         invitationExpiresIn: inviteLifeDays * 86_400,
         requireEmailVerificationOnInvitation: true,
@@ -774,15 +799,16 @@ function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombs
           afterUpdateMemberRole: async ({ member }) => { await bootstrap?.project(member.organizationId) },
           beforeRemoveMember: ({ member }) => requireOpen(member.organizationId),
           afterRemoveMember: async ({ member }) => { await bootstrap?.project(member.organizationId) },
-          beforeCreateInvitation: ({ invitation }) => oneRole(invitation.role),
+          beforeCreateInvitation: async ({ invitation }) => {
+            await oneRole(invitation.role)
+            const { closureRevision } = await invitationWindow(invitation.organizationId)
+            return { data: { issuedAfterClosure: closureRevision } }
+          },
           beforeCancelInvitation: async ({ invitation }) => {
             if (invitation.status !== "pending") throw new APIError("BAD_REQUEST", { message: "This invitation is no longer pending" })
             await requireOpen(invitation.organizationId)
           },
-          beforeAcceptInvitation: async ({ invitation }) => {
-            await requireOpen(invitation.organizationId)
-            await requireInviter(invitation)
-          },
+          beforeAcceptInvitation: ({ invitation }) => requireInviter(invitation),
           afterAcceptInvitation: async ({ member }) => { await bootstrap?.project(member.organizationId) },
         },
       }),

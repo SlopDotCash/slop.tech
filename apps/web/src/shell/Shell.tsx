@@ -80,6 +80,27 @@ export function Shell({ runtime, viewer, route, org, href, children }: ShellProp
   if (orgLive.kind === "failed" && orgLive.trouble === "missing") {
     return <MissingOrganization runtime={runtime} viewer={viewer} org={org} />
   }
+  if (orgFrame?.phase === "Active" && orgFrame.suspended) {
+    const billing = may(orgFrame.role, "billing")
+    const activity = may(orgFrame.role, "audit")
+    const visible = (billing && route.place === "billing") || (activity && route.place === "team" && route.params.section === "activity")
+    return (
+      <ToastProvider>
+        <main className="mx-auto flex max-w-6xl flex-col gap-6 px-4 py-8">
+          <h1 className="break-words text-2xl font-semibold">{orgFrame.name}</h1>
+          <Alert variant="warn">Read only while suspended. Contact support to restore full access.</Alert>
+          <nav aria-label="Available while suspended" className="flex flex-wrap gap-4">
+            {billing ? <Link to={to.orgPlace(org, "billing")}>Usage and billing</Link> : null}
+            {activity ? <Link to={`${to.orgPlace(org, "team")}/activity`}>Activity</Link> : null}
+            <Link to={to.account()}>Your account</Link>
+            <Link to="/account/closed">Your organizations</Link>
+          </nav>
+          {visible ? typeof children === "function" ? children(where) : children : null}
+          <Toaster />
+        </main>
+      </ToastProvider>
+    )
+  }
   if (inactive) return <main className="px-4 py-8"><Closed runtime={runtime} viewer={viewer} closedOrg={org} /></main>
   const broken = [orgLive, projectsLive].some((live) => live.kind === "failed")
   const missing = projects !== undefined && route.params.project !== undefined && where.project === undefined
