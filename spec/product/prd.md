@@ -999,6 +999,12 @@ current suspension status. It says “Status unavailable” when the state is
 unknown. Owners and Admins see one entry in Team › Activity for each
 suspension and reinstatement, including in the exported record. The
 entry identifies Slop staff without disclosing an individual staff login.
+The support view shows the workspace plan separately from suspension.
+It does not establish whether any particular builder has access. The
+monthly total separates plan fees from usage paid out of the wallet.
+The view lists up to 200 current projects, most recently updated first,
+and says when more exist. The five most recent prior events show safe
+activity descriptions and times without member names or deployment details.
 Machine counts and spend by project still need a source. The console
 shows unavailable values until those measurements exist. Key changes,
 cleanup controls and suspension controls remain in the prototype

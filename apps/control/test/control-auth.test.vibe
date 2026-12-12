@@ -280,10 +280,7 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
     let loseDeleteReceipt = false
     let delaySuspension = false
     const mem = memoryD1(({ sql, binds }) => {
-      if (delaySuspension && binds.includes("identity_suspend") && /INSERT INTO lists_activity/.test(sql)) {
-        delaySuspension = false
-        return true
-      }
+      if (delaySuspension && binds.includes("identity_suspend") && /INSERT INTO lists_activity/.test(sql)) return true
       if (loseDeleteReceipt && /UPDATE control_active_build SET deleted/.test(sql)) {
         loseDeleteReceipt = false
         return true
@@ -596,8 +593,12 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
       assert.strictEqual(visits[0]?.person_id, operator)
       const summary = "Slop support opened First Studio read-only"
       assert.strictEqual(visits[0]?.summary, summary)
+      const trialSummary = {
+        org: firstOrg, name: "First Studio", builders: 2, plan: "Trial", billCents: 0, planChargedCents: 0,
+        cashSpentCents: 0, suspended: false, projectsTruncated: false,
+      }
       assert.deepStrictEqual((opened.body as { value: unknown }).value, {
-        org: firstOrg, name: "First Studio", builders: 2, plan: "Trial", billCents: 0, suspended: false, projects: [{ id: project, name: "First app" }],
+        ...trialSummary, projects: [{ id: project, name: "First app" }],
         activity: [],
       })
       assert.sameMembers(Object.keys(opened.body as Record<string, unknown>), ["kind", "seq", "value"])
@@ -612,11 +613,41 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
       const nextVisit = await tool("identity_openSupportView", { ...opening, "idempotency-key": "next-visit" })
       assert.strictEqual(nextVisit.status, 200)
       assert.deepStrictEqual((nextVisit.body as { value: unknown }).value, {
-        org: firstOrg, name: "First Studio", builders: 2, plan: "Trial", billCents: 0, suspended: false,
+        ...trialSummary,
         projects: [{ id: project, name: "Updated app" }],
         activity: [{ id: visits[0]?.id, summary, occurredAt: visits[0]?.occurred_at }],
       })
       assert.lengthOf(await listStaffAudit(mem.db, organizationId), 2)
+      const supportSummary = async (org: OrgId, key: string) => {
+        const response = await tool("identity_openSupportView", { ...opening, "idempotency-key": key }, { org })
+        assert.strictEqual(response.status, 200)
+        const { value } = Schema.decodeUnknownSync(Schema.Struct({ value: Schema.Struct({
+          plan: Schema.String, builders: Schema.Int, billCents: Schema.Int, planChargedCents: Schema.Int, cashSpentCents: Schema.Int,
+          projectsTruncated: Schema.Boolean, projects: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })),
+        }) }))(response.body)
+        assert.strictEqual(value.billCents, value.planChargedCents + value.cashSpentCents)
+        return value
+      }
+      const otherStudio = ids.parse("OrgId", secondOrg)
+      if (!otherStudio) throw new Error("Second organization ID is missing")
+      const apps = Array.from({ length: 201 }, (_, index) => ({ id: ids.make("ProjectId"), name: `Studio app ${index}` }))
+      for (const [index, app] of apps.entries()) {
+        if (index === 200) {
+          const full = await supportSummary(otherStudio, "full-directory")
+          assert.deepStrictEqual(full, {
+            plan: "No plan", builders: 1, billCents: 0, planChargedCents: 0, cashSpentCents: 0,
+            projectsTruncated: false, projects: apps.slice(0, 200),
+          })
+        }
+        await lists.project({
+          kind: "projects", op: "upsert", orgId: otherStudio, projectId: app.id, name: app.name,
+          slug: `studio-app-${index}`, status: "Active", seq: 1, updatedAt: now - index,
+        })
+      }
+      assert.strictEqual((await tool("identity_openSupportView", { ...opening, "idempotency-key": "full-directory" }, { org: otherStudio })).status, 409)
+      const truncated = await supportSummary(otherStudio, "truncated-directory")
+      assert.isTrue(truncated.projectsTruncated)
+      assert.deepStrictEqual(truncated.projects, apps.slice(0, 200))
       await mem.db.prepare("UPDATE user SET emailVerified = 0 WHERE id = ?").bind(operator).run()
       assert.deepStrictEqual((await staffAccess(operatorHeaders)).body, { staff: false })
       assert.strictEqual((await directory(0)).status, 403)
@@ -632,6 +663,7 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
       const staffChanges = Schema.decodeUnknownSync(Schema.Struct({ items: Schema.Array(Schema.Struct({
         actor: Schema.String, project_id: Schema.String, event_kind: Schema.String, summary: Schema.String,
       })) }))
+      const changes = (history: unknown) => staffChanges(history).items.filter((entry) => entry.event_kind !== "identity_openSupportView")
       const statuses = async () => {
         const result = await httpCall(recovered, `${base}/api/v1/lists/orgs`, { headers: operatorHeaders })
         return Schema.decodeUnknownSync(Schema.Struct({ items: Schema.Array(Schema.Struct({
@@ -646,6 +678,7 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
         const paused = await pause()
         assert.strictEqual(paused.status, 200)
         assert.deepStrictEqual((await pause()).body, paused.body)
+        if (as === "billing") await Effect.runPromise(cells.advance(1_000))
         const suspended = async () => Schema.decodeUnknownSync(Schema.Struct({ state: Schema.Struct({
           suspended: Schema.Boolean,
         }) }))(await identityFrame()).state.suspended
@@ -679,10 +712,17 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
         assert.isFalse(await suspended())
         assert.deepStrictEqual(await statuses(), [{ id: firstOrg, suspended: false }, { id: secondOrg, suspended: false }, { id: missing }])
         assert.deepStrictEqual(await listStaffAudit(mem.db, organizationId), visitsBefore)
-        if (as === "billing") await Effect.runPromise(cells.advance(1_000))
-        const history = (await activity(cookie)).body
-        const changes = staffChanges(history).items.filter((entry) => entry.event_kind !== "identity_openSupportView")
-        assert.deepStrictEqual(changes, as === "admin" ? [resumed, stopped] : [resumed, stopped, resumed, stopped])
+        let history = (await activity(cookie)).body
+        if (as === "billing") {
+          assert.deepStrictEqual(changes(history), [resumed, resumed, stopped])
+          delaySuspension = false
+          for (const ms of [2_000, 4_000, 8_000, 16_000]) {
+            await Effect.runPromise(cells.advance(ms))
+            history = (await activity(cookie)).body
+            if (changes(history).length !== 3) break
+          }
+        }
+        assert.deepStrictEqual(changes(history), as === "admin" ? [resumed, stopped] : [resumed, stopped, resumed, stopped])
         assert.notInclude(JSON.stringify(history), staffPerson)
         assert.notInclude(JSON.stringify(history), staff)
         const support = await tool("identity_openSupportView", { ...opening, "idempotency-key": `after-${as}` })
@@ -997,6 +1037,9 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
           assert.strictEqual(delivery.status, 200)
           const paidSeats = { paidFor: 2, included: 1000 }
           assert.deepStrictEqual(await seats(), { builders: 2, billers: 0, ...paidSeats })
+          assert.deepInclude(await supportSummary(organizationId, "paid-plan"), {
+            plan: "Builder", builders: 2, billCents: 5000, planChargedCents: 5000, cashSpentCents: 0,
+          })
           const included = { kind: "included", through: (await plan()).paidThrough }
           await expectAccess(developerAccess, included)
           await close(400)
@@ -1154,6 +1197,7 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
           assert.deepStrictEqual([ending.phase, ending.endingAt, ending.renewing], ["ending", after.paidThrough, 0])
           await close(400)
           await Effect.runPromise(cells.setClock(after.paidThrough))
+          assert.strictEqual((await supportSummary(organizationId, "expired-plan")).plan, "No plan")
           assert.strictEqual((await seats()).paidFor, 0)
           await expectAccess(founderAccess, { kind: "subscriptionRequired" })
           await close(400)

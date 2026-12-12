@@ -2624,7 +2624,7 @@ it.live(`Journey 10: Desktop Tauri macOS and Windows build — Notary v2, unsign
   },
 )
 
-it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, deal key, Postgres and DB restore (${j11Cite}; spec/billing/index.md, "A domain order reserves the entire price from paid balance and settles or releases once")`, () =>
+it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, deal key, Postgres and DB restore (${j11Cite}; spec/billing/index.md, "A domain order reserves the entire price from paid balance and settles or releases once"; spec/identity/index.md, "Story: Answer a support question")`, () =>
   effect {
     provide fullTwinLayer() {
       const registry = memoryD1()
@@ -2918,6 +2918,14 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
         try env.stack.cells.settle()
         const held = try account()
         try same([held?.balance, held?.domainHold, held?.spent, (try order()).status], [1454, 1046, 0, "checking"])
+        const supportBill = () => effect {
+          const snapshot = try env.apiTool("identity_openSupportView", `staff:${staff}`, { org: buyer })
+          try expectStatus(snapshot, 200, "j11 support bill")
+          return try Schema.decodeUnknownEffect(Schema.Struct({
+            planChargedCents: Schema.Int, cashSpentCents: Schema.Int, billCents: Schema.Int,
+          }))(snapshot.json.value)
+        }
+        try same(try supportBill(), { planChargedCents: 0, cashSpentCents: 0, billCents: 0 })
         try expectStatus(try env.apiTool("billing_changeCap", phaseToken, { org: buyer, cap: 1045 }), 409, "cannot lower cap under hold")
         try expectStatus(try env.apiTool("billing_reserveDomain", phaseToken, approval, idem), 200, "replay approved order")
         try same((try billingRows())[0], { kind: "walletRefunds", refundableCents: 0, organizationActive: true })
@@ -2935,6 +2943,7 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
         try same([final?.balance, final?.domainHold, final?.spent], outcome === "success" ? [1454, 0, 1046] : [0, 0, 0])
         if (outcome === "success") {
           try same((try order()).status, "registered")
+          try same(try supportBill(), { planChargedCents: 0, cashSpentCents: 1046, billCents: 1046 })
           try same((try billingRows())[0], { kind: "walletRefunds", refundableCents: 1454, organizationActive: true })
           try expectStatus(try env.apiTool("billing_quoteDomain", phaseToken, { ...request, hostname: "slop-test.com.co" }), 200, "sandbox allows a compound extension after registration")
           try env.stack.cells.settle()
