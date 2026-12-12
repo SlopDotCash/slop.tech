@@ -5,6 +5,7 @@ import { existsSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
+import { generateEd25519KeyPair, handleFetch, mintCacheToken } from "@vc/cache-gateway";
 import {
   mintRunToken,
   startBoxDaemon,
@@ -35,10 +36,15 @@ export interface LoopbackControlSink {
   readonly close: () => Effect.Effect<void>;
 }
 
+type CacheFault = "body" | "unsigned" | "signature" | "replay";
+
 export interface LoopbackCacheGateway {
   readonly url: string;
+  readonly token: string;
+  readonly platformToken: string;
+  readonly publicKey: string;
   /** @throws {never} */
-  readonly setCorruptNextGet: (corrupt: boolean) => void;
+  readonly corruptNextGet: (fault: CacheFault) => void;
   readonly close: () => Effect.Effect<void>;
 }
 
@@ -161,52 +167,53 @@ export function startControlSinkEffect(): Effect.Effect<LoopbackControlSink, Err
   });
 }
 
-export function startCacheGatewayEffect(): Effect.Effect<LoopbackCacheGateway, Error> {
+export function startCacheGatewayEffect(orgId: string, projectId: string): Effect.Effect<LoopbackCacheGateway, Error> {
   return Effect.tryPromise({
     try: async () => {
-      const blobs = new Map<string, { readonly bytes: Buffer; readonly sha256: string }>();
-      let corruptNextGet = false;
+      const { privateKeyJwk, publicKeyJwk } = await generateEd25519KeyPair();
+      const env = { AUTH_SECRET: crypto.randomUUID(), TRUSTED_SIGNING_KEY: privateKeyJwk, TRUSTED_VERIFY_KEY: publicKeyJwk };
+      const token = await mintCacheToken(env.AUTH_SECRET, { kind: "run", orgId, projectId, trusted: true });
+      const platformToken = await mintCacheToken(env.AUTH_SECRET, { kind: "platform" });
+      let fault: CacheFault | undefined;
+      let lastRead: Headers | undefined;
       const srv = await listenLoopback((req, res) => {
-        void readAllBytes(req).then((buf) => {
-          const url = req.url ?? "";
-          if (!url.startsWith("/v1/cache/")) {
-            res.writeHead(404);
-            res.end();
-            return;
+        void readAllBytes(req).then(async (bytes) => {
+          const headers = new Headers();
+          for (const [name, value] of Object.entries(req.headers)) {
+            if (typeof value === "string") headers.set(name, value);
           }
-          const key = url.slice("/v1/cache/".length);
-          if (req.method === "PUT") {
-            const sha256 = typeof req.headers["x-cache-sha256"] === "string" ? req.headers["x-cache-sha256"] : "";
-            blobs.set(key, { bytes: buf, sha256 });
-            res.writeHead(200, { "content-type": "application/json" });
-            res.end(JSON.stringify({ ok: true, key, sha256 }));
-            return;
-          }
-          if (req.method === "GET") {
-            const entry = blobs.get(key);
-            if (entry === undefined) {
-              res.writeHead(404);
-              res.end();
-              return;
+          const response = await handleFetch(new Request(`http://localhost${req.url}`, {
+            method: req.method,
+            headers,
+            body: req.method === "PUT" ? new Uint8Array(bytes) : undefined,
+          }), env);
+          let body = Buffer.from(await response.arrayBuffer());
+          const out = new Headers(response.headers);
+          if (req.method === "GET" && response.ok) {
+            if (fault === "body") body = Buffer.from("corrupted-bytes");
+            if (fault === "unsigned") out.delete("x-cache-manifest-signature");
+            if (fault === "signature") out.set("x-cache-manifest-signature", Buffer.alloc(64).toString("base64url"));
+            if (fault === "replay" && lastRead) {
+              for (const name of ["x-cache-manifest", "x-cache-manifest-signature"]) out.set(name, lastRead.get(name) ?? "");
             }
-            const body = corruptNextGet ? Buffer.from("corrupted-bytes", "utf8") : entry.bytes;
-            corruptNextGet = false;
-            res.writeHead(200, {
-              "content-type": "application/octet-stream",
-              "x-cache-sha256": entry.sha256,
-              "x-cache-writer": "TrustedRun",
-            });
-            res.end(body);
-            return;
+            lastRead = response.headers;
+            fault = undefined;
           }
-          res.writeHead(405);
+          out.set("content-length", String(body.byteLength));
+          res.writeHead(response.status, Object.fromEntries(out));
+          res.end(body);
+        }).catch(() => {
+          res.writeHead(500);
           res.end();
         });
       });
       return {
         url: srv.url,
-        setCorruptNextGet: (corrupt: boolean) => {
-          corruptNextGet = corrupt;
+        token,
+        platformToken,
+        publicKey: publicKeyJwk,
+        corruptNextGet: (value: CacheFault) => {
+          fault = value;
         },
         close: () => Effect.promise(() => srv.close()),
       };

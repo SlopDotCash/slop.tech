@@ -1,4 +1,4 @@
-import { verifyCacheToken } from "./crypto.ts";
+import { base64UrlEncode, verifyCacheToken } from "./crypto.ts";
 import { createCacheEngine, type CacheEngine, type EngineFailure } from "./engine.ts";
 import {
   createD1MetadataIndex,
@@ -247,6 +247,15 @@ async function handleV1Entries(
 ): Promise<Response> {
   const namespace = resolveV1Namespace(url, request, principal);
   if (namespace === null) return jsonResponse({ ok: false, error: "unauthorized", message: "Namespace or bearer token required." }, 401);
+  const project = request.headers.get("x-cache-project-id");
+  const trustedRun = request.headers.get("x-cache-run-trusted");
+  if (namespace !== SHARED_NAMESPACE && (project !== null || trustedRun !== null)) {
+    if ((principal?.kind !== "run" && principal?.kind !== "org") ||
+        (project !== null && principal.projectId !== project) ||
+        (trustedRun !== null && String(principal.trusted) !== trustedRun)) {
+      return jsonResponse({ ok: false, error: "cache_scope_mismatch", message: "Cache token does not match this run." }, 403);
+    }
+  }
 
   if (request.method === "PUT") {
     const kind = resolveKind(url, request);
@@ -301,6 +310,7 @@ async function handleV1Entries(
       "x-cache-hits": String(read.entry.hits),
       "x-cache-relied": String(read.entry.relied),
       "x-cache-lent": String(read.entry.lent),
+      ...(read.entry.manifestPayload !== undefined ? { "x-cache-manifest": base64UrlEncode(new TextEncoder().encode(read.entry.manifestPayload)) } : {}),
       ...(read.entry.manifestSignature !== undefined ? { "x-cache-manifest-signature": read.entry.manifestSignature } : {}),
     };
     if (request.method === "HEAD") return new Response(null, { status: 200, headers });
