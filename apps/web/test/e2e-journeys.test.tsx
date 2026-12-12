@@ -2059,6 +2059,7 @@ it(`Journey 10 — Leaving: GitHub sync, Export archive, Delete & Restore projec
   assert.include(page.text(), "harbor-export.tar.gz")
 
   page.srv.publish("org:tidewater/identity/", { phase: "Deleted", suspended: false, daysDeleted: 1 })
+  page.srv.publish("org:tidewater/identity/mara", { name: "Tidewater Studio", role: "Owner", phase: "Deleted", suspended: false, daysDeleted: 1 })
   act(() => navigate("/#closed"))
   await page.shows("Your organizations are closed")
   await clickButton("Restore organization")
@@ -2406,6 +2407,10 @@ it(`Journey 13 — Staff and Team: lowest-margin-first sorting, read-only suppor
   await page.lands(`/${teamOrg}`)
   assert.deepStrictEqual(page.srv.toolCalls.filter((c) => c.tool === "identity_restore").map((c) => c.input), [{ org: teamOrg }, { org: teamOrg }])
   page.srv.publish(`org:${page.srv.joinedOrg.id}/identity/mara`, { name: page.srv.joinedOrg.name, role: "Developer", phase: "Deleted", daysDeleted: 4, suspended: false })
+  act(() => navigate("/account/closed"))
+  await page.shows("Closed · 26 days left")
+  await page.shows("Open Tidewater Labs")
+  assert.notInclude(page.text(), "Your organizations are closed")
   act(() => navigate("/signin?mode=in"))
   await page.lands(`/${teamOrg}`)
   act(() => navigate(`/${page.srv.joinedOrg.id}`))

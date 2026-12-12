@@ -1,11 +1,13 @@
 // spec/identity/index.md, "Story: Close the organization"; spec/identity/index.md, "Story: Sign in and stay signed in"
 import { Alert, Badge, Button, Card, CardTitle, Spinner } from "@repo/ui"
 import { useState } from "react"
+import { type OrgFrame, recoveryFrames } from "../../frames.vibe"
 import { Link } from "../../Link.tsx"
+import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
 import { attempt } from "../../run.ts"
 import { type OrgLink, signOut, type Viewer } from "../../session.vibe"
-import { type AppRuntime, orgOf, orgStatus, restored, useFrame, valueOf } from "../../shell/watches.ts"
+import { type AppRuntime, type Frame, restored, valueOf } from "../../shell/watches.ts"
 import { to } from "../../shell/where.ts"
 import { callTool } from "../../transport.vibe"
 
@@ -15,25 +17,20 @@ interface ClosedProps {
   readonly closedOrg?: string
 }
 
-function OrganizationRecovery({ runtime, viewer, org, pending, restore }: {
-  readonly runtime: AppRuntime
-  readonly viewer: Viewer
+function OrganizationRecovery({ member, org, pending, restore }: {
+  readonly member: Frame<OrgFrame>
   readonly org: OrgLink
   readonly pending?: string
   readonly restore: (org: OrgLink) => void
 }) {
-  const member = useFrame(runtime, orgOf(org.id, viewer.id), "missing")
-  const self = valueOf(member)
-  const owner = self?.role === "Owner"
-  const status = useFrame(runtime, owner ? orgStatus(org.id) : undefined, "missing")
-  const state = owner ? valueOf(status) : self
-  const waiting = member.kind === "waiting" || (owner && status.kind === "waiting")
+  const state = valueOf(member)
+  const owner = state?.role === "Owner"
   const days = 30 - (state?.daysDeleted ?? 0)
   return (
     <Card>
       <CardTitle>{org.name}</CardTitle>
-      {waiting ? <Spinner aria-label="Checking organization" />
-        : member.kind === "failed" ? <Alert variant="warn">You no longer have access to this organization.</Alert>
+      {member.kind === "waiting" ? <Spinner aria-label="Checking organization" />
+        : member.kind === "failed" && member.trouble === "missing" ? <Alert variant="warn">You no longer have access to this organization.</Alert>
         : !state ? <Alert variant="warn">Could not verify the organization’s status.</Alert>
         : state.phase === "Active" && state.suspended ? <Link to={to.org(org.id)}>Open {org.name} with limited access</Link>
         : state.phase === "Active" ? <Link to={to.org(org.id)}>Open {org.name}</Link>
@@ -52,6 +49,10 @@ export function Closed({ runtime, viewer, closedOrg }: ClosedProps) {
   const [pending, setPending] = useState<string>()
   const [error, setError] = useState<string>()
   const targets = closedOrg === undefined ? viewer.orgs : viewer.orgs.filter((item) => item.id === closedOrg)
+  const ids = targets.map(({ id }) => id)
+  const frames = useLive(runtime, `recovery/${viewer.id}/${ids.join("/")}`, () => recoveryFrames(viewer.id, ids))
+  const members = frames.kind === "value" ? frames.value : []
+  const allClosed = members.length > 0 && members.every((member) => member.kind === "value" && member.value.phase !== "Active")
 
   const restore = async (org: OrgLink) => {
     const address = window.location.href
@@ -81,11 +82,11 @@ export function Closed({ runtime, viewer, closedOrg }: ClosedProps) {
 
   return (
     <div className="mx-auto flex max-w-lg flex-col gap-6 pt-4">
-      <h1 className="text-2xl font-semibold tracking-tight">{closedOrg ? "Organization recovery" : "Your organizations"}</h1>
+      <h1 className="text-2xl font-semibold tracking-tight">{closedOrg ? "Organization recovery" : allClosed ? "Your organizations are closed" : "Your organizations"}</h1>
       {error ? <Alert variant="destructive">{error}</Alert> : null}
       {targets.length === 0 ? <Alert variant="warn">This organization is unavailable for your account.</Alert> : null}
-      {targets.map((org) => (
-        <OrganizationRecovery key={org.id} runtime={runtime} viewer={viewer} org={org} pending={pending} restore={(target) => void restore(target)} />
+      {targets.map((org, i) => (
+        <OrganizationRecovery key={org.id} member={members[i] ?? { kind: "waiting" }} org={org} pending={pending} restore={(target) => void restore(target)} />
       ))}
       <Card>
         <CardTitle>Restore within 30 days</CardTitle>

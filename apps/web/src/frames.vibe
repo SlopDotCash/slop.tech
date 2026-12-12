@@ -657,6 +657,16 @@ export function watched<A>(watch: Watch<A>) {
     |> Stream.mapEffect(%, (frame) => decode(normalizeCellState(watch, frame.state, frame.rows)))
 }
 
+export function recoveryFrames(person: PersonId, orgs: ReadonlyArray<OrgId>) {
+  if (orgs.length === 0) return Stream.empty
+  return Stream.zipLatestAll(...orgs.map((org) => {
+    const changes = watched(orgOf(org, person))
+      |> Stream.map(%, (value) => ({ kind: "value" as const, value }))
+      |> Stream.catch(%, (error) => Stream.make({ kind: "failed" as const, trouble: error instanceof Forbidden ? "missing" as const : "broken" as const }))
+    return Stream.concat(Stream.make({ kind: "waiting" as const }), changes)
+  }))
+}
+
 export effect function firstOpenWorkspace(person: PersonId, orgs: ReadonlyArray<OrgId>) {
   let unavailable = false
   for (const org of orgs) {

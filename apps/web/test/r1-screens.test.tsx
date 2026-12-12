@@ -14,6 +14,8 @@ import { acceptInvite, askOf, makeHttpSession, respondToDevice, reviewInvite, si
 import type { AppRuntime } from "../src/shell/watches.ts"
 import { connectionState, makeHttpTransport, setConnectionState } from "../src/transport.vibe"
 
+await import("../src/Workspace.tsx")
+
 declare global {
   var IS_REACT_ACT_ENVIRONMENT: boolean | undefined
 }
