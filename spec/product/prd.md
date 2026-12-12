@@ -157,6 +157,12 @@ prototype by `node prototype/journeys.mjs`, at desktop and phone widths.
 
 Spec: [projects](../projects/). Prototype: `#projects`, `#settings`.
 
+- A member with clone access can check a project's saved name and phase.
+  The CLI confirms the organization, project and active state before it
+  changes a local remote or pushes, even when retrying an interrupted setup.
+  Push failures show how to retry with that project ID. Keep unrelated
+  remotes and existing branch tracking. A shared project link opens its
+  chat or linked thread, including when the member must sign in first.
 - Creating a project needs a name or a prompt and nothing else. The
   repository, cache namespace, preview environment and first container are
   provisioned without a question. A project can also start from an existing

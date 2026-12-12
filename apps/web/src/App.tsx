@@ -8,7 +8,7 @@ import { Icon } from "./Icon.tsx"
 import { Link } from "./Link.tsx"
 import { useLive } from "./live.ts"
 import { type Here, type Kept, navigate, useHere } from "./location.ts"
-import { approvalTarget, isConsentRoute, type Route, shipWeb } from "./routes.ts"
+import { approvalTarget, isConsentRoute, projectReturn, type Route } from "./routes.ts"
 import { ApproveScreen } from "./screens/approve/ApproveScreen.tsx"
 import { Closed } from "./screens/public/Closed.tsx"
 import { deviceCode } from "./screens/public/code.ts"
@@ -142,7 +142,7 @@ function BarePage({ runtime, viewer, route, signIn }: { readonly runtime: AppRun
 function Page({ runtime, viewer, here }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly here: Here }) {
   const route = here.route
   if (route === undefined) return <PublicLayout place="home" signinMode={null} viewer={viewer}><NotFound viewer={viewer} /></PublicLayout>
-  const signIn = <SignIn runtime={runtime} mode="in" kept={here.kept} returnTo={approvalTarget(route) ?? shipWeb(route)} onEntered={() => undefined} />
+  const signIn = <SignIn runtime={runtime} mode="in" kept={here.kept} returnTo={approvalTarget(route) ?? projectReturn(route)} onEntered={() => undefined} />
   if (route.shell === "bare") return <BarePage runtime={runtime} viewer={viewer} route={route} signIn={signIn} />
   const inOnboarding = viewer !== undefined && (
     route.place === "start" ||

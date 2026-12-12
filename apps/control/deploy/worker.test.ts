@@ -18,7 +18,7 @@ import { expect } from "vitest";
 import { hashAssetDirectory, resolveStage } from "vibestack/alchemy";
 import { pollDeviceToken, requestDeviceCode } from "vibecloud";
 import { controlWorker } from "../src/durable.vibe";
-import { cellName, ids } from "@vc/kit";
+import { cellName, ids, type OrgId } from "@vc/kit";
 import { hmacOf } from "../test/http.ts";
 import { capped, cappedContainer, checkoutTestEndpoints, container, everyCell, misnamed, notesKey, org, outsider, owner, payer, project, stubAreas, stubCredentials } from "../test/stub.vibe";
 import { prebuild } from "./build.ts";
@@ -209,17 +209,11 @@ function stageBrief(
   });
 }
 
-function verifyBrowserSignIn({ origin, cookie, email, otherCookie }: { origin: string; cookie: string; email: string; otherCookie: string }) {
+function verifyBrowserSignIn({ origin, cookie, email, otherCookie, walletOrg, projectsOrg, foreignOrg }: {
+  origin: string; cookie: string; email: string; otherCookie: string;
+  walletOrg: OrgId; projectsOrg: OrgId; foreignOrg: OrgId;
+}) {
   return Effect.promise(async () => {
-    const initialize = async (token: string, extra: Record<string, string> = {}) => {
-      const response = await fetch(`${origin}/mcp`, {
-        method: "POST",
-        headers: { ...as(token), ...extra },
-        body: JSON.stringify({ jsonrpc: "2.0", method: "initialize", id: 1 }),
-      });
-      await response.body?.cancel();
-      return response.status;
-    };
     await using browser = await chromium.launch();
     const page = await browser.newPage();
     const anonymous = new Set<string>();
@@ -331,6 +325,18 @@ function verifyBrowserSignIn({ origin, cookie, email, otherCookie }: { origin: s
       }
       const { accessToken, refreshToken } = await redeem();
       await expect(redeem()).rejects.toThrow();
+      let nextId = 1;
+      const rpc = async (method: string, params: object = {}, extra: Record<string, string> = {}) => {
+        const id = nextId++;
+        const response = await fetch(`${origin}/mcp`, {
+          method: "POST", headers: { ...as(accessToken), ...extra },
+          body: JSON.stringify({ jsonrpc: "2.0", method, id, params }),
+        });
+        const body: unknown = await response.json();
+        if (response.ok) expect(body).toMatchObject({ jsonrpc: "2.0", id });
+        return { status: response.status, session: response.headers.get("mcp-session-id"), body };
+      };
+      const initialize = async (extra?: Record<string, string>) => (await rpc("initialize", {}, extra)).status;
       const user = await fetch(`${origin}/auth/oauth2/userinfo`, { headers: as(accessToken) });
       expect(user.status).toBe(200);
       const identity = Schema.decodeUnknownSync(Schema.Struct({ sub: Schema.NonEmptyString, email: Schema.optional(Schema.String) }))(await user.json());
@@ -348,9 +354,9 @@ function verifyBrowserSignIn({ origin, cookie, email, otherCookie }: { origin: s
         }))(await listed.json(), { onExcessProperty: "error" }).connections;
       };
       if (scope === "openid") {
-        expect([await initialize(accessToken), await initialize(accessToken, { cookie })]).toEqual([401, 401]);
+        expect([await initialize(), await initialize({ cookie })]).toEqual([401, 401]);
       } else {
-        expect(await initialize(accessToken)).toBe(200);
+        expect(await initialize()).toBe(200);
       }
       const listed = await connections();
       expect(listed).toHaveLength(1);
@@ -367,7 +373,7 @@ function verifyBrowserSignIn({ origin, cookie, email, otherCookie }: { origin: s
         method: "POST", headers: { ...as(accessToken), ...headers, origin }, body: JSON.stringify({ id: grant.id }),
       });
       expect([401, 403]).toContain(bearerOnly.status);
-      expect(await initialize(accessToken)).toBe(scope === "openid" ? 401 : 200);
+      expect(await initialize()).toBe(scope === "openid" ? 401 : 200);
       if (clientId === planner) {
         const other = await fetch(`${origin}/auth/get-session`, { headers: { cookie: otherCookie } });
         const otherPerson = Schema.decodeUnknownSync(Schema.Struct({ user: Schema.Struct({ id: Schema.NonEmptyString }) }))(await other.json()).user.id;
@@ -378,7 +384,36 @@ function verifyBrowserSignIn({ origin, cookie, email, otherCookie }: { origin: s
           method: "POST", headers: { ...stranger, origin, "content-type": "application/json" }, body: JSON.stringify({ id: grant.id }),
         });
         expect(forbidden.status).toBe(404);
-        expect(await initialize(accessToken)).toBe(200);
+        const initialized = await rpc("initialize", { protocolVersion: "2025-06-18" });
+        expect(initialized).toMatchObject({ status: 200, body: { result: { protocolVersion: "2025-06-18" } } });
+        if (!initialized.session) throw new Error("Missing MCP session after authorization");
+        const sessionHeaders = { "mcp-session-id": initialized.session };
+        const inventory = await rpc("tools/list", {}, sessionHeaders);
+        expect(inventory.status).toBe(200);
+        const { result } = Schema.decodeUnknownSync(Schema.Struct({
+          result: Schema.Struct({ tools: Schema.Array(Schema.Struct({ name: Schema.NonEmptyString })) }),
+        }))(inventory.body);
+        const names = result.tools.map((tool) => tool.name);
+        expect(names).toEqual(expect.arrayContaining(["billing_readWallet", "projects_create", "projects_readProject"]));
+        for (const restricted of ["billing_topUp", "identity_pairComputer", "handoff_confirmCode", "projects_exportProject"]) expect(names).not.toContain(restricted);
+        const tool = (name: string, input: object) => rpc("tools/call", { name, arguments: input }, sessionHeaders);
+        const done = (value: object) => ({
+          status: 200, body: { result: { isError: false, structuredContent: { kind: "done", value } } },
+        });
+        expect(await tool("billing_readWallet", { org: walletOrg })).toMatchObject(done({ made: true, balance: 0, trialGranted: true }));
+        expect(await tool("billing_readWallet", { org: foreignOrg })).toMatchObject({
+          status: 200, body: { result: { isError: true, structuredContent: { kind: "refused", why: { kind: "NotPermitted" } } } },
+        });
+        const address = { org: projectsOrg, project: ids.make("ProjectId") };
+        const readProject = () => tool("projects_readProject", address);
+        expect(await readProject()).toMatchObject(done({ ...address, phase: "Absent" }));
+        const title = "Planning workspace";
+        expect(await tool("projects_create", { ...address, origin: "Named", name: title })).toMatchObject(done({ phase: "Provisioning" }));
+        await expect.poll(readProject, { interval: 100, timeout: 3000 }).toMatchObject(done({ ...address, name: title, phase: "Active" }));
+        const projectUrl = `${origin}/${address.org}/${address.project}`;
+        await page.goto(projectUrl);
+        await page.waitForURL(`${projectUrl}/chat`, { timeout: 10000 });
+        await page.getByRole("button", { name: `${title}, switch project`, exact: true }).waitFor({ timeout: 10000 });
         await page.goto(`${origin}/account/sign-in`);
         await page.getByRole("button", { name: "Authorized agents", exact: true }).click({ timeout: 10000 });
         await page.getByRole("button", { name: `Disconnect ${name} (${grant.clientId})` }).click({ timeout: 10000 });
@@ -388,12 +423,13 @@ function verifyBrowserSignIn({ origin, cookie, email, otherCookie }: { origin: s
         ]);
         expect(removed.status()).toBe(200);
         await page.getByRole("status").filter({ hasText: "Authorization removed" }).waitFor({ timeout: 10000 });
+        expect((await readProject()).status).toBe(401);
       } else {
         expect(await disconnect()).toEqual({ status: 200, result: { success: true } });
       }
       expect(await connections()).toEqual([]);
       expect((await disconnect()).status).toBe(404);
-      expect(await initialize(accessToken)).toBe(401);
+      expect(await initialize()).toBe(401);
       expect((await fetch(`${origin}/auth/oauth2/userinfo`, { headers: as(accessToken) })).status).toBe(401);
       if (clientId === planner) {
         if (!refreshToken) throw new Error("The offline agent did not receive a refresh token");
@@ -409,7 +445,7 @@ function verifyBrowserSignIn({ origin, cookie, email, otherCookie }: { origin: s
   });
 }
 
-test("Work as a team and fund the wallet: a founder signs in, disconnects an authorized agent, keeps one credit after Stripe retries, and opens the project's Git repository (spec/identity/index.md, \"Story: Work as a team\"; spec/identity/index.md, \"Story: Sign in and stay signed in\"; spec/handoff/index.md, \"Story: Connect the agent I already use\"; spec/approvals/index.md, \"Story: Answer from anywhere\"; spec/billing/index.md, \"A top-up is at least $10\"; spec/projects/index.md, \"Story: Keep my work mine\"; spec/chat/index.md, \"Story: Attach files to a prompt or message\")", Effect.gen(function* () {
+test("Work as a team and fund the wallet: a founder signs in, disconnects an authorized agent, keeps one credit after Stripe retries, and opens the project's Git repository (spec/identity/index.md, \"Story: Work as a team\"; spec/identity/index.md, \"Story: Sign in and stay signed in\"; spec/handoff/index.md, \"Story: Connect the agent I already use\"; spec/approvals/index.md, \"Story: Answer from anywhere\"; spec/billing/index.md, \"A top-up is at least $10\"; spec/projects/index.md, \"Story: Start a project from a prompt\"; spec/projects/index.md, \"Story: Keep my work mine\"; spec/chat/index.md, \"Story: Attach files to a prompt or message\")", Effect.gen(function* () {
   const { control: url } = yield* urls;
   const origin = new URL(url).origin;
   const post = (route: string, body: unknown, headers: Record<string, string> = {}) => Effect.promise(() => fetch(`${url}${route}`, {
@@ -431,13 +467,18 @@ test("Work as a team and fund the wallet: a founder signs in, disconnects an aut
 
   const teammate = "checkout-builder@slop.test";
   const builderCookie = yield* signIn(teammate);
-  yield* verifyBrowserSignIn({ origin, cookie, email, otherCookie: builderCookie });
-
-  const create = yield* post("/auth/organization/create", { name: "Checkout founder", slug: "workerd-checkout-founder" }, { cookie });
-  expect(create.status).toBe(200);
-  const created = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }))(yield* Effect.promise(() => create.json()));
-  const org = ids.parse("OrgId", created.id);
-  if (!org) throw new Error("Expected a canonical organization ID");
+  const createWorkspace = (sessionCookie: string, name: string, slug: string) => Effect.gen(function* () {
+    const create = yield* post("/auth/organization/create", { name, slug }, { cookie: sessionCookie });
+    expect(create.status).toBe(200);
+    const created = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }))(yield* Effect.promise(() => create.json()));
+    const id = ids.parse("OrgId", created.id);
+    if (!id) throw new Error("Expected a canonical organization ID");
+    return id;
+  });
+  const org = yield* createWorkspace(cookie, "Checkout founder", "workerd-checkout-founder");
+  const projectsOrg = yield* createWorkspace(cookie, "Agent projects", "workerd-agent-projects");
+  const foreignOrg = yield* createWorkspace(builderCookie, "Other founder", "workerd-other-founder");
+  yield* verifyBrowserSignIn({ origin, cookie, email, otherCookie: builderCookie, walletOrg: org, projectsOrg, foreignOrg });
   const wallet = (sessionCookie: string) => Effect.gen(function* () {
     const stop = new AbortController();
     return yield* Effect.gen(function* () {

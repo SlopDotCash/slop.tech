@@ -1494,6 +1494,32 @@ it(`Journey 1 — First app from my agent: connect Claude, confirm device code o
   await page.lands(`/${org}/${project}/chat`)
   await page.close()
 
+  const target = `/${org}/${project}`
+  const link = await mountLoopback(`${target}?back=https%3A%2F%2Fother.example#ignore`, { signedIn: false, checkoutOrg: org, agentProject: project })
+  await link.lands(`${target}/chat?back=https%3A%2F%2Fother.example`)
+  const address = await vi.waitFor(() => document.querySelector<HTMLInputElement>('input[aria-label="Email"]') ?? assert.fail("no email field"))
+  setInput(address, "mara@tidewater.example")
+  await clickButton("Email me a link")
+  await clickButton("Back")
+  act(() => navigate(`/%2F%2Fother.example/${project}/chat`))
+  await clickButton("Email me a link")
+  await clickButton("Back")
+  const thread = `${target}/chat/${reviewed.threadId}`
+  act(() => navigate(`${target}#chat/${reviewed.threadId}`))
+  await link.lands(thread)
+  await clickButton("Email me a link")
+  await clickButton("Back")
+  act(() => navigate(`${thread}?back=%2Faccount`))
+  await clickButton("Google")
+  await vi.waitFor(() => assert.deepStrictEqual(link.srv.signInReturns, [`${target}/chat`, "/", thread, thread]))
+  const returned = link.srv.signInReturns[0]
+  await link.close()
+  if (typeof returned !== "string") assert.fail("Missing sign-in destination")
+  const reopened = await mountLoopback(returned, { signedIn: true, checkoutOrg: org, agentProject: project })
+  await reopened.shows("Kayak Rentals")
+  await reopened.lands(`${target}/chat`)
+  await reopened.close()
+
   const direct = await mountLoopback("/signin?user_code=KQ7M2298&back=https%3A%2F%2Fother.example&agent=untrusted", { signedIn: false })
   const email = await vi.waitFor(() => document.querySelector<HTMLInputElement>('input[aria-label="Email"]') ?? assert.fail("no email field"))
   setInput(email, "mara@tidewater.example")

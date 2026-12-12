@@ -17,6 +17,7 @@ export type ProjectId = Brand<string, "ProjectId">
 export type ThreadId = Brand<string, "ThreadId">
 export type ContainerId = Brand<string, "ContainerId">
 export type PersonId = Brand<string, "PersonId">
+export type AgentGrantId = Brand<string, "AgentGrantId">
 export type RunId = Brand<string, "RunId">
 export type AskId = Brand<string, "AskId">
 export type LeaseId = Brand<string, "LeaseId">
@@ -105,7 +106,7 @@ export type Verified<P extends Principal = Principal> = P & { readonly [verified
 
 export type Evidence =
   | { readonly kind: "session"; readonly person: PersonId; readonly via: Channel; readonly passkey?: Passkey }
-  | { readonly kind: "oauth"; readonly person: PersonId; readonly client: AgentClient; readonly scopes: ReadonlySet<string> }
+  | { readonly kind: "oauth"; readonly person: PersonId; readonly client: AgentClient; readonly grantId: AgentGrantId; readonly scopes: ReadonlySet<string> }
   | { readonly kind: "review"; readonly link: string; readonly name?: string }
   | { readonly kind: "runToken"; readonly org: OrgId; readonly project: ProjectId; readonly container: ContainerId; readonly lease: LeaseId; readonly trusted: boolean }
   | { readonly kind: "delivered"; readonly service: ServiceName; readonly cause: LogPosition }

@@ -92,7 +92,8 @@ async function openSnapshot(root: string, project: { readonly org: string; reado
 export function gitWorkspace(root: string, archivePath: string, repositoryCommand: string, tenant?: { readonly org: string; readonly project: string }) {
   const work = join(root, "project");
   const mirror = join(root, "mirror.git");
-  const archive = join(root, "download.tar.gz");
+  const archive = (sandbox: string) => join(root, sandbox + ".tar.gz");
+  const downloads = new Map<string, string>();
   const git = (...args: string[]) => execFileSync("git", ["-C", work, ...args], { encoding: "utf8" }).trim();
   mkdirSync(work);
   git("init", "-q", "-b", "main");
@@ -111,8 +112,8 @@ export function gitWorkspace(root: string, archivePath: string, repositoryComman
   git("tag", "initial", base);
   const head = commit("timezone.txt", "UTC");
   git("init", "--bare", "-q", mirror);
-  const run = async (env: Readonly<Record<string, string>>) => {
-    const command = repositoryCommand.replace(archivePath, archive);
+  const run = async (env: Readonly<Record<string, string>>, sandbox = "local") => {
+    const command = repositoryCommand.replace(archivePath, archive(sandbox));
     const host = tenant && env.SLOP_TASK.includes(snapshotOrigin) ? await openSnapshot(root, tenant) : undefined;
     try {
       const { stdout } = await promisify(execFile)("sh", ["-c", command], { cwd: root, encoding: "utf8", env: {
@@ -133,7 +134,13 @@ export function gitWorkspace(root: string, archivePath: string, repositoryComman
   const recover = (selection: unknown, thread: string) =>
     run({ SLOP_BRANCH: "thread/" + thread, SLOP_TASK: JSON.stringify({ ...Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.String))(selection), kind: "recover" }) });
   return {
-    base, head, changed, run, archive, archivePath, repositoryCommand,
+    base, head, changed, run, archivePath, repositoryCommand,
+    download(sandbox: string) {
+      const path = archive(sandbox);
+      const bytes = readFileSync(path);
+      downloads.set(createHash("sha256").update(bytes).digest("hex"), path);
+      return bytes;
+    },
     currentMain: () => git("rev-parse", "main"),
     moveMain: (sha: string) => git("branch", "-f", "main", sha),
     mirrorMain: () => git("-C", mirror, "rev-parse", "refs/heads/main"),
@@ -205,7 +212,9 @@ export function gitWorkspace(root: string, archivePath: string, repositoryComman
       }
       assert.equal(readFileSync(join(out, "data/0/files/receipt.txt"), "utf8"), "order seven");
       assert.isFalse(execFileSync("tar", ["-xzOf", "-"], { input: bytes }).includes(snapshotSecret));
-      writeFileSync(archive, "tampered");
+      const file = downloads.get(digest);
+      if (!file) throw new Error("The archive was never downloaded");
+      writeFileSync(file, "tampered");
     },
     async conflict(undo: unknown) {
       const next = commit("index.html", "conflicting work");
@@ -337,9 +346,9 @@ export function stubBoatRevision(
       const file = Schema.decodeUnknownSync(Schema.Struct({ path: Schema.String }))(await request.json());
       const archive = file.path === repository?.workspace?.archivePath;
       if (!archive) assert.equal(file.path, "/tmp/slop-dist.bin");
-      return Response.json({ url: archive ? "https://boat.example/archive" : "https://boat.example/download", method: "GET", path: file.path });
+      return Response.json({ url: archive ? `https://boat.example/sandboxes/${id}/archive` : "https://boat.example/download", method: "GET", path: file.path });
     }
-    if (path === "/archive" && repository?.workspace) return new Response(readFileSync(repository.workspace.archive));
+    if (id && path.endsWith("/archive") && repository?.workspace) return new Response(repository.workspace.download(id));
     if (path === "/download") {
       if (observations.artifact) return new Response(observations.artifact);
       const html = Buffer.from("<h1>Built source</h1>");
@@ -371,7 +380,7 @@ export function stubBoatRevision(
               repository.workspace.advanceDraft();
             }
           }
-          const stdout = await repository.workspace.run(command.env);
+          const stdout = await repository.workspace.run(command.env, id);
           if (task.kind === "verifyMerge") {
             const after = observations.afterMergeVerification;
             observations.afterMergeVerification = undefined;

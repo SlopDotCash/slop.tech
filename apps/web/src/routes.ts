@@ -1,4 +1,4 @@
-import { ids, isReservedSlug, type ReservedSlug } from "@vc/kit"
+import { ids, isReservedSlug, type ProjectId, type ReservedSlug, type ThreadId } from "@vc/kit"
 
 export type Place =
   | "home" | "example" | "build" | "pricing" | "connect" | "start" | "signin" | "closed" | "review" | "approve"
@@ -265,10 +265,23 @@ export function approvalTarget(route: Route) {
   return key && org ? { org, key } : undefined
 }
 
-export function shipWeb(route: Route) {
-  const { org, project, target } = route.params
-  if (route.place !== "ship" || (target && target !== "web") || !org) return undefined
+export type ProjectReturn =
+  | { readonly place: "chat"; readonly org: string; readonly project: ProjectId; readonly thread?: ThreadId }
+  | { readonly place: "ship"; readonly org: string; readonly project: ProjectId }
+
+export function projectReturn(route: Route): ProjectReturn | undefined {
+  const { org, project, target, thread } = route.params
+  if (!org || (route.place !== "chat" && route.place !== "ship")) return undefined
   if (!ids.parse("OrgId", org) && !(org.length <= 40 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(org))) return undefined
   const id = ids.parse("ProjectId", project)
-  return id ? { org, project: id } : undefined
+  if (!id) return undefined
+  if (route.place === "ship") return target && target !== "web" ? undefined : { place: "ship", org, project: id }
+  const selected = ids.parse("ThreadId", thread)
+  if (thread && !selected) return undefined
+  return { place: "chat", org, project: id, thread: selected }
+}
+
+export function shipWeb(route: Route) {
+  const destination = projectReturn(route)
+  return destination?.place === "ship" ? destination : undefined
 }

@@ -19,6 +19,12 @@ service, separately from the paired computer that can drive a thread. Only
 the same person signed in through the browser can disconnect their client.
 Each request and renewal checks the grant. A new approval after disconnect
 has a new identity, so an earlier credential cannot regain access.
+An MCP session and its retries belong to that authorization. A token refresh
+keeps them. A different client or a fresh approval starts a separate session
+and cannot replay earlier results. Git limits follow the person across clients.
+Clients registered through public device sign-in receive the agent tool set,
+including project lookup. Naming a client after the CLI gives it no extra
+access. Use Studio for archive exports from these accounts.
 
 The sign-in service owns these credentials and the browser's authorization
 directory. The terminal model below describes the additional computer

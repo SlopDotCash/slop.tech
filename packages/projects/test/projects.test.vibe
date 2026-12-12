@@ -107,7 +107,9 @@ it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 ste
       const reviewer = memberActing(org, "Reviewer")
 
       const readRes = try cells.transport(dev).tool("projects_readProject", { org, project }, ids.make("IdemKey"))
-      try Effect.try(() => assert.strictEqual(readRes.kind, "done"))
+      try Effect.try(() => assert.deepStrictEqual(readRes.kind === "done" && readRes.value, {
+        org, project, phase: "Absent", name: "", partsNeeded: 4, retentionDays: 30,
+      }))
 
       const created = try cells.transport(dev).tool(
         "projects_create",
@@ -143,6 +145,13 @@ it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 ste
       try ensuring(effect {
         const p2: ProjectId = ids.make("ProjectId")
         const ref2: CellRef = { kind: "project", org, project: p2 }
+        const lookup = ids.make("IdemKey")
+        effect function checkSummary(phase: Project["phase"], name: string) {
+          const reply = try pCells.transport(billing).tool("projects_readProject", { org, project: p2 }, lookup)
+          try Effect.try(() => assert.deepStrictEqual(reply.kind === "done" && reply.value, {
+            org, project: p2, phase, name, partsNeeded: 4, retentionDays: 30,
+          }))
+        }
         const control = pCells.endpoints.boat.replace(/\/boat$/, "/__control/fault")
         const scripts = `/cloudflare/client/v4/accounts/${accountId}/workers/dispatch/namespaces/${dispatch}/scripts`
         effect function reply(method: string, path: string, status: number, body: unknown) {
@@ -169,10 +178,11 @@ it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 ste
         }
         try reply("POST", `/artifacts/client/v4/accounts/${accountId}/artifacts/namespaces/vibecloud/repos`, 403, { success: false })
         const creation = ids.make("IdemKey")
-        const setup = { org, project: p2, origin: "Prompted" }
+        const setup = { org, project: p2, origin: "Prompted", name: "Recipes", prompt: "Save private recipes" }
         try pCells.transport(dev).tool("projects_create", setup, creation)
         try pCells.settle()
         try waitingFor(0)
+        try checkSummary("Provisioning", "Recipes")
         try reply("GET", "/r2/health", 200, { ok: true, service: "control" })
         try pCells.advance(6_000)
         try waitingFor(1)
@@ -208,6 +218,10 @@ it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 ste
         try pCells.transport(dev).tool("projects_rename", { org, project: p2, newName: "Recipe box" }, ids.make("IdemKey"))
         const renamed = try readProject(pCells, ref2, p2)
         try Effect.try(() => assert.strictEqual(renamed.name, "Recipe box"))
+        try checkSummary("Active", "Recipe box")
+        const review = pCells.transport(reviewer).tool("projects_readProject", { org, project: p2 }, ids.make("IdemKey"))
+          |> Effect.map(%, () => "ok") catch (err) => err.kind
+        try Effect.try(() => assert.strictEqual(review, "NotPermitted"))
 
         const billingClone = try pCells.transport(billing).tool("projects_cloneRepository", { org, project: p2 }, ids.make("IdemKey"))
         const reviewerClone = pCells.transport(reviewer).tool("projects_cloneRepository", { org, project: p2 }, ids.make("IdemKey"))
@@ -270,6 +284,7 @@ it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 ste
         const removed = try pCells.transport(steppedOwner).tool("projects_remove", { org, project: p2 }, removeIdem)
         try Effect.try(() => assert.strictEqual(removed.kind, "done"))
         const deletedProj = try readProject(pCells, ref2, p2)
+        try checkSummary("Deleted", "Recipe box")
         try Effect.try(() => {
           assert.strictEqual(deletedProj.phase, "Deleted")
           assert.strictEqual(deletedProj.mirrored, true)
@@ -279,6 +294,7 @@ it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 ste
         const restored = try pCells.transport(owner).tool("projects_restore", { org, project: p2 }, ids.make("IdemKey"))
         try Effect.try(() => assert.strictEqual(restored.kind, "done"))
         const restoredProj = try readProject(pCells, ref2, p2)
+        try checkSummary("Active", "Recipe box")
         try Effect.try(() => {
           assert.strictEqual(restoredProj.phase, "Active")
           assert.strictEqual(restoredProj.mirrored, true)
@@ -292,6 +308,7 @@ it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 ste
         try pCells.transport(steppedOwner2).tool("projects_remove", { org, project: p2 }, removeIdem2)
         try pCells.advance(30 * DAY_MS)
         const purged = try readProject(pCells, ref2, p2)
+        try checkSummary("Purged", "")
         try Effect.try(() => {
           assert.strictEqual(purged.phase, "Purged")
           assert.strictEqual(purged.provisioned, 0)

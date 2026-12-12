@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
+import { hash } from "node:crypto";
 import path from "node:path";
 import { promisify } from "node:util";
-import type { ids as kitIds } from "@vc/kit";
-import { Effect, Schedule } from "effect";
+import type { ids as kitIds, OrgId, ProjectId } from "@vc/kit";
+import { Effect, Schedule, Schema } from "effect";
 import { asRecord, asString, callControlTool, type FetchLike } from "./client.ts";
-import { allowedGitHosts, hostKeyOf, loadSession, saveSession } from "./config.ts";
+import { allowedGitHosts, hostKeyOf, loadSession, type SessionData } from "./config.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -188,19 +189,52 @@ export async function handleGitCredential(
   });
 }
 
-async function waitForRepository(remote: string, accessToken: string, fetcher: FetchLike): Promise<void> {
-  const unavailable = new Error("Repository setup is still in progress. Try again shortly.");
-  await Effect.runPromise(Effect.tryPromise({
+class PushError extends Error {}
+
+function shellArg(value: string): string {
+  return /^[a-zA-Z0-9_./-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+async function activeProject(
+  session: SessionData,
+  target: { readonly org: OrgId; readonly project: ProjectId; readonly name: string },
+  fetchImpl?: FetchLike,
+) {
+  const { org, project, name } = target;
+  const input = { org, project, origin: "Imported", name };
+  const created = await callControlTool<unknown>(session.controlUrl, session.accessToken, "projects_create", input, {
+    fetchImpl, idempotencyKey: `create/${hash("sha256", JSON.stringify(input))}`,
+  });
+  const identity = { org: Schema.Literal(org), project: Schema.Literal(project) };
+  const isCreation = Schema.is(Schema.Struct({
+    phase: Schema.Literals(["Provisioning", "Active"]),
+    org: Schema.optional(identity.org),
+    project: Schema.optional(identity.project),
+    previewUrl: Schema.optional(Schema.NonEmptyString),
+  }));
+  if (created.ok && !isCreation(created.value)) throw new PushError("Control did not confirm project creation.");
+  if (!created.ok && created.status !== 409) throw new PushError(`Failed to create the project (HTTP ${created.status}).`);
+  const isProject = Schema.is(Schema.Struct({
+    ...identity,
+    phase: Schema.Literals(["Absent", "Provisioning", "Active", "Deleted", "Purged"]),
+    name: Schema.String,
+  }));
+  const provisioning = new PushError("Project setup is still in progress.");
+  return Effect.runPromise(Effect.tryPromise({
     try: async () => {
-      const url = `${remote}/info/refs?service=git-upload-pack`;
-      const response = await fetcher(url, { headers: { authorization: `Bearer ${accessToken}` }, redirect: "error" });
-      await response.body?.cancel();
-      if (response.status === 404) throw unavailable;
-      if (!response.ok) throw new Error(`Repository is unavailable (HTTP ${response.status}).`);
+      const read = await callControlTool<unknown>(session.controlUrl, session.accessToken, "projects_readProject", { org, project }, { fetchImpl });
+      if (!read.ok) throw new PushError(`Failed to read the project (HTTP ${read.status}).`);
+      if (!isProject(read.value)) throw new PushError("Control did not confirm the requested workspace and project.");
+      if (read.value.phase === "Provisioning") throw provisioning;
+      if (read.value.phase !== "Active") throw new PushError(`Cannot push to a project in phase ${read.value.phase}.`);
+      return {
+        name: read.value.name,
+        previewUrl: created.ok ? asString(asRecord(created.value)?.previewUrl) : undefined,
+      };
     },
     catch: (error) => error,
   }).pipe(
-    Effect.retry({ schedule: Schedule.spaced("1 second"), times: 30, while: (error) => error === unavailable }),
+    Effect.retry({ schedule: Schedule.spaced("1 second"), times: 30, while: (error) => created.ok && error === provisioning }),
   ));
 }
 
@@ -209,82 +243,101 @@ export async function pushRepository(options: PushOptions): Promise<PushResult> 
   const session = loadSession(options.configDir, env);
   if (session === undefined) throw new Error("Not signed in. Run `slop login` first.");
 
-  const top = await runGit(["rev-parse", "--show-toplevel"], options.dir);
+  const [top, branchRes, shaRes] = await Promise.all([
+    runGit(["rev-parse", "--show-toplevel"], options.dir),
+    runGit(["symbolic-ref", "--quiet", "HEAD"], options.dir),
+    runGit(["rev-parse", "HEAD"], options.dir),
+  ]);
   if (top.code !== 0) throw new Error(`Not a git repository: ${options.dir}`);
-  const repoRoot = top.stdout.trim();
-
-  const branchRes = await runGit(["rev-parse", "--abbrev-ref", "HEAD"], repoRoot);
-  if (branchRes.code !== 0) throw new Error("Repository has no commits yet. Make an initial commit before pushing.");
-  const branch = options.branch?.trim() || branchRes.stdout.trim();
-
-  const shaRes = await runGit(["rev-parse", "HEAD"], repoRoot);
   if (shaRes.code !== 0) throw new Error("Repository has no HEAD commit to push.");
+  const repoRoot = top.stdout.trim();
   const commitSha = shaRes.stdout.trim();
+  const localBranch = branchRes.code === 0 ? branchRes.stdout.trim().replace(/^refs\/heads\//, "") : undefined;
+  const branch = options.branch?.trim() || localBranch;
+  if (!branch) throw new Error("Detached HEAD. Choose a target branch with --branch.");
 
   const name = options.name?.trim() || path.basename(repoRoot);
   const remoteName = options.remoteName?.trim() || "slop";
-  const validBranch = await runGit(["check-ref-format", `refs/heads/${branch}`], repoRoot);
-  if (validBranch.code !== 0) throw new Error(`Invalid target branch '${branch}'.`);
-  const currentRemote = await runGit(["remote", "get-url", remoteName], repoRoot);
-  const oldRemote = currentRemote.code === 0 ? currentRemote.stdout.trim() : undefined;
+  const trackingRef = `refs/remotes/${remoteName}/${branch}`;
+  const [validBranch, validRemote, symbolic, currentRemote] = await Promise.all([
+    runGit(["check-ref-format", `refs/heads/${branch}`], repoRoot),
+    runGit(["check-ref-format", trackingRef], repoRoot),
+    runGit(["symbolic-ref", "--quiet", "--no-recurse", trackingRef], repoRoot),
+    runGit(["config", "--null", "--get-all", `remote.${remoteName}.url`], repoRoot),
+  ]);
+  if (branch.toUpperCase() === "HEAD" || validBranch.code !== 0) throw new Error("Choose a valid target branch other than HEAD.");
+  if (remoteName.startsWith("-") || remoteName.includes("/") || validRemote.code !== 0) {
+    throw new Error("Invalid Git remote name.");
+  }
+  if (symbolic.code !== 1) {
+    throw new Error("Choose a different branch. Its remote tracking ref is symbolic or unreadable.");
+  }
+  const oldRemote = currentRemote.code === 0 ? currentRemote.stdout.slice(0, -1) : undefined;
   const ids = await loadGitIds();
-  const oldTarget = oldRemote?.startsWith(`${session.controlUrl}/git/`) ? parseGitRepoPath(ids, new URL(oldRemote).pathname) : undefined;
-  const finalOrg = ids.parse("OrgId", options.org?.trim() || oldTarget?.org || session.defaultOrg);
+  const prefix = `${session.controlUrl}/git/`;
+  const [rawOrg, rawRepo] = oldRemote?.slice(prefix.length).split("/") ?? [];
+  const oldOrg = ids.parse("OrgId", rawOrg);
+  const oldProject = ids.parse("ProjectId", rawRepo?.replace(/\.git$/, ""));
+  const chooseRemote = new Error("Choose a different --remote. This remote belongs to another repository or a tracked branch.");
+  if (currentRemote.code > 1 || (oldRemote !== undefined &&
+    (!oldOrg || !oldProject || oldRemote !== `${prefix}${oldOrg}/${oldProject}.git`))) throw chooseRemote;
+  const finalOrg = ids.parse("OrgId", options.org?.trim() || oldOrg || session.defaultOrg);
   if (finalOrg === undefined) throw new Error("Pass the organization ID from its Slop URL with --org.");
-  const requestedProject = options.project?.trim() || (finalOrg === oldTarget?.org ? oldTarget.project : undefined);
+  if (oldOrg && oldOrg !== finalOrg) throw chooseRemote;
+  const requestedProject = options.project?.trim() || oldProject;
   const finalProject = requestedProject === undefined ? ids.make("ProjectId") : ids.parse("ProjectId", requestedProject);
   if (finalProject === undefined) throw new Error("Pass the project ID from its Slop URL with --project.");
 
-  let resolved = await callControlTool<Record<string, unknown>>(
-    session.controlUrl, session.accessToken, "projects_create",
-    { org: finalOrg, project: finalProject, origin: "Imported", name },
-    { fetchImpl: options.fetchImpl, idempotencyKey: `create/${finalProject}` },
-  );
-  if (!resolved.ok && resolved.status === 409) {
-    resolved = await callControlTool<Record<string, unknown>>(
-      session.controlUrl, session.accessToken, "projects_readProject",
-      { org: finalOrg, project: finalProject }, { fetchImpl: options.fetchImpl },
-    );
-  }
-  if (!resolved.ok) throw new Error(`Failed to resolve slop.tech project: ${resolved.error}`);
-
-  const remoteUrl = `${session.controlUrl}/git/${finalOrg}/${finalProject}.git`;
+  const remoteUrl = `${prefix}${finalOrg}/${finalProject}.git`;
   const projectUrl = `${session.controlUrl}/${finalOrg}/${finalProject}`;
-  const previewUrl = asString(asRecord(resolved.value)?.previewUrl);
-
-  const setRemote = currentRemote.code === 0
-    ? await runGit(["remote", "set-url", remoteName, remoteUrl], repoRoot)
-    : await runGit(["remote", "add", remoteName, remoteUrl], repoRoot);
-  if (setRemote.code !== 0) throw new Error(`Failed to configure git remote '${remoteName}': ${setRemote.stderr.trim()}`);
-
-  const remoteHost = hostKeyOf(remoteUrl);
-  if (remoteHost !== undefined) {
-    const knownHosts = new Set(session.gitHosts ?? []);
-    if (!knownHosts.has(remoteHost)) {
-      knownHosts.add(remoteHost);
-      saveSession({ ...session, gitHosts: [...knownHosts] }, options.configDir, env);
-    }
+  if (oldRemote !== remoteUrl) {
+    const tracked = await runGit(["config", "--null", "--get-regexp", "^(branch\\..*\\.(remote|pushremote)|remote\\.pushdefault)$"], repoRoot);
+    if (tracked.code > 1 || tracked.stdout.split("\0").some((entry) => entry.endsWith(`\n${remoteName}`))) throw chooseRemote;
+  }
+  const pushUrl = await runGit(["config", "--get-all", `remote.${remoteName}.pushurl`], repoRoot);
+  if (pushUrl.code !== 1 && pushUrl.stdout.trim() !== remoteUrl) {
+    throw new Error("Choose a Git remote without multiple URLs or a separate push URL.");
+  }
+  const rewrites = await runGit(["config", "--null", "--get-regexp", "^url\\..*\\.(push)?insteadof$"], repoRoot);
+  if (rewrites.code > 1 || rewrites.stdout.split("\0").some((pair) => pair && remoteUrl.startsWith(pair.slice(pair.indexOf("\n") + 1)))) {
+    throw new Error("Check the Git URL rewrites for this repository before pushing.");
   }
 
-  await waitForRepository(remoteUrl, session.accessToken, options.fetchImpl ?? fetch);
-  const pushed = await runGit(["push", "-u", remoteName, `HEAD:refs/heads/${branch}`], repoRoot, {
-    GIT_CONFIG_COUNT: "2",
-    GIT_CONFIG_KEY_0: `http.${remoteUrl}.extraHeader`,
-    GIT_CONFIG_VALUE_0: `Authorization: Bearer ${session.accessToken}`,
-    GIT_CONFIG_KEY_1: "http.followRedirects",
-    GIT_CONFIG_VALUE_1: "false",
-  });
-  if (pushed.code !== 0) throw new Error(`git push failed: ${pushed.stderr.trim() || pushed.stdout.trim()}`);
+  try {
+    const verified = await activeProject(session, { org: finalOrg, project: finalProject, name }, options.fetchImpl);
+    const pushed = await runGit(["push", "--", remoteUrl, `${commitSha}:refs/heads/${branch}`], repoRoot, {
+      GIT_CONFIG_COUNT: "2",
+      GIT_CONFIG_KEY_0: `http.${remoteUrl}.extraHeader`,
+      GIT_CONFIG_VALUE_0: `Authorization: Bearer ${session.accessToken}`,
+      GIT_CONFIG_KEY_1: "http.followRedirects",
+      GIT_CONFIG_VALUE_1: "false",
+    });
+    if (pushed.code !== 0) throw new PushError("git push failed. Check your write access and branch history.");
 
-  return {
-    org: finalOrg,
-    project: finalProject,
-    name,
-    branch,
-    commitSha,
-    remoteName,
-    remoteUrl,
-    projectUrl,
-    ...(previewUrl === undefined ? {} : { previewUrl }),
-  };
+    const configure = async (args: readonly string[]) => {
+      const result = await runGit(args, repoRoot);
+      if (result.code !== 0) throw new PushError(`Pushed to ${projectUrl}, but Git could not configure the local remote.`);
+    };
+    if (oldRemote !== remoteUrl) await configure(["remote", oldRemote ? "set-url" : "add", remoteName, remoteUrl]);
+    await configure(["update-ref", "--no-deref", trackingRef, commitSha]);
+    if (localBranch && (await runGit(["config", "--get", `branch.${localBranch}.remote`], repoRoot)).code === 1) {
+      await configure(["branch", `--set-upstream-to=${trackingRef}`, "--", localBranch]);
+    }
+    return {
+      org: finalOrg,
+      project: finalProject,
+      name: verified.name,
+      branch,
+      commitSha,
+      remoteName,
+      remoteUrl,
+      projectUrl,
+      ...(verified.previewUrl === undefined ? {} : { previewUrl: verified.previewUrl }),
+    };
+  } catch (error) {
+    const reason = error instanceof PushError ? error.message : "Could not confirm project setup with Control.";
+    const retry = ["slop", "push", "--org", finalOrg, "--project", finalProject, "--branch", branch,
+      "--remote", remoteName, "--name", name, "--dir", repoRoot].map(shellArg).join(" ");
+    throw new Error(`${reason}\nRetry with ${retry}`, { cause: error });
+  }
 }
