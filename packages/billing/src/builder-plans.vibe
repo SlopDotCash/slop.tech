@@ -3,7 +3,7 @@ import { CellStore, ids, type InstanceKey, type Job, type JobPlan } from "@vc/ki
 import { planCredit, planFee, type Event, type Wallet } from "../gen/billing.effect.vibe"
 import { atMost } from "../gen/billing__prices.effect.vibe"
 import {
-  Approval, PaidInvoice, PlanObservation, PlanProbe, PlanQuoteSchema, PlanRelease, PlanResult, QuoteRequest, Roster, StopRenewalInput, StoredPlan, UnpaidRenewal, WorkspacePlan,
+  Approval, PaidInvoice, type PlanObservation, PlanProbe, PlanQuoteSchema, PlanRelease, PlanResult, QuoteRequest, Roster, StopRenewalInput, StoredPlan, UnpaidRenewal, WorkspacePlan,
   PlanAdjustment, CreditGrant, type BuilderPlanSchema, type Seat,
 } from "./plan.ts"
 import { StripeBilling } from "./providers.vibe"

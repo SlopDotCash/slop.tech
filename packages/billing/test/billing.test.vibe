@@ -1,6 +1,7 @@
 // spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "Story: Watch each organization's margin"
 import { assert, it } from "@effect/vitest"
-import { Clock, ProviderInputs, cellName, ids, verifiedFrom, type Acting, type CellRef, type IdemKey, type InstanceKey, type OrgId, type PersonId } from "@vc/kit"
+import { Clock, ProviderInputs, cellName, ids, type Acting, type CellRef, type IdemKey, type InstanceKey, type OrgId } from "@vc/kit"
+import { personActing } from "./acting.auth.vibe"
 import { inCells, scratchDir, sendHttp, toUtf8Bytes } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { makeHeaders } from "../src/crypto.ts"
@@ -22,13 +23,6 @@ import {
   type Wallet,
 } from "../src/index.ts"
 import { driver } from "./drivers/billing.ts"
-
-function personActing(role: Acting["role"], org: OrgId, person: PersonId): Acting {
-  const principal = role === "Staff"
-    ? ({ kind: "staff", person } as unknown as Acting["principal"])
-    : ({ kind: "person", person, via: "web" } as unknown as Acting["principal"])
-  return { principal, org, role }
-}
 
 it.live(`Know what everything costs, never be surprised by a bill, try before paying, watch org margin: Stripe twin Checkout/PaymentIntent/Refund + HMAC webhook verification, trial $5/30d, auto top-up decline turns off auto top-up, caps and 50/80/100% alerts, millicent daily carry-over, 72h prod-stop grace, staff margin sorting, and Passkey step-up on topUp/refund (spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "Story: Watch each organization's margin")`, () => effect {
   provide startTwins(["clock", "stripe"]) {
@@ -356,7 +350,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
         ? ids.parse("AskId", challenge.why.url.split("?")[0]?.split("/").at(-1)) : undefined
       if (!ask) return try die(new Error("No subscription approval challenge"))
       const passkey = { ask, at: try env.clock.now }
-      const acting = { ...owner, principal: verifiedFrom({ kind: "session", via: "web", person: ownerPerson, passkey }) }
+      const acting = personActing("Owner", org, ownerPerson, passkey)
       const accepted = try live.command({ ...order, acting })
       const repeated = try live.command({ ...order, acting })
       try Effect.try(() => assert.deepStrictEqual([accepted.kind, repeated.kind], ["done", "done"]))
