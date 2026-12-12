@@ -23,4 +23,3 @@ export type { Database, MemorySql, SqlStatement } from "./sqlite.ts";
 export { fullTwinLayer, inStack } from "./stack.vibe";
 export type { StackHttpClient, StackOptions, StackUrls } from "./stack.vibe";
 export { makeRepo, onMain, pushBranch } from "./repos.ts";
-
