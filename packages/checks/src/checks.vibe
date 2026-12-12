@@ -833,9 +833,9 @@ effect function arriveRevision(source: typeof BuildRevision.Type, allowed?: (sou
   return [arrive]
 }
 
-const importedRevision = (allowed?: (source: SourceRevision) => boolean) => accept<ChecksEvent, unknown, SourceRevision | undefined, SourceRevision>(
+const importedRevision = (allowed?: (source: SourceRevision) => boolean) => accept<ChecksEvent, unknown, SourceRevision | undefined, typeof BuildRevision.Type>(
   acceptProjectsImportChecks,
-  SourceRevisionSchema,
+  BuildRevision,
   (source, cause, key, target) => effect {
     const from = cause.cell
     if (target.kind !== "project" || target.org !== source.org || target.project !== source.project ||
