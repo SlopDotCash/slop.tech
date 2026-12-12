@@ -77,6 +77,11 @@ effect function call(cells: Cells, acting: Acting, tool: string, input: Record<s
   return reply
 }
 
+effect function heardSeq(cells: Cells, acting: Acting, org: OrgId, project: ProjectId) {
+  const frame = try (cells.transport(acting).watch({ kind: "project", org, project }, "hosting", "" as InstanceKey) |> Stream.runHead(%))
+  return Option.isSome(frame) ? frame.value.seq : -1
+}
+
 effect function value<T>(cells: Cells, acting: Acting, tool: string, input: Record<string, unknown>): T!unknown {
   const reply = try call(cells, acting, tool, input)
   try check(reply.ok, `${tool} was refused: ${JSON.stringify(reply.ok ? undefined : reply.why)}`)
@@ -284,13 +289,17 @@ it.live(`Use a domain I own (${storyDomain})`, () =>
       try same([waiting.domain.standing, waiting.domain.host, waiting.record], ["SettingUp", shop, { type: "CNAME", name: "shop", value: "origin.slop.tech" }])
       try same(try route(config, routeKeys.domain(shop)), { host: shop, bare: "", app, standing: "setting_up" })
 
+      const heardWhileSettingUp = try heardSeq(cells, owner, org, project)
       for (let minute = 0; minute < 60; minute++) try cells.advance(60_000)
       const unseen = try value<{ readonly domain: Domain; readonly whatToDo: string }>(cells, owner, "hosting_readDomain", at)
       try same([unseen.domain.standing, unseen.domain.problem, unseen.whatToDo.startsWith("Add the record")], ["NeedsAttention", "RecordMissing", true])
+      const heardTheProblem = try heardSeq(cells, owner, org, project)
+      try check(heardTheProblem > heardWhileSettingUp, "the app hears that its domain needs attention")
       try control(endpoints, config, "script", { activateHostname: shop })
       try cells.advance(120_000)
       const active = try value<{ readonly domain: Domain }>(cells, owner, "hosting_readDomain", at)
       try same(active.domain.standing, "Active")
+      try check((try heardSeq(cells, owner, org, project)) > heardTheProblem, "the app hears that its domain is Active, so a page that has it open shows it without reloading")
       try same(try route(config, routeKeys.domain(shop)), { host: shop, bare: "", app, standing: "active" })
 
       const rival: OrgId = ids.make("OrgId")

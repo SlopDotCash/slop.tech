@@ -1,6 +1,5 @@
 // spec/web/index.md, "Story: Look after slop.tech as staff"; spec/identity/index.md, "Story: Answer a support question"; spec/identity/index.md, "Story: Suspend an account"; spec/models/index.md, "Story: Read a call's record"; spec/billing/index.md, "Story: Watch each person's margin"; spec/review/index.md, "Story: Take down what breaks the rules"
 import { ids } from "@vc/kit"
-import { initial as noDomain } from "../../gen/hosting__domains.ts"
 import { type Account, marginOf } from "../../gen/billing.ts"
 import { isPaid, priceOf } from "../../gen/billing__prices.ts"
 import type { Size } from "../../gen/models__sizes.ts"
@@ -47,8 +46,6 @@ const staffLists = /^\/api\/v1\/(lists\/(orphans|margins|cells|orgs|calls|report
 const centsPerCall: Readonly<Record<Size, number>> = { Tiny: 1, Small: 4, Medium: 15, Large: 60 }
 
 const namesSub = "platform/hosting__names/"
-
-const domainsSub = "platform/hosting__domains/"
 
 const openingLasts = 12 * 60 * 60 * 1000
 
@@ -144,7 +141,7 @@ export function makeStaffTwin(kept: Kept, { now, next, save, tell }: TwinClock, 
       const trace = url.searchParams.get("trace") ?? ""
       return page("builds", buildRows(inPlace(kept.endings).filter((row) => trace === "" || row.trace === trace).toSorted((a, b) => b.at - a.at)))
     }
-    if (path === "/api/v1/lists/reports") return page("reports", inPlace(kept.reports).toSorted((a, b) => b.at - a.at))
+    if (path === "/api/v1/lists/reports") return page("reports", inPlace(kept.reports).toSorted((a, b) => b.at - a.at).map((row) => ({ ...row, name: kept.projects.find((p) => p.project === row.project)?.name ?? "" })))
     if (path === "/api/v1/lists/calls") {
       const trace = url.searchParams.get("trace") ?? ""
       const rows = inPlace(kept.calls).filter((c) => (trace === "" || c.trace === trace) && opened(who, headers, c.org, true)).toSorted((a, b) => b.openedAt - a.openedAt)
@@ -200,6 +197,11 @@ export function makeStaffTwin(kept: Kept, { now, next, save, tell }: TwinClock, 
       return accountOn(person, tool === "identity_suspend" ? why : "")
     }
     if (tool === "hosting_reserveName" || tool === "hosting_unreserveName") return named(text(input.name).trim().toLowerCase(), tool === "hosting_reserveName")
+    if (tool === "hosting_findDomain") {
+      const asked = text(input.host).trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "")
+      const held = [asked, `www.${asked}`].flatMap((host) => kept.domains[host] ?? []).find((d) => d.app !== "")
+      return { value: held === undefined ? { host: asked, app: "" } : { host: held.host, app: held.app }, seq: 0 }
+    }
     const at = projectAt(input)
     const owner = at === undefined ? undefined : ownerOf(at.org)
     if (at === undefined || owner === undefined) return undefined
@@ -219,7 +221,6 @@ export function makeStaffTwin(kept: Kept, { now, next, save, tell }: TwinClock, 
   const watched = (sub: string, who: Person, headers: Headers): string | undefined => {
     if (!supporting(who, headers, "")) return undefined
     if (sub === namesSub) return namesFrame()
-    if (sub.startsWith(domainsSub)) return frameEvent(next(), kept.domains[sub.slice(domainsSub.length)] ?? noDomain)
     const person = people().find((p) => sub === twins.identitySub(p))
     if (person !== undefined) return opened(who, headers, person.org) ? twins.orgFrame(person) : undefined
     const payer = people().find((p) => twins.billingFrame(sub, p) !== undefined)

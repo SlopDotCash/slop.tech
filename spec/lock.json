@@ -1632,59 +1632,59 @@
         "3822cdf27c3d"
       ],
       "Story: Use a domain I own / Each domain is held by at most one app: which app, where it stands, and what needs doing when it needs attention": [
-        "29d61a2d9554",
-        "e88589b2e111",
+        "b6c509394001",
+        "db3ca9d049a2",
         "9e82b9a080ad"
       ],
       "Story: Use a domain I own / Only a sender whose role may manage domains connects or disconnects one, as the permission table says": [
         "e3b0c44298fc",
         "5f98c20ec4d9",
-        "ab1151944202"
+        "d56ed627c6e5"
       ],
       "Story: Use a domain I own / Connecting a domain no app holds shows its one record and waits until the record is seen": [
         "d9c69583e540",
         "e1a29e040f21",
-        "d24d5ea66936"
+        "d6a65c0e6970"
       ],
       "Story: Use a domain I own / Only the app that holds a domain lets it go, a purchase that ends unpaid or unregistered gives up the app it was for, and nothing else changes which app holds it": [
         "e3b0c44298fc",
         "0f32e7f18b30",
-        "d24d5ea66936"
+        "d6a65c0e6970"
       ],
       "Story: Use a domain I own / A domain becomes Active only once the Platform has seen its record": [
         "289d92d1e6ac",
         "d35b68db68c5",
-        "d24d5ea66936"
+        "d6a65c0e6970"
       ],
       "Story: Use a domain I own / The Platform looks again at every connected domain: every minute for an hour after it is connected or a problem is found, then every hour; every hour while it is Active; and every minute while it is disconnecting, until it is let go": [
         "6d3363cb7140",
         "ef8f47493f3e",
-        "d0cff4caef54"
+        "81d5eb482c16"
       ],
       "Story: Use a domain I own / A domain whose record goes missing or wrong, or that the provider refuses, needs attention, and says what to do": [
         "7723c38b9b12",
         "da684b24c977",
-        "0d2b811adbf7"
+        "f0403bc27558"
       ],
       "Story: Use a domain I own / Disconnecting a domain stops the app answering on it; once the Platform has let it go, a connected domain is gone and a bought one is kept for its buyer": [
         "2a2041b67bd8",
         "7a32405d6075",
-        "d0cff4caef54"
+        "81d5eb482c16"
       ],
       "Story: Use a domain I own / The published app answers on a domain only while it is Active, and a bought domain's whole name forwards there": [
         "3b6ef7879bb0",
         "4c0453c2c7f0",
-        "0d6f9294407c"
+        "788d7abab515"
       ],
       "Story: Use a domain I own / A domain has a name exactly while it is connected or bought, an app exactly while it is connected, and a problem exactly while it needs attention": [
         "c662170a38b1",
         "d85e3dfa15dc",
-        "0d6f9294407c"
+        "788d7abab515"
       ],
       "Story: Use a domain I own / A connected domain becomes Active": [
         "e3b0c44298fc",
         "abecdb4dadbe",
-        "d24d5ea66936"
+        "d6a65c0e6970"
       ],
       "## Story: Buy a domain": [
         "d83042cbed7d"
@@ -1692,49 +1692,54 @@
       "Story: Buy a domain / Buying a name no one holds is for one app and checks its price again before anything is paid": [
         "43d4dd63539e",
         "ebbac56727be",
-        "d24d5ea66936"
+        "d6a65c0e6970"
       ],
       "Story: Buy a domain / A bought domain is registered only after its payment clears, in its buyer's name": [
         "b2ed8f223524",
         "7c4d15f2048c",
-        "73ece1b94c24"
+        "b19aabcb2849"
       ],
       "Story: Buy a domain / A payment for a domain that then cannot be registered is refunded in full, without being asked": [
         "3d9e24052d93",
         "69886ddde401",
-        "c394d54b481e"
+        "080b524a4eee"
       ],
       "Story: Buy a domain / A bought domain stays its buyer's: only they put it on an app, switch its renewal or move it out, and taken off an app it is kept for them": [
         "39d9cf1949e1",
         "b2b15f42fef1",
-        "0d6f9294407c"
+        "788d7abab515"
       ],
       "Story: Buy a domain / A bought domain renews a day before it ends, at the registrar's renewal price then, unless its buyer switched renewal off; a reminder with that price goes 30 days and 7 days before": [
         "afc8f407207c",
         "16d82c4be852",
-        "0d6f9294407c"
+        "788d7abab515"
       ],
       "Story: Buy a domain / A domain is bought, renewed and kept for its buyer": [
         "e3b0c44298fc",
         "bb813757c837",
-        "d24d5ea66936"
+        "d6a65c0e6970"
       ],
       "Story: Buy a domain / A renewal that was paid and that the registrar then refuses is refunded, and the domain waits for its buyer to renew it again": [
         "e3b0c44298fc",
         "9a7ff81e0eae",
-        "d24d5ea66936"
+        "d6a65c0e6970"
       ],
       "## Story: Wire and tool bindings for domains": [
         "2e1e273f4c40"
       ],
       "Story: Wire and tool bindings for domains / Domains declares its tools": [
-        "e3b0c44298fc",
-        "01def6c0796a",
+        "ef87f96b3673",
+        "397817cc5c53",
         "e42744123992"
       ],
       "Story: Wire and tool bindings for domains / Domains asks Billing for each payment and refund and for each reminder, and hears back when a payment clears or does not": [
         "e3b0c44298fc",
         "cfc8d5e9caa4",
+        "fc966a5e5039"
+      ],
+      "Story: Wire and tool bindings for domains / Domains tells the app that holds a domain each time the domain moves": [
+        "68ce618ad21e",
+        "c78f92613c8e",
         "fc966a5e5039"
       ]
     },
@@ -1746,39 +1751,39 @@
         "b91551c0ff8d"
       ],
       "Story: Open the preview / An app has a preview, a published version and the one published before it, whether the published app is up, who may open the preview, and what billing or staff took down": [
-        "984c09054e60",
-        "582f2c998b93",
+        "c44b83b06de0",
+        "c7f70bb738e6",
         "9e82b9a080ad"
       ],
       "Story: Open the preview / Only a sender whose role may build publishes, as the permission table says": [
         "e3b0c44298fc",
         "f9d3f1d65ed1",
-        "1890ab04aa25"
+        "5644c0f6d8c6"
       ],
       "Story: Open the preview / Every version that passed its checks becomes the preview": [
         "1dc1b44094c9",
         "92d1989ccfea",
-        "eb41c74f9251"
+        "4d4829074b86"
       ],
       "Story: Open the preview / A version goes live at the preview address once it is uploaded, and only a version that passed its checks": [
         "dfd8948fb0fb",
         "dfeb32a6d84c",
-        "eb41c74f9251"
+        "4d4829074b86"
       ],
       "Story: Open the preview / The preview answers only while it has a version, its project is not deleted, and staff have not taken it down": [
         "e3b0c44298fc",
         "06e7c68403b0",
-        "eb41c74f9251"
+        "4d4829074b86"
       ],
       "Story: Open the preview / Who opens the preview is chosen in the Share dialog: only the people invited, or anyone with the link": [
         "14cb77029036",
         "a2fd4123fc19",
-        "13a431d664a3"
+        "83a7975aa185"
       ],
       "Story: Open the preview / A preview opens for anyone with the link": [
         "e3b0c44298fc",
         "222fadfd69dc",
-        "7d3cf56b1541"
+        "be4622217564"
       ],
       "## Story: Publish and go back": [
         "a170fe3e15eb"
@@ -1786,47 +1791,47 @@
       "Story: Publish and go back / Publish makes the preview the published app, in one press, by someone who may build": [
         "7b469f3118ed",
         "8f648c3a3e53",
-        "eb41c74f9251"
+        "4d4829074b86"
       ],
       "Story: Publish and go back / The published app answers while it is online, its project is not deleted, and neither billing nor staff took it down": [
         "e3b0c44298fc",
         "d403a13cc07f",
-        "eb41c74f9251"
+        "4d4829074b86"
       ],
       "Story: Publish and go back / The published app is behind whenever the preview is newer": [
         "c9a718a52a03",
         "246ab479848e",
-        "eb41c74f9251"
+        "4d4829074b86"
       ],
       "Story: Publish and go back / Only a version that passed its checks is ever published, the version kept to go back to is older than it, and the published app is up only with a version": [
         "e3b0c44298fc",
         "99fa5bf04e30",
-        "eb41c74f9251"
+        "4d4829074b86"
       ],
       "Story: Publish and go back / Go back makes the version published before live again, in one press": [
         "9f560390aca7",
         "9c30d14ecb35",
-        "eb41c74f9251"
+        "4d4829074b86"
       ],
       "Story: Publish and go back / Stop publishing takes the published app offline, keeps its version, and publishing again brings that version back": [
         "e0457b546d38",
         "a09ea5f54979",
-        "eb41c74f9251"
+        "4d4829074b86"
       ],
       "Story: Publish and go back / Only a person who may build changes what is published": [
         "a930cd9cc766",
         "d2f0517c7158",
-        "eb41c74f9251"
+        "4d4829074b86"
       ],
       "Story: Publish and go back / A version is published, a newer one replaces it, and the person goes back": [
         "e3b0c44298fc",
         "dda1230f2073",
-        "eb41c74f9251"
+        "4d4829074b86"
       ],
       "Story: Publish and go back / A published app is stopped and keeps its version": [
         "e3b0c44298fc",
         "5dde6c1c0462",
-        "eb41c74f9251"
+        "4d4829074b86"
       ],
       "## Story: Keep the app up": [
         "b1f8edc12cfd"
@@ -1834,29 +1839,34 @@
       "Story: Keep the app up / Billing pauses the published app once a cancelled plan's grace has ended, and resumes it on a new plan": [
         "66e61e59ddaf",
         "7e330eae255e",
-        "eb41c74f9251"
+        "4d4829074b86"
       ],
       "Story: Keep the app up / Deleting the project withdraws its preview and published app at once, and restoring it brings them back as they were": [
         "e9f1cb96d0cc",
         "55a84747b431",
-        "b863f06d14bf"
+        "f11a7b47ce41"
       ],
       "Story: Keep the app up / Purging the project takes its preview and published app away for good": [
         "8f78a3f12ab8",
         "b717a1b0289b",
-        "eb41c74f9251"
+        "4d4829074b86"
       ],
       "Story: Keep the app up / Staff take down a preview or a published app that breaks the rules, saying why, and only staff put it back": [
         "0f4999f4ba8b",
         "c7100fc5a5a8",
-        "eb41c74f9251"
+        "4d4829074b86"
+      ],
+      "Story: Keep the app up / Domains tells the app each time its domain moves, and hearing it changes nothing of the app": [
+        "22c672b39e05",
+        "9859eb6b9bd9",
+        "4d4829074b86"
       ],
       "## Story: Wire and tool bindings for hosting": [
         "1c0564668dec"
       ],
       "Story: Wire and tool bindings for hosting / Hosting declares its cross-area wires and tools": [
         "e3b0c44298fc",
-        "5d0e388469d2",
+        "6a20a455d814",
         "e42744123992"
       ]
     },
@@ -2707,12 +2717,12 @@
       "Story: Create the app, follow its build and publish it / The project's one button is Building while a build runs, then Create app before the app was first built, Update app while the design differs from what was built, Publish while hosting would publish the preview, Open app while the published app answers, and otherwise none": [
         "a84810781acf",
         "c558751c148d",
-        "5725643b1aad"
+        "6a16f675e0cc"
       ],
       "Story: Create the app, follow its build and publish it / On a plan that builds no app, Create app and Update app are See plans, and a build's button is filled only while billing would hold what it uses": [
         "084c7f186157",
         "f15d6537f730",
-        "24fed13546bb"
+        "37a9a4343c4d"
       ],
       "Story: Create the app, follow its build and publish it / A build shows four stages, Planning, Building, Checking and Preview ready: those before the current one done, the current one working or, for a build that failed, was stopped or was refused, where it stopped, and those after waiting": [
         "e3b0c44298fc",
@@ -2732,7 +2742,7 @@
       "Story: Create the app, follow its build and publish it / A finished build is told in the project until the person dismisses it, and the project's card says whether its app is building or its preview is ready": [
         "859fe2ab1371",
         "796f0d45e90f",
-        "992c679f4422"
+        "d4a482cdb3a8"
       ],
       "Story: Create the app, follow its build and publish it / Update app lists the versions of the design made since the one the app was built from": [
         "e3b0c44298fc",
@@ -2745,7 +2755,7 @@
       "Story: Create the app, follow its build and publish it / A preview or published app staff took down says so on App, with the reason they gave, and offers nothing that opens it and no Go back": [
         "a51aa888ac60",
         "03516e6cde77",
-        "57b9c3cd67e8"
+        "5df234c2999e"
       ],
       "## Story: Give the app a domain": [
         "0fb625050da4"
@@ -2753,22 +2763,22 @@
       "Story: Give the app a domain / Domain says where the app's domain stands in one of four words, and while staff took the published app down, that it is paused": [
         "e3b0c44298fc",
         "425a327cd5c4",
-        "94d422b4bdb2"
+        "411f3e30c585"
       ],
       "Story: Give the app a domain / While its domain is Active, the app is named at its domain wherever the page says where it answers, and Domain says the app answers there only while it does": [
-        "34049aaaaadc",
+        "b1b4344ede96",
         "a96d7a015c07",
-        "f8352fbc4fc0"
+        "8c6a965d0908"
       ],
       "Story: Give the app a domain / Only the project's owner is offered a way to connect or buy a domain, only on a paid plan, only once the app exists, and only while the app holds none": [
-        "afff9661f384",
-        "893f53097bda",
-        "21b8018ba7e7"
+        "f5a77f20f4f7",
+        "4d5ee79fc393",
+        "13eb28ebee79"
       ],
       "Story: Give the app a domain / The one record to add is shown only for a domain the person connected themselves, until it is disconnecting": [
         "e3b0c44298fc",
         "18d54022f2b8",
-        "0d6f9294407c"
+        "788d7abab515"
       ],
       "Story: Give the app a domain / A search offers only names no one holds, each at its price for a year, and buying one needs a paid plan": [
         "87dedc26ec52",
@@ -2777,8 +2787,8 @@
       ],
       "Story: Give the app a domain / Disconnect, the renewal switch, Renew again and Move out are offered exactly when Domains would take them from the person, and Use on this app also only while the app holds no domain": [
         "e3b0c44298fc",
-        "e320915a622c",
-        "8583efbc92b3"
+        "ad3014ead766",
+        "745bee0bf35f"
       ],
       "## Story: Choose what I see": [
         "eed7ad7f9c15"
@@ -2828,7 +2838,7 @@
       "Story: Look after slop.tech as staff / Staff take down a reported link, preview or published app only with the reason its owner is told, and put back only what is down": [
         "e9637ba6a91b",
         "6380c0fb7fc1",
-        "ba12798053d1"
+        "f02cda1ededa"
       ],
       "Story: Look after slop.tech as staff / Staff reserve a name that could be an app's address, is not an app's and is not reserved yet, and free a reserved one": [
         "53cfedf206c4",

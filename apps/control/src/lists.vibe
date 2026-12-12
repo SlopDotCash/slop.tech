@@ -492,7 +492,7 @@ async function queryListRows(
   }
   if (kind === "reports") {
     const [where, binds] = placeFilter(orgId, projectId)
-    return (await db.prepare(`SELECT entry, org_id AS org, project_id AS project, part, why, who, at FROM lists_reports ${where} ORDER BY at DESC, entry LIMIT ? OFFSET ?`).bind(...binds, limit, offset).all()).results
+    return (await db.prepare(`SELECT r.entry, r.org_id AS org, r.project_id AS project, COALESCE(p.name, '') AS name, r.part, r.why, r.who, r.at FROM (SELECT * FROM lists_reports ${where}) r LEFT JOIN lists_mine_projects p ON p.project_id = r.project_id ORDER BY r.at DESC, r.entry LIMIT ? OFFSET ?`).bind(...binds, limit, offset).all()).results
   }
   if (kind === "failures" || kind === "builds") {
     const [where, binds] = placeFilter(orgId, projectId, kind === "failures" ? ["outcome = 'Failed'"] : trace === undefined || trace === "" ? [] : ["trace = ?"], kind === "builds" && trace !== undefined && trace !== "" ? [trace] : [])

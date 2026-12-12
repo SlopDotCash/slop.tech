@@ -1751,7 +1751,8 @@ The app is on its domain while the domain is Active and staff have not
 taken the published app down; it is named at the domain then and at its
 slop.tech address otherwise. Domain says the app answers there only when it
 is on its domain and published, and that it will once published only when
-it is on its domain and nothing is published yet.
+it is on its domain and nothing is up at its published address by the
+person's choice: it was never published, or publishing was stopped.
 
 ```quint
 type DomainTold = AnswersHere | WillAnswerHere | AddTheRecord | SetsItselfUp | ToldNothing
@@ -1784,7 +1785,9 @@ pure val publishedValues = Set("plantshop.slop.tech")
 ### Only the project's owner is offered a way to connect or buy a domain, only on a paid plan, only once the app exists, and only while the app holds none
 
 On Free the owner is told that a domain comes with the paid plans; on a
-paid plan before the app is first created, to create it first.
+paid plan before the app is first created, to create it first. While staff
+have paused the owner's account nothing new starts, so no way is offered
+and no kept domain is offered for the app; the page says why on its own.
 
 ```quint
 type DomainStart = OffersWays | AppFirst | PlanFirst | NothingToOffer
@@ -1792,20 +1795,20 @@ type DomainStart = OffersWays | AppFirst | PlanFirst | NothingToOffer
 pure def domainSenderOf(access: Access): Dm::Sender =
   if (access == Owner) Dm::Owner else if (access == Editor) Dm::Editor else Dm::Viewer
 
-pure def domainStart(dom: Dm::Domain, access: Access, account: B::Account, a: H::App): DomainStart =
-  if (not(Dm::mayManage(domainSenderOf(access))) or dom.standing != Dm::NoDomain or dom.purchase != Dm::NotBought) NothingToOffer
+pure def domainStart(dom: Dm::Domain, access: Access, account: B::Account, a: H::App, paused: bool): DomainStart =
+  if (paused or not(Dm::mayManage(domainSenderOf(access))) or dom.standing != Dm::NoDomain or dom.purchase != Dm::NotBought) NothingToOffer
   else if (not(Pr::isPaid(account.plan))) PlanFirst
   else if (a.preview <= 0) AppFirst
   else OffersWays
 
-pure def waysOffered(dom: Dm::Domain, access: Access, account: B::Account, a: H::App): bool =
-  domainStart(dom, access, account, a) == OffersWays
+pure def waysOffered(dom: Dm::Domain, access: Access, account: B::Account, a: H::App, paused: bool): bool =
+  domainStart(dom, access, account, a, paused) == OffersWays
 
-pure def lawAWayOfferedIsOneDomainsTakes(dom: Dm::Domain, access: Access, account: B::Account, a: H::App): bool =
-  waysOffered(dom, access, account, a) implies
+pure def lawAWayOfferedIsOneDomainsTakes(dom: Dm::Domain, access: Access, account: B::Account, a: H::App, paused: bool): bool =
+  waysOffered(dom, access, account, a, paused) implies
     (Dm::canConnect(dom, "www.shop.example", "shop.example", "o1/p1", domainSenderOf(access)) and
      Dm::canBuy(dom, "www.shop.example", "shop.example", "o1/p1", "per_1", "ord_1", 1200, domainSenderOf(access)) and
-     a.preview > 0 and Pr::isPaid(account.plan))
+     a.preview > 0 and Pr::isPaid(account.plan) and not(paused))
 
 pure def lawOnlyTheOwnerManagesADomain(access: Access): bool = Dm::mayManage(domainSenderOf(access)) iff access == Owner
 ```
@@ -1859,8 +1862,8 @@ pure val offersValues = Set(
 ```quint
 pure def disconnectOffered(dom: Dm::Domain, access: Access): bool = Dm::canDisconnect(dom, dom.app, domainSenderOf(access))
 
-pure def useOffered(dom: Dm::Domain, app: str, person: str, access: Access, here: Dm::Domain): bool =
-  here.standing == Dm::NoDomain and Dm::canUse(dom, app, person, domainSenderOf(access))
+pure def useOffered(dom: Dm::Domain, app: str, person: str, access: Access, here: Dm::Domain, paused: bool): bool =
+  not(paused) and here.standing == Dm::NoDomain and Dm::canUse(dom, app, person, domainSenderOf(access))
 
 pure def renewalOffered(dom: Dm::Domain, person: str, access: Access): bool =
   Dm::canSetRenews(dom, not(dom.renews), person, domainSenderOf(access))
@@ -1875,9 +1878,9 @@ pure def lawOnlyItsBuyerKeepsABoughtDomain(dom: Dm::Domain, person: str, access:
   (renewalOffered(dom, person, access) or renewAgainOffered(dom, person, access) or moveOutOffered(dom, person, access)) implies
     (access == Owner and person != "" and dom.owner == person)
 
-pure def lawUseOnlyOnAnAppWithoutADomain(dom: Dm::Domain, app: str, person: str, access: Access, here: Dm::Domain): bool =
-  useOffered(dom, app, person, access, here) implies
-    (here.standing == Dm::NoDomain and access == Owner and not(Dm::heldElsewhere(dom, app)) and
+pure def lawUseOnlyOnAnAppWithoutADomain(dom: Dm::Domain, app: str, person: str, access: Access, here: Dm::Domain, paused: bool): bool =
+  useOffered(dom, app, person, access, here, paused) implies
+    (not(paused) and here.standing == Dm::NoDomain and access == Owner and not(Dm::heldElsewhere(dom, app)) and
      Dm::use(dom, app, person, domainSenderOf(access)).standing == Dm::SettingUp)
 
 pure def lawDisconnectOnlyAnAppsDomain(dom: Dm::Domain, access: Access): bool =
@@ -1885,6 +1888,7 @@ pure def lawDisconnectOnlyAnAppsDomain(dom: Dm::Domain, access: Access): bool =
 
 pure val hereValues = domValues
 pure val personValues = Set("", "per_1", "per_2")
+pure val pausedValues = Set(true, false)
 ```
 
 ## Story: Choose what I see

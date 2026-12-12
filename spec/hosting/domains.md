@@ -33,7 +33,8 @@ Asking for a whole domain such as example.com connects www.example.com,
 whose one record is the one shown, and keeps example.com beside it as its
 whole name. Only a domain bought here has its whole name pointed at
 slop.tech; for one the person owns, the whole name is forwarded to the www
-name by their domain company, which is shown how beside the record. A name
+name by their domain company, a second step shown after the record that
+names both addresses. A name
 being bought that is then not bought says why, on the app it was for, until
 that domain is asked for again. A domain goes on an app that exists, and
 comes with the paid plans: the panel offers connecting or buying one only
@@ -78,7 +79,7 @@ pure val oneAtATime: str = "This app already has a domain. Disconnect it first."
 pure val stillDisconnecting: str = "This domain is still disconnecting. Try again in a minute."
 pure val needsADomain: str = "Enter a domain such as example.com."
 pure val useItHere: str = "You bought this domain here. Use it on this app from your domains instead."
-pure val forwardTheWholeName: str = "Where the domain is managed, look for Forwarding or Redirect, and send the name without www. to the www. address shown here."
+pure val forwardTheWholeName: str = "Where the domain is managed, look for Forwarding or Redirect."
 pure val registrarAway: str = "We could not reach the domain registrar just now. Nothing changed; try again in a minute."
 pure val searchRefused: str = "The domain registrar would not search for that. Try another name."
 pure val notMovableYet: str = "The domain registrar will not let this domain move yet. A domain can move 60 days after it was registered or last moved; nothing changed."
@@ -529,6 +530,10 @@ pure val eval_witness_sometimesARenewalFailedAfterPaying = (
 
 ### Domains declares its tools
 
+Reading a domain answers it without its registrant. Finding which app holds
+a domain is for staff only, and answers the domain's name and its app and
+nothing else.
+
 ```quint
 import wire as W from "../kinds/wire"
 import tool as T from "../kinds/tool"
@@ -554,6 +559,10 @@ pure val toolDisconnectDomain: T::Tool = {
 pure val toolSearchDomains: T::Tool = {
   name: "searchDomains", fullName: "hosting_searchDomains", does: T::Reads, as: Set(),
   needs: "ManageDomains", surfaces: Set(T::Web), machine: reflected
+}
+pure val toolFindDomain: T::Tool = {
+  name: "findDomain", fullName: "hosting_findDomain", does: T::Reads, as: Set(),
+  needs: "Nothing", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolMoveOutDomain: T::Tool = {
   name: "moveOutDomain", fullName: "hosting_moveOutDomain",
@@ -605,5 +614,19 @@ pure val emitHostingRemindBilling: W::Wire = {
   name: "hostingRemindBilling", side: W::Emit, from: "hosting__domains",
   after: Set("quoted"), to: "billing",
   does: "remindRenewal", as: "Hosting", onRefused: W::Drop, machine: reflected
+}
+```
+
+### Domains tells the app that holds a domain each time the domain moves
+
+Every step but a routine look again is told to the app that held the domain
+before it or holds it after, so its project hears where the domain stands
+now, as [Hosting](index.md#domains-tells-the-app-each-time-its-domain-moves-and-hearing-it-changes-nothing-of-the-app) says.
+
+```quint
+pure val emitDomainsMovedHosting: W::Wire = {
+  name: "domainsMovedHosting", side: W::Emit, from: "hosting__domains",
+  after: Set("connect", "seeRecord", "findProblem", "disconnect", "letGo", "buy", "priced", "unavailable", "paid", "unpaid", "registered", "failRegistration", "use", "setRenews", "remind", "renew", "renewAgain", "quoted", "notQuoted", "movedOut", "renewed", "failRenewal", "expire"),
+  to: "hosting", does: "hearDomain", as: "Domains", onRefused: W::Drop, machine: reflected
 }
 ```

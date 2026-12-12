@@ -3,13 +3,13 @@ import { Alert, Badge, Button, CodeBlock, Dialog, DialogClose, DialogContent, Di
 import { ids, isAppName, type OrgId, ownerOfSpace, type PersonId, type ProjectId, sendTrace, spaceOf } from "@vc/kit"
 import type { Effect } from "effect"
 import { type FormEvent, type ReactNode, useState } from "react"
-import type { Plan } from "../../../gen/billing__prices.ts"
+import { type Plan, weightOf } from "../../../gen/billing__prices.ts"
 import type { Stage, Why } from "../../../gen/builds.ts"
 import type { Phase } from "../../../gen/chat.ts"
-import { whatToDo } from "../../../gen/hosting__domains.ts"
 import { type AccountAct, accountAct, domainSaid, hostedAct, linkAct, type MarginTone, type PartAct, recordOpens, type ReserveSaid, reserveSaid, sendsOf, toneOf } from "../../../gen/web.effect.vibe"
 import { type Audience, shareOf } from "../../../gen/review.ts"
 import { Link } from "../../Link.tsx"
+import type { NotLoaded } from "../../lists.vibe"
 import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
 import { type StaffPage, type StaffTab, staffTabs, to } from "../../routes.ts"
@@ -17,10 +17,10 @@ import { attempt } from "../../run.ts"
 import type { AppRuntime, AppServices } from "../../runtime.vibe"
 import type { Viewer } from "../../session.vibe"
 import { LoadFailed } from "../../shell/Notices.tsx"
-import { appNamed, type BuildRow, buildsOf, buildsTraced, type CallRow, callRecord, callsOf, failuresOf, found, type Found, freeName, type HostedPart, type LinkPart, marginsOf, namesNow, openSupport, ownSpaceOf, personFound, placeOfDomain, plansCost, projectFound, projectSeen, projectsOf, putBackHosted, putBackLink, reinstate, reportsOf, reserveName, staffAccountOf, type SupportSeen, suspend, takeDownHosted, takeDownLink } from "../../staff.vibe"
+import { appNamed, type BuildRow, buildsOf, buildsTraced, type CallRow, callRecord, callsOf, failuresOf, found, type Found, freeName, type HostedPart, type LinkPart, marginsOf, namesNow, openSupport, ownSpaceOf, personFound, placeOfDomain, plansCost, projectFound, projectSeen, projectsOf, putBackHosted, putBackLink, reinstate, reportsOf, reserveName, sendOf, staffAccountOf, type SupportSeen, suspend, takeDownHosted, takeDownLink } from "../../staff.vibe"
 import { Refused } from "../../transport.vibe"
 import { priceText } from "../account/words.ts"
-import { domainWords } from "../project/words.ts"
+import { domainWords, usesSaid } from "../project/words.ts"
 
 type Act = (program: Effect.Effect<unknown, unknown, AppServices>, done: string) => Promise<boolean>
 
@@ -127,27 +127,46 @@ function Waiting() {
   return <Skeleton className="h-24 rounded-xl" />
 }
 
+const mostShown = 200
+
+const sendsShown = 50
+
+function Unloaded({ why, retry, subject }: { readonly why: NotLoaded | undefined; readonly retry: () => void; readonly subject: string }) {
+  if (why?.kind !== "Forbidden") return <LoadFailed why={why} retry={retry} subject={subject} />
+  return <Alert variant="warn">{`${subject} did not load: this opening does not reach it. Open it again from Find, with why.`}</Alert>
+}
+
+function Cut({ shown, what }: { readonly shown: number; readonly what: string }) {
+  return shown < mostShown ? null : <p className="text-xs text-muted-foreground">{`Only the first ${mostShown} ${what} are shown.`}</p>
+}
+
+const usedSaid = (turn: { readonly phase: Phase; readonly modelSize: Parameters<typeof weightOf>[0] }) =>
+  turn.phase === "Applied" ? usesSaid(weightOf(turn.modelSize)) : turn.phase === "Reserving" || turn.phase === "Asked" || turn.phase === "Applying" ? "Held, not used yet" : "None"
+
 function Builds({ rows, opening, label, empty, inProject = false }: { readonly rows: ReadonlyArray<BuildRow>; readonly opening: string; readonly label: string; readonly empty: string; readonly inProject?: boolean }) {
   if (rows.length === 0) return <p className="text-sm text-muted-foreground">{empty}</p>
   return (
-    <Table aria-label={label}>
-      <TableHeader><TableRow><TableHead>When</TableHead>{inProject ? null : <TableHead>Project</TableHead>}<TableHead>Build</TableHead><TableHead>Whose</TableHead><TableHead>Outcome</TableHead><TableHead>Why</TableHead></TableRow></TableHeader>
-      <TableBody>
-        {rows.map((row) => {
-          const [word, tone] = stageSaid[row.outcome]
-          return (
-            <TableRow key={row.entry}>
-              <TableCell className="whitespace-nowrap">{when(row.at)}</TableCell>
-              {inProject ? null : <TableCell><Link to={to.staffProject(row.org, row.project, opening)}>{row.name || "A project"}</Link></TableCell>}
-              <TableCell><Link to={to.staffRecord(row.trace, row.org, row.project)} className="font-mono text-xs">{row.trace}</Link></TableCell>
-              <TableCell>{row.whoName || "Someone"}</TableCell>
-              <TableCell><Badge variant={tone}>{word}</Badge></TableCell>
-              <TableCell>{whyOf(row.why)}</TableCell>
-            </TableRow>
-          )
-        })}
-      </TableBody>
-    </Table>
+    <>
+      <Table aria-label={label}>
+        <TableHeader><TableRow><TableHead>When</TableHead>{inProject ? null : <TableHead>Project</TableHead>}<TableHead>Build</TableHead><TableHead>Whose</TableHead><TableHead>Outcome</TableHead><TableHead>Why</TableHead></TableRow></TableHeader>
+        <TableBody>
+          {rows.map((row) => {
+            const [word, tone] = stageSaid[row.outcome]
+            return (
+              <TableRow key={row.entry}>
+                <TableCell className="whitespace-nowrap">{when(row.at)}</TableCell>
+                {inProject ? null : <TableCell><Link to={to.staffProject(row.org, row.project, opening)}>{row.name || "A project"}</Link></TableCell>}
+                <TableCell><Link to={to.staffRecord(row.trace, row.org, row.project)} className="font-mono text-xs">{row.trace}</Link></TableCell>
+                <TableCell>{row.whoName || "Someone"}</TableCell>
+                <TableCell><Badge variant={tone}>{word}</Badge></TableCell>
+                <TableCell>{whyOf(row.why)}</TableCell>
+              </TableRow>
+            )
+          })}
+        </TableBody>
+      </Table>
+      <Cut shown={rows.length} what="builds, newest first," />
+    </>
   )
 }
 
@@ -162,8 +181,18 @@ function Find({ runtime }: { readonly runtime: AppRuntime }) {
   const lookUp = async (text: string): Promise<Lookup> => {
     const said = text.trim()
     const [first = "", second = "", ...rest] = said.split("/")
-    if (ids.parse("PersonId", said) !== undefined) return { kind: "go", to: to.staffPerson(said) }
-    if (ids.parse("OrgId", first) !== undefined && ids.parse("ProjectId", second) !== undefined) return { kind: "go", to: rest.length === 0 ? to.staffProject(first, second) : to.staffRecord(rest.join("/"), first, second) }
+    const person = ids.parse("PersonId", said)
+    if (person !== undefined) {
+      const rows = await attempt(runtime, found(person))
+      if (rows.kind !== "ok") return { kind: "unread" }
+      return rows.value.some((row) => row.kind === "Person" && row.person === person) ? { kind: "go", to: to.staffPerson(person) } : { kind: "none" }
+    }
+    const placed = ids.parse("OrgId", first) === undefined ? undefined : ids.parse("ProjectId", second)
+    if (placed !== undefined) {
+      const rows = await attempt(runtime, found(placed))
+      if (rows.kind !== "ok") return { kind: "unread" }
+      return rows.value.some((row) => row.org === first && row.project === placed) ? { kind: "go", to: rest.length === 0 ? to.staffProject(first, placed) : to.staffRecord(rest.join("/"), first, placed) } : { kind: "none" }
+    }
     const project = ids.parse("ProjectId", first)
     if (project !== undefined) {
       const rows = await attempt(runtime, found(project))
@@ -267,7 +296,7 @@ function SuspendDialog({ act, person, onClose }: { readonly act: Act; readonly p
     <Dialog open onOpenChange={(next) => (next ? undefined : onClose())}>
       <DialogContent>
         <DialogTitle>Suspend this account?</DialogTitle>
-        <DialogDescription>Nothing new starts for them until you reinstate them: no sends, builds or publishing. Their published apps stay up; take one down from its project page.</DialogDescription>
+        <DialogDescription>Nothing new starts for them until you reinstate them: no sends, builds, publishing or domain changes. Their published apps stay up; take one down from its project page.</DialogDescription>
         <form className="flex flex-col gap-3" onSubmit={(event) => void submit(event)}>
           <Label htmlFor="suspend-why">Why</Label>
           <Textarea id="suspend-why" value={why} maxLength={500} onChange={(event) => setWhy(event.target.value)} />
@@ -310,8 +339,9 @@ function Person({ runtime, act, person, opening }: { readonly runtime: AppRuntim
     return (
       <div className="flex flex-col gap-4">
         <Heading title="Open a person's account" />
-        <Subject runtime={runtime} subject={{ person: id }} />
-        <AskWhy runtime={runtime} org={spaceOf(id)} seen="Account" onOpened={(made) => to.staffPerson(id, made)} />
+        <Subject runtime={runtime} subject={{ person: id }}>
+          <AskWhy runtime={runtime} org={spaceOf(id)} seen="Account" onOpened={(made) => to.staffPerson(id, made)} />
+        </Subject>
       </div>
     )
   }
@@ -320,11 +350,18 @@ function Person({ runtime, act, person, opening }: { readonly runtime: AppRuntim
 
 type Subjected = { readonly person: PersonId } | { readonly project: ProjectId }
 
-function Subject({ runtime, subject }: { readonly runtime: AppRuntime; readonly subject: Subjected }) {
+function Subject({ runtime, subject, children }: { readonly runtime: AppRuntime; readonly subject: Subjected; readonly children?: ReactNode }) {
   const who = useLive(runtime, `staff/subject/${"person" in subject ? subject.person : subject.project}`, () => ("person" in subject ? personFound(subject.person) : projectFound(subject.project)))
-  const row = who.kind === "value" ? who.value : undefined
-  if (row === undefined) return null
-  return <p className="-mt-2 text-sm break-all">{row.kind === "Person" ? `${row.name || row.email} · ${row.email}` : row.name}</p>
+  if (who.kind === "waiting") return <Waiting />
+  if (who.kind === "failed") return <Unloaded why={who.error} retry={who.retry} subject="Who this is" />
+  const row = who.value
+  if (row === undefined) return <Alert variant="warn">{"person" in subject ? "No one has that id. Find them by their email or name." : "No project has that id. Find it by its name or address."}</Alert>
+  return (
+    <>
+      <p className="-mt-2 text-sm break-all">{row.kind === "Person" ? `${row.name || row.email} · ${row.email}` : row.name}</p>
+      {children}
+    </>
+  )
 }
 
 function PersonOf({ runtime, act, person, opening }: { readonly runtime: AppRuntime; readonly act: Act; readonly person: PersonId; readonly opening: string }) {
@@ -341,8 +378,9 @@ function PersonOf({ runtime, act, person, opening }: { readonly runtime: AppRunt
     return (
       <div className="flex flex-col gap-4">
         <Heading title="Open a person's account" />
-        <Subject runtime={runtime} subject={{ person }} />
-        <AskWhy runtime={runtime} org={own} seen="Account" ended onOpened={(made) => to.staffPerson(person, made)} />
+        <Subject runtime={runtime} subject={{ person }}>
+          <AskWhy runtime={runtime} org={own} seen="Account" ended onOpened={(made) => to.staffPerson(person, made)} />
+        </Subject>
       </div>
     )
   }
@@ -355,12 +393,12 @@ function PersonOf({ runtime, act, person, opening }: { readonly runtime: AppRunt
       <p className="-mt-4 text-sm text-muted-foreground break-all">{named === undefined ? person : `${named.email} · ${person}`}</p>
       {org?.suspended === true && org.pausedFor !== "" ? <Alert variant="warn">{`Paused: ${org.pausedFor}`}</Alert> : null}
       <Block title="Plan">
-        {account.kind === "failed" ? <LoadFailed why={account.error} retry={account.retry} subject="The plan" /> : account.kind === "waiting" ? <Waiting /> : (
+        {account.kind === "failed" ? <Unloaded why={account.error} retry={account.retry} subject="The plan" /> : account.kind === "waiting" ? <Waiting /> : (
           <p>{`${planSaid(account.value.account.plan)}. ${(account.value.allowance - account.value.calls).toLocaleString("en-US")} of ${account.value.allowance.toLocaleString("en-US")} calls used this month.`}</p>
         )}
       </Block>
       <Block title="Paid against cost">
-        {margins.kind === "failed" ? <LoadFailed why={margins.error} retry={margins.retry} subject="Their months" /> : margins.kind === "waiting" ? <Waiting /> : margins.value.length === 0 ? <p className="text-sm text-muted-foreground">No months yet.</p> : (
+        {margins.kind === "failed" ? <Unloaded why={margins.error} retry={margins.retry} subject="Their months" /> : margins.kind === "waiting" ? <Waiting /> : margins.value.length === 0 ? <p className="text-sm text-muted-foreground">No months yet.</p> : (
           <ul className="flex flex-col gap-1">
             {margins.value.map((row) => {
               const [word, tone] = toneSaid[toneOf({ revenue: row.revenueCents, cost: row.costCents })]
@@ -370,7 +408,7 @@ function PersonOf({ runtime, act, person, opening }: { readonly runtime: AppRunt
         )}
       </Block>
       <Block title="Projects">
-        {projects.kind === "failed" ? <LoadFailed why={projects.error} retry={projects.retry} subject="Their projects" /> : projects.kind === "waiting" ? <Waiting /> : projects.value.length === 0 ? <p className="text-sm text-muted-foreground">No projects.</p> : (
+        {projects.kind === "failed" ? <Unloaded why={projects.error} retry={projects.retry} subject="Their projects" /> : projects.kind === "waiting" ? <Waiting /> : projects.value.length === 0 ? <p className="text-sm text-muted-foreground">No projects.</p> : (
           <ul aria-label="Their projects" className="flex flex-col divide-y divide-border rounded-xl border border-border px-4">
             {projects.value.map((card) => (
               <li key={card.project} className="flex flex-wrap items-center gap-3 py-2">
@@ -382,7 +420,7 @@ function PersonOf({ runtime, act, person, opening }: { readonly runtime: AppRunt
         )}
       </Block>
       <Block title="Builds">
-        {builds.kind === "failed" ? <LoadFailed why={builds.error} retry={builds.retry} subject="Their builds" /> : builds.kind === "waiting" ? <Waiting /> : <Builds rows={builds.value} opening={opening} label="Their builds" empty="No builds yet." />}
+        {builds.kind === "failed" ? <Unloaded why={builds.error} retry={builds.retry} subject="Their builds" /> : builds.kind === "waiting" ? <Waiting /> : <Builds rows={builds.value} opening={opening} label="Their builds" empty="No builds yet." />}
       </Block>
     </div>
   )
@@ -410,7 +448,7 @@ function TakeDown({ act, label, state, offer, down, onDown, onBack }: { readonly
       {offer === "TakeItDown" ? (
         <span className="flex flex-wrap items-end gap-2">
           <span className="flex grow flex-col gap-1">
-            <Label htmlFor={id}>What its owner is told</Label>
+            <Label htmlFor={id}>{`What the ${label.toLowerCase()}'s owner is told`}</Label>
             <Input id={id} value={why} onChange={(event) => setWhy(event.target.value)} autoComplete="off" />
           </span>
           <Button size="sm" variant="outline" className="text-destructive" disabled={why.trim() === ""} onClick={() => setAsking(true)}>Take down</Button>
@@ -440,8 +478,9 @@ function Project({ runtime, act, org, project, opening }: { readonly runtime: Ap
     return (
       <div className="flex flex-col gap-4">
         <Heading title="Open a project" />
-        <Subject runtime={runtime} subject={{ project: p }} />
-        <AskWhy runtime={runtime} org={o} seen="Project" onOpened={(made) => to.staffProject(o, p, made)} />
+        <Subject runtime={runtime} subject={{ project: p }}>
+          <AskWhy runtime={runtime} org={o} seen="Project" onOpened={(made) => to.staffProject(o, p, made)} />
+        </Subject>
       </div>
     )
   }
@@ -458,15 +497,18 @@ function ProjectOf({ runtime, act, org, project, opening }: { readonly runtime: 
     return (
       <div className="flex flex-col gap-4">
         <Heading title="Open a project" />
-        <Subject runtime={runtime} subject={{ project }} />
-        <AskWhy runtime={runtime} org={org} seen="Project" ended onOpened={(made) => to.staffProject(org, project, made)} />
+        <Subject runtime={runtime} subject={{ project }}>
+          <AskWhy runtime={runtime} org={org} seen="Project" ended onOpened={(made) => to.staffProject(org, project, made)} />
+        </Subject>
       </div>
     )
   }
-  if (seen.kind === "failed") return <LoadFailed why={seen.error} retry={seen.retry} subject="The project" />
+  if (seen.kind === "failed") return <Unloaded why={seen.error} retry={seen.retry} subject="The project" />
   if (seen.kind === "waiting") return <Waiting />
-  const { builds: now, app, sharing, addresses, domain, conversation } = seen.value
-  const sends = sendsOf(conversation).toReversed()
+  const { builds: now, app, sharing, addresses, domain: held, conversation } = seen.value
+  const domain = held.domain
+  const allSends = sendsOf(conversation)
+  const sends = allSends.toReversed().slice(0, sendsShown)
   const current = now.current
   const person = owner.kind === "value" ? owner.value : undefined
   return (
@@ -480,18 +522,23 @@ function ProjectOf({ runtime, act, org, project, opening }: { readonly runtime: 
         <dt className="text-muted-foreground">Published</dt>
         <dd className="break-all">{addresses === undefined ? "No address yet" : addresses.published}</dd>
         <dt className="text-muted-foreground">Domain</dt>
-        <dd className="break-all">{domain.standing === "NoDomain" ? "No domain" : `${domain.bare || domain.host} · ${domainWords[domainSaid(domain, app)][0]}`}{domain.standing === "NeedsAttention" && whatToDo(domain) !== "" ? <span className="block text-muted-foreground">{whatToDo(domain)}</span> : null}</dd>
+        <dd className="flex flex-col break-all">
+          <span>{domain.standing === "NoDomain" ? "No domain" : `${domain.host} · ${domainWords[domainSaid(domain, app)][0]}`}</span>
+          {domain.standing === "NeedsAttention" && held.whatToDo !== "" ? <span className="text-muted-foreground">{held.whatToDo}</span> : null}
+          {held.record === undefined || domain.standing === "NoDomain" ? null : <span className="text-muted-foreground">{`The record: ${held.record.type}, name ${held.record.name}, pointing to ${held.record.value}`}</span>}
+          {held.forward === undefined ? null : <span className="text-muted-foreground">{`Then forward ${held.forward.from} to https://${held.forward.to}, under Forwarding or Redirect where the domain is managed`}</span>}
+        </dd>
         <dt className="text-muted-foreground">Place</dt>
         <dd className="font-mono text-xs break-all">{`${org}/${project}`}</dd>
       </dl>
       <Block title="Builds">
         {current.number === 0 ? <p className="text-sm">No builds yet.</p> : <p className="text-sm">{`Build ${current.number}: ${stageSaid[current.stage][0].toLowerCase()}.`}</p>}
-        {builds.kind === "failed" ? <LoadFailed why={builds.error} retry={builds.retry} subject="Builds" /> : builds.kind === "waiting" ? <Waiting /> : <Builds rows={builds.value} opening={opening} label="Builds of this project" empty="No builds yet." inProject />}
+        {builds.kind === "failed" ? <Unloaded why={builds.error} retry={builds.retry} subject="Builds" /> : builds.kind === "waiting" ? <Waiting /> : <Builds rows={builds.value} opening={opening} label="Builds of this project" empty="No builds yet." inProject />}
       </Block>
       <Block title="Sends">
         {sends.length === 0 ? <p className="text-sm text-muted-foreground">No sends yet.</p> : (
           <Table aria-label="Sends of this project">
-            <TableHeader><TableRow><TableHead>Send</TableHead><TableHead>Who</TableHead><TableHead>Size</TableHead><TableHead>Outcome</TableHead><TableHead>Calls</TableHead></TableRow></TableHeader>
+            <TableHeader><TableRow><TableHead>Send</TableHead><TableHead>Who</TableHead><TableHead>Size</TableHead><TableHead>Outcome</TableHead><TableHead>Calls used</TableHead><TableHead>Model requests</TableHead></TableRow></TableHeader>
             <TableBody>
               {sends.map((turn) => {
                 const [word, tone] = phaseSaid[turn.phase]
@@ -503,6 +550,7 @@ function ProjectOf({ runtime, act, org, project, opening }: { readonly runtime: 
                     <TableCell>{sender === undefined ? "Someone" : <Link to={to.staffPerson(sender)}>{sender === ownerOfSpace(org) ? "The owner" : "A teammate"}</Link>}</TableCell>
                     <TableCell>{turn.modelSize}</TableCell>
                     <TableCell><Badge variant={tone}>{word}</Badge></TableCell>
+                    <TableCell>{usedSaid(turn)}</TableCell>
                     <TableCell className="tabular-nums">{turn.calls.length}</TableCell>
                   </TableRow>
                 )
@@ -510,6 +558,7 @@ function ProjectOf({ runtime, act, org, project, opening }: { readonly runtime: 
             </TableBody>
           </Table>
         )}
+        {allSends.length > sendsShown ? <p className="text-xs text-muted-foreground">{`The newest ${sendsShown} of ${allSends.length} sends are shown. Find an older one by its trace.`}</p> : null}
       </Block>
       <Block title="What is up">
         <ul className="flex flex-col divide-y divide-border rounded-xl border border-border px-4">
@@ -528,7 +577,7 @@ function ProjectOf({ runtime, act, org, project, opening }: { readonly runtime: 
               {reports.value.map((row) => <li key={row.entry}>{`${when(row.at)}, ${row.part === "Design" ? "the design" : "the preview"}: ${row.why}`}</li>)}
             </ul>
           )
-        ) : reports.kind === "waiting" ? <Waiting /> : <LoadFailed why={reports.error} retry={reports.retry} subject="Reports" />}
+        ) : reports.kind === "waiting" ? <Waiting /> : <Unloaded why={reports.error} retry={reports.retry} subject="Reports" />}
       </Block>
     </div>
   )
@@ -559,30 +608,56 @@ function CallRecordOf({ runtime, row }: { readonly runtime: AppRuntime; readonly
 }
 
 function Records({ runtime, trace, org, project, opening }: { readonly runtime: AppRuntime; readonly trace: string; readonly org: string; readonly project: string; readonly opening: string }) {
-  if (ids.parse("OrgId", org) === undefined || ids.parse("ProjectId", project) === undefined) return <Alert variant="warn">Find the project first, then open its build or send from there.</Alert>
+  const o = ids.parse("OrgId", org)
+  const p = ids.parse("ProjectId", project)
+  if (o === undefined || p === undefined) return <Alert variant="warn">Find the project first, then open its build or send from there.</Alert>
   return (
     <div className="flex flex-col gap-4">
       <Heading title={`Records of ${trace}`} />
-      <Link to={to.staffProject(org, project)} className="self-start text-sm">The project</Link>
-      {opening === "" ? <AskWhy runtime={runtime} org={org} seen="Record" onOpened={(made) => to.staffRecord(trace, org, project, made)} /> : <RecordsOf runtime={runtime} trace={trace} org={org} project={project} opening={opening} />}
+      <Subject runtime={runtime} subject={{ project: p }}>
+        <Link to={to.staffProject(o, p, opening)} className="self-start text-sm">The project</Link>
+        {opening === "" ? <AskWhy runtime={runtime} org={o} seen="Record" onOpened={(made) => to.staffRecord(trace, o, p, made)} /> : <RecordsOf runtime={runtime} trace={trace} org={o} project={p} opening={opening} />}
+      </Subject>
     </div>
   )
 }
 
-function RecordsOf({ runtime, trace, org, project, opening }: { readonly runtime: AppRuntime; readonly trace: string; readonly org: string; readonly project: string; readonly opening: string }) {
+const turnOf = (trace: string, project: string) => {
+  const [of = "", turn = ""] = trace.split("/turn-")
+  const id = Number(turn)
+  return of === project && Number.isSafeInteger(id) && id > 0 && trace === sendTrace(project, id) ? id : undefined
+}
+
+function SendOf({ runtime, org, project, turn, opening }: { readonly runtime: AppRuntime; readonly org: OrgId; readonly project: ProjectId; readonly turn: number; readonly opening: string }) {
+  const send = useLive(runtime, `staff/send/${org}/${project}/${turn}/${opening}`, () => sendOf(org, project, turn))
+  if (send.kind !== "value" || send.value === undefined) return null
+  const [word, tone] = phaseSaid[send.value.phase]
+  const sender = ids.parse("PersonId", send.value.who)
+  return (
+    <p className="flex flex-wrap items-center gap-2 text-sm">
+      <Badge variant={tone}>{word}</Badge>
+      <span>{`${send.value.modelSize}, calls used: ${usedSaid(send.value)}. Sent by`}</span>
+      {sender === undefined ? <span>someone</span> : <Link to={to.staffPerson(sender)}>{sender === ownerOfSpace(org) ? "the owner" : "a teammate"}</Link>}
+    </p>
+  )
+}
+
+function RecordsOf({ runtime, trace, org, project, opening }: { readonly runtime: AppRuntime; readonly trace: string; readonly org: OrgId; readonly project: ProjectId; readonly opening: string }) {
   const build = useLive(runtime, `staff/build/${org}/${project}/${trace}/${opening}`, () => buildsOf(org, project, trace))
   const calls = useLive(runtime, `staff/calls/${org}/${project}/${trace}/${opening}`, () => callsOf(trace, org, project))
   const ended = build.kind === "value" ? build.value[0] : undefined
+  const turn = turnOf(trace, project)
   if (calls.kind === "failed" && calls.error?.kind === "Forbidden") return <AskWhy runtime={runtime} org={org} seen="Record" ended onOpened={(made) => to.staffRecord(trace, org, project, made)} />
   return (
     <>
+      {turn === undefined ? null : <SendOf runtime={runtime} org={org} project={project} turn={turn} opening={opening} />}
       {ended === undefined ? null : (
         <p className="flex flex-wrap items-center gap-2 text-sm">
           <Badge variant={stageSaid[ended.outcome][1]}>{stageSaid[ended.outcome][0]}</Badge>
-          <span>{`${when(ended.at)}${whyOf(ended.why) === "" ? "" : `: ${whyOf(ended.why)}`}`}</span>
+          <span>{`${when(ended.at)}${ended.whoName === "" ? "" : `, by ${ended.whoName}`}${whyOf(ended.why) === "" ? "" : `: ${whyOf(ended.why)}`}`}</span>
         </p>
       )}
-      {calls.kind === "failed" ? <LoadFailed why={calls.error} retry={calls.retry} subject="The records" /> : calls.kind === "waiting" ? <Waiting /> : calls.value.length === 0 ? <p className="text-muted-foreground">No calls for that trace.</p> : (
+      {calls.kind === "failed" ? <Unloaded why={calls.error} retry={calls.retry} subject="The records" /> : calls.kind === "waiting" ? <Waiting /> : calls.value.length === 0 ? <p className="text-muted-foreground">No calls for that trace.</p> : (
         <ul aria-label="Calls" className="flex flex-col divide-y divide-border">
           {calls.value.map((row) => <CallRecordOf key={`${row.org}/${row.project}/${row.call}`} runtime={runtime} row={row} />)}
         </ul>
@@ -598,7 +673,7 @@ function Cost({ runtime }: { readonly runtime: AppRuntime }) {
     <div className="flex flex-col gap-4">
       <Heading title="Cost" />
       <p className="text-sm text-muted-foreground">Each plan's month, then each person's, lowest margin first. Cost is what their model calls cost; what hosting costs is not recorded yet.</p>
-      {plans.kind === "failed" ? <LoadFailed why={plans.error} retry={plans.retry} subject="Plans" /> : plans.kind === "waiting" ? <Waiting /> : plans.value.length === 0 ? null : (
+      {plans.kind === "failed" ? <Unloaded why={plans.error} retry={plans.retry} subject="Plans" /> : plans.kind === "waiting" ? <Waiting /> : plans.value.length === 0 ? null : (
         <Table aria-label="By plan">
           <TableHeader><TableRow><TableHead>Plan</TableHead><TableHead>People</TableHead><TableHead>Paid</TableHead><TableHead>Cost</TableHead><TableHead>Margin</TableHead><TableHead /></TableRow></TableHeader>
           <TableBody>
@@ -618,7 +693,7 @@ function Cost({ runtime }: { readonly runtime: AppRuntime }) {
           </TableBody>
         </Table>
       )}
-      {margins.kind === "failed" ? <LoadFailed why={margins.error} retry={margins.retry} subject="Cost" /> : margins.kind === "waiting" ? <Waiting /> : margins.value.length === 0 ? <EmptyState title="No months yet" /> : (
+      {margins.kind === "failed" ? <Unloaded why={margins.error} retry={margins.retry} subject="Cost" /> : margins.kind === "waiting" ? <Waiting /> : margins.value.length === 0 ? <EmptyState title="No months yet" /> : (
         <Table aria-label="Paid against cost">
           <TableHeader><TableRow><TableHead>Person</TableHead><TableHead>Month</TableHead><TableHead>Plan</TableHead><TableHead>Paid</TableHead><TableHead>Cost</TableHead><TableHead>Margin</TableHead><TableHead /></TableRow></TableHeader>
           <TableBody>
@@ -639,6 +714,7 @@ function Cost({ runtime }: { readonly runtime: AppRuntime }) {
           </TableBody>
         </Table>
       )}
+      {margins.kind === "value" ? <Cut shown={margins.value.length} what="months, lowest margin first," /> : null}
     </div>
   )
 }
@@ -648,7 +724,7 @@ function FailedBuilds({ runtime }: { readonly runtime: AppRuntime }) {
   return (
     <div className="flex flex-col gap-4">
       <Heading title="Failed builds" />
-      {failures.kind === "failed" ? <LoadFailed why={failures.error} retry={failures.retry} subject="Failed builds" /> : failures.kind === "waiting" ? <Waiting /> : <Builds rows={failures.value} opening="" label="Failed builds" empty="No builds have failed." />}
+      {failures.kind === "failed" ? <Unloaded why={failures.error} retry={failures.retry} subject="Failed builds" /> : failures.kind === "waiting" ? <Waiting /> : <Builds rows={failures.value} opening="" label="Failed builds" empty="No builds have failed." />}
     </div>
   )
 }
@@ -658,14 +734,14 @@ function Reports({ runtime }: { readonly runtime: AppRuntime }) {
   return (
     <div className="flex flex-col gap-4">
       <Heading title="Reports" />
-      {reports.kind === "failed" ? <LoadFailed why={reports.error} retry={reports.retry} subject="Reports" /> : reports.kind === "waiting" ? <Waiting /> : reports.value.length === 0 ? <EmptyState title="No reports" /> : (
+      {reports.kind === "failed" ? <Unloaded why={reports.error} retry={reports.retry} subject="Reports" /> : reports.kind === "waiting" ? <Waiting /> : reports.value.length === 0 ? <EmptyState title="No reports" /> : (
         <Table aria-label="Reports">
           <TableHeader><TableRow><TableHead>When</TableHead><TableHead>Project</TableHead><TableHead>What</TableHead><TableHead>Why</TableHead></TableRow></TableHeader>
           <TableBody>
             {reports.value.map((row) => (
               <TableRow key={row.entry}>
                 <TableCell className="whitespace-nowrap">{when(row.at)}</TableCell>
-                <TableCell><Link to={to.staffProject(row.org, row.project)} className="font-mono text-xs">{row.project}</Link></TableCell>
+                <TableCell><Link to={to.staffProject(row.org, row.project)}>{row.name || "A project"}</Link></TableCell>
                 <TableCell>{row.part === "Design" ? "The design" : "The preview"}</TableCell>
                 <TableCell>{row.why}</TableCell>
               </TableRow>
@@ -673,6 +749,7 @@ function Reports({ runtime }: { readonly runtime: AppRuntime }) {
           </TableBody>
         </Table>
       )}
+      {reports.kind === "value" ? <Cut shown={reports.value.length} what="reports, newest first," /> : null}
     </div>
   )
 }
@@ -680,7 +757,7 @@ function Reports({ runtime }: { readonly runtime: AppRuntime }) {
 function Names({ runtime, act }: { readonly runtime: AppRuntime; readonly act: Act }) {
   const names = useLive(runtime, "staff/names", () => namesNow)
   const [name, setName] = useState("")
-  if (names.kind === "failed") return <LoadFailed why={names.error} retry={names.retry} subject="Reserved names" />
+  if (names.kind === "failed") return <Unloaded why={names.error} retry={names.retry} subject="Reserved names" />
   if (names.kind === "waiting") return <Waiting />
   const { reserved, claims } = names.value
   const asked = name.trim().toLowerCase()

@@ -52,7 +52,7 @@ export type DomainOffer = typeof OfferShape.Type
 const billingFrames = (person: PersonId) =>
   Stream.unwrap(Transport.use((transport) => succeed(transport.watch({ kind: "person", person }, "billing", "" as InstanceKey))))
 
-const readDomain = (org: OrgId, project: ProjectId) => read(toolReadDomain.instance.fullName, { org, project }, DomainShape)
+export const readDomain = (org: OrgId, project: ProjectId) => read(toolReadDomain.instance.fullName, { org, project }, DomainShape)
 
 export const domainOf = (org: OrgId, project: ProjectId, person: PersonId) =>
   latest(Stream.mergeAll([

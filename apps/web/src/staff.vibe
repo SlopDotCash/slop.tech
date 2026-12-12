@@ -4,10 +4,11 @@ import { Schemas as BillingSchemas, toolReadAccount } from "../gen/billing.effec
 import { Schemas as BuildSchemas, toolReadBuild } from "../gen/builds.effect.vibe"
 import { Schemas as ChatSchemas, toolReadConversation } from "../gen/chat.effect.vibe"
 import { Schemas as HostingSchemas, toolReadHosting, toolReinstate as toolPutBackHosted, toolTakeDown as toolTakeDownHosted } from "../gen/hosting.effect.vibe"
-import { Schemas as DomainSchemas, toolReadDomain } from "../gen/hosting__domains.effect.vibe"
+import { toolFindDomain } from "../gen/hosting__domains.effect.vibe"
 import { Schemas as IdentitySchemas, toolReinstate as toolReinstateAccount, toolSuspend } from "../gen/identity.effect.vibe"
 import { Schemas as ReviewSchemas, toolPutBack, toolReadSharing, toolTakeDown as toolTakeDownLink } from "../gen/review.effect.vibe"
 import { invalidations, latest, watched } from "./building.vibe"
+import { type DomainView, readDomain } from "./domain.vibe"
 import { cardsOf, listed, posted, read } from "./lists.vibe"
 import { asked, Refused } from "./transport.vibe"
 
@@ -23,7 +24,7 @@ schema OpenedShape {
   readonly opening: string
 }
 
-const ReportRowShape = Schema.Struct({ entry: Schema.String, org: Schema.String, project: Schema.String, part: ReviewSchemas.Part, why: Schema.String, who: Schema.String, at: Schema.Number })
+const ReportRowShape = Schema.Struct({ entry: Schema.String, org: Schema.String, project: Schema.String, name: Schema.String, part: ReviewSchemas.Part, why: Schema.String, who: Schema.String, at: Schema.Number })
 
 schema Usage {
   readonly input: number
@@ -113,23 +114,21 @@ export const appKeyOf = (key: string): readonly [OrgId, ProjectId] | undefined =
   return o === undefined || p === undefined ? undefined : [o, p]
 }
 
-const decodeDomain = Schema.decodeUnknownOption(DomainSchemas.Domain)
-
-effect function domainHeld(host: string) {
-  const frame = try Effect.mapError(Stream.unwrap(Transport.use((transport) => succeed(transport.watch({ kind: "platform" }, "hosting__domains", host as InstanceKey)))) |> Stream.runHead(%), () => unfound)
-  return Option.isNone(frame) ? undefined : Option.getOrUndefined(Option.flatMap(decodeDomain(frame.value.state), (domain) => Option.fromNullishOr(appKeyOf(domain.app))))
+schema DomainHeld {
+  readonly host: string
+  readonly app: string
 }
 
 export effect function placeOfDomain(asked: string) {
-  const host = asked.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "")
-  return (try domainHeld(host)) ?? (host.startsWith("www.") ? undefined : try domainHeld(`www.${host}`))
+  const held = try Effect.mapError(read(toolFindDomain.instance.fullName, { host: asked.trim().toLowerCase() }, DomainHeld), () => unfound)
+  return appKeyOf(held.app)
 }
 
 export const supportSeen = ["Account", "Project", "Record"] as const
 export type SupportSeen = (typeof supportSeen)[number]
 
 export effect function openSupport(org: string, seen: SupportSeen, why: string) {
-  const answer = try Effect.mapError(posted("/api/v1/support/openings", { org, seen, why: why.trim() }), () => new Refused({ reason: "That did not open. Try again." }))
+  const answer = try Effect.mapError(posted("/api/v1/support/openings", { org, seen, why: why.trim() }), (failed) => new Refused({ reason: failed.kind === "Unavailable" && failed.status === 404 ? "That space was purged, so there is nothing left to open." : "That did not open. Try again." }))
   return (try Effect.mapError(Schema.decodeUnknownEffect(OpenedShape)(answer), () => unread)).opening
 }
 
@@ -159,14 +158,12 @@ export const reinstate = (person: PersonId) => Effect.asVoid(asked(toolReinstate
 
 const AddressesShape = Schema.Struct({ name: Schema.String, addresses: Schema.optionalKey(Schema.Struct({ published: Schema.String, preview: Schema.String })) })
 
-const DomainShape = Schema.Struct({ domain: DomainSchemas.Domain })
-
 export interface ProjectSeen {
   readonly builds: typeof BuildShape.Type.builds
   readonly app: typeof HostingShape.Type.app
   readonly sharing: typeof ReviewSchemas.Sharing.Type
   readonly addresses: typeof AddressesShape.Type.addresses
-  readonly domain: typeof DomainShape.Type.domain
+  readonly domain: DomainView
   readonly conversation: typeof ChatSchemas.Conversation.Type
 }
 
@@ -176,10 +173,10 @@ effect function projectNow(org: OrgId, project: ProjectId) {
     read(toolReadHosting.instance.fullName, { org, project }, HostingShape),
     read(toolReadSharing.instance.fullName, { org, project }, ReviewSchemas.Sharing),
     read("hosting_checkName", { org, project }, AddressesShape),
-    read(toolReadDomain.instance.fullName, { org, project }, DomainShape),
+    readDomain(org, project),
     read(toolReadConversation.instance.fullName, { org, project }, ChatSchemas.Conversation),
   ], { concurrency: 6 })
-  return { builds: build.builds, app: hosting.app, sharing, addresses: named.addresses, domain: domain.domain, conversation } satisfies ProjectSeen
+  return { builds: build.builds, app: hosting.app, sharing, addresses: named.addresses, domain, conversation } satisfies ProjectSeen
 }
 
 export const projectSeen = (org: OrgId, project: ProjectId) =>
@@ -189,6 +186,11 @@ export const projectSeen = (org: OrgId, project: ProjectId) =>
     watched(org, project, "chat", "chat") |> Stream.map(%, () => undefined),
     invalidations(["hosting", "review"]),
   ], { concurrency: "unbounded" })) |> Stream.mapEffect(%, () => projectNow(org, project))
+
+export const sendOf = (org: OrgId, project: ProjectId, turn: number) =>
+  latest(watched(org, project, "chat", "chat") |> Stream.map(%, () => undefined))
+    |> Stream.mapEffect(%, () => read(toolReadConversation.instance.fullName, { org, project }, ChatSchemas.Conversation))
+    |> Stream.map(%, (conversation) => [...conversation.done, conversation.current, ...conversation.queue].find((each) => each.id === turn))
 
 export type HostedPart = "ThePreview" | "ThePublished"
 export type LinkPart = "Design" | "AppPreview"

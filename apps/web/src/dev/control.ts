@@ -267,6 +267,7 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
       refusedReads -= 1
       return json({ kind: "refused", why: { kind: "Rejected", event: name } })
     }
+    if (!reading && (kept.suspended[who.id] ?? "") !== "" && !name.startsWith("identity_") && !name.startsWith("billing_")) return json({ kind: "refused", why: { kind: "NotPermitted", needs: "an account that is not paused" } }, 403)
     if (!reading) called.push(name)
     const done = perform(name, isRecord(body) ? body : {}, who)
     const reply = done === undefined ? { kind: "refused", why: { kind: "Rejected", event: name } } : { kind: "done", ...done }

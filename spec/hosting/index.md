@@ -30,12 +30,13 @@ edit or someone who can view, and what that may do is the permission table
 of [Identity](../identity/index.md#each-role-may-do-what-its-row-of-the-permission-table-says-and-nothing-else).
 Checks deliver a passed run as the Owner. The sharing of the App preview
 part is Review's, Billing pauses the published app, Staff take a preview or
-a published app down, and Projects withdraws both while the project is
-deleted and takes them away for good when it is purged.
+a published app down, Projects withdraws both while the project is
+deleted and takes them away for good when it is purged, and Domains tells
+the app whenever its domain moves.
 
 ```quint
 import identity as I from "../identity"
-type Sender = Owner | Editor | Viewer | Outsider | Staff | Review | Billing | Projects
+type Sender = Owner | Editor | Viewer | Outsider | Staff | Review | Billing | Projects | Domains
 type Audience = Invited | Anyone
 type Part = ThePreview | ThePublished
 type App = {
@@ -367,6 +368,21 @@ pure def stepOnlyStaffTakeDown(before: App, via: str, after: App): bool =
 pure def sometimesTakenDown(a: App): bool = a.publishedDown != "" and a.published > 0
 ```
 
+### Domains tells the app each time its domain moves, and hearing it changes nothing of the app
+
+A domain lives with every other domain, not with its app, so whoever has
+the app open hears through the app that its domain was connected, found,
+bought, registered, needs attention or was let go, and sees where it stands
+now without reloading.
+
+```quint
+pure def canHearDomain(a: App, by: Sender): bool = by == Domains
+pure def hearDomain(a: App, by: Sender): App = a
+
+pure def stepHearingADomainChangesNothing(before: App, via: str, after: App): bool =
+  via == "hearDomain" implies after == before
+```
+
 ## Story: Wire and tool bindings for hosting
 
 > As the control plane, I want hosting's cross-area wires and tools declared
@@ -421,6 +437,12 @@ pure val acceptBillingPauseHosting: W::Wire = {
 pure val acceptBillingResumeHosting: W::Wire = {
   name: "billingResumeHosting", side: W::Accept, from: "billing",
   after: Set("resumeApp"), to: "hosting", does: "resumePublished", as: "Billing", onRefused: W::Drop, machine: reflected
+}
+
+pure val acceptDomainsMovedHosting: W::Wire = {
+  name: "domainsMovedHosting", side: W::Accept, from: "hosting__domains",
+  after: Set("connect", "seeRecord", "findProblem", "disconnect", "letGo", "buy", "priced", "unavailable", "paid", "unpaid", "registered", "failRegistration", "use", "setRenews", "remind", "renew", "renewAgain", "quoted", "notQuoted", "movedOut", "renewed", "failRenewal", "expire"),
+  to: "hosting", does: "hearDomain", as: "Domains", onRefused: W::Drop, machine: reflected
 }
 
 pure val toolReadHosting: T::Tool = {

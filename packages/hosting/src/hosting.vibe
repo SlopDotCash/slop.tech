@@ -760,6 +760,7 @@ const HostInput = Schema.Struct({ org: Schema.String, project: Schema.String, ho
 const BuyInput = Schema.Struct({ org: Schema.String, project: Schema.String, name: Schema.String.check(ownDomain), price: Schema.Int.check(Schema.isGreaterThan(0)) })
 const RenewalInput = Schema.Struct({ ...HostInput.fields, on: Schema.Boolean })
 schema SearchInput { org: string; project: string; query: string }
+schema FindDomainInput { host: string }
 schema MovingOut { host: string; name: string }
 
 function projectAt(input: { readonly org: string; readonly project: string }) {
@@ -883,6 +884,7 @@ const hostingTools = bindTools(
     connectDomain: Domains.toolConnectDomain.instance,
     disconnectDomain: Domains.toolDisconnectDomain.instance,
     searchDomains: Domains.toolSearchDomains.instance,
+    findDomain: Domains.toolFindDomain.instance,
     buyDomain: Domains.toolBuyDomain.instance,
     useDomain: Domains.toolUseDomain.instance,
     setRenewal: Domains.toolSetRenewal.instance,
@@ -906,6 +908,7 @@ const hostingTools = bindTools(
     connectDomain: HostInput,
     disconnectDomain: HostInput,
     searchDomains: SearchInput,
+    findDomain: FindDomainInput,
     buyDomain: BuyInput,
     useDomain: HostInput,
     setRenewal: RenewalInput,
@@ -1042,6 +1045,18 @@ const hostingTools = bindTools(
           return offers.kind === "refused" ? { offers: [] as ReadonlyArray<Offer>, whatToDo: offers.whatToDo } : { offers: shownOffers(offers.value), whatToDo: "" }
         },
     },
+    findDomain: {
+      at: platformAt,
+      run: (_acting, input) =>
+        effect {
+          const asked = hostOf(input).replace(/^https?:\/\//, "").replace(/\/.*$/, "")
+          for (const host of [asked, namesAsked(asked).host]) {
+            const domain = try domainAt(host)
+            if (domain.app !== "") return { host: domain.host, app: domain.app }
+          }
+          return { host: asked, app: "" }
+        },
+    },
     buyDomain: {
       at: (input) => domainKeyAt({ host: namesAsked(hostOf({ host: input.name })).host }),
       whose: (input) => projectAt(input).cell,
@@ -1148,6 +1163,14 @@ const hostingEmits = [
     },
     (msg) => buyerAt(msg.person),
   ),
+  emit<Domain, void, { readonly org: string; readonly project: string }>(
+    Domains.emitDomainsMovedHosting.instance,
+    (after, before) => {
+      const [org = "", project = ""] = (after.app || (before as Domain).app).split("/")
+      return org === "" || project === "" ? undefined : { org, project }
+    },
+    (msg) => ({ cell: { kind: "project", org: msg.org as OrgId, project: msg.project as ProjectId }, key: "" as InstanceKey }),
+  ),
   emit<Domain, void, { readonly person: string; readonly about: string; readonly amount: number; readonly renews: boolean; readonly ends: number }>(
     Domains.emitHostingRemindBilling.instance,
     (after, before) => after.owner === "" || (before as Domain).order !== "" ? undefined : { person: after.owner, about: after.bare, amount: after.price, renews: after.renews, ends: after.expires },
@@ -1170,6 +1193,7 @@ schema BillingApp { app: string }
 schema Withdrawn {}
 schema ReleasedApp { project: string }
 schema ReleasedDomainApp { app: string }
+schema MovedDomain { org: string; project: string }
 const PaidOrder = Schema.Struct({ order: Schema.String, registrant: Domains.Schemas.Registrant })
 schema UnpaidOrder { order: string; opened: boolean }
 
@@ -1228,6 +1252,12 @@ const hostingAccepts = [
     ChosenAudience,
     (m) => ({ event: { type: "setAudience", audience: m.anyone ? "Anyone" : "Invited", epoch: m.epoch }, detail: undefined }),
     () => Effect.succeed("Review" as HostingSender),
+  ),
+  accept<HostingEvent, HostingSender, void, MovedDomain>(
+    Hosting.acceptDomainsMovedHosting.instance,
+    MovedDomain,
+    () => ({ event: { type: "hearDomain" }, detail: undefined }),
+    () => Effect.succeed("Domains" as HostingSender),
   ),
   accept<HostingEvent, HostingSender, void, BillingApp>(
     Hosting.acceptBillingPauseHosting.instance,

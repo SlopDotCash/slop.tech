@@ -1089,7 +1089,7 @@ effect function wholeStack(tag: string) {
   return { stack, handler, production, preview, appSeen, sharesKept, clock, endpoints, lists, mail, account, signUp, inboxOf, mailsTo, toolAs, tool, status, list, openSupport, stateOf, accountOf, placeOf, reservedFor, gatewayAs, sweep, unused, appleSays, recordOf }
 }
 
-it.live(`Work as a team: signing up makes each person's own space and starts their Free month, an owner makes a named team where no one's own space is or will be, invites people by their address, mailed to them, reserving nobody for someone outside the team, who join when they accept and take no seat, its owners and members see who is in it with their addresses and nobody else does, an address with no account yet joins once its first sign-in makes the account and nobody else can accept for it, an owner renames the team and everyone in it sees the new name, removes one, a member leaves, the last owner cannot leave while others remain, nobody acts for someone else, any owner deletes or restores the team for everyone and nobody new is invited while it is deleted, only owners read and export the record, which says who acted, shows staff reads, also behind more than the newest 50 entries when read by area, and forgets entries after 12 months or with their purged space, a suspended account changes nothing, each project it owns stops its pool, its container and its goals, and its run tokens reach no model until reinstated, when they go on again, and a team nobody uses is deleted after notice unless someone uses it (spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Leave or remove someone from a team"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Delete a team"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
+it.live(`Work as a team: signing up makes each person's own space and starts their Free month, an owner makes a named team where no one's own space is or will be, invites people by their address, mailed to them, reserving nobody for someone outside the team, who join when they accept and take no seat, its owners and members see who is in it with their addresses and nobody else does, an address with no account yet joins once its first sign-in makes the account and nobody else can accept for it, an owner renames the team and everyone in it sees the new name, removes one, a member leaves, the last owner cannot leave while others remain, nobody acts for someone else, any owner deletes or restores the team for everyone and nobody new is invited while it is deleted, only owners read and export the record, which says who acted, shows staff reads, also behind more than the newest 50 entries when read by area, and forgets entries after 12 months or with their purged space, which staff then cannot open, a suspended account changes nothing, each project it owns stops its pool, its container and its goals, and its run tokens reach no model until reinstated, when they go on again, and a team nobody uses is deleted after notice unless someone uses it (spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Leave or remove someone from a team"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Delete a team"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
   provide fullTwinLayer() {
     const env = try wholeStack("team")
     const [ada, bob, cy, fay] = [ids.make("PersonId"), ids.make("PersonId"), ids.make("PersonId"), ids.make("PersonId")]
@@ -1256,6 +1256,7 @@ it.live(`Work as a team: signing up makes each person's own space and starts the
     try env.unused(shared, 30)
     try env.sweep(try env.clock.now)
     const purgedRecord = (try env.recordOf(shared)).length
+    const purgedOpening = (try env.openSupport(`staff:${staff}`, shared, "Account", "Answering a ticket")).status
     const teamRecordWithinAYear = (try env.recordOf(team)).length > 0
     try env.stack.advanceClock(366 * 86_400_000)
     try env.sweep(try env.clock.now)
@@ -1313,7 +1314,7 @@ it.live(`Work as a team: signing up makes each person's own space and starts the
       assert.deepStrictEqual([noticed, noticeRecorded], [[365, true, "Active", false], true])
       assert.deepStrictEqual([keptBy, kept], [200, [0, false, "Active", false]])
       assert.deepStrictEqual([closedUnused, memberSees.phase, restoredUnused], [[0, false, "Deleted", true], "Deleted", 200])
-      assert.deepStrictEqual([keptRecords, sharedClosed, purgedRecord, teamRecordWithinAYear, teamRecordAfterAYear], [[true, true], 200, 0, true, 0])
+      assert.deepStrictEqual([keptRecords, sharedClosed, purgedRecord, purgedOpening, teamRecordWithinAYear, teamRecordAfterAYear], [[true, true], 200, 0, 404, true, 0])
     })
     try env.stack.close()
   }
@@ -1640,7 +1641,7 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
       assert.deepStrictEqual(throughProduction, [200, 409, 403])
       assert.deepStrictEqual([usedBefore, usedAfter], [0, 0])
       assert.deepStrictEqual(commented.map((c) => [c.author, c.visitor]), [["Sam", true], ["Lee", true]])
-      assert.deepStrictEqual([reports.status, reports.items.map(({ org: o, project: p, part, why, who }) => [o, p, part, why, who]), reportsByOwner.status], [200, [[org, project, "Design", "It copies a shop", `reviewer:${link}`]], 403])
+      assert.deepStrictEqual([reports.status, reports.items.map(({ org: o, project: p, name, part, why, who }) => [o, p, name, part, why, who]), reportsByOwner.status], [200, [[org, project, "Yoga", "Design", "It copies a shop", `reviewer:${link}`]], 403])
       assert.deepStrictEqual([closedStatus, closedLink, whileOff, reopenedStatus, reopenedLink, whileOn], [200, link, 403, 200, link, 200])
       assert.deepStrictEqual([invitedStatus, byLinkOnceInvited, unlisted], [200, 403, 403])
       assert.deepStrictEqual([inviteBea, inviteNewcomer, beaMailed, beaOnFree], [200, 200, true, [200, 200, 403]])
