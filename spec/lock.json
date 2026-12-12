@@ -1311,7 +1311,7 @@
         "08a75e89b8d0"
       ],
       "Story: Talk to one chat per project / A thread is handed in for review only when nothing it started is still running": [
-        "eedb83efbdeb",
+        "5b73f782248f",
         "9b32e2932fc9",
         "39d527e405bc"
       ],
@@ -1396,6 +1396,11 @@
         "7faa2c19b777",
         "08a75e89b8d0"
       ],
+      "Story: Decide what waits on me / Approving a plan builds the reviewed wording in one answer": [
+        "2fd4a46da288",
+        "66057d210d1e",
+        "9f88d7c05a31"
+      ],
       "Story: Decide what waits on me / A waiting thread leaves waiting only by the person's answer or by being closed": [
         "b2def286fbf0",
         "a51c332663bb",
@@ -1422,9 +1427,13 @@
         "08a75e89b8d0"
       ],
       "Story: Decide what waits on me / Failing checks send a thread back to work, and an agent starts on it": [
-        "7cac21fa53e0",
+        "3503a0e2f183",
         "9aa3c5a2554e",
         "39d527e405bc"
+      ],
+      "Story: Decide what waits on me / An automatic repair uses the builder who submitted the failed revision and stops after three attempts": [
+        "e69b417c1762",
+        "e6b32ab99aeb"
       ],
       "Story: Decide what waits on me / A thread marked Checks failed stays ready for review until its project has a free place, then goes back to work": [
         "00f9f9af93dc",
@@ -1598,6 +1607,11 @@
         "9989f6b477a3",
         "0a50ec56e0af",
         "58571cfa5d60"
+      ],
+      "Story: Check every change / Only failures in editable source can trigger a repair": [
+        "0dc5c9d5e754",
+        "d107b0aa627e",
+        "383c99a46841"
       ],
       "Story: Check every change / A run finds each rule broken, held on traces or held by proof, and a rule it did not reach keeps its last finished state": [
         "e418125f0f01",
@@ -2384,7 +2398,7 @@
         "3fcf1c0d0452"
       ],
       "## Story: Ship to production safely": [
-        "1aee468ba629"
+        "2122bdde5bf8"
       ],
       "Story: Ship to production safely / A version is offered for production only while it can reach main": [
         "09069338fca7",
@@ -2834,7 +2848,7 @@
         "b5f60a17fc9b"
       ],
       "## Story: Edit the PRD and keep the specs in step": [
-        "39b730868968"
+        "1aa666569d11"
       ],
       "Story: Edit the PRD and keep the specs in step / A section links to each story that implements it, and each link remembers the versions at which its two ends last agreed": [
         "0e0148187008",
@@ -2861,7 +2875,7 @@
         "8b7079bac79d"
       ],
       "Story: Edit the PRD and keep the specs in step / A mark is cleared by bringing the other side up to date": [
-        "74aa1feb50ba",
+        "923c55ce4be9",
         "34ec678b2251",
         "381f04d3de5d"
       ],
@@ -2891,7 +2905,7 @@
         "381f04d3de5d"
       ],
       "## Story: Follow a link both ways": [
-        "9dafa0707d1a"
+        "2064b4df58b4"
       ],
       "Story: Follow a link both ways / A section links to a story exactly when the story links back, and a link has both its ends": [
         "e3b0c44298fc",
