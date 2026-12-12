@@ -1237,7 +1237,9 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/builds/ind
             })
             const draftCheck = (revision: string) => effect {
               const frame = try firstFrame(session.watch(draftRef, "checks", checksRunKey(previewRef, revision)))
-              return try Schema.decodeUnknownEffect(Schema.Struct({ result: Schema.String, pausedGrace: Schema.Boolean }))(frame?.state)
+              return try Schema.decodeUnknownEffect(Schema.Struct({
+                result: Schema.String, pausedGrace: Schema.Boolean, billed: Schema.Number, cutOff: Schema.Boolean,
+              }))(frame?.state)
             }
             try session.tool("projects_create", { org, project: draft, origin: "Named", name: "Draft" }, ids.make("IdemKey"))
             try cells.settle()
@@ -1253,11 +1255,11 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/builds/ind
             const interrupted = "7".repeat(40)
             if (stage === "staging") {
               try pushDraft(interrupted)
-              try same(try draftCheck(interrupted), { result: "Running", pausedGrace: false })
+              try same(try draftCheck(interrupted), { result: "Running", pausedGrace: false, billed: 0, cutOff: false })
             }
             try cells.advance(trialLength * 24 * 3_600_000)
             try same([try stateOf(projectRef), try stateOf(draftRef)], [{ funded: false, serving: true }, { funded: false, serving: false }])
-            if (stage === "staging") try same(try draftCheck(interrupted), { result: "Cancelled", pausedGrace: true })
+            if (stage === "staging") try same(try draftCheck(interrupted), { result: "Cancelled", pausedGrace: true, billed: 0, cutOff: false })
             try cells.advance(graceHours * 3_600_000)
             deliver = forward
             try same(try stateOf(projectRef), { funded: false, serving: false })
@@ -1288,7 +1290,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/builds/ind
             try check(delayed.length >= 2, "a project without production receives wallet and check changes")
             for (const signal of delayed) try forward({ ...signal, id: `late:${signal.id}` })
             try same([try stateOf(projectRef), try stateOf(draftRef)], [{ funded: true, serving: true }, { funded: true, serving: false }])
-            try same(try draftCheck(resumed), { result: "Running", pausedGrace: false })
+            try same(try draftCheck(resumed), { result: "Running", pausedGrace: false, billed: 0, cutOff: false })
           }
         }, effect {
           routesDb.close()
