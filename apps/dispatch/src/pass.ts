@@ -91,9 +91,13 @@ export function freshNonce(): string {
   return toBase64Url(crypto.getRandomValues(new Uint8Array(16)))
 }
 
+const ownOrigin = "https://back.invalid"
+
 /** @throws {never} */
 export function pathBack(raw: string | null): string {
-  return raw !== null && raw.startsWith("/") && !raw.startsWith("//") && !raw.includes("\\") ? raw : "/"
+  if (raw === null || !raw.startsWith("/") || [...raw].some((char) => char === "\\" || char.charCodeAt(0) < 0x20 || char.charCodeAt(0) === 0x7f)) return "/"
+  const resolved = URL.parse(raw, ownOrigin)
+  return resolved === null || resolved.origin !== ownOrigin ? "/" : `${resolved.pathname}${resolved.search}${resolved.hash}`
 }
 
 /** @throws {never} */

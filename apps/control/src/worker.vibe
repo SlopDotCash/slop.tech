@@ -4,7 +4,7 @@ import { ProviderInputs, Reason, answeredOutside, cellName, ids, parseCellName, 
 import { mayReadRecord } from "@vc/models"
 import { makeWebRequest } from "./auth.platform.ts"
 import { Cells, sure } from "./cells.vibe"
-import { Credentials, Invites, MisnamedNeeds, TakedownNotice, acting, openSupport, supportOpens, supportSeen, addressOf, belongsTo, invitesInto, misnamedNeeds, needsNothing, offers, orgOf, ownSpaceTaken, permits, readByReasonOnly } from "./edge.auth.vibe"
+import { Credentials, Invites, MisnamedNeeds, TakedownNotice, acting, openSupport, supportOpens, supportSeen, addressOf, belongsTo, invitesInto, misnamedNeeds, needsNothing, offers, orgOf, ownSpaceTaken, paysToEdit, permits, readByReasonOnly } from "./edge.auth.vibe"
 import { absoluteUrl, digest, webHeaders } from "./edge.web.ts"
 import { keepHelperLog, proxyCompletion, readCall } from "./gateway.vibe"
 import { handleGitRepoToken, handleGitSmartHttp } from "./git.vibe"
@@ -148,6 +148,8 @@ effect function invited(raw: unknown, email: string | undefined, origin: string,
 
 const takedownTools: ReadonlySet<string> = new Set(["hosting_takeDown", "review_takeDown"])
 
+const paidTools: ReadonlySet<string> = new Set(["hosting_connectDomain"])
+
 effect function toldWhy(input: unknown, origin: string, idem: IdemKey) {
   const invites = try Effect.serviceOption(Invites)
   const notice = Schema.decodeUnknownOption(TakedownNotice)(input)
@@ -168,6 +170,7 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, asked: unkno
   const who = try Effect.option(acting(evidence, whose, mode, name, tool.instance.as.includes("Staff")))
   const needs = tool.instance.needs
   if (Option.isNone(who) || !permits(who.value, needs, mode)) return { status: 403, reply: refused({ kind: "NotPermitted", needs }) }
+  if (paidTools.has(name) && who.value.principal.kind === "person" && !(try paysToEdit(who.value.principal.person))) return { status: 403, reply: refused({ kind: "NotPermitted", needs: "PaidPlan" }) }
   if (name === "identity_deleteAccount" && evidence.kind === "session" && (try keptByATeam(evidence.person))) return refusedHere("deleteAccount")
   if (try madeWhereTaken(name, input.value, evidence)) return refusedHere("makeSpace")
   if (name === "identity_invite" && asking.email === undefined) return { status: 400, reply: refused({ kind: "NotAnInput", issues: "an invite names the address it goes to" }) }

@@ -1806,7 +1806,7 @@ pure def waysOffered(dom: Dm::Domain, access: Access, account: B::Account, a: H:
 
 pure def lawAWayOfferedIsOneDomainsTakes(dom: Dm::Domain, access: Access, account: B::Account, a: H::App, paused: bool): bool =
   waysOffered(dom, access, account, a, paused) implies
-    (Dm::canConnect(dom, "www.shop.example", "shop.example", "o1/p1", domainSenderOf(access)) and
+    (Dm::canConnect(dom, "www.shop.example", "shop.example", "o1/p1", "t1", domainSenderOf(access)) and
      Dm::canBuy(dom, "www.shop.example", "shop.example", "o1/p1", "per_1", "ord_1", 1200, domainSenderOf(access)) and
      a.preview > 0 and Pr::isPaid(account.plan) and not(paused))
 

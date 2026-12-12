@@ -325,6 +325,28 @@ export async function deleteCustomHostname(config: CloudflareConfig, hostnameId:
   return true;
 }
 
+interface DnsAnswer {
+  readonly Status?: number;
+  readonly Answer?: readonly { readonly name?: string; readonly type?: number; readonly data?: string }[];
+}
+
+const cnameType = 5;
+
+function withoutDot(name: string): string {
+  return name.toLowerCase().replace(/\.$/, "");
+}
+
+export async function cnameOf(dnsUrl: string, hostname: string, namespace?: string): Promise<string> {
+  const url = `${trimSlash(dnsUrl)}/dns-query?name=${encodeURIComponent(hostname)}&type=CNAME`;
+  const response = await fetch(url, {
+    headers: { accept: "application/dns-json", ...(namespace !== undefined && namespace !== "" ? { "x-vibestack-namespace": namespace } : {}) },
+  });
+  if (!response.ok) throw new Error(`dns lookup of ${hostname} failed (${response.status})`);
+  const answer = (await response.json()) as DnsAnswer;
+  const found = answer.Answer?.find((record) => record.type === cnameType && withoutDot(record.name ?? "") === withoutDot(hostname));
+  return found?.data === undefined ? "" : withoutDot(found.data);
+}
+
 function routeUrl(config: CloudflareConfig, key: string): string {
   return `${trimSlash(config.apiUrl)}/client/v4/accounts/${encodeURIComponent(config.accountId)}/storage/kv/namespaces/${encodeURIComponent(config.routes)}/values/${encodeURIComponent(key)}`;
 }

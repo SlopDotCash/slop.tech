@@ -9,9 +9,10 @@ the person's own in [Domains](./domains.md).
 Why: [PRD, Preview, publish and domains](../product/prd.md#preview-publish-and-domains).
 
 The preview answers at `<name>--preview.slop.tech` and the published app at
-`<name>.slop.tech`. A built app keeps its storage and its users' sign-in in
-its own SQLite Durable Objects; nothing here offers a database, a
-long-running service or a secret to set.
+`<name>.slop.tech`. Each version is served from the files its build made;
+nothing here offers a database, a long-running service or a secret to set.
+Storage and sign-in for a built app's own users, which the PRD asks for, are
+not built yet: a version is its files and nothing else.
 
 ## Story: Open the preview
 
@@ -131,8 +132,10 @@ minutes. Only opening a page is ever sent to slop.tech: a page already open
 keeps its requests and form posts answered for twelve hours, and after that,
 or once the epoch moved, is asked to reload. While the preview is open to anyone, slop.tech gives a
 pass that names no one, without asking anyone to sign in. Anyone else sees
-a plain page saying the preview is private. The app never sees the pass, slop.tech's own sign-in, or a cookie
-it could set for slop.tech as a whole.
+a plain page saying the preview is private. The app never sees the pass or slop.tech's own sign-in, and
+a cookie it sets in a reply is kept to its own address. A cookie a page's
+own script sets for slop.tech as a whole still reaches every other app until
+slop.tech is on the Public Suffix List.
 
 ```quint
 pure val epochValues = Set(1, 2, 3)
@@ -346,7 +349,9 @@ app taken down shows the takedown as its one status. A preview taken down
 here answers nobody, its owner included; the staff console sends this for a
 reported preview, and Review's takedown of the App preview part only for a
 reported shared link to it, which still opens for its owner. The reason is
-at most 500 characters.
+at most 500 characters. Each takedown and each putting back goes in the
+space's record, under Publishing, naming the staff member who did it and,
+for a takedown, why.
 
 ```quint
 pure def isDown(a: App, part: Part): bool = (if (part == ThePreview) a.previewDown else a.publishedDown) != ""
@@ -441,7 +446,7 @@ pure val acceptBillingResumeHosting: W::Wire = {
 
 pure val acceptDomainsMovedHosting: W::Wire = {
   name: "domainsMovedHosting", side: W::Accept, from: "hosting__domains",
-  after: Set("connect", "seeRecord", "findProblem", "disconnect", "letGo", "buy", "priced", "unavailable", "paid", "unpaid", "registered", "failRegistration", "use", "setRenews", "remind", "renew", "renewAgain", "quoted", "notQuoted", "movedOut", "renewed", "failRenewal", "expire"),
+  after: Set("connect", "seeRecord", "findProblem", "abandon", "disconnect", "letGo", "buy", "priced", "unavailable", "paid", "unpaid", "registered", "failRegistration", "use", "setRenews", "remind", "renew", "renewAgain", "quoted", "notQuoted", "movedOut", "renewed", "failRenewal", "expire"),
   to: "hosting", does: "hearDomain", as: "Domains", onRefused: W::Drop, machine: reflected
 }
 

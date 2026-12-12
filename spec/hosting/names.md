@@ -91,6 +91,9 @@ pure def release(n: Names, project: str, by: Sender): Names =
 
 ### Staff reserve a name nobody holds, and let a reserved name go
 
+Each reserving and letting go goes in the platform's record, under Staff,
+naming the staff member and the name.
+
 ```quint
 pure def canReserve(n: Names, name: str, by: Sender): bool =
   by == Staff and not(claimed(n, name)) and not(n.reserved.includes(name))

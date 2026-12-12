@@ -839,7 +839,7 @@ which parts are new.
 | Build machines | Sandboxes from Boat, each running the helper `vc-box task` from `apps/box`; warm spares from `containers`; one machine per check run | Exists; egress narrows to the gateway proxy and package sources, a check machine's to package sources and the repository |
 | Build cache | Stage results in R2 under the hash of their inputs, recorded by `cache`; the cache-gateway Worker is deployed and nothing calls it yet | Exists, unseen |
 | The apps people build | Workers for Platforms, one script per app and per preview or published; the dispatch Worker routes by address (`apps/dispatch`) | Exists; nothing writes route records yet, and dispatch has no check of who may see a preview |
-| An app's storage and its users' sign-in | SQLite Durable Objects belonging to the app | Storage exists; Postgres and long-running services on Railway are removed |
+| An app's storage and its users' sign-in | SQLite Durable Objects belonging to the app | Not built: a version is uploaded as its static files only; Postgres and long-running services on Railway are removed |
 | Connected domains | Cloudflare for SaaS custom hostnames, with the dispatch Worker as origin | Partly there (connect only) |
 | Bought domains | A registrar reseller's API, behind one interface | New |
 | Sign-in | Better Auth on Workers | Exists; device codes and agent sign-in are removed |
@@ -944,7 +944,7 @@ proposes the tests that go with them.
 | Saving a story spends a call | A person spends a call without meaning to | The button states the cost; "Save only" sits beside it |
 | Every prompt and output is stored | The product's largest privacy liability | Masking, deletion with the project or account, recorded staff reads, a plain privacy page approved before launch |
 | Each call passes through the marketplace and a provider that slop.tech does not control | A provider could keep content | Trusted providers; the gateway's seller-private setting; no promise of zero retention; ask for a data processing agreement |
-| Apps are served under slop.tech, the same registrable domain as the product | A built app could try to read or set the product's cookies | Host-only session cookies on the product's own host; dispatch strips cookies and sign-in headers; a separate apps domain stays an option |
+| Apps are served under slop.tech, the same registrable domain as the product | A built app could try to read or set the product's cookies, and a page's own script can set a cookie for slop.tech that every other app receives | Host-only session cookies on the product's own host; dispatch strips cookies and sign-in headers and keeps the cookies an app sets in its replies to its own address; before launch slop.tech goes on the Public Suffix List (private section), or apps move to a separate apps domain |
 | App names are one global space | Squatting and impersonation | Reserved names, refusal of look-alikes, report and takedown |
 | Anyone-with-the-link previews and published apps are open to the internet | Phishing pages on slop.tech addresses; traffic cost with no usage price | Report links, staff takedown, a fair-use ceiling per app watched by staff |
 | A restricted preview must know who the visitor is, at an address the product's sign-in cookie does not reach | Restricted previews leak or lock everyone out | The one-time pass in [Architecture](#architecture), specified and tested before previews can be restricted |

@@ -154,6 +154,7 @@ const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`
 
 export function renewalText(r: Reminder): { readonly subject: string; readonly text: string } {
   const on = new Date(r.ends).toISOString().slice(0, 10)
+  if (r.failed) return { subject: `${r.about} did not renew`, text: `We could not renew your domain ${r.about} for ${dollars(r.amount)}, so it ends on ${on} unless it renews before then. We will try again before that day; to renew it now, check your card under Billing and press Renew again under Domain in your app.` }
   return r.renews
     ? { subject: `${r.about} renews on ${on}`, text: `Your domain ${r.about} renews on ${on} for ${dollars(r.amount)} a year, charged to the card you paid with. To let it end instead, switch renewal off under Domain in your app.` }
     : { subject: `${r.about} ends on ${on}`, text: `Your domain ${r.about} ends on ${on}. Renewal is off; switch it on under Domain in your app to keep it for another year at ${dollars(r.amount)}.` }
@@ -749,8 +750,8 @@ export const billing = defineArea({
     ),
     accept(
       acceptHostingRemindBilling.instance,
-      Schema.Struct({ about: Schema.String, amount: Schema.Int, renews: Schema.Boolean, ends: Schema.Number }),
-      (m) => ({ event: { type: "remindRenewal" as const, about: m.about, amount: m.amount, renews: m.renews, ends: m.ends } satisfies Event, detail: undefined }),
+      Schema.Struct({ about: Schema.String, amount: Schema.Int, renews: Schema.Boolean, ends: Schema.Number, failed: Schema.optional(Schema.Boolean) }),
+      (m) => ({ event: { type: "remindRenewal" as const, about: m.about, amount: m.amount, renews: m.renews, ends: m.ends, failed: m.failed ?? false } satisfies Event, detail: undefined }),
       fromHosting,
     ),
     accept(
