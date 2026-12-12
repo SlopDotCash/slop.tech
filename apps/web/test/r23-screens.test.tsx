@@ -1,7 +1,7 @@
 // spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/prd/index.md, "Story: Follow a link both ways"; spec/prd/index.md, "Story: See whether each rule holds"; spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/builds/index.md, "Story: Build for every screen"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own"; spec/agents/index.md, "Story: Bring my own subscriptions"; spec/agents/index.md, "Story: See my limits"; spec/agents/index.md, "Story: Keep working when a limit hits"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Delete my account"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/identity/index.md, "Story: Answer a support question"; spec/approvals/index.md, "Story: Answer from anywhere"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/containers/index.md, "Story: Clean up after me"
 // @vitest-environment happy-dom
 import { assert, it } from "@effect/vitest"
-import { ids } from "@vc/kit"
+import { ids, threadNumberOf } from "@vc/kit"
 import { Layer, ManagedRuntime, Schema } from "effect"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
@@ -52,6 +52,9 @@ const endedLink = "b".repeat(64)
 const invalidPreviewLink = "d".repeat(64)
 const designOrg = ids.make("OrgId")
 const designProject = ids.make("ProjectId")
+const alternateThread = ids.make("ThreadId")
+const alternateSha = "f".repeat(40)
+const alternateUrl = `https://tenant.slop.tech/_slop/preview/${"e".repeat(64)}/${alternateSha}/`
 
 interface ServerOptions {
   readonly refuseBuild?: boolean
@@ -355,8 +358,12 @@ function makeServer(options: ServerOptions = {}) {
       if (sub === `list:${org}:waiting` || (sub === `list:${org}:projects` && role !== "Billing")) return sseResponse([])
       if (Object.hasOwn(scenes, sub)) {
         const rows = sub === `project:${org}/${project}/hosting/` ? [{
-          kind: "hosting_detail", previews: [{ thread: 1, threadId: "t1", sha: "b".repeat(40), state: "Live",
-            previewUrl: `https://tenant.slop.tech/_slop/preview/${"a".repeat(64)}/${"b".repeat(40)}/` }],
+          kind: "hosting_detail", previews: [
+            { thread: 1, threadId: "t1", sha: "b".repeat(40), state: "Live",
+              previewUrl: `https://tenant.slop.tech/_slop/preview/${"a".repeat(64)}/${"b".repeat(40)}/` },
+            ...(options.unsharedRevision ? [{ thread: threadNumberOf(alternateThread), threadId: alternateThread,
+              sha: alternateSha, state: "Live", previewUrl: alternateUrl }] : []),
+          ],
         }] : undefined
         const frame = { seq: 1, state: scenes[sub], rows }
         return sseResponse([`event: frame\ndata: ${JSON.stringify({ sub, frame })}\n\n`])
@@ -477,6 +484,19 @@ it(`Design screen and bare Client Review surface handle versions, share links, c
     org: designOrg, project: designProject, threadId: "t1", sha: "b".repeat(40),
   }))
   await changed.close()
+
+  const previews = mountApp(`/${designOrg}/${designProject}/design?view=review&thread=t1&revision=${"b".repeat(40)}&section=deposits&story=s4`, { unsharedRevision: true })
+  const version = await vi.waitFor(() => document.querySelector<HTMLSelectElement>("#design-version") ?? assert.fail("no preview selector"))
+  assert.strictEqual(version.value, "t1")
+  setSelect(version, alternateThread)
+  await vi.waitFor(() => assert.strictEqual(document.querySelector("iframe")?.getAttribute("src"), alternateUrl))
+  const edit = [...document.querySelectorAll("a")].find((link) => link.textContent === "Edit with Chat") ?? assert.fail("no edit link")
+  act(() => edit.click())
+  await vi.waitFor(() => assert.deepStrictEqual(Object.fromEntries(new URLSearchParams(window.location.search)), {
+    view: "edit", thread: alternateThread, revision: alternateSha,
+  }))
+  assert.strictEqual(window.location.pathname, `/${designOrg}/${designProject}/design`)
+  await previews.close()
 
   const review = mountApp(`/r/${sharedLink}`, { signedIn: false })
   await review.shows("What changed since your last visit: v2 · fixed comment 1")

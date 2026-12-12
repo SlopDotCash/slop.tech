@@ -312,6 +312,9 @@ Spec: [review](../review/). Prototype: `#design`, `#review`.
 
 - Every project has a clickable prototype, versioned. Agents publish a new
   version; nothing overwrites an old one.
+- In Design, choosing a preview keeps its thread and revision together.
+  Edit with Chat opens that same thread and revision. Switching threads
+  clears the previous thread’s section and story.
 - A client link opens the newest version to anyone who has it. The reviewer
   gives a name, no account, before their first comment, reply or verdict, and
   may add an email to be told of new versions.
