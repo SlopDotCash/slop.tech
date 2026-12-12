@@ -2,6 +2,7 @@
 import { Button, Spinner } from "@repo/ui"
 import { Stream } from "effect"
 import { lazy, type ReactNode, Suspense, useReducer } from "react"
+import { loadHomeDraft } from "./attachments.ts"
 import { firstOpenWorkspace } from "./frames.vibe"
 import { Icon } from "./Icon.tsx"
 import { Link } from "./Link.tsx"
@@ -18,6 +19,7 @@ import { Home } from "./screens/public/Home.tsx"
 import { Pricing } from "./screens/public/Pricing.tsx"
 import { NotFound, PublicLayout } from "./screens/public/PublicLayout.tsx"
 import { InviteBanner, type Mode, SignIn } from "./screens/public/SignIn.tsx"
+import { Gallery } from "./screens/public/Showcase.tsx"
 import { Start } from "./screens/public/Start.tsx"
 import { ReviewScreen } from "./screens/review/ReviewScreen.tsx"
 import { type Viewer, viewer as viewerStream } from "./session.vibe"
@@ -166,6 +168,9 @@ function Page({ runtime, viewer, here }: { readonly runtime: AppRuntime; readonl
 function SessionPage({ runtime, retry }: { readonly runtime: AppRuntime; readonly retry: () => void }) {
   const viewer = useLive(runtime, "viewer", () => viewerStream)
   const here = useHere()
+  const publicFallback = viewer.kind === "failed" && (here.route?.place === "pricing" ||
+    (here.route?.place === "home" && !loadHomeDraft().person && !here.kept.person))
+  if (publicFallback) return <Page runtime={runtime} viewer={undefined} here={{ ...here, kept: {} }} />
   if (viewer.kind === "waiting" || viewer.kind === "failed") {
     const waiting = viewer.kind === "waiting"
     return (
@@ -175,6 +180,7 @@ function SessionPage({ runtime, retry }: { readonly runtime: AppRuntime; readonl
             {waiting ? "Checking your session" : viewer.error?.reason ?? "Could not check your session."}
           </h1>
           {waiting ? <Spinner aria-hidden /> : <Button onClick={retry}>Try again</Button>}
+          {!waiting && here.route?.place === "home" ? <Link to="/examples">Explore projects</Link> : null}
         </div>
       </Bare>
     )
@@ -188,7 +194,26 @@ function SessionPage({ runtime, retry }: { readonly runtime: AppRuntime; readonl
   )
 }
 
+const Guest = lazy(() => import("./screens/guest/Guest.tsx"))
+
 export function App({ runtime }: { readonly runtime: AppRuntime }) {
   const [attempt, retry] = useReducer((previous: number) => previous + 1, 0)
+  const { route } = useHere()
+  if (route?.place === "example") {
+    const { project } = route.params
+    return (
+      <>
+        <title>{route.title + " · slop.tech"}</title>
+        {!project ? (
+          <PublicLayout place="example" signinMode={null} viewer={undefined}>
+            <div className="mx-auto max-w-6xl"><Gallery standalone /></div>
+          </PublicLayout>
+        )
+          : project === "feed" || project === "cash" || project === "operator"
+          ? <Suspense fallback={<Spinner />}><Guest key={project} project={project} /></Suspense>
+          : <NotFound viewer={undefined} />}
+      </>
+    )
+  }
   return <SessionPage key={attempt} runtime={runtime} retry={retry} />
 }

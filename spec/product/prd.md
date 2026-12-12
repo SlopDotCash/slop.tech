@@ -90,17 +90,18 @@ flowchart LR
   S --> B
 ```
 
-A project has four places, always in this order:
+A project keeps the selected thread across five places in this order.
 
 | Place | Shows | Prototype |
 |---|---|---|
 | Chat | The conversation, its threads, each thread's changes and checks | `#chat` |
-| PRD | Sections, each with the stories, rules and Quint that carry it out | `#prd` |
-| Design | The prototype, its versions, client comments | `#design`, `#review` |
-| Ship | Web hosting and each store or desktop target, including trying it on a device | `#ship` |
+| Plan | Full PRD with linked sections, user stories, service behavior, rules and their verification status | `#prd` |
+| Design | The checked prototype, a chat for changes, versions and client comments | `#design`, `#review` |
+| Build | The revision, change summary, test results, repairs and preview link | `#build` |
+| Publish | Release review, web hosting, domains, sharing metadata, stores and devices | `#ship` |
 
 Always in view: the **Meter** (this month's spend against the cap, in the
-desktop rail and the phone top bar, for a role that sees usage), **N running** (what is running now, in
+project header or organization navigation, for a role that sees usage), **N running** (what is running now, in
 every project's top bar while anything runs) and the **bell** (Waiting on you).
 
 An action shows its button busy until the server answers; a failure keeps the
@@ -134,7 +135,7 @@ prototype by `node prototype/journeys.mjs`, at desktop and phone widths.
 | # | Journey | Steps | Requirements |
 |---|---|---|---|
 | 1 | **First app from my agent** | Run one command in Claude Code → sign in by device code → say what to build → the agent creates the project; its first thread writes the PRD and first spec → preview link in the terminal | [Connect](#connect-your-agent), [Projects](#projects-and-repositories), [PRD and specs](#prd-and-specs) |
-| 2 | **First app in the browser** | Type a prompt on the home page → sign up, the prompt is kept → connect your agent → the project is made from the prompt and the plan becomes threads → merge → preview | [Projects](#projects-and-repositories), [PRD and specs](#prd-and-specs), [Chat](#chat), [Agents](#agents-and-subscriptions) |
+| 2 | **First app in the browser** | Type a prompt on the home page → sign up, the prompt is kept → review and refine the plan → approve the build → inspect the preview → check results → merge → approve publication | [Projects](#projects-and-repositories), [PRD and specs](#prd-and-specs), [Chat](#chat), [Agents](#agents-and-subscriptions) |
 | 3 | **Start local, continue in the cloud** | Close the laptop mid-task → the thread offers "Continue in the cloud" → work moves as a branch and a note → resume from the browser or phone | [Handoff](#start-local-continue-in-the-cloud) |
 | 4 | **Client review** | Share the prototype → the client opens the link, pins a comment and gives a name → the builder sends the comment to an agent → the client sees what changed and approves | [Review](#prototype-and-client-review) |
 | 5 | **A limit hits** | The 5-hour window fills → the next thread opens on another vendor's agent, or on an API key under its monthly limit, or waits for the reset; a second account of the same vendor asks first | [Agents](#agents-and-subscriptions) |
@@ -157,13 +158,18 @@ Spec: [projects](../projects/). Prototype: `#projects`, `#settings`.
   repository, cache namespace, preview environment and first container are
   provisioned without a question. A project can also start from an existing
   repository, pushed from the CLI ([`vibecloud push`](#connect-your-agent))
-  or imported through the GitHub App; the checks run on it as on any push. A
+  or imported from a public GitHub repository. Checks run on the copied revision. A
   prompt typed on the home page before sign-up (together with any attached
   images, HTML, PDFs, Markdown, or plain text files) is kept through sign-up
-  and never asked for again; once the person has connected their agent, the
-  first project is made from it. A project made from a prompt starts with a
-  PRD that holds the prompt and a first story with its rules, written by its
-  first thread.
+  and never asked for again. Starting in the browser requires no desktop agent.
+  The first thread drafts the PRD. A person can ask for changes or edit the
+  section text, then approve the plan to begin building. Design changes
+  carry the current requirements into the next revision. A draft never counts
+  as proof. The Build view reads the results for the exact submitted revision.
+- Before sign-in, the homepage presents a single brief with file attachments,
+  a five-stage walkthrough, catalog prices and three read-only examples.
+  Each example identifies its source and separates the captured application
+  from its build evidence. No visitor can mutate the original project.
 - The repository is managed and hidden. Every thread that changes code works on its own branch.
   A change is reviewed in VibeCloud, inside its thread: files, diff, checks,
   preview, merge.
@@ -264,8 +270,16 @@ Stories: [Give a goal and let it run](../swarm/index.md#story-give-a-goal-and-le
 
 Spec: [prd](../prd/). Prototype: `#prd` (`#specs` opens it).
 
-- The PRD is edited in place. Each section links to the stories that
-  implement it, and each story links back.
+- Plan opens on the full PRD. Selecting a section focuses its text, linked
+  stories and checks. Stories describe visible screens and components, data
+  changes, permissions, background work, failure states and recovery.
+- A person can describe a change in Chat or edit a section in place. An
+  unfinished edit blocks approval. If another person changes the document
+  first, the editor keeps their draft. A plan drafted against an older main
+  revision needs a fresh review before a build can proceed.
+- A generated plan identifies remaining work. Only linked spec stories have
+  rule results. A successful build alone says nothing about an unimplemented
+  requirement. Each linked story points back to its section.
 - A link is **in step** when both ends were reconciled together. Editing the
   PRD marks the link **PRD ahead**, shown as "Story out of date"; a spec change
   marks it **spec ahead**, shown as "PRD out of date".
@@ -358,7 +372,17 @@ Stories: [Never install twice](../cache/index.md#story-never-install-twice),
 
 ### Checks
 
-Spec: [checks](../checks/). Prototype: `#chat` (a thread's checks).
+Spec: [checks](../checks/). Prototype: `#build`.
+
+- Build shows which revision ran, what changed, what passed, and what needs
+  attention. A failed thread check starts up to three automatic repairs
+  per instruction. A repeated failure asks the person for direction.
+  Remaining requirements stay visible through release review.
+- The built-in editor works on React views and sharing metadata in Slop
+  starter projects. Imported repositories use Git for code changes. Their
+  source and checks remain tied to the imported revision. The example
+  workspaces distinguish local packaging, tested service behavior and
+  hosted delivery.
 
 - Every push to a thread's branch is checked: set up, generate, model,
   simulate, replay, types, proofs, tests, click-through, deploy preview.
@@ -394,6 +418,10 @@ Spec: [hosting](../hosting/). Prototype: `#ship`, `#settings` (secrets).
   idle; sleeping does not change the fee.
 - Every thread has a preview at its own address. A preview expires 7 days
   after its last deploy.
+- Publish reviews the checked revision on main. The preview and release
+  have separate checks. The person can inspect the page title, search
+  description and social image and request a change in Chat. A follow-up
+  edit uses the merged project files and requires new checks.
 - Production takes only a version whose checks passed, and only with an
   approval from someone allowed to give it.
 - Production can be rolled back to any earlier version in one step. The

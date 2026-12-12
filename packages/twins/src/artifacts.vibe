@@ -1,4 +1,5 @@
 import type { Controls, Twin } from "./twin.vibe"
+import { NAMESPACE_HEADER } from "./server.vibe"
 import { apiTokens, identifier } from "./cloudflare.vibe"
 import { type Json, bearer, bodyJson, deliver, discard, header, hmacHex, iso, origin, query, randomToken, refusals, reply, run, sameText, scratchDir, segments, utf8, lifetimeOf } from "./boat.vibe"
 
@@ -506,7 +507,11 @@ effect function copyRepo(world: ArtifactsWorld, request: HttpServerRequest.HttpS
   ]
   const protocols = label === "import" ? ["-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "protocol.http.allow=always"] : []
   const id = `repo_${randomToken(10)}`
-  const cloned = try runGit([...protocols, "clone", "--bare", "--quiet", ...options, "--", url, gitDirOf(world, id)], { env: { GIT_TERMINAL_PROMPT: "0" } })
+  const github = /^https:\/\/github\.com\/([a-z0-9-]+\/[a-z0-9_.-]+)$/i.exec(url)
+  if (github && !/^http:\/\/(?:localhost|127\.0\.0\.1):[0-9]+$/.test(base)) return try artFail(400, 10104, "Invalid twin origin")
+  const sourceUrl = github ? `${base}/github/git/${github[1]}.git` : url
+  if (github) protocols.push("-c", `http.extraHeader=${NAMESPACE_HEADER}: ${world.controls.namespace}`, "-c", "credential.helper=", "-c", "http.followRedirects=false")
+  const cloned = try runGit([...protocols, "clone", "--bare", "--quiet", ...options, "--", sourceUrl, gitDirOf(world, id)], { env: { GIT_TERMINAL_PROMPT: "0" } })
   if (cloned.code !== 0) return try artFail(label === "import" ? 400 : 500, label === "import" ? 10104 : 10400, cloned.stderr.trim())
   try runGit(["--git-dir", gitDirOf(world, id), "config", "http.receivepack", "true"])
   const head = utf8((try runGit(["--git-dir", gitDirOf(world, id), "symbolic-ref", "--short", "HEAD"])).stdout).trim()

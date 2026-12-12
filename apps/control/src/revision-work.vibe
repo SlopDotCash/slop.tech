@@ -53,12 +53,18 @@ export function makeLeasedRevisionWork(
         const checks = try checkRevisionInSandbox(sandboxId)
         if (checks.kind === "failed") return { source: revision, outcome: checks }
         const started = try Clock.monotonicTimeNanos
-        const bundle = buildRevisionInSandbox(config, sandboxId, revision, true) catch effect (failure) => {
-          if (failure.retryable) throw failure
-          return undefined
+        const bundle = try Effect.result(buildRevisionInSandbox(config, sandboxId, revision, true))
+        if (Result.isFailure(bundle)) {
+          if (bundle.failure.retryable) throw bundle.failure
+          return {
+            source: revision,
+            outcome: {
+              kind: "failed" as const, seconds: checks.seconds, failedSeconds: try elapsedSeconds(started),
+              ...(bundle.failure.stage === "artifact" ? { issue: "invalidArtifact" as const } : {}),
+            },
+          }
         }
-        if (bundle === undefined) return { source: revision, outcome: { kind: "failed" as const, seconds: checks.seconds, failedSeconds: try elapsedSeconds(started) } }
-        const artifact = try uploadRevision(dispatch, bundle)
+        const artifact = try uploadRevision(dispatch, bundle.success)
         return {
           source: revision,
           outcome: { kind: "passed" as const, seconds: [...checks.seconds, try elapsedSeconds(started)], artifact },

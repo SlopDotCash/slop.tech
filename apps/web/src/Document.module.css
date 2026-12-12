@@ -1,0 +1,125 @@
+.reader :is(h2, h3, h4) {
+  margin: 38px 0 16px;
+}
+
+.copy {
+  line-height: 1.72;
+}
+
+.copy :is(p, ul, ol, pre, blockquote, .table),
+.reader > pre {
+  margin: 15px 0;
+}
+
+.copy p,
+.copy li {
+  color: color-mix(in oklch, var(--foreground) 87%, var(--background));
+}
+
+.copy a {
+  color: var(--primary);
+}
+
+.copy a:hover,
+.reader h2 a:hover,
+.reader h3 a:hover {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.copy strong {
+  color: var(--foreground);
+  font-weight: 695;
+}
+
+.copy li + li {
+  margin-top: 6px;
+}
+
+.copy ol,
+.copy ul {
+  padding-left: 24px;
+}
+
+.copy ol {
+  list-style: decimal;
+}
+
+.copy ul {
+  list-style: disc;
+}
+
+:where(.reader, .copy) :is(code, pre) {
+  font: 500 13px/1.7 var(--font-mono);
+  background: var(--card);
+  border-radius: 6px;
+}
+
+.reader code {
+  padding: 2px 4px;
+}
+
+.reader pre,
+.copy pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 18px;
+  border: 1px solid var(--border);
+}
+
+.table {
+  overflow: auto;
+}
+
+.table table {
+  border-collapse: collapse;
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+.table th,
+.table td {
+  text-align: left;
+  padding: 12px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+
+.table th {
+  color: var(--muted-foreground);
+  font-weight: 620;
+}
+
+.copy blockquote {
+  padding-left: 20px;
+  border-left: 2px solid var(--primary);
+}
+
+@media (width < 48rem) {
+  .table tr,
+  .table td {
+    display: block;
+  }
+
+  .table thead {
+    display: none;
+  }
+
+  .table tr {
+    border-bottom: 1px solid var(--border);
+    padding: 12px 0;
+  }
+
+  .table td {
+    padding: 7px 0;
+    border: 0;
+  }
+
+  .table td::before {
+    content: attr(data-title);
+    display: block;
+    font-size: 13px;
+    color: var(--muted-foreground);
+    font-weight: 660;
+  }
+}

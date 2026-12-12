@@ -1,6 +1,6 @@
-import { Context, Effect, Option, Schema } from "effect";
-import { ArtifactsRepoReply, ArtifactsTokenReply, artifactsRepoName, Clock, ProviderInputs } from "@vc/kit";
-import type { CellRef, Endpoints, OrgId, ProjectId } from "@vc/kit";
+import { Context, Effect, Option } from "effect";
+import { Clock, ProviderInputs } from "@vc/kit";
+import type { CellRef, Endpoints, OrgId, ProjectId, SourceRevision } from "@vc/kit";
 import type { Target } from "../gen/projects.ts";
 
 const encoder = new TextEncoder();
@@ -10,6 +10,7 @@ export interface ArtifactsRepoInfo {
   readonly name: string;
   readonly cloneUrl: string;
   readonly defaultBranch: string;
+  readonly importRevision?: SourceRevision;
 }
 
 export interface MintedRepoToken {
@@ -35,7 +36,7 @@ export interface ProjectExportBundle {
 type ProjectRepository = Pick<Extract<CellRef, { readonly kind: "project" }>, "org" | "project">;
 
 export interface ProjectsProviderShape {
-  readonly createArtifactsRepo: (repo: ProjectRepository) => Effect.Effect<ArtifactsRepoInfo, { readonly retryable: boolean }>;
+  readonly createArtifactsRepo: (repo: ProjectRepository, importRepo?: string) => Effect.Effect<ArtifactsRepoInfo, { readonly retryable: boolean; readonly importError?: string }>;
   readonly deleteArtifactsRepo: (repo: ProjectRepository) => Effect.Effect<void, { readonly retryable: boolean }>;
   readonly mintRepoToken: (repo: ProjectRepository, scope: "read" | "write", ttlSeconds?: number) => Effect.Effect<MintedRepoToken, { readonly retryable: boolean }>;
   readonly ensureCacheNamespace: (projectKey: string) => Effect.Effect<void, { readonly retryable: boolean }>;
@@ -289,106 +290,23 @@ function parseJsonSafe(text: string): Record<string, unknown> {
   }
 }
 
-type ProjectOperations = Omit<ProjectsProviderShape, "ensureCacheNamespace" | "preparePreviewEnvironment" | "prepareFirstContainer">;
+export type RepositoryOperations = Pick<ProjectsProviderShape, "createArtifactsRepo" | "deleteArtifactsRepo" | "mintRepoToken">;
+type ProjectOperations = Omit<ProjectsProviderShape, keyof RepositoryOperations | "ensureCacheNamespace" | "preparePreviewEnvironment" | "prepareFirstContainer">;
 
 /** @throws {never} */
-export function projectOperations(secrets: Readonly<Record<string, string>>, endpoints: Endpoints, hosted: boolean): ProjectOperations {
-  const artifactsBase = trimSlash(endpoints.artifacts);
+export function projectOperations(secrets: Readonly<Record<string, string>>, endpoints: Endpoints): ProjectOperations {
   const githubBase = trimSlash(endpoints.github);
   const r2Base = trimSlash(endpoints.r2);
-  const accountId = secrets.CF_ACCOUNT_ID ?? "0123456789abcdef0123456789abcdef";
-  const artifactsNs = secrets.ARTIFACTS_NAMESPACE ?? "vibecloud";
-  const artifactsToken = secrets.ARTIFACTS_TOKEN ?? "";
   const githubToken = secrets.GITHUB_INSTALLATION_TOKEN ?? "";
   const exportBucket = secrets.EXPORT_BUCKET ?? "vc-exports";
 
-  const artifactsHeaders: Record<string, string> = {
-    "content-type": "application/json",
-    ...(artifactsToken !== "" ? { authorization: `Bearer ${artifactsToken}` } : {}),
-  };
   const githubHeaders: Record<string, string> = {
     "content-type": "application/json",
     accept: "application/vnd.github+json",
     ...(githubToken !== "" ? { authorization: `Bearer ${githubToken}` } : {}),
   };
 
-  const artifactsAccount = `${artifactsBase}/client/v4/accounts/${encodeURIComponent(accountId)}/artifacts/namespaces`;
-  const artifactsNamespace = `${artifactsAccount}/${encodeURIComponent(artifactsNs)}`;
-  const repoEndpoint = (name: string) => `${artifactsNamespace}/repos/${encodeURIComponent(name)}`;
-  const providerFailure = (error: unknown) => ({
-    retryable: typeof error === "object" && error !== null && "retryable" in error ? error.retryable === true : true,
-  });
-  const artRequest = (url: string, method: string, body?: unknown, signal?: AbortSignal) => globalThis.fetch(url, {
-    method,
-    signal,
-    redirect: "manual",
-    headers: artifactsHeaders,
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
-  function requireSuccess(response: Response) {
-    if (!response.ok) throw Object.assign(new Error(`artifacts request failed (${response.status})`), {
-      retryable: response.status >= 500 || response.status === 429,
-    });
-  }
-
   return {
-    createArtifactsRepo: (repo) =>
-      Effect.tryPromise({
-        try: async (signal) => {
-          const name = artifactsRepoName(repo);
-          if (hosted && !(artifactsBase && secrets.CF_ACCOUNT_ID && secrets.ARTIFACTS_NAMESPACE && artifactsToken)) {
-            throw new Error("Artifacts configuration is incomplete");
-          }
-          if (artifactsBase === "") {
-            return { id: `local-${name}`, name, cloneUrl: "", defaultBranch: "main" };
-          }
-          const create = () => artRequest(`${artifactsNamespace}/repos`, "POST", { name, default_branch: "main" }, signal);
-          let response = await create();
-          if (response.status === 404) {
-            const namespace = await artRequest(artifactsAccount, "POST", { namespace: artifactsNs }, signal);
-            if (namespace.status !== 409) requireSuccess(namespace);
-            response = await create();
-          }
-          if (response.status === 409) response = await artRequest(repoEndpoint(name), "GET", undefined, signal);
-          requireSuccess(response);
-          const { result } = Schema.decodeUnknownSync(ArtifactsRepoReply)(await response.json());
-          const remote = new URL(result.remote);
-          const api = new URL(artifactsBase);
-          const origin = api.hostname === "api.cloudflare.com" ? `https://${accountId.toLowerCase()}.artifacts.cloudflare.net` : api.origin;
-          if (result.name !== name || result.default_branch !== "main" || remote.origin !== origin || remote.username || remote.password || remote.search || remote.hash) {
-            throw new Error("Artifacts returned an invalid project repository");
-          }
-          return { id: result.id, name, cloneUrl: result.remote, defaultBranch: result.default_branch };
-        },
-        catch: providerFailure,
-      }),
-
-    deleteArtifactsRepo: (repo) =>
-      Effect.tryPromise({
-        try: async () => {
-          if (artifactsBase === "") return;
-          const response = await artRequest(repoEndpoint(artifactsRepoName(repo)), "DELETE");
-          if (response.status !== 404) requireSuccess(response);
-        },
-        catch: providerFailure,
-      }),
-
-    mintRepoToken: (repo, scope, ttlSeconds = 3600) =>
-      Effect.tryPromise({
-        try: async () => {
-          const response = await artRequest(`${artifactsNamespace}/tokens`, "POST", {
-            repo: artifactsRepoName(repo), scope, ttl: ttlSeconds,
-          });
-          requireSuccess(response);
-          const { result } = Schema.decodeUnknownSync(ArtifactsTokenReply)(await response.json());
-          if (result.scope !== scope || !Number.isFinite(Date.parse(result.expires_at))) {
-            throw new Error("artifacts returned an invalid repository token");
-          }
-          return { id: result.id, plaintext: result.plaintext, scope, expiresAt: result.expires_at };
-        },
-        catch: providerFailure,
-      }),
-
     checkGitHubMirrorTarget: (repoFullName) =>
       Effect.tryPromise({
         try: async () => {

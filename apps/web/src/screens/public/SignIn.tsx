@@ -107,10 +107,10 @@ export function Doors({ runtime, mode, passkey, resumeDraft, returnTo, onEntered
 
 export function TrialFacts() {
   return (
-    <div role="img" aria-label={`Trial: ${dollars(trial.cents)} of usage, ${trial.days} days, no card`} className="flex flex-wrap gap-x-6 gap-y-2 text-xl font-semibold tracking-tight">
-      <span>{dollars(trial.cents)} of usage</span>
-      <span>{trial.days} days</span>
-      <span>No card</span>
+    <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm font-medium">
+      <span>{dollars(trial.cents)} of usage for infrastructure</span>
+      <span>Up to {trial.days} days while credit lasts</span>
+      <span>No card required</span>
     </div>
   )
 }

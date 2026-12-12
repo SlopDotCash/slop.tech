@@ -5,7 +5,7 @@ import { type IdemKey, type InstanceKey, type OrgId, ids, threadNumberOf, Transp
 import { Layer, ManagedRuntime, Option, Stream } from "effect"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
-import { afterEach, vi } from "vitest"
+import { afterEach, beforeAll, vi } from "vitest"
 import { App } from "../src/App.tsx"
 import { Lists } from "../src/frames.vibe"
 import { makeHttpLists } from "../src/lists.vibe"
@@ -23,6 +23,10 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
 const mounted: Array<() => Promise<void>> = []
 const currentViewer = async (runtime: AppRuntime) => Option.getOrThrow(await runtime.runPromise(Stream.runHead(viewer)))
+
+beforeAll(async () => {
+  await import("../src/Workspace.tsx")
+})
 
 afterEach(async () => {
   setConnectionState("connected")
@@ -515,7 +519,7 @@ it(`Projects screen renders grid, waiting-on-you list, prompt creation, deleted 
   const agentSection = document.querySelector('section[aria-labelledby="open-in-agent-heading"]') ?? assert.fail("no agent section")
   const recentSection = document.querySelector('section[aria-labelledby="recent-projects-heading"]') ?? assert.fail("no recent projects section")
   assert.isTrue(Boolean(promptForm.compareDocumentPosition(agentSection) & Node.DOCUMENT_POSITION_FOLLOWING))
-  assert.isTrue(Boolean(agentSection.compareDocumentPosition(recentSection) & Node.DOCUMENT_POSITION_FOLLOWING))
+  assert.isTrue(Boolean(recentSection.compareDocumentPosition(agentSection) & Node.DOCUMENT_POSITION_FOLLOWING))
   assert.isNull(document.querySelector("figure"))
   assert.notInclude(signedInHome.text(), "per builder, a month")
   const harborLink = document.querySelector<HTMLAnchorElement>('a[href="/tidewater/harbor/chat"]') ?? assert.fail("no recent project link to harbor")
@@ -539,6 +543,7 @@ it(`Chat screen renders grouped threads, swarm goal, handoff banner, conflict re
   await page.shows("Ship berth deposits")
   await page.shows("MacBook Air went to sleep")
   await page.shows("merge conflict with main")
+  clickByText("Inspect changes")
   await page.shows("src/deposits.ts")
   await page.shows("Done (1)")
 

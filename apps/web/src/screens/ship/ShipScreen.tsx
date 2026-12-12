@@ -6,7 +6,8 @@ import { navigate } from "../../location.ts"
 import { attempt } from "../../run.ts"
 import { may } from "../../shell/may.ts"
 import { useFrame, valueOf } from "../../shell/watches.ts"
-import { to, type Where } from "../../shell/where.ts"
+import { href } from "../../routes.ts"
+import { studioThread, type Where } from "../../shell/where.ts"
 import { callTool } from "../../transport.vibe"
 import { emptyTarget, isTarget, shipOf, type ShipAct, targets, type TargetId } from "./frames.ts"
 import { DeviceSessions, NativeTarget } from "./NativeTarget.tsx"
@@ -53,7 +54,7 @@ export function ShipScreen({ where }: { readonly where: Where }) {
 
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
-      <Tabs className="gap-8" value={target} onValueChange={(next) => navigate(`${to.spine(where.org, projectId, "ship")}/${next}`)}>
+      <Tabs className="gap-8" value={target} onValueChange={(next) => navigate(href("/:org/:project/ship/:target?", { org: where.org, project: projectId, target: next }, { thread: studioThread(where), revision: where.route.query.get("revision") ?? undefined }))}>
         <TabsList aria-label="Destinations">
           {targets.map(([id, label]) => <TabsTrigger key={id} value={id}>{label}</TabsTrigger>)}
         </TabsList>

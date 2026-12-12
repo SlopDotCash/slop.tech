@@ -1,8 +1,9 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Preview every change"; spec/containers/index.md, "Story: Start working in seconds"; spec/projects/index.md, "Story: Start a project from a prompt"
-import { checksRunKey, ids, SourceRevisionSchema, threadNumberOf, type InstanceKey, type OrgId, type ProjectId, type ThreadId } from "@vc/kit"
+import { checksRunKey, ids, ListingSchema, SourceRevisionSchema, threadNumberOf, type InstanceKey, type OrgId, type ProjectId, type ThreadId } from "@vc/kit"
 import { Schema } from "effect"
 import { type PromptAttachment, toAttachmentInput } from "../../attachments.ts"
 import {
+  type CellWatch,
   ChecksCellFrame,
   type CheckStageRow,
   ContainerCellFrame,
@@ -55,6 +56,8 @@ export const BuildStepSchema = Schema.Struct({
 })
 
 export const BuildStateSchema = Schema.Struct({
+  requirements: Schema.optional(Schema.String),
+  listing: Schema.optional(ListingSchema),
   phase: Schema.Literals(["idle", "provisioning", "container", "writing", "checking", "previewing", "ready", "waiting", "failed", "done"]),
   currentStep: Schema.String,
   steps: Schema.Array(BuildStepSchema),
@@ -143,7 +146,17 @@ export const ChatFrameSchema = Schema.Struct({
   threads: Schema.Array(ThreadSchema),
 })
 
+export function remainingWork(requirements?: string) {
+  const open = requirements?.split(/^## /m).find((section) => /^Remaining work[ \t]*\r?\n/i.test(section))
+  const body = open?.split("\n").slice(1).join("\n").trim()
+  return body && !/^(?:[-*] )?(?:none|nothing outstanding|n\/a)\.?$/i.test(body) ? body : undefined
+}
+
 export type Thread = Schema.Schema.Type<typeof ThreadSchema>
+
+export const planReady = (thread: Thread): boolean =>
+  thread.mode === "plan" && thread.state === "waiting" && thread.need === "Question" &&
+  !thread.paused && !thread.error && thread.buildState?.phase === "waiting" && Boolean(thread.buildState.requirements?.trim())
 export type ChatMessage = Schema.Schema.Type<typeof MessageSchema>
 export type ChatFrame = Schema.Schema.Type<typeof ChatFrameSchema>
 export type DiffFile = Schema.Schema.Type<typeof DiffFileSchema>
@@ -161,6 +174,11 @@ export const chatOf = (org: OrgId, project: ProjectId, thread: ThreadId): Watch<
 export const projectStateOf = (org: OrgId, project: ProjectId): Watch<ProjectCellFrame> | undefined =>
   ids.parse("OrgId", org) && ids.parse("ProjectId", project)
     ? { schema: ProjectCellFrame, cell: { kind: "project", org, project }, area: "projects", key: project as unknown as InstanceKey }
+    : undefined
+
+export const revisionChecks = (org: OrgId, project: ProjectId, source: ProjectCellFrame["importRevision"]): CellWatch<ChecksCellFrame> | undefined =>
+  source && Schema.is(SourceRevisionSchema.fields.sha)(source.sha) && Schema.is(SourceRevisionSchema.fields.ref)(source.ref)
+    ? { schema: ChecksCellFrame, cell: { kind: "project", org, project }, area: "checks", key: checksRunKey(source.ref, source.sha) }
     : undefined
 
 export const checksOf = (org: OrgId, project: ProjectId, thread: ThreadId, active: Thread): Watch<ChecksCellFrame> | undefined => {
@@ -369,7 +387,9 @@ export const deriveBuildSteps = (
   checks: ResolvedChecks,
   preview: ResolvedPreview,
 ): ReadonlyArray<BuildStep> => {
-  const provisionDone = projectState?.phase === "Active" || (projectState?.provisioned ?? 0) >= 4
+  const codeDone = active.state === "review" || active.state === "done" || checks.result !== "Idle" || resolveDiffFiles(active).length > 0
+  const containerDone = containerState?.phase === "Ready" || containerState?.phase === "Busy" || codeDone || Boolean(active.sandboxId)
+  const provisionDone = containerDone || projectState?.phase === "Active" || (projectState?.provisioned ?? 0) >= 4
   const provisionStep: BuildStep = {
     id: "provision",
     label: "Provision workspace",
@@ -378,7 +398,6 @@ export const deriveBuildSteps = (
   }
 
   const containerRunning = containerState?.phase === "Provisioning" || containerState?.phase === "Cold"
-  const containerDone = containerState?.phase === "Ready" || containerState?.phase === "Busy" || active.state === "review" || active.state === "done" || Boolean(active.sandboxId)
   const containerStep: BuildStep = {
     id: "container",
     label: "Start container",
@@ -387,7 +406,6 @@ export const deriveBuildSteps = (
   }
 
   const codeFailed = Boolean(active.error) || active.need === "Retry"
-  const codeDone = active.state === "review" || active.state === "done" || checks.result !== "Idle" || resolveDiffFiles(active).length > 0
   const codeStep: BuildStep = {
     id: "code",
     label: "Write code",

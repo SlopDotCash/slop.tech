@@ -5,22 +5,26 @@ import {
   Button,
   Card,
   CodeBlock,
-  Disclosure,
+  Input,
   EmptyState,
   Label,
   Textarea,
   useToast,
 } from "@repo/ui"
-import type { InstanceKey, OrgId, ProjectId } from "@vc/kit"
+import { ids, type InstanceKey, type OrgId, type ProjectId, type ThreadId } from "@vc/kit"
 import { Schema } from "effect"
 import { useState } from "react"
 import type { Watch } from "../../frames.vibe"
+import { DocumentText } from "../../DocumentText.tsx"
 import { Link } from "../../Link.tsx"
+import { href } from "../../routes.ts"
+import { approvePlan, replyFailureMessage, rootThreadId } from "../../projects.ts"
+import { chatOf, messagesFromThread, planReady, type Thread } from "../chat/chatFrames.ts"
 import { navigate } from "../../location.ts"
 import { attempt } from "../../run.ts"
 import { may } from "../../shell/may.ts"
 import { useFrame, valueOf } from "../../shell/watches.ts"
-import { to, type Where } from "../../shell/where.ts"
+import { studioThread, to, type Where } from "../../shell/where.ts"
 import { callTool } from "../../transport.vibe"
 
 const RuleState = Schema.Literals(["proved", "tested", "failing", "unchecked"])
@@ -45,6 +49,7 @@ const SectionSchema = Schema.Struct({
   id: Schema.String,
   title: Schema.String,
   body: Schema.String,
+  version: Schema.optional(Schema.Number),
   stories: Schema.Array(StorySchema),
   thread: Schema.optional(Schema.Struct({ id: Schema.String, state: Schema.String })),
 })
@@ -102,38 +107,37 @@ function RuleSummary({ rules }: { readonly rules: ReadonlyArray<RuleRow> }) {
 
 function StoryItem({ story, open }: { readonly story: StoryRow; readonly open: boolean }) {
   const drift = driftLabel[story.drift]
+  const [view, setView] = useState<"rules" | "quint">("rules")
   return (
-    <div className="flex flex-col gap-2 border-t border-border px-4 py-3 first:border-t-0">
-      <Disclosure
-        defaultOpen={open}
-        summary={(
-          <span className="flex flex-wrap items-center gap-2">
-            <span className="text-foreground">{story.title}</span>
-            <Badge variant={drift.variant}>{drift.label}</Badge>
-            <RuleSummary rules={story.rules} />
-          </span>
-        )}
-      >
-        <ul aria-label={`Rules of ${story.title}`} className="flex flex-col gap-2 pl-5">
-          {story.rules.map((rule) => (
-            <li key={rule.id} className="flex flex-col gap-1">
-              <span className="flex items-center gap-2 text-sm">
-                <Badge variant={ruleVariant[rule.state]} dot>{rule.state}</Badge>
-                <span>{rule.title}</span>
-              </span>
-              {rule.quint ? (
-                <Disclosure summary="Quint">
-                  <CodeBlock code={rule.quint} language="quint" />
-                </Disclosure>
-              ) : null}
-            </li>
-          ))}
-        </ul>
-        <span className="pl-5 font-mono text-xs text-muted-foreground">spec/{story.spec}/index.md · {story.story}</span>
-      </Disclosure>
-    </div>
+    <article className="flex flex-col gap-3 border-t border-border p-4 first:border-t-0">
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 className="mr-auto font-semibold">{story.title}</h3>
+        {story.drift !== "ok" ? <Badge variant={drift.variant}>{drift.label}</Badge> : null}
+        {open && story.rules.some((rule) => rule.quint) ? (
+          <div className="flex gap-1">
+            <Button size="sm" variant={view === "rules" ? "secondary" : "ghost"} aria-pressed={view === "rules"} onClick={() => setView("rules")}>Rules</Button>
+            <Button size="sm" variant={view === "quint" ? "secondary" : "ghost"} aria-pressed={view === "quint"} onClick={() => setView("quint")}>Quint</Button>
+          </div>
+        ) : null}
+      </div>
+      <ul aria-label={`Rules of ${story.title}`} className="flex flex-col gap-2">
+        {story.rules.map((rule) => (
+          <li key={rule.id} className="flex flex-col gap-1">
+            <span className="flex items-center gap-2 text-sm">
+              <Badge variant={ruleVariant[rule.state]} dot>{rule.state}</Badge>
+              {rule.title}
+            </span>
+            {open && view === "quint" && rule.quint ? <CodeBlock code={rule.quint} language="quint" /> : null}
+          </li>
+        ))}
+      </ul>
+      {open ? <span className="font-mono text-xs break-all text-muted-foreground">spec/{story.spec}/index.md · {story.story}</span> : null}
+    </article>
   )
 }
+
+const planLink = (where: Where, section?: string, story?: string) =>
+  href("/:org/:project/prd/:section?", { org: where.org, project: where.route.params.project, section }, { thread: studioThread(where), story })
 
 interface SectionProps {
   readonly where: Where
@@ -141,43 +145,67 @@ interface SectionProps {
   readonly current: boolean
   readonly openStory: string | null
   readonly canBuild: boolean
+  readonly conversation?: Thread
+  readonly editing: boolean
+  readonly setEditing: (next: boolean) => void
 }
 
-function SectionCard({ where, section, current, openStory, canBuild }: SectionProps) {
+function SectionCard({ where, section, current, openStory, canBuild, conversation, editing, setEditing }: SectionProps) {
   const { toast } = useToast()
-  const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(section.body)
-  const [body, setBody] = useState(section.body)
+  const [base, setBase] = useState(section)
+  const body = section.body
+  const changed = editing && (base.version !== section.version || base.body !== body)
   const [busy, setBusy] = useState(false)
   const projectId = where.route.params.project ?? ""
   const ahead = section.stories.filter((s) => s.drift !== "ok")
+  const pending = ahead.find((story) => story.drift === "prd" || story.drift === "both")
   const allRules = section.stories.flatMap((s) => s.rules)
 
   const save = async () => {
+    if (busy || changed || !canBuild || !draft.trim()) return
     setBusy(true)
-    const outcome = await attempt(where.runtime, callTool("prd_editPrd", { org: where.org, project: projectId, section: section.id, body: draft }))
+    if (conversation) {
+      const message = `Revise the “${section.title}” section of the PRD to read as follows. Keep the other sections and update affected stories and the design.\n\n${draft.trim()}`
+      const answering = conversation.state === "waiting"
+      const result = await attempt(where.runtime, callTool(answering ? "chat_answer" : "chat_steer", {
+        org: where.org, project: projectId, thread: conversation.id, attachments: [],
+        ...(answering ? { answer: message } : { note: message, mode: conversation.mode ?? "build" }),
+      }))
+      setBusy(false)
+      if (result.kind !== "ok" || result.value.kind !== "done") {
+        toast({ title: replyFailureMessage(result, "Could not update the plan") ?? "Update unconfirmed", variant: "danger" })
+        return
+      }
+      setEditing(false)
+      navigate(to.chat(where.org, projectId, studioThread(where)))
+      return
+    }
+    const outcome = await attempt(where.runtime, callTool("prd_editPrd", { org: where.org, project: projectId, section: section.id, body: draft, expectedVersion: base.version }))
     setBusy(false)
-    if (outcome.kind === "failed" || outcome.value.kind === "refused") {
+    if (outcome.kind === "failed" || outcome.value.kind !== "done") {
       toast({ title: "Could not save the section", variant: "danger" })
       return
     }
-    setBody(draft)
     setEditing(false)
     toast({ title: `Saved ${section.title}`, variant: "success" })
   }
 
   const writeStory = async () => {
     setBusy(true)
-    const outcome = await attempt(where.runtime, callTool("prd_writeStory", { org: where.org, project: projectId, section: section.id }))
+    const target = { org: where.org, project: projectId, section: section.id }
+    const outcome = await attempt(where.runtime, pending
+      ? callTool("prd_sendToAgent", { ...target, id: Number(pending.story.replace(/^s/, "")), expectedVersion: section.version })
+      : callTool("prd_writeStory", { ...target, id: 1 }))
     setBusy(false)
     if (outcome.kind === "failed" || outcome.value.kind !== "done") {
-      toast({ title: "Could not start a thread", variant: "danger" })
+      toast({ title: replyFailureMessage(outcome, "Could not start a thread") ?? "Thread not confirmed", variant: "danger" })
       return
     }
     const value = outcome.value.value
     const thread = typeof value === "object" && value !== null && "thread" in value && typeof value.thread === "string" ? value.thread : undefined
-    toast({ title: `Writing the story for ${section.title}`, variant: "success" })
-    navigate(to.chat(where.org, projectId, thread))
+    if (thread) navigate(to.chat(where.org, projectId, thread))
+    else toast({ title: `Linked a story to ${section.title}`, variant: "success" })
   }
 
   return (
@@ -185,41 +213,42 @@ function SectionCard({ where, section, current, openStory, canBuild }: SectionPr
       id={`prd-${section.id}`}
       aria-labelledby={`prd-${section.id}-title`}
       aria-current={current ? "true" : undefined}
-      className="flex flex-col gap-3 border-b border-border py-6 aria-[current=true]:border-l-2 aria-[current=true]:border-l-info aria-[current=true]:pl-4"
+      className="flex min-w-0 flex-col gap-4 border-t border-border py-7 break-words"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 id={`prd-${section.id}-title`} className="text-base font-semibold tracking-tight">
-          <Link to={`${to.spine(where.org, projectId, "prd")}/${encodeURIComponent(section.id)}`} className="text-foreground no-underline hover:underline">
+        <h2 id={`prd-${section.id}-title`} className="text-2xl font-bold tracking-tight">
+          <Link to={planLink(where, section.id)} className="text-foreground no-underline hover:underline">
             {section.title}
           </Link>
         </h2>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <RuleSummary rules={allRules} />
-          {canBuild && !editing ? <Button size="sm" variant="ghost" onClick={() => { setDraft(body); setEditing(true) }}>Edit</Button> : null}
+          {canBuild && !editing ? <Button size="sm" variant="ghost" onClick={() => { setBase(section); setDraft(body); setEditing(true) }}>Edit</Button> : null}
         </div>
       </div>
 
       {editing ? (
         <form className="flex flex-col gap-2" onSubmit={(e) => { e.preventDefault(); void save() }}>
+          {changed ? <Alert variant="warn">This section changed while you were editing. Copy your draft before reopening it.</Alert> : null}
           <Label htmlFor={`prd-edit-${section.id}`} className="sr-only">{section.title}</Label>
-          <Textarea id={`prd-edit-${section.id}`} value={draft} onChange={(e) => setDraft(e.target.value)} />
+          <Textarea className="min-h-48" id={`prd-edit-${section.id}`} value={draft} onChange={(e) => setDraft(e.target.value)} />
           <div className="flex justify-end gap-2">
-            <Button variant="ghost" onClick={() => setEditing(false)}>Cancel</Button>
-            <Button type="submit" disabled={busy} loading={busy}>Save</Button>
+            <Button type="button" variant="ghost" disabled={busy} onClick={() => setEditing(false)}>Cancel</Button>
+            <Button type="submit" disabled={busy || !canBuild || !draft.trim() || changed} loading={busy}>{conversation ? "Update plan" : "Save"}</Button>
           </div>
         </form>
       ) : (
-        <p className={body ? "text-sm leading-relaxed whitespace-pre-wrap" : "text-sm text-muted-foreground"}>{body || "Nothing written yet."}</p>
+        conversation ? <DocumentText body={body} /> : <p className={body ? "text-sm leading-relaxed whitespace-pre-wrap" : "text-sm text-muted-foreground"}>{body || "Nothing written yet."}</p>
       )}
 
-      {ahead.length > 0 ? (
+      {conversation ? null : ahead.length > 0 ? (
         <Alert variant="warn">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span>{ahead.length === 1 ? "1 story is" : `${ahead.length} stories are`} out of step with the spec.</span>
             {section.thread ? (
               <Link to={to.chat(where.org, projectId, section.thread.id)}>Open thread</Link>
-            ) : canBuild ? (
-              <Button size="sm" disabled={busy} onClick={() => void writeStory()}>Write the story</Button>
+            ) : canBuild && pending ? (
+              <Button size="sm" disabled={busy} onClick={() => void writeStory()}>Update story</Button>
             ) : null}
           </div>
         </Alert>
@@ -232,7 +261,7 @@ function SectionCard({ where, section, current, openStory, canBuild }: SectionPr
       {section.stories.length > 0 ? (
         <Card className="gap-0 p-0">
           {section.stories.map((story) => (
-            <StoryItem key={`${story.spec}:${story.story}`} story={story} open={openStory === story.story} />
+            <StoryItem key={`${story.spec}:${story.story}`} story={story} open={current || openStory === story.story} />
           ))}
         </Card>
       ) : null}
@@ -240,48 +269,103 @@ function SectionCard({ where, section, current, openStory, canBuild }: SectionPr
   )
 }
 
+function sectionsFromDraft(text: string): SectionRow[] {
+  return text.split(/(?=^##? )/m).flatMap((part, index) => {
+    if (!part.trim()) return []
+    const heading = /^##? (.+)/.exec(part)
+    const title = heading?.[1]?.trim() || "Brief"
+    const body = part.slice(heading?.[0].length ?? 0).trim()
+    return [{ id: "draft-" + index, title, body, stories: [] }]
+  })
+}
+
 export function PrdScreen({ where }: { readonly where: Where }) {
   const projectId = (where.route.params.project ?? "") as ProjectId
   const canBuild = may(where.orgFrame?.role, "build")
   const live = useFrame(where.runtime, projectId ? prdOf(where.org, projectId) : undefined, "missing")
-  const detail = valueOf(live)
-  const sections = detail?.sections ?? []
+  const thread = studioThread(where)
+  const threadId = ids.parse("ThreadId", thread) ?? (ids.parse("ProjectId", projectId) ? rootThreadId(projectId) : "main" as ThreadId)
+  const chat = useFrame(where.runtime, canBuild && projectId ? chatOf(where.org, projectId, threadId) : undefined, "missing")
+  const active = valueOf(chat)?.threads.find((item) => !thread || item.id === thread)
+  const [filter, setFilter] = useState("")
+  const linked = valueOf(live)?.sections ?? []
+  const document = active?.buildState?.requirements ?? (active && messagesFromThread(active).find((msg) => msg.from === "user")?.text)
+  const drafts = document && (active?.buildState?.requirements || !linked.length) ? sectionsFromDraft(document) : []
+  const sections = [...drafts, ...linked]
   const current = where.route.params.section
+  const focused = sections.find((s) => s.id === current)
   const openStory = where.route.query.get("story")
-  const allRules = sections.flatMap((s) => s.stories.flatMap((st) => st.rules))
+  const query = filter.trim().toLowerCase()
+  const matches = sections.filter((s) => [s.title, s.body, ...s.stories.map((story) => story.title)].some((value) => value.toLowerCase().includes(query)))
+  const chatUrl = to.chat(where.org, projectId, thread)
+  const { toast } = useToast()
+  const [starting, setStarting] = useState(false)
+  const [editing, setEditing] = useState<string>()
+  const ready = canBuild && active && planReady(active)
+  const designUrl = to.spine(where.org, projectId, "design", thread)
+  const build = async () => {
+    if (!ready || !active || starting || editing) return
+    if (active.draftAttachments?.length) {
+      toast({ title: "Send or remove your files in Chat before starting a build.", variant: "danger" })
+      return
+    }
+    setStarting(true)
+    const from = window.location.href
+    const failure = await approvePlan(where.runtime, { org: where.org, project: projectId, thread: active.id })
+    setStarting(false)
+    if (failure) toast({ title: failure, variant: "danger" })
+    else if (from === window.location.href) navigate(designUrl)
+  }
 
-  if (live.kind === "waiting") return <EmptyState title="Loading the PRD" />
-  if (sections.length === 0) {
-    return <EmptyState title="No PRD yet. A project started from a prompt writes its first section." />
+
+  if (!sections.length) {
+    if (live.kind === "waiting" || (canBuild && chat.kind === "waiting")) return <EmptyState title="Loading the PRD" />
+    if (live.kind === "failed" && live.trouble !== "missing") return <EmptyState title="Could not load the PRD" />
+    if (!canBuild) return <EmptyState title="No requirements yet" />
+    return <EmptyState title="No requirements yet"><Link to={chatUrl}>Describe the app in Chat</Link></EmptyState>
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-3xl flex-col">
-      <div className="flex flex-wrap items-center justify-between gap-3 pb-4">
-        <nav aria-label="PRD sections" className="flex flex-wrap gap-1">
-          {sections.map((s) => (
-            <Link
-              key={s.id}
-              to={`${to.spine(where.org, projectId, "prd")}/${encodeURIComponent(s.id)}`}
-              aria-current={s.id === current ? "page" : undefined}
-              className="rounded-md px-2 py-1 text-xs text-muted-foreground no-underline hover:bg-muted aria-[current=page]:bg-accent aria-[current=page]:text-foreground"
-            >
-              {s.title}
+    <div className="mx-auto grid w-full max-w-5xl items-start gap-7 lg:grid-cols-[14rem_minmax(0,1fr)] lg:gap-14">
+      <nav aria-label="PRD sections" className="grid gap-2 lg:sticky lg:top-0 lg:max-h-[75dvh] lg:overflow-y-auto">
+        <Link to={planLink(where)} aria-current={!current ? "page" : undefined} className="py-2 font-bold tracking-tight no-underline aria-[current=page]:text-primary">Full PRD</Link>
+        {sections.length > 5 ? <Input type="search" aria-label="Find a section" placeholder="Find a section" value={filter} onChange={(event) => setFilter(event.target.value)} /> : null}
+        <div className="grid max-h-40 grid-cols-2 gap-1 overflow-y-auto sm:grid-cols-3 lg:max-h-none lg:grid-cols-1">
+          {matches.map((section) => (
+            <Link key={section.id} to={planLink(where, section.id)} aria-current={section.id === current ? "page" : undefined} className="rounded-md px-2 py-2 text-sm break-words text-muted-foreground no-underline hover:bg-muted aria-[current=page]:bg-accent aria-[current=page]:text-foreground">
+              {section.title}
             </Link>
           ))}
-        </nav>
-        <RuleSummary rules={allRules} />
-      </div>
-      {sections.map((section) => (
-        <SectionCard
-          key={section.id}
-          where={where}
-          section={section}
-          current={section.id === current}
-          openStory={openStory}
-          canBuild={canBuild}
-        />
-      ))}
+          {!matches.length ? <span className="text-sm text-muted-foreground">No sections match</span> : null}
+        </div>
+      </nav>
+      <article className="min-w-0">
+        <div className="flex flex-wrap items-center justify-between gap-4 pb-6">
+          <h2 className="text-3xl font-bold tracking-tight">Product requirements</h2>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button asChild variant="outline" size="sm"><Link to={chatUrl}>Ask for a change</Link></Button>
+            {ready ? <Button size="sm" disabled={starting || !!editing} onClick={() => void build()}>Approve plan & build</Button>
+              : <Button asChild size="sm"><Link to={designUrl}>View design</Link></Button>}
+          </div>
+        </div>
+        {current && !focused ? <p className="mb-4 text-muted-foreground">That section has moved. Showing the full PRD.</p> : null}
+        {(focused ? [focused] : sections).map((section) => {
+          const conversation = drafts.includes(section) ? active : undefined
+          return (
+            <SectionCard
+              key={section.id}
+              where={where}
+              section={section}
+              current={section === focused}
+              openStory={openStory}
+              editing={editing === section.id}
+              setEditing={(next) => setEditing(next ? section.id : undefined)}
+              canBuild={canBuild && (!editing || editing === section.id) && !starting && conversation?.state !== "done" && conversation?.state !== "working"}
+              conversation={conversation}
+            />
+          )
+        })}
+      </article>
     </div>
   )
 }

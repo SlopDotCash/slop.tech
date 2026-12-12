@@ -12,7 +12,7 @@ const FORBIDDEN_PLACEHOLDERS = [
   "NaN · slop.tech",
 ] as const
 
-const PROJECT_SPINE = ["Chat", "PRD", "Design", "Ship"] as const
+const PROJECT_SPINE = ["Chat", "Plan", "Design", "Build", "Publish"] as const
 
 const runtimeErrors = extract((state) => {
   const consoleErrors = state.console.filter((entry) => entry.level === "error").length
@@ -57,13 +57,13 @@ const navConsistencyState = extract((state) => {
   const siteNav = state.document.querySelector('nav[aria-label="Site"]')
   const signedOut = siteNav !== null && [...siteNav.querySelectorAll("a")].some((a) => (a.textContent ?? "").trim() === "Sign in")
   const orgNavs = [...state.document.querySelectorAll('nav[aria-label="Organization"]')]
-  const projectNav = state.document.querySelector('nav[aria-label="Project"]')
+  const projectNavs = [...state.document.querySelectorAll('nav[aria-label="Project"], nav[aria-label="Project tabs"], nav[aria-label="Workspace"]')]
 
-  if (signedOut && (orgNavs.length > 0 || projectNav !== null)) {
+  if (signedOut && (orgNavs.length > 0 || projectNavs.length > 0)) {
     return { ok: false }
   }
 
-  if (projectNav !== null) {
+  for (const projectNav of projectNavs) {
     const links = [...projectNav.querySelectorAll("a")]
     const labels = links.map((a) => (a.textContent ?? "").trim())
     const spineMatches = labels.length === PROJECT_SPINE.length && PROJECT_SPINE.every((expected, i) => labels[i] === expected)

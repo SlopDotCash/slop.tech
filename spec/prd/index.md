@@ -18,6 +18,14 @@ or a Developer,
 a Billing member only reads; a Reviewer reaches only the share link
 ([Review](../review/)).
 
+A text edit saves the wording and its version together. The editor sends
+the version it opened. If someone saved a newer version first, the older
+draft stays with its editor for review and leaves the saved wording intact.
+The full plan lists every written section and the standing of its linked
+stories, including after reopening the project. Removing a section removes
+its wording from the plan. A reconciliation uses the selected story and the
+wording at the version the agent read.
+
 On screen, a section whose text is ahead of a story says "Story out of date"
 ("2 stories out of date", with the count, for several), and "Send to an agent" starts the work
 that rewrites the story; a section a story has moved ahead of says "PRD out

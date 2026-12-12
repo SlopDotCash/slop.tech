@@ -52,11 +52,17 @@ const buildSecrets = {
 }
 const repoHeaders = { authorization: `Bearer ${buildSecrets.ARTIFACTS_TOKEN}` }
 
-function appReply(title: string) {
+function appReply(title: string, changes?: {
+  readonly requirements: string
+  readonly listing: ThreadBuildState["listing"]
+  readonly component: { readonly path: string; readonly content: string }
+}) {
   return {
     kind: "text",
     text: JSON.stringify({
       summary: `Implemented ${title}.`,
+      requirements: changes?.requirements,
+      listing: changes?.listing,
       files: [
         { path: "src/App.tsx", content: `import type { AppProps } from "./Screen.tsx"
 import { TodoItem } from "./components/TodoItem.tsx"
@@ -66,6 +72,7 @@ export default function App({state,send}: AppProps) {
 }` },
         { path: "src/components/TodoItem.tsx", content: "export function TodoItem() { return <ul><li>Buy bread</li></ul> }" },
         { path: "src/styles.css", content: "main { display: grid }" },
+        ...(changes ? [changes.component] : []),
       ],
     }),
   }
@@ -440,12 +447,15 @@ interface ChatMetaRow {
 it.live(`Talk to one chat per project: building a todo app streams immediate ack and buildState via threadLens rows, shows a real diff while checks are pending, applies follow-up steer, and merges cleanly (${storyChat}; ${storyRunning})`, () => effect {
   provide startTwins(["clock", "llm", "artifacts", "boat", "harness"]) {
     const { endpoints } = try Twins
-    const cells = try inCells([chat], { secrets: buildSecrets, schedule: "manual" })
     const org = ids.make("OrgId")
     const project = ids.make("ProjectId")
     const thread = ids.make("ThreadId")
     const repo = try createRepo(endpoints.artifacts, org, project)
     const acting = memberOf(org)
+    const person = builderPerson(acting)
+    const admitted = chatWithAdmission((_cell, _operation, requester) =>
+      Effect.succeed(requester && requester === person ? "ready" as const : "membership" as const))
+    const cells = try inCells([admitted], { secrets: buildSecrets, schedule: "manual" })
     const transport = cells.transport(acting)
     const base = { org, project, thread }
     const threadCell: CellRef = { kind: "thread", org, project, thread }
@@ -454,8 +464,11 @@ it.live(`Talk to one chat per project: building a todo app streams immediate ack
     const threadRt = try cells.at(threadCell)
     try scriptReplies(endpoints.llm,
       appReply("Todo"),
+      appReply("Todo repaired"),
       { kind: "text", text: JSON.stringify({
         summary: "Each task now shows its due date.",
+        requirements: "## Tasks\n### See a due date\nEach task shows its deadline.",
+        listing: { title: 'Planner <Today>', description: 'Organize "today" & tomorrow', image: "https://example.org/cover.png" },
         files: [{ path: "src/App.tsx", content: `import type { AppProps } from "./Screen.tsx"
 import { TodoItem } from "./components/TodoItem.tsx"
 import "./styles.css"
@@ -519,6 +532,29 @@ export default function App({ state }: AppProps) {
     try same(built.buildState.previewUrl, undefined)
     try check(built.messages.some((m) => m.role === "assistant" && m.kind === "summary") && built.messages.every((m) => m.previewUrl === undefined), "pending checks cannot offer a preview")
 
+    const from: CellRef = { kind: "project", org, project }
+    const failedKey = built.buildState.runKey as InstanceKey
+    const fail = (seq: number): Signal => ({
+      ...wireSignal(from, threadCell, key, "checksResultChat", {
+        runKey: failedKey, threadId: thread, passed: false, failedStage: "Types", diagnostic: "Fix the missing import.", person: ids.make("PersonId"),
+      }, seq),
+      cause: { cell: from, area: "checks", key: failedKey, seq },
+    })
+    try threadRt.command({ kind: "signal", signal: fail(20) })
+    try cells.settle()
+    try waitForSubmission
+    try cells.deliverAll()
+    const repaired = try done<ThreadSnapshot>(try transport.tool("chat_readThread", base, ids.make("IdemKey")), "read automatic repair")
+    try same(repaired.state.failures, 1)
+    try same(repaired.buildState.repairs, 1)
+    try same(repaired.buildState.phase, "checking")
+    try check(repaired.buildState.sha !== branchHead && repaired.messages.some((m) => m.text.includes("Fix the missing import.")), "the failing revision was diagnosed and resubmitted")
+    try threadRt.command({ kind: "signal", signal: fail(21) })
+    try cells.settle()
+    const replayed = try done<ThreadSnapshot>(try transport.tool("chat_readThread", base, ids.make("IdemKey")), "late failure")
+    try same(replayed.state.failures, 1)
+    try same(replayed.buildState.sha, repaired.buildState.sha)
+
     const steered = try done<ThreadSnapshot>(try transport.tool("chat_steer", {
       ...base,
       note: "add due dates to every task",
@@ -564,6 +600,9 @@ export default function App({ state }: AppProps) {
       const found = try Effect.tryPromise(() => sendHttp("GET", `${repo}/file?ref=main&path=${name}`, { headers: repoHeaders }))
       try check(found.ok && found.text.length > 0, `the merged app contains ${name}`)
     }
+    try check(index.text.includes("Planner &lt;Today&gt;") && index.text.includes("Organize &quot;today&quot; &amp; tomorrow") && index.text.includes('property="og:image" content="https://example.org/cover.png"'), "the published entry contains escaped search and share metadata")
+    try same(merged.buildState.listing?.title, "Planner <Today>")
+    try same(merged.buildState.requirements, "## Tasks\n### See a due date\nEach task shows its deadline.")
     try same(merged.state.stage, "Done")
     try same([merged.state.merging, merged.state.merged], [false, true])
     try same(merged.group, "Done")
@@ -574,10 +613,32 @@ export default function App({ state }: AppProps) {
     const recorded = (llmLog.json as { readonly messages?: ReadonlyArray<unknown> }).messages ?? []
     try check(recorded.length >= 2, "LLM twin received both initial build and follow-up steer requests")
     try check(JSON.stringify(recorded.at(-1)).includes("Buy bread"), "the coordinator sees the existing source on follow-up")
+
+    const follow = { ...base, thread: ids.make("ThreadId") }
+    const nextSession = (try inCells([chat], { secrets: buildSecrets })).transport(acting)
+    try scriptReplies(endpoints.llm, { kind: "text", text: JSON.stringify({
+      summary: "Updated sharing details.",
+      listing: { title: "Weekly Planner", description: "Tasks for the week" },
+      files: [],
+    }) })
+    try done<ThreadSnapshot>(try nextSession.tool("chat_startThread", {
+      ...follow, prompt: "Rename the share title and remove the image.", mode: "build",
+    }, ids.make("IdemKey")), "update sharing from the merged app")
+    const updated = try done<ThreadSnapshot>(try nextSession.tool("chat_readThread", follow, ids.make("IdemKey")), "check sharing change")
+    try same([updated.state.stage, updated.buildState.requirements, updated.buildState.listing?.title, updated.buildState.listing?.image],
+      ["Review", merged.buildState.requirements, "Weekly Planner", undefined])
+    const revised = (file: string) => Effect.tryPromise(() => sendHttp("GET", `${repo}/file?ref=thread/${follow.thread}&path=${file}`, { headers: repoHeaders }))
+    const revisedEntry = try revised("index.html")
+    try check(revisedEntry.ok && revisedEntry.text.includes("Weekly Planner") && !revisedEntry.text.includes("example.org/cover.png"), "only the new sharing information reaches the new revision")
+    try same((try revised("src/App.tsx")).text, source.text)
+    try same(try head(repo, "main"), updatedHead)
+    const history = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
+    const last = JSON.stringify(Schema.decodeUnknownSync(Schema.Struct({ messages: Schema.Array(Schema.Unknown) }))(history.json).messages.at(-1))
+    try check(last.includes("Each task shows its deadline.") && last.includes("Buy bread"), "a new thread sees the merged requirements and application")
   }
 })
 
-effect function chatWorkspace() {
+effect function editorSession() {
   const { endpoints } = try Twins
   const cells = try inCells([chat], { secrets: buildSecrets })
   const org = ids.make("OrgId")
@@ -585,6 +646,7 @@ effect function chatWorkspace() {
   const repo = try createRepo(endpoints.artifacts, org, project)
   const acting = memberOf(org)
   const transport = cells.transport(acting)
+
   const twinOrigin = endpoints.llm.replace(/\/llm$/, "")
   const sandboxes = `${endpoints.boat}/sandboxes`
   const headers = { authorization: `Bearer ${buildSecrets.BOAT_API_KEY}` }
@@ -604,9 +666,9 @@ effect function chatWorkspace() {
   return { endpoints, cells, org, project, repo, transport, twinOrigin, sandboxes, headers, boatFault, editors }
 }
 
-it.live(`Decide what waits on me: Plan mode waits for confirmation and a rejected merge can resume safely (${storyChat}; ${storyDecide})`, () => effect {
+it.live(`Decide what waits on me: confirm the plan, then recover an interrupted merge in the same editor (${storyChat}; ${storyDecide})`, () => effect {
   provide startTwins(["clock", "llm", "artifacts", "boat", "harness"]) {
-    const { endpoints, cells, org, project, repo, transport, boatFault, editors } = try chatWorkspace()
+    const { endpoints, cells, org, project, repo, transport, boatFault, editors } = try editorSession()
     try scriptReplies(endpoints.llm,
       { kind: "text", text: "Track a daily goal and mark each completion. Shall I build it?" },
       appReply("Habit tracker"),
@@ -625,6 +687,7 @@ it.live(`Decide what waits on me: Plan mode waits for confirmation and a rejecte
     try same(planned.state.stage, "Waiting")
     try same(planned.state.need, "Question")
     try same(planned.buildState.phase, "waiting")
+    try same(planned.buildState.requirements, planned.messages.at(-1)?.text)
     try check(planned.messages.some((m) => m.role === "assistant" && m.kind === "question"), "plan mode posts assistant question turn")
 
     try boatFault("POST", "", 409, { code: "idempotency_in_progress" })
@@ -678,9 +741,9 @@ it.live(`Decide what waits on me: Plan mode waits for confirmation and a rejecte
   }
 })
 
-it.live(`Recover a thread after model errors, a rejected Boat start and a failed Git push (${storyChat}; ${storyDecide})`, () => effect {
+it.live(`Decide what waits on me: retry a failed response or push without losing the previous revision (${storyChat}; ${storyDecide})`, () => effect {
   provide startTwins(["clock", "llm", "artifacts", "boat", "harness"]) {
-    const { endpoints, cells, org, project, repo, transport, twinOrigin, sandboxes, headers, boatFault, editors } = try chatWorkspace()
+    const { endpoints, cells, org, project, repo, transport, twinOrigin, sandboxes, headers, boatFault, editors } = try editorSession()
     const errThread = ids.make("ThreadId")
     const errBase = { org, project, thread: errThread }
     const armed = try Effect.tryPromise(() => sendHttp("POST", `${twinOrigin}/__control/fault`, {
@@ -792,6 +855,16 @@ it.live(`Recover a thread after model errors, a rejected Boat start and a failed
       try same(try providers.executeWorkspace(replay), firstWrite)
       try same(try head(repo, write.branch), firstWrite.sha)
       try same((try editors()).length, beforeRejected.length + 1)
+      for (const files of [
+        Array.from({ length: 100 }, (_, n) => ({ path: `src/components/Widget${n}.tsx`, content: "export default 1" })),
+        [{ path: "src/styles.css", content: " ".repeat(192 * 1024 - 128) + "main{}" }],
+      ]) {
+        const limited = try providers.executeWorkspace({
+          ...write, files, operationId: ids.make("IdemKey"), sandboxId: firstWrite.sandboxId, baseSha: firstWrite.sha,
+        })
+        try same(limited.pushed, false)
+        try same(try head(repo, write.branch), firstWrite.sha)
+      }
       const former = { id: firstWrite.sandboxId, name: `thr-${write.thread.replace("_", "").slice(0, 28).toLowerCase()}` }
       const renamed = try Effect.tryPromise(() => sendHttp("PATCH", `${sandboxes}/${former.id}`, { headers, body: { name: former.name } }))
       try same(renamed.status, 200)
@@ -803,11 +876,11 @@ it.live(`Recover a thread after model errors, a rejected Boat start and a failed
       try same((try editors()).find((item) => item.id === former.id), former)
     }
   }
-})
+}, 120_000)
 
-it.live(`Rebase a concurrent chat branch after a conflict and a revert (${storyChat}; ${storyDecide})`, () => effect {
+it.live(`Talk to one chat per project: competing edits pause on conflict and only a successful rebase updates the branch (${storyChat}; ${storyDecide})`, () => effect {
   provide startTwins(["clock", "llm", "artifacts", "boat", "harness"]) {
-    const { endpoints, cells, org, project, repo, transport } = try chatWorkspace()
+    const { endpoints, cells, org, project, repo, transport } = try editorSession()
     const competing = { org, project, thread: ids.make("ThreadId") }
     const toRebase = { org, project, thread: ids.make("ThreadId") }
     const overlap = { org, project, thread: ids.make("ThreadId") }
@@ -818,16 +891,41 @@ it.live(`Rebase a concurrent chat branch after a conflict and a revert (${storyC
       try cells.deliverAll()
       return try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")), "read after " + tool)
     }
-    try scriptReplies(endpoints.llm, appReply("Habit tracker"), appReply("Current schedule"), appReply("Upcoming habits"), appReply("Daily progress"), appReply("Habit tracker"))
-    const base = { org, project, thread: ids.make("ThreadId") }
-    try submit("chat_startThread", base)
-    const initialMerge = try submit("chat_mergeThread", base)
-    try same(initialMerge.state.merged, true)
+    effect function draft(expected: string | null) {
+      const address = { org, project, thread: ids.make("ThreadId") }
+      try done<ThreadSnapshot>(try transport.tool("chat_startThread", {
+        ...address, mode: "Plan", prompt: "Plan an evening habit reminder",
+      }, ids.make("IdemKey")), "draft a plan")
+      const result = try submit("chat_readThread", address)
+      try same(result.buildState.planBase, expected)
+      return address
+    }
+    effect function approveOutdated(address: typeof competing) {
+      try done<ThreadSnapshot>(try transport.tool("chat_setMode", { ...address, mode: "Build" }, ids.make("IdemKey")), "approve the old draft")
+      try done<ThreadSnapshot>(try transport.tool("chat_answer", { ...address, answer: "Build it" }, ids.make("IdemKey")), "try to build an outdated plan")
+      const result = try submit("chat_readThread", address)
+      try same([result.state.stage, result.buildState.phase, try head(repo, `thread/${address.thread}`)], ["Waiting", "failed", undefined])
+    }
+    const changes = {
+      requirements: "## Habits\n### Choose a calendar\nPick weekdays in the calendar.",
+      listing: { title: "Weekly habits", description: "Track daily progress." },
+      component: { path: "src/components/Calendar.tsx", content: "export function Calendar() { return <span>Weekdays</span> }" },
+    }
+    const proposal = { kind: "text", text: "Remind me every evening." }
+    try scriptReplies(endpoints.llm, proposal, appReply("Habit tracker"), proposal, appReply("Current schedule"), appReply("Upcoming habits"), appReply("Daily progress"), appReply("Habit tracker", changes), appReply("Updated habits"))
+    const beforeMain = try draft(null)
+    const initial = { org, project, thread: ids.make("ThreadId") }
+    try submit("chat_startThread", initial)
+    const first = try submit("chat_mergeThread", initial)
+    try same(first.state.merged, true)
+    try approveOutdated(beforeMain)
+    const afterMain = try draft(first.buildState.sha ?? "")
     try submit("chat_startThread", competing)
     const original = try submit("chat_startThread", toRebase)
     const conflicting = try submit("chat_startThread", overlap)
     const changedMain = try submit("chat_mergeThread", competing)
     try same(changedMain.state.merged, true)
+    try approveOutdated(afterMain)
     for (const address of [toRebase, overlap]) {
       const conflict = try submit("chat_mergeThread", address)
       try same([conflict.state.stage, conflict.state.merged, conflict.state.cantMerge], ["Review", false, true])
@@ -847,5 +945,13 @@ it.live(`Rebase a concurrent chat branch after a conflict and a revert (${storyC
     try same([rebased.state.stage, rebased.state.cantMerge, rebased.state.checksPassed], ["Review", false, false])
     try same(rebased.buildState.sha, rebasedSha)
     try same(rebased.buildState.runKey, `refs/heads/thread/${toRebase.thread}:${rebasedSha}`)
+    try same([rebased.buildState.requirements, rebased.buildState.listing], [changes.requirements, changes.listing])
+    try done<ThreadSnapshot>(try transport.tool("chat_steer", { ...toRebase, note: "Update the title in the app" }, ids.make("IdemKey")), "steer the rebased app")
+    const updated = try submit("chat_readThread", toRebase)
+    try same([updated.state.stage, updated.buildState.requirements, updated.buildState.listing], ["Review", changes.requirements, changes.listing])
+    const history = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
+    const last = JSON.stringify(Schema.decodeUnknownSync(Schema.Struct({ messages: Schema.Array(Schema.Unknown) }))(history.json).messages.at(-1))
+    try check(last.includes("Pick weekdays in the calendar.") && last.includes("src/components/Calendar.tsx"), "the next edit uses the PRD and component from the rebased commit")
+    try same(try head(repo, "main"), reverted.buildState.sha)
   }
-})
+}, 180_000)

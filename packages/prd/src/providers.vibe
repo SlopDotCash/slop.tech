@@ -8,7 +8,7 @@ export interface DraftedStory {
 }
 
 export service PrdProviders {
-  draftStory(sectionKey: string, storyId: number): DraftedStory!{ readonly retryable: boolean }
+  draftStory(sectionKey: string, storyId: number, body?: string): DraftedStory!{ readonly retryable: boolean }
   repoRefs(account: string, namespace: string, repo: string): ReadonlyArray<string>!{ readonly retryable: boolean }
 }
 
@@ -48,12 +48,12 @@ export function makePrdProviders(secrets: Readonly<Record<string, string>>, endp
   const artifactsToken = secrets.ARTIFACTS_TOKEN ?? "cf_twin_token"
 
   return Layer.succeed(PrdProviders, {
-    draftStory: (sectionKey, storyId) => Effect.provide(effect {
+    draftStory: (sectionKey, storyId, body) => Effect.provide(effect {
       if (!llmBase || !llmKey) throw { retryable: false }
       const raw = try postJson(
         `${llmBase}/anthropic/v1/messages`,
         { "x-api-key": llmKey, "anthropic-version": "2023-06-01" },
-        { model: surplusModel, max_tokens: 512, messages: [{ role: "user", content: `Reconcile PRD section ${sectionKey} with story ${storyId}` }] },
+        { model: surplusModel, max_tokens: 512, messages: [{ role: "user", content: `Reconcile PRD section ${sectionKey} with story ${storyId}\n\n${body ?? ""}` }] },
       )
       const { text, inputTokens, outputTokens } = try readSurplusMessage(raw)
       return { text, inputTokens, outputTokens }

@@ -1,5 +1,7 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: Decide what waits on me"
+import { ListingSchema } from "@vc/kit"
 import { Option, Schema } from "effect"
+import starter from "./starter.json" with { type: "json" }
 import type { Mode } from "../gen/chat.ts"
 import type { PromptAttachment } from "./attachments.ts"
 
@@ -54,6 +56,11 @@ export type ThreadBuildPhase =
   | "done"
 
 export interface ThreadBuildState {
+  readonly planBase?: string | null
+  readonly threadSha?: string
+  readonly listing?: typeof ListingSchema.Type
+  readonly repairs?: number
+  readonly requirements?: string
   readonly runKey?: string
   readonly mergeError?: string
   readonly phase: ThreadBuildPhase
@@ -74,6 +81,8 @@ const AppFile = Schema.Struct({ path: Schema.NonEmptyString, content: Schema.Str
 const GeneratedApp = Schema.fromJsonString(Schema.Struct({
   summary: Schema.optional(Schema.String),
   question: Schema.optional(Schema.String),
+  requirements: Schema.optional(Schema.String.check(Schema.isMaxLength(32000))),
+  listing: Schema.optional(ListingSchema),
   files: Schema.optional(Schema.Array(AppFile)),
 }))
 
@@ -81,7 +90,7 @@ export type GeneratedAppFile = typeof AppFile.Type
 
 export type ParsedCodePlan =
   | { readonly kind: "question"; readonly text: string }
-  | { readonly kind: "changes"; readonly summary: string; readonly files: ReadonlyArray<GeneratedAppFile> }
+  | { readonly kind: "changes"; readonly listing?: typeof ListingSchema.Type; readonly requirements?: string; readonly summary: string; readonly files: ReadonlyArray<GeneratedAppFile> }
 
 /** @throws {never} */
 export function deriveThreadTitle(prompt: string | undefined, fallback = "New thread"): string {
@@ -158,17 +167,23 @@ export function updateBuildStep(
 
 /** @throws {never} */
 export function chatSystemPrompt(mode: Mode): string {
+  const brief = "Write the current product requirements in plain English using ## section headings and ### story headings. Cover people and outcomes, screens and components, states and transitions, data models, backend events and permissions, failure recovery, and acceptance checks. Link each story to its screen or service by name. Separate implemented behavior from outstanding work. Never claim a check ran or a service exists without evidence."
   if (mode === "Plan") {
     return [
-      "You are the VibeCloud project coordinator in Plan mode.",
-      "Draft a concise, actionable implementation plan with clear milestones and end with a short confirmation question so the user can approve or adjust before building.",
-      "Keep the response focused and under 250 words.",
+      "You are the Slop project designer. Return the entire updated PRD as Markdown, without a preface.",
+      brief,
+      "Choose sensible defaults for unspecified details. Ask at most one question when a decision blocks progress.",
+      "Keep it brief and specific to this project.",
     ].join(" ")
   }
   return [
     "Build the requested interactive web app in Slop's React 19, strict TypeScript and Tailwind v4 project.",
-    'Return only valid JSON: {"summary":"what changed","files":[{"path":"src/App.tsx","content":"..."}]}. If blocked return {"question":"..."} without files.',
-    "Write the complete src/App.tsx. You may also write imported src/components/*.tsx and src/styles.css. Do not change the entry point, dependencies, tests, configuration or other infrastructure.",
+    'Return only valid JSON: {"summary":"what changed and what remains","requirements":"updated PRD","listing":{"title":"page title","description":"search and sharing summary"},"files":[{"path":"src/App.tsx","content":"..."}]}. If blocked return {"question":"..."} without files.',
+    brief,
+    "Keep the PRD synchronized when a design changes. Review each story against the files before submission. Put unsupported services and incomplete work in a ## Remaining work section. Never omit a requirement because the prototype cannot implement it.",
+    "For a metadata-only edit of an existing app return an empty files array and the updated listing. Keep existing source unchanged.",
+    "Preserve existing search and sharing metadata unless requested. Only include listing.image if the user supplied a public HTTPS social image URL.",
+    "For code changes write the complete src/App.tsx. You may also write imported src/components/*.tsx and src/styles.css. Do not change the entry point, dependencies, tests, configuration or other infrastructure.",
     'Use import type { AppProps } from "./Screen.tsx" and export default function App({ state, can, send }: AppProps).',
     "The generated machine supplies state.count (initially 0) and state.items (initially empty, each has id:number, label:string, done:boolean).",
     'Use send({type:"adjust",amount:1}) or a negative integer to change count, send({type:"reset"}) for zero, send({type:"add",label}) for a new item and send({type:"toggle",id}) or send({type:"remove",id}) for an existing item.',
@@ -178,24 +193,48 @@ export function chatSystemPrompt(mode: Mode): string {
   ].join("\n")
 }
 
-const viewPath = /^src\/(?:App\.tsx|styles\.css|components\/[A-Za-z][A-Za-z0-9_-]*\.tsx)$/
+export const viewPath = /^src\/(?:App\.tsx|styles\.css|components\/[A-Za-z][A-Za-z0-9_-]*\.tsx)$/
+
+export function entryWithListing(listing: typeof ListingSchema.Type | undefined): string {
+  if (!listing) return starter["index.html"]
+  const escape = (value: string) => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;")
+  const title = escape(listing.title)
+  const description = escape(listing.description)
+  const tags = [
+    `<title>${title}</title>`,
+    `<meta name="description" content="${description}">`,
+    '<meta property="og:type" content="website">',
+    `<meta property="og:title" content="${title}">`,
+    `<meta property="og:description" content="${description}">`,
+    ...(listing.image ? [`<meta property="og:image" content="${escape(listing.image)}">`] : []),
+  ]
+  return starter["index.html"].replace("<title>App</title>", () => tags.join("\n    "))
+}
 
 /** @throws {never} */
-export function parseGeneratedApp(rawText: string): ParsedCodePlan | undefined {
+export function parseGeneratedApp(rawText: string, hasApp = false): ParsedCodePlan | undefined {
   const text = rawText.trim()
   const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(text)
   const decoded = Schema.decodeUnknownOption(GeneratedApp)(fenced?.[1] ?? text)
   if (Option.isNone(decoded)) return undefined
-  const { files = [], summary, question } = decoded.value
+  const { files = [], summary, question, requirements, listing } = decoded.value
   if (question?.trim()) return files.length === 0 ? { kind: "question", text: question.trim() } : undefined
-  if (files.length === 0) return undefined
+  const listingOnly = hasApp && listing !== undefined && files.length === 0
   const paths = new Set<string>()
   for (const { path, content } of files) {
     if (!viewPath.test(path) || paths.has(path) || !content.trim()) return undefined
     paths.add(path)
   }
-  if (!paths.has("src/App.tsx")) return undefined
-  return { kind: "changes", summary: summary?.trim() || "Submitted the requested changes for checks.", files }
+  if (!listingOnly && !paths.has("src/App.tsx")) return undefined
+  const proposed = [...files]
+  if (listing) proposed.push({ path: "index.html", content: entryWithListing(listing) })
+  return {
+    kind: "changes",
+    summary: summary?.trim() || "Submitted the requested changes for checks.",
+    listing,
+    requirements: requirements?.trim() || undefined,
+    files: proposed,
+  }
 }
 
 /** @throws {never} */

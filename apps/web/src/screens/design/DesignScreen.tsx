@@ -21,6 +21,7 @@ import { may } from "../../shell/may.ts"
 import { useFrame, valueOf } from "../../shell/watches.ts"
 import { to, type Where } from "../../shell/where.ts"
 import { callTool } from "../../transport.vibe"
+import { ChatScreen } from "../chat/ChatScreen.tsx"
 import { CommentSchema, type CommentRow, commentVariant, isPrototypeVersion, type ReplyRow, threadOf, VersionSchema } from "./frames.ts"
 import { CommentThread, PrototypeViewer } from "./Prototype.tsx"
 
@@ -61,7 +62,7 @@ export function DesignScreen({ where }: { readonly where: Where }) {
   if (live.kind === "waiting") return <EmptyState title="Loading the prototype" />
   const versions = [...(frame?.versions ?? [])].sort((a, b) => b.n - a.n)
   const newest = versions[0]
-  if (!frame || !newest) return <EmptyState title="No prototype yet. The first thread that builds a screen adds version 1." />
+  if (!frame || !newest || where.route.query.has("thread")) return <ChatScreen where={where} />
 
   const version = versions.find((v) => v.n === versionPick) ?? newest
   if (!isPrototypeVersion(version)) return <EmptyState title="This preview is unavailable." />

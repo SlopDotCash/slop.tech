@@ -75,6 +75,7 @@ export function Shell({ runtime, viewer, route, org, href, children }: ShellProp
     projects,
     project: projects?.find((p) => p.id === route.params.project),
   }
+  const studio = route.shell === "project"
   const showing = open?.at === href ? open.drawer : undefined
   const toggle = (drawer: "running" | "bell") => (next: boolean) => setOpen(next ? { drawer, at: href } : undefined)
   if (orgLive.kind === "failed" && orgLive.trouble === "missing") {
@@ -110,21 +111,21 @@ export function Shell({ runtime, viewer, route, org, href, children }: ShellProp
   return (
     <ToastProvider key={`${org}-${missingNotice ?? ""}`} initialToasts={initialToasts}>
       <div className="flex h-dvh overflow-hidden pt-safe-top">
-        <aside aria-label="Navigation" className="hidden w-60 shrink-0 border-r border-border lg:flex lg:flex-col">
+        {studio ? null : <aside aria-label="Navigation" className="hidden w-60 shrink-0 border-r border-border lg:flex lg:flex-col">
           <Rail where={where} meter={meter} sheet={false} />
-        </aside>
+        </aside>}
         <div
           id={railId}
           popover="auto"
           aria-label="Navigation"
-          className="fixed inset-y-0 right-auto left-0 m-0 h-dvh max-h-none w-72 max-w-[86vw] border-r border-border p-0 pt-safe-top shadow-md backdrop:bg-foreground/40 lg:hidden"
+          className={`fixed inset-y-0 right-auto left-0 m-0 h-dvh max-h-none w-72 max-w-[86vw] border-r border-border p-0 pt-safe-top shadow-md backdrop:bg-foreground/40 ${studio ? "" : "lg:hidden"}`}
         >
           <Rail where={where} meter={meter} sheet />
         </div>
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <TopBar where={where} railId={railId} meter={meter} waiting={waitingLive} openRunning={() => toggle("running")(true)} openBell={() => toggle("bell")(true)} />
           <Banner meter={meter} billing={meter && walletActive(meter) && may(where.orgFrame?.role, "topUp") ? to.orgPlace(org, "billing") : undefined} />
-          <main id="view" className="min-h-0 flex-1 overflow-y-auto px-4 pt-5 pb-12 md:pt-8 md:pb-16">
+          <main key={studio ? route.place + (route.params.section ?? "") : undefined} id="view" className="min-h-0 flex-1 overflow-y-auto px-4 pt-5 pb-12 md:pt-8 md:pb-16">
             {!broken && missing ? (
               <EmptyState title="Not found">
                 <Button
@@ -161,7 +162,7 @@ export function PersonShell({ runtime, viewer, route, children }: { readonly run
           <h1 className="min-w-0 flex-1 truncate text-base font-semibold tracking-tight">{route.title}</h1>
           <YourAccount where={{ runtime, viewer, route }} />
         </header>
-        <main id="view" className="flex-1 px-4 pt-5 pb-12 md:pt-8 md:pb-16">{children}</main>
+        <main key={route.place + (route.params.section ?? "")} id="view" className="flex-1 px-4 pt-5 pb-12 md:pt-8 md:pb-16">{children}</main>
         <Toaster position="bottom-center" />
       </div>
     </ToastProvider>

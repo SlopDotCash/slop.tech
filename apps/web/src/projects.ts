@@ -1,5 +1,5 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"
-import { ids, type OrgId, type PersonId, type ProjectId, type Reply, type ThreadId, type ToolError } from "@vc/kit"
+import { ids, publicGitHubRepo, type OrgId, type PersonId, type ProjectId, type Reply, type ThreadId, type ToolError } from "@vc/kit"
 import { type PromptAttachment, toAttachmentInput } from "./attachments.ts"
 import { beginLaunch, finishLaunch, resolveFiles } from "./drafts.vibe"
 import { seedProject } from "./lists.vibe"
@@ -7,11 +7,8 @@ import { attempt, type Outcome } from "./run.ts"
 import type { AppRuntime } from "./shell/watches.ts"
 import { callTool } from "./transport.vibe"
 
-export type CreateSource = "prompt" | "template" | "github"
+export type CreateSource = "prompt" | "github"
 export type ProjectOrigin = "Prompted" | "Named" | "Imported"
-
-export const originOf = (source: CreateSource): ProjectOrigin =>
-  source === "prompt" ? "Prompted" : source === "github" ? "Imported" : "Named"
 
 export const rootThreadId = (projectId: string): ThreadId =>
   (ids.parse("ProjectId", projectId) ? `thr_${projectId.slice(4)}` : "root") as ThreadId
@@ -34,7 +31,7 @@ export const toolErrorMessage = (error: ToolError | undefined, fallback: string)
       : "You do not have permission to do that in this organization."
   }
   if (error.kind === "NoLease") {
-    return "Builds are currently paused. Check your wallet or spend limit and try again."
+    return "Check your trial or subscription, balance and spending limits in Billing."
   }
   if (error.kind === "NeedsBrowser") {
     return "Approve this action in your browser to continue."
@@ -61,7 +58,6 @@ export interface CreateProjectRequest {
   readonly source: CreateSource
   readonly name?: string
   readonly prompt?: string
-  readonly template?: string
   readonly repoUrl?: string
   readonly attachments?: ReadonlyArray<PromptAttachment>
 }
@@ -74,6 +70,10 @@ export async function createProjectAndThread(
   runtime: AppRuntime,
   request: CreateProjectRequest,
 ): Promise<CreateProjectOutcome> {
+  const importRepo = request.source === "github" ? publicGitHubRepo(request.repoUrl ?? "") : undefined
+  if (request.source === "github" && !importRepo) {
+    return { ok: false, message: "Enter a public GitHub repository URL or owner/repository." }
+  }
   const loaded = await attempt(runtime, resolveFiles(request.attachments ?? []))
   if (loaded.kind === "failed") return { ok: false, message: loaded.error ?? "Could not load your draft files. Reattach them to continue." }
   const attachments = loaded.value
@@ -81,21 +81,19 @@ export async function createProjectAndThread(
   const cleanName = request.name?.trim()
     || (request.source === "prompt"
       ? projectNameFromPrompt(trimmedPrompt, attachments)
-      : request.source === "github"
-        ? request.repoUrl?.trim().split("/").pop() || "Imported project"
-        : request.template || "New project")
+      : importRepo?.split("/").pop() || "Imported project")
   const promptForCreate = request.source === "prompt"
     ? trimmedPrompt || (attachments.length > 0 ? `Attached ${attachments.map((item) => item.name).join(", ")}` : undefined)
     : undefined
-  const importRepo = request.source === "github" ? request.repoUrl?.trim() || undefined : undefined
+  const origin: ProjectOrigin = importRepo ? "Imported" : promptForCreate ? "Prompted" : "Named"
   const fields = {
     org: request.org,
-    origin: originOf(request.source),
+    origin,
     name: cleanName,
     ...(promptForCreate ? { prompt: promptForCreate } : {}),
     ...(importRepo ? { importRepo } : {}),
   }
-  const launch = await attempt(runtime, beginLaunch(request.person, request.org, JSON.stringify([fields, trimmedPrompt, request.template]), attachments))
+  const launch = await attempt(runtime, beginLaunch(request.person, request.org, JSON.stringify([fields, trimmedPrompt]), attachments))
   if (launch.kind !== "ok") return { ok: false, message: launch.error ?? "Could not save this project submission. Try again." }
   const { project, createId, startId, key } = launch.value
   const created = await attempt(runtime, callTool("projects_create", { ...fields, project }, createId))
@@ -111,7 +109,7 @@ export async function createProjectAndThread(
       project,
       thread: rootThreadId(project),
       clientId: startId,
-      mode: "build",
+      mode: "plan",
       ...(trimmedPrompt ? { prompt: trimmedPrompt, message: trimmedPrompt } : {}),
       attachments: payload,
     }, startId))
@@ -126,6 +124,15 @@ export async function createProjectAndThread(
     }
   }
   await attempt(runtime, finishLaunch(key))
-  seedProject(request.org, { id: project, name: cleanName, running: threadStarted ? 1 : 0, waiting: 0 })
+  seedProject(request.org, { id: project, name: cleanName, ...(importRepo ? { settingUp: 0 } : {}), running: threadStarted ? 1 : 0, waiting: 0 })
   return { ok: true, id: project, name: cleanName, threadStarted, ...(threadError === undefined ? {} : { threadError }) }
+}
+
+export async function approvePlan(runtime: AppRuntime, target: { readonly org: OrgId; readonly project: ProjectId; readonly thread: string }) {
+  const mode = await attempt(runtime, callTool("chat_setMode", { ...target, mode: "Build" }))
+  if (mode.kind !== "ok" || mode.value.kind !== "done") return replyFailureMessage(mode, "Could not switch to build mode") ?? "Could not confirm build mode"
+  const message = "Approved — proceed with building this plan."
+  const answer = await attempt(runtime, callTool("chat_answer", { ...target, answer: message, message, attachments: [] }))
+  if (answer.kind !== "ok" || answer.value.kind !== "done") return replyFailureMessage(answer, "Could not start the build") ?? "Check Chat before trying again"
+  return undefined
 }
