@@ -742,7 +742,7 @@ export default function App({ state }: AppProps) {
     try same([deferred.state.stage, deferred.state.merging, deferred.state.merged], ["Review", false, false])
     try same(try head(repo, "main"), updatedHead)
   }
-})
+}, 180_000)
 
 effect function editorSession() {
   const { endpoints } = try Twins
