@@ -442,8 +442,12 @@ test("Work as a team and fund the wallet: a founder signs in, keeps one credit a
     }))(await joined.json());
   });
   expect(yield* Effect.promise(cloneStatus)).toBe(200);
-  const legacy = yield* post("/api/v1/tools/identity_remove", { org, key: member.userId }, { cookie: ownerCookie });
-  expect(legacy.status).toBe(404);
+  for (const action of ["remove", "deleteAccount", "signOut", "addPasskey"]) {
+    const legacy = yield* post(`/api/v1/tools/identity_${action}`, { org, key: member.userId }, { cookie: ownerCookie });
+    expect(legacy.status).toBe(404);
+  }
+  expect((yield* post("/api/v1/tools/identity_closeOrganization", { org, key: member.userId }, { cookie: ownerCookie })).status).toBe(400);
+  expect(yield* Effect.promise(cloneStatus)).toBe(200);
   expect((yield* post("/auth/organization/remove-member", { organizationId: org, memberIdOrEmail: member.id }, { cookie: ownerCookie })).status).toBe(200);
   expect(yield* Effect.promise(cloneStatus)).toBe(403);
   expect(yield* wallet(ownerCookie)).toEqual({ made: true, balance: 1000, trialGranted: true });
@@ -488,6 +492,23 @@ test("Work as a team and fund the wallet: a founder signs in, keeps one credit a
     }),
   }))(threadFrame?.rows?.[0]);
   expect([buildState.phase, buildState.sha, buildState.previewUrl]).toEqual(["failed", undefined, undefined]);
+  const close = (headers: Record<string, string>) => post("/api/v1/tools/identity_closeOrganization", { org }, { "idempotency-key": "workerd-close-founded", ...headers });
+  const closeRequest = yield* close({ cookie: ownerCookie });
+  expect(closeRequest.status).toBe(403);
+  const closeUrl = Schema.decodeUnknownSync(Schema.Struct({ why: Schema.Struct({ url: Schema.String }) }))(yield* Effect.promise(() => closeRequest.json())).why.url;
+  const closeAsk = ids.parse("AskId", new URL(closeUrl, url).pathname.split("/").at(-1));
+  if (!closeAsk) throw new Error("Expected a workspace closure challenge");
+  const challenged = yield* challengeOf("generate-authenticate-options");
+  const confirmed = yield* post("/auth/passkey/verify-authentication", { response: device.assert(challenged.challenge) }, { cookie: challenged.cookie, "x-vibecloud-ask": closeAsk });
+  expect(confirmed.status).toBe(200);
+  const recovery = { cookie: authCookies(confirmed) };
+  expect((yield* close({ ...recovery, "x-vibecloud-ask": closeAsk })).status).toBe(200);
+  const projects = () => Effect.promise(() => fetch(`${url}/api/v1/lists/projects?org=${encodeURIComponent(org)}`, { headers: recovery }));
+  expect((yield* projects()).status).toBe(403);
+  expect((yield* post("/api/v1/tools/identity_restore", { org }, recovery)).status).toBe(200);
+  const reopened = yield* projects();
+  expect(reopened.status).toBe(200);
+  expect(Schema.decodeUnknownSync(Schema.Struct({ items: Schema.Array(Schema.Struct({ project_id: Schema.String })) }))(yield* Effect.promise(() => reopened.json())).items).toEqual([{ project_id: todoProject }]);
 }));
 
 test("Connect the agent I already use: in local workerd the control Worker answers its routes, sends an agent that has not signed in to where it signs in, and a signed-in CLI's tool call reaches each of the seven cells, which keeps it in its own SQLite (spec/handoff/index.md, \"Story: Connect the agent I already use\")", Effect.gen(function* () {

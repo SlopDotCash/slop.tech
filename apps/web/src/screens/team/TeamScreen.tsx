@@ -28,57 +28,38 @@ import {
   TabsTrigger,
   useToast,
 } from "@repo/ui"
-import type { InstanceKey, OrgId } from "@vc/kit"
+import type { OrgId } from "@vc/kit"
 import { Schema, Stream } from "effect"
 import { useReducer, useState } from "react"
 import type { Watch } from "../../frames.vibe"
 import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
-import { agoText, dollars } from "../../money.ts"
+import { dollars } from "../../money.ts"
+import { href } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import { changeTeam, roster } from "../../session.vibe"
 import { may, type Role } from "../../shell/may.ts"
-import { useFrame, valueOf } from "../../shell/watches.ts"
+import { orgStatus, useFrame, valueOf } from "../../shell/watches.ts"
 import { to, type Where } from "../../shell/where.ts"
 import { callTool } from "../../transport.vibe"
+import { RemoveWithPasskey } from "../approve/RemoveWithPasskey.tsx"
 import { builder, builderApproval } from "../public/catalog.ts"
 import { roleOf, type TeamChange, type TeamMember, type TeamRow } from "./team.vibe"
 
 const AuditEntrySchema = Schema.Struct({
-  id: Schema.String,
-  what: Schema.String,
-  by: Schema.String,
-  channel: Schema.String,
-  kind: Schema.String,
-  minutesAgo: Schema.Number,
+  event_id: Schema.NonEmptyString,
+  event_kind: Schema.NonEmptyString,
+  actor: Schema.NonEmptyString,
+  project_id: Schema.NonEmptyString,
+  summary: Schema.String,
+  occurred_at: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 8_640_000_000_000_000 })),
 })
 
-const TeamFrameSchema = Schema.Struct({
-  closed: Schema.optional(Schema.Boolean),
-  restoreDaysLeft: Schema.optional(Schema.Number),
-  activity: Schema.Array(AuditEntrySchema),
-})
-
-type AuditEntry = Schema.Schema.Type<typeof AuditEntrySchema>
-type TeamFrame = Schema.Schema.Type<typeof TeamFrameSchema>
-
-const teamOf = (org: OrgId): Watch<TeamFrame> => ({
-  schema: TeamFrameSchema,
-  cell: { kind: "org", org },
-  area: "identity",
-  key: "team" as InstanceKey,
-})
-
+type AuditEntry = typeof AuditEntrySchema.Type
+const Activity = Schema.Union([Schema.Struct({ activity: Schema.Array(AuditEntrySchema) }), Schema.Struct({ unavailable: Schema.Literal(true) })])
+const activityOf = (org: OrgId): Watch<typeof Activity.Type> => ({ schema: Activity, list: { kind: "activity", org } })
+const exported = Schema.is(Schema.Struct({ recordExports: Schema.Int.check(Schema.isGreaterThan(0)) }))
 const allRoles = Object.values(roleOf)
-const activityKinds = [
-  ["all", "All activity"],
-  ["members", "Members"],
-  ["organization", "Organization"],
-  ["approvals", "Approvals"],
-  ["shipping", "Shipping"],
-  ["money", "Money"],
-  ["staff", "Staff"],
-] as const
 
 function MembersTable({
   members,
@@ -162,49 +143,63 @@ function MembersTable({
   )
 }
 
-function ActivityPanel({
-  entries,
-  kind,
-  onKindChange,
-  onExport,
-}: {
-  readonly entries: ReadonlyArray<AuditEntry>
-  readonly kind: string
-  readonly onKindChange: (value: string) => void
-  readonly onExport: () => void
-}) {
-  const filtered = entries.filter((entry) => kind === "all" || entry.kind === kind)
+function ActivityPanel({ entries, where }: { readonly entries: ReadonlyArray<AuditEntry>; readonly where: Where }) {
+  const [kind, setKind] = useState("all")
+  const [download, setDownload] = useState<"busy" | "failed" | { readonly url: string }>()
+  const kinds = [...new Set(entries.map((item) => item.event_kind))]
+  const filtered = entries.filter((entry) => kind === "all" || entry.event_kind === kind)
+  const prepareExport = async () => {
+    setDownload("busy")
+    const result = await attempt(where.runtime, callTool("identity_exportRecord", { org: where.org }))
+    if (result.kind !== "ok" || result.value.kind !== "done" || !exported(result.value.value)) {
+      setDownload("failed")
+      return
+    }
+    const rows = filtered.map(({ event_id, event_kind, actor, project_id, summary, occurred_at }) => ({
+      event_id, event_kind, actor, project_id, summary, occurred_at: new Date(occurred_at).toISOString(),
+    }))
+    setDownload({ url: `data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(rows, null, 2))}` })
+  }
   return (
     <div className="flex flex-col gap-4">
+      <p className="text-sm text-muted-foreground">
+        Up to 50 recent project, chat and approval events. Team changes and billing history aren’t included. Export saves only the rows you select here.
+      </p>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <Label htmlFor="activity-filter">Filter</Label>
-          <Select id="activity-filter" value={kind} onValueChange={onKindChange} className="w-44">
-            {activityKinds.map(([value, label]) => <SelectOption key={value} value={value}>{label}</SelectOption>)}
+          <Select disabled={download === "busy"} id="activity-filter" value={kind} onValueChange={(next) => { setKind(next); setDownload(undefined) }} className="w-44">
+            <SelectOption value="all">All events</SelectOption>
+            {kinds.map((value) => <SelectOption key={value} value={value}>{value}</SelectOption>)}
           </Select>
         </div>
-        <Button variant="outline" size="sm" onClick={onExport}>Export activity</Button>
+        {typeof download === "object" ? (
+          <Button asChild variant="outline" size="sm"><a download={`${where.org}-activity.json`} href={download.url}>Download activity</a></Button>
+        ) : (
+          <Button variant="outline" size="sm" disabled={filtered.length === 0 || download === "busy"} onClick={() => void prepareExport()}>Export activity</Button>
+        )}
       </div>
+      {download === "failed" ? <Alert variant="destructive">Could not prepare this export. Try again.</Alert> : null}
       <Card className="p-0">
         {filtered.length === 0 ? (
-          <EmptyState title="No activity recorded yet" />
+          <EmptyState title="No matching events" />
         ) : (
-          <Table aria-label="12-month activity log">
+          <Table aria-label="Recent activity">
             <TableHeader>
               <TableRow>
                 <TableHead>Event</TableHead>
                 <TableHead>Actor</TableHead>
-                <TableHead>Channel</TableHead>
+                <TableHead>Event type</TableHead>
                 <TableHead className="text-right">When</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {filtered.map((entry) => (
-                <TableRow key={entry.id}>
-                  <TableCell>{entry.what}</TableCell>
-                  <TableCell className="text-muted-foreground">{entry.by}</TableCell>
-                  <TableCell><Badge variant="neutral">{entry.channel}</Badge></TableCell>
-                  <TableCell className="text-right text-muted-foreground tabular-nums">{agoText(entry.minutesAgo)}</TableCell>
+                <TableRow key={entry.event_id}>
+                  <TableCell>{entry.summary}</TableCell>
+                  <TableCell className="text-muted-foreground">{entry.actor}</TableCell>
+                  <TableCell><Badge variant="neutral">{entry.event_kind}</Badge></TableCell>
+                  <TableCell className="text-right text-muted-foreground tabular-nums">{new Date(entry.occurred_at).toLocaleString()}</TableCell>
                 </TableRow>
               ))}
             </TableBody>
@@ -228,37 +223,22 @@ function Team({ where, role }: { readonly where: Where; readonly role: Role }) {
   const isOwner = may(role, "owner")
   const [revision, refresh] = useReducer((prior: boolean) => !prior, false)
   const team = useLive(where.runtime, `roster/${where.org}/${where.viewer.id}/${role}/${revision}`, () => Stream.fromEffect(roster(where.org, role, canManage)))
-  const audit = useFrame(where.runtime, canAudit ? teamOf(where.org) : undefined, "missing")
-  const live = valueOf(audit)
+  const activeTab = canAudit && where.route.params.section === "activity" ? "activity" : "members"
+  const audit = useFrame(where.runtime, activeTab === "activity" ? activityOf(where.org) : undefined, "missing")
+  const status = useFrame(where.runtime, canManage ? orgStatus(where.org) : undefined, "missing")
+  const org = valueOf(status)
   const orgName = where.viewer.orgs.find((o) => o.id === where.org)?.name || where.orgFrame?.name || where.org
-  const [closedOverride, setClosedOverride] = useState<boolean | undefined>(undefined)
   const [inviteOpen, setInviteOpen] = useState(false)
   const [inviteEmail, setInviteEmail] = useState("")
   const [inviteRole, setInviteRole] = useState<Role>("Developer")
   const [renameOpen, setRenameOpen] = useState(false)
   const [renameDraft, setRenameDraft] = useState(orgName)
   const [removeTarget, setRemoveTarget] = useState<TeamRow | undefined>(undefined)
-  const [closeOpen, setCloseOpen] = useState(false)
-  const [auditKind, setAuditKind] = useState("all")
   const [busy, setBusy] = useState(false)
 
   const [problem, setProblem] = useState<string>()
-  const isClosed = closedOverride ?? live?.closed ?? false
-  const activeTab = canAudit && where.route.params.section === "activity" ? "activity" : "members"
-  const disabled = busy || team.kind !== "value" || isClosed
+  const disabled = busy || team.kind !== "value" || org?.phase !== "Active" || org.suspended
   const assignableRoles = isOwner ? allRoles : allRoles.filter((r) => r !== "Owner")
-
-  const runTeam = async (tool: string, input: Record<string, unknown>, message: string, after?: () => void) => {
-    setBusy(true)
-    const outcome = await attempt(where.runtime, callTool(tool, { org: where.org, ...input }))
-    setBusy(false)
-    if (outcome.kind === "failed" || outcome.value.kind === "refused") {
-      toast({ title: "Team action could not be completed", variant: "danger" })
-      return
-    }
-    after?.()
-    toast({ title: message, variant: "success" })
-  }
 
   const change = async (action: TeamChange, message: string, after?: () => void) => {
     if (disabled || !canManage) return
@@ -301,14 +281,14 @@ function Team({ where, role }: { readonly where: Where; readonly role: Role }) {
         <p className="max-w-prose text-sm text-muted-foreground">{builderApproval}</p>
       </div>
       {!inviteOpen && !renameOpen ? feedback : null}
-      {isClosed ? (
+      {status.kind === "failed" ? <Alert variant="warn">Could not verify the organization’s status. Changes are unavailable.</Alert> : null}
+      {org?.suspended ? <Alert variant="warn">Team changes are paused while this organization is suspended.</Alert> : null}
+      {org?.phase === "Deleted" ? (
         <Alert variant="warn">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span>This organization is closed. Data is retained for {live?.restoreDaysLeft ?? 30} days.</span>
-            {isOwner ? (
-              <Button size="sm" disabled={busy} onClick={() => void runTeam("identity_restore", {}, `${orgName} restored`, () => setClosedOverride(false))}>
-                Restore
-              </Button>
+            <span>Closed · {Math.max(0, 30 - org.daysDeleted)} days left</span>
+            {isOwner && !org.suspended ? (
+              <Button size="sm" onClick={() => navigate(href("/account/closed", {}, { org: where.org }))}>Review restoration</Button>
             ) : null}
           </div>
         </Alert>
@@ -353,21 +333,16 @@ function Team({ where, role }: { readonly where: Where; readonly role: Role }) {
               onRequestRemove={setRemoveTarget}
             />
           )}
-          {isOwner && !isClosed ? (
-            <div>
-              <Button variant="destructive" disabled={disabled} onClick={() => setCloseOpen(true)}>Close organization</Button>
-            </div>
+          {isOwner && org?.phase === "Active" ? (
+            <RemoveWithPasskey where={where} name={orgName} active={!disabled} target={{ kind: "org" }} />
           ) : null}
         </TabsContent>
 
         {canAudit ? (
           <TabsContent value="activity">
-            {live ? <ActivityPanel
-              entries={live.activity}
-              kind={auditKind}
-              onKindChange={setAuditKind}
-              onExport={() => void runTeam("identity_exportRecord", { kind: auditKind }, "Activity export ready")}
-            /> : audit.kind === "waiting" ? <Spinner aria-label="Loading activity" /> : <Alert variant="destructive">Could not load activity.</Alert>}
+            {audit.kind === "waiting" ? <Spinner aria-label="Loading activity" />
+              : audit.kind === "value" && "activity" in audit.value ? <ActivityPanel entries={audit.value.activity} where={where} />
+              : <Alert variant="destructive">Recent activity is unavailable. Reopen this tab to try again.</Alert>}
           </TabsContent>
         ) : null}
       </Tabs>
@@ -444,27 +419,6 @@ function Team({ where, role }: { readonly where: Where; readonly role: Role }) {
               }}
             >
               {removal?.label}
-            </Button>
-          </CardFooter>
-        </DialogContent>
-      </Dialog>
-
-      <Dialog open={closeOpen} onOpenChange={setCloseOpen}>
-        <DialogContent>
-          <DialogTitle>Close {orgName}</DialogTitle>
-          <p className="text-sm text-muted-foreground">Builds and production stop immediately. Data, domains, and secrets are kept for 30 days so you can restore.</p>
-          <CardFooter>
-            <DialogClose asChild><Button variant="ghost">Keep open</Button></DialogClose>
-            <Button
-              variant="destructive"
-              disabled={busy}
-              onClick={() => void runTeam("identity_closeOrganization", {}, "Organization closed. Restore within 30 days.", () => {
-                setClosedOverride(true)
-                setCloseOpen(false)
-                navigate("/account/closed")
-              })}
-            >
-              Close organization
             </Button>
           </CardFooter>
         </DialogContent>

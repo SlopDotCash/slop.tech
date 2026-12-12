@@ -1,0 +1,35 @@
+// spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "A signed-in person removes one of their passkeys, never the last"
+
+const SessionId = Schema.NonEmptyString.pipe(Schema.brand("SessionId"))
+const Timestamp = Schema.String.check(Schema.makeFilter((value) => Number.isFinite(Date.parse(value))))
+const Passkey = Schema.Struct({
+  id: Schema.NonEmptyString.pipe(Schema.brand("PasskeyId")),
+  userId: Schema.NonEmptyString,
+  name: Schema.optional(Schema.NullOr(Schema.String)),
+  createdAt: Timestamp,
+})
+const Device = Schema.Struct({
+  id: SessionId,
+  userId: Schema.NonEmptyString,
+  userAgent: Schema.optional(Schema.NullOr(Schema.String)),
+  updatedAt: Timestamp,
+  token: Schema.NonEmptyString,
+})
+export const decodeCurrent = Schema.decodeUnknownOption(Schema.Struct({
+  user: Schema.Struct({ id: Schema.NonEmptyString }),
+  session: Schema.Struct({ id: SessionId, passkeyAt: Schema.optional(Schema.NullOr(Schema.Number)) }),
+}))
+export const decodeDevices = Schema.decodeUnknownOption(Schema.Array(Device))
+export const decodePasskeys = Schema.decodeUnknownOption(Schema.Array(Passkey))
+
+export interface AccountAccess {
+  readonly fresh: boolean
+  readonly passkeys: ReadonlyArray<typeof Passkey.Type>
+  readonly sessions: ReadonlyArray<Pick<typeof Device.Type, "id" | "userAgent" | "updatedAt"> & { readonly here: boolean }>
+}
+
+export type AccessChange =
+  | { readonly kind: "verify" }
+  | { readonly kind: "remove"; readonly id: typeof Passkey.Type.id }
+  | { readonly kind: "revoke"; readonly id: typeof SessionId.Type }
+  | { readonly kind: "others" }

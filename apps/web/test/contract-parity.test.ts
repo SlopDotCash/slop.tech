@@ -217,11 +217,13 @@ it(`Web list URLs, Control D1 list envelopes, and Quint Org/Wallet cell states d
   })
 
   const orgWatch = { schema: OrgFrame, cell: { kind: "org" as const, org }, area: "identity", key: String(person) as InstanceKey }
-  const normalizedOrg = normalizeCellState(orgWatch, { owners: 1, admins: 0, developers: 1, billers: 0, watched: "Admin", suspended: false })
-  assert.deepStrictEqual(Schema.decodeUnknownSync(OrgFrame)(normalizedOrg), { name: "", role: "Admin" })
+  const status = { phase: "Deleted", suspended: false, daysDeleted: 3 }
+  const normalizedOrg = normalizeCellState(orgWatch, { owners: 1, admins: 0, developers: 1, billers: 0, watched: "Admin", ...status })
+  assert.deepStrictEqual(Schema.decodeUnknownSync(OrgFrame)(normalizedOrg), { name: "", role: "Admin", ...status })
   for (const malformed of [{ owners: 1 }, { watched: "Outsider" }, { watched: "Owner", role: null }, { watched: "Owner", role: "Unknown" }]) {
-    assert.strictEqual(Schema.decodeUnknownOption(OrgFrame)(normalizeCellState(orgWatch, malformed))._tag, "None")
+    assert.strictEqual(Schema.decodeUnknownOption(OrgFrame)(normalizeCellState(orgWatch, { ...malformed, ...status }))._tag, "None")
   }
+  assert.strictEqual(Schema.decodeUnknownOption(OrgFrame)(normalizeCellState(orgWatch, { watched: "Owner" }))._tag, "None")
 
   const meterWatch = { schema: MeterFrame, cell: { kind: "org" as const, org }, area: "billing", key: "" as InstanceKey }
   const normalizedMeter = normalizeCellState(meterWatch, {

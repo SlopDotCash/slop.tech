@@ -1108,6 +1108,8 @@ it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/ch
       try (try cells.at(revoked)).pump
       try same((try status(revoked)).phase, "failed")
       try same(try calls(), included)
+      try same(try projectAdmission(workCells)(revoked, "infrastructure", colleague), "membership")
+      try same(try projectAdmission(workCells)(revoked, "infrastructure"), "membership")
       try same((try confirm("Billing", 3)).kind, "ack")
       try same(try projectAdmission(workCells)(revoked, "generation", colleague), "membership")
       try same(try projectAdmission(workCells)(revoked, "generation", person), "ready")
@@ -1121,7 +1123,7 @@ it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/ch
       const expired = address()
       try send(expired, "chat_startThread", { prompt: "Design the next month", mode: "Plan" })
       try same((try status(expired)).phase, "failed")
-      try same(try projectAdmission(workCells)(expired, "infrastructure"), "ready")
+      try same(try projectAdmission(workCells)(expired, "infrastructure", person), "ready")
       try Schema.decodeUnknownEffect(Schema.Struct({ balance: Schema.Literal(1000), trialDays: Schema.Literal(0), trialCredit: Schema.Literal(0), paidFor: Schema.Literal(0) }))((try statement())?.state)
       try same(try calls(), included)
     }, cells.close())

@@ -10,12 +10,12 @@ import { to, type Where } from "./where.ts"
 
 export type Self = Pick<Where, "runtime" | "viewer" | "route">
 
-function useSignOut({ runtime }: Self) {
+export function useSignOut({ runtime, viewer }: Self) {
   const { toast } = useToast()
   const [busy, setBusy] = useState(false)
   const leave = async () => {
     setBusy(true)
-    const result = await attempt(runtime, signOut())
+    const result = await attempt(runtime, signOut(viewer.id))
     if (result.kind === "failed") {
       setBusy(false)
       toast({ id: "sign-out-failed", title: "Could not sign out. Try again.", variant: "danger" })

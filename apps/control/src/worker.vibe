@@ -4,7 +4,7 @@ import { StripeBilling, WalletCheckoutIntent, stripeBillingLayer } from "@vc/bil
 import { type Acting, type AreaModule, type BoundTool, type CellRef, Clock, type Evidence, type IdemKey, type InstanceKey, type PersonId, ProviderInputs, type Reply, type ReservedSlug, type Surface, type ToolError, cellName, ids, parseCellName } from "@vc/kit"
 import { makeWebRequest } from "./auth.platform.ts"
 import { Cells, sure } from "./cells.vibe"
-import { Credentials, MisnamedNeeds, acting, mayStepUp, misnamedNeeds, needsNothing, offers, permits, scoped } from "./edge.auth.vibe"
+import { Credentials, MisnamedNeeds, acting, mayStepUp, misnamedNeeds, needsNothing, offers, organizationState, permits, scoped } from "./edge.auth.vibe"
 import { absoluteUrl, digest, sessionTag, webHeaders } from "./edge.web.ts"
 import { handleGitDirectPushed, handleGitRepoToken, handleGitSmartHttp } from "./git.vibe"
 import { ListsService, authorizeListRead, handleGetList, parseListSubscription, projectSnapshot, projectThreadState, type ListSubscription } from "./lists.vibe"
@@ -298,6 +298,9 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
   if (Option.isNone(input)) return { status: 400, reply: refused({ kind: "NotAnInput", issues: `not an input of ${name}` }) }
   const at = try sure(() => tool.handler.at(input.value))
   const mode = tool.instance.does.tag === "Reads" ? "read" : "write"
+  if (mode === "write" && name.startsWith("identity_") && at.key !== wholeOrg && (try Cells).membershipCeiling !== undefined) {
+    return { status: 400, reply: refused({ kind: "NotAnInput", issues: "Organization actions apply to the whole organization." }) }
+  }
   const who = try Effect.option(acting(evidence, at.cell, mode, name, tool.instance.as.includes("Staff")))
   const needs = tool.instance.needs
   if (Option.isNone(who) || !permits(who.value, needs, mode)) return { status: 403, reply: refused({ kind: "NotPermitted", needs }) }
@@ -534,7 +537,10 @@ effect function watch(edge: Edge) {
         if (area === "identity" && cell.kind === "org" && current.role !== undefined &&
             (current.principal.kind === "person" || current.principal.kind === "agent") &&
             String(key) === current.principal.person && frame.state !== null && typeof frame.state === "object") {
-          const state = { ...frame.state, role: current.role, watched: current.role }
+          const org = try organizationState(cells, cell.org)
+          if (!org && cells.membershipCeiling !== undefined) throw { kind: "Forbidden" as const }
+          const state = { ...frame.state, role: current.role, watched: current.role,
+            ...(org && { phase: org.phase, suspended: org.suspended, daysDeleted: org.daysDeleted }) }
           return try sse("frame", { sub, frame: { ...frame, state } })
         }
         return try sse("frame", { sub, frame })

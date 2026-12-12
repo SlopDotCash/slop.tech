@@ -1,8 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { requireMcpAuth } from "@better-auth/mcp";
-import { getMigrations } from "better-auth/db/migration";
 import { runPromise } from "effect/Effect";
-import { agentScope, isSlug, makeAuth, mcpResource, memberRoles, type Auth } from "../../src/auth.vibe";
+import { agentScope, ensureAuthSchema, isSlug, makeAuth, mcpResource, memberRoles, type Auth } from "../../src/auth.vibe";
 import { systemClock, twinClock } from "../../src/clock.vibe";
 import { may, seated, type Permission, type Role } from "../../gen/identity.ts";
 import { confirmPushed, gitRouteOf, isPush, proxyGit, RepoMissing, repoToken, type Pushed, type RepoHost, type RepoRef } from "./git.ts";
@@ -94,7 +93,7 @@ const authFor = (env: SpikeEnv, origin: string) =>
     }),
   ).then(async (auth) => {
     await env.DB.batch([env.DB.prepare("DROP TABLE IF EXISTS spike_mail"), env.DB.prepare("CREATE TABLE IF NOT EXISTS spike_letters (email TEXT, sealed TEXT)")]);
-    await (await getMigrations(auth.options)).runMigrations();
+    await ensureAuthSchema(auth, env.DB);
     return auth;
   }).catch((error: unknown) => {
     ready = undefined;

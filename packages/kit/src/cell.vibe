@@ -608,7 +608,10 @@ effect function onOutside(r: Run, c: Extract<Command, { kind: "outside" }>) {
           try note("refused", `${c.id}:${i}`, { type: c.type, event: typeOf(each.event), why })
         }
       }
-      if (revision !== undefined) try note("snapshotRevision", snapshotKey, revision)
+      if (revision !== undefined) {
+        try note("snapshotRevision", snapshotKey, revision)
+        return ack
+      }
     }
   }
   if (c.receipt !== undefined) try note("outsideReceipt", c.receipt, { at: r.now })

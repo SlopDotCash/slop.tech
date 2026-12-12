@@ -10,7 +10,7 @@ import { oauthDeviceAuthorization, verifyOAuthQueryParams } from "@better-auth/o
 import { passkey } from "@better-auth/passkey"
 import { CloudflareEmailReply, cloudflareEmailAddress, cloudflareEmailOutcome, cloudflareEmailUrl, ids, isReservedSlug } from "@vc/kit"
 import type { AskId, ClockShape, Endpoints, PersonId } from "@vc/kit"
-import { builds, inviteLifeDays } from "../gen/identity.effect.vibe"
+import { appoints, builds, inviteLifeDays } from "../gen/identity.effect.vibe"
 import type { OrganizationBootstrap } from "./organization.auth.vibe"
 
 export interface EmailDeliveryConfig {
@@ -113,6 +113,7 @@ const orgRoles = { owner: ownerAc, admin: adminAc, developer: memberAc, billing:
 schema OrganizationTarget { readonly organizationId?: string; readonly organizationSlug?: string; readonly userId?: string }
 schema ActiveOrganization { readonly activeOrganizationId: string }
 schema OrganizationReference { readonly organizationId: string }
+schema InvitationGrant { readonly organizationId: string; readonly inviterId: string; readonly role: string }
 const rosterPaths = new Set(["/organization/list-members", "/organization/get-full-organization", "/organization/get-active-member-role"])
 
 export const agentScope = "mcp"
@@ -182,8 +183,12 @@ async function slugAllowed(slug: string | undefined, tombstones: SlugTombstones)
   return undefined
 }
 
+function isMemberRole(role: string): role is keyof typeof memberRoles {
+  return Object.hasOwn(memberRoles, role)
+}
+
 function oneRole(role: string) {
-  if (Object.hasOwn(memberRoles, role)) return Promise.resolve(undefined)
+  if (isMemberRole(role)) return Promise.resolve(undefined)
   return Promise.reject(new APIError("BAD_REQUEST", { message: "a member holds exactly one role: owner, admin, developer or billing" }))
 }
 
@@ -357,13 +362,32 @@ function askIdFromAuthContext(context: { readonly headers?: Headers; readonly re
 
 function passkeysNeedAPasskey(clock: ClockShape, stepUps?: AuthPasskeyStepUps) {
   const now = () => Effect.runPromise(clock.now)
+  const lastPasskey = () => new APIError("CONFLICT", { message: "Keep at least one passkey on your account." })
   return {
     id: "passkeys-need-a-passkey",
     schema: { session: { fields: { passkeyAt: { type: "number", required: false, input: false } } } },
-    init: () => ({
+    init: ({ adapter }) => ({
+      context: {
+        adapter: {
+          ...adapter,
+          delete: async (entry) => {
+            try {
+              await adapter.delete(entry)
+            } catch (cause) {
+              if (entry.model === "passkey" && cause instanceof Error && cause.message.includes("control_keep_last_passkey")) throw lastPasskey()
+              throw cause
+            }
+          },
+        },
+      },
       options: {
         databaseHooks: {
-          session: { create: { before: async (session, context) => (context?.path === passkeySignIn ? { data: { ...session, passkeyAt: await now() } } : undefined) } },
+          session: { create: { before: async (session, context) => {
+            if (context?.path !== passkeySignIn) return
+            const person = context.headers?.get("x-slop-person")
+            if (person && person !== session.userId) throw new APIError("FORBIDDEN", { message: "Use a passkey for your current account." })
+            return { data: { ...session, passkeyAt: await now() } }
+          } } },
         },
       },
     }),
@@ -374,9 +398,14 @@ function passkeysNeedAPasskey(clock: ClockShape, stepUps?: AuthPasskeyStepUps) {
           const signedIn = await getSessionFromCtx(context)
           if (signedIn === null) return
           const held = await context.context.adapter.count({ model: "passkey", where: [{ field: "userId", value: signedIn.user.id }] })
+          const removing = context.path === "/passkey/delete-passkey"
+          if (held === 0 && !removing) return
           const at = presentedAt(signedIn.session)
-          if (held === 0 || (at !== undefined && (await now()) - at <= passkeyFreshMs)) return
-          throw new APIError("FORBIDDEN", { message: "adding or removing a passkey needs a passkey you already have, presented in the last five minutes" })
+          const time = await now()
+          if (at === undefined || at > time || time - at > passkeyFreshMs) {
+            throw new APIError("FORBIDDEN", { message: "Adding or removing a passkey needs a passkey you already have, presented in the last five minutes." })
+          }
+          if (removing && held < 2) throw lastPasskey()
         }),
       }],
       after: [{
@@ -446,9 +475,8 @@ function browserConsent() {
       before: [{
         matcher: (ctx) => ctx.path === "/oauth2/consent",
         handler: createAuthMiddleware(async (ctx) => {
-          const person = ctx.headers?.get("x-slop-person")
           const session = await getSessionFromCtx(ctx)
-          if (!session || (person !== null && person !== undefined && session.user.id !== person)) throw new APIError("FORBIDDEN")
+          if (!session) throw new APIError("FORBIDDEN")
           const { identifier, expiresAt, loginAfter } = await signedConsent(ctx.body?.oauth_query, ctx.context.secret)
           if (typeof ctx.body?.accept !== "boolean" || session.session.createdAt.getTime() < loginAfter) throw new APIError("BAD_REQUEST")
           if (!await ctx.context.internalAdapter.reserveVerificationValue({ identifier, expiresAt, value: "decided" })) {
@@ -459,6 +487,21 @@ function browserConsent() {
     },
   } satisfies BetterAuthPlugin
 }
+
+const bindSession = {
+  id: "slop-session-person",
+  hooks: {
+    before: [{
+      matcher: (context) => context.headers?.has("x-slop-person") === true,
+      handler: createAuthMiddleware(async (context) => {
+        const session = await getSessionFromCtx(context, { disableCookieCache: true })
+        if (!session || session.user.id !== context.headers?.get("x-slop-person")) {
+          throw new APIError("FORBIDDEN", { code: "ACCOUNT_CHANGED", message: "Your account changed. Reload and try again." })
+        }
+      }),
+    }],
+  },
+} satisfies BetterAuthPlugin
 
 const turnstileProtected: ReadonlySet<string> = new Set(["/sign-in/magic-link", "/sign-up/email", "/redeem-key"])
 
@@ -585,6 +628,14 @@ function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombs
       throw new APIError("FORBIDDEN", { message: "This organization cannot change members right now" })
     }
   }
+  const requireInviter = async ({ organizationId, inviterId, role }: InvitationGrant) => {
+    if (!bootstrap) return oneRole(role)
+    const org = ids.parse("OrgId", organizationId)
+    const inviter = org && inviterId ? await bootstrap.membershipCeiling({ org, person: inviterId as PersonId }) : undefined
+    if (inviter?.kind !== "member" || !isMemberRole(role) || !appoints(inviter.role, memberRoles[role])) {
+      throw new APIError("CONFLICT", { code: "INVITATION_AUTHORITY_CHANGED", message: "This invitation is no longer valid. Ask an Owner for a new one." })
+    }
+  }
   if (bootstrap !== undefined) extraPlugins.push({
     id: "control-organization-bootstrap",
     hooks: {
@@ -636,10 +687,12 @@ function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombs
       }, {
         matcher: (context) => context.path === "/organization/get-invitation",
         handler: createAuthMiddleware(async (context) => {
-          const invite = Schema.decodeUnknownOption(OrganizationReference)(context.context.returned)
-          if (Option.isSome(invite) && !await bootstrap.active(invite.value.organizationId)) {
+          const invite = Schema.decodeUnknownOption(InvitationGrant)(context.context.returned)
+          if (Option.isNone(invite)) return
+          if (!await bootstrap.active(invite.value.organizationId)) {
             throw new APIError("CONFLICT", { code: "ORGANIZATION_NOT_OPEN", message: "This organization cannot accept new members right now" })
           }
+          await requireInviter(invite.value)
         }),
       }, {
         matcher: (context) => context.path === "/organization/invite-member",
@@ -682,6 +735,7 @@ function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombs
     advanced: { ipAddress: { ipAddressHeaders: ["cf-connecting-ip"] } },
     ...(nativeSocial !== undefined ? { socialProviders: nativeSocial } : {}),
     plugins: [
+      bindSession,
       passkey({ rpID: new URL(setup.origin).hostname, rpName: "slop.tech", origin: setup.origin }),
       passkeysNeedAPasskey(setup.clock, setup.passkeyStepUps),
       magicLink({ storeToken: "hashed", sendMagicLink: ({ email, url }) => sendMagicLink({ email, url }) }),
@@ -726,8 +780,8 @@ function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombs
             await requireOpen(invitation.organizationId)
           },
           beforeAcceptInvitation: async ({ invitation }) => {
-            await oneRole(invitation.role)
             await requireOpen(invitation.organizationId)
+            await requireInviter(invitation)
           },
           afterAcceptInvitation: async ({ member }) => { await bootstrap?.project(member.organizationId) },
         },
@@ -772,7 +826,12 @@ export effect function makeAuth(setup: AuthSetup) {
 export async function ensureAuthSchema(auth: Auth, db?: AuthD1Database) {
   const migrations = await getMigrations(auth.options)
   await migrations.runMigrations()
-  if (db !== undefined) await ensureTombstoneTable(db)
+  if (db === undefined) return
+  await ensureTombstoneTable(db)
+  await db.prepare(`CREATE TRIGGER IF NOT EXISTS control_keep_last_passkey BEFORE DELETE ON passkey
+    WHEN EXISTS (SELECT 1 FROM user WHERE id = OLD.userId)
+      AND NOT EXISTS (SELECT 1 FROM passkey WHERE userId = OLD.userId AND id <> OLD.id)
+    BEGIN SELECT RAISE(ABORT, 'control_keep_last_passkey'); END`).run()
 }
 
 export type Auth = Effect.Success<ReturnType<typeof makeAuth>>

@@ -313,8 +313,8 @@ it.live(`Work as a team: resume interrupted setup, give the verified founder one
       const organizationId = ids.parse("OrgId", firstOrg)
       if (!organizationId) throw new Error("Organization ID is missing")
       const recipient = "teammate@vibecloud.test"
-      const messagesForRecipient = async () => {
-        const mailbox = await twinJson(`${endpoints.email}/__twin/messages?to=${encodeURIComponent(recipient)}`)
+      const messagesForRecipient = async (address: string) => {
+        const mailbox = await twinJson(`${endpoints.email}/__twin/messages?to=${encodeURIComponent(address)}`)
         const parsed = Schema.decodeUnknownSync(Schema.Struct({ messages: Schema.Array(Schema.Struct({ links: Schema.Array(Schema.String) })) }))(mailbox)
         return parsed.messages.flatMap((message) => message.links)
       }
@@ -322,11 +322,11 @@ it.live(`Work as a team: resume interrupted setup, give the verified founder one
         httpCall(handler, `${base}/auth/organization/${path}`, {
           method: "POST", headers: { cookie: auth, "content-type": "application/json", origin: base }, body: JSON.stringify(body),
         })
-      const invite = async () => {
-        const reply = await post("invite-member", { organizationId, email: recipient, role: "developer" })
+      const invite = async (address = recipient, role = "developer", sender = cookie) => {
+        const reply = await post("invite-member", { organizationId, email: address, role }, sender)
         assert.strictEqual(reply.status, 200)
         const { id } = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.NonEmptyString }))(reply.body)
-        assert.include(await messagesForRecipient(), `${base}/signin?invite=${id}`)
+        assert.include(await messagesForRecipient(address), `${base}/signin?invite=${id}`)
         return { invitationId: id }
       }
       const bounce = () => post("invite-member", { organizationId, email: "suppressed@vibecloud.test", role: "billing" })
@@ -338,14 +338,17 @@ it.live(`Work as a team: resume interrupted setup, give the verified founder one
       const before = await builderRoster(mem.db, organizationId)
       assert.deepStrictEqual(before.members.map((entry) => entry.role), ["Owner"])
       assert.strictEqual((await post("accept-invitation", invitation)).status, 403)
-      const verifyMail = await httpCall(recovered, `${base}/auth/sign-in/magic-link`, {
-        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: recipient }),
-      })
-      assert.strictEqual(verifyMail.status, 200)
-      const url = (await messagesForRecipient()).find((item) => item.includes("/auth/magic-link/verify"))
-      if (!url) throw new Error("Email verification link is missing")
-      const joinedCookie = cookiePair((await httpCall(recovered, url)).setCookies)
-      const getTeam = (endpoint: string) => httpCall(recovered, `${base}/auth/organization/${endpoint}`, { headers: { cookie: joinedCookie } })
+      const signIn = async (address: string) => {
+        const verifyMail = await httpCall(recovered, `${base}/auth/sign-in/magic-link`, {
+          method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: address }),
+        })
+        assert.strictEqual(verifyMail.status, 200)
+        const url = (await messagesForRecipient(address)).find((item) => item.includes("/auth/magic-link/verify"))
+        if (!url) throw new Error("Email verification link is missing")
+        return cookiePair((await httpCall(recovered, url)).setCookies)
+      }
+      const joinedCookie = await signIn(recipient)
+      const getTeam = (endpoint: string, auth = joinedCookie) => httpCall(recovered, `${base}/auth/organization/${endpoint}`, { headers: { cookie: auth } })
       assert.notStrictEqual((await post("accept-invitation", canceled, joinedCookie)).status, 200)
       const review = await getTeam(`get-invitation?id=${invitation.invitationId}`)
       assert.strictEqual(review.status, 200)
@@ -363,6 +366,17 @@ it.live(`Work as a team: resume interrupted setup, give the verified founder one
       const joined = members.find((entry) => entry.role === "developer")
       const founder = members.find((entry) => entry.role === "owner")
       if (!joined || !founder) throw new Error("A member is missing from the team")
+      const boundList = (person: string) => httpCall(recovered, `${base}/auth/organization/list-members?organizationId=${organizationId}`, {
+        headers: { cookie, "x-slop-person": person },
+      })
+      assert.strictEqual((await boundList(founder.userId)).status, 200)
+      assert.strictEqual((await boundList(joined.userId)).status, 403)
+      const switched = await httpCall(recovered, `${base}/auth/organization/remove-member`, {
+        method: "POST", headers: { cookie, origin: base, "content-type": "application/json", "x-slop-person": joined.userId },
+        body: JSON.stringify({ organizationId, memberIdOrEmail: joined.id }),
+      })
+      assert.strictEqual(switched.status, 403)
+      assert.strictEqual(Schema.decodeUnknownSync(Schema.Struct({ code: Schema.String }))(switched.body).code, "ACCOUNT_CHANGED")
       const member = async () => (await builderRoster(mem.db, organizationId)).members.find((entry) => entry.person === joined.userId)
       const firstTenure = (await member())?.tenure
       assert.isString(firstTenure)
@@ -389,7 +403,18 @@ it.live(`Work as a team: resume interrupted setup, give the verified founder one
       assert.deepInclude(Schema.decodeUnknownSync(Schema.Struct({ state: Schema.Struct({ watched: Schema.String }) }))(actual).state, { watched: "Developer" })
       assert.strictEqual((await recover()).status, 200)
       assert.deepStrictEqual(await identityFrame(), actual)
+      const colleague = "colleague@vibecloud.test"
+      assert.strictEqual((await role("owner")).status, 200)
+      const ownerInvite = await invite(colleague, "owner", joinedCookie)
+      const colleagueCookie = await signIn(colleague)
+      const ownerReview = () => getTeam(`get-invitation?id=${ownerInvite.invitationId}`, colleagueCookie)
+      assert.strictEqual((await ownerReview()).status, 200)
       assert.strictEqual((await role("admin")).status, 200)
+      assert.strictEqual((await ownerReview()).status, 409)
+      assert.strictEqual((await post("accept-invitation", ownerInvite, colleagueCookie)).status, 409)
+      assert.strictEqual((await post("cancel-invitation", ownerInvite)).status, 200)
+      const builderInvite = await invite(colleague, "developer", joinedCookie)
+      assert.strictEqual((await getTeam(`get-invitation?id=${builderInvite.invitationId}`, colleagueCookie)).status, 200)
       assert.strictEqual((await member())?.tenure, firstTenure)
       assert.strictEqual((await post("update-member-role", { organizationId, memberId: joined.id, role: "owner" }, joinedCookie)).status, 403)
       assert.strictEqual((await post("update-member-role", { organizationId, memberId: founder.id, role: "developer" }, joinedCookie)).status, 403)
@@ -410,7 +435,10 @@ it.live(`Work as a team: resume interrupted setup, give the verified founder one
       assert.isString(renewedTenure)
       assert.notStrictEqual(renewedTenure, firstTenure)
       assert.deepStrictEqual(await seats(), twoBuilders)
+      assert.strictEqual((await role("admin")).status, 200)
+      assert.strictEqual((await getTeam(`get-invitation?id=${builderInvite.invitationId}`, colleagueCookie)).status, 200)
       assert.strictEqual((await post("remove-member", { organizationId, memberIdOrEmail: joined.id })).status, 200)
+      assert.strictEqual((await post("accept-invitation", builderInvite, colleagueCookie)).status, 409)
       assert.strictEqual((await recover()).status, 200)
       assert.isUndefined(await member())
       assert.isUndefined(await identityFrame())
@@ -1380,19 +1408,24 @@ it.live(`Step up for anything risky & Sign in and stay signed in: passkey step-u
     const verification = try promise(async () => {
       const device = new Authenticator(base)
       const decodeChallenge = Schema.decodeUnknownSync(Schema.Struct({ challenge: Schema.String }))
-      const enrollment = await httpCall(handler, `${base}/auth/passkey/generate-register-options`, { headers: { cookie } })
-      const registered = await httpCall(handler, `${base}/auth/passkey/verify-registration`, {
-        method: "POST",
-        headers: { "content-type": "application/json", cookie: `${cookie}; ${cookiePair(enrollment.setCookies)}`, origin: base },
-        body: JSON.stringify({ response: device.register(decodeChallenge(enrollment.body)), name: "Test passkey" }),
-      })
+      const register = async (session: string, key: Authenticator) => {
+        const enrollment = await httpCall(handler, `${base}/auth/passkey/generate-register-options`, { headers: { cookie: session, "x-slop-person": userId } })
+        const registered = await httpCall(handler, `${base}/auth/passkey/verify-registration`, {
+          method: "POST",
+          headers: { "content-type": "application/json", cookie: `${session}; ${cookiePair(enrollment.setCookies)}`, origin: base, "x-slop-person": userId },
+          body: JSON.stringify({ response: key.register(decodeChallenge(enrollment.body)), name: "Test passkey" }),
+        })
+        return { enrollment, registered }
+      }
+      const { enrollment, registered } = await register(cookie, device)
       const challenge = await httpCall(handler, `${base}/auth/passkey/generate-authenticate-options`, { headers: { cookie } })
       const passed = await httpCall(handler, `${base}/auth/passkey/verify-authentication`, {
         method: "POST",
-        headers: { "content-type": "application/json", cookie: `${cookie}; ${cookiePair(challenge.setCookies)}`, origin: base, "x-vibecloud-ask": askA },
+        headers: { "content-type": "application/json", cookie: `${cookie}; ${cookiePair(challenge.setCookies)}`, origin: base, "x-vibecloud-ask": askA, "x-slop-person": userId },
         body: JSON.stringify({ response: device.assert(decodeChallenge(challenge.body)) }),
       })
-      return { registered: registered.status, passed, enrollmentCookies: enrollment.setCookies, assertionCookies: challenge.setCookies }
+      const second = await register(cookiePair(passed.setCookies), new Authenticator(base))
+      return { registered: registered.status, second: second.registered.status, passed, enrollmentCookies: enrollment.setCookies, assertionCookies: challenge.setCookies }
     })
     const approvedCookie = cookiePair(verification.passed.setCookies)
     const approvedSession = try Schema.decodeUnknownEffect(Schema.Struct({ session: Schema.Struct({ id: Schema.String }) }))(verification.passed.body)
@@ -1459,6 +1492,36 @@ it.live(`Step up for anything risky & Sign in and stay signed in: passkey step-u
       [600, 600],
     ))
 
+    try promise(async () => {
+      const headers = { cookie: approvedCookie, origin: base, "x-slop-person": userId, "content-type": "application/json" }
+      const keys = async () => {
+        const listed = await httpCall(handler, `${base}/auth/passkey/list-user-passkeys`, { headers })
+        return Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ id: Schema.String, userId: Schema.Literal(userId), createdAt: Schema.String })))(listed.body)
+      }
+      const remove = (id: string, actor: Readonly<Record<string, string>> = headers) => httpCall(handler, `${base}/auth/passkey/delete-passkey`, {
+        method: "POST", headers: actor, body: JSON.stringify({ id }),
+      })
+      assert.strictEqual(verification.second, 200)
+      const both = await keys()
+      assert.lengthOf(both, 2)
+      const first = both[0] ?? assert.fail("Missing the first key")
+      assert.strictEqual((await remove(first.id, { ...headers, "x-slop-person": "another-account" })).status, 403)
+      await mem.db.prepare("UPDATE session SET passkeyAt = NULL WHERE id = ?").bind(sessionId).run()
+      assert.strictEqual((await remove(first.id, { ...headers, cookie })).status, 403)
+      const race = await Promise.all(both.map(({ id }) => remove(id)))
+      assert.deepStrictEqual(race.map((reply) => reply.status).sort(), [200, 409])
+      const remaining = await keys()
+      assert.lengthOf(remaining, 1)
+      assert.strictEqual((await remove(remaining[0]?.id ?? "")).status, 409)
+      const devices = await httpCall(handler, `${base}/auth/list-sessions`, { headers })
+      const list = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ id: Schema.String, userId: Schema.Literal(userId), updatedAt: Schema.String, token: Schema.String })))(devices.body)
+      const other = list.find(({ id }) => id === sessionId) ?? assert.fail("Missing the other sign-in")
+      const revoke = await httpCall(handler, `${base}/auth/revoke-session`, { method: "POST", headers, body: JSON.stringify({ token: other.token }) })
+      assert.deepStrictEqual(revoke.body, { status: true })
+      assert.isNull((await httpCall(handler, `${base}/auth/get-session`, { headers: { cookie } })).body)
+      const current = await httpCall(handler, `${base}/auth/get-session`, { headers })
+      assert.strictEqual(Schema.decodeUnknownSync(SessionIdentity)(current.body).session.id, approvedSession.session.id)
+    })
     try Effect.try(() => mem.close())
     try Effect.try(() => {
       assert.strictEqual(sent.status, 200)

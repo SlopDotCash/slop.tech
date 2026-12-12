@@ -2,6 +2,7 @@
 import { type AskId, ids, type OrgId, type PersonId, type ProjectId } from "@vc/kit"
 import { clearHomeDraft, scopeHomeDraft } from "./attachments.ts"
 import { href } from "./routes.ts"
+import { type AccessChange, type AccountAccess, decodeCurrent, decodeDevices, decodePasskeys } from "./screens/account/access.vibe"
 import { browserOrigin, type DeviceReturn } from "./screens/public/code.ts"
 import { type ConsentRequest, type ConsentReturn, type ConsentReview, consentRedirect, readConsent } from "./screens/public/consentReturn.ts"
 import { type CodeAsk, type DeviceDecision, type DeviceRequest, reviewDevice } from "./screens/public/device.vibe"
@@ -53,12 +54,15 @@ export type SignInReturn = DeviceReturn | ConsentReturn | `/signin?invite=${stri
 
 export service Session {
   readonly viewer: Stream.Stream<Viewer | undefined, SignInRefused>
+  refreshViewer(): (Viewer | undefined)!SignInRefused
   signIn(door: Door, mode: "in" | "join", returnTo?: SignInReturn): Entry!SignInRefused
   readonly verifyStepUp?: (stepUp: StepUp) => void!SignInRefused
   readonly hasPasskey?: () => boolean!SignInRefused
-  readonly registerPasskey?: () => void!SignInRefused
+  readonly registerPasskey?: (person?: PersonId) => void!SignInRefused
+  readonly accountAccess?: (person: PersonId) => AccountAccess!SignInRefused
+  readonly changeAccess?: (person: PersonId, change: AccessChange) => void!SignInRefused
   readonly createOrganization?: (draft: OrganizationDraft) => OrgLink!SignInRefused
-  signOut(): void!SignInRefused
+  signOut(person?: PersonId): void!SignInRefused
   askOf(code: string): CodeAsk!SignInRefused
   respondToDevice(request: DeviceRequest, decision: DeviceDecision): void!SignInRefused
   readonly reviewConsent?: (query: URLSearchParams) => ConsentReview!SignInRefused
@@ -87,10 +91,22 @@ export effect function hasPasskey() {
   return try session.hasPasskey()
 }
 
-export effect function registerPasskey() {
+export effect function registerPasskey(person?: PersonId) {
   const session = try Session
   if (session.registerPasskey === undefined) throw new SignInRefused({ reason: "Passkey registration is unavailable." })
-  try session.registerPasskey()
+  try session.registerPasskey(person)
+}
+
+export effect function accountAccess(person: PersonId) {
+  const session = try Session
+  if (!session.accountAccess) throw new SignInRefused({ reason: "Could not load your sign-in details." })
+  return try session.accountAccess(person)
+}
+
+export effect function changeAccess(person: PersonId, change: AccessChange) {
+  const session = try Session
+  if (!session.changeAccess) throw new SignInRefused({ reason: "Could not change your sign-in details." })
+  try session.changeAccess(person, change)
 }
 
 export effect function createOrganization(draft: OrganizationDraft) {
@@ -99,9 +115,9 @@ export effect function createOrganization(draft: OrganizationDraft) {
   return try session.createOrganization(draft)
 }
 
-export effect function signOut() {
+export effect function signOut(person?: PersonId) {
   const session = try Session
-  try session.signOut()
+  try session.signOut(person)
   Effect.try(clearHomeDraft) catch () => undefined
 }
 
@@ -131,6 +147,11 @@ export effect function roster(org: OrgId, role: Role, includeInvites: boolean) {
   const session = try Session
   if (!session.roster) throw new SignInRefused({ reason: "Could not load this team." })
   return try session.roster(org, role, includeInvites)
+}
+
+export effect function refreshViewer() {
+  const session = try Session
+  return try session.refreshViewer()
 }
 
 export effect function changeTeam(org: OrgId, change: TeamChange) {
@@ -222,6 +243,8 @@ const errorReason = (raw: unknown, fallback: string): string => {
   return fallback
 }
 
+const actorHeaders = (person?: PersonId): Readonly<Record<string, string>> => person ? { "x-slop-person": person } : {}
+
 const serializeAssertion = (credential: PublicKeyCredential) => {
   const response = credential.response as AuthenticatorAssertionResponse
   return {
@@ -275,10 +298,15 @@ function authRequests(options: HttpSessionOptions) {
     return session.value.user
   }
 
+  const organizationRequest = (person: string, path: string, body?: object) => jsonReq(`/auth/organization/${path}`, {
+    headers: { "x-slop-person": person }, cache: "no-store", redirect: "error",
+    ...(body ? { method: "POST", body: JSON.stringify(body) } : {}),
+  })
+
   const fetchViewer = effect {
     const user = try fetchUser
     if (user === undefined) return undefined
-    const response = try jsonReq("/auth/organization/list")
+    const response = try organizationRequest(user.id, "list")
     const list = decodeOrganizations(response.body)
     const unavailable = new SignInRefused({ reason: "Could not load your organizations." })
     if (!response.ok || Option.isNone(list)) throw unavailable
@@ -297,11 +325,11 @@ function authRequests(options: HttpSessionOptions) {
     } satisfies Viewer
   }
 
-  return { origin, jsonReq, clientNameOf, fetchUser, fetchViewer }
+  return { origin, jsonReq, clientNameOf, fetchUser, fetchViewer, organizationRequest }
 }
 
 export function makeHttpSession(options: HttpSessionOptions = {}) {
-  const { origin, jsonReq, clientNameOf, fetchUser, fetchViewer } = authRequests(options)
+  const { origin, jsonReq, clientNameOf, fetchUser, fetchViewer, organizationRequest } = authRequests(options)
   const redirect = options.redirect ?? browserRedirect
   const getAssertion = options.getAssertion ?? requestPasskeyAssertion
   const createPasskey = options.createPasskey ?? requestPasskeyRegistration
@@ -311,8 +339,9 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
     catch: () => new SignInRefused({ reason: "Passkey verification is unavailable." }),
   })
 
-  const verifyPasskey = (stepUp?: StepUp) => effect {
-    const challengeRes = try jsonReq("/auth/passkey/generate-authenticate-options", { method: "GET" })
+  const verifyPasskey = (stepUp?: StepUp | Pick<StepUp, "person">) => effect {
+    const headers = actorHeaders(stepUp?.person)
+    const challengeRes = try jsonReq("/auth/passkey/generate-authenticate-options", { method: "GET", headers })
     if (!challengeRes.ok || !isRecord(challengeRes.body) || typeof challengeRes.body.challenge !== "string") {
       throw new SignInRefused({ reason: errorReason(challengeRes.body, "Passkey verification is unavailable.") })
     }
@@ -342,7 +371,7 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
     const verifyRes = try jsonReq("/auth/passkey/verify-authentication", {
       method: "POST",
       body: JSON.stringify({ response: serializeAssertion(credential as PublicKeyCredential) }),
-      ...(stepUp === undefined ? {} : { headers: { "x-vibecloud-ask": stepUp.ask } }),
+      headers: stepUp && "ask" in stepUp ? { ...headers, "x-vibecloud-ask": stepUp.ask } : headers,
     })
     if (!verifyRes.ok) throw new SignInRefused({ reason: errorReason(verifyRes.body, "Passkey verification failed.") })
     return verifyRes.body
@@ -350,17 +379,41 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
 
   return Layer.effect(Session, effect {
     const ref = try SubscriptionRef.make<Viewer | undefined | null>(null)
+    const refreshViewer = effect {
+      return (try SubscriptionRef.updateAndGetEffect(ref, () => fetchViewer)) ?? undefined
+    }
+    const changed = new SignInRefused({ reason: "Your account changed. Reload and try again." })
+    const accountRequest = (person: PersonId, path: string, body?: object) => effect {
+      const response = try jsonReq(`/auth/${path}`, {
+        headers: { "x-slop-person": person }, cache: "no-store", redirect: "error",
+        ...(body ? { method: "POST", body: JSON.stringify(body) } : {}),
+      })
+      if (response.status === 401 || (isRecord(response.body) && response.body.code === "ACCOUNT_CHANGED")) {
+        try refreshViewer
+        throw changed
+      }
+      if (!response.ok) throw new SignInRefused({ reason: errorReason(response.body, "Could not confirm your sign-in details.") })
+      return response.body
+    }
+    const devices = (person: PersonId) => effect {
+      const result = decodeDevices(try accountRequest(person, "list-sessions"))
+      if (Option.isNone(result) || result.value.some((device) => device.userId !== person)) throw changed
+      return result.value
+    }
+    const teamRead = (person: PersonId, path: string) => effect {
+      const response = try organizationRequest(person, path)
+      if (response.status === 401 || (isRecord(response.body) && response.body.code === "ACCOUNT_CHANGED")) {
+        try refreshViewer
+        throw changed
+      }
+      return response
+    }
 
     const teamWrite = (path: string, body: object) => effect {
       const current = try SubscriptionRef.get(ref)
-      const user = try fetchUser
-      const changed = new SignInRefused({ reason: "Your account changed. Reload and try again." })
-      if (!current || user?.id !== current.id) throw changed
-      const result = try Effect.result(jsonReq(`/auth/organization/${path}`, {
-        method: "POST", body: JSON.stringify(body), redirect: "error",
-      }))
-      const who = try fetchViewer
-      try SubscriptionRef.set(ref, who)
+      if (!current) throw changed
+      const result = try Effect.result(organizationRequest(current.id, path, body))
+      const who = try refreshViewer
       if (who?.id !== current.id) throw changed
       if (Result.isFailure(result)) throw result.failure
       const response = result.success
@@ -379,6 +432,7 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
 
     return {
       viewer: viewerStream,
+      refreshViewer: () => refreshViewer,
       effect signIn(door: Door, mode: "in" | "join", returnTo?: SignInReturn) {
         const callbackURL = typeof returnTo === "object"
           ? try Effect.try({
@@ -432,8 +486,46 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
         if (!result.ok || passkeys === undefined) throw new SignInRefused({ reason: errorReason(result.body, "Could not check your passkeys.") })
         return passkeys.length > 0
       },
-      effect registerPasskey() {
-        const result = try jsonReq("/auth/passkey/generate-register-options")
+      effect accountAccess(person: PersonId) {
+        const current = decodeCurrent(try accountRequest(person, "get-session"))
+        if (Option.isNone(current) || current.value.user.id !== person) throw changed
+        const keys = decodePasskeys(try accountRequest(person, "passkey/list-user-passkeys"))
+        if (Option.isNone(keys) || keys.value.some((key) => key.userId !== person)) throw changed
+        const sessions = try devices(person)
+        const { id, passkeyAt } = current.value.session
+        if (!sessions.some((session) => session.id === id)) throw changed
+        const now = try Clock.currentTimeMillis
+        return {
+          passkeys: keys.value,
+          fresh: passkeyAt != null && passkeyAt <= now && now - passkeyAt <= 5 * 60_000,
+          sessions: sessions.map((device) => ({ id: device.id, userAgent: device.userAgent, updatedAt: device.updatedAt, here: device.id === id })),
+        } satisfies AccountAccess
+      },
+      effect changeAccess(person: PersonId, change: AccessChange) {
+        if (change.kind === "verify") {
+          const verified = try verifyPasskey({ person })
+          if (!isRecord(verified) || !isRecord(verified.user) || verified.user.id !== person) {
+            try refreshViewer
+            throw changed
+          }
+          return
+        }
+        const refused = new SignInRefused({ reason: "Could not confirm that change. Check your sign-in details and try again." })
+        const update = (path: string, body: object) => effect {
+          const result = try accountRequest(person, path, body)
+          if (!isRecord(result) || result.status !== true) throw refused
+        }
+        if (change.kind === "remove") return try update("passkey/delete-passkey", { id: change.id })
+        if (change.kind === "others") return try update("revoke-other-sessions", {})
+        const active = try devices(person)
+        const session = active.find((other) => other.id === change.id)
+        if (!session) throw refused
+        try update("revoke-session", { token: session.token })
+      },
+      effect registerPasskey(person?: PersonId) {
+        const actor = person ?? (try SubscriptionRef.get(ref))?.id
+        const headers = actorHeaders(actor)
+        const result = try jsonReq("/auth/passkey/generate-register-options", { headers })
         const decoded = Schema.decodeUnknownEffect(RegistrationOptions)(result.body) catch () => undefined
         if (!result.ok || decoded === undefined) throw new SignInRefused({ reason: errorReason(result.body, "Passkey registration is unavailable.") })
         const response = try Effect.tryPromise({
@@ -451,23 +543,26 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
           catch: () => new SignInRefused({ reason: "Passkey registration was cancelled." }),
         })
         if (response === null) throw new SignInRefused({ reason: "Your browser could not add a passkey." })
-        const verified = try jsonReq("/auth/passkey/verify-registration", { method: "POST", body: JSON.stringify({ response }) })
+        const verified = try jsonReq("/auth/passkey/verify-registration", { headers, method: "POST", body: JSON.stringify({ response }) })
         if (!verified.ok || !Schema.is(PasskeyId)(verified.body)) {
           throw new SignInRefused({ reason: errorReason(verified.body, "Could not add the passkey.") })
         }
       },
       effect createOrganization(draft: OrganizationDraft) {
-        const result = try jsonReq("/auth/organization/create", { method: "POST", body: JSON.stringify(draft) })
-        const who = try fetchViewer
-        const org = who?.orgs.find((candidate) => candidate.slug === draft.slug && ids.parse("OrgId", candidate.id) !== undefined)
-        if (who === undefined || org === undefined) {
+        const current = try SubscriptionRef.get(ref)
+        if (!current) throw changed
+        const result = try organizationRequest(current.id, "create", draft)
+        const who = try refreshViewer
+        if (who?.id !== current.id) throw changed
+        const org = who.orgs.find((candidate) => candidate.slug === draft.slug && ids.parse("OrgId", candidate.id) !== undefined)
+        if (!org) {
           throw new SignInRefused({ reason: errorReason(result.body, "Could not create your organization.") })
         }
-        try SubscriptionRef.set(ref, who)
         return org
       },
-      effect signOut() {
-        const result = try jsonReq("/auth/sign-out", { method: "POST", body: "{}" })
+      effect signOut(person?: PersonId) {
+        const actor = person ?? (try SubscriptionRef.get(ref))?.id
+        const result = try jsonReq("/auth/sign-out", { headers: actorHeaders(actor), method: "POST", body: "{}" })
         if (!result.ok || !isRecord(result.body) || result.body.success !== true) {
           throw new SignInRefused({ reason: "Could not sign out. Try again." })
         }
@@ -541,7 +636,7 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
         const people = new Set<string>()
         let total: number | undefined
         while (total === undefined || members.length < total) {
-          const result = try jsonReq(`/auth/organization/list-members?${query}&limit=100&offset=${members.length}&sortBy=id`, { cache: "no-store" })
+          const result = try teamRead(current.id, `list-members?${query}&limit=100&offset=${members.length}&sortBy=id`)
           const page = decodeMembers(result.body)
           if (!result.ok || Option.isNone(page) || !page.value.members.length) throw unavailable
           if (total !== undefined && total !== page.value.total) throw unavailable
@@ -556,7 +651,7 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
         const me = members.find((member) => member.userId === current.id)
         if (members.length !== total || !me || roleOf[me.role] !== role) throw unavailable
         if (!includeInvites) return members
-        const result = try jsonReq(`/auth/organization/list-invitations?${query}`, { cache: "no-store" })
+        const result = try teamRead(current.id, `list-invitations?${query}`)
         const invites = decodeInvitations(result.body)
         if (!result.ok || Option.isNone(invites)) throw unavailable
         const now = try Clock.currentTimeMillis
@@ -590,9 +685,10 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
       },
       effect reviewInvite(inviteId: string) {
         const current = try SubscriptionRef.get(ref)
-        const result = try jsonReq(`/auth/organization/get-invitation?id=${encodeURIComponent(inviteId)}`, { cache: "no-store" })
+        if (!current) throw changed
+        const result = try teamRead(current.id, `get-invitation?id=${encodeURIComponent(inviteId)}`)
         const review = decodeReview(result.body)
-        if (result.status === 403 || (Option.isSome(review) && review.value.email.toLowerCase() !== current?.email.toLowerCase())) {
+        if (result.status === 403 || (Option.isSome(review) && review.value.email.toLowerCase() !== current.email.toLowerCase())) {
           throw new SignInRefused({ reason: "Use the account with the verified email address that received this invitation." })
         }
         const now = try Clock.currentTimeMillis

@@ -1,12 +1,16 @@
 // spec/chat/index.md, "Story: See what is running"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/chat/index.md, "Story: Decide what waits on me"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Preview every change"; spec/containers/index.md, "Story: Start working in seconds"; spec/projects/index.md, "Story: Start a project from a prompt"
 // spec/billing/index.md, "A domain order reserves the entire price from paid balance and settles or releases once"
 // spec/billing/index.md, "Story: Know what everything costs"
+// spec/identity/index.md, "Story: Close the organization"
 import { DomainOrderSchema, Schemas as BillingSchemas, dayLine, providerCostOf } from "@vc/billing"
 import { type CellRef, type Frame, type InstanceKey, type OrgId, type PersonId, type ProjectId, Transport } from "@vc/kit"
 
 export schema OrgFrame {
   readonly name: string
   readonly role: "Owner" | "Admin" | "Developer" | "Billing"
+  readonly phase: "Active" | "Deleted" | "Purged"
+  readonly suspended: boolean
+  readonly daysDeleted: number
 }
 
 export schema ProjectRow {
@@ -208,6 +212,7 @@ const forbidden = (error: unknown) => typeof error === "object" && error !== nul
 export type ListRef =
   | { readonly kind: "projects"; readonly org: OrgId }
   | { readonly kind: "deleted"; readonly org: OrgId }
+  | { readonly kind: "activity"; readonly org: OrgId }
   | { readonly kind: "running"; readonly org: OrgId; readonly project: ProjectId }
   | { readonly kind: "waiting"; readonly org: OrgId; readonly person: PersonId }
   | { readonly kind: "sections"; readonly org: OrgId; readonly project: ProjectId }
@@ -230,6 +235,10 @@ export interface ListWatch<A> {
 }
 
 export type Watch<A> = CellWatch<A> | ListWatch<A>
+
+export const orgOf = (org: OrgId, person: PersonId) => ({
+  schema: OrgFrame, cell: { kind: "org", org }, area: "identity", key: person as unknown as InstanceKey,
+}) satisfies Watch<OrgFrame>
 
 export const nameOf = <A>(watch: Watch<A>) => ("list" in watch ? watch.list.kind : watch.area)
 
@@ -420,6 +429,9 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
     return {
       name: str(raw.name),
       role: "role" in raw ? raw.role : raw.watched,
+      phase: raw.phase,
+      suspended: raw.suspended,
+      daysDeleted: raw.daysDeleted,
     }
   }
   if (watch.area === "billing" && watch.schema === (MeterFrame as unknown)) {
@@ -643,4 +655,17 @@ export function watched<A>(watch: Watch<A>) {
   return framesOf(watch)
     |> Stream.mapError(%, (error: unknown) => (forbidden(error) ? new Forbidden() : new WatchFailed({ cause: error })))
     |> Stream.mapEffect(%, (frame) => decode(normalizeCellState(watch, frame.state, frame.rows)))
+}
+
+export effect function firstOpenWorkspace(person: PersonId, orgs: ReadonlyArray<OrgId>) {
+  let unavailable = false
+  for (const org of orgs) {
+    const state = Effect.timeout(Stream.runHead(watched(orgOf(org, person))), "10 seconds") catch () => Option.none<OrgFrame>()
+    if (Option.isNone(state)) {
+      unavailable = true
+      continue
+    }
+    if (state.value.phase === "Active" && !state.value.suspended) return { kind: "open" as const, org }
+  }
+  return unavailable ? { kind: "unavailable" as const } : { kind: "closed" as const }
 }

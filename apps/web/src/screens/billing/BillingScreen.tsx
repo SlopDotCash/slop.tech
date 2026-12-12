@@ -497,12 +497,13 @@ export function BillingScreen({ where }: { readonly where: Where }) {
           <CardTitle>Builder plan</CardTitle>
           <dl className="grid grid-cols-[1fr_auto] gap-2 text-sm tabular-nums">
             <dt>Builders on the team</dt><dd className="text-right">{meter.builders}</dd>
+            {meter.paidFor === undefined ? null : <><dt>Seats paid for this term</dt><dd className="text-right">{meter.paidFor}</dd></>}
             {meter.billers ? <><dt>Free Billing members</dt><dd className="text-right">{meter.billers}</dd></> : null}
-            <dt>Monthly price for this team</dt><dd className="text-right">{usd(planFee(meter.builders))}</dd>
-            <dt>Monthly infrastructure credit</dt><dd className="text-right">{usd(includedPerBuilder * meter.builders)}</dd>
+            <dt>Monthly price if all builders subscribe</dt><dd className="text-right">{usd(planFee(meter.builders))}</dd>
+            <dt>Monthly credit if all builders subscribe</dt><dd className="text-right">{usd(includedPerBuilder * meter.builders)}</dd>
           </dl>
           <p className="text-sm text-muted-foreground">
-            {meter.paidFor ? "An Owner or Billing member must approve the prorated price before an additional builder can generate." :
+            {meter.paidFor ? "An Owner or Billing member must approve the prorated price and credit for each new builder. Generation starts once payment clears." :
               "This is an estimate. Paid enrollment is not open yet. Adding members or topping up the wallet won’t start a subscription."}
           </p>
         </Card>

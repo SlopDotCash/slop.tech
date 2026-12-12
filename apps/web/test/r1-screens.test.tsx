@@ -55,7 +55,8 @@ const chatChecks = `project:${chatOrg}/${chatProject}/checks/${chatRun}`
 const chatPreview = `https://tenant.slop.tech/_slop/preview/${"f".repeat(64)}/${chatSha}/`
 
 interface FakeServerOptions {
-  readonly membership?: unknown
+  readonly closed?: boolean
+  readonly membership?: Readonly<Record<string, unknown>>
   readonly authResponse?: (path: string) => Response | undefined
   readonly role?: Role
   readonly signedIn?: boolean
@@ -80,8 +81,9 @@ function makeFakeServer(options: FakeServerOptions = {}) {
   const pending = { organizationId: "tidewater", status: "pending", expiresAt: new Date(Date.now() + 5 * 86_400_000).toISOString() }
   const invitation = { ...pending, id: "inv-123", role: membership.role, email: mara.email, organizationName: "Tidewater Studio", inviterEmail: devon.email }
 
+  const status = { phase: options.closed ? "Deleted" : "Active", suspended: false, daysDeleted: 0 }
   const scenes: Record<string, unknown> = {
-    "org:tidewater/identity/mara": options.membership ?? { name: "Tidewater Studio", role },
+    "org:tidewater/identity/mara": { ...(options.membership ?? { name: "Tidewater Studio", role }), ...status },
     "org:tidewater/keys/": { held: false, kind: "Percent", percent: 50, allowance: 0, label: "Launch promo" },
     "org:tidewater/billing/": {
       spentCents: 16500,
@@ -100,14 +102,8 @@ function makeFakeServer(options: FakeServerOptions = {}) {
         { month: "November", totalCents: 3800, providerCents: 3100, status: "Paid" },
       ],
     },
-    "org:tidewater/identity/team": {
-      closed: false,
-      activity: [
-        { id: "a1", what: "Deployed v12 of Harbor Booking", by: "Mara Okafor", channel: "Browser", kind: "shipping", minutesAgo: 15 },
-        { id: "a2", what: "Invited sam@tidewater.example", by: "Mara Okafor", channel: "Browser", kind: "members", minutesAgo: 90 },
-      ],
-    },
-    [`org:${chatOrg}/identity/mara`]: { name: "Tidewater Studio", role },
+    "org:tidewater/identity/": status,
+    [`org:${chatOrg}/identity/mara`]: { name: "Tidewater Studio", role, ...status },
     [`org:${chatOrg}/billing/`]: { made: true, spent: 0, cap: 20000, balance: 4200 },
     [chatHosting]: { pushed: 1, production: 0, paused: false, stopped: false },
     [chatChecks]: { trigger: "Push", position: 10, result: "Passed" },
@@ -241,6 +237,12 @@ function makeFakeServer(options: FakeServerOptions = {}) {
       return jsonResponse({ kind: "done", value: { ok: true }, seq: toolCalls.length })
     }
 
+    if (path === "/api/v1/lists/activity") {
+      if (role === "Admin") return jsonResponse({ error: "unavailable" }, 404)
+      return jsonResponse({ kind: "activity", org: "tidewater", items: [
+        { org_id: "tidewater", project_id: "harbor", event_id: "a1", event_kind: "approvals_approve", actor: "mara", summary: "Deployed v12 of Harbor Booking", occurred_at: Date.now() },
+      ] })
+    }
     if (path === "/api/v1/lists/projects") {
       if (!isSignedIn) return jsonResponse({ error: "forbidden" }, 403)
       return jsonResponse({ seq: 1, state: { projects } })
@@ -351,6 +353,7 @@ it(`Real Transport, Lists, and Better Auth Session handle HTTP tools, step-up re
     stepUpTools: new Set(["billing_refund"]),
     authResponse(path) {
       if (accountChanged && path === "/auth/get-session") return jsonResponse({ user: { id: "devon", email: "devon@tidewater.example" } })
+      if (accountChanged && path === "/auth/organization/get-invitation") return jsonResponse({ code: "ACCOUNT_CHANGED" }, 403)
       if (path === "/auth/device/approve" || path === "/auth/device/deny") {
         deviceDecisions++
         return jsonResponse({ success: false })
@@ -436,6 +439,9 @@ it(`Real Transport, Lists, and Better Auth Session handle HTTP tools, step-up re
   )
   assert.strictEqual(listFrame._tag, "Some")
 
+  accountChanged = true
+  assert.strictEqual((await rt.runPromiseExit(reviewInvite("inv-123")))._tag, "Failure")
+  assert.strictEqual((await currentViewer(rt))?.id, "devon")
   await rt.runPromise(signOut())
   assert.isUndefined(await currentViewer(rt))
   await rt.dispose()
@@ -649,7 +655,11 @@ it(`Billing screen renders caps, wallet, itemized usage, deal keys, and blocks D
   assert.notInclude(admin.text(), "Redeem key")
   await admin.close()
 
-  const devPage = mountApp("/tidewater/billing", { role: "Developer", membership: { role: "Developer", watched: "Owner", name: "Tidewater Labs" } })
+  const devPage = mountApp("/tidewater/billing", {
+    role: "Developer",
+    membership: { role: "Developer", watched: "Owner", name: "Tidewater Studio" },
+    authResponse: (path) => path === "/auth/organization/list" ? jsonResponse([{ slug: "tidewater", name: "Tidewater Labs" }]) : undefined,
+  })
   await devPage.shows("Billing is only visible to Owners, Admins, and Billing members.")
   await devPage.shows("Tidewater Labs")
   assert.isTrue(devPage.server.watchCounts.has("org:tidewater/identity/mara"))
@@ -676,12 +686,18 @@ it(`Team screen renders 4 seated roles, invites, activity log export, #closed la
   await page.shows("Deployed v12 of Harbor Booking")
   clickByText("Export activity")
   await vi.waitFor(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "identity_exportRecord")))
+  await page.shows("Could not prepare this export.")
+  assert.isNull(document.querySelector("a[download]"))
   await page.close()
 
   const admin = mountApp("/tidewater/team", { role: "Admin" })
   await admin.shows("Invited · 5d")
   assert.isNull(document.querySelector('[aria-label="Role for Devon Brooks"]'))
   assert.notInclude(admin.text(), "Rename organization")
+  clickByText("Activity")
+  await admin.shows("Recent activity is unavailable.")
+  assert.notInclude(admin.text(), "Export activity")
+  clickByText("Members")
   clickByText("Invite member")
   assert.isNull(document.querySelector('#invite-role option[value="Owner"]'))
   await admin.close()
@@ -698,7 +714,7 @@ it(`Team screen renders 4 seated roles, invites, activity log export, #closed la
   await billingPage.shows("Team management is available to Owners, Admins, and Developers.")
   await billingPage.close()
 
-  const closedPage = mountApp("/#closed")
+  const closedPage = mountApp("/#closed", { closed: true })
   await closedPage.shows("Your organizations are closed")
   await closedPage.shows("Restore organization")
   await closedPage.close()

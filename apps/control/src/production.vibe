@@ -86,11 +86,11 @@ export function productionAuthBundle(deps: AuthWorkerDeps): AuthWorkerBundle {
 }
 
 export function productionControlWorker(areas: ReadonlyArray<AreaModule<string>>) {
-  const managed = areas.map((area) => area.name !== "identity" ? area : {
-    ...area,
-    tools: area.tools.filter(({ instance }) =>
-      instance.needs !== "ManageMembers" && instance.needs !== "RenameOrganization" &&
-      instance.name !== "acceptInvite" && instance.name !== "leave"),
+  const organizationTools = new Set(["readOrg", "closeOrganization", "restore", "suspend", "reinstate", "openSupportView", "exportRecord"])
+  const managed = areas.map((area) => {
+    if (area.name === "identity") return { ...area, tools: area.tools.filter(({ instance }) => organizationTools.has(instance.name)) }
+    if (area.name === "handoff") return { ...area, tools: area.tools.filter(({ instance }) => instance.name !== "runHeavyCommand") }
+    return area
   })
   return controlWorker(managed, nobody, productionAuthBundle)
 }

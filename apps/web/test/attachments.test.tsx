@@ -92,7 +92,7 @@ function makeFakeServer(options: FakeServerOptions = {}) {
   ]
 
   const scenes: Record<string, unknown> = {
-    "org:tidewater/identity/mara": { name: "Tidewater Studio", role: "Owner" },
+    [`org:tidewater/identity/${options.person ?? "mara"}`]: { name: "Tidewater Studio", role: "Owner", phase: "Active", suspended: false, daysDeleted: 0 },
     "org:tidewater/billing/": { spentCents: 4200, capCents: 20000, month: "December" },
     "thread:tidewater/harbor/t1/chat/": {
       autoMerge: false,

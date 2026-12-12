@@ -162,7 +162,9 @@ pure val eval_witness_canForgetComputer = (("signIn", GitHub, Owner), ("pairComp
 Signing up with GitHub, Google or email gives no passkey. A person
 without one who reaches a step that needs their passkey is first offered
 "Add a passkey to approve this", the browser's own prompt; once it is added,
-the step goes on. They add it signed in. Adding a passkey changes nothing
+the step goes on. They add it signed in. After the first passkey, the
+sign-in service requires proof from one of their existing passkeys within
+the last five minutes to add another. Adding a passkey changes nothing
 else and adds no entry to the record. A deleted account adds none.
 
 ```quint
@@ -182,9 +184,10 @@ pure val eval_witness_sometimesFirstPasskeyAdded = (("signIn", GitHub, Owner), (
 On screen each passkey in Your account › Sign-in › Passkeys shows Remove
 while the person holds two or more, confirmed by "It can no longer sign in or
 approve." Removing one changes nothing else and adds no entry to the record.
-It asks for no passkey step: removing one is not on the approval list
-([Approvals](../approvals/)), and the passkeys that remain still sign in and
-approve. Only deleting the account takes away the last passkey.
+The sign-in service requires the same recent proof as adding another
+passkey. This check belongs to the signed-in account and creates no
+workspace approval. The remaining passkeys still sign in and approve.
+Only deleting the account takes away the last passkey.
 
 ```quint
 pure def canRemovePasskey(o: Org): bool = signedIn(o) and o.passkeys > 1

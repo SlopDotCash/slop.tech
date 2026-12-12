@@ -55,11 +55,9 @@ export effect function interactiveWork(read: Cells.Shape["read"], org: OrgId, pr
 type WorkCells = Pick<Cells.Shape, "read" | "membershipCeiling">
 
 effect function queuedWork(cells: WorkCells, org: OrgId, project: ProjectId, operation: "infrastructure" | "generation", person?: string) {
-  if (operation === "generation") {
-    if (!person) return "membership" as const
-    const role = try roleOf(cells, org, person as PersonId)
-    if (role === undefined || !builds(role)) return "membership" as const
-  }
+  if (!person) return "membership" as const
+  const role = try roleOf(cells, org, person as PersonId)
+  if (role === undefined || !builds(role)) return "membership" as const
   return try interactiveWork(cells.read, org, project, operation)
 }
 

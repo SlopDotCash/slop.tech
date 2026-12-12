@@ -1,6 +1,6 @@
 import type { InstanceKey, OrgId, PersonId, ProjectId, Transport } from "@vc/kit"
 import { Cause, Effect, type ManagedRuntime, Option, Schema, Stream } from "effect"
-import { addressOf, Forbidden, type Lists, MeterFrame, nameOf, OrgFrame, PrdFrame, ProjectsFrame, RunningFrame, ThreadsFrame, type Watch, WaitingFrame, watched } from "../frames.vibe"
+import { addressOf, Forbidden, type Lists, MeterFrame, nameOf, PrdFrame, ProjectsFrame, RunningFrame, ThreadsFrame, type Watch, WaitingFrame, watched } from "../frames.vibe"
 import { useLive } from "../live.ts"
 import type { AliasFacts } from "../routes.ts"
 import type { Session } from "../session.vibe"
@@ -9,7 +9,14 @@ export type AppRuntime = ManagedRuntime.ManagedRuntime<Session | Transport | Lis
 
 const key = (value: string) => value as InstanceKey
 
-export const orgOf = (org: OrgId, person: PersonId) => ({ schema: OrgFrame, cell: { kind: "org", org }, area: "identity", key: key(person) }) satisfies Watch<OrgFrame>
+export { orgOf } from "../frames.vibe"
+const OrgStatus = Schema.Struct({
+  phase: Schema.Literals(["Active", "Deleted", "Purged"]),
+  daysDeleted: Schema.Int,
+  suspended: Schema.Boolean,
+})
+export const orgStatus = (org: OrgId) => ({ schema: OrgStatus, cell: { kind: "org", org }, area: "identity", key: key("") }) satisfies Watch<typeof OrgStatus.Type>
+export const restored = Schema.is(Schema.Struct({ phase: Schema.Literal("Active"), suspended: Schema.Literal(false) }))
 export const meterOf = (org: OrgId) => ({ schema: MeterFrame, cell: { kind: "org", org }, area: "billing", key: key("") }) satisfies Watch<MeterFrame>
 export const projectsOf = (org: OrgId) => ({ schema: ProjectsFrame, list: { kind: "projects", org } }) satisfies Watch<ProjectsFrame>
 export const waitingOf = (org: OrgId, person: PersonId) => ({ schema: WaitingFrame, list: { kind: "waiting", org, person } }) satisfies Watch<WaitingFrame>
