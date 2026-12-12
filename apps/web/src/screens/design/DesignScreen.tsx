@@ -89,9 +89,9 @@ export function DesignScreen({ where }: { readonly where: Where }) {
   const preview = shareOn ? previews.find((p) => p.threadId === frame.share.threadId && p.sha === frame.share.sha)
     : previews.find((p) => p.threadId === (previewPick ?? thread)) ?? previews[0]
   const link = shareOn && frame.share.link ? `${globalThis.location.origin}/r/${frame.share.link}` : ""
-  const sameVersion = frame.share.version !== frame.version || !frame.share.sha || frame.share.sha === preview?.sha
-  const version = preview && { n: frame.version, url: preview.url }
-  const currentShare = !frame.share.expired && version && sameVersion && frame.share.version === frame.version
+  const newRevision = !shareOn && preview && frame.share.version === frame.version && frame.share.sha && frame.share.sha !== preview.sha
+  const version = preview && { n: newRevision ? frame.version + 1 : frame.version, url: preview.url }
+  const currentShare = shareOn && !frame.share.expired && version && frame.share.version === frame.version
   const comments = frame.comments
   const selectedPin = comments.find((c) => c.n === selected)
 
@@ -135,9 +135,9 @@ export function DesignScreen({ where }: { readonly where: Where }) {
           </div>
           <span className="text-xs text-muted-foreground">{comments.filter((c) => c.state === "open").length} open comments</span>
         </div>
-        {version && sameVersion && (!shareOn || frame.share.version === frame.version) ? (
+        {version && (!shareOn || frame.share.version === frame.version) ? (
           <PrototypeViewer version={version} comments={comments} selected={selected} onSelect={setSelected} />
-        ) : <EmptyState title={shareOn ? "The shared preview is unavailable. Turn off sharing to choose a new preview." : "Publish a new prototype version before sharing this change."} />}
+        ) : <EmptyState title="The shared preview is unavailable. Turn off sharing to choose a new preview." />}
       </section>
 
       <aside aria-label="Sharing and comments" className="flex flex-col gap-4">
@@ -147,7 +147,7 @@ export function DesignScreen({ where }: { readonly where: Where }) {
             <Switch
               id="design-share"
               checked={shareOn}
-              disabled={!canBuild || busy || (!shareOn && (!preview || !sameVersion))}
+              disabled={!canBuild || busy || (!shareOn && !preview)}
               onCheckedChange={(on) => void run(on ? "review_share" : "review_stopSharing",
                 on ? { threadId: preview?.threadId, sha: preview?.sha } : { link: frame.share.link }, on ? "Share link on" : "Share link off")}
             />
@@ -174,7 +174,7 @@ export function DesignScreen({ where }: { readonly where: Where }) {
           ) : null}
         </Card>
 
-        <span className="text-xs text-muted-foreground">{frame.approvals} approved · {frame.changes} asked for changes</span>
+        <span className="text-xs text-muted-foreground">{newRevision ? "Sharing this version starts a new vote." : `${frame.approvals} approved · ${frame.changes} asked for changes`}</span>
         {selectedPin ? (
           <CommentThread
             comment={selectedPin}

@@ -810,8 +810,8 @@ effect function shareCheckedPreview(
   const target = { org, project, threadId, sha }
   try same((try submit("share", target, { authorization: `Bearer session:${ids.make("PersonId")}` })).status, 403)
   try same((try submit("share", { ...target, sha: "d".repeat(40) }, builder)).status, 409)
-  const share = () => effect {
-    const response = try submit("share", target, builder)
+  const share = (revision: string = sha) => effect {
+    const response = try submit("share", { ...target, sha: revision }, builder)
     try expectStatus(response, 200, "share checked preview")
     const parsed = try Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({ value: Schema.Struct({ link: Schema.NonEmptyString }) })))(response.text)
     return parsed.value.link
@@ -847,6 +847,12 @@ effect function shareCheckedPreview(
   try same((try submit("comment", post, retry)).status, 200)
   try same((try submit("comment", post, retry)).status, 200)
   try same((try submit("reply", { link, comment: 1, text: "On the right" }, { cookie })).status, 200)
+  const replayed = try submit("comment", post, retry)
+  try same((try Schema.decodeUnknownEffect(feedback)(replayed.text)).value.comments[0]?.replies, [{ by: "Ines", text: "On the right" }])
+  const unrelated: CellRef = { kind: "thread", org, project, thread: ids.make("ThreadId") }
+  try (try cells.at(cell)).command({
+    kind: "signal", signal: wireSignal(unrelated, cell, "review" as InstanceKey, "chatMergeReview", { merged: 0 }, 1),
+  })
   const approve = { link, version: current.n, verdict: "approved" }
   try same((try submit("approve", { ...approve, version: current.n + 1 }, { cookie })).status, 409)
   try same((try submit("approve", approve, { cookie })).status, 200)
@@ -874,6 +880,19 @@ effect function shareCheckedPreview(
   try same([(try submit("openLink", { link })).status, (try submit("openLink", { link: renewed })).status, (try serve(current.url)).status], [404, 200, 404])
   try same((try submit("stopSharing", { org, project, link }, builder)).status, 409)
   try same((try submit("stopSharing", { org, project, link: renewed }, builder)).status, 200)
+  return (replacement: string) => effect {
+    const updated = try share(replacement)
+    const response = try submit("openLink", { link: updated }, { cookie })
+    const latest = (try Schema.decodeUnknownEffect(feedback)(response.text)).value
+    const build = latest.versions[0]
+    if (!build) return try Effect.die("The builder can share a new checked revision before merging")
+    try same([build.n, latest.me?.name, latest.me?.verdict, latest.comments.length], [current.n + 1, "Ines", undefined, 1])
+    try same((try serve(build.url)).headers.get("x-slop-revision"), replacement)
+    try same((try submit("approve", { ...approve, link: updated }, { cookie })).status, 409)
+    try same((try submit("approve", { ...approve, link: updated, version: build.n }, { cookie })).status, 200)
+    try same((try submit("stopSharing", { org, project, link: updated }, builder)).status, 200)
+    try same((try serve(build.url)).status, 404)
+  }
 }
 
 for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/index.md, "Story: Share a prototype with a client"; ${j8Cite}; spec/builds/index.md, "Story: Build for every screen"; spec/checks/index.md, "Story: Check every change"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Close the organization"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "A verified update to main is checked, and main's checked version is its newest update whose run passed" — prepare the pushed revision only under the organization's build lease in ${stage}`, () =>
@@ -1174,8 +1193,8 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
           const response = try serve(preview.previewUrl)
           try same([response.status, response.headers.get("x-slop-revision"), try Effect.promise(() => response.text())], [200, nextSha, served.text])
           try same((try serve(preview.previewUrl.replace(nextSha, sha))).status, 404)
+          const reshare = stage === "staging" ? try shareCheckedPreview(cells, active, routes, projectRef, person, thread, nextSha, request) : undefined
           if (stage === "staging") {
-            try shareCheckedPreview(cells, active, routes, projectRef, person, thread, nextSha, request)
             const broken = ids.make("ThreadId")
             const ref = `refs/heads/thread/${broken}`
             const rejected = "d".repeat(40)
@@ -1285,6 +1304,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
             const live = try serve(fixed.previewUrl)
             try same([fixed.state, fixed.sha, fixed.lastGood, live.status, live.headers.get("x-slop-revision"), (try serve(preview.previewUrl)).status],
               ["Live", replacement, undefined, 200, replacement, 404])
+            if (reshare) try reshare(replacement)
             const source = { ...repo, ref: previewRef, sha: replacement, id: pushId(repo, previewRef, replacement) }
             for (const fault of ["network", "invalidReport", "transport", "timeout", "source"] as const) {
               observations.failure = fault

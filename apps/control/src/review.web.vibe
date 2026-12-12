@@ -23,12 +23,17 @@ const GuestRequest = Schema.Struct({
   comment: Schema.optional(Schema.Int), version: Schema.optional(Schema.Int), verdict: Schema.optional(Verdict),
 })
 const GuestResult = Schema.Struct({
-  version: Schema.Int, comments: Schema.Array(Schema.Struct({
+  version: Schema.Int, posted: Schema.optional(Schema.Int), since: Schema.optional(Schema.Int),
+  me: Schema.optional(Schema.Struct({ name: Schema.String, verdict: Schema.optional(Verdict) })),
+})
+const GuestBoard = Schema.Struct({
+  version: Schema.Int,
+  share: Schema.Struct({ link: Schema.String, sha: Schema.String, version: Schema.Int, expired: Schema.Boolean }),
+  comments: Schema.Array(Schema.Struct({
     n: Schema.Int, v: Schema.Int, x: coordinate, y: coordinate, by: Schema.String, text: Schema.String,
     state: Schema.Literals(["open", "sent", "resolved"]), replies: Schema.Array(Schema.Struct({ by: Schema.String, text: Schema.String })),
+    resolvedIn: Schema.optional(Schema.Int),
   })),
-  me: Schema.optional(Schema.Struct({ name: Schema.String, verdict: Schema.optional(Verdict) })),
-  since: Schema.optional(Schema.Struct({ versions: Schema.Array(Schema.Int), fixed: Schema.Array(Schema.Int) })),
 })
 const ShareRequest = Schema.Struct({
   org: Schema.String, project: Schema.String, link: Schema.optional(Schema.String.check(Schema.isPattern(token))),
@@ -159,10 +164,20 @@ effect function forVisitor(
   const feedback = Option.getOrUndefined(Schema.decodeUnknownOption(GuestResult)(reply.value))
   if (!feedback) return respond(503)
   const { route, url } = publication
+  const frame = try cells.read(cell, "review", "review" as InstanceKey, edgeViewer)
+  const board = Option.getOrUndefined(Schema.decodeUnknownOption(GuestBoard)(frame?.rows?.[0]))
+  if (!board || board.share.expired || board.share.link !== link || board.share.sha !== route.revisionSha ||
+      board.share.version !== board.version || feedback.version !== board.version) return respond(409)
+  const from = feedback.since
+  const since = from === undefined ? undefined : {
+    versions: Array.from({ length: board.version - from }, (_, index) => from + index + 1),
+    fixed: board.comments.filter((pin) => pin.resolvedIn !== undefined && pin.resolvedIn > from).map((pin) => pin.n),
+  }
   const minutesAgo = Math.max(0, Math.floor((now - (route.deployedAt ?? now)) / 60_000))
   return respond(200, {
     project: current.name, versions: [{ n: feedback.version, minutesAgo, url }],
-    comments: feedback.comments, me: feedback.me, since: feedback.since,
+    comments: board.comments.map(({ n, v, x, y, by, text, state, replies }) => ({ n, v, x, y, by, text, state, replies })),
+    me: feedback.me, since, posted: feedback.posted,
   }, cookie)
 }
 

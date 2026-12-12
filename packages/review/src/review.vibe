@@ -10,6 +10,8 @@ import type { Actor, Event, Outcome, Review as ReviewState } from "../gen/review
 import { ReviewProviders, makeReviewProviders } from "./providers.vibe"
 
 const defaultExpiryMs = 7 * 24 * 60 * 60 * 1000
+const discussionBytes = 256 * 1024
+const utf8 = new TextEncoder()
 
 export interface ReviewSnapshot {
   readonly state: ReviewState
@@ -44,6 +46,7 @@ const ReplyRow = Schema.Struct({ by: Schema.String, text: Schema.String })
 const Pin = Schema.Struct({
   n: Schema.Int, v: Schema.Int, x: Schema.Number, y: Schema.Number, by: Schema.String, text: Schema.String,
   state: Schema.Literals(["open", "sent", "resolved"]), replies: Schema.Array(ReplyRow), thread: Schema.optional(Schema.String),
+  mergedSha: Schema.optional(Schema.String), resolvedIn: Schema.optional(Schema.Int),
 })
 const Binding = Schema.Struct({
   link: Schema.String, registration: Schema.String, threadId: Schema.String, sha: Schema.String, version: Schema.Int,
@@ -81,8 +84,10 @@ const reviewLens = {
     if (!Schema.is(PinOutcome)(detail)) return
     const board = try readBoard(key)
     const comments = board.comments.map((pin) => pin.state === "sent" && pin.thread === detail.thread
-      ? { ...pin, state: detail.state, thread: undefined } : pin)
-    try saveBoard(key, { ...board, comments })
+      ? { ...pin, state: detail.state, thread: undefined, mergedSha: undefined,
+        resolvedIn: detail.state === "resolved" ? accepted.version : undefined } : pin)
+    const binding = board.binding && { ...board.binding, version: accepted.version }
+    try saveBoard(key, { ...board, binding, comments })
   },
   rows: (key: InstanceKey) => effect {
     const state = try baseLens.load(key)
@@ -286,20 +291,26 @@ type LinkAction = "share" | "stopSharing" | "setExpiry" | "clearExpiry"
 effect function changeLink(input: ReviewAddress, action: LinkAction, send: SendIn) {
   const key = reviewKey(input)
   const board = try readBoard(key)
-  const before = try readReviewState(key)
   const target = input.checked
   if (action !== "share" && board.binding && board.binding.link !== input.link) throw rejectedReview
-  if (action === "share" && target && board.binding?.version === before.version && board.binding.sha !== target.sha) {
-    throw { kind: "Rejected" as const, event: "UnpublishedVersion" }
-  }
   const stepped = try send(key, { type: action }, "Builder" as Actor)
-  const state = stepped.after as ReviewState
+  let state = stepped.after as ReviewState
+  let current = board
+  if (action === "share" && target && board.binding) {
+    const fix = board.comments.some((pin) => pin.state === "sent" && pin.thread === target.threadId && pin.mergedSha === target.sha)
+    if (fix || (board.binding.version === state.version && board.binding.sha !== target.sha)) {
+      const published = try send(key, { type: "publish", merged: fix ? 1 : 0 }, "Agent" as Actor,
+        fix ? { thread: target.threadId, state: "resolved" } : undefined)
+      state = published.after as ReviewState
+      if (fix) current = try readBoard(key)
+    }
+  }
   const binding = action === "share" && target
     ? { ...target, link: randomKey(), version: state.version }
     : board.binding
   const expiresAt = action === "setExpiry" ? Date.now() + defaultExpiryMs
     : action === "clearExpiry" ? undefined : board.expiresAt
-  if (binding || expiresAt !== board.expiresAt) try saveBoard(key, { ...board, binding, expiresAt })
+  if (binding || expiresAt !== board.expiresAt) try saveBoard(key, { ...current, binding, expiresAt })
   if (action === "share" && input.builderEmail !== undefined) {
     try persistReviewContact(key, { builderEmail: input.builderEmail })
   }
@@ -317,7 +328,7 @@ effect function clientAction(input: ReviewerInput, event: Event, send: SendIn) {
   const by = board.names[String(who)]
   if (link || binding) {
     if (!binding || binding.link !== link || !Review.linkOpens(before) || binding.version !== before.version) throw rejectedReview
-    if (event.type === "joinReview" && !name) throw rejectedReview
+    if (event.type === "joinReview" && (!name || before.reviewers.length >= Review.rememberedVisitors)) throw rejectedReview
     if (event.type !== "openLink" && event.type !== "joinReview" && !by) throw rejectedReview
     if (event.type === "comment" && (!text || input.version !== before.version)) throw rejectedReview
     if (event.type === "reply" && (!text || !board.comments.some((pin) => pin.n === comment && pin.state !== "resolved"))) throw rejectedReview
@@ -340,14 +351,18 @@ effect function clientAction(input: ReviewerInput, event: Event, send: SendIn) {
   if (event.type === "reply" && by && text) {
     comments = comments.map((pin) => pin.n === comment ? { ...pin, replies: [...pin.replies, { by, text }] } : pin)
   }
-  if (names !== board.names || comments !== board.comments) try saveBoard(key, { ...board, names, comments })
+  if (names !== board.names || comments !== board.comments) {
+    if (utf8.encode(JSON.stringify({ names, comments })).byteLength > discussionBytes) throw rejectedReview
+    try saveBoard(key, { ...board, names, comments })
+  }
   const verdict = state.approvedBy.includes(who) ? "approved" : state.changesBy.includes(who) ? "changes" : undefined
   const reviewer = names[String(who)]
   const seen = before.seen[who]
   return {
-    version: state.version, comments, ...(reviewer ? { me: { name: reviewer, verdict } } : {}),
+    version: state.version, ...(reviewer ? { me: { name: reviewer, verdict } } : {}),
+    ...(event.type === "comment" ? { posted: Review.commentsMade(state) } : {}),
     ...(event.type === "openLink" && seen !== undefined && seen < state.version
-      ? { since: { versions: [state.version], fixed: [] } } : {}),
+      ? { since: seen } : {}),
   }
 }
 
@@ -458,7 +473,7 @@ function threadOf(from: CellRef, thread: string): Extract<CellRef, { kind: "thre
 }
 
 schema DiscardMsg { thread?: string }
-schema PublishMsg { merged: number }
+schema PublishMsg { merged: number; reviewedSha?: string }
 
 const reviewEmits = [
   emit<ReviewState, ReviewDetail | undefined, ReviewDetail & { readonly thread: string; readonly reviewKey: string }>(
@@ -481,7 +496,7 @@ const reviewAccepts = [
     (_msg, cause, key) => effect {
       const board = try readBoard(key)
       const thread = cause.cell.kind === "thread" ? cause.cell.thread : undefined
-      if (board.binding && (!thread || !board.comments.some((pin) => pin.state === "sent" && pin.thread === thread))) return []
+      if (board.binding && (!thread || !board.comments.some((pin) => pin.state === "sent" && pin.thread === thread && !pin.mergedSha))) return []
       return [{ event: { type: "returnToOpen" as const }, detail: { thread, state: "open" } }]
     },
     () => Effect.succeed("Platform" as Actor),
@@ -492,8 +507,16 @@ const reviewAccepts = [
     (msg, cause, key) => effect {
       const board = try readBoard(key)
       const thread = cause.cell.kind === "thread" ? cause.cell.thread : undefined
-      if (board.binding && msg.merged > 0 && (!thread || msg.merged !== 1 ||
-        !board.comments.some((pin) => pin.state === "sent" && pin.thread === thread))) return []
+      if (board.binding) {
+        if (!thread || !msg.reviewedSha || msg.merged !== 1) return []
+        const sent = board.comments.find((pin) => pin.state === "sent" && pin.thread === thread)
+        if (!sent || sent.mergedSha) return []
+        if (board.binding.threadId !== thread || board.binding.sha !== msg.reviewedSha) {
+          const comments = board.comments.map((pin) => pin === sent ? { ...pin, mergedSha: msg.reviewedSha } : pin)
+          try saveBoard(key, { ...board, comments })
+          return []
+        }
+      }
       return [{ event: { type: "publish" as const, merged: msg.merged }, detail: msg.merged ? { thread, state: "resolved" } : undefined }]
     },
     () => Effect.succeed("Agent" as Actor),

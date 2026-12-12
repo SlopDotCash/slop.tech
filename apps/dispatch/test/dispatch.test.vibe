@@ -8,6 +8,7 @@ import dispatchWorker, {
   customDomainKey,
   escapeHtml,
   issuePrivatePreview,
+  lookupReviewPublication,
   memoryMeteringSink,
   memoryRouteStore,
   parseDispatchHost,
@@ -16,6 +17,7 @@ import dispatchWorker, {
   registerPrivatePreview,
   storeProductionPolicy,
   storeProjectPolicy,
+  storeReviewPublication,
   type DispatchEnv,
   type RouteRecord,
 } from "../src/index.ts"
@@ -567,7 +569,7 @@ it.live(`Ship to production safely: stopped production, suspended orgs, deleted 
   )
 })
 
-it.live(`Ship to production safely: the published D1 revision serves its interactive assets only at the owning tenant address, verified aliases and authorized preview (spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Preview every change")`, () => effect {
+it.live(`Ship to production safely: the published D1 revision serves its interactive assets only at the owning tenant address, verified aliases and authorized preview (spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Preview every change"; spec/review/index.md, "Story: Share a prototype with a client")`, () => effect {
   const org = "01JMA9X45HH3S3BS4Z6CE00DZE"
   const project = "01JMA9X45HH3S3BS4Z6CE00DZF"
   const orgSlug = `org-${org.toLowerCase()}`
@@ -748,6 +750,23 @@ it.live(`Ship to production safely: the published D1 revision serves its interac
     const target = { ...preview, registration }
     const url = try promise(() => issuePrivatePreview(store.db, ingress, target, now))
     try same(try promise(() => openTenant(url, serveDomain)), isolated)
+    const linked = { org: preview.org, project: preview.project, registration, sha, active: true, seq: 1, linkHash: "d".repeat(64) }
+    const revoke = { ...linked, active: false, revoked: true }
+    try promise(() => storeReviewPublication(store.db, linked))
+    const first = try promise(() => lookupReviewPublication(store.db, ingress, { linkHash: linked.linkHash }, now))
+    if (!first) return try Effect.die("Expected an active client preview")
+    try same((try promise(() => serveDomain(makeReq(first.url)))).status, 200)
+    try promise(() => storeReviewPublication(store.db, { ...linked, seq: 2, expiresAt: now + 60_000 }))
+    try promise(() => storeReviewPublication(store.db, revoke))
+    try promise(() => storeReviewPublication(store.db, { ...linked, seq: 3 }))
+    try same((try promise(() => serveDomain(makeReq(first.url)))).status, 404)
+    const fresh = { ...linked, seq: 4, linkHash: "e".repeat(64) }
+    try promise(() => storeReviewPublication(store.db, fresh))
+    try promise(() => storeReviewPublication(store.db, revoke))
+    const second = try promise(() => lookupReviewPublication(store.db, ingress, { linkHash: fresh.linkHash }, now))
+    if (!second) return try Effect.die("A delayed revocation cannot close a replacement share")
+    try same((try promise(() => serveDomain(makeReq(second.url)))).status, 200)
+    try same((try promise(() => serveDomain(makeReq(first.url)))).status, 404)
     try projectPolicy(5, false)
     try same((try promise(() => serveDomain(makeReq(url)))).status, 404)
     const deleted = try Effect.result(Effect.tryPromise(() => issuePrivatePreview(store.db, ingress, target, now)))

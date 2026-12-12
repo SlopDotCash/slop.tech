@@ -400,6 +400,7 @@ interface ThreadDetail extends ThreadLink {
   readonly owner?: BuildOwner
   readonly ask?: string
   readonly source?: SourceRevision
+  readonly reviewedSha?: string
   readonly recovery?: SourceRecovery
 }
 
@@ -1001,7 +1002,7 @@ const mergeJob = (admit?: ProjectAdmission): ChatJob => ({
         ? { org: job.org, project: job.project, ref, sha: outcome.sha, id: pushId(job, ref, outcome.sha) }
         : undefined
       try recordMerge(key, current, outcome)
-      const detail: ThreadDetail = { source, person: job.person, owner: job.owner, ...job.link }
+      const detail: ThreadDetail = { source, reviewedSha: job.sha, person: job.person, owner: job.owner, ...job.link }
       return { kind: "accepted" as const, detail, applyAs: "Person" as const }
     },
   })
@@ -1464,9 +1465,12 @@ const chatEmits = [
     (_after, _before, _detail, key) => ({ thread: key as string }),
     (_msg, from) => ({ cell: projectOf(from), key: "review" as InstanceKey }),
   ),
-  emit<Thread, ThreadDetail | undefined, { readonly merged: number; readonly reviewKey: string }>(
+  emit<Thread, ThreadDetail | undefined, { readonly merged: number; readonly reviewKey: string; readonly reviewedSha?: string }>(
     Chat.emitChatMergeReview.instance,
-    (_after, _before, detail) => ({ merged: detail?.reviewKey === undefined ? 0 : 1, reviewKey: detail?.reviewKey ?? "review" }),
+    (_after, _before, detail) => ({
+      merged: detail?.reviewKey === undefined ? 0 : 1, reviewKey: detail?.reviewKey ?? "review",
+      ...(detail?.reviewKey && detail.reviewedSha ? { reviewedSha: detail.reviewedSha } : {}),
+    }),
     (msg, from) => ({ cell: projectOf(from), key: msg.reviewKey as InstanceKey }),
   ),
   emit<Thread, ThreadDetail | undefined, { readonly thread: number; readonly on: boolean }>(
@@ -1639,7 +1643,7 @@ export const chatWithAdmission = (admit?: ProjectAdmission, readFile?: Attachmen
       if (current.sha !== expected || !Chat.canMergeThread(try readThreadState(key), "Person")) return []
       try recordMerge(key, current, { merged: true, sha: source.sha })
       const link = try readRowJson<ThreadLink>("link", key)
-      return [{ event: { type: "mergeThread" as const }, detail: { source, ...link } }]
+      return [{ event: { type: "mergeThread" as const }, detail: { source, reviewedSha: expected, ...link } }]
     },
     sender: () => Effect.succeed("Person" as Actor),
   }],

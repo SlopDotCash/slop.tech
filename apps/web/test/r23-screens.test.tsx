@@ -47,6 +47,7 @@ const sseResponse = (chunks: ReadonlyArray<string>, keepOpen = true) =>
 type Role = "Owner" | "Admin" | "Developer" | "Billing"
 
 interface ServerOptions {
+  readonly unsharedRevision?: boolean
   readonly role?: Role
   readonly staff?: boolean
   readonly directoryReady?: Promise<void>
@@ -117,7 +118,8 @@ function makeServer(options: ServerOptions = {}) {
     "project:tidewater/harbor/hosting/": { pushed: 1, production: 0, paused: false, stopped: false },
     "project:tidewater/harbor/review/review": {
       version: 2, approvals: 0, changes: 0,
-      share: { on: true, link: "harbor-abc", threadId: "t1", sha: "b".repeat(40), version: 2, opens: 3 },
+      share: { on: !options.unsharedRevision, link: options.unsharedRevision ? "" : "harbor-abc", threadId: "t1",
+        sha: (options.unsharedRevision ? "a" : "b").repeat(40), version: 2, opens: 3 },
       comments: [
         { n: 1, v: 2, x: 40, y: 30, by: "Nadia (Client)", text: "Make the deposit total bolder", state: "open", replies: [] },
       ],
@@ -477,6 +479,14 @@ it(`Design screen and bare Client Review surface handle versions, share links, c
   clickByText("No change needed")
   await vi.waitFor(() => assert.isTrue(design.server.toolCalls.some((c) => c.tool === "review_markNoChangeNeeded")))
   await design.close()
+
+  const changed = mountApp("/tidewater/harbor/design", { unsharedRevision: true })
+  const enable = await vi.waitFor(() => document.querySelector<HTMLButtonElement>("#design-share") ?? assert.fail("no share switch"))
+  act(() => enable.click())
+  await vi.waitFor(() => assert.deepEqual(changed.server.toolCalls.find((c) => c.tool === "review_share")?.input, {
+    org: "tidewater", project: "harbor", threadId: "t1", sha: "b".repeat(40),
+  }))
+  await changed.close()
 
   const review = mountApp("/r/harbor-abc", { signedIn: false })
   await review.shows("What changed since your last visit: v2 · fixed comment 1")

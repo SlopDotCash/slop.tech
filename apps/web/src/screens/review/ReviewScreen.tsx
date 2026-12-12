@@ -15,6 +15,7 @@ const ReviewOpenSchema = Schema.Struct({
   project: Schema.String,
   versions: Schema.Array(VersionSchema),
   comments: Schema.Array(CommentSchema),
+  posted: Schema.optional(Schema.Int),
   since: Schema.optional(Schema.Struct({ versions: Schema.Array(Schema.Number), fixed: Schema.Array(Schema.Number) })),
   me: Schema.optional(Schema.Struct({ name: Schema.String, verdict: Schema.optional(Verdict) })),
 })
@@ -113,7 +114,7 @@ function ReviewBody({ runtime, link, review: initial }: { readonly runtime: AppR
       return undefined
     }
     setReview(result)
-    const posted = tool === "review_comment" ? result.comments.at(-1)?.n : undefined
+    const posted = tool === "review_comment" ? result.posted ?? result.comments.at(-1)?.n : undefined
     setNotice({ tone: "ok", text: posted ? `Comment ${posted} posted` : ok })
     return result
   }
@@ -177,7 +178,7 @@ function ReviewBody({ runtime, link, review: initial }: { readonly runtime: AppR
                   setDraft("")
                   setPin({ x: 50, y: 50 })
                   setPinning(false)
-                  setSelected(result.comments.at(-1)?.n)
+                  setSelected(result.posted ?? result.comments.at(-1)?.n)
                 })
               }}
             >

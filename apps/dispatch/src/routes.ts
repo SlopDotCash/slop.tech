@@ -370,10 +370,10 @@ export async function storeReviewPublication(db: DispatchRouteDatabase, share: R
   )`).bind().run()
   await db.prepare(`INSERT INTO dispatch_review
       (org_id,project_id,seq,link_hash,token,handle,sha,expires_at,active) VALUES (?,?,?,?,?,?,?,?,?)
-    ON CONFLICT (org_id,project_id) DO UPDATE SET seq=excluded.seq, link_hash=excluded.link_hash,
+    ON CONFLICT (org_id,project_id) DO UPDATE SET seq=MAX(dispatch_review.seq,excluded.seq), link_hash=excluded.link_hash,
       token=CASE WHEN excluded.link_hash=dispatch_review.link_hash THEN dispatch_review.token ELSE excluded.token END,
       handle=excluded.handle, sha=excluded.sha, expires_at=excluded.expires_at, active=excluded.active
-    WHERE (excluded.seq > dispatch_review.seq OR (excluded.seq = dispatch_review.seq AND excluded.active = -1))
+    WHERE (excluded.seq > dispatch_review.seq OR (excluded.link_hash = dispatch_review.link_hash AND excluded.active = -1))
       AND (dispatch_review.active != -1 OR excluded.link_hash != dispatch_review.link_hash)`)
     .bind(share.org, share.project, share.seq, share.linkHash, hex(crypto.getRandomValues(new Uint8Array(32))),
       share.registration, share.sha, share.expiresAt ?? null, share.revoked ? -1 : share.active ? 1 : 0).run()

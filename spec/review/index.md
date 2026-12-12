@@ -19,6 +19,12 @@ the client. The isolated tenant host serves the checked files only while
 the publication is current, the link is open and the project and organization
 allow previews. Stopping sharing ends access to both feedback and files.
 Turning sharing on again creates a new link.
+Selecting a different checked revision for sharing publishes a fresh
+version even before it reaches the main branch. It starts with no verdicts.
+Sharing the same revision again keeps the existing version and verdicts.
+An unrelated merge never replaces the prototype that a client is reviewing.
+For a comment sent to an agent, the merge receipt must match both the
+thread and the checked revision before that fix appears as resolved.
 
 ### A prototype has a newest version, a share link, named reviewers, comments and verdicts
 
@@ -125,6 +131,10 @@ The server identifies each browser through a host-only, HTTP-only cookie.
 An opening or submission cannot select a reviewer number, a member role or
 another project. The page receives the prototype, comment pins and replies,
 and that browser's own name and verdict. Contact addresses stay private.
+Each shared project accepts up to 512 named reviewers and 256 KiB of
+UTF-8 encoded discussion data. At capacity it refuses additions without
+losing earlier feedback. Retrying a request reuses its receipt and
+reads the current discussion only while that publication is still open.
 
 ```quint
 pure def canJoinReview(r: Review, who: int, withName: bool, by: Actor): bool =
@@ -356,12 +366,19 @@ A visit is when someone opens the link, which needs no name, or when a
 reviewer gives their name; what is new for them is every version after the
 one they saw then. An opening by someone not signed in as a member of the
 organization adds one to the link's views; a member's does not.
+The project remembers the most recent visit of each named reviewer.
+To limit anonymous browser identities, only the first 512 outside openings
+can add a new anonymous visitor. Returning visitors keep their history.
+All outside openings still count.
 
 ```quint
+pure val rememberedVisitors = 512
 pure def canOpenLink(r: Review, who: int, member: bool, by: Actor): bool =
   by == Reviewer and linkOpens(r)
 pure def openLink(r: Review, who: int, member: bool, by: Actor): Review =
-  { ...r, seen: r.seen.put(who, r.version), views: if (member) r.views else r.views + 1 }
+  val remember = r.seen.keys().contains(who) or (not(member) and r.views < rememberedVisitors)
+  { ...r, seen: if (remember) r.seen.put(who, r.version) else r.seen,
+    views: if (member) r.views else r.views + 1 }
 
 pure def seenBy(r: Review, who: int): int = if (r.seen.keys().contains(who)) r.seen.get(who) else 0
 pure def newSince(r: Review, who: int): int = r.version - seenBy(r, who)

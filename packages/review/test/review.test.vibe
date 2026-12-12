@@ -109,5 +109,38 @@ it.live(`Share a prototype and comment/approve as a client: share link, anonymou
     try cells.setClock(renewedAt + 7 * day + 1000)
     const closed = try done<ReviewSnapshot>(try builder.tool("review_readReview", { ...base, who: 1 }, ids.make("IdemKey")), "read renewed link at expiry")
     try same(closed.state.expiry, "Expired")
+
+    const publication = { org, project, review: "checked" }
+    const selected = { threadId: ids.make("ThreadId"), sha: "a".repeat(40), registration: "b".repeat(32) }
+    const share = (checked: typeof selected) => effect {
+      const reply = try builder.tool("review_share", { ...publication, checked }, ids.make("IdemKey"))
+      return try done<ReviewSnapshot & { binding: { link: string } }>(reply, "share checked preview")
+    }
+    const guest = { ...publication, link: (try share(selected)).binding.link, who: 2 }
+    try client.tool("review_joinReview", { ...guest, name: "Ines", withName: true, withEmail: false }, ids.make("IdemKey"))
+    const pin = { ...guest, version: 1, text: "Add a clock", x: 20, y: 40 }
+    const posted = try done<{ posted: number }>(try client.tool("review_comment", pin, ids.make("IdemKey")), "first comment")
+    try same(posted.posted, 1)
+    const work = try done<{ thread: string }>(
+      try builder.tool("review_sendToAgent", { ...publication, comment: posted.posted }, ids.make("IdemKey")), "fix comment")
+    const thread = ids.parse("ThreadId", work.thread)
+    if (!thread) return try Effect.die("Expected a comment thread")
+    const projectRuntime = try cells.at(projectCell)
+    const checkedKey = publication.review as InstanceKey
+    const fix = { threadId: thread, sha: "c".repeat(40), registration: "d".repeat(32) }
+    try projectRuntime.command({ kind: "signal", signal: wireSignal({ ...threadCell, thread }, projectCell, checkedKey,
+      "chatMergeReview", { merged: 1, reviewedSha: fix.sha }, 2) })
+    const unchanged = try done<ReviewSnapshot>(try builder.tool("review_readReview", publication, ids.make("IdemKey")), "still showing original")
+    try same([unchanged.state.version, unchanged.state.sentComments], [1, 1])
+    try builder.tool("review_stopSharing", { ...publication, link: guest.link }, ids.make("IdemKey"))
+    const published = try share(fix)
+    try same([published.state.version, published.state.sentComments, published.state.resolvedComments], [2, 0, 1])
+    const large = { ...pin, link: published.binding.link, version: 2, text: "\u0000".repeat(4000) }
+    for (let n = 0; n < 10; n += 1) try client.tool("review_comment", large, ids.make("IdemKey"))
+    const over = try Effect.result(client.tool("review_comment", large, ids.make("IdemKey")))
+    try same(over._tag, "Failure")
+    try cells.crash(projectCell)
+    const kept = try done<ReviewSnapshot>(try builder.tool("review_readReview", publication, ids.make("IdemKey")), "after capacity refusal")
+    try same([kept.state.openComments, kept.state.resolvedComments], [10, 1])
   }
 })
