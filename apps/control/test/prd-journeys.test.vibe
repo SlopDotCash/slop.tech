@@ -7,6 +7,7 @@ import { d1RouteStore } from "@vc/dispatch"
 import { leasedContainers } from "@vc/containers"
 import { checkCustomHostname, ensureDispatchNamespace, hostingWithPublication, previewScriptNameForCell } from "@vc/hosting"
 import { identity } from "@vc/identity"
+import { projects } from "@vc/projects"
 import { artifactsRepoName, cellName, ids } from "@vc/kit"
 import type { CellRef, CourierShape, InstanceKey, Instant, OrgId, PersonId, Signal } from "@vc/kit"
 import { fullTwinLayer, inCells, inStack, openDatabase, scratchDir, sendHttp } from "@vc/harness"
@@ -20,7 +21,7 @@ import { policiesFor } from "../src/policies.vibe"
 import { makeLeasedRevisionWork } from "../src/revision-work.vibe"
 import { buildRevision } from "../src/revision.build.vibe"
 import { customerDomains, tenantPublication } from "../src/revision.publish.vibe"
-import { productionAreas } from "../src/revision.policy.vibe"
+import { productionAreas, restoreProjectPolicy } from "../src/revision.policy.vibe"
 import { sendTo, sseEvents } from "./http.ts"
 import { releaseOwner } from "./revision.auth.vibe"
 import { stubBoatRevision } from "./revision.fixture.ts"
@@ -397,7 +398,7 @@ effect function openFullStack(tag: string) {
 }
 
 const revisionTwinLayer = startTwins(["boat"])
-const leasedRevisionTwins = startTwins(["clock", "cloudflare", "devices"])
+const leasedRevisionTwins = startTwins(["clock", "cloudflare", "devices", "artifacts", "r2"])
 
 it.live(`spec/checks/index.md, "Story: Check every change" — build the confirmed Git commit and reject a different artifact revision`, () =>
   effect {
@@ -545,10 +546,12 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/checks/ind
         const target = stage === "production" ? "production" as const
           : { stage: "staging" as const, ...(stage === "smoke" ? { smoke: { org, project, sha, hostname } } : {}) }
         const hosting = hostingWithPublication(tenantPublication(routes, target), stage === "production" ? domains : undefined)
-        const group = [leasedChecks, leasedContainers(work), billing, identity, hosting, builds]
+        const group = [leasedChecks, leasedContainers(work), billing, identity, hosting, builds, projects]
         let deliver: CourierShape["deliver"] = () => Effect.fail({ kind: "Unreachable" as const })
         const active = productionAreas(group, routes, { deliver: (signal) => deliver(signal) })
-        const cells = try inCells(active, { dir, namespace, policy: policiesFor("20"), webhooks: false })
+        const secrets = { CF_ACCOUNT_ID: accountId, ARTIFACTS_TOKEN: "cf_twin_token", ARTIFACTS_NAMESPACE: "vibecloud", CACHE_BUCKET: "vc-cache" }
+        try Effect.tryPromise(() => sendHttp("POST", `${endpoints.r2}/__control/buckets`, { body: { account: accountId, name: secrets.CACHE_BUCKET } }))
+        const cells = try inCells(active, { dir, namespace, policy: policiesFor("20"), webhooks: false, secrets })
         deliver = (signal) => effect {
           const target = try cells.at(signal.to)
           return try target.command({ kind: "signal", signal })
@@ -556,6 +559,12 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/checks/ind
         try ensuring(effect {
           const projectRef = { kind: "project" as const, org, project }
           const projectCell = try cells.at(projectRef)
+          const person = ids.make("PersonId")
+          const session = cells.transport(releaseOwner(org, person))
+          try session.tool("projects_create", { org, project, origin: "Named", name: "Release" }, ids.make("IdemKey"))
+          try cells.settle()
+          const projectStatus = routesDb.rows<{ readonly active: number }>("SELECT active FROM dispatch_project_policy WHERE org_id = ? AND project_id = ?", org, project)
+          try same(projectStatus, [{ active: 1 }])
           const id = "verified-push"
           const push = {
             kind: "outside" as const, type: "repo.pushed", id,
@@ -593,8 +602,14 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/checks/ind
           if (tenant === undefined) return try Effect.die("Expected immutable worker for the checked out revision")
           const served = try Effect.promise(() => sendHttp("GET", `${endpoints.cloudflare}/__control/serve/${accountId}/${dispatch.dispatchNamespace}/${tenant.name}/`, { namespace }))
           try same([served.status, served.text], [200, "<h1>Built source</h1>"])
-          const person = ids.make("PersonId")
-          const session = cells.transport(releaseOwner(org, person))
+          const browser = (target: "Web" | "WebApp") => ({ org, project, key: target === "Web" ? "web" : "pwa", device: "browser", target })
+          const browserAvailable = (target: "Web" | "WebApp") => effect {
+            const result = try session.tool("builds_readTarget", browser(target), ids.make("IdemKey"))
+            if (result.kind !== "done") return try Effect.die("Expected a browser target")
+            const data = try Schema.decodeUnknownEffect(Schema.Struct({ deviceAvailable: Schema.Boolean }))(result.value)
+            return data.deviceAvailable
+          }
+          try same(try browserAvailable("Web"), false)
           const failedSha = "c".repeat(40)
           observations.sha = failedSha
           observations.failNextCommand = true
@@ -635,7 +650,8 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/checks/ind
           }
           const before = try usage()
           for (const [target, expected] of [["Web", [0, 300, 0]], ["WebApp", [1, 600, 1]]] as const) {
-            const coord = { org, project, key: target === "Web" ? "web" : "pwa", device: "browser", target }
+            try same(try browserAvailable(target), true)
+            const coord = browser(target)
             const request = ids.make("IdemKey")
             try session.tool("builds_openDevice", coord, request)
             try session.tool("builds_openDevice", coord, request)
@@ -760,6 +776,27 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/checks/ind
           const response = try serve(preview.previewUrl)
           try same([response.status, response.headers.get("x-slop-revision"), try Effect.promise(() => response.text())], [200, nextSha, served.text])
           try same((try serve(preview.previewUrl.replace(nextSha, sha))).status, 404)
+          const deleteKey = ids.make("IdemKey")
+          const confirm = try Effect.result(session.tool("projects_remove", repo, deleteKey))
+          if (!Result.isFailure(confirm) || confirm.failure.kind !== "NeedsBrowser") return try Effect.die("Expected a deletion passkey challenge")
+          const removeAsk = ids.parse("AskId", new URL(confirm.failure.url, "https://slop.test").pathname.split("/").at(-1))
+          if (!removeAsk) return try Effect.die("Invalid deletion challenge")
+          const remover = cells.transport(releaseOwner(org, person, { ask: removeAsk, at: try cells.clock.now }))
+          try remover.tool("projects_remove", repo, deleteKey)
+          try cells.settle()
+          try same(try browserAvailable("Web"), false)
+          try same([(try serve(url)).status, (try serve(preview.previewUrl)).status], [404, 404])
+          try session.tool("projects_restore", repo, ids.make("IdemKey"))
+          try cells.settle()
+          try same(try browserAvailable("Web"), true)
+          try same((try serve(url)).status, 200)
+          const legacy = openDatabase(dbPathFor(dir, projectRef))
+          legacy.run("DELETE FROM row WHERE area = 'dispatch' AND kind = 'projectPolicy'")
+          routesDb.run("DELETE FROM dispatch_project_policy WHERE org_id = ? AND project_id = ?", org, project)
+          try same((try serve(url)).status, 404)
+          try restoreProjectPolicy(routes, org, project, legacy)
+          legacy.close()
+          try same((try serve(url)).status, 200)
           if (stage !== "smoke") {
             const hostingStatus = () => effect {
               const res = try session.tool("hosting_readHosting", { org, project }, ids.make("IdemKey"))
@@ -771,6 +808,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/checks/ind
             }
             try cells.advance((trialLength * 24 + graceHours) * 3_600_000)
             try same(try hostingStatus(), ["stopped", 503])
+            try same(try browserAvailable("WebApp"), false)
             unavailable = true
             try wallet.command({
               kind: "outside", type: "stripe.checkout.session.completed", id: "restart", receipt: "restart",
@@ -782,6 +820,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/checks/ind
             unavailable = false
             try cells.advance(2 * minuteMs)
             try same(try hostingStatus(), ["live", 200])
+            try same(try browserAvailable("WebApp"), true)
           }
         }, effect {
           routesDb.close()

@@ -1,6 +1,6 @@
 // spec/hosting/index.md, "Story: Use my own domain"
 import { assert, it } from "@effect/vitest"
-import { d1ReleaseRouteStore, storeProductionPolicy } from "@vc/dispatch"
+import { d1ReleaseRouteStore, storeProductionPolicy, storeProjectPolicy } from "@vc/dispatch"
 import { sendHttp } from "@vc/harness"
 import { checkCustomHostname, createCustomHostname } from "@vc/hosting"
 import { ids } from "@vc/kit"
@@ -32,6 +32,7 @@ it.live(`spec/hosting/index.md, "Story: Use my own domain" — competing claims,
         route: { kind: "production" as const, orgSlug: org.replace("_", "-"), projectSlug: project.replace("_", "-") },
       }
       try Effect.tryPromise(() => storeProductionPolicy(db, org, 1, null, false))
+      try Effect.tryPromise(() => storeProjectPolicy(db, org, project, 1, true))
       try Effect.tryPromise(() => store.reserve(release))
       try Effect.tryPromise(() => store.activate(release, {
         env: "production", orgId: org, projectId: project, status: "active", revisionSha: sha,

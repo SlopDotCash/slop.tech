@@ -1061,7 +1061,12 @@ function manageDomain(service?: DomainService): Job<HostingEvent, App> {
         store.run("delete from row where area = 'hosting' and kind = 'domain' and id = ?", key)
         return
       }
-      const status = remove ? "removing" as const : outcome.value === "removed" ? "failed" as const : outcome.value
+      let status = remove ? "removing" as const : outcome.value === "removed" ? "failed" as const : outcome.value
+      if (status === "active") {
+        const store = try CellStore
+        const [active] = store.rows("select 1 from machine where area = 'projects' and key = ? and json_extract(state, '$.phase') = 'Active'", claim.project)
+        if (!active) status = "pending"
+      }
       const events: Array<HostingEvent> = []
       let detail: HostingDetail
       if (status === "active") {
@@ -1393,7 +1398,7 @@ const hostingEmits = [
         ? { version: after.production, shipped: after.shipped }
         : undefined
     },
-    (_msg, from) => ({ cell: from, key: "" as InstanceKey }),
+    (_msg, from) => ({ cell: from, key: (from.kind === "project" ? from.project : "") as InstanceKey }),
   ),
   emit<App, HostingDetail, { readonly org: string; readonly project: string; readonly branch: number; readonly version: number; readonly kind: "production_deploy" }>(
     emitHostingRequestApprovals,

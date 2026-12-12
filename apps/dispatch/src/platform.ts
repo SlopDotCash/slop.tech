@@ -11,6 +11,7 @@ import {
   type UsageOutcome,
 } from "./metering.ts"
 import {
+  customDomainKey,
   d1RouteStore,
   kvRouteStore,
   lookupTenant,
@@ -246,7 +247,12 @@ export async function lookupRoute(env: DispatchEnv, parsed: Exclude<ReturnType<t
   if (!store) return undefined
   if (parsed.kind === "preview") return store.lookupPreview(parsed.orgSlug, parsed.projectSlug, parsed.threadId)
   if (parsed.kind === "production") return store.lookupProduction(parsed.orgSlug, parsed.projectSlug)
-  return store.lookupCustomDomain(parsed.host)
+  const route = await store.lookupCustomDomain(parsed.host)
+  if (parsed.mode === "exact" && route?.customHostname && route.revisionSha) {
+    if (!env.ROUTES_DB || route.customHostname !== parsed.host) return undefined
+    return lookupTenant(env.ROUTES_DB, { route: customDomainKey(parsed.host) }, clockNow(env))
+  }
+  return route
 }
 
 /** @throws {never} */

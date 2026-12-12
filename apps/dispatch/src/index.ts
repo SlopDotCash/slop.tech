@@ -34,6 +34,7 @@ export {
   productionRouteKey,
   registerPrivatePreview,
   storeProductionPolicy,
+  storeProjectPolicy,
   verifiedArtifact,
   type D1DatabaseLike,
   type D1StatementLike,

@@ -174,7 +174,7 @@ function Domains({ where, project, info, canApprove, loading }: {
               onChange={(e) => { setDraft(e.target.value); setError(undefined) }} />
             <Button type="submit" variant="outline" disabled={pending || !valid}>Add for {usd(canAdd.quotedMonthlyCents)}/month</Button>
           </div>
-          <p className="text-sm text-muted-foreground">{hostname && !valid ? "Enter a hostname like www.example.com, without a protocol or path." : "The hosting fee starts today. Domain registration and renewal are separate."}</p>
+          <p className="text-sm text-muted-foreground">{hostname && !valid ? "Enter a hostname like www.example.com, without a protocol or path." : "The hosting fee starts when the domain goes live and applies once per calendar month. Registration and renewal are separate."}</p>
         </form>
       ) : (
         <p className="text-sm text-muted-foreground">{loading ? "Loading domain" : !info ? "Could not load domain status."

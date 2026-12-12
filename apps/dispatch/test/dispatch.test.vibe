@@ -15,6 +15,7 @@ import dispatchWorker, {
   productionRouteKey,
   registerPrivatePreview,
   storeProductionPolicy,
+  storeProjectPolicy,
   type DispatchEnv,
   type RouteRecord,
 } from "../src/index.ts"
@@ -650,9 +651,13 @@ it.live(`Ship to production safely: the published D1 revision serves its interac
     const load = () => serveDomain(makeReq(address))
     const intent = { route: { kind: "production" as const, orgSlug, projectSlug }, id: "release-1", sha, generation: 1 }
     try promise(() => storeProductionPolicy(store.db, record.orgId, 1, null, false))
+    const projectPolicy = (seq: number, active: boolean) => promise(() => storeProjectPolicy(store.db, record.orgId, record.projectId, seq, active))
+    try projectPolicy(1, false)
     try promise(() => store.alias(domain, record.orgId, record.projectId, "active", now + 1))
     try same((try promise(load)).status, 404)
     try promise(() => store.releases.reserve(intent))
+    try same(try promise(() => store.releases.activate(intent, record)), undefined)
+    try projectPolicy(2, true)
     try promise(() => store.releases.activate(intent, record))
     try same(try promise(() => openTenant(address, serveDomain)), isolated)
     const stage = `https://tenant-stage.slop.tech/_slop/app/${orgSlug}--${projectSlug}/`
@@ -674,6 +679,7 @@ it.live(`Ship to production safely: the published D1 revision serves its interac
     const siblingUrl = stage.replace(projectSlug, sibling)
     try same((try promise(() => staged(makeReq(siblingUrl)))).status, 404)
     try promise(() => store.releases.reserve(siblingIntent))
+    try promise(() => storeProjectPolicy(store.db, record.orgId, `prj_${org}`, 1, true))
     try promise(() => store.releases.activate(siblingIntent, { ...record, projectId: `prj_${org}`, revisionSha: nextSha, scriptName: nextScript }))
     const siblingAsset = try promise(() => staged(makeReq(siblingUrl + "app.js")))
     try same([siblingAsset.status, readHeader(siblingAsset, "x-slop-revision")], [200, nextSha])
@@ -686,6 +692,14 @@ it.live(`Ship to production safely: the published D1 revision serves its interac
       return [canonical.status, (try promise(load)).status]
     }
     try same(try policy(3, now + 1), true)
+    try same(try readBoth(), [200, 200])
+    try same(try projectPolicy(3, false), true)
+    try same(try projectPolicy(2, true), false)
+    try same(try projectPolicy(3, true), false)
+    try same(try readBoth(), [404, 404])
+    try same((try promise(() => staged(makeReq(stage)))).status, 404)
+    try same((try promise(() => staged(makeReq(siblingUrl)))).status, 200)
+    try same(try projectPolicy(4, true), true)
     try same(try readBoth(), [200, 200])
     try same(try policy(4, now), true)
     try same(try policy(2, null), false)
@@ -734,6 +748,17 @@ it.live(`Ship to production safely: the published D1 revision serves its interac
     const target = { ...preview, registration }
     const url = try promise(() => issuePrivatePreview(store.db, ingress, target, now))
     try same(try promise(() => openTenant(url, serveDomain)), isolated)
+    try projectPolicy(5, false)
+    try same((try promise(() => serveDomain(makeReq(url)))).status, 404)
+    const deleted = try Effect.result(Effect.tryPromise(() => issuePrivatePreview(store.db, ingress, target, now)))
+    try same(deleted._tag, "Failure")
+    try projectPolicy(6, true)
+    try same(try policy(7, now + 3_600_000), true)
+    try same((try promise(() => serveDomain(makeReq(url)))).status, 404)
+    const paused = try Effect.result(Effect.tryPromise(() => issuePrivatePreview(store.db, ingress, target, now)))
+    try same(paused._tag, "Failure")
+    try same((try promise(() => serveDomain(makeReq(origin)))).status, 200)
+    try same(try policy(8, null), true)
     const body = try promise(() => serveDomain(makeReq(url + "?private=1", { cookie: "private=1", authorization: "Bearer secret" })))
     try same([body.status, readHeader(body, "x-slop-revision"), readHeader(body, "set-cookie"), calls.at(-1)?.url,
       readHeader(calls.at(-1), "cookie"), readHeader(calls.at(-1), "authorization")], [200, sha, null, `https://${ingress}/`, null, null])

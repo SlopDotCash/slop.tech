@@ -203,7 +203,23 @@ export async function storeProductionPolicy(db: DispatchRouteDatabase, org: stri
   return current !== null
 }
 
+export async function storeProjectPolicy(db: DispatchRouteDatabase, org: string, project: string, seq: number, active: boolean) {
+  if (!ids.parse("OrgId", org) || !ids.parse("ProjectId", project) || !Number.isSafeInteger(seq) || seq <= 0) throw new Error("Invalid project policy")
+  await db.prepare(`CREATE TABLE IF NOT EXISTS dispatch_project_policy (
+    org_id TEXT NOT NULL, project_id TEXT NOT NULL, seq INTEGER NOT NULL, active INTEGER NOT NULL,
+    PRIMARY KEY(org_id, project_id)
+  )`).bind().run()
+  const current = await db.prepare(`INSERT INTO dispatch_project_policy (org_id, project_id, seq, active) VALUES (?, ?, ?, ?)
+    ON CONFLICT(org_id, project_id) DO UPDATE SET seq = excluded.seq, active = excluded.active
+    WHERE excluded.seq > dispatch_project_policy.seq OR (excluded.seq = dispatch_project_policy.seq
+      AND excluded.active = dispatch_project_policy.active) RETURNING seq`).bind(org, project, seq, active ? 1 : 0).first()
+  return current !== null
+}
+
 const productionAllowed = "(p.seq > 0 AND (p.stop_at IS NULL OR (typeof(p.stop_at) = 'integer' AND p.stop_at > ?)))"
+const projectAllowed = (payload: string, suffix = "Id") => `EXISTS (SELECT 1 FROM dispatch_project_policy q
+  WHERE q.org_id = json_extract(${payload}, '$.org${suffix}') AND q.project_id = json_extract(${payload}, '$.project${suffix}')
+    AND q.seq > 0 AND q.active = 1)`
 
 export async function lookupTenant(db: D1DatabaseLike, key: { readonly domain: string } | { readonly route: string }, now: number) {
   const alias = "domain" in key
@@ -214,7 +230,8 @@ export async function lookupTenant(db: D1DatabaseLike, key: { readonly domain: s
      ${alias ? `JOIN dispatch_domain_alias a ON r.route_key = 'prod:' || replace(lower(a.org_id), '_', '-') || '--' || replace(lower(a.project_id), '_', '-')
      WHERE a.hostname = ? AND a.status = 'active'
        AND length(trim(a.claim_id)) > 0 AND length(trim(a.custom_hostname_id)) > 0
-       AND typeof(a.valid_until) = 'integer' AND a.valid_until > ?` : "WHERE r.route_key = ?"}`,
+       AND typeof(a.valid_until) = 'integer' AND a.valid_until > ?` : "WHERE r.route_key = ?"}
+       AND ${projectAllowed("r.payload")}`,
   ).bind(now, ...(alias ? [key.domain, now] : [key.route])).first<{ readonly org_id?: unknown; readonly project_id?: unknown; readonly payload: unknown; readonly allowed: unknown }>()
   if (!match) return undefined
   const route = decodeRouteRecord(match.payload)
@@ -275,8 +292,10 @@ export async function registerPrivatePreview(
 
 async function previewAt(db: D1DatabaseLike, host: PreviewHost, handle: string, now: number) {
   if (!/^[a-f0-9]{32}$/.test(handle)) return undefined
-  const row = await db.prepare("SELECT payload FROM dispatch_private_preview WHERE handle = ?")
-    .bind(handle).first<{ readonly payload: unknown }>()
+  const row = await db.prepare(`SELECT r.payload FROM dispatch_private_preview r
+    JOIN dispatch_org_policy p ON p.org_id = json_extract(r.payload, '$.org')
+    WHERE r.handle = ? AND p.paused = 0 AND ${productionAllowed} AND ${projectAllowed("r.payload", "")}`)
+    .bind(handle, now).first<{ readonly payload: unknown }>()
   if (!row) return undefined
   const preview = verifiedPreview(row.payload)
   return preview.host === host && preview.deployedAt <= now && now < preview.deployedAt + PREVIEW_TTL_MS ? preview : undefined
@@ -350,12 +369,13 @@ export async function d1ReleaseRouteStore(db: DispatchRouteDatabase): Promise<Re
       const release = [key, intent.id, intent.sha, intent.generation, key]
       await db.prepare(`UPDATE dispatch_release_intent SET payload = ? WHERE route_key = ? AND release_id = ? AND sha = ? AND generation = ? AND ${latest} AND payload IS NULL`)
         .bind(JSON.stringify(record), ...release).run()
-      const managed = intent.route.kind === "production" && record.revisionSha !== undefined
+      const managed = record.revisionSha !== undefined
       const active = await db.prepare(
         `INSERT INTO dispatch_routes (route_key, payload)
          SELECT route_key, payload FROM dispatch_release_intent
          WHERE route_key = ? AND release_id = ? AND sha = ? AND generation = ? AND ${latest} AND payload IS NOT NULL
-         ${managed ? `AND EXISTS (SELECT 1 FROM dispatch_org_policy p WHERE p.org_id = json_extract(payload, '$.orgId') AND ${productionAllowed})` : ""}
+         ${managed ? `AND EXISTS (SELECT 1 FROM dispatch_org_policy p WHERE p.org_id = json_extract(payload, '$.orgId') AND ${productionAllowed})
+           AND ${projectAllowed("payload")}` : ""}
          ON CONFLICT(route_key) DO UPDATE SET payload = excluded.payload
          WHERE json_extract(dispatch_routes.payload, '$.orgId') = json_extract(excluded.payload, '$.orgId')
            AND json_extract(dispatch_routes.payload, '$.projectId') = json_extract(excluded.payload, '$.projectId')
