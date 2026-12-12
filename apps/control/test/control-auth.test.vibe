@@ -2181,6 +2181,7 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
     const chat = chatWithAdmission(admit, undefined, builds)
     const modules = areas.map((area) => area.name === "chat" ? chat : area)
     const cells = try inCells(modules, {
+      bindHosts: (ref, db, hosts) => ref.kind === "project" ? projectListHosts(hosts, lists, db) : hosts,
       afterPump: (ref, db, now) => projectAfterPump(lists, db, ref, now),
       policy: policiesFor("20"),
       dir: scratchDir(),
