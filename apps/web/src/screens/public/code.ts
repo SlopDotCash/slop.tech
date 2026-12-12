@@ -11,7 +11,7 @@ export const deviceReturn = (code: string, back: string | null): DeviceReturn =>
   return `/signin?user_code=${encodeURIComponent(code)}${leave ? `&back=${encodeURIComponent(leave)}` : ""}`
 }
 
-export const deviceResource = () => `${window.location.origin}/mcp`
+export const browserOrigin = () => window.location.origin
 
 const parsed = (back: string, origin: string) => {
   try {

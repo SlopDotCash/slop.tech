@@ -1147,7 +1147,7 @@ function projectAt(input: { readonly org: string; readonly project: string; read
   }
 }
 
-const hostingTools = (domains: DomainService | "standalone" | undefined) => bindTools(
+const hostingTools = (domains: DomainService | "standalone" | undefined, work?: PublicationWork) => bindTools(
   {
     readHosting: toolReadHosting,
     readObservability: toolReadObservability,
@@ -1201,6 +1201,7 @@ const hostingTools = (domains: DomainService | "standalone" | undefined) => bind
           const receipt = try withReleaseStore(domainFor(key), Effect.succeed(undefined))
           return {
             app,
+            publication: !work || key !== "" ? "unavailable" : domains ? "platformAndCustom" : "platform",
             customDomainsAvailable: !!domains && domains !== "standalone" && key === "" && release?.production?.status === "live",
             ...(receipt ? { customDomain: domainView(receipt) } : {}),
             ...(release === undefined ? {} : { release }),
@@ -1584,7 +1585,7 @@ export function hostingWithPublication(work?: PublicationWork, domains?: DomainS
   })
   return defineArea({
   ...hostingArea,
-  tools: hostingTools(domains),
+  tools: hostingTools(domains, work),
   hosts: [{ ...hostingHost, lens: hostingLens(work), jobs: [...legacyJobs, recordCheckedRevision, requireManagedApproval, publishManagedRevision(work)] }],
   accepts: [
     ...hostingAccepts.filter((rule) => rule.wire.name !== acceptChecksPassMainHosting.name),

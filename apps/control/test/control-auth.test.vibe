@@ -6,6 +6,7 @@ import { projects } from "@vc/projects"
 import { cellName, ids, type AskId, type CellRef, type Command, type OrgId, type PersonId } from "@vc/kit"
 import { inCells, openDatabase, scratchDir } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
+import { pkce } from "../deploy/spikes/journey.ts"
 import { Authenticator } from "../deploy/spikes/webauthn.ts"
 import {
   areas,
@@ -315,7 +316,7 @@ it.live(`Work as a team: resume an organization's interrupted setup and give the
   }
 })
 
-it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, delivers magic-link mail via Cloudflare Email twin, rate-limits per email, tombstones closed org slugs, wires social OAuth to the OAuth twin, and authenticates real session cookies on control routes (spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Close the organization")`, () => effect {
+it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, delivers magic-link mail via Cloudflare Email twin, rate-limits per email, tombstones closed org slugs, wires social OAuth to the OAuth twin, authenticates real session cookies and approves an agent with PKCE after returning by email (spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Close the organization"; spec/handoff/index.md, "Story: Connect the agent I already use")`, () => effect {
   provide startTwins(["clock", "email", "turnstile", "oauth"]) {
     const { endpoints } = try Twins
     const clock = twinClock(endpoints.clock)
@@ -369,10 +370,40 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
       headers: { "content-type": "application/json", "cf-turnstile-response": "XXXX.DUMMY.FAIL.XXXX" },
       body: JSON.stringify({ email: "ada@vibecloud.test" }),
     }))
+    const resource = `${base}/mcp`
+    const pendingGrant = try promise(async () => {
+      const redirect_uri = "http://127.0.0.1:33418/callback"
+      const client = await auth.api.registerOAuthClient({ body: {
+        client_name: "Slop test agent", redirect_uris: [redirect_uri], token_endpoint_auth_method: "none",
+        grant_types: ["authorization_code", "refresh_token"], response_types: ["code"],
+      } })
+      const { verifier, challenge } = pkce()
+      const query = new URLSearchParams({
+        client_id: client.client_id, redirect_uri, response_type: "code", scope: "openid offline_access mcp", resource,
+        state: "signed-in-return", code_challenge: challenge, code_challenge_method: "S256",
+      })
+      const authorize = async (headers: Record<string, string>) => {
+        const response = await httpCall(handler, `${base}/auth/oauth2/authorize?${query}`, { headers: { accept: "application/json", ...headers } })
+        return new URL((response.body as { url: string }).url, base)
+      }
+      const submit = (path: string, data: unknown, headers: Record<string, string> = {}) => httpCall(handler, `${base}/auth/oauth2/${path}`, {
+        method: "POST", headers: { origin: base, accept: "application/json", "content-type": "application/json", ...headers },
+        body: JSON.stringify(data),
+      })
+      const login = await authorize({})
+      assert.strictEqual(login.pathname, "/signin")
+      const signed = login.search.slice(1)
+      const pending = await submit("consent-request", { query: signed })
+      const { resume } = pending.body as { resume: string }
+      assert.match(resume, /^[a-zA-Z0-9]{32}$/)
+      assert.deepStrictEqual(pending.body, { resume })
+      return { client, redirect_uri, verifier, authorize, submit, signed, resume }
+    })
+    const callbackURL = `/signin/consent?resume=${pendingGrant.resume}`
     const sent = try promise(() => httpCall(handler, `${base}/auth/sign-in/magic-link`, {
       method: "POST",
       headers: { "content-type": "application/json", "cf-turnstile-response": "XXXX.DUMMY.TOKEN.XXXX" },
-      body: JSON.stringify({ email: "ada@vibecloud.test" }),
+      body: JSON.stringify({ email: "ada@vibecloud.test", callbackURL }),
     }))
 
     const inbox = try promise(() => twinJson(`${endpoints.email}/__twin/messages`))
@@ -399,7 +430,6 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
     }))
 
     const grant_type = "urn:ietf:params:oauth:grant-type:device_code"
-    const resource = `${base}/mcp`
     const { client_id } = try promise(() => auth.api.registerOAuthClient({ body: {
       client_name: "vibecloud", redirect_uris: ["http://127.0.0.1:33418/callback"], token_endpoint_auth_method: "none",
       grant_types: [grant_type], response_types: [],
@@ -427,6 +457,50 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
     const deniedWithCookie = try addNote(identityOnly, { cookie })
     const malformedWithCookie = try addNote("", { cookie })
     const calledByAgent = try addNote(authorized)
+
+    const webToken = try promise(async () => {
+      const { client, redirect_uri, verifier, authorize, submit, signed, resume } = pendingGrant
+      assert.strictEqual(verified.headers.location, `${base}${callbackURL}`)
+      const clientInfo = await httpCall(handler, `${base}/auth/oauth2/public-client?client_id=${client.client_id}`, { headers: { cookie } })
+      assert.deepInclude(clientInfo.body as Record<string, unknown>, { client_id: client.client_id, client_name: "Slop test agent" })
+      assert.strictEqual((await submit("consent-request", { query: `${signed}&scope=profile` }, { cookie })).status, 400)
+      assert.strictEqual((await submit("consent-request", { resume: "expired" }, { cookie })).status, 400)
+      const review = await submit("consent-request", { resume }, { cookie })
+      assert.deepStrictEqual(review.body, { query: signed, person: userId })
+      const headers = { cookie, "x-slop-person": userId }
+      const accept = { accept: true, oauth_query: signed }
+      assert.strictEqual((await submit("consent", accept, { cookie, "x-slop-person": "another-account" })).status, 403)
+      const denied = await submit("consent", { ...accept, accept: false }, headers)
+      assert.isTrue((denied.body as { redirect: boolean }).redirect)
+      const denial = new URL((denied.body as { url: string }).url)
+      assert.strictEqual(denial.searchParams.get("error"), "access_denied")
+      assert.strictEqual(denial.searchParams.get("state"), "signed-in-return")
+      assert.strictEqual((await submit("consent-request", { resume }, { cookie })).status, 400)
+      assert.strictEqual((await submit("consent", accept, headers)).status, 400)
+      const prompt = await authorize({ cookie })
+      assert.strictEqual(prompt.pathname, "/signin/consent")
+      const direct = await submit("consent-request", { query: prompt.search.slice(1) }, { cookie })
+      assert.deepStrictEqual(direct.body, { person: userId, query: prompt.search.slice(1) })
+      const answered = await Promise.all([headers, headers].map((header) =>
+        submit("consent", { accept: true, oauth_query: prompt.search.slice(1) }, header),
+      ))
+      assert.deepStrictEqual(answered.map((result) => result.status).sort(), [200, 400])
+      const consent = answered.find((result) => result.status === 200) ?? assert.fail("One decision should be accepted")
+      const replay = new URLSearchParams(prompt.search)
+      replay.set("sig", replay.get("sig") + "=")
+      assert.strictEqual((await submit("consent", { accept: false, oauth_query: replay.toString() }, headers)).status, 400)
+      assert.strictEqual((await submit("consent-request", { query: prompt.search.slice(1) }, { cookie })).status, 400)
+      assert.isTrue((consent.body as { redirect: boolean }).redirect)
+      const callback = new URL((consent.body as { url: string }).url)
+      assert.strictEqual(callback.searchParams.get("state"), "signed-in-return")
+      assert.strictEqual(callback.searchParams.get("iss"), `${base}/auth`)
+      const token = await auth.api.oauth2Token({ body: {
+        grant_type: "authorization_code", code: callback.searchParams.get("code") ?? "", redirect_uri,
+        client_id: client.client_id, code_verifier: verifier, resource,
+      } })
+      return token.access_token
+    })
+    assert.strictEqual((try addNote(webToken)).status, 200)
 
     const mintTs = () => promise(async () => {
       const res = await twinJson(`${endpoints.turnstile}/__twin/tokens`, {

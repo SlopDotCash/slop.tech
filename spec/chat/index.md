@@ -918,7 +918,18 @@ the five supported file kinds: images (`.png`, `.jpg`, `.jpeg`, `.webp`,
 `.gif`, `.svg` / `image/*`), HTML (`.html`, `.htm` / `text/html`), PDF
 (`.pdf` / `application/pdf`), Markdown (`.md`, `.markdown` / `text/markdown`),
 and plain text (`.txt` / `text/plain`). Up to 10 files, at most 10 MiB each
-and 25 MiB combined, may be attached to a single message.
+and 25 MiB combined, may be attached to a single message. During setup or
+planning, follow-ups share that allowance with the files still waiting on
+the first build. If they exceed it, the message stays in the composer.
+Steering, answering a question or confirming a plan keeps the earlier
+instructions and their files until a revision has been pushed.
+
+The browser saves file contents across sign-in before leaving the page.
+When accepting uploads, Slop verifies size and encoding, stores the bytes
+privately for this thread and uses the file details and checksum in working
+records. Retrying a send reuses a matching file. A second tab cannot
+silently submit or remove a file the sender did not see. If the bytes
+cannot be verified, the builder sees a failure before the model runs.
 
 ### Only images, HTML, PDFs, Markdown and plain text files within the size and count limits may be attached to a composer draft
 

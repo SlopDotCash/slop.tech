@@ -4,11 +4,13 @@ import type { RawWebSocket } from "@alchemy.run/cloudflare"
 import type { FunctionContext } from "alchemy/Runtime/Function"
 import { RuntimeContext } from "alchemy/RuntimeContext"
 import { billingWithRegistrar } from "@vc/billing"
+import { chatWithAdmission } from "@vc/chat"
 import { checksForRevision } from "@vc/checks"
 import { leasedContainers } from "@vc/containers"
 import { hostingWithPublication } from "@vc/hosting"
 import type { AreaModule, CellDef, CellKind, CellRef, CellRuntime, ClockShape, Command, CourierShape, Endpoints, Frame, InstanceKey, Acting, Policies, ProviderInputsShape, Reply, Signal, SqlDriver } from "@vc/kit"
 import { CellStore, Clock, Courier, ProviderInputs, cellName, cellsOf, parseCellName, serveCell } from "@vc/kit"
+import { attachmentReader, stageAttachments } from "./attachments.vibe"
 import { Cells, firstFrame, sure } from "./cells.vibe"
 import { followed, systemClock, twinClock, twinPollMs } from "./clock.vibe"
 import { d1FromBridge, isD1Like, type D1DatabaseLike, type SqlOp } from "./db.vibe"
@@ -17,7 +19,7 @@ import { hangUp, messages, remember, say, socketOf, sqlDriver, watchRequest, wat
 import { Credentials, ReviewLinks, StaffAudit, viewerFromJson, viewerJson } from "./edge.auth.vibe"
 import { GitEdge, d1PermitStore, defaultPushBodyLimit, type GitEdgeConfig } from "./git.vibe"
 import { ListsService, d1ListsStore, projectAfterPump, projectListHosts, withProjectTimer, type ListsStore } from "./lists.vibe"
-import { boatPlans, policiesFor } from "./policies.vibe"
+import { boatPlans, policiesFor, projectAdmission } from "./policies.vibe"
 import { serverRegistrar } from "./registration.vibe"
 import { SmokeTarget, customerDomains, tenantPublication } from "./revision.publish.vibe"
 import { productionAreas, restorePolicy, restoreProjectPolicy } from "./revision.policy.vibe"
@@ -318,12 +320,20 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
         ? { stage: "staging" as const, ...(Option.isSome(smoke) ? { smoke: smoke.value.target } : {}) }
         : undefined
     const enabled = boatKey !== "" && git !== undefined && isD1Like(routes) && Boolean(accountId) && Boolean(token) && Boolean(dispatchNamespace)
+    const readCell: Cells.Shape["read"] = (ref, area, key, viewer) => effect {
+      if ((ref.kind !== "project" && ref.kind !== "org") || !reach.namespaces) return undefined
+      const { name, stub } = try stubOf(reach.namespaces, ref)
+      return try stub.read(name, area, key, viewer)
+    }
+    const coordinator = chatWithAdmission(enabled && publicationTarget && endpoints.llm && secrets.LLM_API_KEY?.trim()
+      ? projectAdmission(readCell) : () => Effect.succeed("unavailable" as const), attachmentReader(env?.STORAGE))
     let active = areas.map((area) => {
+      if (area.name === "chat") return coordinator
       if (area.name === "checks") return checksForRevision(() => false)
       if (area.name === "hosting") return hostingWithPublication()
       return area
     })
-    if (enabled && accountId && token && dispatchNamespace) {
+    if (enabled && publicationTarget && accountId && token && dispatchNamespace) {
       const build = makeLeasedRevisionWork(
         { apiKey: boatKey, endpoints: { ...endpoints, boat: endpoints.boat || "https://boat.dev/api/v1" } },
         git,
@@ -335,6 +345,7 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
         ? customerDomains(routes, { apiUrl: "https://api.cloudflare.com", accountId, zoneId, token: hostnameToken, dispatchNamespace })
         : undefined
       active = areas.map((area) => {
+        if (area.name === "chat") return coordinator
         if (area.name === "checks") return checksForRevision(() => true)
         if (area.name === "containers") return leasedContainers(build)
         if (area.name === "hosting") return hostingWithPublication(tenantPublication(routes, publicationTarget), domains)
@@ -357,14 +368,9 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
       testOrg: Option.getOrUndefined(try Effect.orDie(Config.option(Config.String("REGISTRAR_TEST_ORG")))),
     }
     const database = env?.DB
-    const readProject: Cells.Shape["read"] = (ref, area, key, viewer) => effect {
-      if (ref.kind !== "project" || !reach.namespaces) return undefined
-      const { name, stub } = try stubOf(reach.namespaces, ref)
-      return try stub.read(name, area, key, viewer)
-    }
     const bindOrganization: BindOrganization | undefined = isD1Like(database)
       ? (org, store) => Effect.orDie(Effect.try(() => {
-        const registrar = serverRegistrar(database, { org, store, readProject }, registrationConfig)
+        const registrar = serverRegistrar(database, { org, store, readProject: readCell }, registrationConfig)
         if (!registrar) return defs.org
         const registration = billingWithRegistrar(registrar)
         return cellsOf(withPolicy(active.map((area) => area.name === "billing" ? registration : area))).org
@@ -427,8 +433,10 @@ export function controlWorker(
     const gitConfig = buildGitConfig(wired, db)
     const runtimeCells: Cells.Shape = {
       command: (ref: CellRef, command: Command) => effect {
+        const staged = try Effect.result(stageAttachments(workerEnv?.STORAGE, ref, command))
+        if (Result.isFailure(staged)) return { kind: "refused" as const, why: staged.failure }
         const { name, stub } = try stubOf(namespaces, ref)
-        return try stub.command(name, command)
+        return try stub.command(name, staged.success)
       },
       read: (ref: CellRef, area: string, key: InstanceKey, viewer: Acting) => effect {
         const { name, stub } = try stubOf(namespaces, ref)

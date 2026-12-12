@@ -1,0 +1,77 @@
+// spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/projects/index.md, "Story: Start a project from a prompt"
+import { ids, type OrgId, type PersonId } from "@vc/kit"
+import type { PromptAttachment } from "./attachments.ts"
+import { draftDigest, draftFile, draftStorage } from "./shell/browser.ts"
+
+export const storageWarning = "This tab could not save your files for sign-in. Remove the files, sign in, then attach them again."
+
+export effect function storeFiles(files: ReadonlyArray<PromptAttachment>) {
+  for (const { id, content } of files) {
+    if (content === undefined) throw storageWarning
+    try Effect.tryPromise({ try: () => draftFile(id, { content }), catch: () => storageWarning })
+  }
+}
+
+export effect function resolveFiles(files: ReadonlyArray<PromptAttachment>, source: "project" | "saved" | "chat" = "project") {
+  const ready: Array<PromptAttachment> = []
+  for (const file of files) {
+    const missing = `Remove and reattach ${file.name} before continuing. The saved file is no longer available.`
+    if (file.sha256 !== undefined) {
+      if (source !== "chat" || file.content !== undefined || !/^[a-f0-9]{64}$/.test(file.sha256)) throw missing
+      ready.push(file)
+      continue
+    }
+    const content = source !== "saved" && file.content !== undefined
+      ? file.content
+      : try Effect.tryPromise({ try: () => draftFile(file.id, "read"), catch: () => missing })
+    if (content === undefined || (file.bytes > 0 && !content.length) ||
+        (file.content !== undefined && file.content !== content)) throw missing
+    ready.push({ ...file, content })
+  }
+  return ready
+}
+
+schema Launch {
+  project: string
+  createId: string
+  startId: string
+  expires: number
+}
+
+const launchRecord = Schema.decodeUnknownOption(Schema.fromJsonString(Launch))
+const lifetime = 24 * 60 * 60 * 1000
+const storageFailure = "This browser could not save a safe retry. Allow storage in this tab before creating a project."
+const digest = (content: string) => Effect.tryPromise({
+  try: () => draftDigest(content),
+  catch: () => storageFailure,
+})
+
+export effect function beginLaunch(person: PersonId, org: OrgId, submission: string, files: ReadonlyArray<PromptAttachment>) {
+  const descriptors = []
+  for (const { content, ...file } of files) {
+    if (content === undefined) throw storageWarning
+    descriptors.push([file.id, file.name, file.mimeType, file.bytes, file.encoding, try digest(content)])
+  }
+  const fingerprint = try digest(JSON.stringify([person, org, submission, descriptors]))
+  const key = `slop.project-launch.${fingerprint}`
+  const saved = try Effect.try({ try: () => draftStorage().getItem(key), catch: () => storageFailure })
+  if (saved !== null) {
+    const record = Option.getOrUndefined(launchRecord(saved))
+    const project = ids.parse("ProjectId", record?.project)
+    const createId = ids.parse("IdemKey", record?.createId)
+    const startId = ids.parse("IdemKey", record?.startId)
+    if (record && record.expires > Date.now() && project && createId && startId) return { key, project, createId, startId }
+    try finishLaunch(key)
+    throw "This retry expired. Check your projects before submitting again."
+  }
+  const launch = { project: ids.make("ProjectId"), createId: ids.make("IdemKey"), startId: ids.make("IdemKey") }
+  try Effect.try({
+    try: () => draftStorage().setItem(key, JSON.stringify({ ...launch, expires: Date.now() + lifetime })),
+    catch: () => storageFailure,
+  })
+  return { key, ...launch }
+}
+
+export effect function finishLaunch(key: string) {
+  Effect.try(() => draftStorage().removeItem(key)) catch () => undefined
+}

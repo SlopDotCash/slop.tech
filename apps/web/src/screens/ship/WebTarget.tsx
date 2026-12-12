@@ -71,10 +71,11 @@ function ReleaseHistory({ web, act, canApprove }: { readonly web: WebFrame; read
   )
 }
 
-function Domains({ where, project, info, canApprove, loading }: {
+function Domains({ where, project, info, canApprove, loading, needsRelease }: {
   readonly where: Where
   readonly project: ReleaseProject
   readonly info?: DomainInfo
+  readonly needsRelease: boolean
   readonly canApprove: boolean
   readonly loading: boolean
 }) {
@@ -180,7 +181,8 @@ function Domains({ where, project, info, canApprove, loading }: {
       ) : (
         <p className="text-sm text-muted-foreground">{loading ? "Loading domain" : !info ? "Could not load domain status."
           : info.app.paused ? "Resume builds to link a domain." : !canApprove ? "An owner or admin can link an existing domain."
-            : "Domain linking is currently unavailable."}</p>
+          : needsRelease ? "Publish this project to production before linking a domain."
+          : "Domain linking is currently unavailable."}</p>
       )}
     </section>
   )
@@ -279,12 +281,14 @@ export function WebTarget({ where, project, web, act, canApprove, canBuild }: {
   const scope = `${project.org}/${project.project}`
   const live = useLive(where.runtime, `hosting/${scope}`, () => watchHosting(project))
   const hosting = live.kind === "value" ? live.value : undefined
+  const awaitingMain = (hosting?.publication === "platform" || hosting?.publication === "platformAndCustom") && !hosting.release
   return (
     <div className="flex flex-col gap-8">
-      <ProductionRelease key={scope} where={where} project={project} canApprove={canApprove} canBuild={canBuild} release={hosting?.release} loading={live.kind === "waiting"} />
+      <ProductionRelease key={scope} where={where} project={project} canApprove={canApprove} canBuild={canBuild} release={hosting?.release} loading={live.kind === "waiting"} awaitingMain={awaitingMain} />
       <DomainRegistration key={`registrar/${project.org}/${project.project}/${where.viewer.id}`} where={where} project={project} />
       {web?.production?.state === "stopped" ? <Alert variant="destructive">Production stopped · data, domains and secrets kept 30 days</Alert> : null}
-      <Domains key={`domain/${scope}`} where={where} project={project} canApprove={canApprove} info={hosting?.domain} loading={live.kind === "waiting"} />
+      <Domains key={`domain/${scope}`} where={where} project={project} canApprove={canApprove} info={hosting?.domain} loading={live.kind === "waiting"}
+        needsRelease={hosting?.publication === "platformAndCustom" && !hosting.release?.production} />
       {web ? <>
         {canBuild ? <ReleaseHistory web={web} act={act} canApprove={canApprove} /> : null}
         <div className="grid grid-cols-1 gap-8 lg:grid-cols-2">

@@ -613,7 +613,7 @@ export function projectSnapshot(
   const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32) || "project"
   return {
     ...id, op: "upsert", name, slug, status: state.phase,
-    data: { id: ref.project, name, ...(prompt ? { prompt } : {}), ...(origin ? { origin } : {}) },
+    data: { id: ref.project, name, provisioned: state.provisioned, ...(prompt ? { prompt } : {}), ...(origin ? { origin } : {}) },
   }
 }
 

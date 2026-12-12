@@ -1,5 +1,5 @@
 // spec/hosting/index.md, "Story: Ship to production safely"; spec/builds/index.md, "Story: Build for every screen"; spec/builds/index.md, "Story: Try it on a device I don't own"
-import { EmptyState, Tabs, TabsList, TabsTrigger, useToast } from "@repo/ui"
+import { EmptyState, Tabs, TabsContent, TabsList, TabsTrigger, useToast } from "@repo/ui"
 import type { ProjectId } from "@vc/kit"
 import { useState } from "react"
 import { navigate } from "../../location.ts"
@@ -53,13 +53,17 @@ export function ShipScreen({ where }: { readonly where: Where }) {
 
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
-      <Tabs value={target} onValueChange={(next) => navigate(`${to.spine(where.org, projectId, "ship")}/${next}`)}>
+      <Tabs className="gap-8" value={target} onValueChange={(next) => navigate(`${to.spine(where.org, projectId, "ship")}/${next}`)}>
         <TabsList aria-label="Destinations">
           {targets.map(([id, label]) => <TabsTrigger key={id} value={id}>{label}</TabsTrigger>)}
         </TabsList>
+        {targets.map(([id]) => (
+          <TabsContent key={id} value={id} className="flex flex-col gap-8">
+            {id === target ? body() : null}
+            {id === target && canBuild && projectId ? <DeviceSessions runtime={where.runtime} project={{ org: where.org, project: projectId }} target={target} act={act} /> : null}
+          </TabsContent>
+        ))}
       </Tabs>
-      {body()}
-      {canBuild && projectId ? <DeviceSessions runtime={where.runtime} project={{ org: where.org, project: projectId }} target={target} act={act} /> : null}
     </div>
   )
 }

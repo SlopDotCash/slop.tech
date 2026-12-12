@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, Option, Schema } from "effect";
+import { Context, Effect, Option, Schema } from "effect";
 import { ArtifactsRepoReply, ArtifactsTokenReply, artifactsRepoName, Clock, ProviderInputs } from "@vc/kit";
 import type { CellRef, Endpoints, OrgId, ProjectId } from "@vc/kit";
 import type { Target } from "../gen/projects.ts";
@@ -289,39 +289,22 @@ function parseJsonSafe(text: string): Record<string, unknown> {
   }
 }
 
-export function makeProjectsProviderLayer(secrets: Readonly<Record<string, string>>, endpoints: Endpoints): Layer.Layer<ProjectsProvider> {
+type ProjectOperations = Omit<ProjectsProviderShape, "ensureCacheNamespace" | "preparePreviewEnvironment" | "prepareFirstContainer">;
+
+/** @throws {never} */
+export function projectOperations(secrets: Readonly<Record<string, string>>, endpoints: Endpoints, hosted: boolean): ProjectOperations {
   const artifactsBase = trimSlash(endpoints.artifacts);
   const githubBase = trimSlash(endpoints.github);
   const r2Base = trimSlash(endpoints.r2);
-  const cfBase = trimSlash(endpoints.cloudflare);
-
-  const configuredSecret = (key: string): string => {
-    const raw = secrets[key]?.trim() ?? "";
-    return raw === "" || raw === `twin-${key}` ? "" : raw;
-  };
   const accountId = secrets.CF_ACCOUNT_ID ?? "0123456789abcdef0123456789abcdef";
-  const cfAccountId =
-    configuredSecret("WFP_ACCOUNT_ID")
-    || configuredSecret("CLOUDFLARE_ACCOUNT_ID")
-    || configuredSecret("CF_ACCOUNT_ID")
-    || accountId;
-  const cfToken =
-    configuredSecret("WFP_RUNTIME_TOKEN")
-    || configuredSecret("CLOUDFLARE_API_TOKEN")
-    || "";
   const artifactsNs = secrets.ARTIFACTS_NAMESPACE ?? "vibecloud";
   const artifactsToken = secrets.ARTIFACTS_TOKEN ?? "";
   const githubToken = secrets.GITHUB_INSTALLATION_TOKEN ?? "";
   const exportBucket = secrets.EXPORT_BUCKET ?? "vc-exports";
-  const cacheBucket = secrets.CACHE_BUCKET ?? "vc-cache";
 
   const artifactsHeaders: Record<string, string> = {
     "content-type": "application/json",
     ...(artifactsToken !== "" ? { authorization: `Bearer ${artifactsToken}` } : {}),
-  };
-  const cfHeaders: Record<string, string> = {
-    "content-type": "application/json",
-    ...(cfToken !== "" ? { authorization: `Bearer ${cfToken}` } : {}),
   };
   const githubHeaders: Record<string, string> = {
     "content-type": "application/json",
@@ -335,8 +318,10 @@ export function makeProjectsProviderLayer(secrets: Readonly<Record<string, strin
   const providerFailure = (error: unknown) => ({
     retryable: typeof error === "object" && error !== null && "retryable" in error ? error.retryable === true : true,
   });
-  const artRequest = (url: string, method: string, body?: unknown) => globalThis.fetch(url, {
+  const artRequest = (url: string, method: string, body?: unknown, signal?: AbortSignal) => globalThis.fetch(url, {
     method,
+    signal,
+    redirect: "manual",
     headers: artifactsHeaders,
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
@@ -346,25 +331,33 @@ export function makeProjectsProviderLayer(secrets: Readonly<Record<string, strin
     });
   }
 
-  const shape: ProjectsProviderShape = {
+  return {
     createArtifactsRepo: (repo) =>
       Effect.tryPromise({
-        try: async () => {
+        try: async (signal) => {
           const name = artifactsRepoName(repo);
+          if (hosted && !(artifactsBase && secrets.CF_ACCOUNT_ID && secrets.ARTIFACTS_NAMESPACE && artifactsToken)) {
+            throw new Error("Artifacts configuration is incomplete");
+          }
           if (artifactsBase === "") {
             return { id: `local-${name}`, name, cloneUrl: "", defaultBranch: "main" };
           }
-          const create = () => artRequest(`${artifactsNamespace}/repos`, "POST", { name, default_branch: "main" });
+          const create = () => artRequest(`${artifactsNamespace}/repos`, "POST", { name, default_branch: "main" }, signal);
           let response = await create();
           if (response.status === 404) {
-            const namespace = await artRequest(artifactsAccount, "POST", { namespace: artifactsNs });
+            const namespace = await artRequest(artifactsAccount, "POST", { namespace: artifactsNs }, signal);
             if (namespace.status !== 409) requireSuccess(namespace);
             response = await create();
           }
-          if (response.status === 409) response = await artRequest(repoEndpoint(name), "GET");
+          if (response.status === 409) response = await artRequest(repoEndpoint(name), "GET", undefined, signal);
           requireSuccess(response);
           const { result } = Schema.decodeUnknownSync(ArtifactsRepoReply)(await response.json());
-          if (result.name !== name) throw new Error("artifacts returned a different repository");
+          const remote = new URL(result.remote);
+          const api = new URL(artifactsBase);
+          const origin = api.hostname === "api.cloudflare.com" ? `https://${accountId.toLowerCase()}.artifacts.cloudflare.net` : api.origin;
+          if (result.name !== name || result.default_branch !== "main" || remote.origin !== origin || remote.username || remote.password || remote.search || remote.hash) {
+            throw new Error("Artifacts returned an invalid project repository");
+          }
           return { id: result.id, name, cloneUrl: result.remote, defaultBranch: result.default_branch };
         },
         catch: providerFailure,
@@ -395,35 +388,6 @@ export function makeProjectsProviderLayer(secrets: Readonly<Record<string, strin
         },
         catch: providerFailure,
       }),
-
-    ensureCacheNamespace: (projectKey) =>
-      Effect.tryPromise({
-        try: async () => {
-          if (r2Base === "") return;
-          const markerKey = `namespaces/${sanitizeRepoName(projectKey)}/.ready`;
-          await globalThis.fetch(`${r2Base}/${cacheBucket}/${markerKey}`, {
-            method: "PUT",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ project: projectKey, ready: true }),
-          });
-        },
-        catch: () => ({ retryable: true }),
-      }),
-
-    preparePreviewEnvironment: (projectKey) =>
-      Effect.tryPromise({
-        try: async () => {
-          if (cfBase === "") return;
-          await globalThis.fetch(`${cfBase}/client/v4/accounts/${encodeURIComponent(cfAccountId)}/workers/scripts`, {
-            method: "GET",
-            headers: cfHeaders,
-          });
-          void projectKey;
-        },
-        catch: () => ({ retryable: true }),
-      }),
-
-    prepareFirstContainer: () => Effect.void,
 
     checkGitHubMirrorTarget: (repoFullName) =>
       Effect.tryPromise({
@@ -530,6 +494,4 @@ export function makeProjectsProviderLayer(secrets: Readonly<Record<string, strin
         catch: () => ({ retryable: true }),
       }),
   };
-
-  return Layer.succeed(ProjectsProvider, shape);
 }

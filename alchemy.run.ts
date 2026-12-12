@@ -194,6 +194,9 @@ export default Alchemy.Stack(
     delete controlConfig.ANTHROPIC_API_KEY;
     if (stageTarget.kind === "staging" || stageTarget.kind === "production") {
       if (!surplusKey || !vaultKey) throw new Error(`Set SURPLUS_API_KEY and LLM_VAULT_SECRET in the ${stageTarget.kind} GitHub environment.`);
+      if (!revisionBoatKey || !artifactsToken || !wfpToken) {
+        throw new Error(`Set BOAT_API_KEY, SLOP_ARTIFACTS_API_TOKEN and SLOP_WFP_RUNTIME_TOKEN in the ${stageTarget.kind} GitHub environment for customer builds.`);
+      }
     }
     if (surplusKey) {
       if (!/^inf_(?!admin_)\S+$/.test(surplusKey)) throw new Error("SURPLUS_API_KEY must be a Surplus Intelligence buyer key.");
@@ -212,9 +215,6 @@ export default Alchemy.Stack(
           !smokeProject || !/^prj_[0-9A-HJKMNP-TV-Z]{26}$/.test(smokeProject) ||
           !smokeSha || !/^[a-f0-9]{40}$/.test(smokeSha) || !exactHost) {
         throw new Error("The staging tenant smoke requires its canonical organization, project, commit SHA and dispatch hostname.");
-      }
-      if (!revisionBoatKey || !artifactsToken || !wfpToken) {
-        throw new Error("The staging tenant smoke requires BOAT_API_KEY, SLOP_ARTIFACTS_API_TOKEN and SLOP_WFP_RUNTIME_TOKEN.");
       }
       controlConfig.VC_STAGING_TENANT_SMOKE = Redacted.make(JSON.stringify({
         target: { org: smokeOrg, project: smokeProject, sha: smokeSha, hostname: exactHost },
@@ -261,6 +261,7 @@ export default Alchemy.Stack(
         ...controlConfig,
         ...(revision ? { DEPLOY_SHA: revision } : {}),
         ...(controlDomain ? { VC_ORIGIN: `https://${controlDomain}` } : {}),
+        ...(cacheDomain ? { CACHE_GATEWAY_URL: `https://${cacheDomain}` } : {}),
         CLOUDFLARE_DISPATCH_NAMESPACE: dispatchNamespaceName,
         STORAGE: controlStorage,
         CONTROL_QUEUE: controlQueue,

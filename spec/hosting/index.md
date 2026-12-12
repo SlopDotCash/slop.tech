@@ -1160,7 +1160,10 @@ pure val eval_witness_sometimesSecretsDiffer = (
 > As an owner, I want to link a domain I control or buy a domain through
 > Slop, so that people can find my app at a stable address.
 
-A published app has a Slop address. Under Address in Ship, an Owner or Admin
+A published app has a Slop address. Before the first release, Ship distinguishes
+an unavailable publishing service from a project waiting for a checked main
+revision and explains how to reach the next step. Linking a domain requires
+a live production release. Under Address in Ship, an Owner or Admin
 can also link a domain. Show the monthly hosting price before accepting a
 specific name. Reject a changed quote. Give the owner both DNS records to
 copy. The TXT record proves control for this project and this request. The

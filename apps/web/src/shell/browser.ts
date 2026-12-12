@@ -119,3 +119,67 @@ export function observePageResume(refresh: () => void) {
     window.removeEventListener("focus", resume)
   }
 }
+
+const draftStore = "slop.draft-files"
+const draftLifetime = 24 * 60 * 60 * 1000
+type DraftAction = "read" | "remove" | { readonly content: string }
+
+export const draftStorage = () => window.sessionStorage
+export const draftDigest = async (value: string) =>
+  toBase64Url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)))
+
+function transactFile(db: IDBDatabase, id: string, action: DraftAction) {
+  return new Promise<string | undefined>((resolve, reject) => {
+    const tx = db.transaction("files", action === "read" ? "readonly" : "readwrite")
+    const files = tx.objectStore("files")
+    let content: string | undefined
+    tx.onabort = () => reject(new Error("Draft transaction failed", { cause: tx.error }))
+    tx.oncomplete = () => resolve(content)
+    if (action === "read") {
+      const request = files.get(id)
+      request.onsuccess = () => {
+        const item: unknown = request.result
+        if (item && typeof item === "object" && "content" in item && typeof item.content === "string"
+          && "expires" in item && typeof item.expires === "number" && item.expires > Date.now()) content = item.content
+      }
+    } else if (action === "remove") files.delete(id)
+    else {
+      files.put({ ...action, expires: Date.now() + draftLifetime }, id)
+      const expired = files.index("expires").openKeyCursor(IDBKeyRange.upperBound(Date.now()))
+      expired.onsuccess = () => {
+        const cursor = expired.result
+        if (!cursor) return
+        files.delete(cursor.primaryKey)
+        cursor.continue()
+      }
+    }
+  })
+}
+
+export async function draftFile(id: string, action: DraftAction) {
+  const key = `${draftStore}.${id}`
+  const fallback = () => {
+    if (action === "remove") window.sessionStorage.removeItem(key)
+    else if (action !== "read") window.sessionStorage.setItem(key, action.content)
+    return action === "read" ? window.sessionStorage.getItem(key) ?? undefined : undefined
+  }
+  try {
+    if (window.indexedDB) {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const open = window.indexedDB.open(draftStore, 1)
+        open.onupgradeneeded = () => open.result.createObjectStore("files").createIndex("expires", "expires")
+        open.onerror = () => reject(new Error("Could not open draft storage", { cause: open.error }))
+        open.onblocked = () => {
+          open.onsuccess = () => open.result.close()
+          reject(new Error("Draft storage is blocked"))
+        }
+        open.onsuccess = () => resolve(open.result)
+      })
+      const result = await transactFile(db, id, action).finally(() => db.close())
+      if (action !== "remove" && (action !== "read" || result !== undefined)) return result
+    }
+  } catch {
+    return fallback()
+  }
+  return fallback()
+}

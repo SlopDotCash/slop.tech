@@ -1,8 +1,9 @@
+import { createHash } from "node:crypto";
 import { readdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
 import * as Cloudflare from "@alchemy.run/cloudflare";
-import type { Providers } from "@alchemy.run/cloudflare/Providers";
+import { providers } from "@alchemy.run/cloudflare/Providers";
 import * as Test from "@alchemy.run/test/Vitest";
 import * as Alchemy from "alchemy";
 import * as Effect from "effect/Effect";
@@ -14,7 +15,7 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import { chromium, type Page } from "playwright";
 import { expect } from "vitest";
-import { hashAssetDirectory, resolveStage, workerOnlyProviders } from "vibestack/alchemy";
+import { hashAssetDirectory, resolveStage } from "vibestack/alchemy";
 import { pollDeviceToken, requestDeviceCode } from "vibecloud";
 import { controlWorker } from "../src/durable.vibe";
 import { cellName, ids } from "@vc/kit";
@@ -34,7 +35,6 @@ const revision = "a".repeat(40);
 
 const baseStage = resolveStage({ mode: "test", cwd: path.resolve(import.meta.dirname, "..") }).stage;
 const stage = `${baseStage}-worker-${process.pid}`;
-const providers = await workerOnlyProviders<Providers>({ from: import.meta.url });
 
 const stub = Effect.flatMap(Effect.promise(() => prebuild("stub.ts")), (main) =>
   Cloudflare.Worker("ControlStub", { main, dev: { port: 14101 } }, controlWorker(stubAreas, stubCredentials)),
@@ -42,11 +42,13 @@ const stub = Effect.flatMap(Effect.promise(() => prebuild("stub.ts")), (main) =>
 
 const ControlStack = Alchemy.Stack(
   "ControlWorkerdTest",
-  { providers, state: Alchemy.localState() },
+  { providers: providers(), state: Alchemy.localState() },
   Effect.gen(function* () {
+    const storage = yield* Cloudflare.R2.Bucket("ControlStorage", {});
     const worker = yield* control(hashAssetDirectory(webDist), {
       port: 14100,
       env: {
+        STORAGE: storage,
         DEPLOY_SHA: revision,
         AUTH_SECRET: Redacted.make("vibecloud-control-workerd-test-secret-0123456789"),
         VC_ENDPOINTS: Redacted.make(JSON.stringify(endpoints)),
@@ -64,7 +66,7 @@ const ControlStack = Alchemy.Stack(
   }),
 );
 
-const { test, beforeAll, afterAll, deploy, destroy } = Test.make({ providers, dev: true, sidecar: false, stage });
+const { test, beforeAll, afterAll, deploy, destroy } = Test.make({ providers: providers(), dev: true, sidecar: false, stage });
 
 const stack = beforeAll(deploy(ControlStack));
 afterAll(destroy(ControlStack));
@@ -161,7 +163,46 @@ async function verifyInstalledApp(page: Page, origin: string) {
   expect(notifications).toEqual([{ url: approval }, { url: "/" }, { url: "/" }]);
 }
 
-test("Work as a team and fund the wallet: a founder signs in, keeps one credit after Stripe retries, and opens the project's Git repository (spec/identity/index.md, \"Story: Work as a team\"; spec/identity/index.md, \"Story: Sign in and stay signed in\"; spec/approvals/index.md, \"Story: Answer from anywhere\"; spec/billing/index.md, \"A top-up is at least $10\"; spec/projects/index.md, \"Story: Keep my work mine\")", Effect.gen(function* () {
+function stageBrief(
+  post: (route: string, body: unknown, headers: Record<string, string>) => Effect.Effect<Response>,
+  address: { org: string; project: string; thread: string },
+  ownerCookie: string,
+) {
+  return Effect.gen(function* () {
+    const content = "\uFEFF" + "List".repeat(9 * 1024 * 256);
+    const brief = { id: "brief", name: "design.md", mimeType: "text/markdown", encoding: "utf8", bytes: Buffer.byteLength(content) };
+    const digest = createHash("sha256").update(content).digest("hex");
+    const headers = { cookie: ownerCookie };
+    const attach = (body: object) => post("/api/v1/tools/chat_attachFile", { ...address, ...brief, ...body }, headers);
+    const small = { ...address, ...brief, bytes: 4, content: "List" };
+    expect((yield* post("/api/v1/tools/chat_attachFile", small, { ...headers, origin: "https://other.example" })).status).toBe(401);
+    expect((yield* post("/api/v1/tools/chat_attachFile", { ...small, org: ids.make("OrgId") }, headers)).status).toBe(403);
+    for (const invalid of [
+      { bytes: 3, content: "🍋" },
+      { bytes: 4, content: "List", sha256: digest },
+      { bytes: 4, name: "file.zip", mimeType: "application/zip", content: "List" },
+      { bytes: 3, name: "design.png", mimeType: "image/png", encoding: "base64", content: "!!!=" },
+    ]) expect((yield* attach(invalid)).status).toBe(400);
+    const forged = yield* post("/api/v1/tools/chat_startThread", {
+      ...address, message: "Build a todo app", attachments: [{ ...brief, sha256: digest, stored: true }],
+    }, headers);
+    expect(forged.status).toBe(409);
+    const broken = yield* post("/api/v1/tools/chat_startThread", {
+      ...address, message: "Build a todo app", attachments: [small, { ...small, id: "corrupt", bytes: 2 }],
+    }, headers);
+    expect(broken.status).toBe(400);
+    const staged = yield* attach({ content });
+    expect(staged.status).toBe(200);
+    const reference = { ...brief, kind: "Markdown", sha256: digest };
+    const draft = Schema.decodeUnknownSync(Schema.Struct({
+      value: Schema.Struct({ draftAttachments: Schema.Array(Schema.Unknown) }),
+    }))(yield* Effect.promise(() => staged.json()));
+    expect(draft.value.draftAttachments).toEqual([reference]);
+    return reference;
+  });
+}
+
+test("Work as a team and fund the wallet: a founder signs in, keeps one credit after Stripe retries, and opens the project's Git repository (spec/identity/index.md, \"Story: Work as a team\"; spec/identity/index.md, \"Story: Sign in and stay signed in\"; spec/approvals/index.md, \"Story: Answer from anywhere\"; spec/billing/index.md, \"A top-up is at least $10\"; spec/projects/index.md, \"Story: Keep my work mine\"; spec/chat/index.md, \"Story: Attach files to a prompt or message\")", Effect.gen(function* () {
   const { control: url } = yield* urls;
   const origin = new URL(url).origin;
   const email = "checkout-owner@slop.test";
@@ -358,8 +399,11 @@ test("Work as a team and fund the wallet: a founder signs in, keeps one credit a
     expect(refs.headers.get("content-type")).toContain("application/x-git-upload-pack-advertisement");
     expect(yield* Effect.promise(() => refs.text())).toContain("# service=git-upload-pack");
   }).pipe(Effect.retry({ schedule: Schedule.spaced("100 millis"), times: 30 }));
+  const address = { org, project: todoProject, thread: rootThread };
+  const reference = yield* stageBrief(post, address, ownerCookie);
   const threadReply = yield* post("/api/v1/tools/chat_startThread", {
     org, project: todoProject, thread: rootThread, mode: "build", prompt: "Build a new todo app", message: "Build a new todo app",
+    attachments: [reference, { id: "pdf", name: "notes.pdf", mimeType: "application/pdf", bytes: 4, content: "JVBERg==", encoding: "base64" }],
   }, { cookie: ownerCookie, "idempotency-key": "workerd-founder-thread" });
   expect(threadReply.status).toBe(200);
   const started = Schema.decodeUnknownSync(Schema.Struct({
@@ -381,6 +425,11 @@ test("Work as a team and fund the wallet: a founder signs in, keeps one credit a
     return frame;
   }).pipe(Effect.ensuring(Effect.sync(() => threadStop.abort())));
   expect(threadFrame?.state.stage).toBe("Waiting");
+  const turn = Schema.decodeUnknownSync(Schema.Struct({ turns: Schema.Array(Schema.Struct({ attachments: Schema.Array(Schema.Unknown) })) }))(threadFrame?.rows?.[0]);
+  expect(turn.turns[0]?.attachments).toEqual([reference, {
+    id: "pdf", name: "notes.pdf", mimeType: "application/pdf", bytes: 4, encoding: "base64", kind: "Pdf",
+    sha256: createHash("sha256").update("%PDF").digest("hex"),
+  }]);
   const { buildState } = Schema.decodeUnknownSync(Schema.Struct({
     kind: Schema.Literal("chat_meta"),
     buildState: Schema.Struct({

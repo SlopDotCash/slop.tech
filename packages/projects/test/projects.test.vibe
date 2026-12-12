@@ -124,10 +124,17 @@ it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 ste
         assert.isAtLeast(afterCreate.provisioned, 0)
       })
 
+      const dispatch = "vibecloud-tenants-staging"
+      const boatKey = "boat_twin_key"
       const pCells = try inCells([projects], {
         schedule: "eager",
         namespace: `proj-step4-${ids.make("IdemKey")}`,
         secrets: {
+          VC_ORIGIN: "https://staging.slop.tech",
+          WFP_RUNTIME_TOKEN: "wfp_twin_token",
+          CLOUDFLARE_DISPATCH_NAMESPACE: dispatch,
+          CACHE_GATEWAY_URL: cells.endpoints.r2,
+          BOAT_API_KEY: boatKey,
           CF_ACCOUNT_ID: accountId,
           ARTIFACTS_TOKEN: artToken,
           ARTIFACTS_NAMESPACE: "vibecloud",
@@ -138,10 +145,64 @@ it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 ste
       try ensuring(effect {
         const p2: ProjectId = ids.make("ProjectId")
         const ref2: CellRef = { kind: "project", org, project: p2 }
-        try pCells.transport(dev).tool("projects_create", { org, project: p2, origin: "Prompted" }, ids.make("IdemKey"))
+        const control = pCells.endpoints.boat.replace(/\/boat$/, "/__control/fault")
+        const scripts = `/cloudflare/client/v4/accounts/${accountId}/workers/dispatch/namespaces/${dispatch}/scripts`
+        effect function reply(method: string, path: string, status: number, body: unknown) {
+          const result = try Effect.tryPromise(() => sendHttp("POST", control, {
+            body: { method, path, status, count: 1, body },
+          }))
+          try Effect.try(() => assert.strictEqual(result.status, 200))
+        }
+        effect function nextAttempt() {
+          const runtime = try pCells.at(ref2)
+          const frames = try (runtime.watch("projects", p2 as unknown as InstanceKey, staffActing()) |> Stream.take(%, 1) |> Stream.runCollect(%))
+          const meta = try Schema.decodeUnknownEffect(Schema.Struct({
+            kind: Schema.Literal("project_meta"), retryAt: Schema.optional(Schema.Number),
+          }))(frames[0]?.rows?.[0])
+          return meta.retryAt
+        }
+        effect function waitingFor(part: number) {
+          const pending = try readProject(pCells, ref2, p2)
+          const retry = try nextAttempt()
+          try Effect.try(() => {
+            assert.deepStrictEqual([pending.phase, pending.provisioned], ["Provisioning", part])
+            assert.isAbove(retry ?? 0, pCells.clockNow())
+          })
+        }
+        try reply("POST", `/artifacts/client/v4/accounts/${accountId}/artifacts/namespaces/vibecloud/repos`, 403, { success: false })
+        const creation = ids.make("IdemKey")
+        const setup = { org, project: p2, origin: "Prompted" }
+        try pCells.transport(dev).tool("projects_create", setup, creation)
         try pCells.settle()
+        try waitingFor(0)
+        try reply("GET", "/r2/health", 200, { ok: true, service: "control" })
+        try pCells.advance(6_000)
+        try waitingFor(1)
+        try reply("GET", "/r2/health", 200, { ok: true, service: "cache-gateway" })
+        try reply("GET", scripts, 403, { success: false, result: [] })
+        try pCells.advance(6_000)
+        try waitingFor(2)
+        try reply("GET", scripts, 200, { success: true, result: [] })
+        try reply("GET", "/boat/limits", 200, { ok: true, type: "limits.info", canStart: false })
+        try pCells.advance(6_000)
+        try waitingFor(3)
+        try pCells.transport(dev).tool("projects_create", setup, creation)
+        try reply("GET", "/boat/limits", 200, { ok: true, type: "limits.info", canStart: false })
+        try pCells.advance(6_000)
+        try waitingFor(3)
+        try reply("GET", "/boat/limits", 200, { ok: true, type: "limits.info", canStart: true })
+        try pCells.advance(6_000)
+        try waitingFor(3)
+        try pCells.advance(5_000)
+        const inventory = try Effect.tryPromise(() => sendHttp("GET", `${pCells.endpoints.boat}/sandboxes`, {
+          headers: { authorization: `Bearer ${boatKey}` },
+        }))
+        const machines = try Schema.decodeUnknownEffect(Schema.Struct({ sandboxes: Schema.Array(Schema.Unknown) }))(inventory.json)
         const activeProj = try readProject(pCells, ref2, p2)
+        const afterSetup = try nextAttempt()
         try Effect.try(() => {
+          assert.isUndefined(afterSetup)
+          assert.deepStrictEqual(machines.sandboxes, [])
           assert.strictEqual(activeProj.phase, "Active")
           assert.strictEqual(activeProj.provisioned, 4)
         })
@@ -221,7 +282,7 @@ it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 ste
         })
       }, pCells.close())
     }, cells.close())
-  } |> Effect.provide(%, fullTwinLayer(["artifacts", "github", "r2", "cloudflare", "clock"])),
+  } |> Effect.provide(%, fullTwinLayer(["artifacts", "github", "r2", "cloudflare", "clock", "boat"])),
 )
 
 it.live(`Keep my work mine & Wire bindings: verifies Artifacts and GitHub HMAC webhooks, wallet/hosting wires, and conformance driver (${keepWork}; ${wireProjects})`, () =>
@@ -334,6 +395,9 @@ it.live(`Start a project from a prompt: persists project_meta in projectsLens.ro
       emptyEndpoints,
     )
     const demo = { org: ids.make("OrgId"), project: ids.make("ProjectId") }
+    const unconfigured = makeProjectsProviderLayer({ VC_ORIGIN: "https://slop.tech" }, emptyEndpoints)
+    const hosted = try (ProjectsProvider.use((p) => p.createArtifactsRepo(demo)) |> Effect.provide(%, unconfigured) |> Effect.option(%))
+    try Effect.try(() => assert.isTrue(Option.isNone(hosted)))
     const localRepo = try (ProjectsProvider.use((p) => p.createArtifactsRepo(demo)) |> Effect.provide(%, offlineLayer))
     try (ProjectsProvider.use((p) => p.ensureCacheNamespace(demo.project)) |> Effect.provide(%, offlineLayer))
     try (ProjectsProvider.use((p) => p.preparePreviewEnvironment(demo.project)) |> Effect.provide(%, offlineLayer))

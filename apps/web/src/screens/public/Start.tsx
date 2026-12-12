@@ -1,13 +1,12 @@
 // spec/handoff/index.md, "Story: Connect the agent I already use"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/identity/index.md, "An organization is named by its maker, and only an Owner renames it"
 import { Alert, Button, cn, Input, Label, Textarea } from "@repo/ui"
-import { type ChangeEvent, type ClipboardEvent, type DragEvent, useRef, useState } from "react"
+import { useRef, useState } from "react"
 import { AttachmentChips } from "../../AttachmentChips.tsx"
 import {
   ALLOWED_ATTACHMENT_ACCEPT,
-  clearHomeDraft,
+  clearSubmittedDraft,
   loadHomeDraft,
   type PromptAttachment,
-  readBrowserFiles,
   saveHomeDraft,
 } from "../../attachments.ts"
 import { Icon } from "../../Icon.tsx"
@@ -21,6 +20,7 @@ import { to } from "../../shell/where.ts"
 import { isVendor, type Vendor, vendors } from "./catalog.ts"
 import { OnYourComputer, VendorPicker } from "./ConnectAgent.tsx"
 import { Said } from "./Said.tsx"
+import { useProjectDraft } from "./useProjectDraft.tsx"
 
 const named = (prompt: string | undefined): Vendor | undefined =>
   (Object.keys(vendors) as Vendor[]).find((id) => prompt !== undefined && new RegExp(`\\b(${vendors[id].name}|${vendors[id].harness})\\b`, "i").test(prompt))
@@ -116,6 +116,7 @@ function FirstOrganization({ runtime, viewer, kept, onCreated }: FirstOrganizati
 }
 
 interface FirstProjectProps {
+  readonly person: Viewer["id"]
   readonly runtime: AppRuntime
   readonly org: OrgLink
   readonly initialPrompt: string
@@ -125,67 +126,16 @@ interface FirstProjectProps {
   readonly onSwitchToAgent: () => void
 }
 
-function FirstProject({ runtime, org, initialPrompt, initialAttachments, initialError, autoStarting, onSwitchToAgent }: FirstProjectProps) {
-  const [prompt, setPrompt] = useState(initialPrompt)
-  const [attachments, setAttachments] = useState<ReadonlyArray<PromptAttachment>>(initialAttachments)
-  const [dragging, setDragging] = useState(false)
+function FirstProject({ runtime, person, org, initialPrompt, initialAttachments, initialError, autoStarting, onSwitchToAgent }: FirstProjectProps) {
   const [starting, setStarting] = useState(false)
-  const [error, setError] = useState<string | undefined>(undefined)
-  const fieldRef = useRef<HTMLTextAreaElement>(null)
-  const fileInputRef = useRef<HTMLInputElement>(null)
-  const busy = starting || autoStarting
+  const {
+    prompt, attachments, error, setError, busy, dragging, setDragging, fieldRef,
+    fileInputRef, updatePrompt, removeAttachment, handleFileChange, handleDrop, handlePaste,
+  } = useProjectDraft(runtime, { prompt: initialPrompt, attachments: initialAttachments }, starting || autoStarting)
   const displayError = error ?? initialError
 
-  const updatePrompt = (next: string) => {
-    setPrompt(next)
-    saveHomeDraft({ prompt: next, attachments })
-    if (error) setError(undefined)
-  }
-
-  const addFiles = async (files: ReadonlyArray<File>) => {
-    if (files.length === 0) return
-    const result = await readBrowserFiles(files, attachments)
-    if (!result.ok) {
-      setError(result.message)
-      return
-    }
-    const next = [...attachments, ...result.attachments]
-    setAttachments(next)
-    setError(undefined)
-    saveHomeDraft({ prompt, attachments: next })
-  }
-
-  const removeAttachment = (id: string) => {
-    const next = attachments.filter((item) => item.id !== id)
-    setAttachments(next)
-    setError(undefined)
-    saveHomeDraft({ prompt, attachments: next })
-  }
-
-  const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
-    const selected = event.currentTarget.files
-    if (!selected || selected.length === 0) return
-    const files = [...selected]
-    event.currentTarget.value = ""
-    void addFiles(files)
-  }
-
-  const handleDrop = (event: DragEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    setDragging(false)
-    const dropped = [...event.dataTransfer.files]
-    if (dropped.length > 0) void addFiles(dropped)
-  }
-
-  const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
-    const pasted = [...event.clipboardData.files]
-    if (pasted.length === 0) return
-    const hasText = event.clipboardData.getData("text/plain").length > 0
-    if (!hasText) event.preventDefault()
-    void addFiles(pasted)
-  }
-
   const start = async () => {
+    if (busy) return
     const text = prompt.trim()
     if (!text && attachments.length === 0) {
       setError("Describe what you want to build to start your project.")
@@ -196,6 +146,7 @@ function FirstProject({ runtime, org, initialPrompt, initialAttachments, initial
     setError(undefined)
     saveHomeDraft({ prompt: text, attachments })
     const outcome = await createProjectAndThread(runtime, {
+      person,
       org: org.id,
       source: "prompt",
       prompt: text,
@@ -207,7 +158,7 @@ function FirstProject({ runtime, org, initialPrompt, initialAttachments, initial
       return
     }
     if (outcome.threadStarted) {
-      clearHomeDraft()
+      clearSubmittedDraft({ prompt: text, attachments })
       navigate(to.chat(org.id, outcome.id), { replace: true, kept: { sentTurn: { text, attachments } } })
       return
     }
@@ -352,6 +303,7 @@ export function Start({ runtime, viewer, agent, step, kept }: StartProps) {
     setStarting(true)
     setError(undefined)
     const outcome = await createProjectAndThread(runtime, {
+      person: viewer.id,
       org: org.id,
       source: "prompt",
       prompt: text,
@@ -363,7 +315,7 @@ export function Start({ runtime, viewer, agent, step, kept }: StartProps) {
       return
     }
     if (outcome.threadStarted) {
-      clearHomeDraft()
+      clearSubmittedDraft({ prompt: text, attachments })
       navigate(to.chat(org.id, outcome.id), { replace: true, kept: { sentTurn: { text, attachments } } })
       return
     }
@@ -392,6 +344,7 @@ export function Start({ runtime, viewer, agent, step, kept }: StartProps) {
     return (
       <FirstProject
         runtime={runtime}
+        person={viewer.id}
         org={homeOrg}
         initialPrompt={promptText ?? ""}
         initialAttachments={attachments}

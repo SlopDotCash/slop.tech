@@ -16,7 +16,7 @@ export {
   price,
   smallHourlyMillicents,
 } from "../gen/billing__prices.ts";
-export { canQuoteDomain, canReserveDomain, initial, minimumTopUp, providerCostOf, type Wallet } from "../gen/billing.ts";
+export { budgetFor, canQuoteDomain, canReserveDomain, initial, minimumTopUp, providerCostOf, type Wallet } from "../gen/billing.ts";
 export {
   Schemas,
   StripeBilling,

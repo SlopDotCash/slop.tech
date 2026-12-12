@@ -1,25 +1,27 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"; spec/handoff/index.md, "Story: Connect the agent I already use"; spec/chat/index.md, "Story: Attach files to a prompt or message"
 import { Badge, Button, cn, Input, Skeleton, Textarea } from "@repo/ui"
-import { type ChangeEvent, type ClipboardEvent, type DragEvent, useRef, useState } from "react"
+import { useState } from "react"
 import { AttachmentChips } from "../../AttachmentChips.tsx"
 import {
   ALLOWED_ATTACHMENT_ACCEPT,
-  clearHomeDraft,
+  clearSubmittedDraft,
   loadHomeDraft,
-  type PromptAttachment,
-  readBrowserFiles,
   saveHomeDraft,
+  restoreHomeDraft,
 } from "../../attachments.ts"
+import { resolveFiles, storageWarning } from "../../drafts.vibe"
 import type { ProjectRow } from "../../frames.vibe"
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
 import { type Kept, navigate } from "../../location.ts"
 import { createProjectAndThread } from "../../projects.ts"
+import { attempt } from "../../run.ts"
 import type { Viewer } from "../../session.vibe"
 import { type AppRuntime, projectsOf, useFrame, valueOf } from "../../shell/watches.ts"
 import { to } from "../../shell/where.ts"
 import { agentDeeplinks, agentPrompt } from "./agentLinks.ts"
 import { AgentMark } from "./AgentMark.tsx"
+import { useProjectDraft } from "./useProjectDraft.tsx"
 
 const statusOf = (project: ProjectRow): { readonly variant: "warning" | "info" | "success"; readonly label: string } => {
   if (project.waiting > 0) return { variant: "warning", label: `${project.waiting} waiting` }
@@ -119,76 +121,38 @@ function RecentProjects({ runtime, viewer }: { readonly runtime: AppRuntime; rea
 }
 
 export function Home({ runtime, viewer, kept }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly kept: Kept }) {
-  const [prompt, setPrompt] = useState(() => kept.prompt ?? loadHomeDraft().prompt)
-  const [attachments, setAttachments] = useState<ReadonlyArray<PromptAttachment>>(() =>
-    kept.attachments && kept.attachments.length > 0 ? kept.attachments : loadHomeDraft().attachments,
-  )
-  const [attachError, setAttachError] = useState<string | undefined>(undefined)
-  const [dragging, setDragging] = useState(false)
   const [starting, setStarting] = useState(false)
-  const fieldRef = useRef<HTMLTextAreaElement>(null)
-  const fileInputRef = useRef<HTMLInputElement>(null)
-
-  const updatePrompt = (next: string) => {
-    setPrompt(next)
-    saveHomeDraft({ prompt: next, attachments })
-  }
-
-  const addFiles = async (files: ReadonlyArray<File>) => {
-    if (files.length === 0) return
-    const result = await readBrowserFiles(files, attachments)
-    if (!result.ok) {
-      setAttachError(result.message)
-      return
-    }
-    const next = [...attachments, ...result.attachments]
-    setAttachments(next)
-    setAttachError(undefined)
-    saveHomeDraft({ prompt, attachments: next })
-  }
-
-  const removeAttachment = (id: string) => {
-    const next = attachments.filter((item) => item.id !== id)
-    setAttachments(next)
-    setAttachError(undefined)
-    saveHomeDraft({ prompt, attachments: next })
-  }
-
-  const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
-    const selected = event.currentTarget.files
-    if (!selected || selected.length === 0) return
-    const files = [...selected]
-    event.currentTarget.value = ""
-    void addFiles(files)
-  }
-
-  const handleDrop = (event: DragEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    setDragging(false)
-    const dropped = [...event.dataTransfer.files]
-    if (dropped.length > 0) void addFiles(dropped)
-  }
-
-  const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
-    const pasted = [...event.clipboardData.files]
-    if (pasted.length === 0) return
-    const hasText = event.clipboardData.getData("text/plain").length > 0
-    if (!hasText) event.preventDefault()
-    void addFiles(pasted)
-  }
+  const initial = loadHomeDraft()
+  const {
+    prompt, attachments, error: attachError, setError: setAttachError, busy, dragging, setDragging, fieldRef,
+    fileInputRef, updatePrompt, removeAttachment, handleFileChange, handleDrop, handlePaste,
+  } = useProjectDraft(runtime, { prompt: kept.prompt ?? initial.prompt, attachments: kept.attachments ?? initial.attachments }, starting)
 
   const start = async () => {
+    if (busy) return
     const text = prompt.trim()
     if (!text && attachments.length === 0) return fieldRef.current?.focus()
-    saveHomeDraft({ prompt: text, attachments })
+    const saved = saveHomeDraft({ prompt: text, attachments })
     const home = viewer?.orgs[0]
-    if (!home) {
-      navigate(viewer ? "/start" : "/signin?mode=join", { kept: { prompt: text, attachments } })
+    setStarting(true)
+    if (!viewer || !home) {
+      const verified = await attempt(runtime, resolveFiles(attachments, "saved"))
+      setStarting(false)
+      if (verified.kind === "failed" || !saved) {
+        setAttachError(attachments.length ? storageWarning : "Allow storage in this tab to keep your prompt through sign-in.")
+        return
+      }
+      const restored = restoreHomeDraft()
+      if (restored.prompt !== text || restored.attachments.length !== attachments.length) {
+        setAttachError("This browser could not restore your draft. Keep this tab open.")
+        return
+      }
+      navigate(viewer ? "/start" : "/signin?mode=join")
       return
     }
-    setStarting(true)
     setAttachError(undefined)
     const outcome = await createProjectAndThread(runtime, {
+      person: viewer.id,
       org: home.id,
       source: "prompt",
       prompt: text,
@@ -200,7 +164,7 @@ export function Home({ runtime, viewer, kept }: { readonly runtime: AppRuntime; 
       return
     }
     if (outcome.threadStarted) {
-      clearHomeDraft()
+      clearSubmittedDraft({ prompt: text, attachments })
       navigate(to.chat(home.id, outcome.id), { kept: { sentTurn: { text, attachments } } })
       return
     }
@@ -262,6 +226,7 @@ export function Home({ runtime, viewer, kept }: { readonly runtime: AppRuntime; 
             aria-label="What do you want to build?"
             placeholder="A booking page for my yoga studio with class passes"
             value={prompt}
+            disabled={starting}
             onChange={(event) => updatePrompt(event.target.value)}
             onPaste={handlePaste}
             onKeyDown={(event) => {
@@ -284,7 +249,7 @@ export function Home({ runtime, viewer, kept }: { readonly runtime: AppRuntime; 
                 type="button"
                 variant="ghost"
                 size="sm"
-                disabled={starting}
+                disabled={busy}
                 onClick={() => fileInputRef.current?.click()}
                 className="h-8 gap-1.5 px-2 text-xs font-medium text-muted-foreground hover:text-foreground"
               >
@@ -293,7 +258,7 @@ export function Home({ runtime, viewer, kept }: { readonly runtime: AppRuntime; 
               </Button>
               <span className="hidden text-xs text-muted-foreground sm:inline">⌘↵ to start</span>
             </div>
-            <Button type="submit" disabled={starting} loading={starting} className="ml-auto">
+            <Button type="submit" disabled={busy} loading={busy} className="ml-auto">
               <Icon name="arrow" className="size-3.5" />
               Start
             </Button>

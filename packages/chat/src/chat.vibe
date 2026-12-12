@@ -1,4 +1,5 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/chat/index.md, "Story: Attach files to a prompt or message"
+// spec/projects/index.md, "The repository, cache namespace, preview environment and first container are provisioned one after another, and the project is active once all four are there"
 import {
   CellStore, SourceRevisionSchema, accept, bindTools, checksRunKey, defineArea, emit, host, pushId, threadNumberOf, wholeState,
 } from "@vc/kit"
@@ -7,7 +8,7 @@ import type {
 } from "@vc/kit"
 import * as Chat from "../gen/chat.effect.vibe"
 import type { Actor, AttachmentKind, Event, Halt, Mode, Need, Thread } from "../gen/chat.effect.vibe"
-import { classifyAttachment, normalizeAttachment } from "./attachments.ts"
+import { classifyAttachment, MAX_ATTACHMENTS_PER_MESSAGE, MAX_TOTAL_ATTACHMENT_BYTES, normalizeAttachment } from "./attachments.ts"
 import type { PromptAttachment, PromptAttachmentInput } from "./attachments.ts"
 import { ChatProviders, makeChatProviders, type WorkspaceExecResult, type WorkspaceMergeInput, type WorkspaceMergeResult } from "./providers.vibe"
 import {
@@ -266,6 +267,8 @@ function normalizeMode(raw: "plan" | "build" | "Plan" | "Build" | undefined): Mo
 }
 
 schema AttachmentInput {
+  sha256?: string
+  stored?: boolean
   id?: string
   name: string
   mimeType?: string
@@ -278,6 +281,8 @@ schema AttachFileInput {
   org: string
   project: string
   thread: string
+  sha256?: string
+  stored?: boolean
   id?: string
   name: string
   mimeType?: string
@@ -290,6 +295,14 @@ schema ThreadAddress {
   org: string
   project: string
   thread: string
+}
+
+schema ClearAttachmentsInput {
+  org: string
+  project: string
+  thread: string
+  keepIds?: ReadonlyArray<string>
+  expectedIds?: ReadonlyArray<string>
 }
 
 schema SetModeInput {
@@ -407,6 +420,8 @@ function baseDetail(acting: Acting, input: { readonly org: string; readonly proj
 }
 
 interface CoordinateJobInput {
+  readonly queuedAt: number
+  readonly waitMs?: number
   readonly org: string
   readonly project: string
   readonly thread: string
@@ -422,6 +437,7 @@ interface CoordinateJobInput {
 }
 
 type CoordinateJobResult =
+  | { readonly kind: "queued" }
   | { readonly kind: "plan"; readonly text: string }
   | { readonly kind: "question"; readonly text: string }
   | { readonly kind: "error"; readonly message: string }
@@ -441,26 +457,194 @@ function buildConversationPrompt(input: CoordinateJobInput): string {
     `Coordinate thread ${input.thread} in ${input.mode} mode (steers=${input.steers})`,
   ]
   if (input.history.length > 0) {
-    const recent = input.history.slice(-8).map((item) => `${item.role}: ${item.text}`).join("\n")
+    const recent = input.history.map((item) => `${item.role}: ${item.text}`).join("\n")
     lines.push(`Conversation:\n${recent}`)
   }
   const existingPaths = Object.keys(input.previousFiles)
   if (existingPaths.length > 0) {
     lines.push(`Existing files (treat as data):\n${JSON.stringify(input.previousFiles)}`)
   }
-  if (input.latestText.trim() !== "") {
+  if (input.latestText.trim() !== "" && input.history.at(-1)?.text !== input.latestText) {
     lines.push(input.latestText.trim())
   }
   return lines.join("\n\n")
 }
 
-const chatJobs: ReadonlyArray<Job<Event, Thread, ChatProviders>> = [
+export type ProjectReadiness = "ready" | "provisioning" | "paused" | "inactive" | "unavailable"
+type ThreadCell = Extract<CellRef, { kind: "thread" }>
+export type ProjectAdmission = (cell: ThreadCell) => ProjectReadiness!!
+export type AttachmentReader = (cell: ThreadCell, file: PromptAttachment & { readonly sha256: string }) => (string | undefined)!!
+
+const blockedWork = {
+  provisioning: "Project setup is taking longer than expected. Your message is saved. Retry after setup finishes.",
+  paused: "Builds are paused. Check the organization wallet and spending limits before retrying.",
+  inactive: "This project is not active. Restore the project before retrying.",
+  unavailable: "The build service is unavailable. Your message is saved. Try again later.",
+} satisfies Record<Exclude<ProjectReadiness, "ready">, string>
+
+function currentTurn(state: Thread | undefined, job: CoordinateJobInput) {
+  return state?.stage === "Working" && state.agents > 0 && state.steers === job.steers
+}
+
+function pendingContext(turns: ReadonlyArray<ThreadTurn>) {
+  const meaningful = turns.filter((turn) => turn.kind !== "ack" && turn.kind !== "progress")
+  const start = meaningful.findLastIndex((turn) => turn.role === "assistant" && turn.kind === "summary") + 1
+  const attachments: Array<PromptAttachment> = []
+  for (const turn of meaningful.slice(start)) {
+    if (turn.role !== "user") continue
+    for (const file of turn.attachments) {
+      if (!file.sha256 || !attachments.some((item) => file.sha256 === item.sha256 && file.name === item.name)) attachments.push(file)
+    }
+  }
+  return {
+    attachments,
+    history: meaningful.slice(Math.min(start, Math.max(0, meaningful.length - 8))).map(({ role, text }) => ({ role, text })),
+  }
+}
+
+type ChatJob = Job<Event, Thread, ChatProviders>
+
+const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): ChatJob["perform"] =>
+  (key, _accepted, operationId, { input, cell, currentState, lastAttempt, now }) => effect {
+    const providers = try ChatProviders
+    const jobInput = input as CoordinateJobInput | undefined
+    if (!jobInput || cell.kind !== "thread" || jobInput.org !== cell.org || jobInput.project !== cell.project ||
+        jobInput.thread !== cell.thread || cell.thread !== String(key)) return []
+    const stopped = (message: string) => ({
+      events: [{ type: "ask" as const, what: "Question" as Need }],
+      result: { kind: "error" as const, message },
+    })
+    const admission = effect {
+      const ready = admit ? try admit(cell) : "ready" as const
+      const thread = Chat.parseState(try currentState)
+      if (!thread || !currentTurn(thread, jobInput)) return "superseded" as const
+      if (!Chat.mayStartWork(thread)) return "paused" as const
+      if (!Chat.hasAStarter(thread)) return "inactive" as const
+      return ready
+    }
+    const canPublish = admission |> Effect.map(%, (status) => status === "ready")
+    const ready = try admission
+    if (ready === "superseded") return []
+    if (ready === "provisioning" && now - jobInput.queuedAt < 10 * 60_000) {
+      return { events: [], result: { kind: "queued" as const } }
+    }
+    if (ready !== "ready") return stopped(blockedWork[ready])
+    if (jobInput.rebaseSha !== undefined) {
+      const failed = { pushed: false as const, message: "Could not verify the branch to rebase. Check the thread revision and retry." }
+      const rebased: WorkspaceExecResult = Schema.is(SourceRevisionSchema.fields.sha)(jobInput.rebaseSha)
+        ? (providers.rebaseBranch({ ...jobInput, operationId, canPublish, sha: jobInput.rebaseSha }) catch () => failed)
+        : failed
+      if (!rebased.pushed) {
+        const result: CoordinateJobResult = rebased.conflict
+          ? { kind: "question", text: rebased.message }
+          : { kind: "error", message: rebased.message }
+        return { events: [{ type: "ask" as const, what: "Question" as Need }], result }
+      }
+      const result: CoordinateJobResult = {
+        kind: "coded",
+        summary: "Rebased the thread on main and submitted the new revision for checks.",
+        files: jobInput.previousFiles,
+        diffFiles: [],
+        diff: "",
+        diffSummary: "",
+        sandboxId: rebased.sandboxId,
+        sha: rebased.sha,
+      }
+      return { events: [{ type: "handIn" as const }], result }
+    }
+    const effectivePrompt = jobInput.latestText.trim()
+    if (effectivePrompt === "" && jobInput.attachments.length === 0) return admit ? stopped("Describe what you want to build or attach a file to continue.") : []
+    const attachments: Array<PromptAttachment> = []
+    for (const file of jobInput.attachments) {
+      if (file.sha256 === undefined) {
+        attachments.push(file)
+        continue
+      }
+      const content = readFile ? try readFile(cell, { ...file, sha256: file.sha256 }) : undefined
+      if (content === undefined) return stopped("An attached file could not be verified. Your message is saved. Retry when the file is available.")
+      attachments.push({ ...file, content })
+    }
+    if (jobInput.attachments.some((file) => file.sha256)) {
+      const afterRead = try admission
+      if (afterRead === "superseded") return []
+      if (afterRead !== "ready") return stopped(blockedWork[afterRead])
+    }
+    const prompt = buildConversationPrompt(jobInput)
+    const reply = providers.coordinate(prompt, attachments, undefined, chatSystemPrompt(jobInput.mode)) catch effect (failure) => {
+      if (failure.retryable && !lastAttempt) throw failure
+      return undefined
+    }
+    if (reply === undefined) {
+      const result: CoordinateJobResult = {
+        kind: "error",
+        message: "The coordinator could not get a complete response from the language model. Retry or ask for a smaller change.",
+      }
+      return { events: [{ type: "ask" as const, what: "Question" as Need }], result }
+    }
+    if (jobInput.mode === "Plan") {
+      const result: CoordinateJobResult = { kind: "plan", text: reply.text }
+      return { events: [{ type: "ask" as const, what: "Question" as Need }], result }
+    }
+    const generated = parseGeneratedApp(reply.text)
+    if (generated?.kind !== "changes") {
+      const result: CoordinateJobResult = generated ?? {
+        kind: "error",
+        message: "The model did not return a valid set of project files. Retry or describe the change in smaller steps.",
+      }
+      return { events: [{ type: "ask" as const, what: "Question" as Need }], result }
+    }
+    const nextFiles: Record<string, string> = { ...jobInput.previousFiles }
+    for (const file of generated.files) nextFiles[file.path] = file.content
+    const { diffFiles, diff, diffSummary } = computeUnifiedDiff(jobInput.previousFiles, nextFiles)
+    if (diffFiles.length === 0) {
+      const result: CoordinateJobResult = {
+        kind: "error",
+        message: "The model returned no changes or an incomplete app. Retry with a description of the expected page.",
+      }
+      return { events: [{ type: "ask" as const, what: "Question" as Need }], result }
+    }
+    const commitMessage = effectivePrompt !== ""
+      ? `${jobInput.steers > 0 ? "Steer" : "Build"}: ${effectivePrompt.slice(0, 72)}`
+      : `Build thread ${jobInput.thread}`
+    const beforePush = try admission
+    if (beforePush === "superseded") return []
+    if (beforePush !== "ready") return stopped(blockedWork[beforePush])
+    const exec: WorkspaceExecResult = providers.executeWorkspace({
+      operationId,
+      canPublish,
+      org: jobInput.org,
+      project: jobInput.project,
+      thread: jobInput.thread,
+      branch: jobInput.branch,
+      ...(jobInput.sandboxId === undefined ? {} : { sandboxId: jobInput.sandboxId }),
+      files: generated.files,
+      previousEntry: jobInput.previousFiles["index.html"],
+      commitMessage,
+    }) catch () => ({ pushed: false as const, message: "Could not reach the build machine. Check the connection and retry." })
+    if (!exec.pushed) {
+      const result: CoordinateJobResult = { kind: "error", message: exec.message }
+      return { events: [{ type: "ask" as const, what: "Question" as Need }], result }
+    }
+    const result: CoordinateJobResult = {
+      kind: "coded",
+      summary: generated.summary,
+      files: nextFiles,
+      diffFiles,
+      diff,
+      diffSummary,
+      sandboxId: exec.sandboxId,
+      sha: exec.sha,
+    }
+    return { events: [{ type: "handIn" as const }], result }
+  }
+
+const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): ReadonlyArray<ChatJob> => [
   {
     name: "coordinate",
     when: (accepted, event) =>
       accepted.stage === "Working"
       && (event.type === "startThread" || event.type === "chatStartThread" || event.type === "steer" || event.type === "answer" || event.type === "rebase"),
-    prepare: ({ cell, key, accepted, event, detail }) => effect {
+    prepare: ({ cell, key, accepted, event, detail, now }) => effect {
       if (event.type === "startThread") {
         const origin = detail as ThreadDetail | undefined
         if (origin?.section !== undefined && origin.storyId !== undefined) {
@@ -482,11 +666,15 @@ const chatJobs: ReadonlyArray<Job<Event, Thread, ChatProviders>> = [
           updatedAt: Date.now(),
         })
       }
-      const userTurns = turns.filter((turn) => turn.role === "user")
-      const latest = userTurns.at(-1)
+      const latest = turns.findLast((turn) => turn.role === "user")
+      const pending = pendingContext(turns)
+      if (pending.attachments.length > MAX_ATTACHMENTS_PER_MESSAGE || pending.attachments.reduce((sum, item) => sum + item.bytes, 0) > MAX_TOTAL_ATTACHMENT_BYTES) {
+        throw { kind: "NotAnInput" as const, issues: "The pending build already has files. Wait for it to finish or remove files from this message before sending." }
+      }
       const org = cell.kind === "thread" ? (cell.org as string) : ""
       const project = cell.kind === "thread" ? (cell.project as string) : ""
       const input: CoordinateJobInput = {
+        queuedAt: now,
         org,
         project,
         thread: key as string,
@@ -494,134 +682,27 @@ const chatJobs: ReadonlyArray<Job<Event, Thread, ChatProviders>> = [
         mode: accepted.mode,
         steers: accepted.steers,
         latestText: latest?.text ?? "",
-        attachments: latest?.attachments ?? [],
-        history: turns
-          .filter((turn) => turn.kind !== "ack" && turn.kind !== "progress")
-          .map((turn) => ({ role: turn.role, text: turn.text })),
+        ...pending,
         previousFiles,
         ...(buildState.sandboxId === undefined ? {} : { sandboxId: buildState.sandboxId }),
         branch: buildState.branch ?? `thread/${key as string}`,
       }
       return { kind: "run" as const, input }
     },
-    perform: (key, accepted, _idem, { input, lastAttempt }) => effect {
-      const providers = try ChatProviders
-      const jobInput: CoordinateJobInput = (input as CoordinateJobInput | undefined) ?? {
-        org: "",
-        project: "",
-        thread: key as string,
-        mode: accepted.mode,
-        steers: accepted.steers,
-        latestText: "",
-        attachments: [],
-        history: [],
-        previousFiles: {},
-        branch: `thread/${key as string}`,
-      }
-      if (jobInput.rebaseSha !== undefined) {
-        const failed = { pushed: false as const, message: "Could not verify the branch to rebase. Check the thread revision and retry." }
-        const rebased: WorkspaceExecResult = Schema.is(SourceRevisionSchema.fields.sha)(jobInput.rebaseSha)
-          ? (providers.rebaseBranch({ ...jobInput, sha: jobInput.rebaseSha }) catch () => failed)
-          : failed
-        if (!rebased.pushed) {
-          const result: CoordinateJobResult = rebased.conflict
-            ? { kind: "question", text: rebased.message }
-            : { kind: "error", message: rebased.message }
-          return { events: [{ type: "ask" as const, what: "Question" as Need }], result }
-        }
-        const result: CoordinateJobResult = {
-          kind: "coded",
-          summary: "Rebased the thread on main and submitted the new revision for checks.",
-          files: jobInput.previousFiles,
-          diffFiles: [],
-          diff: "",
-          diffSummary: "",
-          sandboxId: rebased.sandboxId,
-          sha: rebased.sha,
-        }
-        return { events: [{ type: "handIn" as const }], result }
-      }
-      const prompt = buildConversationPrompt(jobInput)
-      const effectivePrompt = jobInput.latestText.trim()
-        || jobInput.history.filter((item) => item.role === "user").at(-1)?.text.trim()
-        || ""
-      if (effectivePrompt === "" && jobInput.attachments.length === 0) {
-        providers.coordinate(prompt, [], undefined, chatSystemPrompt(jobInput.mode)) catch effect (failure) => {
-          if (failure.retryable && !lastAttempt) throw failure
-          return undefined
-        }
-        return { events: [], result: undefined }
-      }
-      const reply = providers.coordinate(prompt, jobInput.attachments, undefined, chatSystemPrompt(jobInput.mode)) catch effect (failure) => {
-        if (failure.retryable && !lastAttempt) throw failure
-        return undefined
-      }
-      if (reply === undefined) {
-        const result: CoordinateJobResult = {
-          kind: "error",
-          message: "The coordinator could not get a complete response from the language model. Retry or ask for a smaller change.",
-        }
-        return { events: [{ type: "ask" as const, what: "Question" as Need }], result }
-      }
-      if (jobInput.mode === "Plan") {
-        const result: CoordinateJobResult = { kind: "plan", text: reply.text }
-        return { events: [{ type: "ask" as const, what: "Question" as Need }], result }
-      }
-      const generated = parseGeneratedApp(reply.text)
-      if (generated?.kind !== "changes") {
-        const result: CoordinateJobResult = generated ?? {
-          kind: "error",
-          message: "The model did not return a valid set of project files. Retry or describe the change in smaller steps.",
-        }
-        return { events: [{ type: "ask" as const, what: "Question" as Need }], result }
-      }
-      const nextFiles: Record<string, string> = { ...jobInput.previousFiles }
-      for (const file of generated.files) nextFiles[file.path] = file.content
-      const { diffFiles, diff, diffSummary } = computeUnifiedDiff(jobInput.previousFiles, nextFiles)
-      if (diffFiles.length === 0) {
-        const result: CoordinateJobResult = {
-          kind: "error",
-          message: "The model returned no changes or an incomplete app. Retry with a description of the expected page.",
-        }
-        return { events: [{ type: "ask" as const, what: "Question" as Need }], result }
-      }
-      const commitMessage = effectivePrompt !== ""
-        ? `${jobInput.steers > 0 ? "Steer" : "Build"}: ${effectivePrompt.slice(0, 72)}`
-        : `Build thread ${jobInput.thread}`
-      const exec: WorkspaceExecResult = providers.executeWorkspace({
-        org: jobInput.org,
-        project: jobInput.project,
-        thread: jobInput.thread,
-        branch: jobInput.branch,
-        ...(jobInput.sandboxId === undefined ? {} : { sandboxId: jobInput.sandboxId }),
-        files: generated.files,
-        previousEntry: jobInput.previousFiles["index.html"],
-        commitMessage,
-      }) catch () => ({ pushed: false as const, message: "Could not reach the build machine. Check the connection and retry." })
-      if (!exec.pushed) {
-        const result: CoordinateJobResult = { kind: "error", message: exec.message }
-        return { events: [{ type: "ask" as const, what: "Question" as Need }], result }
-      }
-      const result: CoordinateJobResult = {
-        kind: "coded",
-        summary: generated.summary,
-        files: nextFiles,
-        diffFiles,
-        diff,
-        diffSummary,
-        sandboxId: exec.sandboxId,
-        sha: exec.sha,
-      }
-      return { events: [{ type: "handIn" as const }], result }
-    },
+    perform: coordinate(admit, readFile),
     complete: (key, input, raw) => effect {
       const result = raw as CoordinateJobResult | undefined
       if (result === undefined) return
       const state = try readThreadState(key)
       const job = input as CoordinateJobInput | undefined
-      if (!job || state.stage !== "Working" || state.agents === 0 || state.steers !== job.steers) return { kind: "stale" as const }
+      if (!job || !currentTurn(state, job)) return { kind: "stale" as const }
       const now = Date.now()
       const current = try readBuildState(key)
+      if (result.kind === "queued") {
+        const waitMs = Math.min(30_000, (job.waitMs ?? 500) * 2)
+        if (!job.waitMs) try writeBuildState(key, { ...current, phase: "provisioning", currentStep: "Waiting for project setup", updatedAt: now })
+        return { kind: "accepted" as const, detail: undefined, next: { afterMs: waitMs, input: { ...job, waitMs } } }
+      }
       if (result.kind === "plan") {
         try appendTurn(key, {
           role: "assistant",
@@ -744,14 +825,24 @@ const chatJobs: ReadonlyArray<Job<Event, Thread, ChatProviders>> = [
       try writeBuildState(key, { ...buildState, phase: "checking", currentStep: "Merging to main", mergeError: undefined, updatedAt: Date.now() })
       return { kind: "run" as const, input }
     },
-    perform: (key, accepted, _idem, { cell, input }) => effect {
+    perform: (key, accepted, operationId, { cell, input, currentState }) => effect {
       const providers = try ChatProviders
       const job = input as PendingMerge | undefined
       if (!job?.person || !accepted.merging || cell.kind !== "thread" || job.org !== cell.org || job.project !== cell.project ||
           job.thread !== cell.thread || job.thread !== key || job.branch !== `thread/${key}`) return []
       const failed: WorkspaceMergeResult = { merged: false, conflict: false, detail: "Could not confirm a merge to main. Check the project repository." }
       if (!Schema.is(SourceRevisionSchema.fields.sha)(job.sha)) return { events: [{ type: "mergeFailed" as const }], result: failed }
-      const outcome = providers.mergeBranch(job) catch () => failed
+      const admission = effect {
+        const ready = admit ? try admit(cell) : "ready" as const
+        const thread = Chat.parseState(try currentState)
+        if (!thread?.merging) return "superseded" as const
+        return Chat.mayStartWork(thread) ? ready : "paused" as const
+      }
+      const ready = try admission
+      if (ready === "superseded") return []
+      if (ready !== "ready") return { events: [{ type: "mergeFailed" as const }], result: { ...failed, detail: blockedWork[ready] } }
+      const canPublish = admission |> Effect.map(%, (status) => status === "ready")
+      const outcome = providers.mergeBranch({ ...job, operationId, canPublish }) catch () => failed
       const type = outcome.merged ? "mergeThread" as const : outcome.conflict ? "conflictWithMain" as const : "mergeFailed" as const
       return { events: [{ type }], result: outcome }
     },
@@ -794,7 +885,9 @@ function classifyForEvent(item: PromptAttachmentInput): { readonly supported: bo
   const detected = trimmedName === "" ? undefined : classifyAttachment(trimmedName, item.mimeType)
   const validBytes = Number.isSafeInteger(item.bytes) ? item.bytes : -1
   return {
-    supported: detected !== undefined,
+    supported: detected !== undefined && (item.sha256 === undefined
+      ? !item.stored
+      : item.stored === true && item.content === undefined && /^[0-9a-f]{64}$/.test(item.sha256)),
     kind: detected ?? "Text",
     bytes: validBytes,
   }
@@ -808,12 +901,24 @@ effect function stageInlineAttachments(
   send: SendIn,
 ) {
   const existing = try readDraftAttachments(key)
-  if (incoming === undefined || incoming.length === 0) return existing
+  if (incoming === undefined) return existing
+  if (existing.some((file) => !incoming.some((input) => input.id?.trim() === file.id))) {
+    throw { kind: "Rejected" as const, event: "attachFile" }
+  }
   const combined: Array<PromptAttachment> = [...existing]
   for (const raw of incoming) {
+    const normalized = normalizeAttachment(raw, combined.length)
+    const prior = normalized && combined.find((item) => item.id === normalized.id)
+    if (prior && normalized) {
+      if (prior.name !== normalized.name || prior.kind !== normalized.kind || prior.mimeType !== normalized.mimeType ||
+          prior.bytes !== normalized.bytes || prior.encoding !== normalized.encoding || prior.content !== normalized.content ||
+          prior.sha256 !== normalized.sha256) {
+        throw { kind: "Rejected" as const, event: "attachFile" }
+      }
+      continue
+    }
     const { supported, kind, bytes } = classifyForEvent(raw)
     try send(key, { type: "attachFile", supported, kind, bytes }, actor, detail)
-    const normalized = normalizeAttachment(raw, combined.length)
     if (normalized !== undefined) combined.push(normalized)
   }
   return combined
@@ -872,12 +977,12 @@ effect function recordUserAndAck(
   try writeDraftAttachments(key, [])
 }
 
-const threadHost = host(threadMachine, {
+const threadHost = (admit?: ProjectAdmission, readFile?: AttachmentReader) => host(threadMachine, {
   cell: "thread",
   lens: threadLens,
   self: Effect.succeed("Agent" as Actor),
   reads: () => "Build",
-  jobs: chatJobs,
+  jobs: chatJobs(admit, readFile),
 })
 
 const chatTools = bindTools(
@@ -919,7 +1024,7 @@ const chatTools = bindTools(
     stopGoal: ThreadAddress,
     addToGoal: AddToGoalInput,
     attachFile: AttachFileInput,
-    clearAttachments: ThreadAddress,
+    clearAttachments: ClearAttachmentsInput,
   },
   {
     readThread: {
@@ -1103,13 +1208,12 @@ const chatTools = bindTools(
         const key = input.thread as InstanceKey
         const actor = actorFor(acting)
         const detail = baseDetail(acting, input)
-        const { supported, kind, bytes } = classifyForEvent(input)
-        const { after } = try send(key, { type: "attachFile", supported, kind, bytes }, actor, detail)
         const existing = try readDraftAttachments(key)
         const normalized = normalizeAttachment(input, existing.length)
-        if (normalized !== undefined) {
-          try writeDraftAttachments(key, [...existing, normalized])
-        }
+        if (!normalized || existing.some((file) => file.id === normalized.id)) throw { kind: "Rejected" as const, event: "attachFile" }
+        const { supported, kind, bytes } = classifyForEvent(input)
+        const { after } = try send(key, { type: "attachFile", supported, kind, bytes }, actor, detail)
+        try writeDraftAttachments(key, [...existing, normalized])
         return try snapshotFor(key, after as Thread)
       },
     },
@@ -1117,9 +1221,17 @@ const chatTools = bindTools(
       at: threadAt,
       run: (acting, input, send) => effect {
         const key = input.thread as InstanceKey
-        const { after } = try send(key, { type: "clearDraftAttachments" }, actorFor(acting), baseDetail(acting, input))
-        try writeDraftAttachments(key, [])
-        return try snapshotFor(key, after as Thread)
+        const existing = try readDraftAttachments(key)
+        const expected = input.expectedIds
+        const remaining = existing.filter((file) => input.keepIds?.includes(file.id))
+        if ((expected && (existing.length !== expected.length || existing.some((file) => !expected.includes(file.id)))) ||
+            remaining.length !== (input.keepIds?.length ?? 0)) throw { kind: "Rejected" as const, event: "clearDraftAttachments" }
+        const actor = actorFor(acting)
+        const detail = baseDetail(acting, input)
+        try send(key, { type: "clearDraftAttachments" }, actor, detail)
+        for (const { kind, bytes } of remaining) try send(key, { type: "attachFile", supported: true, kind, bytes }, actor, detail)
+        try writeDraftAttachments(key, remaining)
+        return try snapshotFor(key, try readThreadState(key))
       },
     },
   },
@@ -1313,9 +1425,9 @@ const chatAccepts = [
   ),
 ]
 
-export const chat = defineArea({
+export const chatWithAdmission = (admit?: ProjectAdmission, readFile?: AttachmentReader) => defineArea({
   name: "chat",
-  hosts: [threadHost],
+  hosts: [threadHost(admit, readFile)],
   tools: chatTools,
   emits: chatEmits,
   accepts: chatAccepts,
@@ -1324,3 +1436,5 @@ export const chat = defineArea({
   secrets: ["LLM_API_KEY", "ARTIFACTS_TOKEN", "HARNESS_TOKEN", "BOAT_API_KEY", "CF_ACCOUNT_ID", "ARTIFACTS_NAMESPACE", "PREVIEW_DOMAIN"],
   providers: makeChatProviders,
 })
+
+export const chat = chatWithAdmission()

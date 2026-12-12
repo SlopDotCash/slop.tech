@@ -178,7 +178,7 @@ export function TabsContent({ value, className, ...props }: TabsContentProps) {
   const selected = ctx.value === value;
   const key = safeKey(value);
 
-  if (!selected) return null;
+  if (!selected) return <div role="tabpanel" id={`${ctx.baseId}-panel-${key}`} aria-labelledby={`${ctx.baseId}-tab-${key}`} hidden />;
 
   return (
     <div

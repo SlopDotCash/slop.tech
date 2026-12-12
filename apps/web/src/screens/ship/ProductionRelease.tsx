@@ -2,9 +2,10 @@
 import { Badge, Button, Card, useToast } from "@repo/ui"
 import { type AskId, ids, type IdemKey } from "@vc/kit"
 import { useState } from "react"
+import { Link } from "../../Link.tsx"
 import { attempt } from "../../run.ts"
 import { hasPasskey, registerPasskey, verifyStepUp } from "../../session.vibe"
-import type { Where } from "../../shell/where.ts"
+import { to, type Where } from "../../shell/where.ts"
 import { secureUrl } from "./frames.ts"
 import { releaseAsk, releaseCommand, type HostingRelease, type ReleaseAction, type ReleaseCandidate, type ReleaseProject, sameRelease } from "./release.vibe"
 
@@ -15,13 +16,14 @@ interface ApprovalPrompt {
   readonly idem: IdemKey
 }
 
-export function ProductionRelease({ where, project, canBuild, canApprove, release, loading }: {
+export function ProductionRelease({ where, project, canBuild, canApprove, release, loading, awaitingMain }: {
   readonly where: Where
   readonly project: ReleaseProject
   readonly canBuild: boolean
   readonly canApprove: boolean
   readonly release?: HostingRelease
   readonly loading: boolean
+  readonly awaitingMain: boolean
 }) {
   const { toast } = useToast()
   const production = release?.production
@@ -79,6 +81,12 @@ export function ProductionRelease({ where, project, canBuild, canApprove, releas
         <div className="flex flex-wrap items-center justify-between gap-3">
           <a href={url.href} target="_blank" rel="noopener noreferrer" className="truncate font-mono text-lg font-medium text-foreground">{url.host}{url.pathname === "/" ? "" : url.pathname}</a>
           <Badge variant={production.status === "live" ? "success" : "danger"} dot>{production.status === "live" ? `v${production.version} live` : "Production stopped"}</Badge>
+        </div>
+      ) : awaitingMain ? (
+        <div className="flex flex-col items-start gap-2">
+          <h2 className="text-lg font-medium">No release yet</h2>
+          <p className="text-sm text-muted-foreground">Merge a change into main. When its checks pass, you can request production approval here.</p>
+          {canBuild ? <Button asChild size="sm" variant="outline"><Link to={to.chat(project.org, project.project)}>Open project chat</Link></Button> : null}
         </div>
       ) : <span className="text-lg font-medium">{loading ? "Loading production" : release === undefined ? "Production publishing is unavailable" : "Not live yet"}</span>}
       {candidate ? (

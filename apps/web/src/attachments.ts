@@ -1,4 +1,5 @@
 // spec/chat/index.md, "Story: Attach files to a prompt or message"
+import { draftFile } from "./shell/browser.ts"
 export type AttachmentKind = "Image" | "Html" | "Pdf" | "Markdown" | "Text"
 
 export type AttachmentEncoding = "utf8" | "base64"
@@ -35,6 +36,7 @@ export interface PromptAttachment {
   readonly kind: AttachmentKind
   readonly bytes: number
   readonly content?: string
+  readonly sha256?: string
   readonly encoding?: AttachmentEncoding
 }
 
@@ -44,6 +46,7 @@ export interface PromptAttachmentInput {
   readonly mimeType?: string
   readonly bytes: number
   readonly content?: string
+  readonly sha256?: string
   readonly encoding?: AttachmentEncoding
 }
 
@@ -62,6 +65,7 @@ export type AttachmentValidationResult =
 export interface HomeDraft {
   readonly prompt: string
   readonly attachments: ReadonlyArray<PromptAttachment>
+  readonly person?: string
 }
 
 const EXTENSION_TO_KIND: Readonly<Record<string, AttachmentKind>> = {
@@ -119,10 +123,17 @@ const KIND_NAMES: Readonly<Record<AttachmentKind, string>> = {
 }
 
 const HOME_DRAFT_KEY = "slop.home-draft.v1"
-const MAX_STORAGE_BYTES = 2_500_000
-
-let nextAttachmentSeq = 1
 let memoryDraft: HomeDraft | undefined
+let person: string | undefined
+
+export const draftOwner = () => person
+
+export function scopeHomeDraft(next: string | undefined) {
+  const current = loadHomeDraft()
+  person = next
+  if (current.person !== undefined && current.person !== next) clearHomeDraft()
+  else if (next && !current.person && (current.prompt || current.attachments.length)) saveHomeDraft(current)
+}
 
 function extensionOf(name: string): string {
   const trimmed = name.trim().toLowerCase()
@@ -309,6 +320,7 @@ export function toAttachmentInput(attachment: PromptAttachment): PromptAttachmen
     mimeType: attachment.mimeType,
     bytes: attachment.bytes,
     ...(attachment.content === undefined ? {} : { content: attachment.content }),
+    ...(attachment.content === undefined && attachment.sha256 ? { sha256: attachment.sha256 } : {}),
     ...(attachment.encoding === undefined ? {} : { encoding: attachment.encoding }),
   }
 }
@@ -323,13 +335,8 @@ function bytesToBase64(bytes: Uint8Array): string {
 }
 
 async function readFileText(file: File): Promise<string> {
-  if (typeof file.text === "function") return await file.text()
-  return await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "")
-    reader.onerror = () => reject(new Error("Could not read file"))
-    reader.readAsText(file)
-  })
+  const data = await file.arrayBuffer()
+  return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data)
 }
 
 async function readFileBase64(file: File): Promise<string> {
@@ -361,9 +368,8 @@ export async function readBrowserFiles(
     return { ok: true, attachments: [], totalBytes: existing.reduce((sum, item) => sum + item.bytes, 0) }
   }
   const descriptors: ReadonlyArray<PromptAttachmentInput> = files.map((file) => {
-    const cleanName = (file.name.trim() || "file").replace(/[^A-Za-z0-9.-]/g, "-")
     return {
-      id: `att-${nextAttachmentSeq++}-${cleanName}`,
+      id: `att-${crypto.randomUUID()}`,
       name: file.name,
       mimeType: file.type || undefined,
       bytes: file.size,
@@ -405,46 +411,40 @@ export function isPromptAttachment(value: unknown): value is PromptAttachment {
   if (!isAttachmentKind(record.kind)) return false
   if (typeof record.bytes !== "number" || !Number.isSafeInteger(record.bytes) || record.bytes < 0) return false
   if (record.content !== undefined && typeof record.content !== "string") return false
+  if (record.sha256 !== undefined) return false
   if (record.encoding !== undefined && record.encoding !== "utf8" && record.encoding !== "base64") return false
   return true
 }
 
-function stripContentForStorage(attachments: ReadonlyArray<PromptAttachment>): ReadonlyArray<PromptAttachment> {
-  return attachments.map(({ content: _content, ...rest }) => rest)
+export function releaseDraftFiles(files: ReadonlyArray<PromptAttachment>) {
+  if (typeof window === "undefined") return
+  for (const { id } of files) void draftFile(id, "remove").catch(() => undefined)
 }
 
 export function saveHomeDraft(draft: HomeDraft): boolean {
-  const cleanPrompt = draft.prompt
-  const cleanAttachments = draft.attachments.slice(0, MAX_ATTACHMENTS_PER_MESSAGE)
-  if (cleanPrompt.trim() === "" && cleanAttachments.length === 0) {
+  if (draft.prompt.trim() === "" && draft.attachments.length === 0) {
     clearHomeDraft()
     return true
   }
-  const normalized: HomeDraft = { prompt: cleanPrompt, attachments: cleanAttachments }
-  memoryDraft = normalized
+  const previous = memoryDraft ?? loadHomeDraft()
+  memoryDraft = { ...draft, person }
   if (typeof window === "undefined") return true
   try {
-    const serialized = JSON.stringify(normalized)
-    if (serialized.length <= MAX_STORAGE_BYTES) {
-      window.sessionStorage.setItem(HOME_DRAFT_KEY, serialized)
-      return true
-    }
-    const compact = JSON.stringify({ prompt: cleanPrompt, attachments: stripContentForStorage(cleanAttachments) })
-    window.sessionStorage.setItem(HOME_DRAFT_KEY, compact)
-    return false
+    const attachments = draft.attachments.map(({ content: _content, ...rest }) => rest)
+    window.sessionStorage.setItem(HOME_DRAFT_KEY, JSON.stringify({ prompt: draft.prompt, attachments, person }))
+    releaseDraftFiles(previous.attachments.filter((file) => !attachments.some((next) => next.id === file.id)))
+    return true
   } catch {
-    try {
-      const compact = JSON.stringify({ prompt: cleanPrompt, attachments: stripContentForStorage(cleanAttachments) })
-      window.sessionStorage.setItem(HOME_DRAFT_KEY, compact)
-    } catch {
-      return false
-    }
     return false
   }
 }
 
 export function loadHomeDraft(): HomeDraft {
-  if (memoryDraft !== undefined) return memoryDraft
+  return memoryDraft ?? restoreHomeDraft()
+}
+
+export function restoreHomeDraft(): HomeDraft {
+  memoryDraft = undefined
   if (typeof window === "undefined") return { prompt: "", attachments: [] }
   try {
     const raw = window.sessionStorage.getItem(HOME_DRAFT_KEY)
@@ -454,13 +454,20 @@ export function loadHomeDraft(): HomeDraft {
     const record = parsed as Record<string, unknown>
     const prompt = typeof record.prompt === "string" ? record.prompt : ""
     const attachments = Array.isArray(record.attachments) ? record.attachments.filter(isPromptAttachment) : []
-    return { prompt, attachments }
+    return { prompt, attachments, person: typeof record.person === "string" ? record.person : undefined }
   } catch {
     return { prompt: "", attachments: [] }
   }
 }
 
+export function clearSubmittedDraft(submitted: HomeDraft) {
+  const current = loadHomeDraft()
+  if (current.prompt.trim() === submitted.prompt.trim() && current.attachments.length === submitted.attachments.length &&
+      current.attachments.every((file, index) => file.id === submitted.attachments[index]?.id)) clearHomeDraft()
+}
+
 export function clearHomeDraft(): void {
+  releaseDraftFiles(loadHomeDraft().attachments)
   memoryDraft = undefined
   if (typeof window === "undefined") return
   try {

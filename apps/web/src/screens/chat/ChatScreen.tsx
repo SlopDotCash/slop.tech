@@ -19,20 +19,21 @@ import {
   Textarea,
   useToast,
 } from "@repo/ui"
-import { ids, type OrgId, type ProjectId, type ThreadId } from "@vc/kit"
+import { type IdemKey, ids, type OrgId, type ProjectId, type ThreadId } from "@vc/kit"
 import { type ChangeEvent, type ClipboardEvent, type DragEvent, useRef, useState } from "react"
 import { AttachmentChips } from "../../AttachmentChips.tsx"
 import {
   ALLOWED_ATTACHMENT_ACCEPT,
-  clearHomeDraft,
+  clearSubmittedDraft,
   type PromptAttachment,
   readBrowserFiles,
   toAttachmentInput,
 } from "../../attachments.ts"
+import { resolveFiles } from "../../drafts.vibe"
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
-import { navigate, useHere } from "../../location.ts"
-import { replyFailureMessage, rootThreadId } from "../../projects.ts"
+import { type Kept, navigate, useHere } from "../../location.ts"
+import { confirmedRefusal, replyFailureMessage, rootThreadId } from "../../projects.ts"
 import { attempt } from "../../run.ts"
 import { may } from "../../shell/may.ts"
 import { threadsOf, useFrame, valueOf } from "../../shell/watches.ts"
@@ -509,6 +510,7 @@ function ChatComposer({
           aria-label="Message coordinator"
           placeholder={placeholder}
           value={draft}
+          disabled={busy}
           onChange={(e) => onDraftChange(e.target.value)}
           onPaste={handlePaste}
           onKeyDown={(event) => {
@@ -795,113 +797,78 @@ function WaitingBanner({
   )
 }
 
-function useChatAttachments({
-  where,
-  projectId,
-  active,
-  canBuild,
-  initialAttachments,
-  defaultThreadId,
-  setBusy,
-  toast,
-}: {
-  readonly where: Where
-  readonly projectId: ProjectId
-  readonly active: Thread
-  readonly canBuild: boolean
-  readonly initialAttachments: ReadonlyArray<PromptAttachment> | undefined
-  readonly defaultThreadId: string
-  readonly setBusy: (next: boolean) => void
-  readonly toast: (opts: { readonly title: string; readonly variant: "danger" | "success" }) => void
-}) {
-  const [byThread, setByThread] = useState<Readonly<Record<string, ReadonlyArray<PromptAttachment>>>>(() =>
-    initialAttachments && initialAttachments.length > 0 ? { [where.route.params.thread ?? defaultThreadId]: initialAttachments } : {},
-  )
-  const [stagedThreads, setStagedThreads] = useState<Readonly<Record<string, boolean>>>({})
-  const [attachError, setAttachError] = useState<string | undefined>(undefined)
+interface ChatDraft {
+  readonly text: string
+  readonly attachments?: ReadonlyArray<PromptAttachment>
+  readonly stagedIds?: ReadonlyArray<string>
+  readonly attachError?: string
+  readonly busy?: boolean
+  readonly dismissed?: boolean
+  readonly retry?: {
+    readonly mode: "plan" | "build"
+    readonly tool: ReturnType<typeof sendActionFor>["tool"]
+    readonly thread: string
+    readonly clientId: IdemKey
+  }
+}
 
-  const attachments: ReadonlyArray<PromptAttachment> = byThread[active.id] ?? active.draftAttachments ?? []
-
-  const addFiles = async (files: ReadonlyArray<File>) => {
-    if (files.length === 0 || !canBuild || active.state === "done") return
-    const result = await readBrowserFiles(files, attachments)
-    if (!result.ok) {
-      setAttachError(result.message)
-      return
-    }
-    setBusy(true)
-    const staged: Array<PromptAttachment> = []
-    for (const att of result.attachments) {
-      const outcome = await attempt(where.runtime, callTool("chat_attachFile", {
-        org: where.org,
-        project: projectId,
-        thread: active.id,
-        ...toAttachmentInput(att),
-      }))
-      if (outcome.kind === "failed" || outcome.value.kind === "refused") {
-        setBusy(false)
-        setAttachError(`Could not attach ${att.name}.`)
-        if (staged.length > 0) {
-          setByThread((prev) => ({ ...prev, [active.id]: [...attachments, ...staged] }))
-          setStagedThreads((prev) => ({ ...prev, [active.id]: true }))
-        }
+function useChatDraft(where: Where, project: ProjectId, active: Thread, canBuild: boolean, kept: Kept) {
+  const scope = `${where.viewer.id}/${where.org}/${project}/${active.id}`
+  const [drafts, setDrafts] = useState<Readonly<Record<string, ChatDraft>>>({})
+  const draft = drafts[scope] ?? { text: kept.prompt ?? "", attachments: kept.attachments }
+  const update = (change: Partial<ChatDraft>) => setDrafts((all) => ({
+    ...all, [scope]: { ...(all[scope] ?? draft), ...change },
+  }))
+  const attachments = draft.attachments ?? active.draftAttachments ?? []
+  const stagedIds = new Set(attachments.filter((file) =>
+    draft.stagedIds?.includes(file.id) || active.draftAttachments?.some((staged) => staged.id === file.id),
+  ).map((file) => file.id))
+  const address = { org: where.org, project, thread: active.id }
+  const busy = draft.busy === true || active.merging === true
+  const stage = async (files: ReadonlyArray<PromptAttachment>, next: ReadonlyArray<PromptAttachment>) => {
+    for (const file of files) {
+      const outcome = await attempt(where.runtime, callTool("chat_attachFile", { ...address, ...toAttachmentInput(file) }))
+      if (outcome.kind !== "ok" || outcome.value.kind !== "done") {
+        update({ attachments: next, stagedIds: [...stagedIds], busy: false, retry: undefined, attachError: `Could not sync ${file.name}. The files are still in your draft and will be included when you send.` })
         return
       }
-      staged.push(att)
+      stagedIds.add(file.id)
     }
-    setBusy(false)
-    setAttachError(undefined)
-    setByThread((prev) => ({ ...prev, [active.id]: [...attachments, ...staged] }))
-    setStagedThreads((prev) => ({ ...prev, [active.id]: true }))
+    update({ attachments: next, stagedIds: [...stagedIds], busy: false, retry: undefined, attachError: undefined })
   }
-
-  const clearAll = async () => {
-    if (attachments.length === 0) return
-    setBusy(true)
-    const outcome = await attempt(where.runtime, callTool("chat_clearAttachments", { org: where.org, project: projectId, thread: active.id }))
-    setBusy(false)
-    if (outcome.kind === "failed" || outcome.value.kind === "refused") {
-      toast({ title: replyFailureMessage(outcome, "Could not clear attachments") ?? "Could not clear attachments", variant: "danger" })
+  const addFiles = async (files: ReadonlyArray<File>) => {
+    if (!files.length || !canBuild || busy || active.state === "done") return
+    update({ busy: true })
+    const result = await readBrowserFiles(files, attachments)
+    if (!result.ok) {
+      update({ busy: false, attachError: result.message })
       return
     }
-    setByThread((prev) => ({ ...prev, [active.id]: [] }))
-    setStagedThreads((prev) => ({ ...prev, [active.id]: false }))
-    setAttachError(undefined)
+    await stage(result.attachments, [...attachments, ...result.attachments])
   }
-
-  const remove = async (id: string) => {
-    const remaining = attachments.filter((item) => item.id !== id)
+  const remove = async (id?: string) => {
+    if (busy || !canBuild) return
+    const remaining = id === undefined ? [] : attachments.filter((item) => item.id !== id)
     if (remaining.length === attachments.length) return
-    setBusy(true)
-    await attempt(where.runtime, callTool("chat_clearAttachments", { org: where.org, project: projectId, thread: active.id }))
-    for (const item of remaining) {
-      await attempt(where.runtime, callTool("chat_attachFile", {
-        org: where.org,
-        project: projectId,
-        thread: active.id,
-        ...toAttachmentInput(item),
-      }))
+    const keepIds = remaining.filter((file) => stagedIds.has(file.id)).map((file) => file.id)
+    if (keepIds.length !== stagedIds.size) {
+      update({ busy: true })
+      const outcome = await attempt(where.runtime, callTool("chat_clearAttachments", { ...address, keepIds, expectedIds: [...stagedIds] }))
+      if (outcome.kind !== "ok" || outcome.value.kind !== "done") {
+        update({ busy: false, attachError: "Could not update the attached files. Refresh to review the latest draft before removing them again." })
+        return
+      }
     }
-    setBusy(false)
-    setByThread((prev) => ({ ...prev, [active.id]: remaining }))
-    setStagedThreads((prev) => ({ ...prev, [active.id]: remaining.length > 0 }))
-    setAttachError(undefined)
+    update({ attachments: remaining, stagedIds: keepIds, busy: false, retry: undefined, attachError: undefined })
   }
-
-  const resetFor = (id: string) => {
-    setByThread((prev) => ({ ...prev, [id]: [] }))
-    setStagedThreads((prev) => ({ ...prev, [id]: false }))
-    setAttachError(undefined)
+  const reset = () => {
+    if (kept.threadError) clearSubmittedDraft({ prompt: kept.prompt ?? "", attachments: kept.attachments ?? [] })
+    update({ text: "", attachments: [], stagedIds: [], busy: false, attachError: undefined, retry: undefined, dismissed: true })
   }
-
   return {
-    attachments,
-    isStaged: stagedThreads[active.id] === true,
-    attachError,
-    addFiles,
-    clearAll,
-    remove,
-    resetFor,
+    ...draft, scope, busy, attachments, addFiles, remove, update, reset,
+    setDraft: (text: string) => update({ text, retry: undefined }),
+    setBusy: (next: boolean) => update({ busy: next }),
   }
 }
 
@@ -912,23 +879,26 @@ function createChatActions(args: {
   readonly mode: "plan" | "build"
   readonly canBuild: boolean
   readonly sendAction: ReturnType<typeof sendActionFor>
-  readonly draft: string
-  readonly draftFiles: ReturnType<typeof useChatAttachments>
-  readonly setDraft: (v: string) => void
-  readonly setBusy: (v: boolean) => void
+  readonly draftFiles: ReturnType<typeof useChatDraft>
   readonly setModeByThread: React.Dispatch<React.SetStateAction<Readonly<Record<string, "plan" | "build">>>>
   readonly setLocalMessages: React.Dispatch<React.SetStateAction<Readonly<Record<string, ReadonlyArray<ChatMessage>>>>>
   readonly toast: ReturnType<typeof useToast>["toast"]
 }) {
-  const { where, projectId, active, mode, canBuild, sendAction, draft, draftFiles, setDraft, setBusy, setModeByThread, setLocalMessages, toast } = args
+  const { where, projectId, active, mode, canBuild, sendAction, draftFiles, setModeByThread, setLocalMessages, toast } = args
+  const { scope, setBusy } = draftFiles
 
   const runAction = async (tool: string, input: Record<string, unknown>, successMessage: string, after?: () => void) => {
+    if ((tool === "chat_answer" || tool === "chat_steer") && draftFiles.attachments.length) {
+      draftFiles.update({ attachError: "Send or remove your draft files first so they aren't submitted with this action." })
+      return
+    }
     setBusy(true)
-    const outcome = await attempt(where.runtime, callTool(tool, { org: where.org, project: projectId, ...input }))
+    const attachments = tool === "chat_answer" || tool === "chat_steer" ? { attachments: [] } : {}
+    const outcome = await attempt(where.runtime, callTool(tool, { org: where.org, project: projectId, ...attachments, ...input }))
     setBusy(false)
     const failure = replyFailureMessage(outcome, "Action could not be completed")
-    if (failure !== undefined) {
-      toast({ title: failure, variant: "danger" })
+    if (outcome.kind !== "ok" || outcome.value.kind !== "done") {
+      toast({ title: failure ?? "Action is still unconfirmed", variant: "danger" })
       return
     }
     after?.()
@@ -936,7 +906,8 @@ function createChatActions(args: {
   }
 
   const handleModeChange = async (next: "plan" | "build") => {
-    setModeByThread((prev) => ({ ...prev, [active.id]: next }))
+    if (draftFiles.busy) return
+    setModeByThread((prev) => ({ ...prev, [scope]: next }))
     if (!canBuild || !ids.parse("ThreadId", active.id)) return
     const outcome = await attempt(where.runtime, callTool("chat_setMode", {
       org: where.org,
@@ -949,37 +920,38 @@ function createChatActions(args: {
   }
 
   const sendMessage = async () => {
-    const text = draft.trim()
-    const attachmentsToSend = draftFiles.attachments
-    if ((!text && attachmentsToSend.length === 0) || !canBuild) return
+    const text = draftFiles.text.trim()
+    if ((!text && !draftFiles.attachments.length) || !canBuild || draftFiles.busy) return
     setBusy(true)
-    if (active.state === "done") {
-      const nextThread = ids.make("ThreadId")
-      const clientId = ids.make("IdemKey")
-      const input = buildSendInput("chat_startThread", where.org, projectId, nextThread, mode, text, attachmentsToSend, clientId)
-      const outcome = await attempt(where.runtime, callTool("chat_startThread", input))
-      setBusy(false)
-      const sendFailure = replyFailureMessage(outcome, "Could not start a new thread")
-      if (sendFailure !== undefined) {
-        toast({ title: sendFailure, variant: "danger" })
-        return
-      }
-      setDraft("")
-      draftFiles.resetFor(active.id)
-      clearHomeDraft()
-      navigate(to.chat(where.org, projectId, nextThread), { kept: { sentTurn: { text, attachments: attachmentsToSend } } })
+    const currentPath = window.location.pathname
+    const loaded = await attempt(where.runtime, resolveFiles(draftFiles.attachments, "chat"))
+    if (loaded.kind === "failed") {
+      draftFiles.update({ busy: false, attachError: loaded.error ?? "Could not load your files. Reattach them to continue." })
       return
     }
-    if (attachmentsToSend.length > 0 && draftFiles.isStaged) {
-      await attempt(where.runtime, callTool("chat_clearAttachments", { org: where.org, project: projectId, thread: active.id }))
+    const command = draftFiles.retry ?? {
+      tool: active.state === "done" ? "chat_startThread" : sendAction.tool,
+      mode,
+      thread: active.state === "done" ? ids.make("ThreadId") : active.id,
+      clientId: ids.make("IdemKey"),
     }
-    const clientId = ids.make("IdemKey")
-    const input = buildSendInput(sendAction.tool, where.org, projectId, active.id, mode, text, attachmentsToSend, clientId)
-    const outcome = await attempt(where.runtime, callTool(sendAction.tool, input))
-    setBusy(false)
-    const sendFailure = replyFailureMessage(outcome, "Could not send message")
-    if (sendFailure !== undefined) {
-      toast({ title: sendFailure, variant: "danger" })
+    const { tool, thread, clientId } = command
+    const attachments = loaded.value
+    const input = buildSendInput(tool, where.org, projectId, thread, command.mode, text, attachments, clientId)
+    const outcome = await attempt(where.runtime, callTool(tool, input, clientId))
+    if (outcome.kind !== "ok" || outcome.value.kind !== "done") {
+      draftFiles.update({
+        busy: false,
+        retry: confirmedRefusal(outcome) ? undefined : command,
+        attachError: replyFailureMessage(outcome, "Could not send message") ?? "Message delivery is unconfirmed. Try again.",
+      })
+      return
+    }
+    draftFiles.reset()
+    if (thread !== active.id) {
+      if (window.location.pathname === currentPath) {
+        navigate(to.chat(where.org, projectId, thread), { kept: { sentTurn: { text, attachments } } })
+      }
       return
     }
     const nextMsg: ChatMessage = {
@@ -987,13 +959,10 @@ function createChatActions(args: {
       clientId,
       from: "user",
       text,
-      mode: active.state === "waiting" ? undefined : mode,
-      ...(attachmentsToSend.length > 0 ? { attachments: attachmentsToSend } : {}),
+      mode: tool === "chat_answer" ? undefined : command.mode,
+      ...(attachments.length > 0 ? { attachments } : {}),
     }
-    setLocalMessages((prev) => ({ ...prev, [active.id]: [...(prev[active.id] ?? []), nextMsg] }))
-    setDraft("")
-    draftFiles.resetFor(active.id)
-    clearHomeDraft()
+    setLocalMessages((prev) => ({ ...prev, [scope]: [...(prev[scope] ?? []), nextMsg] }))
   }
 
   const retryBuild = async () => {
@@ -1005,23 +974,20 @@ function createChatActions(args: {
   }
 
   const approvePlanAndBuild = async () => {
-    setBusy(true)
-    setModeByThread((prev) => ({ ...prev, [active.id]: "build" }))
-    await attempt(where.runtime, callTool("chat_setMode", { org: where.org, project: projectId, thread: active.id, mode: "Build" }))
-    const outcome = await attempt(where.runtime, callTool("chat_answer", {
-      org: where.org,
-      project: projectId,
-      thread: active.id,
-      answer: "Approved — proceed with building this plan.",
-      message: "Approved — proceed with building this plan.",
-    }))
-    setBusy(false)
-    const failure = replyFailureMessage(outcome, "Could not start building the plan")
-    if (failure !== undefined) {
-      toast({ title: failure, variant: "danger" })
+    if (draftFiles.attachments.length) {
+      draftFiles.update({ attachError: "Send or remove your draft files before approving a build." })
       return
     }
-    toast({ title: "Plan approved — building now", variant: "success" })
+    setBusy(true)
+    const changed = await attempt(where.runtime, callTool("chat_setMode", { org: where.org, project: projectId, thread: active.id, mode: "Build" }))
+    if (changed.kind !== "ok" || changed.value.kind !== "done") {
+      setBusy(false)
+      toast({ title: replyFailureMessage(changed, "Could not switch to build mode") ?? "Could not confirm build mode", variant: "danger" })
+      return
+    }
+    setModeByThread((prev) => ({ ...prev, [scope]: "build" }))
+    const message = "Approved — proceed with building this plan."
+    await runAction("chat_answer", { thread: active.id, answer: message, message }, "Plan approved — building now")
   }
 
   return { runAction, handleModeChange, sendMessage, retryBuild, approvePlanAndBuild }
@@ -1034,18 +1000,16 @@ export function ChatScreen({ where }: { readonly where: Where }) {
   const projectId = (project?.id ?? where.route.params.project ?? "") as ProjectId
   const canBuild = may(where.orgFrame?.role, "build")
   const threadId = (where.route.params.thread ?? (ids.parse("ProjectId", projectId) ? rootThreadId(projectId) : "main")) as ThreadId
-  const defaultThreadId = ids.parse("ThreadId", threadId) ? threadId : "root"
+  const defaultThreadId = where.route.params.thread ?? (ids.parse("ThreadId", threadId) ? threadId : "root")
 
   const chatLive = useFrame(where.runtime, projectId ? chatOf(where.org, projectId, threadId) : undefined, "missing")
   const live = valueOf(chatLive)
-  const watchProjectCell = Boolean(projectId) && (!project || !live || live.threads.every((t) => t.state === "unstarted" || t.state === "working"))
+  const watchProjectCell = Boolean(projectId) && (!project || project.settingUp !== undefined || !live ||
+    live.threads.some((thread) => thread.state === "unstarted" || thread.state === "working" || thread.state === "waiting"))
   const projectLive = valueOf(useFrame(where.runtime, watchProjectCell ? projectStateOf(where.org, projectId) : undefined, "missing"))
   const listedThreads = valueOf(useFrame(where.runtime, projectId ? threadsOf(where.org, projectId) : undefined, "missing"))?.threads
 
   const [modeByThread, setModeByThread] = useState<Readonly<Record<string, "plan" | "build">>>({})
-  const [draft, setDraft] = useState(() => here.kept.prompt ?? "")
-  const [dismissedThreadError, setDismissedThreadError] = useState(false)
-  const [busy, setBusy] = useState(false)
   const [localMessages, setLocalMessages] = useState<Readonly<Record<string, ReadonlyArray<ChatMessage>>>>({})
   const [autoMergeOverride, setAutoMergeOverride] = useState<{ readonly value: boolean; readonly syncedFrom: boolean | undefined } | undefined>(undefined)
   const [goalStopped, setGoalStopped] = useState(false)
@@ -1066,7 +1030,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
     messages: [],
   }
   const liveThreads = live && live.threads.length > 0 ? live.threads : [fallbackThread]
-  const active = liveThreads.find((t) => t.id === where.route.params.thread) ?? liveThreads[0] ?? fallbackThread
+  const active = (where.route.params.thread ? liveThreads.find((t) => t.id === where.route.params.thread) : liveThreads[0]) ?? fallbackThread
   const activeTab: InspectionTab = panelTabState?.threadId === active.id ? panelTabState.tab : initialPanel
   const setActiveTab = (tab: InspectionTab) => setPanelTabState({ threadId: active.id, tab })
   const checksLive = currentChecks(active, valueOf(useFrame(where.runtime, canBuild ? checksOf(where.org, projectId, threadId, active) : undefined, "missing")))
@@ -1076,16 +1040,8 @@ export function ChatScreen({ where }: { readonly where: Where }) {
   const handoffLive = valueOf(useFrame(where.runtime, needHandoff ? handoffOf(where.org, projectId, threadId) : undefined, "missing"))
   const containerLive = valueOf(useFrame(where.runtime, projectId ? containerOf(where.org, projectId, active.containerId ?? active.buildState?.containerId) : undefined, "missing"))
 
-  const draftFiles = useChatAttachments({
-    where,
-    projectId,
-    active,
-    canBuild,
-    initialAttachments: here.kept.attachments,
-    defaultThreadId,
-    setBusy,
-    toast,
-  })
+  const draftFiles = useChatDraft(where, projectId, active, canBuild, here.kept)
+  const { scope, busy } = draftFiles
 
   const threads = mergeSidebarThreads(liveThreads, listedThreads, active)
   const serverAutoMerge = live?.autoMerge
@@ -1093,9 +1049,9 @@ export function ChatScreen({ where }: { readonly where: Where }) {
     ? autoMergeOverride.value
     : (serverAutoMerge ?? false)
 
-  const mode: "plan" | "build" = modeByThread[active.id] ?? active.mode ?? "build"
+  const mode: "plan" | "build" = modeByThread[scope] ?? active.mode ?? "build"
 
-  const messages = reconcileMessages(active, here.kept.sentTurn, localMessages[active.id] ?? [])
+  const messages = reconcileMessages(active, here.kept.sentTurn, localMessages[scope] ?? [])
   const asleepDevice = active.asleepDevice ?? handoffLive?.asleepDevice
   const showConflict = active.conflict === true
   const showHandoff = asleepDevice !== undefined && !handedOffIds.includes(active.id)
@@ -1120,10 +1076,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
     mode,
     canBuild,
     sendAction,
-    draft,
     draftFiles,
-    setDraft,
-    setBusy,
     setModeByThread,
     setLocalMessages,
     toast,
@@ -1141,10 +1094,16 @@ export function ChatScreen({ where }: { readonly where: Where }) {
       />
 
       <section aria-label={activeTitle} className="flex min-w-0 flex-col gap-4">
+        {projectLive?.phase === "Provisioning" ? (
+          <p role="status" className="text-sm text-muted-foreground">
+            Setting up · {projectLive.provisioned} of 4
+            {projectLive.retryAt ? ` · Next attempt ${new Date(projectLive.retryAt).toLocaleString()}` : null}
+          </p>
+        ) : null}
         <ChatBanners
           where={where}
           active={active}
-          threadError={dismissedThreadError ? undefined : here.kept.threadError}
+          threadError={draftFiles.dismissed ? undefined : here.kept.threadError}
           watchTrouble={watchTrouble}
           goal={live?.goal}
           goalStopped={goalStopped}
@@ -1153,7 +1112,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
           showConflict={showConflict}
           canBuild={canBuild}
           busy={busy}
-          onDismissThreadError={() => setDismissedThreadError(true)}
+          onDismissThreadError={() => draftFiles.update({ dismissed: true })}
           onContinueThread={() => void runAction("chat_continueThread", { thread: active.id }, "Continuing thread on your account")}
           onStopGoal={() => void runAction("swarm_stopGoal", { goal: live?.goal?.id }, "Swarm goal stopped", () => setGoalStopped(true))}
           onHandOff={() => void runAction("handoff_handOff", { thread: active.id, target: "Cloud" }, "Continuing in the cloud", () => setHandedOffIds((prev) => [...prev, active.id]))}
@@ -1206,17 +1165,17 @@ export function ChatScreen({ where }: { readonly where: Where }) {
           <ChatComposer
             mode={mode}
             threadState={active.state}
-            draft={draft}
+            draft={draftFiles.text}
             attachments={draftFiles.attachments}
             attachError={draftFiles.attachError}
-            busy={busy || Boolean(active.merging)}
+            busy={busy}
             disabledAttach={active.state === "done"}
             sendLabel={sendAction.label}
             onModeChange={(next) => void handleModeChange(next)}
-            onDraftChange={setDraft}
+            onDraftChange={draftFiles.setDraft}
             onAddFiles={(files) => void draftFiles.addFiles(files)}
             onRemoveAttachment={(id) => void draftFiles.remove(id)}
-            onClearAttachments={() => void draftFiles.clearAll()}
+            onClearAttachments={() => void draftFiles.remove()}
             onSend={() => void sendMessage()}
             onStartNewThread={startNewThread}
           />

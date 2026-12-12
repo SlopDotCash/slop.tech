@@ -89,6 +89,15 @@ const nonToolSnakeTokens = new Set([
   "list_invalidated",
   "user_code",
   "offline_access",
+  "client_id",
+  "redirect_uri",
+  "response_type",
+  "code_challenge",
+  "code_challenge_method",
+  "max_age",
+  "ba_param",
+  "error_description",
+  "access_denied",
 ])
 
 it(`Web tool names and watch targets match Control's real 191-tool and 16-area host registry (spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"; spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it")`, () => {

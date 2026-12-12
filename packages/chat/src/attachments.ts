@@ -37,6 +37,7 @@ export const ALLOWED_ATTACHMENT_SUMMARY = "Images, HTML, PDF, Markdown, or text 
 export type AttachmentEncoding = "utf8" | "base64"
 
 export interface PromptAttachment {
+  readonly sha256?: string
   readonly id: string
   readonly name: string
   readonly mimeType: string
@@ -47,6 +48,8 @@ export interface PromptAttachment {
 }
 
 export interface PromptAttachmentInput {
+  readonly sha256?: string
+  readonly stored?: boolean
   readonly id?: string
   readonly name: string
   readonly mimeType?: string
@@ -184,6 +187,7 @@ export function normalizeAttachment(input: PromptAttachmentInput, fallbackIndex:
     mimeType,
     kind,
     bytes: input.bytes,
+    ...(input.sha256 === undefined ? {} : { sha256: input.sha256 }),
     ...(input.content === undefined ? {} : { content: input.content }),
     encoding,
   }

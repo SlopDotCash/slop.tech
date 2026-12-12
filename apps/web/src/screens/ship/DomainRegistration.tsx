@@ -1,9 +1,10 @@
 // spec/billing/index.md, "A domain order reserves the entire price from paid balance and settles or releases once"; spec/hosting/index.md, "Story: Use my own domain"; spec/approvals/index.md, "Story: Step up for anything risky"
 import { Alert, Badge, Button, Card, CardTitle, Checkbox, Input, Label } from "@repo/ui"
-import { BuyDomainInput, canQuoteDomain, canReserveDomain, type DomainOrderSchema, liveRegistrationLimitCents, minimumTopUp, QuoteDomainInput, type QuoteUnavailableReason } from "@vc/billing"
+import { budgetFor, BuyDomainInput, canQuoteDomain, canReserveDomain, type DomainOrderSchema, liveRegistrationLimitCents, minimumTopUp, QuoteDomainInput, type QuoteUnavailableReason } from "@vc/billing"
 import { type AskId, ids, type IdemKey } from "@vc/kit"
 import { Option, Schema } from "effect"
-import { useState } from "react"
+import { type ReactNode, useState } from "react"
+import { Link } from "../../Link.tsx"
 import { quoteExpiredAt } from "../../frames.vibe"
 import { useLive } from "../../live.ts"
 import { usd } from "../../money.ts"
@@ -11,7 +12,7 @@ import { attempt } from "../../run.ts"
 import { hasPasskey, registerPasskey, verifyStepUp } from "../../session.vibe"
 import { may } from "../../shell/may.ts"
 import { meterOf, useFrame, valueOf } from "../../shell/watches.ts"
-import type { Where } from "../../shell/where.ts"
+import { to, type Where } from "../../shell/where.ts"
 import { callTool } from "../../transport.vibe"
 import { releaseAsk, type ReleaseProject } from "./release.vibe"
 
@@ -60,7 +61,7 @@ function Quote({ where, offer, idem, blocked, onCancel }: {
   readonly where: Where
   readonly offer: Purchase
   readonly idem: IdemKey
-  readonly blocked?: string
+  readonly blocked?: ReactNode
   readonly onCancel: () => void
 }) {
   const [accepted, setAccepted] = useState(false)
@@ -150,7 +151,8 @@ function Quote({ where, offer, idem, blocked, onCancel }: {
 export function DomainRegistration({ where, project }: { readonly where: Where; readonly project: ReleaseProject }) {
   const role = where.orgFrame?.role
   const eligible = may(role, "topUp") && ids.parse("OrgId", project.org) && ids.parse("ProjectId", project.project)
-  const registration = valueOf(useFrame(where.runtime, eligible ? meterOf(project.org) : undefined, "missing"))?.registration
+  const meter = valueOf(useFrame(where.runtime, eligible ? meterOf(project.org) : undefined, "missing"))
+  const registration = meter?.registration
   const [draft, setDraft] = useState("")
   const [requested, setRequested] = useState<{ id: IdemKey; hostname: string; mode: "sandbox" | "live" }>()
   const [busy, setBusy] = useState(false)
@@ -169,12 +171,16 @@ export function DomainRegistration({ where, project }: { readonly where: Where; 
   const holdPending = orders.some((order) => order.status === "reserved" || order.status === "checking" || order.status === "review")
   const awaitingPrice = searchOrder && (!current || current.status === "requested")
   const offer = !alreadyRegistered && current?.status === "quoted" ? Option.getOrUndefined(price({ ...current, acceptedTerms: true })) : undefined
-  const blocked = offer && !offer.sandbox && offer.registrationCents > liveRegistrationLimitCents
-    ? unavailableReason.exceeds_limit
-    : offer && !canReserveDomain(wallet, offer.registrationCents, role) ? (
-    wallet.balance < offer.registrationCents ? `Add paid funds to your wallet. Trial credit cannot cover a domain. Top up at least ${usd(Math.max(minimumTopUp, offer.registrationCents - wallet.balance))} in Billing.`
-      : "The price must fit the available organization and project spending caps."
-  ) : undefined
+  const blocked = !offer ? undefined
+    : !offer.sandbox && offer.registrationCents > liveRegistrationLimitCents ? unavailableReason.exceeds_limit
+    : !meter.refunds || !Number.isSafeInteger(meter.refunds.refundableCents) || meter.refunds.refundableCents < wallet.balance
+      ? "The wallet balance needs review. Contact support to verify the original Stripe payments before adding funds."
+    : offer.registrationCents > budgetFor(wallet, true) ? "The price must fit the available organization and project spending caps."
+    : !canReserveDomain(wallet, offer.registrationCents, role) ? <>
+        Add paid funds to your wallet. Trial credit cannot cover a domain. Top up at least {usd(Math.max(minimumTopUp, offer.registrationCents - wallet.balance))}.{" "}
+        <Link className="underline" target="_blank" rel="noopener noreferrer" to={to.orgPlace(project.org, "billing")}>Open billing in a new tab</Link>
+      </>
+    : undefined
   const query = lookup({ ...project, hostname })
   const disabled = busy || alreadyRegistered || awaitingPrice || Option.isNone(query)
   const search = async () => {
@@ -203,7 +209,7 @@ export function DomainRegistration({ where, project }: { readonly where: Where; 
       : mode === "disabled" ? <p>New registrations are unavailable.</p>
       : pilotUsed ? <p role="status">This organization has used its one live registration.</p>
       : !canQuoteDomain(wallet, role) ? <p>Activate the wallet to check prices.</p>
-      : offer && searchOrder ? <Quote key={JSON.stringify(offer)} where={where} offer={offer} idem={searchOrder.id} blocked={blocked} onCancel={() => setRequested(undefined)} />
+      : offer && searchOrder ? <Quote key={JSON.stringify([offer, !!blocked])} where={where} offer={offer} idem={searchOrder.id} blocked={blocked} onCancel={() => setRequested(undefined)} />
       : <form className="grid gap-2" onSubmit={(event) => { event.preventDefault(); void search() }}>
           <Label htmlFor="domain-search">Find a domain</Label>
           <p className="text-sm text-muted-foreground">Enter the complete name, including its extension. Cloudflare checks availability and whether Slop can register it.</p>

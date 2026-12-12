@@ -24,7 +24,7 @@ export type {
   PromptAttachment,
   PromptAttachmentInput,
 } from "./attachments.ts"
-export { chat, groupOf, snapshotOf } from "./chat.vibe"
+export { chat, chatWithAdmission, groupOf, snapshotOf, type AttachmentReader, type ProjectAdmission, type ProjectReadiness } from "./chat.vibe"
 export type { ChatMetaRow, ThreadBuildState, ThreadDiffFile, ThreadGroup, ThreadSnapshot, ThreadTurn } from "./chat.vibe"
 export { ChatProviders, makeChatProviders } from "./providers.vibe"
 export type { HarnessDispatch, LlmReply, WorkspaceExecInput, WorkspaceExecResult, WorkspaceMergeInput, WorkspaceMergeResult } from "./providers.vibe"

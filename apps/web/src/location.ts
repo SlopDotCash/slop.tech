@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react"
-import { isPromptAttachment, type PromptAttachment } from "./attachments.ts"
+import { draftOwner, isPromptAttachment, loadHomeDraft, type PromptAttachment } from "./attachments.ts"
 import { type AliasFacts, canonical, match, type Route } from "./routes.ts"
 
 export interface SentTurn {
@@ -8,6 +8,7 @@ export interface SentTurn {
 }
 
 export interface Kept {
+  readonly person?: string
   readonly prompt?: string
   readonly attachments?: ReadonlyArray<PromptAttachment>
   readonly sentTurn?: SentTurn
@@ -36,11 +37,19 @@ const sentTurnOf = (value: unknown): SentTurn | undefined => {
 const keptOf = (state: unknown): Kept => {
   if (typeof state !== "object" || state === null) return {}
   const record = state as Record<string, unknown>
+  const person = typeof record.person === "string" ? record.person : undefined
   const prompt = typeof record.prompt === "string" ? record.prompt : undefined
   const attachments = Array.isArray(record.attachments) ? record.attachments.filter(isPromptAttachment) : undefined
   const sentTurn = sentTurnOf(record.sentTurn)
   const threadError = typeof record.threadError === "string" && record.threadError.trim() !== "" ? record.threadError : undefined
+  const ids = record.draftFileIds
+  if (Array.isArray(ids) && ids.length) {
+    const stored = loadHomeDraft()
+    if (ids.length !== stored.attachments.length || !stored.attachments.every((file, i) => file.id === ids[i])) return {}
+    return { ...stored, threadError }
+  }
   return {
+    person,
     ...(prompt === undefined ? {} : { prompt }),
     ...(attachments !== undefined && attachments.length > 0 ? { attachments } : {}),
     ...(sentTurn === undefined ? {} : { sentTurn }),
@@ -55,10 +64,12 @@ function read(): Here {
   return { href: `${pathname}${search}${hash}`, hash, route: match(pathname, search), kept: keptOf(window.history.state) }
 }
 
-function changed() {
-  here = read()
+function publish(next: Here) {
+  here = next
   for (const listener of [...listeners]) listener()
 }
+
+const changed = () => publish(read())
 
 export function settle(facts: AliasFacts) {
   const to = canonical(window.location, facts)
@@ -66,8 +77,11 @@ export function settle(facts: AliasFacts) {
 }
 
 export function navigate(to: string, options: { readonly replace?: boolean; readonly kept?: Kept } = {}) {
-  const state = options.kept ?? {}
-  const fallback = state.prompt === undefined ? {} : { prompt: state.prompt }
+  const kept: Kept = options.kept ? { ...options.kept, person: draftOwner() } : {}
+  const state = kept.attachments?.length
+    ? { draftFileIds: kept.attachments.map((file) => file.id), threadError: kept.threadError, person: kept.person }
+    : kept.sentTurn?.attachments.length ? {} : kept
+  const fallback = "prompt" in state && state.prompt !== undefined ? { prompt: state.prompt, person: kept.person } : {}
   try {
     if (options.replace) window.history.replaceState(state, "", to)
     else window.history.pushState(state, "", to)
@@ -75,7 +89,7 @@ export function navigate(to: string, options: { readonly replace?: boolean; read
     if (options.replace) window.history.replaceState(fallback, "", to)
     else window.history.pushState(fallback, "", to)
   }
-  changed()
+  publish({ ...read(), kept })
 }
 
 function subscribe(listener: () => void) {
@@ -89,4 +103,7 @@ function subscribe(listener: () => void) {
 
 const snapshot = () => (here ??= read())
 
-export const useHere = (): Here => useSyncExternalStore(subscribe, snapshot)
+export function useHere(): Here {
+  const current = useSyncExternalStore(subscribe, snapshot)
+  return current.kept.person && current.kept.person !== draftOwner() ? { ...current, kept: {} } : current
+}
