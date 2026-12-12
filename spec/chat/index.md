@@ -225,7 +225,9 @@ pure def steer(t: Thread, by: Actor): Thread =
 ### A thread is handed in for review only when nothing it started is still running
 
 A new thread reads the project on main, or the repository's default branch
-if main does not yet exist. A plan records the commit it read. An imported
+if main does not yet exist. If its branch name is already taken before
+the thread has recorded a commit, it stops before generation and leaves
+the existing branch untouched. A plan records the commit it read. An imported
 project outside the editor's supported format stops before generation.
 
 Only its agent hands it in, so a working thread whose agent was stopped is

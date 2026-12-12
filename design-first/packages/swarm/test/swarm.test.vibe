@@ -1,12 +1,37 @@
 // spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/swarm/index.md, "Story: Wire and tool bindings for goals and swarm"
 import { assert, it } from "@effect/vitest"
-import { ids } from "@vc/kit"
+import { ids, repoName, taskBranch } from "@vc/kit"
 import type { CellRef, InstanceKey, OrgId, ProjectId, Reply, Signal } from "@vc/kit"
-import { fullTwinLayer, inCells, makeRepo, onMain, pushBranch, sendHttp } from "@vc/harness"
+import { fullTwinLayer, inCells, makeRepo, onMain, pushBranch, sendHttp, startWorkerHttpServer } from "@vc/harness"
 import { Twins } from "@vc/twins"
 import type { Goal } from "../gen/swarm.ts"
 import { swarm } from "../src/index.ts"
 import { memberOf, runOf } from "./session.auth.vibe"
+
+module node {
+  import type { WorkerFetchHandler } from "@vc/harness"
+
+  export interface AfterCommand { run: (() => Promise<unknown>) | undefined }
+
+  /** @throws {never} */
+  export function observingBoat(twin: string, after: AfterCommand): WorkerFetchHandler {
+    return async (request) => {
+      const url = new URL(request.url)
+      const body = request.body === null ? undefined : await request.arrayBuffer()
+      const response = await fetch(twin + url.pathname + url.search, { method: request.method, headers: request.headers, body })
+      if (response.ok && url.pathname.endsWith("/commands") && after.run !== undefined) {
+        const run = after.run
+        after.run = undefined
+        await run()
+      }
+      return response
+    }
+  }
+}
+
+import { observingBoat, type AfterCommand } from node
+
+const RepoLog = Schema.Struct({ result: Schema.Array(Schema.Struct({ sha: Schema.String })) })
 
 const storyGoal = `spec/swarm/index.md, "Story: Give a goal and let it run"`
 const storyParallel = `spec/swarm/index.md, "Story: Work in parallel, always"`
@@ -27,16 +52,19 @@ function stagesOf(goal: Goal) {
 
 const accountId = "0123456789abcdef0123456789abcdef"
 
-it.live(`Give a goal and let it run: tasks start, each in a container of its own, once their needs merge, only a task's run hands it in, checks merge its branch into main in git or repair it, a branch that conflicts with main goes back to its helper, a merge that cannot be made once its retries run out goes back too and a third such failure fails the goal, the final checks finish the goal, a lost container starts its task again, even once its work was handed in, and a late result of the lost attempt changes nothing, a helper that cannot work gives its task up and the goal fails at once, two tasks whose checks pass together are each merged once, a task that needs one not planned before it is refused, and the project's next goal runs beside the finished one (${storyGoal}; ${storyParallel}; ${storyWires})`, () =>
+it.live(`Give a goal and let it run: tasks start, each in a container of its own, once their needs merge, only a task's run hands it in, checks merge its branch into main in git or repair it, a branch that conflicts with main goes back to its helper, a merge that cannot be made once its retries run out goes back too and a third such failure fails the goal, the final checks finish the goal, a lost container starts its task again, even once its work was handed in, and a late result of the lost attempt changes nothing, a helper that cannot work gives its task up and the goal fails at once, two tasks whose checks pass together are each merged once, neither a lost attempt nor a changed branch can publish unchecked work, a task that needs one not planned before it is refused, and the project's next goal runs beside the finished one (${storyGoal}; ${storyParallel}; ${storyWires})`, () =>
   effect {
-    const { endpoints } = try Twins
+    const twins = try Twins
+    const { endpoints } = twins
+    const after: AfterCommand = { run: undefined }
+    const boat = try promise(() => startWorkerHttpServer(observingBoat(endpoints.boat.replace(/\/+$/, ""), after)))
     const store = { apiUrl: endpoints.artifacts.replace(/\/+$/, ""), accountId, namespace: "vibecloud", token: "cf_twin_token" }
     const namespace = `swarm-${ids.make("IdemKey")}`
-    const cells = try inCells([swarm], {
+    const cells = try (inCells([swarm], {
       schedule: "eager",
       namespace,
       secrets: { BOAT_API_KEY: "boat_twin_swarm", TWIN_NAMESPACE: namespace, ARTIFACTS_API_TOKEN: store.token, CLOUDFLARE_ACCOUNT_ID: accountId, ARTIFACTS_NAMESPACE: store.namespace },
-    })
+    }) |> Effect.provideService(%, Twins, { ...twins, endpoints: { ...endpoints, boat: boat.url } }))
     try ensuring(effect {
       const org: OrgId = ids.make("OrgId")
       const project: ProjectId = ids.make("ProjectId")
@@ -58,6 +86,15 @@ it.live(`Give a goal and let it run: tasks start, each in a container of its own
       const signal = (wire: string, msg: unknown) => effect {
         try rt.command({ kind: "signal", signal: wireSignal(at, at, goal, wire, msg) })
         try cells.settle()
+      }
+      const checked = (task: number, attempt: number) => effect {
+        const ref = encodeURIComponent(`refs/heads/${taskBranch(goal, task)}`)
+        const url = `${store.apiUrl}/client/v4/accounts/${accountId}/artifacts/namespaces/${store.namespace}/repos/${repoName(repo)}/log?ref=${ref}&limit=1`
+        const response = try Effect.tryPromise(() => sendHttp("GET", url, { headers: { authorization: `Bearer ${store.token}` } }))
+        const log = try Schema.decodeUnknownEffect(RepoLog)(response.json)
+        const commit = log.result[0]?.sha
+        if (commit === undefined) return try die(new Error("the task branch has no Git commit"))
+        return { runKey: `${goal}/task-${task}-${attempt}`, commit }
       }
       const plan = (needs: ReadonlyArray<ReadonlyArray<number>>, on = rt, cell = at) => effect {
         for (const each of needs) try on.command({ kind: "signal", signal: wireSignal(cell, cell, goal, "buildsOpenSwarm", { needs: each }) })
@@ -82,7 +119,7 @@ it.live(`Give a goal and let it run: tasks start, each in a container of its own
       try same(stagesOf(try read), ["Checking", "Waiting"])
 
       try pushed("task/g1/0", { "app.txt": "zero\n" }, false)
-      try signal("checksPassSwarm", { runKey: "g1/task-0-0" })
+      try signal("checksPassSwarm", try checked(0, 0))
       const second = try read
       try same([stagesOf(second), try main("app.txt")], [["Merged", "Working"], "zero\n"])
       const next = second.tasks[1]?.container ?? ""
@@ -93,15 +130,15 @@ it.live(`Give a goal and let it run: tasks start, each in a container of its own
       const repaired = try read
       try same([stagesOf(repaired), repaired.tasks[1]?.repairs, repaired.tasks[1]?.container], [["Merged", "Working"], 1, next])
       try same(try asRun("swarm_handIn", { task: 1 }, next), "done")
-      try signal("checksPassSwarm", { runKey: "g1/task-1-0" })
-      try same(stagesOf(try read), ["Merged", "Checking"])
       try pushed("task/g1/1", { "app.txt": "one\n" }, false)
-      try signal("checksPassSwarm", { runKey: "g1/task-1-1" })
+      try signal("checksPassSwarm", try checked(1, 0))
+      try same(stagesOf(try read), ["Merged", "Checking"])
+      try signal("checksPassSwarm", try checked(1, 1))
       const conflicted = try read
       try same([stagesOf(conflicted), conflicted.tasks[1]?.repairs, conflicted.tasks[1]?.container, try main("app.txt")], [["Merged", "Working"], 2, next, "zero\n"])
       try same(try asRun("swarm_handIn", { task: 1 }, next), "done")
       try pushed("task/g1/1", { "app.txt": "zero\none\n" }, true)
-      try signal("checksPassSwarm", { runKey: "g1/task-1-2" })
+      try signal("checksPassSwarm", try checked(1, 2))
       try same([stagesOf(try read), try main("app.txt")], [["Merged", "Merged"], "zero\none\n"])
 
       try signal("checksFinalSwarm", { passed: false })
@@ -109,7 +146,7 @@ it.live(`Give a goal and let it run: tasks start, each in a container of its own
       try same([fixing.phase, fixing.fixes, stagesOf(fixing)], ["Running", 1, ["Merged", "Merged", "Working"]])
       try same(try asRun("swarm_handIn", { task: 2 }, fixing.tasks[2]?.container ?? ""), "done")
       try pushed("task/g1/2", { "fix.txt": "fixed\n" }, true)
-      try signal("checksPassSwarm", { runKey: "g1/task-2-0" })
+      try signal("checksPassSwarm", try checked(2, 0))
       try signal("checksFinalSwarm", { passed: true })
       const finished = try read
       try same([finished.phase, finished.checked, stagesOf(finished), try main("app.txt"), try main("fix.txt")], ["Done", true, ["Merged", "Merged", "Merged"], "zero\none\n", "fixed\n"])
@@ -125,7 +162,7 @@ it.live(`Give a goal and let it run: tasks start, each in a container of its own
       try same(try asRun("swarm_handIn", { task: 0 }, lostContainer), "NotPermitted")
       try same(try asRun("swarm_handIn", { task: 0 }, newContainer), "done")
       try pushed("task/g2/0", { "next.txt": "next\n" }, true)
-      try signal("checksPassSwarm", { runKey: "g2/task-0-1" })
+      try signal("checksPassSwarm", try checked(0, 1))
       try signal("checksFinalSwarm", { runKey: "g2/main-0", passed: true })
       try same([(try read).phase, (try readOf("g1")).phase], ["Done", "Done"])
 
@@ -145,7 +182,7 @@ it.live(`Give a goal and let it run: tasks start, each in a container of its own
         try same(try asRun("swarm_handIn", { task: 0 }, unmergeable), "done")
         try pushed("task/g4/0", { "late.txt": `attempt ${attempt}\n` }, true)
         try refuseMerge(status, times)
-        try signal("checksPassSwarm", { runKey: `g4/task-0-${attempt}` })
+        try signal("checksPassSwarm", try checked(0, attempt))
       }
       try handInFailingMerge(0, 503, 8)
       const retrying = try read
@@ -181,7 +218,7 @@ it.live(`Give a goal and let it run: tasks start, each in a container of its own
       try same(try asRun("swarm_abandon", { task: 0 }, ids.make("ContainerId")), "NotPermitted")
       try same(try asRun("swarm_handIn", { task: 1 }, parallel.tasks[1]?.container ?? ""), "done")
       try pushed("task/g6/1", { "abandoned.txt": "pending\n" }, true)
-      try rt.command({ kind: "signal", signal: wireSignal(at, at, goal, "checksPassSwarm", { runKey: "g6/task-1-0" }) })
+      try rt.command({ kind: "signal", signal: wireSignal(at, at, goal, "checksPassSwarm", try checked(1, 0)) })
       try same(try asRun("swarm_abandon", { task: 0 }, hopeless), "done")
       const abandoned = try read
       try same([abandoned.phase, stagesOf(abandoned), abandoned.tasks[0]?.repairs, try main("abandoned.txt")], ["Failed", ["Ended", "Ended", "Ended"], 0, undefined])
@@ -198,13 +235,37 @@ it.live(`Give a goal and let it run: tasks start, each in a container of its own
         try pushed(`task/g7/${task}`, { [`together-${task}.txt`]: `${task}\n` }, true)
       }
       const machinesBefore = try mergeMachines
-      for (const task of [0, 1]) try rt.command({ kind: "signal", signal: wireSignal(at, at, goal, "checksPassSwarm", { runKey: `g7/task-${task}-0` }) })
+      for (const task of [0, 1]) try rt.command({ kind: "signal", signal: wireSignal(at, at, goal, "checksPassSwarm", try checked(task, 0)) })
       try cells.settle()
       const mergedTogether = try read
       try same(
         [stagesOf(mergedTogether), (try mergeMachines) - machinesBefore, try main("together-0.txt"), try main("together-1.txt")],
         [["Merged", "Merged"], 2, "0\n", "1\n"],
       )
+
+      goal = "g8"
+      try plan([[]])
+      const original = (try read).tasks[0]?.container ?? ""
+      try pushed("task/g8/0", { "race.txt": "lost\n" }, true)
+      try same(try asRun("swarm_handIn", { task: 0 }, original), "done")
+      after.run = () => Effect.runPromise(rt.command({ kind: "signal", signal: wireSignal(at, at, goal, "containersLoseSwarm", { task: 0 }) }))
+      try signal("checksPassSwarm", try checked(0, 0))
+      const replaced = (try read).tasks[0]
+      const replacement = replaced?.container ?? ""
+      try same([replaced?.stage, replaced?.repairs, replacement !== original, try main("race.txt")], ["Working", 1, true, undefined])
+
+      try pushed("task/g8/0", { "race.txt": "checked\n" }, true)
+      try same(try asRun("swarm_handIn", { task: 0 }, replacement), "done")
+      const passed = try checked(0, 1)
+      try pushed("task/g8/0", { "race.txt": "not checked\n" }, true)
+      try signal("checksPassSwarm", passed)
+      const moved = (try read).tasks[0]
+      try same([moved?.stage, moved?.repairs, try main("race.txt")], ["Working", 2, undefined])
+
+      try pushed("task/g8/0", { "race.txt": "repaired\n" }, true)
+      try same(try asRun("swarm_handIn", { task: 0 }, replacement), "done")
+      try signal("checksPassSwarm", try checked(0, 2))
+      try same([stagesOf(try read), try main("race.txt")], [["Merged"], "repaired\n"])
 
       const otherProject: ProjectId = ids.make("ProjectId")
       const other: CellRef = { kind: "project", org, project: otherProject }
@@ -216,7 +277,7 @@ it.live(`Give a goal and let it run: tasks start, each in a container of its own
       const suspended = try cells.transport(memberOf(org)).tool("swarm_readGoal", { org, project: otherProject, goal: "g1" }, ids.make("IdemKey"))
       const halted = (suspended.kind === "done" ? suspended.value : undefined) as Goal
       try same([halted.phase, halted.suspended, stagesOf(halted)], ["Stopped", true, ["Ended", "Ended"]])
-    }, cells.close())
+    }, ensuring(cells.close(), promise(() => boat.close())))
   } |> Effect.provide(%, fullTwinLayer(["clock", "boat", "artifacts"])),
   120_000,
 )

@@ -19,7 +19,6 @@ import {
   emitChecksPassSwarm,
   emitChecksResultChat,
   emitChecksStoreCache,
-  pauseGrace,
   stageAt,
   stageCount,
   toolReadChecks,
@@ -798,12 +797,7 @@ const checksAccepts = [
   accept<ChecksEvent, unknown, void, PausePayload>(
     acceptBillingPauseChecks,
     PausePayload,
-    (msg) => {
-      const finished = msg.finished === true
-      const rawSeconds = msg.seconds ?? pauseGrace
-      const seconds = finished ? Math.min(pauseGrace, Math.max(1, rawSeconds)) : pauseGrace
-      return { event: { type: "pauseRun", finished, seconds }, detail: undefined }
-    },
+    (msg) => ({ event: { type: "pauseRun", finished: msg.finished === true, seconds: msg.seconds ?? 0 }, detail: undefined }),
     () => checksSelf,
   ),
   accept<ChecksEvent, unknown, void, StopPayload>(

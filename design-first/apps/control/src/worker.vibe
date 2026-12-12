@@ -1,4 +1,4 @@
-// spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/projects/index.md, "Story: Keep my work mine"
+// spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/projects/index.md, "Story: Keep my work mine"; spec/design/index.md, "The design offers its reads and direct edits as tools"
 import type { Acting, AreaModule, BoundTool, CellRef, Clock, Evidence, IdemKey, InstanceKey, OrgId, Reply, ReservedSlug, ToolError } from "@vc/kit"
 import { ProviderInputs, Reason, answeredOutside, cellName, ids, parseCellName, spaceOf, unwiredEndpoints } from "@vc/kit"
 import { mayReadRecord } from "@vc/models"
@@ -202,8 +202,12 @@ effect function runTool(edge: Edge, matched: ReadonlyArray<string>) {
   if (evidence === undefined) return unauthorized()
   const header = edge.request.headers["idempotency-key"] ?? try sure(() => ids.make("IdemKey"))
   const name = Effect.try(() => decodeURIComponent(matched[1] ?? "")) catch () => ""
-  const called = try call(offeredTo(edge.tools, evidence), name, try body(edge), evidence, `api/${subjectOf(evidence)}/${header}` as IdemKey, edge.url.origin)
-  return json(called.reply, called.status)
+  const idem = evidence.kind === "review"
+    ? try sure(() => `review/${JSON.stringify([evidence.link, evidence.name ?? "", header])}`)
+    : `api/${subjectOf(evidence)}/${header}`
+  const { reply, status } = try call(offeredTo(edge.tools, evidence), name, try body(edge), evidence, idem as IdemKey, edge.url.origin)
+  if (evidence.kind === "review" && reply.kind === "done") return json({ kind: reply.kind, value: reply.value, seq: reply.seq }, status)
+  return json(reply, status)
 }
 
 effect function forwardAuth(edge: Edge) {
@@ -241,13 +245,17 @@ effect function watcher(edge: Edge, evidence: Evidence, { cell, area, key }: Cel
   if (host !== undefined && readByReasonOnly(evidence, (viewer) => host.reads(key, viewer))) return undefined
   const who = try Effect.option(acting(evidence, cell, "read", area))
   if (Option.isNone(who)) return undefined
+  if (evidence.kind === "review" && area === "design") {
+    if (cell.kind !== "project" || key !== "design" || host === undefined) return undefined
+    return { viewer: who.value, sequenceOnly: true }
+  }
   if (host !== undefined && !permits(who.value, host.reads(key, who.value), "read")) return undefined
-  return who.value
+  return { viewer: who.value, sequenceOnly: false }
 }
 
-effect function stillWatching(edge: Edge, subscription: CellSubscription) {
+effect function stillWatching(edge: Edge, subscription: CellSubscription, sequenceOnly: boolean) {
   const evidence = try signedIn(edge)
-  return evidence !== undefined && (try watcher(edge, evidence, subscription)) !== undefined
+  return evidence !== undefined && (try watcher(edge, evidence, subscription))?.sequenceOnly === sequenceOnly
 }
 
 effect function watch(edge: Edge) {
@@ -282,16 +290,16 @@ effect function watch(edge: Edge) {
       continue
     }
     const { sub, cell, area, key } = subscription
-    const who = try watcher(edge, evidence, subscription)
-    if (who === undefined) {
+    const access = try watcher(edge, evidence, subscription)
+    if (access === undefined) {
       streams.push(refusedWatch(sub))
       continue
     }
     allowed += 1
-    streams.push(cells.watch(cell, area, key, who).pipe(
+    streams.push(cells.watch(cell, area, key, access.viewer).pipe(
       Stream.mapEffect((frame) => effect {
-        if (!(try Effect.provideContext(stillWatching(edge, subscription), context))) throw { kind: "Forbidden" as const }
-        return try sse("frame", { sub, frame })
+        if (!(try Effect.provideContext(stillWatching(edge, subscription, access.sequenceOnly), context))) throw { kind: "Forbidden" as const }
+        return try sse("frame", { sub, frame: access.sequenceOnly ? { seq: frame.seq, state: null } : frame })
       }),
       Stream.catch(() => refusedWatch(sub)),
     ))
