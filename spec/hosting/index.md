@@ -197,6 +197,20 @@ pure def stepADeployLeavesOtherThreadsAlone(before: App, via: str, after: App): 
     before.threads.every(t => checkedOf(t, after) == checkedOf(t, before) implies previewOf(t, after) == previewOf(t, before))
 ```
 
+### A new push keeps the previous checked preview and its expiry
+
+While the next build runs, or if it fails or stops, a builder can still
+open the last working preview of the same thread. It keeps its original
+expiry and access checks. The previous preview identifies its own commit
+and gives no approval to merge or release the new one.
+
+```quint
+pure def stepPushKeepsCheckedPreview(before: App, via: str, after: App): bool =
+  via == "push" implies
+    after.previews == before.previews and
+    before.threads.every(t => checkedOf(t, after) == checkedOf(t, before))
+```
+
 ### A live preview opens only for a signed-in member whose role holds Preview
 
 A preview address is not public. It opens for a person signed in to the

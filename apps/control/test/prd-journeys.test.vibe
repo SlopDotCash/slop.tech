@@ -705,7 +705,10 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/checks/ind
         const active = productionAreas(group, routes, { deliver: (signal) => deliver(signal) })
         const secrets = { CF_ACCOUNT_ID: accountId, ARTIFACTS_TOKEN: "cf_twin_token", ARTIFACTS_NAMESPACE: "vibecloud", CACHE_BUCKET: "vc-cache" }
         try Effect.tryPromise(() => sendHttp("POST", `${endpoints.r2}/__control/buckets`, { body: { account: accountId, name: secrets.CACHE_BUCKET } }))
-        const cells = try inCells(active, { dir, namespace, policy: policiesFor("20"), webhooks: false, secrets })
+        const cells = try inCells(active, {
+          dir, namespace, policy: policiesFor("20"), webhooks: false,
+          secrets: { ...secrets, WFP_RUNTIME_TOKEN: dispatch.token, CLOUDFLARE_DISPATCH_NAMESPACE: dispatch.dispatchNamespace, TWIN_NAMESPACE: namespace },
+        })
         deliver = (signal) => effect {
           const target = try cells.at(signal.to)
           return try target.command({ kind: "signal", signal })
@@ -917,20 +920,29 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/checks/ind
             try same([try read(), try lookup()], [null, undefined])
           }
           const thread = ids.make("ThreadId")
-          const previewId = "verified-preview"
+          const previewRef = `refs/heads/thread/${thread}`
+          const pushPreview = (id: string, revision: string) => effect {
+            observations.sha = revision
+            try projectCell.command({
+              kind: "outside", type: "repo.pushed", id,
+              body: { id, org, project, thread, ref: previewRef, sha: revision, via: "edge" },
+            })
+          }
+          const readPreview = () => effect {
+            const watched = try firstFrame(projectCell.watch("hosting", "" as InstanceKey, releaseOwner(org, person)))
+            const details = try Schema.decodeUnknownEffect(Schema.Struct({
+              previews: Schema.Array(Schema.Struct({
+                threadId: Schema.String, previewUrl: Schema.String, sha: Schema.String, state: Schema.String,
+                lastGood: Schema.optionalKey(Schema.Struct({ sha: Schema.String, previewUrl: Schema.NonEmptyString })),
+              })),
+            }))(watched?.rows?.[0])
+            return details.previews.find((row) => row.threadId === thread)
+          }
           const nextSha = "b".repeat(40)
-          observations.sha = nextSha
-          try projectCell.command({
-            kind: "outside", type: "repo.pushed", id: previewId,
-            body: { id: previewId, org, project, thread, ref: `refs/heads/thread/${thread}`, sha: nextSha, via: "edge" },
-          })
+          try pushPreview("verified-preview", nextSha)
           try cells.settle()
           for (let attempt = 0; attempt < 3 && observations.disposed < 3; attempt += 1) try cells.advance(5 * 60_000)
-          const watched = try (projectCell.watch("hosting", "" as InstanceKey, releaseOwner(org, person)) |> Stream.take(%, 1) |> Stream.runCollect(%))
-          const details = try Schema.decodeUnknownEffect(Schema.Struct({
-            previews: Schema.Array(Schema.Struct({ threadId: Schema.String, previewUrl: Schema.String, sha: Schema.String, state: Schema.String })),
-          }))(watched[0]?.rows?.[0])
-          const preview = details.previews.find((row) => row.threadId === thread)
+          const preview = try readPreview()
           try same([preview?.state, preview?.sha, preview?.previewUrl.startsWith(`https://${ingress}/_slop/preview/`)], ["Live", nextSha, true])
           if (!preview) return try Effect.die("No preview for the checked thread")
           const response = try serve(preview.previewUrl)
@@ -956,6 +968,25 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/checks/ind
             const failure = diagnostic.stages.find((entry) => entry.status === "fail")
             try same([failure?.name, failure?.log?.includes("dependency"), diagnostic.checkLog.includes("private-")], ["Types", true, false])
             try check(diagnostic.checkLog.length < 320 && (try serve(preview.previewUrl)).status === 200, "show a short explanation and keep the working preview available")
+            const cancelled = "e".repeat(40)
+            const brokenUpdate = "f".repeat(40)
+            try pushPreview("superseded-preview", cancelled)
+            try pushPreview("failed-update", brokenUpdate)
+            try cells.settle()
+            for (let attempt = 0; attempt < 3 && observations.disposed < 5; attempt += 1) try cells.advance(5 * 60_000)
+            const checkResult = (commit: string) => effect {
+              const frame = try firstFrame(projectCell.watch("checks", checksRunKey(previewRef, commit), releaseOwner(org, person)))
+              return (try Schema.decodeUnknownEffect(Schema.Struct({ result: Schema.String }))(frame?.state)).result
+            }
+            try same([try checkResult(cancelled), try checkResult(brokenUpdate)], ["Cancelled", "Failed"])
+            const pending = try readPreview()
+            try same([pending?.sha, pending?.state, pending?.previewUrl, pending?.lastGood?.sha], [brokenUpdate, "Building", "", nextSha])
+            if (!pending?.lastGood) return try Effect.die("Expected the previous checked preview")
+            const previous = try serve(pending.lastGood.previewUrl)
+            try same([previous.status, previous.headers.get("x-slop-revision"), try Effect.promise(() => previous.text())], [200, nextSha, served.text])
+            try same((try serve(pending.lastGood.previewUrl.replace(nextSha, brokenUpdate))).status, 404)
+            const wrongRelease = try Effect.result(session.tool("hosting_requestApproval", { ...release, sha: nextSha }, ids.make("IdemKey")))
+            try check(Result.isFailure(wrongRelease), "a previous preview is not a release candidate")
           }
           const deleteKey = ids.make("IdemKey")
           const confirm = try Effect.result(session.tool("projects_remove", repo, deleteKey))
@@ -967,10 +998,25 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/checks/ind
           try cells.settle()
           try same(try browserAvailable("Web"), false)
           try same([(try serve(url)).status, (try serve(preview.previewUrl)).status], [404, 404])
+          if (stage === "staging") try same((try readPreview())?.lastGood, undefined)
           try session.tool("projects_restore", repo, ids.make("IdemKey"))
           try cells.settle()
           try same(try browserAvailable("Web"), true)
           try same((try serve(url)).status, 200)
+          if (stage === "staging") {
+            try same((try readPreview())?.lastGood?.sha, nextSha)
+            const replacement = sha
+            observations.typeError = undefined
+            const disposed = observations.disposed
+            try pushPreview("fixed-preview", replacement)
+            try cells.settle()
+            for (let attempt = 0; attempt < 3 && observations.disposed === disposed; attempt += 1) try cells.advance(5 * 60_000)
+            const fixed = try readPreview()
+            if (!fixed) return try Effect.die("Expected a fixed preview")
+            const live = try serve(fixed.previewUrl)
+            try same([fixed.state, fixed.sha, fixed.lastGood, live.status, live.headers.get("x-slop-revision"), (try serve(preview.previewUrl)).status],
+              ["Live", replacement, undefined, 200, replacement, 404])
+          }
           const legacy = openDatabase(dbPathFor(dir, projectRef))
           legacy.run("DELETE FROM row WHERE area = 'dispatch' AND kind = 'projectPolicy'")
           routesDb.run("DELETE FROM dispatch_project_policy WHERE org_id = ? AND project_id = ?", org, project)
@@ -990,6 +1036,8 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/checks/ind
             try cells.advance((trialLength * 24 + graceHours) * 3_600_000)
             try same(try hostingStatus(), ["stopped", 503])
             try same(try browserAvailable("WebApp"), false)
+            const expired = try readPreview()
+            try same([expired?.state, expired?.previewUrl, expired?.lastGood], ["Lapsed", "", undefined])
             unavailable = true
             try wallet.command({
               kind: "outside", type: "stripe.checkout.session.completed", id: "restart", receipt: "restart",
@@ -1002,6 +1050,8 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/checks/ind
             try cells.advance(2 * minuteMs)
             try same(try hostingStatus(), ["live", 200])
             try same(try browserAvailable("WebApp"), true)
+            const restored = try serve(url)
+            try same([restored.headers.get("x-slop-revision"), try Effect.promise(() => restored.text())], [sha, served.text])
           }
         }, effect {
           routesDb.close()

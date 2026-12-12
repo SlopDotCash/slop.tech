@@ -102,14 +102,8 @@ export interface DeployPreviewOptions {
   readonly bundle?: string
 }
 
-export interface PreviewRecord {
-  readonly thread: number
-  readonly threadId?: string
-  readonly scriptName: string
-  readonly sha?: string
-  readonly previewUrl: string
-  readonly state: "Live" | "Lapsed" | "Building" | "Failed"
-  readonly updatedAt: number
+export type PreviewRecord = Readonly<Omit<StoredPreviewRow, "previous">> & {
+  readonly lastGood?: { readonly sha: string; readonly previewUrl: string }
 }
 
 export interface HostingDetailRow {
@@ -153,6 +147,13 @@ type HostingDetail = {
   readonly publishedRevision?: true
 } | undefined
 
+schema PreviewRegistration {
+  threadId: string
+  sha: string
+  scriptName: string
+  registration: string
+}
+
 schema StoredPreviewRow {
   thread: number
   threadId?: string
@@ -161,8 +162,16 @@ schema StoredPreviewRow {
   previewUrl: string
   state: "Live" | "Lapsed" | "Building" | "Failed"
   updatedAt: number
+  previous?: PreviewRegistration
 }
 const StoredPreviewRowJson = Schema.fromJsonString(StoredPreviewRow)
+
+function lastRegistration(row: StoredPreviewRow): PreviewRegistration | undefined {
+  if (row.state === "Lapsed") return undefined
+  if (row.state !== "Live") return row.previous
+  const { threadId, sha, scriptName, previewUrl } = row
+  return threadId && sha && previewUrl ? { threadId, sha, scriptName, registration: previewUrl } : undefined
+}
 
 const dayMs = 24 * 60 * 60 * 1000
 const hostingSelf: Role!! = Effect.succeed("Owner" as Role)
@@ -192,7 +201,7 @@ effect function readStoredPreview(key: InstanceKey, thread: number) {
   return row === undefined ? undefined : Option.getOrUndefined(Schema.decodeUnknownOption(StoredPreviewRowJson)(row.body))
 }
 
-effect function writeStoredPreview(key: InstanceKey, record: PreviewRecord) {
+effect function writeStoredPreview(key: InstanceKey, record: StoredPreviewRow) {
   const store = try CellStore
   store.run(
     "insert into row (area, kind, id, body) values ('hosting', 'preview', ?, ?) on conflict (area, kind, id) do update set body = excluded.body",
@@ -201,13 +210,13 @@ effect function writeStoredPreview(key: InstanceKey, record: PreviewRecord) {
   )
 }
 
-effect function readAllStoredPreviews(key: InstanceKey): ReadonlyArray<PreviewRecord>!never!CellStore {
+effect function readAllStoredPreviews(key: InstanceKey): ReadonlyArray<StoredPreviewRow>!never!CellStore {
   const store = try CellStore
   const k = key as string
   const rows = store.rows<{ readonly id: string; readonly body: string }>(
     "select id, body from row where area = 'hosting' and kind = 'preview'",
   )
-  const out: Array<PreviewRecord> = []
+  const out: Array<StoredPreviewRow> = []
   for (const row of rows) {
     const matches = k === "" ? /^\d+$/.test(row.id) : row.id.startsWith(`${k}:`)
     if (!matches) continue
@@ -235,11 +244,13 @@ const hostingLens = (work?: PublicationWork): Lens<App, App, HostingDetail> => (
       const previewUrl = ""
       const nextThreadId = detail.threadId ?? existing?.threadId
       const nextSha = detail.sha ?? detail.checked?.source.sha ?? existing?.sha
+      const previous = work?.issuePreview && existing && currentState === "Live" ? lastRegistration(existing) : undefined
       try writeStoredPreview(key, {
         thread: detail.thread,
         ...(nextThreadId !== undefined ? { threadId: nextThreadId } : {}),
         scriptName,
         ...(nextSha !== undefined ? { sha: nextSha } : {}),
+        ...(previous && previous.threadId === nextThreadId ? { previous } : {}),
         previewUrl,
         state,
         updatedAt: Date.now(),
@@ -249,7 +260,7 @@ const hostingLens = (work?: PublicationWork): Lens<App, App, HostingDetail> => (
       if (accepted.previews[thread]?.state === "Lapsed") {
         const existing = try readStoredPreview(key, thread)
         if (existing !== undefined && existing.state !== "Lapsed") {
-          try writeStoredPreview(key, { ...existing, state: "Lapsed", updatedAt: Date.now() })
+          try writeStoredPreview(key, { ...existing, previous: undefined, previewUrl: "", state: "Lapsed", updatedAt: Date.now() })
         }
       }
     }
@@ -258,19 +269,22 @@ const hostingLens = (work?: PublicationWork): Lens<App, App, HostingDetail> => (
     const app = try baseHostingLens.load(key)
     const stored = try readAllStoredPreviews(key)
     const byThread = new Map<number, PreviewRecord>()
-    for (const item of stored) {
+    for (const row of stored) {
+      const { previous: _previous, ...item } = row
       const appPreview = app.previews[item.thread]
       const reconciledState: PreviewRecord["state"] = appPreview?.state === "Lapsed" ? "Lapsed" : item.state
       let previewUrl = ""
-      if (reconciledState === "Live" && appPreview?.state === "Live" && !app.paused && !app.stopped) {
-        if (!work?.issuePreview) previewUrl = item.previewUrl
-        else if (item.sha && item.threadId && item.previewUrl) {
-          previewUrl = work.issuePreview({
-            registration: item.previewUrl, thread: item.thread, threadId: item.threadId, sha: item.sha, scriptName: item.scriptName,
-          }) catch () => ""
+      let lastGood: PreviewRecord["lastGood"]
+      if (appPreview?.state === "Live" && !app.paused && !app.stopped) {
+        const receipt = lastRegistration(row)
+        if (!work?.issuePreview && reconciledState === "Live") previewUrl = item.previewUrl
+        else if (work?.issuePreview && receipt && receipt.threadId === item.threadId) {
+          const url = work.issuePreview({ ...receipt, thread: item.thread }) catch () => ""
+          if (reconciledState === "Live") previewUrl = url
+          else if (url) lastGood = { sha: receipt.sha, previewUrl: url }
         }
       }
-      byThread.set(item.thread, { ...item, previewUrl, state: reconciledState })
+      byThread.set(item.thread, { ...item, previewUrl, state: reconciledState, ...(lastGood ? { lastGood } : {}) })
     }
     for (const thread of app.threads) {
       if (byThread.has(thread)) continue
@@ -757,7 +771,7 @@ function makeDeployPreviewJob(work?: PublicationWork): Job<HostingEvent, App, Ho
         } else {
           state = "Failed"
         }
-        const record: PreviewRecord = {
+        const record: StoredPreviewRow = {
           thread: jobInput.thread,
           ...(jobInput.threadId !== undefined ? { threadId: jobInput.threadId } : {}),
           scriptName: jobInput.scriptName,
@@ -775,7 +789,8 @@ function makeDeployPreviewJob(work?: PublicationWork): Job<HostingEvent, App, Ho
         const current = try readStoredPreview(key, record.value.thread)
         if (Option.isNone(prepared) || !current || current.state !== "Building" || current.sha !== record.value.sha ||
             current.threadId !== record.value.threadId || (prepared.value.uploadedAlready && current.scriptName !== record.value.scriptName)) return { kind: "stale" as const }
-        try writeStoredPreview(key, record.value)
+        const previous = record.value.state === "Failed" ? current.previous : undefined
+        try writeStoredPreview(key, { ...record.value, previous })
       }
     },
   }
@@ -784,24 +799,21 @@ function makeDeployPreviewJob(work?: PublicationWork): Job<HostingEvent, App, Ho
 const expirePreviewJob: Job<HostingEvent, App, HostingProvider> = {
   name: "hosting_expire_preview",
   when: (_accepted: App, event: HostingEvent) => event.type === "expirePreview",
-  prepare: ({ cell, key, accepted }) => effect {
-    const entries: Array<{ readonly thread: number; readonly scriptName: string }> = []
-    for (const thread of accepted.threads) {
-      if (accepted.previews[thread]?.state === "Lapsed") {
-        const stored = try readStoredPreview(key, thread)
-        entries.push({
-          thread,
-          scriptName: stored?.scriptName ?? previewScriptNameForCell(cell, key as string, thread),
-        })
-      }
-    }
+  prepare: ({ key, event }) => effect {
+    if (event.type !== "expirePreview") return { kind: "skip" as const }
+    const stored = try readStoredPreview(key, event.thread)
+    if (!stored) return { kind: "skip" as const }
+    const entries = [{ thread: event.thread, scriptName: stored.scriptName }]
     return { kind: "run" as const, input: { entries } satisfies ExpirePreviewJobInput }
   },
-  perform: (key: InstanceKey, _accepted: App, _idem, { input }) =>
+  perform: (key: InstanceKey, _accepted: App, _idem, { cell, input, currentState }) =>
     effect {
       const decoded = Option.getOrUndefined(Schema.decodeUnknownOption(ExpirePreviewJobInput)(input))
       const provider = try HostingProvider
       for (const entry of decoded?.entries ?? []) {
+        if (entry.scriptName !== previewScriptNameForCell(cell, key as string, entry.thread)) continue
+        const app = decodeState(try currentState) catch () => undefined
+        if (app?.previews[entry.thread]?.state !== "Lapsed") continue
         provider.deletePreview((key as string) || "app", entry.thread, entry.scriptName) catch () => false
       }
       return [] as ReadonlyArray<HostingEvent>
