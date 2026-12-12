@@ -133,6 +133,9 @@ export schema ProjectCellFrame {
   readonly waiting: number
   readonly mirrored: boolean
   readonly prompt?: string
+  readonly importRepo?: string
+  readonly importError?: string
+  readonly importRevision?: { readonly ref: string; readonly sha: string }
   readonly createdAt?: number
 }
 
@@ -378,6 +381,8 @@ const normalizeBuildState = (value: unknown): Record<string, unknown> | undefine
   return {
     phase,
     currentStep: str(value.currentStep),
+    ...(value.listing !== undefined ? { listing: value.listing } : {}),
+    ...(typeof value.requirements === "string" ? { requirements: value.requirements } : {}),
     steps,
     ...(typeof value.containerId === "string" ? { containerId: value.containerId } : {}),
     ...(typeof value.sandboxId === "string" ? { sandboxId: value.sandboxId } : {}),
@@ -414,6 +419,9 @@ function walletCosts(raw: Record<string, unknown>, spent: number) {
 
 export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: ReadonlyArray<unknown>): unknown {
   if ("list" in watch || !isRecord(raw)) return raw
+  if (watch.area === "prd" && watch.key === "" && !Array.isArray(raw.sections)) {
+    return { sections: rows?.filter((row) => isRecord(row) && row.kind === "section") ?? [] }
+  }
   if (watch.area === "identity" && watch.schema === (OrgFrame as unknown)) {
     return {
       name: str(raw.name),
@@ -474,6 +482,10 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
       running: num(raw.running),
       waiting: num(raw.waiting),
       mirrored: raw.mirrored === true,
+      ...(typeof metaRec?.importRepo === "string" ? { importRepo: metaRec.importRepo } : {}),
+      ...(typeof metaRec?.importError === "string" ? { importError: metaRec.importError } : {}),
+      ...(isRecord(metaRec?.importRevision) && typeof metaRec.importRevision.sha === "string" && typeof metaRec.importRevision.ref === "string"
+        ? { importRevision: { ref: metaRec.importRevision.ref, sha: metaRec.importRevision.sha } } : {}),
       ...(typeof metaRec?.prompt === "string" ? { prompt: metaRec.prompt } : {}),
       ...(typeof metaRec?.createdAt === "number" ? { createdAt: metaRec.createdAt } : {}),
     }

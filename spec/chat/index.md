@@ -38,7 +38,7 @@ under it, how often it was steered and how often its checks failed, whether
 the person stopped its agent, whether its agent was already put back once,
 whether its checks passed, whether its checks failed while it waits for a
 place (on screen, Checks failed), whether the project's composer is in Plan
-or Build (Build at first), whether the project allows auto-merge, whether
+or Build (initially Build, with Plan selected when starting from the home prompt), whether the project allows auto-merge, whether
 the project is paused, whether the project has a free place under
 its parallel limit (it has at first), whether the project is mirrored to
 GitHub (not at first), whether its merge conflicted with main (on screen,
@@ -571,7 +571,13 @@ pure def alwaysChecksAreOfHandedInWork(t: Thread): bool = t.checksPassed implies
 
 ### Failing checks send a thread back to work, and an agent starts on it
 
-Nobody has to act. The thread goes back to work, as a fresh start that may
+A failed check on the submitted revision returns a short diagnosis to the
+conversation. The coordinator repairs the changed files and resubmits them
+through the same checks. After three unsuccessful repairs in a row it asks
+for direction before using more credit. A new user instruction starts a new
+attempt. A superseded result cannot start work on a newer revision.
+
+Each failed check sends the thread back to work, as a fresh start that may
 again be put back once, as soon as its project has a free place under its
 parallel limit; until then it stays ready for review, marked Checks failed,
 as a task of a goal does

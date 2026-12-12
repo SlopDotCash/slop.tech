@@ -103,15 +103,16 @@ function toBytes(content: string | Uint8Array): Uint8Array {
 }
 
 function toBase64(bytes: Uint8Array): string {
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary);
+  const parts: string[] = [];
+  const chunk = 3 * 8192;
+  for (let offset = 0; offset < bytes.length; offset += chunk) {
+    parts.push(btoa(String.fromCharCode(...bytes.subarray(offset, offset + chunk))));
+  }
+  return parts.join("");
 }
 
 export async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  const digest = await crypto.subtle.digest("SHA-256", copy);
+  const digest = await crypto.subtle.digest("SHA-256", new Uint8Array(bytes));
   const view = new Uint8Array(digest);
   let hex = "";
   for (const b of view) hex += b.toString(16).padStart(2, "0");

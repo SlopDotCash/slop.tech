@@ -1,0 +1,20 @@
+.desktop iframe {
+  min-width: 720px;
+  min-height: 620px;
+}
+
+@media (width < 64rem) {
+  .desktop:not(.full) {
+    container-type: size;
+    overflow: hidden;
+  }
+
+  .desktop:not(.full) iframe {
+    --ratio: min(1, tan(atan2(100cqw, 720px)));
+
+    width: max(100%, 720px);
+    height: max(620px, calc(100cqh / var(--ratio)));
+    transform-origin: left top;
+    transform: scale(var(--ratio));
+  }
+}

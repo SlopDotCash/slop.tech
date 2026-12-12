@@ -1,9 +1,9 @@
 // spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/prd/index.md, "Story: See whether each rule holds"
 import {
-  CellStore, accept, bindTools, defineArea, emit, host, wholeState,
+  CellStore, accept, bindTools, defineArea, emit, host, ids, wholeState,
 } from "@vc/kit"
 import type {
-  CellRef, GenMachine, InstanceKey, Job, OrgId, ProjectId, ThreadId,
+  CellRef, GenMachine, InstanceKey, Job, Lens, OrgId, ProjectId, ThreadId, ToolError,
 } from "@vc/kit"
 import * as Prd from "../gen/prd.effect.vibe"
 import type { Count, Event, Section, Shown, Standing } from "../gen/prd.effect.vibe"
@@ -19,6 +19,9 @@ export interface StoryStanding {
 }
 
 export interface SectionSnapshot {
+  readonly body?: string
+  readonly title?: string
+  readonly thread?: string
   readonly state: Section
   readonly standings: ReadonlyArray<StoryStanding>
   readonly rules: Count
@@ -54,19 +57,82 @@ const sectionMachine: GenMachine<Section, Event, undefined, Section> = {
   decodeState: Prd.decodeState,
 }
 
-const sectionLens = wholeState<Section, Section>(Prd.decodeState, Prd.initial)
+const baseLens = wholeState<Section, Section>(Prd.decodeState, Prd.initial)
 
-effect function readSectionState(key: InstanceKey): Section!! {
+schema SentStory {
+  id: number
+  thread: string
+  version: number
+}
+
+schema SectionText {
+  body: string
+  title: string
+  handoffs: ReadonlyArray<SentStory>
+}
+
+const parseText = Schema.decodeUnknownOption(Schema.fromJsonString(SectionText))
+
+function textOf(key: string, raw: string | null) {
+  return (raw === null ? undefined : Option.getOrUndefined(parseText(raw))) ?? { body: "", title: key, handoffs: [] }
+}
+
+const drift = { InStep: "ok", PrdAhead: "prd", SpecAhead: "spec", BothMoved: "both" } as const satisfies Record<Standing, string>
+
+const parseStateJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
+
+effect function storedSections(key: InstanceKey, all: boolean) {
   const store = try Effect.serviceOption(CellStore)
-  if (Option.isNone(store)) return Prd.initial
-  const [row] = store.value.rows<{ readonly state: string }>(
-    "select state from machine where area = ? and key = ?",
-    "prd",
-    key,
+  const rows = Option.isNone(store) ? [] : store.value.rows<{ key: string; state: string; body: string | null }>(
+    "select m.key, m.state, t.body from machine m left join row t on t.area = m.area and t.kind = 'text' and t.id = m.key where m.area = 'prd' and (? = 1 or m.key = ?) order by m.rowid",
+    all ? 1 : 0, key,
   )
-  if (row === undefined) return Prd.initial
-  const parsed = Prd.parseState(Effect.try(() => JSON.parse(row.state) as unknown) catch () => undefined)
-  return parsed ?? Prd.initial
+  return rows.flatMap((row) => {
+    const state = Prd.parseState(Option.getOrUndefined(parseStateJson(row.state)))
+    return state ? [{ id: row.key, state, ...textOf(row.key, row.body) }] : []
+  })
+}
+
+effect function readSection(key: InstanceKey) {
+  const [row] = try storedSections(key, false)
+  return { ...sectionSnapshotOf(row?.state ?? Prd.initial), body: row?.body ?? "", title: row?.title ?? key, handoffs: row?.handoffs ?? [] }
+}
+
+const sectionLens: Lens<Section, Section, PrdDetail | undefined> = {
+  load: baseLens.load,
+  write: (key, accepted, detail) => effect {
+    try baseLens.write(key, accepted, undefined)
+    const store = try CellStore
+    if (!accepted.written) store.run("delete from row where area = 'prd' and kind = 'text' and id = ?", key)
+    else if (detail?.text) store.run(
+      "insert into row (area, kind, id, body) values ('prd', 'text', ?, ?) on conflict (area, kind, id) do update set body = excluded.body",
+      key, JSON.stringify(detail.text),
+    )
+  },
+  rows: (key) => effect {
+    const sections = try storedSections(key, key === "")
+    return sections.filter(({ state }) => state.written).map(({ id, title, body, state, handoffs }) => {
+      const active = handoffs.find((sent) => sent.version === state.prdVersion && Prd.canCatchUpStory(state, sent.id))
+      return {
+        kind: "section" as const,
+        id, title, body,
+        version: state.prdVersion,
+        ...(active ? { thread: { id: active.thread, state: "requested" } } : {}),
+        stories: state.stories.map((story) => ({
+          spec: id, story: String(story), title: `Story ${story}`, drift: drift[Prd.standing(state, story)], rules: [],
+        })),
+      }
+    })
+  },
+}
+
+schema EditSection {
+  org: string
+  project: string
+  section: string
+  body?: string
+  title?: string
+  expectedVersion?: number
 }
 
 schema SectionAddress {
@@ -88,6 +154,7 @@ schema SendToAgentInput {
   section: string
   id: number
   thread?: string
+  expectedVersion?: number
 }
 
 function sectionAt(input: { readonly org: string; readonly project: string; readonly section: string }) {
@@ -102,17 +169,27 @@ function sectionAt(input: { readonly org: string; readonly project: string; read
 }
 
 interface PrdDetail {
-  readonly storyId?: number
-  readonly thread?: string
+  readonly text?: SectionText
+  readonly sent?: SentStory
+}
+
+schema StoryDraft {
+  storyId: number
+  body: string
 }
 
 const prdJobs: ReadonlyArray<Job<Event, Section, PrdProviders>> = [{
   name: "draftStory",
   when: (_accepted, event) => event.type === "sendToAgent",
-  perform: (key, accepted) => effect {
+  prepare: ({ event, key }) => effect {
+    if (event.type !== "sendToAgent") return { kind: "skip" as const }
+    const { body } = try readSection(key)
+    return { kind: "run" as const, input: { storyId: event.id, body } satisfies StoryDraft }
+  },
+  perform: (key, _accepted, _idem, { input }) => effect {
+    if (!Schema.is(StoryDraft)(input)) throw { retryable: false }
     const providers = try PrdProviders
-    const storyId = accepted.stories[0] ?? 1
-    try providers.draftStory(key as string, storyId)
+    try providers.draftStory(key, input.storyId, input.body)
     return []
   },
 }]
@@ -124,6 +201,14 @@ const sectionHost = host(sectionMachine, {
   reads: () => "Build",
   jobs: prdJobs,
 })
+
+effect function checkedText(input: EditSection) {
+  const current = try readSection(input.section as InstanceKey)
+  if (input.expectedVersion !== undefined && input.expectedVersion !== current.state.prdVersion) {
+    throw { kind: "NotAnInput", issues: "This section changed. Review the latest version before saving your draft." } satisfies ToolError
+  }
+  return { title: input.title?.trim() || current.title, body: input.body ?? current.body, handoffs: current.handoffs }
+}
 
 const prdTools = bindTools(
   {
@@ -139,28 +224,27 @@ const prdTools = bindTools(
   },
   {
     readPrd: SectionAddress,
-    editPrd: SectionAddress,
+    editPrd: EditSection,
     editSpec: StoryInput,
     sendToAgent: SendToAgentInput,
     catchUpPrd: StoryInput,
     writeStory: StoryInput,
     removeStory: StoryInput,
     removeSection: SectionAddress,
-    writeSection: SectionAddress,
+    writeSection: EditSection,
   },
   {
     readPrd: {
       at: sectionAt,
-      run: (_acting, input) => effect {
-        const state = try readSectionState(input.section as InstanceKey)
-        return sectionSnapshotOf(state)
-      },
+      run: (_acting, input) => readSection(input.section as InstanceKey),
     },
     editPrd: {
       at: sectionAt,
-      run: (_acting, input, send) =>
-        send(input.section as InstanceKey, { type: "editPrd" }, undefined)
-          |> Effect.map(%, ({ after }) => sectionSnapshotOf(after as Section)),
+      run: (_acting, input, send) => effect {
+        const text = try checkedText(input)
+        const { after } = try send(input.section as InstanceKey, { type: "editPrd" }, undefined, { text } satisfies PrdDetail)
+        return { ...sectionSnapshotOf(after as Section), ...text }
+      },
     },
     editSpec: {
       at: sectionAt,
@@ -170,13 +254,21 @@ const prdTools = bindTools(
     },
     sendToAgent: {
       at: sectionAt,
-      run: (_acting, input, send) =>
-        send(
-          input.section as InstanceKey,
-          { type: "sendToAgent", id: input.id },
-          undefined,
-          { storyId: input.id, thread: input.thread } satisfies PrdDetail,
-        ) |> Effect.map(%, ({ after }) => sectionSnapshotOf(after as Section)),
+      run: (_acting, input, send) => effect {
+        const key = input.section as InstanceKey
+        const current = try readSection(key)
+        const thread = ids.parse("ThreadId", input.thread) ?? ids.make("ThreadId")
+        const sent = { id: input.id, thread, version: current.state.prdVersion }
+        if (input.expectedVersion !== undefined && input.expectedVersion !== sent.version) {
+          throw { kind: "NotAnInput", issues: "This section changed. Review it before sending to Chat." } satisfies ToolError
+        }
+        const text = {
+          title: current.title, body: current.body,
+          handoffs: [sent, ...current.handoffs.filter((prior) => prior.id !== input.id && current.state.stories.includes(prior.id))],
+        }
+        const { after } = try send(key, { type: "sendToAgent", id: input.id }, undefined, { text, sent } satisfies PrdDetail)
+        return { ...sectionSnapshotOf(after as Section), thread }
+      },
     },
     catchUpPrd: {
       at: sectionAt,
@@ -204,9 +296,11 @@ const prdTools = bindTools(
     },
     writeSection: {
       at: sectionAt,
-      run: (_acting, input, send) =>
-        send(input.section as InstanceKey, { type: "writeSection" }, undefined)
-          |> Effect.map(%, ({ after }) => sectionSnapshotOf(after as Section)),
+      run: (_acting, input, send) => effect {
+        const text = try checkedText(input)
+        const { after } = try send(input.section as InstanceKey, { type: "writeSection" }, undefined, { text } satisfies PrdDetail)
+        return { ...sectionSnapshotOf(after as Section), ...text }
+      },
     },
   },
 )
@@ -222,14 +316,16 @@ schema CatchUpMsg {
 }
 
 const prdEmits = [
-  emit<Section, PrdDetail | undefined, { readonly thread: string; readonly section: string; readonly storyId: number }>(
+  emit<Section, PrdDetail | undefined, { readonly thread: string; readonly section: string; readonly storyId: number; readonly prompt: string }>(
     Prd.emitPrdSendChat.instance,
     (_after, _before, detail, key) => {
-      const storyId = detail?.storyId ?? 1
+      if (!detail?.sent || !detail.text) return undefined
+      const { thread, id } = detail.sent
       return {
-        thread: detail?.thread ?? `prd-${key as string}-${storyId}`,
-        section: key as string,
-        storyId,
+        thread,
+        section: key,
+        storyId: id,
+        prompt: `Update story ${id} for “${detail.text.title}” to match this PRD section.\n\n${detail.text.body}`,
       }
     },
     (msg, from) => ({ cell: threadOf(from, msg.thread), key: msg.thread as InstanceKey }),
@@ -240,7 +336,12 @@ const prdAccepts = [
   accept(
     Prd.acceptChatMergePrd.instance,
     CatchUpMsg,
-    (msg) => ({ event: { type: "catchUpStory" as const, id: msg.id }, detail: undefined }),
+    (msg, cause, key) => effect {
+      const { handoffs } = try readSection(key)
+      const sent = handoffs.find((prior) => prior.id === msg.id)
+      if (sent && (cause.cell.kind !== "thread" || cause.cell.thread !== sent.thread)) return []
+      return [{ event: { type: "catchUpStory" as const, id: msg.id }, detail: undefined }]
+    },
     () => Effect.succeed(undefined),
   ),
 ]

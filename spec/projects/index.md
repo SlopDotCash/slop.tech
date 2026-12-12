@@ -12,6 +12,13 @@ Why: [PRD, Projects and repositories](../product/prd.md#projects-and-repositorie
 > else, so that I am working on my app before I have thought about a
 > repository, a cache or a server.
 
+Before signing in, a visitor can see Chat, Plan, Design, Build and Publish in
+motion, see the trial and Builder prices, and explore The Feed, slop.cash and
+Sloperator. The examples identify their source revision and separate captured
+screens, stories, requirements and check results from live services. Opening
+one never creates a project, calls a paid agent or publishes anything. The
+home header has just the brand and the sign-in or workspace action.
+
 On screen, a prompt typed on the home page before sign-up is kept through
 sign-up and never asked for again: once the person has connected their
 agent, the project is made from it and opens in its chat, with the prompt as
@@ -68,8 +75,14 @@ pure val eval_witness_sometimesMadeFromKeptPrompt =
 
 ### A builder creates a project from a name, a prompt or an existing repository, and nothing else is asked
 
-An imported repository is checked as any push is. The project remembers
-whether it was made from a prompt, and its PRD holds nothing yet.
+A public GitHub import takes an owner and repository name or their HTTPS
+repository URL. Copy the repository into the project's own storage. Record
+the source URL, the default branch and the commit read back from that copy.
+Until the copy has a verified commit, show the import problem and next
+attempt instead of opening an empty workspace. A local Git import without
+a URL supplies its own first push. Once active, check an imported commit
+as any push is checked. The project remembers whether it was made from a
+prompt, and its PRD holds nothing yet.
 
 ```quint
 pure def canCreate(p: Project, origin: Origin, by: Actor): bool = builds(by) and p.phase == Absent
@@ -608,6 +621,11 @@ pure val emitProjectsStopPool: W::Wire = {
   name: "projectsStopPool", side: W::Emit, from: "projects",
   after: Set("remove", "removeWithOrganization", "deleteStoppedProduction", "restore", "restoreWithOrganization"),
   to: "containers__pool", does: "setStopped", as: "", onRefused: W::Drop, machine: reflected
+}
+pure val emitProjectsImportChecks: W::Wire = {
+  name: "projectsImportChecks", side: W::Emit, from: "projects",
+  after: Set("provision"), to: "checks",
+  does: "arrive", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val emitProjectsStopChecks: W::Wire = {
   name: "projectsStopChecks", side: W::Emit, from: "projects",

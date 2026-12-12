@@ -1,5 +1,5 @@
 export const reservedSlugs = [
-  "pricing", "connect", "start", "signin", "r", "approve", "account", "staff",
+  "examples", "pricing", "connect", "start", "signin", "r", "approve", "account", "staff",
   "api", "mcp", "auth", "hooks", ".well-known", "git", "assets",
 ] as const
 

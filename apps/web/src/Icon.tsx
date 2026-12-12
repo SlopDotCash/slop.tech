@@ -40,7 +40,7 @@ export function Icon({ name, className }: IconProps) {
   return (
     <svg
       aria-hidden
-      viewBox="0 0 24 24"
+      viewBox={name === "brand" ? "0 0 64 64" : "0 0 24 24"}
       className={cn("size-4 shrink-0", className)}
       fill={filled ? "currentColor" : "none"}
       stroke={filled ? "none" : "currentColor"}

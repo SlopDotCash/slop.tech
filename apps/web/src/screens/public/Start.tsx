@@ -340,6 +340,20 @@ export function Start({ runtime, viewer, agent, step, kept }: StartProps) {
     return <FirstOrganization runtime={runtime} viewer={viewer} kept={effectiveKept} onCreated={handleOrgCreated} />
   }
 
+  if (canStartInBrowser && !showAgent && !agent && step !== "project") {
+    return (
+      <div className="mx-auto flex max-w-xl flex-col gap-6 pt-8">
+        <h1 className="text-3xl font-bold tracking-tight">Start in {homeOrg.name}</h1>
+        <Said text={promptText} attachments={attachments} />
+        {error ? <Alert variant="destructive">{error}</Alert> : null}
+        <div className="flex flex-wrap gap-3">
+          <Button disabled={starting} loading={starting} onClick={() => void launchFromPrompt(homeOrg)}>Start in browser</Button>
+          <Button variant="ghost" disabled={starting} onClick={() => setShowAgent(true)}>Connect your agent</Button>
+        </div>
+      </div>
+    )
+  }
+
   if (!showAgent && (step === "project" || justCreated)) {
     return (
       <FirstProject

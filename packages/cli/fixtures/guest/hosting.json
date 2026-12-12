@@ -1,0 +1,72 @@
+{
+  "base": "cbda82f6e19ee54cb3f8989c135f8db7dfe12f68",
+  "source": {
+    "apps/control/src/revision.build.vibe": "e5d826700bac14f34fc455f4fa6580517768670bc20d434eadfcc48fb0c7cd54",
+    "apps/control/src/revision.platform.ts": "52b942096da2ed39da7f8000fc934314fe5406d6f07cbf026de422f27a5ec92f",
+    "packages/hosting/src/revision.vibe": "1f5d90edec35e4b944b3816a63d5e0a48fd8df893a874a235a05cc5de503532a",
+    "packages/hosting/src/cloudflare.ts": "165732d8843beb373ffe427d380723d5635b69cc5bba853ca68b516098c19546",
+    "packages/twins/src/cloudflare.vibe": "b1ff6b092e810f84ee0d9d41cda018bfb6d87cb50c81b10e5c95a281080b6e95",
+    "packages/twins/src/server.vibe": "513e6ca8f36a2a01a59eb889a925763a1b4e03c37a0d71b1870e9abbb3f5529f"
+  },
+  "command": "pnpm --filter @vc/hosting exec vitest run test/showcase.test.vibe --testTimeout=360000",
+  "verifiedAt": "2026-12-12T05:35:58.728Z",
+  "scope": "Slop.tech web packer and bounded reader, then uploadRevision and its loopback Cloudflare twin with local workerd. Each file returned HTTP 200, matching bytes and the pinned x-slop-revision. Checked root and SPA fallback separately.",
+  "limitations": "Uses local web builds from pinned source snapshots and synthetic project IDs. Public Git commit metadata verified separately. Excludes sandbox build, app backend, native host, real accounts and deployment.",
+  "results": {
+    "operator": {
+      "id": "operator",
+      "input": "accepted manifest",
+      "pack": "accepted",
+      "sha": "16c339553a2d28d6144f56dde97de640fefb1b55",
+      "scriptName": "tenant-16c339553a2d-873bdb5856aa8597400f7b1757f6a330cbe0",
+      "files": 38,
+      "bytes": 2291814,
+      "digest": "c26f2c30a73f1108b93694c87d0a653db69e8f95317e9b456fbe76bffcadd1f9",
+      "revisionHeader": "16c339553a2d28d6144f56dde97de640fefb1b55",
+      "paths": [
+        "/",
+        "/demo"
+      ],
+      "browser": {
+        "engine": "Chromium 158.0.8127.18",
+        "path": "/demo",
+        "actions": [
+          "Select the simulated ada-lovelace account",
+          "Confirm it is active",
+          "Reload and confirm the demo reset"
+        ],
+        "errors": []
+      }
+    },
+    "cash": {
+      "id": "cash",
+      "input": "accepted manifest",
+      "pack": "accepted",
+      "sha": "82d95fe18063eeafbf064b59a46af3834d916fdd",
+      "scriptName": "tenant-82d95fe18063-66dd4f96e77a372d0f7c24238e600e400ecf",
+      "files": 111,
+      "bytes": 4275885,
+      "digest": "b8f0c77fd4f8b9a50d37524fdd35e07514cc89477b52e53fe498b40a982fb3e7",
+      "revisionHeader": "82d95fe18063eeafbf064b59a46af3834d916fdd",
+      "paths": [
+        "/",
+        "/showcase-route"
+      ]
+    },
+    "feed": {
+      "id": "feed",
+      "input": "accepted manifest",
+      "pack": "accepted",
+      "sha": "7fcb18b688339a5e0e2eeebb70990a3d19cda33a",
+      "scriptName": "tenant-7fcb18b68833-6d530da3aa20b012b09a6511fafc772b495c",
+      "files": 675,
+      "bytes": 37029465,
+      "digest": "40d94fa8aee8c75af7c9207a1042d99df2c9078bcd77c9466d9330293706ccd2",
+      "revisionHeader": "7fcb18b688339a5e0e2eeebb70990a3d19cda33a",
+      "paths": [
+        "/",
+        "/showcase-route"
+      ]
+    }
+  }
+}

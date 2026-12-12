@@ -816,7 +816,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         if (tool === "review_sendToAgent") {
           return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: { thread: "t-rev" } })
         }
-        if (tool === "prd_writeStory") {
+        if (tool === "prd_sendToAgent") {
           return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: { thread: "t-rev" } })
         }
         if (tool === "approvals_readPending") {
@@ -1063,6 +1063,7 @@ it(`Journey 1 — First app from my agent: connect Claude, confirm device code o
   act(() => navigate(`/${org}/${project}/chat/${reviewed.threadId}`))
   await page.shows("Deposit refund flow")
   await page.shows("Preview ready")
+  await clickButton("Inspect changes")
   await clickButton("Preview")
   await page.shows(reviewed.host)
   assert.strictEqual(document.querySelector('iframe[title="Live preview"]')?.getAttribute("src"), reviewed.previewUrl)
@@ -1196,8 +1197,8 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   const firstThread = setup.srv.toolCalls.find((c) => c.tool === "chat_startThread")
   assert.strictEqual(firstThread?.input.thread, `thr_${firstProjectId.slice(4)}`)
   await setup.lands(`/${org}/${firstProjectId}/chat`)
-  await vi.waitFor(() => assert.exists(document.querySelector(`a[href="/${org}/billing"]`)))
   await setup.shows("Booking deposits")
+  await vi.waitFor(() => assert.exists(document.querySelector(`a[href="/${org}/billing"]`)))
   assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent?.startsWith("Merge")))
   const ready = publishCheckedReview(setup.srv, org, firstProjectId, "Booking deposits")
   await setup.shows("Preview ready")
@@ -1986,7 +1987,7 @@ it(`Journey 10 — Leaving: GitHub sync, Export archive, Delete & Restore projec
   await developer.close()
 }, journeyTimeout)
 
-it(`Journey 11 — Change the requirements: edit PRD section in place, live SSE drift & rule status transition to proved, Quint viewer, and Write the story (spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/prd/index.md, "Story: Follow a link both ways"; spec/prd/index.md, "Story: See whether each rule holds"; spec/checks/index.md, "Story: Check every change")`, async () => {
+it(`Journey 11 — Change the requirements: edit PRD section in place, live SSE drift & rule status transition to proved, Quint viewer, and Update story (spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/prd/index.md, "Story: Follow a link both ways"; spec/prd/index.md, "Story: See whether each rule holds"; spec/checks/index.md, "Story: Check every change")`, async () => {
   const page = await mountLoopback("/tidewater/harbor/prd/deposits?story=s4")
   await page.shows("Deposits and refunds")
   await page.shows("1 failing")
@@ -2025,8 +2026,8 @@ it(`Journey 11 — Change the requirements: edit PRD section in place, live SSE 
   await page.shows("2 proved")
   await clickButton("Quint")
   await page.shows("noOverRefund")
-  await clickButton("Write the story")
-  await vi.waitFor(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "prd_writeStory")))
+  await clickButton("Update story")
+  await vi.waitFor(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "prd_sendToAgent" && c.input.id === 4)))
   await page.lands("/tidewater/harbor/chat/t-rev")
   await page.close()
 }, journeyTimeout)

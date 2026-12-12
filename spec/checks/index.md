@@ -77,7 +77,10 @@ pure val fair_arrive = "weak"
 ### The leased container reports results for the revision it actually checked
 
 The report belongs to one accepted push. Restoring dependencies and verifying
-the project happen on that commit. The final stage also needs the built
+the project happen on that commit. Public GitHub submodules are checked out
+at the commit recorded in the parent repository without its credentials.
+When the workspace includes Eliza and declares its generation step, that
+step runs before the app dependencies build. The final stage also needs the built
 artifact uploaded. A report from an earlier push leaves the current run alone.
 Accepting a report records the restore outcome immediately, then subsequent
 stage results advance the run in order. If provisioning fails before any
@@ -605,6 +608,11 @@ pure val acceptBillingPauseChecks: W::Wire = {
   name: "billingPauseChecks", side: W::Accept, from: "billing",
   after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "passDays", "refund", "closeDormantAndRefund"),
   to: "checks", does: "pauseRun", as: "", onRefused: W::Drop, machine: reflected
+}
+pure val acceptProjectsImportChecks: W::Wire = {
+  name: "projectsImportChecks", side: W::Accept, from: "projects",
+  after: Set("provision"), to: "checks",
+  does: "arrive", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val acceptProjectsStopChecks: W::Wire = {
   name: "projectsStopChecks", side: W::Accept, from: "projects",

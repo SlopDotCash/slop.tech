@@ -14,8 +14,6 @@ import {
   EmptyState,
   Input,
   Label,
-  Select,
-  SelectOption,
   Textarea,
   useToast,
 } from "@repo/ui"
@@ -68,23 +66,21 @@ interface NewProjectDialogProps {
   readonly pauseReason: string | undefined
   readonly open: boolean
   readonly onOpenChange: (open: boolean) => void
-  readonly initialSource: CreateSource
+  readonly source: CreateSource
 }
 
-function NewProjectDialog({ where, pauseReason, open, onOpenChange, initialSource }: NewProjectDialogProps) {
+function NewProjectDialog({ where, pauseReason, open, onOpenChange, source }: NewProjectDialogProps) {
   const { toast } = useToast()
-  const [source, setSource] = useState<CreateSource>(initialSource)
   const [name, setName] = useState("")
   const [prompt, setPrompt] = useState("")
-  const [template, setTemplate] = useState("web")
   const [repoUrl, setRepoUrl] = useState("")
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
 
   const submit = async () => {
     if (busy || pauseReason) return
-    const cleanName = name.trim() || (source === "prompt" ? prompt.trim().split(/\s+/).slice(0, 3).join(" ") : template)
-    if (!cleanName) {
+    const cleanName = name.trim()
+    if (!cleanName && !prompt.trim() && source !== "github") {
       setError("Give your project a name or prompt.")
       return
     }
@@ -97,7 +93,6 @@ function NewProjectDialog({ where, pauseReason, open, onOpenChange, initialSourc
       source,
       name: cleanName,
       prompt: trimmedPrompt || undefined,
-      template: source === "template" ? template : undefined,
       repoUrl: source === "github" ? repoUrl.trim() : undefined,
     })
     setBusy(false)
@@ -108,7 +103,7 @@ function NewProjectDialog({ where, pauseReason, open, onOpenChange, initialSourc
     onOpenChange(false)
     toast({ title: `Started ${outcome.name}`, variant: "success" })
     navigate(
-      to.chat(where.org, outcome.id),
+      source === "github" ? to.spine(where.org, outcome.id, "build") : to.chat(where.org, outcome.id),
       outcome.threadStarted && trimmedPrompt
         ? { kept: { sentTurn: { text: trimmedPrompt, attachments: [] } } }
         : trimmedPrompt || outcome.threadError
@@ -120,7 +115,7 @@ function NewProjectDialog({ where, pauseReason, open, onOpenChange, initialSourc
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
-        <DialogTitle>New project</DialogTitle>
+        <DialogTitle>{source === "github" ? "Import from GitHub" : "New project"}</DialogTitle>
         <form
           className="flex flex-col gap-4"
           onSubmit={(event) => {
@@ -130,20 +125,12 @@ function NewProjectDialog({ where, pauseReason, open, onOpenChange, initialSourc
         >
           {pauseReason ? <Alert variant="warn">{pauseReason}</Alert> : error ? <Alert variant="destructive">{error}</Alert> : null}
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="project-source">Start from</Label>
-            <Select id="project-source" value={source} onValueChange={(v) => setSource(v as CreateSource)}>
-              <SelectOption value="prompt">Prompt</SelectOption>
-              <SelectOption value="template">Template</SelectOption>
-              <SelectOption value="github">GitHub repository</SelectOption>
-            </Select>
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="project-name">Project name</Label>
+            <Label htmlFor="project-name">Project name{source === "github" ? " (optional)" : ""}</Label>
             <Input id="project-name" placeholder="Harbor Booking" value={name} onChange={(e) => setName(e.target.value)} />
           </div>
           {source === "prompt" ? (
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="project-prompt">What do you want to build?</Label>
+              <Label htmlFor="project-prompt">What do you want to build? (optional)</Label>
               <Textarea
                 id="project-prompt"
                 placeholder="A marina berth booking app with deposits and daily reports"
@@ -151,25 +138,15 @@ function NewProjectDialog({ where, pauseReason, open, onOpenChange, initialSourc
                 onChange={(e) => setPrompt(e.target.value)}
               />
             </div>
-          ) : source === "template" ? (
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="project-template">Template</Label>
-              <Select id="project-template" value={template} onValueChange={setTemplate}>
-                <SelectOption value="web">Web application</SelectOption>
-                <SelectOption value="mobile">Web + iOS + Android</SelectOption>
-                <SelectOption value="api">API service</SelectOption>
-                <SelectOption value="blank">Blank workspace</SelectOption>
-              </Select>
-            </div>
           ) : (
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="project-repo">Repository</Label>
-              <Input id="project-repo" placeholder="owner/repository" value={repoUrl} onChange={(e) => setRepoUrl(e.target.value)} />
+              <Label htmlFor="project-repo">Public GitHub repository</Label>
+              <Input id="project-repo" required autoCapitalize="none" spellCheck={false} placeholder="owner/repository" value={repoUrl} onChange={(e) => { setRepoUrl(e.target.value); setError(undefined) }} />
             </div>
           )}
           <CardFooter>
             <DialogClose asChild>
-              <Button variant="ghost">Cancel</Button>
+              <Button type="button" variant="ghost">Cancel</Button>
             </DialogClose>
             <Button type="submit" disabled={busy || !!pauseReason} loading={busy}>Create project</Button>
           </CardFooter>
@@ -295,7 +272,7 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
             <Button
               variant="outline"
               disabled={blocked}
-              onClick={() => setModal({ open: true, source: "template" })}
+              onClick={() => setModal({ open: true, source: "prompt" })}
             >
               New project
             </Button>
@@ -309,14 +286,6 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
             }}
           />
           <div className="flex flex-wrap gap-4 pl-1 text-xs text-muted-foreground">
-            <button
-              type="button"
-              disabled={blocked}
-              className="cursor-pointer hover:text-foreground hover:underline disabled:opacity-50"
-              onClick={() => setModal({ open: true, source: "template" })}
-            >
-              From a template
-            </button>
             <button
               type="button"
               disabled={blocked}
@@ -426,7 +395,7 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
         open={modal.open && canBuild}
         pauseReason={pauseReason}
         onOpenChange={(open) => setModal((prev) => ({ ...prev, open }))}
-        initialSource={modal.source}
+        source={modal.source}
       />
     </div>
   )

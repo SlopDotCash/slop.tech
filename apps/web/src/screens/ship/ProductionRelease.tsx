@@ -1,11 +1,15 @@
 // spec/hosting/index.md, "Story: Ship to production safely"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/identity/index.md, "A person without a passkey adds one when a step asks for it, and the step goes on"
-import { Badge, Button, Card, useToast } from "@repo/ui"
+import { Alert, Badge, Button, Card, useToast } from "@repo/ui"
 import { type AskId, ids, type IdemKey } from "@vc/kit"
 import { useState } from "react"
+import { DocumentText } from "../../DocumentText.tsx"
 import { Link } from "../../Link.tsx"
+import { rootThreadId } from "../../projects.ts"
+import { useFrame, valueOf } from "../../shell/watches.ts"
+import { chatOf, remainingWork } from "../chat/chatFrames.ts"
 import { attempt } from "../../run.ts"
 import { hasPasskey, registerPasskey, verifyStepUp } from "../../session.vibe"
-import { to, type Where } from "../../shell/where.ts"
+import { studioThread, to, type Where } from "../../shell/where.ts"
 import { secureUrl } from "./frames.ts"
 import { releaseAsk, releaseCommand, type HostingRelease, type ReleaseAction, type ReleaseCandidate, type ReleaseProject, sameRelease } from "./release.vibe"
 
@@ -28,9 +32,24 @@ export function ProductionRelease({ where, project, canBuild, canApprove, releas
   const { toast } = useToast()
   const production = release?.production
   const url = secureUrl(production?.url)
-  const offered = release?.candidate
+  const thread = studioThread(where)
+  const target = ids.parse("ThreadId", thread) ?? rootThreadId(project.project)
+  const watch = canBuild && ids.parse("ProjectId", project.project) ? chatOf(project.org, project.project, target) : undefined
+  const report = useFrame(where.runtime, watch, "missing")
+  const active = valueOf(report)?.threads.find((t) => t.id === target)
+  const build = active?.merged ? active.buildState : undefined
+  const revision = where.route.query.get("revision")
+  const intended = revision ?? (thread ? build?.sha : undefined)
+  const resolving = watch && report.kind === "waiting"
+  const unavailable = watch && report.kind === "failed" && report.trouble !== "missing"
+  const unmerged = !revision && watch && (thread ? !build?.sha : active && active.state !== "unstarted" && !active.merged)
+  const waiting = intended && intended !== release?.candidate?.sha && intended !== production?.sha
+  const offered = resolving || unavailable || unmerged || (intended && intended !== release?.candidate?.sha) ? undefined : release?.candidate
   const candidate = offered && !sameRelease(production, offered) ? offered : undefined
   const status = candidate && sameRelease(release?.approval, candidate) ? release?.approval?.status : undefined
+  const reviewed = build?.sha && build.sha === (candidate ?? production)?.sha ? build : undefined
+  const listing = reviewed?.listing
+  const outstanding = remainingWork(reviewed?.requirements)
   const [busy, setBusy] = useState(false)
   const [pending, setPending] = useState<ApprovalPrompt>()
   const prompt = candidate && pending && sameRelease(pending.candidate, candidate) && status === "requested" ? pending : undefined
@@ -89,9 +108,41 @@ export function ProductionRelease({ where, project, canBuild, canApprove, releas
           {canBuild ? <Button asChild size="sm" variant="outline"><Link to={to.chat(project.org, project.project)}>Open project chat</Link></Button> : null}
         </div>
       ) : <span className="text-lg font-medium">{loading ? "Loading production" : release === undefined ? "Production publishing is unavailable" : "Not live yet"}</span>}
+      {unavailable ? <Alert variant="warn">Could not verify the selected build. Reopen Build to check its status.</Alert> : null}
+      {unmerged && !resolving && !unavailable ? (
+        <p role="status" className="text-sm text-muted-foreground">
+          This thread hasn’t reached main. <Link to={to.spine(project.org, project.project, "build", thread)}>Review build</Link>
+        </p>
+      ) : null}
+      {waiting && !loading ? (
+        <p role="status" className="text-sm text-muted-foreground">
+          No release is available for this revision. <Link to={to.spine(project.org, project.project, "build", thread)}>View checks</Link>
+        </p>
+      ) : null}
+      {outstanding ? (
+        <Alert variant="warn">
+          <Link to={to.spine(project.org, project.project, "prd", thread)}>Remaining work in Plan</Link>
+          <DocumentText body={outstanding} />
+        </Alert>
+      ) : null}
+      {listing ? (
+        <section aria-label="Search and sharing" className="my-2 flex flex-col gap-2 border-y border-border py-5">
+          <h3 className="text-sm font-medium text-muted-foreground">Search and sharing</h3>
+          <strong className="text-xl tracking-tight">{listing.title}</strong>
+          <p className="text-pretty">{listing.description}</p>
+          <span className="text-sm text-muted-foreground">{listing.image ? <a href={listing.image} target="_blank" rel="noreferrer">View share image ↗</a> : "No share image"}</span>
+          <Link
+            className="self-start text-sm font-medium text-primary"
+            to={to.chat(project.org, project.project, thread)}
+            kept={{ prompt: `Keep the app unchanged. Update its search and sharing metadata. Title: ${listing.title}\nDescription: ${listing.description}\nShare image: ${listing.image ?? ""}` }}
+          >
+            Edit in Chat
+          </Link>
+        </section>
+      ) : null}
       {candidate ? (
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <span className="break-all font-mono text-sm">v{candidate.version} · {candidate.sha}</span>
+          <span className="break-all font-mono text-sm" title={candidate.sha}>v{candidate.version} · {candidate.sha}</span>
           {status === "publishing" ? <span role="status">Publishing</span> : null}
           {status === "approved" && canApprove ? <Button disabled={busy} onClick={() => void submit("promote", candidate)}>Deploy to production</Button> : null}
           {status === "requested" && !canApprove ? <span role="status">Awaiting approval</span> : null}

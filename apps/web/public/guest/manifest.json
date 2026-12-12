@@ -1,0 +1,15 @@
+{
+  "feed/workspace.pack": "0c36347fcb9e47b07e4998bce5cbfb321947c79904295fca8bfef40d694c5b48",
+  "feed/app.pack": "612298f7b66bca2d2074e448f49ccdf4e53def5f6c9b2e571e4744f982edba34",
+  "feed/prototype.pack": "362e19eebd9137bbfa062e21698dfda471c9ff7299535156ed7fbd1e2000b629",
+  "feed/components.pack": "441c3013d6b6efe11c91a2a0cc0cd88e546a492e138758c01aeb5e26e048e649",
+  "cash/workspace.pack": "8620771a89d2962db07e2e19fd6862255e2ee4f21976a83584a204dcb58199fc",
+  "cash/app.pack": "62278a7b312218ae0ff1bd38627c68879b2a90e7930d8bc1f171f6a8ce02c054",
+  "cash/prototype.pack": "ed6114ee4e43344c35de4953fe1b614df46d7e008e816fa086e268f8d0170a9d",
+  "cash/components.pack": "6705c8d42b275422508060875f5f8c6560d3991be015d0ea5c4c50669348b611",
+  "cash/states.pack": "d8e5368b61db49fcd94257cb576bb7ec5621ac90b1954af2d15f19db34b226e7",
+  "operator/workspace.pack": "a506967ae18e28c24c54ba9781388461447c826958ed94bdf43ec09c76f3ecd1",
+  "operator/app.pack": "a4f83b8537b908aec880e8213955f6bda7ff790b5d328cdc4d66cf8535af394e",
+  "operator/prototype.pack": "38472d53ec846836eac889aea0af87524ba0278b15ee6fe65e089d6195f03f13",
+  "operator/components.pack": "74be06c4ae50b405c403654f29afe1e7e89fee1dcf366e185c23d1d97946934c"
+}

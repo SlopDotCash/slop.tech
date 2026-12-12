@@ -20,14 +20,14 @@ export function PublicLayout({ place, signinMode, viewer, children }: PublicLayo
   const hideNavAction = viewer !== undefined && (place === "start" || (onboarding && place === "home"))
   return (
     <div className="flex min-h-dvh flex-col bg-background pt-safe-top">
-      <header className="mx-auto flex w-full max-w-5xl items-center gap-4 px-4 py-3.5">
-        <Link to="/" aria-label="slop.tech" className="flex items-center gap-2 px-1 py-0.5 font-semibold tracking-tight text-foreground no-underline">
-          <Icon name="brand" className="size-5.5" />
-          <span>slop.tech</span>
+      <header className="mx-auto flex w-full max-w-307 items-center gap-4 px-4 py-5 sm:px-6">
+        <Link to="/" aria-label="slop.tech" className="flex items-center gap-2.5 text-[1.375rem] font-extrabold tracking-tighter text-foreground no-underline">
+          <Icon name="brand" className="size-8" />
+          <span>slop<span className="text-primary">.</span>tech</span>
         </Link>
         {hideNavAction ? null : (
           <nav aria-label="Site" className="ml-auto flex items-center gap-3 text-sm whitespace-nowrap sm:gap-5 sm:text-base">
-            <Button asChild size="sm">
+            <Button asChild className="h-11 bg-foreground px-5 font-bold text-background hover:bg-primary hover:text-primary-foreground">
               <Link to={home ?? "/signin?mode=in"} aria-current={home === undefined && place === "signin" && signinMode !== "join" ? "page" : undefined}>
                 {home === undefined ? "Sign in" : onboarding ? "Continue setup" : "Open workspace"}
               </Link>
@@ -35,7 +35,7 @@ export function PublicLayout({ place, signinMode, viewer, children }: PublicLayo
           </nav>
         )}
       </header>
-      <main className="flex-1 px-4 pt-6 pb-16">{children}</main>
+      <main className="flex-1 overflow-x-clip px-4 pt-6 pb-16 sm:px-6">{children}</main>
     </div>
   )
 }

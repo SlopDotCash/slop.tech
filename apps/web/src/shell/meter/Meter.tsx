@@ -47,9 +47,9 @@ export function RailMeter({ meter, to }: MeterProps) {
   )
 }
 
-export function MeterAmount({ meter, to }: MeterProps) {
+export function MeterAmount({ meter, to, inRail }: MeterProps & { readonly inRail: boolean }) {
   return (
-    <Link to={to} aria-label={facts(meter).label} className="flex items-center gap-1 rounded-md px-1.5 py-1 text-sm text-foreground tabular-nums hover:bg-muted lg:hidden">
+    <Link to={to} aria-label={facts(meter).label} className={cn("flex items-center gap-1 rounded-md px-1.5 py-1 text-sm text-foreground tabular-nums hover:bg-muted", inRail && "lg:hidden")}>
       <Mark meter={meter} />
       {usd(meter.spentCents)}
     </Link>
