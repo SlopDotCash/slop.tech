@@ -1330,8 +1330,13 @@ it.live(`Journey 13: Leaving slop.tech — a deleted project comes back within 3
       try expectStatus(try env.apiTool("identity_deleteAccount", `session:${owner}`, { org, key: owner }), 200, "j13 identity_deleteAccount")
       try env.stack.cells.settle()
       const deleted = try phaseOf
-      const nameTaken = try env.apiTool("hosting_claimName", `session:${next}`, { org: nextOrg, project: ids.make("ProjectId"), name: "exit-app" })
-      const domainTaken = try env.apiTool("hosting_connectDomain", `session:${next}`, { org: nextOrg, project: ids.make("ProjectId"), host })
+      const laterProject = ids.make("ProjectId")
+      try expectStatus(try env.apiTool("projects_create", `session:${next}`, { org: nextOrg, project: laterProject, origin: "Prompted", name: "Next App", prompt: "Another app" }), 200, "j13 next projects_create")
+      try env.stack.cells.settle()
+      const madeUp = { org: nextOrg, project: ids.make("ProjectId") }
+      const madeUpRefused = [(try env.apiTool("hosting_claimName", `session:${next}`, { ...madeUp, name: "exit-app-2" })).status, (try env.apiTool("hosting_connectDomain", `session:${next}`, { ...madeUp, host: "www.squatted.example" })).status]
+      const nameTaken = try env.apiTool("hosting_claimName", `session:${next}`, { org: nextOrg, project: laterProject, name: "exit-app" })
+      const domainTaken = try env.apiTool("hosting_connectDomain", `session:${next}`, { org: nextOrg, project: laterProject, host })
       try env.stack.advanceClock(31 * dayMs)
       try env.stack.cells.settle()
       const purged = try phaseOf
@@ -1344,13 +1349,12 @@ it.live(`Journey 13: Leaving slop.tech — a deleted project comes back within 3
       const runsAtPurge = try helperRuns
       try env.sweep()
       const purgedRuns = try helperRuns
-      const laterProject = ids.make("ProjectId")
-      try expectStatus(try env.apiTool("projects_create", `session:${next}`, { org: nextOrg, project: laterProject, origin: "Prompted", name: "Next App", prompt: "Another app" }), 200, "j13 next projects_create")
       const nameFree = try env.apiTool("hosting_claimName", `session:${next}`, { org: nextOrg, project: laterProject, name: "exit-app" })
       const domainFree = try env.apiTool("hosting_connectDomain", `session:${next}`, { org: nextOrg, project: laterProject, host })
       const refusal = (answered: { readonly json: { readonly value?: unknown } }) => (answered.json.value as { readonly refusal?: string } | undefined)?.refusal
       try same([restored, deleted, purged, refusal(nameTaken), refusal(nameFree)], ["Active", "Deleted", "Purged", "Taken", "Free"])
       try same([connected(domainMine), connected(domainTaken), connected(domainFree)], [true, false, true])
+      try same(madeUpRefused, [409, 409])
       try same([loggedRuns.length, runsAtPurge.length, purgedRuns.length], [1, 1, 0])
       try same([staffLogs.status, staffLogs.json.runs, ownerLogs.status], [200, [{ task: 0, attempt: 0, run: "lse_exit", exec: [], egress: [] }], 403])
       try same(

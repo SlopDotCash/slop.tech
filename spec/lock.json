@@ -1647,7 +1647,7 @@
         "3822cdf27c3d"
       ],
       "Story: Use a domain I own / Each domain is held by at most one app: which app, where it stands, and what needs doing when it needs attention": [
-        "72e9b63674b0",
+        "191ad9ba01c3",
         "db6de60e40fc",
         "9e82b9a080ad"
       ],
@@ -1677,12 +1677,12 @@
         "204161a204de"
       ],
       "Story: Use a domain I own / A domain whose record goes missing or wrong, or that the provider refuses, needs attention, and says what to do": [
-        "7723c38b9b12",
-        "7db32aff35fd",
+        "211b488d88fa",
+        "8f15058388cb",
         "537f93d0aedd"
       ],
       "Story: Use a domain I own / A domain the person owns that has needed attention for a day is let go, so that whoever owns it can connect it": [
-        "425d824ba076",
+        "f5825a5327ba",
         "b105074dcf9b",
         "03e58d864466"
       ],
@@ -1764,7 +1764,7 @@
       ],
       "Story: Wire and tool bindings for domains / Domains tells the app that holds a domain each time the domain moves": [
         "68ce618ad21e",
-        "b7f20df6fc55",
+        "2dd726eeeaa7",
         "fc966a5e5039"
       ]
     },
@@ -1891,7 +1891,7 @@
       ],
       "Story: Wire and tool bindings for hosting / Hosting declares its cross-area wires and tools": [
         "e3b0c44298fc",
-        "f64f91dbc6a1",
+        "0fc5d6bcf40a",
         "e42744123992"
       ]
     },
@@ -1903,7 +1903,7 @@
         "fc1be1be66ed"
       ],
       "Story: Name my app / The platform keeps each app's one name and the names staff reserved": [
-        "603d134392e8",
+        "d60e6787c706",
         "8b6313bf3cbc"
       ],
       "Story: Name my app / A name is refused when it is not an address, is reserved, is another app's, or imitates a known brand": [

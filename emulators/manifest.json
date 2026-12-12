@@ -166,8 +166,8 @@
         "packages/twins/src/dns.vibe"
       ],
       "status": "unverified",
-      "contractHash": "717de77b1f0723349d9c6e4a92f65915d3477472da9b39a2c017519d721bc57d",
-      "notes": "Public DNS-over-HTTPS resolver in the shape of Cloudflare's 1.1.1.1 JSON API: GET /dns-query?name=&type=CNAME answers a name's CNAME target, or NXDOMAIN, with a control to point a name at a target or remove it (mounted at /dns)."
+      "contractHash": "da13174704ebc77789e3247d454f1a99d115b07f1fbc71e3412fcd32b4588963",
+      "notes": "Public DNS-over-HTTPS resolver in the shape of Cloudflare's 1.1.1.1 JSON API: GET /dns-query?name=&type=CNAME answers a name's CNAME target, or NXDOMAIN, with controls to point a name at a target or remove it and to make the resolver unreachable, answering 503 (mounted at /dns)."
     }
   ],
   "ignoreHosts": [

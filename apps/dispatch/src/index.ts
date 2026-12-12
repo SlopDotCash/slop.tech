@@ -7,7 +7,6 @@ export {
   analyticsEngineSink,
   buildLogEntry,
   estimateCpuMs,
-  httpMeteringSink,
   logLevelForStatus,
   memoryMeteringSink,
   prepareEgressMeasure,

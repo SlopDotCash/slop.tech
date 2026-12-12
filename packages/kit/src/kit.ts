@@ -236,6 +236,7 @@ export interface Job<Ev, Proof, R = never> {
   /** @throws {never} */ readonly when: (accepted: Proof, event: Ev) => boolean
   readonly perform: (key: InstanceKey, accepted: Proof, idem: IdemKey, cell: CellRef, who: string) => Effect.Effect<ReadonlyArray<Ev | JobStep<Ev>>, { readonly retryable: boolean }, R>
   /** @throws {never} */ readonly giveUp?: (key: InstanceKey, accepted: Proof) => ReadonlyArray<Ev>
+  readonly keepsTrying?: true
 }
 
 export interface GenMachine<S, Ev, By, Proof> {

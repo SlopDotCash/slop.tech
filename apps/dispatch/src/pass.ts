@@ -97,7 +97,7 @@ const ownOrigin = "https://back.invalid"
 export function pathBack(raw: string | null): string {
   if (raw === null || !raw.startsWith("/") || [...raw].some((char) => char === "\\" || char.charCodeAt(0) < 0x20 || char.charCodeAt(0) === 0x7f)) return "/"
   const resolved = URL.parse(raw, ownOrigin)
-  return resolved === null || resolved.origin !== ownOrigin ? "/" : `${resolved.pathname}${resolved.search}${resolved.hash}`
+  return resolved === null || resolved.origin !== ownOrigin || resolved.pathname.startsWith("//") ? "/" : `${resolved.pathname}${resolved.search}${resolved.hash}`
 }
 
 /** @throws {never} */

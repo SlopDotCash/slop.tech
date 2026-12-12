@@ -54,7 +54,7 @@ const companies: ReadonlyArray<readonly [string, string]> = [
   ["GoDaddy", "My Products, then DNS beside the domain, then Add New Record"],
   ["Namecheap", "Domain List, then Manage, then Advanced DNS, then Add New Record"],
   ["Squarespace Domains", "the domain, then DNS, then Add record"],
-  ["Cloudflare", "the domain, then DNS, then Records, then Add record"],
+  ["Cloudflare", "the domain, then DNS, then Records, then Add record, with Proxy status set to DNS only"],
 ]
 
 function RecordToAdd({ view }: { readonly view: DomainView }) {
@@ -64,7 +64,7 @@ function RecordToAdd({ view }: { readonly view: DomainView }) {
   const forwardStep = forward === undefined ? "" : `Forward ${forward.from} to https://${forward.to}. ${forward.how}`
   const steps = [
     `To connect ${view.domain.host} to my app, please do this where the domain is managed:`,
-    `1. Add this record. Type: ${record.type}. Name, or Host: ${record.name}. Value, or Points to: ${record.value}`,
+    `1. Add this record. Type: ${record.type}. Name, or Host: ${record.name}. Value, or Points to: ${record.value}. At Cloudflare, set its Proxy status to DNS only.`,
     ...(forward === undefined ? [] : [`2. ${forwardStep}`]),
   ].join("\n")
   return (

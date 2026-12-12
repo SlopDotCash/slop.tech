@@ -452,6 +452,7 @@ const hostingJobs = [
         try routed(cell)
         return [] as ReadonlyArray<HostingEvent>
       }),
+    keepsTrying: true as const,
   },
   {
     name: "hosting_gone",
@@ -550,6 +551,7 @@ const namesJobs = [
           })
         return [] as ReadonlyArray<NamesEvent>
       }),
+    keepsTrying: true as const,
   },
 ]
 
@@ -685,7 +687,7 @@ function renewalOrder(domain: Domain, now: Instant): string {
   return `${domain.host}@${domain.expires}@${now}`
 }
 
-function domainsClock(domain: Domain, last: Instant, now: Instant): { readonly events: ReadonlyArray<DomainEvent>; readonly next?: Instant } {
+function domainsClock(domain: Domain, last: Instant, now: Instant): { readonly events: ReadonlyArray<DomainEvent>; readonly next?: Instant; readonly upTo: Instant } {
   const events: Array<DomainEvent> = []
   let d = domain
   const order = renewalOrder(d, now)
@@ -703,13 +705,23 @@ function domainsClock(domain: Domain, last: Instant, now: Instant): { readonly e
     d = Domains.abandon(d, now, platform)
   }
   const minutes = Domains.minutesToNextCheck(d)
-  if (minutes > 0 && now - last >= minutes * minuteMs) events.push({ type: "checkAgain" })
+  const checking = minutes > 0 && now - last >= minutes * minuteMs
+  if (checking) {
+    events.push({ type: "checkAgain" })
+    d = Domains.checkAgain(d, platform)
+  }
+  if (d.standing === "SettingUp" && Domains.canFindProblem(d, "RecordMissing", platform)) {
+    events.push({ type: "findProblem", problem: "RecordMissing", now })
+    d = Domains.findProblem(d, "RecordMissing", now, platform)
+  }
+  const checked = checking || minutes === 0 ? now : last
+  const nextMinutes = Domains.minutesToNextCheck(d)
   const due = Domains.dueAt(domain)
   const wakes = [
-    ...(minutes > 0 ? [now + minutes * minuteMs] : []),
+    ...(nextMinutes > 0 ? [Math.max(checked + nextMinutes * minuteMs, now + 1)] : []),
     ...(due >= 0 ? [Math.max(due, now + 1)] : []),
   ]
-  return wakes.length === 0 ? { events } : { events, next: Math.min(...wakes) as Instant }
+  return wakes.length === 0 ? { events, upTo: checked as Instant } : { events, upTo: checked as Instant, next: Math.min(...wakes) as Instant }
 }
 
 const registrarWork = <A>(work: (registrar: Registrar.Shape) => A!{ readonly retryable: boolean }) =>

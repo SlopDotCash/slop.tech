@@ -446,7 +446,7 @@ pure val acceptBillingResumeHosting: W::Wire = {
 
 pure val acceptDomainsMovedHosting: W::Wire = {
   name: "domainsMovedHosting", side: W::Accept, from: "hosting__domains",
-  after: Set("connect", "seeRecord", "findProblem", "abandon", "disconnect", "letGo", "buy", "priced", "unavailable", "paid", "unpaid", "registered", "failRegistration", "use", "setRenews", "remind", "renew", "renewAgain", "quoted", "notQuoted", "movedOut", "renewed", "failRenewal", "expire"),
+  after: Set("connect", "seeRecord", "findProblem", "abandon", "disconnect", "letGo", "buy", "priced", "unavailable", "paid", "unpaid", "registered", "failRegistration", "use", "setRenews", "buyerLeave", "remind", "renew", "renewAgain", "quoted", "notQuoted", "movedOut", "renewed", "failRenewal", "expire"),
   to: "hosting", does: "hearDomain", as: "Domains", onRefused: W::Drop, machine: reflected
 }
 

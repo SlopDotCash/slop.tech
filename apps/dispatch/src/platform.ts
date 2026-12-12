@@ -3,7 +3,6 @@ import {
   analyticsEngineSink,
   buildLogEntry,
   estimateCpuMs,
-  httpMeteringSink,
   type AnalyticsEngineLike,
   type MeteringSink,
   type UsageEvent,
@@ -34,8 +33,6 @@ export interface DispatchEnv {
   readonly ROUTES?: KvNamespaceLike
   readonly ROUTE_STORE?: RouteStore
   readonly USAGE_ANALYTICS?: AnalyticsEngineLike
-  readonly METERING_URL?: string
-  readonly METERING_TOKEN?: string
   readonly METERING_SINK?: MeteringSink
   readonly DOMAIN?: string
   readonly CONTROL_ORIGIN?: string
@@ -68,16 +65,7 @@ export function routeStoreFromEnv(env: DispatchEnv): RouteStore | undefined {
 /** @throws {never} */
 export function meteringSinkFromEnv(env: DispatchEnv): MeteringSink | undefined {
   if (env.METERING_SINK !== undefined) return env.METERING_SINK
-  if (env.USAGE_ANALYTICS !== undefined) {
-    const httpLog = env.METERING_URL !== undefined && env.METERING_URL !== ""
-      ? httpMeteringSink(env.METERING_URL, fetch, env.METERING_TOKEN)
-      : undefined
-    return analyticsEngineSink(env.USAGE_ANALYTICS, httpLog === undefined ? undefined : (entry) => httpLog.recordLog(entry))
-  }
-  if (env.METERING_URL !== undefined && env.METERING_URL !== "") {
-    return httpMeteringSink(env.METERING_URL, fetch, env.METERING_TOKEN)
-  }
-  return undefined
+  return env.USAGE_ANALYTICS === undefined ? undefined : analyticsEngineSink(env.USAGE_ANALYTICS)
 }
 
 /** @throws {never} */

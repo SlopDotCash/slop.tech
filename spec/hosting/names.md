@@ -15,8 +15,9 @@ Why: [PRD, Preview, publish and domains](../product/prd.md#preview-publish-and-d
 
 A project is named by its owner's space and its id together, so a claim made
 in one space never touches a project of another. A person claims and
-renames a name for a project they may build in; that is checked where they
-ask, so here the person is only a Person. Projects release a purged project's name, and
+renames a name for a project they may build in, and only while that project
+exists and is not deleted; both are checked where they ask, so here the
+person is only a Person. Projects release a purged project's name, and
 Staff keep the reserved list.
 
 ```quint

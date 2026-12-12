@@ -156,6 +156,11 @@ effect function pointName(endpoints: { readonly dns: string }, config: Cloudflar
   try check(res.status === 200, `dns control point failed (${res.status})`)
 }
 
+effect function dnsDown(endpoints: { readonly dns: string }, config: CloudflareConfig, down: boolean) {
+  const res = try Effect.tryPromise(() => sendHttp("POST", `${endpoints.dns}/__control/down`, { namespace: config.namespace, body: { down } }))
+  try check(res.status === 200, `dns control down failed (${res.status})`)
+}
+
 effect function removeHostname(endpoints: { readonly cloudflare: string }, config: CloudflareConfig, host: string) {
   const zone = `${endpoints.cloudflare}/client/v4/zones/${config.zoneId}/custom_hostnames`
   const asked = { namespace: config.namespace, headers: { authorization: `Bearer ${config.token}` } }
@@ -269,6 +274,13 @@ it.live(`Publish and go back (${storyPublish}; ${storyName})`, () =>
         [keptBuilt, unbuilt.app.published, unbuilt.publishedAnswers, (try scriptTags(endpoints, config, scripts.published)).includes("version:2")],
         [["versions/1.json", "versions/2.json", "versions/4.json", "versions/5.json"], 5, false, true],
       )
+
+      try control(endpoints, config, "fail", { route: "values/app", status: 400, times: 1 })
+      try value(cells, staff(), "hosting_takeDown", { ...at, part: "ThePublished", why: "It copies a shop" })
+      const refusedWrite = (try route(config, routeKeys.app(app))) as { readonly publishedState: string }
+      try cells.advance(60_000)
+      const takenDown = (try route(config, routeKeys.app(app))) as { readonly publishedState: string }
+      try same([refusedWrite.publishedState, takenDown.publishedState], ["stopped", "down"])
       try cells.close()
     }
   },
@@ -292,6 +304,7 @@ it.live(`Use a domain I own (${storyDomain})`, () =>
       const developer = try call(cells, memberOf(org, "Editor"), "hosting_connectDomain", { ...at, host: shop })
       try check(!developer.ok, "a developer cannot connect a domain")
       try control(endpoints, config, "script", { hostnameActivationMs: 10 * 3_600_000 })
+      try dnsDown(endpoints, config, true)
       try value(cells, owner, "hosting_connectDomain", { ...at, host: "Shop.Example.co.uk" })
       const waiting = try value<{ readonly domain: Domain; readonly record: { readonly type: string; readonly name: string; readonly value: string } }>(cells, owner, "hosting_readDomain", at)
       try same([waiting.domain.standing, waiting.domain.host, waiting.record.type, waiting.record.name], ["SettingUp", shop, "CNAME", "shop"])
@@ -301,9 +314,10 @@ it.live(`Use a domain I own (${storyDomain})`, () =>
       const heardWhileSettingUp = try heardSeq(cells, owner, org, project)
       for (let minute = 0; minute < 60; minute++) try cells.advance(60_000)
       const unseen = try value<{ readonly domain: Domain; readonly whatToDo: string }>(cells, owner, "hosting_readDomain", at)
-      try same([unseen.domain.standing, unseen.domain.problem, unseen.whatToDo.startsWith("Add the record")], ["NeedsAttention", "RecordMissing", true])
+      try same([unseen.domain.standing, unseen.domain.problem, unseen.whatToDo.startsWith("Add the record"), unseen.whatToDo.includes("At Cloudflare, set its Proxy status to DNS only.")], ["NeedsAttention", "RecordMissing", true, true])
       const heardTheProblem = try heardSeq(cells, owner, org, project)
       try check(heardTheProblem > heardWhileSettingUp, "the app hears that its domain needs attention")
+      try dnsDown(endpoints, config, false)
       try control(endpoints, config, "script", { activateHostname: shop })
       try pointName(endpoints, config, shop, "origin.slop.tech")
       try cells.advance(120_000)
@@ -331,10 +345,15 @@ it.live(`Use a domain I own (${storyDomain})`, () =>
       try same([kept.domain.standing, rivals.domain.standing], ["Active", "NoDomain"])
       try same(try route(config, routeKeys.domain(shop)), { host: shop, bare: "", app, standing: "active" })
 
+      const neighbour: OrgId = ids.make("OrgId")
+      const neighbourAt = { org: neighbour, project }
+      const neighbourOwner = memberOf(neighbour, "Owner")
+      try value(cells, neighbourOwner, "hosting_connectDomain", { ...neighbourAt, host: "www.neighbour.example.co.uk" })
       try control(endpoints, config, "script", { moveHostname: shop })
-      try cells.advance(3_600_000)
+      for (let minute = 0; minute <= 60; minute++) try cells.advance(60_000)
       const moved = try value<{ readonly domain: Domain; readonly whatToDo: string }>(cells, owner, "hosting_readDomain", at)
-      try same([moved.domain.standing, moved.domain.problem], ["NeedsAttention", "RecordWrong"])
+      const neighbours = try value<{ readonly domain: Domain }>(cells, neighbourOwner, "hosting_readDomain", neighbourAt)
+      try same([moved.domain.standing, moved.domain.problem, neighbours.domain.standing, neighbours.domain.problem], ["NeedsAttention", "RecordWrong", "NeedsAttention", "RecordMissing"])
       try same(try route(config, routeKeys.domain(shop)), { host: shop, bare: "", app, standing: "needs_attention" })
 
       try removeHostname(endpoints, config, shop)

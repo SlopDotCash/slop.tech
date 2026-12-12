@@ -18,7 +18,6 @@ import dispatchWorker, {
 module node {
   import {
     analyticsEngineSink,
-    httpMeteringSink,
     kvRouteStore,
     type AnalyticsEngineDataPoint,
     type DispatchNamespaceBinding,
@@ -186,20 +185,6 @@ module node {
   }
 
   /** @throws {never} */
-  export function makeHttpSinkCapture(): { readonly sink: MeteringSink; readonly urls: Array<string> } {
-    const urls: Array<string> = []
-    const sink = httpMeteringSink(
-      "https://metering.internal",
-      async (input) => {
-        urls.push(String(input))
-        return new Response("ok", { status: 202 })
-      },
-      "secret-tok",
-    )
-    return { sink, urls }
-  }
-
-  /** @throws {never} */
   export function makeBrokenSink(): MeteringSink {
     return {
       recordUsage: async () => {
@@ -230,7 +215,6 @@ import {
   makeEchoDispatcher,
   makeFailingDispatcher,
   makeHeaderAndWsDispatcher,
-  makeHttpSinkCapture,
   makeKvStore,
   makeReq,
   makeSend,
@@ -446,10 +430,8 @@ it.live(`Keep the app up: a paused, taken-down or failing app shows a safe page,
   const aeWaits = makeWaitCollector()
   try promise(() => dispatchWorker.fetch(makeReq("https://api.slop.tech/v1/ae"), { DISPATCHER: timed.binding, ROUTE_STORE: store, METERING_SINK: ae.sink, CLOCK_NOW: () => clock.now }, aeWaits.ctx))
   try promise(() => aeWaits.flush())
-  const httpCap = makeHttpSinkCapture()
-  const httpWaits = makeWaitCollector()
-  try promise(() => dispatchWorker.fetch(makeReq("https://api.slop.tech/v1/http-sink"), { DISPATCHER: timed.binding, ROUTE_STORE: store, METERING_SINK: httpCap.sink, CLOCK_NOW: () => clock.now }, httpWaits.ctx))
-  try promise(() => httpWaits.flush())
+  const unmeteredWaits = makeWaitCollector()
+  try promise(() => dispatchWorker.fetch(makeReq("https://api.slop.tech/v1/unmetered"), { DISPATCHER: timed.binding, ROUTE_STORE: store, CLOCK_NOW: () => clock.now }, unmeteredWaits.ctx))
   const brokenWaits = makeWaitCollector()
   const resilient = try promise(() => dispatchWorker.fetch(makeReq("https://api.slop.tech/v1/resilient"), { DISPATCHER: timed.binding, ROUTE_STORE: store, METERING_SINK: makeBrokenSink(), CLOCK_NOW: () => clock.now }, brokenWaits.ctx))
   try promise(() => brokenWaits.flush())
@@ -468,7 +450,7 @@ it.live(`Keep the app up: a paused, taken-down or failing app shows a safe page,
       usage: [firstEvent?.orgId, firstEvent?.projectId, firstEvent?.scriptName, firstEvent?.env, firstEvent?.status, firstEvent?.durationMs, firstEvent?.egressBytes],
       logRetentionMs: firstLog === undefined ? 0 : firstLog.expiresAt - firstLog.timestamp,
       aeIndexes: ae.points[0]?.indexes,
-      httpPosted: [...httpCap.urls].sort(),
+      unmeteredWaits: unmeteredWaits.count(),
       resilientStatus: resilient.status,
     },
     {
@@ -482,7 +464,7 @@ it.live(`Keep the app up: a paused, taken-down or failing app shows a safe page,
       usage: [org, "prj_api", api.published, "production", 200, 12, 19],
       logRetentionMs: LOG_RETENTION_MS,
       aeIndexes: [org],
-      httpPosted: ["https://metering.internal/logs", "https://metering.internal/usage"],
+      unmeteredWaits: 0,
       resilientStatus: 200,
     },
   )
@@ -606,7 +588,7 @@ it.live(`Open the preview: a visitor of a preview for the people invited is sent
   const keptBehindAnyone = try visit("/menu", keptNewer)
   const ticketWhileOpen = try visit(ticket(try passFor("", 6)), "")
   const sentElsewhere: Array<string> = []
-  for (const back of ["/\t/evil.example", "/\n/evil.example", "//evil.example", "/\\evil.example", "https://evil.example/"]) {
+  for (const back of ["/\t/evil.example", "/\n/evil.example", "//evil.example", "/\\evil.example", "https://evil.example/", "/.//evil.example/login", "/x/..//evil.example"]) {
     const answered = try visit(ticket(try passFor("", 6), back), "")
     sentElsewhere.push(new URL(answered.headers.get("location") ?? "", `https://${host}/`).href)
   }
@@ -642,7 +624,7 @@ it.live(`Open the preview: a visitor of a preview for the people invited is sent
       afterChange: [302, 403],
       ahead: [302, true, 200],
       open: [200, 302, "/menu?day=1", false],
-      sentElsewhere: [`https://${host}/`, `https://${host}/`, `https://${host}/`, `https://${host}/`, `https://${host}/`],
+      sentElsewhere: [`https://${host}/`, `https://${host}/`, `https://${host}/`, `https://${host}/`, `https://${host}/`, `https://${host}/`, `https://${host}/`],
       reached: [[shop.preview, "/menu"], [shop.preview, "/api"], [shop.preview, "/api"], [shop.preview, "/menu"], [shop.preview, "/menu"]],
     },
   )
