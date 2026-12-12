@@ -370,7 +370,7 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
       const build = makeLeasedRevisionWork(
         { apiKey: boatKey, endpoints: buildEndpoints },
         git,
-        dispatch, { builds, admit }, env?.STORAGE, mirrorForChecks(wired.inputs, readCell),
+        dispatch, { builds, admit }, env?.STORAGE, mirrorForChecks(wired.inputs, workCells),
       )
       const zoneId = secrets.CUSTOM_HOSTNAMES_ZONE_ID?.trim()
       const hostnameToken = secrets.CUSTOM_HOSTNAMES_TOKEN?.trim()
