@@ -1418,7 +1418,10 @@ effect function routeStripeV1(w: StripeWorld, catalog: StripeCatalog, subs: Stri
     const charge = w.find(id, "charge")
     return charge === undefined ? try w.missing("charge", id) : try reply(charge)
   }
-  if (route === "GET disputes") return try reply(list(w.allOf("dispute"), "/v1/disputes"))
+  if (route === "GET disputes") {
+    const charge = text(input.charge)
+    return try reply(list(w.allOf("dispute").filter((dispute) => charge === undefined || dispute.charge === charge), "/v1/disputes"))
+  }
   if (route === "GET disputes/:id") {
     const dispute = w.find(id, "dispute")
     return dispute === undefined ? try w.missing("dispute", id) : try reply(dispute)

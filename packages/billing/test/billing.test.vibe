@@ -693,9 +693,9 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
         assert.deepStrictEqual(afterStop, beforeStop)
         assert.deepStrictEqual([stoppedPlan.phase, stoppedPlan.renewing, stoppedPlan.seats.filter((s) => s.covered).length], ["ending", 0, 3])
       })
-      effect function subscriptionRefund(amount: number, id: string) {
-        try stripe.createRefund({ paymentIntent: recovered.paymentIntent, amount, idempotencyKey: `refund:${recovered.paymentIntent}:${id}` })
-        const response = try promise(() => sendHttp("GET", `${base}/v1/payment_intents/${recovered.paymentIntent}?expand[]=latest_charge`, { headers }))
+      effect function subscriptionRefund(amount: number, id: string, paymentIntent: string = recovered.paymentIntent) {
+        try stripe.createRefund({ paymentIntent, amount, idempotencyKey: `refund:${paymentIntent}:${id}` })
+        const response = try promise(() => sendHttp("GET", `${base}/v1/payment_intents/${paymentIntent}?expand[]=latest_charge`, { headers }))
         const intent = try Schema.decodeUnknownEffect(Schema.Struct({ latest_charge: Schema.Unknown }))(response.json)
         try deliver("charge.refunded", intent.latest_charge, id)
         try deliver("charge.refunded", intent.latest_charge, `${id}_repeated`)
@@ -788,15 +788,21 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       })
       try env.setClock(again.periodEnd * 1000)
       try env.advance(31_000)
-      const newOrder = try approve(11, 3, 7500, 1500)
-      const newSession = try stripe.createPlanCheckoutSession(newOrder)
-      try promise(() => sendHttp("POST", newSession.url, {
-        headers: { "content-type": "application/x-www-form-urlencoded" }, raw: "card=4242424242424242",
-      }))
-      const paidCheckout = try promise(() => sendHttp("GET", `${base}/v1/checkout/sessions/${newSession.id}`, { headers }))
-      const { subscription: liveSub } = try Schema.decodeUnknownEffect(Schema.Struct({ subscription: Schema.NonEmptyString }))(paidCheckout.json)
+      effect function startSubscription(revision: number, builders: number) {
+        const newOrder = try approve(revision, builders, builders * planPrice, builders * 500)
+        const newSession = try stripe.createPlanCheckoutSession(newOrder)
+        try promise(() => sendHttp("POST", newSession.url, {
+          headers: { "content-type": "application/x-www-form-urlencoded" }, raw: "card=4242424242424242",
+        }))
+        const paidCheckout = try promise(() => sendHttp("GET", `${base}/v1/checkout/sessions/${newSession.id}`, { headers }))
+        const details = try Schema.decodeUnknownEffect(Schema.Struct({ invoice: Schema.NonEmptyString, subscription: Schema.NonEmptyString }))(paidCheckout.json)
+        const payment = try stripe.retrievePlanInvoice(details.invoice)
+        try Effect.try(() => assert.strictEqual(payment.subscription, details.subscription))
+        return payment
+      }
+      const { subscription: liveSub } = try startSubscription(11, 3)
       try env.advance(31_000)
-      const advanceCycle = () => promise(() => sendHttp("POST", `${base}/__control/advance-billing-cycle`, { body: { subscription: liveSub } }))
+      const advanceCycle = (subscription: string = liveSub) => promise(() => sendHttp("POST", `${base}/__control/advance-billing-cycle`, { body: { subscription } }))
       effect function paidCycle(builders: number, renewing: number) {
         const response = try advanceCycle()
         const cycle = try Schema.decodeUnknownEffect(Schema.Struct({ processed: Schema.Tuple([Schema.Struct({ invoice: Schema.NonEmptyString })]) }))(response.json)
@@ -831,9 +837,81 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       try paidCycle(2, 1)
       const single = try paidCycle(1, 1)
       try confirmPlan("billing_stopRenewal", { org, revision: 13, periodEnd: single.periodEnd * 1000, renewing: 1 })
-      try paidCycle(1, 0)
-      const end = try advanceCycle()
-      try Schema.decodeUnknownEffect(Schema.Struct({ processed: Schema.Tuple([Schema.Struct({ status: Schema.Literal("canceled") })]) }))(end.json)
+      effect function finishSubscription(payment: typeof first) {
+        const end = try advanceCycle(payment.subscription)
+        try Schema.decodeUnknownEffect(Schema.Struct({ processed: Schema.Tuple([Schema.Struct({ status: Schema.Literal("canceled") })]) }))(end.json)
+        try env.setClock(payment.periodEnd * 1000)
+        try env.advance(31_000)
+      }
+      try finishSubscription(try paidCycle(1, 0))
+      const challengedFirst = try startSubscription(14, 2)
+      const initialBill = try promise(() => sendHttp("GET", `${base}/v1/invoices/${challengedFirst.invoice}`, { headers }))
+      const [delayed] = try verifiedInvoice({ ...notice, id: "evt_payment_in_flight", data: { object: initialBill.json } })
+      if (!delayed?.receipt) return try die(new Error("Missing signed payment receipt"))
+      const beforeDispute = try wallet(orgCell, owner)
+      const early = try dispute({ payment_intent: challengedFirst.paymentIntent }, "charge.dispute.created", "evt_early_dispute")
+      try env.crash(orgCell)
+      const beforeSettlement = try wallet(orgCell, owner)
+      const delayedReceipt = `stripe/${delayed.receipt}`
+      const delivered = try (try env.at(delayed.cell)).command({
+        kind: "outside", id: delayedReceipt, receipt: delayedReceipt, type: delayed.type, body: delayed.body,
+      })
+      const heldAtSettlement = try wallet(orgCell, owner)
+      try deliver("invoice.paid", initialBill.json, "evt_payment_replayed")
+      const disputed = try planFrame()
+      try Effect.try(() => {
+        assert.deepStrictEqual(beforeSettlement, beforeDispute)
+        assert.deepStrictEqual([delivered.kind, heldAtSettlement.included, heldAtSettlement.heldIncluded, heldAtSettlement.balance],
+          ["ack", 0, 1000, beforeDispute.balance])
+        assert.deepStrictEqual([disputed.adjustment, disputed.renewing, disputed.seats.map((seat) => seat.covered)], ["dispute", 0, [false, false]])
+      })
+      try dispute({ dispute: early.id, status: "won" }, "charge.dispute.closed", "evt_early_dispute_won")
+      const afterWin = try wallet(orgCell, owner)
+      const returned = try planFrame()
+      try Effect.try(() => {
+        assert.deepStrictEqual([afterWin.included, afterWin.heldIncluded, afterWin.balance], [1000, 0, beforeDispute.balance])
+        assert.deepStrictEqual([returned.renewing, returned.seats.map((seat) => seat.covered)], [0, [true, true]])
+      })
+      try finishSubscription(challengedFirst)
+      const refundedFirst = try startSubscription(15, 1)
+      try stripe.createRefund({ paymentIntent: refundedFirst.paymentIntent, amount: refundedFirst.amount, idempotencyKey: `refund:${refundedFirst.paymentIntent}` })
+      try env.advance(31_000)
+      const reversedFirst = try planFrame()
+      const afterReversal = try wallet(orgCell, owner)
+      try Effect.try(() => {
+        assert.deepStrictEqual([reversedFirst.adjustment, reversedFirst.renewing, reversedFirst.seats[0]?.covered], ["reversed", 0, false])
+        assert.deepStrictEqual([afterReversal.included, afterReversal.heldIncluded, afterReversal.balance], [0, 0, beforeDispute.balance])
+      })
+      try finishSubscription(refundedFirst)
+      const partialFirst = try startSubscription(16, 1)
+      try subscriptionRefund(100, "evt_early_partial", partialFirst.paymentIntent)
+      try env.advance(31_000)
+      const reviewFirst = try planFrame()
+      const afterPartial = try wallet(orgCell, owner)
+      try Effect.try(() => {
+        assert.deepStrictEqual([reviewFirst.adjustment, reviewFirst.renewing, reviewFirst.seats[0]?.covered], ["review", 1, true])
+        assert.deepStrictEqual([afterPartial.included, afterPartial.heldIncluded, afterPartial.balance], [500, 0, beforeDispute.balance])
+      })
+      try env.setClock((partialFirst.periodStart + partialFirst.periodEnd) * 500)
+      try reading(replacement, 7, 7200)
+      const beforeAddition = try wallet(orgCell, owner)
+      const extra = try approve(17, 2, 1250, 250)
+      const charge = try stripe.applyPlanChange({
+        ...extra, subscription: partialFirst.subscription, item: partialFirst.item, price: partialFirst.price,
+        previousBuilders: 1, amount: 1250, periodEnd: partialFirst.periodEnd,
+      })
+      const extraPayment = try stripe.retrievePlanInvoice(charge.invoice)
+      const extraChallenge = try dispute({ payment_intent: extraPayment.paymentIntent }, "charge.dispute.created", "evt_early_extra")
+      try env.advance(31_000)
+      const affected = try planFrame()
+      const duringAddition = try wallet(orgCell, owner)
+      try dispute({ dispute: extraChallenge.id, status: "lost" }, "charge.dispute.closed", "evt_early_extra_lost")
+      const afterLoss = try wallet(orgCell, owner)
+      try Effect.try(() => {
+        assert.deepStrictEqual([beforeAddition.included, duringAddition.included, duringAddition.heldIncluded], [490, 490, 250])
+        assert.deepStrictEqual([affected.renewing, affected.seats.map((seat) => seat.covered)], [1, [true, false]])
+        assert.deepStrictEqual([afterLoss.included, afterLoss.heldIncluded, afterLoss.balance], [490, 0, beforeDispute.balance])
+      })
       const pi = try stripe.chargePaymentIntent({
         customer: cust.id,
         amount: 2500,
@@ -868,7 +946,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
     const legacyTopUp = try promise(() => Promise.resolve(driver.receive?.("w2", { type: "topUp", amount: 1000 }, "Owner")))
     const afterLegacyTopUp = try promise(() => Promise.resolve(driver.observe("w2")))
     const seats = try promise(() => Promise.resolve(driver.dispatch("w2", { type: "changeSeats", builders: plan.builders, billers: 2 }, "Staff")))
-    const d7 = try promise(() => Promise.resolve(driver.dispatch("w2", { type: "payPlan", paidSeats: plan.builders, amount: 7500, termEnd: 2 }, "Staff")))
+    const d7 = try promise(() => Promise.resolve(driver.dispatch("w2", { type: "payPlan", paidSeats: plan.builders, amount: 7500, termEnd: 2, creditState: "Spendable" }, "Staff")))
     const obs2 = try promise(() => Promise.resolve(driver.observe("w2")))
     const sorted = sortLowestMarginFirst([{ id: "paid", wallet: obs2 }, { id: "trial", wallet: obs1 }])
 
