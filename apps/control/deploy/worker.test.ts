@@ -238,29 +238,38 @@ function verifyBrowserSignIn({ origin, cookie, email }: { origin: string; cookie
     await verifyInstalledApp(page, origin);
     await useSession(page, origin, cookie);
     await page.emulateMedia({ colorScheme: "light" });
-    await page.route(`${origin}/assets/Workspace-*.js`, (route) => route.abort(), { times: 1 });
+    const workspaceAsset = `${origin}/assets/Workspace-*.js`;
+    await page.route(workspaceAsset, (route) => route.abort());
     const appearance = `${origin}/account/appearance`;
     const [missing] = await Promise.all([
       page.waitForEvent("requestfailed", { predicate: (request) => workspace.test(new URL(request.url()).pathname), timeout: 10000 }),
       page.goto(appearance),
     ]);
+    const reload = page.getByRole("button", { name: "Reload workspace" });
+    await reload.waitFor({ timeout: 10000 });
+    await page.unroute(workspaceAsset);
     const [recovered] = await Promise.all([
       page.waitForResponse(missing.url(), { timeout: 10000 }),
-      page.getByRole("button", { name: "Reload workspace" }).click({ timeout: 10000 }),
+      reload.click({ timeout: 10000 }),
     ]);
     expect(recovered.ok()).toBe(true);
     const theme = page.getByRole("combobox", { name: "Theme" });
     const background = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
-    expect(await theme.inputValue({ timeout: 10000 })).toBe("system");
-    expect(page.url()).toBe(appearance);
-    const light = await background();
-    await theme.selectOption("dark");
-    const dark = await background();
-    expect(dark).not.toBe(light);
-    await page.reload();
     expect(await theme.inputValue({ timeout: 10000 })).toBe("dark");
+    expect(page.url()).toBe(appearance);
+    const dark = await background();
+    await theme.selectOption("light");
+    const light = await background();
+    expect(light).not.toBe(dark);
+    await page.reload();
+    expect(await theme.inputValue({ timeout: 10000 })).toBe("light");
+    expect(await background()).toBe(light);
+    await theme.selectOption("dark");
     expect(await background()).toBe(dark);
     await theme.selectOption("system");
+    expect(await background()).toBe(light);
+    await page.reload();
+    expect(await theme.inputValue({ timeout: 10000 })).toBe("system");
     expect(await background()).toBe(light);
     await page.emulateMedia({ colorScheme: "dark" });
     await expect.poll(background).toBe(dark);
