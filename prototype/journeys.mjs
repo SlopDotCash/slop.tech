@@ -103,29 +103,30 @@ const JOURNEYS = [
     at("its checks run as on any push"); await expect('.chat-msgs [data-tick^="run-secs-"]', "the import's checks are not running");
   }],
   ["First app in the browser", "projects", async ({ at, press, toast, see, route, fill, tap, wait, visible, has, expect, demo, avatar, nav, project, thread, open, page, dialog, passkey }) => {
-    at("signed-in home shows agent deeplinks and recent projects"); await open("home"); await see("Open in your agent", "Claude Desktop", "Antigravity Desktop", "Grok Build", "ChatGPT Desktop", "Recent projects", "Harbor Booking");
+    at("signed-in home opens the workspace and offers agent links"); await open("home"); await see("Open in your agent", "Claude Desktop", "Antigravity Desktop", "Grok Build", "ChatGPT Desktop");
     if (await has('.public-nav [data-go="connect"]')) throw new Error("header still shows agent link");
     if (await has('.public-nav [data-go="pricing"]')) throw new Error("header still shows Pricing link");
     if (await has(".home-fig, .home-price")) throw new Error("home still shows removed diagram or price card");
     const homeOk = await page.evaluate(() => {
       const agents = document.querySelector(".home-agents");
       const prompt = document.querySelector("#home-prompt");
-      const recent = document.querySelector(".home-recent");
+      const showcase = document.querySelector('slop-studio[view="showcase"]');
       const navItems = [...document.querySelectorAll(".public-nav .links > *")].map((el) => el.textContent.trim());
       const links = Object.fromEntries([...document.querySelectorAll("[data-agent-deeplink]")].map((a) => [a.dataset.agentDeeplink, a.getAttribute("href")]));
-      return !!(agents && prompt && recent
-        && navItems.length === 1 && navItems[0] === "Sign in"
-        && (prompt.compareDocumentPosition(recent) & Node.DOCUMENT_POSITION_FOLLOWING)
-        && (recent.compareDocumentPosition(agents) & Node.DOCUMENT_POSITION_FOLLOWING)
+      return !!(agents && prompt && showcase
+        && !document.querySelector('.home [data-act="open-project"], .home [data-go="projects"]')
+        && navItems.length === 1 && navItems[0] === "Open workspace"
+        && (prompt.compareDocumentPosition(showcase) & Node.DOCUMENT_POSITION_FOLLOWING)
+        && (showcase.compareDocumentPosition(agents) & Node.DOCUMENT_POSITION_FOLLOWING)
         && links.claude?.startsWith("claude://claude.ai/new?q=") && links.claude.includes("slop.tech")
         && links.antigravity?.startsWith("antigravity://open?prompt=") && links.antigravity.includes("slop.tech")
         && links.grokBuild?.startsWith("cursor://anysphere.cursor-deeplink/prompt?text=") && links.grokBuild.includes("slop.tech")
         && links.chatgpt?.startsWith("codex://threads/new?prompt=") && links.chatgpt.includes("slop.tech") && links.chatgpt.includes("mode=chat"));
     });
     if (!homeOk) throw new Error("agent deeplinks or header are missing, misordered, or malformed");
-    at("jump to a recent project from home"); await tap('.home-recent [data-act="open-project"][data-id="harbor"]'); await route("chat"); await see("Harbor Booking");
+    at("open a project through the workspace"); await nav("projects"); await tap('.projects-card [data-act="open-project"][data-id="harbor"]'); await route("chat"); await see("Harbor Booking");
     at("sign out"); await avatar("Sign out"); await toast("Signed out"); await route("signin?mode=in");
-    at("type a prompt on the home page"); await tap('.public-nav [data-go="home"]'); if (await has(".home-recent")) throw new Error("signed-out home shows recent projects");
+    at("type a prompt on the home page"); await tap('.public-nav [data-go="home"]'); if (await has('.home [data-act="open-project"], .home [data-go="projects"]')) throw new Error("signed-out home shows private projects");
     const signedOutHeaderOk = await page.evaluate(() => {
       const navItems = [...document.querySelectorAll(".public-nav .links > *")].map((el) => el.textContent.trim());
       return navItems.length === 1 && navItems[0] === "Sign in";

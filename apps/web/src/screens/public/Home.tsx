@@ -1,5 +1,5 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"; spec/handoff/index.md, "Story: Connect the agent I already use"; spec/chat/index.md, "Story: Attach files to a prompt or message"
-import { Badge, Button, cn, Input, Skeleton, Textarea } from "@repo/ui"
+import { Button, cn, Input, Textarea } from "@repo/ui"
 import { useState } from "react"
 import { AttachmentChips } from "../../AttachmentChips.tsx"
 import {
@@ -10,27 +10,18 @@ import {
   restoreHomeDraft,
 } from "../../attachments.ts"
 import { resolveFiles, storageWarning } from "../../drafts.vibe"
-import type { ProjectRow } from "../../frames.vibe"
 import { Icon } from "../../Icon.tsx"
-import { Link } from "../../Link.tsx"
 import { type Kept, navigate } from "../../location.ts"
 import { createProjectAndThread } from "../../projects.ts"
 import { attempt } from "../../run.ts"
 import type { Viewer } from "../../session.vibe"
-import { type AppRuntime, projectsOf, useFrame, valueOf } from "../../shell/watches.ts"
+import type { AppRuntime } from "../../shell/watches.ts"
 import { to } from "../../shell/where.ts"
 import { agentLaunchers } from "./agentLinks.ts"
 import { AgentMark } from "./AgentMark.tsx"
 import { browserOrigin } from "./code.ts"
 import { Orbit, Showcase } from "./Showcase.tsx"
 import { useProjectDraft } from "./useProjectDraft.tsx"
-
-const statusOf = (project: ProjectRow): { readonly variant: "warning" | "info" | "success"; readonly label: string } => {
-  if (project.settingUp !== undefined) return { variant: "info", label: "Setting up" }
-  if (project.waiting > 0) return { variant: "warning", label: `${project.waiting} waiting` }
-  if (project.running > 0) return { variant: "info", label: `${project.running} running` }
-  return { variant: "success", label: "Ready" }
-}
 
 const copyPrompt = (text: string) => {
   if (typeof navigator === "undefined" || navigator.clipboard === undefined) return
@@ -58,66 +49,6 @@ function AgentBar({ draft }: { readonly draft: string }) {
           </li>
         ))}
       </ul>
-    </section>
-  )
-}
-
-function RecentProjects({ runtime, viewer }: { readonly runtime: AppRuntime; readonly viewer: Viewer }) {
-  const org = viewer.orgs[0]
-  const frame = useFrame(runtime, org ? projectsOf(org.id) : undefined, "missing")
-  if (org === undefined) return null
-  const raw = valueOf(frame)?.projects
-  const recent = raw
-    ? [...raw].sort((a, b) => Number(b.waiting > 0) - Number(a.waiting > 0) || b.running - a.running).slice(0, 6)
-    : undefined
-
-  return (
-    <section aria-labelledby="recent-projects-heading" className="mx-auto flex w-full max-w-3xl flex-col gap-3.5">
-      <div className="flex items-baseline justify-between gap-3">
-        <div className="flex min-w-0 items-baseline gap-2">
-          <h2 id="recent-projects-heading" className="text-sm font-medium text-foreground">
-            Recent projects
-          </h2>
-          {viewer.orgs.length > 1 ? (
-            <span className="truncate text-xs text-muted-foreground">{org.name}</span>
-          ) : null}
-        </div>
-        <Link to={to.org(org.id)} className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-muted-foreground no-underline transition-colors hover:text-foreground">
-          All projects
-          <Icon name="arrow" className="size-3" />
-        </Link>
-      </div>
-      {frame.kind === "waiting" ? (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {[0, 1, 2].map((n) => <Skeleton key={n} className="h-24 rounded-xl" />)}
-        </div>
-      ) : recent && recent.length > 0 ? (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {recent.map((project) => {
-            const status = statusOf(project)
-            return (
-              <Link
-                key={project.id}
-                to={to.chat(org.id, project.id)}
-                className="group flex flex-col justify-between gap-3 rounded-xl border border-border bg-card p-4 text-foreground no-underline shadow-sm transition-colors hover:border-input hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <span className="min-w-0 truncate font-medium tracking-tight">{project.name}</span>
-                  <Icon name="arrow" className="size-3.5 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:text-foreground" />
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <Badge variant={status.variant} dot>{status.label}</Badge>
-                  <span className="truncate font-mono text-xs text-muted-foreground">{project.id}</span>
-                </div>
-              </Link>
-            )
-          })}
-        </div>
-      ) : (
-        <div className="rounded-xl border border-border bg-card px-4 py-3 text-sm text-muted-foreground">
-          No projects yet in {org.name}. Describe what you want to build above to start one.
-        </div>
-      )}
     </section>
   )
 }
@@ -265,7 +196,6 @@ export function Home({ runtime, viewer, kept }: { readonly runtime: AppRuntime; 
           {!viewer && (prompt.trim() || attachments.length > 0) ? <p className="px-1 text-xs text-muted-foreground">We’ll keep your draft in this tab while you sign in.</p> : null}
         </form>
       </section>
-      {viewer ? <RecentProjects runtime={runtime} viewer={viewer} /> : null}
       <Showcase />
       <AgentBar draft={prompt} />
     </div>

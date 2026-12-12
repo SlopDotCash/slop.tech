@@ -567,7 +567,7 @@ const VC = (() => {
       <a class="brand" href="#home" data-go="home" aria-label="slop.tech"><slop-studio view="brand"></slop-studio><span class="wordmark">slop<span class="tone-brand">.</span>tech</span></a>
       <nav class="links" aria-label="Site">
         ${state.me.signedIn
-          ? ui.btn("Sign in", null, { go: "projects", kind: ownPrimary(name) ? "" : "primary", size: "sm" })
+          ? ui.btn("Open workspace", null, { go: "projects", kind: ownPrimary(name) ? "" : "primary", size: "sm" })
           : ui.btn("Sign in", "signin-mode", { kind: ownPrimary(name) ? "" : "primary", size: "sm", data: { mode: "in" } })}
       </nav>
     </header>`;

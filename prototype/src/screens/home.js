@@ -45,52 +45,12 @@ slop-studio[view="showcase"] { position: relative; }
   transition: border-color var(--fast), background var(--fast), color var(--fast);
 }
 .home-agent:hover { border-color: var(--input); background: var(--muted); text-decoration: none; }
-.home-recent { width: 100%; max-width: 44rem; margin-inline: auto; display: flex; flex-direction: column; gap: 0.75rem; }
-.home-recent-grid { display: grid; gap: 0.75rem; grid-template-columns: repeat(auto-fill, minmax(min(13rem, 100%), 1fr)); }
-.home-project { display: flex; flex-direction: column; gap: 0.375rem; padding: 1rem; min-width: 0; }
-.home-project-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; min-width: 0; }
-.home-project-head svg { color: var(--muted-foreground); opacity: 0.7; transition: transform var(--fast), opacity var(--fast); }
-.home-project:hover .home-project-head svg { opacity: 1; transform: translateX(2px); }
 @media (max-width: 36rem) {
   .home-agent-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .home-agent { width: 100%; padding: 0.5rem 0.625rem; font-size: 0.8125rem; }
   .home-agent span { overflow: hidden; text-overflow: ellipsis; }
 }
 `);
-
-  const projectStatus = (s, p) => {
-    const r = VC.records(p.id);
-    const asks = VC.waiting(s).filter((i) => i.project === p.id);
-    const prod = r && r.envs.find((e) => e.id === "production");
-    if (prod && (prod.state === "stopped" || (s.billing.stop && s.billing.stop.stopped))) return ["fail", "Production stopped"];
-    if (asks.length) return ["wait", `${asks.length} waiting on you`];
-    if (p.capPaused) return ["wait", "Builds paused"];
-    if (p.running) return ["run", `${p.running} running`];
-    if (prod) return ["ok", "Live"];
-    return ["off", "Not live yet"];
-  };
-
-  const recentProjects = (s) => {
-    if (!s.me.signedIn || !s.projects.length) return "";
-    const recent = s.ui.recent || [];
-    const seen = (p) => (recent.includes(p.id) ? recent.indexOf(p.id) : recent.length + s.projects.indexOf(p));
-    const items = [...s.projects].sort((a, b) => seen(a) - seen(b)).slice(0, 6);
-    const card = (p) => {
-      const r = VC.records(p.id);
-      const prod = r && r.envs.find((e) => e.id === "production");
-      const [tone, words] = projectStatus(s, p);
-      const url = prod ? prod.url : p.url;
-      return `<button type="button" class="card pick home-project" data-act="open-project" data-id="${p.id}">
-        <span class="home-project-head"><strong class="clip">${esc(p.name)}</strong>${ui.icon("arrow", 14)}</span>
-        <span class="row tight small${tone === "wait" ? " tone-warn" : tone === "fail" ? " tone-fail" : " quiet"}">${ui.dot(tone, words)}<span class="clip">${esc(words)}</span></span>
-        ${url ? `<span class="tiny mono quiet clip">${esc(url)}</span>` : ""}
-      </button>`;
-    };
-    return `<section class="home-recent" aria-labelledby="home-recent-title">
-      <div class="row between"><h2 id="home-recent-title">Recent projects</h2><a class="small quiet" href="#projects" data-go="projects">All projects</a></div>
-      <div class="home-recent-grid">${items.map(card).join("")}</div>
-    </section>`;
-  };
 
   const agentDeeplinks = () => `<section class="home-agents" aria-labelledby="home-agents-label">
       <span id="home-agents-label" class="small quiet home-agents-label">Open in your agent</span>
@@ -105,12 +65,11 @@ slop-studio[view="showcase"] { position: relative; }
 
   VC.screen("home", {
     shell: "public", title: "", ownPrimary: true,
-    render: (s) => `<div class="page home">
+    render: () => `<div class="page home">
         <section class="home-hero">
           <slop-studio view="orbit"></slop-studio><h1 class="display">What will<br>you <span class="tone-brand">build?</span></h1>
           ${ui.composer({ id: "home-prompt", model: "ui.prompt", attachments: "ui.promptAttachments", attachmentError: "ui.promptAttachmentError", label: "What do you want to build?", placeholder: "Describe the app you want to build…", verb: "Start", submit: "home-start" })}
         </section>
-        ${recentProjects(s)}
         <slop-studio view="showcase"></slop-studio>
         ${agentDeeplinks()}
       </div>`,
