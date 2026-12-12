@@ -1,6 +1,5 @@
 // spec/cache/index.md, "Story: Never install twice"; spec/cache/index.md, "Story: Keep my cache mine"; spec/cache/index.md, "Story: Forget what nobody uses"; spec/cache/index.md, "Story: Wire and tool bindings for cache"
 import { assert, it } from "@effect/vitest"
-import { generateKeyPairSync, sign } from "node:crypto"
 import { ids } from "@vc/kit"
 import type { CellRef, InstanceKey } from "@vc/kit"
 import { fullTwinLayer, inCells, sendHttp } from "@vc/harness"
@@ -8,6 +7,19 @@ import { box, cache, CacheR2, canonicalManifestPayload, createBoxCache, hourlyCa
 import type { Entry } from "../gen/cache.effect.vibe"
 import { driver as cacheDriver } from "./drivers/cache.ts"
 import { memberActing, platformActing, runActing, staffActing } from "./helpers.auth.ts"
+
+module node {
+  import { generateKeyPairSync, sign } from "node:crypto"
+
+  export function manifestSigner() {
+    const keys = generateKeyPairSync("ed25519")
+    return {
+      publicKey: keys.publicKey.export({ format: "jwk" }).x ?? "",
+      sign: (message: string) => sign(null, Buffer.from(message), keys.privateKey).toString("base64url"),
+    }
+  }
+}
+import { manifestSigner } from node
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const neverInstallTwice = `spec/cache/index.md, "Story: Never install twice"`
@@ -143,10 +155,10 @@ it.live(`Forget what nobody uses: expires entries at 14d/30d TTL, emits hourly G
       )
       try Effect.try(() => assert.strictEqual(createBucketRes.status, 200))
 
-      const keys = try Effect.try(() => generateKeyPairSync("ed25519"))
+      const signer = try Effect.try(() => manifestSigner())
       const unpinned = try Effect.try(() => makeCacheR2Layer({ CACHE_BUCKET: "vc-cache" }, cells.endpoints))
       const r2Layer = try Effect.try(() => makeCacheR2Layer({
-        CACHE_BUCKET: "vc-cache", CACHE_TRUSTED_PUBLIC_KEY: keys.publicKey.export({ format: "jwk" }).x ?? "",
+        CACHE_BUCKET: "vc-cache", CACHE_TRUSTED_PUBLIC_KEY: signer.publicKey,
       }, cells.endpoints))
       const payload = try Effect.try(() => new TextEncoder().encode("compiled-artifact-bytes"))
       const entry = { namespace: org, kind: "BuildOutput", hash: "build-ttl" }
@@ -157,7 +169,7 @@ it.live(`Forget what nobody uses: expires entries at 14d/30d TTL, emits hourly G
       const unsigned = try Effect.provide(read, r2Layer)
       const signedAt = try cells.clock.now
       const manifest = { ...entry, writer: "TrustedRun" as const, signedAt, sha256: uploaded.sha256, sizeBytes: payload.byteLength }
-      const manifestSignature = try Effect.try(() => sign(null, Buffer.from(canonicalManifestPayload(manifest)), keys.privateKey).toString("base64url"))
+      const manifestSignature = try Effect.try(() => signer.sign(canonicalManifestPayload(manifest)))
       const signed = { ...entry, writer: manifest.writer, bytes: payload, signedAt, manifestSignature } as const
       const upload = CacheR2.use((r2) => r2.put(signed))
       const noKeyWrite = try Effect.result(Effect.provide(upload, unpinned))
