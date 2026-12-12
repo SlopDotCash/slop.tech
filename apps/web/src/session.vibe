@@ -6,6 +6,7 @@ import { type AccessChange, type AccountAccess, decodeCurrent, decodeDevices, de
 import { browserOrigin, type DeviceReturn } from "./screens/public/code.ts"
 import { type ConsentRequest, type ConsentReturn, type ConsentReview, consentRedirect, readConsent } from "./screens/public/consentReturn.ts"
 import { type CodeAsk, type DeviceDecision, type DeviceRequest, reviewDevice } from "./screens/public/device.vibe"
+import { staffDirectory, StaffUnavailable, type Visit } from "./screens/staff/directory.vibe"
 import { decodeAcceptance, decodeInvitations, decodeMembers, decodeReview, type InviteReview, roleOf, type TeamChange, type TeamMember, teamRequest, type TeamRow } from "./screens/team/team.vibe"
 import { browserRedirect, defaultFetch, fromBase64Url, requestPasskeyAssertion, requestPasskeyRegistration, toBase64Url } from "./shell/browser.ts"
 import type { Role } from "./shell/may.ts"
@@ -20,7 +21,6 @@ export interface Viewer {
   readonly id: PersonId
   readonly name: string
   readonly email: string
-  readonly staff: boolean
   readonly orgs: ReadonlyArray<OrgLink>
 }
 
@@ -53,6 +53,7 @@ interface OrganizationDraft {
 export type SignInReturn = DeviceReturn | ConsentReturn | `/signin?invite=${string}` | { readonly org: string; readonly project: ProjectId }
 
 export service Session {
+  readonly staff?: ReturnType<typeof staffDirectory>
   readonly viewer: Stream.Stream<Viewer | undefined, SignInRefused>
   refreshViewer(): (Viewer | undefined)!SignInRefused
   signIn(door: Door, mode: "in" | "join", returnTo?: SignInReturn): Entry!SignInRefused
@@ -154,6 +155,11 @@ export effect function refreshViewer() {
   return try session.refreshViewer()
 }
 
+const staff = Session.use((session) => session.staff ? Effect.succeed(session.staff) : Effect.fail(new StaffUnavailable({ reason: "denied" })))
+export const staffAccess = (person: PersonId) => Stream.unwrap(Effect.map(staff, (directory) => directory.access(person)))
+export const staffOrganizations = (person: PersonId, offset: number) => Effect.flatMap(staff, (directory) => directory.organizations(person, offset))
+export const openSupportView = (person: PersonId, visit: Visit) => Effect.flatMap(staff, (directory) => directory.support(person, visit))
+
 export effect function changeTeam(org: OrgId, change: TeamChange) {
   const session = try Session
   if (!session.changeTeam) throw new SignInRefused({ reason: "Team changes are unavailable." })
@@ -223,8 +229,6 @@ const Authenticated = Schema.Struct({
     id: Schema.NonEmptyString,
     email: Schema.NonEmptyString,
     name: Schema.optional(Schema.NullOr(Schema.String)),
-    staff: Schema.optional(Schema.Boolean),
-    role: Schema.optional(Schema.NullOr(Schema.String)),
   }),
 })
 
@@ -321,7 +325,6 @@ function authRequests(options: HttpSessionOptions) {
       id: user.id as PersonId,
       name: user.name || user.email,
       email: user.email,
-      staff: user.staff === true || user.role === "staff" || user.role === "admin",
       orgs,
     } satisfies Viewer
   }
@@ -329,7 +332,7 @@ function authRequests(options: HttpSessionOptions) {
   return { origin, jsonReq, redirect, clientNameOf, fetchUser, fetchViewer, organizationRequest }
 }
 
-type AuthRequests = ReturnType<typeof authRequests>
+export type AuthRequests = ReturnType<typeof authRequests>
 
 effect function viewerState({ fetchViewer }: AuthRequests) {
   const ref = try SubscriptionRef.make<Viewer | undefined | null>(null)
@@ -606,6 +609,7 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
     return {
       ...organizationSession(requests, state),
       ...agentSession(requests, state),
+      staff: staffDirectory(requests),
       viewer: viewerStream,
       refreshViewer: () => refreshViewer,
       effect signIn(door: Door, mode: "in" | "join", returnTo?: SignInReturn) {

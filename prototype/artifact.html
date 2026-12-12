@@ -1647,9 +1647,10 @@ const VC = (() => {
     const plan = Math.round(bill.plan * (1 - off));
     const markup = unlimited ? 0 : bill.markup - Math.floor((bill.markup * off * 100) / 100);
     const allowance = unlimited ? Math.min(key.capCents, bill.provider) : 0;
-    const spend = bill.provider + markup - allowance;
+    const rounding = unlimited ? 0 : bill.rounding || 0;
+    const spend = bill.provider + markup + rounding - allowance;
     const included = unlimited ? 0 : Math.min(bill.included || 0, spend);
-    return { off, plan, markup, allowance, included, spend, total: plan + spend - included };
+    return { off, plan, markup, rounding, allowance, included, spend, total: plan + spend - included };
   };
 
   const paidSeats = (s) => s.billing.paidFor ?? s.org.seats;
@@ -1690,7 +1691,7 @@ const VC = (() => {
   /* A check runs on a box of its own, made for it and gone when it ends. */
   const checkBox = (s, run, thread) => {
     const id = `${project().short}-c${run.slice(2)}`;
-    s.containers.push({ id, role: "Check", size: "8 vCPU, 16 GB", state: "busy", thread, idleSecs: 0, billedSecs: 0, rate: s.rates["8 vCPU, 16 GB"], start: "snapshot", startSecs: 3 });
+    s.containers.push({ id, role: "Check", size: "4 vCPU, 8 GB", state: "busy", thread, idleSecs: 0, billedSecs: 0, rate: s.rates["4 vCPU, 8 GB"], start: "snapshot", startSecs: 3 });
     return id;
   };
   /* The bill line a box's time lands on. */
@@ -1746,7 +1747,6 @@ const VC_VENDORS = {
   muse: { name: "Muse", harness: "Muse", short: "Mu", maker: "Meta", windows: "5-hour and weekly", usageSource: "muse usage" },
 };
 
-/* The public price list. provider is list price in dollars; the page adds the markup as its own column. */
 const VC_PRICES = [
   { group: "Build", item: "Container, 4 vCPU and 8 GB", unit: "hour", provider: 0.036, via: "boat.dev" },
   { group: "Build", item: "Container, 8 vCPU and 16 GB", unit: "hour", provider: 0.072, via: "boat.dev" },
@@ -1778,16 +1778,24 @@ const VC_PRICES = [
   { group: "Think", item: "Inference, your subscription or key", unit: "", provider: 0, via: "your vendor", own: true },
   { group: "Think", item: "Inference, metered on our key", unit: "vendor list price", provider: null, via: "Anthropic" },
 ];
-/* What a container costs the user, in cents per hour: its price-list row plus the markup. */
-const VC_RATE = (item, perHour) => Math.round(VC_PRICES.find((p) => p.item === item).provider * perHour * (1 + VC_MARKUP) * 1e6) / 1e4;
+const VC_HOURLY = (row) => Math.ceil((Math.round(row.provider * 100000) * (100 + VC_MARKUP * 100)) / 100000);
+const VC_RATE = (item, perHour) => {
+  const row = VC_PRICES.find((p) => p.item === item);
+  return row.via === "boat.dev" ? VC_HOURLY(row) : Math.round(row.provider * perHour * (1 + VC_MARKUP) * 1e6) / 1e4;
+};
+const VC_METER = (row, qty, fixedCents) => {
+  const provider = fixedCents ?? Math.floor(Math.round(row.provider * 100000 * qty) / 1000);
+  const markup = VC_PRICED(provider) - provider;
+  const rounding = row?.via === "boat.dev" ? Math.floor(VC_HOURLY(row) * qty) - provider - markup : 0;
+  return { provider, markup, rounding };
+};
 const VC_RATES = { "4 vCPU, 8 GB": VC_RATE("Container, 4 vCPU and 8 GB", 1), "8 vCPU, 16 GB": VC_RATE("Container, 8 vCPU and 16 GB", 1), "M4, 8 cores": VC_RATE("Mac runner", 60), "Windows, 4 cores": VC_RATE("Windows runner", 60) };
-/* What a check costs: its seconds on its own 8 vCPU box, as the bill meters it. */
-const VC_RUN_CENTS = (secs) => (secs * VC_RATES["8 vCPU, 16 GB"]) / 3600;
+const VC_RUN_CENTS = (secs) => (secs * VC_RATES["4 vCPU, 8 GB"]) / 3600;
 /* What a build's runner costs a second: a Mac or Windows runner's rate, else its box's size. */
 /* A bill line's quantity in its unit, and how many seconds make one of that unit for what the clock meters. */
 const VC_UNIT_SECS = { hours: 3600, minutes: 60 };
 const VC_QTY = (unit, qty) => (unit === "hours" || unit === "GB" ? `${qty.toFixed(1)} ${unit}` : `${Math.round(qty)} ${Math.round(qty) === 1 ? unit.slice(0, -1) : unit}`);
-const VC_BUILD_RATE = (where, boxes) => VC_RATES[/^mac/.test(where) ? "M4, 8 cores" : /^win/.test(where) ? "Windows, 4 cores" : (boxes.find((c) => c.id === where) || { size: "8 vCPU, 16 GB" }).size] / 3600;
+const VC_BUILD_RATE = (where, boxes) => VC_RATES[/^mac/.test(where) ? "M4, 8 cores" : /^win/.test(where) ? "Windows, 4 cores" : (boxes.find((c) => c.id === where) || { size: "4 vCPU, 8 GB" }).size] / 3600;
 
 const VC_SEED = {
   ui: {
@@ -2090,12 +2098,11 @@ const VC_SEED = {
     { id: "b-8", target: "android", n: 8, state: "ok", secs: 301, costCents: 2, where: "hb-5", step: "In Play testing" },
   ],
 
-  /* Containers. rate is what the user pays, in cents per hour: the price list plus the markup, and 0 while asleep. */
   containers: [
     { id: "hb-2", role: "Agent workspace", size: "4 vCPU, 8 GB", state: "busy", thread: "t1", idleSecs: 0, billedSecs: 2760, rate: VC_RATES["4 vCPU, 8 GB"], start: "snapshot", startSecs: 4 },
     { id: "hb-3", role: "Agent workspace", size: "4 vCPU, 8 GB", state: "ready", thread: "t2", idleSecs: 410, billedSecs: 11400, rate: VC_RATES["4 vCPU, 8 GB"], start: "snapshot", startSecs: 3 },
     { id: "hb-4", role: "Agent workspace", size: "4 vCPU, 8 GB", state: "hibernated", thread: "t4", idleSecs: 0, billedSecs: 6900, rate: 0, start: "snapshot", startSecs: 4, asleepMin: 14 },
-    { id: "hb-c482", role: "Check", size: "8 vCPU, 16 GB", state: "busy", thread: "t1", idleSecs: 0, billedSecs: 131, rate: VC_RATES["8 vCPU, 16 GB"], start: "snapshot", startSecs: 3 },
+    { id: "hb-c482", role: "Check", size: "4 vCPU, 8 GB", state: "busy", thread: "t1", idleSecs: 0, billedSecs: 131, rate: VC_RATES["4 vCPU, 8 GB"], start: "snapshot", startSecs: 3 },
     { id: "hb-5", role: "Android build", size: "8 vCPU, 16 GB", state: "busy", thread: "t7", idleSecs: 0, billedSecs: 360, rate: VC_RATES["8 vCPU, 16 GB"], start: "snapshot", startSecs: 5 },
     { id: "hb-6", role: "Agent workspace", size: "4 vCPU, 8 GB", state: "busy", thread: "t3", idleSecs: 0, billedSecs: 540, rate: VC_RATES["4 vCPU, 8 GB"], start: "warm pool", startSecs: 1 },
     { id: "mac-1", role: "Mac runner", size: "M4, 8 cores", state: "busy", thread: null, idleSecs: 0, billedSecs: 242, rate: VC_RATES["M4, 8 cores"], start: "pool", startSecs: 12 },
@@ -2138,8 +2145,6 @@ const VC_SEED = {
     changeFiles: { t4: [["spec/reports/index.md", 96, 0], ["apps/app/src/report/DailyReport.tsx", 118, 0], ["apps/app/src/report/print.css", 41, 0], ["apps/api/src/report.vibe", 57, 12], ["apps/app/src/nav.tsx", 0, 28]] },
   },
 
-  /* Billing. Every line is the sum of its meter readings (readings, worked out below): what the provider charged in whole cents (costCents) and the markup apart, each reading's markup rounded down.
-     spentCents, the projects' spentCents and daily's two December days all add up from the same readings. */
   billing: {
     month: "December", day: 2, spentCents: 0, capCents: 10000, card: "Card ending 4242", stop: null, trial: null, autoTopUp: { on: true, belowCents: 500, amountCents: 2500 },
     planCents: 1500, planIncludedCents: 500, paidFor: 3, markup: VC_MARKUP, key: null, keyOff: { provider: 0, markup: 0 }, redeemed: [],
@@ -2221,10 +2226,11 @@ const VC_SEED = {
   ],
   /* Each organization's month: what its providers charged (costCents) and its deal key. Its revenue is its bill, worked out as #usage works out this one's; a trial pays nothing. */
   tenants: [
-    { name: "Tidewater Studio", plan: "Builder", builders: 3, costCents: 0, flag: "" },
-    { name: "Northlight Labs", plan: "Builder", builders: 7, costCents: 15350, containers: 14, flag: "" },
-    { name: "kite.dev", plan: "Trial", builders: 1, costCents: 417, containers: 0, flag: "stopped at zero" },
-    { name: "Brightwater Co-op", plan: "Key: Design partners", key: "VC-FRIENDS-9Q2M", builders: 2, costCents: 6120, containers: 3, flag: "" },
+    { name: "Bay Works", slug: "bay-works", plan: "No plan", builders: 1, containers: 0 },
+    { name: "Tidewater Studio", slug: "tidewater", plan: "Builder", builders: 3, costCents: 0, flag: "" },
+    { name: "Northlight Labs", slug: "northlight", plan: "Builder", builders: 7, costCents: 15350, containers: 14, flag: "" },
+    { name: "kite.dev", slug: "kite-dev", plan: "Trial", builders: 1, costCents: 417, containers: 0, flag: "stopped at zero" },
+    { name: "Brightwater Co-op", slug: "brightwater", plan: "Key: Design partners", key: "VC-FRIENDS-9Q2M", builders: 2, costCents: 6120, containers: 3, flag: "" },
   ],
   platform: { tenants: 412, activeContainers: 287, monthRevenueCents: 2184000, monthCostCents: 1702000, sweptToday: 96 },
 };
@@ -2628,14 +2634,16 @@ const VC_DERIVE = (o) => {
   const price = (item) => VC_PRICES.find((p) => p.item === item).provider * 100;
   const sum = (list) => list.reduce((n, x) => n + x, 0);
   const b = o.billing;
-  const DEFAULT = { Containers: "Container, 4 vCPU and 8 GB", "Mac runners": "Mac runner", "Windows runners": "Windows runner", Devices: "Simulator or emulator session", Checks: "Container, 8 vCPU and 16 GB", Cache: "Cache", "Custom domains": "Custom domain", Hosting: "App" };
+  const DEFAULT = { Containers: "Container, 4 vCPU and 8 GB", "Mac runners": "Mac runner", "Windows runners": "Windows runner", Devices: "Simulator or emulator session", Checks: "Container, 4 vCPU and 8 GB", Cache: "Cache", "Custom domains": "Custom domain", Hosting: "App" };
   const TARGET = { ios: "iOS", macos: "macOS", windows: "Windows" };
   const PER = { hours: 1, minutes: 1, GB: b.day / 30, domains: 1, apps: 1 };
   const reading = (line, project, what, day, qty, item = DEFAULT[line], cents) => {
     const unit = b.lines.find((l) => l.cat === line).unit;
     const per = item === "Browser session" ? 1 / 60 : PER[unit];
-    const costCents = Math.round(cents ?? qty * price(item) * per);
-    return { line, project, what, day, qty, costCents, markupCents: VC_PRICED(costCents) - costCents };
+    const row = VC_PRICES.find((p) => p.item === item);
+    const fixed = row?.via === "boat.dev" ? undefined : Math.round(cents ?? qty * row.provider * 100 * per);
+    const { provider, markup, rounding } = VC_METER(row, qty * per, fixed);
+    return { line, project, what, day, qty, costCents: provider, markupCents: markup + rounding, roundingCents: rounding };
   };
   const sizeOf = (box) => (box.size === "8 vCPU, 16 GB" ? "Container, 8 vCPU and 16 GB" : "Container, 4 vCPU and 8 GB");
   const all = [[o.here, o], ...Object.entries(o.records)].filter(([id]) => id);
@@ -2682,7 +2690,7 @@ const VC_DERIVE = (o) => {
   b.lines.forEach((l) => {
     const mine = b.readings.filter((r) => r.line === l.cat);
     const qty = sum(mine.map((r) => r.qty));
-    Object.assign(l, { costCents: sum(mine.map((r) => r.costCents)), markupCents: l.own ? 0 : sum(mine.map((r) => r.markupCents)) });
+    Object.assign(l, { costCents: sum(mine.map((r) => r.costCents)), markupCents: l.own ? 0 : sum(mine.map((r) => r.markupCents)), roundingCents: sum(mine.map((r) => r.roundingCents)) });
     if (!l.own) Object.assign(l, { amount: qty, qty: VC_QTY(l.unit, qty) });
   });
   const spentOf = (list) => sum(list.map((r) => r.costCents + r.markupCents));
@@ -2714,7 +2722,7 @@ const VC_DERIVE = (o) => {
     audit: [{ icon: "receipt", what: "Started the trial", by: s.me.name, channel: "web", minutesAgo: 9 * 1440 }],
     billing: { ...s.billing, spentCents: 0, capCents: 5000, card: null, trial: { daysLeft: 21, creditCents: 500 }, autoTopUp: { ...s.billing.autoTopUp, on: false }, stop: null,
       planCents: 0, planIncludedCents: 0, key: null, keyOff: { provider: 0, markup: 0 }, redeemed: [],
-      lines: s.billing.lines.map((l) => ({ ...l, costCents: 0, markupCents: 0, qty: l.own ? "" : `0 ${l.unit}` })),
+      lines: s.billing.lines.map((l) => ({ ...l, costCents: 0, markupCents: 0, roundingCents: 0, qty: l.own ? "" : `0 ${l.unit}` })),
       earlier: [["Containers", tide.id, "tc-1", 1, 696 / 3600], ["Checks", tide.id, "r-1", 1, 96 / 3600]], daily: s.billing.daily.map(() => 0), invoices: [], ledger: [], fixed: [] },
     ...VC_FRESH(tide, "A tide clock for the Astoria waterfront that shows the next high and low water", s.me.name),
   };
@@ -2757,7 +2765,7 @@ const VC_DERIVE = (o) => {
   });
 
   const TABS = [["organizations", "Organizations"], ["keys", "Keys"], ["cleanup", "Cleanup"]];
-  const SAMPLE = { plan: 1500, provider: 25000, markup: 5000, included: VC_SEED.billing.planIncludedCents };
+  const SAMPLE = { plan: VC_SEED.billing.planCents, provider: 25000, markup: 5000, included: VC_SEED.billing.planIncludedCents };
   const usd = ui.usd;
   const discount = (k) => (k.kind === "unlimited" ? `Free usage to ${ui.dollars(k.capCents)} a month` : `${k.percent}% off`);
   const later = (months) => new Date(Date.UTC(2026, 11 + months, 2)).toISOString().slice(0, 10);
@@ -2766,6 +2774,7 @@ const VC_DERIVE = (o) => {
   /* An organization's month as its own Billing would bill it: plan fees for each builder, usage at provider price plus markup, less the usage the plan includes, all under its deal key. A trial pays nothing. */
   const month = (s, t) => {
     if (t.name === s.org.name) { const b = VC.bill(s); return { revenue: b.total, cost: b.provider }; }
+    if (t.costCents == null) return null;
     if (t.plan === "Trial") return { revenue: 0, cost: t.costCents };
     const key = s.keys.find((k) => k.code === t.key) || null;
     const b = s.billing;
@@ -2773,32 +2782,40 @@ const VC_DERIVE = (o) => {
   };
   /* An organization's awake machines: this one's from its projects' records, any other's as reported; none while suspended. */
   const awake = (s, t) => (t.suspended ? 0 : t.name === s.org.name ? s.projects.reduce((n, p) => n + VC.records(p.id).containers.filter((c) => c.state !== "hibernated").length, 0) : t.containers);
-  const plan = (t) => (t.suspended ? "Suspended" : t.key ? `Deal key · ${t.plan.replace(/^Key: /, "")}` : t.flag ? `${t.plan} plan · ${t.flag}` : `${t.plan} plan`);
-  const margin = (m) => `<span class="${m.revenue < m.cost ? "tone-fail" : ""}">${ui.money(m.revenue - m.cost)}</span>`;
+  const amount = (cents) => cents == null ? "Unavailable" : ui.money(cents);
+  const margin = (m) => !m ? "Unavailable" : `<span class="${m.revenue < m.cost ? "tone-fail" : ""}">${ui.money(m.revenue - m.cost)}</span>`;
   /* Open read-only is the support view: it changes nothing and adds one Staff entry to that organization's Activity. */
   const open = (t) => ui.btn("Open read-only", "admin-open", { kind: "ghost", size: "sm", label: `Open ${t.name} read-only`, data: { name: t.name } });
-  const staffNote = (s, t, what) => { if (t.name === s.org.name) s.audit.unshift({ icon: "eye", what, by: "slop.tech support", channel: "staff", minutesAgo: 0 }); };
-  const action = (t) => `<span class="row tight" style="justify-content:flex-end">${open(t)}${t.suspended ? ui.btn("Reinstate", "restore-org", { kind: "ghost", size: "sm", data: { name: t.name } }) : ui.btn("Suspend", "open-dialog", { kind: "ghost", size: "sm", label: `Suspend ${t.name}`, data: { name: "suspend-org", arg: t.name } })}</span>`;
+  const staffNote = (s, t, what) => { if (t.name === s.org.name) s.audit.unshift({ icon: "eye", what, by: "Slop support", channel: "staff", minutesAgo: 0 }); };
+  const action = (t) => t.suspended ? ui.btn("Reinstate", "restore-org", { kind: "ghost", size: "sm", data: { name: t.name } }) : ui.btn("Suspend", "open-dialog", { kind: "ghost", size: "sm", label: `Suspend ${t.name}`, data: { name: "suspend-org", arg: t.name } });
+
+  const preview = (label, content) => `<details class="card stack"><summary class="small">Preview planned ${label}</summary>
+    <div class="stack loose">
+      <p class="well small">Design preview · These actions change sample data only. They’re unavailable in the live staff console.</p>
+      ${content}
+    </div></details>`;
 
   const organizations = (s) => {
-    const p = s.platform;
     const find = (s.ui.adminFind || "").trim().toLowerCase();
-    const rows = s.tenants.filter((t) => !find || t.name.toLowerCase().includes(find)).map((t) => ({ t, m: month(s, t) })).sort((a, b) => (a.m.revenue - a.m.cost) - (b.m.revenue - b.m.cost));
-    const pct = Math.round(((p.monthRevenueCents - p.monthCostCents) / p.monthRevenueCents) * 100);
-    const none = find && !rows.length ? `<div class="row wrap"><p class="quiet grow">No organization matches “${esc(s.ui.adminFind.trim())}”</p>${ui.btn("Clear", "admin-find-clear", { kind: "ghost", size: "sm" })}</div>` : "";
-    return `<p class="small"><span class="quiet">${esc(s.billing.month)}</span> · Revenue ${ui.dollars(p.monthRevenueCents)} · Cost ${ui.dollars(p.monthCostCents)} · Margin ${ui.dollars(p.monthRevenueCents - p.monthCostCents)} (${pct}%)</p>
-      <div class="admin-head"><label class="grow" style="max-width:20rem"><span class="sr">Find an organization</span><input class="input" type="search" id="admin-find" data-model="ui.adminFind" data-model-live value="${esc(s.ui.adminFind || "")}" placeholder="Find an organization" autocomplete="off"></label>
-        <span class="small quiet">Lowest margin first · ${rows.length} of ${p.tenants.toLocaleString("en-US")}</span></div>
+    const rows = s.tenants.filter((t) => !find || [t.name, t.slug].some((value) => value.toLowerCase().includes(find)))
+      .map((t) => ({ t, m: month(s, t) }))
+      .sort((a, b) => a.m && b.m ? (a.m.revenue - a.m.cost) - (b.m.revenue - b.m.cost) : Number(!!b.m) - Number(!!a.m));
+    const none = find && !rows.length ? `<div class="row wrap"><p class="quiet grow">No matching organizations on this page</p>${ui.btn("Clear", "admin-find-clear", { kind: "ghost", size: "sm" })}</div>` : "";
+    const identity = (t) => `<div class="stack tight"><strong>${esc(t.name)}</strong><span class="small quiet">${esc(t.slug)}${t.suspended ? " · Suspended" : ""}</span></div>`;
+    return `<div class="admin-head">
+        <label class="grow" style="max-width:20rem"><span class="sr">Find an organization on this page</span><input class="input" type="search" id="admin-find" data-model="ui.adminFind" data-model-live value="${esc(s.ui.adminFind || "")}" placeholder="Search this page" autocomplete="off"></label>
+        <span class="small quiet">This month · Lowest known margin first</span>
+      </div>
       ${none || `<section class="card flush" aria-label="Organizations">
         <div class="scroll-x"><table class="table admin-table cards">
-          <thead><tr><th>Organization</th><th class="r">Builders</th><th class="r">Revenue</th><th class="r">Cost</th><th class="r">Margin</th><th class="r">Machines</th><th></th></tr></thead>
-          <tbody>${rows.map(({ t, m }) => `<tr><td><div class="stack tight"><strong>${esc(t.name)}</strong><span class="small quiet">${esc(plan(t))}</span></div></td>
-            <td class="r num">${t.builders}</td><td class="r">${ui.money(m.revenue)}</td><td class="r">${ui.money(m.cost)}</td><td class="r">${margin(m)}</td><td class="r num">${awake(s, t)}</td><td class="r">${action(t)}</td></tr>`).join("")}</tbody>
+          <thead><tr><th>Organization</th><th class="r">Builders</th><th class="r">Revenue</th><th class="r">Provider cost</th><th class="r">Margin</th><th class="r">Support</th></tr></thead>
+          <tbody>${rows.map(({ t, m }) => `<tr><td>${identity(t)}</td>
+            <td class="r num">${t.builders}</td><td class="r">${amount(m?.revenue)}</td><td class="r">${amount(m?.cost)}</td><td class="r">${margin(m)}</td><td class="r">${open(t)}</td></tr>`).join("")}</tbody>
         </table></div>
-        <div class="admin-cards">${rows.map(({ t, m }) => `<div><strong class="clip">${esc(t.name)}</strong><span class="big nowrap"><small class="small quiet">margin</small> ${margin(m)}</span>
-          <span class="small quiet admin-full">${esc(plan(t))}</span><span class="small quiet admin-full"><span class="nowrap">Builders ${t.builders}</span> · <span class="nowrap">Machines ${awake(s, t)}</span></span><span class="admin-full">${action(t)}</span></div>`).join("")}</div>
+        <div class="admin-cards">${rows.map(({ t, m }) => `<div>${identity(t)}<span class="big nowrap"><small class="small quiet">Margin</small> ${margin(m)}</span>
+          <span class="small quiet admin-full">Revenue ${amount(m?.revenue)} · Provider cost ${amount(m?.cost)}</span><span class="small quiet">Builders ${t.builders}</span><span>${open(t)}</span></div>`).join("")}</div>
       </section>`}
-      ${rows.length < p.tenants && !find ? `<div>${ui.btn("Show more", "toast", { kind: "ghost", data: { text: "Loads the next 25 organizations" } })}</div>` : ""}`;
+      ${rows.length ? preview("suspension", `<div class="list">${rows.map(({t}) => `<div class="row wrap"><span class="grow">${esc(t.name)}${t.suspended ? " · Suspended" : ""}</span>${action(t)}</div>`).join("")}</div>`) : ""}`;
   };
 
   const keys = (s) => `<div class="admin-head"><span class="small quiet">${ui.plural(s.keys.filter((k) => k.state === "active").length, "active deal key")}</span>${ui.btn("New deal key", "admin-new-key", { kind: "primary", icon: "plus" })}</div>
@@ -2834,22 +2851,34 @@ const VC_DERIVE = (o) => {
     const t = s.tenants.find((x) => x.name === s.ui.adminOrg);
     if (!t) return `<p class="quiet">Organization not found</p>`;
     const here = t.name === s.org.name;
-    const facts = [["Plan", esc(plan(t))], ["Builders", `<span class="num">${t.builders}</span>`], ["Machines awake", `<span class="num">${awake(s, t)}</span>`], [`Bill for ${esc(s.billing.month)}`, ui.money(month(s, t).revenue)]];
-    return `<div class="well row">${ui.icon("eye", 14)}<span class="grow">Support view · read-only</span><a href="#admin/organizations" data-go="admin/organizations">Close</a></div>
-      <h2>${esc(t.name)}</h2>
+    const facts = [["Plan", esc(t.plan)], ["Builders", t.builders], ["Machines awake", "Unavailable"], ["Paid this month", amount(month(s, t)?.revenue)]];
+    const activity = s.ui.supportActivity ?? [];
+    return `<div class="well row wrap">${ui.icon("eye", 14)}<span class="grow">Support view · read-only for ${esc(t.name)}</span><a href="#admin/organizations" data-go="admin/organizations">Close support view</a></div>
+      <p class="small quiet">This visit is recorded in the organization’s Activity.</p>
+      <h2>${esc(t.name)}${t.suspended ? " · Suspended" : ""}</h2>
       <div class="card flush list">${facts.map(([k, v]) => `<div><span class="grow quiet">${k}</span>${v}</div>`).join("")}</div>
-      ${here ? `<section class="stack tight" aria-label="Projects"><strong class="small">Projects</strong><div class="card flush list">${s.projects.map((p) => `<div><span class="grow clip">${esc(p.name)}</span><span class="money small">${ui.usd(p.spentCents)}</span></div>`).join("")}</div></section>
-        <section class="stack tight" aria-label="Recent activity"><strong class="small">Recent activity</strong><div class="card flush list">${VC.record(s).slice(0, 5).map((r) => `<div><span class="grow clip small">${esc(r.what)}</span><span class="small quiet nowrap">${esc(r.by)} · ${ui.ago(r.minutesAgo)}</span></div>`).join("")}</div></section>` : ""}`;
+      <section class="stack tight" aria-label="Project spend"><strong class="small">Project spend</strong>
+        ${here ? `<div class="card flush list">${s.projects.map((p) => `<div><span class="grow clip">${esc(p.name)}</span><span class="small quiet">Unavailable</span></div>`).join("")}</div>` : `<span class="small quiet">Unavailable</span>`}
+      </section>
+      <section class="stack tight" aria-label="Recent activity"><strong class="small">Recent activity</strong><div class="card flush list">${activity.map((r) => `<div><span class="grow clip small">${esc(r.what)}</span><span class="small quiet nowrap">${esc(r.by)} · ${ui.ago(r.minutesAgo)}</span></div>`).join("") || '<div class="small quiet">No recent activity</div>'}</div></section>`;
   };
 
-  const BODY = { organizations, keys, cleanup, org: support };
+  const BODY = {
+    organizations,
+    keys: (s) => `<section class="card stack"><h2>Deal keys unavailable</h2><p class="quiet">Issuing and revoking keys is unavailable in the staff console.</p></section>${preview("key management", keys(s))}`,
+    cleanup: (s) => `<section class="card stack"><h2>Provider inventory unavailable</h2><p class="quiet">Slop can’t confirm which resources are unowned. Scanning and deletion are unavailable.</p></section>${preview("cleanup", cleanup(s))}`,
+    org: support,
+  };
   VC.screen("admin", {
     shell: "app", title: "Staff console",
     enter: (s, r) => {
       s.ui.adminTab = BODY[r.seg] ? r.seg : "organizations";
       const name = r.seg === "org" ? decodeURIComponent(r.segs[1] || "") : null;
       const t = name && name !== s.ui.adminOrg && s.tenants.find((x) => x.name === name);
-      if (t) staffNote(s, t, `slop.tech support opened ${t.name} read-only`);
+      if (t) {
+        s.ui.supportActivity = t.name === s.org.name ? VC.record(s).slice(0, 5) : [];
+        staffNote(s, t, `Slop support opened ${t.name} read-only`);
+      }
       s.ui.adminOrg = name;
     },
     live: (s) => ({ "admin-sample": sample(s.ui.newKey), "admin-size": size(s.ui.newKey) }),
@@ -6442,19 +6471,19 @@ const VC_DERIVE = (o) => {
 
 (() => {
   const { ui, esc } = VC;
-  /* What the estimate asks, and what one of each uses: [price-list item, quantity in that item's unit, once]. A check run is eight minutes of the larger machine.
+  /* What the estimate asks, and what one of each uses: [price-list item, quantity in that item's unit, once].
      A million requests is the PRD's small app: 5 ms of compute, one database call that reads 20 rows and writes 1, a tenth of a file write,
      one file read and 1.5 KB of logs; an app that serves any requests is hosted once. Monthly lines run whether or not anyone uses the app. */
   const UNITS = [
     { key: "containerHours", label: "Machine hours", max: 500, step: 5, of: [["Container, 4 vCPU and 8 GB", 1]] },
-    { key: "ciRuns", label: "Check runs", max: 500, step: 10, of: [["Container, 8 vCPU and 16 GB", 8 / 60]] },
+    { key: "ciRuns", label: "Check runs (8 min each)", max: 500, step: 10, of: [["Container, 4 vCPU and 8 GB", 8 / 60]] },
     { key: "macMinutes", label: "Apple build minutes", max: 300, step: 5, of: [["Mac runner", 1]] },
     { key: "requestsM", label: "Visits (millions of requests)", max: 100, step: 1, of: [["Requests", 1], ["Compute", 5], ["Database requests", 1], ["Database active time", 2.56], ["Database reads", 20], ["Database writes", 1], ["File writes", 0.1], ["File reads", 1], ["Logs", 1.5], ["Log storage", 0.35], ["App", 1, true]] },
     { key: "dbGb", label: "GB of database", max: 50, step: 1, of: [["Database storage", 1]] },
     { key: "cacheGb", label: "GB of cache", max: 20, step: 1, of: [["Cache", 1]] },
     { key: "storageGb", label: "GB of files", max: 500, step: 5, of: [["Files", 1]] },
-    { key: "domains", label: "Custom domains", max: 10, step: 1, fixed: true, of: [["Custom domain", 1]] },
-    { key: "postgres", label: "Postgres", fixed: true, of: [["CPU", 0.025], ["Memory", 0.5], ["Disk", 1], ["Egress", 1]] },
+    { key: "domains", label: "Custom domains", max: 10, step: 1, of: [["Custom domain", 1]] },
+    { key: "postgres", label: "Postgres", of: [["CPU", 0.025], ["Memory", 0.5], ["Disk", 1], ["Egress", 1]] },
   ];
   const RECEIPT = { containerHours: "Machines", macMinutes: "Apple and Windows builds", ciRuns: "Checks", requestsM: "Hosting", dbGb: "Hosting", storageGb: "Hosting", postgres: "Hosting", cacheGb: "Cache", domains: "Custom domains" };
   const ZERO = Object.fromEntries(UNITS.map((u) => [u.key, u.max ? 0 : false]));
@@ -6467,7 +6496,7 @@ const VC_DERIVE = (o) => {
 
   const GROUPS = [["Think", "Your agent"], ["Build", "Building"], ["Run", "Your live app"], ["Service or Postgres", "Servers and Postgres"]];
   const NAMES = {
-    "Container, 4 vCPU and 8 GB": "Machine, 4 vCPU and 8 GB", "Container, 8 vCPU and 16 GB": "Machine, 8 vCPU and 16 GB",
+    "Container, 4 vCPU and 8 GB": "Machine, 4 vCPU and 8 GB", "Container, 8 vCPU and 16 GB": "Machine, 8 vCPU and 16 GB (when available)",
     "Mac runner": "Apple build", "Windows runner": "Windows build", "Simulator or emulator session": "Device test", "Browser session": "Browser test",
     Repository: "Code storage", "Repository operations": "Code operations",
     "Inference, your subscription or key": "Your subscription or API key", "Inference, metered on our key": "Pay as you go",
@@ -6511,7 +6540,11 @@ const VC_DERIVE = (o) => {
     return `<span class="money">$${whole}.${part.padEnd(2, "0")}</span>`;
   };
   const pct = (rate) => `${+(rate * 100).toFixed(1)}%`;
-  const listed = (s, item) => s.prices.find((p) => p.item === item).provider * 100;
+  const pays = (row, t) => {
+    const cents = row.provider * 100;
+    if (t.key?.kind === "unlimited") return cents;
+    return row.via === "boat.dev" ? VC_HOURLY(row) - cents * (VC_MARKUP - t.rate) : cents * (1 + t.rate);
+  };
   const fee = (cents) => ui.usd(cents, cents % 100 ? 2 : 0);
 
   const keyOf = (s) => (s.me.signedIn ? s.billing.key : s.ui.joinKey || null);
@@ -6522,25 +6555,28 @@ const VC_DERIVE = (o) => {
   const was = (before, now) => (before === now ? now : `<s class="quiet">${before}</s> ${now}`);
 
   const quote = (s, calc) => {
-    const lines = [];
+    const key = keyOf(s);
+    const plan = s.plans.find((p) => p.id === "builder");
+    const costs = { plan: plan.price * 100, provider: 0, markup: 0, rounding: 0, included: plan.includedCents };
+    const rows = new Map();
+    let bill = VC.applyKey(key, costs);
     UNITS.forEach((u) => u.of.forEach(([item, each, once]) => {
       const n = Number(calc[u.key]);
       const qty = once ? Math.min(n, 1) * each : n * each;
       if (!qty) return;
-      const name = u.key === "postgres" ? `Postgres ${item.toLowerCase()}` : nameOf(item);
-      const line = lines.find((l) => l.name === name) || lines[lines.push({ item, name, receipt: RECEIPT[u.key], fixed: u.fixed || once, cents: listed(s, item), qty: 0 }) - 1];
-      line.qty += qty;
+      const name = RECEIPT[u.key];
+      const line = rows.get(name) || { name, total: 0, pay: 0 };
+      const { provider, markup, rounding } = VC_METER(s.prices.find((p) => p.item === item), qty);
+      costs.provider += provider;
+      costs.markup += markup;
+      costs.rounding += rounding;
+      const next = VC.applyKey(key, costs);
+      line.total += provider;
+      line.pay += provider + next.markup - bill.markup + next.rounding - bill.rounding;
+      if (line.pay) rows.set(name, line);
+      bill = next;
     }));
-    const { rate } = terms(s);
-    lines.forEach((l) => { l.total = Math.floor(Math.round(l.qty * l.cents * 1000) / 1000); l.pay = l.total + Math.floor(l.total * rate); });
-    const provider = lines.reduce((n, l) => n + l.total, 0);
-    const plan = s.plans.find((p) => p.id === "builder");
-    const bill = VC.applyKey(keyOf(s), { plan: plan.price * 100, provider, markup: lines.reduce((n, l) => n + Math.floor(l.total * s.billing.markup), 0), included: plan.includedCents });
-    const rows = [...new Set(Object.values(RECEIPT))].map((name) => {
-      const mine = lines.filter((l) => l.receipt === name);
-      return { name, total: mine.reduce((n, l) => n + l.total, 0), pay: mine.reduce((n, l) => n + l.pay, 0) };
-    }).filter((r) => r.total);
-    return { lines, rows, provider, markup: bill.markup, usage: provider + bill.markup, free: bill.allowance + bill.included, planCents: bill.plan, total: bill.total };
+    return { rows: [...rows.values()], provider: costs.provider, markup: bill.markup, rounding: bill.rounding, usage: bill.spend + bill.allowance, free: bill.allowance + bill.included, planCents: bill.plan, total: bill.total };
   };
 
   const applied = (s) => {
@@ -6550,7 +6586,7 @@ const VC_DERIVE = (o) => {
 
   ui.deal = {
     terms, pct,
-    pays: (s, item) => listed(s, item) * (1 + terms(s).rate),
+    pays: (s, item) => pays(s.prices.find((p) => p.item === item), terms(s)),
     field: (s, id) => (keyOf(s) ? applied(s)
       : `<div class="stack tight">${ui.dealKey({ id, model: "ui.keyDraft", act: "redeem-key" })}${s.ui.keyNote && s.ui.dealOpen === id ? `<span class="small tone-fail" role="alert">${esc(s.ui.keyNote)}</span>` : ""}</div>`),
   };
@@ -6565,7 +6601,7 @@ const VC_DERIVE = (o) => {
         <ul><li>30 days</li><li>No card</li></ul>${start}</div>
       <div class="card"><strong>Builder</strong>
         <div class="row base wrap"><span class="huge">${was(fee(builder.price * 100), fee(t.planCents))}</span><span class="quiet">per builder, a month</span></div>
-        <ul><li>${ui.dollars(builder.includedCents)} of usage included</li><li>${was(`+${pct(s.billing.markup)}`, `+${pct(t.rate)}`)} on hosting and builds</li><li>+$0 on your agent</li></ul>${start}</div>
+        <ul><li>${ui.dollars(builder.includedCents)} of usage included</li><li>${was(`+${pct(s.billing.markup)}`, `+${pct(t.rate)}`)} on hosting and builds. Machine and browser rates round up to the next cent per hour before discounts.</li><li>+$0 on your agent</li></ul>${start}</div>
     </div>`;
   };
 
@@ -6582,14 +6618,14 @@ const VC_DERIVE = (o) => {
     const q = quote(s, s.ui.calc);
     const t = terms(s);
     const paid = q.usage ? (q.usage - q.free) / q.usage : 0;
-    const covered = q.usage > 0 && q.free >= q.usage;
     const first = Object.keys(ZERO).every((k) => s.ui.calc[k] === { ...ZERO, ...PRESETS[0][2] }[k]);
     return `<div class="row between base"><span class="quiet">${first ? "To build, with the plan" : "A month"}</span><span class="huge">${ui.money(q.total)}</span></div>
-      ${ui.bar([{ value: q.provider * paid, tone: "s1", label: "Provider price" }, { value: q.markup * paid, tone: "s2", label: "Markup" }, { value: q.free, tone: "pricing-free", label: "Included usage" }, { value: q.planCents, tone: "s5", label: "Builder plan" }], "What you pay: provider price, markup and the Builder plan, with the included usage outlined")}
+      ${ui.bar([{ value: q.provider * paid, tone: "s1", label: "Provider price" }, { value: q.markup * paid, tone: "s2", label: "Markup" }, { value: q.rounding * paid, tone: "s3", label: "Hourly rate rounding" }, { value: q.free, tone: "pricing-free", label: "Included usage" }, { value: q.planCents, tone: "s5", label: "Builder plan" }], "Monthly costs with included usage outlined")}
       <div class="stack tight">
-        ${covered ? "" : `<div class="line"><span class="swatch s1"></span><span>Provider price</span>${ui.money(q.provider)}</div>
-        <div class="line"><span class="swatch s2"></span><span>Markup ${was(pct(s.billing.markup), pct(t.rate))}</span>${ui.money(q.markup)}</div>`}
-        <div class="line"><span class="swatch pricing-free"></span><span>${t.key && t.key.kind === "unlimited" ? "Free usage" : "Included usage"}</span>${covered ? `<span><span class="quiet">covers </span>${ui.money(q.usage)}</span>` : ui.money(-q.free)}</div>
+        <div class="line"><span class="swatch s1"></span><span>Provider price</span>${ui.money(q.provider)}</div>
+        <div class="line"><span class="swatch s2"></span><span>Markup ${was(pct(s.billing.markup), pct(t.rate))}</span>${ui.money(q.markup)}</div>
+        ${q.rounding ? `<div class="line"><span class="swatch s3"></span><span>Hourly rate rounding</span>${ui.money(q.rounding)}</div>` : ""}
+        <div class="line"><span class="swatch pricing-free"></span><span>${t.key && t.key.kind === "unlimited" ? "Free usage" : "Included usage"}</span>${ui.money(-q.free)}</div>
         <div class="line"><span class="swatch s5"></span><span>Builder plan</span><span>${was(ui.money(s.plans.find((p) => p.id === "builder").price * 100), ui.money(q.planCents))}</span></div>
       </div>`;
   };
@@ -6599,13 +6635,13 @@ const VC_DERIVE = (o) => {
     if (!q.rows.length) return `<span class="small quiet">Nothing yet</span>`;
     const line = (l) => `<div class="line small"><span class="clip">${esc(l.name)}</span><span class="quiet pricing-provider">${ui.money(l.total)}</span>${ui.money(l.pay)}</div>`;
     return `<div class="line tiny quiet"><span class="pricing-provider">Provider</span><span>You pay</span></div>
-      ${q.rows.map(line).join("")}<p class="tiny quiet">Markup is ${pct(terms(s).rate)} of each priced item, rounded down to the cent, so a row can be a few cents under ${pct(terms(s).rate)}.</p>`;
+      ${q.rows.map(line).join("")}<p class="tiny quiet">We round the hourly rate up once and bill by the second. Other items use whole cents of markup per item.</p>`;
   };
 
   const estimate = (s) => `<section class="pricing-est" aria-label="Estimate">
       <div class="stack loose">
         <div class="pricing-presets" data-tick="pricing-presets" role="group" aria-label="Examples">${presets(s)}</div>
-        ${ui.disclosure("pricing-adjust", "Adjust", `<div class="pricing-sliders">${UNITS.filter((u) => u.max).map((u) => slider(s, u)).join("")}
+        ${ui.disclosure("pricing-adjust", "Adjust", `<p class="small quiet">Machines and checks use 4 vCPU and 8 GB at ${price(ui.deal.pays(s, "Container, 4 vCPU and 8 GB"))} an hour, billed by the second. We add up time across machines in the same project. Every 12 minutes costs one cent. Leftover seconds count toward your next run.</p><div class="pricing-sliders">${UNITS.filter((u) => u.max).map((u) => slider(s, u)).join("")}
           <label class="row between" for="pricing-postgres"><span>Postgres</span><input type="checkbox" class="switch" id="pricing-postgres" data-model="ui.calc.postgres"${s.ui.calc.postgres ? " checked" : ""}></label></div>`)}
       </div>
       <div class="card stack pricing-receipt" aria-label="Receipt">
@@ -6621,10 +6657,10 @@ const VC_DERIVE = (o) => {
       const cents = p.provider === null ? null : p.provider * 100;
       const cells = p.own ? [`<span class="quiet">yours</span>`, `<strong>${ui.money(0)}</strong>`]
         : cents === null ? [`<span class="quiet">list price</span>`, `<strong>list +${pct(t.rate)}</strong>`]
-        : [price(cents), `<strong>${price(cents * (1 + t.rate))}</strong>`];
+        : [price(cents), `<strong>${price(pays(p, t))}</strong>`];
       return `<tr><td><span>${esc(nameOf(p.item))}</span> ${cents !== null && !p.own ? `<span class="small quiet unit nowrap">${esc(unitOf(p.unit))}</span>` : ""}</td>${cells.map((c) => `<td class="r nowrap">${c}</td>`).join("")}</tr>`;
     };
-    const table = `<div class="stack"><span class="small quiet">You pay = provider + ${pct(t.rate)}</span>
+    const table = `<div class="stack"><span class="small quiet">We add ${pct(VC_MARKUP)} to the provider price. For machines and browser tests, we round the hourly rate up to a whole cent once before discounts and bill by the second.</span>
       <div class="card flush scroll-x"><table class="table pricing-table"><thead><tr><th>Item</th><th class="r">Provider</th><th class="r">You pay</th></tr></thead>
       ${GROUPS.map(([g, label]) => `<tbody><tr><th colspan="3" scope="rowgroup">${label}</th></tr>${s.prices.filter((p) => p.group === g).map(row).join("")}</tbody>`).join("")}</table></div></div>`;
     return ui.disclosure("pricing-list", "Full price list", table);
@@ -7426,8 +7462,8 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
   const COPY_SECS = 4;
   const when = (minutesAgo) => new Date(NOW - minutesAgo * 60000).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).replace(",", "");
   const listed = (item, fallback) => ((VC_SEED.prices || []).find((p) => p.item === item) || { provider: fallback }).provider * 100;
-  const DEVICE = { provider: listed("Simulator or emulator session", 0.1), secs: 60 };
-  const RATES = { ios: DEVICE, android: DEVICE, browser: { provider: listed("Browser session", 0.018), secs: 3600 }, desktop: { provider: listed("Mac runner", 0.16), secs: 60 }, windows: { provider: listed("Windows runner", 0.08), secs: 60 } };
+  const DEVICE = VC_RATE("Simulator or emulator session", 60) / 3600;
+  const RATES = { ios: DEVICE, android: DEVICE, browser: VC_RATE("Browser session", 1) / 3600, desktop: VC_RATES["M4, 8 cores"] / 3600, windows: VC_RATES["Windows, 4 cores"] / 3600 };
   const FRESH_DEVICES = { windows: ["Windows PC", "Computer use"] };
 
   Object.assign(VC_SEED.ui, { shipTarget: "web", shipDomain: "", tryOpen: null, shipReplay: null, shipPart: null, shipNeed: {} });
@@ -8239,8 +8275,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     });
     s.devices.forEach((d) => {
       if (d.state !== "run") return;
-      const rate = RATES[d.id] || DEVICE;
-      const cents = VC.charge((rate.provider * (1 + VC_MARKUP)) / rate.secs, "Devices", 1);
+      const cents = VC.charge(RATES[d.id] || DEVICE, "Devices", 1);
       d.secs += 1;
       d.costCents += cents;
       const t = s.threads.find((x) => x.id === d.thread);
@@ -8462,7 +8497,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
       audit: trial ? [...(k ? [entry(`Applied the deal key ${k.code} at sign-up: ${VC.keyTerms({ ...s, billing: b }, k)}`)] : []), entry("Started the trial")] : [],
       billing: { ...b, spentCents: 0, live: {}, liveSecs: {}, capCents: trial ? 5000 : 0, card: null, trial: trial ? { daysLeft: TRIAL.days, creditCents: TRIAL.cents } : null, autoTopUp: { ...b.autoTopUp, on: false }, stop: null, ledger: [],
         planCents: 0, planIncludedCents: 0, paidFor: 1, keyOff: { provider: 0, markup: 0 }, key: k && { code: k.code, kind: k.kind, percent: k.percent, capCents: k.capCents, label: k.label }, redeemed: k ? [k.code] : [],
-        lines: b.lines.map((l) => ({ ...l, costCents: 0, markupCents: 0, amount: 0, qty: l.own ? "" : `0 ${l.unit}` })), readings: [], earlier: [], daily: b.daily.map(() => 0), invoices: [], fixed: [] },
+        lines: b.lines.map((l) => ({ ...l, costCents: 0, markupCents: 0, roundingCents: 0, amount: 0, qty: l.own ? "" : `0 ${l.unit}` })), readings: [], earlier: [], daily: b.daily.map(() => 0), invoices: [], fixed: [] },
     };
   };
   /* A new person: whoever the confirmed address belongs to, with one organization of their own. */
@@ -9194,23 +9229,24 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
   };
   const linesOf = (b) => LINES.map(([name, cats]) => {
     const rows = b.rows.filter((r) => cats.includes(r.cat));
-    return { name, cats, own: rows.find((r) => r.own), provider: total(rows.map((r) => r.provider)), markup: total(rows.map((r) => r.markup)) };
+    return { name, cats, own: rows.find((r) => r.own), provider: total(rows.map((r) => r.provider)), markup: total(rows.map((r) => r.markup)), rounding: total(rows.map((r) => r.roundingCents || 0)) };
   }).filter((l) => l.provider + l.markup || (l.own && l.own.qty));
 
   const markupNote = (bl) => {
     const pct = Math.round(bl.markup * 100);
     const k = bl.key;
-    if (!k) return `Markup is ${pct}% of each day's line, rounded down to the cent, so a row can be a few cents under ${pct}%.`;
+    const hourly = "We round machine and browser rates up to a whole cent per hour once before discounts and bill by the second.";
+    if (!k) return `Markup is ${pct}% of the provider price. ${hourly}`;
     const from = new Date(2026, 11, k.day || bl.day).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
     const now = k.kind === "unlimited" ? 0 : Math.round(pct * (1 - k.percent / 100));
-    return `Markup is ${now}% from ${from} with ${k.label}, ${pct}% before, of each day's line, rounded down to the cent.`;
+    return `Markup is ${now}% from ${from} with ${esc(k.label)}, ${pct}% before. ${hourly}`;
   };
   const receipt = (s, month) => {
     const bl = s.billing;
     const k = bl.key;
     const seats = `${VC.paidSeats(s)} × ${ui.dollars(bl.planCents)}`;
     const tr = (cells, cls = "") => `<tr${cls ? ` class="${cls}"` : ""}>${cells.map((c, i) => `<td${i ? ' class="r"' : ""}>${c}</td>`).join("")}</tr>`;
-    const head = `<thead><tr><th>Line</th><th class="r">Provider</th><th class="r">Markup</th><th class="r">You pay</th></tr></thead>`;
+    const head = `<thead><tr><th>Line</th><th class="r">Provider</th><th class="r">Markup + rounding</th><th class="r">You pay</th></tr></thead>`;
     if (month !== bl.month) {
       const invoice = bl.invoices.find(([m]) => m === month);
       const paid = invoice ? invoice[1] : 0;
@@ -9227,12 +9263,14 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     const off = bl.keyOff;
     const next = MONTHS[(MONTHS.indexOf(bl.month) + 1) % 12];
     const plan = k ? VC.applyKey(k, { plan: bl.planCents, provider: 0, markup: 0 }).plan : bl.planCents;
-    const lines = linesOf(b).map((l) => {
+    const costs = linesOf(b);
+    const fees = (markup, rounding) => rounding ? `${ui.money(markup - rounding)}<span class="usage-sub">+${ui.money(rounding)} hourly rounding</span>` : ui.money(markup);
+    const lines = costs.map((l) => {
       const label = `<button type="button" class="plain usage-line" data-act="usage-line" data-line="${esc(l.name)}">${esc(l.name)}</button>${l.name === "Cache" ? cacheMeter(s) : ""}${l.own ? `<span class="usage-sub usage-own-sub">${esc(l.own.qty)}</span>` : ""}`;
-      return l.own ? tr([label, `<span class="small usage-own">${esc(l.own.qty)}</span>`, "—", `<span class="money">$0</span>`]) : tr([label, ui.money(l.provider), ui.money(l.markup), ui.money(l.provider + l.markup)]);
+      return l.own ? tr([label, `<span class="small usage-own">${esc(l.own.qty)}</span>`, "—", `<span class="money">$0</span>`]) : tr([label, ui.money(l.provider), fees(l.markup, l.rounding), ui.money(l.provider + l.markup)]);
     }).join("");
     return `<div class="scroll-x"><table class="table usage-receipt">${head}<tbody>${lines}
-      ${tr(["Subtotal", ui.money(b.provider), ui.money(b.markup), ui.money(b.provider + b.markup)], "sum")}
+      ${tr(["Subtotal", ui.money(b.provider), fees(b.markup, total(costs.map((l) => l.rounding))), ui.money(b.provider + b.markup)], "sum")}
       ${k || off.provider + off.markup ? tr([k ? esc(k.label) : "Deal key", ui.money(-off.provider), ui.money(-off.markup), ui.money(-off.provider - off.markup)]) : ""}
       ${!bl.planCents ? "" : tr([`Builder plan<span class="usage-sub">${seats}${bl.planDeclined ? " · declined" : plan !== bl.planCents ? ` · ${price(plan)} from ${next}` : ""}</span>`, "", "", bl.planDeclined ? `<span class="tone-fail">Unpaid</span>` : ui.money(b.plan)])}
       ${b.included ? tr(["Included usage", "", "", ui.money(-b.included)]) : ""}
@@ -9415,7 +9453,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
       return `<div class="stack loose">
         <div class="row base"><span class="huge">${ui.dollars(builder.price * 100)}</span><span class="small quiet">per builder, a month</span></div>
         <p class="small">${ui.dollars(builder.price * 100 * n)} charged now for ${ui.plural(n, "builder")}${s.billing.trial ? `. Your ${usd(Math.max(0, s.billing.trial.creditCents - s.billing.spentCents))} trial credit is used first, until ${new Date(2026, 11, s.billing.day + s.billing.trial.daysLeft).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}.` : `; ${ui.dollars(k && k.kind === "unlimited" ? included : included * n)} of usage included this month.`}${k ? ` ${price(terms.plan)} a builder from ${MONTHS[(MONTHS.indexOf(s.billing.month) + 1) % 12]} with ${esc(k.label)}.` : ""}</p>
-        <table class="table"><tbody><tr><td>Included each month</td><td class="r">${ui.dollars(included)}</td></tr><tr><td>Hosting and builds</td><td class="r">+${Math.round(s.billing.markup * 100 * (1 - terms.off))}%</td></tr><tr><td>Your agent</td><td class="r">+$0</td></tr></tbody></table>
+        <table class="table"><tbody><tr><td>Included each month</td><td class="r">${ui.dollars(included)}</td></tr><tr><td>Hosting and builds<span class="usage-sub">Machine and browser rates round up to whole cents per hour before discounts.</span></td><td class="r">+${Math.round(s.billing.markup * 100 * (1 - terms.off))}%</td></tr><tr><td>Your agent</td><td class="r">+$0</td></tr></tbody></table>
         <div class="row end">${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}${VC.needs("spend", builder.price * 100 * n) ? ui.passkey("add-card", {}, "Builder plan", "", { label: "Add a card" }) : ui.btn("Add a card", "add-card", { kind: "primary" })}</div></div>`;
     },
   });
@@ -9499,6 +9537,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
       const own = rows.find((r) => r.own);
       const provider = total(rows.map((r) => r.provider));
       const markup = total(rows.map((r) => r.markup));
+      const rounding = total(rows.map((r) => r.roundingCents || 0));
       const unit = (cat) => (s.billing.lines.find((x) => x.cat === cat) || {}).unit;
       const list = s.billing.readings.filter((r) => cats.includes(r.line)).map((r) => ({ ...r, unit: unit(r.line) })).sort((a, b) => b.costCents - a.costCents);
       cats.forEach((cat) => Object.entries((s.billing.live || {})[cat] || {}).forEach(([project, c]) => {
@@ -9518,7 +9557,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
       };
       const fees = s.billing.fixed.filter((f) => f.line === name && f.cents > 0);
       return `<div class="stack loose">
-        <div class="stack tight"><span class="huge">${ui.money(provider + markup)}</span><span class="small quiet">${own ? esc(own.qty) : `${usd(provider)} provider + ${usd(markup)} markup`}</span></div>
+        <div class="stack tight"><span class="huge">${ui.money(provider + markup)}</span><span class="small quiet">${own ? esc(own.qty) : `${usd(provider)} provider + ${usd(markup - rounding)} markup${rounding ? ` + ${usd(rounding)} hourly rounding` : ""}`}</span></div>
         ${list.length ? `<div class="card flush list" aria-label="Readings">${list.map((r) => `<div>${r.live ? ui.dot("run", "metering now") : ""}<div class="stack tight grow"><span class="row">${thread(r)}</span><span class="tiny quiet">${esc(projectName(r.project))}${r.qty != null && QTY[r.unit] ? ` · ${QTY[r.unit](r.qty)}` : ""}</span></div>
           ${own ? "" : `<span class="money">${ui.cents(r.costCents + r.markupCents)}</span>`}</div>`).join("")}</div>` : ""}
         ${fees.length ? `<div class="stack tight"><span class="field-label">Monthly fees</span><div class="card flush list">${fees.map((f) => `<div><span class="grow clip">${esc(f.what)}</span>${ui.money(f.cents)}</div>`).join("")}</div></div>` : ""}

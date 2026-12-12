@@ -1,10 +1,13 @@
+// spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Watch each organization's margin"
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/projects/index.md, "Story: Keep my work mine"
 // spec/builds/index.md, "Story: Try it on a device I don't own"; spec/builds/index.md, "While builds are paused no store build, desktop build or device session starts"
 import { StripeBilling, WalletCheckoutIntent, stripeBillingLayer } from "@vc/billing"
 import { type Acting, type AreaModule, type BoundTool, type CellRef, Clock, type Evidence, type IdemKey, type InstanceKey, type PersonId, ProviderInputs, type Reply, type ReservedSlug, type Surface, type ToolError, cellName, ids, parseCellName } from "@vc/kit"
+import { marginOf, orgMargin, parseState as walletOf } from "../gen/billing.effect.vibe"
+import { parseState as identityOf } from "../gen/identity.effect.vibe"
 import { makeWebRequest } from "./auth.platform.ts"
 import { Cells, sure } from "./cells.vibe"
-import { Credentials, MisnamedNeeds, acting, mayStepUp, misnamedNeeds, needsNothing, offers, organizationState, permits, scoped } from "./edge.auth.vibe"
+import { Credentials, MisnamedNeeds, StaffAudit, acting, edgeViewer, mayStepUp, misnamedNeeds, needsNothing, offers, organizationState, permits, recordStaffSupportAccess, scoped } from "./edge.auth.vibe"
 import { absoluteUrl, digest, sessionTag, webHeaders } from "./edge.web.ts"
 import { handleGitDirectPushed, handleGitRepoToken, handleGitSmartHttp } from "./git.vibe"
 import { ListsService, authorizeListRead, handleGetList, parseListSubscription, projectSnapshot, projectThreadState, type ListSubscription } from "./lists.vibe"
@@ -290,6 +293,65 @@ effect function projectToolOutcome(name: string, validated: unknown, reply: Extr
   }
 }
 
+const supportDenied = { status: 403, reply: refused({ kind: "NotPermitted", needs: "Staff" }) }
+const supportUnavailable = { status: 503, reply: refused({ kind: "NotAnInput", issues: "Support is unavailable" }) }
+schema SupportOrganization { id: string; name: string; builders: number }
+schema SupportProject { project_id: string; name: string }
+schema SupportActivity { event_id: string; summary: string; occurred_at: number }
+
+effect function openSupportView(cell: CellRef, viewer: Acting, input: unknown, idem: IdemKey) {
+  if (cell.kind !== "org" || viewer.principal.kind !== "staff" || !ids.parse("OrgId", cell.org)) return supportDenied
+  const cells = try Cells
+  const lists = Option.getOrUndefined(try Effect.serviceOption(ListsService))?.store
+  const org = cell.org
+  const now = try (try Clock).now
+  const managed = cells.membershipCeiling !== undefined
+  const audit = Option.getOrUndefined(try Effect.serviceOption(StaffAudit))
+  if ((managed && !lists) || !audit) return supportUnavailable
+  const directory = lists ? try promise(() => lists.query({ kind: "orgs", orgId: org, limit: 1, offset: 0, now })) : []
+  const tenant = Option.getOrUndefined(Schema.decodeUnknownOption(SupportOrganization)(directory[0]))
+  if (managed && tenant?.id !== org) return supportDenied
+  const tool = "identity_openSupportView"
+  const reply = try cells.command(cell, { kind: "tool", tool, acting: viewer, input, idem })
+  if (reply.kind === "refused") return { status: statusOf(reply.why), reply }
+  if (reply.kind !== "done") return supportUnavailable
+  const state = managed ? try organizationState(cells, org) : identityOf(reply.value)
+  if (!state || state.phase === "Purged") return supportDenied
+  const name = tenant?.name ?? org
+  const summary = `Slop support opened ${name} read-only`
+  const eventId = `${tool}:${org}:${reply.seq}`
+  const wallet = walletOf((try cells.read(cell, "billing", wholeOrg, edgeViewer))?.state)
+  const projects = lists ? try promise(() => lists.query({ kind: "projects", orgId: org, limit: 200, offset: 0 })) : []
+  const recent = lists ? try promise(() => lists.query({ kind: "activity", orgId: org, limit: 6, offset: 0 })) : []
+  const history = try orDie(Schema.decodeUnknownEffect(Schema.Array(SupportActivity))(recent))
+  const value = {
+    org, name, suspended: state.suspended, builders: tenant?.builders ?? (state.owners + state.admins + state.developers),
+    ...(wallet?.made ? {
+      plan: wallet.paidFor > 0 ? "Builder" : wallet.trialDays > 0 ? "Trial" : "No plan",
+      billCents: orgMargin(wallet).revenue,
+    } : {}),
+    projects: (try orDie(Schema.decodeUnknownEffect(Schema.Array(SupportProject))(projects))).map((project) => ({
+      id: project.project_id, name: project.name,
+    })),
+    activity: history.filter((entry) => entry.event_id !== eventId).slice(0, 5).map((entry) => ({
+      id: entry.event_id, summary: entry.summary, occurredAt: entry.occurred_at,
+    })),
+  }
+  const fingerprint = try promise(() => digest("support", JSON.stringify([viewer.principal, value])))
+  const recorded = try recordStaffSupportAccess(audit, {
+    fingerprint,
+    id: eventId, person: viewer.principal.person, org, cell: cellName(cell), area: tool, mode: "read", at: now, summary,
+  })
+  if (!recorded) return { status: 409, reply: refused({ kind: "Rejected", event: tool }) }
+  if (lists) {
+    try promise(() => lists.project({
+      kind: "activity", op: "upsert", orgId: org, projectId: "", eventId, eventKind: tool,
+      actor: "Slop support", summary, occurredAt: now,
+    }))
+  }
+  return { status: 200, reply: { kind: "done" as const, value, seq: reply.seq } }
+}
+
 const FeeReceipt = Schema.Struct({ fee: Schema.Literals(["Quoted", "Accepted"]), feeCost: Schema.Int })
 
 effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown, evidence: Evidence, idem: IdemKey, url: URL) {
@@ -310,12 +372,23 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
   if ((name === "prd_sendToAgent" || name === "swarm_retryTask") && !(try mayOpenWork(at.cell, "generation"))) {
     return { status: 409, reply: refused({ kind: "NoLease" }) }
   }
+  if (name === "identity_openSupportView") return try openSupportView(at.cell, who.value, raw, idem)
   const reply = try (try Cells).command(at.cell, { kind: "tool", tool: name, acting: who.value, input: raw, idem })
   if ((name === "identity_restore" || name === "identity_reinstate") && reply.kind === "done" && at.cell.kind === "org") {
     const auth = try Effect.serviceOption(AuthService)
     const project = Option.getOrUndefined(auth)?.projectRoster
     const org = at.cell.org
     if (project) try promise(() => project(org))
+  }
+  if (reply.kind === "done" && who.value.principal.kind === "staff") {
+    if (name === "billing_readStaffMargin") {
+      const wallet = walletOf(reply.after)
+      if (!wallet) return supportUnavailable
+      return { status: 200, reply: { kind: "done" as const, value: { margin: orgMargin(wallet), netMargin: marginOf(wallet) }, seq: reply.seq } }
+    }
+    if (name === "identity_suspend" || name === "identity_reinstate") {
+      return { status: 200, reply: { kind: "done" as const, value: { suspended: name === "identity_suspend" }, seq: reply.seq } }
+    }
   }
   if (name === "billing_topUp" && reply.kind === "done") return try openWalletCheckout(at.cell, who.value, reply.value, idem, url)
   if ((name === "billing_quoteFee" || name === "billing_acceptFee") && reply.kind === "done") {
@@ -328,6 +401,13 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
 
 effect function signedIn(edge: Edge) {
   return try (try Credentials).evidence(edge.request)
+}
+
+effect function staffAccess(edge: Edge) {
+  if (!edge.request.headers.cookie || edge.request.headers.authorization || edge.request.headers["x-vibecloud-staff-token"]) return unauthorized(edge.url)
+  const evidence = try signedIn(edge)
+  if (evidence?.kind !== "session" && evidence?.kind !== "access") return unauthorized(edge.url)
+  return json({ staff: evidence.kind === "access" }, 200, { "cache-control": "private, no-store" })
 }
 
 effect function body(edge: Edge) {
@@ -615,6 +695,7 @@ export const routes: ReadonlyArray<Route> = [
   { method: "POST", under: "api", path: /^\/v1\/git\/pushed$/, answer: (edge) => gitDirectPushedRoute(edge) },
   { method: "POST", under: "mcp", path: /^$/, answer: (edge) => mcp(edge) },
   { method: "GET", under: "api", path: /^\/v1\/watch$/, answer: (edge) => watch(edge) },
+  { method: "GET", under: "api", path: /^\/v1\/staff\/access$/, answer: (edge) => staffAccess(edge) },
   { method: "GET", under: ".well-known", path: /^\/oauth-protected-resource(?:\/mcp)?$/, answer: (edge) => protectedResource(edge) },
   { method: "GET", under: ".well-known", path: /^\/oauth-authorization-server(?:\/auth)?$/, answer: (edge) => forwardAuth(edge, `${originOf(edge.url)}/auth/.well-known/oauth-authorization-server`) },
   { method: "GET", under: ".well-known", path: /^\/openid-configuration$/, answer: (edge) => forwardAuth(edge, `${originOf(edge.url)}/auth/.well-known/openid-configuration`) },

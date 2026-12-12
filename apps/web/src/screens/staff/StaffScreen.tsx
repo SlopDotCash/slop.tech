@@ -1,21 +1,13 @@
-// spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/containers/index.md, "Story: Clean up after me"
+// spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/containers/index.md, "Story: Clean up after me"
 import {
   Alert,
   Badge,
   Button,
   Card,
-  CardFooter,
   CardTitle,
-  CopyButton,
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogTitle,
   EmptyState,
   Input,
-  Label,
-  Select,
-  SelectOption,
+  Spinner,
   Table,
   TableBody,
   TableCell,
@@ -26,455 +18,206 @@ import {
   TabsContent,
   TabsList,
   TabsTrigger,
-  useToast,
 } from "@repo/ui"
-import type { InstanceKey, OrgId } from "@vc/kit"
-import { Schema } from "effect"
+import { ids, type OrgId } from "@vc/kit"
+import { Stream } from "effect"
 import { useState } from "react"
-import type { Watch } from "../../frames.vibe"
+import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
-import { agoText, dollars, usd } from "../../money.ts"
+import { usd } from "../../money.ts"
 import { attempt } from "../../run.ts"
+import { openSupportView, staffOrganizations } from "../../session.vibe"
 import type { Self } from "../../shell/Account.tsx"
-import { useFrame, valueOf } from "../../shell/watches.ts"
-import { to } from "../../shell/where.ts"
-import { callTool } from "../../transport.vibe"
-
-const TenantSchema = Schema.Struct({
-  id: Schema.String,
-  name: Schema.String,
-  plan: Schema.String,
-  builders: Schema.Number,
-  revenueCents: Schema.Number,
-  costCents: Schema.Number,
-  containers: Schema.Number,
-  suspended: Schema.Boolean,
-  suspendReason: Schema.optional(Schema.String),
-})
-
-const StaffKeySchema = Schema.Struct({
-  code: Schema.String,
-  label: Schema.String,
-  kind: Schema.Literals(["percent", "unlimited"]),
-  percent: Schema.optional(Schema.Number),
-  capCents: Schema.optional(Schema.Number),
-  uses: Schema.Number,
-  limit: Schema.Number,
-  expires: Schema.String,
-  state: Schema.Literals(["active", "revoked"]),
-})
-
-const OrphanSchema = Schema.Struct({
-  id: Schema.String,
-  what: Schema.String,
-  via: Schema.String,
-  hours: Schema.Number,
-  cents: Schema.Number,
-})
-
-const StaffFrameSchema = Schema.Struct({
-  month: Schema.String,
-  tenants: Schema.Array(TenantSchema),
-  keys: Schema.Array(StaffKeySchema),
-  orphans: Schema.Array(OrphanSchema),
-  sweptToday: Schema.Array(Schema.Struct({ label: Schema.String, count: Schema.Number })),
-})
-
-type TenantRow = Schema.Schema.Type<typeof TenantSchema>
-type StaffKeyRow = Schema.Schema.Type<typeof StaffKeySchema>
-type OrphanRow = Schema.Schema.Type<typeof OrphanSchema>
-type StaffFrame = Schema.Schema.Type<typeof StaffFrameSchema>
-type StaffRun = (tool: string, input: Record<string, unknown>, message: string, after?: () => void) => Promise<void>
-
-const staffOf = (org: OrgId): Watch<StaffFrame> => ({
-  schema: StaffFrameSchema,
-  cell: { kind: "org", org },
-  area: "keys",
-  key: "staff" as InstanceKey,
-})
+import { PersonShell } from "../../shell/Shell.tsx"
+import { to, useStaffAccess } from "../../shell/where.ts"
+import { NotFound, PublicLayout } from "../public/PublicLayout.tsx"
+import { pageSize, type SupportSummary, type Visit } from "./directory.vibe"
 
 const sections = [["organizations", "Organizations"], ["keys", "Keys"], ["cleanup", "Cleanup"]] as const
-const fallback: StaffFrame = { month: "This month", tenants: [], keys: [], orphans: [], sweptToday: [] }
+const amount = (cents?: number) => cents === undefined ? "Unavailable" : usd(cents)
 
-function OrganizationsTab({
-  frame,
-  suspended,
-  supportOrg,
-  onOpenSupport,
-  onCloseSupport,
-  onAskSuspend,
-  onReinstate,
-  busy,
-}: {
-  readonly frame: StaffFrame
-  readonly suspended: Readonly<Record<string, boolean>>
-  readonly supportOrg: TenantRow | undefined
-  readonly onOpenSupport: (org: TenantRow) => void
-  readonly onCloseSupport: () => void
-  readonly onAskSuspend: (org: TenantRow) => void
-  readonly onReinstate: (org: TenantRow) => void
-  readonly busy: boolean
-}) {
-  const [query, setQuery] = useState("")
-  const needle = query.trim().toLowerCase()
-  const rows = frame.tenants
-    .map((t) => ({ ...t, suspended: suspended[t.id] ?? t.suspended }))
-    .filter((t) => !needle || t.name.toLowerCase().includes(needle) || t.id.toLowerCase().includes(needle))
-    .sort((a, b) => (a.revenueCents - a.costCents) - (b.revenueCents - b.costCents))
-  const totalRevenue = rows.reduce((sum, t) => sum + t.revenueCents, 0)
-  const totalCost = rows.reduce((sum, t) => sum + t.costCents, 0)
-  const totalMargin = totalRevenue - totalCost
-
-  if (supportOrg) {
-    return (
-      <div className="flex flex-col gap-4">
-        <Alert variant="info">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span>Support view · read-only for {supportOrg.name} (logged to organization Activity)</span>
-            <Button size="sm" variant="ghost" onClick={onCloseSupport}>Close support view</Button>
-          </div>
-        </Alert>
-        <Card className="gap-2">
-          <CardTitle>{supportOrg.name}</CardTitle>
-          <dl className="grid grid-cols-2 gap-2 text-sm">
-            <dt className="text-muted-foreground">Plan</dt><dd>{supportOrg.plan}</dd>
-            <dt className="text-muted-foreground">Builders</dt><dd className="tabular-nums">{supportOrg.builders}</dd>
-            <dt className="text-muted-foreground">Machines awake</dt><dd className="tabular-nums">{supportOrg.suspended ? 0 : supportOrg.containers}</dd>
-            <dt className="text-muted-foreground">Revenue / Cost</dt><dd className="tabular-nums">{usd(supportOrg.revenueCents)} / {usd(supportOrg.costCents)}</dd>
+function Summary({ summary }: { readonly summary: SupportSummary }) {
+  return (
+    <>
+      <Alert variant="info">Support view · read-only for {summary.name}</Alert>
+      <p className="text-sm text-muted-foreground">This visit is recorded in the organization’s Activity.</p>
+      <Card className="gap-3">
+        <CardTitle>{summary.name}</CardTitle>
+        {summary.suspended ? <Badge variant="warning" className="w-fit">Suspended</Badge> : null}
+        <dl className="grid grid-cols-2 gap-2 text-sm tabular-nums">
+          <dt className="text-muted-foreground">Plan</dt><dd>{summary.plan ?? "Unavailable"}</dd>
+          <dt className="text-muted-foreground">Builders</dt><dd>{summary.builders}</dd>
+          <dt className="text-muted-foreground">Machines awake</dt><dd>{summary.machinesAwake ?? "Unavailable"}</dd>
+          <dt className="text-muted-foreground">Paid this month</dt><dd>{amount(summary.billCents)}</dd>
+        </dl>
+      </Card>
+      <Card className="gap-3">
+        <CardTitle>Project spend</CardTitle>
+        {summary.projects.length === 0 ? <p className="text-sm text-muted-foreground">No projects</p> : (
+          <dl className="flex flex-col gap-2 text-sm">
+            {summary.projects.map((project) => (
+              <div key={project.id} className="flex justify-between gap-3">
+                <dt className="break-words">{project.name}</dt>
+                <dd className="tabular-nums">{amount(project.spendCents)}</dd>
+              </div>
+            ))}
           </dl>
-        </Card>
-      </div>
-    )
-  }
-
-  return (
-    <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
-        <span>
-          <span className="text-muted-foreground">{frame.month}</span> · Revenue {usd(totalRevenue)} · Cost {usd(totalCost)} · Margin <strong className={totalMargin < 0 ? "text-destructive" : "text-ok"}>{usd(totalMargin)}</strong>
-        </span>
-        <span className="text-xs text-muted-foreground">Lowest margin first</span>
-      </div>
-      <Input aria-label="Find an organization" placeholder="Find an organization" value={query} onChange={(e) => setQuery(e.target.value)} className="max-w-xs" />
-      {rows.length === 0 ? (
-        <EmptyState title="No matching organizations" />
-      ) : (
-        <Card className="p-0">
-          <Table aria-label="Organizations margin table">
-            <TableHeader>
-              <TableRow>
-                <TableHead>Organization</TableHead>
-                <TableHead className="text-right">Builders</TableHead>
-                <TableHead className="text-right">Revenue</TableHead>
-                <TableHead className="text-right">Cost</TableHead>
-                <TableHead className="text-right">Margin</TableHead>
-                <TableHead className="text-right">Actions</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {rows.map((t) => {
-                const margin = t.revenueCents - t.costCents
-                return (
-                  <TableRow key={t.id}>
-                    <TableCell>
-                      <div className="flex flex-col gap-0.5">
-                        <span className="font-medium">{t.name}</span>
-                        <span className="text-xs text-muted-foreground">{t.suspended ? "Suspended" : t.plan}</span>
-                      </div>
-                    </TableCell>
-                    <TableCell className="text-right tabular-nums">{t.builders}</TableCell>
-                    <TableCell className="text-right tabular-nums">{usd(t.revenueCents)}</TableCell>
-                    <TableCell className="text-right tabular-nums">{usd(t.costCents)}</TableCell>
-                    <TableCell className={margin < 0 ? "text-right font-medium text-destructive tabular-nums" : "text-right tabular-nums"}>{usd(margin)}</TableCell>
-                    <TableCell className="text-right">
-                      <div className="flex justify-end gap-1">
-                        <Button size="sm" variant="ghost" disabled={busy} onClick={() => onOpenSupport(t)}>Open read-only</Button>
-                        {t.suspended ? (
-                          <Button size="sm" variant="ghost" disabled={busy} onClick={() => onReinstate(t)}>Reinstate</Button>
-                        ) : (
-                          <Button size="sm" variant="ghost" disabled={busy} onClick={() => onAskSuspend(t)}>Suspend</Button>
-                        )}
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                )
-              })}
-            </TableBody>
-          </Table>
-        </Card>
-      )}
-    </div>
-  )
-}
-
-function KeysTab({
-  keys,
-  onIssue,
-  onRevoke,
-  busy,
-}: {
-  readonly keys: ReadonlyArray<StaffKeyRow>
-  readonly onIssue: (input: { readonly code: string; readonly kind: "percent" | "unlimited"; readonly percent?: number; readonly capCents?: number; readonly limit: number; readonly label: string }) => void
-  readonly onRevoke: (code: string) => void
-  readonly busy: boolean
-}) {
-  const [open, setOpen] = useState(false)
-  const [word, setWord] = useState("PARTNER")
-  const [kind, setKind] = useState<"percent" | "unlimited">("percent")
-  const [percent, setPercent] = useState("50")
-  const [cap, setCap] = useState("50")
-  const [limit, setLimit] = useState("25")
-  const [label, setLabel] = useState("")
-
-  const issue = () => {
-    const cleanWord = word.trim().toUpperCase().replace(/[^A-Z0-9]/g, "") || "DEAL"
-    const code = `VC-${cleanWord}-2026`
-    onIssue({
-      code,
-      kind,
-      percent: kind === "percent" ? Number(percent) : undefined,
-      capCents: kind === "unlimited" ? Math.round(Number(cap) * 100) : undefined,
-      limit: Math.max(1, Number(limit) || 1),
-      label: label.trim() || `${cleanWord} deal`,
-    })
-    setOpen(false)
-  }
-
-  return (
-    <div className="flex flex-col gap-4">
-      <div className="flex items-center justify-between gap-3">
-        <span className="text-sm text-muted-foreground">{keys.filter((k) => k.state === "active").length} active deal keys</span>
-        <Button size="sm" onClick={() => setOpen(true)}>New deal key</Button>
-      </div>
-      <Card className="p-0">
-        {keys.length === 0 ? (
-          <EmptyState title="No deal keys issued yet" />
-        ) : (
-          <Table aria-label="Deal keys">
-            <TableHeader>
-              <TableRow>
-                <TableHead>Key</TableHead>
-                <TableHead>Discount</TableHead>
-                <TableHead className="text-right">Uses</TableHead>
-                <TableHead>Expires</TableHead>
-                <TableHead className="text-right">Actions</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {keys.map((k) => (
-                <TableRow key={k.code}>
-                  <TableCell>
-                    <div className="flex items-center gap-2">
-                      <code className={k.state === "revoked" ? "font-mono text-xs text-muted-foreground line-through" : "font-mono text-xs"}>{k.code}</code>
-                      {k.state === "active" ? <CopyButton value={k.code} label={`Copy ${k.code}`} /> : null}
-                    </div>
-                  </TableCell>
-                  <TableCell>{k.kind === "unlimited" ? `Free usage to ${dollars(k.capCents ?? 0)}/mo` : `${k.percent ?? 0}% off`}</TableCell>
-                  <TableCell className="text-right tabular-nums">{k.uses} of {k.limit}</TableCell>
-                  <TableCell>{k.expires}</TableCell>
-                  <TableCell className="text-right">
-                    {k.state === "active" ? (
-                      <Button size="sm" variant="ghost" disabled={busy} onClick={() => onRevoke(k.code)}>Revoke</Button>
-                    ) : (
-                      <Badge variant="neutral">Revoked</Badge>
-                    )}
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
         )}
       </Card>
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent>
-          <DialogTitle>Issue deal key</DialogTitle>
-          <form className="flex flex-col gap-3" onSubmit={(e) => { e.preventDefault(); issue() }}>
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="staff-key-word">Code word (VC-&lt;WORD&gt;-&lt;4&gt;)</Label>
-              <Input id="staff-key-word" value={word} onChange={(e) => setWord(e.target.value)} className="font-mono" />
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="staff-key-kind">Discount kind</Label>
-              <Select id="staff-key-kind" value={kind} onValueChange={(v) => setKind(v === "unlimited" ? "unlimited" : "percent")}>
-                <SelectOption value="percent">Percent off</SelectOption>
-                <SelectOption value="unlimited">Free usage up to cap</SelectOption>
-              </Select>
-            </div>
-            {kind === "percent" ? (
-              <div className="flex flex-col gap-1.5">
-                <Label htmlFor="staff-key-pct">Percent (1–100)</Label>
-                <Input id="staff-key-pct" type="number" min="1" max="100" value={percent} onChange={(e) => setPercent(e.target.value)} />
-              </div>
-            ) : (
-              <div className="flex flex-col gap-1.5">
-                <Label htmlFor="staff-key-cap">Monthly allowance (USD)</Label>
-                <Input id="staff-key-cap" type="number" min="1" value={cap} onChange={(e) => setCap(e.target.value)} />
-              </div>
-            )}
-            <div className="grid grid-cols-2 gap-3">
-              <div className="flex flex-col gap-1.5">
-                <Label htmlFor="staff-key-limit">Max uses</Label>
-                <Input id="staff-key-limit" type="number" min="1" value={limit} onChange={(e) => setLimit(e.target.value)} />
-              </div>
-              <div className="flex flex-col gap-1.5">
-                <Label htmlFor="staff-key-label">Label</Label>
-                <Input id="staff-key-label" placeholder="Launch partner" value={label} onChange={(e) => setLabel(e.target.value)} />
-              </div>
-            </div>
-            <CardFooter>
-              <DialogClose asChild><Button variant="ghost">Cancel</Button></DialogClose>
-              <Button type="submit" disabled={busy}>Issue key</Button>
-            </CardFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
+      <Card className="gap-3">
+        <CardTitle>Recent activity</CardTitle>
+        {summary.activity.length === 0 ? <p className="text-sm text-muted-foreground">No recent activity</p> : (
+          <ol className="flex flex-col gap-3 text-sm">
+            {summary.activity.map((entry) => (
+              <li key={entry.id} className="flex flex-wrap justify-between gap-2">
+                <span className="break-words">{entry.summary}</span>
+                <time className="text-muted-foreground" dateTime={new Date(entry.occurredAt).toISOString()}>{new Date(entry.occurredAt).toLocaleString()}</time>
+              </li>
+            ))}
+          </ol>
+        )}
+      </Card>
+    </>
+  )
+}
+
+function Directory({ self, offset, page, open }: {
+  readonly self: Self
+  readonly offset: number
+  readonly page: (offset: number) => void
+  readonly open: (org: OrgId) => void
+}) {
+  const [retry, setRetry] = useState(false)
+  const [query, setQuery] = useState("")
+  const person = self.viewer.id
+  const result = useLive(self.runtime, `staff/orgs/${person}/${offset}/${retry}`, () => Stream.fromEffect(staffOrganizations(person, offset)))
+  if (result.kind === "waiting") return <Spinner aria-label="Loading organizations" />
+  if (result.kind === "failed") return result.error?.reason === "denied" ? <NotFound viewer={self.viewer} /> : (
+    <EmptyState title="Could not load organizations">
+      <Button onClick={() => setRetry(!retry)}>Try again</Button>
+    </EmptyState>
+  )
+  const { rows, more } = result.value
+  const needle = query.trim().toLowerCase()
+  const matches = rows.filter((row) => [row.name, row.slug, row.id].some((text) => text.toLowerCase().includes(needle)))
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <Input aria-label="Find an organization on this page" placeholder="Search this page" value={query} onChange={(event) => setQuery(event.target.value)} className="max-w-xs" />
+        <Button variant="outline" size="sm" onClick={() => setRetry(!retry)}>Refresh</Button>
+      </div>
+      {matches.length === 0 ? <EmptyState title={rows.length ? "No matching organizations on this page" : "No organizations found"} /> : (
+        <>
+          <p className="text-sm text-muted-foreground">This month · Lowest known margin first</p>
+          <Card className="overflow-x-auto p-0">
+            <Table aria-label="Organizations margin table">
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Organization</TableHead>
+                  <TableHead className="text-right">Builders</TableHead>
+                  <TableHead className="text-right">Revenue</TableHead>
+                  <TableHead className="text-right">Provider cost</TableHead>
+                  <TableHead className="text-right">Margin</TableHead>
+                  <TableHead className="text-right">Support</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {matches.map((row) => (
+                  <TableRow key={row.id}>
+                    <TableCell>
+                      <div className="font-medium">{row.name}</div>
+                      <div className="text-xs text-muted-foreground">{row.slug}{row.suspended ? " · Suspended" : row.status ? ` · ${row.status}` : ""}</div>
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">{row.builders}</TableCell>
+                    <TableCell className="text-right tabular-nums">{amount(row.revenueCents)}</TableCell>
+                    <TableCell className="text-right tabular-nums">{amount(row.costCents)}</TableCell>
+                    <TableCell className={row.marginCents !== undefined && row.marginCents < 0 ? "text-right font-medium text-destructive tabular-nums" : "text-right tabular-nums"}>{amount(row.marginCents)}</TableCell>
+                    <TableCell className="text-right">
+                      <Button size="sm" variant="ghost" aria-label={`Open ${row.name} read-only`} onClick={() => open(row.id)}>Open read-only</Button>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </Card>
+        </>
+      )}
+      {offset > 0 || more ? (
+        <nav aria-label="Organization pages" className="flex items-center justify-end gap-3 text-sm">
+          <Button size="sm" variant="outline" disabled={offset === 0} onClick={() => page(offset - pageSize)}>Previous</Button>
+          Page {offset / pageSize + 1}
+          <Button size="sm" variant="outline" disabled={!more} onClick={() => page(offset + pageSize)}>Next</Button>
+        </nav>
+      ) : null}
     </div>
   )
 }
 
-function CleanupTab({ orphans, sweptToday, onDelete, onScan, busy }: {
-  readonly orphans: ReadonlyArray<OrphanRow>
-  readonly sweptToday: ReadonlyArray<{ readonly label: string; readonly count: number }>
-  readonly onDelete: (id: string) => void
-  readonly onScan: () => void
-  readonly busy: boolean
-}) {
-  const spent = orphans.reduce((sum, o) => sum + o.cents, 0)
+type Review =
+  | { readonly kind: "pending" | "failed"; readonly visit: Visit }
+  | { readonly kind: "opened"; readonly summary: SupportSummary }
+  | { readonly kind: "denied" }
+  | { readonly kind: "changed" }
+
+function Organizations({ self }: { readonly self: Self }) {
+  const [offset, setOffset] = useState(0)
+  const [review, setReview] = useState<Review>()
+  const open = async (visit: Visit) => {
+    setReview({ kind: "pending", visit })
+    const result = await attempt(self.runtime, openSupportView(self.viewer.id, visit))
+    setReview((current) => {
+      if (current?.kind !== "pending" || current.visit !== visit) return current
+      if (result.kind === "ok") return { kind: "opened", summary: result.value }
+      if (result.error?.reason === "denied") return { kind: "denied" }
+      if (result.error?.reason === "changed") return { kind: "changed" }
+      return { kind: "failed", visit }
+    })
+  }
+  if (!review) return <Directory key={offset} self={self} offset={offset} page={setOffset} open={(org) => void open({ org, idem: ids.make("IdemKey") })} />
+  if (review.kind === "denied") return <NotFound viewer={self.viewer} />
   return (
-    <div className="flex flex-col gap-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <span className="text-sm">{orphans.length > 0 ? `${orphans.length} unowned at providers · ${usd(spent)} spent so far` : "Nothing unowned at providers"}</span>
-        <Button size="sm" variant="outline" disabled={busy} onClick={onScan}>Scan providers</Button>
-      </div>
-      {orphans.length > 0 ? (
-        <Card className="gap-0 p-0">
-          {orphans.map((o) => (
-            <div key={o.id} className="flex flex-wrap items-center justify-between gap-3 border-t border-border px-4 py-3 text-sm first:border-t-0">
-              <div className="flex flex-col">
-                <span className="font-medium">{o.what} at {o.via}</span>
-                <span className="font-mono text-xs text-muted-foreground">{o.id} · {agoText(o.hours * 60)} · {usd(o.cents)}</span>
-              </div>
-              <Button size="sm" variant="destructive" disabled={busy} onClick={() => onDelete(o.id)}>Delete</Button>
-            </div>
-          ))}
-        </Card>
-      ) : null}
-      {sweptToday.length > 0 ? (
-        <Card className="gap-0 p-0">
-          <div className="px-4 py-2 text-xs font-medium text-muted-foreground">Cleaned up today</div>
-          {sweptToday.map((s) => (
-            <div key={s.label} className="flex items-center justify-between border-t border-border px-4 py-2.5 text-sm">
-              <span>{s.label}</span>
-              <span className="tabular-nums">{s.count}</span>
-            </div>
-          ))}
-        </Card>
-      ) : null}
+    <div className="flex flex-col gap-4">
+      <Button className="self-start" variant="outline" size="sm" onClick={() => setReview(undefined)}>Close support view</Button>
+      {review.kind === "pending" ? <Spinner aria-label="Opening support view" />
+        : review.kind === "opened" ? <Summary summary={review.summary} />
+        : review.kind === "changed" ? <EmptyState title="The support summary changed">Close this view and open the organization again to record a new visit.</EmptyState>
+        : <EmptyState title="Could not confirm the support view"><Button onClick={() => void open(review.visit)}>Try again</Button></EmptyState>}
     </div>
   )
 }
 
 export function StaffScreen({ self }: { readonly self: Self }) {
-  const { toast } = useToast()
-  const staffOrg = self.viewer.orgs[0]?.id
-  const live = useFrame(self.runtime, self.viewer.staff && staffOrg ? staffOf(staffOrg) : undefined, "missing")
-  const frame = valueOf(live) ?? fallback
-  const [suspended, setSuspended] = useState<Readonly<Record<string, boolean>>>({})
-  const [suspendTarget, setSuspendTarget] = useState<TenantRow | undefined>(undefined)
-  const [reason, setReason] = useState("")
-  const [supportOrg, setSupportOrg] = useState<TenantRow | undefined>(undefined)
-  const [localKeys, setLocalKeys] = useState<ReadonlyArray<StaffKeyRow> | undefined>(undefined)
-  const [deletedOrphans, setDeletedOrphans] = useState<ReadonlyArray<string>>([])
-  const [busy, setBusy] = useState(false)
-
-  if (!self.viewer.staff) {
-    return <EmptyState title="Not found" />
+  const [retry, setRetry] = useState(false)
+  const access = useStaffAccess(self, retry)
+  if (access.kind !== "value" || !access.value) {
+    return (
+      <PublicLayout place="staff" signinMode={null} viewer={self.viewer}>
+        {access.kind === "waiting" ? <Spinner aria-label="Checking staff access" />
+          : access.kind === "failed" && access.error?.reason !== "denied" ? (
+            <EmptyState title="Could not check staff access"><Button onClick={() => setRetry(!retry)}>Try again</Button></EmptyState>
+          ) : <NotFound viewer={self.viewer} />}
+      </PublicLayout>
+    )
   }
-
-  const raw = self.route.params.section
-  const section = sections.some(([id]) => id === raw) ? raw ?? "organizations" : "organizations"
-  const keys = localKeys ?? frame.keys
-  const orphans = frame.orphans.filter((o) => !deletedOrphans.includes(o.id))
-
-  const run: StaffRun = async (tool, input, message, after) => {
-    setBusy(true)
-    const outcome = await attempt(self.runtime, callTool(tool, input))
-    setBusy(false)
-    if (outcome.kind === "failed" || outcome.value.kind === "refused") {
-      toast({ title: "Staff action failed", variant: "danger" })
-      return
-    }
-    after?.()
-    toast({ title: message, variant: "success" })
-  }
-
+  const current = sections.find(([id]) => id === self.route.params.section)?.[0] ?? "organizations"
   return (
-    <div className="mx-auto flex w-full max-w-5xl flex-col gap-6">
-      <Tabs value={section} onValueChange={(next) => navigate(`${to.staff()}/${next}`)}>
-        <TabsList aria-label="Staff console sections">
-          {sections.map(([id, label]) => <TabsTrigger key={id} value={id}>{label}</TabsTrigger>)}
-        </TabsList>
-        <TabsContent value="organizations" className="pt-4">
-          <OrganizationsTab
-            frame={frame}
-            suspended={suspended}
-            supportOrg={supportOrg}
-            onOpenSupport={(org) => void run("identity_openSupportView", { org: org.id }, `Opened ${org.name} read-only`, () => setSupportOrg(org))}
-            onCloseSupport={() => setSupportOrg(undefined)}
-            onAskSuspend={(org) => { setReason(""); setSuspendTarget(org) }}
-            onReinstate={(org) => void run("identity_reinstate", { org: org.id }, `Reinstated ${org.name}`, () => setSuspended((p) => ({ ...p, [org.id]: false })))}
-            busy={busy}
-          />
-        </TabsContent>
-        <TabsContent value="keys" className="pt-4">
-          <KeysTab
-            keys={keys}
-            busy={busy}
-            onIssue={(input) => void run(input.kind === "percent" ? "keys_issuePercent" : "keys_issueUnlimited", input, `Issued ${input.code}`, () => {
-              setLocalKeys([{ ...input, uses: 0, expires: "2027-06-02", state: "active" }, ...keys])
-            })}
-            onRevoke={(code) => void run("keys_revoke", { code }, `Revoked ${code}`, () => {
-              setLocalKeys(keys.map((k) => (k.code === code ? { ...k, state: "revoked" } : k)))
-            })}
-          />
-        </TabsContent>
-        <TabsContent value="cleanup" className="pt-4">
-          <CleanupTab
-            orphans={orphans}
-            sweptToday={frame.sweptToday}
-            busy={busy}
-            onScan={() => void run("containers_readContainer", {}, "Provider scan complete")}
-            onDelete={(id) => void run("containers_destroy", { resource: id }, `Deleted ${id}`, () => setDeletedOrphans((p) => [...p, id]))}
-          />
-        </TabsContent>
-      </Tabs>
-
-      <Dialog open={suspendTarget !== undefined} onOpenChange={(open) => { if (!open) setSuspendTarget(undefined) }}>
-        <DialogContent>
-          <DialogTitle>Suspend {suspendTarget?.name ?? ""}</DialogTitle>
-          <form
-            className="flex flex-col gap-3"
-            onSubmit={(e) => {
-              e.preventDefault()
-              if (!suspendTarget || !reason.trim()) return
-              const target = suspendTarget
-              void run("identity_suspend", { org: target.id, reason: reason.trim() }, `Suspended ${target.name}`, () => {
-                setSuspended((p) => ({ ...p, [target.id]: true }))
-                setSuspendTarget(undefined)
-              })
-            }}
-          >
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="staff-suspend-reason">Reason</Label>
-              <Input id="staff-suspend-reason" placeholder="Abuse or unpaid balance" value={reason} onChange={(e) => setReason(e.target.value)} />
-            </div>
-            <CardFooter>
-              <DialogClose asChild><Button variant="ghost">Cancel</Button></DialogClose>
-              <Button type="submit" variant="destructive" disabled={busy || !reason.trim()}>Suspend</Button>
-            </CardFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
-    </div>
+    <PersonShell {...self}>
+      <div className="mx-auto flex w-full max-w-5xl flex-col gap-6">
+        <Tabs value={current} onValueChange={(next) => navigate(`${to.staff()}/${next}`)}>
+          <TabsList aria-label="Staff console sections">
+            {sections.map(([id, label]) => <TabsTrigger key={id} value={id}>{label}</TabsTrigger>)}
+          </TabsList>
+          <TabsContent value="organizations" className="pt-4">
+            {current === "organizations" ? <Organizations self={self} /> : null}
+          </TabsContent>
+          <TabsContent value="keys" className="pt-4">
+            <EmptyState title="Deal keys unavailable">Issuing and revoking keys is unavailable in the staff console.</EmptyState>
+          </TabsContent>
+          <TabsContent value="cleanup" className="pt-4">
+            <EmptyState title="Provider inventory unavailable">Slop can’t confirm which resources are unowned. Scanning and deletion are unavailable.</EmptyState>
+          </TabsContent>
+        </Tabs>
+      </div>
+    </PersonShell>
   )
 }

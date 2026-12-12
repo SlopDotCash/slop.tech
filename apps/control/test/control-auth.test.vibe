@@ -44,7 +44,7 @@ import { activeBuilds } from "../src/active-builds.vibe"
 import { builderRoster, membershipCeiling } from "../src/organization.auth.vibe"
 import { projectAdmission } from "../src/policies.vibe"
 import { handleBrowserAuth } from "../src/browser-auth-cookies.vibe"
-import { ListsService, projectAfterPump, projectListHosts } from "../src/lists.vibe"
+import { ListsService, organizationListHosts, projectAfterPump, projectListHosts } from "../src/lists.vibe"
 import { memoryD1 } from "./d1.ts"
 import { releaseOwner } from "./revision.auth.vibe"
 import {
@@ -231,7 +231,7 @@ function readCells(cells: Effect.Success<ReturnType<typeof inCells>>): Cells.Sha
   }
 }
 
-it.live(`Work as a team: resume interrupted setup, give the verified founder one trial and recover the accepted roster after a restart (spec/identity/index.md, "Story: Work as a team"; spec/billing/index.md, "Story: Try before paying"; spec/identity/index.md, "Story: Remove someone completely"; spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"; spec/identity/index.md, "Only an Owner closes or restores the organization"; spec/identity/index.md, "While suspended, members only read and pay")`, () => effect {
+it.live(`Work as a team: resume interrupted setup, give the verified founder one trial and recover the accepted roster after a restart (spec/identity/index.md, "Story: Work as a team"; spec/billing/index.md, "Story: Try before paying"; spec/identity/index.md, "Story: Remove someone completely"; spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"; spec/identity/index.md, "Only an Owner closes or restores the organization"; spec/identity/index.md, "While suspended, members only read and pay"; spec/identity/index.md, "Staff open an organization only in a read-only support view, and every opening is recorded"; spec/billing/index.md, "Story: Watch each organization's margin")`, () => effect {
   provide startTwins(["clock", "email", "boat", "artifacts"]) {
     const { endpoints } = try Twins
     const clock = twinClock(endpoints.clock)
@@ -246,8 +246,6 @@ it.live(`Work as a team: resume interrupted setup, give the verified founder one
       lostFounderInsert = false
       return true
     })
-    const modules = [identity, billing]
-    const cells = try inCells(modules, { policy: policiesFor("20"), dir: scratchDir() })
     const lists = d1ListsStore(mem.db)
     const buildKeys = {
       BOAT_API_KEY: "boat_test_key", ARTIFACTS_TOKEN: "cf_twin_token",
@@ -255,15 +253,17 @@ it.live(`Work as a team: resume interrupted setup, give the verified founder one
     }
     const provider = try Effect.try(() => makeBoatProviderLayer(buildKeys, endpoints))
     const builds = activeBuilds(mem.db, provider)
+    const modules = [identity, { ...billing, hosts: organizationListHosts(billing.hosts, lists) }]
+    const cells = try inCells(modules, { policy: policiesFor("20"), dir: scratchDir() })
     let unavailable = true
     let membershipInterrupted = false
-    const control = (registry?: typeof builds) => effect {
+    const control = (allowlist = "SUPPORT@vibecloud.test", registry?: typeof builds) => effect {
       const bundle = productionAuthBundle({
         db: mem.db,
         builds: registry,
         clock,
         endpoints,
-        secrets: { AUTH_SECRET: authSecret, STAFF_SECRET: staffSecret, VC_ORIGIN: base, CF_EMAIL_TOKEN: emailTwinToken, EMAIL_FROM: "auth@slop.test" },
+        secrets: { AUTH_SECRET: authSecret, STAFF_SECRET: staffSecret, STAFF_ALLOWLIST: allowlist, VC_ORIGIN: base, CF_EMAIL_TOKEN: emailTwinToken, EMAIL_FROM: "auth@slop.test" },
         cells: {
           read: readCells(cells),
           command: (ref, command) => effect {
@@ -280,7 +280,7 @@ it.live(`Work as a team: resume interrupted setup, give the verified founder one
         },
       })
       return try serveLocal(modules, {
-        at: cells.at, settle: cells.settle(), clock, credentials: bundle.credentials, auth: bundle.auth, membershipCeiling: bundle.membershipCeiling, lists,
+        at: cells.at, settle: cells.settle(), clock, credentials: bundle.credentials, auth: bundle.auth, membershipCeiling: bundle.membershipCeiling, lists, staffAudit: bundle.staffAudit,
       })
     }
     const firstWorker = try control()
@@ -326,7 +326,8 @@ it.live(`Work as a team: resume interrupted setup, give the verified founder one
     const secondWallet = try wallet(secondOrg)
     const recoveredFounder = try promise(() => mem.db.prepare("SELECT role FROM member WHERE organizationId = ?").bind(firstOrg).all<{ readonly role: string }>())
     const recovered = try control()
-    const integrated = try control(builds)
+    const integrated = try control(undefined, builds)
+    try cells.settle()
     const now = try clock.now
     const staff = try promise(() => mintStaffToken({ person: ids.make("PersonId"), exp: now + 60_000 }, staffSecret))
     const pending = try tryPromise(async () => {
@@ -442,6 +443,76 @@ it.live(`Work as a team: resume interrupted setup, give the verified founder one
         })
       const staffHeaders = { authorization: `Bearer ${staff}` }
       const activity = (cookie: string) => httpCall(recovered, `${base}/api/v1/lists/activity?org=${organizationId}`, { headers: { cookie } })
+      const supportCookie = await signIn("support@vibecloud.test")
+      const sessionOf = await httpCall(recovered, `${base}/auth/get-session`, { headers: { cookie: supportCookie } })
+      const operator = Schema.decodeUnknownSync(SessionIdentity)(sessionOf.body).user.id
+      const operatorHeaders = { cookie: supportCookie, "x-slop-person": operator }
+      const staffAccess = (headers: Record<string, string>) => httpCall(recovered, `${base}/api/v1/staff/access`, { headers })
+      assert.strictEqual((await staffAccess({})).status, 401)
+      assert.strictEqual((await staffAccess({ ...operatorHeaders, ...staffHeaders })).status, 401)
+      assert.strictEqual((await staffAccess({ ...operatorHeaders, "x-slop-person": joined.userId })).status, 401)
+      assert.deepStrictEqual((await staffAccess({ cookie })).body, { staff: false })
+      assert.deepStrictEqual((await staffAccess(operatorHeaders)).body, { staff: true })
+      assert.deepStrictEqual((await httpCall(recovered, `${base}/auth/organization/list`, { headers: operatorHeaders })).body, [])
+      const directory = (offset: number, headers = operatorHeaders) =>
+        httpCall(recovered, `${base}/api/v1/lists/orgs?limit=1&offset=${offset}`, { headers })
+      assert.strictEqual((await directory(0, { cookie, "x-slop-person": founder.userId })).status, 403)
+      const firstPage = await directory(0)
+      assert.strictEqual(firstPage.status, 200)
+      assert.deepStrictEqual(firstPage.body, {
+        kind: "orgs", items: [{ id: firstOrg, name: "First Studio", slug: "first-studio", builders: 2, revenueCents: 0, costCents: 0, marginCents: 0 }],
+        limit: 1, offset: 0,
+      })
+      assert.deepStrictEqual((await directory(1)).body, {
+        kind: "orgs", items: [{ id: secondOrg, name: "Second Studio", slug: "second-studio", builders: 1, revenueCents: 0, costCents: 0, marginCents: 0 }],
+        limit: 1, offset: 1,
+      })
+      const opening = { ...operatorHeaders, "x-vibecloud-support": "1", "idempotency-key": "first-studio-support" }
+      assert.strictEqual((await tool("identity_openSupportView", operatorHeaders)).status, 403)
+      assert.strictEqual((await tool("identity_openSupportView", { ...opening, cookie, "x-slop-person": founder.userId })).status, 403)
+      assert.strictEqual((await tool("identity_openSupportView", opening, { org: otherOrg })).status, 403)
+      assert.strictEqual((await tool("identity_suspend", opening)).status, 401)
+      assert.strictEqual((await activity(supportCookie)).status, 403)
+      assert.deepStrictEqual(await listStaffAudit(mem.db, organizationId), [])
+      await lists.project({
+        kind: "projects", op: "upsert", orgId: organizationId, projectId: project, name: "First app", slug: "first-app",
+        status: "Active", seq: 1, updatedAt: now, data: { prompt: "Private project prompt" },
+      })
+      const opened = await tool("identity_openSupportView", opening)
+      assert.strictEqual(opened.status, 200, JSON.stringify(opened.body))
+      const repeated = await tool("identity_openSupportView", opening)
+      assert.deepStrictEqual(repeated.body, opened.body)
+      const visits = await listStaffAudit(mem.db, organizationId)
+      assert.lengthOf(visits, 1)
+      assert.strictEqual(visits[0]?.person_id, operator)
+      const summary = "Slop support opened First Studio read-only"
+      assert.strictEqual(visits[0]?.summary, summary)
+      assert.deepStrictEqual((opened.body as { value: unknown }).value, {
+        org: firstOrg, name: "First Studio", builders: 2, plan: "Trial", billCents: 0, suspended: false, projects: [{ id: project, name: "First app" }],
+        activity: [],
+      })
+      assert.sameMembers(Object.keys(opened.body as Record<string, unknown>), ["kind", "seq", "value"])
+      const log = Schema.decodeUnknownSync(Schema.Struct({ items: Schema.Array(Schema.Struct({ summary: Schema.String, event_kind: Schema.String })) }))
+      assert.deepStrictEqual(log((await activity(cookie)).body).items, [{ summary, event_kind: "identity_openSupportView" }])
+      assert.strictEqual((await activity(joinedCookie)).status, 403)
+      await lists.project({
+        kind: "projects", op: "upsert", orgId: organizationId, projectId: project, name: "Updated app", slug: "first-app",
+        status: "Active", seq: 2, updatedAt: now, data: { prompt: "Private update" },
+      })
+      assert.strictEqual((await tool("identity_openSupportView", opening)).status, 409)
+      const fresh = await tool("identity_openSupportView", { ...opening, "idempotency-key": "next-visit" })
+      assert.strictEqual(fresh.status, 200)
+      assert.deepStrictEqual((fresh.body as { value: unknown }).value, {
+        org: firstOrg, name: "First Studio", builders: 2, plan: "Trial", billCents: 0, suspended: false,
+        projects: [{ id: project, name: "Updated app" }],
+        activity: [{ id: visits[0]?.id, summary, occurredAt: visits[0]?.occurred_at }],
+      })
+      assert.lengthOf(await listStaffAudit(mem.db, organizationId), 2)
+      await mem.db.prepare("UPDATE user SET emailVerified = 0 WHERE id = ?").bind(operator).run()
+      assert.deepStrictEqual((await staffAccess(operatorHeaders)).body, { staff: false })
+      assert.strictEqual((await directory(0)).status, 403)
+      assert.strictEqual((await tool("identity_openSupportView", opening)).status, 403)
+      await mem.db.prepare("UPDATE user SET emailVerified = 1 WHERE id = ?").bind(operator).run()
       const confirmTopUp = async (cookie: string) => {
         const response = await tool("billing_topUp", { cookie }, { amount: 1_000 })
         const { why } = Schema.decodeUnknownSync(Schema.Struct({ why: Schema.Struct({ kind: Schema.String }) }))(response.body)
@@ -612,6 +683,7 @@ it.live(`Work as a team: resume interrupted setup, give the verified founder one
       return {
         org: organizationId,
         founder: founder.userId as PersonId,
+        operatorHeaders,
         verifyAfterRestore: async () => {
           assert.strictEqual((await post("accept-invitation", old, joinedCookie, restarted)).status, 409)
           assert.notStrictEqual((await getTeam(`get-invitation?id=${old.invitationId}`)).status, 200)
@@ -625,6 +697,16 @@ it.live(`Work as a team: resume interrupted setup, give the verified founder one
           assert.deepStrictEqual(await seats(), twoBuilders)
         },
       }
+    })
+    const idAllowed = try control(pending.operatorHeaders["x-slop-person"])
+    const denied = try control("")
+    const accessAt = (handler: typeof recovered) => promise(() =>
+      httpCall(handler, `${base}/api/v1/staff/access`, { headers: pending.operatorHeaders }))
+    const authorizedById = try accessAt(idAllowed)
+    const accessRemoved = try accessAt(denied)
+    try Effect.try(() => {
+      assert.deepStrictEqual(authorizedById.body, { staff: true })
+      assert.deepStrictEqual(accessRemoved.body, { staff: false })
     })
     const team = cells.transport(releaseOwner(pending.org, pending.founder))
     const closeInput = { org: pending.org }
@@ -1051,11 +1133,9 @@ it.live(`Answer a support question & Comment and approve as a client: HMAC runTo
     try Effect.try(() => {
       assert.deepStrictEqual([runOwn.status, runOrgDenied.status, runTampered.status, runExpired.status], [200, 403, 401, 401])
       assert.deepStrictEqual([reviewCommentOk.status, reviewBuildDenied.status, reviewOtherProject.status, reviewOtherOrg.status, reviewAfterRevoke.status], [200, 403, 403, 403, 401])
-      assert.deepStrictEqual([staffWriteTenantDenied.status, staffPlatformOk.status, staffWatch.status], [403, 200, 200])
-      assert.strictEqual(firstStaffEvent?.[0], "frame")
-      assert.ok(audits.length >= 1)
-      assert.strictEqual(audits[0]?.summary, `slop.tech support opened ${org}`)
-      assert.strictEqual(audits[0]?.person_id, staffPerson)
+      assert.deepStrictEqual([staffWriteTenantDenied.status, staffPlatformOk.status, staffWatch.status], [403, 200, 403])
+      assert.isUndefined(firstStaffEvent)
+      assert.deepStrictEqual(audits, [])
     })
   }
 })
@@ -1434,17 +1514,17 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
       assert.strictEqual(projItems[0]?.name, "Alpha v2")
       assert.deepStrictEqual([devMargins.status, billingMargins.status, ownerMargins.status, staffMarginsAll.status, staffMarginsOrg.status], [403, 403, 403, 200, 200])
       assert.deepStrictEqual([ownerActivity.status, devActivity.status, billingActivity.status, billingProjects.status], [200, 403, 403, 403])
-      assert.deepStrictEqual([ownerOrphans.status, staffOrphans.status, staffOrgProjects.status, outsiderProjects.status, badKind.status], [403, 200, 200, 403, 404])
+      assert.deepStrictEqual([ownerOrphans.status, staffOrphans.status, staffOrgProjects.status, outsiderProjects.status, badKind.status], [403, 200, 403, 403, 404])
       assert.deepStrictEqual([ownerCells.status, staffCells.status, ownerOrgs.status, staffOrgs.status, ownerKeys.status, staffKeys.status], [403, 200, 403, 200, 403, 200])
       assert.strictEqual((staffCells.body as { readonly items: ReadonlyArray<{ readonly cell: string }> }).items[0]?.cell, cellName({ kind: "org", org }))
       assert.strictEqual((staffOrgs.body as { readonly items: ReadonlyArray<{ readonly slug: string }> }).items[0]?.slug, "acme")
       assert.strictEqual((staffKeys.body as { readonly items: ReadonlyArray<{ readonly code: string }> }).items[0]?.code, "VC-HARBOR-1")
-      assert.deepStrictEqual([ownWaiting.status, otherWaitingDenied.status, staffWaiting.status], [200, 403, 200])
+      assert.deepStrictEqual([ownWaiting.status, otherWaitingDenied.status, staffWaiting.status], [200, 403, 403])
       assert.strictEqual((ownWaiting.body as { readonly items: ReadonlyArray<unknown> }).items.length, 1)
       assert.strictEqual(sse.status, 200)
       assert.strictEqual(invalidation?.[0], "list_invalidated")
       assert.strictEqual(invalidation?.[1]?.kind, "projects")
-      assert.ok(audits.length >= 1)
+      assert.deepStrictEqual(audits, [])
     })
   }
 })

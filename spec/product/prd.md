@@ -835,6 +835,13 @@ it. Open a read-only summary of an organization ("Open read-only" on its
 row) to answer a question; the visit is recorded in its Activity, where its Owners and Admins
 see it.
 
+The staff console currently supports the organization directory and
+audited support visits. The directory uses verified membership counts.
+Machine counts and spend by project still need a source. The console
+shows unavailable values until those measurements exist. Key changes,
+cleanup controls and suspension controls remain in the prototype
+walkthrough until the corresponding staff operations are connected.
+
 Stories: [Issue and revoke keys](../keys/index.md#story-issue-and-revoke-keys),
 [Suspend an organization](../identity/index.md#story-suspend-an-organization),
 [Answer a support question](../identity/index.md#story-answer-a-support-question).

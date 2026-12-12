@@ -1,8 +1,8 @@
-// spec/billing/index.md, "Production stays up until the wallet is empty and for 72 hours after, then stops"; spec/hosting/index.md, "Story: Ship to production safely"
+// spec/billing/index.md, "Production stays up until the wallet is empty and for 72 hours after, then stops"; spec/hosting/index.md, "Story: Ship to production safely"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Close the organization"
 import { graceHours } from "@vc/billing"
 import { decodeRouteRecord, productionRouteKey, storeProductionPolicy, storeProjectPolicy } from "@vc/dispatch"
-import { CellStore, ids } from "@vc/kit"
-import type { AreaModule, CourierShape, InstanceKey, Job, SqlDriver } from "@vc/kit"
+import { CellStore, cellName, ids } from "@vc/kit"
+import type { AreaModule, CourierShape, InstanceKey, Instant, Job, SqlDriver } from "@vc/kit"
 import type { D1DatabaseLike } from "./db.vibe"
 
 schema Wallet {
@@ -22,6 +22,7 @@ schema Timers { trial?: number; empty?: number }
 schema Policy { stopAt: number | null; paused: boolean }
 schema Delivery { stopped: boolean; paused: boolean }
 const hour = 3_600_000
+const policyJob = "dispatch_production_policy"
 const policyWires = new Set(["billingPauseHostingBuilds", "billingResumeHostingBuilds", "billingStopHostingProd", "billingRestartHostingProd"])
 
 function deadline(wallet: Wallet, store: SqlDriver, now: number) {
@@ -39,19 +40,40 @@ function policyOf(store: SqlDriver, now: number, area: string, key: string, acce
     ? Schema.decodeUnknownOption(Wallet)(accepted)
     : Schema.decodeUnknownOption(Schema.fromJsonString(Wallet))(held?.state)
   if (Option.isNone(selected) || !selected.value.made) return undefined
-  const [blocked] = store.rows(`SELECT 1 FROM machine WHERE area = 'identity' AND (? <> 'identity' OR key <> ?)
-    AND (json_extract(state, '$.phase') IS NOT 'Active' OR json_extract(state, '$.suspended') IS NOT 0) LIMIT 1`, area, key)
+  const [others] = store.rows<{ closed: number | null; suspended: number | null }>(`SELECT
+    MAX(json_extract(state, '$.phase') IS NOT 'Active' OR COALESCE(json_type(state, '$.suspended'), '') NOT IN ('true','false')) AS closed,
+    MAX(json_extract(state, '$.suspended') IS 1) AS suspended
+    FROM machine WHERE area = 'identity' AND (? <> 'identity' OR key <> ?)`, area, key)
   const access = area === "identity" ? Option.getOrUndefined(Schema.decodeUnknownOption(Access)(accepted)) : undefined
-  const denied = !!blocked || (area === "identity" && (!access || access.phase !== "Active" || access.suspended))
-  return { stopAt: denied ? 0 : deadline(selected.value, store, now), paused: denied || selected.value.buildsPaused }
+  const closed = !!others?.closed || (area === "identity" && access?.phase !== "Active")
+  const paused = closed || !!others?.suspended || !!access?.suspended || selected.value.buildsPaused
+  return { stopAt: closed ? 0 : deadline(selected.value, store, now), paused }
 }
 
 export effect function restorePolicy(db: D1DatabaseLike, org: string, store: SqlDriver, now: number) {
-  const [sequence] = store.rows<{ readonly body: string }>(`SELECT body FROM row WHERE area = '~kit' AND kind = 'counter' AND id = 'outbox'
-    AND NOT EXISTS (SELECT 1 FROM row WHERE area = 'dispatch' AND kind = 'policy' AND id = '')`)
+  const [sequence] = store.rows<{ body: string; prior: string | null }>(`SELECT c.body, p.body AS prior FROM row c
+    LEFT JOIN row p ON p.area = 'dispatch' AND p.kind = 'policy' AND p.id = ''
+    WHERE c.area = '~kit' AND c.kind = 'counter' AND c.id = 'outbox'
+    AND (p.body IS NULL OR (json_extract(p.body, '$.stopAt') = 0 AND EXISTS (
+      SELECT 1 FROM machine WHERE area = 'identity' AND json_extract(state, '$.suspended') = 1)))`)
   if (!sequence) return
   const policy = policyOf(store, now, "", "", undefined)
   if (!policy) return
+  if (sequence.prior !== null) {
+    const id = ids.parse("OrgId", org)
+    if (!id || (policy.stopAt !== null && policy.stopAt <= now)) return
+    const seq = Number(sequence.body) + 1
+    const target = { module: "billing", key: "", job: policyJob, input: policy }
+    store.transaction(() => {
+      store.run("UPDATE row SET body = ? WHERE area = '~kit' AND kind = 'counter' AND id = 'outbox'", String(seq))
+      store.run("UPDATE row SET body = ? WHERE area = 'dispatch' AND kind = 'policy' AND id = ''", JSON.stringify(policy))
+      store.run(`INSERT INTO outbox (id, kind, target, body, due, attempts)
+        SELECT ?, 'job', ?, state, ?, 0 FROM machine WHERE area = 'billing' AND key = ''`,
+        `${cellName({ kind: "org", org: id })}:${seq}`, JSON.stringify(target), now)
+    })
+    store.setAlarm(now as Instant)
+    return
+  }
   const written = Effect.tryPromise(() => storeProductionPolicy(db, org, Number(sequence.body), policy.stopAt, policy.paused)) catch () => false
   if (written) store.run("INSERT OR IGNORE INTO row(area, kind, id, body) VALUES ('dispatch', 'policy', '', ?)", JSON.stringify(policy))
 }
@@ -69,7 +91,7 @@ export effect function restoreProjectPolicy(db: D1DatabaseLike, org: string, pro
 
 function publishPolicy(db: D1DatabaseLike, courier: CourierShape, area: string): Job<unknown, unknown> {
   return {
-    name: "dispatch_production_policy",
+    name: policyJob,
     when: () => true,
     prepare: ({ cell, key, accepted, now }) => effect {
       if (cell.kind !== "org" || (area === "billing" && key !== "")) return { kind: "skip" as const }

@@ -23,6 +23,8 @@ export service ReviewLinks {
 }
 
 export interface StaffAccessRecord {
+  readonly id: string
+  readonly fingerprint: string
   readonly person: PersonId
   readonly org: OrgId
   readonly cell: string
@@ -33,7 +35,7 @@ export interface StaffAccessRecord {
 }
 
 export service StaffAudit {
-  readonly record: (entry: StaffAccessRecord) => void!!
+  readonly record: (entry: StaffAccessRecord) => boolean!!
 }
 
 export type AccessMode = "write" | "read"
@@ -171,27 +173,8 @@ effect function reviewerActing(principal: Verified, cell: CellRef, link: string)
   return { principal, org: cell.org, role: "Reviewer" }
 }
 
-export effect function recordStaffSupportAccess(person: PersonId, org: OrgId, cell: string, area?: string): void!! {
-  const audit = try Effect.serviceOption(StaffAudit)
-  if (Option.isNone(audit)) return
-  const at = try nowMs()
-  try audit.value.record({
-    person,
-    org,
-    cell,
-    ...(area !== undefined ? { area } : {}),
-    mode: "read",
-    at,
-    summary: `slop.tech support opened ${org}`,
-  })
-}
-
-effect function staffActing(principal: Verified, cell: CellRef, person: PersonId, mode: AccessMode, area?: string, staffAction = false): Acting!OutsideTenant {
-  if (cell.kind === "platform") return { principal, role: "Staff" }
-  const org = orgOf(cell)
-  if ((!staffAction && mode !== "read") || org === undefined) throw new OutsideTenant({ cell: cellName(cell) })
-  try recordStaffSupportAccess(person, org, cellName(cell), area)
-  return { principal, org, role: "Staff" }
+export effect function recordStaffSupportAccess(audit: StaffAudit.Shape, entry: StaffAccessRecord) {
+  return try audit.record(entry)
 }
 
 export effect function organizationState(cells: Cells.Shape, org: OrgId) {
@@ -219,7 +202,8 @@ export effect function acting(evidence: Evidence, cell: CellRef, mode: AccessMod
     when { kind: "agent", let person }: member(principal, cell, person);
     when { kind: "run" }: runReaches(principal, cell) ? succeed({ principal, org: principal.org } satisfies Acting) : outside;
     when { kind: "reviewer", let link }: reviewerActing(principal, cell, link);
-    when { kind: "staff", let person }: staffActing(principal, cell, person, mode, area, staffAction);
+    when { kind: "staff" }: cell.kind === "platform" || (staffAction && cell.kind === "org")
+      ? succeed({ principal, org: orgOf(cell), role: "Staff" } satisfies Acting) : outside;
     when { kind: "service" }: outside;
   }
   const org = orgOf(cell)
@@ -234,9 +218,8 @@ export effect function acting(evidence: Evidence, cell: CellRef, mode: AccessMod
   return viewer
 }
 
-export function permits(who: Acting, needs: string, mode: AccessMode = "write"): boolean {
+export function permits(who: Acting, needs: string, _mode: AccessMode = "write"): boolean {
   if (needs === needsNothing) return true
-  if (who.role === "Staff" && mode === "read") return true
   return isPermission(needs) && who.role !== undefined && may(who.role, needs)
 }
 

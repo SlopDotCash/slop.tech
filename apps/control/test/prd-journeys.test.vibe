@@ -33,7 +33,7 @@ import { generationAdmission, policiesFor, projectAdmission } from "../src/polic
 import { makeLeasedRevisionWork } from "../src/revision-work.vibe"
 import { buildRevision } from "../src/revision.build.vibe"
 import { customerDomains, tenantPublication } from "../src/revision.publish.vibe"
-import { productionAreas, restoreProjectPolicy } from "../src/revision.policy.vibe"
+import { productionAreas, restorePolicy, restoreProjectPolicy } from "../src/revision.policy.vibe"
 import { sendTo, sseEvents } from "./http.ts"
 import { releaseOwner } from "./revision.auth.vibe"
 import { stubBoatRevision } from "./revision.fixture.ts"
@@ -261,7 +261,7 @@ effect function openFullStack(tag: string, registry?: ReturnType<typeof memoryD1
   )
 
   const reviewLinks: ReviewLinks.Shape = { resolve: (link) => Effect.succeed(reviewMap.get(link)) }
-  const staffAudit: StaffAudit.Shape = { record: (entry) => sync(() => { staffLog.push(entry) }) }
+  const staffAudit: StaffAudit.Shape = { record: (entry) => sync(() => { staffLog.push(entry); return true }) }
   let localHandler: ((req: globalThis.Request) => Promise<globalThis.Response>) | undefined = undefined
   let clockNowFn = () => Date.now()
   const controlProxy = makeControlProxy(() => localHandler)
@@ -642,7 +642,7 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/identity/index.
   }
 })
 
-for (const stage of ["staging", "production", "smoke"]) it.live(`spec/checks/index.md, "Story: Check every change"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "A verified update to main is checked, and main's checked version is its newest update whose run passed" — prepare the pushed revision only under the organization's build lease in ${stage}`, () =>
+for (const stage of ["staging", "production", "smoke"]) it.live(`spec/checks/index.md, "Story: Check every change"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Close the organization"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "A verified update to main is checked, and main's checked version is its newest update whose run passed" — prepare the pushed revision only under the organization's build lease in ${stage}`, () =>
   effect {
     provide leasedRevisionTwins {
       const { endpoints } = try Twins
@@ -921,14 +921,56 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/checks/ind
           const response = try serve(preview.previewUrl)
           try same([response.status, response.headers.get("x-slop-revision"), try Effect.promise(() => response.text())], [200, nextSha, served.text])
           try same((try serve(preview.previewUrl.replace(nextSha, sha))).status, 404)
-          const deleteKey = ids.make("IdemKey")
-          const confirm = try Effect.result(session.tool("projects_remove", repo, deleteKey))
-          if (!Result.isFailure(confirm) || confirm.failure.kind !== "NeedsBrowser") return try Effect.die("Expected a deletion passkey challenge")
-          const removeAsk = ids.parse("AskId", new URL(confirm.failure.url, "https://slop.test").pathname.split("/").at(-1))
-          if (!removeAsk) return try Effect.die("Invalid deletion challenge")
-          const remover = cells.transport(releaseOwner(org, person, { ask: removeAsk, at: try cells.clock.now }))
-          try remover.tool("projects_remove", repo, deleteKey)
-          try cells.settle()
+          const confirmRemoval = (tool: string, input: { org: OrgId; project?: string }) => effect {
+            const deleteKey = ids.make("IdemKey")
+            const confirm = try Effect.result(session.tool(tool, input, deleteKey))
+            if (!Result.isFailure(confirm) || confirm.failure.kind !== "NeedsBrowser") return try Effect.die("Expected a deletion passkey challenge")
+            const removeAsk = ids.parse("AskId", new URL(confirm.failure.url, "https://slop.test").pathname.split("/").at(-1))
+            if (!removeAsk) return try Effect.die("Invalid deletion challenge")
+            const remover = cells.transport(releaseOwner(org, person, { ask: removeAsk, at: try cells.clock.now }))
+            try remover.tool(tool, input, deleteKey)
+            try cells.settle()
+          }
+          const staffSession = cells.transport({ ...releaseOwner(org, ids.make("PersonId")), role: "Staff" })
+          const staffAction = (action: "suspend" | "reinstate", key = "") => effect {
+            try staffSession.tool(`identity_${action}`, { org, key }, ids.make("IdemKey"))
+            try cells.settle()
+          }
+          if (stage === "production") {
+            const statuses = () => effect { return [(try serve(url)).status, (try serve(preview.previewUrl)).status] }
+            const stopTime = () => routesDb.rows<{ stop_at: number }>("SELECT stop_at FROM dispatch_org_policy WHERE org_id = ?", org)[0]?.stop_at
+            const priorDeadline = stopTime()
+            const currentTime = try cells.clock.now
+            try check(priorDeadline !== undefined && priorDeadline > currentTime, "The trial has a future production deadline")
+            try staffAction("suspend")
+            try same([try statuses(), stopTime()], [[200, 404], priorDeadline])
+            const stored = openDatabase(dbPathFor(dir, { kind: "org", org }))
+            stored.run("UPDATE row SET body = ? WHERE area = 'dispatch' AND kind = 'policy' AND id = ''", JSON.stringify({ stopAt: 0, paused: true }))
+            routesDb.run("UPDATE dispatch_org_policy SET stop_at = 0 WHERE org_id = ?", org)
+            try same(try statuses(), [503, 404])
+            try restorePolicy(routes, org, stored, try cells.clock.now)
+            stored.close()
+            try cells.settle()
+            try same([try statuses(), stopTime()], [[200, 404], priorDeadline])
+            try staffAction("suspend", person)
+            try staffAction("reinstate")
+            try same(try statuses(), [200, 404])
+            try staffAction("reinstate", person)
+            try same(try statuses(), [200, 200])
+            try confirmRemoval("identity_closeOrganization", { org })
+            try same(try statuses(), [503, 404])
+            try staffAction("suspend", person)
+            const closed = openDatabase(dbPathFor(dir, { kind: "org", org }))
+            try restorePolicy(routes, org, closed, try cells.clock.now)
+            closed.close()
+            try cells.settle()
+            try same(try statuses(), [503, 404])
+            try staffAction("reinstate", person)
+            try session.tool("identity_restore", { org }, ids.make("IdemKey"))
+            try cells.settle()
+            try same(try statuses(), [200, 200])
+          }
+          try confirmRemoval("projects_remove", repo)
           try same(try browserAvailable("Web"), false)
           try same([(try serve(url)).status, (try serve(preview.previewUrl)).status], [404, 404])
           try session.tool("projects_restore", repo, ids.make("IdemKey"))
@@ -951,6 +993,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/checks/ind
               }))(res.value)
               return [data.release.production.status, (try serve(body.release.production.url)).status]
             }
+            if (stage === "production") try staffAction("suspend")
             try cells.advance((trialLength * 24 + graceHours) * 3_600_000)
             try same(try hostingStatus(), ["stopped", 503])
             try same(try browserAvailable("WebApp"), false)
@@ -965,6 +1008,10 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/checks/ind
             unavailable = false
             try cells.advance(2 * minuteMs)
             try same(try hostingStatus(), ["live", 200])
+            if (stage === "production") {
+              try staffAction("reinstate")
+              try same(try hostingStatus(), ["live", 200])
+            }
             try same(try browserAvailable("WebApp"), true)
           }
         }, effect {

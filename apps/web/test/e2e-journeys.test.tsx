@@ -1,4 +1,4 @@
-// spec/handoff/index.md, "Story: Connect the agent I already use"; spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it"; spec/handoff/index.md, "Story: Start on my computer, continue in the browser"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/prd/index.md, "Story: Follow a link both ways"; spec/prd/index.md, "Story: See whether each rule holds"; spec/checks/index.md, "Story: Check every change"; spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client"; spec/agents/index.md, "Story: Bring my own subscriptions"; spec/agents/index.md, "Story: See my limits"; spec/agents/index.md, "Story: Keep working when a limit hits"; spec/builds/index.md, "Story: Build for every screen"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own"; spec/approvals/index.md, "Story: Answer from anywhere"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/keys/index.md, "Story: Redeem a key"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Close the organization"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"; spec/containers/index.md, "Story: Clean up after me"
+// spec/handoff/index.md, "Story: Connect the agent I already use"; spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it"; spec/handoff/index.md, "Story: Start on my computer, continue in the browser"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/prd/index.md, "Story: Follow a link both ways"; spec/prd/index.md, "Story: See whether each rule holds"; spec/checks/index.md, "Story: Check every change"; spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client"; spec/agents/index.md, "Story: Bring my own subscriptions"; spec/agents/index.md, "Story: See my limits"; spec/agents/index.md, "Story: Keep working when a limit hits"; spec/builds/index.md, "Story: Build for every screen"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own"; spec/approvals/index.md, "Story: Answer from anywhere"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/keys/index.md, "Story: Redeem a key"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Close the organization"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/identity/index.md, "Story: Answer a support question"; spec/containers/index.md, "Story: Clean up after me"
 // @vitest-environment happy-dom
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 import type { AddressInfo } from "node:net"
@@ -90,7 +90,7 @@ const corsHeaders = (req: IncomingMessage): Record<string, string> => ({
   "access-control-allow-origin": req.headers.origin ?? "*",
   "access-control-allow-credentials": "true",
   "access-control-allow-methods": "GET, POST, OPTIONS",
-  "access-control-allow-headers": "content-type, idempotency-key, x-csrf-token, x-vibecloud-ask, x-slop-person, accept",
+  "access-control-allow-headers": "content-type, idempotency-key, x-csrf-token, x-vibecloud-ask, x-slop-person, x-vibecloud-support, accept",
 })
 
 const writeJson = (req: IncomingMessage, res: ServerResponse, status: number, body: unknown) => {
@@ -105,10 +105,16 @@ const writeJson = (req: IncomingMessage, res: ServerResponse, status: number, bo
 
 async function startLoopbackServer(options: LoopbackOptions = {}) {
   const role = options.role ?? "Owner"
-  const staff = options.staff ?? true
+  const staff = options.staff === true
   let signedIn = options.signedIn ?? true
   let organization = options.firstOrg === undefined ? { id: options.checkoutOrg, slug: "tidewater", name: "Tidewater Studio" } : undefined
   const organizationId = organization?.id ?? "tidewater"
+  const directory = [
+    { id: ids.make("OrgId"), name: "Trial Heavy", slug: "trial-heavy", builders: 1, revenueCents: 0, costCents: 450, marginCents: -450 },
+    { id: organizationId, name: "Tidewater Studio", slug: "tidewater", builders: 2, revenueCents: 9000, costCents: 6200, marginCents: 2800 },
+    { id: ids.make("OrgId"), name: "Anchor Labs", slug: "anchor", builders: 4, revenueCents: 18000, costCents: 6000, marginCents: 12000 },
+  ]
+  const visits = new Map<string, { org_id: string; project_id: string; event_id: string; actor: string; event_kind: string; summary: string; occurred_at: number }>()
   let replacement: typeof organization
   const joinedOrg = { id: ids.make("OrgId"), slug: "harbor-group", name: "Harbor Group" }
   const expiresAt = new Date(Date.now() + 5 * 86_400_000).toISOString()
@@ -375,21 +381,6 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
       approvals: { passkeyFor: ["Production deploys", "Desktop releases", "Deletions", "Secret changes"], spendThresholdCents: 500, everythingElse: "any" },
       theme: "system",
     },
-    [`org:${options.anotherWorkspace ? joinedOrg.id : organizationId}/keys/staff`]: {
-      month: "December",
-      tenants: [
-        { id: "profitable", name: "Anchor Labs", plan: "Builder", builders: 4, revenueCents: 18000, costCents: 6000, containers: 2, suspended: false },
-        { id: "losing", name: "Trial Heavy", plan: "Trial", builders: 1, revenueCents: 0, costCents: 450, containers: 1, suspended: false },
-        { id: "middle", name: "Tidewater Studio", plan: "Builder", builders: 2, revenueCents: 9000, costCents: 6200, containers: 3, suspended: true },
-      ],
-      keys: [
-        { code: "VC-LAUNCH-2026", label: "Launch promo", kind: "percent", percent: 50, uses: 3, limit: 25, expires: "2027-06-02", state: "active" },
-      ],
-      orphans: [
-        { id: "boat-7f3a91", what: "Machine", via: "boat.dev", hours: 31, cents: 112 },
-      ],
-      sweptToday: [{ label: "Machines put to sleep", count: 61 }],
-    },
   }
 
   const rowsBySub = new Map<string, ReadonlyArray<unknown>>()
@@ -430,8 +421,8 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
       if (path === "/auth/get-session") {
         if (!signedIn) return writeJson(req, res, 401, { error: "unauthorized" })
         const user = options.firstOrg === undefined
-          ? { id: "mara", name: "Mara Okafor", email: "mara@tidewater.example", staff }
-          : { id: "mara", name: "mara.okafor@tidewater.example", email: "mara.okafor@tidewater.example", staff }
+          ? { id: "mara", name: "Mara Okafor", email: "mara@tidewater.example" }
+          : { id: "mara", name: "mara.okafor@tidewater.example", email: "mara.okafor@tidewater.example" }
         return writeJson(req, res, 200, { user })
       }
       if (path.startsWith("/auth/organization/") && req.headers["x-slop-person"] !== "mara") {
@@ -612,6 +603,14 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         return writeJson(req, res, 400, {})
       }
 
+      if (path === "/api/v1/staff/access" || path === "/api/v1/lists/orgs") {
+        if (!signedIn || req.headers["x-slop-person"] !== "mara") return writeJson(req, res, 403, {})
+        if (path === "/api/v1/staff/access") return writeJson(req, res, 200, { staff })
+        if (!staff) return writeJson(req, res, 403, {})
+        const limit = Number(url.searchParams.get("limit"))
+        const offset = Number(url.searchParams.get("offset"))
+        return writeJson(req, res, 200, { kind: "orgs", limit, offset, items: directory.slice(offset, offset + limit) })
+      }
       if (path === "/api/v1/lists/deleted") {
         if (denyDeletedList || !signedIn || (role !== "Owner" && role !== "Admin")) return writeJson(req, res, 403, { error: "forbidden" })
         const org = url.searchParams.get("org")
@@ -639,6 +638,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
       }
       if (path === "/api/v1/lists/activity" && url.searchParams.get("org") === organizationId) {
         return writeJson(req, res, 200, { kind: "activity", org: organizationId, items: [
+          ...[...visits.values()].filter((visit) => visit.org_id === organizationId),
           { org_id: organizationId, project_id: domainProject, event_id: "a1", actor: "mara", event_kind: "approvals_approve",
             summary: "Deployed v12 of Harbor Booking", occurred_at: 1_750_000_000_000, data: { private: true } },
         ] })
@@ -691,6 +691,22 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         const ask = req.headers["x-vibecloud-ask"]
         toolCalls.push({ tool, input: body, idem, ask })
 
+        if (tool === "identity_openSupportView") {
+          if (!signedIn || !staff || req.headers["x-vibecloud-support"] !== "1" || req.headers["x-slop-person"] !== "mara" ||
+            typeof idem !== "string" || !idem || req.method !== "POST") return writeJson(req, res, 403, {})
+          const row = directory.find((item) => item.id === body.org)
+          if (!row) return writeJson(req, res, 404, {})
+          const summary = `Slop support opened ${row.name} read-only`
+          visits.set(idem, {
+            org_id: row.id, project_id: "", event_id: `identity_openSupportView:${row.id}`, actor: "Slop support",
+            event_kind: tool, summary, occurred_at: 1_750_100_000_000,
+          })
+          return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: {
+            org: row.id, name: row.name, builders: row.builders, suspended: false, billCents: row.revenueCents,
+            projects: row.id === organizationId ? [{ id: domainProject, name: "Harbor Booking" }] : [],
+            activity: row.id === organizationId ? [{ id: "a1", summary: "Deployed v12 of Harbor Booking", occurredAt: 1_750_000_000_000 }] : [],
+          } })
+        }
         if (tool === "identity_exportRecord" && body.org === organizationId) {
           return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: { recordExports: 1 } })
         }
@@ -2324,7 +2340,7 @@ it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey
   await page.close()
 }, journeyTimeout)
 
-it(`Journey 13 — Staff and Team: lowest-margin-first sorting, read-only support view, suspend, deal key issue, orphan cleanup, team activity export and passkey closure (spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/containers/index.md, "Story: Clean up after me"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Close the organization")`, async () => {
+it(`Journey 13 — Staff and Team: lowest-margin-first sorting, read-only support view, restricted key and cleanup actions, team activity export and passkey closure (spec/billing/index.md, "Story: Watch each organization's margin"; spec/identity/index.md, "Story: Answer a support question"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/containers/index.md, "Story: Clean up after me"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Close the organization")`, async () => {
   const teamOrg = ids.make("OrgId")
   const page = await mountLoopback("/staff/organizations", { staff: true, checkoutOrg: teamOrg, anotherWorkspace: true })
   await page.shows("Trial Heavy")
@@ -2336,19 +2352,25 @@ it(`Journey 13 — Staff and Team: lowest-margin-first sorting, read-only suppor
   const readOnlyButtons = [...document.querySelectorAll<HTMLButtonElement>("button")].filter((b) => b.textContent?.trim() === "Open read-only")
   act(() => readOnlyButtons[0]?.click())
   await page.shows("Support view · read-only for Trial Heavy")
+  await page.shows("No recent activity")
+  assert.notInclude(page.text(), "Slop support opened Trial Heavy read-only")
+  assert.notInclude(page.text(), "Harbor Booking")
+  await clickButton("Close support view")
+  await page.shows("Tidewater Studio")
+  await clickButton("Open read-only", [...document.querySelectorAll("tbody tr")][1] ?? assert.fail("Missing Tidewater Studio"))
+  await page.shows("Support view · read-only for Tidewater Studio")
+  await page.shows("Deployed v12 of Harbor Booking")
+  assert.notInclude(page.text(), "Slop support opened Tidewater Studio read-only")
+  await page.shows("$90.00")
   await clickButton("Close support view")
 
   await clickButton("Keys")
-  await page.shows("VC-LAUNCH-2026")
-  await clickButton("New deal key")
-  await page.shows("Issue deal key")
-  await clickButton("Issue key")
-  await vi.waitFor(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "keys_issuePercent")))
+  await page.shows("Deal keys unavailable")
+  assert.notInclude(page.text(), "New deal key")
 
   await clickButton("Cleanup")
-  await page.shows("boat-7f3a91")
-  await clickButton("Delete")
-  await vi.waitFor(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "containers_destroy")))
+  await page.shows("Provider inventory unavailable")
+  assert.isFalse([...document.querySelectorAll("button")].some((button) => ["Scan providers", "Delete"].includes(button.textContent ?? "")))
 
   act(() => navigate("/tidewater/team"))
   await page.shows("Mara Okafor")
@@ -2377,10 +2399,15 @@ it(`Journey 13 — Staff and Team: lowest-margin-first sorting, read-only suppor
   await vi.waitFor(() => assert.isTrue(members().includes("mara@tidewater.example") && !members().includes("devon@tidewater.example")))
   await clickButton("Activity")
   await page.shows("Deployed v12 of Harbor Booking")
+  await page.shows("Slop support opened Tidewater Studio read-only")
+  assert.notInclude(page.text(), "Slop support opened Trial Heavy read-only")
   await clickButton("Export activity")
   await vi.waitFor(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "identity_exportRecord")))
   const exportLink = await vi.waitFor(() => document.querySelector<HTMLAnchorElement>("a[download]") ?? assert.fail("Expected a downloadable activity record"))
   assert.deepStrictEqual(JSON.parse(decodeURIComponent(exportLink.href.split(",")[1] ?? "")), [{
+    event_id: `identity_openSupportView:${teamOrg}`, event_kind: "identity_openSupportView", actor: "Slop support", project_id: "",
+    summary: "Slop support opened Tidewater Studio read-only", occurred_at: new Date(1_750_100_000_000).toISOString(),
+  }, {
     event_id: "a1", event_kind: "approvals_approve", actor: "mara", project_id: page.srv.domainProject,
     summary: "Deployed v12 of Harbor Booking", occurred_at: new Date(1_750_000_000_000).toISOString(),
   }])

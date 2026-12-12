@@ -1098,9 +1098,16 @@ The summary shows the organization's plan, builders, machines awake, the
 month's bill, its projects with their spend, and its last 5 Activity
 entries. No thread, PRD, secret, Billing or Team page opens from it. Opening
 it changes nothing in the organization but adding one entry to
-Team › Activity, under Staff: "VibeCloud support opened <organization>
+Team › Activity, under Staff: "Slop support opened <organization>
 read-only". Only staff open it, and not once the
 organization is purged.
+
+The server checks the staff identity on each request. A visit is bound
+to the staff member, organization and summary they opened. Retrying a
+visit returns the same summary or requires a new opening if it changed.
+No summary is shown until the audit entry is recorded. Directory access
+alone never counts as a visit. An unavailable measurement stays visibly
+unavailable. It must never be reported as zero.
 
 ```quint
 pure def canOpenSupportView(o: Org, by: Role): bool = by == Staff and o.phase != Purged

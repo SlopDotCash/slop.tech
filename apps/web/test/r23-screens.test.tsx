@@ -1,6 +1,7 @@
-// spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/prd/index.md, "Story: Follow a link both ways"; spec/prd/index.md, "Story: See whether each rule holds"; spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/builds/index.md, "Story: Build for every screen"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own"; spec/agents/index.md, "Story: Bring my own subscriptions"; spec/agents/index.md, "Story: See my limits"; spec/agents/index.md, "Story: Keep working when a limit hits"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"; spec/approvals/index.md, "Story: Answer from anywhere"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/containers/index.md, "Story: Clean up after me"
+// spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/prd/index.md, "Story: Follow a link both ways"; spec/prd/index.md, "Story: See whether each rule holds"; spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/builds/index.md, "Story: Build for every screen"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own"; spec/agents/index.md, "Story: Bring my own subscriptions"; spec/agents/index.md, "Story: See my limits"; spec/agents/index.md, "Story: Keep working when a limit hits"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Delete my account"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/identity/index.md, "Story: Answer a support question"; spec/approvals/index.md, "Story: Answer from anywhere"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/containers/index.md, "Story: Clean up after me"
 // @vitest-environment happy-dom
 import { assert, it } from "@effect/vitest"
+import { ids } from "@vc/kit"
 import { Layer, ManagedRuntime, Schema } from "effect"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
@@ -45,12 +46,25 @@ type Role = "Owner" | "Admin" | "Developer" | "Billing"
 interface ServerOptions {
   readonly role?: Role
   readonly staff?: boolean
+  readonly directoryReady?: Promise<void>
   readonly signedIn?: boolean
 }
 
 function makeServer(options: ServerOptions = {}) {
   const role = options.role ?? "Owner"
-  const staff = options.staff ?? true
+  const staff = {
+    granted: options.staff === true,
+    status: 200,
+    organizations: [
+      { id: ids.make("OrgId"), name: "Trial Heavy", slug: "heavy", builders: 1, revenueCents: 0, costCents: 450, marginCents: -450 },
+      { id: ids.make("OrgId"), name: "Tidewater Studio", slug: "tidewater", builders: 2, revenueCents: 9000, costCents: 6200, marginCents: 2800 },
+      { id: ids.make("OrgId"), name: "Anchor Labs", slug: "anchor", builders: 4, revenueCents: 18000, costCents: 6000, marginCents: 12000 },
+      ...Array.from({ length: 23 }, (_, index) => ({ id: ids.make("OrgId"), name: `Workspace ${index}`, slug: `workspace-${index}`, builders: 1 })),
+    ],
+    mismatch: false,
+    changed: false,
+    visits: new Set<string>(),
+  }
   let signedIn = options.signedIn ?? true
   const userId = "mara"
   const createdAt = new Date().toISOString()
@@ -178,21 +192,6 @@ function makeServer(options: ServerOptions = {}) {
       approvals: { passkeyFor: ["Production deploys", "Desktop releases", "Deletions", "Secret changes"], spendThresholdCents: 500, everythingElse: "any" },
       theme: "system",
     },
-    "org:tidewater/keys/staff": {
-      month: "December",
-      tenants: [
-        { id: "profitable", name: "Anchor Labs", plan: "Builder", builders: 4, revenueCents: 18000, costCents: 6000, containers: 2, suspended: false },
-        { id: "losing", name: "Trial Heavy", plan: "Trial", builders: 1, revenueCents: 0, costCents: 450, containers: 1, suspended: false },
-        { id: "middle", name: "Tidewater Studio", plan: "Builder", builders: 2, revenueCents: 9000, costCents: 6200, containers: 3, suspended: true },
-      ],
-      keys: [
-        { code: "VC-LAUNCH-2026", label: "Launch promo", kind: "percent", percent: 50, uses: 3, limit: 25, expires: "2027-06-02", state: "active" },
-      ],
-      orphans: [
-        { id: "boat-7f3a91", what: "Machine", via: "boat.dev", hours: 31, cents: 112 },
-      ],
-      sweptToday: [{ label: "Machines put to sleep", count: 61 }],
-    },
   }
 
   const handleFetch = (input: Parameters<typeof globalThis.fetch>[0], init?: Parameters<typeof globalThis.fetch>[1]): Response => {
@@ -202,11 +201,19 @@ function makeServer(options: ServerOptions = {}) {
 
     if (path === "/auth/get-session") {
       if (!signedIn) return jsonResponse({ error: "unauthorized" }, 401)
-      return jsonResponse({ session: { id: "s0", passkeyAt }, user: { id: userId, name: "Mara Okafor", email: "mara@tidewater.example", staff } })
+      return jsonResponse({ session: { id: "s0", passkeyAt }, user: { id: userId, name: "Mara Okafor", email: "mara@tidewater.example", staff: true, role: "admin" } })
     }
     if (path === "/auth/organization/list") {
       if (!signedIn) return jsonResponse([], 401)
-      return jsonResponse([{ slug: "tidewater", name: "Tidewater Studio" }])
+      return jsonResponse(options.staff === true ? [] : [{ slug: "tidewater", name: "Tidewater Studio" }])
+    }
+    if (path === "/api/v1/staff/access" || path === "/api/v1/lists/orgs") {
+      if (!signedIn || init?.credentials !== "include" || new Headers(init.headers).get("x-slop-person") !== userId) return jsonResponse({}, 403)
+      if (path === "/api/v1/staff/access") return jsonResponse({ staff: staff.granted })
+      if (!staff.granted) return jsonResponse({}, 403)
+      const limit = Number(url.searchParams.get("limit"))
+      const offset = Number(url.searchParams.get("offset"))
+      return jsonResponse({ kind: "orgs", limit, offset, items: staff.organizations.slice(offset, offset + limit) }, staff.status)
     }
 
     if (path.startsWith("/auth/")) {
@@ -257,6 +264,19 @@ function makeServer(options: ServerOptions = {}) {
       const body: Record<string, unknown> = typeof init?.body === "string" ? decodeRequestBody(init.body) : {}
       toolCalls.push({ tool, input: body })
 
+      if (tool === "identity_openSupportView") {
+        const headers = new Headers(init?.headers)
+        const idem = headers.get("idempotency-key")
+        if (!signedIn || !staff.granted || !idem || headers.get("x-slop-person") !== userId || headers.get("x-vibecloud-support") !== "1") return jsonResponse({}, 403)
+        const row = staff.organizations.find((item) => item.id === body.org)
+        if (!row) return jsonResponse({}, 404)
+        if (staff.changed && staff.visits.has(idem)) return jsonResponse({}, 409)
+        staff.visits.add(idem)
+        return jsonResponse({ kind: "done", seq: staff.visits.size, value: {
+          org: staff.mismatch ? ids.make("OrgId") : row.id, name: row.name, builders: row.builders, suspended: false, plan: "Trial",
+          projects: [{ id: "delta", name: "Project Delta" }], activity: [],
+        } })
+      }
       if (tool === "builds_readTarget") {
         const { org, project, key, target } = body
         if (typeof org !== "string" || typeof project !== "string" || typeof key !== "string" || typeof target !== "string") {
@@ -342,8 +362,11 @@ function makeServer(options: ServerOptions = {}) {
     return jsonResponse({ error: "not found" }, 404)
   }
 
-  const fetcher: typeof globalThis.fetch = (input, init) => Promise.resolve(handleFetch(input, init))
-  return { fetcher, toolCalls, passkeys, sessions }
+  const fetcher: typeof globalThis.fetch = async (input, init) => {
+    if (typeof input === "string" && input.includes("/api/v1/lists/orgs?")) await options.directoryReady
+    return handleFetch(input, init)
+  }
+  return { fetcher, toolCalls, passkeys, sessions, staff }
 }
 
 const mountApp = (to: string, options: ServerOptions = {}) => {
@@ -621,12 +644,26 @@ it(`Account and Approve screens handle passkey freshness, notifications, approva
   }
 })
 
-it(`Staff console sorts organizations lowest margin first, opens read-only support view, issues/revokes keys, cleans orphans, and refuses non-staff (spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/containers/index.md, "Story: Clean up after me")`, async () => {
+it(`Staff console sorts organizations lowest margin first, opens read-only support view, protects unavailable actions and refuses non-staff (spec/billing/index.md, "Story: Watch each organization's margin"; spec/identity/index.md, "Story: Answer a support question"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/containers/index.md, "Story: Clean up after me")`, async () => {
   const nonStaff = mountApp("/staff/organizations", { staff: false })
   await nonStaff.shows("Not found")
   await nonStaff.close()
 
-  const page = mountApp("/staff/organizations", { staff: true })
+  const ready = Promise.withResolvers<void>()
+  const page = mountApp("/staff/organizations", { staff: true, directoryReady: ready.promise })
+  await vi.waitFor(() => assert.isNotNull(document.querySelector('[aria-label="Loading organizations"]')))
+  assert.notInclude(page.text(), "No organizations found")
+  const staff = page.server.staff
+  staff.status = 503
+  ready.resolve()
+  await page.shows("Could not load organizations")
+  assert.notInclude(page.text(), "Trial Heavy")
+  staff.status = 200
+  const orgs = staff.organizations.splice(0)
+  clickByText("Try again")
+  await page.shows("No organizations found")
+  staff.organizations.push(...orgs)
+  clickByText("Refresh")
   await page.shows("Trial Heavy")
   await page.shows("Anchor Labs")
 
@@ -634,24 +671,56 @@ it(`Staff console sorts organizations lowest margin first, opens read-only suppo
   assert.include(rows[0] ?? "", "Trial Heavy")
   assert.include(rows[1] ?? "", "Tidewater Studio")
   assert.include(rows[2] ?? "", "Anchor Labs")
+  assert.include(rows[0] ?? "", "−$4.50")
+  clickByText("Next")
+  await page.shows("Workspace 22")
+  assert.notInclude(page.text(), "Trial Heavy")
+  assert.notInclude(page.text(), "$0.00")
+  clickByText("Previous")
+  await page.shows("Trial Heavy")
 
   const openButtons = [...document.querySelectorAll<HTMLButtonElement>("button")].filter((b) => b.textContent?.trim() === "Open read-only")
+  staff.mismatch = true
   act(() => openButtons[0]?.click())
+  await page.shows("Could not confirm the support view")
+  assert.notInclude(page.text(), "Project Delta")
+  staff.mismatch = false
+  clickByText("Try again")
   await page.shows("Support view · read-only for Trial Heavy")
+  await page.shows("Project Delta")
+  assert.strictEqual(staff.visits.size, 1)
+  assert.notInclude(page.text(), "$0.00")
+  clickByText("Close support view")
+  await page.shows("Trial Heavy")
+  staff.mismatch = true
+  clickByText("Open read-only")
+  await page.shows("Could not confirm the support view")
+  staff.mismatch = false
+  staff.changed = true
+  clickByText("Try again")
+  await page.shows("The support summary changed")
+  assert.notInclude(page.text(), "Project Delta")
+  assert.notInclude(page.text(), "Try again")
+  clickByText("Close support view")
+  await page.shows("Trial Heavy")
+  clickByText("Open read-only")
+  await page.shows("Project Delta")
+  assert.strictEqual(staff.visits.size, 3)
   clickByText("Close support view")
 
   clickByText("Keys")
-  await page.shows("VC-LAUNCH-2026")
-  clickByText("New deal key")
-  await page.shows("Issue deal key")
-  clickByText("Issue key")
-  await vi.waitFor(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "keys_issuePercent")))
-  await page.shows("VC-PARTNER-2026")
+  await page.shows("Deal keys unavailable")
+  assert.notInclude(page.text(), "New deal key")
 
   clickByText("Cleanup")
-  await page.shows("boat-7f3a91")
-  clickByText("Delete")
-  await vi.waitFor(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "containers_destroy")))
-  await page.shows("Nothing unowned at providers")
+  await page.shows("Provider inventory unavailable")
+  assert.notInclude(page.text(), "Nothing unowned at providers")
+  assert.isFalse([...document.querySelectorAll("button")].some((button) => ["Scan providers", "Delete"].includes(button.textContent ?? "")))
+  clickByText("Organizations")
+  await page.shows("Trial Heavy")
+  staff.granted = false
+  act(() => { window.dispatchEvent(new Event("focus")) })
+  await page.shows("Not found")
+  assert.notInclude(page.text(), "Trial Heavy")
   await page.close()
 })

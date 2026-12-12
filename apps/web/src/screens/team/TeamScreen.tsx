@@ -50,10 +50,10 @@ const AuditEntrySchema = Schema.Struct({
   event_id: Schema.NonEmptyString,
   event_kind: Schema.NonEmptyString,
   actor: Schema.NonEmptyString,
-  project_id: Schema.NonEmptyString,
+  project_id: Schema.String,
   summary: Schema.String,
   occurred_at: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 8_640_000_000_000_000 })),
-})
+}).check(Schema.makeFilter((entry) => entry.project_id !== "" || entry.event_kind === "identity_openSupportView"))
 
 type AuditEntry = typeof AuditEntrySchema.Type
 const Activity = Schema.Union([Schema.Struct({ activity: Schema.Array(AuditEntrySchema) }), Schema.Struct({ unavailable: Schema.Literal(true) })])

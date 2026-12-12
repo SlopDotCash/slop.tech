@@ -2,7 +2,7 @@
 import type { OrgId, ProjectId } from "@vc/kit"
 import type { Here } from "./location.ts"
 import { awaited, type Route, shipWeb } from "./routes.ts"
-import { NotFound, PublicLayout } from "./screens/public/PublicLayout.tsx"
+import { NotFound } from "./screens/public/PublicLayout.tsx"
 import type { Viewer } from "./session.vibe"
 import { Settle } from "./Settle.tsx"
 import { type AppRuntime, runningFacts, sectionFacts } from "./shell/watches.ts"
@@ -48,21 +48,17 @@ function ScreenOf({ where }: { readonly where: Where }) {
   if (place === "billing") return <BillingScreen where={where} />
   if (place === "team") return <TeamScreen where={where} />
   if (place === "account") return <AccountScreen self={where} />
-  if (place === "staff") return <StaffScreen self={where} />
   return <NotFound viewer={where.viewer} />
 }
 
 function PersonScreen({ runtime, viewer, route }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly route: Route }) {
   const self = { runtime, viewer, route }
   if (route.place === "account") return <AccountScreen self={self} />
-  if (route.place === "staff") return <StaffScreen self={self} />
   return <NotFound viewer={viewer} />
 }
 
 export default function Workspace({ runtime, viewer, route, here }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly route: Route; readonly here: Here }) {
-  if (route.place === "staff" && !viewer.staff) {
-    return <PublicLayout place={route.place} signinMode={null} viewer={viewer}><NotFound viewer={viewer} /></PublicLayout>
-  }
+  if (route.place === "staff") return <StaffScreen key={viewer.id} self={{ runtime, viewer, route }} />
   const org = orgFor(route, viewer)
   if (org === undefined || route.shell === "person") {
     return <PersonShell runtime={runtime} viewer={viewer} route={route}><PersonScreen runtime={runtime} viewer={viewer} route={route} /></PersonShell>

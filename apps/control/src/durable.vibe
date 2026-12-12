@@ -21,7 +21,7 @@ import type { Watching } from "./durable.platform.ts"
 import { hangUp, messages, remember, say, socketOf, sqlDriver, watchRequest, watching } from "./durable.platform.ts"
 import { Credentials, ReviewLinks, StaffAudit, viewerFromJson, viewerJson } from "./edge.auth.vibe"
 import { GitEdge, d1PermitStore, defaultPushBodyLimit, type GitEdgeConfig } from "./git.vibe"
-import { ListsService, d1ListsStore, projectAfterPump, projectListHosts, withProjectTimer, type ListsStore } from "./lists.vibe"
+import { ListsService, d1ListsStore, organizationListHosts, projectAfterPump, projectListHosts, withProjectTimer, type ListsStore } from "./lists.vibe"
 import { boatPlans, generationAdmission, policiesFor, projectAdmission } from "./policies.vibe"
 import { membershipCeiling } from "./organization.auth.vibe"
 import { serverRegistrar } from "./registration.vibe"
@@ -216,8 +216,9 @@ export function lower(def: CellDef<CellKind>, wired: Wiring, reach: Reach, lists
         return ref
       }
       effect function served(ref: CellRef, over: SqlDriver) {
-        const bound = ref.kind === "org" && bindOrganization ? try bindOrganization(ref.org, over)
-          : ref.kind === "project" && lists ? { ...def, hosts: projectListHosts(def.hosts, lists, over) } : def
+        const cell = ref.kind === "org" && bindOrganization ? try bindOrganization(ref.org, over) : def
+        const bound = ref.kind === "org" && lists ? { ...cell, hosts: organizationListHosts(cell.hosts, lists) }
+          : ref.kind === "project" && lists ? { ...cell, hosts: projectListHosts(cell.hosts, lists, over) } : cell
         provide CellStore = over, Courier = courier, Clock = time.clock, ProviderInputs = wired.inputs {
           return try serveCell(bound, ref as never, wired.policy)
         }

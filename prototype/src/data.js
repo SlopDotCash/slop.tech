@@ -494,10 +494,11 @@ const VC_SEED = {
   ],
   /* Each organization's month: what its providers charged (costCents) and its deal key. Its revenue is its bill, worked out as #usage works out this one's; a trial pays nothing. */
   tenants: [
-    { name: "Tidewater Studio", plan: "Builder", builders: 3, costCents: 0, flag: "" },
-    { name: "Northlight Labs", plan: "Builder", builders: 7, costCents: 15350, containers: 14, flag: "" },
-    { name: "kite.dev", plan: "Trial", builders: 1, costCents: 417, containers: 0, flag: "stopped at zero" },
-    { name: "Brightwater Co-op", plan: "Key: Design partners", key: "VC-FRIENDS-9Q2M", builders: 2, costCents: 6120, containers: 3, flag: "" },
+    { name: "Bay Works", slug: "bay-works", plan: "No plan", builders: 1, containers: 0 },
+    { name: "Tidewater Studio", slug: "tidewater", plan: "Builder", builders: 3, costCents: 0, flag: "" },
+    { name: "Northlight Labs", slug: "northlight", plan: "Builder", builders: 7, costCents: 15350, containers: 14, flag: "" },
+    { name: "kite.dev", slug: "kite-dev", plan: "Trial", builders: 1, costCents: 417, containers: 0, flag: "stopped at zero" },
+    { name: "Brightwater Co-op", slug: "brightwater", plan: "Key: Design partners", key: "VC-FRIENDS-9Q2M", builders: 2, costCents: 6120, containers: 3, flag: "" },
   ],
   platform: { tenants: 412, activeContainers: 287, monthRevenueCents: 2184000, monthCostCents: 1702000, sweptToday: 96 },
 };

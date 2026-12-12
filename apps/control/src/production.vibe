@@ -11,7 +11,7 @@ import type { AuthService } from "./worker.vibe"
 
 function staffAllowlistFrom(raw: string | undefined): ReadonlySet<string> {
   if (raw === undefined || raw.trim() === "") return new Set()
-  return new Set(raw.split(",").map((entry) => entry.trim().toLowerCase()).filter((entry) => entry !== ""))
+  return new Set(raw.split(",").map((entry) => entry.trim()).filter(Boolean).map((entry) => entry.includes("@") ? entry.toLowerCase() : entry))
 }
 
 export function productionAuthBundle(deps: AuthWorkerDeps): AuthWorkerBundle {
