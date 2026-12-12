@@ -372,9 +372,9 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
   }
   const containerSub = `container:${srv.orgId}/${projectId}/${srv.containerId}/containers/${srv.containerId}`
 
-  const checked = (revision: string, fields: Record<string, unknown> = {}, main = false) => {
+  const checked = (revision: string, fields: Record<string, unknown> = {}, main = false, result = "Passed") => {
     const id = main ? "refs/heads/main:" + revision : runKey(revision)
-    srv.publish(`project:${srv.orgId}/${projectId}/checks/${id}`, { trigger: main ? "Merge" : "Push", position: 10, result: "Passed", reused: 2, billed: 18, shows: "NoEvidence", opened: false }, [{
+    srv.publish(`project:${srv.orgId}/${projectId}/checks/${id}`, { trigger: main ? "Merge" : "Push", position: 10, result, reused: 2, billed: 18, shows: "NoEvidence", opened: false }, [{
       kind: "checks_detail",
       runKey: id,
       thread: main ? "main" : threadId,
@@ -454,12 +454,17 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
   await clickButton("Preview")
   await page.shows("Waiting for a published preview.")
   await vi.waitFor(() => assert.include(srv.watchRequests, checksSub(sha)))
-  const noPreview = () => {
+  const noCurrentPreview = () => {
     assert.isNull(document.querySelector('iframe[title="Live preview"]'))
-    assert.isNull(document.querySelector('a[href*="/_slop/preview/"]'))
+    assert.isNull(document.querySelector('a[href*="/ship"][href*="revision="]'))
     assert.notInclude(document.body.textContent ?? "", "Preview ready")
     assert.notInclude(document.body.textContent ?? "", "Ready for review")
     assert.isFalse([...document.querySelectorAll("button")].some((b) => b.textContent?.trim().startsWith("Merge")))
+  }
+  const noPreview = () => {
+    noCurrentPreview()
+    assert.isNull(document.querySelector('a[href*="/_slop/preview/"]'))
+    assert.isNull(document.querySelector('a[href="https://slop.tech/signin"]'))
   }
   noPreview()
   act(() => hosting("Failed"))
@@ -480,8 +485,47 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
   act(() => hosting("Building"))
   await page.shows("Building live preview…")
   noPreview()
+  const prior = "b".repeat(40)
+  const lastGood = { sha: prior, previewUrl: previewFor(prior) }
+  const rebuilding = { thread, threadId, sha, state: "Building", lastGood }
+  const publishPrevious = (previews: readonly unknown[], paused = false) =>
+    srv.publish(hostingSub, { pushed: 2, production: 0, paused, stopped: false }, [{ kind: "hosting_detail", previews }])
+  const previousOnly = () => vi.waitFor(() => {
+    noCurrentPreview()
+    const links = document.querySelectorAll<HTMLAnchorElement>('a[href*="/_slop/preview/"]')
+    assert.lengthOf(links, 1)
+    assert.strictEqual(links[0]?.href, lastGood.previewUrl)
+    assert.include(links[0]?.textContent ?? "", prior.slice(0, 8))
+    assert.notInclude(document.body.textContent ?? "", "f".repeat(64))
+  })
+  act(() => publishPrevious([rebuilding]))
+  await previousOnly()
+  for (const [result, status] of [["Failed", "This preview is unavailable."], ["Cancelled", "Build stopped."], ["Running", "Building live preview…"]] as const) {
+    act(() => checked(sha, {}, false, result))
+    await page.shows(status)
+    await previousOnly()
+  }
+  for (const invalid of [
+    [{ ...rebuilding, threadId: "other-thread" }],
+    [{ ...rebuilding, thread: thread + 1 }],
+    [rebuilding, rebuilding],
+    [{ ...rebuilding, sha: "c".repeat(40) }],
+    [{ ...rebuilding, lastGood: { sha, previewUrl } }],
+    [{ ...rebuilding, lastGood: { sha: prior, previewUrl } }],
+    [{ ...rebuilding, lastGood: { sha: prior, previewUrl: "https://slop.tech/signin" } }],
+    [{ ...rebuilding, state: "Lapsed" }],
+  ]) {
+    act(() => publishPrevious(invalid))
+    await vi.waitFor(noPreview)
+    act(() => publishPrevious([rebuilding]))
+    await previousOnly()
+  }
+  act(() => publishPrevious([rebuilding], true))
+  await vi.waitFor(noPreview)
+  act(() => checked(sha))
   act(() => hosting("Live"))
   await page.shows("Preview ready")
+  assert.isNull(document.querySelector(`a[href="${lastGood.previewUrl}"]`))
   for (const invalid of [{ sha: undefined }, { sha: "b".repeat(40) }, { runKey: runKey("c".repeat(40)) }, { thread: "other-thread" }, { stages: [] }]) {
     act(() => checked(sha, invalid))
     await page.shows("Waiting for checks on this commit")

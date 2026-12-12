@@ -307,22 +307,34 @@ export const buildSendInput = (
 
 export type ResolvedPreview =
   | { readonly state: "Live"; readonly url: string; readonly displayUrl: string }
-  | { readonly state: "Building" | "Lapsed" | "Failed" | "None"; readonly url?: never; readonly displayUrl?: never }
+  | { readonly state: "Lapsed" | "None"; readonly url?: never; readonly displayUrl?: never; readonly previous?: never }
+  | {
+      readonly state: "Building" | "Failed" | "Stopped"
+      readonly url?: never
+      readonly displayUrl?: never
+      readonly previous?: { readonly url: string; readonly sha: string }
+    }
 
 export const resolvePreview = (
   active: Thread,
   checks: ChecksCellFrame | undefined,
   hosting: HostingCellFrame | undefined,
 ): ResolvedPreview => {
-  if (active.checksFailed || (active.buildState?.phase === "failed" && !active.buildState.mergeError) || checks?.result === "Failed") return { state: "Failed" }
-  if (active.state === "working" || checks?.result === "Running") return { state: "Building" }
-  if (active.state !== "review" || !active.checksPassed || active.paused || active.stopped || active.merged || active.error
-    || hosting?.paused || hosting?.stopped || checks?.result !== "Passed" || !checks.sha) return { state: "None" }
+  if (active.paused || active.merged || hosting?.paused || hosting?.stopped) return { state: "None" }
   const thread = threadNumberOf(active.id)
   const entries = hosting?.previews.filter((p) => p.thread === thread)
-  const current = entries?.length === 1 ? entries[0] : undefined
-  if (!current || current.threadId !== active.id || checks.sha !== current.sha) return { state: "None" }
-  if (current.state !== "Live") return { state: current.state }
+  const current = entries?.length === 1 && entries[0]?.threadId === active.id ? entries[0] : undefined
+  const prior = current?.sha && (current.state === "Building" || current.state === "Failed") &&
+    (!active.buildState?.sha || active.buildState.sha === current.sha) ? current.lastGood : undefined
+  const previousUrl = prior && normalizePreviewUrl(prior.previewUrl, prior.sha, window.location.hostname)
+  const previous = prior && previousUrl ? { url: previousUrl, sha: prior.sha } : undefined
+  if (active.stopped || checks?.result === "Cancelled") return { state: "Stopped", previous }
+  if (active.checksFailed || (active.buildState?.phase === "failed" && !active.buildState.mergeError) || checks?.result === "Failed") return { state: "Failed", previous }
+  if (active.state === "working" || checks?.result === "Running") return { state: "Building", previous }
+  if (active.state !== "review" || !active.checksPassed || active.error || checks?.result !== "Passed" ||
+    !checks.sha || !current || checks.sha !== current.sha) return { state: "None" }
+  if (current.state === "Lapsed") return { state: "Lapsed" }
+  if (current.state !== "Live") return { state: current.state, previous }
   const url = normalizePreviewUrl(current.previewUrl, checks.sha, window.location.hostname)
   return url ? { state: "Live", url, displayUrl: new URL(url).host } : { state: "Failed" }
 }

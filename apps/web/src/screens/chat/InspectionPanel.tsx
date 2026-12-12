@@ -35,6 +35,7 @@ const stageBadgeVariant = (state: "ok" | "run" | "fail" | "wait" | "off") => {
 
 const previewStatus = {
   Building: "Building live preview…",
+  Stopped: "Build stopped.",
   Lapsed: "This preview has expired.",
   Failed: "This preview is unavailable.",
   None: "Waiting for a published preview.",
@@ -244,9 +245,15 @@ export function InspectionPanel({
               </div>
             </div>
           ) : (
-            <EmptyState
-              title={previewStatus[preview.state]}
-            />
+            <EmptyState title={previewStatus[preview.state]}>
+              {preview.previous ? (
+                <Button asChild size="sm" variant="outline">
+                  <a href={preview.previous.url} target="_blank" rel="noopener noreferrer">
+                    Previous preview <span className="font-mono text-xs">{preview.previous.sha.slice(0, 8)}</span>
+                  </a>
+                </Button>
+              ) : null}
+            </EmptyState>
           )}
         </TabsContent>
       </Tabs>
