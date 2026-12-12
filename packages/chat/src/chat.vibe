@@ -421,7 +421,7 @@ function baseDetail(acting: Acting, input: { readonly org: string; readonly proj
 type PreparedChanges = Extract<ParsedCodePlan, { readonly kind: "changes" }>
 
 interface CoordinateJobInput {
-  readonly prepared?: PreparedChanges
+  readonly prepared?: PreparedChanges & { readonly baseSha: string | null }
   readonly queuedAt: number
   readonly waitMs?: number
   readonly person?: string
@@ -615,12 +615,12 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
         })
     if (!seed) return stopped("I could not read the current project. Retry when the repository is available.")
     if (seed.kind === "blocked") return stopped(seed.message)
-    const base = seed.kind === "ready" ? seed.sha : jobInput.threadSha ?? null
+    const base = seed.kind === "ready" ? seed.sha : jobInput.prepared?.baseSha ?? jobInput.threadSha ?? null
     const changed = jobInput.planBase !== undefined && jobInput.planBase !== base
     if (changed && jobInput.mode !== "Plan") return stopped("The project changed after this plan was drafted. Review an updated plan before building.")
     const previousFiles = seed.kind === "ready" ? seed.files : jobInput.previousFiles
     const existing = seed.kind === "ready" ? seed.project : undefined
-    const moved = jobInput.threadSha !== undefined && jobInput.threadSha !== base
+    const moved = !jobInput.prepared && jobInput.threadSha !== undefined && jobInput.threadSha !== base
     const requirements = changed || (moved && jobInput.planBase === undefined) ? existing?.requirements : jobInput.requirements ?? existing?.requirements
     const listing = moved ? existing?.listing : jobInput.listing ?? existing?.listing
     let generated: ParsedCodePlan | undefined = jobInput.prepared
@@ -667,7 +667,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       }
       if (jobInput.owner) {
         const prepared = {
-          ...jobInput, prepared: generated, previousFiles, threadSha: base ?? undefined,
+          ...jobInput, prepared: { ...generated, baseSha: base }, previousFiles,
           requirements, listing,
         } satisfies CoordinateJobInput
         return { events: [], result: { kind: "prepared" as const, input: prepared } }
@@ -706,6 +706,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       files: generated.files,
       previousEntry: previousFiles["index.html"],
       baseSha: base,
+      createOnly: jobInput.threadSha === undefined,
       context,
       commitMessage,
     }) catch () => ({ pushed: false as const, message: "Could not reach the build machine. Check the connection and retry." })

@@ -53,6 +53,7 @@ type WorkspaceSeed =
 
 export interface WorkspaceExecInput extends Workspace {
   readonly baseSha?: string | null
+  readonly createOnly?: boolean
   readonly context?: typeof StudioContext.Type
   readonly files: ReadonlyArray<GeneratedAppFile>
   readonly commitMessage: string
@@ -299,7 +300,12 @@ const verifyHead = [
   "git rev-parse HEAD",
 ]
 
-const publishHead = ['upstream push "$SLOP_REPO_URL" "HEAD:$target"', ...verifyHead]
+const publishHead = (createOnly = false) => [
+  createOnly
+    ? 'upstream push --force-with-lease="$target:" "$SLOP_REPO_URL" "HEAD:$target"'
+    : 'upstream push "$SLOP_REPO_URL" "HEAD:$target"',
+  ...verifyHead,
+]
 
 const inspectStarter = `node --input-type=module -e '
 import fs from "node:fs";
@@ -346,7 +352,7 @@ process.stdout.write(snapshot());
 '`,
 ].join("\n")
 
-const writeFilesScript = [
+const writeFilesScript = (createOnly?: boolean) => [
   ...gitSetup,
   'target="$threadRef"',
   'if hasRef "$target"; then base="$target"; elif hasRef refs/heads/main; then base=refs/heads/main; else base=HEAD; fi',
@@ -383,7 +389,7 @@ for (const [name, content] of writes) {
 '`,
   "git add --force --ignore-removal -- .",
   'if ! git diff --cached --quiet; then git commit -q -m "$SLOP_MESSAGE"; fi',
-  ...publishHead,
+  ...publishHead(createOnly),
 ].join("\n")
 
 const checkedThread = [
@@ -413,7 +419,7 @@ const mergeScript = [
   'if hasRef "$target"; then upstream fetch --no-tags "$SLOP_REPO_URL" "$target"; git checkout -q -B main FETCH_HEAD; fi',
   ...checkedThread,
   'if hasRef "$target"; then git merge --no-edit FETCH_HEAD; else git reset --hard FETCH_HEAD; fi',
-  ...publishHead,
+  ...publishHead(),
 ].join("\n")
 
 function boatEditors(sandboxes: string, boatHeaders: Record<string, string>, activeBuilds?: ActiveBuilds) {
@@ -618,7 +624,7 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
     const recovering = "recovery" in input
     const rebasing = !writing && !recovering && input.operation === "rebase"
     const execRaw = Effect.timeout(postJson(endpoint, boatHeaders, {
-      command: recovering ? [editorPath, repositoryCommand].join("\n") : writing ? writeFilesScript : rebasing ? rebaseScript : mergeScript,
+      command: recovering ? [editorPath, repositoryCommand].join("\n") : writing ? writeFilesScript(input.createOnly) : rebasing ? rebaseScript : mergeScript,
       timeoutSeconds: 120,
       ...(writing ? { stdin: JSON.stringify({ files: input.files, starter, previousEntry: input.previousEntry, baseSha: input.baseSha, context: input.context }) } : rebasing ? { stdin: JSON.stringify({ starter }) } : {}),
       env: {
@@ -679,7 +685,7 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
       org: input.org, project: input.project, operation: input.operationId, owner: input.owner,
       ref: "operation" in input && input.operation === "merge" ? "refs/heads/main" : `refs/heads/${input.branch}`,
       request: JSON.stringify("files" in input
-        ? [input.thread, input.commitMessage, input.previousEntry, { baseSha: input.baseSha, context: input.context }, input.files.map(({ path, content }) => [path, content])]
+        ? [input.thread, input.commitMessage, input.previousEntry, { baseSha: input.baseSha, createOnly: input.createOnly, context: input.context }, input.files.map(({ path, content }) => [path, content])]
         : "recovery" in input
           ? [input.thread, "recover", input.recovery.action, input.recovery.branch, input.recovery.head, input.recovery.selected, input.recovery.tree]
           : [input.thread, input.operation, input.sha]),
