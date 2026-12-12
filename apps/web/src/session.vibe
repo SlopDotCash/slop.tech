@@ -2,7 +2,7 @@
 // spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"
 import { type AskId, ids, type OrgId, type PersonId } from "@vc/kit"
 import { clearHomeDraft, scopeHomeDraft } from "./attachments.ts"
-import { href, type ProjectReturn } from "./routes.ts"
+import { href, type ProjectReturn, releaseQuery } from "./routes.ts"
 import { type AccessChange, accessChecks, type AccountAccess, type AgentConnection, decodeConnections, decodeCurrent, decodeDevices, decodePasskeys } from "./screens/account/access.vibe"
 import { browserOrigin, type DeviceReturn } from "./screens/public/code.ts"
 import { type ConsentRequest, type ConsentReturn, type ConsentReview, consentRedirect, readConsent } from "./screens/public/consentReturn.ts"
@@ -659,7 +659,7 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
           ? try Effect.try({
             try: () => "key" in returnTo ? href("/approve/:ask", { ask: returnTo.key }, { org: returnTo.org })
               : returnTo.place === "chat" ? href("/:org/:project/chat/:thread?", returnTo)
-              : href("/:org/:project/ship/:target?", { ...returnTo, target: "web" }),
+              : href("/:org/:project/ship/:target?", { ...returnTo, target: "web" }, returnTo.request && releaseQuery(returnTo.request)),
             catch: () => new SignInRefused({ reason: "Open a valid workspace link to continue." }),
           })
           : returnTo ?? (mode === "join" ? "/start" : "/")

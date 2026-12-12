@@ -1,6 +1,6 @@
 // spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/identity/index.md, "Story: Work as a team"
 import { type Frame, ids, type OrgId } from "@vc/kit"
-import { type ListRef, Lists, type ProjectRow, type WaitRow } from "./frames.vibe"
+import { type ListRef, Lists, type ProjectRow, WaitingRelease, type WaitRow } from "./frames.vibe"
 import { defaultFetch, observePageResume, openBodyReader, pageAvailable } from "./shell/browser.ts"
 import { notifyInvalidation, subscribeInvalidation } from "./transport.vibe"
 
@@ -67,9 +67,16 @@ const flattenItem = (raw: unknown): Record<string, unknown> => {
   return isRecord(raw.data) ? { ...raw, ...raw.data } : raw
 }
 
-type WaitingAddress = Pick<WaitRow, "project" | "id">
+type WaitingAddress = Pick<WaitRow, "project" | "id" | "release">
+const isWaitingRelease = Schema.is(WaitingRelease)
 
 const waitingAddress = (row: Record<string, unknown>): WaitingAddress => {
+  if (row.release !== undefined || str(row.ask_id).startsWith("release:")) {
+    const release = row.release
+    if (!isWaitingRelease(release) || !ids.parse("ProjectId", release.project) || row.ask_id !== `release:${release.project}` ||
+      (row.project_id && row.project_id !== release.project)) return { id: "" }
+    return { id: row.ask_id, project: release.project, release }
+  }
   const project = str(row.project_id ?? row.project)
   return { id: str(row.ask_id ?? row.id), ...(project ? { project } : {}) }
 }
@@ -111,9 +118,11 @@ const mapListItems = (kind: ListRef["kind"], items: ReadonlyArray<unknown>): Rec
     return {
       waiting: items.map((entry) => {
         const row = flattenItem(entry)
+        const address = waitingAddress(row)
+        const title = str(row.title ?? row.ask_kind ?? "Approval requested")
         return {
-          ...waitingAddress(row),
-          title: str(row.title ?? row.ask_kind ?? "Approval requested"),
+          ...address,
+          title: address.release ? `${title} · v${address.release.version} · ${address.release.sha.slice(0, 8)}` : title,
           minutesAgo: elapsedMinutes(row.minutesAgo, row.created_at),
         }
       }),
@@ -201,6 +210,7 @@ export function normalizeListEnvelope(kind: ListRef["kind"], raw: unknown, seq: 
 
 const matchesInvalidation = (list: ListRef, topic: string): boolean => {
   if (topic === `seed:projects:${list.org}`) return list.kind === "projects"
+  if (list.kind === "waiting" && topic.startsWith(`hosting:${list.org}/`)) return true
   if (topic.startsWith("list:")) {
     return topic.endsWith(`:${list.kind}`) && (topic.includes(`:${list.org}:`) || (list.kind === "waiting" && topic.includes(`:${list.person}:`)))
   }
@@ -211,7 +221,7 @@ const matchesInvalidation = (list: ListRef, topic: string): boolean => {
     if (list.kind === "activity") return tool.startsWith("projects_") || tool.startsWith("chat_") || tool.startsWith("approvals_")
     if (list.kind === "threads") return tool.startsWith("chat_")
     if (list.kind === "running") return tool.startsWith("chat_") || tool.startsWith("containers_") || tool.startsWith("swarm_")
-    if (list.kind === "waiting") return tool.startsWith("chat_") || tool.startsWith("approvals_") || tool.startsWith("hosting_")
+    if (list.kind === "waiting") return tool.startsWith("chat_") || tool.startsWith("approvals_") || (tool.startsWith("hosting_") && tool !== "hosting_readHosting")
     return tool.startsWith("prd_") || tool === "chat_mergeThread" || tool === "chat_mergeReady"
   }
   if (topic.startsWith("watch:")) {
@@ -223,7 +233,7 @@ const matchesInvalidation = (list: ListRef, topic: string): boolean => {
         || sub.startsWith(`container:${list.org}/${list.project}/`)
         || (sub.startsWith(`project:${list.org}/${list.project}/`) && (sub.includes("/checks/") || sub.includes("/containers")))
     }
-    if (list.kind === "waiting") return sub.includes("/chat/") || sub.includes("/approvals/")
+    if (list.kind === "waiting") return sub.includes("/chat/") || sub.includes("/approvals/") || sub.includes("/hosting/")
     if (list.kind === "activity") return false
     return sub.startsWith(`project:${list.org}/${list.project}/prd/`)
   }

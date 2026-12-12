@@ -1,7 +1,11 @@
 // spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Preview every change"
-import { CellStore, RevisionArtifactSchema, RevisionChecksSchema, SourceRevisionSchema } from "@vc/kit"
-import type { InstanceKey, RevisionChecks, SourceRevision, ToolError } from "@vc/kit"
-import type { App } from "../gen/hosting.ts"
+import { CellStore, ReleasePin, RevisionArtifactSchema, RevisionChecksSchema, SourceRevisionSchema } from "@vc/kit"
+import type { CellRef, InstanceKey, RevisionChecks, SourceRevision, ToolError } from "@vc/kit"
+import { isPending, parseState, type App } from "../gen/hosting.ts"
+
+export const hostingDayMs = 24 * 60 * 60 * 1000
+export const RequestSequence = ReleasePin.fields.requestSeq
+schema RequestLog { requestSeq: RequestSequence; requestedAt: Schema.Int; tick: Schema.Int }
 
 const revisionFields = {
   source: SourceRevisionSchema,
@@ -149,16 +153,60 @@ export effect function currentCandidate(key: InstanceKey, app: App) {
   return Option.isSome(candidate) && candidate.value.version === app.checked[0] ? candidate.value : undefined
 }
 
+export function hasPendingMainRequest(state: unknown): boolean {
+  const app = parseState(state)
+  return app !== undefined && isPending(app, 0)
+}
+
+effect function requestIdentity(key: InstanceKey) {
+  const store = try CellStore
+  const [row] = store.rows<unknown>(
+    `SELECT seq AS requestSeq, at AS requestedAt, json_extract(t.body, '$.hosting') AS tick
+       FROM log l JOIN row t ON t.area = '~kit' AND t.kind = 'timers' AND t.id = ?
+       WHERE l.area = 'hosting' AND l.key = ? AND json_extract(l.event, '$.type') = 'requestApproval'
+         AND json_extract(l.event, '$.branch') = 0 ORDER BY l.seq DESC LIMIT 1`,
+    JSON.stringify(["hosting", key]), key,
+  )
+  const stamp = Option.getOrUndefined(Schema.decodeUnknownOption(RequestLog)(row))
+  if (!stamp) return undefined
+  return { requestSeq: stamp.requestSeq, requestedAt: stamp.requestedAt, expiresAt: stamp.tick + hostingDayMs }
+}
+
+export effect function pendingMainRelease(cell: Extract<CellRef, { kind: "project" }>) {
+  const store = try CellStore
+  const key = "" as InstanceKey
+  const [row] = store.rows<{ readonly seq: number; readonly state: string }>(
+    "SELECT seq, state FROM machine WHERE area = 'hosting' AND key = ''",
+  )
+  const seq = row?.seq ?? 0
+  if (!row) return { seq }
+  const app = Effect.try(() => parseState(JSON.parse(row.state))) catch () => undefined
+  if (!app || !isPending(app, 0)) return { seq }
+  const candidate = try currentCandidate(key, app)
+  if (!candidate || candidate.source.org !== cell.org || candidate.source.project !== cell.project ||
+      candidate.source.ref !== "refs/heads/main" || candidate.version <= app.production) return { seq }
+  const approval = try mainApproval(key, app, candidate)
+  if (approval?.status !== "requested" || !approval.request) return { seq }
+  return { seq, release: { ...releaseRef(candidate), ...approval.request } }
+}
+
 export effect function requireCandidate(
   key: InstanceKey,
   app: App,
-  target: { readonly branch: number; readonly revisionId?: string; readonly sha?: string },
+  target: { readonly branch: number; readonly revisionId?: string; readonly sha?: string; readonly requestSeq?: number },
+  required?: "requested" | "approved",
 ): (PublicationCandidate | undefined)!ToolError!CellStore {
   const main = try currentMainRevision(key)
   if (target.revisionId === undefined && target.sha === undefined && (target.branch !== 0 || Option.isNone(main))) return undefined
   const candidate = try currentCandidate(key, app)
   if (target.branch !== 0 || candidate === undefined || target.revisionId !== candidate.source.id || target.sha !== candidate.source.sha) {
     throw { kind: "NotAnInput" as const, issues: "Choose the current checked main revision" }
+  }
+  if (required) {
+    const approval = try mainApproval(key, app, candidate)
+    if (approval?.status !== required || !approval.request || target.requestSeq !== approval.request.requestSeq) {
+      throw { kind: "Rejected" as const, event: "approval" }
+    }
   }
   return candidate
 }
@@ -233,6 +281,16 @@ export effect function finishActivation(key: InstanceKey, candidate: Publication
     ? checks.value : undefined
 }
 
+effect function mainApproval(key: InstanceKey, app: App, candidate: PublicationCandidate) {
+  const activation = try activationFor(key, candidate)
+  const request = app.requests.find((record) => record.branch === 0 && record.version === candidate.version)
+  if (!request && !activation) return undefined
+  const identity = request ? try requestIdentity(key) : undefined
+  const passkey = Schema.decodeUnknownOption(StoredReleaseRef)(try stored(key, "passkeyApproval"))
+  const approved = request?.given && Option.isSome(passkey) && sameRelease(passkey.value, releaseRef(candidate))
+  return { status: activation ?? (approved ? "approved" as const : "requested" as const), request: identity }
+}
+
 export effect function readRelease(key: InstanceKey, app: App) {
   const candidate = try currentCandidate(key, app)
   const production = Schema.decodeUnknownOption(StoredProduction)(try stored(key, "production"))
@@ -250,14 +308,10 @@ export effect function readRelease(key: InstanceKey, app: App) {
   }
   if (candidate === undefined || candidate.version <= app.production) return productionFields
   const release = releaseRef(candidate)
-  const activation = try activationFor(key, candidate)
-  const request = app.requests.find((record) => record.branch === 0 && record.version === candidate.version)
-  const passkey = Schema.decodeUnknownOption(StoredReleaseRef)(try stored(key, "passkeyApproval"))
-  const approved = request?.given && Option.isSome(passkey) && sameRelease(passkey.value, release)
-  const status = activation ?? (request === undefined ? undefined : approved ? "approved" as const : "requested" as const)
+  const decision = try mainApproval(key, app, candidate)
   return {
     ...productionFields,
     candidate: { branch: 0 as const, ...release },
-    ...(status === undefined ? {} : { approval: { revisionId: release.revisionId, sha: release.sha, status } }),
+    ...(decision ? { approval: { revisionId: release.revisionId, sha: release.sha, status: decision.status, ...decision.request } } : {}),
   }
 }

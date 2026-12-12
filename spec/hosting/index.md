@@ -290,6 +290,19 @@ details only from a matching merged build. If no matching preview or
 details are available, Publish says so. An invalid or outdated thread or
 revision link never selects a different build for approval.
 
+A request to publish checked main appears in Waiting on you for the
+active project's Owners and Admins. The link opens Publish for that
+project, revision, commit, version and request. Approval, refusal and
+promotion apply only to that request. If someone declines and requests the same commit
+again, the old link and any pending passkey confirmation are stale.
+Publish checks the current request again before acting.
+
+The inbox entry reflects the original request time and its remaining
+life. Delivery retries cannot extend the deadline or restore an older
+entry. The request leaves the inbox when it is granted, declined,
+superseded or expired, or the project is no longer active. A failed
+check for another commit leaves the prior passing candidate unchanged.
+
 An Owner or Admin approves that exact main revision with a passkey.
 Publishing installs its checked artifact without merging a thread. A new
 candidate needs its own approval. Slop serves the static production

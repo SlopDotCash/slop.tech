@@ -181,8 +181,8 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
     : meter?.buildsPaused ? "Builds are paused. Check Billing before starting a new project."
     : undefined
   const blocked = pauseReason !== undefined
-  const orgProjectIds = new Set(projects.map((p) => p.id))
-  const orgWaits = waiting.filter((item) => item.project === undefined || orgProjectIds.has(item.project))
+  const projectNames = new Map(projects.map((p) => [p.id, p.name]))
+  const orgWaits = waiting.filter((item) => item.project === undefined || projectNames.has(item.project))
 
   const startFromPrompt = async () => {
     const trimmed = quickPrompt.trim()
@@ -315,7 +315,9 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
                     ) : (
                       <span className="truncate font-medium text-foreground">{item.title}</span>
                     )}
-                    <span className="text-xs text-muted-foreground">{agoText(item.minutesAgo)} ago</span>
+                    <span className="text-xs text-muted-foreground">
+                      {item.release ? `${projectNames.get(item.release.project)} · ` : ""}{agoText(item.minutesAgo)} ago
+                    </span>
                   </div>
                   {destination ? (
                     <Button asChild size="sm" variant="outline">

@@ -24,7 +24,7 @@ import { membershipCeiling, organizationBootstrap } from "../src/organization.au
 import { attachmentReader, stageAttachments } from "../src/attachments.vibe"
 import { nativeBuilds, publicDownload, signingVault } from "../src/native.vibe"
 import { sandboxRegistrar } from "../src/registration.vibe"
-import { d1ListsStore } from "../src/lists.vibe"
+import { d1ListsStore, projectListHosts } from "../src/lists.vibe"
 import { memoryD1 } from "./d1.ts"
 import { pilotFixture } from "./registrar.fixture.vibe"
 import { d1FromBridge } from "../src/db.vibe"
@@ -996,9 +996,11 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
         const group = [leasedChecks, leasedContainers(work), billing, identity, hosting, builds, projects, review]
         let deliver: CourierShape["deliver"] = () => Effect.fail({ kind: "Unreachable" as const })
         const active = productionAreas(group, routes, { deliver: (signal) => deliver(signal) })
+        const lists = d1ListsStore(routes)
         try Effect.tryPromise(() => sendHttp("POST", `${endpoints.r2}/__control/buckets`, { body: { account: accountId, name: secrets.CACHE_BUCKET } }))
         const cells = try inCells(active, {
           dir, namespace, policy: policiesFor("20"), webhooks: false,
+          bindHosts: (ref, db, hosts) => ref.kind === "project" ? projectListHosts(hosts, lists, db) : hosts,
           secrets: { ...secrets, WFP_RUNTIME_TOKEN: dispatch.token, CLOUDFLARE_DISPATCH_NAMESPACE: dispatch.dispatchNamespace, TWIN_NAMESPACE: namespace },
         })
         read = (ref, area, key, viewer) => effect {
@@ -1010,7 +1012,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
         }
         try ensuring(effect {
           const projectRef = { kind: "project" as const, org, project }
-          const projectCell = try cells.at(projectRef)
+          let projectCell = try cells.at(projectRef)
           const person = ids.make("PersonId")
           const session = cells.transport(releaseOwner(org, person))
           try session.tool("projects_create", { org, project, origin: "Named", name: "Release" }, ids.make("IdemKey"))
@@ -1082,15 +1084,48 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
           const release = { org, project, branch: 0, revisionId: id, sha }
           const refused = try Effect.result(session.tool("hosting_requestApproval", { ...release, sha: failedSha }, ids.make("IdemKey")))
           try check(Result.isFailure(refused), "approval must match the exact checked commit")
-          try session.tool("hosting_requestApproval", release, ids.make("IdemKey"))
+          const developer = cells.transport({ ...releaseOwner(org, ids.make("PersonId")), role: "Developer" })
+          const requested = try developer.tool("hosting_requestApproval", release, ids.make("IdemKey"))
+          if (requested.kind !== "done") return try Effect.die("Expected a developer's release request")
+          try cells.settle()
+          try cells.crash(projectRef)
+          projectCell = try cells.at(projectRef)
+          const readRequest = try session.tool("hosting_readHosting", { org, project }, ids.make("IdemKey"))
+          if (readRequest.kind !== "done") return try Effect.die("Expected the persisted release request")
+          const { release: { approval } } = try Schema.decodeUnknownEffect(Schema.Struct({
+            release: Schema.Struct({ approval: Schema.Struct({
+              status: Schema.Literal("requested"), revisionId: Schema.String, sha: Schema.String,
+              requestSeq: Schema.Int, requestedAt: Schema.Int, expiresAt: Schema.Int,
+            }) }),
+          }))(readRequest.value)
+          const { requestedAt, requestSeq, expiresAt } = approval
+          try same([approval.revisionId, approval.sha, requestSeq], [id, sha, requested.seq])
+          try check(requestedAt <= (try cells.clock.now) && expiresAt > requestedAt, "the request has an active deadline")
+          const inbox = (production: boolean, now: number) => Effect.tryPromise(() => lists.query({
+            kind: "waiting", orgId: org, waiting: { person, questions: true, caps: true, production }, limit: 50, offset: 0, now,
+          }))
+          const pending = try inbox(true, try cells.clock.now)
+          const entries = try Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({
+            ask_id: Schema.String, org_id: Schema.String, created_at: Schema.Int, data: Schema.Struct({ release: Schema.Unknown }),
+          })))(pending)
+          try same(entries, [{
+            ask_id: `release:${project}`, org_id: org, created_at: requestedAt,
+            data: { release: { project, revisionId: id, sha, version: current.version, requestSeq, requestedAt } },
+          }])
+          try same(try inbox(false, requestedAt), [])
+          try same(try inbox(true, expiresAt), [])
+          const decision = { ...release, requestSeq }
           const stepUpKey = ids.make("IdemKey")
-          const challenge = try Effect.result(session.tool("hosting_approve", release, stepUpKey))
+          const challenge = try Effect.result(session.tool("hosting_approve", decision, stepUpKey))
           if (!Result.isFailure(challenge) || challenge.failure.kind !== "NeedsBrowser") return try Effect.die("Expected passkey challenge")
           const ask = ids.parse("AskId", new URL(challenge.failure.url, "https://slop.test").pathname.split("/").at(-1))
           if (ask === undefined) return try Effect.die("Invalid passkey challenge")
           const passkey = cells.transport(releaseOwner(org, person, { ask, at: try cells.clock.now }))
-          try passkey.tool("hosting_approve", release, stepUpKey)
-          try session.tool("hosting_promote", release, ids.make("IdemKey"))
+          try same(try inbox(true, try cells.clock.now), pending)
+          try passkey.tool("hosting_approve", decision, stepUpKey)
+          try cells.settle()
+          try same(try inbox(true, try cells.clock.now), [])
+          try session.tool("hosting_promote", decision, ids.make("IdemKey"))
           const published = try session.tool("hosting_readHosting", { org, project }, ids.make("IdemKey"))
           if (published.kind !== "done") return try Effect.die("Expected published Hosting frame")
           const body = Schema.decodeUnknownSync(Schema.Struct({

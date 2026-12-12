@@ -5,7 +5,9 @@ import { useState } from "react"
 import { DocumentText } from "../../DocumentText.tsx"
 import { type HostingCellFrame, normalizePreviewUrl } from "../../frames.vibe"
 import { Link } from "../../Link.tsx"
+import { navigate } from "../../location.ts"
 import { replyFailureMessage, rootThreadId } from "../../projects.ts"
+import { releasePin } from "../../routes.ts"
 import { useFrame, valueOf } from "../../shell/watches.ts"
 import { chatOf, remainingWork } from "../chat/chatFrames.ts"
 import { attempt } from "../../run.ts"
@@ -17,6 +19,7 @@ import { refreshHosting, releaseAsk, releaseCommand, type HostingRelease, type R
 interface ApprovalPrompt {
   readonly kind: "enroll" | "assert"
   readonly candidate: ReleaseCandidate
+  readonly requestSeq: number
   readonly ask: AskId
   readonly idem: IdemKey
 }
@@ -35,6 +38,7 @@ export function ProductionRelease({ where, project, canBuild, canApprove, releas
   const production = release?.production
   const url = secureUrl(production?.url)
   const { selected, revision, invalid } = studioSelection(where)
+  const pin = releasePin(where.route.query)
   const sha = revision ?? release?.candidate?.sha ?? production?.sha
   const matches = previews.filter((row) => row.sha === sha && row.threadId && (!selected || row.threadId === selected)
     && row.thread === threadNumberOf(row.threadId))
@@ -48,9 +52,15 @@ export function ProductionRelease({ where, project, canBuild, canApprove, releas
   const intended = revision ?? (selected ? build?.sha : undefined)
   const resolving = watch && report.kind === "waiting"
   const unmerged = selected && active && !active.merged
-  const unavailable = invalid || (selected && (!build?.sha || build.sha !== intended))
+  const approval = release?.approval
+  const request = approval?.status === "requested" || approval?.status === "approved" ? approval : undefined
+  const matchesPin = pin && sameRelease(release?.candidate, pin) && release?.candidate?.version === pin.version &&
+    approval?.requestSeq === pin.requestSeq && approval.status !== "failed"
+  const staleRequest = pin !== undefined && !matchesPin
+  const unavailable = invalid || staleRequest || (selected && (!build?.sha || build.sha !== intended))
     || (intended !== undefined && intended !== release?.candidate?.sha && intended !== production?.sha)
-  const focused = resolving || unavailable ? undefined : intended === production?.sha && intended !== undefined ? production : release?.candidate ?? production
+  const showingLive = !matchesPin && intended !== undefined && intended === production?.sha
+  const focused = resolving || unavailable ? undefined : showingLive ? production : release?.candidate ?? production
   const candidate = focused === release?.candidate ? release?.candidate : undefined
   const status = candidate ? release?.approval?.status : undefined
   const reviewed = build?.sha && build.sha === focused?.sha ? build : undefined
@@ -60,20 +70,27 @@ export function ProductionRelease({ where, project, canBuild, canApprove, releas
   const outstanding = remainingWork(reviewed?.requirements)
   const [busy, setBusy] = useState(false)
   const [pending, setPending] = useState<ApprovalPrompt>()
-  const prompt = candidate && pending && sameRelease(pending.candidate, candidate) && status === "requested" ? pending : undefined
+  const prompt = candidate && pending && sameRelease(pending.candidate, candidate) && status === "requested" &&
+    pending.requestSeq === request?.requestSeq ? pending : undefined
 
   const command = async (action: ReleaseAction, exact: ReleaseCandidate, idem: IdemKey, ask?: AskId) => {
+    const from = window.location.href
     const outcome = await attempt(where.runtime, releaseCommand(project, exact, action, idem, ask))
     if (outcome.kind === "ok" && outcome.value.kind === "done") {
       setPending(undefined)
+      if (window.location.href !== from) return
+      if (action.kind === "refuseApproval") toast({ title: "Release declined", variant: "success" })
+      if (pin && (action.kind === "promote" || action.kind === "refuseApproval")) {
+        navigate(to.spine(project.org, project.project, "ship", undefined, { revision: exact.sha }), { replace: true })
+      }
       return
     }
-    if (action === "approve" && outcome.kind === "ok" && outcome.value.kind === "refused" && outcome.value.why.kind === "NeedsBrowser") {
+    if (action.kind === "approve" && outcome.kind === "ok" && outcome.value.kind === "refused" && outcome.value.why.kind === "NeedsBrowser") {
       const challenge = releaseAsk(outcome.value.why.url)
       if (challenge !== undefined) {
         const held = await attempt(where.runtime, hasPasskey(where.viewer.id))
         if (held.kind === "ok") {
-          setPending({ kind: held.value ? "assert" : "enroll", candidate: exact, idem, ask: challenge })
+          setPending({ kind: held.value ? "assert" : "enroll", candidate: exact, requestSeq: action.requestSeq, idem, ask: challenge })
           return
         }
       }
@@ -98,7 +115,7 @@ export function ProductionRelease({ where, project, canBuild, canApprove, releas
       else toast({ title: outcome.error?.reason ?? "Could not add the passkey", variant: "danger" })
     } else {
       const outcome = await attempt(where.runtime, verifyStepUp({ ask: step.ask, person: where.viewer.id }))
-      if (outcome.kind === "ok") await command("approve", step.candidate, step.idem, step.ask)
+      if (outcome.kind === "ok") await command({ kind: "approve", requestSeq: step.requestSeq }, step.candidate, step.idem, step.ask)
       else {
         refreshHosting(project)
         toast({ title: outcome.error?.reason ?? "Passkey verification failed", variant: "danger" })
@@ -124,7 +141,7 @@ export function ProductionRelease({ where, project, canBuild, canApprove, releas
       {unavailable && !resolving && !loading ? (
         <p role="status" className="text-sm text-muted-foreground">
           {unmerged ? <>This thread hasn’t reached main. <Link to={to.spine(project.org, project.project, "build", selected)}>Review build</Link></>
-            : <>This link doesn’t match a checked release. <Link to={to.spine(project.org, project.project, "ship")}>Review current release</Link></>}
+            : <>{staleRequest ? "This link doesn’t match a current release request." : "This link doesn’t match a checked release."} <Link to={to.spine(project.org, project.project, "ship")}>Review current release</Link></>}
         </p>
       ) : null}
       {candidate ? (
@@ -165,16 +182,21 @@ export function ProductionRelease({ where, project, canBuild, canApprove, releas
       {candidate ? (
         <div className="flex flex-wrap items-center gap-3">
           {status === "publishing" ? <span role="status">Publishing</span> : null}
-          {status === "approved" && canApprove ? <Button disabled={busy} onClick={() => void submit("promote", candidate)}>Deploy to production</Button> : null}
+          {request?.status === "approved" && canApprove ? <Button disabled={busy} onClick={() => void submit({ kind: "promote", requestSeq: request.requestSeq }, candidate)}>Deploy to production</Button> : null}
           {status === "approved" && !canApprove ? <span role="status">Approved · awaiting deployment</span> : null}
           {status === "requested" && !canApprove ? <span role="status">Awaiting approval</span> : null}
-          {status === "requested" && canApprove ? (
-            <Button disabled={busy} onClick={() => void (prompt ? approve(prompt) : submit("approve", candidate))}>
-              {prompt?.kind === "enroll" ? "Add a passkey" : prompt ? "Approve with passkey" : "Approve release"}
-            </Button>
+          {request?.status === "requested" && canApprove ? (
+            <>
+              <Button disabled={busy} onClick={() => void (prompt ? approve(prompt) : submit({ kind: "approve", requestSeq: request.requestSeq }, candidate))}>
+                {prompt?.kind === "enroll" ? "Add a passkey" : prompt ? "Approve with passkey" : "Approve release"}
+              </Button>
+              <Button variant="outline" disabled={busy} onClick={() => void submit({ kind: "refuseApproval", requestSeq: request.requestSeq }, candidate)}>
+                Decline release
+              </Button>
+            </>
           ) : null}
           {(status === undefined || status === "failed") && canBuild ? (
-            <Button disabled={busy} variant="outline" onClick={() => void submit("requestApproval", candidate)}>{status === "failed" ? "Request approval again" : "Request production approval"}</Button>
+            <Button disabled={busy} variant="outline" onClick={() => void submit({ kind: "requestApproval" }, candidate)}>{status === "failed" ? "Request approval again" : "Request production approval"}</Button>
           ) : null}
         </div>
       ) : null}

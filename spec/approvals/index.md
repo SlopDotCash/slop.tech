@@ -29,6 +29,9 @@ replies and sends no question or approval notices to those destinations.
 Sign-in email and in-app passkey prompts are independent of those channels.
 An in-app decision cannot claim to have arrived by email, Telegram or push.
 Switching between Notifications and Approvals keeps the selected workspace.
+For a request from Publish, the inbox links to the decision that
+[Hosting](../hosting/index.md#story-ship-to-production-safely) owns.
+The hosted service creates no second approval for that release.
 
 ### A request is a question or an approval, and waits until it is settled
 

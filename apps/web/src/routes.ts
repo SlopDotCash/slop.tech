@@ -1,4 +1,5 @@
-import { ids, isReservedSlug, type ProjectId, type ReservedSlug, type ThreadId } from "@vc/kit"
+import { ids, isReservedSlug, type ProjectId, ReleasePin, type ReservedSlug, type ThreadId } from "@vc/kit"
+import { Schema } from "effect"
 
 export type Place =
   | "home" | "example" | "build" | "pricing" | "connect" | "start" | "signin" | "closed" | "review" | "approve"
@@ -106,14 +107,15 @@ export function match(pathname: string, search = ""): Route | undefined {
   return { ...routes[found.pattern], pattern: found.pattern, params: found.params, query: new URLSearchParams(search) }
 }
 
-export function href(pattern: Pattern, params: Params = {}, query: Record<string, string | undefined> = {}): string {
+export function href(pattern: Pattern, params: Params = {}, query: Record<string, string | undefined> | URLSearchParams = {}): string {
   const path = segmentsOf(pattern)
     .map((part) => (part.startsWith(":") ? params[part.slice(1).replace(/\?$/, "") as Param] : part))
     .filter((part): part is string => part !== undefined && part !== "")
     .map(encodeURIComponent)
     .join("/")
-  const pairs = Object.entries(query).filter((pair): pair is [string, string] => pair[1] !== undefined)
-  return `/${path}${pairs.length ? `?${new URLSearchParams(pairs)}` : ""}`
+  const search = query instanceof URLSearchParams ? query
+    : new URLSearchParams(Object.entries(query).filter((pair): pair is [string, string] => pair[1] !== undefined))
+  return `/${path}${search.size ? `?${search}` : ""}`
 }
 
 export const placePattern = (place: Place): Pattern => (Object.keys(routes) as Pattern[]).find((pattern) => routes[pattern].place === place)!
@@ -265,9 +267,27 @@ export function approvalTarget(route: Route) {
   return key && org ? { org, key } : undefined
 }
 
+// spec/hosting/index.md, "Story: Ship to production safely"; spec/identity/index.md, "Story: Sign in and stay signed in"
+const isReleasePin = Schema.is(ReleasePin)
+
+export function releaseQuery(pin: ReleasePin) {
+  return { revision: pin.sha, revisionId: pin.revisionId, version: String(pin.version), requestSeq: String(pin.requestSeq) }
+}
+
+export function releasePin(query: URLSearchParams) {
+  if (!query.has("requestSeq") && !query.has("revisionId") && !query.has("version")) return undefined
+  const pin = {
+    revisionId: query.get("revisionId"), sha: query.get("revision"),
+    version: Number(query.get("version")), requestSeq: Number(query.get("requestSeq")),
+  }
+  if (!isReleasePin(pin) || query.size !== 4 ||
+    String(pin.version) !== query.get("version") || String(pin.requestSeq) !== query.get("requestSeq")) return null
+  return pin
+}
+
 export type ProjectReturn =
   | { readonly place: "chat"; readonly org: string; readonly project: ProjectId; readonly thread?: ThreadId }
-  | { readonly place: "ship"; readonly org: string; readonly project: ProjectId }
+  | { readonly place: "ship"; readonly org: string; readonly project: ProjectId; readonly request?: ReleasePin }
 
 export function projectReturn(route: Route): ProjectReturn | undefined {
   const { org, project, target, thread } = route.params
@@ -275,7 +295,10 @@ export function projectReturn(route: Route): ProjectReturn | undefined {
   if (!ids.parse("OrgId", org) && !(org.length <= 40 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(org))) return undefined
   const id = ids.parse("ProjectId", project)
   if (!id) return undefined
-  if (route.place === "ship") return target && target !== "web" ? undefined : { place: "ship", org, project: id }
+  if (route.place === "ship") {
+    const request = releasePin(route.query)
+    return (target && target !== "web") || request === null ? undefined : { place: "ship", org, project: id, request }
+  }
   const selected = ids.parse("ThreadId", thread)
   if (thread && !selected) return undefined
   return { place: "chat", org, project: id, thread: selected }

@@ -18,6 +18,18 @@ export const SourceRevisionSchema = Schema.Struct({
 
 export type SourceRevision = typeof SourceRevisionSchema.Type
 
+// spec/hosting/index.md, "Story: Ship to production safely"
+const positive = Schema.Int.check(Schema.isGreaterThan(0))
+
+export const ReleasePin = Schema.Struct({
+  revisionId: SourceRevisionSchema.fields.id,
+  sha: SourceRevisionSchema.fields.sha,
+  version: positive,
+  requestSeq: positive,
+})
+
+export type ReleasePin = typeof ReleasePin.Type
+
 /** @throws {never} */
 export const checksRunKey: (thread: string, runId: string | number) => InstanceKey = (thread, runId) => {
   return `${thread}:${runId}` as InstanceKey

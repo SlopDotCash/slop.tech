@@ -1,9 +1,11 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/keys/index.md, "Story: Issue and revoke keys"
 // spec/approvals/index.md, "Only the person asked gives or declines an approval, and gives a risky one only in a session, after the passkey"; spec/approvals/index.md, "An approval expires after 24 hours, and a question waits as long as it takes"
 // spec/chat/index.md, "Story: Decide what waits on me"; spec/chat/index.md, "A thread whose starter left waits for a builder to continue it on their own account"
+// spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "An approval lasts one day"
 import { approvalExpiryHours, approvalPermission, parseAsk } from "@vc/approvals"
-import type { AreaModule, AskId, CellRef, Evidence, Frame, InstanceKey, Job, OrgId, PersonId, ProjectId, SqlDriver } from "@vc/kit"
-import { Clock, ids, suspensionActivity } from "@vc/kit"
+import { hasPendingMainRequest, pendingMainRelease } from "@vc/hosting"
+import type { AreaModule, AskId, CellRef, Evidence, Frame, InstanceKey, Job, OrgId, PersonId, ProjectId, ReleasePin, SqlDriver } from "@vc/kit"
+import { CellStore, Clock, ids, suspensionActivity } from "@vc/kit"
 import { canRestore, parseProject, retentionDays } from "@vc/projects"
 import { Cells } from "./cells.vibe"
 import type { D1DatabaseLike } from "./db.vibe"
@@ -99,6 +101,15 @@ export type ListProjectionUpdate =
       readonly data?: Record<string, unknown>
     }
   | { readonly kind: "waiting"; readonly op: "delete"; readonly orgId: OrgId; readonly projectId: ProjectId; readonly askId: string; readonly seq: number; readonly updatedAt: number }
+  | {
+      readonly kind: "waiting"
+      readonly op: "release"
+      readonly orgId: OrgId
+      readonly projectId: ProjectId
+      readonly seq: number
+      readonly release?: ReleasePin & { readonly requestedAt: number; readonly expiresAt: number }
+      readonly updatedAt: number
+    }
   | {
       readonly kind: "waiting"
       readonly op: "approval"
@@ -242,6 +253,10 @@ export service ListsService {
 }
 
 const activityOrder = "occurred_at DESC, json_extract(data_json, '$.identityOrder') DESC, event_id"
+const visibleProject = `NOT EXISTS (
+  SELECT 1 FROM lists_projects p WHERE p.org_id = w.org_id AND p.project_id = w.project_id
+    AND lower(p.status) IN ('deleted','purged','absent')
+)`
 const schemaStatements: ReadonlyArray<string> = [
   "CREATE TABLE IF NOT EXISTS lists_projects (org_id TEXT NOT NULL, project_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT NOT NULL, status TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, project_id))",
   "CREATE TABLE IF NOT EXISTS lists_threads (org_id TEXT NOT NULL, project_id TEXT NOT NULL, thread_id TEXT NOT NULL, title TEXT NOT NULL, stage TEXT NOT NULL, need TEXT NOT NULL, mode TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, project_id, thread_id))",
@@ -354,6 +369,25 @@ async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate)
         "DELETE FROM lists_waiting WHERE org_id = ? AND project_id = ? AND ask_id IN (?, ?) AND seq <= ? RETURNING requested_by",
       ).bind(update.orgId, update.projectId, questionPrefix(update.projectId) + update.askId, update.askId, update.seq).first()
       return typeof row?.requested_by === "string" ? row.requested_by : undefined
+    }
+    if (update.op === "release") {
+      const { release, projectId, seq, updatedAt } = update
+      const data = release ? {
+        title: reviewTitles.ProductionDeploy,
+        release: {
+          project: projectId, revisionId: release.revisionId, sha: release.sha, version: release.version,
+          requestSeq: release.requestSeq, requestedAt: release.requestedAt,
+        },
+      } : undefined
+      const at = release?.requestedAt ?? updatedAt
+      await db.prepare(
+        `INSERT INTO lists_waiting (org_id, project_id, ask_id, ask_kind, requested_by, created_at, expires_at, seq, updated_at, data_json)
+         VALUES (?, '', ?, 'ApproveProduction', '', ?, ?, ?, ?, ?)
+         ON CONFLICT (org_id, ask_id) DO UPDATE SET created_at = excluded.created_at, expires_at = excluded.expires_at,
+           seq = excluded.seq, updated_at = excluded.updated_at, data_json = excluded.data_json
+         WHERE lists_waiting.project_id = '' AND excluded.seq > lists_waiting.seq`,
+      ).bind(update.orgId, `release:${projectId}`, at, release?.expiresAt ?? 0, seq, at, jsonOf(data)).run()
+      return
     }
     if (update.op === "approval") {
       const expiresAt = update.pending ? update.updatedAt + approvalExpiryHours * 3_600_000 : 0
@@ -552,18 +586,24 @@ async function queryListRows(
   if (kind === "waiting") {
     if (!waiting?.person) return []
     const personal = waiting.questions ? waiting.person : null
+    const question = `project_id <> '' AND requested_by = ? AND (? IS NULL OR project_id = ?) AND ${visibleProject}`
     const stmt = orgId === undefined
       ? db.prepare(
-        `SELECT * FROM lists_waiting WHERE project_id <> '' AND requested_by = ? AND (? IS NULL OR project_id = ?)
+        `SELECT * FROM lists_waiting w WHERE ${question}
          ORDER BY updated_at DESC, org_id, ask_id LIMIT ? OFFSET ?`,
       ).bind(personal, projectId ?? null, projectId ?? null, limit, offset)
       : db.prepare(
-        `SELECT * FROM lists_waiting WHERE org_id = ? AND (? IS NULL OR project_id = ?) AND (
-           (project_id <> '' AND requested_by = ?) OR
-           (project_id = '' AND requested_by = '' AND expires_at > ? AND ask_kind IN (?, ?)))
+        `SELECT * FROM lists_waiting w WHERE org_id = ? AND (
+           (${question}) OR
+           (project_id = '' AND requested_by = '' AND expires_at > ? AND ask_kind IN (?, ?) AND (
+             (? IS NULL AND ask_id NOT GLOB 'release:*') OR EXISTS (
+               SELECT 1 FROM lists_projects p WHERE p.org_id = w.org_id AND p.project_id = json_extract(w.data_json, '$.release.project')
+                 AND lower(p.status) = 'active' AND (? IS NULL OR p.project_id = ?)
+             )
+           )))
          ORDER BY updated_at DESC, ask_id LIMIT ? OFFSET ?`,
-      ).bind(orgId, projectId ?? null, projectId ?? null, personal, now,
-        waiting.caps ? "SetCaps" : null, waiting.production ? "ApproveProduction" : null, limit, offset)
+      ).bind(orgId, personal, projectId ?? null, projectId ?? null, now, waiting.caps ? "SetCaps" : null,
+        waiting.production ? "ApproveProduction" : null, projectId ?? null, projectId ?? null, projectId ?? null, limit, offset)
     return (await stmt.all()).results.map((row) => {
       const decoded = decodeRow(row)
       if (row.project_id === "") return { ask_id: row.ask_id, org_id: row.org_id, created_at: row.created_at, data: decoded.data }
@@ -596,9 +636,10 @@ async function queryListRows(
     threads: "updated_at DESC, project_id, thread_id",
     sections: "updated_at DESC, project_id, section_id",
   }[kind]
+  const scope = kind === "activity" ? "" : ` AND ${visibleProject}`
   const stmt = projectId !== undefined
-    ? db.prepare(`SELECT * FROM ${table} WHERE org_id = ? AND project_id = ? ORDER BY ${order} LIMIT ? OFFSET ?`).bind(orgId, projectId, limit, offset)
-    : db.prepare(`SELECT * FROM ${table} WHERE org_id = ? ORDER BY ${order} LIMIT ? OFFSET ?`).bind(orgId, limit, offset)
+    ? db.prepare(`SELECT * FROM ${table} w WHERE org_id = ? AND project_id = ?${scope} ORDER BY ${order} LIMIT ? OFFSET ?`).bind(orgId, projectId, limit, offset)
+    : db.prepare(`SELECT * FROM ${table} w WHERE org_id = ?${scope} ORDER BY ${order} LIMIT ? OFFSET ?`).bind(orgId, limit, offset)
   return (await stmt.all()).results.map(decodeRow)
 }
 
@@ -617,7 +658,11 @@ export function persistentListsStore(db: D1DatabaseLike, notify?: (event: ListIn
       const recipient = await applyProjection(db, update)
       const updatedAt = update.kind === "activity" ? update.occurredAt : update.updatedAt
       notify?.({ kind: update.kind, scope: scopeOfUpdate(update), updatedAt })
-      if (update.kind === "projects") notify?.({ kind: "deleted", scope: update.orgId, updatedAt })
+      if (update.kind === "projects") {
+        for (const kind of ["deleted", "waiting", "running", "threads", "sections"] as const) {
+          notify?.({ kind, scope: update.orgId, updatedAt })
+        }
+      }
       if (recipient) notify?.({ kind: "waiting", scope: recipient, updatedAt })
     },
     syncProjectCounts: async (orgId, projectId, updatedAt) => {
@@ -735,7 +780,21 @@ export function projectSnapshot(
   }
 }
 
+function projectionWriter(lists: ListsStore) {
+  const complete: NonNullable<Job<unknown, unknown>["complete"]> = (_key, input, pending) => effect {
+    if (pending === true) return { kind: "accepted" as const, detail: undefined, next: { input, afterMs: 60_000 } }
+  }
+  const project = (update: ListProjectionUpdate, lastAttempt: boolean) => effect {
+    const failed = Effect.tryPromise(() => lists.project(update)) catch () => true
+    if (!failed) return []
+    if (!lastAttempt) throw { retryable: true }
+    return { events: [], result: true }
+  }
+  return { complete, project }
+}
+
 export function projectListHosts(hosts: AreaModule<string>["hosts"], lists: ListsStore, store: SqlDriver) {
+  const { complete, project } = projectionWriter(lists)
   const projection: Job<unknown, unknown> = {
     name: "list_projection",
     when: () => true,
@@ -754,17 +813,33 @@ export function projectListHosts(hosts: AreaModule<string>["hosts"], lists: List
       const frame = withProjectTimer(store, key, { seq: row.seq, state, rows: [meta] })
       const update = projectSnapshot(cell, frame, row.at, row.origin ?? undefined)
       if (!update) throw { retryable: false }
-      const pending = Effect.tryPromise(() => lists.project(update)) catch () => true
-      if (!pending) return []
-      if (!lastAttempt) throw { retryable: true }
-      return { events: [], result: true }
+      return try project(update, lastAttempt)
     },
-    complete: (_key, input, pending) => effect {
-      if (pending === true) return { kind: "accepted" as const, detail: undefined, next: { input, afterMs: 60_000 } }
-    },
+    complete,
   }
-  return hosts.map((host) => host.module === "projects" && host.cell === "project"
-    ? { ...host, jobs: [...host.jobs, projection] } : host)
+  const release: Job<unknown, unknown> = {
+    name: "release_waiting",
+    when: () => true,
+    prepare: ({ key, accepted, before }) => effect {
+      if (key !== "" || hasPendingMainRequest(accepted) === hasPendingMainRequest(before)) return { kind: "skip" as const }
+      return { kind: "run" as const, input: undefined }
+    },
+    perform: (key, _accepted, _idem, { cell, now, lastAttempt }) => effect {
+      if (cell.kind !== "project" || key !== "") throw { retryable: false }
+      provide CellStore = store {
+        const state = try pendingMainRelease(cell)
+        return try project({
+          kind: "waiting", op: "release", orgId: cell.org, projectId: cell.project, updatedAt: now, ...state,
+        }, lastAttempt)
+      }
+    },
+    complete,
+  }
+  const jobs = new Map([["projects", projection], ["hosting", release]])
+  return hosts.map((host) => {
+    const job = host.cell === "project" ? jobs.get(host.module) : undefined
+    return job ? { ...host, jobs: [...host.jobs, job] } : host
+  })
 }
 
 const reviewTitles = {
@@ -780,15 +855,7 @@ const reviewTitles = {
 const isSuspension = Schema.is(Schema.Struct({ type: Schema.Literals(["suspend", "reinstate"]) }))
 
 export function organizationListHosts(hosts: AreaModule<string>["hosts"], lists: ListsStore) {
-  const complete: NonNullable<Job<unknown, unknown>["complete"]> = (_key, input, pending) => effect {
-    if (pending === true) return { kind: "accepted" as const, detail: undefined, next: { input, afterMs: 60_000 } }
-  }
-  const project = (update: ListProjectionUpdate, lastAttempt: boolean) => effect {
-    const failed = Effect.tryPromise(() => lists.project(update)) catch () => true
-    if (!failed) return []
-    if (!lastAttempt) throw { retryable: true }
-    return { events: [], result: true }
-  }
+  const { complete, project } = projectionWriter(lists)
   const suspension: Job<unknown, unknown> = {
     name: "staff_suspension",
     when: (_accepted, event) => isSuspension(event),

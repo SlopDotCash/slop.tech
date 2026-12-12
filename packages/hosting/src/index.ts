@@ -14,7 +14,7 @@ export {
   previewUrlForCell,
   productionScriptName,
 } from "./hosting.vibe";
-export { checkedSource } from "./release.vibe";
+export { checkedSource, hasPendingMainRequest, pendingMainRelease } from "./release.vibe";
 export type { DomainClaim, DomainService, PreviewRouteTarget, PublicationCandidate, PublicationWork } from "./release.vibe";
 export type { DeployPreviewOptions, HostingDeployInfo, HostingDetailRow, PreviewRecord } from "./hosting.vibe";
 export {

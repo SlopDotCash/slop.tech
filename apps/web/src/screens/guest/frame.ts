@@ -23,7 +23,18 @@ function install({
   host,
   site,
 }: Pick<Client, "scripts" | "assets"> & { route: string; host: string; site: string }) {
-  const here = new URL(route, site)
+  class GuestURL extends URL {
+    override get hash() {
+      return super.hash
+    }
+    override set hash(value: string) {
+      const oldURL = this.href
+      super.hash = value
+      const newURL = this.href
+      if (newURL !== oldURL) window.dispatchEvent(new HashChangeEvent("hashchange", { oldURL, newURL }))
+    }
+  }
+  const here = new GuestURL(route, site)
   Object.defineProperty(window, "guestLocation", { value: here })
   for (const name of ["localStorage", "sessionStorage"]) {
     const data = new Map<string, string>()
@@ -83,8 +94,11 @@ function install({
     if (!href) return
     const url = new URL(href, here)
     if (url.origin !== here.origin) blocked()
-    else if (href.startsWith("#")) document.getElementById(url.hash.slice(1))?.scrollIntoView()
-    else parent.postMessage({ type: "guest:screen", path: url.pathname }, host)
+    else if (href.startsWith("#")) {
+      const target = document.getElementById(url.hash.slice(1))
+      if (target) target.scrollIntoView()
+      else if (url.hash) here.hash = url.hash
+    } else parent.postMessage({ type: "guest:screen", path: url.pathname }, host)
   })
   addEventListener("submit", (event) => event.preventDefault())
 

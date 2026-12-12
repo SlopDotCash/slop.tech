@@ -506,7 +506,7 @@
         "575b19963d47"
       ],
       "## Story: Answer from anywhere": [
-        "a4e6cedac2b0"
+        "cfadb50d9a1a"
       ],
       "Story: Answer from anywhere / A request is a question or an approval, and waits until it is settled": [
         "65943c5d44e3",
@@ -2403,7 +2403,7 @@
         "3fcf1c0d0452"
       ],
       "## Story: Ship to production safely": [
-        "2122bdde5bf8"
+        "0bb040613fad"
       ],
       "Story: Ship to production safely / A version is offered for production only while it can reach main": [
         "09069338fca7",

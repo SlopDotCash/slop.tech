@@ -5,7 +5,7 @@ import { useState } from "react"
 import type { OrgFrame, ProjectRow, WaitRow } from "../frames.vibe"
 import { useLive } from "../live.ts"
 import { navigate } from "../location.ts"
-import { href, placePattern, type Route, type spine } from "../routes.ts"
+import { href, placePattern, releasePin, releaseQuery, type Route, type spine } from "../routes.ts"
 import { attempt } from "../run.ts"
 import { signOut, staffAccess, type Viewer } from "../session.vibe"
 import type { AppRuntime } from "./watches.ts"
@@ -33,6 +33,7 @@ export function studioSelection(where: Where) {
 }
 
 interface StudioFocus {
+  readonly request?: URLSearchParams
   readonly section?: string
   readonly story?: string
   readonly revision?: string
@@ -43,6 +44,7 @@ export function studioFocus({ route }: Where): StudioFocus {
   const section = route.place === "prd" ? route.params.section : route.query.get("section") ?? undefined
   return {
     section,
+    request: route.place === "ship" && releasePin(route.query) !== undefined ? route.query : undefined,
     story: section ? route.query.get("story") ?? undefined : undefined,
     revision: route.query.get("revision") ?? undefined,
   }
@@ -53,13 +55,14 @@ export const to = {
   home: (viewer: Viewer) => (viewer.orgs[0] === undefined ? href("/start") : href("/:org", { org: viewer.orgs[0].id })),
   chat: (org: OrgId, project: string, thread?: string, query: Record<string, string | undefined> = {}) => href("/:org/:project/chat/:thread?", { org, project, thread }, query),
   waiting: (org: OrgId, row: WaitRow): string | undefined => {
+    if (row.release) return href("/:org/:project/ship/:target?", { org, project: row.release.project, target: "web" }, releaseQuery(row.release))
     const ask = ids.parse("AskId", row.id)
     if (ask && ids.parse("OrgId", org)) return href("/approve/:ask", { ask }, { org })
     return row.project ? to.chat(org, row.project, ids.parse("ThreadId", row.id)) : undefined
   },
   settings: (org: OrgId, project: string, section?: string) => href("/:org/:project/settings/:section?", { org, project, section }),
   spine: (org: OrgId, project: string, place: (typeof spine)[number][0], thread?: string, focus: StudioFocus = {}) =>
-    href(placePattern(place), { org, project, thread, section: place === "prd" ? focus.section : undefined }, {
+    href(placePattern(place), { org, project, thread, section: place === "prd" ? focus.section : undefined }, place === "ship" && focus.request ? focus.request : {
       thread: place === "chat" || place === "build" ? undefined : thread,
       section: place === "design" || place === "build" || place === "chat" ? focus.section : undefined,
       story: place === "ship" ? undefined : focus.story,
