@@ -404,8 +404,10 @@ Spec: [hosting](../hosting/). Prototype: `#ship`, `#settings` (secrets).
   into a copy first, which replaces the production data only with an Owner's
   or Admin's approval. A restore point is taken before every
   migration.
-- Custom domains: type the name, add one DNS record, the certificate renews
-  itself.
+- Link a custom domain with a TXT ownership check and a CNAME. Slop checks
+  the certificate before routing traffic. Customers can also authorize Slop
+  to register a domain on their behalf. The wallet pays for a confirmed
+  registration or renewal once, separately from monthly hosting.
 - Secrets are set by name, never shown again, and reach only the environment
   they were set for.
 - Logs, requests, errors and cost per resource on one page are

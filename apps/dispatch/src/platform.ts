@@ -1,4 +1,5 @@
-import { DEFAULT_DOMAINS, type DispatchDomains, type ParsedHost } from "./hostname.ts"
+import { ids } from "@vc/kit"
+import { DEFAULT_DOMAINS, isCustomerHostname, parseDispatchHost, stagingAppPath, type DispatchDomains } from "./hostname.ts"
 import {
   analyticsEngineSink,
   buildLogEntry,
@@ -10,8 +11,13 @@ import {
   type UsageOutcome,
 } from "./metering.ts"
 import {
+  customDomainKey,
   d1RouteStore,
   kvRouteStore,
+  lookupTenant,
+  productionRouteKey,
+  lookupPrivatePreview,
+  verifiedArtifact,
   type D1DatabaseLike,
   type KvNamespaceLike,
   type RouteRecord,
@@ -45,6 +51,7 @@ export interface DispatchEnv {
   readonly METERING_SINK?: MeteringSink
   readonly PREVIEW_DOMAIN?: string
   readonly PROD_DOMAIN?: string
+  readonly STATIC_PRODUCTION_DOMAIN?: string
   readonly DISPATCH_INGRESS_HOST?: string
   readonly CLOCK_NOW?: () => number
 }
@@ -55,7 +62,7 @@ export interface ExecutionContextLike {
 }
 
 /** @throws {never} */
-export function domainsFromEnv(env: DispatchEnv): DispatchDomains {
+function domainsFromEnv(env: DispatchEnv): DispatchDomains {
   return {
     previewDomain: env.PREVIEW_DOMAIN !== undefined && env.PREVIEW_DOMAIN !== "" ? env.PREVIEW_DOMAIN : DEFAULT_DOMAINS.previewDomain,
     prodDomain: env.PROD_DOMAIN !== undefined && env.PROD_DOMAIN !== "" ? env.PROD_DOMAIN : DEFAULT_DOMAINS.prodDomain,
@@ -64,7 +71,53 @@ export function domainsFromEnv(env: DispatchEnv): DispatchDomains {
 }
 
 /** @throws {never} */
-export function routeStoreFromEnv(env: DispatchEnv, allowPreviewFallback = false): RouteStore | undefined {
+function managedProject(orgSlug: string, projectSlug: string) {
+  if (!orgSlug.startsWith("org-") || !projectSlug.startsWith("prj-")) return undefined
+  const orgId = ids.parse("OrgId", `org_${orgSlug.slice(4).toUpperCase()}`)
+  const projectId = ids.parse("ProjectId", `prj_${projectSlug.slice(4).toUpperCase()}`)
+  if (!orgId || !projectId) return undefined
+  return { kind: "production", mode: "tenant", orgSlug, projectSlug, orgId, projectId } as const
+}
+
+/** @throws {never} */
+export function resolveIngress(request: WebRequest, env: DispatchEnv) {
+  const domains = domainsFromEnv(env)
+  const domain = env.STATIC_PRODUCTION_DOMAIN
+  const rawHost = requestHost(request, domain === undefined && domains.exactHost === undefined)
+  const path = requestPath(request)
+  if (path.startsWith("/_slop/app")) {
+    if (domain !== undefined || rawHost !== "tenant-stage.slop.tech" || rawHost !== domains.exactHost ||
+        !request.url.startsWith(`https://${rawHost}/`)) return undefined
+    const match = /^\/_slop\/app\/(org-[a-z0-9]+)--(prj-[a-z0-9]+)(\/(?:[a-zA-Z0-9_.@-]+\/)*[a-zA-Z0-9_.@-]*)$/.exec(path)
+    if (!match?.[1] || !match[2] || !match[3]) return undefined
+    const project = managedProject(match[1], match[2])
+    if (!project) return undefined
+    return { ...project, host: rawHost, asset: match[3], mount: stagingAppPath(project.orgSlug, project.projectSlug) }
+  }
+  if (path.startsWith("/_slop/preview")) {
+    if (rawHost !== domains.exactHost || (rawHost !== "tenant.slop.tech" && rawHost !== "tenant-stage.slop.tech") ||
+        !request.url.startsWith(`https://${rawHost}/`)) return undefined
+    const match = /^\/_slop\/preview\/([a-f0-9]{64})\/([a-f0-9]{40})(\/(?:[a-zA-Z0-9_.@-]+\/)*[a-zA-Z0-9_.@-]*)$/.exec(path)
+    if (!match || !match[1] || !match[2] || !match[3]) return undefined
+    return { kind: "preview", mode: "private", host: rawHost, token: match[1], sha: match[2], asset: match[3] } as const
+  }
+  if (domain !== undefined && rawHost !== domains.exactHost) {
+    const target = parseDispatchHost(rawHost)
+    if (domain !== DEFAULT_DOMAINS.prodDomain || !request.url.startsWith(`https://${target.host}/`)) return undefined
+    if (target.kind === "custom" && isCustomerHostname(target.host)) return { ...target, mode: "tenant" as const }
+    if (target.kind !== "production") return undefined
+    const project = managedProject(target.orgSlug, target.projectSlug)
+    return project ? { ...project, host: target.host } : undefined
+  }
+  const target = parseDispatchHost(rawHost, domains)
+  if (target.kind === "invalid") return target
+  if (target.host === domains.exactHost) return { ...target, mode: "exact" as const }
+  if (domains.exactHost !== undefined && target.kind !== "preview") return undefined
+  return { ...target, mode: "shared" as const }
+}
+
+/** @throws {never} */
+function routeStoreFromEnv(env: DispatchEnv, allowPreviewFallback = false): RouteStore | undefined {
   if (env.DISPATCH_INGRESS_HOST) {
     if (env.ROUTES_DB !== undefined) return d1RouteStore(env.ROUTES_DB)
     if (!allowPreviewFallback) return undefined
@@ -100,7 +153,7 @@ export function clockNow(env: DispatchEnv): number {
 }
 
 /** @throws {never} */
-export function requestHost(request: WebRequest, trustHeader = true): string {
+function requestHost(request: WebRequest, trustHeader = true): string {
   const headerHost = request.headers.get("host")
   if (trustHeader && headerHost !== null) return headerHost
   try {
@@ -173,10 +226,33 @@ export async function invokeUserWorker(env: DispatchEnv, route: RouteRecord, for
   return worker.fetch(forwarded)
 }
 
-export async function lookupRoute(store: RouteStore, parsed: Exclude<ParsedHost, { readonly kind: "invalid" }>): Promise<RouteRecord | undefined> {
+export async function lookupRoute(env: DispatchEnv, parsed: Exclude<ReturnType<typeof resolveIngress>, undefined | { readonly kind: "invalid" }>): Promise<RouteRecord | undefined> {
+  if (parsed.mode === "private") {
+    return env.ROUTES_DB ? lookupPrivatePreview(env.ROUTES_DB, parsed.host, parsed.token, parsed.sha, clockNow(env)) : undefined
+  }
+  if (parsed.mode === "tenant") {
+    if (!env.ROUTES_DB) return undefined
+    const route = await lookupTenant(env.ROUTES_DB, parsed.kind === "custom"
+      ? { domain: parsed.host }
+      : { route: productionRouteKey(parsed.orgSlug, parsed.projectSlug) }, clockNow(env))
+    if (route?.env !== "production" ||
+        route.customHostname !== undefined || route.threadId !== undefined ||
+        !verifiedArtifact(route.revisionSha, route.scriptName)) return undefined
+    if (parsed.kind === "custom") {
+      if (!ids.parse("OrgId", route.orgId) || !ids.parse("ProjectId", route.projectId)) return undefined
+    } else if (route.orgId !== parsed.orgId || route.projectId !== parsed.projectId) return undefined
+    return route
+  }
+  const store = routeStoreFromEnv(env, parsed.kind === "preview")
+  if (!store) return undefined
   if (parsed.kind === "preview") return store.lookupPreview(parsed.orgSlug, parsed.projectSlug, parsed.threadId)
   if (parsed.kind === "production") return store.lookupProduction(parsed.orgSlug, parsed.projectSlug)
-  return store.lookupCustomDomain(parsed.host)
+  const route = await store.lookupCustomDomain(parsed.host)
+  if (parsed.mode === "exact" && route?.customHostname && route.revisionSha) {
+    if (!env.ROUTES_DB || route.customHostname !== parsed.host) return undefined
+    return lookupTenant(env.ROUTES_DB, { route: customDomainKey(parsed.host) }, clockNow(env))
+  }
+  return route
 }
 
 /** @throws {never} */

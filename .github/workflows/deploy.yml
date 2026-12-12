@@ -74,6 +74,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
+          cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm all build
       - name: Check that main did not move during the build
@@ -95,15 +96,17 @@ jobs:
           CF_EMAIL_TOKEN: ${{ secrets.CF_EMAIL_TOKEN }}
           EMAIL_FROM: ${{ vars.EMAIL_FROM }}
           BOAT_API_KEY: ${{ secrets.BOAT_API_KEY }}
-          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          LLM_API_BASE_URL: ${{ vars.LLM_API_BASE_URL }}
+          BOAT_PLAN: ${{ vars.BOAT_PLAN }}
+          SURPLUS_API_KEY: ${{ secrets.SURPLUS_API_KEY }}
+          LLM_VAULT_SECRET: ${{ secrets.LLM_VAULT_SECRET }}
           SLOP_ARTIFACTS_API_TOKEN: ${{ secrets.SLOP_ARTIFACTS_API_TOKEN }}
           SLOP_REGISTRAR_SANDBOX_TOKEN: ${{ secrets.SLOP_REGISTRAR_SANDBOX_TOKEN }}
           SLOP_REGISTRAR_TOKEN: ${{ secrets.SLOP_REGISTRAR_TOKEN }}
           SLOP_REGISTRAR_CONTACT: ${{ secrets.SLOP_REGISTRAR_CONTACT }}
           SLOP_REGISTRAR_TEST_ORG: ${{ vars.SLOP_REGISTRAR_TEST_ORG }}
           SLOP_WFP_RUNTIME_TOKEN: ${{ secrets.SLOP_WFP_RUNTIME_TOKEN }}
+          SLOP_CUSTOM_HOSTNAMES_TOKEN: ${{ secrets.SLOP_CUSTOM_HOSTNAMES_TOKEN }}
+          SLOP_CUSTOM_HOSTNAMES_ZONE_ID: ${{ vars.SLOP_CUSTOM_HOSTNAMES_ZONE_ID }}
           SLOP_CONTROL_DOMAIN: ${{ vars.SLOP_CONTROL_DOMAIN }}
           SLOP_CACHE_DOMAIN: ${{ vars.SLOP_CACHE_DOMAIN }}
           SLOP_PREVIEW_DOMAIN: ${{ vars.SLOP_PREVIEW_DOMAIN }}
@@ -115,7 +118,7 @@ jobs:
           SLOP_STAGING_TENANT_SMOKE_SHA: ${{ vars.SLOP_STAGING_TENANT_SMOKE_SHA }}
           SLOP_DISPATCH_DOMAIN: ${{ vars.SLOP_DISPATCH_DOMAIN }}
         run: |
-          for name in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID SLOP_CONTROL_CONFIG SLOP_CACHE_CONFIG; do
+          for name in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID SLOP_CONTROL_CONFIG SLOP_CACHE_CONFIG SURPLUS_API_KEY LLM_VAULT_SECRET; do
             if [[ -z "${!name}" ]]; then
               echo "::error::Set the $name secret in the $DEPLOY_STAGE GitHub environment."
               exit 1

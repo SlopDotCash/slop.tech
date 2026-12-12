@@ -3,7 +3,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
 import type { AddressInfo } from "node:net"
 import { assert, it } from "@effect/vitest"
-import { ids } from "@vc/kit"
+import { ids, threadNumberOf } from "@vc/kit"
 import { Layer, ManagedRuntime } from "effect"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
@@ -184,7 +184,6 @@ async function startRealShapeServer() {
         threads.unshift({ thread_id: threadId, project_id: projectId, title: promptText || "New thread", stage: "Working", need: "NoNeed", mode: "Build", updated_at: Date.now() })
         running.push({ container_id: containerId, status: "running", started_at: Date.now() - 120_000, data: { thread: threadId, title: promptText, harness: "Coordinator", where: "Cloud box" } })
         publish(`container:${orgId}/${projectId}/${containerId}/containers/${containerId}`, { phase: "Provisioning", restored: false, runs: 0, stopped: false }, [{ kind: "container_detail", sandboxId: "sbx_todo_1" }])
-        publish(`project:${orgId}/${projectId}/checks/${threadId}`, { trigger: "NotArrived", position: 0, result: "Running", reused: 0, billed: 0, shows: "NoEvidence", opened: false })
         publish(sub, {
           stage: "Working", need: "NoNeed", mode: "Build", autoMerge: false, cantMerge: false, checksPassed: false, checksFailed: false,
           agents: 1, subagents: 0, commands: 1, failures: 0, steers: 0, stopped: false, restarted: false, paused: false, starterLeft: false, merged: false,
@@ -241,8 +240,8 @@ async function startRealShapeServer() {
         const sub = `thread:${orgId}/${projectId}/${threadId}/chat/${threadId}`
         const current = cells.get(sub)
         publish(sub, {
-          stage: "Done", need: "NoNeed", mode: "Build", autoMerge: false, cantMerge: false, checksPassed: true, checksFailed: false,
-          agents: 0, subagents: 0, commands: 0, failures: 0, steers: 1, stopped: false, restarted: false, paused: false, starterLeft: false, merged: true,
+          stage: "Review", need: "NoNeed", mode: "Build", autoMerge: false, cantMerge: false, checksPassed: true, checksFailed: false,
+          agents: 0, subagents: 0, commands: 0, failures: 0, steers: 1, stopped: false, restarted: false, paused: false, starterLeft: false, merging: true, merged: false,
         }, current?.rows)
         return writeJson(req, res, 200, { kind: "done", value: { ok: true }, seq: ++seq })
       }
@@ -339,16 +338,27 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
   await page.shows("Container starting")
 
   const chatSub = `thread:${srv.orgId}/${projectId}/${threadId}/chat/${threadId}`
-  const checksSub = `project:${srv.orgId}/${projectId}/checks/${threadId}`
+  const runKey = (revision: string) => `refs/heads/thread/${threadId}:${revision}`
+  const checksSub = (revision: string) => `project:${srv.orgId}/${projectId}/checks/${runKey(revision)}`
   const hostingSub = `project:${srv.orgId}/${projectId}/hosting/`
+  const thread = threadNumberOf(threadId)
+  const sha = "a".repeat(40)
+  const previewFor = (revision: string) => `https://tenant-stage.slop.tech/_slop/preview/${"f".repeat(64)}/${revision}/`
+  const previewUrl = previewFor(sha)
+  const hosting = (state: string, url = previewUrl, revision = sha, owner = threadId) => {
+    srv.publish(hostingSub, { pushed: 1, production: 0, paused: false, stopped: false }, [{
+      kind: "hosting_detail",
+      previews: [{ thread, threadId: owner, sha: revision, scriptName: "prev-todo-t1", previewUrl: url, state, updatedAt: Date.now() }],
+    }])
+  }
   const containerSub = `container:${srv.orgId}/${projectId}/${srv.containerId}/containers/${srv.containerId}`
 
-  act(() => {
-    srv.publish(containerSub, { phase: "Busy", restored: true, runs: 1, stopped: false }, [{ kind: "container_detail", sandboxId: "sbx_todo_1", currentCommand: "pnpm test" }])
-    srv.publish(checksSub, { trigger: "Push", position: 10, result: "Passed", reused: 2, billed: 18, shows: "NoEvidence", opened: false }, [{
+  const checked = (revision: string, fields: Record<string, unknown> = {}) => {
+    srv.publish(checksSub(revision), { trigger: "Push", position: 10, result: "Passed", reused: 2, billed: 18, shows: "NoEvidence", opened: false }, [{
       kind: "checks_detail",
-      runKey: threadId,
+      runKey: runKey(revision),
       thread: threadId,
+      sha: revision,
       stages: [
         { name: "Restore", label: "Set up", status: "ok", cached: true, secs: 1 },
         { name: "Generate", label: "Generate", status: "ok", secs: 2 },
@@ -362,12 +372,14 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
         { name: "Preview", label: "Deploy preview", status: "ok", secs: 2 },
       ],
       checkLog: "All 10 stages passed in 19s",
-      previewUrl: "https://todo-prev.slop.example",
+      previewUrl,
+      ...fields,
     }])
-    srv.publish(hostingSub, { pushed: 1, production: 0, paused: false, stopped: false }, [{
-      kind: "hosting_detail",
-      previews: [{ thread: 1, threadId, scriptName: "prev-todo-t1", previewUrl: "https://todo-prev.slop.example", state: "Live", updatedAt: Date.now() }],
-    }])
+  }
+  act(() => {
+    srv.publish(containerSub, { phase: "Busy", restored: true, runs: 1, stopped: false }, [{ kind: "container_detail", sandboxId: "sbx_todo_1", currentCommand: "pnpm test" }])
+    checked(sha)
+    hosting("Live", previewUrl, sha, "other-thread")
     srv.publish(chatSub, {
       stage: "Review", need: "NoNeed", mode: "Build", autoMerge: false, cantMerge: false, checksPassed: true, checksFailed: false,
       agents: 0, subagents: 0, commands: 0, failures: 0, steers: 0, stopped: false, restarted: false, paused: false, starterLeft: false, merged: false,
@@ -377,15 +389,16 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
       turns: [
         { id: "t-user-1", role: "user", kind: "message", mode: "Build", text: "a simple todo app", createdAt: 1 },
         { id: "t-ack-1", role: "assistant", kind: "ack", text: "Got it — spinning up a container and building your simple todo app.", createdAt: 2 },
-        { id: "t-sum-1", role: "assistant", kind: "summary", text: "Built the todo app with add, complete, and filter actions.", previewUrl: "https://todo-prev.slop.example", diffSummary: "2 files changed (+48 / -0)", createdAt: 3 },
+        { id: "t-sum-1", role: "assistant", kind: "summary", text: "Built the todo app with add, complete, and filter actions.", previewUrl, diffSummary: "2 files changed (+48 / -0)", createdAt: 3 },
       ],
       draftAttachments: [],
       buildState: {
-        phase: "ready",
-        currentStep: "Preview live",
+        phase: "checking",
+        sha,
+        runKey: runKey(sha),
+        currentStep: "Checking the commit",
         containerId: srv.containerId,
         sandboxId: "sbx_todo_1",
-        previewUrl: "https://todo-prev.slop.example",
         diffFiles: [
           { path: "src/App.tsx", additions: 28, deletions: 0, patch: "@@ -0,0 +1,2 @@\n+export function App() {\n+  return <h1>Todos</h1>\n+}" },
           { path: "src/TodoList.tsx", additions: 20, deletions: 0, patch: "@@ -0,0 +1,2 @@\n+export function TodoList() {\n+  return <ul />\n+}" },
@@ -394,8 +407,8 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
           { id: "provision", label: "Provision workspace", status: "done" },
           { id: "container", label: "Start container", status: "done" },
           { id: "code", label: "Write code", status: "done" },
-          { id: "checks", label: "Run checks", status: "done" },
-          { id: "preview", label: "Publish preview", status: "done" },
+          { id: "checks", label: "Run checks", status: "running" },
+          { id: "preview", label: "Publish preview", status: "pending" },
         ],
       },
     }])
@@ -404,7 +417,44 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
   await page.shows("2 files changed")
   await page.shows("src/App.tsx")
   await page.shows("src/TodoList.tsx")
+  await clickButton("Preview")
+  await page.shows("Waiting for a published preview.")
+  await vi.waitFor(() => assert.include(srv.watchRequests, checksSub(sha)))
+  const noPreview = () => {
+    assert.isNull(document.querySelector('iframe[title="Live preview"]'))
+    assert.isNull(document.querySelector('a[href*="/_slop/preview/"]'))
+    assert.notInclude(document.body.textContent ?? "", "Preview ready")
+    assert.notInclude(document.body.textContent ?? "", "Ready for review")
+    assert.isFalse([...document.querySelectorAll("button")].some((b) => b.textContent?.trim().startsWith("Merge")))
+  }
+  noPreview()
+  act(() => hosting("Failed"))
+  await page.shows("This preview is unavailable.")
+  noPreview()
+  act(() => hosting("Live", previewUrl, "b".repeat(40)))
+  await page.shows("Waiting for a published preview.")
+  noPreview()
+  act(() => hosting("Live", "https://slop.tech/signin"))
+  await page.shows("This preview is unavailable.")
+  noPreview()
+  act(() => hosting("Live", `https://other--app--t${thread}.preview-staging.slop.tech`))
+  await page.shows("This preview is unavailable.")
+  noPreview()
+  act(() => hosting("Live", previewFor("b".repeat(40))))
+  await page.shows("This preview is unavailable.")
+  noPreview()
+  act(() => hosting("Building"))
+  await page.shows("Building live preview…")
+  noPreview()
+  act(() => hosting("Live"))
   await page.shows("Preview ready")
+  for (const invalid of [{ sha: undefined }, { sha: "b".repeat(40) }, { runKey: runKey("c".repeat(40)) }, { thread: "other-thread" }, { stages: [] }]) {
+    act(() => checked(sha, invalid))
+    await page.shows("Waiting for checks on this commit")
+    noPreview()
+    act(() => checked(sha))
+    await page.shows("Preview ready")
+  }
 
   await clickButton("Checks")
   await page.shows("All 10 stages passed")
@@ -413,20 +463,31 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
 
   await clickButton("View preview")
   const iframe = await vi.waitFor(() => document.querySelector<HTMLIFrameElement>('iframe[title="Live preview"]') ?? assert.fail("no preview iframe"), { timeout: 4000 })
-  assert.strictEqual(iframe.getAttribute("src"), "https://todo-prev.slop.example")
+  assert.strictEqual(iframe.getAttribute("src"), previewUrl)
+  assert.notInclude(document.body.textContent ?? "", "f".repeat(64))
+  assert.strictEqual(iframe.getAttribute("sandbox"), "allow-scripts allow-forms")
+  assert.strictEqual(iframe.getAttribute("referrerpolicy"), "no-referrer")
+  assert.isFalse(iframe.hasAttribute("srcdoc"))
   await clickButton("Mobile")
   assert.include(iframe.className, "w-[375px]")
+  act(() => hosting("Lapsed"))
+  await page.shows("This preview has expired.")
+  noPreview()
 
   const composer = await vi.waitFor(() => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message coordinator"]') ?? assert.fail("no composer"), { timeout: 4000 })
   setInput(composer, "add due dates and dark mode")
   await clickButton("Send")
   await vi.waitFor(() => assert.isTrue(srv.toolCalls.some((c) => c.tool === "chat_steer")))
   await page.shows("Updating the todo app with due dates and dark mode.")
+  noPreview()
 
   const userBubbles = [...document.querySelectorAll("p")].filter((el) => el.textContent === "add due dates and dark mode")
   assert.strictEqual(userBubbles.length, 1)
 
+  const next = "d".repeat(40)
   act(() => {
+    checked(next, { sha })
+    hosting("Live", previewFor(next), next)
     srv.publish(chatSub, {
       stage: "Review", need: "NoNeed", mode: "Build", autoMerge: false, cantMerge: false, checksPassed: true, checksFailed: false,
       agents: 0, subagents: 0, commands: 0, failures: 0, steers: 1, stopped: false, restarted: false, paused: false, starterLeft: false, merged: false,
@@ -436,15 +497,38 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
       turns: [
         { id: "t-user-1", role: "user", kind: "message", mode: "Build", text: "a simple todo app", createdAt: 1 },
         { id: "t-user-2", role: "user", kind: "message", mode: "Build", text: "add due dates and dark mode", createdAt: 4 },
-        { id: "t-sum-2", role: "assistant", kind: "summary", text: "Added due dates and dark mode toggle.", previewUrl: "https://todo-prev.slop.example", createdAt: 5 },
+        { id: "t-sum-2", role: "assistant", kind: "summary", text: "Added due dates and dark mode toggle.", previewUrl, createdAt: 5 },
       ],
       draftAttachments: [],
-      buildState: { phase: "ready", currentStep: "Preview live", previewUrl: "https://todo-prev.slop.example", steps: [] },
+      buildState: { phase: "checking", runKey: runKey(next), sha: next, currentStep: "Checking the commit", steps: [] },
     }])
   })
 
+  await vi.waitFor(() => assert.include(srv.watchRequests, checksSub(next)))
+  await page.shows("Waiting for checks on this commit")
+  noPreview()
+  act(() => checked(next))
   await clickButton("Merge")
-  await vi.waitFor(() => assert.isTrue(srv.toolCalls.some((c) => c.tool === "chat_mergeThread")))
+  await vi.waitFor(() => assert.deepStrictEqual(srv.toolCalls.filter((c) => c.tool === "chat_mergeThread").map((c) => c.input),
+    [{ org: srv.orgId, project: projectId, thread: threadId }]))
+  await page.shows("Merging to main")
+  assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent?.trim() === "Merge"))
+  act(() => srv.publish(chatSub, { stage: "Review", checksPassed: true, merging: false, merged: false }, [{
+    kind: "chat_meta",
+    title: "Simple todo app",
+    turns: [{ id: "t-error", role: "system", kind: "error", text: "Could not confirm a merge to main." }],
+    buildState: { phase: "failed", runKey: runKey(next), sha: next, mergeError: "Could not confirm a merge to main.", currentStep: "Merge failed", steps: [] },
+  }]))
+  await page.shows("Could not confirm a merge to main.")
+  await clickButton("Retry merge")
+  await vi.waitFor(() => assert.strictEqual(srv.toolCalls.filter((c) => c.tool === "chat_mergeThread").length, 2))
+  await page.shows("Merging to main")
+  act(() => srv.publish(chatSub, { stage: "Done", checksPassed: true, merging: false, merged: true }, [{
+    kind: "chat_meta",
+    title: "Simple todo app",
+    turns: [{ id: "t-success", role: "system", kind: "summary", text: "Merged to main." }],
+    buildState: { phase: "done", sha: next, currentStep: "Merged to main", steps: [] },
+  }]))
   await page.shows("This thread is done.")
 
   const nextComposer = await vi.waitFor(() => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message coordinator"]') ?? assert.fail("no done composer"), { timeout: 4000 })
@@ -463,10 +547,15 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   srv.projects.push({ project_id: projectId, name: "Todo Pro", slug: "todo-pro", status: "Active", data: { id: projectId, name: "Todo Pro", running: 1, waiting: 0 } })
   srv.publish(`project:${srv.orgId}/${projectId}/projects/${projectId}`, { name: "Todo Pro", phase: "Active", provisioned: 4, running: 1, waiting: 0, mirrored: false })
   const chatSub = `thread:${srv.orgId}/${projectId}/${threadId}/chat/${threadId}`
+  const sha = "e".repeat(40)
+  const runKey = `refs/heads/thread/${threadId}:${sha}`
+  srv.publish(`project:${srv.orgId}/${projectId}/checks/${runKey}`, { trigger: "Push", result: "Running", position: 1 },
+    [{ kind: "checks_detail", thread: threadId, runKey, sha }])
   srv.publish(chatSub, {
     stage: "Review", need: "NoNeed", mode: "Build", autoMerge: false, cantMerge: false, checksPassed: false, checksFailed: false,
     agents: 0, subagents: 0, commands: 0, failures: 0, steers: 0, stopped: false, restarted: false, paused: false, starterLeft: false, merged: false,
-  }, [{ kind: "chat_meta", title: "Todo Pro", turns: [{ id: "u1", role: "user", kind: "message", text: "Build todo pro", createdAt: 1 }], draftAttachments: [] }])
+  }, [{ kind: "chat_meta", title: "Todo Pro", turns: [{ id: "u1", role: "user", kind: "message", text: "Build todo pro", createdAt: 1 }], draftAttachments: [],
+    buildState: { phase: "checking", sha, runKey, currentStep: "Checking the commit", steps: [] } }])
 
   const projectsPage = mountRealApp(`/${srv.orgId}`, srv.baseUrl)
   await projectsPage.shows("Todo Studio")

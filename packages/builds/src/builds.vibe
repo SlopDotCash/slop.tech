@@ -1,5 +1,5 @@
 import {
-  CellStore, accept, bindTools, cellName, defineArea, emit, host, parseCellName, shown,
+  CellStore, accept, bindTools, cellName, defineArea, emit, host, ids, parseCellName, shown,
   type Acting, type AreaModule, type CellRef, type GenMachine, type InstanceKey, type Instant, type TimerTicks, type Job, type OrgId, type ProjectId, type ToolError,
 } from "@vc/kit"
 import {
@@ -267,24 +267,31 @@ function clockStep(state: StoreTarget, _last: Instant, _now: Instant, ticks: Tim
   return { events }
 }
 
-effect function browserRelease() {
+effect function browserRelease(meta: Pick<TargetMetadata, "org" | "project">) {
   const store = try Effect.serviceOption(CellStore)
-  if (Option.isNone(store)) return undefined
+  const org = ids.parse("OrgId", meta.org)
+  const project = ids.parse("ProjectId", meta.project)
+  if (Option.isNone(store) || org === undefined || project === undefined) return undefined
   const [row] = store.value.rows<{ readonly url: string; readonly version: number; readonly active: number; readonly stopped: number }>(
     `select json_extract(r.body, '$.url') as url, json_extract(r.body, '$.release.version') as version,
       json_extract(m.state, '$.production') as active, json_extract(m.state, '$.stopped') as stopped
       from row r join machine m on m.area = r.area and m.key = r.id
+      join machine p on p.area = 'projects' and p.key = ? and json_extract(p.state, '$.phase') = 'Active'
       where r.area = 'hosting' and r.kind = 'production' and r.id = ''`,
+    project,
   )
   const release = Schema.decodeUnknownOption(ProductionReceipt)(row)
   if (Option.isNone(release)) return undefined
   const { version, active, stopped, url } = release.value
-  return version > 0 && version === active && stopped === 0 && /^https:\/\/[a-z0-9-]+\.slop\.tech$/.test(url) ? url : undefined
+  if (version <= 0 || version !== active || stopped !== 0) return undefined
+  const slug = `${org.toLowerCase().replace("_", "-")}--${project.toLowerCase().replace("_", "-")}`
+  const staging = "https://tenant-stage.slop.tech"
+  return url === `https://${slug}.slop.tech` || url === `${staging}/_slop/app/${slug}/` || url === staging ? url : undefined
 }
 
 effect function deviceSource(state: StoreTarget, meta: TargetMetadata, platform: Platform) {
   if (triedOn(platform) === "Browser") {
-    const url = try browserRelease()
+    const url = try browserRelease(meta)
     return url ? { url } : undefined
   }
   const retained = state.unreleasedKept || state.tracked === state.released || state.tracked === state.download

@@ -136,8 +136,8 @@ type WireEvent<Ev, Detail> = { readonly event: Ev; readonly detail: Detail }
 export interface AcceptRule<Ev, By, Detail, Msg> {
   readonly wire: WireInstance & { readonly side: "Accept" }
   readonly decode: Schema.Schema<Msg>
-  /** @throws {never} */ readonly event: (msg: Msg, cause: LogPosition) =>
-    WireEvent<Ev, Detail> | Effect.Effect<WireEvent<Ev, Detail>, never, CellStore>
+  /** @throws {never} */ readonly event: (msg: Msg, cause: LogPosition, key: InstanceKey, target: CellRef) =>
+    WireEvent<Ev, Detail> | Effect.Effect<WireEvent<Ev, Detail> | ListenerEvents<Ev, Detail>, never, CellStore>
   readonly sender: (delivered: Verified<Extract<Principal, { kind: "service" }>>) => Effect.Effect<By>
 }
 /** @throws {never} */
@@ -172,7 +172,7 @@ export interface ToolInstance {
 
 export interface ToolHandler<Input, Out> {
   /** @throws {never} */ readonly at: (input: Input) => { readonly cell: CellRef; readonly key: InstanceKey }
-  readonly run: (acting: Acting, input: Input, send: SendIn) => Effect.Effect<Out, ToolError>
+  readonly run: (acting: Acting, input: Input, send: SendIn, read: Effect.Effect<Frame>) => Effect.Effect<Out, ToolError>
 }
 export type SendIn = <Ev, By>(key: InstanceKey, event: Ev, by: By, detail?: unknown) => Effect.Effect<{ readonly before: unknown; readonly after: unknown }, ToolError>
 

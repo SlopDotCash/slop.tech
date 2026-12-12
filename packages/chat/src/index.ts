@@ -35,7 +35,6 @@ export {
   deriveThreadTitle,
   idleBuildState,
   parseGeneratedApp,
-  previewUrlFor,
   startingBuildState,
   updateBuildStep,
 } from "./scaffold.ts"

@@ -45,6 +45,7 @@ import {
   checksOf,
   containerBadgeOf,
   containerOf,
+  currentChecks,
   deriveBuildSteps,
   type DiffFile,
   handoffOf,
@@ -68,7 +69,7 @@ const threadBadgeVariant = (state: Thread["state"]) => {
     case "unstarted": return "neutral" as const
     case "working": return "info" as const
     case "waiting": return "warning" as const
-    case "review": return "success" as const
+    case "review": return "neutral" as const
     case "done": return "neutral" as const
   }
 }
@@ -193,7 +194,7 @@ interface ChatMessagesCardProps {
   readonly canBuild: boolean
   readonly canMerge: boolean
   readonly busy: boolean
-  readonly readyCount: number
+  readonly queued: boolean
   readonly showConflict: boolean
   readonly showProgress: boolean
   readonly onToggleAutoMerge: (checked: boolean) => void
@@ -217,7 +218,7 @@ function ChatMessagesCard({
   canBuild,
   canMerge,
   busy,
-  readyCount,
+  queued,
   showConflict,
   showProgress,
   onToggleAutoMerge,
@@ -228,15 +229,22 @@ function ChatMessagesCard({
   onOpenPanel,
 }: ChatMessagesCardProps) {
   const hasAssistantAck = messages.some((msg) => msg.from === "agent")
-  const hasBuildError = active.checksFailed === true || checks.result === "Failed" || Boolean(active.error) || active.buildState?.phase === "failed"
-  const checksStillRunning = active.state === "review" && active.checksPassed === false && !active.checksFailed && !showConflict
+  const hasBuildError = active.checksFailed === true || checks.result === "Failed" || Boolean(active.error) || (active.buildState?.phase === "failed" && !active.buildState.mergeError)
+  const reviewing = active.state === "review" && !hasBuildError && !showConflict && !active.paused
+  const reviewStatus = active.merging ? "Merging to main…" : !reviewing || canMerge ? undefined
+    : checks.result === "Running" ? "Checks running…"
+    : checks.result === "Cancelled" ? "Checks cancelled"
+    : checks.result !== "Passed" || !active.checksPassed ? "Waiting for checks on this commit"
+    : preview.state === "Failed" ? "Preview unavailable"
+    : preview.state === "Lapsed" ? "Preview expired"
+    : "Waiting for a published preview."
 
   return (
     <Card className="flex min-h-72 flex-1 flex-col gap-3 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <h2 className="truncate text-base font-semibold">{title}</h2>
-          <Badge variant={threadBadgeVariant(active.state)} dot>{threadStateLabel(active.state)}</Badge>
+          <Badge variant={canMerge ? "success" : threadBadgeVariant(active.state)} dot>{canMerge ? "Ready for review" : threadStateLabel(active.state)}</Badge>
           {active.mode ? <Badge variant="neutral">{active.mode === "plan" ? "Plan" : "Build"}</Badge> : null}
           {containerBadge ? <Badge variant={containerBadge.variant} dot>{containerBadge.label}</Badge> : null}
         </div>
@@ -250,7 +258,7 @@ function ChatMessagesCard({
       </div>
 
       <div className="flex flex-1 flex-col gap-3">
-        {messages.length === 0 && !showProgress ? (
+        {messages.length === 0 && !showProgress && !hasBuildError && active.state !== "review" ? (
           <EmptyState title="Describe what to build or plan next" />
         ) : (
           <>
@@ -272,22 +280,6 @@ function ChatMessagesCard({
                 {msg.kind === "error" ? <span className="mb-1 block text-xs font-medium text-destructive">Build error</span> : null}
                 {msg.text ? <p className="whitespace-pre-wrap">{msg.text}</p> : null}
                 {msg.diffSummary ? <p className="mt-1.5 font-mono text-xs text-muted-foreground">{msg.diffSummary}</p> : null}
-                {msg.previewUrl ? (
-                  <div className="mt-2 flex flex-wrap items-center gap-2">
-                    <Badge variant="success" dot>Preview ready</Badge>
-                    <Button type="button" size="sm" variant="outline" onClick={() => onOpenPanel("preview")}>
-                      View preview
-                    </Button>
-                    <a
-                      href={msg.previewUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="truncate font-mono text-xs underline"
-                    >
-                      {msg.previewUrl.replace(/^https?:\/\//i, "")}
-                    </a>
-                  </div>
-                ) : null}
                 {msg.attachments && msg.attachments.length > 0 ? (
                   <AttachmentChips
                     attachments={msg.attachments}
@@ -301,7 +293,7 @@ function ChatMessagesCard({
             {showProgress ? (
               <BuildProgressCard
                 steps={steps}
-                currentStep={active.buildState?.currentStep || undefined}
+                currentStep={reviewStatus ?? (active.state === "working" && !active.buildState?.sha ? active.buildState?.currentStep : undefined)}
                 hasAssistantAck={hasAssistantAck}
                 canStop={canBuild && active.state === "working"}
                 busy={busy}
@@ -331,7 +323,7 @@ function ChatMessagesCard({
               </Alert>
             ) : null}
 
-            {active.state === "review" && preview.url && !hasBuildError && !messages.some((msg) => msg.previewUrl === preview.url) ? (
+            {active.state === "review" && preview.url && !hasBuildError ? (
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card px-3.5 py-3 text-sm">
                 <div className="flex min-w-0 flex-col gap-0.5">
                   <div className="flex items-center gap-2">
@@ -348,7 +340,7 @@ function ChatMessagesCard({
                     rel="noopener noreferrer"
                     className="truncate font-mono text-xs text-muted-foreground hover:text-foreground"
                   >
-                    {preview.displayUrl ?? preview.url}
+                    {preview.displayUrl}
                   </a>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -377,19 +369,10 @@ function ChatMessagesCard({
         </div>
         {canBuild ? (
           <div className="flex flex-wrap items-center gap-2">
-            {readyCount > 1 ? (
-              <Button size="sm" variant="outline" disabled={busy} onClick={onMergeReady}>
-                Merge all ready ({readyCount})
-              </Button>
-            ) : null}
-            {checksStillRunning ? (
-              <Button size="sm" variant="outline" disabled>
-                Checks running…
-              </Button>
-            ) : null}
+            {reviewStatus && !showProgress ? <span role="status" className="text-xs text-muted-foreground">{reviewStatus}</span> : null}
             {canMerge ? (
-              <Button size="sm" disabled={busy} onClick={onMergeThread}>
-                Merge
+              <Button size="sm" disabled={busy} onClick={queued ? onMergeReady : onMergeThread}>
+                {active.buildState?.mergeError ? "Retry merge" : queued ? "Merge this ready thread" : "Merge"}
               </Button>
             ) : null}
           </div>
@@ -614,7 +597,7 @@ function ChatSidebar({
       </div>
       <ThreadGroup label="Working" items={workingThreads} activeId={activeId} org={org} projectId={projectId} />
       <ThreadGroup label="Waiting on you" items={waitingThreads} activeId={activeId} org={org} projectId={projectId} />
-      <ThreadGroup label="Ready for review" items={reviewThreads} activeId={activeId} org={org} projectId={projectId} />
+      <ThreadGroup label="Review queue" items={reviewThreads} activeId={activeId} org={org} projectId={projectId} />
       <ThreadGroup label="Draft" items={draftThreads} activeId={activeId} org={org} projectId={projectId} />
       {doneThreads.length > 0 ? (
         <Disclosure summary={`Done (${doneThreads.length})`}>
@@ -1066,7 +1049,6 @@ export function ChatScreen({ where }: { readonly where: Where }) {
   const [localMessages, setLocalMessages] = useState<Readonly<Record<string, ReadonlyArray<ChatMessage>>>>({})
   const [autoMergeOverride, setAutoMergeOverride] = useState<{ readonly value: boolean; readonly syncedFrom: boolean | undefined } | undefined>(undefined)
   const [goalStopped, setGoalStopped] = useState(false)
-  const [rebasedIds, setRebasedIds] = useState<ReadonlyArray<string>>([])
   const [handedOffIds, setHandedOffIds] = useState<ReadonlyArray<string>>([])
   const [panelTabState, setPanelTabState] = useState<{ readonly threadId: string; readonly tab: InspectionTab } | undefined>(undefined)
 
@@ -1087,8 +1069,8 @@ export function ChatScreen({ where }: { readonly where: Where }) {
   const active = liveThreads.find((t) => t.id === where.route.params.thread) ?? liveThreads[0] ?? fallbackThread
   const activeTab: InspectionTab = panelTabState?.threadId === active.id ? panelTabState.tab : initialPanel
   const setActiveTab = (tab: InspectionTab) => setPanelTabState({ threadId: active.id, tab })
-  const checksLive = valueOf(useFrame(where.runtime, projectId && active.state !== "unstarted" ? checksOf(where.org, projectId, threadId, active.steers ?? 0) : undefined, "missing"))
-  const needHosting = Boolean(projectId) && (activeTab === "preview" || (active.state === "review" && !active.previewUrl && !checksLive?.previewUrl))
+  const checksLive = currentChecks(active, valueOf(useFrame(where.runtime, canBuild ? checksOf(where.org, projectId, threadId, active) : undefined, "missing")))
+  const needHosting = canBuild && Boolean(projectId) && (activeTab === "preview" || active.state === "review")
   const hostingLive = valueOf(useFrame(where.runtime, needHosting ? hostingOf(where.org, projectId) : undefined, "missing"))
   const needHandoff = projectId && (active.state === "working" || active.state === "waiting")
   const handoffLive = valueOf(useFrame(where.runtime, needHandoff ? handoffOf(where.org, projectId, threadId) : undefined, "missing"))
@@ -1113,21 +1095,20 @@ export function ChatScreen({ where }: { readonly where: Where }) {
 
   const mode: "plan" | "build" = modeByThread[active.id] ?? active.mode ?? "build"
 
-  const readyThreads = threads.filter((t) => t.state === "review" && !t.conflict && t.checksPassed !== false && !t.paused)
   const messages = reconcileMessages(active, here.kept.sentTurn, localMessages[active.id] ?? [])
   const asleepDevice = active.asleepDevice ?? handoffLive?.asleepDevice
-  const showConflict = active.conflict === true && !rebasedIds.includes(active.id)
+  const showConflict = active.conflict === true
   const showHandoff = asleepDevice !== undefined && !handedOffIds.includes(active.id)
   const goalActive = live?.goal?.running === true && !goalStopped
   const sendAction = sendActionFor(active, mode, goalActive)
-  const checks = resolveChecks(active, checksLive)
+  const checks = resolveChecks(checksLive)
   const preview = resolvePreview(active, checksLive, hostingLive)
   const diffFiles = resolveDiffFiles(active)
   const buildSteps = deriveBuildSteps(active, projectLive, containerLive, checks, preview)
   const containerBadge = containerBadgeOf(containerLive, active)
   const activeTitle = active.title || project?.name || projectLive?.name || "New thread"
-  const showProgress = active.state === "working" || (projectLive?.phase === "Provisioning" && messages.length > 0)
-  const canMerge = active.state === "review" && active.checksPassed !== false && !active.checksFailed && !showConflict && !active.paused
+  const showProgress = active.state === "working" || (active.state === "review" && checks.result === "Running" && !active.checksFailed)
+  const canMerge = preview.state === "Live" && !active.merging && !active.conflict && !active.starterLeft
   const showLoadingSkeleton = chatLive.kind === "waiting" && here.kept.sentTurn === undefined
   const watchTrouble = chatLive.kind === "failed" ? chatLive.trouble : undefined
 
@@ -1176,7 +1157,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
           onContinueThread={() => void runAction("chat_continueThread", { thread: active.id }, "Continuing thread on your account")}
           onStopGoal={() => void runAction("swarm_stopGoal", { goal: live?.goal?.id }, "Swarm goal stopped", () => setGoalStopped(true))}
           onHandOff={() => void runAction("handoff_handOff", { thread: active.id, target: "Cloud" }, "Continuing in the cloud", () => setHandedOffIds((prev) => [...prev, active.id]))}
-          onRebase={() => void runAction("chat_rebase", { thread: active.id }, "Rebase started", () => setRebasedIds((prev) => [...prev, active.id]))}
+          onRebase={() => void runAction("chat_rebase", { thread: active.id }, "Rebase started")}
         />
 
         {showLoadingSkeleton ? (
@@ -1199,12 +1180,12 @@ export function ChatScreen({ where }: { readonly where: Where }) {
             canBuild={canBuild}
             canMerge={canMerge}
             busy={busy}
-            readyCount={readyThreads.length}
+            queued={threads.some((thread) => thread.id !== active.id && thread.state === "review")}
             showConflict={showConflict}
             showProgress={showProgress}
             onToggleAutoMerge={(checked) => void runAction("chat_setAutoMerge", { thread: active.id, allowed: checked }, checked ? "Auto-merge enabled" : "Auto-merge disabled", () => setAutoMergeOverride({ value: checked, syncedFrom: serverAutoMerge }))}
-            onMergeReady={() => void runAction("chat_mergeReady", { thread: active.id }, `Merged ${readyThreads.length} ready threads`)}
-            onMergeThread={() => void runAction("chat_mergeThread", { thread: active.id }, `Merged ${activeTitle}`)}
+            onMergeReady={() => void runAction("chat_mergeReady", { thread: active.id }, `Merge requested for ${activeTitle}`)}
+            onMergeThread={() => void runAction("chat_mergeThread", { thread: active.id }, `Merge requested for ${activeTitle}`)}
             onStopAgent={() => void runAction("chat_stopAgent", { thread: active.id }, "Stopped active agent")}
             onRetry={() => void retryBuild()}
             onOpenPanel={setActiveTab}
@@ -1228,7 +1209,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
             draft={draft}
             attachments={draftFiles.attachments}
             attachError={draftFiles.attachError}
-            busy={busy}
+            busy={busy || Boolean(active.merging)}
             disabledAttach={active.state === "done"}
             sendLabel={sendAction.label}
             onModeChange={(next) => void handleModeChange(next)}

@@ -1155,18 +1155,8 @@ pure val acceptCacheChargeBilling: W::Wire = {
 }
 pure val acceptHostingChargeBilling: W::Wire = {
   name: "hostingChargeBilling", side: W::Accept, from: "hosting",
-  after: Set("recordTraffic"), to: "billing",
+  after: Set("recordTraffic", "billDomain"), to: "billing",
   does: "charge", as: "Staff", onRefused: W::Absorb, machine: reflected
-}
-pure val acceptHostingAcceptFeeBilling: W::Wire = {
-  name: "hostingAcceptFeeBilling", side: W::Accept, from: "hosting",
-  after: Set("acceptDomainFee", "acceptBuilderFee"), to: "billing",
-  does: "acceptFee", as: "Staff", onRefused: W::Alert, machine: reflected
-}
-pure val acceptHostingDropFeeBilling: W::Wire = {
-  name: "hostingDropFeeBilling", side: W::Accept, from: "hosting",
-  after: Set("removeDomain"), to: "billing",
-  does: "dropFee", as: "Staff", onRefused: W::Drop, machine: reflected
 }
 pure val acceptProjectsRestoreBilling: W::Wire = {
   name: "projectsRestoreBilling", side: W::Accept, from: "projects",
@@ -1176,7 +1166,7 @@ pure val acceptProjectsRestoreBilling: W::Wire = {
 
 pure val toolReadWallet: T::Tool = {
   name: "readWallet", fullName: "billing_readWallet", does: T::Reads, as: Set(),
-  needs: "Nothing", surfaces: Set(T::Web, T::Agent, T::Cli), stepUp: T::NoStepUp, machine: reflected
+  needs: "SeeUsage", surfaces: Set(T::Web, T::Agent, T::Cli), stepUp: T::NoStepUp, machine: reflected
 }
 pure val toolReadInvoices: T::Tool = {
   name: "readInvoices", fullName: "billing_readInvoices", does: T::Reads, as: Set(),

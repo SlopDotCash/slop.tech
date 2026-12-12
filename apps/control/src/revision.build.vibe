@@ -28,7 +28,49 @@ const maxFiles = 1_000
 const maxBytes = 8 * 1024 * 1024
 const manifestPath = "/tmp/slop-dist.json"
 const sourcePath = ".slop-source"
-export const revisionToolPath = "/tmp/slop-runtime/bin"
+export const revisionSeconds = {
+  ready: 60, bootstrap: 180, checkout: 90, restore: 300, generate: 60, verify: 300,
+  conformance: 60, build: 300, artifact: 60,
+} as const
+export const revisionLifetime =
+  revisionSeconds.ready + revisionSeconds.bootstrap + revisionSeconds.checkout + revisionSeconds.build + revisionSeconds.artifact
+const pnpmVersion = "10.24.0"
+export const revisionEnvironment = [
+  'export PATH="/tmp/slop-runtime/bin:$PATH"',
+  "export npm_config_manage_package_manager_versions=false",
+  'test "$(node --version)" = "v26.13.0"',
+  `test "$(pnpm --version)" = "${pnpmVersion}"`,
+].join("\n")
+
+const bootstrapCommand = [
+  "set -eu",
+  'slop_admin() { if test "$(id -u)" = 0; then "$@"; else sudo -n "$@"; fi; }',
+  'for tool in git curl tar gzip unzip sha256sum sha512sum; do',
+  '  if ! command -v "$tool" >/dev/null || ! test -s /etc/ssl/certs/ca-certificates.crt; then',
+  "    slop_admin apt-get update -q",
+  "    slop_admin env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates git curl tar gzip unzip coreutils",
+  "    break",
+  "  fi",
+  "done",
+  "case $(uname -m) in",
+  "  x86_64) arch=x64; digest=a7511cc4a13d9812d011c6a2315dabf4623f6288654085ace80167fb8c7f614b ;;",
+  "  aarch64|arm64) arch=arm64; digest=16811f474204e9edf6958f9528b67895feaea26f0fa582a1bf27850b5354fbd9 ;;",
+  "  *) exit 1 ;;",
+  "esac",
+  'work="$(mktemp -d)"',
+  'trap \'rm -rf "$work"\' EXIT',
+  'cd "$work"',
+  'curl --fail --silent --show-error --location --proto =https --proto-redir =https "https://github.com/actions/node-versions/releases/download/26.13.0-41378513395/node-26.13.0-linux-$arch.tar.gz" -o node.tar.gz',
+  'printf "%s  node.tar.gz\\n" "$digest" | sha256sum --check --strict',
+  `curl --fail --silent --show-error --proto =https https://registry.npmjs.org/pnpm/-/pnpm-${pnpmVersion}.tgz -o pnpm.tgz`,
+  'printf "%s  pnpm.tgz\\n" 01ff8ae71b4419903b65c60fb2dc9d34cf8bb6e06d03bde112ef38f7a34d6904c424ba66bea5cdcf12890230bf39f9580473140ed9c946fef328b6e5238a345a | sha512sum --check --strict',
+  "rm -rf -- /tmp/slop-runtime",
+  "mkdir -p /tmp/slop-runtime/pnpm",
+  "tar -xzf node.tar.gz -C /tmp/slop-runtime ./bin/node",
+  "tar -xzf pnpm.tgz --strip-components=1 -C /tmp/slop-runtime/pnpm",
+  "ln -s ../pnpm/bin/pnpm.cjs /tmp/slop-runtime/bin/pnpm",
+  revisionEnvironment,
+].join("\n")
 
 const checkoutCommand = [
   "set -eu",
@@ -67,10 +109,10 @@ if (!files.some(({path}) => path === "/index.html")) throw new Error("Expected d
 fs.writeFileSync("${manifestPath}", JSON.stringify({sha, files}));
 SLOP_PACK`
 
-const buildCommand = ["set -eu", "rm -rf -- dist", "pnpm install --frozen-lockfile", "pnpm build", packCommand].join("\n")
+const buildCommand = ["set -eu", revisionEnvironment, "rm -rf -- dist", "pnpm install --frozen-lockfile", "pnpm build", packCommand].join("\n")
 const restoredBuildCommand = [
   "set -eu",
-  `export PATH="${revisionToolPath}:$PATH"`,
+  revisionEnvironment,
   "git diff --quiet HEAD",
   "rm -rf -- dist",
   'if node -e \'process.exit(typeof require("./package.json").scripts?.build === "string" ? 0 : 1)\'; then',
@@ -84,6 +126,13 @@ const restoredBuildCommand = [
   packCommand,
 ].join("\n")
 
+export effect function bootstrapRevisionSandbox(sandboxId: string): void!RevisionBuildFailed!BoatProvider {
+  const boat = try BoatProvider
+  const prepared = try (boat.execCommand({ sandboxId, command: bootstrapCommand, timeoutSeconds: revisionSeconds.bootstrap })
+    |> Effect.mapError(%, (cause) => new RevisionBuildFailed({ ...cause, stage: "sandbox" })))
+  if (!prepared.success || prepared.exitCode !== 0) throw new RevisionBuildFailed({ retryable: prepared.timedOut, stage: "sandbox" })
+}
+
 export effect function checkoutRevisionInSandbox(sandboxId: string, revision: SourceRevision, source: BuildRepository): void!RevisionBuildFailed!BoatProvider {
   const boat = try BoatProvider
   const sourceUrl = try Effect.try({
@@ -94,7 +143,7 @@ export effect function checkoutRevisionInSandbox(sandboxId: string, revision: So
     throw new RevisionBuildFailed({ retryable: false, stage: "checkout" })
   }
   const checkout = try (boat.execCommand({
-    sandboxId, command: checkoutCommand, timeoutSeconds: 90,
+    sandboxId, command: checkoutCommand, timeoutSeconds: revisionSeconds.checkout,
     env: { SLOP_REPO_URL: sourceUrl.href, SLOP_REPO_AUTH: source.token, SLOP_SHA: revision.sha, GIT_TERMINAL_PROMPT: "0" },
   }) |> Effect.mapError(%, (cause) => new RevisionBuildFailed({ ...cause, stage: "checkout" })))
   if (!checkout.success || checkout.exitCode !== 0) throw new RevisionBuildFailed({ retryable: checkout.timedOut, stage: "checkout" })
@@ -108,7 +157,7 @@ export effect function buildRevisionInSandbox(
 ): BuiltRevision!RevisionBuildFailed!BoatProvider {
   const boat = try BoatProvider
   const command = restored ? restoredBuildCommand : buildCommand
-  const built = try (boat.execCommand({ sandboxId, command, cwd: sourcePath, timeoutSeconds: 300 })
+  const built = try (boat.execCommand({ sandboxId, command, cwd: sourcePath, timeoutSeconds: revisionSeconds.build })
     |> Effect.mapError(%, (cause) => new RevisionBuildFailed({ ...cause, stage: "build" })))
   if (!built.success || built.exitCode !== 0) throw new RevisionBuildFailed({ retryable: built.timedOut, stage: "build" })
   const raw = try Effect.tryPromise({
@@ -142,18 +191,19 @@ export effect function buildRevision(config: RevisionBuildConfig, revision: Sour
   const provider = makeBoatProviderLayer({ BOAT_API_KEY: config.apiKey }, config.endpoints)
   provide provider {
     const boat = try BoatProvider
-    const created = try (boat.createSandbox({ name: `build-${revision.sha.slice(0, 12)}`, noEnv: true, ttlSeconds: 600 })
+    const created = try (boat.createSandbox({ name: `build-${revision.sha.slice(0, 12)}`, noEnv: true, ttlSeconds: revisionLifetime })
       |> Effect.mapError(%, (cause) => new RevisionBuildFailed({ ...cause, stage: "sandbox" })))
     return try ensuring(
       effect {
         let ready = created.state === "ready"
-        for (let attempt = 0; attempt < 60 && !ready; attempt += 1) {
+        for (let attempt = 0; attempt < revisionSeconds.ready && !ready; attempt += 1) {
           try sleep("1 second")
           const sandbox = try (boat.getSandbox(created.id)
             |> Effect.mapError(%, (cause) => new RevisionBuildFailed({ ...cause, stage: "sandbox" })))
           ready = sandbox?.state === "ready"
         }
         if (!ready) throw new RevisionBuildFailed({ retryable: true, stage: "sandbox" })
+        try bootstrapRevisionSandbox(created.id)
         try checkoutRevisionInSandbox(created.id, revision, source)
         return try buildRevisionInSandbox(config, created.id, revision)
       },

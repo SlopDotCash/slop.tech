@@ -2,6 +2,8 @@
 export {
   dayLine,
   defaultHourlyMillicents,
+  deviceCents,
+  devicePeriod,
   hourSeconds,
   largeHourlyMillicents,
   machineDue,
@@ -11,8 +13,10 @@ export {
   milliPerCent,
   minuteSeconds,
   nativeMinuteCents,
+  price,
   smallHourlyMillicents,
 } from "../gen/billing__prices.ts";
+export { initial, providerCostOf } from "../gen/billing.ts";
 export {
   Schemas,
   StripeBilling,
@@ -32,7 +36,6 @@ export {
   funds,
   graceHours,
   includedPerBuilder,
-  initial,
   keptHours,
   lowestMarginFirst,
   marginOf,
@@ -41,8 +44,6 @@ export {
   pauseGraceSeconds,
   planFee,
   planPrice,
-  price,
-  providerCostOf,
   signStripePayload,
   sortLowestMarginFirst,
   startingCap,

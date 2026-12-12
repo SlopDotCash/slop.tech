@@ -125,7 +125,7 @@ export default Alchemy.Stack(
       const configuredWebhookSecret = controlConfig.STRIPE_WEBHOOK_SECRET;
       const stripeKey = useDeploySecrets ? deployKey : configuredKey && Redacted.value(configuredKey).trim();
       const stripeWebhookSecret = useDeploySecrets ? deployWebhookSecret : configuredWebhookSecret && Redacted.value(configuredWebhookSecret).trim();
-      if (stripeKey || stripeWebhookSecret) {
+      if (stageTarget.kind === "production" || stripeKey || stripeWebhookSecret) {
         const expectedMode = stageTarget.kind === "production" ? "live" : "test";
         const keyPattern = stageTarget.kind === "production" ? /^(sk|rk)_live_\S+$/ : /^(sk|rk)_test_\S+$/;
         if (!stripeKey || !stripeWebhookSecret) throw new Error(`Set both STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET in the ${stageTarget.kind} GitHub environment.`);
@@ -165,10 +165,22 @@ export default Alchemy.Stack(
       controlConfig.CF_EMAIL_TOKEN = Redacted.make(emailToken);
     }
     const revisionBoatKey = process.env.BOAT_API_KEY?.trim();
-    const llmApiKey = process.env.LLM_API_KEY?.trim() || process.env.ANTHROPIC_API_KEY?.trim();
-    const llmApiBaseUrl = process.env.LLM_API_BASE_URL?.trim() || (llmApiKey ? "https://api.anthropic.com" : undefined);
+    const boatPlan = process.env.BOAT_PLAN?.trim();
+    const surplusKey = process.env.SURPLUS_API_KEY?.trim();
+    const vaultKey = process.env.LLM_VAULT_SECRET?.trim();
     const artifactsToken = process.env.SLOP_ARTIFACTS_API_TOKEN?.trim();
     const wfpToken = process.env.SLOP_WFP_RUNTIME_TOKEN?.trim();
+    const hostnameToken = process.env.SLOP_CUSTOM_HOSTNAMES_TOKEN?.trim();
+    const hostnameZone = process.env.SLOP_CUSTOM_HOSTNAMES_ZONE_ID?.trim();
+    delete controlConfig.CUSTOM_HOSTNAMES_TOKEN;
+    delete controlConfig.CUSTOM_HOSTNAMES_ZONE_ID;
+    if (stageTarget.kind === "production" && (hostnameToken || hostnameZone)) {
+      if (!hostnameToken || !hostnameZone || !/^[a-f0-9]{32}$/.test(hostnameZone) || hostnameToken === wfpToken) {
+        throw new Error("Custom domains require the production zone ID and a separate custom hostname token.");
+      }
+      controlConfig.CUSTOM_HOSTNAMES_TOKEN = Redacted.make(hostnameToken);
+      controlConfig.CUSTOM_HOSTNAMES_ZONE_ID = Redacted.make(hostnameZone);
+    }
     const previewDomain = process.env.SLOP_PREVIEW_DOMAIN?.trim().toLowerCase()
       || (stageTarget.kind === "production" ? "preview.slop.tech" : stageTarget.kind === "staging" ? "preview-staging.slop.tech" : undefined);
     const smokeOrg = process.env.SLOP_STAGING_TENANT_SMOKE_ORG?.trim();
@@ -176,8 +188,21 @@ export default Alchemy.Stack(
     const smokeSha = process.env.SLOP_STAGING_TENANT_SMOKE_SHA?.trim();
     delete controlConfig.VC_STAGING_TENANT_SMOKE;
     if (revisionBoatKey) controlConfig.BOAT_API_KEY = Redacted.make(revisionBoatKey);
-    if (llmApiKey) controlConfig.LLM_API_KEY = Redacted.make(llmApiKey);
-    if (llmApiBaseUrl) controlConfig.LLM_API_BASE_URL = Redacted.make(llmApiBaseUrl);
+    if (boatPlan) controlConfig.BOAT_PLAN = Redacted.make(boatPlan);
+    delete controlConfig.LLM_API_KEY;
+    delete controlConfig.LLM_API_BASE_URL;
+    delete controlConfig.ANTHROPIC_API_KEY;
+    if (stageTarget.kind === "staging" || stageTarget.kind === "production") {
+      if (!surplusKey || !vaultKey) throw new Error(`Set SURPLUS_API_KEY and LLM_VAULT_SECRET in the ${stageTarget.kind} GitHub environment.`);
+    }
+    if (surplusKey) {
+      if (!/^inf_(?!admin_)\S+$/.test(surplusKey)) throw new Error("SURPLUS_API_KEY must be a Surplus Intelligence buyer key.");
+      controlConfig.LLM_API_KEY = Redacted.make(surplusKey);
+    }
+    if (vaultKey) {
+      if (vaultKey.length < 32 || vaultKey === surplusKey) throw new Error("LLM_VAULT_SECRET requires an independent encryption secret of at least 32 characters.");
+      controlConfig.LLM_VAULT_SECRET = Redacted.make(vaultKey);
+    }
     if (previewDomain) {
       controlConfig.PREVIEW_DOMAIN = Redacted.make(previewDomain);
       controlConfig.SLOP_PREVIEW_DOMAIN = Redacted.make(previewDomain);
@@ -265,7 +290,10 @@ export default Alchemy.Stack(
       routesDb: dispatchRoutesDb,
       exactHost,
       ...(previewDomain ? { previewDomain } : {}),
-      env: { USAGE_ANALYTICS: dispatchUsage },
+      env: {
+        USAGE_ANALYTICS: dispatchUsage,
+        ...(!ctx.dev && stageTarget.kind === "production" ? { STATIC_PRODUCTION_DOMAIN: "slop.tech" } : {}),
+      },
     }).pipe(Alchemy.AdoptPolicy.adopt(true));
 
     const cacheBucket = yield* retainStateful(Cloudflare.R2.Bucket("CacheBucket", {}));

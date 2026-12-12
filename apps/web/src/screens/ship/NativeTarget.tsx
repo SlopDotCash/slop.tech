@@ -10,7 +10,7 @@ import {
   Input,
   Label,
 } from "@repo/ui"
-import { machineHourlyCents, minuteSeconds, nativeMinuteCents, price, smallHourlyMillicents } from "@vc/billing"
+import { deviceCents, devicePeriod, minuteSeconds } from "@vc/billing"
 import { useState } from "react"
 import { useLive } from "../../live.ts"
 import { usd } from "../../money.ts"
@@ -185,7 +185,8 @@ export function DeviceSessions({ runtime, project, target: key, act }: {
   if (live.kind !== "value" || !live.value) return <Alert variant="destructive">Could not verify this device session. Refresh to try again.</Alert>
   const { state, metadata, deviceAvailable } = live.value
   const { device, target, action } = deviceTargets[key]
-  const rate = device === "browser" ? `${usd(machineHourlyCents(smallHourlyMillicents))} per hour` : `${usd(price(nativeMinuteCents, "Building"))} per minute`
+  const browser = device === "browser"
+  const rate = `${usd(deviceCents(browser, devicePeriod(browser)))} per ${browser ? "hour" : "minute"}`
   const session = metadata.activeDeviceSessionId
   const recording = state.keptRecordings > 0 ? secureUrl(metadata.lastRecordingUrl) : undefined
   const idleMinutes = Math.floor(state.idle / minuteSeconds)

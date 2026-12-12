@@ -3,7 +3,7 @@ import { cn } from "@repo/ui"
 import type { MeterFrame } from "../../frames.vibe"
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
-import { dollars, untilText, usd } from "../../money.ts"
+import { untilText, usd } from "../../money.ts"
 
 interface MeterProps {
   readonly meter: MeterFrame
@@ -12,13 +12,13 @@ interface MeterProps {
 
 const facts = (meter: MeterFrame) => {
   const ratio = meter.capCents > 0 ? meter.spentCents / meter.capCents : 1
-  const paused = ratio >= 1
+  const paused = ratio >= 1 || meter.buildsPaused === true
   const stopLabel = meter.stop ? (meter.stop.stopped ? "Production stopped" : `Production stops in ${untilText(meter.stop.leftMinutes)}`) : undefined
   return {
     ratio,
     paused,
     when: meter.trialDaysLeft === undefined ? meter.month : `Trial, ${meter.trialDaysLeft}d left`,
-    label: `${usd(meter.spentCents)} of ${dollars(meter.capCents)} ${meter.trialDaysLeft === undefined ? `spent in ${meter.month}` : `trial used, ${meter.trialDaysLeft} days left`}${paused ? ", builds paused at the cap" : ""}${stopLabel ? `, ${stopLabel}` : ""}`,
+    label: `${usd(meter.spentCents)} of ${usd(meter.capCents)} spent in ${meter.month}${meter.trialDaysLeft === undefined ? "" : `, ${meter.trialDaysLeft} trial days left`}${ratio >= 1 ? ", builds paused at the cap" : paused ? ", builds paused" : ""}${stopLabel ? `, ${stopLabel}` : ""}`,
     mark: stopLabel ? "stop" : paused ? "pause" : undefined,
   } as const
 }

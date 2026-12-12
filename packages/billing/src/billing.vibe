@@ -27,9 +27,7 @@ import {
   acceptBuildsChargeBilling,
   acceptCacheChargeBilling,
   acceptContainersChargeBilling,
-  acceptHostingAcceptFeeBilling,
   acceptHostingChargeBilling,
-  acceptHostingDropFeeBilling,
   acceptIdentityDormancyNoticeBilling,
   acceptIdentityDormantCloseBilling,
   acceptIdentityPurgeRefundsBilling,
@@ -110,7 +108,7 @@ import {
 } from "../gen/billing__prices.effect.vibe"
 import { decodeUtf8, signStripePayload, verifyStripeSignature } from "./crypto.ts"
 import { StripeBilling, StripePaymentIntentId, stripeBillingLayer, stripeLivemode, walletCheckoutPurpose } from "./providers.vibe"
-import { RefundAmount, StripeRefundNotice, walletRefund, walletRefundRows } from "./refunds.vibe"
+import { DomainUsage, RefundAmount, StripeRefundNotice, walletRefund, walletRefundRows } from "./refunds.vibe"
 import { BuyDomainInput, QuoteDomainInput, registrationJob, registrationRows, type Registrar } from "./registration.vibe"
 import { ownerSender, roleOfActing, staffSender } from "./sender.auth.ts"
 import { DeviceReading, MachineReading, decodeWallet, deviceCharge, machineCharge } from "./wallet.vibe"
@@ -158,8 +156,8 @@ export const billingMachine: GenMachine<Wallet, Event, Sender<Role>, Wallet> = {
 }
 
 function billingReads(_key: InstanceKey, viewer: Acting): string {
-  if (viewer.role === "Staff" || viewer.role === "Owner" || viewer.role === "Billing") return "Nothing"
-  return "SeeInvoices"
+  if (viewer.role === "Staff" || viewer.role === "Owner" || viewer.role === "Admin" || viewer.role === "Billing") return "Nothing"
+  return "SeeUsage"
 }
 
 function billingClock(state: Wallet, _last: Instant, _now: Instant, ticks: TimerTicks) {
@@ -283,15 +281,18 @@ const billingTools = bindTools(
   {
     readWallet: {
       at: (i) => orgCell(i.org, i.key),
-      run: (_acting, i) => succeed({ org: i.org, key: keyOf(i.key), ok: true }),
+      run: (acting, i, _send, read) => effect {
+        if (billingReads(keyOf(i.key), acting) !== "Nothing") throw { kind: "NotPermitted" as const, needs: "SeeUsage" }
+        return (try read).state
+      },
     },
     readInvoices: {
       at: (i) => orgCell(i.org, i.key),
       run: (acting, i) => effect {
-        if (acting.role !== "Owner" && acting.role !== "Billing" && acting.role !== "Staff") {
+        if (billingReads(keyOf(i.key), acting) !== "Nothing") {
           throw { kind: "NotPermitted" as const, needs: "SeeInvoices" }
         }
-        return { org: i.org, key: keyOf(i.key), ok: true }
+        return { available: false, invoices: [] }
       },
     },
     readStaffMargin: {
@@ -581,20 +582,11 @@ const billingAccepts = [
   ),
   accept(
     acceptHostingChargeBilling.instance,
-    ChargeWire,
-    (msg) => ({ event: { type: "charge" as const, cost: msg.cost, meter: msg.meter ?? "Production", inProject: msg.inProject ?? true }, detail: undefined }),
-    () => succeed(staffSender()),
-  ),
-  accept(
-    acceptHostingAcceptFeeBilling.instance,
-    EmptyWire,
-    () => ({ event: { type: "acceptFee" as const }, detail: undefined }),
-    () => succeed(staffSender()),
-  ),
-  accept(
-    acceptHostingDropFeeBilling.instance,
-    EmptyWire,
-    () => ({ event: { type: "dropFee" as const }, detail: undefined }),
+    Schema.Struct({ ...ChargeWire.fields, domainUsage: Schema.optional(DomainUsage) }),
+    (msg, cause) => ({
+      event: { type: "charge" as const, cost: msg.cost, meter: msg.meter ?? "Production", inProject: msg.inProject ?? true },
+      detail: msg.domainUsage ? { ...msg.domainUsage, source: cause.cell } : undefined,
+    }),
     () => succeed(staffSender()),
   ),
   accept(

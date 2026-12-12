@@ -1,0 +1,31 @@
+// spec/chat/index.md, "Story: Talk to one chat per project"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/agents/index.md, "Story: Bring my own subscriptions"
+export const surplusModel: string = "claude-sonnet-4.6"
+
+const Message = Schema.Struct({
+  type: Schema.Literal("message"),
+  role: Schema.Literal("assistant"),
+  stop_reason: Schema.Literal("end_turn"),
+  error: Schema.optional(Schema.Null),
+  content: Schema.Array(Schema.Union([
+    Schema.Struct({ type: Schema.Literal("text"), text: Schema.String }),
+    Schema.Struct({ type: Schema.Literals(["thinking", "redacted_thinking"]) }),
+  ])),
+  usage: Schema.Struct({
+    input_tokens: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+    output_tokens: Schema.Int.check(Schema.isGreaterThan(0)),
+  }),
+})
+
+export effect function readSurplusMessage(raw: unknown) {
+  const decoded = Schema.decodeUnknownOption(Message)(raw)
+  if (Option.isNone(decoded)) throw { retryable: false }
+  const { content, usage, stop_reason } = decoded.value
+  const text = content.flatMap((block) => block.type === "text" ? [block.text] : []).join("\n").trim()
+  if (text === "") throw { retryable: false }
+  return {
+    text,
+    inputTokens: usage.input_tokens,
+    outputTokens: usage.output_tokens,
+    stopReason: stop_reason,
+  }
+}

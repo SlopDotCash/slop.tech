@@ -63,14 +63,14 @@
       "service": "cloudflare",
       "kind": "http",
       "provider": "vibestack-custom",
-      "baseUrlEnv": "CLOUDFLARE_API_BASE_URL",
+      "baseUrlEnv": "CLOUDFLARE_DNS_BASE_URL",
       "docsUrl": "https://developers.cloudflare.com/api/",
       "files": [
         "packages/twins/src/cloudflare.vibe"
       ],
       "status": "unverified",
-      "contractHash": "8e4c7b61bee93269ee0726aed53bf186abf438e107ffc041c5c6cb434fe63cdf",
-      "notes": "Cloudflare Workers for Platforms, Assets upload, custom hostnames, Registrar sandbox and extension metadata, GraphQL metering, and workerd preview runtime emulator (mounted at /cloudflare)."
+      "contractHash": "0bea41214fc908f64497f8400ed0f01e320a583e52b3ed559e1fed558b41df65",
+      "notes": "Cloudflare Workers for Platforms, Assets upload, custom hostnames, DNS-over-HTTPS TXT queries over the same DNS records, Registrar sandbox and extension metadata, GraphQL metering, and workerd preview runtime emulator (mounted at /cloudflare)."
     },
     {
       "service": "devices",
@@ -134,14 +134,14 @@
       "service": "llm",
       "kind": "llm",
       "provider": "vibestack-custom",
-      "baseUrlEnv": "LLM_API_BASE_URL",
-      "docsUrl": "https://docs.anthropic.com/en/api/messages",
+      "baseUrlEnv": "SURPLUSINTELLIGENCE_BASE_URL",
+      "docsUrl": "https://www.surplusintelligence.ai/docs/api-reference/messages",
       "files": [
         "packages/twins/src/llm.vibe"
       ],
       "status": "unverified",
       "contractHash": "00f4e10af55678fdf61a9a6043a27d63e16a3287a00d368d39256b59ff81b0ed",
-      "notes": "Deterministic LLM emulator covering Anthropic Messages, OpenAI Responses/Chat, Gemini generateContent, SSE streaming, token usage, and strict QA mode (mounted at /llm)."
+      "notes": "Surplus Intelligence Messages at /anthropic/v1/messages, plus OpenAI Responses/Chat, Gemini generateContent, SSE streaming, token usage, and strict QA mode (mounted at /llm)."
     },
     {
       "service": "oauth",

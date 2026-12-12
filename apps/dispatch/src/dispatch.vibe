@@ -1,17 +1,14 @@
 // spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"
-import { parseDispatchHost } from "./hostname.ts"
 import { prepareEgressMeasure } from "./metering.ts"
 import {
   classifyDispatchFailure,
   clockNow,
-  domainsFromEnv,
+  resolveIngress,
   flushTelemetry,
   invokeUserWorker,
   lookupRoute,
   meteringSinkFromEnv,
-  requestHost,
   requestPath,
-  routeStoreFromEnv,
   type DispatchEnv,
   type ExecutionContextLike,
   type WebRequest,
@@ -24,15 +21,14 @@ import {
   previewEmbeddableResponse,
   refusalResponse,
   sanitizeForwardRequest,
+  staticTenantRequest,
+  staticTenantResponse,
 } from "./security.ts"
 
 export effect function dispatchEffect(request: WebRequest, env: DispatchEnv, ctx?: ExecutionContextLike) {
   const startedAt = clockNow(env)
-  const domains = domainsFromEnv(env)
-  const isolated = domains.exactHost !== undefined
-  const rawHost = requestHost(request, !isolated)
-  const parsed = parseDispatchHost(rawHost, domains)
-  if (parsed.kind === "invalid") {
+  const parsed = resolveIngress(request, env)
+  if (parsed?.kind === "invalid") {
     return refusalResponse(request, {
       status: 400,
       code: "invalid_host",
@@ -41,14 +37,8 @@ export effect function dispatchEffect(request: WebRequest, env: DispatchEnv, ctx
     })
   }
 
-  const isPreviewHost = parsed.kind === "preview"
-  const isIsolatedExact = isolated && parsed.host === domains.exactHost
-  const store = routeStoreFromEnv(env, isPreviewHost)
-  const acceptsHost = !isolated || isIsolatedExact || isPreviewHost
-  const route = store === undefined || !acceptsHost
-    ? undefined
-    : (tryPromise(() => lookupRoute(store, parsed)) catch () => undefined)
-  if (route === undefined || (isIsolatedExact && route.env !== "production") || (isPreviewHost && route.env !== "preview")) {
+  const route = parsed === undefined ? undefined : (tryPromise(() => lookupRoute(env, parsed)) catch () => undefined)
+  if (parsed === undefined || route === undefined || (parsed.mode === "exact" && route.env !== "production") || (parsed.kind === "preview" && route.env !== "preview")) {
     return refusalResponse(request, {
       status: 404,
       code: "route_not_found",
@@ -58,10 +48,11 @@ export effect function dispatchEffect(request: WebRequest, env: DispatchEnv, ctx
   }
 
   const sink = meteringSinkFromEnv(env)
-  const path = requestPath(request)
+  const asset = "asset" in parsed ? parsed.asset : undefined
+  const path = asset ?? requestPath(request)
   const method = request.method.toUpperCase()
   const websocket = isWebSocketUpgrade(request)
-  if (isIsolatedExact && (websocket || (method !== "GET" && method !== "HEAD"))) {
+  if (parsed.mode !== "shared" && (request.headers.has("upgrade") || (method !== "GET" && method !== "HEAD"))) {
     return refusalResponse(request, { status: 405, code: "method_not_allowed", title: "Method Not Allowed", detail: "This ingress serves static files." })
   }
 
@@ -84,9 +75,13 @@ export effect function dispatchEffect(request: WebRequest, env: DispatchEnv, ctx
     return refused
   }
 
-  const forwarded = sanitizeForwardRequest(request, parsed.host, route.env, isIsolatedExact)
+  const isolated = parsed.mode === "tenant" || parsed.mode === "private"
+  const forwarded = isolated
+    ? staticTenantRequest(request, asset)
+    : sanitizeForwardRequest(request, parsed.host, route.env, parsed.mode === "exact")
   const result = (effect {
-    const response = try tryPromise(() => invokeUserWorker(env, route, forwarded))
+    const upstream = try tryPromise(() => invokeUserWorker(env, route, forwarded))
+    const response = isolated ? staticTenantResponse(upstream, parsed.host, route.revisionSha, method, parsed.mode === "private", "mount" in parsed ? parsed.mount : "") : upstream
     return { response, failed: false as const, logMessage: undefined as string | undefined }
   }) catch (error) => {
     const failure = classifyDispatchFailure(error)
@@ -112,7 +107,7 @@ export effect function dispatchEffect(request: WebRequest, env: DispatchEnv, ctx
     readEgress: prepareEgressMeasure(result.response, method, result.failed ? false : websocket),
     ...(result.logMessage !== undefined ? { message: result.logMessage } : {}),
   })
-  if (isIsolatedExact) return isolatedStaticResponse(result.response)
+  if (parsed.mode === "exact") return isolatedStaticResponse(result.response)
   return route.env === "preview" ? previewEmbeddableResponse(result.response) : result.response
 }
 

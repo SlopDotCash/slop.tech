@@ -91,8 +91,14 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
     try check(afterSuspend.state.suspended, "suspended recorded")
     try check(afterSuspend.state.branches >= 1, "branches kept after stop/suspend")
 
-    provide makeSwarmProviders({}, endpoints) {
+    provide makeSwarmProviders(cells.secrets, endpoints) {
       const providers = try SwarmProviders
+      const scripted = try Effect.tryPromise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, {
+        body: { reply: { kind: "text", text: "Incomplete first task", stopReason: "max_tokens" } },
+      }))
+      try same(scripted.status, 200)
+      const truncated = providers.decompose(goal, 3) catch () => undefined
+      try same(truncated, undefined)
       const worker = try providers.dispatchWorker("codex", "task-1", "swarm/goal-main/1")
       try check(worker.id.length > 0, "dispatchWorker hits endpoints.harness")
     }

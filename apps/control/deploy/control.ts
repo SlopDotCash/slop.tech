@@ -24,23 +24,36 @@ export async function verifyControl(url: string, assets: HashedAssetDirectory, r
   const linked = paths.filter((file) => entry.includes(file));
   if (!linked.some((file) => file.endsWith(".js"))) throw new Error("The web build has no application entry.");
   const resources = new Set(paths);
+  const shell = entry.slice(0, entry.lastIndexOf("</body>"));
+  if (!shell || !entry.includes("</body>")) throw new Error("The web build has no complete application shell.");
   return verifyDeploymentEndpoints(url, [
     { path: "/api/v1/health", expectedCommitSha: revision, expectJson: (body) => typeof body === "object" && body !== null && "ok" in body && body.ok === true },
     { path: "/", bodyIncludes: ['id="root"', ...linked] },
-    { path: "/signin", headers: { accept: "text/html" }, expectedHeaders: { "content-type": "text/html" }, bodyIncludes: linked },
+    { path: "/signin", expectedHeaders: { "content-type": "text/html" }, bodyIncludes: linked },
+    { path: "/signin", headers: { accept: "text/html" }, expectedHeaders: { "content-type": "text/html" }, bodyIncludes: [shell, "</body>"] },
     { path: "/auth/get-session", expectJson: (session) => session === null },
     ...paths.map((file) => ({ path: file, expectedHeaders: { "content-type": file.endsWith(".js") ? /javascript/ : /text\/css/ } })),
   ], {
     assetHash: assets.hash,
+    maxAttempts: 9,
     fetch: async (input, init) => {
       const response = await fetch(input, { ...init, redirect: "error" });
       const pathname = new URL(response.url).pathname;
-      if (!response.ok || !resources.has(pathname)) return response;
+      const document = pathname === "/" || pathname === "/signin";
+      if (!document && !resources.has(pathname)) return response;
+      if (response.status === 404) {
+        await response.body?.cancel();
+        throw new Error(`Missing release asset at ${pathname}`);
+      }
+      if (!response.ok) return response;
       const bytes = await response.arrayBuffer();
-      if (!Buffer.from(bytes).equals(readFileSync(path.join(root, pathname)))) {
+      const browser = document && new Headers(init?.headers).get("accept") === "text/html";
+      const expected = document ? Buffer.from(browser ? shell : entry) : readFileSync(path.join(root, pathname));
+      const actual = Buffer.from(bytes);
+      if (!(browser ? actual.subarray(0, expected.length) : actual).equals(expected)) {
         throw new Error(`Deployed bundle does not match the build at ${pathname}`);
       }
-      return new Response(null, { status: response.status, headers: response.headers });
+      return new Response(document ? bytes : null, { status: response.status, headers: response.headers });
     },
   });
 }

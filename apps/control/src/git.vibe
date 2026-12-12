@@ -64,6 +64,8 @@ error GitUpstreamError { cause: unknown }
 
 error PushBodyLimitExceeded {}
 
+const maxDiscardBytes = 4 * 1024 * 1024
+
 const tooLargeResponse = (limit: number) =>
   HttpServerResponse.text(
     `this push is larger than the ${limit} bytes the git edge accepts; push with a repository token from the repoToken tool instead\n`,
@@ -76,14 +78,12 @@ effect function readMeteredBody(request: HttpServerRequest.HttpServerRequest, li
   const outcome = try Effect.result(
     Stream.runForEach(request.stream, (chunk) => effect {
       seen += chunk.byteLength
-      if (seen > limit) throw new PushBodyLimitExceeded()
-      chunks.push(chunk)
+      if (seen <= limit) chunks.push(chunk)
+      else if (seen >= maxDiscardBytes) throw new PushBodyLimitExceeded()
     }),
   )
-  if (Result.isFailure(outcome)) {
-    if (outcome.failure instanceof PushBodyLimitExceeded) return "tooLarge" as const
-    return new Uint8Array(0)
-  }
+  if (seen > limit) return "tooLarge" as const
+  if (Result.isFailure(outcome)) return new Uint8Array(0)
   const out = new Uint8Array(seen)
   let offset = 0
   for (const chunk of chunks) {
@@ -231,7 +231,7 @@ export effect function handleGitSmartHttp(
   const limit = config.pushBodyLimit ?? defaultPushBodyLimit
   const declaredLength = Number(request.headers["content-length"] ?? "0")
   if (pushing && !route.advertise && Number.isFinite(declaredLength) && declaredLength > limit) {
-    try drainBounded(request, Math.min(declaredLength, 4 * 1024 * 1024))
+    try drainBounded(request, Math.min(declaredLength, maxDiscardBytes))
     return tooLargeResponse(limit)
   }
 

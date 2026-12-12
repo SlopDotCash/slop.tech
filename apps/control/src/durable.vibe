@@ -16,10 +16,11 @@ import type { Watching } from "./durable.platform.ts"
 import { hangUp, messages, remember, say, socketOf, sqlDriver, watchRequest, watching } from "./durable.platform.ts"
 import { Credentials, ReviewLinks, StaffAudit, viewerFromJson, viewerJson } from "./edge.auth.vibe"
 import { GitEdge, d1PermitStore, defaultPushBodyLimit, type GitEdgeConfig } from "./git.vibe"
-import { ListsService, d1ListsStore, projectThreadState, type ListsStore } from "./lists.vibe"
+import { ListsService, d1ListsStore, projectAfterPump, type ListsStore } from "./lists.vibe"
 import { boatPlans, policiesFor } from "./policies.vibe"
 import { serverRegistrar } from "./registration.vibe"
-import { SmokeTarget, tenantPublication } from "./revision.publish.vibe"
+import { SmokeTarget, customerDomains, tenantPublication } from "./revision.publish.vibe"
+import { productionAreas, restorePolicy, restoreProjectPolicy } from "./revision.policy.vibe"
 import { makeLeasedRevisionWork } from "./revision-work.vibe"
 import { dispatchQueue, dispatchScheduled, type QueueMessageLike } from "./scheduled.vibe"
 import { AuthService, edge } from "./worker.vibe"
@@ -93,9 +94,10 @@ const controlSecretNames: ReadonlyArray<string> = [
   "VC_STAGING_TENANT_SMOKE",
   "WFP_ACCOUNT_ID",
   "WFP_RUNTIME_TOKEN",
+  "CUSTOM_HOSTNAMES_TOKEN",
+  "CUSTOM_HOSTNAMES_ZONE_ID",
   "BOAT_API_KEY",
   "LLM_API_KEY",
-  "LLM_API_BASE_URL",
   "PREVIEW_DOMAIN",
   "SLOP_PREVIEW_DOMAIN",
   "EMAIL_FROM",
@@ -136,6 +138,7 @@ effect function wiring(areas: ReadonlyArray<AreaModule<string>>) {
     const secret = try Effect.orDie(Config.option(Config.String(name)))
     if (Option.isSome(secret)) secrets[name] = secret.value
   }
+  const surplus = secrets.LLM_API_KEY?.trim()
   const endpoints: Endpoints = {
     ...unwired,
     artifacts: secrets.ARTIFACTS_TOKEN?.trim() && secrets.ARTIFACTS_NAMESPACE?.trim() && secrets.CF_ACCOUNT_ID?.trim()
@@ -143,10 +146,10 @@ effect function wiring(areas: ReadonlyArray<AreaModule<string>>) {
     boat: secrets.BOAT_API_KEY?.trim() ? "https://boat.dev/api/v1" : unwired.boat,
     cloudflare: (secrets.WFP_RUNTIME_TOKEN?.trim() || secrets.CLOUDFLARE_API_TOKEN?.trim())
       ? "https://api.cloudflare.com" : unwired.cloudflare,
-    llm: secrets.LLM_API_BASE_URL?.trim() || unwired.llm,
     stripe: secrets.STRIPE_SECRET_KEY?.trim() ? "https://api.stripe.com" : unwired.stripe,
     email: secrets.CF_EMAIL_TOKEN?.trim() ? "https://api.cloudflare.com" : unwired.email,
     ...(Option.isNone(configured) ? {} : (try Effect.orDie(Schema.decodeUnknownEffect(Schema.fromJsonString(Wired))(configured.value)))),
+    llm: surplus ? "https://api.surplusintelligence.ai" : unwired.llm,
   }
   const plan = try Effect.orDie(Config.option(Config.String("BOAT_PLAN")))
   return {
@@ -188,7 +191,7 @@ effect function readWatch(header: string | undefined) {
 
 type BindOrganization = (org: string, store: SqlDriver) => CellDef<"org">!!
 
-export function lower(def: CellDef<CellKind>, wired: Wiring, reach: Reach, lists?: ListsStore, bindOrganization?: BindOrganization) {
+export function lower(def: CellDef<CellKind>, wired: Wiring, reach: Reach, lists?: ListsStore, policies?: D1DatabaseLike, bindOrganization?: BindOrganization) {
   return effect {
     const state = try Cloudflare.DurableObjectState
     return effect {
@@ -199,47 +202,6 @@ export function lower(def: CellDef<CellKind>, wired: Wiring, reach: Reach, lists
       const forwarding = new Map<RawWebSocket, Fiber.Fiber<void>>()
       const follow = (runtime: CellRuntime, socket: RawWebSocket, watch: Watching) => effect {
         forwarding.set(socket, fork.detached forward(runtime, socket, watch))
-      }
-      effect function projectAfterPump(name: string, now: number) {
-        if (lists === undefined) return
-        const ref = Effect.try(() => parseCellName(name)) catch () => undefined
-        if (ref === undefined) return
-        if (ref.kind === "project") {
-          const [row] = store.rows<{ readonly state: string }>("select state from machine where area = 'projects' and key = ?", ref.project)
-          if (row === undefined) return
-          const parsed = Effect.try(() => JSON.parse(row.state) as { readonly phase?: string }) catch () => undefined
-          if (typeof parsed?.phase === "string") {
-            Effect.tryPromise(() => lists.syncProjectCounts(ref.org, ref.project, now, parsed.phase)) catch () => undefined
-          }
-          return
-        }
-        if (ref.kind === "thread") {
-          const [mRow] = store.rows<{ readonly state: string; readonly seq: number }>("select state, seq from machine where area = 'chat' and key = ?", ref.thread)
-          if (mRow === undefined) return
-          const st = Effect.try(() => JSON.parse(mRow.state) as { readonly stage?: string; readonly need?: string; readonly mode?: string; readonly agents?: number }) catch () => undefined
-          if (st === undefined || typeof st.stage !== "string") return
-          const [metaRow] = store.rows<{ readonly body: string }>("select body from row where area = 'chat' and kind = 'meta' and id = ?", ref.thread)
-          const meta = metaRow === undefined ? undefined : (Effect.try(() => JSON.parse(metaRow.body) as { readonly title?: string }) catch () => undefined)
-          const [bsRow] = store.rows<{ readonly body: string }>("select body from row where area = 'chat' and kind = 'build_state' and id = ?", ref.thread)
-          const bs = bsRow === undefined ? undefined : (Effect.try(() => JSON.parse(bsRow.body) as { readonly phase?: string; readonly previewUrl?: string; readonly currentStep?: string }) catch () => undefined)
-          Effect.tryPromise(() => projectThreadState(lists, {
-            orgId: ref.org,
-            projectId: ref.project,
-            threadId: ref.thread,
-            title: typeof meta?.title === "string" && meta.title.trim() !== "" ? meta.title : ref.thread,
-            stage: st.stage ?? "Working",
-            need: typeof st.need === "string" ? st.need : "NoNeed",
-            mode: typeof st.mode === "string" ? st.mode : "Build",
-            agents: typeof st.agents === "number" ? st.agents : 0,
-            seq: mRow.seq,
-            updatedAt: now,
-            data: {
-              ...(typeof bs?.phase === "string" ? { phase: bs.phase } : {}),
-              ...(typeof bs?.previewUrl === "string" ? { previewUrl: bs.previewUrl } : {}),
-              ...(typeof bs?.currentStep === "string" ? { currentStep: bs.currentStep } : {}),
-            },
-          })) catch () => undefined
-        }
       }
       effect function cellRef(name: string) {
         const ref = try sure(() => parseCellName(name))
@@ -259,6 +221,8 @@ export function lower(def: CellDef<CellKind>, wired: Wiring, reach: Reach, lists
         try sure(() => store.run("insert or ignore into cell (name) values (?)", name))
         const runtime = try served(ref, store)
         running = runtime
+        if (ref.kind === "org" && policies) try restorePolicy(policies, ref.org, store, try time.clock.now)
+        if (ref.kind === "project" && policies) try restoreProjectPolicy(policies, ref.org, ref.project, store)
         for (const { socket, watch } of watching(state.raw)) try follow(runtime, socket, watch)
         return runtime
       }
@@ -304,7 +268,7 @@ export function lower(def: CellDef<CellKind>, wired: Wiring, reach: Reach, lists
           const now = try time.clock.now
           try runtime.command({ kind: "alarm", now })
           try runtime.pump
-          try projectAfterPump(name, now)
+          if (lists) try projectAfterPump(lists, store, try cellRef(name), now)
         },
         webSocketMessage: (socket: Cloudflare.WebSocket, message: string | ArrayBuffer) => effect {
           const name = try named()
@@ -346,23 +310,39 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
     const accountId = secrets.WFP_ACCOUNT_ID?.trim() || secrets.CLOUDFLARE_ACCOUNT_ID?.trim() || secrets.CF_ACCOUNT_ID?.trim()
     const token = secrets.WFP_RUNTIME_TOKEN?.trim() || secrets.CLOUDFLARE_API_TOKEN?.trim()
     const dispatchNamespace = secrets.CLOUDFLARE_DISPATCH_NAMESPACE?.trim()
+    const publicationTarget = dispatchNamespace === "vibecloud-tenants-production"
+      ? "production" as const
+      : dispatchNamespace === "vibecloud-tenants-staging"
+        ? { stage: "staging" as const, ...(Option.isSome(smoke) ? { smoke: smoke.value.target } : {}) }
+        : undefined
     const enabled = boatKey !== "" && git !== undefined && isD1Like(routes) && Boolean(accountId) && Boolean(token) && Boolean(dispatchNamespace)
-    let active = areas
+    let active = areas.map((area) => {
+      if (area.name === "checks") return checksForRevision(() => false)
+      if (area.name === "hosting") return hostingWithPublication()
+      return area
+    })
     if (enabled && accountId && token && dispatchNamespace) {
-      const smokeTarget = Option.isSome(smoke) ? smoke.value.target : undefined
       const build = makeLeasedRevisionWork(
         { apiKey: boatKey, endpoints: { ...endpoints, boat: endpoints.boat || "https://boat.dev/api/v1" } },
         git,
         { apiUrl: endpoints.cloudflare || "https://api.cloudflare.com", accountId, dispatchNamespace, token },
       )
+      const zoneId = secrets.CUSTOM_HOSTNAMES_ZONE_ID?.trim()
+      const hostnameToken = secrets.CUSTOM_HOSTNAMES_TOKEN?.trim()
+      const domains = publicationTarget === "production" && zoneId && hostnameToken
+        ? customerDomains(routes, { apiUrl: "https://api.cloudflare.com", accountId, zoneId, token: hostnameToken, dispatchNamespace })
+        : undefined
       active = areas.map((area) => {
         if (area.name === "checks") return checksForRevision(() => true)
         if (area.name === "containers") return leasedContainers(build)
-        if (area.name === "hosting") return hostingWithPublication(tenantPublication(git, routes, smokeTarget))
+        if (area.name === "hosting") return hostingWithPublication(tenantPublication(routes, publicationTarget), domains)
         return area
       })
     }
-    const defs = try Effect.orDie(Effect.try(() => cellsOf(active)))
+    const policies = isD1Like(routes) && publicationTarget !== undefined ? routes : undefined
+    const withPolicy = (modules: ReadonlyArray<AreaModule<string>>) =>
+      policies ? productionAreas(modules, policies, courierOver(reach)) : modules
+    const defs = try Effect.orDie(Effect.try(() => cellsOf(withPolicy(active))))
     const registrationConfig = {
       accountId: secrets.CF_ACCOUNT_ID?.trim(),
       origin: secrets.VC_ORIGIN,
@@ -380,12 +360,12 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
         const registrar = serverRegistrar(database, { org, store }, registrationConfig)
         if (!registrar) return defs.org
         const registration = billingWithRegistrar(registrar)
-        return cellsOf(active.map((area) => area.name === "billing" ? registration : area)).org
+        return cellsOf(withPolicy(active.map((area) => area.name === "billing" ? registration : area))).org
       }))
       : undefined
     return Layer.mergeAll(
-      OrgCell.make(lower(defs.org, wired, reach, lists, bindOrganization)),
-      ProjectCell.make(lower(defs.project, wired, reach, lists)),
+      OrgCell.make(lower(defs.org, wired, reach, lists, policies, bindOrganization)),
+      ProjectCell.make(lower(defs.project, wired, reach, lists, policies)),
       ThreadCell.make(lower(defs.thread, wired, reach, lists)),
       ContainerCell.make(lower(defs.container, wired, reach, lists)),
       PersonCell.make(lower(defs.person, wired, reach, lists)),
