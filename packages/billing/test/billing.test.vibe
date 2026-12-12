@@ -876,11 +876,18 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
         assert.deepStrictEqual([returned.renewing, returned.seats.map((seat) => seat.covered)], [0, [true, true]])
       })
       const paymentIntent = challengedFirst.paymentIntent
+      if (!env.webhookUrl) return try die(new Error("Missing Stripe webhook listener"))
+      try twins.webhookTo("stripe", `${env.webhookUrl}/hooks/stripe-offline`, env.namespace)
       try stripe.createRefund({ paymentIntent, amount: 100, idempotencyKey: `refund:${paymentIntent}:partial` })
+      const awaitingReview = try planFrame()
       try deliver("invoice.paid", initialBill.json, "evt_missed_partial")
       const recoveredReview = try planFrame()
       const reviewed = try wallet(orgCell, owner)
       try stripe.createRefund({ paymentIntent, amount: challengedFirst.amount - 100, idempotencyKey: `refund:${paymentIntent}:rest` })
+      try env.registerTwinWebhooks()
+      const undeliveredRefunds = try Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({
+        status: Schema.Literal(404), accepted: Schema.Literal(0), body: Schema.fromJsonString(Schema.Struct({ type: Schema.String })),
+      })))(env.webhookDeliveries().filter((delivery) => delivery.vendor === "stripe-offline"))
       const awaitingNotice = try wallet(orgCell, owner)
       try deliver("invoice.paid", initialBill.json, "evt_missed_full")
       const recoveredRefund = try planFrame()
@@ -890,6 +897,8 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       try deliverRefund(paymentIntent, "evt_late_charge_refunded")
       const afterDuplicates = try wallet(orgCell, owner)
       try Effect.try(() => {
+        assert.strictEqual(undeliveredRefunds.filter((delivery) => delivery.body.type === "charge.refunded").length, 2)
+        assert.deepStrictEqual(awaitingReview, returned)
         assert.deepStrictEqual([recoveredReview.adjustment, recoveredReview.seats.map((seat) => seat.covered)], ["review", [true, true]])
         assert.deepStrictEqual(reviewed, afterWin)
         assert.deepStrictEqual(awaitingNotice, afterWin)
