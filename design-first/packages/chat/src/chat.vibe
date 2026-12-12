@@ -273,15 +273,6 @@ function storiesOfTurn(change: WholeChange, turn: Turn): ReadonlyArray<ChangeSto
   return turn.story >= 1 ? change.stories.filter((s) => s.id === turn.story) : change.stories.filter((s) => s.id === undefined)
 }
 
-function keepsDraft(change: WholeChange, turn: Turn, draft: StoryDraft | undefined): boolean {
-  if (turn.cause !== "StoryEdit" || draft === undefined) return true
-  return storiesOfTurn(change, turn).some((story) => savedAsWritten(story, draft))
-}
-
-function caughtUp(change: WholeChange, turn: Turn): boolean {
-  return turn.cause === "Message" || storiesOfTurn(change, turn).some((story) => !story.behind)
-}
-
 function judged(asked: Asked, turn: Turn, shown: Shown, draft: StoryDraft | undefined): Outcome {
   const tally = asked.tally
   if (asked.stopped) return { kind: "stopped" }
@@ -297,8 +288,12 @@ function judged(asked: Asked, turn: Turn, shown: Shown, draft: StoryDraft | unde
   const touched = touchedBy(shown, whole)
   if (!fits(shown, whole)) return { kind: "refused", why: "DroppedIds", told: "The design refused the change: it drops an id it does not name as removed, names an id the design does not have, or uses an id twice." }
   if (!Chat.within(turn, [...touched.screens], [...touched.stories])) return { kind: "refused", why: "OutOfScope", told: "The change goes past what was asked: change only the commented elements, and save the story being edited with it." }
-  if (!keepsDraft(whole, turn, draft)) return { kind: "refused", why: "NotAsWritten", told: `Save the story exactly as the person wrote it, with this title, purpose and steps in this order, each step linked as its links say: ${JSON.stringify(draft)}` }
-  if (!caughtUp(whole, turn)) return { kind: "refused", why: "NotAsWritten", told: "The change brings the design up to date with the story, so give that story behind: false." }
+  if (turn.cause !== "Message") {
+    const stories = storiesOfTurn(whole, turn)
+    const saved = turn.cause === "StoryEdit" && draft !== undefined ? stories.filter((story) => savedAsWritten(story, draft)) : stories
+    if (saved.length === 0 && draft !== undefined) return { kind: "refused", why: "NotAsWritten", told: `Save the story exactly as the person wrote it, with this title, purpose and steps in this order, each step linked as its links say: ${JSON.stringify(draft)}` }
+    if (!saved.some((story) => !story.behind)) return { kind: "refused", why: "NotAsWritten", told: "The change brings the design up to date with the story, so give that story behind: false." }
+  }
   const reply = whole.summary.trim() !== "" ? whole.summary.trim() : said !== "" ? said : "Changed the design."
   return { kind: "answer", change: whole, base: shown.version, reply, screens: touched.screens, stories: touched.stories }
 }
