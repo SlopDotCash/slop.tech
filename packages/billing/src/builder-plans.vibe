@@ -19,8 +19,12 @@ const stale = { kind: "NotAnInput" as const, issues: "The builder plan changed. 
 
 export function planReceipt(result: Exclude<typeof PlanObservation.Type, { kind: "waiting" }>) {
   switch (result.kind) {
-    case "paid":
-      return { type: "stripe.plan_invoice", body: result.invoice, receipt: `stripe:plan:${result.invoice.subscription}:${result.invoice.invoice}` }
+    case "paid": {
+      const body = result.invoice
+      const payment = `stripe:plan:${body.subscription}:${body.invoice}`
+      const changes = body.adjustments?.map(adjustmentId).sort().join(":")
+      return { type: "stripe.plan_invoice", body, receipt: changes ? `${payment}:observed:${changes}` : payment }
+    }
     case "unpaid":
       return { type: "stripe.plan_unpaid", body: result.due, receipt: `stripe:plan:unpaid:${result.due.subscription}:${result.due.invoice}` }
     case "release": {
@@ -111,10 +115,20 @@ function settleUsage(credits: ReadonlyArray<Grant>, available: number) {
 }
 
 const AdjustmentDetail = Schema.Struct({
-  adjustment: PlanAdjustment, termEnd: Schema.Int, credits: Schema.Array(CreditGrant),
+  orgId: Schema.NonEmptyString, adjustments: Schema.Array(PlanAdjustment), termEnd: Schema.Int, credits: Schema.Array(CreditGrant),
 })
 const StoredInvoice = Schema.fromJsonString(Schema.Struct({ receipt: PaidInvoice }))
 const StoredAdjustment = Schema.fromJsonString(PlanAdjustment)
+
+function adjustmentId(adjustment: Adjustment) {
+  return `${adjustment.paymentIntent}/${adjustment.reference}/${adjustment.status}/${adjustment.affectedAmount}`
+}
+
+effect function paidReceipt(invoice: string) {
+  const db = try CellStore
+  const [row] = db.rows<{ body: string }>("select body from row where area = 'billing' and kind = 'paidInvoice' and id = ?", invoice)
+  return row ? (try orDie(Schema.decodeUnknownEffect(StoredInvoice)(row.body))).receipt : undefined
+}
 
 function samePayment(receipt: typeof PaidInvoice.Type, adjustment: Adjustment) {
   return receipt.orgId === adjustment.orgId && receipt.attempt === adjustment.attempt &&
@@ -126,11 +140,19 @@ function samePayment(receipt: typeof PaidInvoice.Type, adjustment: Adjustment) {
 function applyAdjustment(prior: ReadonlyArray<Adjustment>, adjustment: Adjustment) {
   const previous = prior.find((item) => item.reference === adjustment.reference)
   if (previous && (previous.status === "lost" || previous.status === "refunded" ||
+      (previous.status === adjustment.status && previous.affectedAmount === adjustment.affectedAmount) ||
       (previous.status === "won" && adjustment.status !== "lost") || previous.affectedAmount > adjustment.affectedAmount)) return prior
   return [...prior.filter((item) => item.reference !== adjustment.reference), adjustment]
 }
 
 export effect function invoiceEvents(invoice: typeof PaidInvoice.Type) {
+  const prior = try paidReceipt(invoice.invoice)
+  if (prior) {
+    const { elapsed: _elapsed, adjustments: _adjustments, ...paid } = prior
+    const { elapsed: _currentElapsed, adjustments, ...observed } = invoice
+    if (!Schema.toEquivalence(PaidInvoice)(paid, observed)) return []
+    return try reconcileAdjustments(prior, adjustments ?? [])
+  }
   const db = try CellStore
   const early = db.rows<{ body: string }>(
     "SELECT body FROM row WHERE area='billing' AND kind='adjustment' AND id GLOB ?", `${invoice.paymentIntent}/*`,
@@ -153,38 +175,41 @@ export effect function invoiceEvents(invoice: typeof PaidInvoice.Type) {
   }]
 }
 
-export effect function adjustmentEvents(adjustment: typeof PlanAdjustment.Type) {
-  const db = try CellStore
-  const [record] = db.rows<{ body: string }>("select body from row where area = 'billing' and kind = 'paidInvoice' and id = ?", adjustment.invoice)
+export effect function adjustmentEvents(adjustment: Adjustment) {
+  const receipt = try paidReceipt(adjustment.invoice)
+  if (receipt) return try reconcileAdjustments(receipt, [adjustment])
   const plan = try readPlan()
-  if (!record) {
-    if (!plan || adjustment.affectedAmount > adjustment.amount) return []
-    const { action, contract } = plan
-    const matches = contract ? contract.subscription === adjustment.subscription && contract.attempt === adjustment.attempt :
-      (action.phase === "starting" || action.phase === "checkout" || action.phase === "settling") &&
-        action.quoteId === adjustment.attempt && action.quote.amount === adjustment.amount &&
-        (action.phase !== "settling" || action.invoice === adjustment.invoice)
-    if (!matches) return []
-    return [{
-      event: { type: "adjustPlan" as const, availableChange: 0, heldChange: 0 },
-      detail: { adjustment, termEnd: 0, credits: [] },
-    }]
-  }
-  const { receipt } = try orDie(Schema.decodeUnknownEffect(StoredInvoice)(record.body))
-  if (!samePayment(receipt, adjustment)) return []
-  const contract = plan?.contract
-  const inactive = !contract || contract.expired || contract.periodEnd !== receipt.periodEnd || contract.subscription !== receipt.subscription
+  if (!plan || adjustment.affectedAmount > adjustment.amount) return []
+  const { action, contract } = plan
+  const matches = contract ? contract.subscription === adjustment.subscription && contract.attempt === adjustment.attempt :
+    (action.phase === "starting" || action.phase === "checkout" || action.phase === "settling") &&
+      action.quoteId === adjustment.attempt && action.quote.amount === adjustment.amount &&
+      (action.phase !== "settling" || action.invoice === adjustment.invoice)
+  if (!matches) return []
+  return [{
+    event: { type: "adjustPlan" as const, availableChange: 0, heldChange: 0 },
+    detail: { orgId: adjustment.orgId, adjustments: [adjustment], termEnd: 0, credits: [] },
+  }]
+}
+
+effect function reconcileAdjustments(receipt: typeof PaidInvoice.Type, adjustments: ReadonlyArray<Adjustment>) {
+  if (!adjustments.every((change) => samePayment(receipt, change))) return []
+  const contract = (try readPlan())?.contract
   const deliver = (availableChange: number, heldChange: number, credits: ReadonlyArray<Grant>) => [{
     event: { type: "adjustPlan" as const, availableChange, heldChange },
-    detail: { adjustment, termEnd: receipt.periodEnd, credits },
+    detail: { orgId: receipt.orgId, adjustments, termEnd: receipt.periodEnd, credits },
   }]
-  if (inactive) return deliver(0, 0, [])
+  if (!adjustments.length || !contract || contract.expired || contract.periodEnd !== receipt.periodEnd ||
+      contract.subscription !== receipt.subscription) return deliver(0, 0, [])
+  const db = try CellStore
   const [wallet] = db.rows<{ included: number }>("select json_extract(state, '$.included') as included from machine where area = 'billing' and key = ''")
   if (!wallet) return []
   const credits = settleUsage(contract.credits, wallet.included)
-  const affected = credits.find((grant) => grant.invoice === adjustment.invoice)
+  const affected = credits.find((grant) => grant.invoice === receipt.invoice)
   if (!affected) return []
-  const updated = { ...affected, adjustments: applyAdjustment(affected.adjustments, adjustment) }
+  const revised = adjustments.reduce(applyAdjustment, affected.adjustments)
+  if (revised === affected.adjustments) return deliver(0, 0, [])
+  const updated = { ...affected, adjustments: revised }
   const delta = (active: (grant: Grant) => boolean) => (Number(active(updated)) - Number(active(affected))) * affected.remaining
   return deliver(delta(spendable), delta((grant) => disposition(grant) === "dispute"), credits.map((item) => item === affected ? updated : item))
 }
@@ -307,12 +332,14 @@ export const builderPlan: Job<Event, Wallet, StripeBilling> = {
     const { action, contract, roster } = plan
     if (event.type === "adjustPlan") {
       const change = Schema.decodeUnknownOption(AdjustmentDetail)(detail)
-      if (Option.isNone(change) || change.value.adjustment.orgId !== cell.org) throw stale
-      const { adjustment, credits, termEnd } = change.value
+      if (Option.isNone(change) || change.value.orgId !== cell.org) throw stale
+      const { adjustments, credits, termEnd } = change.value
       if (credits.length && (!contract || contract.expired || contract.periodEnd !== termEnd || termEnd * second <= now)) throw stale
       const db = try CellStore
-      db.run("insert into row (area,kind,id,body) values ('billing','adjustment',?,?)",
-        `${adjustment.paymentIntent}/${adjustment.reference}/${adjustment.status}/${adjustment.affectedAmount}`, JSON.stringify(adjustment))
+      for (const adjustment of adjustments) {
+        db.run("insert into row (area,kind,id,body) values ('billing','adjustment',?,?) on conflict(area,kind,id) do nothing",
+          adjustmentId(adjustment), JSON.stringify(adjustment))
+      }
       if (!contract || !credits.length) return skip
       const next = { ...plan, contract: { ...contract, credits } }
       const quoted = action.phase === "quoted" || action.phase === "quoting"

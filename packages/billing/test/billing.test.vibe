@@ -693,12 +693,15 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
         assert.deepStrictEqual(afterStop, beforeStop)
         assert.deepStrictEqual([stoppedPlan.phase, stoppedPlan.renewing, stoppedPlan.seats.filter((s) => s.covered).length], ["ending", 0, 3])
       })
-      effect function subscriptionRefund(amount: number, id: string, paymentIntent: string = recovered.paymentIntent) {
-        try stripe.createRefund({ paymentIntent, amount, idempotencyKey: `refund:${paymentIntent}:${id}` })
+      effect function deliverRefund(paymentIntent: string, id: string) {
         const response = try promise(() => sendHttp("GET", `${base}/v1/payment_intents/${paymentIntent}?expand[]=latest_charge`, { headers }))
         const intent = try Schema.decodeUnknownEffect(Schema.Struct({ latest_charge: Schema.Unknown }))(response.json)
         try deliver("charge.refunded", intent.latest_charge, id)
         try deliver("charge.refunded", intent.latest_charge, `${id}_repeated`)
+      }
+      effect function subscriptionRefund(amount: number, id: string, paymentIntent: string = recovered.paymentIntent) {
+        try stripe.createRefund({ paymentIntent, amount, idempotencyKey: `refund:${paymentIntent}:${id}` })
+        try deliverRefund(paymentIntent, id)
       }
       try subscriptionRefund(100, "evt_partial")
       const flagged = try planFrame()
@@ -871,6 +874,28 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       try Effect.try(() => {
         assert.deepStrictEqual([afterWin.included, afterWin.heldIncluded, afterWin.balance], [1000, 0, beforeDispute.balance])
         assert.deepStrictEqual([returned.renewing, returned.seats.map((seat) => seat.covered)], [0, [true, true]])
+      })
+      const paymentIntent = challengedFirst.paymentIntent
+      try stripe.createRefund({ paymentIntent, amount: 100, idempotencyKey: `refund:${paymentIntent}:partial` })
+      try deliver("invoice.paid", initialBill.json, "evt_missed_partial")
+      const recoveredReview = try planFrame()
+      const reviewed = try wallet(orgCell, owner)
+      try stripe.createRefund({ paymentIntent, amount: challengedFirst.amount - 100, idempotencyKey: `refund:${paymentIntent}:rest` })
+      const awaitingNotice = try wallet(orgCell, owner)
+      try deliver("invoice.paid", initialBill.json, "evt_missed_full")
+      const recoveredRefund = try planFrame()
+      const revoked = try wallet(orgCell, owner)
+      try env.crash(orgCell)
+      try deliver("invoice.paid", initialBill.json, "evt_replayed_full")
+      try deliverRefund(paymentIntent, "evt_late_charge_refunded")
+      const afterDuplicates = try wallet(orgCell, owner)
+      try Effect.try(() => {
+        assert.deepStrictEqual([recoveredReview.adjustment, recoveredReview.seats.map((seat) => seat.covered)], ["review", [true, true]])
+        assert.deepStrictEqual(reviewed, afterWin)
+        assert.deepStrictEqual(awaitingNotice, afterWin)
+        assert.deepStrictEqual([recoveredRefund.adjustment, recoveredRefund.renewing, recoveredRefund.seats.map((seat) => seat.covered)], ["reversed", 0, [false, false]])
+        assert.deepStrictEqual(revoked, { ...afterWin, included: 0 })
+        assert.deepStrictEqual(afterDuplicates, revoked)
       })
       try finishSubscription(challengedFirst)
       const refundedFirst = try startSubscription(15, 1)
