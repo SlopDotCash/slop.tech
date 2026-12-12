@@ -12,6 +12,7 @@ import { DEFAULT_NAMESPACE, Twins } from "@vc/twins"
 import { memberOf } from "./session.auth.vibe"
 
 import {
+  authorizeRunRequest,
   configFromEnv,
   defaultWorkspaceDir,
   runBoxDaemon,
@@ -64,6 +65,9 @@ it.live(`Start working in seconds: box daemon health, HMAC-SHA256 vc_run_ token 
       VC_WORKSPACE_DIR: workspaceDir,
     })
     assert.strictEqual(cfg.org, org)
+    const unkeyed = configFromEnv({ VC_ORG_ID: org, VC_PROJECT_ID: project, VC_CONTAINER_ID: container, VC_WORKSPACE_DIR: workspaceDir })
+    const forged = try promise(() => mintRunToken({ org, project, container, lease, trusted: false, exp: nowMs + 60_000 }, "dev-box-signing-material"))
+    assert.deepStrictEqual(try promise(() => authorizeRunRequest(`Bearer ${forged}`, { org, project, container }, unkeyed.runTokenSecret, nowMs)), { ok: false, status: 401, error: "invalid_run_token" })
 
     try ensuring(effect {
       const daemon = try startDaemonEffect({
@@ -198,6 +202,18 @@ it.live(`Clean up after me: streaming NDJSON exec (stdout, stderr, exit code, cw
             assert.strictEqual(failExit.exitCode, 42)
             assert.strictEqual(failExit.success, false)
           }
+
+          const backgroundedFrom = try Clock.currentTimeMillis
+          const backgrounded = try httpNdjson(`${daemon.url}/exec`, { token, body: { cmd: ["sh", "-c", "sleep 30 & echo started"] } })
+          const hungFrom = try Clock.currentTimeMillis
+          const hung = try httpNdjson(`${daemon.url}/exec`, { token, body: { cmd: ["sh", "-c", "sleep 30 & sleep 30"], timeoutMs: 500 } })
+          const hungTo = try Clock.currentTimeMillis
+          const backgroundedEnd = backgrounded.frames.at(-1)
+          const hungEnd = hung.frames.at(-1)
+          assert.deepStrictEqual(
+            [backgroundedEnd?.type === "exit" ? backgroundedEnd.exitCode : undefined, hungFrom - backgroundedFrom < 10_000, hungEnd?.type === "exit" ? hungEnd.timedOut : undefined, hungTo - hungFrom < 10_000],
+            [0, true, true, true],
+          )
 
           const escapedExec = try httpNdjson(`${daemon.url}/exec`, {
             token,
@@ -383,14 +399,20 @@ it.live(`Check every change & Never install twice: real checks.run and cache sav
           assert.strictEqual(saveRes.body.hit, true)
           assert.strictEqual(typeof saveRes.body.sha256, "string")
 
-          const hitRes = try httpJson(`${daemon.url}/cache/restore`, {
+          const unsignedRes = try httpJson(`${daemon.url}/cache/restore`, {
             method: "POST",
             token,
             body: { kind: "BuildOutput", hash: "abc123", requireTrusted: true },
           })
+          assert.deepStrictEqual([unsignedRes.status, String(unsignedRes.body.error ?? "").includes("no valid trusted manifest signature")], [502, true])
+          const hitRes = try httpJson(`${daemon.url}/cache/restore`, {
+            method: "POST",
+            token,
+            body: { kind: "BuildOutput", hash: "abc123" },
+          })
           assert.strictEqual(hitRes.status, 200)
           assert.strictEqual(hitRes.body.hit, true)
-          assert.strictEqual(hitRes.body.trusted, true)
+          assert.strictEqual(hitRes.body.trusted, false)
           assert.strictEqual(hitRes.body.payloadBase64, payloadBase64)
 
           cacheGw.setCorruptNextGet(true)

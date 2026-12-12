@@ -57,30 +57,19 @@ export function restoreFromGateway(config: BoxCacheConfig): Effect.Effect<BoxCac
       }
       const writer = response.headers.get("x-cache-writer") ?? response.headers.get("x-amz-meta-writer") ?? "Run";
       const sig = response.headers.get("x-cache-manifest-signature") ?? response.headers.get("x-amz-meta-manifest-sig");
-      const trusted = writer === "TrustedRun";
-      if (config.requireTrusted === true) {
-        if (!trusted) {
-          throw new Error(`cache entry ${key} is not from a trusted run`);
-        }
-        if (config.trustedPublicKey !== undefined && config.trustedPublicKey !== "") {
-          if (sig === null || sig === "") {
-            throw new Error(`cache entry ${key} missing trusted manifest signature`);
-          }
-          const signedAt = Number(response.headers.get("x-cache-signed-at") ?? "0");
-          const manifest: TrustedManifestPayload = {
-            namespace: config.namespace,
-            kind: config.kind,
-            hash: config.hash,
-            sha256: actualSha256,
-            sizeBytes: bytes.byteLength,
-            writer,
-            signedAt: Number.isFinite(signedAt) ? signedAt : 0,
-          };
-          const valid = await verifyTrustedManifest(manifest, sig, config.trustedPublicKey);
-          if (!valid) {
-            throw new Error(`cache entry ${key} failed Ed25519 manifest verification`);
-          }
-        }
+      const signedAt = Number(response.headers.get("x-cache-signed-at") ?? "0");
+      const manifest: TrustedManifestPayload = {
+        namespace: config.namespace,
+        kind: config.kind,
+        hash: config.hash,
+        sha256: actualSha256,
+        sizeBytes: bytes.byteLength,
+        writer,
+        signedAt: Number.isFinite(signedAt) ? signedAt : 0,
+      };
+      const trusted = await verifyTrustedManifest(manifest, sig, config.trustedPublicKey);
+      if (config.requireTrusted === true && !trusted) {
+        throw new Error(`cache entry ${key} carries no valid trusted manifest signature`);
       }
       config.onRestored?.(bytes, actualSha256);
       return { hit: true, key, sha256: actualSha256, sizeBytes: bytes.byteLength, trusted };

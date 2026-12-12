@@ -33,6 +33,7 @@ export interface BoxDaemonConfig {
   readonly controlHeartbeatPath?: string;
   readonly cacheUrl?: string;
   readonly cacheToken?: string;
+  readonly cacheTrustedPublicKey?: string;
   readonly boatUrl?: string;
   readonly sandboxId?: string;
   readonly boatApiKey?: string;
@@ -180,6 +181,7 @@ async function handleCacheEndpoint(
   const client = createBoxCache({
     baseUrl,
     token: rt.config.cacheToken || undefined,
+    trustedPublicKey: rt.config.cacheTrustedPublicKey,
     namespace,
     kind,
     hash,

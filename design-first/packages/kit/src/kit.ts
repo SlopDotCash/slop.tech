@@ -215,7 +215,7 @@ export interface Host<S, Ev extends { readonly type: string }, By, Proof, Detail
   readonly decodeEvent: (raw: unknown) => Effect.Effect<Ev, unknown>
   readonly self: Effect.Effect<By>
   /** @throws {never} */ readonly reads: (key: InstanceKey, viewer: Acting) => string
-  /** @throws {never} */ readonly clock?: (state: S, last: Instant, now: Instant) => { readonly events: ReadonlyArray<Ev>; readonly next?: Instant }
+  /** @throws {never} */ readonly clock?: (state: S, last: Instant, now: Instant) => { readonly events: ReadonlyArray<Ev>; readonly next?: Instant; readonly upTo?: Instant }
   readonly jobs: ReadonlyArray<Job<Ev, Proof, R>>
   readonly lease?: {
     readonly gated: ReadonlyArray<Ev["type"]>

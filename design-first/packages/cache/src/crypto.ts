@@ -97,9 +97,10 @@ export function canonicalManifestPayload(manifest: TrustedManifestPayload): stri
 
 export async function verifyTrustedManifest(
   manifest: TrustedManifestPayload,
-  signatureBase64Url: string,
-  publicKeyBase64Url: string,
+  signatureBase64Url: string | null,
+  publicKeyBase64Url: string | undefined,
 ): Promise<boolean> {
+  if (manifest.writer !== "TrustedRun" || !signatureBase64Url || !publicKeyBase64Url) return false;
   const sig = base64UrlDecode(signatureBase64Url);
   const pub = base64UrlDecode(publicKeyBase64Url);
   if (sig === undefined || pub === undefined) return false;

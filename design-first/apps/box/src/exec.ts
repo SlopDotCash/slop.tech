@@ -176,7 +176,16 @@ export async function runStreamingExec(
       stdio: ["pipe", "pipe", "pipe"],
       timeout: timeoutMs,
       killSignal: "SIGKILL",
+      detached: true,
     });
+    const killGroup = (): void => {
+      if (child.pid === undefined) return;
+      try {
+        process.kill(-child.pid, "SIGKILL");
+      } catch {
+        return;
+      }
+    };
     let outputBytes = 0;
     let outputTruncated = false;
 
@@ -186,7 +195,7 @@ export async function runStreamingExec(
       if (outputBytes > maxOutputBytes) {
         outputTruncated = true;
         onFrame({ type: "stderr", data: `[box-exec] output cap exceeded (${maxOutputBytes} bytes); terminating process\n` });
-        child.kill("SIGKILL");
+        killGroup();
         return;
       }
       onFrame({ type: stream, data: chunk.toString("utf8") });
@@ -205,6 +214,7 @@ export async function runStreamingExec(
       });
       resolvePromise({ exitCode: 127, egressBlocked: false });
     });
+    child.on("exit", killGroup);
     child.on("close", (code, signal) => {
       const timedOut = !outputTruncated && signal === "SIGKILL" && code === null;
       const exitCode = outputTruncated ? 137 : timedOut ? 124 : (code ?? 1);

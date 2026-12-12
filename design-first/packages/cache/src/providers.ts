@@ -49,7 +49,7 @@ function parseListXmlKeys(xml: string): ReadonlyArray<string> {
 }
 
 function makeAuthHeaders(secrets: Readonly<Record<string, string>>): Record<string, string> {
-  const token = secrets.R2_API_TOKEN ?? secrets.CACHE_SIGNING_SECRET;
+  const token = secrets.R2_API_TOKEN;
   const headers: Record<string, string> = {};
   if (token !== undefined && token !== "") {
     headers.authorization = `Bearer ${token}`;
@@ -119,20 +119,17 @@ export function makeCacheR2Layer(secrets: Readonly<Record<string, string>>, endp
           }
           const writer = response.headers.get("x-amz-meta-writer") ?? "Run";
           const sig = response.headers.get("x-amz-meta-manifest-sig");
-          let trusted = writer === "TrustedRun";
-          if (trusted && sig !== null && trustedPublicKey !== undefined && trustedPublicKey !== "") {
-            const signedAtRaw = Number(response.headers.get("x-amz-meta-signed-at") ?? "0");
-            const payload: TrustedManifestPayload = {
-              namespace,
-              kind,
-              hash,
-              sha256: actualSha256,
-              sizeBytes: bytes.byteLength,
-              writer,
-              signedAt: Number.isFinite(signedAtRaw) ? signedAtRaw : 0,
-            };
-            trusted = await verifyTrustedManifest(payload, sig, trustedPublicKey);
-          }
+          const signedAtRaw = Number(response.headers.get("x-amz-meta-signed-at") ?? "0");
+          const payload: TrustedManifestPayload = {
+            namespace,
+            kind,
+            hash,
+            sha256: actualSha256,
+            sizeBytes: bytes.byteLength,
+            writer,
+            signedAt: Number.isFinite(signedAtRaw) ? signedAtRaw : 0,
+          };
+          const trusted = await verifyTrustedManifest(payload, sig, trustedPublicKey);
           return {
             key,
             bytes,
