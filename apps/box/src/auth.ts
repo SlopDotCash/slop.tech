@@ -53,6 +53,7 @@ export function timingSafeEqual(a: string, b: string): boolean {
 }
 
 async function hmacSignBase64Url(secret: string, payload: string): Promise<string> {
+  if (!secret.trim()) throw new Error("Missing run token signing material");
   const key = await crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const sig = await crypto.subtle.sign("HMAC", key, encoder.encode(payload));
   return toBase64Url(new Uint8Array(sig));
@@ -68,7 +69,8 @@ export async function verifyRunToken(
   token: string,
   secret: string,
   now: number,
-): Promise<{ readonly valid: true; readonly claims: RunTokenClaims } | { readonly valid: false; readonly reason: "malformed" | "signature" | "expired" }> {
+): Promise<{ readonly valid: true; readonly claims: RunTokenClaims } | { readonly valid: false; readonly reason: "malformed" | "signature" | "expired" | "unkeyed" }> {
+  if (!secret.trim()) return { valid: false, reason: "unkeyed" };
   if (!token.startsWith(runTokenPrefix)) return { valid: false, reason: "malformed" };
   const rest = token.slice(runTokenPrefix.length);
   const [body = "", sig = "", ...extra] = rest.split(".");

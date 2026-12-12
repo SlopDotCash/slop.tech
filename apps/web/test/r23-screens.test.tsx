@@ -47,6 +47,7 @@ const sseResponse = (chunks: ReadonlyArray<string>, keepOpen = true) =>
 type Role = "Owner" | "Admin" | "Developer" | "Billing"
 
 interface ServerOptions {
+  readonly unsharedRevision?: boolean
   readonly role?: Role
   readonly staff?: boolean
   readonly directoryReady?: Promise<void>
@@ -55,6 +56,7 @@ interface ServerOptions {
 
 function makeServer(options: ServerOptions = {}) {
   const role = options.role ?? "Owner"
+  let reviewer: { name: string; verdict?: "approved" } | undefined
   const staff = {
     granted: options.staff === true,
     accessDelays: new Array<Promise<void>>(),
@@ -113,12 +115,11 @@ function makeServer(options: ServerOptions = {}) {
         },
       ],
     },
-    "project:tidewater/harbor/review/": {
-      versions: [
-        { n: 2, minutesAgo: 10, url: "https://proto.slop.example/harbor/v2" },
-        { n: 1, minutesAgo: 180, url: "https://proto.slop.example/harbor/v1" },
-      ],
-      share: { on: true, link: "https://slop.example/r/harbor-abc", expiresDays: 14, opens: 3 },
+    "project:tidewater/harbor/hosting/": { pushed: 1, production: 0, paused: false, stopped: false },
+    "project:tidewater/harbor/review/review": {
+      version: 2, approvals: 0, changes: 0,
+      share: { on: !options.unsharedRevision, link: options.unsharedRevision ? "" : "harbor-abc", threadId: "t1",
+        sha: (options.unsharedRevision ? "a" : "b").repeat(40), version: 2, opens: 3 },
       comments: [
         { n: 1, v: 2, x: 40, y: 30, by: "Nadia (Client)", text: "Make the deposit total bolder", state: "open", replies: [] },
       ],
@@ -307,14 +308,17 @@ function makeServer(options: ServerOptions = {}) {
         } })
       }
 
-      if (tool === "review_openLink") {
+      if (tool === "review_joinReview" && typeof body.name === "string") reviewer = { name: body.name }
+      if (tool === "review_approve" && reviewer) reviewer.verdict = "approved"
+      if (tool === "review_openLink" || tool === "review_joinReview" || tool === "review_approve") {
         if (body.link === "ended") return jsonResponse({ kind: "refused", why: { kind: "Rejected", event: tool } }, 409)
         return jsonResponse({
           kind: "done",
           seq: 1,
           value: {
             project: "Harbor Booking",
-            versions: [{ n: 2, minutesAgo: 5, url: body.link === "invalid-preview" ? "https://tidewater--harbor--t2.preview.slop.tech" : "https://proto.slop.example/harbor/v2" }],
+            me: reviewer,
+            versions: [{ n: 2, minutesAgo: 5, url: body.link === "invalid-preview" ? "https://tidewater--harbor--t2.preview.slop.tech" : `https://tenant.slop.tech/_slop/review/${"c".repeat(64)}/${"b".repeat(40)}/` }],
             comments: [{ n: 1, v: 2, x: 40, y: 30, by: "Mara", text: "Check mobile spacing", state: "open", replies: [] }],
             since: { versions: [2], fixed: [1] },
           },
@@ -360,7 +364,11 @@ function makeServer(options: ServerOptions = {}) {
     if (path === "/api/v1/watch") {
       const sub = url.searchParams.get("sub") ?? ""
       if (Object.hasOwn(scenes, sub)) {
-        const frame = { seq: 1, state: scenes[sub] }
+        const rows = sub === "project:tidewater/harbor/hosting/" ? [{
+          kind: "hosting_detail", previews: [{ thread: 1, threadId: "t1", sha: "b".repeat(40), state: "Live",
+            previewUrl: `https://tenant.slop.tech/_slop/preview/${"a".repeat(64)}/${"b".repeat(40)}/` }],
+        }] : undefined
+        const frame = { seq: 1, state: scenes[sub], rows }
         return sseResponse([`event: frame\ndata: ${JSON.stringify({ sub, frame })}\n\n`])
       }
       return sseResponse([`event: forbidden\ndata: ${JSON.stringify({ sub })}\n\n`], false)
@@ -457,11 +465,11 @@ it(`PRD screen edits sections, shows bidirectional links, drift badges, rule sta
 
 it(`Design screen and bare Client Review surface handle versions, share links, comments, verdicts, and ended links (spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client")`, async () => {
   const design = mountApp("/tidewater/harbor/design")
-  await design.shows("https://slop.example/r/harbor-abc")
+  await design.shows(`${globalThis.location.origin}/r/harbor-abc`)
   await design.shows("opened 3 times")
   await design.shows("Make the deposit total bolder")
   const frame = document.querySelector<HTMLIFrameElement>('iframe[title="Prototype version 2"]') ?? assert.fail("no prototype frame")
-  assert.strictEqual(frame.getAttribute("src"), "https://proto.slop.example/harbor/v2")
+  assert.strictEqual(frame.getAttribute("src"), `https://tenant.slop.tech/_slop/preview/${"a".repeat(64)}/${"b".repeat(40)}/`)
   assert.strictEqual(frame.getAttribute("sandbox"), "allow-scripts allow-forms")
   assert.strictEqual(frame.getAttribute("referrerpolicy"), "no-referrer")
 
@@ -472,8 +480,17 @@ it(`Design screen and bare Client Review surface handle versions, share links, c
   await vi.waitFor(() => assert.isTrue(design.server.toolCalls.some((c) => c.tool === "review_markNoChangeNeeded")))
   await design.close()
 
+  const changed = mountApp("/tidewater/harbor/design", { unsharedRevision: true })
+  const enable = await vi.waitFor(() => document.querySelector<HTMLButtonElement>("#design-share") ?? assert.fail("no share switch"))
+  act(() => enable.click())
+  await vi.waitFor(() => assert.deepEqual(changed.server.toolCalls.find((c) => c.tool === "review_share")?.input, {
+    org: "tidewater", project: "harbor", threadId: "t1", sha: "b".repeat(40),
+  }))
+  await changed.close()
+
   const review = mountApp("/r/harbor-abc", { signedIn: false })
   await review.shows("What changed since your last visit: v2 · fixed comment 1")
+  assert.strictEqual(document.querySelector("iframe")?.getAttribute("src"), `https://tenant.slop.tech/_slop/review/${"c".repeat(64)}/${"b".repeat(40)}/`)
   const nameField = document.querySelector<HTMLInputElement>("#review-name") ?? assert.fail("no review name")
   setInput(nameField, "Nadia")
   clickByText("Continue")

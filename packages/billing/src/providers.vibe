@@ -84,6 +84,7 @@ export interface PlanInvoice extends PlanSeats {
   readonly reason: "subscription_create" | "subscription_cycle" | "subscription_update"
   readonly paid: true
   readonly elapsed?: true
+  readonly adjustments?: ReadonlyArray<typeof PlanAdjustment.Type>
 }
 
 type UnpaidRenewal = Omit<PlanInvoice, "checkout" | "previousBuilders" | "paymentIntent" | "reason" | "paid" | "elapsed"> & {
@@ -282,6 +283,9 @@ const PlanDispute = Schema.Struct({
   status: Schema.Literals(["warning_needs_response", "warning_under_review", "warning_closed", "needs_response", "under_review",
     "appeal_needs_response", "appeal_under_review", "won", "lost", "prevented"]),
 })
+const DisputeList = Schema.Struct({
+  object: Schema.Literal("list"), has_more: Schema.Literal(false), data: Schema.Array(PlanDispute),
+})
 
 const RefundReceipt = Schema.Struct({
   id: StripeRefundId,
@@ -321,7 +325,7 @@ export service StripeBilling {
   createPlanCheckoutSession(input: PlanCheckout): PlanCheckoutSession!StripeProviderError
   recoverPlanCheckout(input: PlanCheckout & { readonly createdAfter: number }): (RecoveredCheckout | undefined)!StripeProviderError
   inspectPlan(orgId: OrgId, probe: typeof PlanProbe.Type): (typeof PlanObservation.Type)!StripeProviderError
-  retrievePlanInvoice(invoice: string): PlanInvoice!StripeProviderError
+  retrievePlanInvoice(invoice: string, reconciliation?: "includeReversals"): PlanInvoice!StripeProviderError
   verifyUnpaidRenewal(object: unknown): (UnpaidRenewal | undefined)!StripeProviderError
   verifyPlanRelease(type: string, object: unknown): (VerifiedRelease | undefined)!StripeProviderError
   verifyPlanAdjustment(type: string, object: unknown): (VerifiedPlanAdjustment | undefined)!StripeProviderError
@@ -425,6 +429,31 @@ effect function capturedCharge(terms: PlanBill["terms"], paymentIntent: string, 
   return charge
 }
 
+type PlanCharge = typeof CapturedPayment.Type["latest_charge"]
+
+function paymentReference(terms: PlanBill["terms"], charge: PlanCharge) {
+  return {
+    orgId: terms.orgId, attempt: terms.attempt, subscription: terms.subscription,
+    invoice: terms.invoice, amount: terms.amount, paymentIntent: charge.payment_intent,
+  }
+}
+
+function refundOf(terms: PlanBill["terms"], charge: PlanCharge): VerifiedPlanAdjustment {
+  return {
+    ...paymentReference(terms, charge), kind: "refund", reference: charge.id, affectedAmount: charge.amount_refunded,
+    status: charge.refunded ? "refunded" : "partial",
+  }
+}
+
+effect function disputeOf(terms: PlanBill["terms"], charge: PlanCharge, dispute: typeof PlanDispute.Type) {
+  if (dispute.charge !== charge.id || dispute.payment_intent !== charge.payment_intent || dispute.amount > terms.amount) throw invalidPlan
+  const won = dispute.status === "won" || dispute.status === "warning_closed" || dispute.status === "prevented"
+  return {
+    ...paymentReference(terms, charge), kind: "dispute" as const, reference: dispute.id, affectedAmount: dispute.amount,
+    status: won ? "won" as const : dispute.status === "lost" ? "lost" as const : "paused" as const,
+  }
+}
+
 effect function releasedUpgrade(invoice: typeof VoidedInvoice.Type, sub: typeof RenewalSubscription.Type) {
   const details = invoice.parent.subscription_details
   const orgId = ids.parse("OrgId", details.metadata.orgId)
@@ -506,29 +535,16 @@ function stripePlanSources(planRequest: PlanRequest, base: string, twin: boolean
     const { terms } = try invoiceFor(payment.invoice, raw)
     if (payment.amount_paid !== terms.amount || (try paidIntent(raw, terms.invoice, terms.amount)) !== paymentIntent) throw invalidPlan
     const charge = try capturedCharge(terms, paymentIntent, intent)
-    const adjustment = {
-      orgId: terms.orgId, attempt: terms.attempt, subscription: terms.subscription,
-      invoice: terms.invoice, amount: terms.amount, paymentIntent,
-    }
     if (event.object === "dispute") {
       const rawDispute = try planRequest(`/v1/disputes/${event.id}`)
       const dispute = Schema.decodeUnknownEffect(PlanDispute)(rawDispute) catch effect () => { throw invalidPlan }
-      if (dispute.id !== event.id || dispute.charge !== charge.id || event.charge !== charge.id ||
-          dispute.payment_intent !== paymentIntent || dispute.amount !== event.amount || dispute.amount > terms.amount) throw invalidPlan
-      const won = dispute.status === "won" || dispute.status === "warning_closed" || dispute.status === "prevented"
-      if (!charge.refunded) {
-        return {
-          ...adjustment, kind: "dispute" as const, reference: dispute.id, affectedAmount: dispute.amount,
-          status: won ? "won" as const : dispute.status === "lost" ? "lost" as const : "paused" as const,
-        }
-      }
+      if (dispute.id !== event.id || event.charge !== charge.id || dispute.amount !== event.amount) throw invalidPlan
+      const verified = try disputeOf(terms, charge, dispute)
+      if (!charge.refunded) return verified
     } else if (charge.id !== event.id || charge.customer !== event.customer || charge.amount !== event.amount ||
         charge.amount_captured !== event.amount_captured || charge.amount_refunded < event.amount_refunded ||
         event.refunded !== (event.amount_refunded === event.amount)) throw invalidPlan
-    return {
-      ...adjustment, kind: "refund" as const, reference: charge.id, affectedAmount: charge.amount_refunded,
-      status: charge.refunded ? "refunded" as const : "partial" as const,
-    }
+    return refundOf(terms, charge)
   }
 
   effect function paidInvoice(
@@ -540,7 +556,14 @@ function stripePlanSources(planRequest: PlanRequest, base: string, twin: boolean
     const paymentIntent = try paidIntent(raw, terms.invoice, terms.amount)
     const intent = try planRequest(`/v1/payment_intents/${paymentIntent}?expand[]=latest_charge`)
     const charge = try capturedCharge(terms, paymentIntent, intent)
-    if (charge.disputed || charge.amount_refunded !== 0) throw invalidPlan
+    const adjustments: VerifiedPlanAdjustment[] = []
+    if (charge.amount_refunded > 0) adjustments.push(refundOf(terms, charge))
+    if (charge.disputed && !charge.refunded) {
+      const response = try planRequest(`/v1/disputes?charge=${charge.id}&limit=100`)
+      const disputes = Schema.decodeUnknownEffect(DisputeList)(response) catch effect () => { throw invalidPlan }
+      if (!disputes.data.length) throw invalidPlan
+      for (const dispute of disputes.data) adjustments.push(try disputeOf(terms, charge, dispute))
+    }
     const sub = observed ?? (try observedSubscription(terms.subscription))
     if (sub.status === "canceled") throw invalidPlan
     const item = sub.items.data[0]
@@ -563,7 +586,10 @@ function stripePlanSources(planRequest: PlanRequest, base: string, twin: boolean
     if (!Number.isSafeInteger(original) || original <= 0 || session.customer !== terms.customer || session.subscription !== terms.subscription ||
         !checkoutMatches({ orgId: terms.orgId, attempt: terms.attempt, builders: original }, session) ||
         (terms.reason === "subscription_create" && (terms.invoice !== session.invoice || terms.builders !== original))) throw invalidPlan
-    return { ...terms, paid: true as const, checkout: session.id, paymentIntent, ...(elapsed ? { elapsed: true as const } : {}) }
+    return {
+      ...terms, paid: true as const, checkout: session.id, paymentIntent,
+      ...(elapsed ? { elapsed: true as const } : {}), ...(adjustments.length ? { adjustments } : {}),
+    }
   }
 
   effect function unpaidRenewal(bill: PlanBill, sub: typeof RenewalSubscription.Type) {
@@ -787,9 +813,11 @@ function stripePlans(planRequest: PlanRequest, origin: string | undefined, base:
       const due = try unpaidRenewal(bill, sub)
       return due ? { kind: "unpaid" as const, due } : waiting
     },
-    effect retrievePlanInvoice(invoice) {
+    effect retrievePlanInvoice(invoice, reconciliation) {
       const bill = try invoiceFor(invoice, try invoiceObject(invoice))
-      return try paidInvoice(bill)
+      const payment = try paidInvoice(bill)
+      if (payment.adjustments?.length && reconciliation !== "includeReversals") throw invalidPlan
+      return payment
     },
     effect verifyUnpaidRenewal(object) {
       const notice = Schema.decodeUnknownEffect(UnpaidRenewalNotice)(object) catch () => undefined

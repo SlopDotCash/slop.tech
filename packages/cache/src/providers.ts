@@ -10,15 +10,13 @@ export interface StoredCacheObject {
   readonly etag: string | undefined;
 }
 
-export interface PutCacheObjectInput {
-  readonly namespace: string;
-  readonly kind: string;
-  readonly hash: string;
+export type PutCacheObjectInput = Pick<TrustedManifestPayload, "namespace" | "kind" | "hash"> & {
   readonly bytes: Uint8Array;
   readonly expectedSha256?: string;
-  readonly writer?: string;
-  readonly manifestSignature?: string;
-}
+} & (
+  | { readonly writer?: "Run"; readonly signedAt?: never; readonly manifestSignature?: never }
+  | { readonly writer: "TrustedRun"; readonly signedAt: number; readonly manifestSignature: string }
+);
 
 export interface CacheR2Shape {
   readonly put: (input: PutCacheObjectInput) => Effect.Effect<{ readonly key: string; readonly sha256: string; readonly sizeBytes: number }, { readonly retryable: boolean }>;
@@ -49,7 +47,7 @@ function parseListXmlKeys(xml: string): ReadonlyArray<string> {
 }
 
 function makeAuthHeaders(secrets: Readonly<Record<string, string>>): Record<string, string> {
-  const token = secrets.R2_API_TOKEN ?? secrets.CACHE_SIGNING_SECRET;
+  const token = secrets.R2_API_TOKEN;
   const headers: Record<string, string> = {};
   if (token !== undefined && token !== "") {
     headers.authorization = `Bearer ${token}`;
@@ -63,6 +61,10 @@ export function makeCacheR2Layer(secrets: Readonly<Record<string, string>>, endp
   const trustedPublicKey = secrets.CACHE_TRUSTED_PUBLIC_KEY;
   const authHeaders = makeAuthHeaders(secrets);
 
+  const verified = (manifest: TrustedManifestPayload, signature: string | null) =>
+    Number.isSafeInteger(manifest.signedAt) && manifest.signedAt > 0 &&
+    verifyTrustedManifest(manifest, signature, trustedPublicKey);
+
   const shape: CacheR2Shape = {
     put: (input) =>
       Effect.tryPromise({
@@ -71,17 +73,23 @@ export function makeCacheR2Layer(secrets: Readonly<Record<string, string>>, endp
           if (input.expectedSha256 !== undefined && actualSha256 !== input.expectedSha256.toLowerCase()) {
             throw Object.assign(new Error("cache digest mismatch"), { retryable: false });
           }
-          const key = cacheObjectKey(input.namespace, input.kind, input.hash);
+          const { namespace, kind, hash, writer = "Run", signedAt, manifestSignature } = input;
+          const key = cacheObjectKey(namespace, kind, hash);
           const url = `${baseUrl}/${bucket}/${key}`;
           const headers: Record<string, string> = {
             ...authHeaders,
             "content-type": "application/octet-stream",
             "x-amz-meta-sha256": actualSha256,
-            "x-amz-meta-kind": input.kind,
-            "x-amz-meta-writer": input.writer ?? "Run",
+            "x-amz-meta-kind": kind,
+            "x-amz-meta-writer": writer,
           };
-          if (input.manifestSignature !== undefined) {
-            headers["x-amz-meta-manifest-sig"] = input.manifestSignature;
+          if ("trusted" in input || writer !== "Run" || signedAt !== undefined || manifestSignature !== undefined) {
+            if (writer !== "TrustedRun" || signedAt === undefined || !manifestSignature ||
+              !(await verified({ namespace, kind, hash, sha256: actualSha256, sizeBytes: input.bytes.byteLength, writer, signedAt }, manifestSignature))) {
+              throw Object.assign(new Error("invalid cache manifest"), { retryable: false });
+            }
+            headers["x-amz-meta-signed-at"] = String(signedAt);
+            headers["x-amz-meta-manifest-sig"] = manifestSignature;
           }
           const response = await globalThis.fetch(url, {
             method: "PUT",
@@ -119,20 +127,11 @@ export function makeCacheR2Layer(secrets: Readonly<Record<string, string>>, endp
           }
           const writer = response.headers.get("x-amz-meta-writer") ?? "Run";
           const sig = response.headers.get("x-amz-meta-manifest-sig");
-          let trusted = writer === "TrustedRun";
-          if (trusted && sig !== null && trustedPublicKey !== undefined && trustedPublicKey !== "") {
-            const signedAtRaw = Number(response.headers.get("x-amz-meta-signed-at") ?? "0");
-            const payload: TrustedManifestPayload = {
-              namespace,
-              kind,
-              hash,
-              sha256: actualSha256,
-              sizeBytes: bytes.byteLength,
-              writer,
-              signedAt: Number.isFinite(signedAtRaw) ? signedAtRaw : 0,
-            };
-            trusted = await verifyTrustedManifest(payload, sig, trustedPublicKey);
-          }
+          const timestamp = response.headers.get("x-amz-meta-signed-at");
+          const signedAt = Number(timestamp);
+          const trusted = timestamp === String(signedAt) && await verified({
+            namespace, kind, hash, sha256: actualSha256, sizeBytes: bytes.byteLength, writer, signedAt,
+          }, sig);
           return {
             key,
             bytes,

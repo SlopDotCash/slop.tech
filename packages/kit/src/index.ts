@@ -1,4 +1,6 @@
 export * from "./kit.ts";
+export { ReviewComment } from "./review.ts";
+export { randomKey } from "./store.ts";
 export { NativeReceiptStatus, NativeTrack } from "./native.ts";
 export { readSurplusMessage, surplusModel } from "./surplus.vibe";
 export { checksRunKey, ListingSchema, pushId, RevisionArtifactSchema, RevisionChecksSchema, SourceRevisionSchema, type RevisionChecks, type RevisionIssue, type SourceRevision } from "./source-revision.ts";

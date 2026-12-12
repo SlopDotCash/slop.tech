@@ -1,6 +1,7 @@
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect, type Scope } from "effect";
+import { boxCacheSettings } from "@vc/cache";
 import { ids } from "@vc/kit";
 import { startBoxDaemon, type BoxDaemonConfig, type BoxDaemonHandle } from "./daemon.ts";
 import type { EgressPolicy } from "./egress.ts";
@@ -29,13 +30,12 @@ export function configFromEnv(env: Readonly<Record<string, string | undefined>>)
     org,
     project,
     container,
-    runTokenSecret: env.VC_BOX_SIGNING_MATERIAL ?? env.VC_RUN_SIGNING_MATERIAL ?? "dev-box-signing-material",
+    runTokenSecret: env.VC_BOX_SIGNING_MATERIAL ?? env.VC_RUN_SIGNING_MATERIAL ?? "",
     workspaceDir: env.VC_WORKSPACE_DIR ?? join(tmpdir(), `vc-workspace-${container}`),
     volumesRoot: env.VC_VOLUMES_ROOT,
     egressPolicy,
     controlUrl: env.VC_CONTROL_URL,
-    cacheUrl: env.VC_CACHE_URL,
-    cacheToken: env.VC_CACHE_AUTH,
+    ...boxCacheSettings(env),
     boatUrl: env.BOAT_API_URL,
     sandboxId: env.VC_SANDBOX_ID,
     boatApiKey: env.BOAT_API_KEY,

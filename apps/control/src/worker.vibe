@@ -7,10 +7,11 @@ import { marginOf, orgMargin, parseState as walletOf } from "../gen/billing.effe
 import { parseState as identityOf } from "../gen/identity.effect.vibe"
 import { makeWebRequest } from "./auth.platform.ts"
 import { Cells, sure } from "./cells.vibe"
-import { Credentials, MisnamedNeeds, StaffAudit, acting, edgeViewer, mayStepUp, misnamedNeeds, needsNothing, offers, organizationState, permits, recordStaffSupportAccess, scoped } from "./edge.auth.vibe"
+import { Credentials, MisnamedNeeds, ReviewLinks, StaffAudit, acting, edgeViewer, mayStepUp, misnamedNeeds, needsNothing, offers, organizationState, permits, recordStaffSupportAccess, scoped } from "./edge.auth.vibe"
 import { absoluteUrl, digest, sessionTag, webHeaders } from "./edge.web.ts"
 import { handleGitDirectPushed, handleGitRepoToken, handleGitSmartHttp } from "./git.vibe"
 import { ListsService, authorizeListRead, handleGetList, parseListSubscription, projectSnapshot, projectThreadState, type ListSubscription } from "./lists.vibe"
+import { reviewRequest } from "./review.web.vibe"
 import { downloadArchive, mirroredProject, acceptGitHubMerge, sourceHistory, sourceTool } from "./source.vibe"
 import { WalletStatus, interactiveWork, wholeOrg } from "./policies.vibe"
 
@@ -420,7 +421,7 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
     }
   }
   if (name === "builds_openDevice" && !(try mayOpenWork(at.cell, "infrastructure", who.value))) return { status: 409, reply: refused({ kind: "NoLease" }) }
-  if ((name === "prd_sendToAgent" || name === "swarm_retryTask") && !(try mayOpenWork(at.cell, "generation", who.value))) {
+  if ((name === "prd_sendToAgent" || name === "review_sendToAgent" || name === "swarm_retryTask") && !(try mayOpenWork(at.cell, "generation", who.value))) {
     return { status: 409, reply: refused({ kind: "NoLease" }) }
   }
   if (name === "identity_openSupportView") return try openSupportView(at.cell, who.value, raw, idem)
@@ -505,10 +506,20 @@ effect function listTools(edge: Edge) {
 
 effect function runTool(edge: Edge, matched: ReadonlyArray<string>) {
   const evidence = try signedIn(edge)
-  if (evidence === undefined) return unauthorized(edge.url)
   const header = edge.request.headers["idempotency-key"] ?? try sure(() => ids.make("IdemKey"))
   const name = Effect.try(() => decodeURIComponent(matched[1] ?? "")) catch () => ""
-  const called = try call(offeredTo(edge.tools, evidence), name, try body(edge), evidence, `api/${subjectOf(evidence)}/${header}` as IdemKey, edge.url)
+  if (evidence === undefined && !name.startsWith("review_")) return unauthorized(edge.url)
+  const raw = try body(edge)
+  if (name.startsWith("review_")) {
+    const db = Option.getOrUndefined(try Effect.serviceOption(ReviewLinks))?.publications
+    if (db) {
+      const handled = try reviewRequest(db, edge.request, originOf(edge.url), name, raw, evidence, header)
+      if (handled) return handled
+      if (evidence?.kind !== "session") return unauthorized(edge.url)
+    }
+  }
+  if (evidence === undefined) return unauthorized(edge.url)
+  const called = try call(offeredTo(edge.tools, evidence), name, raw, evidence, `api/${subjectOf(evidence)}/${header}` as IdemKey, edge.url)
   return json(called.reply, called.status)
 }
 

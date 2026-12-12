@@ -106,7 +106,7 @@ import { decodeUtf8, signStripePayload, verifyStripeSignature } from "./crypto.t
 import { PlanInvoiceNotice, StripeBilling, StripePaymentIntentId, stripeBillingLayer, stripeLivemode, walletCheckoutPurpose } from "./providers.vibe"
 import { DomainUsage, RefundAmount, StripeRefundNotice, walletRefund, walletRefundRows } from "./refunds.vibe"
 import { ApprovePlanInput, PaidInvoice, PlanAdjustment, PlanRelease, QuotePlanInput, Roster, StopRenewalInput, UnpaidRenewal } from "./plan.ts"
-import { adjustmentEvents, builderPlan, planReceipt, planRows } from "./builder-plans.vibe"
+import { adjustmentEvents, builderPlan, invoiceEvents, planReceipt, planRows } from "./builder-plans.vibe"
 import { BuyDomainInput, QuoteDomainInput } from "./domain-order.ts"
 import { registrationJob, registrationRows, type Registrar } from "./registration.vibe"
 import { ownerSender, roleOfActing, staffSender } from "./sender.auth.ts"
@@ -693,13 +693,7 @@ const billingListens = [
     type: "stripe.plan_invoice",
     recoveredBy: builderPlan.name,
     decode: PaidInvoice,
-    event: (invoice: typeof PaidInvoice.Type) => [{
-      event: invoice.elapsed ? { type: "archivePlan" as const, termEnd: invoice.periodEnd * 1000 } : {
-        type: "payPlan" as const, paidSeats: invoice.builders - invoice.previousBuilders,
-        amount: invoice.amount, termEnd: invoice.periodEnd * 1000,
-      },
-      detail: invoice,
-    }],
+    event: invoiceEvents,
     sender: () => succeed(staffSender()),
   },
   {
@@ -836,7 +830,7 @@ const stripeWebhook = {
       if (!org || !attempt) return []
       const invoice = (effect {
         const stripe = try StripeBilling
-        return try stripe.retrievePlanInvoice(paid.id)
+        return try stripe.retrievePlanInvoice(paid.id, "includeReversals")
       } |> Effect.provide(%, layer)) catch effect () => {
         throw { kind: "ProviderUnavailable" as const }
       }

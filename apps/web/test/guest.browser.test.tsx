@@ -23,19 +23,26 @@ it('Inspect an isolated example (spec/projects/index.md, "Story: Start a project
     await vi.waitFor(() => assert.equal(location.hash, hash))
   }
   try {
-    root.render(
-      <Suspense fallback={null}>
-        <Guest project="feed" />
-      </Suspense>,
-    )
-    await vi.waitFor(
-      () => {
-        const frame = host.querySelector("iframe")
-        assert.ok(frame?.contentWindow)
-        assert.throws(() => frame.contentWindow?.localStorage)
-      },
-      { timeout: 8000 },
-    )
+    for (const project of ["operator", "cash", "feed"] as const) {
+      root.render(
+        <Suspense fallback={null}>
+          <Guest key={project} project={project} />
+        </Suspense>,
+      )
+      await vi.waitFor(
+        () => {
+          assert.equal(host.querySelector<HTMLSelectElement>('select[aria-label="Project"]')?.value, project)
+          const frame = host.querySelector("iframe")
+          assert.ok(frame?.contentWindow)
+          assert.throws(() => frame.contentWindow?.localStorage)
+        },
+        { timeout: 8000 },
+      )
+      for (const tab of ["#chat", "#plan", "#build", "#publish", "#design"]) {
+        await visit(tab)
+        await vi.waitFor(() => assert.ok(host.querySelector('nav a[aria-current="page"][href="' + tab + '"]')))
+      }
+    }
     await visit("#design/components")
     const disconnected = "#design/components/ui-agent-connect-card/ui-agent-connect-card--disconnected"
     await visit(disconnected)

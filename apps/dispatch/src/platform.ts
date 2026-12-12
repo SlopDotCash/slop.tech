@@ -17,6 +17,7 @@ import {
   lookupTenant,
   productionRouteKey,
   lookupPrivatePreview,
+  lookupReviewPublication,
   verifiedArtifact,
   type D1DatabaseLike,
   type KvNamespaceLike,
@@ -94,12 +95,12 @@ export function resolveIngress(request: WebRequest, env: DispatchEnv) {
     if (!project) return undefined
     return { ...project, host: rawHost, asset: match[3], mount: stagingAppPath(project.orgSlug, project.projectSlug) }
   }
-  if (path.startsWith("/_slop/preview")) {
+  if (path.startsWith("/_slop/preview") || path.startsWith("/_slop/review")) {
     if (rawHost !== domains.exactHost || (rawHost !== "tenant.slop.tech" && rawHost !== "tenant-stage.slop.tech") ||
         !request.url.startsWith(`https://${rawHost}/`)) return undefined
-    const match = /^\/_slop\/preview\/([a-f0-9]{64})\/([a-f0-9]{40})(\/(?:[a-zA-Z0-9_.@-]+\/)*[a-zA-Z0-9_.@-]*)$/.exec(path)
+    const match = /^\/_slop\/(?:preview|review)\/([a-f0-9]{64})\/([a-f0-9]{40})(\/(?:[a-zA-Z0-9_.@-]+\/)*[a-zA-Z0-9_.@-]*)$/.exec(path)
     if (!match || !match[1] || !match[2] || !match[3]) return undefined
-    return { kind: "preview", mode: "private", host: rawHost, token: match[1], sha: match[2], asset: match[3] } as const
+    return { kind: "preview", mode: "private", host: rawHost, token: match[1], sha: match[2], asset: match[3], review: path.startsWith("/_slop/review/") } as const
   }
   if (domain !== undefined && rawHost !== domains.exactHost) {
     const target = parseDispatchHost(rawHost)
@@ -228,6 +229,10 @@ export async function invokeUserWorker(env: DispatchEnv, route: RouteRecord, for
 
 export async function lookupRoute(env: DispatchEnv, parsed: Exclude<ReturnType<typeof resolveIngress>, undefined | { readonly kind: "invalid" }>): Promise<RouteRecord | undefined> {
   if (parsed.mode === "private") {
+    if (parsed.review && env.ROUTES_DB) {
+      const share = await lookupReviewPublication(env.ROUTES_DB, parsed.host, { token: parsed.token }, clockNow(env))
+      return share?.route.revisionSha === parsed.sha ? share.route : undefined
+    }
     return env.ROUTES_DB ? lookupPrivatePreview(env.ROUTES_DB, parsed.host, parsed.token, parsed.sha, clockNow(env)) : undefined
   }
   if (parsed.mode === "tenant") {

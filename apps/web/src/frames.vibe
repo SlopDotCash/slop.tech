@@ -433,6 +433,7 @@ function walletCosts(raw: Record<string, unknown>, spent: number) {
 
 export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: ReadonlyArray<unknown>): unknown {
   if ("list" in watch || !isRecord(raw)) return raw
+  if (watch.area === "review") return rows?.find((row) => isRecord(row) && row.kind === "reviewBoard") ?? raw
   if (watch.area === "prd" && watch.key === "" && !Array.isArray(raw.sections)) {
     return { sections: rows?.filter((row) => isRecord(row) && row.kind === "section") ?? [] }
   }
