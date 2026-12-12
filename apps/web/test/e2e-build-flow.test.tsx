@@ -862,5 +862,29 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   await vi.waitFor(() => assert.strictEqual(window.location.pathname, `/${srv.orgId}/${projectId}/design`))
   assert.strictEqual(new URLSearchParams(window.location.search).get("thread"), threadId)
   assert.strictEqual(new URLSearchParams(window.location.search).get("view"), "edit")
+  const running = { ...waitingPlan, stage: "Working", mode: "Build", need: "NoNeed", agents: 1 }
+  const writing = [{ kind: "chat_meta", title: "Todo Pro", turns: [], draftAttachments: [],
+    buildState: { phase: "writing", currentStep: "Repairing failed checks", sha, runKey, steps: [] } }]
+  act(() => srv.publish(chatSub, running, writing))
+  visit("Chat")
+  await clickButton("Stop")
+  await vi.waitFor(() => assert.strictEqual(srv.toolCalls.find((c) => c.tool === "chat_stopAgent")?.input.thread, threadId))
+  act(() => srv.publish(chatSub, { ...running, stopped: true, agents: 0 }, writing))
+  const stopped = () => {
+    assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent?.trim() === "Stop"))
+    assert.isNull(document.querySelector('[aria-label="Build progress"]'))
+  }
+  await vi.waitFor(stopped)
+  visit("Build")
+  await page.shows("Build stopped")
+  stopped()
+  visit("Chat")
+  const composer = await vi.waitFor(() => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message coordinator"]') ?? assert.fail("no composer"))
+  setInput(composer, "Keep the assignment filter")
+  await clickButton("Send")
+  await vi.waitFor(() => {
+    assert.strictEqual(srv.toolCalls.find((c) => c.tool === "chat_steer")?.input.thread, threadId)
+    assert.isNotNull(document.querySelector('[aria-label="Build progress"]'))
+  })
   assert.strictEqual(connectionState(), "connected")
 })

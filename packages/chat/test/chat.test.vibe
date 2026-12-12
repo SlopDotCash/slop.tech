@@ -1083,9 +1083,44 @@ it.live(`Talk to one chat per project: competing edits pause on conflict and onl
     try done<ThreadSnapshot>(try transport.tool("chat_steer", { ...toRebase, note: "Update the title in the app" }, ids.make("IdemKey")), "steer the rebased app")
     const updated = try submit("chat_readThread", toRebase)
     try same([updated.state.stage, updated.buildState.requirements, updated.buildState.listing], ["Review", changes.requirements, changes.listing])
-    const history = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
-    const last = JSON.stringify(Schema.decodeUnknownSync(Schema.Struct({ messages: Schema.Array(Schema.Unknown) }))(history.json).messages.at(-1))
+    effect function prompts() {
+      const history = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
+      return (try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Unknown) }))(history.json)).messages
+    }
+    const history = try prompts()
+    const last = JSON.stringify(history.at(-1))
     try check(last.includes("Pick weekdays in the calendar.") && last.includes("src/components/Calendar.tsx"), "the next edit uses the PRD and component from the rebased commit")
     try same(try head(repo, "main"), reverted.buildState.sha)
+
+    const branch = `thread/${toRebase.thread}`
+    const requirements = "Include the new holiday calendar."
+    provide makeChatProviders(buildSecrets, endpoints) {
+      const moved = try (try ChatProviders).executeWorkspace({
+        ...toRebase, branch, baseSha: updated.buildState.sha, operationId: ids.make("IdemKey"), canPublish: Effect.succeed(true),
+        context: { format: "slop.tech/1", requirements, listing: changes.listing },
+        files: [{ path: "src/components/Holidays.tsx", content: "export function Holidays() { return <span>Holidays</span> }" }],
+        commitMessage: "Add holiday calendar outside Chat",
+      })
+      if (!moved.pushed) throw new UnexpectedReply({ label: "move the thread branch" })
+    }
+    const external = try head(repo, branch)
+    try check(Boolean(external) && external !== updated.buildState.sha, "the thread advanced outside Chat")
+    const from: CellRef = { kind: "project", org, project }
+    const target: CellRef = { kind: "thread", ...toRebase }
+    const key = updated.buildState.runKey as InstanceKey
+    const late = wireSignal(from, target, toRebase.thread as unknown as InstanceKey, "checksResultChat", {
+      runKey: key, threadId: toRebase.thread, passed: false, failedStage: "Types", repairable: true,
+    }, 30)
+    try (try cells.at(target)).command({ kind: "signal", signal: { ...late, cause: { cell: from, area: "checks", key, seq: 30 } } })
+    const stale = try submit("chat_readThread", toRebase)
+    try same([stale.state.stage, stale.buildState.phase, try head(repo, branch)], ["Waiting", "failed", external])
+    try same(try prompts(), history)
+    try scriptReplies(endpoints.llm, appReply("Upcoming holidays"))
+    try done<ThreadSnapshot>(try transport.tool("chat_answer", { ...toRebase, answer: "Show the new calendar." }, ids.make("IdemKey")), "continue from the updated thread")
+    const resumed = try submit("chat_readThread", toRebase)
+    try same([resumed.state.stage, resumed.buildState.requirements, resumed.buildState.sha], ["Review", requirements, try head(repo, branch)])
+    try check(resumed.buildState.sha !== external, "a new instruction publishes from the updated branch")
+    const prompt = JSON.stringify((try prompts()).at(-1))
+    try check(prompt.includes("src/components/Holidays.tsx") && prompt.includes(requirements), "the next prompt reads the latest files and requirements")
   }
 }, 180_000)

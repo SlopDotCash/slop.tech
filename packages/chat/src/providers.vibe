@@ -37,7 +37,10 @@ const StudioContext = Schema.Struct({
   requirements: Schema.optional(Schema.String.check(Schema.isMaxLength(32000))),
   listing: Schema.optional(ListingSchema),
 })
-type WorkspaceRead = Workspace & EditorOperation & { readonly threadSha?: string }
+type WorkspaceRead = Workspace & EditorOperation & {
+  readonly threadSha?: string
+  readonly cache?: { readonly kind: "instruction" | "repair"; readonly files: Readonly<Record<string, string>> }
+}
 const EditorSnapshot = Schema.fromJsonString(Schema.Struct({
   files: Schema.Record(Schema.String.check(Schema.isPattern(viewPath)), Schema.String),
   entry: Schema.String,
@@ -174,13 +177,13 @@ effect function getJson(url: string, headers: Readonly<Record<string, string>>, 
   return response.json catch effect () => { throw retryable }
 }
 
-effect function workspaceHead(remote: string, token: string) {
+effect function workspaceHead(remote: string, token: string, candidates: ReadonlyArray<string>) {
   const request = HttpClientRequest.setHeader(HttpClientRequest.get(`${remote}/info/refs?service=git-upload-pack`), "authorization", `Bearer ${token}`)
   const response = HttpClient.execute(request) catch effect () => { throw retryable }
   if (response.status !== 200) throw retryable
   const refs = response.arrayBuffer catch effect () => { throw retryable }
   const bytes = new Uint8Array(refs)
-  for (const ref of ["refs/heads/main", "HEAD"]) {
+  for (const ref of candidates) {
     const sha = advertisedCommit(bytes, ref)
     if (sha) return { ref, sha }
   }
@@ -559,13 +562,21 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
     if (!repo) throw retryable
     if (!(try input.canPublish)) throw terminal
     const token = try mintToken(repo.name, "read")
-    if (input.threadSha !== undefined && (!Schema.is(SourceRevisionSchema.fields.sha)(input.threadSha) || input.branch !== `thread/${input.thread}`)) throw terminal
-    const head = input.threadSha === undefined
-      ? try editorRequest(workspaceHead(repo.remote, token))
-      : { ref: `refs/heads/${input.branch}`, sha: input.threadSha }
+    if (input.branch !== `thread/${input.thread}` || (input.threadSha !== undefined && !Schema.is(SourceRevisionSchema.fields.sha)(input.threadSha))) throw terminal
+    const branch = `refs/heads/${input.branch}`
+    const head = input.threadSha !== undefined && !input.cache
+      ? { ref: branch, sha: input.threadSha }
+      : try editorRequest(workspaceHead(repo.remote, token, input.threadSha ? [branch] : [branch, "refs/heads/main", "HEAD"]))
+    if (!head && input.threadSha) return { kind: "blocked", message: "The thread branch is unavailable. Check the repository before continuing." }
+    if (input.cache?.kind === "repair" && (!input.threadSha || head?.sha !== input.threadSha)) {
+      return { kind: "blocked", message: "The branch changed after checks ran. Send a new instruction to use its latest revision." }
+    }
     if (!head) return { kind: "empty" }
     const { ref, sha } = head
     if (!(try input.canPublish)) throw terminal
+    if (input.cache && input.threadSha === sha && Object.keys(input.cache.files).length > 0) {
+      return { kind: "ready", sha, files: input.cache.files }
+    }
     return try Effect.acquireUseRelease(
       editorFor(input, true),
       (editor) => effect {

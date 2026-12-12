@@ -604,13 +604,15 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
     }
     const effectivePrompt = jobInput.latestText.trim()
     if (effectivePrompt === "" && jobInput.attachments.length === 0) return admit ? stopped("Describe what you want to build or attach a file to continue.") : []
-    const beginning = !jobInput.prepared && Object.keys(jobInput.previousFiles).length === 0
-    const seed = beginning
-      ? (providers.readWorkspace({ ...jobInput, operationId, canPublish }) catch effect (failure) => {
+    const seed = jobInput.prepared
+      ? { kind: "empty" as const }
+      : (providers.readWorkspace({
+          ...jobInput, operationId, canPublish,
+          cache: { kind: jobInput.repairs ? "repair" : "instruction", files: jobInput.previousFiles },
+        }) catch effect (failure) => {
           if (failure.retryable && !lastAttempt) throw failure
           return undefined
         })
-      : { kind: "empty" as const }
     if (!seed) return stopped("I could not read the current project. Retry when the repository is available.")
     if (seed.kind === "blocked") return stopped(seed.message)
     const base = seed.kind === "ready" ? seed.sha : jobInput.threadSha ?? null
@@ -618,7 +620,9 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
     if (changed && jobInput.mode !== "Plan") return stopped("The project changed after this plan was drafted. Review an updated plan before building.")
     const previousFiles = seed.kind === "ready" ? seed.files : jobInput.previousFiles
     const existing = seed.kind === "ready" ? seed.project : undefined
-    const requirements = changed ? existing?.requirements : jobInput.requirements ?? existing?.requirements
+    const moved = jobInput.threadSha !== undefined && jobInput.threadSha !== base
+    const requirements = changed || (moved && jobInput.planBase === undefined) ? existing?.requirements : jobInput.requirements ?? existing?.requirements
+    const listing = moved ? existing?.listing : jobInput.listing ?? existing?.listing
     let generated: ParsedCodePlan | undefined = jobInput.prepared
     if (!generated) {
       const attachments: Array<PromptAttachment> = []
@@ -631,11 +635,9 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
         if (content === undefined) return stopped("An attached file could not be verified. Your message is saved. Retry when the file is available.")
         attachments.push({ ...file, content })
       }
-      if (beginning || jobInput.attachments.some((file) => file.sha256)) {
-        const afterRead = try admission
-        if (afterRead === "superseded") return []
-        if (afterRead !== "ready") return stopped(blockedWork[afterRead])
-      }
+      const afterRead = try admission
+      if (afterRead === "superseded") return []
+      if (afterRead !== "ready") return stopped(blockedWork[afterRead])
       const prompt = buildConversationPrompt({ ...jobInput, requirements, previousFiles })
       const reply = providers.coordinate(prompt, attachments, undefined, chatSystemPrompt(jobInput.mode)) catch effect (failure) => {
         if (failure.retryable && !lastAttempt) throw failure
@@ -666,7 +668,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       if (jobInput.owner) {
         const prepared = {
           ...jobInput, prepared: generated, previousFiles, threadSha: base ?? undefined,
-          requirements, listing: jobInput.listing ?? existing?.listing,
+          requirements, listing,
         } satisfies CoordinateJobInput
         return { events: [], result: { kind: "prepared" as const, input: prepared } }
       }
@@ -689,7 +691,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
     if (beforePush !== "ready") return stopped(blockedWork[beforePush])
     const context = {
       format: "slop.tech/1" as const,
-      listing: generated.listing ?? jobInput.listing ?? existing?.listing,
+      listing: generated.listing ?? listing,
       requirements: generated.requirements ?? requirements,
     }
     const exec: WorkspaceExecResult = providers.executeWorkspace({
