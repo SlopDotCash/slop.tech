@@ -12,6 +12,7 @@ import { WalletStatus, interactiveWork, wholeOrg } from "./policies.vibe"
 
 export service AuthService {
   readonly handle: (request: globalThis.Request) => Promise<globalThis.Response>
+  readonly projectRoster?: (organizationId: string) => Promise<void>
 }
 
 type Request = HttpServerRequest.HttpServerRequest
@@ -310,6 +311,12 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
     return { status: 409, reply: refused({ kind: "NoLease" }) }
   }
   const reply = try (try Cells).command(at.cell, { kind: "tool", tool: name, acting: who.value, input: raw, idem })
+  if ((name === "identity_restore" || name === "identity_reinstate") && reply.kind === "done" && at.cell.kind === "org") {
+    const auth = try Effect.serviceOption(AuthService)
+    const project = Option.getOrUndefined(auth)?.projectRoster
+    const org = at.cell.org
+    if (project) try promise(() => project(org))
+  }
   if (name === "billing_topUp" && reply.kind === "done") return try openWalletCheckout(at.cell, who.value, reply.value, idem, url)
   if ((name === "billing_quoteFee" || name === "billing_acceptFee") && reply.kind === "done") {
     const { fee, feeCost } = try orDie(Schema.decodeUnknownEffect(FeeReceipt)(reply.value))

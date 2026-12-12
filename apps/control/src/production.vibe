@@ -55,6 +55,10 @@ export function productionAuthBundle(deps: AuthWorkerDeps): AuthWorkerBundle {
   }
 
   const auth: AuthService.Shape = {
+    projectRoster: bootstrap && (async (org) => {
+      await getAuth()
+      await bootstrap.project(org)
+    }),
     handle: async (request) => {
       if (authSecret === "") {
         return makeJsonWebResponse({ error: "authentication is not configured: AUTH_SECRET is required" }, 503)

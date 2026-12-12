@@ -851,7 +851,13 @@ export effect function makeAuth(setup: AuthSetup) {
 
 export async function ensureAuthSchema(auth: Auth, db?: AuthD1Database) {
   const migrations = await getMigrations(auth.options)
-  await migrations.runMigrations()
+  try {
+    await migrations.runMigrations()
+  } catch (error) {
+    if (!(error instanceof Error) || !/duplicate column name: issuedAfterClosure\b/i.test(error.message)) throw error
+    const remaining = await getMigrations(auth.options)
+    await remaining.runMigrations()
+  }
   if (db === undefined) return
   await ensureTombstoneTable(db)
   await db.prepare(`CREATE TRIGGER IF NOT EXISTS control_keep_last_passkey BEFORE DELETE ON passkey

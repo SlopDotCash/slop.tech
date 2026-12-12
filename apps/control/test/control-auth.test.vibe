@@ -487,6 +487,13 @@ it.live(`Work as a team: resume interrupted setup, give the verified founder one
       assert.strictEqual((await post("accept-invitation", await invite(), joinedCookie)).status, 200)
       assert.notStrictEqual((await member())?.tenure, renewedTenure)
       assert.deepStrictEqual(await seats(), twoBuilders)
+      assert.strictEqual((await tool("identity_suspend", staffHeaders)).status, 200)
+      assert.strictEqual((await post("leave", { organizationId }, joinedCookie)).status, 200)
+      assert.strictEqual((await tool("identity_reinstate", staffHeaders)).status, 200)
+      assert.deepStrictEqual(await seats(), oneBuilder)
+      assert.isUndefined(await identityFrame())
+      assert.strictEqual((await post("accept-invitation", await invite(), joinedCookie)).status, 200)
+      assert.deepStrictEqual(await seats(), twoBuilders)
       assert.strictEqual((await post("leave", { organizationId }, joinedCookie)).status, 200)
       assert.deepStrictEqual(await seats(), oneBuilder)
       assert.isUndefined(await identityFrame())
@@ -576,6 +583,8 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
       emailRateLimit: { windowMs: 10 * 60_000, max: 3 },
     })
     try promise(() => ensureAuthSchema(auth, mem.db))
+    try promise(() => mem.db.prepare("ALTER TABLE invitation DROP COLUMN issuedAfterClosure").run())
+    try promise(() => Promise.all([ensureAuthSchema(auth, mem.db), ensureAuthSchema(auth, mem.db)]))
     const creds = productionCredentials({
       auth: () => Promise.resolve(auth),
       origin: () => base,
