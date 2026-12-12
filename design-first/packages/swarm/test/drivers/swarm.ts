@@ -60,7 +60,8 @@ function toolFor(run: Run, key: string, event: Event, by: unknown): { readonly t
   const base = { org: run.org, project: run.project, goal: key };
   switch (event.type) {
     case "report": return { tool: "swarm_report", input: { ...base, task: event.task, activity: event.activity }, task: event.task };
-    case "handIn": return { tool: "swarm_handIn", input: { ...base, task: event.task }, task: event.task };
+    case "handIn":
+    case "abandon": return { tool: `swarm_${event.type}`, input: { ...base, task: event.task }, task: event.task };
     case "conflict":
     case "failChecks":
     case "loseTask":
