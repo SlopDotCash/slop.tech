@@ -394,7 +394,8 @@ const invalidPlan = new StripeProviderError({ message: "Invalid Stripe plan rece
 
 const invalidCheckout = new StripeProviderError({ message: "Invalid plan Checkout session", status: 502, retryable: true })
 
-type PlanRequest = (path: string, fields?: Readonly<Record<string, string | number | boolean>>, key?: string) => unknown!StripeProviderError
+type StripeForm = Parameters<typeof encodeForm>[0]
+type PlanRequest = (path: string, fields?: StripeForm, key?: string) => unknown!StripeProviderError
 
 function checkoutMatches(input: PlanCheckout, session: PlanContract["CheckoutState"]["Type"]) {
   return session.amount_subtotal === planFee(input.builders) && session.amount_total === session.amount_subtotal &&
@@ -1009,7 +1010,7 @@ export function stripeBillingLayer(
     effect {
       const http = try HttpClient.HttpClient
 
-      effect function postForm<T>(path: string, fields: Readonly<Record<string, string | number | boolean | undefined>>, idempotencyKey?: string, version?: string): T!StripeProviderError {
+      effect function postForm<T>(path: string, fields: StripeForm, idempotencyKey?: string, version?: string): T!StripeProviderError {
         if (base === "") {
           throw new StripeProviderError({ message: "stripe endpoint not configured", status: 503, retryable: true })
         }
@@ -1064,7 +1065,7 @@ export function stripeBillingLayer(
         return json as T
       }
 
-      effect function planRequest(path: string, fields?: Readonly<Record<string, string | number | boolean>>, key?: string) {
+      effect function planRequest(path: string, fields?: StripeForm, key?: string) {
         if (planMode === undefined) throw new StripeProviderError({ message: "Stripe configuration does not match this site", status: 503, retryable: false })
         const request = fields === undefined ? getJson<unknown>(path, planVersion) : postForm<unknown>(path, fields, key, planVersion)
         return try (request |> Effect.provideService(%, FetchHttpClient.RequestInit, { redirect: "manual" }))
@@ -1127,10 +1128,7 @@ export function stripeBillingLayer(
         },
         ...stripePlans(planRequest, origin, base, twin, contract),
         effect createRefund(input) {
-          if (stripeLivemode(apiKey) === undefined) {
-            throw new StripeProviderError({ message: "stripe API key not configured", status: 503, retryable: false })
-          }
-          const reply = try postForm<unknown>(
+          const reply = try planRequest(
             "/v1/refunds",
             {
               payment_intent: input.paymentIntent,

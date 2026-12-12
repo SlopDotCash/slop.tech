@@ -777,8 +777,10 @@ const stripeWebhook = {
     if (!valid) throw { kind: "Unsigned" as const }
     const notice = Schema.decodeUnknownEffect(StripeNotice)(text) catch () => undefined
     if (notice === undefined || notice.livemode !== livemode) throw { kind: "Unsigned" as const }
-    if (notice.account != null || notice.context != null || Option.isNone(inputs) ||
-        stripePlanMode(inputs.value.secrets, inputs.value.endpoints) !== livemode) return []
+    if (notice.account != null || notice.context != null) return []
+    if (Option.isNone(inputs) || stripePlanMode(inputs.value.secrets, inputs.value.endpoints) !== livemode) {
+      throw { kind: "ProviderUnavailable" as const }
+    }
     const refundNotice = notice.type === "refund.created" || notice.type === "refund.updated" || notice.type === "refund.failed"
     if (refundNotice) {
       const refund = Schema.decodeUnknownEffect(StripeRefundNotice)(notice.data.object) catch () => undefined

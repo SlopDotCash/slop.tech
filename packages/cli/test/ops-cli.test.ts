@@ -218,7 +218,14 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
     const updates = () => server.calls.filter((call) => call.method === "POST");
     vi.stubGlobal("fetch", route);
     vi.stubEnv("STRIPE_SECRET_KEY", key);
+    vi.stubEnv("STRIPE_WEBHOOK_SECRET", "");
+    vi.stubEnv("SLOP_CONTROL_DOMAIN", "slop.tech");
     try {
+      expect((await apply()).code).toBe(1);
+      vi.stubEnv("STRIPE_WEBHOOK_SECRET", "whsec_fixture");
+      vi.stubEnv("SLOP_CONTROL_DOMAIN", "staging.slop.tech");
+      expect((await apply()).code).toBe(1);
+      vi.stubEnv("SLOP_CONTROL_DOMAIN", "slop.tech");
       expect((await invoke("--ensure")).code).toBe(2);
       expect((await invoke("--stage=staging", "--stage", "production", "--ensure")).code).not.toBe(0);
       expect((await invoke("--stage", "staging", "--ensure")).code).toBe(1);
@@ -274,6 +281,11 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
       current = { ...current, url: "https://staging.slop.tech/hooks/stripe", livemode: false };
       identity = { ...identity, id: "acct_1UkBEUR7FXudS6o1" };
       expect((await invoke("--stage", "staging")).json).toMatchObject({ ok: true, data: { account: identity.id, live: false } });
+      vi.stubEnv("SLOP_STAGING_CONTROL_DOMAIN", "");
+      expect((await invoke("--stage", "staging", "--ensure")).code).toBe(1);
+      vi.stubEnv("SLOP_STAGING_CONTROL_DOMAIN", "staging.slop.tech");
+      expect((await invoke("--stage", "staging", "--ensure")).code).toBe(0);
+      expect(updates()).toHaveLength(2);
     } finally {
       vi.unstubAllEnvs();
       vi.unstubAllGlobals();

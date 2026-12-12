@@ -762,11 +762,16 @@ Spec: [billing](../billing/). Prototype: `#usage`, `#pricing`.
   reversal final.
   The workspace can close once any outstanding checkout is
   resolved and its subscription has ended. Closing invalidates quotes.
+  A replacement quote requires fresh approval. An earlier passkey request
+  cannot authorize the replacement.
 - **Wallet**: prepaid dollars that pay for usage past what the plan includes;
   the plan fee is charged to the card, which an Owner or a Billing member
   changes on Billing. Only an Owner or a Billing member moves money: tops
   up, turns on automatic top-up, replaces the card, asks for a refund, sets
-  caps and applies a deal key. Top up from $10; automatic top-up of $25
+  caps and applies a deal key. The top-up amount stays fixed from the
+  first request through passkey confirmation. If approval expires, the
+  payer can edit the amount and start a fresh approval. A top-up starts
+  at $10. Automatic top-up adds $25
   when the wallet, counting included usage and trial credit, holds under
   $5, if the user turns it on. A paid balance buys
   only VibeCloud services, cannot be transferred and does not expire; it is
@@ -947,6 +952,10 @@ parties through an outbound proxy that adds credentials outside the box.
 
 The page shows a signed-in trial ($5 of usage, 30 days, no card) and Builder
 ($25 per builder a month with $5 of shared credit for each paid builder).
+From pricing, visitors can sign in, finish setup or open their workspace’s
+Billing page. With several workspaces they choose which one. An Owner or
+Billing member reviews and approves the quote there. Opening Billing and
+adding funds to the wallet do not start a subscription.
 Model calls are included. The calculator applies a 20% markup to hosting
 and builds. Explain the hourly rounding for machines and browser tests beside
 the markup. The estimate and full price list follow the [billing rules](../billing/prices.md).

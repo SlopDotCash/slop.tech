@@ -117,15 +117,30 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
     }, endpoints: twins.endpoints }
     const sig = try promise(() => signStripePayload(testWebhookSecret, nowSec, rawCheckout))
     const staleSig = try promise(() => signStripePayload(testWebhookSecret, nowSec - 301, rawCheckout))
-    const webhookOk = try (
-      env.receiveWebhook(
-        "stripe",
-        makeHeaders({ "stripe-signature": sig, "content-type": "application/json" }),
-        rawCheckout,
-      )
-        |> Effect.provideService(%, ProviderInputs, stripeInputs)
-        |> Effect.provideService(%, Clock, env.clock)
-    )
+    const wallet = (ref: CellRef, viewer: Acting) => effect {
+      const live = try env.at(ref)
+      const frames = try (live.watch("billing", "" as InstanceKey, viewer) |> Stream.take(%, 1) |> Stream.runCollect(%))
+      return frames[0]?.state as Wallet
+    }
+    const checkoutDelivery = env.receiveWebhook(
+      "stripe",
+      makeHeaders({ "stripe-signature": sig, "content-type": "application/json" }),
+      rawCheckout,
+    ) |> Effect.provideService(%, Clock, env.clock)
+    const unavailableSite = try Effect.provideService(checkoutDelivery, ProviderInputs, {
+      ...stripeInputs, secrets: { ...stripeInputs.secrets, VC_ORIGIN: "https://slop.tech" },
+    })
+    const beforeRetry = try wallet(orgCell, owner)
+    const corrected = Effect.provideService(checkoutDelivery, ProviderInputs, stripeInputs)
+    const webhookOk = try corrected
+    const afterRetry = try wallet(orgCell, owner)
+    const webhookReplay = try corrected
+    const afterReplay = try wallet(orgCell, owner)
+    try Effect.try(() => {
+      assert.deepStrictEqual([unavailableSite.status, unavailableSite.accepted], [503, 0])
+      assert.deepStrictEqual([webhookOk.accepted, webhookReplay.status], [1, 200])
+      assert.deepStrictEqual([beforeRetry.balance, afterRetry.balance, afterReplay.balance], [0, 2000, 2000])
+    })
     const webhookBad = try (
       env.receiveWebhook(
         "stripe",
@@ -151,6 +166,8 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
     )
     const uncreditedPayments = try Effect.forEach([
       { ...paidWalletTopUp, livemode: true },
+      { ...paidWalletTopUp, account: "acct_other" },
+      { ...paidWalletTopUp, context: "acct_other" },
       { ...paidWalletTopUp, data: { object: { ...paidWalletTopUp.data.object, livemode: true } } },
       { ...paidWalletTopUp, data: { object: { ...paidWalletTopUp.data.object, id: "cs_live_other" } } },
       { ...paidWalletTopUp, data: { object: { ...paidWalletTopUp.data.object, payment_status: "unpaid" } } },
@@ -224,11 +241,6 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
           cause: { cell: from, area: "containers", key: "" as InstanceKey, seq },
         },
       })
-    }
-    const wallet = (ref: CellRef, viewer: Acting) => effect {
-      const live = try env.at(ref)
-      const frames = try (live.watch("billing", "" as InstanceKey, viewer) |> Stream.take(%, 1) |> Stream.runCollect(%))
-      return frames[0]?.state as Wallet
     }
     const spending = () => Effect.map(wallet(orgCell, owner), (w) => w.spent)
     try reading(first, 1, 719)
@@ -527,15 +539,16 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       const duplicate = try verifiedInvoice({ ...notice, id: "evt_repeated_plan" })
       const unrelated = try verifiedInvoice({ ...notice, data: { object: { ...notice.data.object, parent: null } } })
       const mismatched = try verifiedInvoice({ ...notice, data: { object: { ...notice.data.object, customer: "cus_wrong" } } })
-      const live = try verifiedInvoice({ ...notice, livemode: true, data: { object: { ...notice.data.object, livemode: true } } },
-        { ...planInputs.secrets, STRIPE_SECRET_KEY: "rk_live_disabled" })
+      const live = try Effect.result(verifiedInvoice({ ...notice, livemode: true, data: { object: { ...notice.data.object, livemode: true } } },
+        { ...planInputs.secrets, STRIPE_SECRET_KEY: "rk_live_disabled" }))
       try Effect.try(() => {
         assert.deepStrictEqual([unavailable.status, unavailable.accepted], [503, 0])
         assert.deepStrictEqual(verified, [{
           cell: orgCell, type: "stripe.plan_invoice", body: first, receipt: `stripe:plan:${receipt.subscription}:${receipt.invoice}`,
         }])
         assert.deepStrictEqual(duplicate, verified)
-        assert.deepStrictEqual([unrelated, mismatched, live], [[], [], []])
+        assert.deepStrictEqual([unrelated, mismatched], [[], []])
+        assert.strictEqual(live._tag === "Failure" && live.failure.kind, "ProviderUnavailable")
       })
       const production = { VC_ORIGIN: "https://slop.tech", STRIPE_SECRET_KEY: "rk_live_slop_twin", STRIPE_WEBHOOK_SECRET: "whsec_slop_production_twin" }
       const api = { ...twins.endpoints, stripe: "https://api.stripe.com" }
@@ -551,6 +564,8 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
             const provider = try StripeBilling
             const topUp = try Effect.result(provider.createCheckoutSession({ orgId: org, amount: 2000 }))
             try Effect.try(() => assert.isTrue(topUp._tag === "Failure" && topUp.failure.status === 503 && !topUp.failure.retryable))
+            const refund = try Effect.result(provider.createRefund({ paymentIntent: first.paymentIntent, amount: 100, idempotencyKey: "refund:disabled" }))
+            try Effect.try(() => assert.isTrue(refund._tag === "Failure" && refund.failure.status === 503 && !refund.failure.retryable))
             return try Effect.result(provider.createPlanCheckoutSession(plan))
           } |> Effect.provide(%, stripeBillingLayer(secrets, endpoints)))
           try Effect.try(() => assert.isTrue(blocked._tag === "Failure" && blocked.failure.status === 503 && !blocked.failure.retryable))
@@ -1138,7 +1153,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       assert.strictEqual(webhookBad.status, 401)
       assert.strictEqual(webhookFailClosed.status, 401)
       assert.strictEqual(webhookStale.status, 401)
-      assert.deepStrictEqual(uncreditedPayments, [[401, 0], [200, 0], [200, 0], [200, 0], [200, 0], [200, 0], [200, 0], [200, 0], [200, 0]])
+      assert.deepStrictEqual(uncreditedPayments, [[401, 0], ...Array.from({ length: 10 }, () => [200, 0])])
       assert.strictEqual(autoOn.kind === "refused" ? autoOn.why.kind : autoOn.kind, "NotAnInput")
       assert.strictEqual(feeQuoted.kind, "done")
       assert.strictEqual(feeAccepted.kind, "done")

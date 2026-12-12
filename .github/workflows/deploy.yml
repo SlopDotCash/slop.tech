@@ -90,11 +90,7 @@ jobs:
             echo '::error::A newer commit reached main during the build. Deploy the latest checked commit.'
             exit 1
           fi
-      - name: Verify Stripe account and reconcile Slop webhook events
-        env:
-          STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
-        run: pnpm --silent cli stripe-webhook --stage "$DEPLOY_STAGE" --ensure --json
-      - name: Deploy and verify ${{ env.DEPLOY_STAGE }}
+      - name: Verify Stripe, deploy and verify ${{ env.DEPLOY_STAGE }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -134,4 +130,5 @@ jobs:
             fi
           done
           pnpm exec alchemy provider check-env --provider Cloudflare
+          pnpm --silent cli stripe-webhook --stage "$DEPLOY_STAGE" --ensure --json
           pnpm cli deploy --stage "$DEPLOY_STAGE" --verify

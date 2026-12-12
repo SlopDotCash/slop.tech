@@ -110,9 +110,18 @@ function stripeClient(stage: Stage, key: string) {
 
 async function reconcile(stage: Stage, ensure: boolean): Promise<CommandResult> {
   const target = targets[stage];
-  const key = process.env.STRIPE_SECRET_KEY;
+  const key = process.env.STRIPE_SECRET_KEY?.trim();
   if (!key || !(target.live ? /^(sk|rk)_live_\S+$/ : /^(sk|rk)_test_\S+$/).test(key)) {
     return { ok: false, message: "Set STRIPE_SECRET_KEY to a key matching the requested stage." };
+  }
+  const domain = stage === "production"
+    ? process.env.SLOP_CONTROL_DOMAIN?.trim().toLowerCase() || "slop.tech"
+    : process.env.SLOP_STAGING_CONTROL_DOMAIN?.trim().toLowerCase();
+  if (ensure && domain !== new URL(target.url).hostname) {
+    return { ok: false, message: "The Slop control domain must match the Stripe webhook host before updating events." };
+  }
+  if (ensure && !/^whsec_\S+$/.test(process.env.STRIPE_WEBHOOK_SECRET?.trim() ?? "")) {
+    return { ok: false, message: "Set STRIPE_WEBHOOK_SECRET for this stage before updating events." };
   }
   try {
     const client = stripeClient(stage, key);

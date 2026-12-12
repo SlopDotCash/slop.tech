@@ -144,6 +144,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   const checkoutUrl = "https://checkout.stripe.com/g/pay/cs_test_wallet"
   let checkoutAsk = ids.make("AskId")
   let planQuote = ids.make("IdemKey")
+  const replaceQuote = () => (planQuote = ids.make("IdemKey"))
   let domainOrder = ids.make("IdemKey")
   const domainProject = ids.make("ProjectId")
   let checkoutIdem: string | ReadonlyArray<string> | undefined
@@ -412,11 +413,10 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   if (options.checkoutOrg !== undefined) {
     rowsBySub.set(`org:${options.checkoutOrg}/billing/`, [{ kind: "walletRefunds", organizationActive: true, refundableCents: 4200 }])
   }
-  const publish = (sub: string, nextState: unknown, rows?: ReadonlyArray<unknown>) => {
+  const publish = (sub: string, nextState: unknown, rows?: ReadonlyArray<unknown>, position = ++seq) => {
     scenes[sub] = nextState
     if (rows !== undefined) rowsBySub.set(sub, rows)
-    seq += 1
-    const frame = { seq, state: nextState, rows: rowsBySub.get(sub) }
+    const frame = { seq: position, state: nextState, rows: rowsBySub.get(sub) }
     const payload = `event: frame\ndata: ${JSON.stringify({ sub, frame })}\n\n`
     const clients = watchers.get(sub)
     if (!clients) return
@@ -854,8 +854,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           return writeJson(req, res, 200, { kind: "done", seq: 0, value: { orderId: domainOrder } })
         }
         if (tool === "billing_quotePlan" && options.checkoutOrg !== undefined && body.org === options.checkoutOrg && Number.isInteger(body.revision)) {
-          planQuote = ids.make("IdemKey")
-          return writeJson(req, res, 200, { kind: "done", seq, value: { quoteId: planQuote } })
+          return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: { quoteId: replaceQuote() } })
         }
         if ((tool === "billing_topUp" || tool === "billing_refund" || tool === "billing_reserveDomain" ||
             tool === "billing_approvePlan" || tool === "billing_stopRenewal") && options.checkoutOrg !== undefined) {
@@ -876,7 +875,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
               : tool === "billing_approvePlan" ? { quoteId: planQuote }
               : tool === "billing_stopRenewal" ? { periodEnd: body.periodEnd, renewing: body.renewing }
               : tool === "billing_refund" ? { kind: "refundRequested", amount: body.amount } : { checkoutUrl }
-            return writeJson(req, res, 200, { kind: "done", seq: 0, value })
+            return writeJson(req, res, 200, { kind: "done", seq: ++seq, value })
           }
           if (checkoutIdem !== idem) {
             checkoutAsk = ids.make("AskId")
@@ -1085,6 +1084,8 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     },
     checkoutAsk: () => checkoutAsk,
     planQuote: () => planQuote,
+    replaceQuote,
+    position: () => seq,
     expireCheckout: () => { expireCheckout = true },
     interruptReleaseRead: () => { releaseRead = "drop-next" },
     interruptedReleaseRead: () => releaseRead === "dropped",
@@ -1228,11 +1229,14 @@ it(`An Owner opens Stripe for a quoted Builder plan, resolves a failed renewal, 
   const declined = { ...current, planDeclined: true, paidThroughMs: Date.now() - 1, buildsPaused: true }
   const renewal = { ...plan, phase: "pending", renewing: 1 }
   const invoice = { ...renewal, paymentUrl: "https://invoice.stripe.com/i/acct_test/test_renewal" }
-  const owner = await mountLoopback("/tidewater/billing", { checkoutOrg: org, needsPasskey: true })
+  const owner = await mountLoopback("/pricing", { checkoutOrg: org, needsPasskey: true })
   const redirect = vi.spyOn(window.location, "assign").mockImplementation(() => undefined)
   const planControls = () => [...document.querySelectorAll('[aria-label="Builder plan"] button')].filter((button) => !button.hasAttribute("disabled"))
   const paidAccess = (name: string) => document.querySelector(`output[aria-label="Paid access for ${name}"]`)?.textContent
   try {
+    await owner.shows("Open billing")
+    clickLink("Open billing")
+    await owner.lands(`/${org}/billing`)
     await owner.shows("Top up")
     assert.isEmpty(planControls())
     const update = (row: object) => act(() => owner.srv.publish(channel, current, [row]))
@@ -1240,19 +1244,30 @@ it(`An Owner opens Stripe for a quoted Builder plan, resolves a failed renewal, 
     await clickButton("Get Builder quote")
     const ask = await vi.waitFor(() => owner.srv.toolCalls.find(({ tool }) => tool === "billing_quotePlan") ?? assert.fail("Missing quote request"))
     assert.deepStrictEqual(ask.input, { org, revision: 10 })
-    const quote = { quoteId: owner.srv.planQuote(), amount: 2500, credit: 500, builders: 1, added: 1, periodEnd: 0, expiresAt: Date.now() + 300_000 }
-    update({ ...plan, phase: "quoted", quote: { ...quote, quoteId: ids.make("IdemKey") } })
+    const original = { quoteId: owner.srv.planQuote(), amount: 2500, credit: 500, builders: 1, added: 1, periodEnd: 0, expiresAt: Date.now() + 300_000 }
+    act(() => owner.srv.publish(channel, current, [{ ...plan, phase: "quoted", quote: { ...original, quoteId: ids.make("IdemKey") } }], owner.srv.position() - 1))
     await owner.shows("Waiting for the latest plan details")
     assert.isEmpty(planControls())
-    update({ ...plan, phase: "quoted", quote })
+    update({ ...plan, phase: "quoted", quote: original })
     await clickButton("Continue to plan approval")
     const attempts = () => owner.srv.toolCalls.filter(({ tool }) => tool === "billing_approvePlan")
     await clickButton("Add a passkey to approve this")
-    const approval = attempts()[0] ?? assert.fail("Missing approval")
+    const initialApproval = attempts()[0] ?? assert.fail("Missing approval")
+    assert.deepStrictEqual(initialApproval.input, { org, revision: 10, ...original })
+    assert.isUndefined(initialApproval.ask)
+    await owner.shows("Approve $25.00 with passkey")
+    const firstAsk = owner.srv.checkoutAsk()
+    const quote = { ...original, quoteId: owner.srv.replaceQuote(), expiresAt: Date.now() + 300_000 }
+    update({ ...plan, phase: "quoted", quote })
+    await clickButton("Continue to plan approval")
+    await owner.shows("Approve $25.00 with passkey")
+    const approval = attempts()[1] ?? assert.fail("Missing replacement approval")
+    assert.notStrictEqual(approval.idem, initialApproval.idem)
+    assert.notStrictEqual(owner.srv.checkoutAsk(), firstAsk)
     assert.deepStrictEqual(approval.input, { org, revision: 10, ...quote })
     assert.isUndefined(approval.ask)
     await clickButton("Approve $25.00 with passkey")
-    await vi.waitFor(() => assert.deepStrictEqual(attempts(), [approval, { ...approval, ask: owner.srv.checkoutAsk() }]))
+    await vi.waitFor(() => assert.deepStrictEqual(attempts(), [initialApproval, approval, { ...approval, ask: owner.srv.checkoutAsk() }]))
     await owner.shows("Waiting for the latest plan details")
     assert.isEmpty(planControls())
     const checkout = { ...plan, phase: "checkout", quote, checkoutUrl: owner.srv.checkoutUrl }
@@ -2010,6 +2025,8 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
   assert.deepStrictEqual(rates.filter(([name]) => name?.includes("vCPU and") || name?.startsWith("Browser test")).map((row) => row.slice(1)), [
     ["$0.036", "$0.05"], ["$0.072", "$0.09"], ["$0.018", "$0.03"],
   ])
+  clickLink("Sign in for Builder")
+  await pub.lands("/signin?mode=in")
   await pub.close()
 
   const page = await mountLoopback("/tidewater/billing")
@@ -2076,6 +2093,7 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     assert.isTrue(topUpInput.form?.querySelector<HTMLButtonElement>("button[type=submit]")?.disabled)
     setInput(topUpInput, "12.34")
     await clickButton("Continue to Stripe")
+    assert.isTrue(topUpInput.readOnly)
     const checkoutCalls = () => checkout.srv.toolCalls.filter((call) => call.tool === "billing_topUp")
     const first = await vi.waitFor(() => checkoutCalls()[0] ?? assert.fail("no Checkout request"))
     assert.deepStrictEqual(first.input, { org, amount: 1234 })
@@ -2085,11 +2103,14 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     const oldAsk = checkout.srv.checkoutAsk()
     await clickButton("Add a passkey to approve this")
     const approve = await vi.waitFor(() => [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Approve with passkey" && !button.disabled) ?? assert.fail("no separate approval"))
+    assert.strictEqual(topUpInput.value, "12.34")
+    assert.isTrue(topUpInput.readOnly)
     assert.strictEqual(checkoutCalls().length, 1)
     assert.isEmpty(redirect.mock.calls)
     checkout.srv.expireCheckout()
     act(() => approve.click())
     await checkout.shows("Checkout approval expired")
+    assert.isFalse(topUpInput.readOnly)
     assert.deepStrictEqual(checkoutCalls()[1], { ...first, ask: oldAsk })
     assert.isEmpty(redirect.mock.calls)
 
