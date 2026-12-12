@@ -302,6 +302,7 @@
         "**/*.css",
         "!.claude/**",
         "!.worktrees/**",
+        "!design-first/**",
         "!**/{node_modules,dist,.vibe,.cache,.spec-cache,.turbo,.alchemy,.wrangler,generated,storybook-static}/**",
         "!**/.DS_Store",
         "!{apps,packages}/**/gen/**",

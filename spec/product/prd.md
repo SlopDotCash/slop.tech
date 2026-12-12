@@ -1097,31 +1097,41 @@ prototype may already show it.
 
 ### Recovery, export and native releases
 
+The default slop.tech Studio uses the Slop.cash-inspired **Chat → Plan →
+Design → Build → Publish** flow. The root workspace owns that experience
+and is the only application the repository deploys to slop.tech.
+The [design-first workspace](../../design-first/spec/product/prd.md)
+keeps the complete Design, Stories and App experience and its own data model.
+Each workspace reads its own lockfile, checks its own specification and
+uses a separate Alchemy stack. From the repository root, run
+`pnpm --dir design-first install --frozen-lockfile` once, then
+`pnpm --dir design-first check` or `pnpm --dir design-first dev`.
+
 The same project can have a newer design, a tested preview and older
 releases. Show which version each action affects, who made the change and
 when. Every build, export and release names its source. Keep the data
 snapshot time separate.
 
-These controls extend VibeCloud journeys 6, 10 and 12 and
-[slop.tech journeys 5, 10, 11 and 14](https://github.com/lalalune/vibecloud/blob/ee6ae5450608c31fb3904cd3b5599deac7a922a3/spec/product/prd.md#journeys).
+These controls extend Studio journeys 6, 10 and 12 and
+[design-first journeys 5, 10, 11 and 14](../../design-first/spec/product/prd.md#journeys).
 First verify recovery and export on a real project. Then test a signed
 build on each platform before offering its public release action.
 
 #### Project controls
 
-| Intent | VibeCloud | slop.tech |
+| Intent | Studio (default) | Design-first workspace |
 |---|---|---|
 | Fix work in progress | **Chat → Undo this change** for one change, **Project settings → Code → History** for a whole revision | **Undo** and **Redo** in the top bar for Design and Stories together. **Project menu → Version history** to inspect and restore older work. |
-| Recover the live website | **Ship → Web** lists every version previously live | **App → Published versions** switches to a retained release. The previous release also has a shortcut. |
+| Recover the live website | **Publish → Web** lists every version previously live | **App → Published versions** switches to a retained release. The previous release also has a shortcut. |
 | Take the project elsewhere | **Project settings → Code** for clone, sync and export | **Project menu → Download a copy** for design and stories. **App → Download app code** in Advanced mode for a built app. |
-| Reach a store | **Ship** alongside Web | Offer **App → Publish to stores** after the first working preview. Keep **Publish** as the one-press web action. |
+| Reach a store | **Publish** alongside Web | Offer **App → Publish to stores** after the first working preview. Keep **Publish** as the one-press web action. |
 
 Keep Git and signing details out of the ordinary workspace. Show the owner
 any cost and required account setup first. Reserve full exports with
-customer data and store submissions for the slop.tech project owner.
+customer data and store submissions for the project owner.
 Editors keep design downloads and web publishing.
 
-#### How do I undo an edit in slop.tech?
+#### How do I undo a design or story edit in the design-first workspace?
 
 Keep the shared history. Each successful change, even one that edits
 several screens and stories, makes one version. **Undo** (⌘/Ctrl+Z) and
@@ -1137,7 +1147,7 @@ If Undo returns to the design already built, there is nothing to rebuild.
 Otherwise **Update app** creates a new preview. Neither restoring the design
 nor going back on the web changes installed apps or customer records.
 
-#### Which change do I want back in VibeCloud?
+#### Which change do I want back in Studio?
 
 Save each completed edit or agent change as a checkpoint on its thread.
 In [Chat](../chat/), group the commits from one change into one action.
@@ -1149,7 +1159,7 @@ if a coupon field broke checkout and someone fixed time zones afterwards,
 |---|---|
 | **Undo this change** in a thread | Show which lines would change in the current files. Apply the reversal as a new commit. Undoing that commit redoes the change. |
 | **Project settings → Code → History → Compare → Restore as a new change** | Show everything that would change, including later work. Start a review thread with the selected version's files. Keep the intervening history. |
-| **Ship → Web → Roll back** | Switch traffic to the exact previously live release. Keep serving the current version if the requested artifact is missing. Show success only after the host confirms the selected release. |
+| **Publish → Web → Roll back** | Switch traffic to the exact previously live release. Keep serving the current version if the requested artifact is missing. Show success only after the host confirms the selected release. |
 | **Restore database** | Static deployments have no managed database. Block restoring or swapping copies without a provider that can verify a snapshot. |
 
 [Projects](../projects/) applies source changes only for builders. For
@@ -1167,7 +1177,7 @@ release leaves the current one live.
 
 #### What can I take with me?
 
-In VibeCloud, a builder uses **Project settings → Code** to clone,
+In Studio, a builder uses **Project settings → Code** to clone,
 mirror a repository to GitHub or export it. Select a revision in History.
 The default is the verified live revision, falling back to main when the
 project has never shipped. **Export source** contains a Git bundle of all
@@ -1237,9 +1247,9 @@ restored storage private and separate from the static client. Restore
 Postgres and services on dedicated hosts and connect the backend there.
 Test the copy before deleting or switching any running service.
 
-#### Export from slop.tech
+#### Export from the design-first workspace
 
-In slop.tech, download the design and stories before the first build.
+In the design-first workspace, download the design and stories before the first build.
 The owner can also obtain the project archive with retained app files
 and source. Older previews without a source snapshot need a fresh build.
 The static provider has no customer database. Browser storage and data
@@ -1247,8 +1257,8 @@ kept by outside services need their own backup.
 
 #### Where can I test and publish?
 
-Choose the platform and destination. VibeCloud [Builds](../builds/) pins
-the checked main commit when the build starts. In slop.tech select the
+Choose the platform and destination. Studio [Builds](../builds/) pins
+the checked main commit when the build starts. In the design-first workspace select the
 tested app preview and identify its design version. If the design has moved
 on, show which changes need **Update app** first.
 
@@ -1281,8 +1291,8 @@ early. For generated Apple apps the content provider submits under its
 own account. Link directly to setup or review steps the publisher must
 complete. Keep signing and upload credentials confined to their own steps.
 
-VibeCloud requires a builder's passkey for each store submission. In
-slop.tech the owner confirms it. Show the publisher, app, source version,
+Studio requires a builder's passkey for each store submission. In the
+design-first workspace the owner confirms it. Show the publisher, app, source version,
 build number, destination and audience. At submission, recheck permission
 and match all of these and the package checksum to the approval. If any
 differ, send nothing and ask again. If the store already has the package,
@@ -1395,7 +1405,7 @@ A new approval after rejection needs a new request ID. To replace an app
 already installed, build a higher version from the restored source and
 repeat verification and review.
 
-For VibeCloud also configure the private artifact bucket, `BUILDS_VAULT_KEY` (64 hexadecimal characters)
+For Studio also configure the private artifact bucket, `BUILDS_VAULT_KEY` (64 hexadecimal characters)
 and the public `VC_ORIGIN` for desktop downloads. Point the runner's
 `RUNNERS_WEBHOOK_URL` at Control's `/hooks/runners` and share the signing
 secret for that hook. The feed lists the signed installer bytes. A native

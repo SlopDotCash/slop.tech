@@ -55,10 +55,10 @@ const VerifySlopTech = Alchemy.Action(
     }),
 );
 
-const state = await resolveAlchemyStateLayer<State>({ from: import.meta.url, defaultPrefix: "alchemy/vibecloud/" });
+const state = await resolveAlchemyStateLayer<State>({ from: import.meta.url, defaultPrefix: "alchemy/slop-design-first/" });
 
 export default Alchemy.Stack(
-  "VibeCloud",
+  "SlopDesignFirst",
   { providers: providers(), state },
   Effect.gen(function* () {
     const ctx = yield* Alchemy.AlchemyContext;
@@ -93,7 +93,7 @@ export default Alchemy.Stack(
       ? undefined
       : yield* retainStateful(
           Cloudflare.WorkersForPlatforms.DispatchNamespace("Tenants", {
-            name: `vibecloud-tenants-${stageTarget.stage}`,
+            name: `slop-design-first-tenants-${stageTarget.stage}`,
           }),
         );
     const dispatchWorker = yield* dispatch({

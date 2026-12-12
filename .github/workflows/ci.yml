@@ -52,6 +52,7 @@ jobs:
           key: workspace-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'turbo.json', 'vibestack.json') }}-${{ github.sha }}
           restore-keys: |
             workspace-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'turbo.json', 'vibestack.json') }}-
+      - run: command -v sqlite3 || (sudo apt-get update -qq && sudo apt-get install -y sqlite3)
       - run: pnpm verify --frozen
       - run: pnpm test:deploy
       - uses: actions/cache/save@v6
@@ -64,3 +65,39 @@ jobs:
         with:
           path: .spec-cache/action-*.json.zst
           key: ${{ steps.verification.outputs.cache-primary-key }}
+
+  design-first:
+    defaults:
+      run:
+        working-directory: design-first
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: design-first/.nvmrc
+          cache-dependency-path: design-first/pnpm-lock.yaml
+          cache: pnpm
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/vibestack
+            ~/.cache/ms-playwright
+            ~/.quint
+          key: vibestack-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('design-first/pnpm-lock.yaml') }}
+          restore-keys: vibestack-tools-${{ runner.os }}-${{ runner.arch }}-
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec vibestack doctor --install
+      - uses: actions/cache@v6
+        with:
+          path: design-first/.spec-cache/action-*.json.zst
+          key: design-first-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('design-first/pnpm-lock.yaml', 'design-first/spec/**', 'design-first/vibestack.json') }}
+          restore-keys: design-first-${{ runner.os }}-${{ runner.arch }}-
+      - run: pnpm check --frozen
+      - run: pnpm lint
+      - run: pnpm all build
+      - run: pnpm test:deploy
