@@ -437,12 +437,20 @@
         "cba3e5237720",
         "64aafb7d0902"
       ],
+      "## Story: Download the app's code": [
+        "50e9961f4a98"
+      ],
+      "Story: Download the app's code / Download app code is offered once the app was first built, to anyone who may build it, whatever their plan": [
+        "8add74ef93fc",
+        "cfa94b9b0a7e",
+        "64aafb7d0902"
+      ],
       "## Story: Wire and tool bindings for builds": [
         "2997bab50809"
       ],
       "Story: Wire and tool bindings for builds / Builds declares its cross-area wires and tools": [
-        "ac7b51a2e9bc",
-        "617e585fe6f2",
+        "0c5b74d2f6ca",
+        "3bbcb734aa2e",
         "e42744123992"
       ]
     },
@@ -719,7 +727,7 @@
         "2f1890f7b766"
       ],
       "## Story: Check every change": [
-        "0f50f4629d80"
+        "5ee987c70664"
       ],
       "Story: Check every change / A run takes a push or a merge through ten stages in order, and is running, passed, failed or cancelled": [
         "87f1206060b5",
@@ -2844,7 +2852,7 @@
         "b8a876c0f0f0"
       ],
       "Story: Choose what I see / With Advanced mode off, no advanced detail is shown, from a menu or from an address typed by hand": [
-        "ed27047cc463",
+        "ec60b29b48ea",
         "a3d3875b2151",
         "b8a876c0f0f0"
       ],
