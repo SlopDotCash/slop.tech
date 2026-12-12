@@ -55,6 +55,7 @@ import {
   handoffOf,
   hostingOf,
   revisionChecks,
+  revisionSource,
   mergeSidebarThreads,
   planReady,
   projectStateOf,
@@ -895,12 +896,20 @@ function createChatActions(args: {
   const { where, projectId, active, mode, canBuild, sendAction, draftFiles, setModeByThread, setLocalMessages, toast } = args
   const { scope, setBusy } = draftFiles
 
+  const followChanges = (from: string) => {
+    if (from !== window.location.href || !where.route.query.has("revision")) return
+    const url = new URL(from)
+    url.searchParams.delete("revision")
+    navigate(url.pathname + url.search + url.hash, { replace: true })
+  }
+
   const runAction = async (tool: string, input: Record<string, unknown>, successMessage: string, after?: () => void) => {
     if ((tool === "chat_answer" || tool === "chat_steer") && draftFiles.attachments.length) {
       draftFiles.update({ attachError: "Send or remove your draft files first so they aren't submitted with this action." })
       return
     }
     setBusy(true)
+    const from = window.location.href
     const attachments = tool === "chat_answer" || tool === "chat_steer" ? { attachments: [] } : {}
     const outcome = await attempt(where.runtime, callTool(tool, { org: where.org, project: projectId, ...attachments, ...input }))
     setBusy(false)
@@ -909,6 +918,7 @@ function createChatActions(args: {
       toast({ title: failure ?? "Action is still unconfirmed", variant: "danger" })
       return
     }
+    if (["chat_answer", "chat_steer", "chat_rebase", "chat_mergeThread", "chat_mergeReady"].includes(tool)) followChanges(from)
     after?.()
     toast({ title: successMessage, variant: "success" })
   }
@@ -931,7 +941,7 @@ function createChatActions(args: {
     const text = draftFiles.text.trim()
     if ((!text && !draftFiles.attachments.length) || !canBuild || draftFiles.busy) return
     setBusy(true)
-    const currentPath = window.location.pathname
+    const from = window.location.href
     const loaded = await attempt(where.runtime, resolveFiles(draftFiles.attachments, "chat"))
     if (loaded.kind === "failed") {
       draftFiles.update({ busy: false, attachError: loaded.error ?? "Could not load your files. Reattach them to continue." })
@@ -957,11 +967,12 @@ function createChatActions(args: {
     }
     draftFiles.reset()
     if (thread !== active.id) {
-      if (window.location.pathname === currentPath) {
+      if (window.location.href === from) {
         navigate(to.chat(where.org, projectId, thread), { kept: { sentTurn: { text, attachments } } })
       }
       return
     }
+    followChanges(from)
     const nextMsg: ChatMessage = {
       id: `local-${clientId}`,
       clientId,
@@ -1038,14 +1049,10 @@ function useThreadWorkspace(where: Where) {
   const active = (selectedThread ? liveThreads.find((t) => t.id === selectedThread) : liveThreads[0]) ?? fallbackThread
   const activeTab: InspectionTab = panelTabState?.threadId === active.id ? panelTabState.tab ?? initialPanel : initialPanel
   const setActiveTab = (tab?: InspectionTab) => setPanelTabState({ threadId: active.id, tab })
-  const source = active.merged && active.buildState?.sha ? { sha: active.buildState.sha, ref: "refs/heads/main" }
-    : !selectedThread && !active.buildState?.sha && active.state === "unstarted" ? projectLive?.importRevision : undefined
+  const source = revisionSource(active, selectedThread, projectLive)
   const mainChecks = revisionChecks(where.org, projectId, source)
   const checkFrame = useFrame(where.runtime, canBuild ? mainChecks ?? checksOf(where.org, projectId, threadId, active) : undefined, "missing")
-  const observed = valueOf(checkFrame)
-  const checksLive = mainChecks
-    ? observed?.runKey === mainChecks.key && observed.sha === source?.sha ? observed : undefined
-    : currentChecks(active, observed)
+  const checksLive = currentChecks(active, valueOf(checkFrame), source)
   const needHosting = canBuild && Boolean(projectId) && (activeTab === "preview" || active.state === "review")
   const hostingLive = valueOf(useFrame(where.runtime, needHosting ? hostingOf(where.org, projectId) : undefined, "missing"))
   const needHandoff = projectId && (active.state === "working" || active.state === "waiting")
@@ -1066,7 +1073,8 @@ function useThreadWorkspace(where: Where) {
   const showLoadingSkeleton = chatLive.kind === "waiting" && here.kept.sentTurn === undefined
   const watchTrouble = chatLive.kind === "failed" ? chatLive.trouble : undefined
 
-  const go = (place: "prd" | "design" | "build" | "chat") => to.spine(where.org, projectId, place, selectedThread, focus)
+  const go = (place: "prd" | "design" | "build" | "chat") =>
+    to.spine(where.org, projectId, place, selectedThread, place === "design" && canMerge ? { ...focus, revision: active.buildState?.sha } : focus)
   const release = !stale && mainChecks && checksLive?.result === "Passed" && checksLive.trigger === "Merge" && source
     ? href("/:org/:project/ship/:target?", { org: where.org, project: projectId }, { thread: selectedThread, revision: source.sha }) : undefined
   const showInspector = panelTabState?.threadId === active.id ? !!panelTabState.tab : where.route.query.has("panel")

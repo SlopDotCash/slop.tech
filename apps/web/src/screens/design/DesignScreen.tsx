@@ -66,12 +66,12 @@ export function DesignScreen({ where }: { readonly where: Where }) {
   if (!frame || !newest) return <ChatScreen where={where} />
   const focus = studioFocus(where)
   const thread = studioThread(where)
-  const work = to.spine(where.org, projectId, "design", thread, focus)
+  const work = (view: "edit" | "review") => to.spine(where.org, projectId, "design", thread, { ...focus, view })
   const editing = where.route.query.get("view") === "edit" || (!where.route.query.has("view") && (thread || focus.section || focus.revision))
   if (editing) return (
     <>
       <div className="mx-auto mb-3 flex max-w-screen-2xl justify-end text-sm">
-        <Link to={work + (work.includes("?") ? "&" : "?") + "view=review"}>Versions and client comments</Link>
+        <Link to={work("review")}>Versions and client comments</Link>
       </div>
       <ChatScreen where={where} />
     </>
@@ -109,7 +109,7 @@ export function DesignScreen({ where }: { readonly where: Where }) {
       <section aria-label="Prototype" className="flex min-w-0 flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
-            <Link to={work + (work.includes("?") ? "&" : "?") + "view=edit"} className="text-sm font-medium">Edit with Chat</Link>
+            <Link to={work("edit")} className="text-sm font-medium">Edit with Chat</Link>
             <Label htmlFor="design-version">Version</Label>
             <Select id="design-version" value={String(version.n)} onValueChange={(v) => setVersionPick(Number(v))} className="w-28">
               {versions.map((v) => <SelectOption key={v.n} value={String(v.n)}>v{v.n}</SelectOption>)}
