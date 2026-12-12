@@ -109,6 +109,7 @@ function makeFakeServer(options: FakeServerOptions = {}) {
       ],
     },
     [`org:${chatOrg}/identity/mara`]: { name: "Tidewater Studio", role },
+    [`org:${chatOrg}/billing/`]: { made: true, spent: 0, cap: 20000, balance: 4200 },
     [chatHosting]: { pushed: 1, production: 0, paused: false, stopped: false },
     [chatChecks]: { trigger: "Push", position: 10, result: "Passed" },
     [`thread:${chatOrg}/${chatProject}/${chatThread}/chat/${chatThread}`]: {
@@ -537,7 +538,10 @@ it(`Chat screen renders grouped threads, swarm goal, handoff banner, conflict re
   await page.close()
 
   const billing = mountApp(route + "?panel=preview", { ...options, role: "Billing" })
-  await billing.shows("Deposit refund flow")
+  await vi.waitFor(() => assert.strictEqual(document.querySelector('[aria-label="Wallet balance"]')?.textContent, "$42.00"))
+  assert.notInclude(billing.text(), "Deposit refund flow")
+  assert.isFalse(billing.server.watchCounts.has(`thread:${chatOrg}/${chatProject}/${chatThread}/chat/${chatThread}`))
+  assert.isFalse(billing.server.watchCounts.has(chatChecks))
   assert.isFalse(billing.server.watchCounts.has(chatHosting))
   assert.isNull(document.querySelector('iframe[title="Live preview"]'))
   assert.isNull(document.querySelector('a[href*="/_slop/preview/"]'))

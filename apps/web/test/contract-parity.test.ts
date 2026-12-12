@@ -2,6 +2,7 @@
 import { readdirSync, readFileSync } from "node:fs"
 import path from "node:path"
 import { assert, it } from "@effect/vitest"
+import { QuoteUnavailableReason } from "@vc/billing"
 import type { InstanceKey, OrgId, PersonId, ProjectId } from "@vc/kit"
 import { Schema } from "effect"
 import {
@@ -78,6 +79,7 @@ const loadControlRegistry = () => {
 }
 
 const isIdPrefix = (token: string) => /^(?:org|prj|thr|per|ask|key|run|cnt)_/.test(token)
+const isQuoteReason = Schema.is(QuoteUnavailableReason)
 const nonToolSnakeTokens = new Set([
   "chat_meta",
   "project_meta",
@@ -105,7 +107,7 @@ it(`Web tool names and watch targets match Control's real 191-tool and 16-area h
     const content = readFileSync(file, "utf8")
     for (const match of content.matchAll(/["']([a-z]+_[a-zA-Z0-9_]+)["']/g)) {
       const token = match[1]
-      if (!token || isIdPrefix(token) || nonToolSnakeTokens.has(token)) continue
+      if (!token || isIdPrefix(token) || nonToolSnakeTokens.has(token) || isQuoteReason(token)) continue
       checkedToolRefs += 1
       if (!tools.has(token)) unknownTools.push(`${rel}: ${token}`)
     }

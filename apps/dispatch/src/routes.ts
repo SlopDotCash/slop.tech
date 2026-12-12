@@ -224,7 +224,7 @@ const projectAllowed = (payload: string, suffix = "Id") => `EXISTS (SELECT 1 FRO
 export async function lookupTenant(db: D1DatabaseLike, key: { readonly domain: string } | { readonly route: string }, now: number) {
   const alias = "domain" in key
   const match = await db.prepare(
-    `SELECT ${alias ? "a.org_id, a.project_id," : ""} r.payload, ${productionAllowed} AS allowed
+    `SELECT ${productionAllowed} AS allowed, r.payload${alias ? ", a.org_id, a.project_id" : ""}
      FROM dispatch_routes r
      LEFT JOIN dispatch_org_policy p ON p.org_id = json_extract(r.payload, '$.orgId')
      ${alias ? `JOIN dispatch_domain_alias a ON r.route_key = 'prod:' || replace(lower(a.org_id), '_', '-') || '--' || replace(lower(a.project_id), '_', '-')

@@ -1,41 +1,20 @@
 // spec/billing/index.md, "A domain order reserves the entire price from paid balance and settles or releases once"
-import { CellStore, ids, type InstanceKey, type Job } from "@vc/kit"
+import { CellStore, type InstanceKey, type Job } from "@vc/kit"
 import type { Event, Wallet } from "../gen/billing.effect.vibe"
+import {
+  BuyDomainInput, DomainOrderSchema, Held, Offer, QuoteJob, QuoteResult, Target, liveRegistrationLimitCents,
+  type DomainRequest, type HeldRegistration,
+} from "./domain-order.ts"
 
-const Cents = Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(99_999_999))
-const Name = Schema.String.check(Schema.isPattern(/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{0,58}[a-z0-9])$/))
-const Project = Schema.String.check(Schema.makeFilter((id) => ids.parse("ProjectId", id) !== undefined))
-schema Quote { org: string; project: Project; hostname: Name }
-const OrderId = Schema.String.check(Schema.makeFilter((id) => ids.parse("IdemKey", id) !== undefined))
-const Target = Schema.Struct({ ...Quote.fields, orderId: OrderId })
-schema Price { registrationCents: Cents; renewalCents: Cents; expiresAt: Schema.Int }
-const QuoteJob = Schema.Struct({ ...Target.fields, sandbox: Schema.Boolean })
-const Offer = Schema.Struct({ ...QuoteJob.fields, ...Price.fields })
-const Approval = Schema.Struct({ ...Offer.fields, acceptedTerms: Schema.Literal(true) })
-const Held = Schema.Struct({ ...Approval.fields, approvedAt: Schema.Int })
 schema Recorded { status: "registered"; expiresOn: Schema.NonEmptyString }
 const Outcome = Schema.Union([
   Recorded, Schema.Struct({ status: Schema.Literals(["checking", "released"]) }),
   Schema.Struct({ status: Schema.Literal("review"), resume: Schema.optional(Schema.Boolean) }),
 ])
-export schema QuoteUnavailableReason = "extension_not_supported_via_api" | "extension_not_supported" | "extension_disallows_registration"
-  | "domain_premium" | "domain_unavailable" | "exceeds_limit" | "requires_longer_term" | "requires_contact_details" | "privacy_unavailable"
-const QuoteResult = Schema.Union([Price, Schema.Literal("unavailable"), Schema.Struct({ reason: QuoteUnavailableReason })])
 const storedOffer = Schema.fromJsonString(Offer)
 const storedHold = Schema.fromJsonString(Held)
-const names = ["requested", "unavailable", "quoted", "reserved", "checking", "review", "released", "registered"] as const
-export const DomainOrderSchema = Schema.Struct({
-  ...Target.fields, status: Schema.Literals(names), sandbox: Schema.Boolean, reason: Schema.optional(QuoteUnavailableReason),
-  registrationCents: Schema.optional(Cents), renewalCents: Schema.optional(Cents),
-  expiresAt: Schema.optional(Schema.Int), approvedAt: Schema.optional(Schema.Int), expiresOn: Schema.optional(Schema.String),
-})
 const Stored = Schema.fromJsonString(DomainOrderSchema)
 
-export const QuoteDomainInput = Quote
-export const BuyDomainInput = Approval
-export const liveRegistrationLimitCents = 2_500
-export type DomainRequest = typeof Target.Type
-export type HeldRegistration = typeof Held.Type
 export interface Registrar {
   readonly sandbox: boolean
   readonly quote: (target: DomainRequest) => (typeof QuoteResult.Type)!{ readonly retryable: boolean }
@@ -84,7 +63,7 @@ export function registrationJob(registrar?: Registrar): Job<Event, Wallet> {
         try writeOrder(target.value.orderId, { ...target.value, status: "requested", sandbox: registrar.sandbox })
         return { kind: "run" as const, input: { ...target.value, sandbox: registrar.sandbox } }
       }
-      const supplied = Schema.decodeUnknownOption(Approval)(detail)
+      const supplied = Schema.decodeUnknownOption(BuyDomainInput)(detail)
       if (event.type !== "reserveDomain" || Option.isNone(supplied)) throw { kind: "Rejected" as const, event: event.type }
       const requested = supplied.value
       const raw = try order(requested.orderId)

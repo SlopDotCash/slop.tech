@@ -109,7 +109,8 @@ import {
 import { decodeUtf8, signStripePayload, verifyStripeSignature } from "./crypto.ts"
 import { StripeBilling, StripePaymentIntentId, stripeBillingLayer, stripeLivemode, walletCheckoutPurpose } from "./providers.vibe"
 import { DomainUsage, RefundAmount, StripeRefundNotice, walletRefund, walletRefundRows } from "./refunds.vibe"
-import { BuyDomainInput, QuoteDomainInput, registrationJob, registrationRows, type Registrar } from "./registration.vibe"
+import { BuyDomainInput, QuoteDomainInput } from "./domain-order.ts"
+import { registrationJob, registrationRows, type Registrar } from "./registration.vibe"
 import { ownerSender, roleOfActing, staffSender } from "./sender.auth.ts"
 import { DeviceReading, MachineReading, decodeWallet, deviceCharge, machineCharge } from "./wallet.vibe"
 

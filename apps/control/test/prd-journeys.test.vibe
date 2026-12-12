@@ -16,7 +16,7 @@ import { areas as defaultAreas } from "../src/areas.vibe"
 import { sandboxRegistrar } from "../src/registration.vibe"
 import { d1ListsStore } from "../src/lists.vibe"
 import { memoryD1 } from "./d1.ts"
-import { pilotFixture } from "./registrar.fixture.ts"
+import { pilotFixture } from "./registrar.fixture.vibe"
 import { d1FromBridge } from "../src/db.vibe"
 import type { ReviewLinkBinding, ReviewLinks, StaffAccessRecord, StaffAudit } from "../src/edge.auth.vibe"
 import { memoryPermitStore } from "../src/git.vibe"
@@ -1689,6 +1689,7 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
         if (!fixture.registrar || fixture.registrar.sandbox) return try Effect.die("Expected the live registrar on the pilot wallet")
         const pilot = try openFullStack("j11-pilot", { dir, registrar: fixture.registrar })
         try ensuring(effect {
+          fixture.init(pilot.stack.cells)
           try pilot.seatMember(pilotOrg, owner, "Owner")
           try pilot.stepMachine(pilotRef, "billing", "" as InstanceKey, [{ type: "makeOrganization", hadTrial: false }])
           const funding = try pilot.apiPasskeyTool("billing_topUp", owner, { org: pilotOrg, amount: 2500 })
@@ -1698,6 +1699,8 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
           try expectStatus(try signedNotice(notice, pilot.stack), 200, "fund pilot wallet")
           const quote = (hostname: string) => effect {
             const project = ids.make("ProjectId")
+            try expectStatus(try pilot.apiTool("projects_create", phaseToken, { org: pilotOrg, project, origin: "Named", name: project }), 200, "create pilot project")
+            try pilot.stack.cells.settle()
             try promise(() => lists.project({ kind: "projects", op: "upsert", orgId: pilotOrg, projectId: project, name: project, slug: project, status: "Active", seq: 1, updatedAt: pilot.stack.clockNow() }))
             const request = { org: pilotOrg, project, hostname }
             const response = try pilot.apiTool("billing_quoteDomain", phaseToken, request)

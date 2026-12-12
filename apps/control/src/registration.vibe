@@ -1,8 +1,10 @@
 // spec/billing/index.md, "A domain order reserves the entire price from paid balance and settles or releases once"
 import { BuyDomainInput, QuoteDomainInput, QuoteUnavailableReason, liveRegistrationLimitCents, stripeLivemode, type DomainRequest, type HeldRegistration, type Registrar } from "@vc/billing"
-import { ids, type SqlDriver } from "@vc/kit"
+import { ids, type InstanceKey, type SqlDriver } from "@vc/kit"
 import { hmacSign } from "./auth.platform.ts"
+import type { Cells } from "./cells.vibe"
 import type { D1DatabaseLike } from "./db.vibe"
+import { edgeViewer } from "./edge.auth.vibe"
 import { fetchWithoutRedirect } from "./fetch.platform.ts"
 
 const Money = Schema.String.check(Schema.isPattern(/^(0|[1-9]\d{0,5})\.\d{2}$/))
@@ -56,7 +58,8 @@ const Claim = Schema.Struct({
   fingerprint: Schema.String, state: Schema.Literals(["reserved", "submitted", "confirming", "released", "registered", "review"]),
   submitted_at: Schema.NullOr(Schema.Int), workflow_at: Schema.NullOr(Schema.Int), expires_on: Schema.NullOr(Timestamp),
 })
-const Field = Schema.NonEmptyString.check(Schema.makeFilter((value) => value.trim().length > 0 && !/[\u0000-\u001f]/.test(value)))
+const Field = Schema.NonEmptyString.check(Schema.makeFilter((value) => value.trim().length > 0 && !/\p{Cc}/u.test(value)))
+const ActiveProject = Schema.Struct({ phase: Schema.Literal("Active") })
 const Contact = Schema.Struct({
   email: Schema.String.check(Schema.isPattern(/^[^\s@]+@[^\s@]+\.[^\s@]+$/)),
   phone: Schema.String.check(Schema.isPattern(/^\+[1-9]\d{0,2}\.\d{5,14}$/)),
@@ -87,10 +90,13 @@ interface Owner {
   readonly org: string
   readonly store: SqlDriver
 }
-type RegistrarContext = { readonly owner: Owner } | { readonly endpoint: string; readonly namespace: string; readonly owner?: Owner }
+interface BoundOwner extends Owner {
+  readonly readProject: Cells.Shape["read"]
+}
+type RegistrarContext = { readonly owner: BoundOwner } | { readonly endpoint: string; readonly namespace: string; readonly owner?: Owner }
 type RegistrationMode =
   | { readonly sandbox: true; readonly context: RegistrarContext }
-  | { readonly sandbox: false; readonly context: { readonly owner: Owner }; readonly contact: typeof Contact.Type }
+  | { readonly sandbox: false; readonly context: { readonly owner: BoundOwner }; readonly contact: typeof Contact.Type }
 
 interface RegistrarConfig {
   readonly accountId: string | undefined
@@ -104,7 +110,7 @@ interface RegistrarConfig {
   readonly testOrg: string | undefined
 }
 
-export function serverRegistrar(db: D1DatabaseLike, owner: Owner, config: RegistrarConfig): Registrar | undefined {
+export function serverRegistrar(db: D1DatabaseLike, owner: BoundOwner, config: RegistrarConfig): Registrar | undefined {
   const { accountId, origin, stripeApi, stripeKey, stripeWebhook, sandboxToken, token, contact, testOrg } = config
   if (!accountId || !/^[a-f0-9]{32}$/.test(accountId) || stripeApi !== "https://api.stripe.com" ||
       !stripeWebhook || !/^whsec_\S+$/.test(stripeWebhook)) return undefined
@@ -166,9 +172,19 @@ function cloudflareRegistrar(db: D1DatabaseLike, accountId: string, token: strin
     }
     return response.json()
   }
+  const projectActive = async (target: DomainRequest) => {
+    if ("endpoint" in mode.context) return twin !== undefined
+    const org = ids.parse("OrgId", target.org)
+    const project = ids.parse("ProjectId", target.project)
+    if (!org || !project || org !== mode.context.owner.org) return false
+    const state = await Effect.runPromise(mode.context.owner.readProject(
+      { kind: "project", org, project }, "projects", target.project as InstanceKey, edgeViewer,
+    )).catch(() => undefined)
+    return Schema.is(ActiveProject)(state?.state)
+  }
   const price = async (target: DomainRequest) => {
     if (!configured || !Schema.is(QuoteDomainInput)(target) || !ids.parse("IdemKey", target.orderId) || !ids.parse("OrgId", target.org) || !active(target.org) ||
-        !await db.prepare(eligible).bind(target.org, target.project).first()) return "unavailable" as const
+        !await db.prepare(eligible).bind(target.org, target.project).first() || !await projectActive(target)) return "unavailable" as const
     const response = await request("domain-check", { domains: [target.hostname] })
     const parsed = Schema.decodeUnknownOption(PriceReply)(response)
     if (Option.isNone(parsed)) return "unavailable" as const
@@ -273,13 +289,13 @@ function cloudflareRegistrar(db: D1DatabaseLike, accountId: string, token: strin
         ${update} AND state = 'reserved' AND EXISTS (${eligible})${mode.sandbox ? "" : " AND NOT EXISTS (" + attempted + ")"} RETURNING *`)
         .bind(submitted, ...key, fingerprint, org, project, ...(mode.sandbox ? [] : [org])).first() : null
       posting = submittedRow !== null
-      const changed = submittedRow ?? await db.prepare(`UPDATE ${orders} SET state = 'released'
-        ${update} AND state = 'reserved' RETURNING *`).bind(...key, fingerprint).first()
+      const changed = submittedRow ?? await db.prepare(`UPDATE ${orders} SET state = ?
+        ${update} AND state = 'reserved' RETURNING *`).bind("released", ...key, fingerprint).first()
       claim = changed ? Schema.decodeUnknownSync(Claim)(changed) : await read()
     }
     if ((claim.state !== "submitted" && claim.state !== "confirming") || claim.submitted_at === null) return terminal(claim)
     if (!authorized) return waiting
-    if (posting && !active(org)) return finish("released")
+    if (posting && (!await projectActive(order) || !active(org))) return finish("released")
     const path = `registrations/${hostname}`
     const pending = async () => await now() - (claim.submitted_at ?? 0) >= day ? waiting : checking
     const answer = await (posting ? request("registrations", { ...terms, domain_name: hostname }) : request(`${path}/registration-status`)).catch(() => undefined)

@@ -36,7 +36,7 @@ const DomainQuote = Schema.Struct({
   resource: Schema.Literal("DomainFee"),
   quotedMonthlyCents: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
 })
-const DomainInfo = Schema.Struct({
+const DomainInfoSchema = Schema.Struct({
   app: Schema.Struct({
     domain: Schema.Literals(["NoDomain", "AwaitingRecord", "Serving"]),
     hostname: Schema.String,
@@ -47,7 +47,7 @@ const DomainInfo = Schema.Struct({
   customDomain: Schema.optional(CustomDomain),
   quotes: Schema.Struct({ domain: Schema.optional(DomainQuote) }),
 })
-export type DomainInfo = typeof DomainInfo.Type
+export type DomainInfo = typeof DomainInfoSchema.Type
 export type HostingRelease = typeof Release.Type
 
 export type ReleaseCandidate = typeof Candidate.Type
@@ -76,7 +76,7 @@ export function watchHosting(project: ReleaseProject) {
       if (reply === undefined) return [undefined, "retry"] as const
       if (reply.kind !== "done") return [undefined, "idle"] as const
       const release = Option.getOrUndefined(Schema.decodeUnknownOption(ReadHosting)(reply.value))?.release
-      const domain = Option.getOrUndefined(Schema.decodeUnknownOption(DomainInfo)(reply.value))
+      const domain = Option.getOrUndefined(Schema.decodeUnknownOption(DomainInfoSchema)(reply.value))
       const approval = release?.approval
       const publishing = approval?.status === "publishing" && !sameRelease(release?.production, approval)
       return [{ release, domain }, publishing ? "publishing" : "idle"] as const

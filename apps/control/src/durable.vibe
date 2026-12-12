@@ -355,9 +355,14 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
       testOrg: Option.getOrUndefined(try Effect.orDie(Config.option(Config.String("REGISTRAR_TEST_ORG")))),
     }
     const database = env?.DB
+    const readProject: Cells.Shape["read"] = (ref, area, key, viewer) => effect {
+      if (ref.kind !== "project" || !reach.namespaces) return undefined
+      const { name, stub } = try stubOf(reach.namespaces, ref)
+      return try stub.read(name, area, key, viewer)
+    }
     const bindOrganization: BindOrganization | undefined = isD1Like(database)
       ? (org, store) => Effect.orDie(Effect.try(() => {
-        const registrar = serverRegistrar(database, { org, store }, registrationConfig)
+        const registrar = serverRegistrar(database, { org, store, readProject }, registrationConfig)
         if (!registrar) return defs.org
         const registration = billingWithRegistrar(registrar)
         return cellsOf(withPolicy(active.map((area) => area.name === "billing" ? registration : area))).org

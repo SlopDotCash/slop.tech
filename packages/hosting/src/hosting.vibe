@@ -985,10 +985,7 @@ function publishManagedRevision(work?: PublicationWork): Job<HostingEvent, App> 
   }
 }
 
-schema DomainSync {
-  claim: DomainClaim
-  remove: boolean
-}
+const DomainSync = Schema.Struct({ claim: DomainClaim, remove: Schema.Boolean })
 
 schema DomainReceipt {
   claim: DomainClaim
@@ -1040,7 +1037,7 @@ function manageDomain(service?: DomainService): Job<HostingEvent, App> {
         org: cell.org, project: cell.project, hostname: accepted.hostname, claimId: ids.make("DomainClaim"),
       }
       try saveDomain(key, { claim, status: remove ? "removing" : "pending", quotedMonthlyCents: previous?.quotedMonthlyCents ?? domainQuote.quotedMonthlyCents })
-      return { kind: "run" as const, input: { claim, remove } satisfies DomainSync }
+      return { kind: "run" as const, input: { claim, remove } satisfies typeof DomainSync.Type }
     },
     perform: (_key, _accepted, _idem, { input }) => effect {
       const decoded = Schema.decodeUnknownOption(DomainSync)(input)

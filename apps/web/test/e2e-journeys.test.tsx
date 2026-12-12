@@ -1665,16 +1665,30 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
   }
   await checkout.close()
 
-  const payer = await mountLoopback("/tidewater", { role: "Billing", checkoutOrg: org })
+  const payer = await mountLoopback("/tidewater", { signedIn: false, role: "Billing", checkoutOrg: org, needsPasskey: true })
+  const payerProject = payer.srv.domainProject
+  const payerLink = `/tidewater/${payerProject}/ship/web`
+  act(() => navigate(`/%2F%2Fother.example/${payerProject}/ship/web`))
+  const payerEmail = await vi.waitFor(() => document.querySelector<HTMLInputElement>('input[aria-label="Email"]') ?? assert.fail("no email field"))
+  setInput(payerEmail, "mara@tidewater.example")
+  await clickButton("Email me a link")
+  await clickButton("Back")
+  act(() => navigate(`${payerLink}?back=https%3A%2F%2Fother.example#ignore`))
+  await clickButton("Email me a link")
+  await clickButton("Back")
+  await clickButton("GitHub")
   await payer.shows("$42.00")
+  assert.deepStrictEqual(payer.srv.signInReturns, ["/", payerLink, payerLink])
+  assert.isNull(document.querySelector('[aria-label="Production"]'))
+  act(() => navigate("/tidewater"))
+  await payer.shows("Owners, Admins and Developers start them.")
   await clickButton("Top up")
   await vi.waitFor(() => assert.isNotNull(document.querySelector("#topup-amount")))
   await clickButton("Cancel")
   assert.isNull(document.querySelector('[aria-label="New project"]'))
-  const payerProject = payer.srv.domainProject
   act(() => {
     payer.srv.publish(`org:${org}/billing/`, { ...initialWallet, made: true, balance: 4200 }, [{ kind: "domainRegistrar", sandbox: true }])
-    navigate(`/tidewater/${payerProject}/ship/web`)
+    navigate(payerLink)
   })
   await payer.shows("Register a domain")
   assert.include(payer.text(), payerProject)
@@ -1683,6 +1697,21 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
   await payer.lands("/tidewater/billing")
   await clickButton("Top up")
   await vi.waitFor(() => assert.isNotNull(document.querySelector("#topup-amount")))
+  const openCheckout = vi.spyOn(window.location, "assign").mockImplementation(() => undefined)
+  try {
+    await clickButton("Continue to Stripe")
+    await clickButton("Add a passkey to approve this")
+    const calls = () => payer.srv.toolCalls.filter(({ tool }) => tool === "billing_topUp")
+    const first = calls()[0] ?? assert.fail("missing wallet approval")
+    assert.deepStrictEqual(first.input, { org, amount: 1000 })
+    assert.isUndefined(first.ask)
+    assert.isEmpty(openCheckout.mock.calls)
+    await clickButton("Approve with passkey")
+    await vi.waitFor(() => assert.deepStrictEqual(openCheckout.mock.calls, [[payer.srv.checkoutUrl]]))
+    assert.deepStrictEqual(calls(), [first, { ...first, ask: payer.srv.checkoutAsk() }])
+  } finally {
+    openCheckout.mockRestore()
+  }
   await payer.close()
 
   const dev = await mountLoopback("/tidewater/billing", { role: "Developer" })

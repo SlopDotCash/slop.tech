@@ -748,12 +748,13 @@ declined
 ([Billing](../billing/index.md#a-projects-builds-and-previews-are-paused-exactly-when-its-own-spend-has-reached-its-own-cap-or-everyones-are)),
 and production stops after the wallet has been empty 72 hours
 ([Billing](../billing/index.md#production-stays-up-until-the-wallet-is-empty-and-for-72-hours-after-then-stops)).
-Only a top-up, or paying the plan, restarts it
+A top-up, a plan payment, releasing a domain hold or restoring a project
+with funds in the wallet can restart production
 ([Billing](../billing/index.md#a-payment-a-released-hold-or-restoring-a-deleted-project-can-restart-production)),
 and builds resume only once production is back. Stopped production is
 always paused. Stopping closes an open request or approval for production:
 a deploy is refused while production is stopped, never queued, and after the
-top-up it needs a new request.
+restart it needs a new request.
 
 ```quint
 pure def canPauseBuilds(a: App): bool = not(a.paused)

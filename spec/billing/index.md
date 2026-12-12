@@ -561,7 +561,8 @@ at most $25. Eliza Labs Inc holds the registration and licenses the name
 to the buyer, who explicitly accepts the applicable Cloudflare registration
 agreement including section 1.3. Approval binds the offer to the same account,
 contact and terms. The registration runs for one year without automatic
-renewal. After confirmation, the wallet refuses further live quotes and
+renewal. Show that confirmed registrations are nonrefundable before approval.
+After confirmation, the wallet refuses further live quotes and
 orders, including quotes obtained earlier for another project.
 
 One order at a time can hold this wallet's money. New quotes wait while

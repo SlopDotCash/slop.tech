@@ -110,11 +110,18 @@ const orgFor = (route: Route, viewer: Viewer): OrgId | undefined =>
     ? viewer.orgs[0]?.id
     : viewer.orgs.find((org) => org.id === route.params.org || org.slug === route.params.org)?.id ?? (route.params.org as OrgId)
 
+function shipWeb(route: Route) {
+  const { org, project, target } = route.params
+  if (route.place !== "ship" || (target && target !== "web") || !org) return undefined
+  if (!ids.parse("OrgId", org) && !(org.length <= 40 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(org))) return undefined
+  const id = ids.parse("ProjectId", project)
+  return id ? { org, project: id } : undefined
+}
+
 function ScreenOf({ where }: { readonly where: Where }) {
   const place = where.route.place
   if (where.orgFrame?.role === "Billing" && (place === "projects" || where.route.shell === "project")) {
-    const { project, target } = where.route.params
-    const id = place === "ship" && (!target || target === "web") ? ids.parse("ProjectId", project) : undefined
+    const id = shipWeb(where.route)?.project
     return <>
       <div className="mx-auto mb-4 w-full max-w-6xl">
         {id ? <DomainRegistration key={`registrar/${where.org}/${id}/${where.viewer.id}`} where={where} project={{ org: where.org, project: id }} />
@@ -187,7 +194,7 @@ function BarePage({ runtime, viewer, route, signIn }: { readonly runtime: AppRun
 function Page({ runtime, viewer, here }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly here: Here }) {
   const route = here.route
   if (route === undefined) return <PublicLayout place="home" signinMode={null} viewer={viewer}><NotFound viewer={viewer} /></PublicLayout>
-  const signIn = <SignIn runtime={runtime} mode="in" kept={here.kept} invite={route.query.get("invite")} onEntered={() => undefined} />
+  const signIn = <SignIn runtime={runtime} mode="in" kept={here.kept} invite={route.query.get("invite")} returnTo={shipWeb(route)} onEntered={() => undefined} />
   if (route.shell === "bare") return <BarePage runtime={runtime} viewer={viewer} route={route} signIn={signIn} />
   const inOnboarding = viewer !== undefined && (
     route.place === "start" ||
