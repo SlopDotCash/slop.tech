@@ -502,8 +502,8 @@ That is an Owner or a Billing member, as
 says. A card on file is only ever replaced, never removed. A top-up and
 an automatic top-up use the current card. Stripe handles the subscription
 payment method separately. Receiving a paid invoice never charges the card again.
-Adding the first card, or replacing one after a declined plan charge, makes
-the plan due, as the plan's rule above says.
+When there is no active paid term, adding the first card or replacing one
+after a declined plan charge makes the plan due.
 
 ```quint
 pure val cardValues = Set(4242, 1881)
