@@ -1,10 +1,10 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/chat/index.md, "Story: Attach files to a prompt or message"
 // spec/projects/index.md, "The repository, cache namespace, preview environment and first container are provisioned one after another, and the project is active once all four are there"
 import {
-  CellStore, SourceRevisionSchema, accept, bindTools, builderPerson, checksRunKey, defineArea, emit, host, pushId, threadNumberOf, wholeState,
+  BuildOwnerSchema, CellStore, SourceRevisionSchema, accept, bindTools, builderPerson, checksRunKey, defineArea, emit, host, pushId, threadNumberOf, wholeState,
 } from "@vc/kit"
 import type {
-  Acting, CellRef, GenMachine, InstanceKey, Job, OrgId, ProjectId, SendIn, SourceRevision, ThreadId,
+  Acting, ActiveBuilds, BuildOwner, CellRef, GenMachine, InstanceKey, Job, OrgId, ProjectId, SendIn, SourceRevision, ThreadId,
 } from "@vc/kit"
 import * as Chat from "../gen/chat.effect.vibe"
 import type { Actor, AttachmentKind, Event, Halt, Mode, Need, Thread } from "../gen/chat.effect.vibe"
@@ -387,12 +387,14 @@ interface ThreadDetail extends ThreadLink {
   readonly project?: string
   readonly thread?: string
   readonly person?: string
+  readonly owner?: BuildOwner
   readonly ask?: string
   readonly source?: SourceRevision
 }
 
 interface PendingMerge extends WorkspaceMergeInput {
   readonly person: string
+  readonly owner?: BuildOwner
   readonly link?: ThreadLink
 }
 
@@ -403,13 +405,14 @@ function actorFor(acting: Acting): Actor {
 }
 
 function baseDetail(acting: Acting, input: { readonly org: string; readonly project: string; readonly thread: string }): ThreadDetail {
-  return { org: input.org, project: input.project, thread: input.thread, person: builderPerson(acting) }
+  return { org: input.org, project: input.project, thread: input.thread, person: builderPerson(acting), owner: acting.owner }
 }
 
 interface CoordinateJobInput {
   readonly queuedAt: number
   readonly waitMs?: number
   readonly person?: string
+  readonly owner?: BuildOwner
   readonly org: string
   readonly project: string
   readonly thread: string
@@ -460,7 +463,7 @@ function buildConversationPrompt(input: CoordinateJobInput): string {
 
 export type ProjectReadiness = "ready" | "provisioning" | "paused" | "inactive" | "unavailable" | "subscription" | "membership"
 type ThreadCell = Extract<CellRef, { kind: "thread" }>
-export type ProjectAdmission = (cell: ThreadCell, operation: "generation" | "infrastructure", person?: string) => ProjectReadiness!!
+export type ProjectAdmission = (cell: Pick<ThreadCell, "org" | "project">, operation: "generation" | "infrastructure", person?: string, owner?: BuildOwner) => ProjectReadiness!!
 export type AttachmentReader = (cell: ThreadCell, file: PromptAttachment & { readonly sha256: string }) => (string | undefined)!!
 
 const blockedWork = {
@@ -505,7 +508,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       result: { kind: "error" as const, message },
     })
     const admission = effect {
-      const ready = admit ? try admit(cell, jobInput.rebaseSha === undefined ? "generation" : "infrastructure", jobInput.person) : "ready" as const
+      const ready = admit ? try admit(cell, jobInput.rebaseSha === undefined ? "generation" : "infrastructure", jobInput.person, jobInput.owner) : "ready" as const
       const thread = Chat.parseState(try currentState)
       if (!thread || !currentTurn(thread, jobInput)) return "superseded" as const
       if (!Chat.mayStartWork(thread)) return "paused" as const
@@ -571,6 +574,9 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       }
       return { events: [{ type: "ask" as const, what: "Question" as Need }], result }
     }
+    const afterGeneration = try admission
+    if (afterGeneration === "superseded") return []
+    if (afterGeneration !== "ready") return stopped(blockedWork[afterGeneration])
     if (jobInput.mode === "Plan") {
       const result: CoordinateJobResult = { kind: "plan", text: reply.text }
       return { events: [{ type: "ask" as const, what: "Question" as Need }], result }
@@ -596,12 +602,10 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
     const commitMessage = effectivePrompt !== ""
       ? `${jobInput.steers > 0 ? "Steer" : "Build"}: ${effectivePrompt.slice(0, 72)}`
       : `Build thread ${jobInput.thread}`
-    const beforePush = try admission
-    if (beforePush === "superseded") return []
-    if (beforePush !== "ready") return stopped(blockedWork[beforePush])
     const exec: WorkspaceExecResult = providers.executeWorkspace({
       operationId,
       canPublish,
+      owner: jobInput.owner,
       org: jobInput.org,
       project: jobInput.project,
       thread: jobInput.thread,
@@ -666,6 +670,7 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
       const input: CoordinateJobInput = {
         queuedAt: now,
         person: origin?.person,
+        owner: origin?.owner,
         org,
         project,
         thread: key as string,
@@ -694,7 +699,7 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
         if (!job.waitMs) try writeBuildState(key, { ...current, phase: "provisioning", currentStep: "Waiting for project setup", updatedAt: now })
         return { kind: "accepted" as const, detail: undefined, next: { afterMs: waitMs, input: { ...job, waitMs } } }
       }
-      const detail: ThreadDetail = { org: job.org, project: job.project, thread: job.thread, person: job.person }
+      const detail: ThreadDetail = { org: job.org, project: job.project, thread: job.thread, person: job.person, owner: job.owner }
       if (result.kind === "plan") {
         try appendTurn(key, {
           role: "assistant",
@@ -809,6 +814,7 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
         project: cell.project,
         thread: cell.thread,
         person: request.person,
+        owner: request.owner,
         link: try readRowJson<ThreadLink>("link", key),
         sha: buildState.sha ?? "",
         branch: `thread/${cell.thread}`,
@@ -825,7 +831,7 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
       const failed: WorkspaceMergeResult = { merged: false, conflict: false, detail: "Could not confirm a merge to main. Check the project repository." }
       if (!Schema.is(SourceRevisionSchema.fields.sha)(job.sha)) return { events: [{ type: "mergeFailed" as const }], result: failed }
       const admission = effect {
-        const ready = admit ? try admit(cell, "infrastructure", job.person) : "ready" as const
+        const ready = admit ? try admit(cell, "infrastructure", job.person, job.owner) : "ready" as const
         const thread = Chat.parseState(try currentState)
         if (!thread?.merging) return "superseded" as const
         return Chat.mayStartWork(thread) ? ready : "paused" as const
@@ -866,7 +872,7 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
           : { phase: "failed" as const, currentStep: "Merge failed", mergeError: outcome.detail }),
         updatedAt: now,
       })
-      const detail: ThreadDetail = { source, person: job.person, ...job.link }
+      const detail: ThreadDetail = { source, person: job.person, owner: job.owner, ...job.link }
       return { kind: "accepted" as const, detail, applyAs: "Person" as const }
     },
   },
@@ -1243,9 +1249,9 @@ schema EmptyMsg { thread?: string }
 schema PauseMsg { paused: boolean }
 schema MirrorMsg { on: boolean }
 schema ChecksMsg { passed: boolean; runKey: string; threadId: string }
-schema TurnMsg { thread?: string; person?: string }
-schema PrdSendMsg { thread?: string; section?: string; storyId?: number; person?: string }
-schema ReviewSendMsg { thread?: string; reviewKey?: string; person?: string }
+schema TurnMsg { thread?: string; person?: string; owner?: BuildOwnerSchema }
+schema PrdSendMsg { thread?: string; section?: string; storyId?: number; person?: string; owner?: BuildOwnerSchema }
+schema ReviewSendMsg { thread?: string; reviewKey?: string; person?: string; owner?: BuildOwnerSchema }
 
 const chatEmits = [
   emit<Thread, ThreadDetail | undefined, { readonly thread: string }>(
@@ -1261,13 +1267,13 @@ const chatEmits = [
     (_after, _before, _detail, key) => ({ thread: key as string, spent: 0 }),
     (msg, from) => ({ cell: projectOf(from), key: msg.thread as InstanceKey }),
   ),
-  emit<Thread, ThreadDetail | undefined, SourceRevision & { readonly thread: string; readonly runKey: InstanceKey; readonly trigger: "Push" | "Merge"; readonly merged: boolean }>(
+  emit<Thread, ThreadDetail | undefined, SourceRevision & { readonly owner?: BuildOwner; readonly thread: string; readonly runKey: InstanceKey; readonly trigger: "Push" | "Merge"; readonly merged: boolean }>(
     Chat.emitChatHandInChecks.instance,
     (_after, _before, detail, key) => {
       const source = detail?.source
       if (!source) return undefined
       const merged = source.ref === "refs/heads/main"
-      return { ...source, thread: merged ? "main" : key, runKey: checksRunKey(source.ref, source.sha), trigger: merged ? "Merge" : "Push", merged }
+      return { ...source, ...(detail.owner && { owner: detail.owner }), thread: merged ? "main" : key, runKey: checksRunKey(source.ref, source.sha), trigger: merged ? "Merge" : "Push", merged }
     },
     (msg, from) => ({ cell: projectOf(from), key: msg.runKey }),
   ),
@@ -1374,7 +1380,7 @@ const chatAccepts = [
   accept(
     Chat.acceptSwarmDispatchChat.instance,
     TurnMsg,
-    (msg) => ({ event: { type: "chatStartThread" as const }, detail: { person: msg.person } }),
+    (msg) => ({ event: { type: "chatStartThread" as const }, detail: { person: msg.person, owner: msg.owner } }),
     () => Effect.succeed("ProjectChat" as Actor),
   ),
   accept(
@@ -1388,26 +1394,26 @@ const chatAccepts = [
     PrdSendMsg,
     (msg) => ({
       event: { type: "startThread" as const },
-      detail: { section: msg.section, storyId: msg.storyId, person: msg.person } satisfies ThreadDetail,
+      detail: { section: msg.section, storyId: msg.storyId, person: msg.person, owner: msg.owner } satisfies ThreadDetail,
     }),
     () => Effect.succeed("Person" as Actor),
   ),
   accept(
     Chat.acceptReviewSendChat.instance,
     ReviewSendMsg,
-    (msg) => ({ event: { type: "startThread" as const }, detail: { reviewKey: msg.reviewKey, person: msg.person } satisfies ThreadDetail }),
+    (msg) => ({ event: { type: "startThread" as const }, detail: { reviewKey: msg.reviewKey, person: msg.person, owner: msg.owner } satisfies ThreadDetail }),
     () => Effect.succeed("Person" as Actor),
   ),
   accept(
     Chat.acceptApprovalsAnswerChat.instance,
     TurnMsg,
-    (msg) => ({ event: { type: "answer" as const }, detail: { person: msg.person } }),
+    (msg) => ({ event: { type: "answer" as const }, detail: { person: msg.person, owner: msg.owner } }),
     () => Effect.succeed("Person" as Actor),
   ),
   accept(
     Chat.acceptApprovalsStartChat.instance,
     TurnMsg,
-    (msg) => ({ event: { type: "startThread" as const }, detail: { person: msg.person } }),
+    (msg) => ({ event: { type: "startThread" as const }, detail: { person: msg.person, owner: msg.owner } }),
     () => Effect.succeed("Person" as Actor),
   ),
   accept(
@@ -1418,7 +1424,7 @@ const chatAccepts = [
   ),
 ]
 
-export const chatWithAdmission = (admit?: ProjectAdmission, readFile?: AttachmentReader) => defineArea({
+export const chatWithAdmission = (admit?: ProjectAdmission, readFile?: AttachmentReader, activeBuilds?: ActiveBuilds) => defineArea({
   name: "chat",
   hosts: [threadHost(admit, readFile)],
   tools: chatTools,
@@ -1427,7 +1433,7 @@ export const chatWithAdmission = (admit?: ProjectAdmission, readFile?: Attachmen
   listens: [],
   webhooks: [],
   secrets: ["LLM_API_KEY", "ARTIFACTS_TOKEN", "HARNESS_TOKEN", "BOAT_API_KEY", "CF_ACCOUNT_ID", "ARTIFACTS_NAMESPACE", "PREVIEW_DOMAIN"],
-  providers: makeChatProviders,
+  providers: (secrets, endpoints) => makeChatProviders(secrets, endpoints, activeBuilds),
 })
 
 export const chat = chatWithAdmission()

@@ -1,5 +1,5 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"; spec/checks/index.md, "Story: Wire and tool bindings for checks"
-import { CellStore, RevisionChecksSchema, SourceRevisionSchema, accept, bindTools, checksRunKey, defineArea, emit, host, ids, pushId, threadNumberOf, wholeState } from "@vc/kit"
+import { BuildOwnerSchema, CellStore, RevisionChecksSchema, SourceRevisionSchema, accept, bindTools, checksRunKey, defineArea, emit, host, ids, pushId, threadNumberOf, wholeState } from "@vc/kit"
 import type { AreaModule, CellRef, ContainerId, Endpoints, GenMachine, InstanceKey, Job, Lens, OrgId, ProjectId, RevisionChecks, SourceRevision, ThreadId, WireInstance } from "@vc/kit"
 import {
   acceptBillingPauseChecks,
@@ -92,8 +92,12 @@ schema HandInPayload {
   previewUrl?: string
   previewHtml?: string
 }
-const ChatRevision = Schema.Struct({
+const BuildRevision = Schema.Struct({
   ...SourceRevisionSchema.fields,
+  owner: Schema.optional(BuildOwnerSchema),
+})
+const ChatRevision = Schema.Struct({
+  ...BuildRevision.fields,
   thread: Schema.String,
   trigger: Schema.Literals(["Push", "Merge"]),
   merged: Schema.Boolean,
@@ -101,6 +105,7 @@ const ChatRevision = Schema.Struct({
 })
 schema ReadChecksInput { org: string; project: string; key?: string }
 schema RepoPushedBody {
+  owner?: BuildOwnerSchema
   id: string
   org: string
   project: string
@@ -770,7 +775,7 @@ const standaloneHandIn = accept<ChecksEvent, unknown, HandInPayload, HandInPaylo
 
 const supersede = { event: { type: "supersede" as const, spent: 0 }, detail: undefined }
 
-effect function arriveRevision(source: SourceRevision, allowed?: (source: SourceRevision) => boolean) {
+effect function arriveRevision(source: typeof BuildRevision.Type, allowed?: (source: SourceRevision) => boolean) {
   if (allowed && !allowed(source)) return []
   const key = checksRunKey(source.ref, source.sha)
   if ((try baseChecksLens.load(key)).trigger !== "NotArrived") return []
@@ -809,7 +814,7 @@ const checksListeners = (allowed?: (source: SourceRevision) => boolean) => [
         const trigger: Trigger = isMainBranchRef(pushed.thread) ? "Merge" : "Push"
         return [supersede, { event: { type: "arrive" as const, trigger }, detail: pushed }]
       }
-      const source = Schema.decodeUnknownOption(SourceRevisionSchema)(pushed)
+      const source = Schema.decodeUnknownOption(BuildRevision)(pushed)
       if (Option.isNone(source) || (requested && requested !== checksRunKey(source.value.ref, source.value.sha))) return []
       return try arriveRevision(source.value, allowed)
     },
@@ -817,10 +822,10 @@ const checksListeners = (allowed?: (source: SourceRevision) => boolean) => [
   },
 ]
 
-const requestLeasedRevision = (allowed: (source: SourceRevision) => boolean) => emit<Run, unknown, SourceRevision & { readonly org: OrgId; readonly project: ProjectId; readonly container: ContainerId; readonly runKey?: string }>(
+const requestLeasedRevision = (allowed: (source: SourceRevision) => boolean) => emit<Run, unknown, typeof BuildRevision.Type & { readonly org: OrgId; readonly project: ProjectId; readonly container: ContainerId; readonly runKey?: string }>(
   emitChecksBuildRevision,
   (_accepted, _before, detail, key) => {
-    const found = Schema.decodeUnknownOption(SourceRevisionSchema)(detail)
+    const found = Schema.decodeUnknownOption(BuildRevision)(detail)
     if (Option.isNone(found) || !allowed(found.value)) return undefined
     const revision = found.value
     const org = ids.parse("OrgId", revision.org)

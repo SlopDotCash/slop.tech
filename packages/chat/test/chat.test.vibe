@@ -110,8 +110,10 @@ it.live(`Talk to one chat per project: mode switching, thread start triggers coo
     try createRepo(endpoints.artifacts, org, project)
     const acting = memberOf(org)
     const person = builderPerson(acting)
-    const admitted = chatWithAdmission((_cell, _operation, requester) =>
-      Effect.succeed(requester && requester === person ? "ready" as const : "membership" as const))
+    let tenure: string | undefined
+    const admitted = chatWithAdmission((_cell, _operation, requester, owner) =>
+      Effect.succeed(requester && requester === person && owner?.tenure === tenure && (!owner || owner.person === requester)
+        ? "ready" as const : "membership" as const))
     const cells = try inCells([admitted], { secrets: buildSecrets })
     const transport = cells.transport(acting)
     const base = { org, project, thread }
@@ -146,8 +148,9 @@ it.live(`Talk to one chat per project: mode switching, thread start triggers coo
     const key = followUp.thread as unknown as InstanceKey
     try scriptReplies(endpoints.llm, { kind: "text", text: "Draft plan" }, { kind: "text", text: "Revised plan" })
     try done<ThreadSnapshot>(try transport.tool("chat_startThread", { ...followUp, mode: "Plan", prompt: "Plan the weekly menu" }, ids.make("IdemKey")), "start a plan")
-    const answer = (seq: number, requester?: string) => effect {
-      const signal = wireSignal({ kind: "org", org }, ref, key, "approvalsAnswerChat", { thread: ref.thread, person: requester }, seq)
+    const answer = (seq: number, requester?: string, membership?: string) => effect {
+      const owner = requester && membership ? { person: requester, tenure: membership } : undefined
+      const signal = wireSignal({ kind: "org", org }, ref, key, "approvalsAnswerChat", { thread: ref.thread, person: requester, owner }, seq)
       try (try cells.at(ref)).command({ kind: "signal", signal })
       try cells.crash(ref)
       try cells.at(ref)
@@ -161,6 +164,23 @@ it.live(`Talk to one chat per project: mode switching, thread start triggers coo
     const afterAnswers = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
     const log = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Unknown) }))(afterAnswers.json)
     try same(log.messages.length, recorded.length + 2)
+    if (!person) throw new UnexpectedReply({ label: "builder identity" })
+    tenure = "rejoined"
+    try scriptReplies(endpoints.llm, { kind: "text", text: "Plan for the new membership" }, { kind: "text", text: "Fresh plan" })
+    try same(try answer(4, person, "first"), "failed")
+    try same(try answer(5, person), "failed")
+    try same(try answer(6, person, tenure), "waiting")
+    const another = { org, project, thread: ids.make("ThreadId") }
+    const current = cells.transport({ ...acting, owner: { person, tenure } })
+    try done<ThreadSnapshot>(try current.tool("chat_startThread", {
+      ...another, mode: "Plan", prompt: "A new plan", owner: { person, tenure: "first" },
+    }, ids.make("IdemKey")), "start a fresh plan")
+    const fresh = try done<ThreadSnapshot>(try current.tool("chat_readThread", another, ids.make("IdemKey")), "read fresh plan")
+    try same(fresh.buildState.phase, "waiting")
+    try check(!JSON.stringify(fresh).includes(tenure), "membership tenure stays out of the thread snapshot")
+    const completed = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
+    const consumed = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Unknown) }))(completed.json)
+    try same(consumed.messages.length, log.messages.length + 2)
   }
 })
 

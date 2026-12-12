@@ -1,9 +1,11 @@
 // spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Answer a support question"; spec/identity/index.md, "Story: Close the organization"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "An approval is for one action"; spec/review/index.md, "Story: Comment and approve as a client"; spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/hosting/index.md, "Story: Preview every change"
 import { assert, it } from "@effect/vitest"
 import { billing } from "@vc/billing"
+import { ChatProviders, makeChatProviders } from "@vc/chat"
+import { BoatProvider, makeBoatProviderLayer } from "@vc/containers"
 import { identity } from "@vc/identity"
 import { projects } from "@vc/projects"
-import { cellName, ids, type AskId, type CellRef, type Command, type OrgId, type PersonId } from "@vc/kit"
+import { artifactsRepoName, cellName, ids, type AskId, type CellRef, type Command, type OrgId, type PersonId } from "@vc/kit"
 import { inCells, openDatabase, scratchDir } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { pkce } from "../deploy/spikes/journey.ts"
@@ -38,6 +40,7 @@ import {
   type QueueMessageLike,
 } from "../src/index.ts"
 import { Cells, firstFrame } from "../src/cells.vibe"
+import { activeBuilds } from "../src/active-builds.vibe"
 import { builderRoster } from "../src/organization.auth.vibe"
 import { handleBrowserAuth } from "../src/browser-auth-cookies.vibe"
 import { ListsService, projectAfterPump, projectListHosts } from "../src/lists.vibe"
@@ -228,11 +231,16 @@ function readCells(cells: Effect.Success<ReturnType<typeof inCells>>): Cells.Sha
 }
 
 it.live(`Work as a team: resume interrupted setup, give the verified founder one trial and recover the accepted roster after a restart (spec/identity/index.md, "Story: Work as a team"; spec/billing/index.md, "Story: Try before paying"; spec/identity/index.md, "Story: Remove someone completely"; spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"; spec/identity/index.md, "Only an Owner closes or restores the organization"; spec/identity/index.md, "While suspended, members only read and pay")`, () => effect {
-  provide startTwins(["clock", "email"]) {
+  provide startTwins(["clock", "email", "boat", "artifacts"]) {
     const { endpoints } = try Twins
     const clock = twinClock(endpoints.clock)
     let lostFounderInsert = true
+    let loseDeleteReceipt = false
     const mem = memoryD1(({ sql }) => {
+      if (loseDeleteReceipt && /UPDATE control_active_build SET deleted/.test(sql)) {
+        loseDeleteReceipt = false
+        return true
+      }
       if (!lostFounderInsert || !/^\s*insert\s+into\s+"?member"?\s*\(/i.test(sql)) return false
       lostFounderInsert = false
       return true
@@ -240,11 +248,18 @@ it.live(`Work as a team: resume interrupted setup, give the verified founder one
     const modules = [identity, billing]
     const cells = try inCells(modules, { policy: policiesFor("20"), dir: scratchDir() })
     const lists = d1ListsStore(mem.db)
+    const buildKeys = {
+      BOAT_API_KEY: "boat_test_key", ARTIFACTS_TOKEN: "cf_twin_token",
+      CF_ACCOUNT_ID: "0123456789abcdef0123456789abcdef", ARTIFACTS_NAMESPACE: "default",
+    }
+    const provider = try Effect.try(() => makeBoatProviderLayer(buildKeys, endpoints))
+    const builds = activeBuilds(mem.db, provider)
     let unavailable = true
     let membershipInterrupted = false
-    const control = () => effect {
+    const control = (registry?: typeof builds) => effect {
       const bundle = productionAuthBundle({
         db: mem.db,
+        builds: registry,
         clock,
         endpoints,
         secrets: { AUTH_SECRET: authSecret, STAFF_SECRET: staffSecret, VC_ORIGIN: base, CF_EMAIL_TOKEN: emailTwinToken, EMAIL_FROM: "auth@slop.test" },
@@ -310,6 +325,7 @@ it.live(`Work as a team: resume interrupted setup, give the verified founder one
     const secondWallet = try wallet(secondOrg)
     const recoveredFounder = try promise(() => mem.db.prepare("SELECT role FROM member WHERE organizationId = ?").bind(firstOrg).all<{ readonly role: string }>())
     const recovered = try control()
+    const integrated = try control(builds)
     const now = try clock.now
     const staff = try promise(() => mintStaffToken({ person: ids.make("PersonId"), exp: now + 60_000 }, staffSecret))
     const pending = try tryPromise(async () => {
@@ -381,8 +397,27 @@ it.live(`Work as a team: resume interrupted setup, give the verified founder one
       assert.strictEqual(switched.status, 403)
       assert.strictEqual(Schema.decodeUnknownSync(Schema.Struct({ code: Schema.String }))(switched.body).code, "ACCOUNT_CHANGED")
       const member = async () => (await builderRoster(mem.db, organizationId)).members.find((entry) => entry.person === joined.userId)
-      const firstTenure = (await member())?.tenure
+      const firstTenure = Schema.decodeUnknownSync(Schema.NonEmptyString)((await member())?.tenure)
       assert.isString(firstTenure)
+      const boat = await Effect.runPromise(Effect.provide(BoatProvider, provider))
+      const job = {
+        org: organizationId, owner: { person: joined.userId, tenure: firstTenure },
+        operation: "build-1", kind: "revision" as const, ttlSeconds: 600,
+      }
+      const createBox = ({ name, idempotencyKey }: { name: string; idempotencyKey: string }) =>
+        Effect.runPromise(boat.createSandbox({
+          name, idempotencyKey, labels: { slop: idempotencyKey }, ttlSeconds: job.ttlSeconds, noEnv: true,
+        }))
+      const reserved = await Effect.runPromise(builds.reserve(job))
+      const live = await createBox(reserved)
+      await Effect.runPromise(builds.attach(reserved, live))
+      assert.deepStrictEqual(await Effect.runPromise(builds.reserve(job)), { ...reserved, sandboxId: live.id })
+      const lost = await Effect.runPromise(builds.reserve({ ...job, kind: "editor" }))
+      const orphan = await createBox(lost)
+      const other = await createBox({ name: lost.name, idempotencyKey: "outside-slop" })
+      assert.sameMembers((await Effect.runPromise(boat.listSandboxes(lost.name))).map((box) => box.id), [orphan.id, other.id])
+      assert.isTrue(Result.isFailure(await Effect.runPromise(Effect.result(builds.attach(lost, other)))))
+      const starting = await Effect.runPromise(builds.reserve({ ...job, operation: "in-flight" }))
       const frame = async (path: string, auth: string) => {
         const sub = encodeURIComponent(`org:${organizationId}/${path}`)
         const stream = await openSse(recovered, `${base}/api/v1/watch?sub=${sub}`, { cookie: auth })
@@ -454,6 +489,7 @@ it.live(`Work as a team: resume interrupted setup, give the verified founder one
       const builderInvite = await invite(colleague, "developer", joinedCookie)
       assert.strictEqual((await getTeam(`get-invitation?id=${builderInvite.invitationId}`, colleagueCookie)).status, 200)
       assert.strictEqual((await member())?.tenure, firstTenure)
+      await Effect.runPromise(builds.guard(job, live.id))
       assert.strictEqual((await post("update-member-role", { organizationId, memberId: joined.id, role: "owner" }, joinedCookie)).status, 403)
       assert.strictEqual((await post("update-member-role", { organizationId, memberId: founder.id, role: "developer" }, joinedCookie)).status, 403)
       assert.notStrictEqual((await post("remove-member", { organizationId, memberIdOrEmail: founder.id }, joinedCookie)).status, 200)
@@ -464,6 +500,10 @@ it.live(`Work as a team: resume interrupted setup, give the verified founder one
       await suspension("billing")
       assert.strictEqual((await tool("billing_changeCap", { cookie: joinedCookie }, { cap: 8_000 })).status, 200)
       assert.isNull((await member())?.tenure)
+      const late = await createBox(starting)
+      assert.isTrue(Result.isFailure(await Effect.runPromise(Effect.result(builds.attach(starting, late)))))
+      assert.isUndefined(await Effect.runPromise(boat.getSandbox(late.id)))
+      assert.isTrue(Result.isFailure(await Effect.runPromise(Effect.result(builds.reserve(job)))))
       assert.strictEqual((await getTeam(`list-members?organizationId=${organizationId}`)).status, 403)
       assert.strictEqual((await getTeam("get-full-organization?organizationSlug=first-studio")).status, 403)
       assert.strictEqual((await getTeam(`get-active-member-role?organizationId=${organizationId}`)).status, 200)
@@ -471,13 +511,79 @@ it.live(`Work as a team: resume interrupted setup, give the verified founder one
       assert.strictEqual((await getTeam(`list-invitations?organizationId=${organizationId}`)).status, 403)
       assert.deepStrictEqual(await seats(), { builders: 1, billers: 1, ...paid })
       assert.strictEqual((await role("developer")).status, 200)
-      const renewedTenure = (await member())?.tenure
+      const renewedTenure = Schema.decodeUnknownSync(Schema.NonEmptyString)((await member())?.tenure)
       assert.isString(renewedTenure)
       assert.notStrictEqual(renewedTenure, firstTenure)
+      const rejoined = await Effect.runPromise(builds.reserve({ ...job, owner: { ...job.owner, tenure: renewedTenure } }))
+      const fresh = await createBox(rejoined)
+      await Effect.runPromise(builds.attach(rejoined, fresh))
+      const afterRestart = activeBuilds(mem.db, provider)
+      loseDeleteReceipt = true
+      assert.isTrue(Result.isFailure(await Effect.runPromise(Effect.result(afterRestart.drain(organizationId)))))
+      await Effect.runPromise(afterRestart.drain())
+      assert.isTrue(Result.isFailure(await Effect.runPromise(Effect.result(afterRestart.guard(job, live.id)))))
+      assert.isTrue(Result.isFailure(await Effect.runPromise(Effect.result(afterRestart.guard(job, fresh.id)))))
+      await Effect.runPromise(afterRestart.guard(rejoined, fresh.id))
+      assert.isUndefined(await Effect.runPromise(boat.getSandbox(live.id)))
+      assert.isUndefined(await Effect.runPromise(boat.getSandbox(orphan.id)))
+      assert.strictEqual((await Effect.runPromise(boat.getSandbox(other.id)))?.id, other.id)
+      const boatFault = (method: string, path: string, status: number) =>
+        twinJson(`${new URL(endpoints.boat).origin}/__control/fault`, {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ method, path: `/boat/sandboxes${path}`, status, count: 1 }),
+        })
+      const reserve = (operation: string) => Effect.runPromise(builds.reserve({ ...job, owner: rejoined.owner, operation }))
+      const delayed = await reserve("delayed-delete")
+      const deleting = await createBox(delayed)
+      await Effect.runPromise(builds.attach(delayed, deleting))
+      await boatFault("DELETE", `/${deleting.id}`, 202)
+      assert.isTrue(Result.isFailure(await Effect.runPromise(Effect.result(builds.remove(deleting.id)))))
+      assert.strictEqual((await Effect.runPromise(boat.getSandbox(deleting.id)))?.id, deleting.id)
+      await Effect.runPromise(afterRestart.drain())
+      assert.isUndefined(await Effect.runPromise(boat.getSandbox(deleting.id)))
+      const expire = (name: string, secondsAgo: number) => mem.db.prepare(
+        "UPDATE control_active_build SET expires = unixepoch() - ? WHERE name = ?"
+      ).bind(secondsAgo, name).run()
+      const pending = await reserve("late-create")
+      await expire(pending.name, 1)
+      assert.isTrue(Result.isFailure(await Effect.runPromise(Effect.result(builds.drain(organizationId)))))
+      const appeared = await createBox(pending)
+      await Effect.runPromise(afterRestart.drain())
+      assert.isUndefined(await Effect.runPromise(boat.getSandbox(appeared.id)))
+      const abandoned = await reserve("never-created")
+      const retained = () => mem.db.prepare("SELECT name FROM control_active_build WHERE name = ?")
+        .bind(abandoned.name).first<string>("name")
+      await expire(abandoned.name, 24 * 60 * 60 + 1)
+      await boatFault("GET", "", 503)
+      assert.isTrue(Result.isFailure(await Effect.runPromise(Effect.result(builds.drain(organizationId)))))
+      assert.strictEqual(await retained(), abandoned.name)
+      await Effect.runPromise(afterRestart.drain())
+      assert.isNull(await retained())
+      const chat = await Effect.runPromise(Effect.provide(ChatProviders, makeChatProviders(buildKeys, endpoints, afterRestart)))
+      const repos = `${endpoints.artifacts}/client/v4/accounts/${buildKeys.CF_ACCOUNT_ID}/artifacts/namespaces/${buildKeys.ARTIFACTS_NAMESPACE}/repos`
+      const repo = await twinJson(repos, {
+        method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${buildKeys.ARTIFACTS_TOKEN}` },
+        body: JSON.stringify({ name: artifactsRepoName({ org: organizationId, project }), default_branch: "main" }),
+      })
+      assert.strictEqual(repo.success, true)
+      const thread = ids.make("ThreadId")
+      const write = {
+        org: organizationId, project, thread, branch: `thread/${thread}`, operationId: ids.make("IdemKey"),
+        canPublish: Effect.succeed(true), sandboxId: other.id,
+        files: [{ path: "src/App.tsx", content: "export default function App() { return <main>Planner</main> }" }],
+        commitMessage: "Create planner",
+      }
+      assert.isFalse((await Effect.runPromise(chat.executeWorkspace({ ...write, owner: job.owner }))).pushed)
+      const published = await Effect.runPromise(chat.executeWorkspace({ ...write, owner: rejoined.owner }))
+      if (!published.pushed) throw new Error(published.message)
+      assert.notStrictEqual(published.sandboxId, other.id)
+      assert.isUndefined(await Effect.runPromise(boat.getSandbox(published.sandboxId)))
       assert.deepStrictEqual(await seats(), twoBuilders)
       assert.strictEqual((await role("admin")).status, 200)
       assert.strictEqual((await getTeam(`get-invitation?id=${builderInvite.invitationId}`, colleagueCookie)).status, 200)
-      assert.strictEqual((await post("remove-member", { organizationId, memberIdOrEmail: joined.id })).status, 200)
+      assert.strictEqual((await post("remove-member", { organizationId, memberIdOrEmail: joined.id }, cookie, integrated)).status, 200)
+      assert.isUndefined(await Effect.runPromise(boat.getSandbox(fresh.id)))
+      assert.strictEqual((await Effect.runPromise(boat.getSandbox(other.id)))?.id, other.id)
       assert.strictEqual((await post("accept-invitation", builderInvite, colleagueCookie)).status, 409)
       assert.strictEqual((await recover()).status, 200)
       assert.isUndefined(await member())

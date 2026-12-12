@@ -1,5 +1,5 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/identity/index.md, "Story: Answer a support question"; spec/review/index.md, "Story: Comment and approve as a client"
-import type { Acting, BoundTool, CellRef, Evidence, InstanceKey, OrgId, PersonId, Principal, ProjectId, Surface, Verified } from "@vc/kit"
+import type { Acting, BoundTool, BuildOwner, CellRef, Evidence, InstanceKey, OrgId, PersonId, Principal, ProjectId, Surface, Verified } from "@vc/kit"
 import { Clock, cellName, verifiedFrom } from "@vc/kit"
 import type { Permission } from "../gen/identity.effect.vibe"
 import { Schemas, may, openWhileSuspended, parseState, seated } from "../gen/identity.effect.vibe"
@@ -111,14 +111,27 @@ function permittedRole(role: MemberRole, ceiling: MemberRole): MemberRole | unde
   return undefined
 }
 
-export effect function roleOf(cells: Pick<Cells.Shape, "read" | "membershipCeiling">, org: OrgId, person: PersonId) {
+interface Membership {
+  readonly role: MemberRole
+  readonly owner?: BuildOwner
+}
+
+export effect function membership(cells: Pick<Cells.Shape, "read" | "membershipCeiling">, org: OrgId, person: PersonId): (Membership | undefined)!! {
   const frame = try cells.read({ kind: "org", org }, identityArea, person as unknown as InstanceKey, edgeViewer)
   const role = parseState(frame?.state)?.watched
   if (role === undefined || !seated(role)) return undefined
-  if (cells.membershipCeiling === undefined) return role
+  if (cells.membershipCeiling === undefined) return { role }
   const admission = try cells.membershipCeiling(org, person)
-  if (admission.kind === "unmanaged") return role
-  return admission.kind === "member" ? permittedRole(role, admission.role) : undefined
+  if (admission.kind === "unmanaged") return { role }
+  if (admission.kind !== "member") return undefined
+  const allowed = permittedRole(role, admission.role)
+  if (!allowed) return undefined
+  if (allowed === "Billing") return { role: allowed }
+  return admission.tenure ? { role: allowed, owner: { person, tenure: admission.tenure } } : undefined
+}
+
+export effect function roleOf(cells: Pick<Cells.Shape, "read" | "membershipCeiling">, org: OrgId, person: PersonId) {
+  return (try membership(cells, org, person))?.role
 }
 
 effect function member(principal: Verified, cell: CellRef, person: PersonId): Acting!OutsideTenant!Cells {
@@ -129,9 +142,9 @@ effect function member(principal: Verified, cell: CellRef, person: PersonId): Ac
   if (cell.kind === "cache" && cell.scope === "public") return { principal }
   const org = orgOf(cell)
   if (org === undefined) throw new OutsideTenant({ cell: cellName(cell) })
-  const role = try roleOf(try Cells, org, person)
-  if (role === undefined) throw new OutsideTenant({ cell: cellName(cell) })
-  return { principal, org, role }
+  const current = try membership(try Cells, org, person)
+  if (!current) throw new OutsideTenant({ cell: cellName(cell) })
+  return { principal, org, ...current }
 }
 
 effect function nowMs(): number!! {

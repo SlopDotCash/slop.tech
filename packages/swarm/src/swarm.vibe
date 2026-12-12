@@ -1,9 +1,9 @@
 // spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"
 import {
-  CellStore, accept, bindTools, defineArea, emit, host, wholeState,
+  BuildOwnerSchema, CellStore, accept, bindTools, defineArea, emit, host, wholeState,
 } from "@vc/kit"
 import type {
-  CellRef, GenerationAdmission, GenMachine, InstanceKey, Job, OrgId, ProjectId, ThreadId,
+  BuildOwner, CellRef, GenerationAdmission, GenMachine, InstanceKey, Job, OrgId, ProjectId, ThreadId,
 } from "@vc/kit"
 import * as Swarm from "../gen/swarm.effect.vibe"
 import type { Actor, Event, Goal, Mine } from "../gen/swarm.effect.vibe"
@@ -98,9 +98,10 @@ function goalAt(input: { readonly org: string; readonly project: string; readonl
 interface SwarmDetail {
   readonly thread?: string
   readonly person?: string
+  readonly owner?: BuildOwner
 }
 
-schema ScheduleRequest { tasks: number; person?: string }
+schema ScheduleRequest { tasks: number; person?: string; owner?: BuildOwnerSchema }
 
 const swarmJobs = (admit: GenerationAdmission): ReadonlyArray<Job<Event, Goal, SwarmProviders>> => [{
   name: "schedule",
@@ -108,8 +109,8 @@ const swarmJobs = (admit: GenerationAdmission): ReadonlyArray<Job<Event, Goal, S
   prepare: ({ before, accepted, detail }) => effect {
     const previous = Swarm.parseState(before)
     if (!previous) return try Effect.die("Missing prior goal for scheduling")
-    const person = (detail as SwarmDetail | undefined)?.person
-    return { kind: "run" as const, input: { tasks: accepted.running - previous.running, person } }
+    const origin = detail as SwarmDetail | undefined
+    return { kind: "run" as const, input: { tasks: accepted.running - previous.running, person: origin?.person, owner: origin?.owner } }
   },
   perform: (key, accepted, _idem, context) => effect {
     const providers = try SwarmProviders
@@ -117,7 +118,7 @@ const swarmJobs = (admit: GenerationAdmission): ReadonlyArray<Job<Event, Goal, S
     const request = Schema.is(ScheduleRequest)(context.input) ? context.input : undefined
     const tasks = request?.tasks ?? (typeof context.input === "number" ? context.input : 0)
     const deferred = tasks > 0 ? [{ type: "deferDispatch" as const, tasks }] : []
-    const allowed = admit(context.cell, request?.person) |> Effect.as(%, true) |> Effect.catch(%, (failure) =>
+    const allowed = admit(context.cell, request?.person, request?.owner) |> Effect.as(%, true) |> Effect.catch(%, (failure) =>
       failure.retryable && !context.lastAttempt ? Effect.fail(failure) : Effect.succeed(false))
     if (!(try allowed)) return deferred
     try providers.decompose(key as string, Math.max(1, total))
@@ -231,9 +232,9 @@ schema EmptyMsg { task?: string }
 schema ChecksFinalMsg { passed: boolean }
 
 const swarmEmits = [
-  emit<Goal, SwarmDetail | undefined, { readonly thread: string; readonly person?: string }>(
+  emit<Goal, SwarmDetail | undefined, SwarmDetail & { readonly thread: string }>(
     Swarm.emitSwarmDispatchChat.instance,
-    (after, _before, detail, key) => ({ thread: detail?.thread ?? `${key as string}-t${after.running}`, person: detail?.person }),
+    (after, _before, detail, key) => ({ thread: detail?.thread ?? `${key as string}-t${after.running}`, person: detail?.person, owner: detail?.owner }),
     (msg, from) => ({ cell: threadOf(from, msg.thread), key: msg.thread as InstanceKey }),
   ),
   emit<Goal, { readonly thread?: string } | undefined, { readonly thread: string }>(
@@ -282,8 +283,8 @@ const swarmAccepts = [
   ),
 ]
 
-schema PlanOutside { tasks: number; startable: number; limit: number; person?: string }
-schema DispatchOutside { person?: string }
+schema PlanOutside { tasks: number; startable: number; limit: number; person?: string; owner?: BuildOwnerSchema }
+schema DispatchOutside { person?: string; owner?: BuildOwnerSchema }
 schema AttemptOutside { attempt: "First" | "Second" }
 schema EmptyOutside { note?: string }
 
@@ -297,13 +298,13 @@ export const swarmWithAdmission = (admit: GenerationAdmission) => defineArea({
     {
       type: "swarm.plan",
       decode: PlanOutside,
-      event: (o: PlanOutside) => [{ event: { type: "planGoal" as const, tasks: o.tasks, startable: o.startable, limit: o.limit }, detail: { person: o.person } }],
+      event: (o: PlanOutside) => [{ event: { type: "planGoal" as const, tasks: o.tasks, startable: o.startable, limit: o.limit }, detail: { person: o.person, owner: o.owner } }],
       sender: () => Effect.succeed("Chat" as Actor),
     },
     {
       type: "swarm.dispatch",
       decode: DispatchOutside,
-      event: (o: DispatchOutside) => [{ event: { type: "dispatch" as const }, detail: { person: o.person } }],
+      event: (o: DispatchOutside) => [{ event: { type: "dispatch" as const }, detail: { person: o.person, owner: o.owner } }],
       sender: () => Effect.succeed("Chat" as Actor),
     },
     {

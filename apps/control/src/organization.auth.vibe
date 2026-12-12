@@ -2,6 +2,7 @@
 import { ids, type InstanceKey, type OrgId, type PersonId } from "@vc/kit"
 import { builds, parseState } from "../gen/identity.effect.vibe"
 import { memberRoles } from "./auth.vibe"
+import { activeBuildTables } from "./active-builds.vibe"
 import type { Cells, MemberRole, MembershipCeiling } from "./cells.vibe"
 import type { D1DatabaseLike } from "./db.vibe"
 import { edgeViewer } from "./edge.auth.vibe"
@@ -83,7 +84,7 @@ function membershipTrigger(event: "INSERT" | "UPDATE" | "DELETE") {
     END`
 }
 
-export function organizationBootstrap(db: D1DatabaseLike, cells: Pick<Cells.Shape, "command" | "read">): OrganizationBootstrap {
+export function organizationBootstrap(db: D1DatabaseLike, cells: Pick<Cells.Shape, "command" | "read">, drainBuilds?: (org: string) => Promise<void>): OrganizationBootstrap {
   let ready: Promise<void> | undefined
   const ensureTables = () => (ready ??= db.batch([
     db.prepare(`CREATE TABLE IF NOT EXISTS control_organization_bootstrap (
@@ -100,6 +101,7 @@ export function organizationBootstrap(db: D1DatabaseLike, cells: Pick<Cells.Shap
       pending INTEGER NOT NULL DEFAULT 1, UNIQUE(org_id, person)
     )`),
     db.prepare(`CREATE INDEX IF NOT EXISTS control_membership_pending ON control_membership (org_id, person) WHERE pending = 1`),
+    ...activeBuildTables(db),
     db.prepare(membershipTrigger("INSERT")),
     db.prepare(membershipTrigger("UPDATE")),
     db.prepare(membershipTrigger("DELETE")),
@@ -124,7 +126,9 @@ export function organizationBootstrap(db: D1DatabaseLike, cells: Pick<Cells.Shap
   }
   const project = async (organizationId: string) => {
     const org = ids.parse("OrgId", organizationId)
-    if (!org || !await active(org)) return
+    if (!org) return
+    await drainBuilds?.(org).catch(() => undefined)
+    if (!await active(org)) return
     const { revision, members, pending } = await rosterSnapshot(db, org)
     if (!pending.size) return
     const counts = { Owner: 0, Admin: 0, Developer: 0, Billing: 0 }
@@ -244,13 +248,18 @@ export function organizationBootstrap(db: D1DatabaseLike, cells: Pick<Cells.Shap
 
 export async function membershipCeiling(db: D1DatabaseLike, org: OrgId, person: PersonId): Promise<MembershipCeiling> {
   const held = await db.prepare(`
-    SELECT CASE WHEN boot.ready = 1 AND account.emailVerified = 1 THEN member.role END AS role
+    SELECT CASE WHEN boot.ready = 1 AND account.emailVerified = 1 THEN member.role END AS role, change.tenure
     FROM control_organization_bootstrap AS boot
     LEFT JOIN member ON member.organizationId = boot.org_id AND member.userId = ?
+    LEFT JOIN control_membership AS change ON change.org_id = boot.org_id AND change.person = member.userId
     LEFT JOIN user AS account ON account.id = member.userId
     WHERE boot.org_id = ?
-  `).bind(person, org).first<{ readonly role: string | null }>()
+  `).bind(person, org).first()
   if (held === null) return { kind: "unmanaged" }
-  const role = held.role && roles.get(held.role)
-  return role ? { kind: "member", role } : { kind: "removed" }
+  const row = Schema.decodeUnknownOption(Schema.Struct({ role: Schema.NonEmptyString, tenure: Schema.NullOr(Schema.NonEmptyString) }))(held)
+  if (Option.isNone(row)) return { kind: "removed" }
+  const role = roles.get(row.value.role)
+  const tenure = row.value.tenure
+  if (!role || builds(role) !== (tenure !== null)) return { kind: "removed" }
+  return { kind: "member", role, tenure }
 }

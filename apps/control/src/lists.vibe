@@ -785,7 +785,7 @@ export interface ListSubscription {
 
 const personIdPattern = /^[A-Za-z0-9_-]{1,128}$/
 
-function parsePersonId(raw: string | null): PersonId | undefined {
+export function parsePersonId(raw: string | null): PersonId | undefined {
   if (raw === null || raw === "") return undefined
   return ids.parse("PersonId", raw) ?? (personIdPattern.test(raw) ? (raw as PersonId) : undefined)
 }

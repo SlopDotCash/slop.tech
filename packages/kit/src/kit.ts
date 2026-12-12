@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- the frozen kit interfaces type hosts, rules and tool inputs existentially */
-import type { Context, Effect, Layer, ManagedRuntime, Schema, Stream } from "effect"
+import { Schema, type Context, type Effect, type Layer, type ManagedRuntime, type Stream } from "effect"
 import { serveCell as serving } from "./cell.vibe"
 import type { Permits } from "./cell.vibe"
 import { accept as accepting, bindTools as binding, cellsOf as grouping, defineArea as defining, emit as emitting, host as hosting } from "./compose.ts"
@@ -33,7 +33,31 @@ export type CellRef =
   | { readonly kind: "cache"; readonly scope: OrgId | "public" }
   | { readonly kind: "platform" }
 export type CellKind = CellRef["kind"]
-export type GenerationAdmission = (cell: CellRef, person: string | undefined) => Effect.Effect<void, { readonly retryable: boolean }>
+export const BuildOwnerSchema = Schema.Struct({ person: Schema.NonEmptyString, tenure: Schema.NonEmptyString })
+export type BuildOwner = typeof BuildOwnerSchema.Type
+export interface BuildIdentity {
+  readonly org: string
+  readonly owner: BuildOwner
+}
+export interface BuildRequest extends BuildIdentity {
+  readonly kind: "editor" | "revision"
+  readonly operation: string
+  readonly ttlSeconds: number
+}
+export interface BuildReservation extends BuildRequest {
+  readonly name: string
+  readonly idempotencyKey: string
+  readonly sandboxId?: string
+}
+type BuildEffect<A> = Effect.Effect<A, { readonly retryable: boolean }>
+export interface ActiveBuilds {
+  readonly reserve: (request: BuildRequest) => BuildEffect<BuildReservation>
+  readonly attach: (reservation: BuildReservation, sandbox: { readonly id: string; readonly name: string; readonly labels?: { readonly slop?: string } }) => BuildEffect<void>
+  readonly guard: (identity: BuildIdentity, sandboxId: string) => BuildEffect<void>
+  readonly remove: (sandboxId: string) => BuildEffect<void>
+  readonly drain: (org?: string) => BuildEffect<void>
+}
+export type GenerationAdmission = (cell: CellRef, person: string | undefined, owner?: BuildOwner) => BuildEffect<void>
 
 /** @throws {never} */
 export const cellName: (ref: CellRef) => string = naming
@@ -75,6 +99,7 @@ export const verifiedFrom: (evidence: Evidence) => Verified = verifying
 
 export interface Acting {
   readonly principal: Verified
+  readonly owner?: BuildOwner
   readonly org?: OrgId
   readonly role?: "Owner" | "Admin" | "Developer" | "Billing" | "Reviewer" | "Staff"
 }

@@ -1,6 +1,6 @@
 // spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/prd/index.md, "Story: See whether each rule holds"
 import {
-  CellStore, accept, bindTools, builderPerson, defineArea, emit, host, wholeState,
+  BuildOwnerSchema, CellStore, accept, bindTools, builderPerson, defineArea, emit, host, wholeState,
 } from "@vc/kit"
 import type {
   CellRef, GenerationAdmission, GenMachine, InstanceKey, Job, OrgId, ProjectId, ThreadId,
@@ -101,19 +101,19 @@ function sectionAt(input: { readonly org: string; readonly project: string; read
   }
 }
 
-schema PrdDetail { storyId: number; thread?: string; person?: string }
+schema PrdDetail { storyId: number; thread?: string; person?: string; owner?: BuildOwnerSchema }
 
 const prdJobs = (admit: GenerationAdmission): ReadonlyArray<Job<Event, Section, PrdProviders>> => [{
   name: "draftStory",
   when: (_accepted, event) => event.type === "sendToAgent",
   prepare: ({ event, detail }) => effect {
     if (event.type !== "sendToAgent") return { kind: "skip" as const }
-    const person = (detail as PrdDetail | undefined)?.person
-    return { kind: "run" as const, input: { storyId: event.id, person } }
+    const origin = detail as PrdDetail | undefined
+    return { kind: "run" as const, input: { storyId: event.id, person: origin?.person, owner: origin?.owner } }
   },
   perform: (key, _accepted, _idem, { cell, input }) => effect {
     if (!Schema.is(PrdDetail)(input)) return []
-    try admit(cell, input.person)
+    try admit(cell, input.person, input.owner)
     const providers = try PrdProviders
     try providers.draftStory(key as string, input.storyId)
     return []
@@ -178,7 +178,7 @@ const prdTools = bindTools(
           input.section as InstanceKey,
           { type: "sendToAgent", id: input.id },
           undefined,
-          { storyId: input.id, thread: input.thread, person: builderPerson(acting) } satisfies PrdDetail,
+          { storyId: input.id, thread: input.thread, person: builderPerson(acting), owner: acting.owner } satisfies PrdDetail,
         ) |> Effect.map(%, ({ after }) => sectionSnapshotOf(after as Section)),
     },
     catchUpPrd: {
@@ -225,7 +225,7 @@ schema CatchUpMsg {
 }
 
 const prdEmits = [
-  emit<Section, PrdDetail | undefined, { readonly thread: string; readonly section: string; readonly storyId: number; readonly person?: string }>(
+  emit<Section, PrdDetail | undefined, PrdDetail & { readonly thread: string; readonly section: string }>(
     Prd.emitPrdSendChat.instance,
     (_after, _before, detail, key) => {
       if (detail === undefined) return undefined
@@ -234,6 +234,7 @@ const prdEmits = [
         section: key as string,
         storyId: detail.storyId,
         person: detail.person,
+        owner: detail.owner,
       }
     },
     (msg, from) => ({ cell: threadOf(from, msg.thread), key: msg.thread as InstanceKey }),

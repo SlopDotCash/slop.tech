@@ -1,10 +1,11 @@
 // spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/builds/index.md, "While builds are paused no store build, desktop build or device session starts"
 // spec/projects/index.md, "Story: Start a project from a prompt"
 import type { ProjectAdmission } from "@vc/chat"
-import type { GenerationAdmission, InstanceKey, OrgId, PersonId, Policies, ProjectId } from "@vc/kit"
+import type { BuildOwner, GenerationAdmission, InstanceKey, OrgId, Policies, ProjectId } from "@vc/kit"
+import { parsePersonId } from "./lists.vibe"
 import { parseProject } from "@vc/projects"
 import type { Cells } from "./cells.vibe"
-import { edgeViewer, roleOf } from "./edge.auth.vibe"
+import { edgeViewer, membership } from "./edge.auth.vibe"
 import { generationIncluded, parseState as walletOf } from "../gen/billing.effect.vibe"
 import { builds, parseState as orgOf } from "../gen/identity.effect.vibe"
 import { mayWork, minute, quantum } from "../gen/system.effect.vibe"
@@ -54,31 +55,32 @@ export effect function interactiveWork(read: Cells.Shape["read"], org: OrgId, pr
 
 type WorkCells = Pick<Cells.Shape, "read" | "membershipCeiling">
 
-effect function queuedWork(cells: WorkCells, org: OrgId, project: ProjectId, operation: "infrastructure" | "generation", person?: string) {
-  if (!person) return "membership" as const
-  const role = try roleOf(cells, org, person as PersonId)
-  if (role === undefined || !builds(role)) return "membership" as const
+effect function queuedWork(cells: WorkCells, org: OrgId, project: ProjectId, operation: "infrastructure" | "generation", person?: string, owner?: BuildOwner) {
+  const id = person && parsePersonId(person)
+  if (!id) return "membership" as const
+  const current = try membership(cells, org, id)
+  if (!current || !builds(current.role) || current.owner?.tenure !== owner?.tenure || (owner && id !== owner.person)) return "membership" as const
   return try interactiveWork(cells.read, org, project, operation)
 }
 
 export function generationAdmission(cells: WorkCells): GenerationAdmission {
-  return (cell, person) => effect {
+  return (cell, person, owner) => effect {
     if (cell.kind !== "project") throw { retryable: false }
-    const status = try Effect.exit(queuedWork(cells, cell.org, cell.project, "generation", person))
+    const status = try Effect.exit(queuedWork(cells, cell.org, cell.project, "generation", person, owner))
     if (Exit.isFailure(status)) throw { retryable: true }
     if (status.value !== "ready") throw { retryable: false }
   }
 }
 
 export function projectAdmission(cells: WorkCells): ProjectAdmission {
-  return ({ org, project }, operation, person) => effect {
+  return ({ org, project }, operation, person, owner) => effect {
     const result = try Effect.exit(effect {
       const frame = try cells.read({ kind: "project", org, project }, "projects", project as unknown as InstanceKey, edgeViewer)
       const state = parseProject(frame?.state)
       if (!state) return "unavailable" as const
       if (state.phase === "Provisioning") return "provisioning" as const
       if (state.phase !== "Active") return "inactive" as const
-      return try queuedWork(cells, org, project, operation, person)
+      return try queuedWork(cells, org, project, operation, person, owner)
     })
     return Exit.isSuccess(result) ? result.value : "unavailable" as const
   }

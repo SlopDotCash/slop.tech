@@ -1,6 +1,6 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"; spec/checks/index.md, "Story: Wire and tool bindings for checks"
 import { assert, it } from "@effect/vitest"
-import { ids, threadNumberOf } from "@vc/kit"
+import { BuildOwnerSchema, ids, threadNumberOf } from "@vc/kit"
 import type { CellRef, IdemKey, InstanceKey, OrgId, ProjectId, Reply } from "@vc/kit"
 import { inCells, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
@@ -197,7 +197,7 @@ it.live(`${storyStale} — push reuses untrusted cache while main merge requires
 it.live(`${storyCheck}; ${storyStale} — another push starts a fresh run on that branch and a late result cannot replace it`, () =>
   effect {
     provide twinsLayer {
-      const cells = try inCells([leasedChecks], { webhooks: false })
+      const cells = try inCells([leasedChecks], { webhooks: false, schedule: "manual" })
       try ensuring(effect {
         const org = ids.make("OrgId")
         const project = ids.make("ProjectId")
@@ -209,9 +209,11 @@ it.live(`${storyCheck}; ${storyStale} — another push starts a fresh run on tha
         const first = revision("main", "1")
         const other = revision("side", "2")
         const next = revision("main", "3")
+        const editor = { person: ids.make("PersonId"), tenure: "editor-membership" }
+        const pusher = { person: editor.person, tenure: "prior-membership" }
         const push = (source: typeof first) => runtime.command({
           kind: "outside", type: "repo.pushed", id: source.id,
-          body: { ...source, thread: source.ref.slice("refs/heads/".length), via: "edge" },
+          body: { ...source, thread: source.ref.slice("refs/heads/".length), via: "edge", owner: pusher },
         })
         const boxRef: CellRef = { kind: "container", org, project, container: ids.make("ContainerId") }
         const result = (source: typeof first) => runtime.command({
@@ -265,7 +267,7 @@ it.live(`${storyCheck}; ${storyStale} — another push starts a fresh run on tha
               id: `hand-in-${seq}`, from: chat, to: ref, key: runKey,
               cause: { cell: chat, area: "chat", key: thread as unknown as InstanceKey, seq },
               body: { kind: "wire", wire: "chatHandInChecks", msg: {
-                ...source, runKey, thread: merged ? "main" : thread, trigger: merged ? "Merge" : "Push", merged, ...override,
+                ...source, runKey, thread: merged ? "main" : thread, trigger: merged ? "Merge" : "Push", merged, owner: editor, ...override,
               } },
             },
           })
@@ -307,6 +309,13 @@ it.live(`${storyCheck}; ${storyStale} — another push starts a fresh run on tha
         const frames = try (runtime.watch("checks", thread as unknown as InstanceKey, builderOf(org, "Developer")) |> Stream.take(%, 1) |> Stream.runCollect(%))
         const receipt = frames[0]?.rows?.[0] as ChecksDetailRow | undefined
         try same([receipt?.runKey, receipt?.sha], [checksRunKey(current.ref, current.sha), current.sha])
+        try check(!JSON.stringify(frames).includes(editor.tenure), "membership stays out of public check frames")
+        const requests = cells.inFlight().flatMap(({ body }) => body.kind === "wire" && body.wire === "checksBuildRevision" ? [body.msg] : [])
+        const issued = try Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ runKey: Schema.String, owner: BuildOwnerSchema })))(requests)
+        for (const source of [first, other, next, prior, current, merged]) {
+          const matching = issued.filter(({ runKey }) => runKey === checksRunKey(source.ref, source.sha))
+          try same(matching.map(({ owner }) => owner), [[first, other, next].includes(source) ? pusher : editor])
+        }
       }, cells.close())
     }
   },
