@@ -41,28 +41,27 @@ export function makeLeasedRevisionWork(
   }
   const ttlSeconds = revisionLifetime + revisionSeconds.restore + revisionSeconds.generate + revisionSeconds.verify + revisionSeconds.conformance
     + (mirror ? revisionSeconds.checkout : 0)
-  effect function authorize(revision: SourceRevision, owner?: BuildOwner, sandboxId?: string) {
+  effect function authorize(revision: Parameters<LeasedRevisionWork["provision"]>[0], owner?: BuildOwner, sandboxId?: string) {
     const org = ids.parse("OrgId", revision.org)
     const project = ids.parse("ProjectId", revision.project)
     if (!org || !project) throw revoked
     if (managed) {
       if (!owner) throw revoked
       if (sandboxId) try managed.builds.guard({ org, owner }, sandboxId)
-      const status = try managed.admit({ org, project }, "infrastructure", owner.person, owner)
+      const status = try managed.admit({ org, project, queuedAt: revision.queuedAt ?? 0 }, "infrastructure", owner.person, owner)
       if (status !== "ready") throw { retryable: status === "unavailable" || status === "provisioning" }
     }
     return { org, project }
   }
-  function guarded(boat: BoatProviderShape, revision: SourceRevision, sandboxId: string, owner?: BuildOwner): BoatProviderShape {
-    if (!managed || !owner) return boat
-    const identity = { org: revision.org, owner }
+  function guarded(boat: BoatProviderShape, sandboxId: string, requester: ReturnType<typeof authorize>): BoatProviderShape {
+    if (!managed) return boat
     return {
       ...boat,
       execCommand: (input) => effect {
         if (input.sandboxId !== sandboxId) throw revoked
-        try managed.builds.guard(identity, sandboxId)
+        try requester
         const response = try boat.execCommand(input)
-        try managed.builds.guard(identity, sandboxId)
+        try requester
         return response
       },
     }
@@ -83,17 +82,17 @@ export function makeLeasedRevisionWork(
           })
         if (!sandbox) throw revoked
         if (managed && reservation) try managed.builds.attach(reservation, sandbox)
+        const requester = authorize(revision, owner, sandbox.id)
         const setup = effect {
           let ready = sandbox.state === "ready"
           for (let attempt = 0; attempt < revisionSeconds.ready && !ready; attempt += 1) {
             try sleep("1 second")
-            if (managed && owner) try managed.builds.guard({ org, owner }, sandbox.id)
+            try requester
             const current = try boat.getSandbox(sandbox.id)
             ready = current?.state === "ready"
           }
           if (!ready) throw { retryable: true }
           try bootstrapRevisionSandbox(sandbox.id)
-          const requester = authorize(revision, owner, sandbox.id)
           try requester
           const repo = Effect.tryPromise({
             try: () => mintBuildRepoRead(git, { org, project }, `build:${project}`),
@@ -105,7 +104,7 @@ export function makeLeasedRevisionWork(
           try checkoutRevisionInSandbox(sandbox.id, revision, source)
           return { sandboxId: sandbox.id }
         }
-        const checked = try (setup |> Effect.provideService(%, BoatProvider, guarded(boat, revision, sandbox.id, owner)) |> Effect.result(%))
+        const checked = try (setup |> Effect.provideService(%, BoatProvider, guarded(boat, sandbox.id, requester)) |> Effect.result(%))
         if (Result.isFailure(checked)) {
           if (lastAttempt || !checked.failure.retryable) {
             const remove = managed ? managed.builds.remove(sandbox.id) : boat.deleteSandbox(sandbox.id)
@@ -120,7 +119,7 @@ export function makeLeasedRevisionWork(
       const requester = authorize(revision, owner, sandboxId)
       try requester
       provide provider {
-        const boat = guarded(try BoatProvider, revision, sandboxId, owner)
+        const boat = guarded(try BoatProvider, sandboxId, requester)
         const checks = try Effect.provideService(checkRevisionInSandbox(sandboxId), BoatProvider, boat)
         if (checks.kind === "failed") {
           try syncMirror(revision, { state: "failure" }, requester)
@@ -142,7 +141,7 @@ export function makeLeasedRevisionWork(
         }
         try requester
         const artifact = try uploadRevision(dispatch, bundle.success)
-        if (managed && owner) try managed.builds.guard({ org: revision.org, owner }, sandboxId)
+        try requester
         if (revision.ref === "refs/heads/main" && isBucket(storage)) {
           const saved = try Effect.tryPromise({
             try: () => storage.put(packageKey(revision, artifact.scriptName), encodeManifest(revision.sha, bundle.success.assets)),

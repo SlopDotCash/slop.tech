@@ -146,7 +146,7 @@ effect function mirrorToken(config: ProviderInputsShape, project: Project, repo:
   return response.value.token
 }
 
-function projectOf(input: unknown): Project | undefined {
+export function projectOf(input: unknown): Project | undefined {
   if (typeof input !== "object" || !input || !("org" in input) || !("project" in input)) return undefined
   const org = ids.parse("OrgId", input.org)
   const project = ids.parse("ProjectId", input.project)
@@ -193,11 +193,6 @@ effect function activeMirror(cells: WorkCells, cell: Project, epoch?: string) {
   const current = try readProject(cells.read, cell)
   if (!current?.mirrored || !current.repo || !current.authority || (epoch && current.authority.epoch !== epoch)) return undefined
   return try verifiedMirror(cells, cell, current.repo, current.authority)
-}
-
-export effect function mirroredProject(ref: CellRef) {
-  const project = projectOf(ref)
-  return project ? (try readProject((try Cells).read, project))?.mirrored === true : false
 }
 
 effect function command(sandboxId: string, source: BuildRepository, operation: unknown, mirror?: string) {

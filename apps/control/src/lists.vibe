@@ -233,6 +233,7 @@ interface WaitingAudience {
 
 export interface ListsStore {
   readonly ensureSchema: () => Promise<void>
+  readonly threadIds: (org: OrgId, project: ProjectId, after: string, limit: number) => Promise<ReadonlyArray<string>>
   readonly project: (update: ListProjectionUpdate) => Promise<void>
   readonly syncProjectCounts: (orgId: OrgId, projectId: ProjectId, updatedAt: number) => Promise<void>
   readonly query: (params: {
@@ -653,6 +654,13 @@ export function persistentListsStore(db: D1DatabaseLike, notify?: (event: ListIn
 
   return {
     ensureSchema,
+    threadIds: async (org, project, after, limit) => {
+      await ensureSchema()
+      const rows = await db.prepare(
+        "SELECT thread_id FROM lists_threads WHERE org_id = ? AND project_id = ? AND thread_id > ? ORDER BY thread_id LIMIT ?",
+      ).bind(org, project, after, limit).all()
+      return rows.results.map((row) => Schema.decodeUnknownSync(Schema.String)(row.thread_id))
+    },
     project: async (update) => {
       await ensureSchema()
       const recipient = await applyProjection(db, update)
@@ -741,6 +749,8 @@ export interface ThreadListProjection {
 export schema ProjectMeta { name: string; prompt?: string }
 schema ProjectTimer { deleted: number }
 schema ThreadMetadata { title?: string; starter?: string }
+schema ThreadStatus { stage: string; need: string; mode: string; agents: number }
+schema ThreadBuild { phase?: string; previewUrl?: string; currentStep?: string }
 
 export function withProjectTimer(store: SqlDriver, key: string, frame: Frame): Frame {
   if (frame.seq === 0 || parseProject(frame.state)?.phase !== "Deleted") return frame
@@ -935,34 +945,28 @@ export function organizationListHosts(hosts: AreaModule<string>["hosts"], lists:
 }
 
 export effect function projectAfterPump(lists: ListsStore, store: SqlDriver, ref: CellRef, now: number) {
-  if (ref.kind === "thread") {
-    const [mRow] = store.rows<{ readonly state: string; readonly seq: number }>("select state, seq from machine where area = 'chat' and key = ?", ref.thread)
-    if (mRow === undefined) return
-    const st = Effect.try(() => JSON.parse(mRow.state) as { readonly stage?: string; readonly need?: string; readonly mode?: string; readonly agents?: number }) catch () => undefined
-    if (st === undefined || typeof st.stage !== "string") return
-    const [metaRow] = store.rows<{ readonly body: string }>("select body from row where area = 'chat' and kind = 'meta' and id = ?", ref.thread)
-    const meta = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.fromJsonString(ThreadMetadata))(metaRow?.body))
-    const [bsRow] = store.rows<{ readonly body: string }>("select body from row where area = 'chat' and kind = 'build_state' and id = ?", ref.thread)
-    const bs = bsRow === undefined ? undefined : (Effect.try(() => JSON.parse(bsRow.body) as { readonly phase?: string; readonly previewUrl?: string; readonly currentStep?: string }) catch () => undefined)
-    Effect.tryPromise(() => projectThreadState(lists, {
-      orgId: ref.org,
-      projectId: ref.project,
-      threadId: ref.thread,
-      title: typeof meta?.title === "string" && meta.title.trim() !== "" ? meta.title : ref.thread,
-      starter: parsePersonId(meta?.starter ?? null),
-      stage: st.stage ?? "Working",
-      need: typeof st.need === "string" ? st.need : "NoNeed",
-      mode: typeof st.mode === "string" ? st.mode : "Build",
-      agents: typeof st.agents === "number" ? st.agents : 0,
-      seq: mRow.seq,
-      updatedAt: now,
-      data: {
-        ...(typeof bs?.phase === "string" ? { phase: bs.phase } : {}),
-        ...(typeof bs?.previewUrl === "string" ? { previewUrl: bs.previewUrl } : {}),
-        ...(typeof bs?.currentStep === "string" ? { currentStep: bs.currentStep } : {}),
-      },
-    })) catch () => undefined
-  }
+  if (ref.kind === "thread") registerThread(lists, store, ref, now) catch () => undefined
+}
+
+export effect function registerThread(lists: ListsStore, store: SqlDriver, ref: Extract<CellRef, { kind: "thread" }>, now: number) {
+  const [row] = store.rows<{ readonly state: string; readonly seq: number }>("select state, seq from machine where area = 'chat' and key = ?", ref.thread)
+  if (!row) return
+  const state = try Schema.decodeUnknownEffect(Schema.fromJsonString(ThreadStatus))(row.state)
+  const [metaRow] = store.rows<{ readonly body: string }>("select body from row where area = 'chat' and kind = 'meta' and id = ?", ref.thread)
+  const meta = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.fromJsonString(ThreadMetadata))(metaRow?.body))
+  const [buildRow] = store.rows<{ readonly body: string }>("select body from row where area = 'chat' and kind = 'build_state' and id = ?", ref.thread)
+  const build = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.fromJsonString(ThreadBuild))(buildRow?.body))
+  try promise(() => projectThreadState(lists, {
+    orgId: ref.org,
+    projectId: ref.project,
+    threadId: ref.thread,
+    title: meta?.title?.trim() ? meta.title : ref.thread,
+    starter: parsePersonId(meta?.starter ?? null),
+    ...state,
+    seq: row.seq,
+    updatedAt: now,
+    data: { ...build },
+  }))
 }
 
 export async function projectThreadState(store: ListsStore, input: ThreadListProjection): Promise<void> {

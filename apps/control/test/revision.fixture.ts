@@ -233,7 +233,6 @@ export function stubBoatRevision(
     readonly workspace?: ReturnType<typeof gitWorkspace>;
     readonly publicKey?: string;
   },
-  duringFirstCheck?: (commandsSent: number) => Promise<void>,
 ) {
   const commands: Array<typeof BoatCommand.Type> = [];
   const tokens: unknown[] = [];
@@ -250,6 +249,7 @@ export function stubBoatRevision(
     moveDraft?: boolean;
     dropMirrorConfirmation: boolean;
     mirrorAttempts: number;
+    duringCheck?: (commandsSent: number) => Promise<void>;
     duringMirrorLookup?: () => Promise<void>;
     afterMergeVerification?: () => Promise<void>;
     duringWriteToken?: () => Promise<void>;
@@ -257,7 +257,6 @@ export function stubBoatRevision(
     statuses: Array<{ sha: string; state: string }>;
   } = { commands, sha, disposed: 0, created: 0, tokens, failNextCommand: false, dropMirrorConfirmation: false, mirrorAttempts: 0, statuses: [] };
   const sandboxes = new Map<string, { readonly settings: typeof BoatCreate.Type; remainingSeconds: number }>();
-  let onCheck = duringFirstCheck;
   const upstreamFetch = globalThis.fetch;
   const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const request = new Request(input, init);
@@ -402,8 +401,8 @@ export function stubBoatRevision(
         return Response.json({ success: false, exitCode: 1, timedOut: box.remainingSeconds <= 0 });
       }
       if (command.command.includes("check --frozen --json --timings")) {
-        const during = onCheck;
-        onCheck = undefined;
+        const during = observations.duringCheck;
+        observations.duringCheck = undefined;
         await during?.(commands.length);
         const ok = observations.typeError === undefined;
         const results = ["model", "always", "sometimes", "replay", "types", "proof", "tests", "explore"]

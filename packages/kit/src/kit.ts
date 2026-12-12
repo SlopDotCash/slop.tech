@@ -133,7 +133,7 @@ export function builderPerson({ principal }: Acting): PersonId | undefined {
   return principal.kind === "person" || principal.kind === "agent" ? principal.person : undefined
 }
 
-export interface LogPosition { readonly cell: CellRef; readonly area: string; readonly key: InstanceKey; readonly seq: number }
+export interface LogPosition { readonly cell: CellRef; readonly area: string; readonly key: InstanceKey; readonly seq: number; readonly at?: Instant }
 
 export interface SqlDriver {
   /** @throws {never} */ readonly rows: <R>(sql: string, ...binds: ReadonlyArray<SqlValue>) => ReadonlyArray<R>

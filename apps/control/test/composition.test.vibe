@@ -1,15 +1,22 @@
 // spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/identity/index.md, "Story: Work as a team"; spec/handoff/index.md, "Story: Connect the agent I already use"
 import { assert, it } from "@effect/vitest"
-import { cellsOf, ids, type CellKind, type CellRef, type IdemKey } from "@vc/kit"
+import { cellsOf, ids, type CellKind, type CellRef, type CourierShape, type IdemKey, type InstanceKey } from "@vc/kit"
+import { chat } from "@vc/chat"
+import { projects } from "@vc/projects"
 import { inCells, scratchDir } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { areas } from "../src/areas.vibe"
+import { type Cells, firstFrame } from "../src/cells.vibe"
 import { twinClock } from "../src/clock.vibe"
+import { d1ListsStore } from "../src/lists.vibe"
 import { serveLocal } from "../src/local.vibe"
 import { policiesFor } from "../src/policies.vibe"
 import { managedAreas } from "../src/production.vibe"
+import { productionAreas, threadPolicyHosts } from "../src/revision.policy.vibe"
 import { edge } from "../src/worker.vibe"
+import { memoryD1 } from "./d1.ts"
 import { sendTo, sseEvents } from "./http.ts"
+import { releaseOwner } from "./revision.auth.vibe"
 import { outsider, owner, stubCredentials } from "./stub.vibe"
 
 const expectedAreas = [
@@ -33,6 +40,144 @@ const expectedAreas = [
 
 const domainCellKinds: ReadonlyArray<CellKind> = ["org", "project", "thread", "container", "person", "cache"]
 const allCellKinds: ReadonlyArray<CellKind> = [...domainCellKinds, "platform"]
+
+it.live(`Deleting a project reaches later threads while two are offline and retries after restart (spec/projects/index.md, "An Owner or Admin deletes an active project, which stops everything it runs at once and keeps its repository, its data and its mirror setting"; spec/chat/index.md, "Suspending the organization or deleting the project closes its working and waiting threads, and reinstating or restoring it starts nothing")`, () => effect {
+  provide startTwins(["clock", "artifacts", "r2"]) {
+    const { db, close } = memoryD1()
+    const lists = d1ListsStore(db)
+    const org = ids.make("OrgId")
+    const project = ids.make("ProjectId")
+    const person = ids.make("PersonId")
+    const acting = releaseOwner(org, person)
+    const ref = { kind: "project" as const, org, project }
+    const threads = Array.from({ length: 34 }, () => ids.make("ThreadId")).sort()
+    const unreachable = new Set([threads[0], threads[32]])
+    let offline = false
+    let read: Cells.Shape["read"] = () => Effect.succeed(undefined)
+    let deliver: CourierShape["deliver"] = () => Effect.fail({ kind: "Unreachable" as const })
+    const courier: CourierShape = { deliver: (signal) => deliver(signal) }
+    const cells = try inCells(productionAreas([projects, chat], db, courier, lists), {
+      secrets: { CF_ACCOUNT_ID: "00000000000000000000000000000001", ARTIFACTS_TOKEN: "cf_twin_token", ARTIFACTS_NAMESPACE: "vibecloud" },
+      bindHosts: (cell, store, hosts) => cell.kind === "thread" ? threadPolicyHosts(hosts, lists, store, (...args) => read(...args), courier) : hosts,
+    })
+    read = (cell, area, key, viewer) => effect {
+      return try firstFrame((try cells.at(cell)).watch(area, key, viewer))
+    }
+    deliver = (signal) => effect {
+      if (offline && signal.to.kind === "thread" && unreachable.has(signal.to.thread)) throw { kind: "Unreachable" as const }
+      return try (try cells.at(signal.to)).command({ kind: "signal", signal })
+    }
+    const stage = (thread: typeof threads[number]) => effect {
+      const frame = try read({ kind: "thread", org, project, thread }, "chat", thread as unknown as InstanceKey, acting)
+      return (try Schema.decodeUnknownEffect(Schema.Struct({ stage: Schema.String }))(frame?.state)).stage
+    }
+    try ensuring(effect {
+      try cells.transport(acting).tool("projects_create", { org, project, origin: "Named", name: "Listings" }, ids.make("IdemKey"))
+      for (const thread of threads) {
+        const target = try cells.at({ kind: "thread", org, project, thread })
+        const reply = try target.command({ kind: "tool", tool: "chat_startThread", acting, idem: ids.make("IdemKey"), input: { org, project, thread } })
+        try Effect.try(() => assert.strictEqual(reply.kind, "done"))
+      }
+      try cells.settle()
+      offline = true
+      const source = try cells.at(ref)
+      const remove = { kind: "tool" as const, tool: "projects_remove", acting, idem: ids.make("IdemKey"), input: { org, project } }
+      const challenge = try source.command(remove)
+      const ask = challenge.kind === "refused" && challenge.why.kind === "NeedsBrowser"
+        ? ids.parse("AskId", /\/approve\/(ask_[0-9A-Z]{26})\?/.exec(challenge.why.url)?.[1]) : undefined
+      if (!ask) return try Effect.die("Expected a project deletion challenge")
+      const approved = releaseOwner(org, person, { ask, at: try cells.clock.now })
+      const result = try source.command({ ...remove, acting: approved })
+      try Effect.try(() => assert.strictEqual(result.kind, "done"))
+      try cells.settle()
+      try cells.crash(ref)
+      try cells.advance(1)
+      const first = try stage(threads[0])
+      const another = try stage(threads[32])
+      const last = try stage(threads[threads.length - 1])
+      try Effect.try(() => assert.deepStrictEqual([first, another, last], ["Working", "Working", "Done"]))
+      try cells.crash(ref)
+      try promise(() => db.prepare("DELETE FROM lists_threads WHERE org_id = ? AND project_id = ?").bind(org, project).run())
+      offline = false
+      try cells.advance(60_000)
+      const recovered = try stage(threads[0])
+      const other = try stage(threads[32])
+      try Effect.try(() => assert.deepStrictEqual([recovered, other], ["Done", "Done"]))
+    }, Effect.sync(close))
+  }
+})
+
+it.live(`A request in flight during deletion closes, while an instruction after restore survives the delayed stop (spec/projects/index.md, "An Owner or Admin deletes an active project, which stops everything it runs at once and keeps its repository, its data and its mirror setting"; spec/chat/index.md, "Suspending the organization or deleting the project closes its working and waiting threads, and reinstating or restoring it starts nothing")`, () => effect {
+  provide startTwins(["clock", "artifacts", "r2"]) {
+    const { db, close } = memoryD1()
+    const lists = d1ListsStore(db)
+    const org = ids.make("OrgId")
+    const project = ids.make("ProjectId")
+    const person = ids.make("PersonId")
+    const acting = releaseOwner(org, person)
+    const ref = { kind: "project" as const, org, project }
+    const late = ids.make("ThreadId")
+    const renewed = ids.make("ThreadId")
+    const revised = ids.make("ThreadId")
+    const delayed: Array<Parameters<CourierShape["deliver"]>[0]> = []
+    const fanout: CourierShape = { deliver: (signal) => effect {
+      delayed.push(signal)
+      return { kind: "ack" as const }
+    } }
+    let read: Cells.Shape["read"] = () => Effect.succeed(undefined)
+    let deliver: CourierShape["deliver"] = () => Effect.fail({ kind: "Unreachable" as const })
+    const cells = try inCells(productionAreas([projects, chat], db, fanout, lists), {
+      secrets: { CF_ACCOUNT_ID: "00000000000000000000000000000001", ARTIFACTS_TOKEN: "cf_twin_token", ARTIFACTS_NAMESPACE: "vibecloud" },
+      bindHosts: (cell, store, hosts) => cell.kind === "thread" ? threadPolicyHosts(hosts, lists, store, (...args) => read(...args), {
+        deliver: (signal) => deliver(signal),
+      }) : hosts,
+    })
+    deliver = (signal) => effect {
+      if (signal.to.kind === "thread" && signal.to.thread === revised && signal.body.kind === "wire" && signal.body.wire === "projectsHaltChat") {
+        return try fanout.deliver(signal)
+      }
+      return try (try cells.at(signal.to)).command({ kind: "signal", signal })
+    }
+    read = (cell, area, key, viewer) => effect {
+      return try firstFrame((try cells.at(cell)).watch(area, key, viewer))
+    }
+    const stage = (thread: typeof late) => effect {
+      const frame = try read({ kind: "thread", org, project, thread }, "chat", thread as unknown as InstanceKey, acting)
+      return (try Schema.decodeUnknownEffect(Schema.Struct({ stage: Schema.String }))(frame?.state)).stage
+    }
+    try ensuring(effect {
+      const session = cells.transport(acting)
+      try session.tool("projects_create", { org, project, origin: "Named", name: "Calendar" }, ids.make("IdemKey"))
+      try session.tool("chat_startThread", { org, project, thread: renewed }, ids.make("IdemKey"))
+      const preflight = try read(ref, "projects", project as unknown as InstanceKey, acting)
+      try Schema.decodeUnknownEffect(Schema.Struct({ phase: Schema.Literal("Active") }))(preflight?.state)
+      const source = try cells.at(ref)
+      const remove = { kind: "tool" as const, tool: "projects_remove", acting, idem: ids.make("IdemKey"), input: { org, project } }
+      const challenge = try source.command(remove)
+      const ask = challenge.kind === "refused" && challenge.why.kind === "NeedsBrowser"
+        ? ids.parse("AskId", /\/approve\/(ask_[0-9A-Z]{26})\?/.exec(challenge.why.url)?.[1]) : undefined
+      if (!ask) return try Effect.die("Expected a project deletion challenge")
+      const approved = releaseOwner(org, person, { ask, at: try cells.clock.now })
+      const result = try source.command({ ...remove, acting: approved })
+      try Effect.try(() => assert.strictEqual(result.kind, "done"))
+      try cells.advance(1)
+      try session.tool("chat_startThread", { org, project, thread: late }, ids.make("IdemKey"))
+      try session.tool("chat_startThread", { org, project, thread: revised }, ids.make("IdemKey"))
+      const during = try stage(late)
+      try cells.advance(1)
+      try session.tool("projects_restore", { org, project }, ids.make("IdemKey"))
+      try session.tool("chat_steer", { org, project, thread: renewed }, ids.make("IdemKey"))
+      try session.tool("chat_steer", { org, project, thread: revised }, ids.make("IdemKey"))
+      for (const thread of [renewed, revised]) {
+        if (!delayed.some((signal) => signal.to.kind === "thread" && signal.to.thread === thread)) return try Effect.die("Expected a delayed stop")
+      }
+      for (const signal of delayed) try (try cells.at(signal.to)).command({ kind: "signal", signal })
+      try cells.settle()
+      const restored = [try stage(late), try stage(renewed), try stage(revised)]
+      try Effect.try(() => assert.deepStrictEqual([during, ...restored], ["Done", "Done", "Working", "Working"]))
+    }, Effect.ensuring(cells.close(), Effect.sync(close)))
+  }
+})
 
 type Handler = (request: Request) => Promise<Response>
 

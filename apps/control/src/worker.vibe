@@ -17,7 +17,7 @@ import { absoluteUrl, digest, sessionTag, webHeaders } from "./edge.web.ts"
 import { handleGitDirectPushed, handleGitRepoToken, handleGitSmartHttp } from "./git.vibe"
 import { ListsService, authorizeListRead, handleGetList, parseListSubscription, projectSnapshot, projectThreadState, suspensionOf, type ListSubscription } from "./lists.vibe"
 import { reviewRequest } from "./review.web.vibe"
-import { downloadArchive, mirroredProject, acceptGitHubMerge, sourceHistory, sourceTool } from "./source.vibe"
+import { downloadArchive, projectOf, acceptGitHubMerge, sourceHistory, sourceTool } from "./source.vibe"
 import { WalletStatus, interactiveWork, wholeOrg, workspaceAccess } from "./policies.vibe"
 
 export service AuthService {
@@ -133,11 +133,6 @@ effect function manifest(tools: ReadonlyArray<BoundTool>) {
 }
 
 schema CheckoutWallet { readonly made: boolean; readonly dormantClosed: boolean }
-
-effect function mayOpenWork(cell: CellRef, operation: "infrastructure" | "generation", viewer: Acting) {
-  if (cell.kind !== "project" || parseCellName(cellName(cell)) === undefined) return false
-  return (try interactiveWork(try Cells, cell.org, cell.project, operation, builderPerson(viewer))) === "ready"
-}
 
 effect function planCheckoutAvailable() {
   const config = try Effect.serviceOption(ProviderInputs)
@@ -489,14 +484,24 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
       return { status: 409, reply: refused({ kind: "NotAnInput", issues: "The workspace is inactive." }) }
     }
   }
-  if (name === "builds_openDevice" && !(try mayOpenWork(at.cell, "infrastructure", who.value))) return { status: 409, reply: refused({ kind: "NoLease" }) }
-  if ((name === "prd_sendToAgent" || name === "review_sendToAgent" || name === "swarm_retryTask") && !(try mayOpenWork(at.cell, "generation", who.value))) {
-    return { status: 409, reply: refused({ kind: "NoLease" }) }
+  const generation = name === "prd_sendToAgent" || name === "review_sendToAgent" || name === "swarm_retryTask"
+  const device = name === "builds_openDevice"
+  if (generation || device || (mode === "write" && name.startsWith("chat_"))) {
+    const project = projectOf(at.cell)
+    if (!project) return { status: 409, reply: refused({ kind: "NoLease" }) }
+    const cells = try Cells
+    const frame = try cells.read(project, "projects", project.project as unknown as InstanceKey, edgeViewer)
+    const current = parseProject(frame?.state)
+    if (current?.phase !== "Active" && current?.phase !== "Provisioning") return { status: 409, reply: refused({ kind: "NoLease" }) }
+    if (current.mirrored && (name === "chat_mergeThread" || name === "chat_mergeReady" || name === "chat_setAutoMerge")) {
+      return { status: 409, reply: refused({ kind: "NotAnInput", issues: "Merge the pull request on GitHub while this project is mirrored." }) }
+    }
+    if (generation || device) {
+      const access = try interactiveWork(cells, project.org, project.project, device ? "infrastructure" : "generation", builderPerson(who.value))
+      if (access !== "ready") return { status: 409, reply: refused({ kind: "NoLease" }) }
+    }
   }
   if (name === "identity_openSupportView") return try openSupportView(at.cell, who.value, raw, idem)
-  if ((name === "chat_mergeThread" || name === "chat_mergeReady" || name === "chat_setAutoMerge") && (try mirroredProject(at.cell))) {
-    return { status: 409, reply: refused({ kind: "NotAnInput", issues: "Merge the pull request on GitHub while this project is mirrored." }) }
-  }
   if (name === "projects_exportProject" || name === "projects_startMirror") {
     const access = { quota: subjectOf(evidence), archive: toolSubject(evidence) }
     const handled = try Effect.result(sourceTool(name, raw, who.value, access, idem))
