@@ -438,6 +438,7 @@ interface CoordinateJobInput {
   readonly requirements?: string
   readonly listing?: ThreadBuildState["listing"]
   readonly repairs?: number
+  readonly reportOnly?: boolean
   readonly latestText: string
   readonly attachments: ReadonlyArray<PromptAttachment>
   readonly history: ReadonlyArray<{ readonly role: ThreadTurnRole; readonly text: string }>
@@ -449,6 +450,7 @@ interface CoordinateJobInput {
 type CoordinateJobResult =
   | { readonly kind: "prepared"; readonly input: CoordinateJobInput }
   | { readonly kind: "queued" }
+  | { readonly kind: "reported" }
   | { readonly kind: "plan"; readonly text: string; readonly base: string | null }
   | { readonly kind: "question"; readonly text: string }
   | { readonly kind: "error"; readonly message: string; readonly refreshSha?: string }
@@ -527,6 +529,10 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
     const jobInput = input as CoordinateJobInput | undefined
     if (!jobInput || cell.kind !== "thread" || jobInput.org !== cell.org || jobInput.project !== cell.project ||
         jobInput.thread !== cell.thread || cell.thread !== String(key)) return []
+    if (jobInput.reportOnly) return {
+      events: [{ type: "ask" as const, what: "Question" as Need }],
+      result: { kind: "reported" as const },
+    }
     const stopped = (message: string, refreshSha?: string) => ({
       events: [{ type: "ask" as const, what: "Question" as Need }],
       result: { kind: "error" as const, message, refreshSha },
@@ -749,12 +755,15 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
           updatedAt: Date.now(),
         })
       }
-      const repairing = event.type === "recordChecks" || event.type === "reopen"
+      const checking = event.type === "recordChecks" || event.type === "reopen"
+      const repairing = checking && buildState.repairable === true
       const repairs = repairing ? (buildState.repairs ?? 0) + 1 : 0
       let requester: typeof BuildRequester.Type | undefined = origin
-      if (repairing) {
+      if (checking) {
         const submitted = try readRowJson<unknown>("submission", key)
         requester = Schema.is(Submission)(submitted) && submitted.runKey === buildState.runKey ? submitted : undefined
+      }
+      if (repairing) {
         try writeBuildState(key, {
           ...buildState,
           repairs,
@@ -786,6 +795,7 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
         mode: repairing ? "Build" : accepted.mode,
         steers: accepted.steers,
         repairs,
+        reportOnly: checking && !repairing,
         latestText: repairing
           ? `The submitted change failed verification. ${buildState.error ?? ""} Explain the cause in plain language in the summary. Correct the files and resubmit. Do not weaken tests. If blocked, ask one specific question.`
           : latest?.text ?? "",
@@ -816,6 +826,7 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
         return { kind: "accepted" as const, detail: undefined, next: { afterMs: waitMs, input: { ...job, waitMs } } }
       }
       const detail: ThreadDetail = { org: job.org, project: job.project, thread: job.thread, person: job.person, owner: job.owner }
+      if (result.kind === "reported") return { kind: "accepted" as const, detail }
       if (result.kind === "plan") {
         try appendTurn(key, {
           role: "assistant",
@@ -1411,7 +1422,7 @@ schema HaltMsg { why: "Suspended" | "Deleted" }
 schema EmptyMsg { thread?: string }
 schema PauseMsg { paused: boolean }
 schema MirrorMsg { on: boolean }
-schema ChecksMsg { passed: boolean; runKey: string; threadId: string; failedStage?: string; diagnostic?: string }
+schema ChecksMsg { passed: boolean; runKey: string; threadId: string; failedStage?: string; diagnostic?: string; repairable?: boolean }
 const TurnMsg = Schema.Struct({ ...EmptyMsg.fields, ...BuildRequester.fields })
 const PrdSendMsg = Schema.Struct({
   ...TurnMsg.fields, section: Schema.optional(Schema.String), storyId: Schema.optional(Schema.Number),
@@ -1538,7 +1549,7 @@ const chatAccepts = [
       if (problem) {
         try appendTurn(key, {
           role: "system",
-          kind: "progress",
+          kind: msg.repairable ? "progress" : "error",
           mode: "Build",
           text: problem,
           attachments: [],
@@ -1547,6 +1558,7 @@ const chatAccepts = [
       }
       try writeBuildState(key, {
         ...build,
+        repairable: msg.repairable,
         phase: msg.passed ? "previewing" : "failed",
         currentStep: msg.passed ? "Waiting for preview" : "Checks failed",
         steps: updateBuildStep(build, "checks", { status: msg.passed ? "done" : "failed", finishedAt: now }),

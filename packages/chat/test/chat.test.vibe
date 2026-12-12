@@ -158,6 +158,23 @@ it.live(`Talk to one chat per project: mode switching, thread start triggers coo
     const recorded = (llmLog.json as { readonly messages?: ReadonlyArray<unknown> }).messages ?? []
     try check(recorded.length >= 1, "coordinate job called real endpoints.llm")
 
+    const built = try done<ThreadSnapshot>(try transport.tool("chat_readThread", base, ids.make("IdemKey")), "read submission")
+    const from = { kind: "project" as const, org, project }
+    const target = { kind: "thread" as const, ...base }
+    const runKey = built.buildState.runKey as InstanceKey
+    const diagnostic = "A network request was blocked during the build."
+    const failure = wireSignal(from, target, thread as unknown as InstanceKey, "checksResultChat", {
+      runKey, threadId: thread, passed: false, failedStage: "Restore", diagnostic, repairable: false,
+    }, 1)
+    try (try cells.at(target)).command({ kind: "signal", signal: {
+      ...failure, cause: { cell: from, area: "checks", key: runKey, seq: 1 },
+    } })
+    try cells.deliverAll()
+    const blocked = try done<ThreadSnapshot>(try transport.tool("chat_readThread", base, ids.make("IdemKey")), "read blocked build")
+    try same([blocked.state.stage, blocked.state.need, blocked.buildState.phase, blocked.buildState.repairs ?? 0], ["Waiting", "Question", "failed", 0])
+    try same([blocked.buildState.sha, blocked.buildState.runKey], [built.buildState.sha, runKey])
+    try check(blocked.buildState.error?.includes(diagnostic) === true, "retain guidance on the failed revision without rewriting source")
+
     const discarded = try done<ThreadSnapshot>(try transport.tool("chat_discard", base, ids.make("IdemKey")), "discard")
     try same(discarded.group, "Done")
 
@@ -576,7 +593,7 @@ export default function App({ state }: AppProps) {
     const failedKey = built.buildState.runKey as InstanceKey
     const fail = (seq: number): Signal => ({
       ...wireSignal(from, threadCell, key, "checksResultChat", {
-        runKey: failedKey, threadId: thread, passed: false, failedStage: "Types", diagnostic: "Fix the missing import.", person: ids.make("PersonId"),
+        runKey: failedKey, threadId: thread, passed: false, failedStage: "Types", diagnostic: "Fix the missing import.", repairable: true, person: ids.make("PersonId"),
       }, seq),
       cause: { cell: from, area: "checks", key: failedKey, seq },
     })
