@@ -248,7 +248,11 @@ it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 ste
         const mirrored = try readProject(pCells, ref2, p2)
         try Effect.try(() => assert.strictEqual(mirrored.mirrored, true))
 
-        try pCells.transport(dev).tool("projects_exportProject", { org, project: p2 }, ids.make("IdemKey"))
+        const archive = { org, project: p2, scope: "complete" }
+        const refused = pCells.transport(dev).tool("projects_exportProject", archive, ids.make("IdemKey"))
+          |> Effect.map(%, () => "ok") catch (err) => err.kind
+        try Effect.try(() => assert.strictEqual(refused, "Rejected"))
+        try pCells.transport(owner).tool("projects_exportProject", archive, ids.make("IdemKey"))
         const exported = try readProject(pCells, ref2, p2)
         try Effect.try(() => {
           assert.strictEqual(exported.exported.made, true)

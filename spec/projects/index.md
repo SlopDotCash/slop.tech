@@ -437,6 +437,7 @@ selected files and the checksum manifest. It uses the repository's clone
 operation and omits all hosted resources. This option remains available
 if an expected data snapshot cannot be verified. Only the Owner can
 request or download a complete project archive with production resources.
+Only this complete archive records the export on the project.
 Neither the mirror nor running work stands in the way.
 Offer the live commit by default and otherwise the newest pushed main, or
 the first pushed branch before main exists. Warn that the archive can
@@ -446,7 +447,7 @@ project, the signed artifact identifier, its expiration and the verified
 size and SHA-256 digest. Expire the link after ten minutes.
 
 ```quint
-pure def canExportProject(p: Project, by: Actor): bool = builds(by) and p.phase == Active
+pure def canExportProject(p: Project, by: Actor): bool = by == Owner and p.phase == Active
 pure def exportProject(p: Project, by: Actor): Project =
   { ...p, exported: { repository: true, data: true, deployFile: true, secretNames: true, otherHosts: true, made: true } }
 ```
@@ -657,7 +658,7 @@ pure val eval_witness_sometimesRestored =
 
 pure val eval_witness_sometimesPurged =
   (("create", Named, Developer), ("provision", Developer), ("provision", Developer), ("provision", Developer), ("provision", Developer),
-   ("exportProject", Developer), ("remove", Admin), ("elapse", 30, Sweeper), ("purge", Sweeper))
+   ("exportProject", Owner), ("remove", Admin), ("elapse", 30, Sweeper), ("purge", Sweeper))
 ```
 
 ### A project VibeCloud deleted for an empty wallet can be restored, and waits for a top-up to serve again
@@ -796,7 +797,7 @@ pure val toolStopMirror: T::Tool = {
 }
 pure val toolExportProject: T::Tool = {
   name: "exportProject", fullName: "projects_exportProject", does: T::Sends("exportProject"),
-  as: Set("Owner", "Admin", "Developer"), needs: "Build",
+  as: Set("Owner"), needs: "Build",
   surfaces: Set(T::Web, T::Cli), stepUp: T::NoStepUp, machine: reflected
 }
 pure val toolRemoveProject: T::Tool = {
