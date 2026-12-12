@@ -8,7 +8,7 @@ import { inCells, sendHttp, toWebHeaders } from "@vc/harness"
 import { makeP8Key, playServiceAccount, startTwins } from "@vc/twins"
 import * as oracle from "../gen/builds.ts"
 import type { Event, StoreTarget } from "../gen/builds.ts"
-import { buildsWithSource, buildsVault, nativeArtifact, clearBuildsWebhookSecrets, hmacSha256Hex, makeBuildsProviders } from "../src/index.ts"
+import { buildsWithSource, buildsVault, nativeArtifact, clearBuildsWebhookSecrets, hmacSha256Hex, makeBuildsProviders, type NativeBuildConfig } from "../src/index.ts"
 import { personActing } from "./builds.auth.ts"
 import { driver } from "./drivers/builds.ts"
 
@@ -228,11 +228,12 @@ it.live(`Build for every screen: builds conformance driver matches spec oracle o
 })
 
 const source = { revision: "a".repeat(40), version: "1.0.0" }
-const builds = buildsWithSource({
+const native: NativeBuildConfig = {
   checked: (org, project) => Effect.succeed({ id: "checked-main", org, project, ref: "refs/heads/main", sha: source.revision, scriptName: "app" }),
   checkedFiles: async () => [{ path: "index.html", base64: "PGgxPkFwcDwvaDE+" }],
   vault,
-})
+}
+const builds = buildsWithSource(native)
 
 function fileFor(org: OrgId, project: ProjectId, purpose: "preview" | "store", key = "") {
   const meta = buildsVault.view(org, project, key)
@@ -339,7 +340,9 @@ it.live(`Reach the store: iOS App Store Connect, Mac runner webhooks, passkey su
 it.live(`Reach the store: Android Google Play release, billing pause wire, and identity stop wire (spec/builds/index.md, "Story: Reach the store")`, () => effect {
   buildsVault.reset()
   provide startTwins(["play", "runners", "clock"]) {
-    const cells = try inCells([builds, billingStub, identityStub], { secrets: twinWebhookSecrets })
+    let admit: NonNullable<NativeBuildConfig["admit"]> = () => Effect.succeed(true)
+    const android = buildsWithSource({ ...native, admit: (...args) => admit(...args) })
+    const cells = try inCells([android, billingStub, identityStub], { secrets: twinWebhookSecrets })
     const org = ids.make("OrgId")
     const project = ids.make("ProjectId")
     const person = ids.make("PersonId")
@@ -383,7 +386,26 @@ it.live(`Reach the store: Android Google Play release, billing pause wire, and i
     try promise(() => sendHttp("POST", `${twinOrigin}/__control/runners/review`, { body: { id: buildsVault.view(org, project, "").activeSubmissionId, status: "released" } }))
     const released = try readCellState<StoreTarget>(cells, ref, "builds", "", acting)
 
+    const target = try cells.at(ref)
+    admit = (_org, _project, action) => effect {
+      if (action === "continue") {
+        try target.command({ kind: "tool", tool: "builds_stopBuild", input: { org, project }, acting, idem: ids.make("IdemKey") })
+      }
+      return true
+    }
     try transport.tool("builds_startBuild", { ...source, org, project }, ids.make("IdemKey"))
+    admit = () => Effect.succeed(true)
+    try same((try readCellState<StoreTarget>(cells, ref, "builds", "", acting)).build, "Stopped")
+    try transport.tool("builds_startBuild", { ...source, org, project }, ids.make("IdemKey"))
+    try cells.advance(1)
+    const jobs = try promise(() => sendHttp("GET", cells.endpoints.runners + "/v1/jobs"))
+    const receipts = try Schema.decodeUnknownEffect(Schema.Struct({ jobs: Schema.Array(Schema.Struct({
+      build: Schema.Int, status: Schema.String, secretReleased: Schema.Boolean,
+    })) }))(jobs.json)
+    try same(receipts.jobs.filter((job) => job.build > 1), [
+      { build: 2, status: "cancelled", secretReleased: false },
+      { build: 3, status: "queued", secretReleased: false },
+    ])
     try transport.tool("identity_suspend", { org, project }, ids.make("IdemKey"))
     const stoppedByIdentity = try readCellState<StoreTarget>(cells, ref, "builds", "", acting)
     try same(
@@ -718,10 +740,25 @@ it.live(`Signed desktop builds pin verified packages through preview, store appr
       const latest = buildsVault.view(org, project, key)
       try same(latest.publishedDownloadUrl?.includes("/" + installer.sha256 + "/"), true)
       if (platform === "Linux") {
-        const stable = try release("builds_submitForReview", { ...storeFile, track: "SnapStore" })
+        const promote = () => release("builds_submitForReview", { ...storeFile, track: "SnapStore" })
+        const stable = try promote()
         try same(Result.isSuccess(stable), true)
         const promoted = try readCellState<StoreTarget>(cells, ref, "builds", key, acting)
         try same([promoted.sent, promoted.track, promoted.download, promoted.approvals], [1, "SnapStore", 1, 3])
+        const first = buildsVault.view(org, project, key).activeSubmissionId
+        try promise(() => sendHttp("POST", root + "/__control/runners/review", { body: { id: first, status: "rejected" } }))
+        const repeatCandidate = try release("builds_submitForReview", { ...storeFile, track })
+        try same(Result.isFailure(repeatCandidate), true)
+        try promise(() => sendHttp("POST", root + "/__control/runners/handoff", { body: { status: "stale" } }))
+        try promote()
+        const staleReceipt = try readCellState<StoreTarget>(cells, ref, "builds", key, acting)
+        try same([staleReceipt.submission, staleReceipt.sending, staleReceipt.rejections, staleReceipt.approvals], ["Rejected", false, 1, 3])
+        try promote()
+        const retry = buildsVault.view(org, project, key).activeSubmissionId
+        try same(retry !== first, true)
+        try promise(() => sendHttp("POST", root + "/__control/runners/review", { body: { id: retry, status: "released" } }))
+        const published = try readCellState<StoreTarget>(cells, ref, "builds", key, acting)
+        try same([published.submission, published.track, published.submissions, published.approvals], ["Released", "SnapStore", 3, 4])
       }
     }
   }

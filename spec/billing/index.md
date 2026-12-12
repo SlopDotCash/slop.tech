@@ -561,9 +561,9 @@ balance, credit, spend, production and the card last charged stay as they
 were; production follows the wallet as always. Builds and previews pause as
 at the cap, for everyone and every project. Billing shows "The <month> plan
 charge was declined" with Use another card, and the alert goes to the Owners
-and Billing members on their channels. Paying the plan, on the first of the
-month or on a card that replaced the declined one, ends the pause, unless the cap or an empty wallet
-holds it; a new month does not, since the plan is still unpaid. Like a
+and Billing members on their channels. When Stripe confirms payment of the
+current renewal invoice, builds and previews resume unless a cap or an empty
+wallet still blocks them. Calendar rollover alone leaves the pause in place. Like a
 declined top-up, it adds no entry to Team › Activity.
 If another renewal fails during the pause, Billing replaces the old
 invoice with the current one. Paying the latest confirmed invoice
@@ -905,7 +905,7 @@ pure def newMonth(w: Wallet): Wallet =
     fee: if (w.fee == Paid) Accepted else w.fee })
 pure def lawANewMonthResumesBuildsPausedAtACap(w: Wallet): bool =
   val fresh = newMonth(w)
-  (w.cap > 0 and w.projectCap > 0 and w.balance + w.trialCredit > 0 and not(w.planDeclined)) implies
+  (w.cap > 0 and w.projectCap > 0 and funds(w) > 0 and not(w.planDeclined)) implies
     (fresh.spent == 0 and fresh.projectSpent == 0 and fresh.domainHold == w.domainHold and
      (fresh.buildsPaused iff w.domainHold >= w.cap) and
      (fresh.projectPaused iff (fresh.buildsPaused or w.domainHold >= w.projectCap)))

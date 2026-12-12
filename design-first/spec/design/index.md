@@ -34,7 +34,9 @@ for it, all written in the same transaction; the design never holds the
 documents of the other versions, so a step reads one document however many
 versions there are. Undo, Redo and Restore are given the
 kept document of the version they bring back. A screen's page is the address
-of its stored content, so two versions that share a page share its bytes. A
+of its stored content, so two versions that share a page share its bytes.
+Each comment is kept apart from the rest of the design, so however many
+comments a project gathers, a step rewrites only the comments it changed. A
 new project starts with one version, an empty document nobody can undo.
 
 ```quint
@@ -475,16 +477,24 @@ pure val storyValues = Set(4, 9)
 > ask for points at exactly the part I mean.
 
 A comment names the element, its words, and who wrote it: the person, or the
-name a visitor gave. It waits, open, through reloads and closed tabs.
+name a visitor gave. It waits, open, through reloads and closed tabs. A
+comment, and a comment reworded, says at most 2,000 characters, and the name
+a visitor gives at most 60; longer words are refused where they come in.
 
 ### A comment is made on an element the document shows, with words and the name of who wrote it
 
 A visitor who came by a link gives a name before their first comment, and
-needs no account.
+needs no account. At most 100 comments wait at once: while that many wait,
+a new comment is refused until an editor sends or dismisses some, so no one
+holding a link can make the design grow without end.
 
 ```quint
+pure val mostWaiting = 100
+pure def waitingComments(d: Design): int = d.comments.select(c => c.state == Open).length()
+
 pure def canComment(d: Design, element: int, text: str, author: str, by: Sender): bool =
-  (by == Person or by == Visitor) and hasElement(shownDoc(d), element) and text != "" and author != ""
+  (by == Person or by == Visitor) and hasElement(shownDoc(d), element) and text != "" and author != "" and
+  waitingComments(d) < mostWaiting
 pure def comment(d: Design, element: int, text: str, author: str, by: Sender): Design =
   { ...d, comments: d.comments.append({ id: d.comments.length() + 1, element: element, text: text, author: author,
     visitor: by == Visitor, state: Open, turn: 0 }) }
@@ -639,7 +649,8 @@ pure def sometimesCopied(d: Design): bool = shown(d).why == Copied
 
 Reading the document shown and its screens needs only access to the
 project, and a comment needs Comment, which everyone who can see the
-project holds, a visitor with the link included; a visitor sees only visitors' comments and no one's account.
+project holds, a visitor with the link included; a visitor sees only the
+comments made under the name they gave, and no one's account.
 Version history, an earlier version's screens and a download of the design
 need Build, as every change to the document does. A download can name a
 specific revision. It includes that document and its rendered screens

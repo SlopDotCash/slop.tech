@@ -271,7 +271,7 @@ function Chip({ place, shown, comment, n, viewer, people }: ChipProps) {
       <li data-comment={comment.id}>
         <form className="flex items-center gap-1.5 rounded-md border border-border bg-background p-1.5" onSubmit={(event) => void save(event)}>
           <Label htmlFor={`chip-${comment.id}`} className="sr-only">{gone ? "Reword the comment on a removed part" : `Reword the comment on ${label}`}</Label>
-          <Input id={`chip-${comment.id}`} autoFocus value={rewording} onChange={(event) => setRewording(event.target.value)} />
+          <Input id={`chip-${comment.id}`} autoFocus maxLength={2000} value={rewording} onChange={(event) => setRewording(event.target.value)} />
           <Button type="submit" size="sm">Save</Button>
           <button type="button" aria-label="Keep the comment as it was" className="rounded-md p-1 text-muted-foreground hover:bg-muted" onClick={() => setRewording(undefined)}><Icon name="close" /></button>
         </form>

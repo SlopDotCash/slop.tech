@@ -716,15 +716,16 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/identity/index.
 effect function deliverCheckedWindows(cells: Effect.Success<ReturnType<typeof inCells>>, bucket: unknown, org: OrgId, project: string, person: PersonId, revision: string) {
   const session = cells.transport(releaseOwner(org, person))
   const coord = { org, project, key: "windows" }
-  effect function target() {
-    const result = try session.tool("builds_readTarget", coord, ids.make("IdemKey"))
+  effect function target(key = coord.key) {
+    const result = try session.tool("builds_readTarget", { ...coord, key }, ids.make("IdemKey"))
     if (result.kind !== "done") return try Effect.die("Expected a packaging target")
     return result.value
   }
   try session.tool("builds_addTarget", { ...coord, target: "Windows", bundleId: "app.tidewater" }, ids.make("IdemKey"))
   try session.tool("builds_shipUnsigned", coord, ids.make("IdemKey"))
   try session.tool("builds_startBuild", { ...coord, revision, version: "1.0.0" }, ids.make("IdemKey"))
-  const active = try Schema.decodeUnknownEffect(Schema.Struct({ metadata: Schema.Struct({ activeJobId: Schema.String }) }))(try target())
+  const running = Schema.Struct({ metadata: Schema.Struct({ activeJobId: Schema.String }) })
+  const active = try Schema.decodeUnknownEffect(running)(try target())
   const url = cells.endpoints.clock.replace(/\/clock$/, "/__control/runners/advance")
   for (const to of ["running", "succeeded"]) {
     const response = try promise(() => sendHttp("POST", url, { body: { id: active.metadata.activeJobId, to } }))
@@ -759,6 +760,28 @@ effect function deliverCheckedWindows(cells: Effect.Success<ReturnType<typeof in
   const parsed = try Schema.decodeUnknownEffect(Schema.Struct({ platforms: Schema.Record(Schema.String, Schema.Struct({ url: Schema.String, sha256: Schema.String })) }))(payload)
   try same(parsed.platforms["windows-x86_64"], { url: released.metadata.publishedDownloadUrl, sha256: ready.previewFile.sha256 })
   try same((try download(released.metadata.publishedDownloadUrl + ".private")).status, 404)
+  const second = { ...coord, key: "windows-preview" }
+  try session.tool("builds_addTarget", { ...second, target: "Windows", bundleId: "app.tidewater.preview" }, ids.make("IdemKey"))
+  try session.tool("builds_shipUnsigned", second, ids.make("IdemKey"))
+  const pending = []
+  for (const entry of [coord, second]) {
+    try session.tool("builds_startBuild", { ...entry, revision, version: "1.1.0" }, ids.make("IdemKey"))
+    const { metadata } = try Schema.decodeUnknownEffect(running)(try target(entry.key))
+    pending.push(metadata.activeJobId)
+  }
+  const staff = cells.transport({ ...releaseOwner(org, ids.make("PersonId")), role: "Staff" })
+  try staff.tool("identity_suspend", { org, key: person }, ids.make("IdemKey"))
+  try cells.settle()
+  for (const id of pending) {
+    const job = try promise(() => sendHttp("GET", `${cells.endpoints.runners}/v1/jobs/${id}`))
+    try same(try Schema.decodeUnknownEffect(Schema.Struct({ status: Schema.String }))(job.json), { status: "cancelled" })
+  }
+  try staff.tool("identity_reinstate", { org, key: person }, ids.make("IdemKey"))
+  try cells.settle()
+  const state = Schema.Struct({ state: Schema.Struct({ build: Schema.String, tracked: Schema.Int, keyOut: Schema.Boolean, download: Schema.Int }) })
+  try same(try Schema.decodeUnknownEffect(state)(try target()), { state: { build: "Stopped", tracked: 1, keyOut: false, download: 1 } })
+  try same(try Schema.decodeUnknownEffect(state)(try target(second.key)), { state: { build: "Stopped", tracked: 0, keyOut: false, download: 0 } })
+  try same((try download(released.metadata.publishedDownloadUrl)).status, 200)
 }
 
 effect function shareCheckedPreview(
@@ -898,7 +921,8 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
         const target = stage === "production" ? "production" as const
           : { stage: "staging" as const, ...(stage === "smoke" ? { smoke: { org, project, sha, hostname } } : {}) }
         const hosting = hostingWithPublication(tenantPublication(routes, target), stage === "production" ? domains : undefined)
-        const builds = nativeBuilds(bucket, { endpoints, secrets: { ...secrets, VC_ORIGIN: "https://slop.tech" } })
+        let read: Cells.Shape["read"] = () => Effect.succeed(undefined)
+        const builds = nativeBuilds(bucket, { endpoints, secrets: { ...secrets, VC_ORIGIN: "https://slop.tech" } }, { read: (...args) => read(...args) })
         const group = [leasedChecks, leasedContainers(work), billing, identity, hosting, builds, projects, review]
         let deliver: CourierShape["deliver"] = () => Effect.fail({ kind: "Unreachable" as const })
         const active = productionAreas(group, routes, { deliver: (signal) => deliver(signal) })
@@ -907,6 +931,9 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
           dir, namespace, policy: policiesFor("20"), webhooks: false,
           secrets: { ...secrets, WFP_RUNTIME_TOKEN: dispatch.token, CLOUDFLARE_DISPATCH_NAMESPACE: dispatch.dispatchNamespace, TWIN_NAMESPACE: namespace },
         })
+        read = (ref, area, key, viewer) => effect {
+          return try firstFrame((try cells.at(ref)).watch(area, key, viewer))
+        }
         deliver = (signal) => effect {
           const target = try cells.at(signal.to)
           return try target.command({ kind: "signal", signal })
