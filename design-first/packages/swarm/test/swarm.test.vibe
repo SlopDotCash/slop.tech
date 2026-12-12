@@ -175,12 +175,16 @@ it.live(`Give a goal and let it run: tasks start, each in a container of its own
       )
 
       goal = "g6"
-      try plan([[], []])
-      const hopeless = (try read).tasks[0]?.container ?? ""
+      try plan([[], [], []])
+      const parallel = try read
+      const hopeless = parallel.tasks[0]?.container ?? ""
       try same(try asRun("swarm_abandon", { task: 0 }, ids.make("ContainerId")), "NotPermitted")
+      try same(try asRun("swarm_handIn", { task: 1 }, parallel.tasks[1]?.container ?? ""), "done")
+      try pushed("task/g6/1", { "abandoned.txt": "pending\n" }, true)
+      try rt.command({ kind: "signal", signal: wireSignal(at, at, goal, "checksPassSwarm", { runKey: "g6/task-1-0" }) })
       try same(try asRun("swarm_abandon", { task: 0 }, hopeless), "done")
       const abandoned = try read
-      try same([abandoned.phase, stagesOf(abandoned), abandoned.tasks[0]?.repairs], ["Failed", ["Ended", "Ended"], 0])
+      try same([abandoned.phase, stagesOf(abandoned), abandoned.tasks[0]?.repairs, try main("abandoned.txt")], ["Failed", ["Ended", "Ended", "Ended"], 0, undefined])
 
       goal = "g7"
       try plan([[], []])
