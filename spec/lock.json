@@ -2170,7 +2170,7 @@
         "d5aa6e7301f8"
       ],
       "Story: Connect the agent I already use / Sign-in from a terminal shows a device code, and only the person confirms it": [
-        "665d2fe42ae2",
+        "4098c6cf7de1",
         "5e6d72d756a0",
         "be47d0135fc9"
       ],
@@ -2210,7 +2210,7 @@
         "8441e9aa10ca"
       ],
       "Story: Connect the agent I already use / The person forgets their own computer only when no turn runs on it, and its harness stops driving there": [
-        "3f94f278ecc3",
+        "2d4f9d12d985",
         "c536e83e9cc5",
         "85c7543c3ada"
       ],
@@ -2258,7 +2258,7 @@
         "be47d0135fc9"
       ],
       "Story: Start on my computer, continue in the browser / The person hands a thread to the other place, where they have already signed in, onto their key in the cloud, or where the vendor's own handoff takes it": [
-        "d5c6ad3f91e8",
+        "9a747379b356",
         "562057135fb7",
         "8441e9aa10ca"
       ],
@@ -2321,8 +2321,8 @@
         "92c364c4368d"
       ],
       "Story: Wire and tool bindings for handoff / Handoff declares its cross-area wires and external tools": [
-        "e3b0c44298fc",
-        "223adeec15da",
+        "4f958d7dd07d",
+        "13189789a34d",
         "678a048cc563"
       ]
     },

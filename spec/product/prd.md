@@ -615,6 +615,12 @@ Stories: [Connect the agent I already use](../handoff/index.md#story-connect-the
 
 Spec: [handoff](../handoff/). Prototype: `#chat`.
 
+- In an active thread, a builder chooses Connect computer, runs the
+  thread's `slop pair` command, then enters the terminal code in Studio.
+  The code lasts 15 minutes. The same person can forget the computer in
+  Studio or run `slop unpair` on that installation. Hosted pairing grants
+  no access to local files. Moving work and driving a thread from a local
+  harness remain prototype journeys until a transfer can be verified.
 - A thread has exactly one driver at a time: a harness on a paired computer,
   or a harness in the cloud.
 - A computer is quiet after 2 minutes without a heartbeat from its harness,

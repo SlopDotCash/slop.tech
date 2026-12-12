@@ -285,16 +285,34 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
     let refusePairing = false;
     let wrongIssuer = false;
     let revoked = false;
+    let accessToken = "vc_tok_ada_1";
+    let otherUser = false;
+    let registrations = 0;
     let userinfo = 0;
     const seenTools: string[] = [];
+    const target = { org: ids.make("OrgId"), project: ids.make("ProjectId"), thread: ids.make("ThreadId") };
+    const signedOut = { ...target, key: "", state: { access: "SignedOut" } };
+    const hidden = { ...signedOut, state: { access: "SignedIn" } };
+    let readOverride: object | undefined;
+    let denyRequest = false;
+    const args = ["pair", "--org", target.org, "--project", target.project, "--thread", target.thread, "--name", "ada-studio", "--json"];
+    let computerId = "";
+    let polls = 0;
+    let wrongThread = false;
+    let wrongComputer = false;
+    let busy = false;
+    const proofs: string[] = [];
+    const codes: string[] = [];
+    const options = { cwd, configDir, sleepImpl: async () => {} };
+
 
     const server = await startHttpServer((req, res, body) => {
       const json = (status: number, value: unknown) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
       const origin = `http://${req.headers.host}`;
       if (req.url === "/auth/oauth2/userinfo") {
         userinfo += 1;
-        if (revoked || req.headers.authorization !== "Bearer vc_tok_ada_1") return json(401, { error: "invalid_token" });
-        return json(200, { sub: "usr_1", email: "ada@slop.test", name: "Ada" });
+        if (revoked || req.headers.authorization !== `Bearer ${accessToken}`) return json(401, { error: "invalid_token" });
+        return json(200, { sub: otherUser ? "usr_2" : "usr_1", email: "ada@slop.test", name: "Ada" });
       }
       if (req.url === "/.well-known/oauth-authorization-server/auth") {
         return json(200, {
@@ -305,6 +323,7 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
         });
       }
       if (req.url === "/register" && req.method === "POST") {
+        registrations++;
         return json(201, { client_id: "registered-device" });
       }
       if (req.url === "/auth/device/code" || req.url === "/token") {
@@ -327,18 +346,43 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
         tokenPolls += 1;
         if (tokenPolls === 1) return json(400, { error: "authorization_pending" });
         if (tokenPolls === 2) return json(400, { error: "slow_down" });
-        return json(200, { access_token: "vc_tok_ada_1", refresh_token: "vc_ref_1", token_type: "Bearer", expires_in: 3600, scope: "openid mcp" });
+        return json(200, { access_token: accessToken, refresh_token: "vc_ref_1", token_type: "Bearer", expires_in: 3600, scope: "openid mcp" });
       }
       if (req.url?.startsWith("/api/v1/tools/") && req.method === "POST") {
-        if (req.headers.authorization !== "Bearer vc_tok_ada_1") return json(401, { error: "unauthorized" });
+        if (req.headers.authorization !== `Bearer ${accessToken}`) return json(401, { error: "unauthorized" });
         const tool = decodeURIComponent(req.url.slice("/api/v1/tools/".length));
         seenTools.push(tool);
         if (refusePairing && tool !== "identity_readOrg") return json(404, { error: "not found" });
         const input = JSON.parse(body.toString("utf8")) as Record<string, unknown>;
-        if (tool === "identity_pairComputer") return json(200, { kind: "done", value: { computerId: input.key, org: input.org } });
-        if (tool === "handoff_confirmCode") return json(200, { kind: "done", value: { computerId: input.key, org: input.org, project: input.project, thread: input.thread } });
-        if (tool === "identity_forgetComputer") return json(200, { kind: "done", value: { forgotten: true } });
-        if (tool === "handoff_forgetComputer") return json(200, { kind: "done", value: { forgotten: true } });
+        if (input.org !== target.org || input.project !== target.project || input.thread !== target.thread) return json(403, {});
+        if (tool === "handoff_requestCode") {
+          if (denyRequest) return json(403, {});
+          if (typeof input.proof !== "string" || typeof input.code !== "string" || input.name !== "ada-studio") return json(400, {});
+          readOverride = undefined;
+          proofs.push(input.proof);
+          codes.push(input.code);
+          polls = 0;
+          computerId = ids.make("ComputerId");
+          return json(200, { kind: "done", value: { ...target, computerId, status: "pending" } });
+        }
+        if (input.proof !== proofs.at(-1)) return json(403, {});
+        if (tool === "handoff_readHandoff") {
+          if (readOverride) return json(200, { kind: "done", value: readOverride });
+          if (busy) {
+            busy = false;
+            return json(503, {});
+          }
+          const pending = polls++ === 0;
+          return json(200, { kind: "done", value: {
+            ...target, thread: wrongThread ? ids.make("ThreadId") : target.thread, key: "",
+            state: { access: pending ? "CodeShown" : "SignedIn" },
+            pairing: { computerId: wrongComputer ? ids.make("ComputerId") : computerId, name: "ada-studio", status: pending ? "pending" : "paired" },
+          } });
+        }
+        if (tool === "handoff_releaseComputer" && input.computerId === computerId) {
+          if (readOverride) return json(403, {});
+          return json(200, { kind: "done", value: { computerId: wrongComputer ? ids.make("ComputerId") : computerId, forgotten: true } });
+        }
         return json(404, { kind: "refused", why: { kind: "NotAnInput", issues: "unknown tool" } });
       }
       return json(404, { error: "not found" });
@@ -378,34 +422,140 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
       revoked = false;
 
       const saved = fs.readFileSync(file);
+      expect((await execCli(["pair", "--name", "other"], options)).code).toBe(1);
+      expect((await execCli(["pair", "--project", target.project, "--thread", "recipes"], options)).code).toBe(1);
+      expect(seenTools).toEqual([]);
       refusePairing = true;
-      expect((await execCli(["pair", "--name", "other"], { cwd, configDir })).code).toBe(1);
-      expect(JSON.parse((await execCli(["unpair", "--json"], { cwd, configDir })).stdout)).toMatchObject({ unpaired: false });
+      expect((await execCli(args, options)).code).toBe(1);
+      expect(JSON.parse((await execCli(["unpair", "--json"], options)).stdout)).toMatchObject({ unpaired: false });
+      refusePairing = false;
+      wrongThread = true;
+      expect((await execCli(args, options)).code).toBe(1);
+      wrongThread = false;
+      wrongComputer = true;
+      expect((await execCli(args, options)).code).toBe(1);
+      wrongComputer = false;
+      const withdrawn = await execCli(args, { ...options, sleepImpl: () => {
+        readOverride = signedOut;
+        return Promise.resolve();
+      } });
+      expect(withdrawn).toMatchObject({ code: 1, stdout: "" });
       expect(fs.readFileSync(file).equals(saved)).toBe(true);
-      refusePairing = false;
+      let clock = 0;
+      const expired = await execCli(args, { ...options, nowImpl: () => clock, sleepImpl: () => { clock += 15 * 60_000; return Promise.resolve(); } });
+      expect(expired).toMatchObject({ code: 1, stdout: "" });
+      expect(polls).toBe(0);
+      expect(fs.readFileSync(file).equals(saved)).toBe(true);
+      const legacyComputer = { id: "old", name: "legacy", pairedAt: "2026-12-06T00:00:00.000Z" };
+      saveSession({ ...session, computer: legacyComputer }, configDir);
+      expect((await execCli(args, options)).code).toBe(1);
+      expect((await execCli(["unpair"], options)).code).toBe(1);
+      expect(loadSession(configDir)?.computer).toMatchObject(legacyComputer);
+      fs.writeFileSync(file, saved);
+      const changed = await execCli(args, { ...options, sleepImpl: () => {
+        saveSession({ ...session, accessToken: "changed-session" }, configDir);
+        return Promise.resolve();
+      } });
+      expect(changed.code).toBe(1);
+      expect(loadSession(configDir)?.accessToken).toBe("changed-session");
+      fs.writeFileSync(file, saved);
 
-      const paired = await execCli(["pair", "--name", "ada-studio", "--json"], { cwd, configDir });
+      busy = true;
+      const paired = await execCli(args, { ...options, sleepImpl: () => {
+        expect(fs.readFileSync(file).equals(saved)).toBe(true);
+        return Promise.resolve();
+      } });
       expect(paired.code).toBe(0);
-      expect((JSON.parse(paired.stdout) as { computer: { name: string } }).computer.name).toBe("ada-studio");
+      expect(polls).toBe(2);
+      const proof = proofs.at(-1) ?? "";
+      const code = codes.at(-1) ?? "";
+      expect(proof).toMatch(/^[a-f0-9]{64}$/);
+      expect(code).toMatch(/^[A-F0-9]{10}$/);
+      expect(paired.stderr).toContain(`${server.url}/${target.org}/${target.project}/chat/${target.thread}`);
+      expect(paired.stderr).toContain(code.slice(0, 5) + "-" + code.slice(5));
+      expect(JSON.parse(paired.stdout)).toMatchObject({ computer: { id: computerId, name: "ada-studio", target } });
       expect(fs.statSync(file).mode & 0o777).toBe(0o600);
-
-      const pairedInfo = await execCli(["whoami", "--json"], { cwd, configDir });
-      expect(JSON.parse(pairedInfo.stdout)).toMatchObject({ savedComputer: { name: "ada-studio", id: "registered-device" } });
+      expect(loadSession(configDir)).toMatchObject({ pairingProof: proof, computer: { id: computerId, target } });
+      const pairedInfo = await execCli(["whoami", "--json"], options);
+      expect(JSON.parse(pairedInfo.stdout)).toMatchObject({ savedComputer: { name: "ada-studio", id: computerId, target } });
+      expect(JSON.stringify([paired, pairedInfo])).not.toContain(proof);
       const savedPair = fs.readFileSync(file);
+      const again = await execBinary(["pair", "--project", target.project, "--thread", target.thread, "--json", "--url", server.url], cwd, configDir);
+      expect(JSON.parse(again.stdout)).toEqual(JSON.parse(paired.stdout));
+      const attempts = seenTools.length;
+      expect((await execCli([...args, "--thread", ids.make("ThreadId")], options)).code).toBe(1);
+      expect((await execCli(["unpair", "--project", ids.make("ProjectId")], options)).code).toBe(1);
+      expect((await execCli(["unpair", "--url", "https://wrong.test"], options)).code).toBe(1);
+      expect((await execCli(["unpair", "--dry-run"], options)).code).toBe(1);
+      expect((await execCli(["unpair", target.thread], options)).code).toBe(1);
+      for (const flag of ["--url", "--org", "--project", "--thread"]) {
+        for (const command of [args, ["unpair"]]) {
+          for (const invalid of [[flag], [flag, "  "], [flag + "="]]) {
+            expect((await execCli([...command, ...invalid], options)).code).toBe(1);
+          }
+        }
+      }
+      expect(seenTools).toHaveLength(attempts);
       refusePairing = true;
-      expect((await execCli(["unpair"], { cwd, configDir })).code).toBe(1);
-      expect(fs.readFileSync(file).equals(savedPair)).toBe(true);
+      expect((await execCli(["unpair"], options)).code).toBe(1);
       refusePairing = false;
-
-      const pairedThread = await execCli(["pair", "--org", "acme", "--project", "recipes", "--thread", "th_42", "--name", "ada-studio", "--json"], { cwd, configDir });
-      expect(pairedThread.code).toBe(0);
-
-      const unpaired = await execCli(["unpair", "--json"], { cwd, configDir });
-      expect(unpaired.code).toBe(0);
+      wrongComputer = true;
+      expect((await execCli(["unpair"], options)).code).toBe(1);
+      wrongComputer = false;
+      expect(fs.readFileSync(file).equals(savedPair)).toBe(true);
       expect(userinfo).toBe(5);
-      expect(seenTools).toContain("identity_pairComputer");
-      expect(seenTools).toContain("handoff_confirmCode");
-      expect(seenTools).toContain("identity_forgetComputer");
+
+      const oldId = computerId;
+      const requests = proofs.length;
+      accessToken = "vc_tok_ada_2";
+      expect((await execCli(args, options)).code).toBe(1);
+      const refresh = () => execCli(["login", "--json"], options);
+      expect((await execCli(["login", "--url", server.url + "/other"], options)).code).toBe(1);
+      otherUser = true;
+      expect((await refresh()).code).toBe(1);
+      otherUser = false;
+      readOverride = hidden;
+      expect((await refresh()).code).toBe(1);
+      readOverride = undefined;
+      wrongComputer = true;
+      expect((await refresh()).code).toBe(1);
+      wrongComputer = false;
+      expect(fs.readFileSync(file).equals(savedPair)).toBe(true);
+      const renewed = await refresh();
+      expect(renewed.code).toBe(0);
+      expect(registrations).toBe(1);
+      expect(JSON.stringify(renewed)).not.toContain(proof);
+      expect(loadSession(configDir)).toMatchObject({ accessToken, defaultOrg: target.org, pairingProof: proof, computer: { id: oldId, target } });
+      const savedRenewal = fs.readFileSync(file);
+
+      for (readOverride of [
+        hidden, { ...signedOut, thread: ids.make("ThreadId") }, { ...signedOut, key: "other" },
+        { ...signedOut, pairing: null }, { ...signedOut, state: {} },
+      ]) expect((await execCli(args, options)).code).toBe(1);
+      readOverride = signedOut;
+      expect(await execCli(["unpair", "--json"], options)).toMatchObject({ code: 1, stdout: "" });
+      otherUser = true;
+      expect((await execCli(args, options)).code).toBe(1);
+      otherUser = false;
+      denyRequest = true;
+      expect((await execCli(args, options)).code).toBe(1);
+      denyRequest = false;
+      expect(proofs).toHaveLength(requests);
+      expect(fs.readFileSync(file).equals(savedRenewal)).toBe(true);
+      const repaired = await execCli(args, { ...options, sleepImpl: () => {
+        expect(fs.readFileSync(file).equals(savedRenewal)).toBe(true);
+        return Promise.resolve();
+      } });
+      expect(repaired.code).toBe(0);
+      expect(computerId).not.toEqual(oldId);
+      expect(proofs).toHaveLength(requests + 1);
+      expect(loadSession(configDir)).toMatchObject({ accessToken, pairingProof: proofs.at(-1), computer: { id: computerId, target } });
+      expect(JSON.stringify(repaired)).not.toContain(proofs.at(-1));
+
+      const unpaired = await execCli(["unpair", "--json"], options);
+      expect(unpaired.code).toBe(0);
+      expect(JSON.parse(unpaired.stdout)).toEqual({ unpaired: true, computerId });
+      expect(new Set(seenTools)).toEqual(new Set(["handoff_requestCode", "handoff_readHandoff", "handoff_releaseComputer"]));
       expect(fs.existsSync(file)).toBe(false);
 
       const afterUnpair = await execCli(["whoami"], { cwd, configDir });
@@ -413,13 +563,14 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
 
       const loggedOut = await execCli(["logout"], { cwd, configDir });
       expect(loggedOut.code).toBe(0);
-      const pairedAgain = await execCli(["pair", "--json", "--url", server.url, "--org", "acme"], {
+      const pairedAgain = await execCli([...args, "--url", server.url], {
         cwd, configDir, sleepImpl: async () => {},
       });
       expect(pairedAgain.stderr).toContain("WDJB-MJHT");
       expect(pairedAgain.code).toBe(0);
-      expect(JSON.parse(pairedAgain.stdout)).toMatchObject({ computer: { id: "registered-device" } });
-      expect(seenTools.filter((name) => name === "identity_pairComputer")).toHaveLength(3);
+      expect(JSON.parse(pairedAgain.stdout)).toMatchObject({ computer: { id: computerId, target } });
+      expect(new Set(proofs).size).toBe(proofs.length);
+      expect(new Set(codes).size).toBe(codes.length);
       expect((await execCli(["logout"], { cwd, configDir })).code).toBe(0);
       wrongIssuer = true;
       const misdirected = await execCli(["login", "--url", server.url], { cwd, configDir, sleepImpl: async () => {} });
@@ -762,7 +913,11 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
     fs.writeFileSync(path.join(repoDir, "checkout.ts"), "export const checkout = true;\n", "utf8");
 
     let capturedHandoff: Record<string, unknown> | undefined;
-    let receipt: Record<string, unknown> = { ok: true, threadId: "th_42", url: "https://slop.test/acme/recipes/t/th_42" };
+    const target = { org: ids.make("OrgId"), project: ids.make("ProjectId"), thread: ids.make("ThreadId") };
+    const computerId = ids.make("ComputerId");
+    const proof = "e".repeat(64);
+    let transfers = false;
+    let receipt: Record<string, unknown> = { ok: true, ...target, threadId: target.thread, target: "Cloud", url: "https://slop.test/chat" };
     let heartbeat: Record<string, unknown> = { ok: true };
     let offered = true;
     let refuseOffer = false;
@@ -775,6 +930,13 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
       if (tool === "handoff_handOff" && input.patch !== undefined) {
         capturedHandoff = input;
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ kind: "done", value: receipt }));
+        return;
+      }
+      if (tool === "handoff_readHandoff" && input.proof === proof) {
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ kind: "done", value: {
+          ...target, key: "", state: { access: "SignedIn" },
+          pairing: { computerId, name: "ada-mac", status: "paired", ...(transfers ? { transfers } : {}) },
+        } }));
         return;
       }
       if (tool === "handoff_readHandoff") {
@@ -797,16 +959,33 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
         controlUrl: server.url,
         accessToken: "vc_ho_secret_token",
         tokenType: "Bearer",
-        computer: { id: "cmp_laptop1", name: "ada-mac", pairedAt: "2026-12-06T00:00:00.000Z" },
+        computer: { id: computerId, name: "ada-mac", pairedAt: "2026-12-06T00:00:00.000Z", target },
+        pairingProof: proof,
       }, configDir);
 
-      const ho = await execCli(["handoff", "--thread", "th_42", "--note", "Finishing checkout tests", "--dir", repoDir, "--json"], {
+      const cliOptions = { cwd: repoDir, configDir };
+      const unavailable = await execCli(["handoff", "--json"], cliOptions);
+      expect(unavailable).toMatchObject({ code: 1, stdout: "" });
+      expect(unavailable.stderr).toContain("slop push");
+      expect((await execCli(["daemon", "--max-beats", "1"], cliOptions)).code).toBe(1);
+      transfers = true;
+      expect((await execCli(["handoff"], cliOptions)).code).toBe(1);
+      await runGit(["remote", "add", "slop", `${server.url}/git/${target.org}/${target.project}.git`], repoDir);
+      expect((await execCli(["handoff", "--thread", ids.make("ThreadId")], cliOptions)).code).toBe(1);
+      const link = path.join(repoDir, "credentials");
+      fs.symlinkSync(sessionFilePath(configDir), link);
+      expect((await execCli(["handoff"], cliOptions)).code).toBe(1);
+      expect((await execCli(["daemon", "--max-beats", "1"], cliOptions)).code).toBe(1);
+      fs.unlinkSync(link);
+      expect(capturedHandoff).toBeUndefined();
+      expect(heartbeats).toHaveLength(0);
+      const ho = await execCli(["handoff", "--thread", target.thread, "--note", "Finishing checkout tests", "--dir", repoDir, "--json"], {
         cwd: repoDir,
         configDir,
       });
       expect(ho.code).toBe(0);
-      expect(JSON.parse(ho.stdout)).toMatchObject({ threadId: "th_42", target: "cloud" });
-      expect(capturedHandoff?.thread).toBe("th_42");
+      expect(JSON.parse(ho.stdout)).toMatchObject({ threadId: target.thread, target: "cloud" });
+      expect(capturedHandoff?.thread).toBe(target.thread);
       expect(capturedHandoff?.branch).toBe("feat/checkout");
       expect(capturedHandoff?.commitSha).toBe(headSha);
       expect(capturedHandoff?.note).toBe("Finishing checkout tests");
@@ -816,18 +995,19 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
       expect(patch).toContain("+export const checkout = true;");
       expect(JSON.stringify(capturedHandoff)).not.toContain("vc_ho_secret_token");
 
-      const cliOptions = { cwd: repoDir, configDir };
       expect((await execCli(["handoff", "--target", "locla"], cliOptions)).code).toBe(1);
       for (receipt of [
-        {}, { threadId: "th_42" }, { ok: false, threadId: "th_42" }, { ok: true, threadId: "th_42", error: "Refused" },
-        { ok: true, threadId: "th_other" }, { ok: true, threadId: "th_42", project: "elsewhere" },
+        {}, { threadId: target.thread }, { ok: false, threadId: target.thread }, { ok: true, threadId: target.thread, error: "Refused" },
+        { ok: true, ...target, threadId: "th_other", target: "Cloud" },
+        { ok: true, ...target, threadId: target.thread, project: "elsewhere", target: "Cloud" },
+        { ok: true, ...target, threadId: target.thread, target: "Local" },
       ]) {
-        const failed = await execCli(["handoff", "--thread", "th_42", "--json"], cliOptions);
+        const failed = await execCli(["handoff", "--thread", target.thread, "--json"], cliOptions);
         expect(failed).toMatchObject({ code: 1, stdout: "" });
       }
 
       let virtualClock = 1_700_000_000_000;
-      const runDaemon = (beats: number) => execCli(["daemon", "--thread", "th_42", "--interval", "60000", "--quiet", "120000", "--max-beats", String(beats), "--dir", repoDir, "--json"], {
+      const runDaemon = (beats: number) => execCli(["daemon", "--thread", target.thread, "--interval", "60000", "--quiet", "120000", "--max-beats", String(beats), "--dir", repoDir, "--json"], {
         ...cliOptions,
         nowImpl: () => virtualClock,
         sleepImpl: (ms: number) => {
@@ -848,7 +1028,7 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
       expect(await runDaemon(3)).toMatchObject({ code: 1, stdout: "" });
       refuseOffer = true;
       expect(await runDaemon(3)).toMatchObject({ code: 1, stdout: "" });
-      heartbeat = { thread: "th_42", state: {} };
+      heartbeat = { thread: target.thread, state: {} };
       expect(await runDaemon(3)).toMatchObject({ code: 1, stdout: "" });
       expect(quietNotices).toHaveLength(4);
     } finally {

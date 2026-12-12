@@ -61,6 +61,8 @@ interface FakeServerOptions {
   readonly closed?: boolean
   readonly membership?: Readonly<Record<string, unknown>>
   readonly authResponse?: (path: string) => Response | undefined
+  readonly handoffResponse?: (tool: string) => Response | undefined
+  readonly setAside?: boolean
   readonly getAssertion?: () => Promise<Credential>
   readonly role?: Role
   readonly signedIn?: boolean
@@ -121,6 +123,7 @@ function makeFakeServer(options: FakeServerOptions = {}) {
     "org:tidewater/identity/": status,
     [`org:${chatOrg}/identity/mara`]: { name: "Tidewater Studio", role, ...status },
     [`org:${chatOrg}/billing/`]: { made: true, spent: 0, cap: 20000, balance: 4200 },
+    [`project:${chatOrg}/${chatProject}/projects/${chatProject}`]: { phase: "Active", name: "Harbor Booking" },
     [chatHosting]: { pushed: 1, production: 0, paused: false, stopped: false },
     [chatChecks]: { trigger: "Push", position: 10, result: "Passed" },
     [`thread:${chatOrg}/${chatProject}/${chatThread}/chat/${chatThread}`]: {
@@ -130,6 +133,7 @@ function makeFakeServer(options: FakeServerOptions = {}) {
         {
           id: chatThread,
           title: "Deposit refund flow",
+          setAside: options.setAside ?? false,
           state: "review",
           harness: "Claude Code",
           where: "MacBook Air",
@@ -250,6 +254,8 @@ function makeFakeServer(options: FakeServerOptions = {}) {
       const headers = new Headers(init?.headers)
       if (!webRequest(init?.method, tool, parsed)) return jsonResponse({}, 400)
       toolCalls.push({ tool, input: parsed, idem: headers.get("idempotency-key") })
+      const handoff = tool.startsWith("handoff_") ? options.handoffResponse?.(tool) : undefined
+      if (handoff) return handoff
       if (options.stepUpTools?.has(tool)) {
         return jsonResponse({ kind: "refused", why: { kind: "NeedsBrowser", url: "/approve/ask-1" } }, 403)
       }
@@ -595,7 +601,32 @@ it(`Projects screen renders grid, waiting-on-you list, prompt creation, deleted 
 
 it(`Chat screen renders grouped threads, swarm goal, handoff banner, conflict rebase, DiffView, checks, preview, and Plan vs Build composer (spec/chat/index.md, "Story: Talk to one chat per project"; spec/checks/index.md, "Story: Check every change"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/handoff/index.md, "Story: Start on my computer, continue in the browser")`, async () => {
   const route = `/${chatOrg}/${chatProject}/chat/${chatThread}`
+  const target = { org: chatOrg, project: chatProject, thread: chatThread }
+  const computer = { computerId: "cmp_01ARZ3NDEKTSV4RRFFQ69G5FAV", name: "Mara’s laptop" }
+  let readThread = chatThread
+  let occupied = false
+  let replaceable = false
+  let handoffAfter = { driver: "Local", pending: "Nobody" }
+  let pairing: { status: "pending" | "paired"; disconnected?: boolean } | undefined
+  const done = (value: unknown) => jsonResponse({ kind: "done", seq: 1, value })
   const options = {
+    handoffResponse: (tool: string) => {
+      if (tool === "handoff_readHandoff") return done({
+        ...target, thread: readThread, key: "", replaceable,
+        state: { access: pairing?.status === "pending" ? "CodeShown" : pairing || occupied ? "SignedIn" : "SignedOut" },
+        pairing: pairing && { ...computer, ...pairing, agent: pairing.disconnected ? undefined : { name: "Slop CLI", clientId: "founder" } },
+      })
+      if (tool === "handoff_handOff") return done({ after: handoffAfter })
+      if (tool === "handoff_confirmCode") {
+        pairing = { status: "paired" }
+        return done({ paired: true, computerId: computer.computerId })
+      }
+      if (tool === "handoff_forgetComputer") {
+        pairing = undefined
+        return done({ forgotten: true, computerId: computer.computerId })
+      }
+      return undefined
+    },
     authResponse: (path: string) => path === "/auth/organization/list" ? jsonResponse([{ slug: chatOrg, name: "Tidewater Studio" }]) : undefined,
     projects: [{ id: chatProject, name: "Harbor Booking", running: 2, waiting: 1 }],
   }
@@ -604,13 +635,77 @@ it(`Chat screen renders grouped threads, swarm goal, handoff banner, conflict re
   await page.shows("Ship berth deposits")
   await page.shows("MacBook Air went to sleep")
   await page.shows("merge conflict with main")
+  const readPairings = () => page.server.toolCalls.filter((call) => call.tool === "handoff_readHandoff")
+  const pairingCode = () => document.querySelector<HTMLInputElement>('input[autocomplete="off"]#thread-pairing-code')
+  const pairAction = (label: string) => act(() => Promise.resolve(clickByText(label)))
+  const computers = async () => {
+    const menu = await vi.waitFor(() => document.querySelector<HTMLButtonElement>('button[aria-label="Thread options"]') ?? assert.fail("No thread options"))
+    act(() => menu.click())
+    await pairAction("Connect computer")
+  }
+  assert.isEmpty(readPairings())
+  await computers()
+  await page.shows(`slop pair --org ${chatOrg} --project ${chatProject} --thread ${chatThread}`)
+  assert.deepEqual(readPairings().at(-1)?.input, target)
+  occupied = true
+  await pairAction("Refresh")
+  await page.shows("Another computer is paired")
+  assert.notInclude(page.text(), "slop pair --org")
+  replaceable = true
+  await pairAction("Refresh")
+  await page.shows(`slop pair --org ${chatOrg}`)
+  occupied = replaceable = false
+  pairing = { status: "pending" }
+  readThread = ids.make("ThreadId")
+  await pairAction("Refresh")
+  await page.shows("Could not check this thread")
+  assert.isNull(pairingCode())
+  readThread = chatThread
+  pairing = { status: "pending", disconnected: true }
+  await pairAction("Refresh")
+  await page.shows(computer.name)
+  assert.isNull(pairingCode())
+  pairing = { status: "pending" }
+  await pairAction("Refresh")
+  const code = await vi.waitFor(() => pairingCode() ?? assert.fail("No pairing input"))
+  setInputValue(code, "12345-ghijk")
+  assert.isTrue(code.form?.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled)
+  setInputValue(code, " a3ce1-234bd ")
+  await pairAction("Approve pairing")
+  await page.shows("Disconnect computer")
+  assert.deepEqual(page.server.toolCalls.find((call) => call.tool === "handoff_confirmCode")?.input, {
+    ...target, computerId: computer.computerId, code: "A3CE1234BD",
+  })
+  assert.isNull(pairingCode())
+  assert.isFalse(page.server.toolCalls.some((call) => call.tool === "handoff_handOff"))
+  act(() => navigate(`/${chatOrg}/${chatProject}/chat/${ids.make("ThreadId")}`))
+  await vi.waitFor(() => assert.isNull(document.querySelector('[role="dialog"]')))
+  pairing = { status: "paired", disconnected: true }
+  act(() => navigate(route))
+  await computers()
+  await page.shows("Disconnect computer")
+  await pairAction("Disconnect computer")
+  assert.isFalse(page.server.toolCalls.some((call) => call.tool === "handoff_forgetComputer"))
+  await pairAction("Confirm disconnect")
+  await page.shows("Computer disconnected")
+  assert.deepEqual(page.server.toolCalls.find((call) => call.tool === "handoff_forgetComputer")?.input, {
+    ...target, computerId: computer.computerId,
+  })
+  const close = document.querySelector<HTMLButtonElement>('[role="dialog"] button[aria-label="Close"]') ?? assert.fail("No close button")
+  act(() => close.click())
   clickByText("Inspect changes")
   await page.shows("src/deposits.ts")
   await page.shows("Done (1)")
 
   clickByText("Continue in the cloud")
-  await vi.waitFor(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "handoff_handOff")))
+  await page.shows("Action is still unconfirmed")
+  assert.include(page.text(), "MacBook Air went to sleep")
+  assert.notInclude(page.text(), "Continuing in the cloud")
+  handoffAfter = { driver: "Cloud", pending: "Nobody" }
+  clickByText("Continue in the cloud")
+  await vi.waitFor(() => assert.lengthOf(page.server.toolCalls.filter((c) => c.tool === "handoff_handOff"), 2))
   await page.shows("Continuing in the cloud")
+  assert.notInclude(page.text(), "MacBook Air went to sleep")
 
   clickByText("Rebase")
   await vi.waitFor(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "chat_rebase")))
@@ -639,8 +734,23 @@ it(`Chat screen renders grouped threads, swarm goal, handoff banner, conflict re
   await page.shows("Deposit refund flow")
   await page.close()
 
+  const archived = mountApp(route, { ...options, setAside: true })
+  pairing = { status: "pending" }
+  await computers()
+  await archived.shows(computer.name)
+  assert.isNull(pairingCode())
+  pairing = { status: "paired", disconnected: true }
+  await pairAction("Refresh")
+  await archived.shows("Disconnect computer")
+  await pairAction("Disconnect computer")
+  await pairAction("Confirm disconnect")
+  await archived.shows("Computer disconnected")
+  assert.notInclude(archived.text(), "slop pair --org")
+  await archived.close()
+
   const billing = mountApp(route + "?panel=preview", { ...options, role: "Billing" })
   await vi.waitFor(() => assert.strictEqual(document.querySelector('[aria-label="Wallet balance"]')?.textContent, "$42.00"))
+  assert.isNull(document.querySelector('button[aria-label="Thread options"]'))
   assert.notInclude(billing.text(), "Deposit refund flow")
   assert.isFalse(billing.server.watchCounts.has(`thread:${chatOrg}/${chatProject}/${chatThread}/chat/${chatThread}`))
   assert.isFalse(billing.server.watchCounts.has(chatChecks))

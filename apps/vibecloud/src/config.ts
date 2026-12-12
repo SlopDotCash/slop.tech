@@ -1,14 +1,19 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { Option, Schema } from "effect";
 import { asRecord, asString } from "./client.ts";
 
 export const DEFAULT_CONTROL_URL = "https://slop.tech";
+
+export const ComputerTarget = Schema.Struct({ org: Schema.NonEmptyString, project: Schema.NonEmptyString, thread: Schema.NonEmptyString });
+export const pairingProof = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
 
 export interface PairedComputer {
   readonly id: string;
   readonly name: string;
   readonly pairedAt: string;
+  readonly target?: typeof ComputerTarget.Type;
 }
 
 export interface SessionUser {
@@ -28,6 +33,7 @@ export interface SessionData {
   readonly expiresAt?: string;
   readonly user?: SessionUser;
   readonly computer?: PairedComputer;
+  readonly pairingProof?: string;
   readonly gitHosts?: readonly string[];
 }
 
@@ -84,6 +90,7 @@ export function loadSession(
     const computerId = asString(computer?.id);
     const name = asString(computer?.name);
     const pairedAt = asString(computer?.pairedAt);
+    const target = Option.getOrUndefined(Schema.decodeUnknownOption(ComputerTarget)(computer?.target));
     return {
       controlUrl,
       accessToken,
@@ -94,7 +101,8 @@ export function loadSession(
       scope: asString(rec.scope),
       expiresAt: asString(rec.expiresAt),
       user: id ? { id, email: asString(user?.email), name: asString(user?.name) } : undefined,
-      computer: computerId && name && pairedAt ? { id: computerId, name, pairedAt } : undefined,
+      computer: computerId && name && pairedAt ? { id: computerId, name, pairedAt, target } : undefined,
+      pairingProof: Schema.is(pairingProof)(rec.pairingProof) ? rec.pairingProof : undefined,
       gitHosts: Array.isArray(rec.gitHosts) ? rec.gitHosts.filter((host): host is string => typeof host === "string") : undefined,
     };
   } catch {

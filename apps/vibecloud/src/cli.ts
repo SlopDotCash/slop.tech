@@ -101,14 +101,14 @@ function usageText(): string {
     "  login [--url <url>] [--computer <name>] [--org <id>]",
     "  logout",
     "  whoami",
+    "  pair --project <id> --thread <id> [--org <id>] [--name <computer>] [--url <url>]",
+    "  unpair [--org <id>] [--project <id>] [--thread <id>] [--url <url>]",
     "  push [--org <id>] [--project <id>] [--name <name>] [--branch <branch>] [--remote <name>] [--dir <path>]",
     "  git-credential <get|store|erase>",
     "  status [--org <id>] [--project <id>]",
     "  logs [--org <id>] [--project <id>] [--run <id>] [--tail <n>]",
     "",
-    "Additional tools for servers that enable computer pairing and remote commands:",
-    "  pair --org <id> [--name <computer>] [--url <url>]",
-    "  unpair",
+    "Additional tools for servers that enable work transfers and remote commands:",
     "  run [--org <id>] [--project <id>] [--thread <id>] [--watch] <command...>",
     "  exec [--org <id>] [--project <id>] [--thread <id>] <command...>",
     "  handoff [--thread <id>] [--note <msg>] [--target <cloud|local>] [--dir <path>]",
@@ -155,7 +155,7 @@ function identityLines({ user, controlUrl, clientId, defaultOrg, savedComputer }
 }
 
 async function handleAuthCommands(cmd: string, rest: readonly string[], options: RunCliOptions): Promise<number> {
-  const { flags } = parseCommandArgs(rest);
+  const { flags, positionals } = parseCommandArgs(rest);
   const jsonMode = boolFlag(flags, "json");
 
   if (cmd === "login") {
@@ -193,13 +193,17 @@ async function handleAuthCommands(cmd: string, rest: readonly string[], options:
     return 0;
   }
 
+  const allowed = ["url", "org", "project", "thread", "json"];
+  if (cmd === "pair") allowed.push("name", "computer", "poll-interval");
+  if (positionals.length || Object.keys(flags).some(key => !allowed.includes(key))) throw new Error(`Check the options for \`slop ${cmd}\` with \`slop --help\`.`);
+  for (const [key, value] of Object.entries(flags)) {
+    if (key !== "json" && (typeof value !== "string" || !value.trim() || value.startsWith("--"))) throw new Error(`Supply a value for --${key}.`);
+  }
+  const target = { controlUrl: strFlag(flags, "url"), org: strFlag(flags, "org"), project: strFlag(flags, "project"), thread: strFlag(flags, "thread") };
   if (cmd === "pair") {
     const paired = await pairComputer({
-      controlUrl: strFlag(flags, "url"),
+      ...target,
       computerName: strFlag(flags, "name") ?? strFlag(flags, "computer"),
-      org: strFlag(flags, "org"),
-      project: strFlag(flags, "project"),
-      thread: strFlag(flags, "thread"),
       pollIntervalMs: numFlag(flags, "poll-interval"),
       configDir: options.configDir,
       env: options.env,
@@ -211,15 +215,18 @@ async function handleAuthCommands(cmd: string, rest: readonly string[], options:
         if (jsonMode) options.io.writeErr(message);
         else options.io.writeOut(message);
       },
+      onPairingCode: (code, url) => {
+        const message = `Open ${url}\nIn the thread menu choose Connect computer and enter ${code} within 15 minutes.\n`;
+        if (jsonMode) options.io.writeErr(message);
+        else options.io.writeOut(message);
+      },
     });
     printResult(options.io, jsonMode, paired, [`Paired computer ${paired.computer.name} (${paired.computer.id})`]);
     return 0;
   }
 
   const unpaired = await unpairComputer({
-    org: strFlag(flags, "org"),
-    project: strFlag(flags, "project"),
-    thread: strFlag(flags, "thread"),
+    ...target,
     configDir: options.configDir,
     env: options.env,
     fetchImpl: options.fetchImpl,
@@ -336,6 +343,7 @@ async function handleHandoffCommands(cmd: string, rest: readonly string[], optio
     const target = flags.target ?? "cloud";
     if (target !== "local" && target !== "cloud") throw new Error("Choose --target local or --target cloud.");
     const result = await handoffWork({
+      controlUrl: strFlag(flags, "url"),
       dir: strFlag(flags, "dir") ?? options.cwd,
       threadId: strFlag(flags, "thread"),
       note: strFlag(flags, "note"),
@@ -355,6 +363,7 @@ async function handleHandoffCommands(cmd: string, rest: readonly string[], optio
   }
 
   const summary = await runHandoffDaemon({
+    controlUrl: strFlag(flags, "url"),
     dir: strFlag(flags, "dir") ?? options.cwd,
     org: strFlag(flags, "org"),
     project: strFlag(flags, "project"),

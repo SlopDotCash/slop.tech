@@ -3,8 +3,13 @@ import { Effect } from "effect";
 
 export type FetchLike = typeof fetch;
 
-function defaultSleep(ms: number): Promise<void> {
+export function defaultSleep(ms: number): Promise<void> {
   return Effect.runPromise(Effect.sleep(`${ms} millis`));
+}
+
+export async function loadIds() {
+  await import("vibelang/register");
+  return (await import("@vc/kit")).ids;
 }
 
 export interface DeviceCodeResponse {
@@ -232,12 +237,13 @@ export async function callControlTool<T = Record<string, unknown>>(
   accessToken: string,
   toolName: string,
   input: Readonly<Record<string, unknown>>,
-  options: { readonly idempotencyKey?: string; readonly fetchImpl?: FetchLike } = {},
+  options: { readonly idempotencyKey?: string; readonly fetchImpl?: FetchLike; readonly signal?: AbortSignal } = {},
 ): Promise<ToolCallOutcome<T>> {
   const fetcher = options.fetchImpl ?? fetch;
   const idem = options.idempotencyKey ?? crypto.randomUUID();
   const response = await fetcher(`${controlUrl}/api/v1/tools/${encodeURIComponent(toolName)}`, {
     method: "POST",
+    signal: options.signal,
     headers: {
       "content-type": "application/json",
       accept: "application/json",

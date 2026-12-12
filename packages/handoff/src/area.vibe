@@ -1,3 +1,4 @@
+// spec/handoff/index.md, "Story: Connect the agent I already use"; spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it"; spec/handoff/index.md, "Story: Start on my computer, continue in the browser"
 import {
   CellStore,
   accept,
@@ -5,7 +6,11 @@ import {
   defineArea,
   emit,
   host,
-  parseCellName,
+  ids,
+  wholeState,
+  type Acting,
+  type SendIn,
+  type SqlDriver,
   type CellRef,
   type GenMachine,
   type InstanceKey,
@@ -34,6 +39,7 @@ import {
   toolForgetComputerHandoff,
   toolHandOff,
   toolReadHandoff,
+  toolReleaseComputer,
   toolRemoveVendorLogin,
   toolRequestCode,
   toolRunHeavyCommand,
@@ -44,8 +50,8 @@ import {
   type Event,
   type Work,
 } from "../gen/handoff.effect.vibe"
-import { HandoffProvider, configureHandoffTarget, handoffScopeKey, handoffTargetOf, makeHandoffProviderLayer } from "./provider.vibe"
-import { asCloudHarness, asLocalHarness, asPerson, asVibeCloud, senderForActing, senderForDelivered } from "./sender.auth.vibe"
+import { Command, Destination, HandoffProvider, makeHandoffProviderLayer } from "./provider.vibe"
+import { asCloudHarness, asLocalHarness, asPerson, asVibeCloud, senderForDelivered } from "./sender.auth.vibe"
 
 const DEVICE_CODE_EXPIRY_MS = 15 * 60_000
 const HEARTBEAT_QUIET_MS = 2 * 60_000
@@ -59,28 +65,55 @@ const workMachine: GenMachine<Work, Event, Sender<Actor>, Work> = {
   decodeState,
 }
 
-effect function readWorkState(key: InstanceKey): Work!! {
+const terminal = "" as InstanceKey
+const work = wholeState<Work, Work>(decodeState, initial)
+
+schema Credential {
+  computerId: string
+  name: string
+  person: string
+  grant: string
+  tenure?: string
+  proof: string
+  code?: string
+}
+
+const denied = fail({ kind: "NotPermitted" as const, needs: "The paired computer or its owner" })
+
+effect function credentials() {
   const store = try Effect.serviceOption(CellStore)
-  if (Option.isNone(store)) return initial
-  const [row] = store.value.rows<{ readonly state: string }>(
-    "select state from machine where area = ? and key = ?",
-    "handoff",
-    key,
-  )
-  if (row === undefined) return initial
-  const parsed = Effect.try(() => JSON.parse(row.state) as unknown) catch () => undefined
-  if (parsed === undefined) return initial
-  return decodeState(parsed) catch () => initial
+  if (Option.isNone(store)) return try denied
+  return store.value
 }
 
-function threadScopeFromIdem(idem: string): string | undefined {
-  const colon = idem.lastIndexOf(":")
-  const ref = colon > 0 ? parseCellName(idem.slice(0, colon)) : undefined
-  if (ref === undefined || ref.kind !== "thread") return undefined
-  return handoffScopeKey(ref.org, ref.project, ref.thread)
+function credential(store: SqlDriver) {
+  const [row] = store.rows<{ readonly body: string }>("select body from row where area = 'handoff' and kind = 'computer' and id = ''")
+  return Option.getOrUndefined(Schema.decodeUnknownOption(Schema.fromJsonString(Credential))(row?.body))
 }
 
-schema ThreadTargetInput { org: string; project: string; thread: string; key?: string; person?: string }
+function belongsTo(acting: Acting, record: Credential, proof?: string) {
+  const by = acting.principal
+  if (by.kind === "person") return by.person === record.person
+  return by.kind === "agent" && by.person === record.person && by.grantId === record.grant &&
+    acting.owner?.tenure === record.tenure && record.proof === proof
+}
+
+function disconnected(acting: Acting, record: Credential) {
+  if (acting.owner?.tenure !== record.tenure) return true
+  return acting.principal.kind === "person" && record.tenure !== undefined &&
+    (acting.computerAdmission?.id !== record.computerId || !acting.computerAdmission.agent)
+}
+
+effect function removePairing(acting: Acting, input: { readonly computerId: string; readonly proof?: string }, send: SendIn) {
+  const record = credential(try credentials())
+  if (!record || record.computerId !== input.computerId || !belongsTo(acting, record, input.proof)) return try denied
+  try send(terminal, { type: "forgetComputer" }, acting.principal.kind === "agent" ? asVibeCloud() : asPerson(), { person: record.person })
+  return { computerId: record.computerId, forgotten: true }
+}
+
+const target = { org: Schema.NonEmptyString, project: Schema.NonEmptyString, thread: Schema.NonEmptyString }
+const computer = { ...target, computerId: Schema.NonEmptyString }
+schema ThreadTargetInput { org: string; project: string; thread: string; key?: string }
 schema PlaceInput { org: string; project: string; thread: string; key?: string; place: "Nobody" | "Local" | "Cloud" }
 schema HandOffInput {
   org: string
@@ -92,7 +125,7 @@ schema HandOffInput {
   repository?: string
   branch?: string
 }
-schema HeavyCommandInput { org: string; project: string; thread: string; key?: string; sandboxId?: string; command?: string }
+const HeavyCommandInput = Schema.Struct({ ...target, ...Command.fields })
 
 schema PauseWirePayload { paused?: boolean }
 schema EmptyWirePayload { person?: string; org?: string }
@@ -126,30 +159,41 @@ function handoffClock(state: Work, _last: Instant, _now: Instant, ticks: TimerTi
 
 const handoffJobs: ReadonlyArray<Job<Event, Work, HandoffProvider>> = [{
   name: "dispatchVendorCloudHandoff",
-  when: (accepted, event) => (event.type === "handOff" || event.type === "finishHandOff") && accepted.driver === "Cloud" && accepted.vendorCloud,
-  perform: (_key, _accepted, idem) => effect {
-    const provider = try HandoffProvider
-    const scope = threadScopeFromIdem(idem as string)
-    const ctx = scope === undefined ? undefined : handoffTargetOf(scope)
-    if (ctx?.vendor === undefined) return []
-    try provider.dispatchVendorCloud({
-      vendor: ctx.vendor,
-      repository: ctx.repository ?? "https://slop.tech/git/demo/repo.git",
-      branch: ctx.branch ?? "main",
-      prompt: "Continue thread in vendor cloud with carried note and changes",
-    })
-    return []
+  when: (accepted, event) => event.type === "handOff"
+    ? event.target === "Cloud" && accepted.vendorHandsOff
+    : event.type === "finishHandOff" && accepted.driver === "Cloud" && accepted.vendorCloud,
+  prepare: ({ key, accepted, event, detail }) => effect {
+    const store = try CellStore
+    if (event.type === "handOff") {
+      const destination = Option.getOrUndefined(Schema.decodeUnknownOption(Destination)(detail))
+      if (!destination) throw { kind: "NotAnInput" as const, issues: "Choose a vendor, repository and branch." }
+      if (accepted.pending !== "Cloud") return { kind: "run" as const, input: destination }
+      store.run("insert or replace into row (area, kind, id, body) values ('handoff', 'destination', ?, ?)", key, JSON.stringify(destination))
+      return { kind: "skip" as const }
+    }
+    const [row] = store.rows<{ readonly body: string }>("select body from row where area = 'handoff' and kind = 'destination' and id = ?", key)
+    const destination = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.fromJsonString(Destination))(row?.body))
+    if (!destination) throw { kind: "Rejected" as const, event: "finishHandOff" }
+    store.run("delete from row where area = 'handoff' and kind = 'destination' and id = ?", key)
+    return { kind: "run" as const, input: destination }
+  },
+  perform: (_key, _accepted, idem, { input }) => effect {
+    if (!Schema.is(Destination)(input)) throw { retryable: false }
+    const result = try (try HandoffProvider).dispatchVendorCloud({ ...input, prompt: "Continue work on the selected thread branch." }, idem)
+    return { events: [], result }
   },
 }, {
   name: "executeHeavyCommand",
   when: (_accepted, event) => event.type === "runHeavyCommand" || event.type === "runCloudHeavyCommand",
-  perform: (_key, _accepted, idem) => effect {
-    const provider = try HandoffProvider
-    const scope = threadScopeFromIdem(idem as string)
-    const ctx = scope === undefined ? undefined : handoffTargetOf(scope)
-    if (ctx?.sandboxId === undefined || ctx.command === undefined) return []
-    try provider.runContainerCommand(ctx.sandboxId, ctx.command)
-    return []
+  prepare: ({ detail }) => effect {
+    const input = Option.getOrUndefined(Schema.decodeUnknownOption(Command)(detail))
+    if (!input) throw { kind: "NotAnInput" as const, issues: "Choose a sandbox and command." }
+    return { kind: "run" as const, input }
+  },
+  perform: (_key, _accepted, idem, { input }) => effect {
+    if (!Schema.is(Command)(input)) throw { retryable: false }
+    const result = try (try HandoffProvider).runContainerCommand(input, idem)
+    return { events: [], result: { commandId: result.commandId, exitCode: result.exitCode } }
   },
 }]
 
@@ -163,37 +207,78 @@ const handoffTools = bindTools(
     startDriving: toolStartDriving.instance,
     removeVendorLogin: toolRemoveVendorLogin.instance,
     forgetComputer: toolForgetComputerHandoff.instance,
+    releaseComputer: toolReleaseComputer.instance,
     handOff: toolHandOff.instance,
     runHeavyCommand: toolRunHeavyCommand.instance,
   },
   {
-    readHandoff: ThreadTargetInput,
-    requestCode: ThreadTargetInput,
-    confirmCode: ThreadTargetInput,
+    readHandoff: Schema.Struct({ ...target, proof: Schema.optional(Schema.NonEmptyString) }),
+    requestCode: Schema.Struct({ ...target, proof: Schema.NonEmptyString, code: Schema.NonEmptyString, name: Schema.NonEmptyString }),
+    confirmCode: Schema.Struct({ ...computer, code: Schema.NonEmptyString }),
     signInVendor: PlaceInput,
     addCloudKey: ThreadTargetInput,
     startDriving: PlaceInput,
     removeVendorLogin: PlaceInput,
-    forgetComputer: ThreadTargetInput,
+    forgetComputer: Schema.Struct(computer),
+    releaseComputer: Schema.Struct({ ...computer, proof: Schema.NonEmptyString }),
     handOff: HandOffInput,
     runHeavyCommand: HeavyCommandInput,
   },
   {
     readHandoff: {
       at: threadAt,
-      run: (_acting, input) => effect {
-        const key = (input.key ?? "") as InstanceKey
-        const state = try readWorkState(key)
-        return { org: input.org, project: input.project, thread: input.thread, key: key as string, state }
+      run: (acting, input, _send, read) => effect {
+        const { org, project, thread, proof } = input
+        const record = credential(try credentials())
+        if (acting.principal.kind === "service" && acting.principal.service === "platform") {
+          if (!record) return {}
+          const { computerId, person, grant, tenure } = record
+          return { computerId, person, grant, tenure }
+        }
+        const state = try orDie(decodeState((try read).state))
+        const pairing = record && state.access !== "SignedOut" && belongsTo(acting, record, proof) ? {
+          computerId: record.computerId, name: record.name,
+          status: state.access === "CodeShown" ? "pending" : "paired",
+          ...(disconnected(acting, record) ? { disconnected: true } : { agent: acting.computerAdmission?.agent }),
+        } : undefined
+        const replaceable = state.access === "SignedIn" && record && acting.computerAdmission?.id === record.computerId &&
+          !acting.computerAdmission.agent
+        return { org, project, thread, key: terminal, state, ...(pairing ? { pairing } : {}), ...(replaceable ? { replaceable } : {}) }
       },
     },
     requestCode: {
       at: threadAt,
-      run: (acting, input, send) => send((input.key ?? "") as InstanceKey, { type: "requestCode" }, senderForActing(acting, true)),
+      run: (acting, input, send) => effect {
+        const by = acting.principal
+        if (by.kind !== "agent") return try denied
+        const { org, project, thread, name, code, proof } = input
+        if (name.length > 80 || name.trim() !== name || /[\p{Cc}\p{Cf}]/u.test(name)) {
+          throw { kind: "NotAnInput" as const, issues: "Choose a computer name with up to 80 visible characters." }
+        }
+        const store = try credentials()
+        const prior = credential(store)
+        const checked = acting.computerAdmission
+        if (prior && checked?.id === prior.computerId && !checked.agent && !prior.code) {
+          try send(terminal, { type: "forgetComputer" }, asVibeCloud(), { person: prior.person })
+        }
+        const computerId = ids.make("ComputerId")
+        const record: Credential = { name, code, proof, computerId, grant: by.grantId, person: by.person, tenure: acting.owner?.tenure }
+        try send(terminal, { type: "requestCode" }, asLocalHarness())
+        store.run("insert or replace into row (area, kind, id, body) values ('handoff', 'computer', '', ?)", JSON.stringify(record))
+        return { org, project, thread, computerId, status: "pending" }
+      },
     },
     confirmCode: {
       at: threadAt,
-      run: (acting, input, send) => send((input.key ?? "") as InstanceKey, { type: "confirmCode" }, asPerson(), { person: input.person }),
+      run: (acting, input, send) => effect {
+        const store = try credentials()
+        const record = credential(store)
+        if (acting.principal.kind !== "person" || !record || !belongsTo(acting, record) || disconnected(acting, record) ||
+            record.computerId !== input.computerId || record.code !== input.code) return try denied
+        try send(terminal, { type: "confirmCode" }, asPerson(), { person: record.person })
+        store.run("update row set body = json_remove(body, '$.code') where area = 'handoff' and kind = 'computer' and id = ''")
+        return { computerId: record.computerId, paired: true }
+      },
     },
     signInVendor: {
       at: threadAt,
@@ -211,55 +296,20 @@ const handoffTools = bindTools(
       at: threadAt,
       run: (_acting, input, send) => send((input.key ?? "") as InstanceKey, { type: "removeVendorLogin", place: input.place as Driver }, asPerson()),
     },
-    forgetComputer: {
-      at: threadAt,
-      run: (acting, input, send) => {
-        const person = input.person ?? (acting.principal.kind === "person" ? acting.principal.person : undefined)
-        return send((input.key ?? "") as InstanceKey, { type: "forgetComputer" }, asPerson(), { person })
-      },
-    },
+    forgetComputer: { at: threadAt, run: removePairing },
+    releaseComputer: { at: threadAt, run: removePairing },
     handOff: {
       at: threadAt,
-      run: (_acting, input, send) => effect {
-        const store = try Effect.serviceOption(CellStore)
-        const scope = handoffScopeKey(input.org, input.project, input.thread)
-        if (input.vendor !== undefined || input.repository !== undefined || input.branch !== undefined) {
-          configureHandoffTarget(
-            scope,
-            {
-              org: input.org,
-              project: input.project,
-              thread: input.thread,
-              ...(input.vendor === undefined ? {} : { vendor: input.vendor }),
-              ...(input.repository === undefined ? {} : { repository: input.repository }),
-              ...(input.branch === undefined ? {} : { branch: input.branch }),
-            },
-            Option.isSome(store) ? store.value : undefined,
-          )
-        }
-        return try send((input.key ?? "") as InstanceKey, { type: "handOff", target: input.target as Driver }, asPerson(), { org: input.org, project: input.project, thread: input.thread })
+      run: (acting, input, send) => effect {
+        const store = try credentials()
+        const record = credential(store)
+        if (!record || !belongsTo(acting, record) || disconnected(acting, record) || input.key) return try denied
+        return try send(terminal, { type: "handOff", target: input.target as Driver }, asPerson(), input)
       },
     },
     runHeavyCommand: {
       at: threadAt,
-      run: (_acting, input, send) => effect {
-        const store = try Effect.serviceOption(CellStore)
-        const scope = handoffScopeKey(input.org, input.project, input.thread)
-        if (input.sandboxId !== undefined || input.command !== undefined) {
-          configureHandoffTarget(
-            scope,
-            {
-              org: input.org,
-              project: input.project,
-              thread: input.thread,
-              ...(input.sandboxId === undefined ? {} : { sandboxId: input.sandboxId }),
-              ...(input.command === undefined ? {} : { command: input.command }),
-            },
-            Option.isSome(store) ? store.value : undefined,
-          )
-        }
-        return try send((input.key ?? "") as InstanceKey, { type: "runHeavyCommand" }, asLocalHarness())
-      },
+      run: (_acting, input, send) => send(terminal, { type: "runHeavyCommand" }, asLocalHarness(), input),
     },
   },
 )
@@ -277,6 +327,15 @@ export const handoff = defineArea({
       cell: "thread",
       self: succeed(asVibeCloud()),
       reads: () => "Nothing",
+      lens: {
+        ...work,
+        write: (key: InstanceKey, state: Work) => effect {
+          try work.write(key, state, undefined)
+          if (key === terminal && state.access === "SignedOut") {
+            (try CellStore).run("delete from row where area = 'handoff' and kind = 'computer' and id = ''")
+          }
+        },
+      },
       clock: handoffClock,
       jobs: handoffJobs,
     }),
@@ -377,7 +436,7 @@ export const handoff = defineArea({
     },
   ],
   webhooks: [],
-  secrets: ["BOAT_API_KEY"],
+  secrets: ["BOAT_API_KEY", "HARNESS_API_KEY"],
   providers: makeHandoffProviderLayer,
 })
 

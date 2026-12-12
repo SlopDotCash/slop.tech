@@ -58,6 +58,15 @@ export function productionAuthBundle(deps: AuthWorkerDeps): AuthWorkerBundle {
   }
 
   const auth: AuthService.Shape = {
+    computerAgent: async ({ person, grant, org, tenure }) => {
+      const agent = await deps.db.prepare(`SELECT agent.name, agent.clientId FROM control_agent_connection AS agent
+        JOIN control_membership AS member ON member.person = agent.userId
+        WHERE agent.userId = ? AND agent.id = ? AND member.org_id = ? AND member.tenure = ?`)
+        .bind(person, grant, org, tenure).first()
+      return agent === null ? undefined : Schema.decodeUnknownSync(Schema.Struct({
+        name: Schema.NonEmptyString, clientId: Schema.NonEmptyString,
+      }))(agent)
+    },
     projectRoster: bootstrap && (async (org) => {
       await getAuth()
       await bootstrap.project(org)
@@ -94,10 +103,11 @@ export function productionAuthBundle(deps: AuthWorkerDeps): AuthWorkerBundle {
 
 export function managedAreas(areas: ReadonlyArray<AreaModule<string>>) {
   const organizationTools = new Set(["readOrg", "closeOrganization", "restore", "suspend", "reinstate", "openSupportView", "exportRecord"])
+  const computerTools = new Set(["readHandoff", "requestCode", "confirmCode", "forgetComputer", "releaseComputer", "handOff"])
   return areas.map((area) => {
     if (area.name === "hosting") return leasedHosting
     if (area.name === "identity") return { ...area, tools: area.tools.filter(({ instance }) => organizationTools.has(instance.name)) }
-    if (area.name === "handoff") return { ...area, tools: area.tools.filter(({ instance }) => instance.name !== "runHeavyCommand") }
+    if (area.name === "handoff") return { ...area, tools: area.tools.filter(({ instance }) => computerTools.has(instance.name)) }
     return area
   })
 }

@@ -4,7 +4,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import type { ids as kitIds, OrgId, ProjectId } from "@vc/kit";
 import { Effect, Schedule, Schema } from "effect";
-import { asRecord, asString, callControlTool, type FetchLike } from "./client.ts";
+import { asRecord, asString, callControlTool, loadIds, type FetchLike } from "./client.ts";
 import { allowedGitHosts, hostKeyOf, loadSession, type SessionData } from "./config.ts";
 
 const execFileAsync = promisify(execFile);
@@ -102,11 +102,6 @@ export function formatGitCredentialOutput(fields: GitCredentialFields): string {
   return lines.length === 0 ? "" : `${lines.join("\n")}\n\n`;
 }
 
-async function loadGitIds() {
-  await import("vibelang/register");
-  return (await import("@vc/kit")).ids;
-}
-
 function parseGitRepoPath(ids: typeof kitIds, rawPath: string | undefined, fallbackOrg?: string): { readonly org?: string; readonly project?: string } {
   if (rawPath === undefined || rawPath === "") return { org: fallbackOrg };
   const cleaned = rawPath.replace(/^\/+/, "").replace(/^git\//, "").replace(/\.git$/, "");
@@ -173,7 +168,7 @@ export async function handleGitCredential(
   const host = request.host.toLowerCase();
   const controlHost = hostKeyOf(session.controlUrl);
   const minted = host === controlHost ? undefined : await mintRepoToken(
-    session.controlUrl, session.accessToken, parseGitRepoPath(await loadGitIds(), request.path, session.defaultOrg), options.fetchImpl,
+    session.controlUrl, session.accessToken, parseGitRepoPath(await loadIds(), request.path, session.defaultOrg), options.fetchImpl,
   );
   const expectedRemote = request.path === undefined ? undefined : `/${request.path.replace(/^\/+/, "")}`;
   const token = host === controlHost ? session.accessToken
@@ -273,7 +268,7 @@ export async function pushRepository(options: PushOptions): Promise<PushResult> 
     throw new Error("Choose a different branch. Its remote tracking ref is symbolic or unreadable.");
   }
   const oldRemote = currentRemote.code === 0 ? currentRemote.stdout.slice(0, -1) : undefined;
-  const ids = await loadGitIds();
+  const ids = await loadIds();
   const prefix = `${session.controlUrl}/git/`;
   const [rawOrg, rawRepo] = oldRemote?.slice(prefix.length).split("/") ?? [];
   const oldOrg = ids.parse("OrgId", rawOrg);

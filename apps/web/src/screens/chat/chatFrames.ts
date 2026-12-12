@@ -126,6 +126,7 @@ export const ThreadSchema = Schema.Struct({
   starterLeft: Schema.optional(Schema.Boolean),
   merging: Schema.optional(Schema.Boolean),
   merged: Schema.optional(Schema.Boolean),
+  setAside: Schema.optional(Schema.Boolean),
   buildState: Schema.optional(BuildStateSchema),
   containerId: Schema.optional(Schema.String),
   sandboxId: Schema.optional(Schema.String),

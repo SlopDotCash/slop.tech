@@ -45,11 +45,11 @@ const walker = (page) => {
     await target.click(box ? { position: { x: box.width * at[0], y: box.height * at[1] } } : {});
     await settle();
   };
-  const offscreen = async (sel) => {
-    if (!(await visible(sel).count())) return true;
-    const box = await visible(sel).boundingBox().catch(() => null);
-    return !box || box.x < 0 || box.x + box.width > page.viewportSize().width;
-  };
+  const offscreen = (sel) => page.evaluate((selector) => {
+    const element = [...document.querySelectorAll(selector)].find((el) => el.checkVisibility({ visibilityProperty: true }));
+    const box = element?.getBoundingClientRect();
+    return !box?.width || !box.height || box.left < 0 || box.right > window.innerWidth;
+  }, sel);
   const reach = async (sel) => {
     if (await offscreen(sel)) await tap('[data-act="toggle-rail"]');
     await tap(sel);
@@ -267,6 +267,9 @@ const JOURNEYS = [
     if (!await page.evaluate(() => VC.canGenerate(VC.state) && VC.wallet(VC.state).included === 500 && VC.bill(VC.state).plan === 2500)) throw new Error("the original invoice was not restored exactly once");
   }],
   ["Start local, continue in the cloud", "chat", async ({ at, press, toast, see, tap, fill, dialog, demo, thread, expect }) => {
+    at("pair a computer for one thread"); await thread("t1"); await tap('[data-act="menu"][data-id="thread-t1"]'); await tap('[data-act="thread-computer"]');
+    await press("Refresh", dialog()); await fill("#thread-pair-code", "ae721-db894"); await press("Approve pairing", dialog());
+    at("forget the paired computer"); await press("Disconnect computer", dialog()); await press("Confirm disconnect", dialog()); await press("Close", dialog());
     at("close the laptop mid-task"); await demo("sleep"); await thread("t1"); await see("Claude Code · MacBook Pro", "asleep");
     at("the thread offers the cloud"); await expect('.chat-foot .strip [data-act="handoff-ask"]', "the strip does not offer Continue in the cloud"); await see("MacBook Pro asleep");
     at("it also waits on you"); await tap('[data-name="inbox"]'); await see("Drag a stay to another berth: MacBook Pro asleep"); await press("Close");

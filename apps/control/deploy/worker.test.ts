@@ -1,5 +1,6 @@
-import { createHash } from "node:crypto";
-import { readdirSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { mkdtempDisposableSync, readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
 import * as Cloudflare from "@alchemy.run/cloudflare";
@@ -16,9 +17,9 @@ import * as Scope from "effect/Scope";
 import { chromium, type Page } from "playwright";
 import { expect } from "vitest";
 import { hashAssetDirectory, resolveStage } from "vibestack/alchemy";
-import { pollDeviceToken, requestDeviceCode } from "vibecloud";
+import { callControlTool, loadSession, pairComputer, pollDeviceToken, requestDeviceCode, saveSession } from "vibecloud";
 import { controlWorker } from "../src/durable.vibe";
-import { cellName, ids, type OrgId } from "@vc/kit";
+import { cellName, ids, type OrgId, type ProjectId } from "@vc/kit";
 import { hmacOf } from "../test/http.ts";
 import { capped, cappedContainer, checkoutTestEndpoints, container, everyCell, misnamed, notesKey, org, outsider, owner, payer, project, stubAreas, stubCredentials } from "../test/stub.vibe";
 import { prebuild } from "./build.ts";
@@ -209,6 +210,119 @@ function stageBrief(
   });
 }
 
+async function authorizeComputer(origin: string, cookie: string, deviceAddress: string) {
+  const headers = { cookie, origin, "cf-connecting-ip": deviceAddress };
+  const device = await requestDeviceCode(origin, { computerName: "Second computer", scope: "openid mcp" });
+  const review = await fetch(`${origin}/auth/device?user_code=${encodeURIComponent(device.userCode)}`, { headers });
+  expect(await review.json()).toMatchObject({ status: "pending", client_id: device.clientId });
+  const approval = await fetch(`${origin}/auth/device/approve`, {
+    method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify({ userCode: device.userCode }),
+  });
+  expect(await approval.json()).toEqual({ success: true });
+  const { accessToken } = await pollDeviceToken(origin, { ...device, maxAttempts: 1, sleepImpl: async () => {} });
+  return { accessToken, clientId: device.clientId };
+}
+
+async function verifyThreadPairing({ page, origin, address, clientId, accessToken, otherToken, otherCookie }: {
+  page: Page; origin: string; address: { org: OrgId; project: ProjectId };
+  clientId: string; accessToken: string; otherToken: string; otherCookie: string;
+}) {
+  const target = { ...address, thread: ids.make("ThreadId") };
+  const threadUrl = `${origin}/${target.org}/${target.project}/chat/${target.thread}`;
+  const endpoint = (tool: string) => `${origin}/api/v1/tools/${tool}`;
+  const browser = (tool: string, input: object = {}) => page.request.post(endpoint(tool), {
+    headers: { origin }, data: { ...target, ...input },
+  });
+  const name = "Founder laptop";
+  const proof = randomBytes(32).toString("hex");
+  const code = randomBytes(5).toString("hex").toUpperCase();
+  const request = () => callControlTool(origin, accessToken, "handoff_requestCode", { ...target, name, proof, code });
+  const read = (token: string, proof: string) => callControlTool(origin, token, "handoff_readHandoff", { ...target, proof });
+  const release = (token: string, computerId: string, proof: string) =>
+    callControlTool(origin, token, "handoff_releaseComputer", { ...target, computerId, proof });
+  expect(await request()).toMatchObject({ ok: false, status: 409, why: { kind: "Rejected" } });
+  expect((await browser("chat_startThread", { mode: "Plan", prompt: "Plan the release" })).status()).toBe(200);
+  const first = await request();
+  if (!first.ok) throw new Error(first.error);
+  const computerId = Schema.decodeUnknownSync(Schema.Struct({ computerId: Schema.NonEmptyString }))(first.value).computerId;
+  expect(first.value).toEqual({ ...target, status: "pending", computerId });
+  const confirmation = { ...target, computerId, code };
+  expect((await callControlTool(origin, accessToken, "handoff_confirmCode", confirmation)).status).toBe(404);
+  const stranger = await fetch(endpoint("handoff_confirmCode"), {
+    method: "POST", headers: { cookie: otherCookie, origin, "content-type": "application/json" }, body: JSON.stringify(confirmation),
+  });
+  expect(stranger.status).toBe(403);
+  await stranger.body?.cancel();
+  const wrongCode = (code.startsWith("0") ? "1" : "0") + code.slice(1);
+  const wrong = await browser("handoff_confirmCode", { ...confirmation, code: wrongCode });
+  expect(await wrong.json()).toMatchObject({ kind: "refused", why: { kind: "NotPermitted" } });
+  const pending = await read(accessToken, proof);
+  if (!pending.ok) throw new Error(pending.error);
+  expect(pending.value).toMatchObject({ ...target, key: "", state: { access: "CodeShown" } });
+  expect(pending.value.pairing).toEqual({ status: "pending", name, computerId });
+  expect(await (await browser("handoff_confirmCode", confirmation)).json()).toMatchObject({
+    kind: "done", value: { paired: true, computerId },
+  });
+  for (const [token, attempt] of [[otherToken, proof], [accessToken, randomBytes(32).toString("hex")]]) {
+    const hidden = await read(token, attempt);
+    if (!hidden.ok) throw new Error(hidden.error);
+    expect(hidden.value).not.toHaveProperty("pairing");
+    expect(await release(token, computerId, attempt)).toMatchObject({ ok: false, status: 403 });
+  }
+  expect(await release(accessToken, computerId, proof)).toMatchObject({ ok: true, value: { forgotten: true, computerId } });
+  const open = async () => {
+    await page.goto(threadUrl);
+    await page.getByRole("button", { name: "Thread options" }).click({ timeout: 10000 });
+    await page.getByRole("menuitem", { name: "Connect computer" }).click({ timeout: 10000 });
+    return page.getByRole("dialog", { name: "Connect computer" });
+  };
+  using config = mkdtempDisposableSync(path.join(tmpdir(), "slop-pair-"));
+  saveSession({ controlUrl: origin, clientId, accessToken, tokenType: "Bearer" }, config.path);
+  let displayedCode = "";
+  const { computer } = await pairComputer({
+    ...target, controlUrl: origin, configDir: config.path, computerName: name, maxAttempts: 1,
+    onPairingCode: (code, url) => {
+      expect(url).toBe(threadUrl);
+      displayedCode = code;
+    },
+    sleepImpl: async () => {
+      expect(await release(accessToken, computerId, proof)).toMatchObject({ ok: false, status: 403 });
+      const dialog = await open();
+      await dialog.getByText(clientId, { exact: false }).waitFor({ timeout: 10000 });
+      await dialog.getByLabel("Pairing code").fill(displayedCode, { timeout: 10000 });
+      const [confirmed] = await Promise.all([
+        page.waitForResponse(endpoint("handoff_confirmCode"), { timeout: 10000 }),
+        dialog.getByRole("button", { name: "Approve pairing" }).click({ timeout: 10000 }),
+      ]);
+      expect(await confirmed.json()).toMatchObject({ kind: "done", value: { paired: true } });
+      await dialog.getByRole("button", { name: "Disconnect computer" }).waitFor({ timeout: 10000 });
+    },
+  });
+  expect(computer).toMatchObject({ name, target });
+  expect(computer.id).not.toBe(computerId);
+  const savedProof = loadSession(config.path)?.pairingProof;
+  if (!savedProof) throw new Error("The CLI did not save its approved installation");
+  expect(await read(accessToken, savedProof)).toMatchObject({
+    ok: true, value: { ...target, state: { access: "SignedIn" }, pairing: { status: "paired", computerId: computer.id, name } },
+  });
+  return async () => {
+    expect((await release(accessToken, computer.id, savedProof)).status).toBe(401);
+    expect(await (await browser("handoff_readHandoff")).json()).toMatchObject({
+      kind: "done", value: { pairing: { status: "paired", computerId: computer.id, disconnected: true } },
+    });
+    const stale = await open();
+    await stale.getByRole("button", { name: "Disconnect computer" }).click({ timeout: 10000 });
+    const [forgotten] = await Promise.all([
+      page.waitForResponse(endpoint("handoff_forgetComputer"), { timeout: 10000 }),
+      stale.getByRole("button", { name: "Confirm disconnect" }).click({ timeout: 10000 }),
+    ]);
+    expect(await forgotten.json()).toMatchObject({ kind: "done", value: { forgotten: true, computerId: computer.id } });
+    const cleared: unknown = await (await browser("handoff_readHandoff")).json();
+    expect(cleared).toMatchObject({ kind: "done", value: { state: { access: "SignedOut" } } });
+    expect(cleared).not.toHaveProperty("value.pairing");
+  };
+}
+
 function verifyBrowserSignIn({ origin, cookie, email, otherCookie, walletOrg, projectsOrg, foreignOrg }: {
   origin: string; cookie: string; email: string; otherCookie: string;
   walletOrg: OrgId; projectsOrg: OrgId; foreignOrg: OrgId;
@@ -363,12 +477,12 @@ function verifyBrowserSignIn({ origin, cookie, email, otherCookie, walletOrg, pr
       const [grant] = listed;
       if (!grant) throw new Error("Missing approved device");
       expect(grant).toMatchObject({ clientId: code.clientId, name, scopes: expect.arrayContaining(scope.split(" ")) });
-      const disconnect = () => page.evaluate(async ({ endpoint, headers, id }) => {
+      const disconnect = (id = grant.id) => page.evaluate(async ({ endpoint, headers, id }) => {
         const response = await fetch(`${endpoint}/disconnect`, {
           method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify({ id }),
         });
         return { status: response.status, result: response.ok ? await response.json() : undefined };
-      }, { endpoint, headers, id: grant.id });
+      }, { endpoint, headers, id });
       const bearerOnly = await fetch(`${endpoint}/disconnect`, {
         method: "POST", headers: { ...as(accessToken), ...headers, origin }, body: JSON.stringify({ id: grant.id }),
       });
@@ -394,8 +508,8 @@ function verifyBrowserSignIn({ origin, cookie, email, otherCookie, walletOrg, pr
           result: Schema.Struct({ tools: Schema.Array(Schema.Struct({ name: Schema.NonEmptyString })) }),
         }))(inventory.body);
         const names = result.tools.map((tool) => tool.name);
-        expect(names).toEqual(expect.arrayContaining(["billing_readWallet", "projects_create", "projects_readProject"]));
-        for (const restricted of ["billing_topUp", "identity_pairComputer", "handoff_confirmCode", "projects_exportProject"]) expect(names).not.toContain(restricted);
+        expect(names).toEqual(expect.arrayContaining(["billing_readWallet", "projects_create", "projects_readProject", "handoff_requestCode", "handoff_readHandoff", "handoff_releaseComputer"]));
+        for (const restricted of ["billing_topUp", "identity_pairComputer", "handoff_confirmCode", "handoff_forgetComputer", "handoff_handOff", "projects_exportProject"]) expect(names).not.toContain(restricted);
         const tool = (name: string, input: object) => rpc("tools/call", { name, arguments: input }, sessionHeaders);
         const done = (value: object) => ({
           status: 200, body: { result: { isError: false, structuredContent: { kind: "done", value } } },
@@ -414,6 +528,11 @@ function verifyBrowserSignIn({ origin, cookie, email, otherCookie, walletOrg, pr
         await page.goto(projectUrl);
         await page.waitForURL(`${projectUrl}/chat`, { timeout: 10000 });
         await page.getByRole("button", { name: `${title}, switch project`, exact: true }).waitFor({ timeout: 10000 });
+        const otherDevice = await authorizeComputer(origin, cookie, "192.0.2.1");
+        const otherGrant = (await connections()).find((connection) => connection.clientId === otherDevice.clientId);
+        if (!otherGrant) throw new Error("Missing second device for the same person");
+        const afterDisconnect = await verifyThreadPairing({ page, origin, address, clientId, accessToken, otherToken: otherDevice.accessToken, otherCookie });
+        expect(await disconnect(otherGrant.id)).toEqual({ status: 200, result: { success: true } });
         await page.goto(`${origin}/account/sign-in`);
         await page.getByRole("button", { name: "Authorized agents", exact: true }).click({ timeout: 10000 });
         await page.getByRole("button", { name: `Disconnect ${name} (${grant.clientId})` }).click({ timeout: 10000 });
@@ -424,6 +543,7 @@ function verifyBrowserSignIn({ origin, cookie, email, otherCookie, walletOrg, pr
         expect(removed.status()).toBe(200);
         await page.getByRole("status").filter({ hasText: "Authorization removed" }).waitFor({ timeout: 10000 });
         expect((await readProject()).status).toBe(401);
+        await afterDisconnect();
       } else {
         expect(await disconnect()).toEqual({ status: 200, result: { success: true } });
       }
@@ -598,8 +718,37 @@ test("Work as a team and fund the wallet: a founder signs in, disconnects an aut
   }
   expect((yield* post("/api/v1/tools/identity_closeOrganization", { org, key: member.userId }, { cookie: ownerCookie })).status).toBe(400);
   expect(yield* Effect.promise(cloneStatus)).toBe(200);
+  const work = { org, project: todoProject, thread: ids.make("ThreadId") };
+  expect((yield* post("/api/v1/tools/chat_startThread", { ...work, mode: "Plan", prompt: "Plan the work" }, { cookie: ownerCookie })).status).toBe(200);
+  const replacement = yield* Effect.promise(async () => {
+    const builder = await authorizeComputer(origin, builderCookie, "192.0.2.2");
+    const owner = await authorizeComputer(origin, ownerCookie, "192.0.2.1");
+    const request = (token: string) => {
+      const code = randomBytes(5).toString("hex").toUpperCase();
+      const proof = randomBytes(32).toString("hex");
+      return { code, proof, reply: callControlTool(origin, token, "handoff_requestCode", { ...work, name: "Laptop", proof, code }) };
+    };
+    const first = request(builder.accessToken);
+    const pending = await first.reply;
+    if (!pending.ok) throw new Error(pending.error);
+    const computerId = pending.value.computerId;
+    const approved = await fetch(`${origin}/api/v1/tools/handoff_confirmCode`, {
+      method: "POST", headers: { origin, cookie: builderCookie, "content-type": "application/json" },
+      body: JSON.stringify({ ...work, computerId, code: first.code }),
+    });
+    expect(await approved.json()).toMatchObject({ kind: "done", value: { paired: true, computerId } });
+    expect(await request(owner.accessToken).reply).toMatchObject({ ok: false, status: 409 });
+    return async () => {
+      expect(await callControlTool(origin, builder.accessToken, "handoff_readHandoff", { ...work, proof: first.proof })).toMatchObject({ ok: false, status: 403 });
+      const current = await request(owner.accessToken).reply;
+      if (!current.ok) throw new Error(current.error);
+      expect(current.value).toMatchObject({ ...work, status: "pending" });
+      expect(current.value.computerId).not.toBe(computerId);
+    };
+  });
   expect((yield* post("/auth/organization/remove-member", { organizationId: org, memberIdOrEmail: member.id }, { cookie: ownerCookie })).status).toBe(200);
   expect(yield* Effect.promise(cloneStatus)).toBe(403);
+  yield* Effect.promise(replacement);
   expect(yield* wallet(ownerCookie)).toEqual({ made: true, balance: 1000, trialGranted: true });
   const address = { org, project: todoProject, thread: rootThread };
   const guest = yield* post("/api/v1/tools/chat_startThread", { ...address, mode: "Plan", prompt: "Generate a guest app" });

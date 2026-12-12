@@ -1,7 +1,9 @@
+// spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it"
 // spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Watch each organization's margin"
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "Story: Start a project from a prompt"
 // spec/builds/index.md, "Story: Try it on a device I don't own"; spec/builds/index.md, "While builds are paused no store build, desktop build or device session starts"
 // spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "Only the person asked gives or declines an approval, and gives a risky one only in a session, after the passkey"
+import { parseProject } from "@vc/projects"
 import { mayReviewApproval, parseAsk } from "@vc/approvals"
 import { StripeBilling, WalletCheckoutIntent, stripeBillingLayer, stripePlanMode } from "@vc/billing"
 import { type Acting, type AreaModule, type BoundTool, type CellRef, Clock, type Evidence, type IdemKey, type InstanceKey, type PersonId, ProviderInputs, type Reply, type ReservedSlug, type Surface, type ToolError, advertisedCommit, builderPerson, cellName, ids, parseCellName, publicGitHubRepo } from "@vc/kit"
@@ -18,6 +20,8 @@ import { downloadArchive, mirroredProject, acceptGitHubMerge, sourceHistory, sou
 import { WalletStatus, interactiveWork, wholeOrg } from "./policies.vibe"
 
 export service AuthService {
+  readonly computerAgent?: (binding: { readonly person: string; readonly grant: string; readonly org: string; readonly tenure: string }) =>
+    Promise<{ readonly name: string; readonly clientId: string } | undefined>
   readonly handle: (request: globalThis.Request) => Promise<globalThis.Response>
   readonly projectRoster?: (organizationId: string) => Promise<void>
 }
@@ -372,11 +376,71 @@ effect function verifyPublicImport(url: string) {
 
 const FeeReceipt = Schema.Struct({ fee: Schema.Literals(["Quoted", "Accepted"]), feeCost: Schema.Int })
 
+const pairingTools = new Set(["handoff_requestCode", "handoff_readHandoff", "handoff_confirmCode", "handoff_releaseComputer", "handoff_forgetComputer", "handoff_handOff"])
+
+schema ComputerBinding {
+  computerId: string
+  person: string
+  grant: string
+  tenure: string
+}
+
+effect function checkComputer(cell: Extract<CellRef, { kind: "thread" }>, viewer: Acting, name: string) {
+  if (!viewer.owner || name === "handoff_forgetComputer" || name === "handoff_releaseComputer" ||
+      (name === "handoff_readHandoff" && viewer.principal.kind === "agent")) return viewer
+  const verify = Option.getOrUndefined(try Effect.serviceOption(AuthService))?.computerAgent
+  if (!verify) return viewer
+  const { org, project, thread } = cell
+  const reply = try (try Cells).command(cell, {
+    kind: "tool", tool: "handoff_readHandoff", acting: edgeViewer, input: { org, project, thread }, idem: "binding" as IdemKey,
+  })
+  if (reply.kind !== "done") throw { kind: "Rejected" as const, event: "Read the computer pairing again." }
+  const binding = Option.getOrUndefined(Schema.decodeUnknownOption(ComputerBinding)(reply.value))
+  if (!binding) return viewer
+  const agent = try promise(() => verify({ ...binding, org }))
+  return { ...viewer, computerAdmission: { id: binding.computerId, agent } }
+}
+
+effect function pairingCommand(name: string, cell: CellRef, viewer: Acting, input: unknown) {
+  if (cell.kind !== "thread" || !isRecord(input) || !ids.parse("OrgId", cell.org) ||
+      !ids.parse("ProjectId", cell.project) || !ids.parse("ThreadId", cell.thread)) {
+    throw { kind: "NotAnInput" as const, issues: "Choose an existing project and thread." }
+  }
+  const { org, project, thread } = cell
+  if (name === "handoff_handOff" && viewer.owner && Object.keys(input).some((field) => !["org", "project", "thread", "target"].includes(field))) {
+    throw { kind: "NotAnInput" as const, issues: "Use the paired thread's existing destination." }
+  }
+  if (name === "handoff_requestCode" || name === "handoff_confirmCode" || name === "handoff_handOff") {
+    const cells = try Cells
+    const frame = try cells.read({ kind: "project", org, project }, "projects", project as unknown as InstanceKey, edgeViewer)
+    const chat = try cells.read(cell, "chat", thread as unknown as InstanceKey, viewer)
+    const state = chat?.state
+    if (parseProject(frame?.state)?.phase !== "Active" || !chat?.seq || !isRecord(state) ||
+        state.stage === "Unstarted" || state.merged !== false || state.setAside !== false) {
+      throw { kind: "Rejected" as const, event: "Connect a computer to an open thread in an active project." }
+    }
+  }
+  const { code, proof } = input
+  if ((code !== undefined && (typeof code !== "string" || !/^[0-9A-F]{10}$/.test(code))) ||
+      (proof !== undefined && (typeof proof !== "string" || !/^[a-f0-9]{64}$/.test(proof)))) {
+    throw { kind: "NotAnInput" as const, issues: "Invalid computer credentials." }
+  }
+  const hash = (value: string) => digest("pair", JSON.stringify([org, project, thread, value]))
+  return {
+    acting: try checkComputer(cell, viewer, name),
+    input: {
+      ...input,
+      ...(typeof code === "string" ? { code: try promise(() => hash(code)) } : {}),
+      ...(typeof proof === "string" ? { proof: try promise(() => hash(proof)) } : {}),
+    },
+  }
+}
+
 effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown, evidence: Evidence, idem: IdemKey) {
   const tool = tools.find((t) => t.instance.fullName === name)
   if (tool === undefined) return { status: 404, reply: refused({ kind: "NotAnInput", issues: `no tool named ${name}` }) }
   const keyedAsk = name.startsWith("approvals_") && isRecord(raw) && ids.parse("AskId", raw.key) !== undefined
-  const input = try Effect.option(Schema.decodeUnknownEffect(tool.input as Schema.Codec<unknown>)(raw, keyedAsk ? { onExcessProperty: "error" } : undefined))
+  const input = try Effect.option(Schema.decodeUnknownEffect(tool.input as Schema.Codec<unknown>)(raw, keyedAsk || pairingTools.has(name) ? { onExcessProperty: "error" } : undefined))
   if (Option.isNone(input)) return { status: 400, reply: refused({ kind: "NotAnInput", issues: `not an input of ${name}` }) }
   const at = try sure(() => tool.handler.at(input.value))
   const mode = tool.instance.does.tag === "Reads" ? "read" : "write"
@@ -451,7 +515,11 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
       }
     }
   }
-  const reply = try cells.command(at.cell, { kind: "tool", tool: name, acting: who.value, input: raw, idem })
+  const command = pairingTools.has(name)
+    ? try Effect.result(pairingCommand(name, at.cell, who.value, input.value))
+    : Result.succeed({ acting: who.value, input: raw })
+  if (Result.isFailure(command)) return { status: statusOf(command.failure), reply: refused(command.failure) }
+  const reply = try cells.command(at.cell, { kind: "tool", tool: name, ...command.success, idem })
   if ((name === "identity_restore" || name === "identity_reinstate") && reply.kind === "done" && at.cell.kind === "org") {
     const auth = try Effect.serviceOption(AuthService)
     const project = Option.getOrUndefined(auth)?.projectRoster

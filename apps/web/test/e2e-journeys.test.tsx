@@ -729,6 +729,12 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         if (!webRequest(req.method, tool, body)) return writeJson(req, res, 400, {})
         toolCalls.push({ tool, input: body, idem, ask })
 
+        if (tool === "handoff_handOff") {
+          const after = toolCalls.filter((call) => call.tool === tool).length === 1
+            ? { driver: "Cloud", pending: "Nobody" }
+            : { driver: "Local", pending: "Cloud" }
+          return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: { after } })
+        }
         if (tool === "identity_openSupportView") {
           if (!signedIn || !staff || req.headers["x-vibecloud-support"] !== "1" || req.headers["x-slop-person"] !== "mara" ||
             typeof idem !== "string" || !idem || req.method !== "POST") return writeJson(req, res, 403, {})
@@ -1773,6 +1779,16 @@ it(`Journey 3 — Start local, continue in the cloud: live SSE sleep update, Run
     })
   })
   await page.shows("Cloud box")
+
+  act(() => {
+    page.srv.publish("thread:tidewater/harbor/t1/chat/", {
+      ...currentChat,
+      threads: currentChat.threads.map((t) => (t.id === "t1" ? { ...t, asleepDevice: "MacBook Air" } : t)),
+    })
+  })
+  await page.shows("MacBook Air went to sleep")
+  await clickButton("Continue in the cloud")
+  await page.shows("Cloud handoff queued")
 
   const composer = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message coordinator"]') ?? assert.fail("no composer")
   setInput(composer, "Show the berth length too")

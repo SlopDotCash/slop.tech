@@ -95,7 +95,7 @@ export interface Passkey { readonly ask: AskId; readonly at: Instant }
 
 export type Principal =
   | { readonly kind: "person"; readonly person: PersonId; readonly via: Channel; readonly passkey?: Passkey }
-  | { readonly kind: "agent"; readonly person: PersonId; readonly client: AgentClient; readonly scopes: ReadonlySet<string> }
+  | { readonly kind: "agent"; readonly person: PersonId; readonly client: AgentClient; readonly grantId: AgentGrantId; readonly scopes: ReadonlySet<string> }
   | { readonly kind: "reviewer"; readonly link: string; readonly name?: string }
   | { readonly kind: "run"; readonly org: OrgId; readonly project: ProjectId; readonly container: ContainerId; readonly lease: LeaseId; readonly trusted: boolean }
   | { readonly kind: "service"; readonly service: ServiceName; readonly cause: LogPosition }
@@ -116,6 +116,7 @@ export const verifiedFrom: (evidence: Evidence) => Verified = verifying
 
 export interface Acting {
   readonly principal: Verified
+  readonly computerAdmission?: { readonly id: string; readonly agent?: { readonly name: string; readonly clientId: string } }
   readonly owner?: BuildOwner
   readonly org?: OrgId
   readonly role?: "Owner" | "Admin" | "Developer" | "Billing" | "Reviewer" | "Staff"
