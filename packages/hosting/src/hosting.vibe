@@ -799,11 +799,12 @@ function makeDeployPreviewJob(work?: PublicationWork): Job<HostingEvent, App, Ho
 const expirePreviewJob: Job<HostingEvent, App, HostingProvider> = {
   name: "hosting_expire_preview",
   when: (_accepted: App, event: HostingEvent) => event.type === "expirePreview",
-  prepare: ({ key, event }) => effect {
+  prepare: ({ cell, key, event }) => effect {
     if (event.type !== "expirePreview") return { kind: "skip" as const }
     const stored = try readStoredPreview(key, event.thread)
-    if (!stored) return { kind: "skip" as const }
-    const entries = [{ thread: event.thread, scriptName: stored.scriptName }]
+    const scriptName = previewScriptNameForCell(cell, key as string, event.thread)
+    if (stored && stored.scriptName !== scriptName) return { kind: "skip" as const }
+    const entries = [{ thread: event.thread, scriptName }]
     return { kind: "run" as const, input: { entries } satisfies ExpirePreviewJobInput }
   },
   perform: (key: InstanceKey, _accepted: App, _idem, { cell, input, currentState }) =>
