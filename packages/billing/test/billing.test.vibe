@@ -786,6 +786,54 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
         assert.deepStrictEqual([noRenewal.phase, noRenewal.renewing, noRenewal.seats[0]?.covered], ["ending", 0, false])
         assert.deepStrictEqual(forfeited, { ...limited, heldIncluded: 0 })
       })
+      try env.setClock(again.periodEnd * 1000)
+      try env.advance(31_000)
+      const newOrder = try approve(11, 3, 7500, 1500)
+      const newSession = try stripe.createPlanCheckoutSession(newOrder)
+      try promise(() => sendHttp("POST", newSession.url, {
+        headers: { "content-type": "application/x-www-form-urlencoded" }, raw: "card=4242424242424242",
+      }))
+      const paidCheckout = try promise(() => sendHttp("GET", `${base}/v1/checkout/sessions/${newSession.id}`, { headers }))
+      const { subscription: liveSub } = try Schema.decodeUnknownEffect(Schema.Struct({ subscription: Schema.NonEmptyString }))(paidCheckout.json)
+      try env.advance(31_000)
+      const advanceCycle = () => promise(() => sendHttp("POST", `${base}/__control/advance-billing-cycle`, { body: { subscription: liveSub } }))
+      effect function paidCycle(builders: number, renewing: number) {
+        const response = try advanceCycle()
+        const cycle = try Schema.decodeUnknownEffect(Schema.Struct({ processed: Schema.Tuple([Schema.Struct({ invoice: Schema.NonEmptyString })]) }))(response.json)
+        const id = cycle.processed[0].invoice
+        const verified = try stripe.retrievePlanInvoice(id)
+        try env.setClock(verified.periodStart * 1000)
+        try env.advance(31_000)
+        const active = try planFrame()
+        const after = try wallet(orgCell, owner)
+        const invoice = try promise(() => sendHttp("GET", `${base}/v1/invoices/${id}`, { headers }))
+        try deliver("invoice.paid", invoice.json, `evt_duplicate_${id}`)
+        const repeated = try wallet(orgCell, owner)
+        try Effect.try(() => {
+          assert.deepStrictEqual([verified.subscription, verified.amount, after.paidFor, after.included, after.balance],
+            [liveSub, builders * planPrice, builders, builders * 500, credited.balance])
+          assert.deepStrictEqual([active.renewing, active.phase], [renewing, renewing === 0 ? "ending" : "ready"])
+          assert.deepStrictEqual(repeated, after)
+        })
+        return verified
+      }
+      try promise(() => sendHttp("POST", `${base}/__control/fail`, { body: { route: `after/subscriptions/${liveSub}`, status: 503 } }))
+      try roster(12, 2, 1)
+      const unseen = try planFrame()
+      const remote = try promise(() => sendHttp("GET", `${base}/v1/subscriptions/${liveSub}`, { headers }))
+      try Schema.decodeUnknownEffect(Schema.Struct({
+        items: Schema.Struct({ data: Schema.Tuple([Schema.Struct({ quantity: Schema.Literal(2) })]) }),
+      }))(remote.json)
+      try Effect.try(() => assert.deepStrictEqual([unseen.phase, unseen.renewing], ["updating", 3]))
+      try env.crash(orgCell)
+      try paidCycle(2, 2)
+      try roster(13, 1, 1)
+      try paidCycle(2, 1)
+      const single = try paidCycle(1, 1)
+      try confirmPlan("billing_stopRenewal", { org, revision: 13, periodEnd: single.periodEnd * 1000, renewing: 1 })
+      try paidCycle(1, 0)
+      const end = try advanceCycle()
+      try Schema.decodeUnknownEffect(Schema.Struct({ processed: Schema.Tuple([Schema.Struct({ status: Schema.Literal("canceled") })]) }))(end.json)
       const pi = try stripe.chargePaymentIntent({
         customer: cust.id,
         amount: 2500,

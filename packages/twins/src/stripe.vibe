@@ -1261,7 +1261,10 @@ effect function routeCatalogAndBilling(w: StripeWorld, catalog: StripeCatalog, s
   }
   if (route === "POST subscriptions/:id") {
     const sub = w.find(id, "subscription")
-    return sub === undefined ? try w.missing("subscription", id) : try w.idempotent(request, raw, () => subs.updateSubscription(sub, input, base))
+    if (!sub) return try w.missing("subscription", id)
+    const result = try w.idempotent(request, raw, () => subs.updateSubscription(sub, input, base))
+    const dropped = try w.refused.take(`after/subscriptions/${id}`, (rule) => rule.route.startsWith("after/"))
+    return dropped ? try w.fail(dropped.status, { type: "api_error", message: "Subscription response unavailable" }) : result
   }
   if (route === "DELETE subscriptions/:id") {
     const sub = w.find(id, "subscription")

@@ -105,6 +105,7 @@ export const PlanObservation = Schema.Union([
 ])
 export const Approval = Schema.Struct({ ...QuotePlanInput.fields, ...PlanQuoteSchema.fields, approver: Schema.NonEmptyString })
 const Approved = { ...Request, quote: PlanQuoteSchema, approver: Schema.NonEmptyString }
+export const Reduction = Schema.Struct({ seats: Schema.Array(Seat), stopRenewal: Schema.optional(Schema.Boolean) })
 const Pending = Schema.Union([
   Schema.Struct({ phase: Schema.Literals(["ready", "failed"]) }),
   Schema.Struct({ phase: Schema.Literal("quoting"), ...Request }),
@@ -113,8 +114,8 @@ const Pending = Schema.Union([
   Schema.Struct({ phase: Schema.Literal("checkout"), ...Approved, checkout: Schema.NonEmptyString, url: Schema.NonEmptyString, expiresAt: positive }),
   Schema.Struct({ phase: Schema.Literal("settling"), ...Approved, checkout: Schema.NonEmptyString, invoice: Schema.NonEmptyString }),
   Schema.Struct({ phase: Schema.Literal("pending"), ...Approved, invoice: Schema.NonEmptyString, paymentUrl: Schema.optional(Schema.NonEmptyString) }),
-  Schema.Struct({ phase: Schema.Literal("renewal"), ...UnpaidRenewal.fields }),
-  Schema.Struct({ phase: Schema.Literal("updating"), ...Request, stopRenewal: Schema.optional(Schema.Boolean) }),
+  Schema.Struct({ phase: Schema.Literal("renewal"), ...UnpaidRenewal.fields, reduction: Schema.optional(Reduction) }),
+  Schema.Struct({ phase: Schema.Literal("updating"), ...Request, ...Reduction.fields }),
 ])
 export const WorkspacePlan = Schema.Struct({ roster: Roster, contract: Schema.optional(Contract), action: Pending })
 export type WorkspacePlan = typeof WorkspacePlan.Type
