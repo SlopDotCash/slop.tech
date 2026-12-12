@@ -5,7 +5,7 @@ import { builds } from "@vc/builds"
 import { chatWithAdmission } from "@vc/chat"
 import { checksRunKey, leasedChecks } from "@vc/checks"
 import { d1RouteStore } from "@vc/dispatch"
-import { leasedContainers } from "@vc/containers"
+import { leasedContainers, makeBoatProviderLayer } from "@vc/containers"
 import { checkCustomHostname, ensureDispatchNamespace, hostingWithPublication, previewScriptNameForCell } from "@vc/hosting"
 import { identity } from "@vc/identity"
 import { projects } from "@vc/projects"
@@ -16,6 +16,9 @@ import type { CellRef, CourierShape, InstanceKey, Instant, OrgId, PersonId, Sign
 import { fullTwinLayer, inCells, inStack, openDatabase, scratchDir, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { areas as defaultAreas } from "../src/areas.vibe"
+import { activeBuilds } from "../src/active-builds.vibe"
+import { ensureAuthSchema, makeAuth } from "../src/auth.vibe"
+import { membershipCeiling, organizationBootstrap } from "../src/organization.auth.vibe"
 import { attachmentReader, stageAttachments } from "../src/attachments.vibe"
 import { sandboxRegistrar } from "../src/registration.vibe"
 import { d1ListsStore } from "../src/lists.vibe"
@@ -531,6 +534,113 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/containers/inde
     }
   },
 )
+
+it.live(`spec/checks/index.md, "Story: Check every change"; spec/identity/index.md, "Story: Remove someone completely" — a managed Git build stops when its builder loses a seat even if they rejoin before the check returns`, () => effect {
+  provide leasedRevisionTwins {
+    const { endpoints } = try Twins
+    const registry = memoryD1()
+    const { db } = registry
+    const namespace = `revoked-${ids.make("RunId")}`
+    const accountId = "00000000000000000000000000000001"
+    const dispatch = { apiUrl: endpoints.cloudflare, accountId, namespace, token: "cf_twin_token", dispatchNamespace: "vibecloud-tenants-test" }
+    const git = {
+      apiUrl: "https://api.cloudflare.com", accountId, namespace, token: "artifacts_fixture",
+      permits: memoryPermitStore(), clock: { now: Effect.sync(() => Date.now() as Instant) },
+    }
+    const secrets = {
+      CF_ACCOUNT_ID: accountId, ARTIFACTS_TOKEN: "cf_twin_token", ARTIFACTS_NAMESPACE: "vibecloud",
+      CACHE_BUCKET: "vc-cache", BOAT_API_KEY: "boat_fixture",
+    }
+    const config = { apiKey: secrets.BOAT_API_KEY, endpoints: { ...endpoints, boat: "https://boat.example/api/v1" } }
+    const provider = try Effect.try(() => makeBoatProviderLayer(secrets, config.endpoints))
+    const builds = activeBuilds(db, provider)
+    let read: Cells.Shape["read"] = () => Effect.succeed(undefined)
+    const ceiling = (org: OrgId, person: PersonId) => Effect.promise(() => membershipCeiling(db, org, person))
+    const admit = projectAdmission({ read: (...args) => read(...args), membershipCeiling: ceiling })
+    const work = makeLeasedRevisionWork(config, git, dispatch, { builds, admit })
+    const group = [leasedChecks, leasedContainers(work), projects, billing, identity]
+    const cells = try inCells(group, { namespace, policy: policiesFor("20"), webhooks: false, secrets })
+    read = (ref, area, key, viewer) => effect {
+      return try firstFrame((try cells.at(ref)).watch(area, key, viewer))
+    }
+    try ensuring(effect {
+      const auth = try makeAuth({
+        database: db as never, origin: "https://slop.test", secret: "managed-git-revision-0123456789abcdef", clock: cells.clock,
+      })
+      try Effect.tryPromise(() => ensureAuthSchema(auth, db))
+      const team = organizationBootstrap(db, {
+        read, command: (ref, command) => effect { return try (try cells.at(ref)).command(command) },
+      })
+      const founder = ids.make("PersonId")
+      const person = ids.make("PersonId")
+      const project = ids.make("ProjectId")
+      const org = try Effect.tryPromise(async () => {
+        const slug = "managed-builds"
+        const org = await team.reserve({ founder, slug, email: "founder@slop.test" })
+        await db.batch([
+          ...[founder, person].map((id) => db.prepare(`INSERT INTO user (id, name, email, emailVerified, createdAt, updatedAt)
+            VALUES (?, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`).bind(id, id, `${id}@slop.test`)),
+          db.prepare("INSERT INTO organization (id, name, slug, createdAt) VALUES (?, ?, ?, CURRENT_TIMESTAMP)").bind(org, slug, slug),
+        ])
+        await team.reconcile({ founder, org })
+        await db.prepare("INSERT INTO member (id, organizationId, userId, role, createdAt) VALUES (?, ?, ?, 'developer', CURRENT_TIMESTAMP)")
+          .bind("developer", org, person).run()
+        await team.project(org)
+        return org
+      })
+      try Effect.tryPromise(() => ensureDispatchNamespace(dispatch))
+      try Effect.tryPromise(() => sendHttp("POST", `${endpoints.r2}/__control/buckets`, { body: { account: accountId, name: secrets.CACHE_BUCKET } }))
+      const owner = releaseOwner(org, founder)
+      try cells.transport(owner).tool("projects_create", { org, project, origin: "Named", name: "Audit" }, ids.make("IdemKey"))
+      try cells.settle()
+      const handler = try serveLocal(group, {
+        at: cells.at, settle: cells.settle(), clock: cells.clock, git, credentials: stubCredentials, membershipCeiling: ceiling,
+      })
+      const before = try ceiling(org, person)
+      const sha = "d".repeat(40)
+      const repository = { accountId, name: artifactsRepoName({ org, project }) }
+      let commandsAtRevocation = 0
+      const { observations, restore } = try Effect.try(() => stubBoatRevision(sha, repository, async (commandsSent) => {
+        commandsAtRevocation = commandsSent
+        await db.batch(["billing", "developer"].map((role) => db.prepare("UPDATE member SET role = ? WHERE organizationId = ? AND userId = ?")
+          .bind(role, org, person)))
+      }))
+      try ensuring(effect {
+        const ref = { kind: "project" as const, org, project }
+        const push = (revision: string) => effect {
+          observations.sha = revision
+          const response = try Effect.tryPromise(() => sendTo(handler, "https://slop.test/api/v1/git/pushed", {
+            method: "POST", headers: { authorization: `Bearer session:${person}`, "content-type": "application/json" },
+            body: JSON.stringify({ org, project, thread: "main", sha: revision }),
+          }))
+          try expectStatus(response, 200, "confirmed Git push")
+          try cells.advance(2_000)
+          const frame = try read(ref, "checks", checksRunKey("refs/heads/main", revision), owner)
+          return try Schema.decodeUnknownEffect(Schema.Struct({ result: Schema.String, billed: Schema.Int }))(frame?.state)
+        }
+        const tenants = () => effect {
+          const scripts = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.cloudflare}/__control/scripts`, { namespace }))
+          const list = try Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ name: Schema.String })))(scripts.json)
+          return list.filter((item) => item.name.startsWith("tenant-")).map((item) => item.name)
+        }
+        try same(try push(sha), { result: "Failed", billed: 0 })
+        const after = try ceiling(org, person)
+        try check(before.kind === "member" && after.kind === "member" && after.role === "Developer" && before.tenure !== after.tenure,
+          "The active developer returned with a new membership")
+        try same([observations.created, observations.disposed, try tenants()], [1, 1, []])
+        try Effect.tryPromise(() => team.project(org))
+        try cells.crash(ref)
+        try same(try push(sha), { result: "Failed", billed: 0 })
+        try same(observations.commands.length, commandsAtRevocation)
+        const next = "e".repeat(40)
+        try same((try push(next)).result, "Passed")
+        try same([observations.created, observations.disposed], [2, 2])
+        const scripts = try tenants()
+        try check(scripts.length === 1 && scripts[0].startsWith(`tenant-${next.slice(0, 12)}-`), "Only the new revision reached Cloudflare")
+      }, Effect.sync(() => restore()))
+    }, Effect.ensuring(cells.close(), Effect.sync(() => registry.close())))
+  }
+})
 
 for (const stage of ["staging", "production", "smoke"]) it.live(`spec/checks/index.md, "Story: Check every change"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "A verified update to main is checked, and main's checked version is its newest update whose run passed" — prepare the pushed revision only under the organization's build lease in ${stage}`, () =>
   effect {
