@@ -431,6 +431,12 @@ const buildsAccepts = [
     () => succeed(senderOf("Names")),
   ),
   accept(
+    Builds.acceptIdentityStopBuilds.instance,
+    Schema.Struct({}),
+    () => ({ event: { type: "withdraw" } satisfies Event, detail: undefined }),
+    () => succeed(senderOf("Identity")),
+  ),
+  accept(
     Builds.acceptProjectsStopBuilds.instance,
     Schema.Struct({}),
     () => ({ event: { type: "withdraw" } satisfies Event, detail: undefined }),

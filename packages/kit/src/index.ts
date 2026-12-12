@@ -4,7 +4,7 @@ export { ask, attemptOf, functionTool, gatewayBase, gatewayBody, gatewayRequest,
 export type { Asked, Choice, Tally, ToolCall, Usage } from "./completions.vibe";
 export { BuildRow, MineRow, RecordRow, ReportRow, Reason, ShareCan, SharedPart, SharesRow, SpaceRow, recordAreas, recordRow, sendTrace } from "./rows.ts";
 export { isAppName, isReservedSlug, reservedSlugs, type ReservedSlug } from "./slugs.ts";
-export { ChangeScreen, ChangeStep, ChangeStory, DesignChange, HelperChange, Kept, ShownDesign, TurnMessage, keptId, keptIdsIn, samePage, shownBy } from "./change.vibe";
+export { ChangeScreen, ChangeStep, ChangeStory, DesignChange, HelperChange, HelperScreen, Kept, ShownDesign, TurnMessage, WholeChange, keptId, keptIdsIn, samePage, shownBy } from "./change.vibe";
 export type { Shown } from "./change.vibe";
 export { describe, sanitise, scan, stamp, without, withWords, wordsOf } from "./page.ts";
 export type { Attr, Described, Found, Part } from "./page.ts";

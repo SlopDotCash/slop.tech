@@ -1,4 +1,4 @@
-// spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "A task's helper says what it is doing in words of a fixed list, and only while the task works"; spec/models/index.md, "Story: Record every model call"; spec/containers/index.md, "Story: Clean up after me"
+// spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "A task's helper says what it is doing in words of a fixed list, and only while the task works"; spec/models/index.md, "Story: Record every model call"; spec/containers/index.md, "Story: Clean up after me"; spec/swarm/index.md, "A helper that cannot work at all gives its task up, and the goal fails at once"
 import { ids } from "@vc/kit"
 import { createEgressGuard, type EgressGuard } from "./egress.ts"
 import { resolveWorkspaceCwd, runStreamingExec, type ExecNdjsonFrame } from "./exec.ts"
@@ -399,6 +399,10 @@ effect function handIn(attempt: Attempt) {
   try tool(attempt, "swarm_handIn", {})
 }
 
+function hopeless(refused: Refused): boolean {
+  return refused.status >= 400 && refused.status < 500 && refused.status !== 408 && refused.status !== 429
+}
+
 effect function attempt(helper: Helper, brief: Brief, repairs: number) {
   const each = attemptOf(helper, brief, repairs)
   const built = effect {
@@ -406,10 +410,15 @@ effect function attempt(helper: Helper, brief: Brief, repairs: number) {
     try work(each, try asked(each, from))
     try report(each, "Testing")
     try handOver(each)
+    return false
   }
-  try (built |> Effect.onError(%, () => keepLog(each)))
+  const givenUp = try (built
+    |> Effect.catchTag(%, "NoBrief", () => Effect.succeed(true))
+    |> Effect.catchTag(%, "Refused", (refused) => (hopeless(refused) ? Effect.succeed(true) : Effect.fail(refused)))
+    |> Effect.onError(%, () => keepLog(each)))
   try keepLog(each)
-  try handIn(each)
+  if (givenUp) try tool(each, "swarm_abandon", {})
+  else try handIn(each)
 }
 
 effect function standing(helper: Helper, brief: Brief) {

@@ -43,7 +43,7 @@ module node {
     }
   }
 
-  export interface BeforeAsk { run: (() => Promise<unknown>) | undefined; skip?: number }
+  export interface BeforeAsk { run: (() => Promise<unknown>) | undefined; skip?: number; readonly asked?: Array<string> }
 
   /** @throws {never} */
   export function makeGatewayProxy(twin: string, before: BeforeAsk): WorkerFetchHandler {
@@ -59,6 +59,7 @@ module node {
         }
       }
       const body = request.method === "GET" || request.method === "HEAD" ? undefined : await request.arrayBuffer()
+      if (body !== undefined && url.pathname.endsWith("/chat/completions")) before.asked?.push(new TextDecoder().decode(body))
       return fetch(`${twin}${url.pathname}${url.search}`, { method: request.method, headers: request.headers, body })
     }
   }
@@ -369,7 +370,7 @@ effect function builtFromMain(env: FullStack, at: AppAt, runKey: string, page: s
 }
 
 interface ChangeShape {
-  readonly screens: ReadonlyArray<{ readonly id?: number; readonly name: string; readonly html: string }>
+  readonly screens: ReadonlyArray<{ readonly id?: number; readonly name: string; readonly html?: string }>
   readonly stories: ReadonlyArray<{ readonly id?: number; readonly title: string; readonly purpose: string; readonly behind: boolean; readonly steps: ReadonlyArray<{ readonly id?: number; readonly text: string; readonly elements: ReadonlyArray<string> }> }>
   readonly comments?: ReadonlyArray<number>
 }
@@ -618,7 +619,7 @@ const stopCite = `spec/builds/index.md, "Story: Stop a build"`
 
 interface CallSeen { readonly phase: string; readonly origin: string; readonly whose: string; readonly trace: string }
 
-it.live(`Create the app and watch it build (${buildsCite}): Create app waits for the app's name; on Free it is refused before any model is asked; on a paid plan it holds 25 calls, and a plan with one step it may not take is refused whole, ends failed and gives the calls back; its one recorded planning call names a step per story, titled after the story, with each story's rules and formal models, each helper reads only its own task's brief and works under the build's trace for the person who pressed the button, a step whose checks fail is shown being tidied up and then done, the rules come out proved and tested, the helpers' work is merged into main in git, and the build reaches Preview ready using its 25 calls, with an email for each end, and the preview answers with what the helpers wrote, and after Update app with the change; a build whose preview never goes live cannot be stopped once its work is checked and ends failed half an hour after, with its calls given back; a build whose work can never be merged into main is repaired twice, then ends failed with its calls given back and is listed for staff; a build whose first step is merged and whose second never passes its checks ends failed with its calls given back and the preview as it was; a build stopped while the checks on its merged work wait for a machine cancels those checks, uses no calls and leaves the preview as it was; a design change marks the app out of date until it is undone, Update app builds only the changed story for 5 calls and the other story keeps its rules, and taking a story out is out of date too and is built by a step named after no story; a build stopped before its calls are held, stopped while it builds or whose project is deleted uses none and lets its machines go (${stopCite})`, () =>
+it.live(`Create the app and watch it build (${buildsCite}): Create app waits for the app's name; on Free it is refused before any model is asked; on a paid plan it holds 25 calls, and a plan with one step it may not take is refused whole, ends failed and gives the calls back; its one recorded planning call names a step per story, titled after the story, with each story's rules and formal models, each helper reads only its own task's brief and works under the build's trace for the person who pressed the button, a step whose checks fail is shown being tidied up and then done, the rules come out proved and tested, the helpers' work is merged into main in git, and the build reaches Preview ready using its 25 calls, with an email for each end, and the preview answers with what the helpers wrote, and after Update app with the change; a build whose preview never goes live cannot be stopped once its work is checked and ends failed half an hour after, with its calls given back; a build whose work can never be merged into main is repaired twice, then ends failed with its calls given back and is listed for staff; a build whose first step is merged and whose second never passes its checks ends failed with its calls given back and the preview as it was; a build stopped while the checks on its merged work wait for a machine cancels those checks, uses no calls and leaves the preview as it was; a design change marks the app out of date until it is undone, Update app builds only the changed story for 5 calls and the other story keeps its rules, and taking a story out is out of date too and is built by a step named after no story; a build stopped before its calls are held, stopped while it builds, whose account is suspended while it plans, which then sets nothing running, or whose project is deleted uses none and lets its machines go (${stopCite})`, () =>
   effect {
     provide fullTwinLayer() {
       const twins = try Twins
@@ -915,6 +916,26 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
         try env.settle
         const stopped = [viewOf(try shown), try calls, try traced("build-10")]
 
+        const staff = ids.make("PersonId")
+        try scripted(env, [
+          { kind: "tool_use", name: "plan_app", input: { steps: [
+            { story: book, needs: [], brief: "Booking now says Book now.", rules: [rule("Two bookings never take the same table at the same time", true)] },
+          ] } },
+        ])
+        beforeAsk.run = () => {
+          env.flags.settling = false
+          return Effect.runPromise(env.apiTool("identity_suspend", `staff:${staff}`, { person: owner, reason: "it sends spam" })).finally(() => {
+            env.flags.settling = true
+          })
+        }
+        try read<unknown>("builds_update", at)
+        const halted = try until((now) => now.builds.current.number === 11 && now.builds.current.stage !== "Planning")
+        try env.settle
+        const haltedGoal = try env.readMachineState<Goal>(projRef, "swarm", "build-11" as InstanceKey)
+        const suspendedWhilePlanning = [viewOf(halted).stage, viewOf(halted).why, try calls, haltedGoal?.phase, (haltedGoal?.numbers ?? []).map((task) => [haltedGoal?.tasks[task]?.stage, haltedGoal?.tasks[task]?.container])]
+        try expectStatus(try env.apiTool("identity_reinstate", `staff:${staff}`, { person: owner }), 200, "the account is reinstated")
+        try env.settle
+
         const blocked = (number: number) => effect {
           try scripted(env, [
             { kind: "tool_use", name: "plan_app", input: { steps: [
@@ -927,22 +948,22 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
           try read<unknown>("builds_update", at)
           return try until((now) => now.builds.current.number === number && Object.values(now.builds.current.steps).some((step) => step.state === "Working"))
         }
-        const whileBuilding = try blocked(11)
+        const whileBuilding = try blocked(12)
         try read<unknown>("builds_stop", at)
         try env.settle
         const stoppedBuilding = [viewOf(try shown).stage, try calls]
         gate.open()
-        const stoppedGoal = try goalEnded("build-11")
+        const stoppedGoal = try goalEnded("build-12")
 
-        const beforeDelete = try blocked(12)
+        const beforeDelete = try blocked(13)
         try expectStatus(try env.apiTool("projects_remove", as, at), 200, "the project is deleted mid-build")
         try env.settle
         const deleted = [(try kept).builds.current.stage, try calls]
         gate.open()
-        const deletedGoal = try goalEnded("build-12")
+        const deletedGoal = try goalEnded("build-13")
 
         const used: Array<string> = []
-        for (const goal of ["build-3", "build-4", "build-5", "build-6", "build-7", "build-8", "build-9", "build-11", "build-12"]) used.push(...(try containersOf(goal)))
+        for (const goal of ["build-3", "build-4", "build-5", "build-6", "build-7", "build-8", "build-9", "build-12", "build-13"]) used.push(...(try containersOf(goal)))
         dropWorkspaces(used)
         try env.closeRunner
         try promise(() => gateway.close())
@@ -983,6 +1004,7 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
         try same(halfBuiltOutcome, ["Failed", paidCalls - 35, "book in two\n", "Failed", "Merged", previewBefore])
         try same(stoppedChecking, ["Stopped", paidCalls - 35, "book in three\n", "Cancelled", previewBefore])
         try same(stopped, [{ stage: "Stopped", why: "NoReason", kind: "Update", asked: [book], repaired: false, steps: [], rules: [], outOfDate: true }, paidCalls - 35, []])
+        try same(suspendedWhilePlanning, ["Stopped", "Halted", paidCalls - 35, "Stopped", [["Waiting", ""]]])
         try same([whileBuilding.builds.current.stage, stoppedBuilding, stoppedGoal], ["Building", ["Stopped", paidCalls - 35], ["Stopped", []]])
         try same([beforeDelete.builds.current.stage, deleted, deletedGoal], ["Building", ["Stopped", paidCalls - 35], ["Stopped", []]])
       }
@@ -1467,11 +1489,11 @@ it.live(`Connect or buy a domain (spec/hosting/domains.md, "Story: Use a domain 
   },
 )
 
-it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"): a project made from a prompt sends the prompt as its first message and it lands as one version naming the screen and story it added, and another person's project made from a prompt gets its own answer; a send with two element comments makes one call record, which staff can read, lands as one version touching the screen and the story, marks both comments done and no other, even when the answer names another open comment and not its own, and uses one call, while a send carrying a comment that is not open is refused; a failed call lands nothing and uses nothing, and a question back uses nothing (spec/chat/index.md, "Story: A send that changes nothing uses nothing"); a story edit whose answer saves another title than the person wrote is asked again once, for free, and lands with its design change as one version, and a new story saved as a send lands with its design change as one version naming the id the design gave it; a change the design refuses fails as overtaken and uses nothing, and so does a change whose design someone edited by hand while the helper wrote, which keeps the hand edit; a send stopped while its calls are held and a waiting send cancelled use nothing (spec/chat/index.md, "Story: Stop or cancel a send"); a story saved by hand is behind the design until "Update design" sends it, which lands as one version with the story caught up and uses one call; a send stopped while the helper writes lands nothing and uses nothing, and its call is recorded as stopped with what the helper had written and the tokens it used; a visitor on a review link cannot read the conversation; the eleventh send on Free is refused before any call is made; and a send made as the account closes is refused because the account is closed`, () =>
+it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"): a project made from a prompt sends the prompt as its first message and it lands as one version naming the screen and story it added, and another person's project made from a prompt gets its own answer; a send with two element comments shows the helper each step's elements as it must name them, gives it an output budget, makes one call record, which staff can read, lands as one version touching the screen and the story, marks both comments done and no other, even when the answer names another open comment and not its own, and uses one call, while a send carrying a comment that is not open is refused; a failed call lands nothing and uses nothing, and a question back uses nothing (spec/chat/index.md, "Story: A send that changes nothing uses nothing"); a story edit whose answer saves another title than the person wrote is asked again once, for free, and lands with its design change as one version, and a new story saved as a send lands with its design change as one version naming the id the design gave it; a change the design refuses fails as overtaken and uses nothing, and so does a change whose design someone edited by hand while the helper wrote, which keeps the hand edit; a send stopped while its calls are held and a waiting send cancelled use nothing (spec/chat/index.md, "Story: Stop or cancel a send"); a story saved by hand is behind the design until "Update design" sends it, whose answer that still marks the story behind is asked again once, for free, and which lands as one version with the story caught up and uses one call; a send stopped while the helper writes lands nothing and uses nothing, and its call is recorded as stopped with what the helper had written and the tokens it used; a visitor on a review link cannot read the conversation; a send whose answer keeps every screen by its id alone lands with those screens as they were; the eleventh send on Free is refused before any call is made; and a send made as the account closes is refused because the account is closed`, () =>
   effect {
     provide fullTwinLayer() {
       const twins = try Twins
-      const beforeAsk: BeforeAsk = { run: undefined }
+      const beforeAsk: BeforeAsk = { run: undefined, asked: [] }
       const gateway = try promise(() => startWorkerHttpServer(makeGatewayProxy(twins.endpoints.llm.replace(/\/+$/, ""), beforeAsk)))
       provide Twins = { ...twins, endpoints: { ...twins.endpoints, llm: gateway.url } } {
         const env = try openFullStack("chat")
@@ -1521,6 +1543,8 @@ it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"): a
           stories: [{ id: story?.id, title: "Book a class", purpose: story?.purpose ?? "", behind: false, steps: [{ id: step, text: "Press Book your class", elements: [String(book)] }] }],
           comments: unsent,
         })])
+        const commentBody = try Effect.try(() => JSON.parse(beforeAsk.asked?.at(-1) ?? "{}") as { readonly max_tokens?: number; readonly messages?: ReadonlyArray<{ readonly content?: string }> })
+        const helperSaw = [commentBody.max_tokens, commentBody.messages?.[0]?.content?.includes(`"elements":["${book}"]`)]
         const afterComments = try read<DocumentView>("design_readDocument", at)
         const commentCalls = try recordsOf(byComments)
         const afterCommentSend = try calls
@@ -1592,10 +1616,11 @@ it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"): a
         } })
         const toUpdate = try read<Download>("design_download", at)
         const caughtUp = keptChange(toUpdate, (html) => html.replace("</main>", `<p data-el="cancelled">Class cancelled</p></main>`))
-        const updated = try chatted(env, as, at, { cause: "StoryUpdate", story: behind?.id }, [changeReply("Added a note that the class is cancelled, and the cancelling story is caught up.", {
+        const catchingUp = (stillBehind: boolean) => changeReply("Added a note that the class is cancelled, and the cancelling story is caught up.", {
           ...caughtUp,
-          stories: caughtUp.stories.map((s) => (s.id === behind?.id ? { ...s, behind: false, steps: s.steps.map((p) => (p.elements.length === 0 ? { ...p, elements: ["cancelled"] } : p)) } : s)),
-        })])
+          stories: caughtUp.stories.map((s) => (s.id === behind?.id ? { ...s, behind: stillBehind, steps: s.steps.map((p) => (p.elements.length === 0 ? { ...p, elements: ["cancelled"] } : p)) } : s)),
+        })
+        const updated = try chatted(env, as, at, { cause: "StoryUpdate", story: behind?.id }, [catchingUp(true), catchingUp(false)])
         const afterUpdate = try read<DocumentView>("design_readDocument", at)
         const afterUpdateCalls = try calls
 
@@ -1619,10 +1644,18 @@ it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"): a
         const visitorReads = try env.apiTool("chat_readConversation", `review:${sharing.design.link}`, at)
 
         const polished: Array<string> = []
-        for (let n = 1; n <= 5; n++) {
+        for (let n = 1; n <= 4; n++) {
           const now = try read<Download>("design_download", at)
           polished.push((try chatted(env, as, at, { text: `Polish ${n}` }, [changeReply(`Polished the home screen, pass ${n}.`, keptChange(now, (html) => html.replace(/Sunrise Yoga[^<]*/, `Sunrise Yoga ${n}`)))])).phase)
         }
+        const beforeRename = try read<Download>("design_download", at)
+        const renaming = keptChange(beforeRename, (html) => html)
+        polished.push((try chatted(env, as, at, { text: "Call the booking story Book a yoga class now" }, [changeReply("Renamed the booking story.", {
+          screens: renaming.screens.map((screen) => ({ id: screen.id, name: screen.name })),
+          stories: renaming.stories.map((story, i) => (i === 0 ? { ...story, title: "Book a yoga class now" } : story)),
+        })])).phase)
+        const afterRename = try read<Download>("design_download", at)
+        const keptByName = [afterRename.screens.map((screen) => screen.html), afterRename.doc.stories[0]?.title]
         const spentVersions = (try read<DocumentView>("design_readDocument", at)).versions
         const now = try read<Download>("design_download", at)
         const eleventh = try chatted(env, as, at, { text: "One more" }, [changeReply("One more.", keptChange(now, (html) => html))])
@@ -1644,6 +1677,8 @@ it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"): a
         try same(otherDesign.screens.map((s) => s.name), ["Classes"])
         try same(shownTurn(byComments), { phase: "Applied", why: "NoReason", revision: 2, screens: [home], stories: [story?.id ?? 0] })
         try same([staleSend.status, unsent.length], [400, 1])
+        try same(helperSaw, [32000, true])
+        try same(keptByName, [beforeRename.screens.map((screen) => screen.html), "Book a yoga class now"])
         try same([afterComments.versions, afterComments.comments.map((c) => [c.state, c.turn]), commentCalls, afterCommentSend], [3, [["Done", 2], ["Done", 2], ["Open", 0]], ["Answered"], 8])
         try same([staffRead.status, staffRead.json.call, staffRead.json.state?.phase, staffRead.json.state?.origin], [200, byComments.calls[0], "Answered", "Turn"])
         try same([shownTurn(failed), shownTurn(asked), asked.reply], [
@@ -1665,6 +1700,7 @@ it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"): a
         try same([behind?.behind, savedByHand.doc.stories.find((s) => s.id === behind?.id)?.behind, shownTurn(updated), updated.cause, afterUpdate.doc.stories.find((s) => s.id === behind?.id)?.behind, afterUpdate.versions, afterUpdateCalls], [
           false, true, { phase: "Applied", why: "NoReason", revision: 7, screens: [home], stories: [behind?.id ?? 0] }, "StoryUpdate", false, 8, 5,
         ])
+        try same(updated.repairs, 1)
         try same([shownTurn(stoppedWriting).phase, stoppedWriting.calls.length, stoppedCall?.phase, stoppedCall?.response.includes("Rounded the buttons."), (stoppedCall?.output ?? 0) > 0, afterStoppedWriting], ["Stopped", 1, "Stopped", true, true, [8, 5]])
         try same(visitorReads.status, 403)
         try same([polished, spentVersions], [Array.from({ length: 5 }, () => "Applied"), 13])

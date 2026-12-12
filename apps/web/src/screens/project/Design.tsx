@@ -312,7 +312,7 @@ function Picked({ place, shown, element, box, talk, canEdit, storiesAt, ask, edi
       ) : noting && ask !== undefined ? ask : noting ? (
         <form className="flex flex-col gap-2" onSubmit={(event) => void addComment(event)}>
           <Label htmlFor="design-note" className="sr-only">{`Comment on ${name}`}</Label>
-          <Input id="design-note" autoFocus placeholder="What should change?" value={note} onChange={(event) => setNote(event.target.value)} />
+          <Input id="design-note" autoFocus maxLength={2000} placeholder="What should change?" value={note} onChange={(event) => setNote(event.target.value)} />
           <div className="flex justify-between gap-2">
             {canEdit ? <Button type="button" size="sm" variant="ghost" onClick={() => setNoting(false)}>Back</Button> : <span />}
             <Button type="submit" size="sm" loading={busy} disabled={busy}>Add comment</Button>

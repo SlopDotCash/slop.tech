@@ -93,10 +93,12 @@ schema Head {
   readonly cursor: number
   readonly shown: string
   readonly redo: ReadonlyArray<number>
-  readonly comments: ReadonlyArray<KeptComment>
+  readonly comments?: ReadonlyArray<KeptComment>
   readonly nextId: number
   readonly turns: ReadonlyArray<number>
 }
+
+const decodeComment = Schema.decodeUnknownEffect(Schema.fromJsonString(KeptComment))
 
 effect function json(value: unknown) {
   return try orDie(Effect.try(() => JSON.stringify(value)))
@@ -108,6 +110,33 @@ function revisionsOf(key: InstanceKey): string {
 
 function revisionId(key: InstanceKey, index: number): string {
   return `${revisionsOf(key)}${index}`
+}
+
+function commentId(key: InstanceKey, id: number): string {
+  return `${revisionsOf(key)}${id}`
+}
+
+function commentRows(store: SqlDriver, key: InstanceKey): ReadonlyArray<{ readonly id: string; readonly body: string }> {
+  const prefix = revisionsOf(key)
+  return store.rows<{ readonly id: string; readonly body: string }>(
+    "select id, body from row where area = ? and kind = 'comment' and substr(id, 1, ?) = ? order by cast(substr(id, ?) as integer)",
+    area, prefix.length, prefix, prefix.length + 1,
+  )
+}
+
+effect function commentsOf(store: SqlDriver, key: InstanceKey, head: Head): ReadonlyArray<Comment>!never {
+  if (head.comments !== undefined) return head.comments
+  return try Effect.forEach(commentRows(store, key), (row) => orDie(decodeComment(row.body)))
+}
+
+effect function keepComments(store: SqlDriver, key: InstanceKey, comments: ReadonlyArray<Comment>) {
+  const kept = new Map(commentRows(store, key).map((row) => [row.id, row.body] as const))
+  for (const each of comments) {
+    const id = commentId(key, each.id)
+    const body = try json(each)
+    if (kept.get(id) === body) continue
+    store.run("insert into row (area, kind, id, body) values (?, 'comment', ?, ?) on conflict (area, kind, id) do update set body = excluded.body", area, id, body)
+  }
 }
 
 effect function keptAt(store: SqlDriver, key: InstanceKey, index: number): (StoredRevision | undefined)!never {
@@ -137,8 +166,9 @@ effect function stored(store: SqlDriver, key: InstanceKey): DesignState!never {
   if (head === undefined) return Design.initial
   const doc = try docAt(store, head.shown)
   if (doc === undefined) return try die(new Error(`the design shows a document it does not hold: ${head.shown}`))
-  const { shown: _shown, ...rest } = head
-  return try orDie(Design.decodeState({ ...rest, doc }))
+  const comments = try commentsOf(store, key, head)
+  const { shown: _shown, comments: _comments, ...rest } = head
+  return try orDie(Design.decodeState({ ...rest, comments, doc }))
 }
 
 effect function keepDoc(store: SqlDriver, doc: Doc): string!never {
@@ -171,7 +201,8 @@ const designLens: Lens<DesignState, DesignState, DesignDetail | undefined> = {
         : { index, doc: try keepDoc(store, Design.initial.doc), who: "", note: "" }
       store.run("insert into row (area, kind, id, body) values (?, 'revision', ?, ?) on conflict (area, kind, id) do update set body = excluded.body", area, revisionId(key, index), try json(entry))
     }
-    const head: Head = { revisions: accepted.revisions, cursor: accepted.cursor, shown, redo: accepted.redo, comments: accepted.comments, nextId: accepted.nextId, turns: accepted.turns }
+    try keepComments(store, key, accepted.comments)
+    const head: Head = { revisions: accepted.revisions, cursor: accepted.cursor, shown, redo: accepted.redo, nextId: accepted.nextId, turns: accepted.turns }
     store.run(
       "insert into machine (area, key, state, seq) values (?, ?, ?, 1) on conflict (area, key) do update set state = excluded.state, seq = machine.seq + 1",
       area, key, try json(head),
@@ -252,7 +283,7 @@ effect function versionOf(store: SqlDriver | undefined, state: DesignState, vers
 
 effect function viewOf(store: SqlDriver | undefined, state: DesignState, acting: Acting): DocumentView!never {
   const shown = { version: state.cursor, versions: state.revisions.length, doc: state.doc }
-  if (visiting(acting)) return { ...shown, comments: state.comments.filter((c) => c.visitor) }
+  if (visiting(acting)) return { ...shown, comments: state.comments.filter((c) => c.visitor && c.author === whoOf(acting)) }
   const undo = Design.parentOf(state) >= 0 ? try versionOf(store, state, state.cursor) : undefined
   const redo = state.redo.length > 0 ? try versionOf(store, state, Design.topOfRedo(state)) : undefined
   return {
@@ -320,6 +351,13 @@ function commenting(acting: Acting): boolean {
 
 function quoted(text: string): string {
   return `"${text}"`
+}
+
+const longestComment = 2000
+
+export function restoredNote(version: number, note: string): string {
+  const back = `went back to version ${version + 1}`
+  return note === "" ? back : `${back} (${note})`
 }
 
 schema ProjectAt {
@@ -394,11 +432,13 @@ schema StoryAt {
   readonly story: number
 }
 
+const CommentText = Schema.String.check(Schema.isMaxLength(longestComment))
+
 schema CommentInput {
   readonly org: string
   readonly project: string
   readonly element: number
-  readonly text: string
+  readonly text: CommentText
 }
 
 schema CommentAt {
@@ -411,7 +451,7 @@ schema RewordInput {
   readonly org: string
   readonly project: string
   readonly comment: number
-  readonly text: string
+  readonly text: CommentText
 }
 
 schema RestoreInput {
@@ -671,8 +711,7 @@ const designTools = bindTools(
       run: (acting, input, send) => effect {
         const { store, state } = try now()
         const from = try versionOf(store, state, input.version)
-        const said = from === undefined || from.note === "" ? `version ${input.version + 1}` : quoted(from.note)
-        return try bringBack(send, acting, store, input.version, (doc) => ({ type: "restore", revision: input.version, doc }), { who: whoOf(acting), note: `restored ${said}` })
+        return try bringBack(send, acting, store, input.version, (doc) => ({ type: "restore", revision: input.version, doc }), { who: whoOf(acting), note: restoredNote(input.version, from?.note ?? "") })
       },
     },
   },
