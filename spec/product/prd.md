@@ -654,7 +654,9 @@ Stories: [Start on my computer, continue in the browser](../handoff/index.md#sto
 Spec: [approvals](../approvals/). Prototype: `#prefs`.
 
 - Hosted Studio shows personal requests in Waiting on you. Account
-  settings open that inbox for the selected workspace. The local model
+  settings open that inbox for the selected workspace. Deleted projects
+  leave the inbox and active work lists even when a thread update arrives
+  late. The workspace keeps its activity history. The local model
   also covers push, a Telegram bot and email replies. Hosted pairing,
   outbound notices and external replies stay unavailable until the
   recipient proves control of the destination and the service can

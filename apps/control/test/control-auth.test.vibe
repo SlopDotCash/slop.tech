@@ -2101,6 +2101,23 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
       await projectThreadState(lists, sibling)
       assert.deepStrictEqual(await waiting(developer), [])
       assert.deepStrictEqual(await waiting(admin), [second, first])
+      const removed = { ...sibling, projectId: ids.make("ProjectId"), updatedAt: now + 7 }
+      const removedQuery = `org=${org}&project=${removed.projectId}`
+      await projectThreadState(lists, removed)
+      assert.deepStrictEqual(await waiting(developer, removedQuery), [second])
+      await lists.project({ kind: "projects", op: "delete", orgId: org, projectId: removed.projectId, seq: 2, updatedAt: now + 8 })
+      await projectThreadState(lists, { ...removed, seq: 3, updatedAt: now + 9 })
+      await projectThreadState(lists, { ...removed, threadId: first, starter: admin, updatedAt: now + 10 })
+      assert.deepStrictEqual(await waiting(developer, removedQuery), [])
+      assert.deepStrictEqual(await waiting(developer, `person=${developer}`), [])
+      assert.deepStrictEqual(await waiting(admin, page), [second])
+      assert.deepStrictEqual(await waiting(admin, `org=${org}&limit=1`), [second])
+      await projectThreadState(lists, { ...removed, stage: "Working", need: "NoNeed", agents: 1, seq: 4, updatedAt: now + 11 })
+      for (const kind of ["running", "threads"]) {
+        const response = await httpCall(handler, `${base}/api/v1/lists/${kind}?${removedQuery}`, { headers: { authorization: `Bearer session:${developer}` } })
+        assert.strictEqual(response.status, 200)
+        assert.deepStrictEqual(Schema.decodeUnknownSync(Schema.Struct({ items: Schema.Array(Schema.Unknown) }))(response.body).items, [])
+      }
     })
     try team.tool("identity_changeRole", { org, key: admin, role: "Billing" }, ids.make("IdemKey"))
     try promise(async () => {

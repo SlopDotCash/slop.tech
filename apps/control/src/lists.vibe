@@ -253,6 +253,10 @@ export service ListsService {
 }
 
 const activityOrder = "occurred_at DESC, json_extract(data_json, '$.identityOrder') DESC, event_id"
+const visibleProject = `NOT EXISTS (
+  SELECT 1 FROM lists_projects p WHERE p.org_id = w.org_id AND p.project_id = w.project_id
+    AND lower(p.status) IN ('deleted','purged','absent')
+)`
 const schemaStatements: ReadonlyArray<string> = [
   "CREATE TABLE IF NOT EXISTS lists_projects (org_id TEXT NOT NULL, project_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT NOT NULL, status TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, project_id))",
   "CREATE TABLE IF NOT EXISTS lists_threads (org_id TEXT NOT NULL, project_id TEXT NOT NULL, thread_id TEXT NOT NULL, title TEXT NOT NULL, stage TEXT NOT NULL, need TEXT NOT NULL, mode TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, project_id, thread_id))",
@@ -582,14 +586,15 @@ async function queryListRows(
   if (kind === "waiting") {
     if (!waiting?.person) return []
     const personal = waiting.questions ? waiting.person : null
+    const question = `project_id <> '' AND requested_by = ? AND (? IS NULL OR project_id = ?) AND ${visibleProject}`
     const stmt = orgId === undefined
       ? db.prepare(
-        `SELECT * FROM lists_waiting WHERE project_id <> '' AND requested_by = ? AND (? IS NULL OR project_id = ?)
+        `SELECT * FROM lists_waiting w WHERE ${question}
          ORDER BY updated_at DESC, org_id, ask_id LIMIT ? OFFSET ?`,
       ).bind(personal, projectId ?? null, projectId ?? null, limit, offset)
       : db.prepare(
         `SELECT * FROM lists_waiting w WHERE org_id = ? AND (
-           (project_id <> '' AND requested_by = ? AND (? IS NULL OR project_id = ?)) OR
+           (${question}) OR
            (project_id = '' AND requested_by = '' AND expires_at > ? AND ask_kind IN (?, ?) AND (
              (? IS NULL AND ask_id NOT GLOB 'release:*') OR EXISTS (
                SELECT 1 FROM lists_projects p WHERE p.org_id = w.org_id AND p.project_id = json_extract(w.data_json, '$.release.project')
@@ -631,9 +636,10 @@ async function queryListRows(
     threads: "updated_at DESC, project_id, thread_id",
     sections: "updated_at DESC, project_id, section_id",
   }[kind]
+  const scope = kind === "activity" ? "" : ` AND ${visibleProject}`
   const stmt = projectId !== undefined
-    ? db.prepare(`SELECT * FROM ${table} WHERE org_id = ? AND project_id = ? ORDER BY ${order} LIMIT ? OFFSET ?`).bind(orgId, projectId, limit, offset)
-    : db.prepare(`SELECT * FROM ${table} WHERE org_id = ? ORDER BY ${order} LIMIT ? OFFSET ?`).bind(orgId, limit, offset)
+    ? db.prepare(`SELECT * FROM ${table} w WHERE org_id = ? AND project_id = ?${scope} ORDER BY ${order} LIMIT ? OFFSET ?`).bind(orgId, projectId, limit, offset)
+    : db.prepare(`SELECT * FROM ${table} w WHERE org_id = ?${scope} ORDER BY ${order} LIMIT ? OFFSET ?`).bind(orgId, limit, offset)
   return (await stmt.all()).results.map(decodeRow)
 }
 
@@ -653,8 +659,9 @@ export function persistentListsStore(db: D1DatabaseLike, notify?: (event: ListIn
       const updatedAt = update.kind === "activity" ? update.occurredAt : update.updatedAt
       notify?.({ kind: update.kind, scope: scopeOfUpdate(update), updatedAt })
       if (update.kind === "projects") {
-        notify?.({ kind: "deleted", scope: update.orgId, updatedAt })
-        notify?.({ kind: "waiting", scope: update.orgId, updatedAt })
+        for (const kind of ["deleted", "waiting", "running", "threads", "sections"] as const) {
+          notify?.({ kind, scope: update.orgId, updatedAt })
+        }
       }
       if (recipient) notify?.({ kind: "waiting", scope: recipient, updatedAt })
     },
