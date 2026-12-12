@@ -265,6 +265,7 @@ function verifyBrowserSignIn({ origin, cookie, email }: { origin: string; cookie
     expect(await theme.inputValue({ timeout: 10000 })).toBe("light");
     expect(await background()).toBe(light);
     await theme.selectOption("dark");
+    expect(await background()).toBe(dark);
     await page.reload();
     expect(await theme.inputValue({ timeout: 10000 })).toBe("dark");
     expect(await background()).toBe(dark);

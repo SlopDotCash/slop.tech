@@ -52,7 +52,7 @@ effect function ledger() {
   return store
 }
 
-function checkoutAllowed(db: SqlDriver): boolean {
+export function checkoutAllowed(db: SqlDriver): boolean {
   const [closing] = db.rows(
     "select key from machine where area = 'identity' and json_extract(state, '$.phase') is not 'Active' limit 1",
   )

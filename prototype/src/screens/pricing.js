@@ -28,7 +28,7 @@
     "Container, 4 vCPU and 8 GB": "Machine, 4 vCPU and 8 GB", "Container, 8 vCPU and 16 GB": "Machine, 8 vCPU and 16 GB (when available)",
     "Mac runner": "Apple build", "Windows runner": "Windows build", "Simulator or emulator session": "Device test", "Browser session": "Browser test",
     Repository: "Code storage", "Repository operations": "Code operations",
-    "Inference, your subscription or key": "Your subscription or API key", "Inference, metered on our key": "Pay as you go",
+    "Inference, your subscription or key": "Your subscription or API key",
   };
   const UNIT_WORDS = { hour: "an hour", minute: "a minute", month: "a month", "GB-month": "per GB a month", "vCPU-month": "per vCPU a month" };
   const nameOf = (item) => NAMES[item] || item;
@@ -127,10 +127,10 @@
     return `<div class="pricing-plans">
       <div class="card"><strong>Trial</strong>
         <div class="row base"><span class="huge">$5</span><span class="quiet">of usage</span></div>
-        <ul><li>30 days</li><li>No card</li></ul>${start}</div>
+        <ul><li>Sign in for 30 days of trial access</li><li>No card</li></ul>${start}</div>
       <div class="card"><strong>Builder</strong>
         <div class="row base wrap"><span class="huge">${was(fee(builder.price * 100), fee(t.planCents))}</span><span class="quiet">per builder, a month</span></div>
-        <ul><li>${ui.dollars(builder.includedCents)} of usage included</li><li>${was(`+${pct(s.billing.markup)}`, `+${pct(t.rate)}`)} on hosting and builds. Machine and browser rates round up to the next cent per hour before discounts.</li><li>+$0 on your agent</li></ul>${start}</div>
+        <ul><li>${ui.dollars(builder.includedCents)} in shared infrastructure credit</li><li>Adding a builder mid-month prorates both the price and the credit. An Owner or Billing member approves the charge before the new builder can generate.</li><li>${was(`+${pct(s.billing.markup)}`, `+${pct(t.rate)}`)} on hosting and builds. Machine and browser rates round up to the next cent per hour before discounts.</li><li>App generation included with Surplus Intelligence</li></ul>${start}</div>
     </div>`;
   };
 

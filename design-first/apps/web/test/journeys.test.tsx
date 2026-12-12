@@ -766,7 +766,8 @@ it('Undo, redo and version history (spec/design/index.md, "Story: Undo, redo and
   await shows("No stories yet")
 
   const project = /^\/p\/([^/]+)\//.exec(at)?.[1] ?? assert.fail("no project in the address")
-  await click("button", `${twin.projects().find((p) => p.project === project)?.name ?? ""}, project menu`)
+  const card = twin.projects().find((p) => p.project === project) ?? assert.fail("no project for the design")
+  await click("button", `${card.name}, project menu`)
   await click('[role="menuitem"]', "Version history")
   await lands(`/p/${project}/history`)
   await vi.waitFor(() => assert.deepStrictEqual(versions(), ['You deleted the story "Join"', "Made the shop", "Started the design"]), wait)
@@ -799,19 +800,25 @@ it('Undo, redo and version history (spec/design/index.md, "Story: Undo, redo and
   await shows("Design not updated yet")
   assert.deepStrictEqual(twin.tools(), ["projects_create", "design_deleteStory", "design_undo", "design_redo", "design_restore", "design_undo", "design_undo", "design_redo", "design_saveStory"])
 
-  const org = twin.projects().find((p) => p.project === project)?.org
-  for (const [tool, input] of [["restore", { version: 1 }], ["undo", {}]] as const) {
-    await twin.fetch(`/api/v1/tools/design_${tool}`, {
-      method: "POST",
-      headers: { "idempotency-key": ids.make("IdemKey") },
-      body: JSON.stringify({ org, project, ...input }),
-    })
-  }
-  await find("button", "Redo: You went back to version 2 (made the shop)")
-  await click("button", "Undo")
+  const otherTab = (version?: number) => twin.fetch(`/api/v1/tools/design_${version === undefined ? "undo" : "restore"}`, {
+    method: "POST",
+    headers: { "idempotency-key": ids.make("IdemKey") },
+    body: JSON.stringify({ org: card.org, project, version }),
+  })
+  await otherTab(0)
+  await shows("No stories yet")
+  await otherTab()
+  await find("article", "Join")
+  await otherTab(1)
+  await otherTab()
+  const redoRestored = "Redo: You went back to version 2 (made the shop)"
+  await find("button", redoRestored)
+  await click('[role="status"] button', "Undo")
+  await vi.waitFor(() => assert.isNotNull(document.querySelector('[role="region"] [role="alert"]')), wait)
+  await find("article", "Join")
   await shows("The design changed. Open version history to pick what to restore.")
   await find("button", 'Undo: You added the story "Join"')
-  await click("button", "Redo: You went back to version 2 (made the shop)")
+  await click("button", redoRestored)
   await shows("Made again: went back to version 2 (made the shop)")
   await shows("Join the shop")
 }, 30_000)

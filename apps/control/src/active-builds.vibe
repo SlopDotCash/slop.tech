@@ -1,0 +1,197 @@
+// spec/identity/index.md, "Story: Remove someone completely"; spec/system/index.md, "A box asks its organization for a lease, and the organization answers each ask"
+import { BoatProvider, type BoatSandboxInfo } from "@vc/containers"
+import { type ActiveBuilds, type BuildIdentity, type EditorPublication, ids, SourceRevisionSchema } from "@vc/kit"
+import type { D1DatabaseLike } from "./db.vibe"
+import { digest } from "./edge.web.ts"
+import { advertisedShaOf, type GitEdgeConfig } from "./git.platform.ts"
+
+const revoke = `UPDATE control_active_build SET revoked = 1
+  WHERE org = OLD.org_id AND person = OLD.person AND tenure = OLD.tenure AND revoked = 0;`
+
+export function activeBuildTables(db: D1DatabaseLike) {
+  return [
+    db.prepare(`CREATE TABLE IF NOT EXISTS control_active_build (
+      org TEXT NOT NULL, person TEXT NOT NULL, tenure TEXT NOT NULL, kind TEXT NOT NULL, operation TEXT NOT NULL,
+      name TEXT NOT NULL UNIQUE, marker TEXT NOT NULL UNIQUE, sandbox TEXT UNIQUE, expires INTEGER NOT NULL,
+      revoked INTEGER NOT NULL DEFAULT 0, deleted INTEGER NOT NULL DEFAULT 0, checked INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (org, person, tenure, kind, operation)
+    )`),
+    db.prepare("CREATE INDEX IF NOT EXISTS active_build_cleanup ON control_active_build(revoked, checked) WHERE deleted = 0"),
+    db.prepare("CREATE INDEX IF NOT EXISTS active_build_expiry ON control_active_build(expires)"),
+    db.prepare(`CREATE TABLE IF NOT EXISTS control_editor_receipt (
+      marker TEXT PRIMARY KEY REFERENCES control_active_build(marker) ON DELETE CASCADE,
+      fingerprint TEXT NOT NULL, sha TEXT NOT NULL
+    )`),
+    db.prepare(`CREATE TRIGGER IF NOT EXISTS revoke_builds_on_tenure AFTER UPDATE OF tenure ON control_membership
+      WHEN OLD.tenure IS NOT NULL AND OLD.tenure IS NOT NEW.tenure BEGIN ${revoke} END`),
+    db.prepare(`CREATE TRIGGER IF NOT EXISTS revoke_builds_on_delete AFTER DELETE ON control_membership
+      WHEN OLD.tenure IS NOT NULL BEGIN ${revoke} END`),
+  ]
+}
+
+const authorized = `SELECT 1 FROM control_membership AS h
+  JOIN control_organization_bootstrap AS b ON b.org_id = h.org_id AND b.ready = 1
+  JOIN member AS m ON m.organizationId = h.org_id AND m.userId = h.person
+  JOIN user AS u ON u.id = h.person AND u.emailVerified = 1
+  WHERE h.org_id = ? AND h.person = ? AND h.tenure = ? AND m.role IN ('owner','admin','developer')`
+
+const SandboxId = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9_-]+$/))
+const Build = Schema.Struct({
+  name: Schema.NonEmptyString, marker: Schema.NonEmptyString,
+  sandbox: Schema.NullOr(SandboxId), prunable: Schema.optional(Schema.Literals([0, 1])),
+})
+const fields = "name, marker, sandbox"
+const graceSeconds = 24 * 60 * 60
+const denied = { retryable: false }
+const retryLater = { retryable: true }
+const identityOf = ({ org, owner }: BuildIdentity) => [org, owner.person, owner.tenure] as const
+
+function query<T>(run: () => Promise<T>) {
+  return Effect.tryPromise({ try: run, catch: () => retryLater })
+}
+
+const decodeReceipt = Schema.decodeUnknownOption(Schema.Struct({
+  sandbox: SandboxId,
+  sha: SourceRevisionSchema.fields.sha,
+  fingerprint: Schema.NonEmptyString,
+}))
+
+const fingerprint = (publication: EditorPublication) => query(() =>
+  digest("editor", JSON.stringify([publication.project, publication.ref, publication.request])))
+
+export function activeBuilds(db: D1DatabaseLike, provider: Layer.Layer<BoatProvider>, git?: GitEdgeConfig): ActiveBuilds {
+  effect function discard(build: typeof Build.Type) {
+    provide provider {
+      const boat = try BoatProvider
+      const matches = (sandbox: BoatSandboxInfo) =>
+        sandbox.name === build.name && sandbox.labels?.slop === build.marker && Schema.is(SandboxId)(sandbox.id)
+      let id = build.sandbox
+      if (id === null) {
+        const candidates = try boat.listSandboxes(build.name)
+        const labeled = candidates.filter((box) => box.labels?.slop === build.marker)
+        const found = labeled.length ? labeled : candidates.filter((box) => !box.labels?.slop)
+        if (!found.length) {
+          if (!build.prunable) throw retryLater
+          try query(() => db.prepare(`DELETE FROM control_active_build WHERE name = ? AND marker = ?
+            AND sandbox IS NULL AND revoked = 1`).bind(build.name, build.marker).run())
+          return
+        }
+        if (found.length !== 1 || !Schema.is(SandboxId)(found[0].id)) throw retryLater
+        id = found[0].id
+      }
+      const current = try boat.getSandbox(id)
+      if (current && (current.id !== id || !matches(current))) throw denied
+      if (build.sandbox === null) {
+        if (!current) throw retryLater
+        const attached = try query(() => db.prepare(`UPDATE control_active_build SET sandbox = ?
+          WHERE name = ? AND marker = ? AND revoked = 1 AND deleted = 0 AND (sandbox IS NULL OR sandbox = ?)
+          RETURNING sandbox`).bind(id, build.name, build.marker, id).first())
+        if (!attached) return
+      }
+      if (current) {
+        try boat.deleteSandbox(id)
+        if (try boat.getSandbox(id)) throw retryLater
+      }
+      try query(() => db.prepare(`UPDATE control_active_build SET deleted = 1
+        WHERE name = ? AND marker = ? AND sandbox = ? AND revoked = 1`).bind(build.name, build.marker, id).run())
+    }
+  }
+
+  effect function guard(identity: BuildIdentity, sandboxId: string) {
+    const who = identityOf(identity)
+    const owned = "org = ? AND person = ? AND tenure = ? AND sandbox = ? AND deleted = 0"
+    const allowed = try query(() => db.prepare(`SELECT revoked = 0 AND expires > unixepoch()
+      AND EXISTS (${authorized}) AS allowed FROM control_active_build WHERE ${owned}`)
+      .bind(...who, ...who, sandboxId).first<number>("allowed"))
+    if (allowed === 1) return
+    if (allowed !== 0) throw denied
+    const row = try query(() => db.prepare(`UPDATE control_active_build SET revoked = 1
+      WHERE ${owned} RETURNING ${fields}`).bind(...who, sandboxId).first())
+    if (row) {
+      const build = Schema.decodeUnknownEffect(Build)(row) catch effect () => { throw retryLater }
+      try Effect.ignore(discard(build))
+    }
+    throw denied
+  }
+
+  const editor = `org = ? AND person = ? AND tenure = ? AND kind = 'editor' AND operation = ?`
+  return {
+    recoverPush: (publication) => effect {
+      const who = identityOf(publication)
+      const row = try query(() => db.prepare(`SELECT sandbox, fingerprint, sha FROM control_active_build
+        JOIN control_editor_receipt USING (marker)
+        WHERE ${editor} AND expires >= unixepoch() - ${graceSeconds} AND EXISTS (${authorized})`)
+        .bind(...who, publication.operation, ...who).first())
+      if (!row) return undefined
+      const receipt = decodeReceipt(row)
+      const org = ids.parse("OrgId", publication.org)
+      const project = ids.parse("ProjectId", publication.project)
+      if (!git || !org || !project || Option.isNone(receipt) || receipt.value.fingerprint !== (try fingerprint(publication))) throw denied
+      const { sha, sandbox } = receipt.value
+      const live = try query(() => advertisedShaOf(git, { org, project }, `build:${project}`, publication.ref))
+      if (live !== sha) throw denied
+      if (!(try query(() => db.prepare(authorized).bind(...who).first()))) throw denied
+      return { sandboxId: sandbox, sha }
+    },
+    recordPush: (publication, receipt) => effect {
+      const who = identityOf(publication)
+      const hash = try fingerprint(publication)
+      const stored = try query(() => db.prepare(`INSERT INTO control_editor_receipt (marker, fingerprint, sha)
+        SELECT marker, ?, ? FROM control_active_build WHERE ${editor} AND sandbox = ?
+          AND revoked = 0 AND deleted = 0 AND expires > unixepoch() AND EXISTS (${authorized})
+        ON CONFLICT(marker) DO UPDATE SET sha = excluded.sha
+          WHERE sha = excluded.sha AND fingerprint = excluded.fingerprint RETURNING sha`)
+        .bind(hash, receipt.sha, ...who, publication.operation, receipt.sandboxId, ...who).first())
+      if (!stored) throw denied
+    },
+    reserve: (request) => effect {
+      const { kind, operation, ttlSeconds } = request
+      if (!operation || !Number.isSafeInteger(ttlSeconds) || ttlSeconds <= 0) throw denied
+      const who = identityOf(request)
+      const row = try query(() => db.prepare(`INSERT INTO control_active_build
+          (org, person, tenure, kind, operation, name, marker, expires)
+        SELECT ?, ?, ?, ?, ?, 'slop-' || lower(hex(randomblob(16))), lower(hex(randomblob(16))), unixepoch() + ?
+        WHERE EXISTS (${authorized})
+        ON CONFLICT(org, person, tenure, kind, operation) DO UPDATE SET operation = excluded.operation
+          WHERE revoked = 0 AND expires > unixepoch()
+        RETURNING ${fields}`).bind(...who, kind, operation, ttlSeconds, ...who).first())
+      if (!row) throw denied
+      const build = Schema.decodeUnknownEffect(Build)(row) catch effect () => { throw retryLater }
+      return { ...request, name: build.name, idempotencyKey: build.marker, ...(build.sandbox ? { sandboxId: build.sandbox } : {}) }
+    },
+    attach: (reservation, sandbox) => effect {
+      if (sandbox.name !== reservation.name || sandbox.labels?.slop !== reservation.idempotencyKey || !Schema.is(SandboxId)(sandbox.id)) throw denied
+      const row = try query(() => db.prepare(`UPDATE control_active_build SET sandbox = ?
+        WHERE org = ? AND person = ? AND tenure = ? AND kind = ? AND operation = ? AND name = ? AND marker = ?
+          AND deleted = 0 AND (sandbox IS NULL OR sandbox = ?) RETURNING sandbox`)
+        .bind(sandbox.id, ...identityOf(reservation), reservation.kind, reservation.operation, reservation.name,
+          reservation.idempotencyKey, sandbox.id).first())
+      if (!row) throw denied
+      try guard(reservation, sandbox.id)
+    },
+    guard,
+    remove: (sandboxId) => effect {
+      const row = try query(() => db.prepare(`UPDATE control_active_build SET revoked = 1
+        WHERE sandbox = ? AND deleted = 0 RETURNING ${fields}`).bind(sandboxId).first())
+      if (row) try discard(Schema.decodeUnknownEffect(Build)(row) catch effect () => { throw retryLater })
+    },
+    drain: (org) => effect {
+      const scope = " AND (? IS NULL OR org = ?)"
+      const params = [org ?? null, org ?? null]
+      const rows = try query(() => db.batch([
+        db.prepare(`DELETE FROM control_active_build WHERE expires < unixepoch() - ${graceSeconds}
+          AND deleted = 1${scope}`).bind(...params),
+        db.prepare(`UPDATE control_active_build SET revoked = 1 WHERE expires <= unixepoch() AND revoked = 0${scope}`).bind(...params),
+        db.prepare(`UPDATE control_active_build SET checked = unixepoch()
+          WHERE name IN (SELECT name FROM control_active_build WHERE revoked = 1 AND deleted = 0${scope}
+            ORDER BY checked, expires LIMIT 20) RETURNING ${fields}, expires < unixepoch() - ${graceSeconds} AS prunable`).bind(...params),
+      ]))
+      const revoked = Schema.decodeUnknownEffect(Schema.Array(Build))(rows[2].results) catch effect () => { throw retryLater }
+      let failed = false
+      for (const build of revoked) {
+        if (Result.isFailure(try Effect.result(discard(build)))) failed = true
+      }
+      if (failed) throw retryLater
+    },
+  }
+}

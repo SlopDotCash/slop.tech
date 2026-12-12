@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, Option } from "effect";
+import { Context, Effect, Layer, Option, Schema } from "effect";
 import { Clock, ProviderInputs } from "@vc/kit";
 import type { CellRef, ContainerId, Endpoints, OrgId, ProjectId } from "@vc/kit";
 
@@ -111,7 +111,7 @@ export interface BoatProviderShape {
   readonly resumeSandbox: (sandboxId: string) => Effect.Effect<void, { readonly retryable: boolean }>;
   readonly deleteSandbox: (sandboxId: string) => Effect.Effect<void, { readonly retryable: boolean }>;
   readonly getSandbox: (sandboxId: string) => Effect.Effect<BoatSandboxInfo | undefined, { readonly retryable: boolean }>;
-  readonly listSandboxes: () => Effect.Effect<ReadonlyArray<BoatSandboxInfo>, { readonly retryable: boolean }>;
+  readonly listSandboxes: (name?: string) => Effect.Effect<ReadonlyArray<BoatSandboxInfo>, { readonly retryable: boolean }>;
   readonly execCommand: (input: ExecCommandInput) => Effect.Effect<BoatCommandResult, { readonly retryable: boolean }>;
   readonly getUsage: (sandboxId: string, sinceIso?: string, untilIso?: string) => Effect.Effect<BoatUsageResult, { readonly retryable: boolean }>;
   readonly saveSnapshot: (sandboxId: string, name: string) => Effect.Effect<{ readonly name: string }, { readonly retryable: boolean }>;
@@ -270,6 +270,11 @@ function classifyRetryable(status: number): boolean {
   return status >= 500 || status === 429 || status === 409;
 }
 
+const SandboxPage = Schema.Struct({
+  sandboxes: Schema.Array(Schema.Unknown),
+  pageInfo: Schema.Struct({ hasMore: Schema.Boolean, nextCursor: Schema.NullOr(Schema.NonEmptyString) }),
+});
+
 function parseSandbox(raw: unknown): BoatSandboxInfo {
   const obj = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
   const inner = (typeof obj.sandbox === "object" && obj.sandbox !== null ? obj.sandbox : obj) as Record<string, unknown>;
@@ -383,10 +388,27 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
         Effect.map(({ status, data }) => (status === 404 ? undefined : parseSandbox(data))),
       ),
 
-    listSandboxes: () =>
-      requestJson("GET", "/sandboxes").pipe(
-        Effect.map(({ data }) => (Array.isArray(data.sandboxes) ? data.sandboxes.map(parseSandbox) : [])),
-      ),
+    listSandboxes: (name) => Effect.gen(function* () {
+      const items: BoatSandboxInfo[] = [];
+      const query = new URLSearchParams();
+      if (name !== undefined) query.set("name", name);
+      const cursors = new Set<string>();
+      while (true) {
+        const { data } = yield* requestJson("GET", query.size ? `/sandboxes?${query.toString()}` : "/sandboxes");
+        const parsed = Schema.decodeUnknownOption(SandboxPage)(data);
+        if (Option.isNone(parsed)) return yield* Effect.fail({ retryable: true });
+        const { sandboxes, pageInfo } = parsed.value;
+        for (const raw of sandboxes) {
+          const sandbox = parseSandbox(raw);
+          if (!sandbox.id || !sandbox.name) return yield* Effect.fail({ retryable: true });
+          if (name === undefined || sandbox.name === name) items.push(sandbox);
+        }
+        if (!pageInfo.hasMore) return items;
+        if (!pageInfo.nextCursor || cursors.has(pageInfo.nextCursor)) return yield* Effect.fail({ retryable: true });
+        cursors.add(pageInfo.nextCursor);
+        query.set("cursor", pageInfo.nextCursor);
+      }
+    }),
 
     execCommand: (input) =>
       requestJson("POST", `/sandboxes/${encodeURIComponent(input.sandboxId)}/commands`, {

@@ -1,8 +1,11 @@
 // spec/builds/index.md, "Each native platform offers its own store channels"; spec/builds/index.md, "Story: Build for every screen"
 import { buildsVault, buildsWithSource } from "@vc/builds"
 import { checkedSource } from "@vc/hosting"
-import type { CellRef, Command, InstanceKey, ProviderInputsShape } from "@vc/kit"
+import { ids, type CellRef, type Command, type InstanceKey, type OrgId, type ProviderInputsShape } from "@vc/kit"
 import { isBucket } from "./attachments.vibe"
+import type { Cells } from "./cells.vibe"
+import { edgeViewer } from "./edge.auth.vibe"
+import { interactiveWork, WalletStatus, wholeOrg } from "./policies.vibe"
 import { checkedFiles } from "./revision-work.vibe"
 
 module platform {
@@ -38,10 +41,22 @@ export effect function loadSigningIdentity(storage: unknown, cell: CellRef, comm
   if (sealed) buildsVault.storeOrgKey(cell.org, requested.target, sealed)
 }
 
-export function nativeBuilds(storage: unknown, inputs: ProviderInputsShape) {
+export function nativeBuilds(storage: unknown, inputs: ProviderInputsShape, cells: Pick<Cells.Shape, "read">) {
   const origin = inputs.secrets.VC_ORIGIN?.replace(/\/$/, "") ?? ""
   const available = inputs.endpoints.runners && inputs.secrets.RUNNERS_API_TOKEN && isBucket(storage)
+  const active = (org: OrgId) => effect {
+    const frame = try cells.read({ kind: "org", org }, "billing", wholeOrg, edgeViewer)
+    const status = Option.getOrUndefined(Schema.decodeUnknownOption(WalletStatus)(frame?.rows?.[0]))
+    return !!status?.organizationActive && !status.organizationSuspended
+  }
   return buildsWithSource({
+    admit: (org, project, action) => effect {
+      const access = try Effect.exit(effect {
+        if (action === "start") return (try interactiveWork(cells, org, project, "infrastructure")) === "ready"
+        return try active(org)
+      })
+      return Exit.isSuccess(access) && access.value
+    },
     checked: () => available ? checkedSource("" as InstanceKey) : Effect.succeed(undefined),
     checkedFiles: (source) => checkedFiles(storage, source),
     vault: signingVault(inputs.secrets.BUILDS_VAULT_KEY ?? ""),
@@ -52,6 +67,8 @@ export function nativeBuilds(storage: unknown, inputs: ProviderInputsShape) {
       origin: origin + "/api/v1/downloads",
       write: async (path, content, mime) => {
         if (!isBucket(storage)) throw new Error("Storage unavailable")
+        const org = ids.parse("OrgId", path.split("/")[0])
+        if (!org || !await Effect.runPromise(active(org))) throw new Error("Workspace unavailable")
         const httpMetadata = { contentType: mime }
         const body: unknown = typeof content === "string" ? content : content.body
         if (typeof body !== "string" && !isWorkerStream(body)) throw new Error("Missing installer stream")

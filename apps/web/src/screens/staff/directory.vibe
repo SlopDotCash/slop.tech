@@ -1,0 +1,107 @@
+// spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Watch each organization's margin"
+import { type IdemKey, ids, type OrgId, type PersonId } from "@vc/kit"
+import type { AuthRequests } from "../../session.vibe"
+import { observePageResume, pageAvailable, readCsrfCookie } from "../../shell/browser.ts"
+
+const count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+const orgId = Schema.String.check(Schema.makeFilter((id) => ids.parse("OrgId", id) !== undefined))
+schema StaffAccess { staff: boolean }
+const isAccess = Schema.is(StaffAccess)
+
+export const pageSize = 25
+const decodePage = Schema.decodeUnknownOption(Schema.Struct({
+  kind: Schema.Literal("orgs"),
+  items: Schema.Array(Schema.Struct({
+    id: orgId,
+    name: Schema.NonEmptyString,
+    slug: Schema.NonEmptyString,
+    builders: count,
+    suspended: Schema.optional(Schema.Boolean),
+    status: Schema.optional(Schema.NonEmptyString),
+    revenueCents: Schema.optional(count),
+    costCents: Schema.optional(count),
+    marginCents: Schema.optional(Schema.Int),
+  })).check(Schema.isMaxLength(pageSize + 1)),
+  limit: Schema.Literal(pageSize + 1),
+  offset: count,
+}))
+const summary = Schema.Struct({
+  org: orgId,
+  name: Schema.NonEmptyString,
+  builders: count,
+  suspended: Schema.Boolean,
+  plan: Schema.optional(Schema.Literals(["Builder", "Trial", "No plan"])),
+  billCents: Schema.optional(count),
+  machinesAwake: Schema.optional(count),
+  projects: Schema.Array(Schema.Struct({ id: Schema.NonEmptyString, name: Schema.NonEmptyString, spendCents: Schema.optional(count) })),
+  activity: Schema.Array(Schema.Struct({
+    id: Schema.NonEmptyString,
+    summary: Schema.NonEmptyString,
+    occurredAt: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 8_640_000_000_000_000 })),
+  })).check(Schema.isMaxLength(5)),
+})
+const decodeOpening = Schema.decodeUnknownOption(Schema.Struct({ kind: Schema.Literal("done"), seq: count, value: summary }))
+
+export type SupportSummary = typeof summary.Type
+export interface Visit {
+  readonly org: OrgId
+  readonly idem: IdemKey
+}
+
+export error StaffUnavailable { reason: "denied" | "changed" | "unavailable" }
+
+const accessChecks = Stream.callback<boolean>((queue) => effect {
+  Queue.offerUnsafe(queue, try Effect.orDie(Effect.try(pageAvailable)))
+  const stop = try Effect.orDie(Effect.try(() => observePageResume(
+    () => Queue.offerUnsafe(queue, true),
+    () => Queue.offerUnsafe(queue, false),
+  )))
+  if (stop) try Effect.addFinalizer(() => Effect.orDie(Effect.try(stop)))
+})
+
+export function staffDirectory({ jsonReq }: AuthRequests) {
+  const unavailable = new StaffUnavailable({ reason: "unavailable" })
+  const read = (person: PersonId, path: string, visit?: Visit) => effect {
+    const csrf = Effect.try(() => visit ? readCsrfCookie() : undefined) catch () => undefined
+    const result = jsonReq(path, {
+      cache: "no-store",
+      redirect: "error",
+      headers: {
+        "x-slop-person": person,
+        ...(visit ? { "x-vibecloud-support": "1", "idempotency-key": visit.idem } : {}),
+        ...(csrf ? { "x-csrf-token": csrf } : {}),
+      },
+      ...(visit ? { method: "POST", body: JSON.stringify({ org: visit.org }) } : {}),
+    }) catch effect () => { throw unavailable }
+    if (result.status === 401 || result.status === 403) throw new StaffUnavailable({ reason: "denied" })
+    if (visit && result.status === 409) throw new StaffUnavailable({ reason: "changed" })
+    if (!result.ok) throw unavailable
+    return result.body
+  }
+  return {
+    access: (person: PersonId) => Stream.switchMap(accessChecks, (available) => {
+      const checking = Stream.make(null)
+      if (!available) return checking
+      return Stream.concat(checking, Stream.fromEffect(effect {
+        const response = try read(person, "/api/v1/staff/access")
+        if (!isAccess(response)) throw unavailable
+        return response.staff
+      }))
+    }),
+    effect organizations(person: PersonId, offset: number) {
+      const response = try read(person, `/api/v1/lists/orgs?limit=${pageSize + 1}&offset=${offset}`)
+      const decoded = decodePage(response)
+      if (Option.isNone(decoded) || decoded.value.offset !== offset) throw unavailable
+      const { items } = decoded.value
+      if (new Set(items.map((item) => item.id)).size !== items.length) throw unavailable
+      const rows = items.slice(0, pageSize).map((item) => ({ ...item, id: item.id as OrgId }))
+      return { rows, more: items.length > pageSize }
+    },
+    effect support(person: PersonId, visit: Visit) {
+      const response = try read(person, "/api/v1/tools/identity_openSupportView", visit)
+      const decoded = decodeOpening(response)
+      if (Option.isNone(decoded) || decoded.value.value.org !== visit.org) throw unavailable
+      return decoded.value.value
+    },
+  }
+}

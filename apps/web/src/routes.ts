@@ -43,7 +43,7 @@ export const routes = {
   "/:org/team/:section?": { place: "team", shell: "org", who: "person", title: "Team", watches: ["org › identity"] },
   "/account/closed": { place: "closed", shell: "bare", who: "person", title: "Your organizations", watches: [] },
   "/account/:section?": { place: "account", shell: "person", who: "person", title: "Your account", watches: ["org › approvals"] },
-  "/staff/:section?": { place: "staff", shell: "person", who: "person", title: "Staff console", watches: ["org › keys", "D1 margins, sweeps"] },
+  "/staff/:section?": { place: "staff", shell: "person", who: "person", title: "Staff console", watches: ["Staff access", "Organization directory"] },
 } as const satisfies Partial<Record<RoutePattern, RouteDef>>
 
 export type Pattern = keyof typeof routes

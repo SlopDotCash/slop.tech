@@ -1,5 +1,5 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/identity/index.md, "Story: Answer a support question"; spec/review/index.md, "Story: Comment and approve as a client"
-import type { Acting, BoundTool, CellRef, Evidence, InstanceKey, OrgId, PersonId, Principal, ProjectId, Surface, Verified } from "@vc/kit"
+import type { Acting, BoundTool, BuildOwner, CellRef, Evidence, InstanceKey, OrgId, PersonId, Principal, ProjectId, Surface, Verified } from "@vc/kit"
 import { Clock, cellName, verifiedFrom } from "@vc/kit"
 import type { Permission } from "../gen/identity.effect.vibe"
 import { Schemas, may, openWhileSuspended, parseState, seated } from "../gen/identity.effect.vibe"
@@ -23,6 +23,8 @@ export service ReviewLinks {
 }
 
 export interface StaffAccessRecord {
+  readonly id: string
+  readonly fingerprint: string
   readonly person: PersonId
   readonly org: OrgId
   readonly cell: string
@@ -33,7 +35,7 @@ export interface StaffAccessRecord {
 }
 
 export service StaffAudit {
-  readonly record: (entry: StaffAccessRecord) => void!!
+  readonly record: (entry: StaffAccessRecord) => boolean!!
 }
 
 export type AccessMode = "write" | "read"
@@ -111,14 +113,27 @@ function permittedRole(role: MemberRole, ceiling: MemberRole): MemberRole | unde
   return undefined
 }
 
-export effect function roleOf(cells: Pick<Cells.Shape, "read" | "membershipCeiling">, org: OrgId, person: PersonId) {
+interface Membership {
+  readonly role: MemberRole
+  readonly owner?: BuildOwner
+}
+
+export effect function membership(cells: Pick<Cells.Shape, "read" | "membershipCeiling">, org: OrgId, person: PersonId): (Membership | undefined)!! {
   const frame = try cells.read({ kind: "org", org }, identityArea, person as unknown as InstanceKey, edgeViewer)
   const role = parseState(frame?.state)?.watched
   if (role === undefined || !seated(role)) return undefined
-  if (cells.membershipCeiling === undefined) return role
+  if (cells.membershipCeiling === undefined) return { role }
   const admission = try cells.membershipCeiling(org, person)
-  if (admission.kind === "unmanaged") return role
-  return admission.kind === "member" ? permittedRole(role, admission.role) : undefined
+  if (admission.kind === "unmanaged") return { role }
+  if (admission.kind !== "member") return undefined
+  const allowed = permittedRole(role, admission.role)
+  if (!allowed) return undefined
+  if (allowed === "Billing") return { role: allowed }
+  return admission.tenure ? { role: allowed, owner: { person, tenure: admission.tenure } } : undefined
+}
+
+export effect function roleOf(cells: Pick<Cells.Shape, "read" | "membershipCeiling">, org: OrgId, person: PersonId) {
+  return (try membership(cells, org, person))?.role
 }
 
 effect function member(principal: Verified, cell: CellRef, person: PersonId): Acting!OutsideTenant!Cells {
@@ -129,9 +144,9 @@ effect function member(principal: Verified, cell: CellRef, person: PersonId): Ac
   if (cell.kind === "cache" && cell.scope === "public") return { principal }
   const org = orgOf(cell)
   if (org === undefined) throw new OutsideTenant({ cell: cellName(cell) })
-  const role = try roleOf(try Cells, org, person)
-  if (role === undefined) throw new OutsideTenant({ cell: cellName(cell) })
-  return { principal, org, role }
+  const current = try membership(try Cells, org, person)
+  if (!current) throw new OutsideTenant({ cell: cellName(cell) })
+  return { principal, org, ...current }
 }
 
 effect function nowMs(): number!! {
@@ -158,27 +173,8 @@ effect function reviewerActing(principal: Verified, cell: CellRef, link: string)
   return { principal, org: cell.org, role: "Reviewer" }
 }
 
-export effect function recordStaffSupportAccess(person: PersonId, org: OrgId, cell: string, area?: string): void!! {
-  const audit = try Effect.serviceOption(StaffAudit)
-  if (Option.isNone(audit)) return
-  const at = try nowMs()
-  try audit.value.record({
-    person,
-    org,
-    cell,
-    ...(area !== undefined ? { area } : {}),
-    mode: "read",
-    at,
-    summary: `slop.tech support opened ${org}`,
-  })
-}
-
-effect function staffActing(principal: Verified, cell: CellRef, person: PersonId, mode: AccessMode, area?: string, staffAction = false): Acting!OutsideTenant {
-  if (cell.kind === "platform") return { principal, role: "Staff" }
-  const org = orgOf(cell)
-  if ((!staffAction && mode !== "read") || org === undefined) throw new OutsideTenant({ cell: cellName(cell) })
-  try recordStaffSupportAccess(person, org, cellName(cell), area)
-  return { principal, org, role: "Staff" }
+export effect function recordStaffSupportAccess(audit: StaffAudit.Shape, entry: StaffAccessRecord) {
+  return try audit.record(entry)
 }
 
 export effect function organizationState(cells: Cells.Shape, org: OrgId) {
@@ -206,7 +202,8 @@ export effect function acting(evidence: Evidence, cell: CellRef, mode: AccessMod
     when { kind: "agent", let person }: member(principal, cell, person);
     when { kind: "run" }: runReaches(principal, cell) ? succeed({ principal, org: principal.org } satisfies Acting) : outside;
     when { kind: "reviewer", let link }: reviewerActing(principal, cell, link);
-    when { kind: "staff", let person }: staffActing(principal, cell, person, mode, area, staffAction);
+    when { kind: "staff" }: cell.kind === "platform" || (staffAction && cell.kind === "org")
+      ? succeed({ principal, org: orgOf(cell), role: "Staff" } satisfies Acting) : outside;
     when { kind: "service" }: outside;
   }
   const org = orgOf(cell)
@@ -221,9 +218,8 @@ export effect function acting(evidence: Evidence, cell: CellRef, mode: AccessMod
   return viewer
 }
 
-export function permits(who: Acting, needs: string, mode: AccessMode = "write"): boolean {
+export function permits(who: Acting, needs: string, _mode: AccessMode = "write"): boolean {
   if (needs === needsNothing) return true
-  if (who.role === "Staff" && mode === "read") return true
   return isPermission(needs) && who.role !== undefined && may(who.role, needs)
 }
 

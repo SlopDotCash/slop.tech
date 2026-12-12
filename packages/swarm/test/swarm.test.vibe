@@ -1,6 +1,6 @@
 // spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/swarm/index.md, "Story: Wire and tool bindings for goals and swarm"
 import { assert, it } from "@effect/vitest"
-import { ids } from "@vc/kit"
+import { builderPerson, ids } from "@vc/kit"
 import type { CellRef, InstanceKey, Reply, Signal } from "@vc/kit"
 import { inCells, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
@@ -42,15 +42,16 @@ function wireSignal(from: CellRef, to: CellRef, key: InstanceKey, wire: string, 
 it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merge, drop/stop keeping branches, pause and suspend (${storyGoal}; ${storyParallel}; ${storyWires})`, () => effect {
   provide startTwins(["clock", "llm", "artifacts", "harness"]) {
     const { endpoints } = try Twins
-    const person = ids.make("PersonId")
+    const org = ids.make("OrgId")
+    const acting = memberOf(org)
+    const person = builderPerson(acting)
+    if (!person) return try Effect.die("A developer must be signed in")
     const swarm = swarmWithAdmission((_cell, requester) => requester === person
       ? Effect.succeed(undefined) : Effect.fail({ retryable: false }))
     const cells = try inCells([swarm], { schedule: "manual", secrets: { LLM_API_KEY: "sk-ant-twin", ARTIFACTS_TOKEN: "cf_twin_token", HARNESS_TOKEN: "twin-harness-token" } })
-    const org = ids.make("OrgId")
     const project = ids.make("ProjectId")
     const goal = ""
     const key = goal as InstanceKey
-    const acting = memberOf(org)
     const transport = cells.transport(acting)
     const base = { org, project, goal }
     const projectCell: CellRef = { kind: "project", org, project }
@@ -105,8 +106,68 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
       try same(scripted.status, 200)
       const truncated = providers.decompose(goal, 3) catch () => undefined
       try same(truncated, undefined)
-      const worker = try providers.dispatchWorker("codex", "task-1", "swarm/goal-main/1")
+      const worker = try providers.dispatchWorker("codex", "task-1", "swarm/goal-main/1", ids.make("IdemKey"))
       try check(worker.id.length > 0, "dispatchWorker hits endpoints.harness")
     }
+
+    const control = endpoints.harness.replace(/\/harness$/, "/__control")
+    const reject = (path: string, status: number) => effect {
+      const armed = try Effect.tryPromise(() => sendHttp("POST", control + "/fault", {
+        body: { method: "POST", path, status, count: 1 },
+      }))
+      try same(armed.status, 200)
+    }
+    const harness = "/harness/codex/v1/handoff"
+    const blocked = { ...base, goal: "blocked" }
+    const blockedKey = blocked.goal as InstanceKey
+    const blockedGoal = (tool: string, idem = ids.make("IdemKey")) => effect {
+      const reply = try transport.tool(tool, blocked, idem)
+      return try done<GoalSnapshot>(reply, tool)
+    }
+    const counts = () => effect {
+      const snapshot = try blockedGoal("swarm_readGoal")
+      const { waiting, running, retrying, branches, stopped } = snapshot.state
+      return [waiting, running, retrying, branches, stopped]
+    }
+    const handoffs = () => effect {
+      const snapshot = try Effect.tryPromise(() => sendHttp("GET", control + "/state"))
+      const found = try Schema.decodeUnknownEffect(Schema.Struct({
+        state: Schema.Struct({ twins: Schema.Struct({ harness: Schema.Struct({
+          handoffs: Schema.Array(Schema.Struct({ branch: Schema.String })),
+        }) }) }),
+      }))(snapshot.json)
+      return found.state.twins.harness.handoffs.map((handoff) => handoff.branch).filter((branch) => branch.startsWith("swarm/blocked/"))
+    }
+    try rt.command({ kind: "outside", type: "swarm.plan", key: blockedKey, body: { person, tasks: 1, startable: 1, limit: 1 }, id: "refused-plan" })
+    try cells.settle()
+    try reject(harness, 403)
+    try rt.command({ kind: "outside", type: "swarm.dispatch", key: blockedKey, body: { person }, id: "refused-start" })
+    try cells.settle()
+    try cells.deliverAll()
+    try same(try counts(), [1, 0, 0, 1, 0])
+    try reject("/llm/anthropic/v1/messages", 400)
+    try blockedGoal("swarm_retryTask")
+    try cells.settle()
+    try same(try counts(), [1, 0, 0, 1, 0])
+    try same(try handoffs(), [])
+    try reject(harness, 503)
+    const retry = ids.make("IdemKey")
+    try blockedGoal("swarm_retryTask", retry)
+    try cells.settle()
+    try same(try handoffs(), [])
+    try cells.advance(2_000)
+    try blockedGoal("swarm_retryTask", retry)
+    try cells.settle()
+    try same(try counts(), [0, 0, 1, 1, 0])
+    try same(try handoffs(), ["swarm/blocked/1"])
+    try rt.command({ kind: "outside", type: "swarm.fail", key: blockedKey, body: { attempt: "Second" }, id: "worker-failed" })
+    try reject(harness, 503)
+    try blockedGoal("swarm_retryTask")
+    try cells.settle()
+    try blockedGoal("swarm_stopGoal")
+    try cells.advance(2_000)
+    try same(try counts(), [0, 0, 0, 1, 1])
+    try same(try handoffs(), ["swarm/blocked/1"])
+    try cells.close()
   }
 })

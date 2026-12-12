@@ -1,5 +1,5 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"; spec/checks/index.md, "Story: Wire and tool bindings for checks"
-import { CellStore, RevisionChecksSchema, SourceRevisionSchema, accept, bindTools, checksRunKey, defineArea, emit, host, ids, pushId, threadNumberOf, wholeState } from "@vc/kit"
+import { BuildOwnerSchema, CellStore, RevisionChecksSchema, SourceRevisionSchema, accept, bindTools, checksRunKey, defineArea, emit, host, ids, pushId, threadNumberOf, wholeState } from "@vc/kit"
 import type { AreaModule, CellRef, ContainerId, Endpoints, GenMachine, InstanceKey, Job, Lens, OrgId, ProjectId, RevisionChecks, RevisionIssue, SourceRevision, ThreadId, WireInstance } from "@vc/kit"
 import {
   acceptBillingPauseChecks,
@@ -19,7 +19,6 @@ import {
   emitChecksPassSwarm,
   emitChecksResultChat,
   emitChecksStoreCache,
-  pauseGrace,
   stageAt,
   stageCount,
   toolReadChecks,
@@ -94,8 +93,12 @@ schema HandInPayload {
   previewUrl?: string
   previewHtml?: string
 }
-const ChatRevision = Schema.Struct({
+const BuildRevision = Schema.Struct({
   ...SourceRevisionSchema.fields,
+  owner: Schema.optional(BuildOwnerSchema),
+})
+const ChatRevision = Schema.Struct({
+  ...BuildRevision.fields,
   thread: Schema.String,
   trigger: Schema.Literals(["Push", "Merge"]),
   merged: Schema.Boolean,
@@ -103,6 +106,7 @@ const ChatRevision = Schema.Struct({
 })
 schema ReadChecksInput { org: string; project: string; key?: string }
 schema RepoPushedBody {
+  owner?: BuildOwnerSchema
   id: string
   org: string
   project: string
@@ -597,6 +601,15 @@ const runStageJob: Job<ChecksEvent, Run, ChecksRunner> = {
   },
 }
 
+effect function completeRevision(key: InstanceKey, result: unknown) {
+  const current = try currentRevision(key)
+  const report = Schema.decodeUnknownOption(RevisionChecksSchema)(result)
+  if (Option.isNone(current) || Option.isNone(report) || !sameRevision(current.value, report.value.source)) {
+    return { kind: "stale" as const }
+  }
+  return { kind: "accepted" as const, detail: report.value }
+}
+
 const openFailureJob: Job<ChecksEvent, Run> = {
   name: "checks_open_failure",
   when: (accepted: Run, event: ChecksEvent) =>
@@ -606,7 +619,9 @@ const openFailureJob: Job<ChecksEvent, Run> = {
     input: Option.getOrNull(Schema.decodeUnknownOption(RevisionChecksSchema)(detail)),
   }),
   perform: (_key, _run, _idem, { input }) => Effect.succeed({ events: [{ type: "openInThread" as const }], result: input }),
-  complete: (_key, _input, result) => Effect.succeed({ kind: "accepted" as const, detail: result }),
+  complete: (key, _input, result) => result === null
+    ? Effect.succeed({ kind: "accepted" as const, detail: result })
+    : completeRevision(key, result),
 }
 
 const collectLeasedChecks: Job<ChecksEvent, Run> = {
@@ -628,14 +643,7 @@ const collectLeasedChecks: Job<ChecksEvent, Run> = {
     }
     return { events, result: report }
   },
-  complete: (key, _input, result) => effect {
-    const current = try currentRevision(key)
-    const report = Schema.decodeUnknownOption(RevisionChecksSchema)(result)
-    if (Option.isNone(current) || Option.isNone(report) || !sameRevision(current.value, report.value.source)) {
-      return { kind: "stale" as const }
-    }
-    return { kind: "accepted" as const, detail: report.value }
-  },
+  complete: (key, _input, result) => completeRevision(key, result),
 }
 
 const checksHost = host<Run, ChecksEvent, unknown, Run, unknown, ChecksRunner>(checksMachine, {
@@ -789,12 +797,7 @@ const checksAccepts = [
   accept<ChecksEvent, unknown, void, PausePayload>(
     acceptBillingPauseChecks,
     PausePayload,
-    (msg) => {
-      const finished = msg.finished === true
-      const rawSeconds = msg.seconds ?? pauseGrace
-      const seconds = finished ? Math.min(pauseGrace, Math.max(1, rawSeconds)) : pauseGrace
-      return { event: { type: "pauseRun", finished, seconds }, detail: undefined }
-    },
+    (msg) => ({ event: { type: "pauseRun", finished: msg.finished === true, seconds: msg.seconds ?? 0 }, detail: undefined }),
     () => checksSelf,
   ),
   accept<ChecksEvent, unknown, void, StopPayload>(
@@ -820,7 +823,7 @@ const standaloneHandIn = accept<ChecksEvent, unknown, HandInPayload, HandInPaylo
 
 const supersede = { event: { type: "supersede" as const, spent: 0 }, detail: undefined }
 
-effect function arriveRevision(source: SourceRevision, allowed?: (source: SourceRevision) => boolean) {
+effect function arriveRevision(source: typeof BuildRevision.Type, allowed?: (source: SourceRevision) => boolean) {
   if (allowed && !allowed(source)) return []
   const key = checksRunKey(source.ref, source.sha)
   if ((try baseChecksLens.load(key)).trigger !== "NotArrived") return []
@@ -833,9 +836,9 @@ effect function arriveRevision(source: SourceRevision, allowed?: (source: Source
   return [arrive]
 }
 
-const importedRevision = (allowed?: (source: SourceRevision) => boolean) => accept<ChecksEvent, unknown, SourceRevision | undefined, SourceRevision>(
+const importedRevision = (allowed?: (source: SourceRevision) => boolean) => accept<ChecksEvent, unknown, SourceRevision | undefined, typeof BuildRevision.Type>(
   acceptProjectsImportChecks,
-  SourceRevisionSchema,
+  BuildRevision,
   (source, cause, key, target) => effect {
     const from = cause.cell
     if (target.kind !== "project" || target.org !== source.org || target.project !== source.project ||
@@ -873,7 +876,7 @@ const checksListeners = (allowed?: (source: SourceRevision) => boolean) => [
         const trigger: Trigger = isMainBranchRef(pushed.thread) ? "Merge" : "Push"
         return [supersede, { event: { type: "arrive" as const, trigger }, detail: pushed }]
       }
-      const source = Schema.decodeUnknownOption(SourceRevisionSchema)(pushed)
+      const source = Schema.decodeUnknownOption(BuildRevision)(pushed)
       if (Option.isNone(source) || (requested && requested !== checksRunKey(source.value.ref, source.value.sha))) return []
       return try arriveRevision(source.value, allowed)
     },
@@ -881,10 +884,10 @@ const checksListeners = (allowed?: (source: SourceRevision) => boolean) => [
   },
 ]
 
-const requestLeasedRevision = (allowed: (source: SourceRevision) => boolean) => emit<Run, unknown, SourceRevision & { readonly org: OrgId; readonly project: ProjectId; readonly container: ContainerId; readonly runKey?: string }>(
+const requestLeasedRevision = (allowed: (source: SourceRevision) => boolean) => emit<Run, unknown, typeof BuildRevision.Type & { readonly org: OrgId; readonly project: ProjectId; readonly container: ContainerId; readonly runKey?: string }>(
   emitChecksBuildRevision,
   (_accepted, _before, detail, key) => {
-    const found = Schema.decodeUnknownOption(SourceRevisionSchema)(detail)
+    const found = Schema.decodeUnknownOption(BuildRevision)(detail)
     if (Option.isNone(found) || !allowed(found.value)) return undefined
     const revision = found.value
     const org = ids.parse("OrgId", revision.org)

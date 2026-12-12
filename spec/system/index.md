@@ -239,8 +239,10 @@ pure def canChangeCap(s: System, cap: int): bool = B::canChangeCap(s.wallet, cap
 pure def changeCap(s: System, cap: int): System = withParts(B::changeCap(s.wallet, cap, B::Owner), s.org, s)
 pure def canSpendElsewhere(s: System, cost: int): bool = B::canCharge(s.wallet, cost, P::Building, false)
 pure def spendElsewhere(s: System, cost: int): System = withParts(B::charge(s.wallet, cost, P::Building, false), s.org, s)
-pure def canPayPlan(s: System): bool = B::canPayPlan(s.wallet)
-pure def payPlan(s: System): System = withParts(B::payPlan(s.wallet), s.org, s)
+pure def canPayPlan(s: System): bool =
+  B::canPayPlan(s.wallet, s.wallet.builders, B::planFee(s.wallet.builders), s.wallet.paidThroughMs + 1, B::Staff)
+pure def payPlan(s: System): System =
+  withParts(B::payPlan(s.wallet, s.wallet.builders, B::planFee(s.wallet.builders), s.wallet.paidThroughMs + 1, B::Staff), s.org, s)
 pure def canDeclinePlan(s: System): bool = B::canDeclinePlan(s.wallet)
 pure def declinePlan(s: System): System = withParts(B::declinePlan(s.wallet), s.org, s)
 pure def canSuspend(s: System): bool = I::canSuspend(s.org, I::Staff)

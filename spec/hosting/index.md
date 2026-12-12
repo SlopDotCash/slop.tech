@@ -197,6 +197,20 @@ pure def stepADeployLeavesOtherThreadsAlone(before: App, via: str, after: App): 
     before.threads.every(t => checkedOf(t, after) == checkedOf(t, before) implies previewOf(t, after) == previewOf(t, before))
 ```
 
+### A new push keeps the previous checked preview and its expiry
+
+While the next build runs, or if it fails or stops, a builder can still
+open the last working preview of the same thread. It keeps its original
+expiry and access checks. The previous preview identifies its own commit
+and gives no approval to merge or release the new one.
+
+```quint
+pure def stepPushKeepsCheckedPreview(before: App, via: str, after: App): bool =
+  via == "push" implies
+    after.previews == before.previews and
+    before.threads.every(t => checkedOf(t, after) == checkedOf(t, before))
+```
+
 ### A live preview opens only for a signed-in member whose role holds Preview
 
 A preview address is not public. It opens for a person signed in to the
@@ -1403,12 +1417,12 @@ pure val emitHostingRequestApprovals: W::Wire = {
 
 pure val acceptBillingPauseHostingBuilds: W::Wire = {
   name: "billingPauseHostingBuilds", side: W::Accept, from: "billing",
-  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "adjustPlan", "passDays", "refund", "closeDormantAndRefund"),
   to: "hosting", does: "pauseBuilds", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 pure val acceptBillingResumeHostingBuilds: W::Wire = {
   name: "billingResumeHostingBuilds", side: W::Accept, from: "billing",
-  after: Set("topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "changeCap", "changeProjectCap", "newMonth", "makeOrganization"),
+  after: Set("topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "changeCap", "changeProjectCap", "newMonth", "makeOrganization"),
   to: "hosting", does: "resumeBuilds", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 pure val acceptBillingStopHostingProd: W::Wire = {
@@ -1418,7 +1432,7 @@ pure val acceptBillingStopHostingProd: W::Wire = {
 }
 pure val acceptBillingRestartHostingProd: W::Wire = {
   name: "billingRestartHostingProd", side: W::Accept, from: "billing",
-  after: Set("topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "restoreProject"), to: "hosting",
+  after: Set("topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "restoreProject"), to: "hosting",
   does: "restartProduction", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 pure val acceptProjectsMirrorHosting: W::Wire = {

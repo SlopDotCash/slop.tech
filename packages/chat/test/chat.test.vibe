@@ -128,8 +128,10 @@ it.live(`Talk to one chat per project: mode switching, thread start triggers coo
     const repo = try createRepo(endpoints.artifacts, org, project, `thread/${thread}`)
     const acting = memberOf(org)
     const person = builderPerson(acting)
-    const admitted = chatWithAdmission((_cell, _operation, requester) =>
-      Effect.succeed(requester && requester === person ? "ready" as const : "membership" as const))
+    let tenure: string | undefined
+    const admitted = chatWithAdmission((_cell, _operation, requester, owner) =>
+      Effect.succeed(requester && requester === person && owner?.tenure === tenure && (!owner || owner.person === requester)
+        ? "ready" as const : "membership" as const))
     const cells = try inCells([admitted], { secrets: buildSecrets })
     const transport = cells.transport(acting)
     const base = { org, project, thread }
@@ -185,8 +187,9 @@ it.live(`Talk to one chat per project: mode switching, thread start triggers coo
     const baseSha = try head(repo, `thread/${thread}`)
     try check(Boolean(baseSha), "the repository has a default branch commit")
     try same([try head(repo, "main"), imported.buildState.planBase], [undefined, baseSha])
-    const answer = (seq: number, requester?: string) => effect {
-      const signal = wireSignal({ kind: "org", org }, ref, key, "approvalsAnswerChat", { thread: ref.thread, person: requester }, seq)
+    const answer = (seq: number, requester?: string, membership?: string) => effect {
+      const owner = requester && membership ? { person: requester, tenure: membership } : undefined
+      const signal = wireSignal({ kind: "org", org }, ref, key, "approvalsAnswerChat", { thread: ref.thread, person: requester, owner }, seq)
       try (try cells.at(ref)).command({ kind: "signal", signal })
       try cells.crash(ref)
       try cells.at(ref)
@@ -200,6 +203,23 @@ it.live(`Talk to one chat per project: mode switching, thread start triggers coo
     const afterAnswers = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
     const log = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Unknown) }))(afterAnswers.json)
     try same(log.messages.length, recorded.length + 2)
+    if (!person) throw new UnexpectedReply({ label: "builder identity" })
+    tenure = "rejoined"
+    try scriptReplies(endpoints.llm, { kind: "text", text: "Plan for the new membership" }, { kind: "text", text: "Fresh plan" })
+    try same(try answer(4, person, "first"), "failed")
+    try same(try answer(5, person), "failed")
+    try same(try answer(6, person, tenure), "waiting")
+    const another = { org, project, thread: ids.make("ThreadId") }
+    const current = cells.transport({ ...acting, owner: { person, tenure } })
+    try done<ThreadSnapshot>(try current.tool("chat_startThread", {
+      ...another, mode: "Plan", prompt: "A new plan", owner: { person, tenure: "first" },
+    }, ids.make("IdemKey")), "start a fresh plan")
+    const fresh = try done<ThreadSnapshot>(try current.tool("chat_readThread", another, ids.make("IdemKey")), "read fresh plan")
+    try same(fresh.buildState.phase, "waiting")
+    try check(!JSON.stringify(fresh).includes(tenure), "membership tenure stays out of the thread snapshot")
+    const completed = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
+    const consumed = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Unknown) }))(completed.json)
+    try same(consumed.messages.length, log.messages.length + 2)
   }
 })
 
@@ -486,7 +506,7 @@ it.live(`Talk to one chat per project: building a todo app streams immediate ack
     const acting = memberOf(org)
     const person = builderPerson(acting)
     let mirrored = false
-    const admitted = chatWithAdmission((_cell, _operation, requester, localMerge) =>
+    const admitted = chatWithAdmission((_cell, _operation, requester, _owner, localMerge) =>
       Effect.succeed(!requester || requester !== person ? "membership" as const : mirrored && localMerge ? "mirrored" as const : "ready" as const))
     const cells = try inCells([admitted], { secrets: buildSecrets, schedule: "manual" })
     const transport = cells.transport(acting)
@@ -715,6 +735,7 @@ export default function App({ state }: AppProps) {
 
     const queued = try done<ThreadSnapshot>(try issue("chat_mergeThread", recovery), "queue a local merge")
     try same([queued.state.stage, queued.state.merging, queued.state.merged], ["Review", true, false])
+    try same(try head(repo, "main"), updatedHead)
     mirrored = true
     try cells.settle()
     const deferred = try done<ThreadSnapshot>(try transport.tool("chat_readThread", recovery, ids.make("IdemKey")), "read the deferred merge")
@@ -966,6 +987,13 @@ it.live(`Decide what waits on me: retry a failed response or push without losing
       if (!firstWrite.pushed) throw new UnexpectedReply({ label: "retry a transient start" })
       try same(try providers.executeWorkspace(replay), firstWrite)
       try same(try head(repo, write.branch), firstWrite.sha)
+      const unrecorded = try providers.readWorkspace({ ...write, operationId: ids.make("IdemKey") })
+      try same(unrecorded.kind, "blocked")
+      const collision = try providers.executeWorkspace({
+        ...write, operationId: ids.make("IdemKey"), sandboxId: firstWrite.sandboxId, baseSha: firstWrite.sha, createOnly: true,
+        files: [{ path: "src/App.tsx", content: "export default function App() { return <main>Another planner</main> }" }],
+      })
+      try same([collision.pushed, try head(repo, write.branch)], [false, firstWrite.sha])
       try same((try editors()).length, beforeRejected.length + 1)
       for (const files of [
         Array.from({ length: 100 }, (_, n) => ({ path: `src/components/Widget${n}.tsx`, content: "export default 1" })),
@@ -1062,9 +1090,44 @@ it.live(`Talk to one chat per project: competing edits pause on conflict and onl
     try done<ThreadSnapshot>(try transport.tool("chat_steer", { ...toRebase, note: "Update the title in the app" }, ids.make("IdemKey")), "steer the rebased app")
     const updated = try submit("chat_readThread", toRebase)
     try same([updated.state.stage, updated.buildState.requirements, updated.buildState.listing], ["Review", changes.requirements, changes.listing])
-    const history = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
-    const last = JSON.stringify(Schema.decodeUnknownSync(Schema.Struct({ messages: Schema.Array(Schema.Unknown) }))(history.json).messages.at(-1))
+    effect function prompts() {
+      const history = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
+      return (try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Unknown) }))(history.json)).messages
+    }
+    const history = try prompts()
+    const last = JSON.stringify(history.at(-1))
     try check(last.includes("Pick weekdays in the calendar.") && last.includes("src/components/Calendar.tsx"), "the next edit uses the PRD and component from the rebased commit")
     try same(try head(repo, "main"), reverted.buildState.sha)
+
+    const branch = `thread/${toRebase.thread}`
+    const requirements = "Include the new holiday calendar."
+    provide makeChatProviders(buildSecrets, endpoints) {
+      const moved = try (try ChatProviders).executeWorkspace({
+        ...toRebase, branch, baseSha: updated.buildState.sha, operationId: ids.make("IdemKey"), canPublish: Effect.succeed(true),
+        context: { format: "slop.tech/1", requirements, listing: changes.listing },
+        files: [{ path: "src/components/Holidays.tsx", content: "export function Holidays() { return <span>Holidays</span> }" }],
+        commitMessage: "Add holiday calendar outside Chat",
+      })
+      if (!moved.pushed) throw new UnexpectedReply({ label: "move the thread branch" })
+    }
+    const external = try head(repo, branch)
+    try check(Boolean(external) && external !== updated.buildState.sha, "the thread advanced outside Chat")
+    const from: CellRef = { kind: "project", org, project }
+    const target: CellRef = { kind: "thread", ...toRebase }
+    const key = updated.buildState.runKey as InstanceKey
+    const late = wireSignal(from, target, toRebase.thread as unknown as InstanceKey, "checksResultChat", {
+      runKey: key, threadId: toRebase.thread, passed: false, failedStage: "Types", repairable: true,
+    }, 30)
+    try (try cells.at(target)).command({ kind: "signal", signal: { ...late, cause: { cell: from, area: "checks", key, seq: 30 } } })
+    const stale = try submit("chat_readThread", toRebase)
+    try same([stale.state.stage, stale.buildState.phase, try head(repo, branch)], ["Waiting", "failed", external])
+    try same(try prompts(), history)
+    try scriptReplies(endpoints.llm, appReply("Upcoming holidays"))
+    try done<ThreadSnapshot>(try transport.tool("chat_answer", { ...toRebase, answer: "Show the new calendar." }, ids.make("IdemKey")), "continue from the updated thread")
+    const resumed = try submit("chat_readThread", toRebase)
+    try same([resumed.state.stage, resumed.buildState.requirements, resumed.buildState.sha], ["Review", requirements, try head(repo, branch)])
+    try check(resumed.buildState.sha !== external, "a new instruction publishes from the updated branch")
+    const prompt = JSON.stringify((try prompts()).at(-1))
+    try check(prompt.includes("src/components/Holidays.tsx") && prompt.includes(requirements), "the next prompt reads the latest files and requirements")
   }
 }, 180_000)

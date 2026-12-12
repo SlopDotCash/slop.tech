@@ -1,8 +1,8 @@
 // spec/chat/index.md, "Story: See what is running"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/chat/index.md, "Story: Decide what waits on me"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Preview every change"; spec/containers/index.md, "Story: Start working in seconds"; spec/projects/index.md, "Story: Start a project from a prompt"
 // spec/billing/index.md, "A domain order reserves the entire price from paid balance and settles or releases once"
-// spec/billing/index.md, "Story: Know what everything costs"
 // spec/identity/index.md, "Story: Close the organization"
-import { DomainOrderSchema, Schemas as BillingSchemas, dayLine, providerCostOf } from "@vc/billing"
+// spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"
+import { BuilderPlanSchema, DomainOrderSchema, Schemas as BillingSchemas, dayLine, providerCostOf } from "@vc/billing"
 import { type CellRef, type Frame, type InstanceKey, type OrgId, type PersonId, type ProjectId, Transport } from "@vc/kit"
 
 export schema OrgFrame {
@@ -72,6 +72,7 @@ export schema MeterFrame {
   readonly projectCaps?: ReadonlyArray<{ readonly id: string; readonly name: string; readonly spentCents: number; readonly capCents: number }>
   readonly invoices?: ReadonlyArray<{ readonly month: string; readonly totalCents: number; readonly providerCents: number; readonly status: string }>
   readonly refunds?: WalletRefund
+  readonly builderPlan?: BuilderPlanSchema
   readonly registration?: DomainRegistration
   readonly month: string
   readonly trialDaysLeft?: number
@@ -177,6 +178,7 @@ export schema HostingPreviewRow {
   readonly scriptName?: string
   readonly sha?: string
   readonly previewUrl?: string
+  readonly lastGood?: { readonly sha: string; readonly previewUrl: string }
   readonly state: "Live" | "Lapsed" | "Building" | "Failed"
   readonly updatedAt?: number
 }
@@ -444,7 +446,9 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
     }
   }
   if (watch.area === "billing" && watch.schema === (MeterFrame as unknown)) {
-    if (typeof raw.spentCents === "number" && typeof raw.capCents === "number" && typeof raw.month === "string") return raw
+    const plans = rows?.filter((row) => isRecord(row) && row.kind === "builderPlan")
+    const builderPlan = plans?.length === 1 ? Option.getOrUndefined(Schema.decodeUnknownOption(BuilderPlanSchema)(plans[0])) : undefined
+    if (typeof raw.spentCents === "number" && typeof raw.capCents === "number" && typeof raw.month === "string") return { ...raw, builderPlan }
     if (typeof raw.spent === "number" && typeof raw.cap === "number") {
       const capabilities = rows?.filter((row) => isRecord(row) && row.kind === "domainRegistrar")
       const registrar = capabilities?.length === 1 ? capabilities[0] : undefined
@@ -477,6 +481,7 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
         ...(typeof raw.made === "boolean" ? { made: raw.made } : {}),
         ...(typeof raw.dormantClosed === "boolean" ? { dormantClosed: raw.dormantClosed } : {}),
         refunds: rows?.find((row) => isRecord(row) && row.kind === "walletRefunds"),
+        builderPlan,
         ...(registration === undefined ? {} : { registration }),
         month: typeof raw.month === "string" ? raw.month : currentMonthName(),
         ...(trialDaysLeft !== undefined ? { trialDaysLeft } : {}),
@@ -554,12 +559,17 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
       if (typeof entry.thread !== "number" || !Number.isSafeInteger(entry.thread) || entry.thread < 1) return []
       const previewUrl = entry.state === "Live" && typeof entry.previewUrl === "string" && typeof entry.sha === "string" ? normalizePreviewUrl(entry.previewUrl, entry.sha) : undefined
       const state = entry.state === "Lapsed" || entry.state === "Building" ? entry.state : previewUrl ? "Live" : "Failed"
+      const previous = (entry.state === "Building" || entry.state === "Failed") && isRecord(entry.lastGood) ? entry.lastGood : undefined
+      const lastGood = previous && typeof previous.sha === "string" && typeof previous.previewUrl === "string" &&
+        previous.sha !== entry.sha && normalizePreviewUrl(previous.previewUrl, previous.sha)
+        ? { sha: previous.sha, previewUrl: previous.previewUrl } : undefined
       return [{
         thread: entry.thread,
         ...(typeof entry.threadId === "string" ? { threadId: entry.threadId } : {}),
         ...(typeof entry.scriptName === "string" ? { scriptName: entry.scriptName } : {}),
         ...(typeof entry.sha === "string" ? { sha: entry.sha } : {}),
         ...(previewUrl === undefined ? {} : { previewUrl }),
+        ...(lastGood ? { lastGood } : {}),
         state,
         ...(typeof entry.updatedAt === "number" ? { updatedAt: entry.updatedAt } : {}),
       }]

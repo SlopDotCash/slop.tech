@@ -411,7 +411,7 @@ const VC = (() => {
   /* The person's role in the open organization, and the organization places each role may open. */
   const role = () => (state.team.find((m) => m.email === state.me.email && !m.pending) || { role: null }).role;
   const MAY = { agents: ["Owner", "Admin", "Developer"], usage: ["Owner", "Admin", "Billing"], team: ["Owner", "Admin", "Developer"], topUp: ["Owner", "Billing"], caps: ["Owner", "Billing"], build: ["Owner", "Admin", "Developer"], preview: ["Owner", "Admin", "Developer"], deleteProject: ["Owner", "Admin"] };
-  const may = (place) => (place === "admin" ? !!state.me.staff : !(state.org.suspended && ["build", "caps", "deleteProject"].includes(place)) && (!MAY[place] || MAY[place].includes(role())));
+  const may = (place) => (place === "admin" ? !!state.me.staff : !(state.org.suspended && ["build", "caps", "deleteProject"].includes(place)) && (!MAY[place] || MAY[place].includes(role())) && (place !== "build" || canGenerate(state)));
 
   const SPINE = Studio.spine;
   const ORG_NAV = [
@@ -1130,7 +1130,18 @@ const VC = (() => {
     return { off, plan, markup, rounding, allowance, included, spend, total: plan + spend - included };
   };
 
-  const paidSeats = (s) => s.billing.paidFor ?? s.org.seats;
+  const builders = (s) => s.team.filter((m) => !m.pending && MAY.build.includes(m.role));
+  const covered = (s, m) => !!m.seat && !s.billing.planDeclined && !!s.billing.term?.receipts.some((r) => r.seats.includes(m.seat));
+  const canGenerate = (s) => {
+    const me = builders(s).find((m) => m.email === s.me.email);
+    if (!me || !s.me.signedIn || s.org.suspended) return false;
+    return s.billing.term ? covered(s, me) : s.billing.trial?.daysLeft > 0;
+  };
+  const subscription = (b) => {
+    if (b.planDeclined) return { plan: 0, included: b.planDeclined.used };
+    const paid = b.term?.receipts || [];
+    return { plan: paid.reduce((n, r) => n + r.amount, 0), included: paid.reduce((n, r) => n + r.credit, 0) };
+  };
   /* What the month's usage metered at list price plus the full markup, before what a key took off; the live part the clock adds lands on the line it was charged to. */
   const bill = (s) => {
     const b = s.billing;
@@ -1142,9 +1153,8 @@ const VC = (() => {
     const add = (r, cents) => { const provider = Math.ceil(cents / (1 + b.markup)); r.provider += provider; r.markup += cents - provider; };
     rows.forEach((r) => add(r, own[r.cat]));
     add(rows[0], live - sum(Object.values(own)));
-    const plan = b.planDeclined ? 0 : b.planCents * paidSeats(s);
-    const credit = Math.min(b.trial ? b.trial.creditCents : b.trialCredit || 0, b.spentCents);
-    const included = b.planDeclined ? 0 : Math.min(b.planIncludedCents * paidSeats(s), b.spentCents - credit);
+    const { plan } = subscription(b);
+    const { credit, used: included } = wallet(s);
     return { rows, provider: sum(rows.map((r) => r.provider)), markup: sum(rows.map((r) => r.markup)), plan, included, credit, total: plan + b.spentCents - included - credit };
   };
 
@@ -1152,14 +1162,14 @@ const VC = (() => {
      A trial's wallet is its trial credit; once a card is added, the credit is spent first, then the included usage. */
   const wallet = (s) => {
     const b = s.billing;
-    const credit = b.trial ? b.trial.creditCents : b.trialCredit || 0;
-    if (b.trial && !b.card) return { balance: credit - b.spentCents, funds: credit - b.spentCents, rows: [] };
-    const included = b.planDeclined ? 0 : b.planIncludedCents * paidSeats(s);
-    const used = Math.max(0, b.spentCents - credit);
-    const past = Math.max(0, used - included);
+    const trial = b.trial?.creditCents ?? b.trialCredit ?? 0;
+    const credit = Math.min(trial, b.spentCents);
+    const { included } = subscription(b);
+    const used = Math.min(included, Math.max(0, b.spentCents - credit - (b.term?.alreadyPaid || 0)));
+    const past = b.spentCents - credit - used;
     const rows = [...(past ? [{ cents: -past, what: `${b.month} past ${ui.usd(included)} included`, month: b.month, live: true, minutesAgo: 0 }] : []), ...b.ledger];
     const balance = rows.reduce((n, r) => n + r.cents, 0);
-    return { balance, funds: balance + Math.max(0, credit - b.spentCents) + Math.max(0, included - used), rows, included, past };
+    return { balance, funds: balance + trial - credit + included - used, rows, trialLeft: trial - credit, credit, included, used, past };
   };
   const unfunded = (s) => !s.billing.card && !s.billing.trial && wallet(s).funds <= 0;
   const unfundedLine = () => (may("topUp") ? "Add a card to start building" : "An Owner or a Billing member adds a card");
@@ -1194,7 +1204,7 @@ const VC = (() => {
 
   return {
     get state() { return state; },
-    applyKey, bill, paidSeats, unfunded, unfundedLine, needs, risky, ask, lineOf, codeLapsed, verdict, questionOf, attachments,
+    applyKey, bill, builders, covered, canGenerate, unfunded, unfundedLine, needs, risky, ask, lineOf, codeLapsed, verdict, questionOf, attachments,
     ui, esc, put, on, act, go, toast, render, project, account, personal, vendorOf, boot, current, setText, SPINE, PLACE, ORG, records, focus, switchOrg, wallet, charge, boxId, checkBox, stopsIn,
     route, tabStatus, role, may, MAY, who: () => state.me.email.replace(/\W/g, "_"), waiting, settles, settled, hourly: (s) => Math.round(s.containers.filter((b) => b.state === "busy" || b.state === "ready").reduce((n, b) => n + b.rate, 0)), waysFor, setTheme, SETTINGS, ORG_NAV,
     can: (name) => !!actions[name],

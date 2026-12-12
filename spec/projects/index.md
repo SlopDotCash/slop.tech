@@ -81,8 +81,10 @@ the source URL, the default branch and the commit read back from that copy.
 Until the copy has a verified commit, show the import problem and next
 attempt instead of opening an empty workspace. A local Git import without
 a URL supplies its own first push. Once active, check an imported commit
-as any push is checked. The project remembers whether it was made from a
-prompt, and its PRD holds nothing yet.
+as any push is checked. Retries and restarts keep the importing builder's
+original membership. If that membership ended, rejoining cannot authorize
+the old check. Keep the membership reference private. The project remembers
+whether it was made from a prompt, and its PRD holds nothing yet.
 
 ```quint
 pure def canCreate(p: Project, origin: Origin, by: Actor): bool = builds(by) and p.phase == Absent
@@ -389,17 +391,27 @@ matches that reservation. Confirm every ref before showing the mirror as
 enabled and open reviews for outstanding thread branches. Sync only the branch under check before running
 project code, with a non-forcing atomic push. Open a pull request for a
 changed thread against main when main exists and report check results on
-the revision. A missing grant, inaccessible repository or diverged history
-stops synchronization. Independent local checks still run.
+the revision. Bind each confirmed connection to the builder who enabled it
+and that uninterrupted period of membership. Keep the membership credential
+private. Recheck the builder's access and the project's eligibility for work
+before pushing or accepting changes. A missing grant, lost access, inaccessible
+repository or diverged history stops synchronization. Independent local checks
+still run.
 
 Subscribe the GitHub App to pull requests at `/hooks/github`, with
 `GITHUB_WEBHOOK_SECRET` shared by the App and the control worker. For a
 signed merge of a mirrored thread into main, verify the installation,
 unique project mapping and active mirror before accepting it into the
-control queue. At delivery recheck that binding and verify the private
-repository, thread head and current GitHub main. Ignore disconnected
-projects, including deliveries already in the queue. Advance local main only by fast-forward and schedule the same
-checks as a local push. Close the corresponding chat review only if it
+control queue. Record which connection accepted the merge. At delivery
+recheck that same connection and verify the private repository, thread
+head and current GitHub main using read access. Recheck access after
+verification and after obtaining write access. Update local main only if
+it still points at the exact commit used for verification. Ignore disconnected
+projects and stale deliveries even if the mirror was reconnected or the
+builder rejoined. Advance local main only by fast-forward and schedule the
+same checks as a local push under the verified builder. A build also rechecks
+its requester and project after mirror lookup and before checkout.
+Close the corresponding chat review only if it
 still points to the merged thread commit. A retry confirms the same commit without duplicating
 work. Redeliver a failed webhook after restoring access or resolving a
 divergence. A merge alone does not publish the app.
@@ -429,6 +441,7 @@ selected files and the checksum manifest. It uses the repository's clone
 operation and omits all hosted resources. This option remains available
 if an expected data snapshot cannot be verified. Only the Owner can
 request or download a complete project archive with production resources.
+Only this complete archive records the export on the project.
 Neither the mirror nor running work stands in the way.
 Offer the live commit by default and otherwise the newest pushed main, or
 the first pushed branch before main exists. Warn that the archive can
@@ -438,7 +451,7 @@ project, the signed artifact identifier, its expiration and the verified
 size and SHA-256 digest. Expire the link after ten minutes.
 
 ```quint
-pure def canExportProject(p: Project, by: Actor): bool = builds(by) and p.phase == Active
+pure def canExportProject(p: Project, by: Actor): bool = by == Owner and p.phase == Active
 pure def exportProject(p: Project, by: Actor): Project =
   { ...p, exported: { repository: true, data: true, deployFile: true, secretNames: true, otherHosts: true, made: true } }
 ```
@@ -649,7 +662,7 @@ pure val eval_witness_sometimesRestored =
 
 pure val eval_witness_sometimesPurged =
   (("create", Named, Developer), ("provision", Developer), ("provision", Developer), ("provision", Developer), ("provision", Developer),
-   ("exportProject", Developer), ("remove", Admin), ("elapse", 30, Sweeper), ("purge", Sweeper))
+   ("exportProject", Owner), ("remove", Admin), ("elapse", 30, Sweeper), ("purge", Sweeper))
 ```
 
 ### A project VibeCloud deleted for an empty wallet can be restored, and waits for a top-up to serve again
@@ -733,12 +746,12 @@ pure val acceptIdentityOrgRestoredProjects: W::Wire = {
 }
 pure val acceptBillingEmptyWalletProjects: W::Wire = {
   name: "billingEmptyWalletProjects", side: W::Accept, from: "billing",
-  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "reserveDomain", "settleDomain", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "reserveDomain", "settleDomain", "expirePlan", "adjustPlan", "passDays", "refund", "closeDormantAndRefund"),
   to: "projects", does: "emptyWallet", as: "Sweeper", onRefused: W::Drop, machine: reflected
 }
 pure val acceptBillingFillWalletProjects: W::Wire = {
   name: "billingFillWalletProjects", side: W::Accept, from: "billing",
-  after: Set("topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "makeOrganization"),
+  after: Set("topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "makeOrganization"),
   to: "projects", does: "fillWallet", as: "Sweeper", onRefused: W::Drop, machine: reflected
 }
 pure val acceptBillingStopProdProjects: W::Wire = {
@@ -788,7 +801,7 @@ pure val toolStopMirror: T::Tool = {
 }
 pure val toolExportProject: T::Tool = {
   name: "exportProject", fullName: "projects_exportProject", does: T::Sends("exportProject"),
-  as: Set("Owner", "Admin", "Developer"), needs: "Build",
+  as: Set("Owner"), needs: "Build",
   surfaces: Set(T::Web, T::Cli), stepUp: T::NoStepUp, machine: reflected
 }
 pure val toolRemoveProject: T::Tool = {

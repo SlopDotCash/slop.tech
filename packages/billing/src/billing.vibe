@@ -81,6 +81,9 @@ import {
   toolReplaceCard,
   toolRestoreProjectBilling,
   toolTopUp,
+  toolApprovePlan,
+  toolQuotePlan,
+  toolStopRenewal,
   type Event,
   type Fee,
   type OrgMargin,
@@ -100,8 +103,10 @@ import {
   type Meter,
 } from "../gen/billing__prices.effect.vibe"
 import { decodeUtf8, signStripePayload, verifyStripeSignature } from "./crypto.ts"
-import { StripeBilling, StripePaymentIntentId, stripeBillingLayer, stripeLivemode, walletCheckoutPurpose } from "./providers.vibe"
+import { PlanInvoiceNotice, StripeBilling, StripePaymentIntentId, stripeBillingLayer, stripeLivemode, walletCheckoutPurpose } from "./providers.vibe"
 import { DomainUsage, RefundAmount, StripeRefundNotice, walletRefund, walletRefundRows } from "./refunds.vibe"
+import { ApprovePlanInput, PaidInvoice, PlanAdjustment, PlanRelease, QuotePlanInput, Roster, StopRenewalInput, UnpaidRenewal } from "./plan.ts"
+import { adjustmentEvents, builderPlan, planReceipt, planRows } from "./builder-plans.vibe"
 import { BuyDomainInput, QuoteDomainInput } from "./domain-order.ts"
 import { registrationJob, registrationRows, type Registrar } from "./registration.vibe"
 import { ownerSender, roleOfActing, staffSender } from "./sender.auth.ts"
@@ -161,6 +166,11 @@ function billingClock(state: Wallet, last: Instant, now: Instant, ticks: TimerTi
   const year = date.getUTCFullYear()
   const month = date.getUTCMonth()
   if (last < Date.UTC(year, month, 1)) events.push({ type: "newMonth" })
+  const deadline = state.paidThroughMs
+  if (state.paidFor > 0) {
+    ticks("term", 1, { endsAfter: deadline - last, wakeAfter: false })
+    if (now >= deadline) events.push({ type: "expirePlan", termEnd: deadline })
+  }
   if (state.trialDays > 0) {
     const days = ticks("trial", dayMs, { endsAfter: state.trialDays })
     if (days > 0) events.push({ type: "passDays", days })
@@ -169,8 +179,9 @@ function billingClock(state: Wallet, last: Instant, now: Instant, ticks: TimerTi
     const hours = ticks("empty", hourMs)
     if (hours > 0) events.push({ type: "passHours", hours: Math.min(hours, graceHours + keptHours - state.emptyHours) })
   }
-  if (state.dormantClosed || (state.productionDeleted && funds(state) === 0 && state.spent === 0)) return { events }
-  return { events, next: Date.UTC(year, month + 1, 1) as Instant }
+  const renewal = state.paidFor > 0 && deadline > now ? deadline : undefined
+  if (renewal === undefined && (state.dormantClosed || (state.productionDeleted && funds(state) === 0 && state.spent === 0))) return { events }
+  return { events, next: Math.min(Date.UTC(year, month + 1, 1), renewal ?? Infinity) as Instant }
 }
 
 const walletHost = (registrar?: Registrar) => host(billingMachine, {
@@ -183,9 +194,9 @@ const walletHost = (registrar?: Registrar) => host(billingMachine, {
     const orders = try registrationRows(key)
     const available = registrar && key === "" && refunds[0]?.organizationActive && !refunds[0]?.organizationSuspended
       ? [{ kind: "domainRegistrar" as const, sandbox: registrar.sandbox }] : []
-    return [...refunds, ...available, ...orders]
+    return [...refunds, ...available, ...orders, ...(try planRows(key))]
   } },
-  jobs: [registrationJob(registrar), walletRefund],
+  jobs: [registrationJob(registrar), walletRefund, builderPlan],
 })
 export const billingHost = walletHost()
 
@@ -248,6 +259,9 @@ const billingTools = bindTools(
     readInvoices: toolReadInvoices.instance,
     readStaffMargin: toolReadStaffMargin.instance,
     topUp: toolTopUp.instance,
+    quotePlan: toolQuotePlan.instance,
+    approvePlan: toolApprovePlan.instance,
+    stopRenewal: toolStopRenewal.instance,
     chooseAutoTopUp: toolChooseAutoTopUp.instance,
     replaceCard: toolReplaceCard.instance,
     refund: toolRefund.instance,
@@ -265,6 +279,9 @@ const billingTools = bindTools(
     readInvoices: OrgKeyInput,
     readStaffMargin: OrgKeyInput,
     topUp: TopUpInput,
+    quotePlan: QuotePlanInput,
+    approvePlan: ApprovePlanInput,
+    stopRenewal: StopRenewalInput,
     chooseAutoTopUp: AutoTopUpInput,
     replaceCard: ReplaceCardInput,
     refund: RefundInput,
@@ -303,6 +320,30 @@ const billingTools = bindTools(
             return { wallet, margin: orgMargin(wallet), netMargin: marginOf(wallet) }
           }),
         ),
+    },
+    quotePlan: {
+      at: (i) => orgCell(i.org),
+      run: (acting, i, send) => effect {
+        const quoteId = ids.make("IdemKey")
+        try send(defaultKey, { type: "quotePlan" as const }, roleOfActing(acting), { ...i, quoteId })
+        return { quoteId }
+      },
+    },
+    stopRenewal: {
+      at: (i) => orgCell(i.org),
+      run: (acting, i, send) => effect {
+        if (acting.principal.kind !== "person" || !acting.principal.passkey) throw { kind: "NotPermitted" as const, needs: "Passkey" }
+        try send(defaultKey, { type: "stopRenewal" as const }, roleOfActing(acting), i)
+        return { periodEnd: i.periodEnd, renewing: i.renewing }
+      },
+    },
+    approvePlan: {
+      at: (i) => orgCell(i.org),
+      run: (acting, i, send) => effect {
+        if (acting.principal.kind !== "person" || !acting.principal.passkey) throw { kind: "NotPermitted" as const, needs: "Passkey" }
+        try send(defaultKey, { type: "approvePlan" as const }, roleOfActing(acting), { ...i, approver: acting.principal.person })
+        return { quoteId: i.quoteId }
+      },
     },
     topUp: {
       at: (i) => orgCell(i.org),
@@ -421,7 +462,7 @@ function containerTargetForOrg(from: CellRef) {
 }
 
 function isTrialActive(w: Wallet): boolean {
-  return w.trialCredit > 0 && w.trialDays > 0 && w.balance === 0 && w.paidFor === 0
+  return w.trialCredit > 0 && w.trialDays > 0 && w.balance === 0 && w.paidThroughMs === 0
 }
 
 function walletStatus<Msg>(status: (wallet: Wallet) => boolean, message: (value: boolean) => Msg) {
@@ -529,19 +570,13 @@ const billingEmits = [
 ]
 
 schema EmptyWire {}
-const Roster = Schema.Struct({
-  revision: Schema.Int.check(Schema.isGreaterThan(0)),
-  builders: Schema.Int.check(Schema.isGreaterThan(0)),
-  billers: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
-})
-
-const rosterConfirmed: Listener<Event, Sender<Role>, undefined, typeof Roster.Type> = {
+const rosterConfirmed: Listener<Event, Sender<Role>, typeof Roster.Type, typeof Roster.Type> = {
   type: "billing.rosterConfirmed",
   decode: Roster,
   snapshotRevision: (roster) => roster.revision,
-  event: ({ builders, billers }) => [{
-    event: { type: "changeSeats" as const, builders, billers },
-    detail: undefined,
+  event: (roster) => [{
+    event: { type: "changeSeats" as const, builders: roster.seats.length, billers: roster.billers },
+    detail: roster,
   }],
   sender: () => succeed(staffSender()),
 }
@@ -635,6 +670,39 @@ const StripeWalletRefundReceipt = Schema.Struct({ ...StripeRefundNotice.fields, 
 const billingListens = [
   rosterConfirmed,
   {
+    type: "stripe.plan_adjustment",
+    decode: PlanAdjustment,
+    event: adjustmentEvents,
+    sender: () => succeed(staffSender()),
+  },
+  {
+    type: "stripe.plan_unpaid",
+    recoveredBy: builderPlan.name,
+    decode: UnpaidRenewal,
+    event: (detail: typeof UnpaidRenewal.Type) => [{ event: { type: "declinePlan" as const }, detail }],
+    sender: () => succeed(staffSender()),
+  },
+  {
+    type: "stripe.plan_released",
+    recoveredBy: builderPlan.name,
+    decode: PlanRelease,
+    event: (release: typeof PlanRelease.Type) => [{ event: { type: "releasePlanAttempt" as const }, detail: release }],
+    sender: () => succeed(staffSender()),
+  },
+  {
+    type: "stripe.plan_invoice",
+    recoveredBy: builderPlan.name,
+    decode: PaidInvoice,
+    event: (invoice: typeof PaidInvoice.Type) => [{
+      event: invoice.elapsed ? { type: "archivePlan" as const, termEnd: invoice.periodEnd * 1000 } : {
+        type: "payPlan" as const, paidSeats: invoice.builders - invoice.previousBuilders,
+        amount: invoice.amount, termEnd: invoice.periodEnd * 1000,
+      },
+      detail: invoice,
+    }],
+    sender: () => succeed(staffSender()),
+  },
+  {
     type: "stripe.checkout.session.completed",
     decode: WalletCheckoutPayment,
     event: (o: Schema.Schema.Type<typeof WalletCheckoutPayment>) => [{
@@ -666,6 +734,8 @@ const billingListens = [
 
 const StripeNotice = Schema.fromJsonString(Schema.Struct({
   id: Schema.optional(Schema.String.check(Schema.isPattern(/^evt_[a-zA-Z0-9_]+$/))),
+  account: Schema.optional(Schema.Unknown),
+  context: Schema.optional(Schema.Unknown),
   created: Schema.optional(Schema.Int),
   type: Schema.String,
   livemode: Schema.Boolean,
@@ -709,6 +779,74 @@ const stripeWebhook = {
     if (!valid) throw { kind: "Unsigned" as const }
     const notice = Schema.decodeUnknownEffect(StripeNotice)(text) catch () => undefined
     if (notice === undefined || notice.livemode !== livemode) throw { kind: "Unsigned" as const }
+    const reversal = notice.type === "charge.refunded" || notice.type === "charge.dispute.created" ||
+      notice.type === "charge.dispute.updated" || notice.type === "charge.dispute.closed"
+    if (reversal || notice.type === "invoice.paid" || notice.type === "invoice.payment_failed" || notice.type === "invoice.payment_action_required" ||
+        notice.type === "checkout.session.expired" || notice.type === "invoice.voided" ||
+        notice.type === "customer.subscription.pending_update_expired" || notice.type === "customer.subscription.deleted") {
+      if (livemode || Option.isNone(inputs) || inputs.value.secrets.VC_ORIGIN !== "https://staging.slop.tech" ||
+          notice.account != null || notice.context != null || !notice.id || !notice.created) return []
+      const layer = stripeBillingLayer(inputs.value.secrets, inputs.value.endpoints)
+      if (reversal) {
+        const change = (effect {
+          const stripe = try StripeBilling
+          return try stripe.verifyPlanAdjustment(notice.type, notice.data.object)
+        } |> Effect.provide(%, layer)) catch effect () => {
+          throw { kind: "ProviderUnavailable" as const }
+        }
+        if (!change) return []
+        return [{
+          cell: { kind: "org", org: change.orgId } as CellRef,
+          type: "stripe.plan_adjustment",
+          body: change,
+          receipt: `stripe:plan:adjust:${change.paymentIntent}:${change.reference}:${change.status}:${change.affectedAmount}`,
+        }]
+      }
+      if (notice.type === "invoice.payment_failed" || notice.type === "invoice.payment_action_required") {
+        const due = (effect {
+          const stripe = try StripeBilling
+          return try stripe.verifyUnpaidRenewal(notice.data.object)
+        } |> Effect.provide(%, layer)) catch effect () => {
+          throw { kind: "ProviderUnavailable" as const }
+        }
+        if (!due) return []
+        return [{
+          cell: { kind: "org", org: due.orgId } as CellRef,
+          ...planReceipt({ kind: "unpaid", due }),
+        }]
+      }
+      if (notice.type !== "invoice.paid") {
+        const released = (effect {
+          const stripe = try StripeBilling
+          return try stripe.verifyPlanRelease(notice.type, notice.data.object)
+        } |> Effect.provide(%, layer)) catch effect () => {
+          throw { kind: "ProviderUnavailable" as const }
+        }
+        if (!released) return []
+        return [{
+          cell: { kind: "org", org: released.orgId } as CellRef,
+          ...planReceipt({ kind: "release", release: released }),
+        }]
+      }
+      const paid = Schema.decodeUnknownEffect(PlanInvoiceNotice)(notice.data.object) catch () => undefined
+      if (!paid) return []
+      const details = "parent" in paid ? paid.parent.subscription_details : { subscription: paid.subscription, metadata: paid.subscription_details.metadata }
+      const org = ids.parse("OrgId", details.metadata.orgId)
+      const attempt = ids.parse("IdemKey", details.metadata.attempt)
+      if (!org || !attempt) return []
+      const invoice = (effect {
+        const stripe = try StripeBilling
+        return try stripe.retrievePlanInvoice(paid.id)
+      } |> Effect.provide(%, layer)) catch effect () => {
+        throw { kind: "ProviderUnavailable" as const }
+      }
+      if (invoice.orgId !== org || invoice.attempt !== attempt || invoice.subscription !== details.subscription ||
+          invoice.customer !== paid.customer || invoice.amount !== paid.amount_paid || invoice.reason !== paid.billing_reason) return []
+      return [{
+        cell: { kind: "org", org } as CellRef,
+        ...planReceipt({ kind: "paid", invoice }),
+      }]
+    }
     if (notice.type === "checkout.session.completed") {
       const paid = Schema.decodeUnknownEffect(PaidCheckout)(notice.data.object) catch () => undefined
       if (paid === undefined || !paid.id.startsWith(livemode ? "cs_live_" : "cs_test_") || String(paid.amount_total) !== paid.metadata.amount) return []
@@ -756,7 +894,7 @@ export const billingWithRegistrar = (registrar?: Registrar) => defineArea({
   accepts: billingAccepts,
   listens: billingListens,
   webhooks: [stripeWebhook],
-  secrets: ["STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "REGISTRAR_SANDBOX_TOKEN"],
+  secrets: ["STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "REGISTRAR_SANDBOX_TOKEN", "VC_ORIGIN"],
   providers: (secrets, endpoints) => stripeBillingLayer(secrets, endpoints),
 })
 

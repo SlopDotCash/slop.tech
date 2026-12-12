@@ -1,10 +1,13 @@
+// spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Watch each organization's margin"
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "Story: Start a project from a prompt"
 // spec/builds/index.md, "Story: Try it on a device I don't own"; spec/builds/index.md, "While builds are paused no store build, desktop build or device session starts"
-import { StripeBilling, WalletCheckoutIntent, stripeBillingLayer } from "@vc/billing"
-import { type Acting, type AreaModule, type BoundTool, type CellRef, Clock, type Evidence, type IdemKey, type InstanceKey, type PersonId, ProviderInputs, type Reply, type ReservedSlug, type Surface, type ToolError, advertisedCommit, cellName, ids, parseCellName, publicGitHubRepo } from "@vc/kit"
+import { StripeBilling, WalletCheckoutIntent, stripeBillingLayer, stripeLivemode } from "@vc/billing"
+import { type Acting, type AreaModule, type BoundTool, type CellRef, Clock, type Evidence, type IdemKey, type InstanceKey, type PersonId, ProviderInputs, type Reply, type ReservedSlug, type Surface, type ToolError, advertisedCommit, builderPerson, cellName, ids, parseCellName, publicGitHubRepo } from "@vc/kit"
+import { marginOf, orgMargin, parseState as walletOf } from "../gen/billing.effect.vibe"
+import { parseState as identityOf } from "../gen/identity.effect.vibe"
 import { makeWebRequest } from "./auth.platform.ts"
 import { Cells, sure } from "./cells.vibe"
-import { Credentials, MisnamedNeeds, acting, mayStepUp, misnamedNeeds, needsNothing, offers, organizationState, permits, scoped } from "./edge.auth.vibe"
+import { Credentials, MisnamedNeeds, StaffAudit, acting, edgeViewer, mayStepUp, misnamedNeeds, needsNothing, offers, organizationState, permits, recordStaffSupportAccess, scoped } from "./edge.auth.vibe"
 import { absoluteUrl, digest, sessionTag, webHeaders } from "./edge.web.ts"
 import { handleGitDirectPushed, handleGitRepoToken, handleGitSmartHttp } from "./git.vibe"
 import { ListsService, authorizeListRead, handleGetList, parseListSubscription, projectSnapshot, projectThreadState, type ListSubscription } from "./lists.vibe"
@@ -120,9 +123,15 @@ effect function manifest(tools: ReadonlyArray<BoundTool>) {
 
 schema CheckoutWallet { readonly made: boolean; readonly dormantClosed: boolean }
 
-effect function mayOpenWork(cell: CellRef, operation: "infrastructure" | "generation") {
+effect function mayOpenWork(cell: CellRef, operation: "infrastructure" | "generation", viewer: Acting) {
   if (cell.kind !== "project" || parseCellName(cellName(cell)) === undefined) return false
-  return (try interactiveWork((try Cells).read, cell.org, cell.project, operation)) === "ready"
+  return (try interactiveWork(try Cells, cell.org, cell.project, operation, builderPerson(viewer))) === "ready"
+}
+
+effect function planCheckoutAvailable() {
+  const config = try Effect.serviceOption(ProviderInputs)
+  return Option.isSome(config) && config.value.secrets.VC_ORIGIN === "https://staging.slop.tech" &&
+    stripeLivemode(config.value.secrets.STRIPE_SECRET_KEY) === false
 }
 
 const checkoutApprovalMs = 15 * 60_000
@@ -173,22 +182,22 @@ effect function openWalletCheckout(cell: CellRef, viewer: Acting, value: unknown
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null
 
-const chatProjectedTools: ReadonlySet<string> = new Set([
-  "chat_startThread",
-  "chat_steer",
-  "chat_answer",
-  "chat_setMode",
-  "chat_mergeThread",
-  "chat_mergeReady",
-  "chat_discard",
-  "chat_stopAgent",
-  "chat_continueThread",
+const chatProjectedTools: ReadonlyMap<string, string> = new Map([
+  ["chat_startThread", "Started a thread"],
+  ["chat_steer", "Updated a thread"],
+  ["chat_answer", "Answered a question"],
+  ["chat_setMode", "Changed thread mode"],
+  ["chat_mergeThread", "Requested a merge"],
+  ["chat_mergeReady", "Requested a merge"],
+  ["chat_discard", "Discarded a thread"],
+  ["chat_stopAgent", "Stopped an agent"],
+  ["chat_continueThread", "Continued a thread"],
 ])
 
-const approvalProjectedTools: ReadonlySet<string> = new Set([
-  "approvals_answer",
-  "approvals_approve",
-  "approvals_refuse",
+const approvalProjectedTools: ReadonlyMap<string, string> = new Map([
+  ["approvals_answer", "Answered a request"],
+  ["approvals_approve", "Approved a request"],
+  ["approvals_refuse", "Declined a request"],
 ])
 
 function actorLabelOf(actingViewer: Acting): string {
@@ -291,6 +300,71 @@ effect function projectToolOutcome(name: string, validated: unknown, reply: Extr
   }
 }
 
+const supportDenied = { status: 403, reply: refused({ kind: "NotPermitted", needs: "Staff" }) }
+const supportUnavailable = { status: 503, reply: refused({ kind: "NotAnInput", issues: "Support is unavailable" }) }
+schema SupportOrganization { id: string; name: string; builders: number }
+schema SupportProject { project_id: string; name: string }
+schema SupportActivity { event_id: string; event_kind: string; occurred_at: number }
+
+effect function openSupportView(cell: CellRef, viewer: Acting, input: unknown, idem: IdemKey) {
+  if (cell.kind !== "org" || viewer.principal.kind !== "staff" || !ids.parse("OrgId", cell.org)) return supportDenied
+  const cells = try Cells
+  const lists = Option.getOrUndefined(try Effect.serviceOption(ListsService))?.store
+  const org = cell.org
+  const now = try (try Clock).now
+  const managed = cells.membershipCeiling !== undefined
+  const audit = Option.getOrUndefined(try Effect.serviceOption(StaffAudit))
+  if ((managed && !lists) || !audit) return supportUnavailable
+  const directory = lists ? try promise(() => lists.query({ kind: "orgs", orgId: org, limit: 1, offset: 0, now })) : []
+  const tenant = Option.getOrUndefined(Schema.decodeUnknownOption(SupportOrganization)(directory[0]))
+  if (managed && tenant?.id !== org) return supportDenied
+  const tool = "identity_openSupportView"
+  const reply = try cells.command(cell, { kind: "tool", tool, acting: viewer, input, idem })
+  if (reply.kind === "refused") return { status: statusOf(reply.why), reply }
+  if (reply.kind !== "done") return supportUnavailable
+  const state = managed ? try organizationState(cells, org) : identityOf(reply.value)
+  if (!state || state.phase === "Purged") return supportDenied
+  const name = tenant?.name ?? org
+  const summary = `Slop support opened ${name} read-only`
+  const eventId = `${tool}:${org}:${reply.seq}`
+  const wallet = walletOf((try cells.read(cell, "billing", wholeOrg, edgeViewer))?.state)
+  const projects = lists ? try promise(() => lists.query({ kind: "projects", orgId: org, limit: 200, offset: 0 })) : []
+  const recent = lists ? try promise(() => lists.query({ kind: "activity", orgId: org, limit: 6, offset: 0 })) : []
+  const history = try orDie(Schema.decodeUnknownEffect(Schema.Array(SupportActivity))(recent))
+  const activity = try Effect.forEach(history.filter((entry) => entry.event_id !== eventId).slice(0, 5), (entry) => effect {
+    const kind = entry.event_kind
+    if (kind === tool) return { id: entry.event_id, summary, occurredAt: entry.occurred_at }
+    const id = try promise(() => digest("activity", entry.event_id))
+    const label = kind === "projects_create" ? "Created a project"
+      : chatProjectedTools.get(kind) ?? approvalProjectedTools.get(kind) ?? "Organization activity"
+    return { id, summary: label, occurredAt: entry.occurred_at }
+  })
+  const value = {
+    org, name, suspended: state.suspended, builders: tenant?.builders ?? (state.owners + state.admins + state.developers),
+    ...(wallet?.made ? {
+      plan: wallet.paidFor > 0 ? "Builder" : wallet.trialDays > 0 ? "Trial" : "No plan",
+      billCents: orgMargin(wallet).revenue,
+    } : {}),
+    projects: (try orDie(Schema.decodeUnknownEffect(Schema.Array(SupportProject))(projects))).map((project) => ({
+      id: project.project_id, name: project.name,
+    })),
+    activity,
+  }
+  const fingerprint = try promise(() => digest("support", JSON.stringify([viewer.principal, value])))
+  const recorded = try recordStaffSupportAccess(audit, {
+    fingerprint,
+    id: eventId, person: viewer.principal.person, org, cell: cellName(cell), area: tool, mode: "read", at: now, summary,
+  })
+  if (!recorded) return { status: 409, reply: refused({ kind: "Rejected", event: tool }) }
+  if (lists) {
+    try promise(() => lists.project({
+      kind: "activity", op: "upsert", orgId: org, projectId: "", eventId, eventKind: tool,
+      actor: "Slop support", summary, occurredAt: now,
+    }))
+  }
+  return { status: 200, reply: { kind: "done" as const, value, seq: reply.seq } }
+}
+
 effect function verifyPublicImport(url: string) {
   const config = try Effect.serviceOption(ProviderInputs)
   if (Option.isNone(config)) return "unavailable"
@@ -329,10 +403,27 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
   const needs = tool.instance.needs
   if (Option.isNone(who) || !permits(who.value, needs, mode)) return { status: 403, reply: refused({ kind: "NotPermitted", needs }) }
   if (tool.instance.stepUp === "Passkey" && !mayStepUp(who.value)) return { status: 403, reply: refused({ kind: "NotPermitted", needs: "Passkey" }) }
-  if (name === "builds_openDevice" && !(try mayOpenWork(at.cell, "infrastructure"))) return { status: 409, reply: refused({ kind: "NoLease" }) }
-  if ((name === "prd_sendToAgent" || name === "swarm_retryTask") && !(try mayOpenWork(at.cell, "generation"))) {
+  if (name === "billing_quotePlan" || name === "billing_approvePlan" || name === "billing_stopRenewal") {
+    const ceiling = (try Cells).membershipCeiling
+    const actor = who.value.principal
+    if (!(try planCheckoutAvailable()) || !ceiling || at.cell.kind !== "org" || actor.kind !== "person") {
+      return { status: 403, reply: refused({ kind: "NotPermitted", needs }) }
+    }
+    const held = try ceiling(at.cell.org, actor.person)
+    if (held.kind !== "member" || !isRecord(input.value) || held.revision !== input.value.revision) {
+      return { status: 409, reply: refused({ kind: "NotAnInput", issues: "The team changed. Request a new quote." }) }
+    }
+    const frame = try (try Cells).read(at.cell, "billing", wholeOrg, who.value)
+    const status = Schema.decodeUnknownOption(WalletStatus)(frame?.rows?.[0])
+    if (Option.isNone(status) || !status.value.organizationActive || status.value.organizationSuspended) {
+      return { status: 409, reply: refused({ kind: "NotAnInput", issues: "The workspace is inactive." }) }
+    }
+  }
+  if (name === "builds_openDevice" && !(try mayOpenWork(at.cell, "infrastructure", who.value))) return { status: 409, reply: refused({ kind: "NoLease" }) }
+  if ((name === "prd_sendToAgent" || name === "swarm_retryTask") && !(try mayOpenWork(at.cell, "generation", who.value))) {
     return { status: 409, reply: refused({ kind: "NoLease" }) }
   }
+  if (name === "identity_openSupportView") return try openSupportView(at.cell, who.value, raw, idem)
   if ((name === "chat_mergeThread" || name === "chat_mergeReady" || name === "chat_setAutoMerge") && (try mirroredProject(at.cell))) {
     return { status: 409, reply: refused({ kind: "NotAnInput", issues: "Merge the pull request on GitHub while this project is mirrored." }) }
   }
@@ -366,6 +457,16 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
     const org = at.cell.org
     if (project) try promise(() => project(org))
   }
+  if (reply.kind === "done" && who.value.principal.kind === "staff") {
+    if (name === "billing_readStaffMargin") {
+      const wallet = walletOf(reply.after)
+      if (!wallet) return supportUnavailable
+      return { status: 200, reply: { kind: "done" as const, value: { margin: orgMargin(wallet), netMargin: marginOf(wallet) }, seq: reply.seq } }
+    }
+    if (name === "identity_suspend" || name === "identity_reinstate") {
+      return { status: 200, reply: { kind: "done" as const, value: { suspended: name === "identity_suspend" }, seq: reply.seq } }
+    }
+  }
   if (name === "billing_topUp" && reply.kind === "done") return try openWalletCheckout(at.cell, who.value, reply.value, idem, url)
   if ((name === "billing_quoteFee" || name === "billing_acceptFee") && reply.kind === "done") {
     const { fee, feeCost } = try orDie(Schema.decodeUnknownEffect(FeeReceipt)(reply.value))
@@ -377,6 +478,13 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
 
 effect function signedIn(edge: Edge) {
   return try (try Credentials).evidence(edge.request)
+}
+
+effect function staffAccess(edge: Edge) {
+  if (!edge.request.headers.cookie || edge.request.headers.authorization || edge.request.headers["x-vibecloud-staff-token"]) return unauthorized(edge.url)
+  const evidence = try signedIn(edge)
+  if (evidence?.kind !== "session" && evidence?.kind !== "access") return unauthorized(edge.url)
+  return json({ staff: evidence.kind === "access" }, 200, { "cache-control": "private, no-store" })
 }
 
 effect function body(edge: Edge) {
@@ -586,8 +694,11 @@ effect function watch(edge: Edge) {
       Stream.mapEffect((frame) => effect {
         const current = try Effect.provideContext(currentViewer(edge, subscription), context)
         if (current === undefined) throw { kind: "Forbidden" as const }
-        if (area === "billing" && current.role !== "Owner" && current.role !== "Billing" && frame.rows) {
-          const rows = frame.rows.filter((row) => !isRecord(row) || (row.kind !== "domainOrder" && row.kind !== "domainRegistrar"))
+        if (area === "billing" && frame.rows) {
+          const manager = current.role === "Owner" || current.role === "Billing"
+          const plans = manager && (try Effect.provideContext(planCheckoutAvailable(), context))
+          const rows = frame.rows.filter((row) => !isRecord(row) || (row.kind !== "builderGrants" &&
+            (plans || row.kind !== "builderPlan") && (manager || (row.kind !== "domainOrder" && row.kind !== "domainRegistrar"))))
           return try sse("frame", { sub, frame: { ...frame, rows } })
         }
         if (area === "identity" && cell.kind === "org" && current.role !== undefined &&
@@ -614,8 +725,12 @@ effect function hook(edge: Edge, matched: ReadonlyArray<string>) {
   const owner = edge.hooks.get(vendor)
   if (owner === undefined) return json({ error: `no webhook for ${vendor}` }, 404)
   const bytes = new Uint8Array(edge.request.arrayBuffer catch () => new ArrayBuffer(0))
-  const events = owner.verify(webHeaders(edge.request.headers), bytes) catch () => undefined
-  if (events === undefined) return json({ error: "unsigned" }, 401)
+  const verified = try Effect.result(owner.verify(webHeaders(edge.request.headers), bytes))
+  if (verified._tag === "Failure") {
+    if (verified.failure.kind === "ProviderUnavailable") return json({ error: "provider unavailable" }, 503)
+    return json({ error: "unsigned" }, 401)
+  }
+  const events = verified.success
   if (vendor === "github" && events.some(event => event.type === "projects.github.pull_request")) {
     const applied = try Effect.result(acceptGitHubMerge(bytes))
     if (Result.isFailure(applied)) return json({ error: applied.failure }, 409)
@@ -678,6 +793,7 @@ export const routes: ReadonlyArray<Route> = [
   { method: "POST", under: "api", path: /^\/v1\/git\/pushed$/, answer: (edge) => gitDirectPushedRoute(edge) },
   { method: "POST", under: "mcp", path: /^$/, answer: (edge) => mcp(edge) },
   { method: "GET", under: "api", path: /^\/v1\/watch$/, answer: (edge) => watch(edge) },
+  { method: "GET", under: "api", path: /^\/v1\/staff\/access$/, answer: (edge) => staffAccess(edge) },
   { method: "GET", under: ".well-known", path: /^\/oauth-protected-resource(?:\/mcp)?$/, answer: (edge) => protectedResource(edge) },
   { method: "GET", under: ".well-known", path: /^\/oauth-authorization-server(?:\/auth)?$/, answer: (edge) => forwardAuth(edge, `${originOf(edge.url)}/auth/.well-known/oauth-authorization-server`) },
   { method: "GET", under: ".well-known", path: /^\/openid-configuration$/, answer: (edge) => forwardAuth(edge, `${originOf(edge.url)}/auth/.well-known/openid-configuration`) },

@@ -58,11 +58,14 @@ VC.tick((s) => {
 /* The month's figures in view follow what the clock metered. */
 let shown = null;
 VC.tick((s) => {
-  const now = `${s.billing.spentCents}/${VC.wallet(s).balance}`;
+  const wallet = VC.wallet(s);
+  const now = `${s.billing.spentCents}/${wallet.balance}/${wallet.trialLeft}/${wallet.used}/${wallet.included}`;
   if (now === shown) return;
   shown = now;
   VC.setText("spend", VC.ui.money(s.billing.spentCents));
-  VC.setText("balance", VC.ui.money(VC.wallet(s).balance));
+  VC.setText("balance", VC.ui.money(wallet.balance));
+  VC.setText("trial-left", VC.ui.money(wallet.trialLeft));
+  VC.setText("included-left", VC.ui.money(wallet.included - wallet.used));
 });
 
 if (!Studio.openExample()) {

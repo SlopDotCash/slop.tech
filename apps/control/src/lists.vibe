@@ -5,6 +5,7 @@ import { canRestore, parseProject, retentionDays } from "@vc/projects"
 import type { Cells } from "./cells.vibe"
 import type { D1DatabaseLike } from "./db.vibe"
 import { acting, permits } from "./edge.auth.vibe"
+import { marginOf, orgMargin, parseState as parseWallet } from "../gen/billing.effect.vibe"
 
 export const listKinds = [
   "projects",
@@ -110,7 +111,7 @@ export type ListProjectionUpdate =
       readonly kind: "activity"
       readonly op: "upsert"
       readonly orgId: OrgId
-      readonly projectId: ProjectId
+      readonly projectId: ProjectId | ""
       readonly eventId: string
       readonly actor: string
       readonly eventKind: string
@@ -390,6 +391,35 @@ async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate)
   ).bind(update.orphanId, update.resourceKind, update.resourceRef, update.orgId ?? null, update.status, update.detectedAt, update.seq, update.updatedAt, jsonOf(update.data)).run()
 }
 
+const currentMonth = (now: number) => new Date(now).toISOString().slice(0, 7)
+
+const ManagedOrganization = Schema.Struct({
+  id: Schema.NonEmptyString, name: Schema.NonEmptyString, slug: Schema.NonEmptyString, builders: Schema.Int,
+  revenueCents: Schema.NullOr(Schema.Int), costCents: Schema.NullOr(Schema.Int), marginCents: Schema.NullOr(Schema.Int),
+})
+
+async function organizationDirectory(db: D1DatabaseLike, org: OrgId | undefined, limit: number, offset: number, now: number) {
+  const rows = await db.prepare(`
+    SELECT o.id, o.name, o.slug,
+      (SELECT count(*) FROM member AS m
+        WHERE m.organizationId = o.id AND m.role IN ('owner','admin','developer')) AS builders,
+      m.revenue_cents AS revenueCents, m.cost_cents AS costCents, m.margin_cents AS marginCents
+    FROM control_organization_bootstrap AS boot
+    JOIN organization AS o ON o.id = boot.org_id
+    LEFT JOIN lists_margins AS m ON m.org_id = o.id AND m.period = ?
+    WHERE boot.ready = 1 AND (? IS NULL OR o.id = ?)
+    ORDER BY m.margin_cents IS NULL, m.margin_cents, o.name COLLATE NOCASE, o.id
+    LIMIT ? OFFSET ?
+  `).bind(currentMonth(now), org ?? null, org ?? null, limit, offset).all()
+  return Schema.decodeUnknownSync(Schema.Array(ManagedOrganization))(rows.results).map((row) => {
+    const { id, name, slug, builders, revenueCents, costCents, marginCents } = row
+    return {
+      id, name, slug, builders,
+      ...(revenueCents === null || costCents === null || marginCents === null ? {} : { revenueCents, costCents, marginCents }),
+    }
+  })
+}
+
 async function queryListRows(
   db: D1DatabaseLike,
   kind: ListKind,
@@ -425,6 +455,9 @@ async function queryListRows(
     })
   }
   if (kind === "orgs") {
+    if (await db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'control_organization_bootstrap'").first()) {
+      return organizationDirectory(db, orgId, limit, offset, now)
+    }
     const stmt = orgId !== undefined
       ? db.prepare("SELECT * FROM lists_orgs WHERE org_id = ? ORDER BY updated_at DESC LIMIT ? OFFSET ?").bind(orgId, limit, offset)
       : db.prepare("SELECT * FROM lists_orgs ORDER BY updated_at DESC LIMIT ? OFFSET ?").bind(limit, offset)
@@ -649,6 +682,42 @@ export function projectListHosts(hosts: AreaModule<string>["hosts"], lists: List
     ? { ...host, jobs: [...host.jobs, projection] } : host)
 }
 
+export function organizationListHosts(hosts: AreaModule<string>["hosts"], lists: ListsStore) {
+  const projection: Job<unknown, unknown> = {
+    name: "staff_margin",
+    when: () => true,
+    prepare: ({ key, accepted, before, event, now }) => effect {
+      const wallet = parseWallet(accepted)
+      if (key !== "" || !wallet?.made) return { kind: "skip" as const }
+      const prior = parseWallet(before)
+      if (prior?.made && !(typeof event === "object" && event !== null && "type" in event && event.type === "newMonth")) {
+        const a = orgMargin(prior)
+        const b = orgMargin(wallet)
+        if (a.revenue === b.revenue && a.providerCost === b.providerCost) return { kind: "skip" as const }
+      }
+      return { kind: "run" as const, input: now }
+    },
+    perform: (_key, accepted, idem, { cell, input, lastAttempt }) => effect {
+      const wallet = parseWallet(accepted)
+      const seq = Number(idem.slice(idem.lastIndexOf(":") + 1))
+      if (cell.kind !== "org" || !wallet || typeof input !== "number" || !Number.isSafeInteger(seq)) throw { retryable: false }
+      const { revenue, providerCost } = orgMargin(wallet)
+      const pending = Effect.tryPromise(() => lists.project({
+        kind: "margins", op: "upsert", orgId: cell.org, period: currentMonth(input),
+        revenueCents: revenue, costCents: providerCost, marginCents: marginOf(wallet), seq, updatedAt: input,
+      })) catch () => true
+      if (!pending) return []
+      if (!lastAttempt) throw { retryable: true }
+      return { events: [], result: true }
+    },
+    complete: (_key, input, pending) => effect {
+      if (pending === true) return { kind: "accepted" as const, detail: undefined, next: { input, afterMs: 60_000 } }
+    },
+  }
+  return hosts.map((host) => host.module === "billing" && host.cell === "org"
+    ? { ...host, jobs: [...host.jobs, projection] } : host)
+}
+
 export effect function projectAfterPump(lists: ListsStore, store: SqlDriver, ref: CellRef, now: number) {
   if (ref.kind === "thread") {
     const [mRow] = store.rows<{ readonly state: string; readonly seq: number }>("select state, seq from machine where area = 'chat' and key = ?", ref.thread)
@@ -785,7 +854,7 @@ export interface ListSubscription {
 
 const personIdPattern = /^[A-Za-z0-9_-]{1,128}$/
 
-function parsePersonId(raw: string | null): PersonId | undefined {
+export function parsePersonId(raw: string | null): PersonId | undefined {
   if (raw === null || raw === "") return undefined
   return ids.parse("PersonId", raw) ?? (personIdPattern.test(raw) ? (raw as PersonId) : undefined)
 }
@@ -814,18 +883,10 @@ function personOfEvidence(evidence: Evidence): PersonId | undefined {
 export effect function authorizeListRead(evidence: Evidence, kind: ListKind, org?: OrgId, person?: PersonId): boolean!!(Cells) {
   if (staffOnlyKinds.has(kind)) {
     const who = try Effect.option(acting(evidence, { kind: "platform" }, "read", `lists:${kind}`))
-    if (Option.isNone(who) || who.value.role !== "Staff") return false
-    if (org !== undefined) {
-      const audited = try Effect.option(acting(evidence, { kind: "org", org }, "read", `lists:${kind}`))
-      return Option.isSome(audited) && audited.value.role === "Staff"
-    }
-    return true
+    return Option.isSome(who) && who.value.role === "Staff"
   }
   if (kind === "waiting" && org === undefined && person !== undefined) {
-    const caller = personOfEvidence(evidence)
-    if (caller !== undefined && caller === person) return true
-    const staff = try Effect.option(acting(evidence, { kind: "platform" }, "read", "lists:waiting"))
-    return Option.isSome(staff) && staff.value.role === "Staff"
+    return personOfEvidence(evidence) === person
   }
   if (org === undefined) return false
   const who = try Effect.option(acting(evidence, { kind: "org", org }, "read", `lists:${kind}`))
@@ -870,7 +931,7 @@ export effect function handleGetList(
   const rawOffset = Number(url.searchParams.get("offset") ?? "0")
   const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, Math.floor(rawLimit)) : 50
   const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0
-  const now = rawKind === "deleted" ? try (try Clock).now : undefined
+  const now = rawKind === "deleted" || rawKind === "orgs" ? try (try Clock).now : undefined
   const items = try promise(() => svc.value.store.query({ kind: rawKind, orgId: org, projectId: project, personId: person, cell: rawCell, limit, offset, now }))
   return HttpServerResponse.jsonUnsafe({
     kind: rawKind,
@@ -879,5 +940,5 @@ export effect function handleGetList(
     items,
     limit,
     offset,
-  })
+  }, { headers: { "cache-control": "private, no-store" } })
 }

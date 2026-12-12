@@ -31,8 +31,7 @@
   const note = (s, icon, what) => s.audit.unshift({ icon, what, by: s.me.name, channel: "web", minutesAgo: 0 });
 
   const BUILDERS = ["Owner", "Admin", "Developer"];
-  const seatCents = (s) => VC.applyKey(s.billing.key, { plan: s.billing.planCents, provider: 0, markup: 0 }).plan;
-  const seatPrice = (s) => (seatCents(s) % 100 ? ui.usd(seatCents(s)) : ui.dollars(seatCents(s)));
+  const seatPrice = (s) => ui.dollars(s.plans.find((p) => p.id === "builder").price * 100);
   const memberRoles = (s) => s.roles.filter(([r]) => r !== "Reviewer" && (r !== "Owner" || mine(s) === "Owner"));
   const outranks = (s, role) => role === "Owner" && mine(s) !== "Owner";
   const member = (s, email) => s.team.find((m) => m.email === email);
@@ -40,7 +39,7 @@
   const manages = (s) => MANAGERS.includes(mine(s)) && !s.org.suspended;
   const owns = (s) => mine(s) === "Owner" && !s.org.suspended;
   const lastOwner = (s, m) => m.role === "Owner" && !m.pending && s.team.filter((x) => x.role === "Owner" && !x.pending).length === 1;
-  const countSeats = (s) => { s.org.seats = s.team.filter((m) => !m.pending && BUILDERS.includes(m.role)).length; };
+  VC.rosterChanged = (s) => { s.billing.rosterRevision = (s.billing.rosterRevision || 0) + 1; };
   const needsOwner = (s) => `${s.org.name} needs another owner first`;
   const RANK = { Owner: 0, Admin: 1, Developer: 2, Billing: 3 };
   const sorted = (s) => [...s.team].sort((a, b) => (a.pending ? 1 : 0) - (b.pending ? 1 : 0) || RANK[a.role] - RANK[b.role]);
@@ -133,8 +132,10 @@
     if (lastOwner(s, m)) { VC.toast(needsOwner(s)); return; }
     const stops = !m.pending && BUILDERS.includes(m.role) && !BUILDERS.includes(role);
     if (stops && !el.dataset.confirmed) { Object.assign(s.ui, { dialog: "change-role", dialogArg: m.email, roleTo: role }); return; }
+    if (!BUILDERS.includes(m.role) && BUILDERS.includes(role)) m.seat = crypto.randomUUID();
+    if (stops) delete m.seat;
     m.role = role;
-    countSeats(s);
+    VC.rosterChanged(s);
     if (stops) {
       if (VC.orphan) VC.orphan(s, m, "role");
       dropLogins(s, m);
@@ -179,7 +180,7 @@
       const e = ends(s, m);
       const me = m.email === s.me.email;
       const ended = [[e.sessions, "agent session"], [e.machines, "machine"], [e.boxes, "cloud box"]].filter(([n]) => n).map(([n, word]) => ui.plural(n, word));
-      const seat = BUILDERS.includes(m.role) && VC.may("usage") ? ` From next month the bill drops by ${seatPrice(s)}.` : "";
+      const seat = VC.covered(s, m) && VC.may("usage") ? " This paid seat stops renewing at the next billing date." : "";
       const keys = loginWords(s, m, ["key", "metered"]);
       const text = `${me ? "You lose" : `${m.name} loses`} access to ${s.org.name} now.${ended.length ? ` ${ended.join(", ")} end${ended.length === 1 && !/s$/.test(ended[0]) ? "s" : ""}.` : ""}${keys ? ` ${keys.replace(/^./, (x) => x.toUpperCase())}.` : ""}${seat}`;
       return ui.consequence({ text, button: me ? "Leave" : "Remove", act: "remove-member", data: { email: m.email } });
@@ -192,7 +193,7 @@
     if (!m) return;
     const me = m.email === s.me.email;
     s.team = s.team.filter((x) => x !== m);
-    countSeats(s);
+    VC.rosterChanged(s);
     if (VC.orphan) VC.orphan(s, m);
     dropLogins(s, m);
     s.inbox.filter((i) => !i.done && i.approve && i.by === m.email).forEach((i) => {
@@ -217,7 +218,7 @@
     render: (s) => `<form class="stack loose" data-submit="invite" novalidate>
         <label class="field"><span>Email</span><input class="input" id="team-invite-email" type="email" data-model="ui.invite.email" value="${esc(s.ui.invite.email)}" autocomplete="off"></label>
         <div class="ways team-roles" role="radiogroup" aria-label="Role">${memberRoles(s).map(([r, what]) => `<button type="button" role="radio" class="way" aria-checked="${s.ui.invite.role === r}" data-act="set" data-path="ui.invite.role" data-value="${r}"><span class="way-radio" aria-hidden="true"></span><span class="stack tight"><strong>${r}</strong><span class="small quiet">${esc(what)}</span></span></button>`).join("")}</div>
-        <div class="row end"><span class="num small quiet grow">${!BUILDERS.includes(s.ui.invite.role) ? "Free" : s.billing.trial ? `Free during the trial, then ${ui.dollars(s.plans.find((x) => x.id === "builder").price * 100)} a month${s.billing.key && seatCents(s) < s.plans.find((x) => x.id === "builder").price * 100 ? `, ${seatPrice(s)} with ${s.billing.key.code}` : ""}` : `${seatPrice(s)} a month from next month`}</span>${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}<button type="submit" class="btn primary">${ui.icon("send")}<span>Send invite</span></button></div>
+        <div class="row end"><span class="num small quiet grow">${!BUILDERS.includes(s.ui.invite.role) ? "Free" : s.billing.trial ? `Free during the trial, then ${seatPrice(s)} a month.` : `${seatPrice(s)} a month after joining. Generation starts after an Owner or Billing member approves the price and Stripe confirms payment.`}</span>${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}<button type="submit" class="btn primary">${ui.icon("send")}<span>Send invite</span></button></div>
       </form>`,
   });
   VC.on("invite", () => {

@@ -1,7 +1,7 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: Attach files to a prompt or message"
-import { advertisedCommit, ArtifactsRepoReply, ArtifactsTokenReply, ListingSchema, SourceRevisionSchema, artifactsRepoName, readSurplusMessage, surplusModel } from "@vc/kit"
+import { advertisedCommit, ArtifactsRepoReply, ArtifactsTokenReply, ListingSchema, SourceRevisionSchema, artifactsRepoName, ids, readSurplusMessage, surplusModel } from "@vc/kit"
+import type { ActiveBuilds, BuildOwner, BuildReservation, Endpoints, IdemKey, OrgId, ProjectId, SourceRecovery } from "@vc/kit"
 import { repositoryCommand } from "./repository.vibe"
-import type { Endpoints, IdemKey, OrgId, ProjectId, SourceRecovery } from "@vc/kit"
 import { formatAttachmentPromptContext, stripDataUrlPrefix, type PromptAttachment } from "./attachments.ts"
 import { entryWithListing, viewPath, type GeneratedAppFile } from "./scaffold.ts"
 import starter from "./starter.json" with { type: "json" }
@@ -28,6 +28,7 @@ interface Workspace {
 
 interface EditorOperation {
   readonly operationId: IdemKey
+  readonly owner?: BuildOwner
   readonly canPublish: boolean!!
 }
 
@@ -36,7 +37,10 @@ const StudioContext = Schema.Struct({
   requirements: Schema.optional(Schema.String.check(Schema.isMaxLength(32000))),
   listing: Schema.optional(ListingSchema),
 })
-type WorkspaceRead = Workspace & EditorOperation & { readonly threadSha?: string }
+type WorkspaceRead = Workspace & EditorOperation & {
+  readonly threadSha?: string
+  readonly cache?: { readonly kind: "instruction" | "repair"; readonly files: Readonly<Record<string, string>> }
+}
 const EditorSnapshot = Schema.fromJsonString(Schema.Struct({
   files: Schema.Record(Schema.String.check(Schema.isPattern(viewPath)), Schema.String),
   entry: Schema.String,
@@ -49,6 +53,7 @@ type WorkspaceSeed =
 
 export interface WorkspaceExecInput extends Workspace {
   readonly baseSha?: string | null
+  readonly createOnly?: boolean
   readonly context?: typeof StudioContext.Type
   readonly files: ReadonlyArray<GeneratedAppFile>
   readonly commitMessage: string
@@ -92,6 +97,7 @@ schema HarnessResponse {
 const Sandbox = Schema.Struct({
   id: Schema.String.check(Schema.isPattern(/^bx_[23456789abcdefghjkmnpqrstuvwxyz]{8}$/)),
   name: Schema.NonEmptyString,
+  labels: Schema.optional(Schema.Struct({ slop: Schema.optional(Schema.String) })),
   state: Schema.NonEmptyString,
 })
 schema BoatSandboxReply {
@@ -99,7 +105,7 @@ schema BoatSandboxReply {
   type: "sandbox.created" | "sandbox.info"
   sandbox: Sandbox
 }
-type Editor = { readonly sandbox: typeof Sandbox.Type; readonly created: boolean }
+type Editor = { readonly sandbox: typeof Sandbox.Type; readonly created: boolean; readonly reservation?: BuildReservation }
 type Publication = EditorOperation & (WorkspaceExecInput | (Workspace & { readonly recovery: SourceRecovery }) | (WorkspaceMergeInput & { readonly operation: "merge" | "rebase" }))
 
 const Recovered = Schema.fromJsonString(Schema.Struct({
@@ -182,13 +188,13 @@ effect function verifiedRepository(raw: unknown, expected: { readonly name: stri
   return remote.origin === origin ? { name: expected.name, remote: remote.href } : undefined
 }
 
-effect function workspaceHead(remote: string, token: string) {
+effect function workspaceHead(remote: string, token: string, candidates: ReadonlyArray<string>) {
   const request = HttpClientRequest.setHeader(HttpClientRequest.get(`${remote}/info/refs?service=git-upload-pack`), "authorization", `Bearer ${token}`)
   const response = HttpClient.execute(request) catch effect () => { throw retryable }
   if (response.status !== 200) throw retryable
   const refs = response.arrayBuffer catch effect () => { throw retryable }
   const bytes = new Uint8Array(refs)
-  for (const ref of ["refs/heads/main", "HEAD"]) {
+  for (const ref of candidates) {
     const sha = advertisedCommit(bytes, ref)
     if (sha) return { ref, sha }
   }
@@ -294,7 +300,12 @@ const verifyHead = [
   "git rev-parse HEAD",
 ]
 
-const publishHead = ['upstream push "$SLOP_REPO_URL" "HEAD:$target"', ...verifyHead]
+const publishHead = (createOnly = false) => [
+  createOnly
+    ? 'upstream push --force-with-lease="$target:" "$SLOP_REPO_URL" "HEAD:$target"'
+    : 'upstream push "$SLOP_REPO_URL" "HEAD:$target"',
+  ...verifyHead,
+]
 
 const inspectStarter = `node --input-type=module -e '
 import fs from "node:fs";
@@ -341,7 +352,7 @@ process.stdout.write(snapshot());
 '`,
 ].join("\n")
 
-const writeFilesScript = [
+const writeFilesScript = (createOnly?: boolean) => [
   ...gitSetup,
   'target="$threadRef"',
   'if hasRef "$target"; then base="$target"; elif hasRef refs/heads/main; then base=refs/heads/main; else base=HEAD; fi',
@@ -378,7 +389,7 @@ for (const [name, content] of writes) {
 '`,
   "git add --force --ignore-removal -- .",
   'if ! git diff --cached --quiet; then git commit -q -m "$SLOP_MESSAGE"; fi',
-  ...publishHead,
+  ...publishHead(createOnly),
 ].join("\n")
 
 const checkedThread = [
@@ -408,10 +419,98 @@ const mergeScript = [
   'if hasRef "$target"; then upstream fetch --no-tags "$SLOP_REPO_URL" "$target"; git checkout -q -B main FETCH_HEAD; fi',
   ...checkedThread,
   'if hasRef "$target"; then git merge --no-edit FETCH_HEAD; else git reset --hard FETCH_HEAD; fi',
-  ...publishHead,
+  ...publishHead(),
 ].join("\n")
 
-export function makeChatProviders(secrets: Readonly<Record<string, string>>, endpoints: Endpoints) {
+function boatEditors(sandboxes: string, boatHeaders: Record<string, string>, activeBuilds?: ActiveBuilds) {
+  effect function readSandbox(id: string) {
+    if (!Schema.is(Sandbox.fields.id)(id)) throw terminal
+    const raw = try editorRequest(getJson(`${sandboxes}/${id}`, boatHeaders, true))
+    if (raw === undefined) return undefined
+    const reply = Schema.decodeUnknownEffect(BoatSandboxReply)(raw) catch effect () => { throw terminal }
+    if (reply.type !== "sandbox.info" || reply.sandbox.id !== id) throw terminal
+    return reply.sandbox
+  }
+
+  effect function editorFor(input: Workspace & EditorOperation, reading = false): Editor!ProviderFailure!HttpClient.HttpClient {
+    const ttlSeconds = 600
+    const reservation = activeBuilds && input.owner ? try activeBuilds.reserve({
+      kind: "editor", org: input.org, owner: input.owner, ttlSeconds,
+      operation: reading ? `snapshot:${ids.make("IdemKey")}` : input.operationId,
+    }) : undefined
+    const name = reservation?.name ?? `slop-${input.org}-${input.project}-${input.thread}`
+    if (reservation?.sandboxId) {
+      const current = try readSandbox(reservation.sandboxId)
+      if (!current || current.name !== name || current.labels?.slop !== reservation.idempotencyKey) throw terminal
+      return { sandbox: current, created: true, reservation }
+    }
+    if (!reservation && !reading && input.sandboxId) {
+      const prior = try readSandbox(input.sandboxId)
+      const abbreviated = `thr-${input.thread.replace(/[^a-z0-9-]/gi, "").toLowerCase().slice(0, 28)}`
+      if (prior && prior.name !== abbreviated) {
+        if (prior.name !== name) throw terminal
+        if (!["archived", "archiving", "error"].includes(prior.state)) return { sandbox: prior, created: false }
+      }
+    }
+    const headers = { ...boatHeaders, "idempotency-key": reservation?.idempotencyKey ?? `${reading ? "snapshot" : "editor"}:${input.operationId}` }
+    const raw = try editorRequest(postJson(sandboxes, headers, {
+      name, type: "default", ttlSeconds, noEnv: true,
+      ...(reservation ? { labels: { slop: reservation.idempotencyKey } } : {}),
+    }))
+    const reply = Schema.decodeUnknownEffect(BoatSandboxReply)(raw) catch effect () => { throw terminal }
+    if (reply.type !== "sandbox.created" || reply.sandbox.name !== name) throw terminal
+    if (activeBuilds && reservation) {
+      if (reply.sandbox.labels?.slop !== reservation.idempotencyKey) throw terminal
+      try activeBuilds.attach(reservation, reply.sandbox)
+    }
+    return { sandbox: reply.sandbox, created: true, reservation }
+  }
+
+  effect function waitForEditor(editor: Editor) {
+    let current = editor.sandbox
+    for (let attempt = 0; ; attempt += 1) {
+      if (["ready", "idle", "running"].includes(current.state)) return true
+      if (!["provisioning", "provisioned", "cloning"].includes(current.state)) return false
+      try sleep(attempt === 0 ? "100 millis" : "1 second")
+      const refreshed = try readSandbox(current.id)
+      if (!refreshed || refreshed.name !== current.name || (editor.reservation && refreshed.labels?.slop !== editor.reservation.idempotencyKey)) return false
+      current = refreshed
+    }
+  }
+
+  effect function deleteSandbox(id: string) {
+    const req = HttpClientRequest.setHeaders(HttpClientRequest.delete(`${sandboxes}/${id}`), {
+      ...boatHeaders, "x-ascii-confirm-delete": id,
+    })
+    const response = HttpClient.execute(req) catch effect () => { throw retryable }
+    if (response.status !== 404 && (response.status < 200 || response.status >= 300)) {
+      throw response.status >= 500 || response.status === 408 || response.status === 429 ? retryable : terminal
+    }
+  }
+
+  const authorization = (editor: Editor, input: EditorOperation) => effect {
+    if (activeBuilds && (!editor.reservation || !(try Effect.isSuccess(activeBuilds.guard(editor.reservation, editor.sandbox.id))))) return false
+    return try input.canPublish
+  }
+
+  effect function startEditor(editor: Editor, authorized: boolean!!) {
+    const ready = Effect.timeout(waitForEditor(editor), "60 seconds") catch () => false
+    if (!ready) throw retryable
+    const sandbox = editor.sandbox.id
+    const endpoint = `${sandboxes}/${sandbox}/commands`
+    if (!(try authorized)) throw terminal
+    if (editor.created) {
+      const setup = Effect.timeout(postJson(endpoint, boatHeaders, { command: editorBootstrap, timeoutSeconds: 180 }), "190 seconds") catch () => undefined
+      const installed = finishedCommand(setup)
+      if (!installed?.success || installed.exitCode !== 0) throw retryable
+    }
+    return endpoint
+  }
+
+  return { editorFor, startEditor, authorization, deleteSandbox }
+}
+
+export function makeChatProviders(secrets: Readonly<Record<string, string>>, endpoints: Endpoints, activeBuilds?: ActiveBuilds) {
   const llmBase = trimSlash(endpoints.llm)
   const artifactsBase = trimSlash(endpoints.artifacts)
   const harnessBase = trimSlash(endpoints.harness)
@@ -446,53 +545,7 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
   const repoAuth = { authorization: `Bearer ${artifactsToken}` }
   const nsUrl = `${artifactsBase}/client/v4/accounts/${encodeURIComponent(cfAccountId)}/artifacts/namespaces/${encodeURIComponent(artifactsNamespace)}`
 
-  effect function readSandbox(id: string) {
-    if (!Schema.is(Sandbox.fields.id)(id)) throw terminal
-    const raw = try editorRequest(getJson(`${sandboxes}/${id}`, boatHeaders, true))
-    if (raw === undefined) return undefined
-    const reply = Schema.decodeUnknownEffect(BoatSandboxReply)(raw) catch effect () => { throw terminal }
-    if (reply.type !== "sandbox.info" || reply.sandbox.id !== id) throw terminal
-    return reply.sandbox
-  }
-
-  effect function editorFor(input: Workspace & EditorOperation, reading = false): Editor!ProviderFailure!HttpClient.HttpClient {
-    const name = `slop-${input.org}-${input.project}-${input.thread}`
-    if (input.sandboxId && !reading) {
-      const prior = try readSandbox(input.sandboxId)
-      const abbreviated = `thr-${input.thread.replace(/[^a-z0-9-]/gi, "").toLowerCase().slice(0, 28)}`
-      if (prior && prior.name !== abbreviated) {
-        if (prior.name !== name) throw terminal
-        if (!["archived", "archiving", "error"].includes(prior.state)) return { sandbox: prior, created: false }
-      }
-    }
-    const headers = { ...boatHeaders, "idempotency-key": `${reading ? "snapshot" : "editor"}:${input.operationId}` }
-    const raw = try editorRequest(postJson(sandboxes, headers, { name, type: "default", ttlSeconds: 600, noEnv: true }))
-    const reply = Schema.decodeUnknownEffect(BoatSandboxReply)(raw) catch effect () => { throw terminal }
-    if (reply.type !== "sandbox.created" || reply.sandbox.name !== name) throw terminal
-    return { sandbox: reply.sandbox, created: true }
-  }
-
-  effect function waitForEditor(editor: Editor) {
-    let current = editor.sandbox
-    for (let attempt = 0; ; attempt += 1) {
-      if (["ready", "idle", "running"].includes(current.state)) return true
-      if (!["provisioning", "provisioned", "cloning"].includes(current.state)) return false
-      try sleep(attempt === 0 ? "100 millis" : "1 second")
-      const refreshed = try readSandbox(current.id)
-      if (!refreshed || refreshed.name !== current.name) return false
-      current = refreshed
-    }
-  }
-
-  effect function deleteSandbox(id: string) {
-    const req = HttpClientRequest.setHeaders(HttpClientRequest.delete(`${sandboxes}/${id}`), {
-      ...boatHeaders, "x-ascii-confirm-delete": id,
-    })
-    const response = HttpClient.execute(req) catch effect () => { throw retryable }
-    if (response.status !== 404 && (response.status < 200 || response.status >= 300)) {
-      throw response.status >= 500 || response.status === 408 || response.status === 429 ? retryable : terminal
-    }
-  }
+  const { editorFor, startEditor, authorization, deleteSandbox } = boatEditors(sandboxes, boatHeaders, activeBuilds)
 
   effect function artifactsRemoteFor(org: string, project: string) {
     if (artifactsBase === "" || cfAccountId === "" || artifactsToken === "") return undefined
@@ -503,19 +556,7 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
 
   const missingRepo = { pushed: false as const, message: "Could not access the project repository. Check repository permissions and retry." }
   const noEditor = { pushed: false as const, message: "Could not start a build machine. Check Boat availability and retry." }
-
-  effect function startEditor(editor: Editor) {
-    const ready = Effect.timeout(waitForEditor(editor), "60 seconds") catch () => false
-    if (!ready) throw retryable
-    const sandbox = editor.sandbox.id
-    const endpoint = `${sandboxes}/${sandbox}/commands`
-    if (editor.created) {
-      const setup = Effect.timeout(postJson(endpoint, boatHeaders, { command: editorBootstrap, timeoutSeconds: 180 }), "190 seconds") catch () => undefined
-      const installed = finishedCommand(setup)
-      if (!installed?.success || installed.exitCode !== 0) throw retryable
-    }
-    return endpoint
-  }
+  const blocked = { pushed: false as const, message: "Work stopped. Check your membership, project and billing status before retrying." }
 
   effect function mintToken(name: string, scope: "read" | "write") {
     const tokenRaw = Effect.timeout(postJson(`${nsUrl}/tokens`, repoAuth, { repo: name, scope, ttl: 300 }), "10 seconds") catch () => undefined
@@ -525,20 +566,35 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
   }
 
   effect function readWorkspace(input: WorkspaceRead): WorkspaceSeed!ProviderFailure!HttpClient.HttpClient {
+    if ((activeBuilds && !input.owner) || !(try input.canPublish)) throw terminal
     const repo = try artifactsRemoteFor(input.org, input.project)
     if (!repo) throw retryable
+    if (!(try input.canPublish)) throw terminal
     const token = try mintToken(repo.name, "read")
-    if (input.threadSha !== undefined && (!Schema.is(SourceRevisionSchema.fields.sha)(input.threadSha) || input.branch !== `thread/${input.thread}`)) throw terminal
-    const head = input.threadSha === undefined
-      ? try editorRequest(workspaceHead(repo.remote, token))
-      : { ref: `refs/heads/${input.branch}`, sha: input.threadSha }
+    if (input.branch !== `thread/${input.thread}` || (input.threadSha !== undefined && !Schema.is(SourceRevisionSchema.fields.sha)(input.threadSha))) throw terminal
+    const branch = `refs/heads/${input.branch}`
+    const head = input.threadSha !== undefined && !input.cache
+      ? { ref: branch, sha: input.threadSha }
+      : try editorRequest(workspaceHead(repo.remote, token, input.threadSha ? [branch] : [branch, "refs/heads/main", "HEAD"]))
+    if (input.threadSha === undefined && head?.ref === branch) {
+      return { kind: "blocked", message: "This branch already exists outside the chat. Start a new thread to use the current project." }
+    }
+    if (!head && input.threadSha) return { kind: "blocked", message: "The thread branch is unavailable. Check the repository before continuing." }
+    if (input.cache?.kind === "repair" && (!input.threadSha || head?.sha !== input.threadSha)) {
+      return { kind: "blocked", message: "The branch changed after checks ran. Send a new instruction to use its latest revision." }
+    }
     if (!head) return { kind: "empty" }
     const { ref, sha } = head
     if (!(try input.canPublish)) throw terminal
+    if (input.cache && input.threadSha === sha && Object.keys(input.cache.files).length > 0) {
+      return { kind: "ready", sha, files: input.cache.files }
+    }
     return try Effect.acquireUseRelease(
       editorFor(input, true),
       (editor) => effect {
-        const endpoint = try startEditor(editor)
+        const authorized = authorization(editor, input)
+        const endpoint = try startEditor(editor, authorized)
+        if (!(try authorized)) throw terminal
         const command = try Effect.timeoutOrElse(postJson(endpoint, boatHeaders, {
           command: readSnapshotScript,
           timeoutSeconds: 120,
@@ -548,24 +604,27 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
             SLOP_REF: ref, SLOP_SHA: sha, GIT_TERMINAL_PROMPT: "0",
           },
         }), { duration: "130 seconds", orElse: () => Effect.fail(retryable) })
+        if (!(try authorized)) throw terminal
         return try decodeSnapshot(command, sha)
       },
-      (editor) => editorRequest(deleteSandbox(editor.sandbox.id)) |> Effect.ignore(%),
+      (editor) => Effect.ignore(activeBuilds ? activeBuilds.remove(editor.sandbox.id) : editorRequest(deleteSandbox(editor.sandbox.id))),
     )
   }
 
   effect function execute(editor: Editor, input: Publication, repo: { readonly name: string; readonly remote: string }): WorkspaceExecResult!!HttpClient.HttpClient {
-    const endpoint = startEditor(editor) catch () => undefined
+    const authorized = authorization(editor, input)
+    const endpoint = startEditor(editor, authorized) catch () => undefined
     if (!endpoint) return noEditor
     const sandbox = editor.sandbox.id
+    if (!(try authorized)) return blocked
     const token = mintToken(repo.name, "write") catch () => undefined
     if (!token) return missingRepo
-    if (!(try input.canPublish)) return { pushed: false, message: "Work stopped before publishing. Check the project and billing status before retrying." }
+    if (!(try authorized)) return blocked
     const writing = "files" in input
     const recovering = "recovery" in input
     const rebasing = !writing && !recovering && input.operation === "rebase"
     const execRaw = Effect.timeout(postJson(endpoint, boatHeaders, {
-      command: recovering ? [editorPath, repositoryCommand].join("\n") : writing ? writeFilesScript : rebasing ? rebaseScript : mergeScript,
+      command: recovering ? [editorPath, repositoryCommand].join("\n") : writing ? writeFilesScript(input.createOnly) : rebasing ? rebaseScript : mergeScript,
       timeoutSeconds: 120,
       ...(writing ? { stdin: JSON.stringify({ files: input.files, starter, previousEntry: input.previousEntry, baseSha: input.baseSha, context: input.context }) } : rebasing ? { stdin: JSON.stringify({ starter }) } : {}),
       env: {
@@ -577,6 +636,7 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
       },
     }), "130 seconds") catch () => undefined
     const command = finishedCommand(execRaw)
+    if (!(try authorized)) return blocked
     if (command) {
       const { stdout, stderr, success, exitCode } = command
       if (recovering) {
@@ -615,23 +675,49 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
   }
 
   effect function publish(input: Publication): WorkspaceExecResult!!HttpClient.HttpClient {
+    if (Boolean(activeBuilds) !== Boolean(input.owner) || !(try input.canPublish)) return blocked
     if (!boatKey || !boatBase) return { pushed: false, message: "Build machines are not configured. Ask your administrator to connect Boat and retry." }
     if ("files" in input && input.context && !Schema.is(StudioContext)(input.context)) {
       return { pushed: false, message: "The project requirements or sharing details are too long. Shorten them and retry." }
     }
     if (input.branch !== `thread/${input.thread}`) return { pushed: false, message: "The workspace branch does not match the thread. Reopen the thread and retry." }
+    const publication = input.owner && {
+      org: input.org, project: input.project, operation: input.operationId, owner: input.owner,
+      ref: "operation" in input && input.operation === "merge" ? "refs/heads/main" : `refs/heads/${input.branch}`,
+      request: JSON.stringify("files" in input
+        ? [input.thread, input.commitMessage, input.previousEntry, { baseSha: input.baseSha, createOnly: input.createOnly, context: input.context }, input.files.map(({ path, content }) => [path, content])]
+        : "recovery" in input
+          ? [input.thread, "recover", input.recovery.action, input.recovery.branch, input.recovery.head, input.recovery.selected, input.recovery.tree]
+          : [input.thread, input.operation, input.sha]),
+    }
+    if (activeBuilds && publication) {
+      const replay = try Effect.result(activeBuilds.recoverPush(publication))
+      if (Result.isFailure(replay)) return blocked
+      if (replay.success) {
+        if (!(try input.canPublish)) return blocked
+        return { pushed: true, ...replay.success }
+      }
+    }
     const repo = try artifactsRemoteFor(input.org, input.project)
     if (repo === undefined) return missingRepo
     return Effect.acquireUseRelease(
       editorFor(input),
-      (editor) => execute(editor, input, repo),
+      (editor) => effect {
+        const result = try execute(editor, input, repo)
+        if (activeBuilds && publication && result.pushed) try activeBuilds.recordPush(publication, result)
+        return result
+      },
       (editor, exit) => effect {
+        if (activeBuilds) {
+          try Effect.ignore(activeBuilds.remove(editor.sandbox.id))
+          return
+        }
         const pushed = Exit.isSuccess(exit) && exit.value.pushed
         if (pushed ? "operation" in input && input.operation === "merge" : editor.created) {
           editorRequest(deleteSandbox(editor.sandbox.id)) catch () => undefined
         }
       },
-    ) catch (failure) => failure.paymentRequired
+    ) catch (failure) => "paymentRequired" in failure && failure.paymentRequired
       ? { pushed: false as const, message: "Boat declined the build. Ask your administrator to check the plan and build credits, then retry." }
       : noEditor
   }

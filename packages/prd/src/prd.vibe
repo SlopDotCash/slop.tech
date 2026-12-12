@@ -3,7 +3,7 @@ import {
   CellStore, accept, bindTools, builderPerson, defineArea, emit, host, ids, wholeState,
 } from "@vc/kit"
 import type {
-  CellRef, GenMachine, InstanceKey, Lens, OrgId, ProjectId, ThreadId, ToolError,
+  BuildOwner, CellRef, GenMachine, InstanceKey, Lens, OrgId, ProjectId, ThreadId, ToolError,
 } from "@vc/kit"
 import * as Prd from "../gen/prd.effect.vibe"
 import type { Count, Event, Section, Shown, Standing } from "../gen/prd.effect.vibe"
@@ -168,6 +168,7 @@ function sectionAt(input: { readonly org: string; readonly project: string; read
 }
 
 interface PrdDetail {
+  readonly owner?: BuildOwner
   readonly person?: string
   readonly text?: SectionText
   readonly sent?: SentStory
@@ -247,7 +248,7 @@ const prdTools = bindTools(
           title: current.title, body: current.body,
           handoffs: [sent, ...current.handoffs.filter((prior) => prior.id !== input.id && current.state.stories.includes(prior.id))],
         }
-        const { after } = try send(key, { type: "sendToAgent", id: input.id }, undefined, { text, sent, person: builderPerson(acting) } satisfies PrdDetail)
+        const { after } = try send(key, { type: "sendToAgent", id: input.id }, undefined, { text, sent, person: builderPerson(acting), owner: acting.owner } satisfies PrdDetail)
         return { ...sectionSnapshotOf(after as Section), thread }
       },
     },
@@ -298,7 +299,7 @@ schema CatchUpMsg {
 }
 
 const prdEmits = [
-  emit<Section, PrdDetail | undefined, { readonly thread: string; readonly section: string; readonly storyId: number; readonly version: number; readonly prompt: string; readonly person?: string }>(
+  emit<Section, PrdDetail | undefined, { readonly thread: string; readonly section: string; readonly storyId: number; readonly version: number; readonly prompt: string; readonly person?: string; readonly owner?: BuildOwner }>(
     Prd.emitPrdSendChat.instance,
     (_after, _before, detail, key) => {
       if (!detail?.sent || !detail.text) return undefined
@@ -309,6 +310,7 @@ const prdEmits = [
         storyId: id,
         version: detail.sent.version,
         person: detail.person,
+        owner: detail.owner,
         prompt: `Update story ${id} for “${detail.text.title}” to match this PRD section.\n\n${detail.text.body}`,
       }
     },

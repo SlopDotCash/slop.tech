@@ -225,7 +225,9 @@ pure def steer(t: Thread, by: Actor): Thread =
 ### A thread is handed in for review only when nothing it started is still running
 
 A new thread reads the project on main, or the repository's default branch
-if main does not yet exist. A plan records the commit it read. An imported
+if main does not yet exist. If its branch name is already taken before
+the thread has recorded a commit, it stops before generation and leaves
+the existing branch untouched. A plan records the commit it read. An imported
 project outside the editor's supported format stops before generation.
 
 Only its agent hands it in, so a working thread whose agent was stopped is
@@ -234,6 +236,11 @@ thread branch and full Git commit. Checks must report on that same revision.
 A push starts checks. A preview becomes available only after those checks
 pass and Hosting confirms the preview for that revision. Results for an
 earlier revision cannot unlock the current preview.
+
+In Changes, a builder can search the current diff by file path or patch
+text. Clearing the search shows every changed file. In Preview, switching
+between desktop, tablet and mobile widths keeps the same verified app
+running. On narrow screens the tablet preview scrolls within the panel.
 
 **Undo this change** compares the completed thread commit against its
 current branch, or main after merging. A builder reviews the inverse before
@@ -1153,7 +1160,7 @@ pure val acceptIdentityMemberLeftChat: W::Wire = {
 }
 pure val acceptBillingPauseChat: W::Wire = {
   name: "billingPauseChat", side: W::Accept, from: "billing",
-  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
   to: "chat", does: "setPaused", as: "VibeCloud", onRefused: W::Drop, machine: reflected
 }
 pure val acceptProjectsHaltChat: W::Wire = {

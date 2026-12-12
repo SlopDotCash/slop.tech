@@ -743,8 +743,12 @@ Spec: [billing](../billing/). Prototype: `#usage`, `#pricing`.
   credit. Billing members, reviewers and pending invitations are free.
   A team with three builders pays $75 and shares $15 in credit.
   Mid-month additions require approval by an Owner or Billing member
-  for the prorated amount. Only a confirmed payment enables generation
-  for the added builder. Removing a seat ends its renewal.
+  for the prorated amount and the corresponding share of the $5 credit.
+  A builder added halfway through the term costs $12.50 and adds $2.50.
+  Slop rounds fractional cents of credit down. Only a confirmed payment
+  enables generation for the added builder. Removing a seat ends its
+  renewal. The workspace can close once any outstanding checkout is
+  resolved and its subscription has ended. Closing invalidates quotes.
 - **Wallet**: prepaid dollars that pay for usage past what the plan includes;
   the plan fee is charged to the card, which an Owner or a Billing member
   changes on Billing. Only an Owner or a Billing member moves money: tops
@@ -862,6 +866,13 @@ members can still sign in, read and pay; nothing new starts until staff reinstat
 it. Open a read-only summary of an organization ("Open read-only" on its
 row) to answer a question; the visit is recorded in its Activity, where its Owners and Admins
 see it.
+
+The staff console currently supports the organization directory and
+audited support visits. The directory uses verified membership counts.
+Machine counts and spend by project still need a source. The console
+shows unavailable values until those measurements exist. Key changes,
+cleanup controls and suspension controls remain in the prototype
+walkthrough until the corresponding staff operations are connected.
 
 Stories: [Issue and revoke keys](../keys/index.md#story-issue-and-revoke-keys),
 [Suspend an organization](../identity/index.md#story-suspend-an-organization),

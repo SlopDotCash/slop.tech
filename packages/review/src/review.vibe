@@ -1,6 +1,6 @@
 // spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client"
 import {
-  CellStore, accept, bindTools, builderPerson, defineArea, emit, host, parseCellName, wholeState,
+  CellStore, accept, bindTools, builderPerson, defineArea, emit, host, parseCellName, wholeState, type BuildOwner,
 } from "@vc/kit"
 import type {
   CellRef, GenMachine, InstanceKey, Job, OrgId, ProjectId, ThreadId,
@@ -185,6 +185,7 @@ function reviewAt(input: { readonly org: string; readonly project: string; reado
 interface ReviewDetail {
   readonly thread?: string
   readonly person?: string
+  readonly owner?: BuildOwner
 }
 
 const reviewJobs: ReadonlyArray<Job<Event, ReviewState, ReviewProviders>> = [{
@@ -309,7 +310,7 @@ const reviewTools = bindTools(
           reviewKey(input),
           { type: "sendToAgent" },
           "Builder" as Actor,
-          { thread: input.thread, person: builderPerson(acting) } satisfies ReviewDetail,
+          { thread: input.thread, person: builderPerson(acting), owner: acting.owner } satisfies ReviewDetail,
         ) |> Effect.map(%, ({ after }) => reviewSnapshotOf(after as ReviewState)),
     },
     markNoChangeNeeded: {
@@ -392,12 +393,13 @@ schema DiscardMsg { thread?: string }
 schema PublishMsg { merged: number }
 
 const reviewEmits = [
-  emit<ReviewState, ReviewDetail | undefined, { readonly thread: string; readonly reviewKey: string; readonly person?: string }>(
+  emit<ReviewState, ReviewDetail | undefined, ReviewDetail & { readonly thread: string; readonly reviewKey: string }>(
     Review.emitReviewSendChat.instance,
     (after, _before, detail, key) => ({
       thread: detail?.thread ?? `review-${key as string}-${after.sentComments}`,
       reviewKey: key as string,
       person: detail?.person,
+      owner: detail?.owner,
     }),
     (msg, from) => ({ cell: threadOf(from, msg.thread), key: msg.thread as InstanceKey }),
   ),

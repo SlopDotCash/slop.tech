@@ -131,7 +131,11 @@ pure def handIn(g: Goal, task: int, by: Actor): Goal =
 
 Only the platform's checks say a task passed, and only of one being
 checked, for the attempt being checked: a result for an attempt before its
-last repair changes nothing. slop.tech then merges it into main.
+last repair changes nothing. slop.tech prepares the merge from the Git
+commit that passed those checks. It checks the running goal and attempt
+again before pushing, and pushes only if the task still names that commit
+and main has not moved. A merge or conflict from an earlier attempt cannot
+settle its replacement.
 
 ```quint
 pure val attemptValues = Set(0, 1, 2)
@@ -143,9 +147,12 @@ pure def canPassChecks(g: Goal, task: int, attempt: int, by: Actor): bool = by =
 pure def passChecks(g: Goal, task: int, attempt: int, by: Actor): Goal =
   { ...g, tasks: g.tasks.put(task, { ...taskAt(g, task), stage: Merging }) }
 
-pure def canMerge(g: Goal, task: int, by: Actor): bool =
-  by == Platform and g.phase == Running and holdsTask(g, task) and taskAt(g, task).stage == Merging
-pure def merge(g: Goal, task: int, by: Actor): Goal =
+pure def merging(g: Goal, task: int, attempt: int): bool =
+  g.phase == Running and holdsTask(g, task) and
+  taskAt(g, task).stage == Merging and taskAt(g, task).repairs == attempt
+pure def canMerge(g: Goal, task: int, attempt: int, by: Actor): bool =
+  by == Platform and merging(g, task, attempt)
+pure def merge(g: Goal, task: int, attempt: int, by: Actor): Goal =
   { ...g, tasks: g.tasks.put(task, { ...taskAt(g, task), stage: Merged }) }
 ```
 
@@ -176,9 +183,9 @@ pure def repaired(task: int, g: Goal, back: Stage): Goal =
 pure def canFailChecks(g: Goal, task: int, attempt: int, by: Actor): bool = by == Checks and checking(g, task, attempt)
 pure def failChecks(g: Goal, task: int, attempt: int, by: Actor): Goal = repaired(task, g, Working)
 
-pure def canConflict(g: Goal, task: int, by: Actor): bool =
-  by == Platform and g.phase == Running and holdsTask(g, task) and taskAt(g, task).stage == Merging
-pure def conflict(g: Goal, task: int, by: Actor): Goal = repaired(task, g, Working)
+pure def canConflict(g: Goal, task: int, attempt: int, by: Actor): bool =
+  by == Platform and merging(g, task, attempt)
+pure def conflict(g: Goal, task: int, attempt: int, by: Actor): Goal = repaired(task, g, Working)
 
 pure def canLoseTask(g: Goal, task: int, by: Actor): bool =
   by == Platform and g.phase == Running and holdsTask(g, task) and isActive(taskAt(g, task).stage)
@@ -320,7 +327,7 @@ pure def sometimesDoneAfterARepair(g: Goal): bool =
 
 pure val eval_witness_sometimesDoneAfterARepair =
   (("planTask", Set(), Builds), ("planGoal", Builds), ("start", 0, "ctr_a", Platform), ("handIn", 0, Run),
-   ("failChecks", 0, 0, Checks), ("handIn", 0, Run), ("passChecks", 0, 1, Checks), ("merge", 0, Platform),
+   ("failChecks", 0, 0, Checks), ("handIn", 0, Run), ("passChecks", 0, 1, Checks), ("merge", 0, 1, Platform),
    ("recordChecks", true, Checks))
 ```
 
@@ -331,8 +338,8 @@ pure def sometimesDoneAfterAFix(g: Goal): bool = g.phase == Done and g.fixes > 0
 
 pure val eval_witness_sometimesDoneAfterAFix =
   (("planTask", Set(), Builds), ("planGoal", Builds), ("start", 0, "ctr_a", Platform), ("handIn", 0, Run),
-   ("passChecks", 0, 0, Checks), ("merge", 0, Platform), ("recordChecks", false, Checks),
-   ("start", 1, "ctr_b", Platform), ("handIn", 1, Run), ("passChecks", 1, 0, Checks), ("merge", 1, Platform),
+   ("passChecks", 0, 0, Checks), ("merge", 0, 0, Platform), ("recordChecks", false, Checks),
+   ("start", 1, "ctr_b", Platform), ("handIn", 1, Run), ("passChecks", 1, 0, Checks), ("merge", 1, 0, Platform),
    ("recordChecks", true, Checks))
 ```
 
@@ -366,8 +373,8 @@ pure def sometimesAChainIsDone(g: Goal): bool =
 
 pure val eval_witness_sometimesAChainIsDone =
   (("planTask", Set(), Builds), ("planTask", Set(0), Builds), ("planGoal", Builds), ("start", 0, "ctr_a", Platform), ("report", 0, Writing, Run),
-   ("handIn", 0, Run), ("passChecks", 0, 0, Checks), ("merge", 0, Platform), ("start", 1, "ctr_b", Platform),
-   ("handIn", 1, Run), ("passChecks", 1, 0, Checks), ("merge", 1, Platform), ("recordChecks", true, Checks))
+   ("handIn", 0, Run), ("passChecks", 0, 0, Checks), ("merge", 0, 0, Platform), ("start", 1, "ctr_b", Platform),
+   ("handIn", 1, Run), ("passChecks", 1, 0, Checks), ("merge", 1, 0, Platform), ("recordChecks", true, Checks))
 ```
 
 ### A stopped goal ends what was at work and keeps what was merged
@@ -379,7 +386,7 @@ pure def sometimesStoppedPartWay(g: Goal): bool =
 
 pure val eval_witness_sometimesStoppedPartWay =
   (("planTask", Set(), Builds), ("planTask", Set(), Builds), ("planGoal", Builds), ("start", 0, "ctr_a", Platform), ("start", 1, "ctr_b", Platform),
-   ("handIn", 0, Run), ("passChecks", 0, 0, Checks), ("merge", 0, Platform), ("stopGoal", Builds),
+   ("handIn", 0, Run), ("passChecks", 0, 0, Checks), ("merge", 0, 0, Platform), ("stopGoal", Builds),
    ("stopTask", 1, Platform))
 ```
 

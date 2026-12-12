@@ -380,17 +380,20 @@ has up to ten minutes (`pauseGrace`) to finish; its seconds are counted on the
 container and charged nothing by billing. If it finishes the final stage within
 ten minutes the run passes; if it finishes an earlier stage or reaches ten
 minutes without finishing, no later stage starts and the run ends cancelled.
+A pause without a stage report cancels the pending work immediately. It
+adds zero seconds and records no cut-off. Only a confirmed timeout counts
+the full ten minutes for an unfinished stage.
 
 ```quint
 pure def canPauseRun(r: Run, finished: bool, seconds: int): bool =
-  arrived(r) and r.result == Running and 0 < seconds and seconds <= pauseGrace and
-  (not(finished) implies seconds == pauseGrace)
+  arrived(r) and r.result == Running and
+  (if (finished) 0 < seconds and seconds <= pauseGrace else seconds == 0 or seconds == pauseGrace)
 pure def pauseRun(r: Run, finished: bool, seconds: int): Run =
   if (finished)
     { ...r, position: r.position + 1,
       result: if (r.position + 1 >= stageCount) Passed else Cancelled,
       billed: r.billed + seconds, pausedGrace: true }
-  else { ...r, result: Cancelled, cutOff: true, billed: r.billed + seconds, pausedGrace: true }
+  else { ...r, result: Cancelled, cutOff: seconds > 0, billed: r.billed + seconds, pausedGrace: true }
 
 pure def stepPauseGraceEndsWithinTenMinutes(before: Run, via: str, after: Run): bool =
   via == "pauseRun" implies
@@ -624,7 +627,7 @@ pure val acceptIdentityStopChecks: W::Wire = {
 }
 pure val acceptBillingPauseChecks: W::Wire = {
   name: "billingPauseChecks", side: W::Accept, from: "billing",
-  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "adjustPlan", "passDays", "refund", "closeDormantAndRefund"),
   to: "checks", does: "pauseRun", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val acceptProjectsImportChecks: W::Wire = {

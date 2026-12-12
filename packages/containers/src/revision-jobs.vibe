@@ -1,6 +1,6 @@
 // spec/containers/index.md, "Story: Start working in seconds"; spec/system/index.md, "A box asks its organization for a lease, and the organization answers each ask"
-import { CellStore, Permits, RevisionChecksSchema, SourceRevisionSchema } from "@vc/kit"
-import type { IdemKey, InstanceKey, Job, JobPlan, RevisionChecks, SourceRevision } from "@vc/kit"
+import { BuildOwnerSchema, CellStore, Permits, RevisionChecksSchema, SourceRevisionSchema } from "@vc/kit"
+import type { BuildOwner, IdemKey, InstanceKey, Job, JobPlan, RevisionChecks, SourceRevision } from "@vc/kit"
 import type { Container, Event } from "../gen/containers.effect.vibe"
 
 schema ProvisionedRevision {
@@ -10,6 +10,7 @@ schema ProvisionedRevision {
 export const SourceRevisionWithRunKey = Schema.Struct({
   ...SourceRevisionSchema.fields,
   runKey: Schema.optional(Schema.String),
+  owner: Schema.optional(BuildOwnerSchema),
 })
 
 schema ContainerDetailRow {
@@ -24,6 +25,7 @@ export type ContainerDetail = typeof ContainerDetailRow.Type
 
 schema LeasedRevision {
   source: SourceRevisionSchema
+  owner?: BuildOwnerSchema
   sandbox: ProvisionedRevision
   runKey?: string
 }
@@ -31,8 +33,8 @@ const StoredRevision = Schema.fromJsonString(LeasedRevision)
 const sameRevision = Schema.toEquivalence(SourceRevisionSchema)
 
 export interface LeasedRevisionWork {
-  readonly provision: (source: SourceRevision, operation: IdemKey, lastAttempt: boolean) => ProvisionedRevision!{ readonly retryable: boolean }
-  readonly build: (source: SourceRevision, sandboxId: string) => RevisionChecks!{ readonly retryable: boolean }
+  readonly provision: (source: SourceRevision, operation: IdemKey, lastAttempt: boolean, owner?: BuildOwner) => ProvisionedRevision!{ readonly retryable: boolean }
+  readonly build: (source: SourceRevision, sandboxId: string, owner?: BuildOwner) => RevisionChecks!{ readonly retryable: boolean }
   readonly remove: (sandboxId: string) => void!{ readonly retryable: boolean }
 }
 
@@ -93,7 +95,7 @@ function unreportedChecks(source: SourceRevision): RevisionChecks {
 }
 
 effect function recordChecks(key: InstanceKey, request: typeof SourceRevisionWithRunKey.Type, result: unknown, sandboxId?: string) {
-  const { runKey, ...source } = request
+  const { runKey, owner: _owner, ...source } = request
   const reported = Schema.decodeUnknownOption(RevisionChecksSchema)(result)
   const checks = Option.isSome(reported) && sameRevision(source, reported.value.source)
     ? reported.value : unreportedChecks(source)
@@ -124,10 +126,10 @@ export function revisionJobs(work: LeasedRevisionWork): ReadonlyArray<Job<Event,
         return { kind: "run" as const, input: source.value }
       },
       perform: (_key, _accepted, idem, { input, lastAttempt }) => effect {
-        const source = try (Schema.decodeUnknownEffect(SourceRevisionSchema)(input)
+        const { owner, runKey: _runKey, ...source } = try (Schema.decodeUnknownEffect(SourceRevisionWithRunKey)(input)
           |> Effect.mapError(%, () => ({ retryable: false })))
         try (try Permits).take("boatStart")
-        const sandbox = work.provision(source, idem, lastAttempt) catch effect (failure) => {
+        const sandbox = work.provision(source, idem, lastAttempt, owner) catch effect (failure) => {
           if (failure.retryable && !lastAttempt) throw failure
           return undefined
         }
@@ -139,10 +141,10 @@ export function revisionJobs(work: LeasedRevisionWork): ReadonlyArray<Job<Event,
         if (Option.isNone(source)) return { kind: "stale" as const }
         const sandbox = Schema.decodeUnknownOption(ProvisionedRevision)(result)
         if (Option.isNone(sandbox)) return try recordChecks(key, source.value, result)
-        const { runKey, ...baseSource } = source.value
+        const { runKey, owner, ...baseSource } = source.value
         const store = try CellStore
         store.run("INSERT OR IGNORE INTO row (area, kind, id, body) VALUES ('containers', 'leasedRevision', ?, ?)",
-          key, JSON.stringify({ source: baseSource, sandbox: sandbox.value, ...(runKey !== undefined ? { runKey } : {}) }))
+          key, JSON.stringify({ source: baseSource, sandbox: sandbox.value, owner, runKey }))
         try writeContainerDetail(key, {
           sandboxId: sandbox.value.sandboxId,
           currentCommand: `checkout ${baseSource.ref} @ ${baseSource.sha.slice(0, 8)}`,
@@ -161,7 +163,7 @@ export function revisionJobs(work: LeasedRevisionWork): ReadonlyArray<Job<Event,
         const revision = try (Schema.decodeUnknownEffect(LeasedRevision)(input)
           |> Effect.mapError(%, () => ({ retryable: false })))
         try (try Permits).take("cloudflare")
-        const checks = work.build(revision.source, revision.sandbox.sandboxId) catch effect (failure) => {
+        const checks = work.build(revision.source, revision.sandbox.sandboxId, revision.owner) catch effect (failure) => {
           if (failure.retryable && !lastAttempt) throw failure
           return unreportedChecks(revision.source)
         }

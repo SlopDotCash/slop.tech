@@ -1445,17 +1445,18 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
     try env.stack.cells.settle()
     const comment = { ...at, element: 3, text: "Make the title bigger" }
     const send = { ...at, size: "Medium", text: "Make it purple" }
+    const commentKey = ids.make("IdemKey")
 
     effect function visitWith(handler: (request: Request) => Promise<Response>, authorization: string, name: string, tool: string, input: unknown) {
       const answered = try promise(() => httpCall(handler, `${base}/api/v1/tools/${tool}`, {
         method: "POST",
-        headers: { authorization, "content-type": "application/json", ...(name === "" ? {} : { "x-reviewer-name": name }) },
+        headers: { authorization, "content-type": "application/json", ...(name === "" ? {} : { "x-reviewer-name": name }), ...(tool === "design_comment" ? { "idempotency-key": commentKey } : {}) },
         body: JSON.stringify(input),
       }))
       try env.stack.cells.settle()
-      return answered.status
+      return answered
     }
-    const visit = (link: string, name: string, tool: string, input: unknown) => visitWith(env.handler, `Bearer review:${link}`, name, tool, input)
+    const visit = (link: string, name: string, tool: string, input: unknown) => Effect.map(visitWith(env.handler, `Bearer review:${link}`, name, tool, input), (reply) => reply.status)
     effect function designLink(audience: string) {
       const chosen = try env.tool("review_choose", ada, { ...at, part: "Design", audience })
       return [chosen.status, (chosen.body as { readonly value?: { readonly design: { readonly link: string } } }).value?.design.link ?? ""] as const
@@ -1488,10 +1489,30 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
       try visit(link, "Sam", "review_report", { ...at, part: "AppPreview", why: "It copies a shop" }),
       try visit(link, "Sam", "review_report", { ...at, part: "Design", why: "It copies a shop" }),
     ]
+    const authorization = `Bearer vc_rev_${link}`
+    const designSub = `${cellName({ kind: "project", org, project })}/design/design`
+    const designWatch = (sub: string) => promise(() => openSse(env.production, `${base}/api/v1/watch?sub=${encodeURIComponent(sub)}`, { authorization }))
+    const wrongKey = try designWatch(`${designSub}-other`)
+    try promise(() => wrongKey.close())
+    const shared = try designWatch(designSub)
+    const firstDesign = try promise(() => shared.next())
+    const post = visitWith(env.production, authorization, "Lee", "design_comment", comment)
+    const lee = try post
+    const repeated = try post
+    const own = try Schema.decodeUnknownEffect(Schema.Struct({
+      seq: Schema.Number,
+      value: Schema.Struct({ comments: Schema.Array(Schema.Struct({ author: Schema.String })) }),
+    }))(lee.body)
+    try Effect.try(() => {
+      assert.deepStrictEqual(own.value.comments.map((entry) => entry.author), ["Lee"])
+      assert.notInclude(lee.text, "Sam")
+      assert.deepStrictEqual(repeated.body, lee.body)
+    })
+    const changedDesign = try promise(() => shared.next())
     const throughProduction = [
-      try visitWith(env.production, `Bearer vc_rev_${link}`, "Lee", "design_comment", comment),
-      try visitWith(env.production, `Bearer vc_rev_${link}`, "L".repeat(61), "design_comment", comment),
-      try visitWith(env.production, `Bearer vc_rev_${link}`, "Lee", "design_readDocument", { org, project: ids.make("ProjectId") }),
+      lee.status,
+      (try visitWith(env.production, authorization, "L".repeat(61), "design_comment", comment)).status,
+      (try visitWith(env.production, authorization, "Lee", "design_readDocument", { org, project: ids.make("ProjectId") })).status,
     ]
     const usedAfter = (try env.accountOf(ada))?.used
     const commented = ((try env.tool("design_readDocument", ada, at)).body as { readonly value: { readonly comments: ReadonlyArray<{ readonly author: string; readonly visitor: boolean }> } }).value.comments
@@ -1499,6 +1520,10 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
     const reportsByOwner = try env.list(`session:${ada}`, "reports")
     const [closedStatus, closedLink] = try designLink("OnlyMe")
     const whileOff = try visit(link, "Sam", "design_readDocument", at)
+    const privateNote = try env.status("design_comment", ada, { ...comment, text: "Private note" })
+    try Effect.try(() => assert.strictEqual(privateNote, 200))
+    const revoked = try promise(() => shared.next())
+    try promise(() => shared.close())
     const [reopenedStatus, reopenedLink] = try designLink("Anyone")
     const whileOn = try visit(link, "Sam", "design_readDocument", at)
 
@@ -1641,6 +1666,10 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
       assert.deepStrictEqual([opened, link !== ""], [200, true])
       assert.deepStrictEqual(visiting, [200, 409, 200, 403, 403, 403, 200, 403, 403, 403, 200])
       assert.deepStrictEqual(throughProduction, [200, 409, 403])
+      assert.deepStrictEqual([wrongKey.status, shared.status], [403, 200])
+      assert.deepStrictEqual(firstDesign, ["frame", { sub: designSub, frame: { seq: own.seq - 1, state: null } }])
+      assert.deepStrictEqual(changedDesign, ["frame", { sub: designSub, frame: { seq: own.seq, state: null } }])
+      assert.deepStrictEqual(revoked, ["forbidden", { sub: designSub }])
       assert.deepStrictEqual([usedBefore, usedAfter], [0, 0])
       assert.deepStrictEqual(commented.map((c) => [c.author, c.visitor]), [["Sam", true], ["Lee", true]])
       assert.deepStrictEqual([reports.status, reports.items.map(({ org: o, project: p, name, part, why, who }) => [o, p, name, part, why, who]), reportsByOwner.status], [200, [[org, project, "Yoga", "Design", "It copies a shop", `reviewer:${link}`]], 403])

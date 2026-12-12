@@ -5,17 +5,20 @@ import { buildsWithSource, NativeJob, nativeArtifact } from "@vc/builds"
 import { archivePath, ChatProviders, chatWithAdmission, makeChatProviders, repositoryCommand } from "@vc/chat"
 import { checksRunKey, leasedChecks } from "@vc/checks"
 import { d1RouteStore } from "@vc/dispatch"
-import { leasedContainers } from "@vc/containers"
+import { leasedContainers, makeBoatProviderLayer } from "@vc/containers"
 import { checkCustomHostname, ensureDispatchNamespace, hostingWithPublication, previewScriptNameForCell } from "@vc/hosting"
 import { identity } from "@vc/identity"
 import { hmacSha256Hex, projects } from "@vc/projects"
 import { prd } from "@vc/prd"
 import { swarmWithAdmission } from "@vc/swarm"
-import { ExportReceipt, SourceComparison, SourceHistory, advertisedCommit, artifactsRepoName, cellName, ids, pushId, SourceRevisionSchema } from "@vc/kit"
+import { BuildOwnerSchema, ExportReceipt, SourceComparison, SourceHistory, advertisedCommit, artifactsRepoName, cellName, ids, pushId, SourceRevisionSchema } from "@vc/kit"
 import type { CellRef, CourierShape, InstanceKey, Instant, OrgId, PersonId, Signal } from "@vc/kit"
 import { fullTwinLayer, inCells, inStack, openDatabase, scratchDir, sendHttp } from "@vc/harness"
 import { makeP8Key, playServiceAccount, Twins, startTwins } from "@vc/twins"
 import { areas as defaultAreas } from "../src/areas.vibe"
+import { activeBuilds } from "../src/active-builds.vibe"
+import { ensureAuthSchema, makeAuth } from "../src/auth.vibe"
+import { membershipCeiling, organizationBootstrap } from "../src/organization.auth.vibe"
 import { attachmentReader, stageAttachments } from "../src/attachments.vibe"
 import { nativeBuilds, publicDownload, signingVault } from "../src/native.vibe"
 import { sandboxRegistrar } from "../src/registration.vibe"
@@ -29,9 +32,10 @@ import { dispatchLocalQueue, serveLocal, type Local } from "../src/local.vibe"
 import { firstFrame, type Cells } from "../src/cells.vibe"
 import { generationAdmission, policiesFor, projectAdmission } from "../src/policies.vibe"
 import { makeLeasedRevisionWork } from "../src/revision-work.vibe"
+import { mirrorForChecks } from "../src/source.vibe"
 import { buildRevision, packCommand, prepareWorkspace } from "../src/revision.build.vibe"
 import { customerDomains, tenantPublication } from "../src/revision.publish.vibe"
-import { productionAreas, restoreProjectPolicy } from "../src/revision.policy.vibe"
+import { productionAreas, restorePolicy, restoreProjectPolicy } from "../src/revision.policy.vibe"
 import { sendTo, sseEvents } from "./http.ts"
 import { releaseOwner } from "./revision.auth.vibe"
 import { gitWorkspace, githubApp, localFetch, packWorkspace, snapshotBindings, stubBoatRevision } from "./revision.fixture.ts"
@@ -235,7 +239,9 @@ function askIdFrom(body: unknown): string {
   return /\/approve\/(ask_[0-9A-Z]{26})\?/.exec(url)?.[1] ?? ""
 }
 
-effect function openFullStack(tag: string, registry?: ReturnType<typeof memoryD1> | { readonly dir: string; readonly registrar: Registrar }, source?: { readonly org: string; readonly project: string; readonly key: string }) {
+effect function openFullStack(tag: string, registry?: ReturnType<typeof memoryD1> | { readonly dir: string; readonly registrar: Registrar }, source?: {
+  readonly org: string; readonly project: string; readonly key: string; readonly membershipCeiling?: Local["membershipCeiling"]
+}) {
   const { endpoints } = try Twins
   const dir = registry && "dir" in registry ? registry.dir : scratchDir()
   const namespace = `e2e-${tag}-${ids.make("RunId")}`
@@ -270,7 +276,7 @@ effect function openFullStack(tag: string, registry?: ReturnType<typeof memoryD1
   )
 
   const reviewLinks: ReviewLinks.Shape = { resolve: (link) => Effect.succeed(reviewMap.get(link)) }
-  const staffAudit: StaffAudit.Shape = { record: (entry) => sync(() => { staffLog.push(entry) }) }
+  const staffAudit: StaffAudit.Shape = { record: (entry) => sync(() => { staffLog.push(entry); return true }) }
   let localHandler: ((req: globalThis.Request) => Promise<globalThis.Response>) | undefined = undefined
   let clockNowFn = () => Date.now()
   const controlProxy = makeControlProxy(() => localHandler)
@@ -329,8 +335,9 @@ effect function openFullStack(tag: string, registry?: ReturnType<typeof memoryD1
   flags.deployedAt = stack.clockNow()
 
   const clock = { now: sync(() => stack.clockNow() as Instant) }
-  const merges: unknown[] = []
+  const merges: Parameters<NonNullable<Local["mergeQueue"]>["send"]>[0][] = []
   const local: Local = {
+    membershipCeiling: source?.membershipCeiling,
     mergeQueue: { send: async body => { merges.push(body) } },
     fetch: localFetch,
     at: stack.cells.at,
@@ -473,7 +480,7 @@ effect function openFullStack(tag: string, registry?: ReturnType<typeof memoryD1
     })
   }
 
-  return { stack, processMerge, merges, endpoints, dir, namespace, reviewMap, staffLog, strippedHeaders, flags, readMachineState, stepMachine, seatMember, apiTool, apiPasskeyTool, nativePackage, watchRows, mcpCall }
+  return { stack, local, processMerge, merges, endpoints, dir, namespace, reviewMap, staffLog, strippedHeaders, flags, readMachineState, stepMachine, seatMember, apiTool, apiPasskeyTool, nativePackage, watchRows, mcpCall }
 }
 
 const revisionTwinLayer = startTwins(["boat"])
@@ -597,18 +604,126 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/containers/inde
   },
 )
 
+it.live(`spec/checks/index.md, "Story: Check every change"; spec/identity/index.md, "Story: Remove someone completely" — a managed Git build stops when its builder loses a seat even if they rejoin before the check returns`, () => effect {
+  provide leasedRevisionTwins {
+    const { endpoints } = try Twins
+    const registry = memoryD1()
+    const { db } = registry
+    const namespace = `revoked-${ids.make("RunId")}`
+    const accountId = "00000000000000000000000000000001"
+    const dispatch = { apiUrl: endpoints.cloudflare, accountId, namespace, token: "cf_twin_token", dispatchNamespace: "vibecloud-tenants-test" }
+    const git = {
+      apiUrl: "https://api.cloudflare.com", accountId, namespace, token: "artifacts_fixture",
+      permits: memoryPermitStore(), clock: { now: Effect.sync(() => Date.now() as Instant) },
+    }
+    const secrets = {
+      CF_ACCOUNT_ID: accountId, ARTIFACTS_TOKEN: "cf_twin_token", ARTIFACTS_NAMESPACE: "vibecloud",
+      CACHE_BUCKET: "vc-cache", BOAT_API_KEY: "boat_fixture",
+    }
+    const config = { apiKey: secrets.BOAT_API_KEY, endpoints: { ...endpoints, boat: "https://boat.example/api/v1" } }
+    const provider = try Effect.try(() => makeBoatProviderLayer(secrets, config.endpoints))
+    const builds = activeBuilds(db, provider)
+    let read: Cells.Shape["read"] = () => Effect.succeed(undefined)
+    const ceiling = (org: OrgId, person: PersonId) => Effect.promise(() => membershipCeiling(db, org, person))
+    const admit = projectAdmission({ read: (...args) => read(...args), membershipCeiling: ceiling })
+    const work = makeLeasedRevisionWork(config, git, dispatch, { builds, admit })
+    const group = [leasedChecks, leasedContainers(work), projects, billing, identity]
+    const cells = try inCells(group, { namespace, policy: policiesFor("20"), webhooks: false, secrets })
+    read = (ref, area, key, viewer) => effect {
+      return try firstFrame((try cells.at(ref)).watch(area, key, viewer))
+    }
+    try ensuring(effect {
+      const auth = try makeAuth({
+        database: db as never, origin: "https://slop.test", secret: "managed-git-revision-0123456789abcdef", clock: cells.clock,
+      })
+      try Effect.tryPromise(() => ensureAuthSchema(auth, db))
+      const team = organizationBootstrap(db, {
+        read, command: (ref, command) => effect { return try (try cells.at(ref)).command(command) },
+      })
+      const founder = ids.make("PersonId")
+      const person = ids.make("PersonId")
+      const project = ids.make("ProjectId")
+      const org = try Effect.tryPromise(async () => {
+        const slug = "managed-builds"
+        const org = await team.reserve({ founder, slug, email: "founder@slop.test" })
+        await db.batch([
+          ...[founder, person].map((id) => db.prepare(`INSERT INTO user (id, name, email, emailVerified, createdAt, updatedAt)
+            VALUES (?, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`).bind(id, id, `${id}@slop.test`)),
+          db.prepare("INSERT INTO organization (id, name, slug, createdAt) VALUES (?, ?, ?, CURRENT_TIMESTAMP)").bind(org, slug, slug),
+        ])
+        await team.reconcile({ founder, org })
+        await db.prepare("INSERT INTO member (id, organizationId, userId, role, createdAt) VALUES (?, ?, ?, 'developer', CURRENT_TIMESTAMP)")
+          .bind("developer", org, person).run()
+        await team.project(org)
+        return org
+      })
+      try Effect.tryPromise(() => ensureDispatchNamespace(dispatch))
+      try Effect.tryPromise(() => sendHttp("POST", `${endpoints.r2}/__control/buckets`, { body: { account: accountId, name: secrets.CACHE_BUCKET } }))
+      const owner = releaseOwner(org, founder)
+      try cells.transport(owner).tool("projects_create", { org, project, origin: "Named", name: "Audit" }, ids.make("IdemKey"))
+      try cells.settle()
+      const handler = try serveLocal(group, {
+        at: cells.at, settle: cells.settle(), clock: cells.clock, git, credentials: stubCredentials, membershipCeiling: ceiling,
+      })
+      const before = try ceiling(org, person)
+      const sha = "d".repeat(40)
+      const repository = { accountId, name: artifactsRepoName({ org, project }) }
+      let commandsAtRevocation = 0
+      const { observations, restore } = try Effect.try(() => stubBoatRevision(sha, repository, async (commandsSent) => {
+        commandsAtRevocation = commandsSent
+        await db.batch(["billing", "developer"].map((role) => db.prepare("UPDATE member SET role = ? WHERE organizationId = ? AND userId = ?")
+          .bind(role, org, person)))
+      }))
+      try ensuring(effect {
+        const ref = { kind: "project" as const, org, project }
+        const push = (revision: string) => effect {
+          observations.sha = revision
+          const response = try Effect.tryPromise(() => sendTo(handler, "https://slop.test/api/v1/git/pushed", {
+            method: "POST", headers: { authorization: `Bearer session:${person}`, "content-type": "application/json" },
+            body: JSON.stringify({ org, project, thread: "main", sha: revision }),
+          }))
+          try expectStatus(response, 200, "confirmed Git push")
+          try cells.advance(2_000)
+          const frame = try read(ref, "checks", checksRunKey("refs/heads/main", revision), owner)
+          return try Schema.decodeUnknownEffect(Schema.Struct({ result: Schema.String, billed: Schema.Int }))(frame?.state)
+        }
+        const tenants = () => effect {
+          const scripts = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.cloudflare}/__control/scripts`, { namespace }))
+          const list = try Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ name: Schema.String })))(scripts.json)
+          return list.filter((item) => item.name.startsWith("tenant-")).map((item) => item.name)
+        }
+        try same(try push(sha), { result: "Failed", billed: 0 })
+        const after = try ceiling(org, person)
+        try check(before.kind === "member" && after.kind === "member" && after.role === "Developer" && before.tenure !== after.tenure,
+          "The active developer returned with a new membership")
+        try same([observations.created, observations.disposed, try tenants()], [1, 1, []])
+        try Effect.tryPromise(() => team.project(org))
+        try cells.crash(ref)
+        try same(try push(sha), { result: "Failed", billed: 0 })
+        try same(observations.commands.length, commandsAtRevocation)
+        const next = "e".repeat(40)
+        try same((try push(next)).result, "Passed")
+        try same([observations.created, observations.disposed], [2, 2])
+        const scripts = try tenants()
+        try check(scripts.length === 1 && scripts[0].startsWith(`tenant-${next.slice(0, 12)}-`), "Only the new revision reached Cloudflare")
+      }, Effect.sync(() => restore()))
+    }, Effect.ensuring(cells.close(), Effect.sync(() => registry.close())))
+  }
+})
+
 effect function deliverCheckedWindows(cells: Effect.Success<ReturnType<typeof inCells>>, bucket: unknown, org: OrgId, project: string, person: PersonId, revision: string) {
   const session = cells.transport(releaseOwner(org, person))
   const coord = { org, project, key: "windows" }
-  effect function target() {
-    const result = try session.tool("builds_readTarget", coord, ids.make("IdemKey"))
+  effect function target(key = coord.key) {
+    const result = try session.tool("builds_readTarget", { ...coord, key }, ids.make("IdemKey"))
     if (result.kind !== "done") return try Effect.die("Expected a packaging target")
     return result.value
   }
   try session.tool("builds_addTarget", { ...coord, target: "Windows", bundleId: "app.tidewater" }, ids.make("IdemKey"))
   try session.tool("builds_shipUnsigned", coord, ids.make("IdemKey"))
   try session.tool("builds_startBuild", { ...coord, revision, version: "1.0.0" }, ids.make("IdemKey"))
-  const active = try Schema.decodeUnknownEffect(Schema.Struct({ metadata: Schema.Struct({ activeJobId: Schema.String }) }))(try target())
+  const running = Schema.Struct({ metadata: Schema.Struct({ activeJobId: Schema.String }) })
+  const active = try Schema.decodeUnknownEffect(running)(try target())
   const url = cells.endpoints.clock.replace(/\/clock$/, "/__control/runners/advance")
   for (const to of ["running", "succeeded"]) {
     const response = try promise(() => sendHttp("POST", url, { body: { id: active.metadata.activeJobId, to } }))
@@ -643,9 +758,31 @@ effect function deliverCheckedWindows(cells: Effect.Success<ReturnType<typeof in
   const parsed = try Schema.decodeUnknownEffect(Schema.Struct({ platforms: Schema.Record(Schema.String, Schema.Struct({ url: Schema.String, sha256: Schema.String })) }))(payload)
   try same(parsed.platforms["windows-x86_64"], { url: released.metadata.publishedDownloadUrl, sha256: ready.previewFile.sha256 })
   try same((try download(released.metadata.publishedDownloadUrl + ".private")).status, 404)
+  const second = { ...coord, key: "windows-preview" }
+  try session.tool("builds_addTarget", { ...second, target: "Windows", bundleId: "app.tidewater.preview" }, ids.make("IdemKey"))
+  try session.tool("builds_shipUnsigned", second, ids.make("IdemKey"))
+  const pending = []
+  for (const entry of [coord, second]) {
+    try session.tool("builds_startBuild", { ...entry, revision, version: "1.1.0" }, ids.make("IdemKey"))
+    const { metadata } = try Schema.decodeUnknownEffect(running)(try target(entry.key))
+    pending.push(metadata.activeJobId)
+  }
+  const staff = cells.transport({ ...releaseOwner(org, ids.make("PersonId")), role: "Staff" })
+  try staff.tool("identity_suspend", { org, key: person }, ids.make("IdemKey"))
+  try cells.settle()
+  for (const id of pending) {
+    const job = try promise(() => sendHttp("GET", `${cells.endpoints.runners}/v1/jobs/${id}`))
+    try same(try Schema.decodeUnknownEffect(Schema.Struct({ status: Schema.String }))(job.json), { status: "cancelled" })
+  }
+  try staff.tool("identity_reinstate", { org, key: person }, ids.make("IdemKey"))
+  try cells.settle()
+  const state = Schema.Struct({ state: Schema.Struct({ build: Schema.String, tracked: Schema.Int, keyOut: Schema.Boolean, download: Schema.Int }) })
+  try same(try Schema.decodeUnknownEffect(state)(try target()), { state: { build: "Stopped", tracked: 1, keyOut: false, download: 1 } })
+  try same(try Schema.decodeUnknownEffect(state)(try target(second.key)), { state: { build: "Stopped", tracked: 0, keyOut: false, download: 0 } })
+  try same((try download(released.metadata.publishedDownloadUrl)).status, 200)
 }
 
-for (const stage of ["staging", "production", "smoke"]) it.live(`spec/builds/index.md, "Story: Build for every screen"; spec/checks/index.md, "Story: Check every change"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "A verified update to main is checked, and main's checked version is its newest update whose run passed" — prepare the pushed revision only under the organization's build lease in ${stage}`, () =>
+for (const stage of ["staging", "production", "smoke"]) it.live(`spec/builds/index.md, "Story: Build for every screen"; spec/checks/index.md, "Story: Check every change"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Close the organization"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "A verified update to main is checked, and main's checked version is its newest update whose run passed" — prepare the pushed revision only under the organization's build lease in ${stage}`, () =>
   effect {
     provide leasedRevisionTwins {
       const { endpoints } = try Twins
@@ -671,7 +808,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/builds/ind
         const bucket = attachmentBucket(`${endpoints.r2}/${secrets.CACHE_BUCKET}`)
         const work = makeLeasedRevisionWork({
           apiKey: "boat_fixture", endpoints: { ...endpoints, boat: "https://boat.example/api/v1" },
-        }, git, dispatch, bucket)
+        }, git, dispatch, undefined, bucket)
         const dir = scratchDir()
         const orgSlug = `org-${org.slice(4).toLowerCase()}`
         const projectSlug = `prj-${project.slice(4).toLowerCase()}`
@@ -690,12 +827,19 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/builds/ind
         const target = stage === "production" ? "production" as const
           : { stage: "staging" as const, ...(stage === "smoke" ? { smoke: { org, project, sha, hostname } } : {}) }
         const hosting = hostingWithPublication(tenantPublication(routes, target), stage === "production" ? domains : undefined)
-        const builds = nativeBuilds(bucket, { endpoints, secrets: { ...secrets, VC_ORIGIN: "https://slop.tech" } })
+        let read: Cells.Shape["read"] = () => Effect.succeed(undefined)
+        const builds = nativeBuilds(bucket, { endpoints, secrets: { ...secrets, VC_ORIGIN: "https://slop.tech" } }, { read: (...args) => read(...args) })
         const group = [leasedChecks, leasedContainers(work), billing, identity, hosting, builds, projects]
         let deliver: CourierShape["deliver"] = () => Effect.fail({ kind: "Unreachable" as const })
         const active = productionAreas(group, routes, { deliver: (signal) => deliver(signal) })
         try Effect.tryPromise(() => sendHttp("POST", `${endpoints.r2}/__control/buckets`, { body: { account: accountId, name: secrets.CACHE_BUCKET } }))
-        const cells = try inCells(active, { dir, namespace, policy: policiesFor("20"), webhooks: false, secrets })
+        const cells = try inCells(active, {
+          dir, namespace, policy: policiesFor("20"), webhooks: false,
+          secrets: { ...secrets, WFP_RUNTIME_TOKEN: dispatch.token, CLOUDFLARE_DISPATCH_NAMESPACE: dispatch.dispatchNamespace, TWIN_NAMESPACE: namespace },
+        })
+        read = (ref, area, key, viewer) => effect {
+          return try firstFrame((try cells.at(ref)).watch(area, key, viewer))
+        }
         deliver = (signal) => effect {
           const target = try cells.at(signal.to)
           return try target.command({ kind: "signal", signal })
@@ -908,20 +1052,29 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/builds/ind
             try same([try read(), try lookup()], [null, undefined])
           }
           const thread = ids.make("ThreadId")
-          const previewId = "verified-preview"
+          const previewRef = `refs/heads/thread/${thread}`
+          const pushPreview = (id: string, revision: string) => effect {
+            observations.sha = revision
+            try projectCell.command({
+              kind: "outside", type: "repo.pushed", id,
+              body: { id, org, project, thread, ref: previewRef, sha: revision, via: "edge" },
+            })
+          }
+          const readPreview = () => effect {
+            const watched = try firstFrame(projectCell.watch("hosting", "" as InstanceKey, releaseOwner(org, person)))
+            const details = try Schema.decodeUnknownEffect(Schema.Struct({
+              previews: Schema.Array(Schema.Struct({
+                threadId: Schema.String, previewUrl: Schema.String, sha: Schema.String, state: Schema.String,
+                lastGood: Schema.optionalKey(Schema.Struct({ sha: Schema.String, previewUrl: Schema.NonEmptyString })),
+              })),
+            }))(watched?.rows?.[0])
+            return details.previews.find((row) => row.threadId === thread)
+          }
           const nextSha = "b".repeat(40)
-          observations.sha = nextSha
-          try projectCell.command({
-            kind: "outside", type: "repo.pushed", id: previewId,
-            body: { id: previewId, org, project, thread, ref: `refs/heads/thread/${thread}`, sha: nextSha, via: "edge" },
-          })
+          try pushPreview("verified-preview", nextSha)
           try cells.settle()
           for (let attempt = 0; attempt < 3 && observations.disposed < 3; attempt += 1) try cells.advance(5 * 60_000)
-          const watched = try (projectCell.watch("hosting", "" as InstanceKey, releaseOwner(org, person)) |> Stream.take(%, 1) |> Stream.runCollect(%))
-          const details = try Schema.decodeUnknownEffect(Schema.Struct({
-            previews: Schema.Array(Schema.Struct({ threadId: Schema.String, previewUrl: Schema.String, sha: Schema.String, state: Schema.String })),
-          }))(watched[0]?.rows?.[0])
-          const preview = details.previews.find((row) => row.threadId === thread)
+          const preview = try readPreview()
           try same([preview?.state, preview?.sha, preview?.previewUrl.startsWith(`https://${ingress}/_slop/preview/`)], ["Live", nextSha, true])
           if (!preview) return try Effect.die("No preview for the checked thread")
           const response = try serve(preview.previewUrl)
@@ -947,21 +1100,114 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/builds/ind
             const failure = diagnostic.stages.find((entry) => entry.status === "fail")
             try same([failure?.name, failure?.log?.includes("dependency"), diagnostic.checkLog.includes("private-")], ["Types", true, false])
             try check(diagnostic.checkLog.length < 320 && (try serve(preview.previewUrl)).status === 200, "show a short explanation and keep the working preview available")
+            const cancelled = "e".repeat(40)
+            const brokenUpdate = "f".repeat(40)
+            try pushPreview("superseded-preview", cancelled)
+            try pushPreview("failed-update", brokenUpdate)
+            try cells.settle()
+            for (let attempt = 0; attempt < 3 && observations.disposed < 5; attempt += 1) try cells.advance(5 * 60_000)
+            const checkResult = (commit: string) => effect {
+              const frame = try firstFrame(projectCell.watch("checks", checksRunKey(previewRef, commit), releaseOwner(org, person)))
+              return (try Schema.decodeUnknownEffect(Schema.Struct({ result: Schema.String }))(frame?.state)).result
+            }
+            try same([try checkResult(cancelled), try checkResult(brokenUpdate)], ["Cancelled", "Failed"])
+            const pending = try readPreview()
+            try same([pending?.sha, pending?.state, pending?.previewUrl, pending?.lastGood?.sha], [brokenUpdate, "Building", "", nextSha])
+            if (!pending?.lastGood) return try Effect.die("Expected the previous checked preview")
+            const previous = try serve(pending.lastGood.previewUrl)
+            try same([previous.status, previous.headers.get("x-slop-revision"), try Effect.promise(() => previous.text())], [200, nextSha, served.text])
+            try same((try serve(pending.lastGood.previewUrl.replace(nextSha, brokenUpdate))).status, 404)
+            const wrongRelease = try Effect.result(session.tool("hosting_requestApproval", { ...release, sha: nextSha }, ids.make("IdemKey")))
+            try check(Result.isFailure(wrongRelease), "a previous preview is not a release candidate")
           }
-          const deleteKey = ids.make("IdemKey")
-          const confirm = try Effect.result(session.tool("projects_remove", repo, deleteKey))
-          if (!Result.isFailure(confirm) || confirm.failure.kind !== "NeedsBrowser") return try Effect.die("Expected a deletion passkey challenge")
-          const removeAsk = ids.parse("AskId", new URL(confirm.failure.url, "https://slop.test").pathname.split("/").at(-1))
-          if (!removeAsk) return try Effect.die("Invalid deletion challenge")
-          const remover = cells.transport(releaseOwner(org, person, { ask: removeAsk, at: try cells.clock.now }))
-          try remover.tool("projects_remove", repo, deleteKey)
-          try cells.settle()
+          const confirmRemoval = (tool: string, input: { org: OrgId; project?: string }) => effect {
+            const deleteKey = ids.make("IdemKey")
+            const confirm = try Effect.result(session.tool(tool, input, deleteKey))
+            if (!Result.isFailure(confirm) || confirm.failure.kind !== "NeedsBrowser") return try Effect.die("Expected a deletion passkey challenge")
+            const removeAsk = ids.parse("AskId", new URL(confirm.failure.url, "https://slop.test").pathname.split("/").at(-1))
+            if (!removeAsk) return try Effect.die("Invalid deletion challenge")
+            const remover = cells.transport(releaseOwner(org, person, { ask: removeAsk, at: try cells.clock.now }))
+            try remover.tool(tool, input, deleteKey)
+            try cells.settle()
+          }
+          const staffSession = cells.transport({ ...releaseOwner(org, ids.make("PersonId")), role: "Staff" })
+          const staffAction = (action: "suspend" | "reinstate", key = "") => effect {
+            try staffSession.tool(`identity_${action}`, { org, key }, ids.make("IdemKey"))
+            try cells.settle()
+          }
+          if (stage === "production") {
+            const statuses = () => effect { return [(try serve(url)).status, (try serve(preview.previewUrl)).status] }
+            const stopTime = () => routesDb.rows<{ stop_at: number }>("SELECT stop_at FROM dispatch_org_policy WHERE org_id = ?", org)[0]?.stop_at
+            const priorDeadline = stopTime()
+            const currentTime = try cells.clock.now
+            try check(priorDeadline !== undefined && priorDeadline > currentTime, "The trial has a future production deadline")
+            try staffAction("suspend")
+            try same([try statuses(), stopTime()], [[200, 404], priorDeadline])
+            const stored = openDatabase(dbPathFor(dir, { kind: "org", org }))
+            stored.run("UPDATE row SET body = ? WHERE area = 'dispatch' AND kind = 'policy' AND id = ''", JSON.stringify({ stopAt: 0, paused: true }))
+            routesDb.run("UPDATE dispatch_org_policy SET stop_at = 0 WHERE org_id = ?", org)
+            try same(try statuses(), [503, 404])
+            try restorePolicy(routes, org, stored, try cells.clock.now)
+            stored.close()
+            try cells.settle()
+            try same([try statuses(), stopTime()], [[200, 404], priorDeadline])
+            try staffAction("suspend", person)
+            try staffAction("reinstate")
+            try same(try statuses(), [200, 404])
+            try staffAction("reinstate", person)
+            try same(try statuses(), [200, 200])
+            try confirmRemoval("identity_closeOrganization", { org })
+            try same(try statuses(), [503, 404])
+            try staffAction("suspend", person)
+            const closed = openDatabase(dbPathFor(dir, { kind: "org", org }))
+            try restorePolicy(routes, org, closed, try cells.clock.now)
+            closed.close()
+            try cells.settle()
+            try same(try statuses(), [503, 404])
+            try staffAction("reinstate", person)
+            try session.tool("identity_restore", { org }, ids.make("IdemKey"))
+            try cells.settle()
+            try same(try statuses(), [200, 200])
+          }
+          try confirmRemoval("projects_remove", repo)
           try same(try browserAvailable("Web"), false)
           try same([(try serve(url)).status, (try serve(preview.previewUrl)).status], [404, 404])
+          if (stage === "staging") try same((try readPreview())?.lastGood, undefined)
           try session.tool("projects_restore", repo, ids.make("IdemKey"))
           try cells.settle()
           try same(try browserAvailable("Web"), true)
           try same((try serve(url)).status, 200)
+          if (stage === "staging") {
+            try same((try readPreview())?.lastGood?.sha, nextSha)
+            const replacement = sha
+            observations.typeError = undefined
+            const disposed = observations.disposed
+            try pushPreview("fixed-preview", replacement)
+            try cells.settle()
+            for (let attempt = 0; attempt < 3 && observations.disposed === disposed; attempt += 1) try cells.advance(5 * 60_000)
+            const fixed = try readPreview()
+            if (!fixed) return try Effect.die("Expected a fixed preview")
+            const live = try serve(fixed.previewUrl)
+            try same([fixed.state, fixed.sha, fixed.lastGood, live.status, live.headers.get("x-slop-revision"), (try serve(preview.previewUrl)).status],
+              ["Live", replacement, undefined, 200, replacement, 404])
+            const source = { ...repo, ref: previewRef, sha: replacement, id: pushId(repo, previewRef, replacement) }
+            for (const fault of ["network", "invalidReport", "transport", "timeout", "source"] as const) {
+              observations.failure = fault
+              const sandbox = try work.provision(source, ids.make("IdemKey"), true)
+              const attempt = try Effect.result(work.build(source, sandbox.sandboxId))
+              try work.remove(sandbox.sandboxId)
+              if (fault === "transport" || fault === "timeout") {
+                try check(Result.isFailure(attempt) && attempt.failure.retryable === (fault === "timeout"), "only a timed out preview can retry")
+                continue
+              }
+              if (Result.isFailure(attempt) || attempt.success.outcome.kind !== "failed") return try Effect.die("Expected a failed revision")
+              const outcome = attempt.success.outcome
+              try same("issue" in outcome ? outcome.issue : undefined, fault === "source" ? undefined : fault)
+              if (fault !== "invalidReport") try same(outcome.seconds.length, 9)
+            }
+            observations.failure = undefined
+            try same((try serve(fixed.previewUrl)).headers.get("x-slop-revision"), replacement)
+          }
           const legacy = openDatabase(dbPathFor(dir, projectRef))
           legacy.run("DELETE FROM row WHERE area = 'dispatch' AND kind = 'projectPolicy'")
           routesDb.run("DELETE FROM dispatch_project_policy WHERE org_id = ? AND project_id = ?", org, project)
@@ -978,9 +1224,49 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/builds/ind
               }))(res.value)
               return [data.release.production.status, (try serve(body.release.production.url)).status]
             }
-            try cells.advance((trialLength * 24 + graceHours) * 3_600_000)
+            const draft = ids.make("ProjectId")
+            const draftRef = { kind: "project" as const, org, project: draft }
+            const draftCell = try cells.at(draftRef)
+            const stateOf = (cell: typeof draftRef) => effect {
+              const frame = try firstFrame(session.watch(cell, "projects", cell.project as unknown as InstanceKey))
+              return try Schema.decodeUnknownEffect(Schema.Struct({ funded: Schema.Boolean, serving: Schema.Boolean }))(frame?.state)
+            }
+            const pushDraft = (revision: string) => draftCell.command({
+              kind: "outside", type: "repo.pushed", id: revision,
+              body: { id: revision, org, project: draft, thread, ref: previewRef, sha: revision, via: "edge" },
+            })
+            const draftCheck = (revision: string) => effect {
+              const frame = try firstFrame(session.watch(draftRef, "checks", checksRunKey(previewRef, revision)))
+              return try Schema.decodeUnknownEffect(Schema.Struct({
+                result: Schema.String, pausedGrace: Schema.Boolean, billed: Schema.Number, cutOff: Schema.Boolean,
+              }))(frame?.state)
+            }
+            try session.tool("projects_create", { org, project: draft, origin: "Named", name: "Draft" }, ids.make("IdemKey"))
+            try cells.settle()
+            if (stage === "production") try staffAction("suspend")
+            try same(try stateOf(projectRef), { funded: true, serving: true })
+            const delayed: Signal[] = []
+            const forward = deliver
+            deliver = (signal) => effect {
+              if (signal.to.kind === "project" && signal.to.project === draft && signal.body.kind === "wire" &&
+                  (signal.body.wire === "billingEmptyWalletProjects" || signal.body.wire === "billingPauseChecks")) delayed.push(signal)
+              return try forward(signal)
+            }
+            const interrupted = "7".repeat(40)
+            if (stage === "staging") {
+              try pushDraft(interrupted)
+              try same(try draftCheck(interrupted), { result: "Running", pausedGrace: false, billed: 0, cutOff: false })
+            }
+            try cells.advance(trialLength * 24 * 3_600_000)
+            try same([try stateOf(projectRef), try stateOf(draftRef)], [{ funded: false, serving: true }, { funded: false, serving: false }])
+            if (stage === "staging") try same(try draftCheck(interrupted), { result: "Cancelled", pausedGrace: true, billed: 0, cutOff: false })
+            try cells.advance(graceHours * 3_600_000)
+            deliver = forward
+            try same(try stateOf(projectRef), { funded: false, serving: false })
             try same(try hostingStatus(), ["stopped", 503])
             try same(try browserAvailable("WebApp"), false)
+            const expired = try readPreview()
+            try same([expired?.state, expired?.previewUrl, expired?.lastGood], ["Lapsed", "", undefined])
             unavailable = true
             try wallet.command({
               kind: "outside", type: "stripe.checkout.session.completed", id: "restart", receipt: "restart",
@@ -992,7 +1278,19 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/builds/ind
             unavailable = false
             try cells.advance(2 * minuteMs)
             try same(try hostingStatus(), ["live", 200])
+            if (stage === "production") {
+              try staffAction("reinstate")
+              try same(try hostingStatus(), ["live", 200])
+            }
             try same(try browserAvailable("WebApp"), true)
+            const restored = try serve(url)
+            try same([restored.headers.get("x-slop-revision"), try Effect.promise(() => restored.text())], [sha, served.text])
+            const resumed = "8".repeat(40)
+            try pushDraft(resumed)
+            try check(delayed.length >= 2, "a project without production receives wallet and check changes")
+            for (const signal of delayed) try forward({ ...signal, id: `late:${signal.id}` })
+            try same([try stateOf(projectRef), try stateOf(draftRef)], [{ funded: true, serving: true }, { funded: true, serving: false }])
+            try same(try draftCheck(resumed), { result: "Running", pausedGrace: false, billed: 0, cutOff: false })
           }
         }, effect {
           routesDb.close()
@@ -2149,7 +2447,7 @@ it.live(`Journey 12: Staff Console — lowest-margin-first table, read-only supp
   },
 )
 
-it.live(`Journey 13: Leaving slop.tech — GitHub App mirror non-empty refusal + empty sync, export archive, 30-day delete/restore, and org close/purge (${j13Cite})`, () =>
+it.live(`Journey 13: Leaving slop.tech — GitHub App mirror non-empty refusal + empty sync, export archive, 30-day delete/restore, and org close/purge (${j13Cite}; spec/identity/index.md, "Story: Answer a support question")`, () =>
   effect {
     provide fullTwinLayer() {
       const org = ids.make("OrgId")
@@ -2238,11 +2536,13 @@ it.live(`Journey 13: Leaving slop.tech — GitHub App mirror non-empty refusal +
         try env.apiPasskeyTool("identity_closeOrganization", owner, { org, key: owner })
         const reopened = try env.apiTool("identity_restore", `session:${owner}`, { org, key: owner })
         try expectStatus(reopened, 200, "j13 identity_restore")
+        try expectStatus(try env.apiTool("identity_readOrg", `session:${owner}`, { org, key: owner }), 200, "owner reads restored organization")
 
         try env.apiPasskeyTool("identity_closeOrganization", owner, { org, key: owner })
         try env.stack.advanceClock(31 * dayMs)
-        const orgRead = try env.apiTool("identity_readOrg", `staff:${owner}`, { org, key: owner })
-        try expectStatus(orgRead, 200, "j13 identity_readOrg")
+        const staff = `staff:${ids.make("PersonId")}`
+        try expectStatus(try env.apiTool("identity_readOrg", staff, { org, key: owner }), 403, "staff cannot read organization data directly")
+        try expectStatus(try env.apiTool("identity_openSupportView", staff, { org, key: owner }), 409, "no support visit after purge")
         const orgFinal = try env.readMachineState<{ readonly phase: string }>(
           { kind: "org", org },
           "identity",
@@ -2256,20 +2556,47 @@ it.live(`Journey 13: Leaving slop.tech — GitHub App mirror non-empty refusal +
   180_000,
 )
 
-it.live(`Mirror a verified GitHub merge back to main and refuse divergence (${j13Cite})`, () =>
+it.live(`Mirror a verified GitHub merge back to main and refuse divergence (${j13Cite}; spec/checks/index.md, "Story: Check every change")`, () =>
   effect {
     provide fullTwinLayer() {
       const org = ids.make("OrgId")
       const project = ids.make("ProjectId")
       const signing = try Effect.try(githubApp)
-      const env = try openFullStack("j13-sync", undefined, { org, project, key: signing.privateKey })
+      const registry = memoryD1()
+      const { db } = registry
+      const ceiling = (org: OrgId, person: PersonId) => Effect.promise(() => membershipCeiling(db, org, person))
+      const env = try openFullStack("j13-sync", undefined, { org, project, key: signing.privateKey, membershipCeiling: ceiling })
       const workspace = try Effect.try(() => gitWorkspace(env.dir, archivePath, repositoryCommand))
       const { observations, restore } = try Effect.try(() => stubBoatRevision(workspace.head, {
         accountId: "00000000000000000000000000000001", name: artifactsRepoName({ org, project }), workspace, publicKey: signing.publicKey,
       }))
       try ensuring(effect {
+        const founder = ids.make("PersonId")
         const owner = ids.make("PersonId")
-        try env.seatMember(org, owner, "Owner")
+        const auth = try makeAuth({
+          database: db as never, origin: "https://slop.test", secret: "managed-mirror-0123456789abcdef01234", clock: env.stack.cells.clock,
+        })
+        try Effect.tryPromise(() => ensureAuthSchema(auth, db))
+        const read: Cells.Shape["read"] = (ref, area, key, viewer) => effect {
+          return try firstFrame((try env.stack.cells.at(ref)).watch(area, key, viewer))
+        }
+        const team = organizationBootstrap(db, {
+          read, command: (ref, command) => effect { return try (try env.stack.cells.at(ref)).command(command) },
+        })
+        try Effect.tryPromise(async () => {
+          await team.initialize()
+          await db.batch([
+            ...[founder, owner].map((id) => db.prepare(`INSERT INTO user (id, name, email, emailVerified, createdAt, updatedAt)
+              VALUES (?, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`).bind(id, id, `${id}@slop.test`)),
+            db.prepare("INSERT INTO control_organization_bootstrap (org_id, founder_id, slug, email_key) VALUES (?, ?, 'sync', 'sync@slop.test')").bind(org, founder),
+            db.prepare("INSERT INTO organization (id, name, slug, createdAt) VALUES (?, 'Sync', 'sync', CURRENT_TIMESTAMP)").bind(org),
+          ])
+          await team.reconcile({ founder, org })
+          await db.prepare("INSERT INTO member (id, organizationId, userId, role, createdAt) VALUES (?, ?, ?, 'owner', CURRENT_TIMESTAMP)")
+            .bind(ids.make("IdemKey"), org, owner).run()
+          await team.project(org)
+        })
+        const before = try ceiling(org, owner)
         const session = "session:" + owner
         const repo = "tidewater/exit-app"
         try expectStatus(try env.apiTool("projects_create", session, { org, project, origin: "Prompted", name: "Sync App", prompt: "Portable app" }), 200, "create")
@@ -2292,13 +2619,53 @@ it.live(`Mirror a verified GitHub merge back to main and refuse divergence (${j1
         try expectStatus(try connect(), 200, "repeat the confirmed operation")
         try same(observations.mirrorAttempts, 4)
         const thread = ids.make("ThreadId")
-        const admit = projectAdmission({
-          read: (ref, area, key, viewer) => effect {
-            return try firstFrame((try env.stack.cells.at(ref)).watch(area, key, viewer))
-          },
-        })
-        try same(try admit({ kind: "thread", org, project, thread }, "infrastructure", owner, "merge"), "mirrored")
+        const admit = projectAdmission({ read, membershipCeiling: ceiling })
+        try same(try admit({ org, project }, "infrastructure", owner, undefined, "merge"), "mirrored")
         try expectStatus(try env.apiTool("chat_mergeThread", session, { org, project, thread }), 409, "merge on GitHub")
+        const { git, providerInputs } = env.local
+        const seat = try ceiling(org, founder)
+        if (!git || !providerInputs || seat.kind !== "member" || !seat.tenure) return try Effect.die("Missing managed build setup")
+        const requester = { person: founder, tenure: seat.tenure }
+        const { secrets, endpoints } = providerInputs
+        const provider = try Effect.try(() => makeBoatProviderLayer(secrets, endpoints))
+        const dispatch = {
+          apiUrl: endpoints.cloudflare, accountId: git.accountId, namespace: env.namespace,
+          token: secrets.CLOUDFLARE_API_TOKEN, dispatchNamespace: secrets.CLOUDFLARE_DISPATCH_NAMESPACE,
+        }
+        try Effect.tryPromise(() => ensureDispatchNamespace(dispatch))
+        const work = makeLeasedRevisionWork(
+          { apiKey: secrets.BOAT_API_KEY, endpoints }, git, dispatch, { builds: activeBuilds(db, provider), admit },
+          undefined, mirrorForChecks(providerInputs, { read, membershipCeiling: ceiling }),
+        )
+        const main = "refs/heads/main"
+        const revision = { org, project, ref: main, sha: workspace.head, id: pushId({ org, project }, main, workspace.head) }
+        const renewSeat = async (person: PersonId) => {
+          await db.batch(["billing", "owner"].map((role) =>
+            db.prepare("UPDATE member SET role = ? WHERE organizationId = ? AND userId = ?").bind(role, org, person)))
+        }
+        provide FetchHttpClient.Fetch = localFetch {
+          const staff = env.stack.cells.transport({ ...releaseOwner(org, ids.make("PersonId")), role: "Staff" })
+          const staffAction = (action: "suspend" | "reinstate") => effect {
+            try staff.tool(`identity_${action}`, { org, key: "" }, ids.make("IdemKey"))
+            try env.stack.cells.settle()
+          }
+          const provisionStart = observations.commands.length
+          observations.duringMirrorLookup = () => Effect.runPromise(staffAction("suspend"))
+          const paused = try Effect.result(work.provision(revision, ids.make("IdemKey"), true, requester))
+          try check(Result.isFailure(paused) && !paused.failure.retryable, "A suspension during mirror lookup must stop provisioning")
+          try check(!observations.commands.slice(provisionStart).some((command) => command.env?.SLOP_SHA),
+            "A paused organization cannot check out the source into a build box")
+          try staffAction("reinstate")
+          const firstBuild = try work.provision(revision, ids.make("IdemKey"), true, requester)
+          try same((try work.build(revision, firstBuild.sandboxId, requester)).outcome.kind, "passed")
+          try work.remove(firstBuild.sandboxId)
+          const retry = try work.provision(revision, ids.make("IdemKey"), true, requester)
+          observations.duringMirrorLookup = () => renewSeat(founder)
+          const refused = try Effect.result(work.build(revision, retry.sandboxId, requester))
+          try check(Result.isFailure(refused) && !refused.failure.retryable, "The original build membership expired during GitHub lookup")
+          try same(observations.statuses, ["pending", "success", "pending"].map((state) => ({ sha: workspace.head, state })))
+          try work.remove(retry.sandboxId)
+        }
         const merge = (ref: string) => effect {
           const { change, merged } = try Effect.try(() => workspace.mergeThread(ref))
           const deliver = (installation = 1, secret = "whsec_github_e2e") => effect {
@@ -2320,9 +2687,33 @@ it.live(`Mirror a verified GitHub merge back to main and refuse divergence (${j1
         try same(env.merges.length, 0)
         try same((try first.deliver()).json, { accepted: 1 })
         try same(env.merges.length, 1)
+        const queued = env.merges[0]
+        const ref = { kind: "project" as const, org, project }
+        const frame = try read(ref, "projects", project as unknown as InstanceKey, releaseOwner(org, owner))
+        try check(before.kind === "member" && !!before.tenure && !JSON.stringify([queued, frame]).includes(before.tenure),
+          "Mirror deliveries and watched project frames must keep the membership credential private")
+        env.merges[0] = { ...queued, delivery: { ...queued.delivery, epoch: ids.make("IdemKey") } }
+        try same(try env.processMerge(0), { acked: 1, retried: 0 })
+        env.merges[0] = queued
         try same(try Effect.try(workspace.currentMain), workspace.head)
+        const verifyOwner = async (verified: boolean) => {
+          await db.prepare("UPDATE user SET emailVerified = ? WHERE id = ?").bind(verified ? 1 : 0, owner).run()
+        }
+        for (const boundary of ["afterMergeVerification", "duringWriteToken"] as const) {
+          observations[boundary] = () => verifyOwner(false)
+          try same(try env.processMerge(0), { acked: 1, retried: 0 })
+          try same((try ceiling(org, owner)).kind, "removed")
+          try same(try Effect.try(workspace.currentMain), workspace.head)
+          try Effect.tryPromise(() => verifyOwner(true))
+        }
+        observations.beforeMergePush = () => workspace.moveMain(workspace.changed)
+        try same(try env.processMerge(0), { acked: 0, retried: 1 })
+        try same(try Effect.try(workspace.currentMain), workspace.changed)
+        try Effect.try(() => workspace.moveMain(workspace.head))
         try same(try env.processMerge(0), { acked: 1, retried: 0 })
         try same(try Effect.try(workspace.currentMain), first.merged)
+        const checked = try read(ref, "checks", checksRunKey("refs/heads/main", first.merged), releaseOwner(org, owner))
+        try same(try Schema.decodeUnknownEffect(Schema.Struct({ trigger: Schema.String }))(checked?.state), { trigger: "Merge" })
         try same(try env.processMerge(0), { acked: 1, retried: 0 })
         try same((try first.deliver()).json, { accepted: 1 })
         try same(try env.processMerge(1), { acked: 1, retried: 0 })
@@ -2331,12 +2722,18 @@ it.live(`Mirror a verified GitHub merge back to main and refuse divergence (${j1
         try same((try second.deliver()).json, { accepted: 1 })
         try same(try env.processMerge(2), { acked: 0, retried: 1 })
         try same(try Effect.try(workspace.currentMain), local)
+        try Effect.tryPromise(() => renewSeat(owner))
+        const after = try ceiling(org, owner)
+        try check(before.kind === "member" && after.kind === "member" && after.role === "Owner" && before.tenure !== after.tenure,
+          "Demotion and promotion restore the same role under a fresh membership")
+        try same(try env.processMerge(2), { acked: 1, retried: 0 })
+        try same((try second.deliver()).json, { accepted: 0 })
+        try expectStatus(try connect(), 409, "a retry cannot transfer the original authorization")
         try expectStatus(try env.apiTool("projects_stopMirror", session, { org, project }), 200, "disconnect")
         try same(try env.processMerge(2), { acked: 1, retried: 0 })
         try same((try second.deliver()).json, { accepted: 0 })
         try same(try Effect.try(workspace.currentMain), local)
-      }, Effect.sync(() => restore()))
-      try env.stack.close()
+      }, Effect.ensuring(env.stack.close(), Effect.sync(() => { restore(); registry.close() })))
     }
   },
   180_000,
@@ -2351,8 +2748,9 @@ it.live(`Start a project from a prompt: import a public GitHub repository and ch
       try ensuring(effect {
         const org = ids.make("OrgId")
         const project = ids.make("ProjectId")
-        const owner = releaseOwner(org, ids.make("PersonId"))
-        const session = cells.transport(owner)
+        const importer = { person: ids.make("PersonId"), tenure: ids.make("IdemKey") }
+        const owner = releaseOwner(org, importer.person)
+        const session = cells.transport({ ...owner, owner: importer })
         const cell = { kind: "project" as const, org, project }
         const create = { org, project, origin: "Imported", name: "Harbor" }
         const source = "https://github.com/tidewater/harbor"
@@ -2392,7 +2790,8 @@ it.live(`Start a project from a prompt: import a public GitHub repository and ch
         try check(Boolean(before.importError) && (before.retryAt ?? 0) > cells.clockNow(), "verification failure must keep the copy pending")
         try same(cells.inFlight(), [])
         try cells.crash(cell)
-        try session.tool("projects_create", input, idem)
+        const rejoined = cells.transport({ ...owner, owner: { ...importer, tenure: ids.make("IdemKey") } })
+        try rejoined.tool("projects_create", input, idem)
         try cells.advance(6000)
         for (let part = 0; part < 4; part += 1) try cells.settle()
         const active = try read()
@@ -2402,7 +2801,9 @@ it.live(`Start a project from a prompt: import a public GitHub repository and ch
         const checked = try firstFrame(session.watch(cell, "checks", checksRunKey(ref, sha)))
         try same(try Schema.decodeUnknownEffect(Schema.Struct({ trigger: Schema.String }))(checked?.state), { trigger: "Push" })
         const requests = cells.inFlight().flatMap(({ body }) => body.kind === "wire" && body.wire === "checksBuildRevision" ? [body.msg] : [])
-        try same(try Schema.decodeUnknownEffect(Schema.Array(SourceRevisionSchema))(requests), [revision])
+        const requested = Schema.Struct({ ...SourceRevisionSchema.fields, owner: BuildOwnerSchema })
+        try same(try Schema.decodeUnknownEffect(Schema.Array(requested))(requests), [{ ...revision, owner: importer }])
+        try check(!JSON.stringify([pending, active, checked]).includes(importer.tenure), "import membership stays out of public project and check frames")
         const file = try Effect.promise(() => sendHttp("GET", `${destination}/file?ref=${sha}&path=README.md`, { headers }))
         try same([file.status, file.text], [200, "# harbor\n"])
         const thread = ids.make("ThreadId")

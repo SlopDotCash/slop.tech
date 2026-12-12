@@ -7,7 +7,7 @@ export function decodeWallet(raw: unknown) {
   if (typeof raw !== "object" || raw === null) return decodeState(raw)
   const wallet = !("machinePaid" in raw) && !("machineProviderMilli" in raw)
     ? { ...raw, machinePaid: 0, machineProviderMilli: 0 } : raw
-  return decodeState("domainHold" in wallet ? wallet : { ...wallet, domainHold: 0 })
+  return decodeState({ domainHold: 0, heldIncluded: 0, ...wallet, ...("paidThroughMs" in wallet ? {} : { paidThroughMs: 0, paidFor: 0, included: 0 }) })
 }
 
 export const MachineReading = Schema.Struct({

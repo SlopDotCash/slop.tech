@@ -4,7 +4,7 @@ import type { OrgId, ProjectId, Transport } from "@vc/kit"
 import type { Effect } from "effect"
 import type { Machine } from "../../../gen/web.effect.vibe"
 import type { ChatViews } from "../../chat.vibe"
-import { type DesignViews, type SeenRevision, type Shown, takeBack } from "../../design.vibe"
+import { type DesignViews, type HistoryHead, type Shown, takeBack } from "../../design.vibe"
 import { attempt } from "../../run.ts"
 import type { AppRuntime } from "../../runtime.vibe"
 import type { Refused } from "../../transport.vibe"
@@ -37,12 +37,12 @@ export async function sent(place: Place, program: Effect.Effect<unknown, Refused
   if (outcome.kind === "failed") place.toast({ id: "chat", title: outcome.error?.reason ?? "Nothing was sent. Try again.", variant: "danger" })
 }
 
-function toastOf(place: Place, title: string, undoable: boolean, { version, versions }: SeenRevision): ToastInput {
+function toastOf(place: Place, title: string, undoable: boolean, { version, versions }: HistoryHead): ToastInput {
   if (!undoable) return { id: "design", title }
   return { id: "design", title, action: <Button size="sm" variant="ghost" onClick={() => void undoOrRedo(place, "undo", { version, versions })}>Undo</Button> }
 }
 
-export async function undoOrRedo(place: Place, kind: "undo" | "redo", expected: SeenRevision | undefined) {
+export async function undoOrRedo(place: Place, kind: "undo" | "redo", expected: HistoryHead | undefined) {
   if (expected === undefined) return
   const outcome = await attempt(place.runtime, takeBack(place.org, place.project, kind, expected))
   if (outcome.kind === "failed") place.toast({ id: "design", title: outcome.error?.reason ?? "Nothing changed. Try again.", variant: "danger" })

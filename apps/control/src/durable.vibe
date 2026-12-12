@@ -6,11 +6,12 @@ import { RuntimeContext } from "alchemy/RuntimeContext"
 import { billingWithRegistrar } from "@vc/billing"
 import { chatWithAdmission } from "@vc/chat"
 import { checksForRevision } from "@vc/checks"
-import { leasedContainers } from "@vc/containers"
+import { leasedContainers, makeBoatProviderLayer } from "@vc/containers"
 import { hostingWithPublication } from "@vc/hosting"
 import { swarmWithAdmission } from "@vc/swarm"
 import type { AreaModule, CellDef, CellKind, CellRef, CellRuntime, ClockShape, Command, CourierShape, Endpoints, Frame, InstanceKey, Acting, Policies, ProviderInputsShape, Reply, Signal, SqlDriver } from "@vc/kit"
-import { CellStore, Clock, Courier, ProviderInputs, cellName, cellsOf, parseCellName, serveCell } from "@vc/kit"
+import { type ActiveBuilds, CellStore, Clock, Courier, ProviderInputs, cellName, cellsOf, parseCellName, serveCell } from "@vc/kit"
+import { activeBuilds } from "./active-builds.vibe"
 import { attachmentReader, stageAttachments } from "./attachments.vibe"
 import { loadSigningIdentity, nativeBuilds, publicDownload } from "./native.vibe"
 import { Cells, firstFrame, sure } from "./cells.vibe"
@@ -20,7 +21,7 @@ import type { Watching } from "./durable.platform.ts"
 import { hangUp, messages, remember, say, socketOf, sqlDriver, watchRequest, watching } from "./durable.platform.ts"
 import { Credentials, ReviewLinks, StaffAudit, viewerFromJson, viewerJson } from "./edge.auth.vibe"
 import { GitEdge, d1PermitStore, defaultPushBodyLimit, type GitEdgeConfig } from "./git.vibe"
-import { ListsService, d1ListsStore, projectAfterPump, projectListHosts, withProjectTimer, type ListsStore } from "./lists.vibe"
+import { ListsService, d1ListsStore, organizationListHosts, projectAfterPump, projectListHosts, withProjectTimer, type ListsStore } from "./lists.vibe"
 import { boatPlans, generationAdmission, policiesFor, projectAdmission } from "./policies.vibe"
 import { membershipCeiling } from "./organization.auth.vibe"
 import { serverRegistrar } from "./registration.vibe"
@@ -51,6 +52,7 @@ export class PlatformCell extends Cloudflare.DurableObject<PlatformCell, Platfor
 
 export interface AuthWorkerDeps {
   readonly db: D1DatabaseLike
+  readonly builds?: ActiveBuilds
   readonly cells?: Pick<Cells.Shape, "command" | "read">
   readonly clock: ClockShape
   readonly endpoints: Endpoints
@@ -222,8 +224,9 @@ export function lower(def: CellDef<CellKind>, wired: Wiring, reach: Reach, lists
         return ref
       }
       effect function served(ref: CellRef, over: SqlDriver) {
-        const bound = ref.kind === "org" && bindOrganization ? try bindOrganization(ref.org, over)
-          : ref.kind === "project" && lists ? { ...def, hosts: projectListHosts(def.hosts, lists, over) } : def
+        const cell = ref.kind === "org" && bindOrganization ? try bindOrganization(ref.org, over) : def
+        const bound = ref.kind === "org" && lists ? { ...cell, hosts: organizationListHosts(cell.hosts, lists) }
+          : ref.kind === "project" && lists ? { ...cell, hosts: projectListHosts(cell.hosts, lists, over) } : cell
         provide CellStore = over, Courier = courier, Clock = time.clock, ProviderInputs = wired.inputs {
           return try serveCell(bound, ref as never, wired.policy)
         }
@@ -331,7 +334,9 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
       : dispatchNamespace === "vibecloud-tenants-staging"
         ? { stage: "staging" as const, ...(Option.isSome(smoke) ? { smoke: smoke.value.target } : {}) }
         : undefined
-    const enabled = boatKey !== "" && git !== undefined && isD1Like(routes) && Boolean(accountId) && Boolean(token) && Boolean(dispatchNamespace)
+    const buildEndpoints = { ...endpoints, boat: endpoints.boat || "https://boat.dev/api/v1" }
+    const builds = boatKey && isD1Like(env?.DB) ? activeBuilds(env.DB, makeBoatProviderLayer({ BOAT_API_KEY: boatKey }, buildEndpoints), git) : undefined
+    const enabled = builds !== undefined && git !== undefined && isD1Like(routes) && Boolean(accountId) && Boolean(token) && Boolean(dispatchNamespace)
     const readCell: Cells.Shape["read"] = (ref, area, key, viewer) => effect {
       if ((ref.kind !== "project" && ref.kind !== "org") || !reach.namespaces) return undefined
       const { name, stub } = try stubOf(reach.namespaces, ref)
@@ -346,11 +351,11 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
       },
     }
     const admit = projectAdmission(workCells)
-    const coordinator = chatWithAdmission((cell, operation, person, localMerge) =>
+    const coordinator = chatWithAdmission((cell, operation, person, owner, localMerge) =>
       enabled && publicationTarget && (operation === "infrastructure" || (endpoints.llm && secrets.LLM_API_KEY?.trim()))
-        ? admit(cell, operation, person, localMerge)
-        : Effect.succeed("unavailable" as const), attachmentReader(env?.STORAGE))
-    const native = nativeBuilds(env?.STORAGE, wired.inputs)
+        ? admit(cell, operation, person, owner, localMerge)
+        : Effect.succeed("unavailable" as const), attachmentReader(env?.STORAGE), builds)
+    const native = nativeBuilds(env?.STORAGE, wired.inputs, workCells)
     const admitGeneration = generationAdmission(workCells)
     let active = areas.map((area) => {
       if (area.name === "swarm") return swarmWithAdmission(admitGeneration)
@@ -363,9 +368,9 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
     if (enabled && publicationTarget && accountId && token && dispatchNamespace) {
       const dispatch = { apiUrl: endpoints.cloudflare || "https://api.cloudflare.com", accountId, dispatchNamespace, token }
       const build = makeLeasedRevisionWork(
-        { apiKey: boatKey, endpoints: { ...endpoints, boat: endpoints.boat || "https://boat.dev/api/v1" } },
+        { apiKey: boatKey, endpoints: buildEndpoints },
         git,
-        dispatch, env?.STORAGE, mirrorForChecks(wired.inputs, readCell),
+        dispatch, { builds, admit }, env?.STORAGE, mirrorForChecks(wired.inputs, workCells),
       )
       const zoneId = secrets.CUSTOM_HOSTNAMES_ZONE_ID?.trim()
       const hostnameToken = secrets.CUSTOM_HOSTNAMES_TOKEN?.trim()
@@ -481,7 +486,9 @@ export function controlWorker(
         )
       }),
     }
-    const authBundle = makeAuthBundle?.({ db, cells: runtimeCells, clock: wired.clock, endpoints: wired.inputs.endpoints, secrets: wired.inputs.secrets })
+    const builds = wired.inputs.secrets.BOAT_API_KEY?.trim()
+      ? activeBuilds(db, makeBoatProviderLayer(wired.inputs.secrets, wired.inputs.endpoints)) : undefined
+    const authBundle = makeAuthBundle?.({ db, builds, cells: runtimeCells, clock: wired.clock, endpoints: wired.inputs.endpoints, secrets: wired.inputs.secrets })
     const cells = authBundle?.membershipCeiling === undefined ? runtimeCells : { ...runtimeCells, membershipCeiling: authBundle.membershipCeiling }
     const resolvedCredentials = authBundle?.credentials ?? credentials
 
@@ -493,7 +500,10 @@ export function controlWorker(
           const controller = event.input as { readonly cron: string; readonly scheduledTime: number }
           return Effect.provideService(
             Effect.provideService(
-              Effect.asVoid(dispatchScheduled(controller.cron, controller.scheduledTime)),
+              Effect.all([
+                dispatchScheduled(controller.cron, controller.scheduledTime),
+                builds?.drain().pipe(Effect.ignore) ?? Effect.void,
+              ], { concurrency: 2, discard: true }),
               Cells,
               cells,
             ),

@@ -1,6 +1,6 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"; spec/checks/index.md, "Story: Wire and tool bindings for checks"
 import { BoatRefused, BundleRefused, CellStore, RepoRefused, accept, bindTools, boatOf, bundleStoreOf, bundleStoreSecrets, defineArea, dropOneOff, emit, host, makeOneOff, openRepo, putBundle, readied, repoStoreOf, repoStoreSecrets, runBundle, runIn, taskBranch, wholeState } from "@vc/kit"
-import type { AppBundle, AreaModule, BoatAt, BoatRan, CellRef, Endpoints, GenMachine, InstanceKey, OrgId, ProjectId, RepoAt } from "@vc/kit"
+import type { AppBundle, AreaModule, BoatAt, BoatRan, CellRef, Endpoints, GenMachine, InstanceKey, OrgId, ProjectId, RepoAt, SqlDriver } from "@vc/kit"
 import {
   acceptIdentityStopChecks,
   acceptProjectsStopChecks,
@@ -108,7 +108,21 @@ export function summarizeRun(run: Run): ChecksSummary {
   return { run, nextStage: upNext(run), stages }
 }
 
-const checksLens = wholeState<Run, Run>(decodeState, initial)
+function pinned(store: SqlDriver, key: InstanceKey) {
+  return store.rows<{ readonly body: string }>("select body from row where area = 'checks' and kind = 'commit' and id = ?", key)[0]?.body
+}
+
+type CheckedRun = Run & { readonly commit?: string }
+const runs = wholeState<Run, Run>(decodeState, initial)
+const checksLens = {
+  load: (key: InstanceKey) => effect {
+    const run = try runs.load(key)
+    if (run.trigger !== "Push" || run.position !== stageCount - 1) return run
+    const commit = pinned(try CellStore, key)
+    return commit === undefined ? run : { ...run, commit }
+  },
+  write: runs.write,
+}
 
 effect function readChecksState(key: InstanceKey): Run!! {
   const store = try Effect.serviceOption(CellStore)
@@ -124,10 +138,10 @@ effect function readChecksState(key: InstanceKey): Run!! {
   return decodeState(decoded) catch () => initial
 }
 
-const checksMachine: GenMachine<Run, ChecksEvent, unknown, Run> = {
+const checksMachine: GenMachine<CheckedRun, ChecksEvent, unknown, Run> = {
   module: "checks",
   initial,
-  apply: (current, event) =>
+  apply: ({ commit: _commit, ...current }, event) =>
     applyGen(current, event)
       |> Effect.map(%, (next) => next as Run)
       |> Effect.mapError(%, () => ({ kind: "Rejected" as const })),
@@ -205,15 +219,16 @@ export function makeChecksRunner(secrets: Readonly<Record<string, string>>, endp
   const collected = (at: BoatAt, sandbox: string, source: boolean): ({ readonly kind: "built"; readonly bundle: AppBundle } | { readonly kind: "refused"; readonly why: string })!ChecksRunnerError => effect {
     const listing = try ranIn(at, sandbox, listScript(source), undefined)
     if (try vanished(at, sandbox, listing)) throw new ChecksRunnerError({ retryable: true, message: "the check machine went away while the built app was listed" })
-    if (listing.exitCode !== 0 || listing.truncated) return { kind: "refused" as const, why: listing.truncated ? "it has too many files" : listing.output.slice(0, 2000) }
+    if (listing.exitCode !== 0 || listing.timedOut || listing.truncated) return { kind: "refused" as const, why: listing.truncated ? "it has too many files" : listing.output.slice(0, 2000) || "its files could not be listed" }
     const site = listed(listing.stdout)
     if (site.kind === "refused") return site
+    if (!source && site.files.length === 0) return { kind: "refused" as const, why: "the build produced no files to serve" }
     const files: Array<AppBundle["files"][number]> = []
     for (const batch of batchesOf(site.files)) {
       const packed = try ranIn(at, sandbox, packScript(batch, source), undefined)
       if (try vanished(at, sandbox, packed)) throw new ChecksRunnerError({ retryable: true, message: "the check machine went away while the built app was collected" })
-      const part = packed.exitCode === 0 && !packed.truncated ? unpacked(packed.stdout, site.files.slice(batch.from - 1, batch.to)) : undefined
-      if (part === undefined) return { kind: "refused" as const, why: packed.truncated ? "one of its files is too large" : packed.output.slice(0, 2000) || "its files changed while they were collected" }
+      const part = packed.exitCode === 0 && !packed.timedOut && !packed.truncated ? unpacked(packed.stdout, site.files.slice(batch.from - 1, batch.to)) : undefined
+      if (part === undefined) return { kind: "refused" as const, why: packed.truncated ? "one of its files is too large" : "its files changed or could not be read while they were collected" }
       files.push(...part)
     }
     return { kind: "built" as const, bundle: { files } }
@@ -282,13 +297,12 @@ export function makeChecksRunner(secrets: Readonly<Record<string, string>>, endp
 
 effect function pinnedCommit(key: InstanceKey, run: Run, repo: RepoAt, ref: string) {
   const store = try CellStore
-  const read = () => store.rows<{ readonly body: string }>("select body from row where area = 'checks' and kind = 'commit' and id = ?", key)[0]?.body
-  const pinned = read()
-  if (pinned || run.position > 0) return pinned
+  const saved = pinned(store, key)
+  if (saved || run.position > 0) return saved
   const commit = try (try ChecksRunner).resolve(repo, ref)
   if (!commit) return undefined
   store.run("insert or ignore into row(area, kind, id, body) values ('checks', 'commit', ?, ?)", key, commit)
-  return read()
+  return pinned(store, key)
 }
 
 const runStageJob = {
@@ -330,7 +344,7 @@ const openFailureJob = {
   perform: () => Effect.succeed([{ type: "openFailure" as const }]),
 }
 
-const checksHost = host<Run, ChecksEvent, unknown, Run, void, ChecksRunner | CellStore>(checksMachine, {
+const checksHost = host<CheckedRun, ChecksEvent, unknown, Run, void, ChecksRunner | CellStore>(checksMachine, {
   cell: "project",
   lens: checksLens,
   self: checksSelf,
@@ -386,10 +400,12 @@ const checksEmits = [
         : undefined,
     (_msg, from) => ({ cell: from, key: "" as InstanceKey }),
   ),
-  emit<Run, void, { readonly runKey: InstanceKey }>(
+  emit<Run, void, { readonly runKey: InstanceKey; readonly commit: string }>(
     emitChecksPassSwarm,
-    (after, _before, _detail, key) =>
-      after.result === "Passed" && after.trigger === "Push" && goalOfRun(key) !== undefined ? { runKey: key } : undefined,
+    (after, before, _detail, key) => {
+      const { commit } = before as CheckedRun
+      return after.result === "Passed" && after.trigger === "Push" && goalOfRun(key) !== undefined && commit !== undefined ? { runKey: key, commit } : undefined
+    },
     (msg, from) => toGoal(msg.runKey, from),
   ),
   emit<Run, void, { readonly runKey: InstanceKey }>(

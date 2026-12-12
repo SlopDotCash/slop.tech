@@ -167,7 +167,19 @@ const identityJobs: ReadonlyArray<Job<Event, Org, IdentityProviders>> = [
   },
   {
     name: "sendDormancyNotice",
-    when: (_accepted, event) => event.type === "sendDormancyNotice",
+    when: (_accepted, event) => event.type === "sendDormancyNotice" || event.type === "closeOrganization" || event.type === "closeDormant",
+    prepare: ({ event }) => effect {
+      if (event.type === "sendDormancyNotice") return { kind: "run" as const, input: undefined }
+      const db = try CellStore
+      const [outstanding] = db.rows(`select 1 from row where area = 'billing' and kind = 'subscription' and id = ''
+        and (json_type(body, '$.contract') is not null
+          or coalesce(json_extract(body, '$.action.phase'), '') not in ('ready', 'quoting', 'quoted', 'failed'))`)
+      if (outstanding) throw {
+        kind: "NotAnInput" as const,
+        issues: "Resolve the Builder checkout or wait for the paid plan to end before closing this workspace.",
+      }
+      return { kind: "skip" as const }
+    },
     perform: (key, _accepted, idem) => effect {
       const providers = try IdentityProviders
       try (providers.sendEmail({

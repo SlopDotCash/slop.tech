@@ -3,10 +3,11 @@ import { useToast } from "@repo/ui"
 import type { OrgId, ProjectId } from "@vc/kit"
 import { useState } from "react"
 import type { OrgFrame, ProjectRow } from "../frames.vibe"
+import { useLive } from "../live.ts"
 import { navigate } from "../location.ts"
 import { href, placePattern, type Route, type spine } from "../routes.ts"
 import { attempt } from "../run.ts"
-import { signOut, type Viewer } from "../session.vibe"
+import { signOut, staffAccess, type Viewer } from "../session.vibe"
 import type { AppRuntime } from "./watches.ts"
 
 export interface Where {
@@ -56,6 +57,11 @@ export const to = {
 } as const
 
 export const projectIdOf = (route: Route) => route.params.project as ProjectId | undefined
+
+export function useStaffAccess({ runtime, viewer }: Pick<Where, "runtime" | "viewer">, retry = false) {
+  const access = useLive(runtime, `staff/access/${viewer.id}/${retry}`, () => staffAccess(viewer.id))
+  return access.kind === "value" && access.value === null ? { kind: "waiting" } as const : access
+}
 
 export function useSignOut({ runtime, viewer }: Pick<Where, "runtime" | "viewer">) {
   const { toast } = useToast()

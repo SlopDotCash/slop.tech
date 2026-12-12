@@ -9,7 +9,7 @@ export type MemberRole = SeatedRole
 export type MembershipCeiling =
   | { readonly kind: "unmanaged" }
   | { readonly kind: "removed" }
-  | { readonly kind: "member"; readonly role: MemberRole }
+  | { readonly kind: "member"; readonly role: MemberRole; readonly tenure: string | null; readonly revision: number }
 
 export service Cells {
   command(ref: CellRef, command: Command): Reply!!

@@ -1064,6 +1064,16 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
     const outcome = try Effect.promise((signal) => Effect.runPromiseExit(performed, { signal }))
     if (Exit.isSuccess(outcome)) {
       const done = outcome.value
+      if ("events" in done && done.receipt) {
+        const { type, body, receipt } = done.receipt
+        const listener = def.listens.find((item) => item.type === type)
+        if (!definedByArea(job) || !listener || listener.recoveredBy !== target.job || listenerArea(listener) !== target.module ||
+            target.key !== "" || target.lease || !receipt) {
+          return try drop(row, { job: jobRef, why: "receipt outside the job's area" })
+        }
+        const id = `${type.split(".")[0]}/${receipt}`
+        try command({ kind: "outside", type, body, receipt: id, id })
+      }
       return try command("events" in done
         ? { kind: "jobDone", job: row.id, events: done.events, result: done.result }
         : { kind: "jobDone", job: row.id, events: done })

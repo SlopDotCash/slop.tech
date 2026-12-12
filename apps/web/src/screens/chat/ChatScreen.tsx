@@ -83,8 +83,9 @@ const threadBadgeVariant = (state: Thread["state"]) => {
   }
 }
 
-const threadStateLabel = (state: Thread["state"]) => {
-  switch (state) {
+const threadStateLabel = (thread: Thread) => {
+  if (thread.state === "working" && thread.stopped) return "stopped"
+  switch (thread.state) {
     case "unstarted": return "draft"
     case "working": return "working"
     case "waiting": return "waiting"
@@ -121,7 +122,7 @@ function ThreadGroup({ label, items, activeId, org, projectId }: {
           className="flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-sm text-foreground no-underline hover:bg-muted aria-[current=page]:bg-accent aria-[current=page]:font-medium"
         >
           <span className="min-w-0 flex-1 truncate">{thread.title || "New thread"}</span>
-          <Badge variant={threadBadgeVariant(thread.state)} dot>{threadStateLabel(thread.state)}</Badge>
+          <Badge variant={threadBadgeVariant(thread.state)} dot>{threadStateLabel(thread)}</Badge>
         </Link>
       ))}
     </div>
@@ -261,7 +262,7 @@ function ChatMessagesCard({
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <h2 className="truncate text-base font-semibold">{title}</h2>
-          <Badge variant={canMerge ? "success" : threadBadgeVariant(active.state)} dot>{canMerge ? "Ready for review" : threadStateLabel(active.state)}</Badge>
+          <Badge variant={canMerge ? "success" : threadBadgeVariant(active.state)} dot>{canMerge ? "Ready for review" : threadStateLabel(active)}</Badge>
           {active.mode ? <Badge variant="neutral">{active.mode === "plan" ? "Plan" : "Build"}</Badge> : null}
           {containerBadge ? <Badge variant={containerBadge.variant} dot>{containerBadge.label}</Badge> : null}
         </div>
@@ -311,9 +312,9 @@ function ChatMessagesCard({
             {showProgress ? (
               <BuildProgressCard
                 steps={steps}
-                currentStep={reviewStatus ?? (active.state === "working" && !active.buildState?.sha ? active.buildState?.currentStep : undefined)}
+                currentStep={reviewStatus ?? (active.state === "working" ? active.buildState?.currentStep : undefined)}
                 hasAssistantAck={hasAssistantAck}
-                canStop={canBuild && active.state === "working"}
+                canStop={canBuild && active.state === "working" && (active.agents ?? 0) > 0}
                 busy={busy}
                 onStop={onStopAgent}
                 onViewChecks={() => onOpenPanel("checks")}
@@ -331,7 +332,7 @@ function ChatMessagesCard({
                     <Button type="button" size="sm" variant="outline" onClick={() => onOpenPanel("checks")}>
                       View checks
                     </Button>
-                    {canBuild ? (
+                    {canBuild && (active.state === "waiting" || active.state === "review") && !active.paused && !active.starterLeft ? (
                       <Button type="button" size="sm" disabled={busy} onClick={onRetry}>
                         Retry
                       </Button>
@@ -503,8 +504,8 @@ function ChatComposer({
       ) : !isWaiting ? (
         <Tabs value={mode} variant="segmented" onValueChange={(v) => onModeChange(v as "plan" | "build")}>
           <TabsList aria-label="Composer mode">
-            <TabsTrigger value="plan">Plan</TabsTrigger>
-            <TabsTrigger value="build">Build</TabsTrigger>
+            <TabsTrigger value="plan" disabled={busy}>Plan</TabsTrigger>
+            <TabsTrigger value="build" disabled={busy}>Build</TabsTrigger>
           </TabsList>
         </Tabs>
       ) : null}
@@ -1073,9 +1074,10 @@ function useThreadWorkspace(where: Where) {
   const preview = resolvePreview(active, mainChecks ? undefined : checksLive, hostingLive)
   const diffFiles = resolveDiffFiles(active)
   const buildSteps = deriveBuildSteps(active, projectLive, containerLive, checks, preview)
-  const containerBadge = containerBadgeOf(containerLive, active)
+  const containerBadge = active.stopped ? undefined : containerBadgeOf(containerLive, active)
   const activeTitle = active.title || project?.name || projectLive?.name || "New thread"
-  const showProgress = active.state === "working" || (active.state === "review" && checks.result === "Running" && !active.checksFailed)
+  const working = active.state === "working" && !active.stopped && active.agents !== 0
+  const showProgress = working || (active.state === "review" && checks.result === "Running" && !active.checksFailed)
   const focus = studioFocus(where)
   const stale = !!focus.revision && focus.revision !== (active.buildState?.sha ?? source?.sha)
   const canMerge = !stale && preview.state === "Live" && !active.merging && !active.conflict && !active.starterLeft
@@ -1090,7 +1092,7 @@ function useThreadWorkspace(where: Where) {
   return {
     here, projectId, canBuild, design, build, active, threads, live, projectLive, source, mainChecks,
     checks, checkFrame, preview, hostingLive, handoffLive, diffFiles, buildSteps, containerBadge, activeTitle,
-    showProgress, canMerge, showLoadingSkeleton, watchTrouble, go, release, showInspector, activeTab, setActiveTab, focus, stale,
+    working, showProgress, canMerge, showLoadingSkeleton, watchTrouble, go, release, showInspector, activeTab, setActiveTab, focus, stale,
   }
 }
 
@@ -1106,7 +1108,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
   const {
     here, projectId, canBuild, design, build, active, threads, live, projectLive, source, mainChecks,
     checks, checkFrame, preview, hostingLive, handoffLive, diffFiles, buildSteps, containerBadge, activeTitle,
-    showProgress, canMerge, showLoadingSkeleton, watchTrouble, go, release, showInspector, activeTab, setActiveTab, focus, stale,
+    working, showProgress, canMerge, showLoadingSkeleton, watchTrouble, go, release, showInspector, activeTab, setActiveTab, focus, stale,
   } = useThreadWorkspace(where)
   const [modeByThread, setModeByThread] = useState<Readonly<Record<string, "plan" | "build">>>({})
   const [localMessages, setLocalMessages] = useState<Readonly<Record<string, ReadonlyArray<ChatMessage>>>>({})
@@ -1145,7 +1147,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
         checks={checks}
         preview={preview}
         previewVersion={`${active.steers ?? 0}-${hostingLive?.pushed ?? 0}-${checks.result}-${active.buildState?.sha ?? ""}`}
-        isWorking={active.state === "working"}
+        isWorking={working}
       />
   )
   const reviewingPlan = mode === "plan" && planReady(active)
@@ -1206,7 +1208,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
           {source && !release && checks.result === "Passed" ? <p>Publishing requires a checked build on main. This import uses {source.ref.replace("refs/heads/", "")}.</p> : null}
           {problem ? <Alert variant="destructive">{problem}</Alert> : null}
           {outstanding ? <Alert variant="warn"><Link to={go("prd")}>Remaining work in Plan</Link><DocumentText body={outstanding} /></Alert> : null}
-          {active.state === "working" || (active.state === "review" && !mainChecks) ? (
+          {working || (active.state === "review" && !mainChecks) ? (
             <ol className="divide-y divide-border">
               {buildSteps.map((step) => (
                 <li key={step.id} className="flex items-center justify-between gap-4 py-3">
@@ -1223,7 +1225,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
             {release ? <Button asChild><Link to={release}>Review release</Link></Button> : null}
             {reviewingPlan ? <Button asChild><Link to={go("prd")}>Review plan</Link></Button> : null}
             {canMerge ? <Button asChild variant="outline"><Link to={go("design")}>Review design</Link></Button> : null}
-            {active.state === "working" && canBuild ? <Button variant="outline" disabled={busy} onClick={() => void runAction("chat_stopAgent", { thread: active.id }, "Stopped active agent")}>Stop</Button> : null}
+            {working && canBuild && (active.agents ?? 0) > 0 ? <Button variant="outline" disabled={busy} onClick={() => void runAction("chat_stopAgent", { thread: active.id }, "Stopped active agent")}>Stop</Button> : null}
             <Button asChild variant="ghost"><Link to={go("chat")} kept={problem || checks.failedStage ? { prompt: `Explain why ${checks.failedStage ?? "the build"} failed in plain English, which requirement is affected, and how to fix it. Check the result after fixing it.` } : undefined}>{problem || checks.failedStage ? "Discuss in Chat" : "Open chat"}</Link></Button>
           </div>
           {recovery}

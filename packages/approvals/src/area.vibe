@@ -1,4 +1,5 @@
 import {
+  BuildOwnerSchema,
   CellStore,
   accept,
   bindTools,
@@ -8,6 +9,7 @@ import {
   host,
   parseCellName,
   shown,
+  type BuildOwner,
   type CellRef,
   type GenMachine,
   type InstanceKey,
@@ -399,11 +401,11 @@ const approvalTools = bindTools(
     },
     answer: {
       at: orgAt,
-      run: (acting, input, send) => send((input.key ?? "") as InstanceKey, { type: "answer", channel: originChannelFor(acting, input.channel) }, senderForActing(acting), { project: input.project, thread: input.thread, person: builderPerson(acting) }),
+      run: (acting, input, send) => send((input.key ?? "") as InstanceKey, { type: "answer", channel: originChannelFor(acting, input.channel) }, senderForActing(acting), { project: input.project, thread: input.thread, person: builderPerson(acting), owner: acting.owner }),
     },
     startThreadFromChannel: {
       at: orgAt,
-      run: (acting, input, send) => send((input.key ?? "") as InstanceKey, { type: "startThreadFromChannel", channel: input.channel, role: roleForActing(acting) }, senderForActing(acting), { project: input.project, thread: input.thread, person: builderPerson(acting) }),
+      run: (acting, input, send) => send((input.key ?? "") as InstanceKey, { type: "startThreadFromChannel", channel: input.channel, role: roleForActing(acting) }, senderForActing(acting), { project: input.project, thread: input.thread, person: builderPerson(acting), owner: acting.owner }),
     },
     stopThreadFromChannel: {
       at: orgAt,
@@ -412,7 +414,7 @@ const approvalTools = bindTools(
   },
 )
 
-function detailIds(detail: unknown): { readonly project?: ProjectId; readonly thread?: ThreadId; readonly branch?: number; readonly person?: string } {
+function detailIds(detail: unknown): { readonly project?: ProjectId; readonly thread?: ThreadId; readonly branch?: number; readonly person?: string; readonly owner?: BuildOwner } {
   if (typeof detail !== "object" || detail === null) return {}
   const rec = detail as Record<string, unknown>
   return {
@@ -420,6 +422,7 @@ function detailIds(detail: unknown): { readonly project?: ProjectId; readonly th
     ...(typeof rec.thread === "string" ? { thread: rec.thread as ThreadId } : {}),
     ...(typeof rec.branch === "number" ? { branch: rec.branch } : {}),
     ...(typeof rec.person === "string" ? { person: rec.person } : {}),
+    ...(Schema.is(BuildOwnerSchema)(rec.owner) ? { owner: rec.owner } : {}),
   }
 }
 
@@ -463,7 +466,7 @@ export const approvals = defineArea({
       (accepted: Ask, _before, detail, key) => {
         const idsFound = detailIds(detail)
         if (idsFound.project === undefined || idsFound.thread === undefined) return undefined
-        return { project: idsFound.project, thread: idsFound.thread, person: idsFound.person, channel: accepted.answeredOn, key: key as string }
+        return { project: idsFound.project, thread: idsFound.thread, person: idsFound.person, owner: idsFound.owner, channel: accepted.answeredOn, key: key as string }
       },
       (msg, from) => ({ cell: { kind: "thread", org: orgRefOf(from), project: msg.project, thread: msg.thread }, key: msg.thread as unknown as InstanceKey }),
     ),
@@ -472,7 +475,7 @@ export const approvals = defineArea({
       (_accepted: Ask, _before, detail, key) => {
         const idsFound = detailIds(detail)
         if (idsFound.project === undefined || idsFound.thread === undefined) return undefined
-        return { project: idsFound.project, thread: idsFound.thread, person: idsFound.person, key: key as string }
+        return { project: idsFound.project, thread: idsFound.thread, person: idsFound.person, owner: idsFound.owner, key: key as string }
       },
       (msg, from) => ({ cell: { kind: "thread", org: orgRefOf(from), project: msg.project, thread: msg.thread }, key: msg.thread as unknown as InstanceKey }),
     ),

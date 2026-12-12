@@ -118,11 +118,18 @@ const intoSite = [
   "fi",
 ].join("\n");
 
-const siteFiles = [
+const findFiles = [
   "find . -name .git -prune -o -name node_modules -prune -o -type f",
   ...[".env", ".env.*", ".npmrc", ".netrc", ".pypirc", ".git-credentials", "credentials.json", "*service-account*.json", "*.pem", "*.key", "*.p12", "*.p8", "*.pfx", "*.jks", "*.keystore", "*.mobileprovision", "id_rsa", "id_ed25519"].map((pattern) => `! -iname '${pattern}'`),
-  "-print | LC_ALL=C sort",
+  "-print",
 ].join(" ");
+
+const siteFiles = [
+  `paths=$(${findFiles}) || exit 4`,
+  '[ -n "$paths" ] || exit 0',
+  "paths=$(printf '%s\\n' \"$paths\" | LC_ALL=C sort) || exit 4",
+  "printf '%s\\n' \"$paths\"",
+].join("\n");
 
 /** @throws {never} */
 export function listScript(source: boolean): string {
@@ -131,7 +138,8 @@ export function listScript(source: boolean): string {
     `${siteFiles} | while IFS= read -r file; do`,
     'case "$file" in ./*) ;; *) exit 4;; esac',
     '[ -f "$file" ] && [ ! -L "$file" ] || exit 4',
-    "  printf '%s\\t%s\\n' \"$(wc -c < \"$file\" | tr -d ' ')\" \"${file#./}\"",
+    '  size=$(wc -c < "$file") || exit 4',
+    "  printf '%s\\t%s\\n' \"$size\" \"${file#./}\"",
     "done",
   ].join("\n");
 }
@@ -194,8 +202,9 @@ export function packScript(batch: Batch, source: boolean): string {
     `${siteFiles} | sed -n '${String(batch.from)},${String(batch.to)}p' | while IFS= read -r file; do`,
     'case "$file" in ./*) ;; *) exit 4;; esac',
     '[ -f "$file" ] && [ ! -L "$file" ] || exit 4',
+    '  encoded=$(base64 < "$file") || exit 4',
     "  printf '%s\\t' \"${file#./}\"",
-    "  base64 < \"$file\" | tr -d '\\n'",
+    "  printf '%s' \"$encoded\" | tr -d '\\n' || exit 4",
     "  printf '\\n'",
     "done",
   ].join("\n");
@@ -209,10 +218,13 @@ export function unpacked(packed: string, batch: ReadonlyArray<SiteFile>): Readon
     const tab = line.indexOf("\t");
     const path = line.slice(0, tab);
     const base64 = line.slice(tab + 1);
-    if (tab <= 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(base64)) return undefined;
+    const entry = batch[files.length];
+    if (tab <= 0 || entry?.path !== path || base64.length !== 4 * Math.ceil(entry.size / 3)) return undefined;
+    const padding = base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0;
+    if (base64.length / 4 * 3 - padding !== entry.size || !/^[A-Za-z0-9+/]*={0,2}$/.test(base64)) return undefined;
     files.push({ path, base64 });
   }
-  return files.length === batch.length && files.every((file, index) => file.path === batch[index]?.path) ? files : undefined;
+  return files.length === batch.length ? files : undefined;
 }
 
 /** @throws {never} */

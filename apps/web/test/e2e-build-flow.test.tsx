@@ -315,6 +315,7 @@ async function clickButton(label: string) {
     return found
   }, { timeout: 4000 })
   act(() => btn.click())
+  return btn
 }
 
 function mountRealApp(initialPath: string, baseUrl: string, clock = false) {
@@ -387,9 +388,9 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
   }
   const containerSub = `container:${srv.orgId}/${projectId}/${srv.containerId}/containers/${srv.containerId}`
 
-  const checked = (revision: string, fields: Record<string, unknown> = {}, main = false) => {
+  const checked = (revision: string, fields: Record<string, unknown> = {}, main = false, result = "Passed") => {
     const id = main ? "refs/heads/main:" + revision : runKey(revision)
-    srv.publish(`project:${srv.orgId}/${projectId}/checks/${id}`, { trigger: main ? "Merge" : "Push", position: 10, result: "Passed", reused: 2, billed: 18, shows: "NoEvidence", opened: false }, [{
+    srv.publish(`project:${srv.orgId}/${projectId}/checks/${id}`, { trigger: main ? "Merge" : "Push", position: 10, result, reused: 2, billed: 18, shows: "NoEvidence", opened: false }, [{
       kind: "checks_detail",
       runKey: id,
       thread: main ? "main" : threadId,
@@ -453,15 +454,33 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
   await clickButton("Inspect changes")
   await page.shows("src/App.tsx")
   await page.shows("src/TodoList.tsx")
+  const search = document.querySelector<HTMLInputElement>('input[aria-label="Search changed files"]') ?? assert.fail("No changed file search")
+  const changes = search.closest('[role="tabpanel"]') ?? assert.fail("No changes panel")
+  setInput(search, "SRC/TODO")
+  assert.include(changes.textContent ?? "", "src/TodoList.tsx")
+  assert.notInclude(changes.textContent ?? "", "src/App.tsx")
+  setInput(search, "<h1>todos")
+  assert.include(changes.textContent ?? "", "src/App.tsx")
+  assert.notInclude(changes.textContent ?? "", "src/TodoList.tsx")
+  setInput(search, "missing-file.tsx")
+  assert.notInclude(changes.textContent ?? "", "src/")
+  setInput(search, "")
+  assert.include(changes.textContent ?? "", "src/App.tsx")
+  assert.include(changes.textContent ?? "", "src/TodoList.tsx")
   await clickButton("Preview")
   await page.shows("Waiting for a published preview.")
   await vi.waitFor(() => assert.include(srv.watchRequests, checksSub(sha)))
-  const noPreview = () => {
+  const noCurrentPreview = () => {
     assert.isNull(document.querySelector('iframe[title="Live preview"]'))
-    assert.isNull(document.querySelector('a[href*="/_slop/preview/"]'))
+    assert.isNull(document.querySelector('a[href*="/ship"][href*="revision="]'))
     assert.notInclude(document.body.textContent ?? "", "Preview ready")
     assert.notInclude(document.body.textContent ?? "", "Ready for review")
     assert.isFalse([...document.querySelectorAll("button")].some((b) => b.textContent?.trim().startsWith("Merge")))
+  }
+  const noPreview = () => {
+    noCurrentPreview()
+    assert.isNull(document.querySelector('a[href*="/_slop/preview/"]'))
+    assert.isNull(document.querySelector('a[href="https://slop.tech/signin"]'))
   }
   noPreview()
   act(() => hosting("Failed"))
@@ -482,8 +501,47 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
   act(() => hosting("Building"))
   await page.shows("Building live preview…")
   noPreview()
+  const prior = "b".repeat(40)
+  const lastGood = { sha: prior, previewUrl: previewFor(prior) }
+  const rebuilding = { thread, threadId, sha, state: "Building", lastGood }
+  const publishPrevious = (previews: readonly unknown[], paused = false) =>
+    srv.publish(hostingSub, { pushed: 2, production: 0, paused, stopped: false }, [{ kind: "hosting_detail", previews }])
+  const previousOnly = () => vi.waitFor(() => {
+    noCurrentPreview()
+    const links = document.querySelectorAll<HTMLAnchorElement>('a[href*="/_slop/preview/"]')
+    assert.lengthOf(links, 1)
+    assert.strictEqual(links[0]?.href, lastGood.previewUrl)
+    assert.include(links[0]?.textContent ?? "", prior.slice(0, 8))
+    assert.notInclude(document.body.textContent ?? "", "f".repeat(64))
+  })
+  act(() => publishPrevious([rebuilding]))
+  await previousOnly()
+  for (const [result, status] of [["Failed", "This preview is unavailable."], ["Cancelled", "Build stopped."], ["Running", "Building live preview…"]] as const) {
+    act(() => checked(sha, {}, false, result))
+    await page.shows(status)
+    await previousOnly()
+  }
+  for (const invalid of [
+    [{ ...rebuilding, threadId: "other-thread" }],
+    [{ ...rebuilding, thread: thread + 1 }],
+    [rebuilding, rebuilding],
+    [{ ...rebuilding, sha: "c".repeat(40) }],
+    [{ ...rebuilding, lastGood: { sha, previewUrl } }],
+    [{ ...rebuilding, lastGood: { sha: prior, previewUrl } }],
+    [{ ...rebuilding, lastGood: { sha: prior, previewUrl: "https://slop.tech/signin" } }],
+    [{ ...rebuilding, state: "Lapsed" }],
+  ]) {
+    act(() => publishPrevious(invalid))
+    await vi.waitFor(noPreview)
+    act(() => publishPrevious([rebuilding]))
+    await previousOnly()
+  }
+  act(() => publishPrevious([rebuilding], true))
+  await vi.waitFor(noPreview)
+  act(() => checked(sha))
   act(() => hosting("Live"))
   await page.shows("Preview ready")
+  assert.isNull(document.querySelector(`a[href="${lastGood.previewUrl}"]`))
   for (const invalid of [{ sha: undefined }, { sha: "b".repeat(40) }, { runKey: runKey("c".repeat(40)) }, { thread: "other-thread" }, { stages: [] }]) {
     act(() => checked(sha, invalid))
     await page.shows("Waiting for checks on this commit")
@@ -504,7 +562,13 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
   assert.strictEqual(iframe.getAttribute("sandbox"), "allow-scripts allow-forms")
   assert.strictEqual(iframe.getAttribute("referrerpolicy"), "no-referrer")
   assert.isFalse(iframe.hasAttribute("srcdoc"))
+  const tablet = await clickButton("Tablet")
+  assert.strictEqual(tablet.getAttribute("aria-pressed"), "true")
+  assert.strictEqual(document.querySelector('iframe[title="Live preview"]'), iframe)
+  assert.strictEqual(iframe.getAttribute("src"), previewUrl)
+  assert.strictEqual(iframe.getAttribute("sandbox"), "allow-scripts allow-forms")
   await clickButton("Mobile")
+  assert.strictEqual(tablet.getAttribute("aria-pressed"), "false")
   assert.include(iframe.className, "w-[375px]")
   act(() => hosting("Lapsed"))
   await page.shows("This preview has expired.")
@@ -724,6 +788,8 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
 
   const switchEl = await vi.waitFor(() => document.querySelector<HTMLButtonElement>("#chat-auto-merge") ?? assert.fail("no auto-merge switch"), { timeout: 4000 })
   act(() => switchEl.click())
+  const modes = document.querySelectorAll<HTMLButtonElement>('[aria-label="Composer mode"] [role="tab"]')
+  assert.deepStrictEqual([...modes].map((tab) => tab.disabled), [true, true])
   await vi.waitFor(() => {
     const call = srv.toolCalls.find((c) => c.tool === "chat_setAutoMerge")
     assert.isDefined(call)
@@ -796,5 +862,29 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   await vi.waitFor(() => assert.strictEqual(window.location.pathname, `/${srv.orgId}/${projectId}/design`))
   assert.strictEqual(new URLSearchParams(window.location.search).get("thread"), threadId)
   assert.strictEqual(new URLSearchParams(window.location.search).get("view"), "edit")
+  const running = { ...waitingPlan, stage: "Working", mode: "Build", need: "NoNeed", agents: 1 }
+  const writing = [{ kind: "chat_meta", title: "Todo Pro", turns: [], draftAttachments: [],
+    buildState: { phase: "writing", currentStep: "Repairing failed checks", sha, runKey, steps: [] } }]
+  act(() => srv.publish(chatSub, running, writing))
+  visit("Chat")
+  await clickButton("Stop")
+  await vi.waitFor(() => assert.strictEqual(srv.toolCalls.find((c) => c.tool === "chat_stopAgent")?.input.thread, threadId))
+  act(() => srv.publish(chatSub, { ...running, stopped: true, agents: 0 }, writing))
+  const stopped = () => {
+    assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent?.trim() === "Stop"))
+    assert.isNull(document.querySelector('[aria-label="Build progress"]'))
+  }
+  await vi.waitFor(stopped)
+  visit("Build")
+  await page.shows("Build stopped")
+  stopped()
+  visit("Chat")
+  const composer = await vi.waitFor(() => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message coordinator"]') ?? assert.fail("no composer"))
+  setInput(composer, "Keep the assignment filter")
+  await clickButton("Send")
+  await vi.waitFor(() => {
+    assert.strictEqual(srv.toolCalls.find((c) => c.tool === "chat_steer")?.input.thread, threadId)
+    assert.isNotNull(document.querySelector('[aria-label="Build progress"]'))
+  })
   assert.strictEqual(connectionState(), "connected")
 })

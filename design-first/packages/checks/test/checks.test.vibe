@@ -223,14 +223,18 @@ it.live(`${storyStale} — push reuses its project's untrusted cache while main 
         "package.json": JSON.stringify({ name: "kayaks", private: true, scripts: { build: 'test -z "$GIT_CONFIG_VALUE_0" && mkdir -p site/out && cp index.html site/out/index.html' }, slop: { dist: "site/out" } }),
         "pnpm-lock.yaml": "lockfileVersion: '9.0'\n\nimporters:\n\n  .: {}\n",
         "index.html": "<h1>Kayaks to go</h1>",
+        "empty.txt": "",
         ".env.local": "API_KEY=never-export",
         "test.p12": "never-export",
       }, false)
       const checked = try main(proj3)
       if (!checked) return try Effect.die("No checkout for the app")
-      for (const stage of orderedStages.filter((each) => each !== "Preview")) {
-        try check(try Effect.tryPromise(() => storeStageCache(config, `${org2}/${proj3}`, checked, stage, "Merge", "cached")), `seed trusted ${stage}`)
+      const cacheChecks = (commit: string) => effect {
+        for (const stage of orderedStages.filter((each) => each !== "Preview")) {
+          try check(try Effect.tryPromise(() => storeStageCache(config, `${org2}/${proj3}`, commit, stage, "Merge", "cached")), `seed trusted ${stage}`)
+        }
       }
+      try cacheChecks(checked)
       const cellsApp = try inCells([checks], {
         namespace,
         webhooks: false,
@@ -261,7 +265,8 @@ it.live(`${storyStale} — push reuses its project's untrusted cache while main 
       const bundleOf = (key: string) => Effect.tryPromise(() => getBundle({ bucket: `${endpoints.r2.replace(/\/+$/, "")}/${bucket}`, token: "", namespace }, runBundle({ org: org2, project: proj3 }, key)))
       const appBuilt = try bundleOf(appRun)
       try same(appBuilt?.commit, checked)
-      try same(appBuilt?.source?.map((file) => file.path), ["index.html", "package.json", "pnpm-lock.yaml"])
+      try same(appBuilt?.source?.map((file) => file.path), ["empty.txt", "index.html", "package.json", "pnpm-lock.yaml"])
+      try same(appBuilt?.source?.[0]?.base64, "")
       try same(
         [appSummary.run.trigger, appSummary.run.result, appSummary.run.reused, appSummary.stages[9]?.status, appBuilt?.files.map((file) => [file.path, atob(file.base64)])],
         ["Merge", "Passed", 9, "passed", [["index.html", "<h1>Kayaks to go</h1>"]]],
@@ -277,6 +282,17 @@ it.live(`${storyStale} — push reuses its project's untrusted cache while main 
       if (!replacement) return try Effect.die("No checkout after the push")
       const cache = try Effect.tryPromise(() => lookupStageCache(config, `${org2}/${proj3}`, replacement, "Proofs"))
       try same(cache.hit, false)
+      try pushBranch(repos, ref3, "main", {
+        "package.json": JSON.stringify({ name: "kayaks", private: true, scripts: { build: "mkdir -p dist" } }),
+      }, true)
+      const emptyBuild = try main(proj3)
+      if (!emptyBuild) return try Effect.die("No checkout for the empty build")
+      try cacheChecks(emptyBuild)
+      const empty = "build-1/main-2"
+      try startMain(empty, 3)
+      try cellsApp.settle()
+      const noFiles = try callReadChecks(cellsApp, org2, proj3, empty)
+      try same([noFiles.run.result, noFiles.run.position, noFiles.run.reused, try bundleOf(empty)], ["Failed", 9, 9, undefined])
       try cellsApp.close()
     }
   },

@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- the frozen kit interfaces type hosts, rules and tool inputs existentially */
-import type { Context, Effect, Layer, ManagedRuntime, Schema, Stream } from "effect"
+import { Schema, type Context, type Effect, type Layer, type ManagedRuntime, type Stream } from "effect"
 import { serveCell as serving } from "./cell.vibe"
 import type { Permits } from "./cell.vibe"
 import { accept as accepting, bindTools as binding, cellsOf as grouping, defineArea as defining, emit as emitting, host as hosting } from "./compose.ts"
@@ -33,7 +33,47 @@ export type CellRef =
   | { readonly kind: "cache"; readonly scope: OrgId | "public" }
   | { readonly kind: "platform" }
 export type CellKind = CellRef["kind"]
-export type GenerationAdmission = (cell: CellRef, person: string | undefined) => Effect.Effect<void, { readonly retryable: boolean }>
+export const BuildOwnerSchema = Schema.Struct({ person: Schema.NonEmptyString, tenure: Schema.NonEmptyString })
+export type BuildOwner = typeof BuildOwnerSchema.Type
+export const BuildRequester = Schema.Struct({
+  person: Schema.optional(Schema.NonEmptyString),
+  owner: Schema.optional(BuildOwnerSchema),
+})
+export interface BuildIdentity {
+  readonly org: string
+  readonly owner: BuildOwner
+}
+export interface BuildRequest extends BuildIdentity {
+  readonly kind: "editor" | "revision"
+  readonly operation: string
+  readonly ttlSeconds: number
+}
+export interface BuildReservation extends BuildRequest {
+  readonly name: string
+  readonly idempotencyKey: string
+  readonly sandboxId?: string
+}
+export interface EditorPublication extends BuildIdentity {
+  readonly operation: IdemKey
+  readonly project: string
+  readonly ref: string
+  readonly request: string
+}
+interface EditorReceipt {
+  readonly sha: string
+  readonly sandboxId: string
+}
+type BuildEffect<A> = Effect.Effect<A, { readonly retryable: boolean }>
+export interface ActiveBuilds {
+  readonly recoverPush: (publication: EditorPublication) => BuildEffect<EditorReceipt | undefined>
+  readonly recordPush: (publication: EditorPublication, receipt: EditorReceipt) => BuildEffect<void>
+  readonly reserve: (request: BuildRequest) => BuildEffect<BuildReservation>
+  readonly attach: (reservation: BuildReservation, sandbox: { readonly id: string; readonly name: string; readonly labels?: { readonly slop?: string } }) => BuildEffect<void>
+  readonly guard: (identity: BuildIdentity, sandboxId: string) => BuildEffect<void>
+  readonly remove: (sandboxId: string) => BuildEffect<void>
+  readonly drain: (org?: string) => BuildEffect<void>
+}
+export type GenerationAdmission = (cell: CellRef, person: string | undefined, owner?: BuildOwner) => BuildEffect<void>
 
 /** @throws {never} */
 export const cellName: (ref: CellRef) => string = naming
@@ -75,6 +115,7 @@ export const verifiedFrom: (evidence: Evidence) => Verified = verifying
 
 export interface Acting {
   readonly principal: Verified
+  readonly owner?: BuildOwner
   readonly org?: OrgId
   readonly role?: "Owner" | "Admin" | "Developer" | "Billing" | "Reviewer" | "Staff"
 }
@@ -159,6 +200,7 @@ type ListenerEvents<Ev, Detail> = ReadonlyArray<{ readonly key?: InstanceKey; re
 
 export interface Listener<Ev, By, Detail, Outside> {
   readonly type: string
+  readonly recoveredBy?: string
   readonly decode: Schema.Schema<Outside>
   readonly snapshotRevision?: (o: Outside) => number
   /** @throws {never} */ readonly event: (o: Outside, key: InstanceKey) => ListenerEvents<Ev, Detail> | Effect.Effect<ListenerEvents<Ev, Detail>, never, CellStore>
@@ -248,7 +290,11 @@ export interface JobPreparation<Ev, Proof> {
 }
 
 export type JobPlan = { readonly kind: "skip" } | { readonly kind: "run"; readonly input: unknown }
-export type JobOutcome<Ev> = ReadonlyArray<Ev> | { readonly events: ReadonlyArray<Ev>; readonly result: unknown }
+export type JobOutcome<Ev> = ReadonlyArray<Ev> | {
+  readonly events: ReadonlyArray<Ev>
+  readonly result: unknown
+  readonly receipt?: { readonly type: string; readonly body: unknown; readonly receipt: string }
+}
 export type JobCompletion<Ev> = void | { readonly kind: "stale" } | {
   readonly kind: "accepted"
   readonly detail: unknown
@@ -286,7 +332,7 @@ export interface AreaModule<Name extends string> {
   readonly emits: ReadonlyArray<EmitRule<any, any, any>>
   readonly accepts: ReadonlyArray<AcceptRule<any, any, any, any>>
   readonly listens: ReadonlyArray<Listener<any, any, any, any>>
-  readonly webhooks: ReadonlyArray<{ readonly vendor: string; readonly verify: (headers: Headers, body: Uint8Array) => Effect.Effect<ReadonlyArray<{ readonly cell: CellRef; readonly type: string; readonly body: unknown; readonly receipt?: string }>, { readonly kind: "Unsigned" }> }>
+  readonly webhooks: ReadonlyArray<{ readonly vendor: string; readonly verify: (headers: Headers, body: Uint8Array) => Effect.Effect<ReadonlyArray<{ readonly cell: CellRef; readonly type: string; readonly body: unknown; readonly receipt?: string }>, { readonly kind: "Unsigned" | "ProviderUnavailable" }> }>
   readonly secrets: ReadonlyArray<string>
   readonly providers: (secrets: Readonly<Record<string, string>>, endpoints: Endpoints) => Layer.Any
 }

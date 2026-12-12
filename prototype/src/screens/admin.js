@@ -28,7 +28,7 @@
   });
 
   const TABS = [["organizations", "Organizations"], ["keys", "Keys"], ["cleanup", "Cleanup"]];
-  const SAMPLE = { plan: 1500, provider: 25000, markup: 5000, included: VC_SEED.billing.planIncludedCents };
+  const SAMPLE = { plan: VC_SEED.billing.planCents, provider: 25000, markup: 5000, included: VC_SEED.billing.planIncludedCents };
   const usd = ui.usd;
   const discount = (k) => (k.kind === "unlimited" ? `Free usage to ${ui.dollars(k.capCents)} a month` : `${k.percent}% off`);
   const later = (months) => new Date(Date.UTC(2026, 11 + months, 2)).toISOString().slice(0, 10);
@@ -37,6 +37,7 @@
   /* An organization's month as its own Billing would bill it: plan fees for each builder, usage at provider price plus markup, less the usage the plan includes, all under its deal key. A trial pays nothing. */
   const month = (s, t) => {
     if (t.name === s.org.name) { const b = VC.bill(s); return { revenue: b.total, cost: b.provider }; }
+    if (t.costCents == null) return null;
     if (t.plan === "Trial") return { revenue: 0, cost: t.costCents };
     const key = s.keys.find((k) => k.code === t.key) || null;
     const b = s.billing;
@@ -44,32 +45,40 @@
   };
   /* An organization's awake machines: this one's from its projects' records, any other's as reported; none while suspended. */
   const awake = (s, t) => (t.suspended ? 0 : t.name === s.org.name ? s.projects.reduce((n, p) => n + VC.records(p.id).containers.filter((c) => c.state !== "hibernated").length, 0) : t.containers);
-  const plan = (t) => (t.suspended ? "Suspended" : t.key ? `Deal key · ${t.plan.replace(/^Key: /, "")}` : t.flag ? `${t.plan} plan · ${t.flag}` : `${t.plan} plan`);
-  const margin = (m) => `<span class="${m.revenue < m.cost ? "tone-fail" : ""}">${ui.money(m.revenue - m.cost)}</span>`;
+  const amount = (cents) => cents == null ? "Unavailable" : ui.money(cents);
+  const margin = (m) => !m ? "Unavailable" : `<span class="${m.revenue < m.cost ? "tone-fail" : ""}">${ui.money(m.revenue - m.cost)}</span>`;
   /* Open read-only is the support view: it changes nothing and adds one Staff entry to that organization's Activity. */
   const open = (t) => ui.btn("Open read-only", "admin-open", { kind: "ghost", size: "sm", label: `Open ${t.name} read-only`, data: { name: t.name } });
-  const staffNote = (s, t, what) => { if (t.name === s.org.name) s.audit.unshift({ icon: "eye", what, by: "slop.tech support", channel: "staff", minutesAgo: 0 }); };
-  const action = (t) => `<span class="row tight" style="justify-content:flex-end">${open(t)}${t.suspended ? ui.btn("Reinstate", "restore-org", { kind: "ghost", size: "sm", data: { name: t.name } }) : ui.btn("Suspend", "open-dialog", { kind: "ghost", size: "sm", label: `Suspend ${t.name}`, data: { name: "suspend-org", arg: t.name } })}</span>`;
+  const staffNote = (s, t, what) => { if (t.name === s.org.name) s.audit.unshift({ icon: "eye", what, by: "Slop support", channel: "staff", minutesAgo: 0 }); };
+  const action = (t) => t.suspended ? ui.btn("Reinstate", "restore-org", { kind: "ghost", size: "sm", data: { name: t.name } }) : ui.btn("Suspend", "open-dialog", { kind: "ghost", size: "sm", label: `Suspend ${t.name}`, data: { name: "suspend-org", arg: t.name } });
+
+  const preview = (label, content) => `<details class="card stack"><summary class="small">Preview planned ${label}</summary>
+    <div class="stack loose">
+      <p class="well small">Design preview · These actions change sample data only. They’re unavailable in the live staff console.</p>
+      ${content}
+    </div></details>`;
 
   const organizations = (s) => {
-    const p = s.platform;
     const find = (s.ui.adminFind || "").trim().toLowerCase();
-    const rows = s.tenants.filter((t) => !find || t.name.toLowerCase().includes(find)).map((t) => ({ t, m: month(s, t) })).sort((a, b) => (a.m.revenue - a.m.cost) - (b.m.revenue - b.m.cost));
-    const pct = Math.round(((p.monthRevenueCents - p.monthCostCents) / p.monthRevenueCents) * 100);
-    const none = find && !rows.length ? `<div class="row wrap"><p class="quiet grow">No organization matches “${esc(s.ui.adminFind.trim())}”</p>${ui.btn("Clear", "admin-find-clear", { kind: "ghost", size: "sm" })}</div>` : "";
-    return `<p class="small"><span class="quiet">${esc(s.billing.month)}</span> · Revenue ${ui.dollars(p.monthRevenueCents)} · Cost ${ui.dollars(p.monthCostCents)} · Margin ${ui.dollars(p.monthRevenueCents - p.monthCostCents)} (${pct}%)</p>
-      <div class="admin-head"><label class="grow" style="max-width:20rem"><span class="sr">Find an organization</span><input class="input" type="search" id="admin-find" data-model="ui.adminFind" data-model-live value="${esc(s.ui.adminFind || "")}" placeholder="Find an organization" autocomplete="off"></label>
-        <span class="small quiet">Lowest margin first · ${rows.length} of ${p.tenants.toLocaleString("en-US")}</span></div>
+    const rows = s.tenants.filter((t) => !find || [t.name, t.slug].some((value) => value.toLowerCase().includes(find)))
+      .map((t) => ({ t, m: month(s, t) }))
+      .sort((a, b) => a.m && b.m ? (a.m.revenue - a.m.cost) - (b.m.revenue - b.m.cost) : Number(!!b.m) - Number(!!a.m));
+    const none = find && !rows.length ? `<div class="row wrap"><p class="quiet grow">No matching organizations on this page</p>${ui.btn("Clear", "admin-find-clear", { kind: "ghost", size: "sm" })}</div>` : "";
+    const identity = (t) => `<div class="stack tight"><strong>${esc(t.name)}</strong><span class="small quiet">${esc(t.slug)}${t.suspended ? " · Suspended" : ""}</span></div>`;
+    return `<div class="admin-head">
+        <label class="grow" style="max-width:20rem"><span class="sr">Find an organization on this page</span><input class="input" type="search" id="admin-find" data-model="ui.adminFind" data-model-live value="${esc(s.ui.adminFind || "")}" placeholder="Search this page" autocomplete="off"></label>
+        <span class="small quiet">This month · Lowest known margin first</span>
+      </div>
       ${none || `<section class="card flush" aria-label="Organizations">
         <div class="scroll-x"><table class="table admin-table cards">
-          <thead><tr><th>Organization</th><th class="r">Builders</th><th class="r">Revenue</th><th class="r">Cost</th><th class="r">Margin</th><th class="r">Machines</th><th></th></tr></thead>
-          <tbody>${rows.map(({ t, m }) => `<tr><td><div class="stack tight"><strong>${esc(t.name)}</strong><span class="small quiet">${esc(plan(t))}</span></div></td>
-            <td class="r num">${t.builders}</td><td class="r">${ui.money(m.revenue)}</td><td class="r">${ui.money(m.cost)}</td><td class="r">${margin(m)}</td><td class="r num">${awake(s, t)}</td><td class="r">${action(t)}</td></tr>`).join("")}</tbody>
+          <thead><tr><th>Organization</th><th class="r">Builders</th><th class="r">Revenue</th><th class="r">Provider cost</th><th class="r">Margin</th><th class="r">Support</th></tr></thead>
+          <tbody>${rows.map(({ t, m }) => `<tr><td>${identity(t)}</td>
+            <td class="r num">${t.builders}</td><td class="r">${amount(m?.revenue)}</td><td class="r">${amount(m?.cost)}</td><td class="r">${margin(m)}</td><td class="r">${open(t)}</td></tr>`).join("")}</tbody>
         </table></div>
-        <div class="admin-cards">${rows.map(({ t, m }) => `<div><strong class="clip">${esc(t.name)}</strong><span class="big nowrap"><small class="small quiet">margin</small> ${margin(m)}</span>
-          <span class="small quiet admin-full">${esc(plan(t))}</span><span class="small quiet admin-full"><span class="nowrap">Builders ${t.builders}</span> · <span class="nowrap">Machines ${awake(s, t)}</span></span><span class="admin-full">${action(t)}</span></div>`).join("")}</div>
+        <div class="admin-cards">${rows.map(({ t, m }) => `<div>${identity(t)}<span class="big nowrap"><small class="small quiet">Margin</small> ${margin(m)}</span>
+          <span class="small quiet admin-full">Revenue ${amount(m?.revenue)} · Provider cost ${amount(m?.cost)}</span><span class="small quiet">Builders ${t.builders}</span><span>${open(t)}</span></div>`).join("")}</div>
       </section>`}
-      ${rows.length < p.tenants && !find ? `<div>${ui.btn("Show more", "toast", { kind: "ghost", data: { text: "Loads the next 25 organizations" } })}</div>` : ""}`;
+      ${rows.length ? preview("suspension", `<div class="list">${rows.map(({t}) => `<div class="row wrap"><span class="grow">${esc(t.name)}${t.suspended ? " · Suspended" : ""}</span>${action(t)}</div>`).join("")}</div>`) : ""}`;
   };
 
   const keys = (s) => `<div class="admin-head"><span class="small quiet">${ui.plural(s.keys.filter((k) => k.state === "active").length, "active deal key")}</span>${ui.btn("New deal key", "admin-new-key", { kind: "primary", icon: "plus" })}</div>
@@ -105,22 +114,34 @@
     const t = s.tenants.find((x) => x.name === s.ui.adminOrg);
     if (!t) return `<p class="quiet">Organization not found</p>`;
     const here = t.name === s.org.name;
-    const facts = [["Plan", esc(plan(t))], ["Builders", `<span class="num">${t.builders}</span>`], ["Machines awake", `<span class="num">${awake(s, t)}</span>`], [`Bill for ${esc(s.billing.month)}`, ui.money(month(s, t).revenue)]];
-    return `<div class="well row">${ui.icon("eye", 14)}<span class="grow">Support view · read-only</span><a href="#admin/organizations" data-go="admin/organizations">Close</a></div>
-      <h2>${esc(t.name)}</h2>
+    const facts = [["Plan", esc(t.plan)], ["Builders", t.builders], ["Machines awake", "Unavailable"], ["Paid this month", amount(month(s, t)?.revenue)]];
+    const activity = s.ui.supportActivity ?? [];
+    return `<div class="well row wrap">${ui.icon("eye", 14)}<span class="grow">Support view · read-only for ${esc(t.name)}</span><a href="#admin/organizations" data-go="admin/organizations">Close support view</a></div>
+      <p class="small quiet">This visit is recorded in the organization’s Activity.</p>
+      <h2>${esc(t.name)}${t.suspended ? " · Suspended" : ""}</h2>
       <div class="card flush list">${facts.map(([k, v]) => `<div><span class="grow quiet">${k}</span>${v}</div>`).join("")}</div>
-      ${here ? `<section class="stack tight" aria-label="Projects"><strong class="small">Projects</strong><div class="card flush list">${s.projects.map((p) => `<div><span class="grow clip">${esc(p.name)}</span><span class="money small">${ui.usd(p.spentCents)}</span></div>`).join("")}</div></section>
-        <section class="stack tight" aria-label="Recent activity"><strong class="small">Recent activity</strong><div class="card flush list">${VC.record(s).slice(0, 5).map((r) => `<div><span class="grow clip small">${esc(r.what)}</span><span class="small quiet nowrap">${esc(r.by)} · ${ui.ago(r.minutesAgo)}</span></div>`).join("")}</div></section>` : ""}`;
+      <section class="stack tight" aria-label="Project spend"><strong class="small">Project spend</strong>
+        ${here ? `<div class="card flush list">${s.projects.map((p) => `<div><span class="grow clip">${esc(p.name)}</span><span class="small quiet">Unavailable</span></div>`).join("")}</div>` : `<span class="small quiet">Unavailable</span>`}
+      </section>
+      <section class="stack tight" aria-label="Recent activity"><strong class="small">Recent activity</strong><div class="card flush list">${activity.map((r) => `<div><span class="grow clip small">${esc(r.what)}</span><span class="small quiet nowrap">${esc(r.by)} · ${ui.ago(r.minutesAgo)}</span></div>`).join("") || '<div class="small quiet">No recent activity</div>'}</div></section>`;
   };
 
-  const BODY = { organizations, keys, cleanup, org: support };
+  const BODY = {
+    organizations,
+    keys: (s) => `<section class="card stack"><h2>Deal keys unavailable</h2><p class="quiet">Issuing and revoking keys is unavailable in the staff console.</p></section>${preview("key management", keys(s))}`,
+    cleanup: (s) => `<section class="card stack"><h2>Provider inventory unavailable</h2><p class="quiet">Slop can’t confirm which resources are unowned. Scanning and deletion are unavailable.</p></section>${preview("cleanup", cleanup(s))}`,
+    org: support,
+  };
   VC.screen("admin", {
     shell: "app", title: "Staff console",
     enter: (s, r) => {
       s.ui.adminTab = BODY[r.seg] ? r.seg : "organizations";
       const name = r.seg === "org" ? decodeURIComponent(r.segs[1] || "") : null;
       const t = name && name !== s.ui.adminOrg && s.tenants.find((x) => x.name === name);
-      if (t) staffNote(s, t, `slop.tech support opened ${t.name} read-only`);
+      if (t) {
+        s.ui.supportActivity = t.name === s.org.name ? VC.record(s).slice(0, 5) : [];
+        staffNote(s, t, `Slop support opened ${t.name} read-only`);
+      }
       s.ui.adminOrg = name;
     },
     live: (s) => ({ "admin-sample": sample(s.ui.newKey), "admin-size": size(s.ui.newKey) }),

@@ -1,7 +1,7 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"; spec/checks/index.md, "Story: Wire and tool bindings for checks"
 import { assert, it } from "@effect/vitest"
-import { ids, threadNumberOf } from "@vc/kit"
-import type { CellRef, IdemKey, InstanceKey, OrgId, ProjectId, Reply } from "@vc/kit"
+import { BuildOwnerSchema, ids, threadNumberOf } from "@vc/kit"
+import type { CellRef, IdemKey, InstanceKey, OrgId, ProjectId, Reply, RevisionIssue } from "@vc/kit"
 import { inCells, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import {
@@ -18,6 +18,7 @@ import {
   type ChecksSummary,
 } from "../src/index.ts"
 import type { Run } from "../gen/checks.ts"
+import { decodeState } from "../gen/checks.effect.vibe"
 import { builderOf } from "./session.auth.vibe"
 import { driver } from "./drivers/checks.ts"
 
@@ -197,7 +198,7 @@ it.live(`${storyStale} — push reuses untrusted cache while main merge requires
 it.live(`${storyCheck}; ${storyStale} — another push starts a fresh run on that branch and a late result cannot replace it`, () =>
   effect {
     provide twinsLayer {
-      const cells = try inCells([leasedChecks], { webhooks: false })
+      const cells = try inCells([leasedChecks], { webhooks: false, schedule: "manual" })
       try ensuring(effect {
         const org = ids.make("OrgId")
         const project = ids.make("ProjectId")
@@ -209,9 +210,11 @@ it.live(`${storyCheck}; ${storyStale} — another push starts a fresh run on tha
         const first = revision("main", "1")
         const other = revision("side", "2")
         const next = revision("main", "3")
+        const editor = { person: ids.make("PersonId"), tenure: "editor-membership" }
+        const pusher = { person: editor.person, tenure: "prior-membership" }
         const push = (source: typeof first) => runtime.command({
           kind: "outside", type: "repo.pushed", id: source.id,
-          body: { ...source, thread: source.ref.slice("refs/heads/".length), via: "edge" },
+          body: { ...source, thread: source.ref.slice("refs/heads/".length), via: "edge", owner: pusher },
         })
         const boxRef: CellRef = { kind: "container", org, project, container: ids.make("ContainerId") }
         const result = (source: typeof first) => runtime.command({
@@ -265,7 +268,7 @@ it.live(`${storyCheck}; ${storyStale} — another push starts a fresh run on tha
               id: `hand-in-${seq}`, from: chat, to: ref, key: runKey,
               cause: { cell: chat, area: "chat", key: thread as unknown as InstanceKey, seq },
               body: { kind: "wire", wire: "chatHandInChecks", msg: {
-                ...source, runKey, thread: merged ? "main" : thread, trigger: merged ? "Merge" : "Push", merged, ...override,
+                ...source, runKey, thread: merged ? "main" : thread, trigger: merged ? "Merge" : "Push", merged, owner: editor, ...override,
               } },
             },
           })
@@ -307,6 +310,13 @@ it.live(`${storyCheck}; ${storyStale} — another push starts a fresh run on tha
         const frames = try (runtime.watch("checks", thread as unknown as InstanceKey, builderOf(org, "Developer")) |> Stream.take(%, 1) |> Stream.runCollect(%))
         const receipt = frames[0]?.rows?.[0] as ChecksDetailRow | undefined
         try same([receipt?.runKey, receipt?.sha], [checksRunKey(current.ref, current.sha), current.sha])
+        try check(!JSON.stringify(frames).includes(editor.tenure), "membership stays out of public check frames")
+        const requests = cells.inFlight().flatMap(({ body }) => body.kind === "wire" && body.wire === "checksBuildRevision" ? [body.msg] : [])
+        const issued = try Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ runKey: Schema.String, owner: BuildOwnerSchema })))(requests)
+        for (const source of [first, other, next, prior, current, merged]) {
+          const matching = issued.filter(({ runKey }) => runKey === checksRunKey(source.ref, source.sha))
+          try same(matching.map(({ owner }) => owner), [[first, other, next].includes(source) ? pusher : editor])
+        }
       }, cells.close())
     }
   },
@@ -340,12 +350,18 @@ it.live(`${storyCheck}; ${storyWires} — report the failing check privately to 
           ["timeout", 7, "Tests", false],
           ["invalidReport", 7, "Tests", false],
           ["invalidArtifact", 9, "Preview", false],
+          ["network", 9, "Preview", false],
+          [undefined, 9, "Preview", true],
           [undefined, 0, "Restore", false],
         ] as const
-        for (const [seq, [issue, passed, failedStage, repairable]] of failures.entries()) {
-          const source = { id: `push-${seq}`, org, project, ref: `refs/heads/thread/${thread}`, sha: String(seq + 1).repeat(40) }
-          const key = checksRunKey(source.ref, source.sha)
+        const push = (seq: number) => effect {
+          const source = { id: `push-${seq}`, org, project, ref: `refs/heads/thread/${thread}`, sha: (seq + 1).toString(16).padStart(40, "0") }
           try runtime.command({ kind: "outside", type: "repo.pushed", id: source.id, body: { ...source, thread, via: "edge" } })
+          return source
+        }
+        const fail = (seq: number, issue: RevisionIssue | undefined, passed: number) => effect {
+          const source = try push(seq)
+          const key = checksRunKey(source.ref, source.sha)
           try runtime.command({
             kind: "signal",
             signal: {
@@ -359,6 +375,10 @@ it.live(`${storyCheck}; ${storyWires} — report the failing check privately to 
               cause: { cell: from, area: "containers", key: "" as InstanceKey, seq: seq + 1 },
             },
           })
+          return key
+        }
+        for (const [seq, [issue, passed, failedStage, repairable]] of failures.entries()) {
+          const key = try fail(seq, issue, passed)
           try cells.settle()
           const notice = notices.find((item) => item.message.includes(key))
           if (!notice) return try Effect.die("The failed check must return to the originating thread")
@@ -369,6 +389,15 @@ it.live(`${storyCheck}; ${storyWires} — report the failing check privately to 
           if (issue === "missingDependency") try check(report.diagnostic.includes("dependency"), "identify the missing dependency")
           try check(report.diagnostic.length <= 320 && !notice.message.includes("private-token"), "send only the recognized failure and safe guidance")
         }
+        const stale = try fail(failures.length, "missingDependency", 5)
+        try runtime.pump
+        const failed = try (runtime.watch("checks", stale, builderOf(org, "Developer")) |> Stream.take(%, 1) |> Stream.runCollect(%))
+        const waiting = try decodeState(failed[0]?.state)
+        try same([waiting.result, waiting.opened], ["Failed", false])
+        try push(failures.length + 1)
+        try cells.crash(to)
+        try cells.settle()
+        try check(!notices.some((item) => item.message.includes(stale)), "a superseded source failure cannot open a repair")
       }, cells.close())
     }
   },

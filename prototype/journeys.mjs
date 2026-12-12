@@ -101,7 +101,7 @@ const JOURNEYS = [
     at("import a repository from GitHub"); await reach('.rail [data-act="new-project"]'); await press("Import from GitHub", dialog()); await press("Connect GitHub", dialog()); await see("Waiting for GitHub"); await demo("github-app"); await toast("GitHub connected on tidewater"); await tap('.dialog [data-act="np-import"][data-repo="slip-waitlist"]'); await route("chat"); await see("Slip waitlist", "Imported github.com/tidewater/slip-waitlist, 142 files", "Checking");
     at("its checks run as on any push"); await expect('.chat-msgs [data-tick^="run-secs-"]', "the import's checks are not running");
   }],
-  ["First app in the browser", "projects", async ({ at, press, toast, see, route, fill, tap, wait, visible, has, expect, demo, avatar, nav, thread, open, page, dialog, passkey }) => {
+  ["First app in the browser", "projects", async ({ at, press, toast, see, route, fill, tap, wait, visible, has, expect, demo, avatar, nav, project, thread, open, page, dialog, passkey }) => {
     at("signed-in home shows agent deeplinks and recent projects"); await open("home"); await see("Open in your agent", "Claude Desktop", "Antigravity Desktop", "Grok Build", "ChatGPT Desktop", "Recent projects", "Harbor Booking");
     if (await has('.public-nav [data-go="connect"]')) throw new Error("header still shows agent link");
     if (await has('.public-nav [data-go="pricing"]')) throw new Error("header still shows Pricing link");
@@ -189,6 +189,13 @@ const JOURNEYS = [
     at("each ready thread has its preview"); await thread("t11"); await expect('.chat-foot .strip a[target="_blank"]', "the ready thread has no Open preview"); await see("Open preview");
     at("merge all ready"); await thread("root"); await press("Merge all ready (2)"); await toast("Merged 2"); await see("2 of 2 done", "All 2 done. Checking");
     at("main goes to the project preview"); await wait(50); await see("Checks passed", "Goal done."); await expect('.chat-msgs a[target="_blank"][href*="preview.slop.tech"]', "no Open preview on main");
+    at("enroll a passkey without buying a plan");
+    await nav("usage");
+    await press("Get Builder quote");
+    await press("Add a passkey to approve this");
+    if (await has('[data-act="builder-pay"]')) throw new Error("enrollment approved the price");
+    await press("Cancel", dialog());
+    await project(await page.evaluate(() => VC.state.ui.project));
     at("review the exact checked release"); await nav("build"); await press("Review release"); await see("Search and sharing", "Kayak rental with refundable deposits and a waiver.");
     at("publish the reviewed version");
     await tap('[aria-label="Production"] [data-act="ship-deploy"]');
@@ -196,6 +203,7 @@ const JOURNEYS = [
     await toast("to production"); await see("live");
     await nav("chat");
     at("attach files in chat composer, reject unsupported, and render on sent message");
+    if (await has('.chat-grid.show-list [data-act="open-thread"][data-id="root"]')) await thread("root");
     await press("Plan", page.locator("form.composer"));
     await fill("#chat-input", "Use the updated pricing copy and diagram");
     await page.locator("#chat-input-files").setInputFiles({ name: "installer.exe", mimeType: "application/x-msdownload", buffer: Buffer.from("MZ") });
@@ -233,6 +241,30 @@ const JOURNEYS = [
       return names.includes("weather.md");
     });
     if (!directCarryOk) throw new Error("signed-in home dropped attachment did not carry into chat");
+    at("the first month needs approval and payment");
+    await nav("usage");
+    await press("Get Builder quote");
+    await press("Approve $25.00 with passkey");
+    await expect('.dialog [data-act="builder-pay"]');
+    if (!await page.evaluate(() => !VC.state.billing.term && !VC.state.billing.card && VC.wallet(VC.state).included === 0)) throw new Error("approval alone activated the subscription");
+    await press("Cancel checkout");
+    await see("Trial credit", "Get Builder quote");
+    await press("Add a card");
+    await press("Approve $25.00 with passkey");
+    await press("Simulate payment of $25.00");
+    await see("Currently renewing · 1", "Paid wallet balance", "Shared infrastructure credit left");
+    if (await has('[aria-label="Trial"]') || !await page.evaluate(() => {
+      const w = VC.wallet(VC.state);
+      return w.balance === 0 && w.included === 500 && w.trialLeft > 0 && VC.bill(VC.state).plan === 2500;
+    })) throw new Error("paid, trial and included funds were mixed");
+    at("a replacement card alone cannot reactivate a declined subscription");
+    await demo("decline-plan");
+    await press("Replace");
+    await press("Add the new card");
+    if (await page.evaluate(() => VC.canGenerate(VC.state) || VC.wallet(VC.state).included > VC.wallet(VC.state).used)) throw new Error("changing a card restored access or credit without payment");
+    await press("Pay plan on Stripe");
+    await press("Simulate payment of $25.00");
+    if (!await page.evaluate(() => VC.canGenerate(VC.state) && VC.wallet(VC.state).included === 500 && VC.bill(VC.state).plan === 2500)) throw new Error("the original invoice was not restored exactly once");
   }],
   ["Start local, continue in the cloud", "chat", async ({ at, press, toast, see, tap, fill, dialog, demo, thread, expect }) => {
     at("close the laptop mid-task"); await demo("sleep"); await thread("t1"); await see("Claude Code · MacBook Pro", "asleep");
@@ -310,6 +342,46 @@ const JOURNEYS = [
     at("add $25 with a passkey"); await press("Add $25"); await passkey(); await toast("production is back");
     if (await has(".banner")) throw new Error("the banner stayed");
     at("builds resume at once"); if (await page.evaluate(() => VC.state.threads.some((t) => t.capPaused) || [...document.querySelectorAll("#app button")].some((b) => { const m = b.innerText.match(/^Raise to \$(\d+)/); return m && Number(m[1]) * 100 <= VC.state.billing.capCents; }))) throw new Error("a thread is still paused, or a raise is not above the cap");
+    at("a midterm builder cannot generate before payment");
+    const ana = async (from, to) => {
+      await nav("team");
+      await tap(`[aria-label="Ana Souza, ${from}"]`);
+      await tap(`[data-act="set-role"][data-role="${to}"]`);
+      if (to === "Billing") await press("Make Billing", dialog());
+      await nav("usage");
+    };
+    const seat = () => page.evaluate(() => {
+      const s = VC.state;
+      const m = s.team.find((x) => x.name === "Ana Souza");
+      const w = VC.wallet(s);
+      return { ana: VC.covered(s, m), owner: VC.canGenerate(s), amount: VC.bill(s).plan, included: w.included, balance: w.balance, entries: s.billing.ledger.length, end: s.billing.term.end };
+    });
+    await ana("Billing", "Developer");
+    const before = await seat();
+    if (before.ana || !before.owner || before.included !== 1500 || before.amount !== 7500) throw new Error("the roster changed paid access");
+    await press("Review prorated price");
+    await press("Approve $12.50 with passkey");
+    await page.keyboard.press("Escape");
+    await see("Open Stripe Checkout");
+    if (JSON.stringify(await seat()) !== JSON.stringify(before)) throw new Error("passkey approval changed funds or access");
+    at("an old checkout cannot grant a replacement seat");
+    await ana("Developer", "Billing");
+    await ana("Billing", "Developer");
+    await press("Open Stripe Checkout");
+    if (await has('[data-act="builder-pay"]')) throw new Error("the stale checkout still accepts payment");
+    await press("Cancel checkout");
+    at("half a month adds one seat and $2.50 without changing the term or wallet");
+    await press("Review prorated price");
+    await passkey();
+    await press("Simulate payment of $12.50");
+    const after = await seat();
+    if (JSON.stringify(after) !== JSON.stringify({ ...before, ana: true, amount: 8750, included: 1750 })) throw new Error("the prorated payment changed the wallet, term or wrong seats");
+    await see("Currently renewing · 4", "$100.00/mo");
+    await ana("Developer", "Billing");
+    await see("Currently renewing · 3", "$75.00/mo");
+    await ana("Billing", "Developer");
+    if ((await seat()).ana) throw new Error("a returning builder inherited a previous grant");
+    await see("Review prorated price");
   }],
   ["A deal key", "usage", async ({ at, press, toast, see, fill, tap, visible }) => {
     at("open the deal key field"); await press("Have a deal key?"); await fill("#usage-key", "VC-LAUNCH-50"); await press("Apply"); await toast("50%");
@@ -342,8 +414,11 @@ const JOURNEYS = [
   ["Staff", "projects", async ({ at, press, toast, see, fill, tap, route, avatar, dialog, passkey, expect, page }) => {
     at("open the Staff console"); await avatar("Staff console"); await route("admin"); await see("Staff console", "kite.dev");
     at("kite.dev loses money"); await expect('tr:has-text("kite.dev") .tone-fail, .admin-cards > div:has-text("kite.dev") .tone-fail', "kite.dev does not show a loss");
+    at("open read-only"); await press("Open kite.dev read-only"); await see("Support view · read-only for kite.dev", "Recent activity"); await press("Close support view");
+    at("preview planned suspension"); await tap('summary:has-text("Preview planned suspension")'); await see("Design preview");
     at("suspend it"); await tap('[data-name="suspend-org"][data-arg="kite.dev"]'); await passkey(); await toast("Suspended kite.dev"); await see("Suspended");
-    at("issue a deal key"); await tap('a[href="#admin/keys"], [data-go="admin/keys"]'); await tap('[data-act="admin-new-key"]'); await fill("#admin-label", "Harbor meetup"); await tap('.dialog button[type="submit"]'); await toast("Issued");
+    at("issue a deal key"); await tap('a[href="#admin/keys"], [data-go="admin/keys"]'); await see("Deal keys unavailable"); await tap('summary:has-text("Preview planned key management")'); await see("Design preview"); await tap('[data-act="admin-new-key"]'); await fill("#admin-label", "Harbor meetup"); await tap('.dialog button[type="submit"]'); await toast("Issued");
+    at("check cleanup availability"); await tap('[data-go="admin/cleanup"]'); await see("Provider inventory unavailable", "Preview planned cleanup");
   }],
   ["Explore projects without signing in", "home", async ({ page, at }) => {
     const mime = { jpg: "image/jpeg", svg: "image/svg+xml", webp: "image/webp", woff2: "font/woff2", mp4: "video/mp4", pack: "application/octet-stream", html: "text/html" };

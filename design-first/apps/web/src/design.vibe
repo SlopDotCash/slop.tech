@@ -40,7 +40,7 @@ const DocumentShape = Schema.Struct({
   redo: Schema.optionalKey(VersionShape),
 })
 export type DocumentView = typeof DocumentShape.Type
-export type SeenRevision = Pick<DocumentView, "version" | "versions">
+export type HistoryHead = Pick<DocumentView, "version" | "versions">
 
 export schema ShownElement {
   readonly id: number
@@ -188,13 +188,13 @@ export effect function saveDraft(org: OrgId, project: ProjectId, doc: Doc, draft
   return shown
 }
 
-export effect function takeBack(org: OrgId, project: ProjectId, kind: "undo" | "redo", expected: SeenRevision) {
+export effect function takeBack(org: OrgId, project: ProjectId, kind: "undo" | "redo", shown: HistoryHead) {
   const views = try DesignViews
-  const before = views.latest.get(project)?.view
-  if (before?.version !== expected.version || before.versions !== expected.versions) throw new Refused({ reason: "The design changed. Open version history to pick what to restore." })
-  const version = kind === "undo" ? before.undo : before.redo
+  const latest = views.latest.get(project)?.view
+  if (latest?.version !== shown.version || latest.versions !== shown.versions) throw new Refused({ reason: "The design changed. Open version history to pick what to restore." })
+  const version = latest[kind]
   if (version === undefined) return undefined
-  const after = try change(org, project, kind === "undo" ? toolUndo.instance.fullName : toolRedo.instance.fullName, { expected: expected.version, versions: expected.versions })
+  const after = try change(org, project, kind === "undo" ? toolUndo.instance.fullName : toolRedo.instance.fullName, { expected: shown.version, versions: shown.versions })
   return { version, after }
 }
 

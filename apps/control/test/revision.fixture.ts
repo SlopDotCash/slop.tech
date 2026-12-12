@@ -14,7 +14,12 @@ const BoatCommand = Schema.Struct({
   timeoutSeconds: Schema.Int.check(Schema.isGreaterThan(0)),
   env: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
 });
-const BoatCreate = Schema.Struct({ noEnv: Schema.Literal(true), ttlSeconds: Schema.Int.check(Schema.isGreaterThan(0)) });
+const BoatCreate = Schema.Struct({
+  name: Schema.NonEmptyString,
+  labels: Schema.optionalKey(Schema.Struct({ slop: Schema.NonEmptyString })),
+  noEnv: Schema.Literal(true),
+  ttlSeconds: Schema.Int.check(Schema.isGreaterThan(0)),
+});
 
 export function packWorkspace(prepare: string, command: string) {
   const cwd = mkdtempSync(join(tmpdir(), "slop-pack-"));
@@ -112,6 +117,7 @@ export function gitWorkspace(root: string, archivePath: string, repositoryComman
     try {
       const { stdout } = await promisify(execFile)("sh", ["-c", command], { cwd: root, encoding: "utf8", env: {
         PATH: process.env.PATH,
+        TMPDIR: root,
         ...env,
         SLOP_TASK: host ? env.SLOP_TASK.replace(snapshotOrigin, host.url) : env.SLOP_TASK,
         SLOP_REPO_URL: work,
@@ -129,6 +135,7 @@ export function gitWorkspace(root: string, archivePath: string, repositoryComman
   return {
     base, head, changed, run, archive, archivePath, repositoryCommand,
     currentMain: () => git("rev-parse", "main"),
+    moveMain: (sha: string) => git("branch", "-f", "main", sha),
     mirrorMain: () => git("-C", mirror, "rev-parse", "refs/heads/main"),
     mirrorExists: () => !!git("-C", mirror, "branch", "--list", "main"),
     renameDefault: (branch: string) => git("branch", "-m", branch),
@@ -209,7 +216,16 @@ export function gitWorkspace(root: string, archivePath: string, repositoryComman
   };
 }
 
-export function stubBoatRevision(sha: string, repository?: { readonly accountId: string; readonly name: string; readonly workspace?: ReturnType<typeof gitWorkspace>; readonly publicKey?: string }) {
+export function stubBoatRevision(
+  sha: string,
+  repository?: {
+    readonly accountId: string;
+    readonly name: string;
+    readonly workspace?: ReturnType<typeof gitWorkspace>;
+    readonly publicKey?: string;
+  },
+  duringFirstCheck?: (commandsSent: number) => Promise<void>,
+) {
   const commands: Array<typeof BoatCommand.Type> = [];
   const tokens: unknown[] = [];
   const observations: {
@@ -221,11 +237,18 @@ export function stubBoatRevision(sha: string, repository?: { readonly accountId:
     tokens: unknown[];
     failNextCommand: boolean;
     typeError?: string;
+    failure?: "network" | "transport" | "timeout" | "invalidReport" | "source";
     moveDraft?: boolean;
     dropMirrorConfirmation: boolean;
     mirrorAttempts: number;
-  } = { commands, sha, disposed: 0, created: 0, tokens, failNextCommand: false, dropMirrorConfirmation: false, mirrorAttempts: 0 };
-  let remainingSeconds = 0;
+    duringMirrorLookup?: () => Promise<void>;
+    afterMergeVerification?: () => Promise<void>;
+    duringWriteToken?: () => Promise<void>;
+    beforeMergePush?: () => void;
+    statuses: Array<{ sha: string; state: string }>;
+  } = { commands, sha, disposed: 0, created: 0, tokens, failNextCommand: false, dropMirrorConfirmation: false, mirrorAttempts: 0, statuses: [] };
+  const sandboxes = new Map<string, { readonly settings: typeof BoatCreate.Type; remainingSeconds: number }>();
+  let onCheck = duringFirstCheck;
   const upstreamFetch = globalThis.fetch;
   const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const request = new Request(input, init);
@@ -239,6 +262,11 @@ export function stubBoatRevision(sha: string, repository?: { readonly accountId:
         const input = await request.json();
         tokens.push(input);
         const { scope } = Schema.decodeUnknownSync(Schema.Struct({ scope: Schema.Literals(["read", "write"]) }))(input);
+        if (scope === "write") {
+          const during = observations.duringWriteToken;
+          observations.duringWriteToken = undefined;
+          await during?.();
+        }
         return Response.json({
           success: true,
           result: {
@@ -263,10 +291,35 @@ export function stubBoatRevision(sha: string, repository?: { readonly accountId:
       if (path === "/app/installations/1/access_tokens" && repository.publicKey) {
         const [header, payload, signature] = (request.headers.get("authorization") ?? "").slice("Bearer ".length).split(".");
         assert.isTrue(verify("RSA-SHA256", Buffer.from(header + "." + payload), repository.publicKey, Buffer.from(signature ?? "", "base64url")));
-        const scope = Schema.decodeUnknownSync(Schema.Struct({ repositories: Schema.optional(Schema.Array(Schema.String)) }))(await request.json());
+        const scope = Schema.decodeUnknownSync(Schema.Struct({
+          repositories: Schema.optional(Schema.Array(Schema.String)),
+          permissions: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+        }))(await request.json());
+        if (scope.permissions?.contents === "read") {
+          assert.deepEqual(scope.permissions, { contents: "read" });
+          return Response.json({ token: "github_read" });
+        }
         return Response.json({ token: scope.repositories ? "github_repo" : "github_project" });
       }
-      if (path === "/repos/tidewater/exit-app" && request.headers.get("authorization") === "Bearer github_repo") {
+      if (request.headers.get("authorization") === "Bearer github_read") {
+        assert.equal(request.method, "GET");
+        assert.equal(path, "/repos/tidewater/exit-app");
+        return Response.json({ full_name: path.slice("/repos/".length), private: true });
+      }
+      if (request.headers.get("authorization") === "Bearer github_repo") {
+        if (path === "/repos/tidewater/exit-app/branches") {
+          const during = observations.duringMirrorLookup;
+          observations.duringMirrorLookup = undefined;
+          await during?.();
+          return Response.json(repository.workspace.mirrorExists() ? [{ name: "main" }] : []);
+        }
+        const status = /^\/repos\/tidewater\/exit-app\/statuses\/([a-f0-9]{40})$/.exec(path);
+        if (status && request.method === "POST") {
+          const body = Schema.decodeUnknownSync(Schema.Struct({ context: Schema.Literal("VibeCloud"), state: Schema.String }))(await request.json());
+          observations.statuses.push({ sha: status[1], state: body.state });
+          return Response.json(body, { status: 201 });
+        }
+        assert.equal(path, "/repos/tidewater/exit-app");
         return Response.json({ full_name: "tidewater/exit-app", private: true });
       }
       assert.equal(request.headers.get("authorization"), "Bearer github_project");
@@ -277,11 +330,17 @@ export function stubBoatRevision(sha: string, repository?: { readonly accountId:
       return Response.json({ full_name: path.slice("/repos/".length), private: true });
     }
     if (hostname !== "boat.example") return upstreamFetch(input, init);
+    const id = /\/sandboxes\/([^/]+)/.exec(path)?.[1];
+    const box = id && sandboxes.get(id);
+    if (id && !box) return Response.json({ error: "not_found" }, { status: 404 });
     if (path.endsWith("/files/download-url")) {
-      return Response.json({ url: "https://boat.example/download", method: "GET", path: repository?.workspace?.archivePath ?? "/tmp/slop-dist.bin" });
+      const file = Schema.decodeUnknownSync(Schema.Struct({ path: Schema.String }))(await request.json());
+      const archive = file.path === repository?.workspace?.archivePath;
+      if (!archive) assert.equal(file.path, "/tmp/slop-dist.bin");
+      return Response.json({ url: archive ? "https://boat.example/archive" : "https://boat.example/download", method: "GET", path: file.path });
     }
+    if (path === "/archive" && repository?.workspace) return new Response(readFileSync(repository.workspace.archive));
     if (path === "/download") {
-      if (repository?.workspace) return new Response(readFileSync(repository.workspace.archive));
       if (observations.artifact) return new Response(observations.artifact);
       const html = Buffer.from("<h1>Built source</h1>");
       const index = Buffer.from(JSON.stringify({ sha: observations.sha, files: [{ path: "/index.html", size: html.length }] }));
@@ -289,15 +348,22 @@ export function stubBoatRevision(sha: string, repository?: { readonly accountId:
       length.writeUInt32BE(index.length);
       return new Response(Buffer.concat([length, index, html]));
     }
-    if (path.endsWith("/commands")) {
+    if (box && path.endsWith("/commands")) {
       const command = Schema.decodeUnknownSync(BoatCommand)(await request.json());
       commands.push(command);
       if (repository?.workspace && command.env?.SLOP_TASK) {
         assert.isTrue(command.command.endsWith(repository.workspace.repositoryCommand));
         const task = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ kind: Schema.String })))(command.env.SLOP_TASK);
         assert.equal(command.env.SLOP_REPO_AUTH, task.kind === "reconcile" ? "scoped-write-token" : "scoped-read-token");
-        if (command.env.SLOP_MIRROR_AUTH) assert.equal(atob(command.env.SLOP_MIRROR_AUTH), "x-access-token:github_repo");
+        if (task.kind === "verifyMerge") assert.equal(atob(command.env.SLOP_MIRROR_AUTH), "x-access-token:github_read");
+        else if (task.kind === "reconcile") assert.isUndefined(command.env.SLOP_MIRROR_AUTH);
+        else if (command.env.SLOP_MIRROR_AUTH) assert.equal(atob(command.env.SLOP_MIRROR_AUTH), "x-access-token:github_repo");
         try {
+          if (task.kind === "reconcile") {
+            const before = observations.beforeMergePush;
+            observations.beforeMergePush = undefined;
+            before?.();
+          }
           if (task.kind === "sync") {
             observations.mirrorAttempts += 1;
             if (observations.moveDraft) {
@@ -306,6 +372,11 @@ export function stubBoatRevision(sha: string, repository?: { readonly accountId:
             }
           }
           const stdout = await repository.workspace.run(command.env);
+          if (task.kind === "verifyMerge") {
+            const after = observations.afterMergeVerification;
+            observations.afterMergeVerification = undefined;
+            await after?.();
+          }
           if (task.kind === "sync" && observations.dropMirrorConfirmation) {
             observations.dropMirrorConfirmation = false;
             return Response.json({ success: false, exitCode: 1, stdout: "" });
@@ -316,30 +387,45 @@ export function stubBoatRevision(sha: string, repository?: { readonly accountId:
           return Response.json({ success: false, exitCode: 1, stdout: error.stdout });
         }
       }
-      remainingSeconds -= command.timeoutSeconds;
-      if (observations.failNextCommand || remainingSeconds <= 0) {
+      box.remainingSeconds -= command.timeoutSeconds;
+      if (observations.failNextCommand || box.remainingSeconds <= 0) {
         observations.failNextCommand = false;
-        return Response.json({ success: false, exitCode: 1, timedOut: remainingSeconds <= 0 });
+        return Response.json({ success: false, exitCode: 1, timedOut: box.remainingSeconds <= 0 });
       }
       if (command.command.includes("check --frozen --json --timings")) {
+        const during = onCheck;
+        onCheck = undefined;
+        await during?.(commands.length);
         const ok = observations.typeError === undefined;
         const results = ["model", "always", "sometimes", "replay", "types", "proof", "tests", "explore"]
           .map((stage) => stage === "types" && !ok ? { stage, ok, summary: observations.typeError } : { stage, ok: true });
         const stderr = ["generation", "simulation", "types", "proof", "tests", "explore"]
           .map((phase) => `  ${phase} 0.05s`).join("\n");
+        if (observations.failure === "invalidReport") {
+          return Response.json({ success: false, exitCode: 1, stdout: JSON.stringify({ ok: false, results }), stderr: stderr + "\nTS2307" });
+        }
         return Response.json({ success: ok, exitCode: ok ? 0 : 1, stdout: JSON.stringify({ ok, results }), stderr });
+      }
+      if (command.command.includes("SLOP_PACK") && observations.failure) {
+        if (observations.failure === "transport") return Response.json({ error: "refused" }, { status: 403 });
+        return Response.json({
+          success: false, exitCode: 1, timedOut: observations.failure === "timeout", egressBlocked: observations.failure === "network",
+        });
       }
       return Response.json({ success: true, exitCode: 0 });
     }
-    if (request.method === "DELETE") {
+    if (id && request.method === "DELETE") {
+      sandboxes.delete(id);
       observations.disposed += 1;
       return Response.json({ ok: true }, { status: 202 });
     }
+    if (box && request.method === "GET") return Response.json({ sandbox: { id, ...box.settings, state: "ready" } });
     const create = Schema.decodeUnknownSync(BoatCreate)(await request.json());
     assert.strictEqual(create.noEnv, true);
-    remainingSeconds = create.ttlSeconds;
     observations.created += 1;
-    return Response.json({ sandbox: { id: "bx_fixture", state: "ready" } });
+    const sandboxId = `bx_fixture_${observations.created}`;
+    sandboxes.set(sandboxId, { settings: create, remainingSeconds: create.ttlSeconds });
+    return Response.json({ sandbox: { id: sandboxId, ...create, state: "ready" } });
   });
   return { observations, restore: () => fetch.mockRestore() };
 }

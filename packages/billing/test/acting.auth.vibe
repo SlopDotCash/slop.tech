@@ -1,0 +1,8 @@
+import { verifiedFrom, type Acting, type OrgId, type Passkey, type PersonId } from "@vc/kit"
+
+export function personActing(role: Acting["role"], org: OrgId, person: PersonId, passkey?: Passkey): Acting {
+  const principal = role === "Staff"
+    ? verifiedFrom({ kind: "access", person })
+    : verifiedFrom({ kind: "session", person, via: "web", ...(passkey ? { passkey } : {}) })
+  return { principal, org, role }
+}

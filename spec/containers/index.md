@@ -7,6 +7,15 @@ is in [Pool](./pool.md). Times are whole seconds. On screen a container is
 a machine, listed in Project settings › Machines.
 Why: [PRD, Containers](../product/prd.md#containers).
 
+For a managed workspace each queued build carries its requester's current
+builder membership. A person who leaves and rejoins receives a different
+membership. Neither a fresh login nor a new membership can resume their
+old operation. Losing builder access revokes the operation and stops its
+own sandbox. Provisioning, running a command, reading a build and publishing
+its result all require the original membership. Cleanup remains possible
+without a lease. A retry may recover a sandbox only from its recorded
+provider ID or a matching reservation with the same private creation marker.
+
 ## Story: Start working in seconds
 
 > As a builder, I want the container my agent works in to be ready in
@@ -757,12 +766,12 @@ pure val acceptIdentityStopContainers: W::Wire = {
 }
 pure val acceptBillingStopContainers: W::Wire = {
   name: "billingStopContainers", side: W::Accept, from: "billing",
-  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
   to: "containers", does: "setStopped", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 pure val acceptBillingTrialContainers: W::Wire = {
   name: "billingTrialContainers", side: W::Accept, from: "billing",
-  after: Set("makeOrganization", "passDays", "charge", "chargeMachine", "chargeDevice", "topUp", "creditCheckout", "payPlan"),
+  after: Set("makeOrganization", "passDays", "charge", "chargeMachine", "chargeDevice", "topUp", "creditCheckout", "payPlan", "adjustPlan", "expirePlan"),
   to: "containers", does: "setTrial", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 pure val acceptProjectsStopContainers: W::Wire = {

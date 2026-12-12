@@ -1,9 +1,9 @@
-// spec/handoff/index.md, "Story: Connect the agent I already use"; spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it"; spec/handoff/index.md, "Story: Start on my computer, continue in the browser"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/prd/index.md, "Story: Follow a link both ways"; spec/prd/index.md, "Story: See whether each rule holds"; spec/checks/index.md, "Story: Check every change"; spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client"; spec/agents/index.md, "Story: Bring my own subscriptions"; spec/agents/index.md, "Story: See my limits"; spec/agents/index.md, "Story: Keep working when a limit hits"; spec/builds/index.md, "Story: Build for every screen"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own"; spec/approvals/index.md, "Story: Answer from anywhere"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/keys/index.md, "Story: Redeem a key"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Close the organization"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"; spec/containers/index.md, "Story: Clean up after me"
+// spec/handoff/index.md, "Story: Connect the agent I already use"; spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it"; spec/handoff/index.md, "Story: Start on my computer, continue in the browser"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/prd/index.md, "Story: Follow a link both ways"; spec/prd/index.md, "Story: See whether each rule holds"; spec/checks/index.md, "Story: Check every change"; spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client"; spec/agents/index.md, "Story: Bring my own subscriptions"; spec/agents/index.md, "Story: See my limits"; spec/agents/index.md, "Story: Keep working when a limit hits"; spec/builds/index.md, "Story: Build for every screen"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own"; spec/approvals/index.md, "Story: Answer from anywhere"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/keys/index.md, "Story: Redeem a key"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Close the organization"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/identity/index.md, "Story: Answer a support question"; spec/containers/index.md, "Story: Clean up after me"
 // @vitest-environment happy-dom
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 import type { AddressInfo } from "node:net"
 import { assert, it } from "@effect/vitest"
-import { BuyDomainInput, initial as initialWallet, QuoteDomainInput } from "@vc/billing"
+import { BuyDomainInput, initial as initialWallet, PlanQuoteSchema, QuoteDomainInput, StopRenewalInput } from "@vc/billing"
 import { ids, threadNumberOf } from "@vc/kit"
 import { Layer, ManagedRuntime, Schema } from "effect"
 import { act } from "react"
@@ -93,7 +93,7 @@ const corsHeaders = (req: IncomingMessage): Record<string, string> => ({
   "access-control-allow-origin": req.headers.origin ?? "*",
   "access-control-allow-credentials": "true",
   "access-control-allow-methods": "GET, POST, OPTIONS",
-  "access-control-allow-headers": "content-type, idempotency-key, x-csrf-token, x-vibecloud-ask, x-slop-person, accept",
+  "access-control-allow-headers": "content-type, idempotency-key, x-csrf-token, x-vibecloud-ask, x-slop-person, x-vibecloud-support, accept",
 })
 
 const writeJson = (req: IncomingMessage, res: ServerResponse, status: number, body: unknown) => {
@@ -108,10 +108,16 @@ const writeJson = (req: IncomingMessage, res: ServerResponse, status: number, bo
 
 async function startLoopbackServer(options: LoopbackOptions = {}) {
   const role = options.role ?? "Owner"
-  const staff = options.staff ?? true
+  const staff = options.staff === true
   let signedIn = options.signedIn ?? true
   let organization = options.firstOrg === undefined ? { id: options.checkoutOrg, slug: "tidewater", name: "Tidewater Studio" } : undefined
   const organizationId = organization?.id ?? "tidewater"
+  const directory = [
+    { id: ids.make("OrgId"), name: "Trial Heavy", slug: "trial-heavy", builders: 1, revenueCents: 0, costCents: 450, marginCents: -450 },
+    { id: organizationId, name: "Tidewater Studio", slug: "tidewater", builders: 2, revenueCents: 9000, costCents: 6200, marginCents: 2800 },
+    { id: ids.make("OrgId"), name: "Anchor Labs", slug: "anchor", builders: 4, revenueCents: 18000, costCents: 6000, marginCents: 12000 },
+  ]
+  const visits = new Map<string, { org_id: string; project_id: string; event_id: string; actor: string; event_kind: string; summary: string; occurred_at: number }>()
   let replacement: typeof organization
   const joinedOrg = { id: ids.make("OrgId"), slug: "harbor-group", name: "Harbor Group" }
   const expiresAt = new Date(Date.now() + 5 * 86_400_000).toISOString()
@@ -135,6 +141,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   let invalidCallback = false
   const checkoutUrl = "https://checkout.stripe.com/g/pay/cs_test_wallet"
   let checkoutAsk = ids.make("AskId")
+  let planQuote = ids.make("IdemKey")
   let domainOrder = ids.make("IdemKey")
   const domainProject = ids.make("ProjectId")
   let checkoutIdem: string | ReadonlyArray<string> | undefined
@@ -383,21 +390,6 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
       approvals: { passkeyFor: ["Production deploys", "Desktop releases", "Deletions", "Secret changes"], spendThresholdCents: 500, everythingElse: "any" },
       theme: "system",
     },
-    [`org:${options.anotherWorkspace ? joinedOrg.id : organizationId}/keys/staff`]: {
-      month: "December",
-      tenants: [
-        { id: "profitable", name: "Anchor Labs", plan: "Builder", builders: 4, revenueCents: 18000, costCents: 6000, containers: 2, suspended: false },
-        { id: "losing", name: "Trial Heavy", plan: "Trial", builders: 1, revenueCents: 0, costCents: 450, containers: 1, suspended: false },
-        { id: "middle", name: "Tidewater Studio", plan: "Builder", builders: 2, revenueCents: 9000, costCents: 6200, containers: 3, suspended: true },
-      ],
-      keys: [
-        { code: "VC-LAUNCH-2026", label: "Launch promo", kind: "percent", percent: 50, uses: 3, limit: 25, expires: "2027-06-02", state: "active" },
-      ],
-      orphans: [
-        { id: "boat-7f3a91", what: "Machine", via: "boat.dev", hours: 31, cents: 112 },
-      ],
-      sweptToday: [{ label: "Machines put to sleep", count: 61 }],
-    },
   }
 
   const rowsBySub = new Map<string, ReadonlyArray<unknown>>()
@@ -438,8 +430,8 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
       if (path === "/auth/get-session") {
         if (!signedIn) return writeJson(req, res, 401, { error: "unauthorized" })
         const user = options.firstOrg === undefined
-          ? { id: "mara", name: "Mara Okafor", email: "mara@tidewater.example", staff }
-          : { id: "mara", name: "mara.okafor@tidewater.example", email: "mara.okafor@tidewater.example", staff }
+          ? { id: "mara", name: "Mara Okafor", email: "mara@tidewater.example" }
+          : { id: "mara", name: "mara.okafor@tidewater.example", email: "mara.okafor@tidewater.example" }
         return writeJson(req, res, 200, { user })
       }
       if (path.startsWith("/auth/organization/") && req.headers["x-slop-person"] !== "mara") {
@@ -626,6 +618,14 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         return writeJson(req, res, 400, {})
       }
 
+      if (path === "/api/v1/staff/access" || path === "/api/v1/lists/orgs") {
+        if (!signedIn || req.headers["x-slop-person"] !== "mara") return writeJson(req, res, 403, {})
+        if (path === "/api/v1/staff/access") return writeJson(req, res, 200, { staff })
+        if (!staff) return writeJson(req, res, 403, {})
+        const limit = Number(url.searchParams.get("limit"))
+        const offset = Number(url.searchParams.get("offset"))
+        return writeJson(req, res, 200, { kind: "orgs", limit, offset, items: directory.slice(offset, offset + limit) })
+      }
       if (path === "/api/v1/lists/deleted") {
         if (denyDeletedList || !signedIn || (role !== "Owner" && role !== "Admin")) return writeJson(req, res, 403, { error: "forbidden" })
         const org = url.searchParams.get("org")
@@ -653,6 +653,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
       }
       if (path === "/api/v1/lists/activity" && url.searchParams.get("org") === organizationId) {
         return writeJson(req, res, 200, { kind: "activity", org: organizationId, items: [
+          ...[...visits.values()].filter((visit) => visit.org_id === organizationId),
           { org_id: organizationId, project_id: domainProject, event_id: "a1", actor: "mara", event_kind: "approvals_approve",
             summary: "Deployed v12 of Harbor Booking", occurred_at: 1_750_000_000_000, data: { private: true } },
         ] })
@@ -705,6 +706,22 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         const ask = req.headers["x-vibecloud-ask"]
         toolCalls.push({ tool, input: body, idem, ask })
 
+        if (tool === "identity_openSupportView") {
+          if (!signedIn || !staff || req.headers["x-vibecloud-support"] !== "1" || req.headers["x-slop-person"] !== "mara" ||
+            typeof idem !== "string" || !idem || req.method !== "POST") return writeJson(req, res, 403, {})
+          const row = directory.find((item) => item.id === body.org)
+          if (!row) return writeJson(req, res, 404, {})
+          const summary = `Slop support opened ${row.name} read-only`
+          visits.set(idem, {
+            org_id: row.id, project_id: "", event_id: `identity_openSupportView:${row.id}`, actor: "Slop support",
+            event_kind: tool, summary, occurred_at: 1_750_100_000_000,
+          })
+          return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: {
+            org: row.id, name: row.name, builders: row.builders, suspended: false, billCents: row.revenueCents,
+            projects: row.id === organizationId ? [{ id: domainProject, name: "Harbor Booking" }] : [],
+            activity: row.id === organizationId ? [{ id: "a1", summary: "Deployed v12 of Harbor Booking", occurredAt: 1_750_000_000_000 }] : [],
+          } })
+        }
         if (tool === "identity_exportRecord" && body.org === organizationId) {
           return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: { recordExports: 1 } })
         }
@@ -828,9 +845,16 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           domainOrder = ids.make("IdemKey")
           return writeJson(req, res, 200, { kind: "done", seq: 0, value: { orderId: domainOrder } })
         }
-        if ((tool === "billing_topUp" || tool === "billing_refund" || tool === "billing_reserveDomain") && options.checkoutOrg !== undefined) {
+        if (tool === "billing_quotePlan" && options.checkoutOrg !== undefined && body.org === options.checkoutOrg && Number.isInteger(body.revision)) {
+          planQuote = ids.make("IdemKey")
+          return writeJson(req, res, 200, { kind: "done", seq, value: { quoteId: planQuote } })
+        }
+        if ((tool === "billing_topUp" || tool === "billing_refund" || tool === "billing_reserveDomain" ||
+            tool === "billing_approvePlan" || tool === "billing_stopRenewal") && options.checkoutOrg !== undefined) {
           const valid = tool === "billing_reserveDomain"
             ? Schema.is(BuyDomainInput)(body) && body.orderId === domainOrder && body.project === domainProject
+            : tool === "billing_approvePlan" ? Schema.is(PlanQuoteSchema)(body) && body.quoteId === planQuote
+            : tool === "billing_stopRenewal" ? Schema.decodeUnknownOption(StopRenewalInput)(body)._tag === "Some"
             : typeof body.amount === "number" && Number.isInteger(body.amount)
           if (body.org !== options.checkoutOrg || !valid || idem === undefined) {
             return writeJson(req, res, 400, { kind: "refused", why: { kind: "NotAnInput", issues: "invalid wallet request" } })
@@ -841,6 +865,8 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
               return writeJson(req, res, 409, { kind: "refused", why: { kind: "NotAnInput", issues: "Wallet Checkout approval expired" } })
             }
             const value = tool === "billing_reserveDomain" ? { orderId: domainOrder }
+              : tool === "billing_approvePlan" ? { quoteId: planQuote }
+              : tool === "billing_stopRenewal" ? { periodEnd: body.periodEnd, renewing: body.renewing }
               : tool === "billing_refund" ? { kind: "refundRequested", amount: body.amount } : { checkoutUrl }
             return writeJson(req, res, 200, { kind: "done", seq: 0, value })
           }
@@ -1035,6 +1061,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
       for (const watcher of watchers.get(sub) ?? []) watcher.end(`event: forbidden\ndata: ${JSON.stringify({ sub })}\n\n`)
     },
     checkoutAsk: () => checkoutAsk,
+    planQuote: () => planQuote,
     expireCheckout: () => { expireCheckout = true },
     interruptReleaseRead: () => { releaseRead = "drop-next" },
     interruptedReleaseRead: () => releaseRead === "dropped",
@@ -1165,6 +1192,187 @@ const clickLink = (label: string) => {
 }
 
 const journeyTimeout = 30_000
+
+it(`An Owner opens Stripe for a quoted Builder plan, resolves a failed renewal, and Billing approves a prorated addition before turning off renewal (spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/approvals/index.md, "Story: Step up for anything risky")`, async () => {
+  await import("../src/Workspace.tsx")
+  const org = ids.make("OrgId")
+  const channel = `org:${org}/billing/`
+  const current = { ...initialWallet, made: true, balance: 4250, builders: 1 }
+  const first = { person: "devon", name: "Devon Brooks", covered: false }
+  const active = { ...first, covered: true }
+  const plan = { kind: "builderPlan", revision: 10, seats: [first], renewing: 0, phase: "ready" }
+  const declined = { ...current, planDeclined: true, paidThroughMs: Date.now() - 1, buildsPaused: true }
+  const renewal = { ...plan, phase: "pending", renewing: 1 }
+  const invoice = { ...renewal, paymentUrl: "https://invoice.stripe.com/i/acct_test/test_renewal" }
+  const owner = await mountLoopback("/tidewater/billing", { checkoutOrg: org, needsPasskey: true })
+  const redirect = vi.spyOn(window.location, "assign").mockImplementation(() => undefined)
+  const planControls = () => [...document.querySelectorAll('[aria-label="Builder plan"] button')].filter((button) => !button.hasAttribute("disabled"))
+  const paidAccess = (name: string) => document.querySelector(`output[aria-label="Paid access for ${name}"]`)?.textContent
+  try {
+    await owner.shows("Top up")
+    assert.isEmpty(planControls())
+    const update = (row: object) => act(() => owner.srv.publish(channel, current, [row]))
+    update(plan)
+    await clickButton("Get Builder quote")
+    const ask = await vi.waitFor(() => owner.srv.toolCalls.find(({ tool }) => tool === "billing_quotePlan") ?? assert.fail("Missing quote request"))
+    assert.deepStrictEqual(ask.input, { org, revision: 10 })
+    const quote = { quoteId: owner.srv.planQuote(), amount: 2500, credit: 500, builders: 1, added: 1, periodEnd: 0, expiresAt: Date.now() + 300_000 }
+    update({ ...plan, phase: "quoted", quote: { ...quote, quoteId: ids.make("IdemKey") } })
+    await owner.shows("Waiting for the latest plan details")
+    assert.isEmpty(planControls())
+    update({ ...plan, phase: "quoted", quote })
+    await clickButton("Continue to plan approval")
+    const attempts = () => owner.srv.toolCalls.filter(({ tool }) => tool === "billing_approvePlan")
+    await clickButton("Add a passkey to approve this")
+    const approval = attempts()[0] ?? assert.fail("Missing approval")
+    assert.deepStrictEqual(approval.input, { org, revision: 10, ...quote })
+    assert.isUndefined(approval.ask)
+    await clickButton("Approve $25.00 with passkey")
+    await vi.waitFor(() => assert.deepStrictEqual(attempts(), [approval, { ...approval, ask: owner.srv.checkoutAsk() }]))
+    await owner.shows("Waiting for the latest plan details")
+    assert.isEmpty(planControls())
+    const checkout = { ...plan, phase: "checkout", quote, checkoutUrl: owner.srv.checkoutUrl }
+    update({ ...checkout, checkoutUrl: "https://checkout.stripe.com@untrusted.example/pay" })
+    await owner.shows("Stripe Checkout is unavailable")
+    assert.isEmpty(planControls())
+    update(checkout)
+    await owner.shows("Open Stripe Checkout")
+    assert.isEmpty(redirect.mock.calls)
+    await clickButton("Open Stripe Checkout")
+    assert.deepStrictEqual(redirect.mock.calls, [[checkout.checkoutUrl]])
+    update({ ...plan, phase: "pending", quote })
+    await owner.shows("Waiting for Stripe to confirm payment")
+    assert.isEmpty(planControls())
+    assert.strictEqual(paidAccess("Devon Brooks"), "After payment")
+    act(() => owner.srv.publish(channel, { ...current, paidFor: 1, included: 500 }, [{ ...plan, seats: [active], renewing: 1 }]))
+    await vi.waitFor(() => assert.strictEqual(paidAccess("Devon Brooks"), "Active"))
+    assert.strictEqual(document.querySelector('[aria-label="Wallet balance"]')?.textContent, "$42.50")
+    const beforeRenewal = [...owner.srv.toolCalls]
+    act(() => owner.srv.publish(channel, declined, [renewal]))
+    await owner.shows("The renewal invoice is unavailable")
+    assert.isEmpty(planControls())
+    act(() => owner.srv.publish(channel, declined, [invoice]))
+    await clickButton("Pay renewal on Stripe")
+    assert.deepStrictEqual(redirect.mock.calls, [[checkout.checkoutUrl], [invoice.paymentUrl]])
+    assert.strictEqual(paidAccess("Devon Brooks"), "No paid seat")
+    await owner.shows("Included usage remaining$0.00")
+    assert.deepStrictEqual(owner.srv.toolCalls, beforeRenewal)
+    act(() => owner.srv.publish(channel, declined, [{ ...invoice, paymentUrl: "https://invoice.stripe.com@untrusted.example/pay" }]))
+    await vi.waitFor(() => assert.isEmpty(planControls()))
+    const paidThrough = Date.now() + 30 * 86400000
+    act(() => owner.srv.publish(channel, { ...current, paidFor: 1, paidThroughMs: paidThrough, included: 500 }, [
+      { ...plan, seats: [active], renewing: 1, paidThrough },
+    ]))
+    await owner.shows("Included usage remaining$5.00")
+    assert.strictEqual(paidAccess("Devon Brooks"), "Active")
+    assert.deepStrictEqual(owner.srv.toolCalls, beforeRenewal)
+    await clickButton("Turn off renewal")
+    await clickButton("Keep renewal on")
+    assert.isFalse(owner.srv.toolCalls.some(({ tool }) => tool === "billing_stopRenewal"))
+  } finally {
+    redirect.mockRestore()
+    await owner.close()
+  }
+  const billing = await mountLoopback("/tidewater/billing", { checkoutOrg: org, role: "Billing" })
+  await billing.shows("Top up")
+  act(() => billing.srv.publish(channel, declined, [invoice]))
+  await billing.shows("Pay renewal on Stripe")
+  assert.lengthOf(planControls(), 1)
+  const excluded = [
+    { person: "jo", name: "Jo Reyes", covered: false, exclusion: "disputed" },
+    { person: "sam", name: "Sam Bell", covered: false, exclusion: "reversed" },
+    { person: "lee", name: "Lee Patel", covered: true, exclusion: "restored" },
+  ]
+  const prior = { ...plan, seats: [active, ...excluded], renewing: 1, adjustment: "dispute" }
+  const roster = { ...prior, revision: 11, seats: [...prior.seats, { person: "bo", name: "Bo Chen", covered: false }] }
+  const paid = { ...current, paidFor: 4, builders: 5, included: 400, heldIncluded: 250 }
+  const update = (row: object) => act(() => billing.srv.publish(channel, paid, [row]))
+  act(() => billing.srv.publish(channel, { ...paid, builders: 4 }, [prior]))
+  await billing.shows("Lee Patel")
+  assert.isEmpty(planControls())
+  update(roster)
+  await clickButton("Review prorated price")
+  await vi.waitFor(() => assert.isTrue(billing.srv.toolCalls.some((request) => request.tool === "billing_quotePlan")))
+  const prorated = { amount: 1254, credit: 250, builders: 2, added: 1, periodEnd: Date.now() + 15 * 86400000 }
+  update({ ...roster, phase: "quoted", quote: { ...prorated, quoteId: billing.srv.planQuote(), expiresAt: Date.now() - 1 } })
+  await clickButton("Get a new quote")
+  await vi.waitFor(() => assert.lengthOf(billing.srv.toolCalls.filter(({ tool }) => tool === "billing_quotePlan"), 2))
+  const quote = { ...prorated, quoteId: billing.srv.planQuote(), expiresAt: Date.now() + 300_000 }
+  update({ ...roster, phase: "quoted", quote: { ...quote, builders: 5, added: 4 } })
+  await billing.shows("Waiting for a complete quote")
+  assert.isEmpty(planControls())
+  update({ ...roster, phase: "quoted", quote })
+  await clickButton("Continue to plan approval")
+  await billing.shows("Approve $12.54 with passkey")
+  const attempts = () => billing.srv.toolCalls.filter(({ tool }) => tool === "billing_approvePlan")
+  const approval = attempts()[0] ?? assert.fail("Missing prorated approval")
+  assert.deepStrictEqual(approval.input, { org, revision: 11, ...quote })
+  await clickButton("Approve $12.54 with passkey")
+  await vi.waitFor(() => assert.deepStrictEqual(attempts(), [approval, { ...approval, ask: billing.srv.checkoutAsk() }]))
+  update({ ...roster, phase: "pending", quote })
+  await billing.shows("Waiting for Stripe to confirm payment")
+  update({ ...roster, phase: "pending", quote, paymentUrl: "https://invoice.stripe.com@untrusted.example/pay" })
+  await vi.waitFor(() => assert.isEmpty(planControls()))
+  const paymentUrl = "https://invoice.stripe.com/i/acct_test/test_retry"
+  const recovery = vi.spyOn(window.location, "assign").mockImplementation(() => undefined)
+  try {
+    update({ ...roster, phase: "pending", quote, paymentUrl })
+    await clickButton("Complete payment on Stripe")
+    assert.deepStrictEqual(recovery.mock.calls, [[paymentUrl]])
+    assert.lengthOf(attempts(), 2)
+  } finally {
+    recovery.mockRestore()
+  }
+  assert.strictEqual(paidAccess("Bo Chen"), "After payment")
+  assert.strictEqual(paidAccess("Devon Brooks"), "Active")
+  assert.strictEqual(paidAccess("Jo Reyes"), "Payment disputed · access paused")
+  assert.strictEqual(paidAccess("Sam Bell"), "Payment reversed · no access")
+  assert.strictEqual(paidAccess("Lee Patel"), "Active this term only · no renewal")
+  const covered = { ...roster, seats: roster.seats.map((seat) => seat.person === "bo" ? { ...seat, covered: true } : seat), renewing: 2 }
+  const account = { ...paid, paidFor: 5, paidThroughMs: quote.periodEnd, included: 650 }
+  const publish = (row: object) => act(() => billing.srv.publish(channel, account, [row]))
+  publish(covered)
+  await vi.waitFor(() => assert.strictEqual(paidAccess("Bo Chen"), "Active"))
+  assert.isEmpty(planControls())
+  const renewing = { ...covered, paidThrough: quote.periodEnd }
+  publish(renewing)
+  const stops = () => billing.srv.toolCalls.filter(({ tool }) => tool === "billing_stopRenewal")
+  await clickButton("Turn off renewal")
+  await clickButton("Continue to confirmation")
+  await billing.shows("Turn off renewal with passkey")
+  const stale = stops()[0] ?? assert.fail("Missing renewal confirmation")
+  assert.deepStrictEqual(stale.input, { org, revision: 11, periodEnd: quote.periodEnd, renewing: 2 })
+  publish({ ...renewing, revision: 12 })
+  await vi.waitFor(() => assert.isNull(document.querySelector('[role="dialog"]')))
+  await clickButton("Turn off renewal")
+  await clickButton("Continue to confirmation")
+  await billing.shows("Turn off renewal with passkey")
+  const fresh = stops()[1] ?? assert.fail("Missing replacement approval")
+  assert.notStrictEqual(fresh.idem, stale.idem)
+  assert.deepStrictEqual(fresh.input, { ...stale.input, revision: 12 })
+  await clickButton("Turn off renewal with passkey")
+  await vi.waitFor(() => assert.deepStrictEqual(stops(), [stale, fresh, { ...fresh, ask: billing.srv.checkoutAsk() }]))
+  await vi.waitFor(() => assert.isEmpty(planControls()))
+  publish({ ...covered, revision: 12, phase: "ending", endingAt: quote.periodEnd, renewing: 0 })
+  await billing.shows("Renewal is off")
+  assert.isEmpty(planControls())
+  assert.strictEqual(paidAccess("Bo Chen"), "Active")
+  assert.strictEqual(paidAccess("Devon Brooks"), "Active")
+  await billing.close()
+
+  const admin = await mountLoopback("/tidewater/billing", { checkoutOrg: org, role: "Admin" })
+  await admin.shows("Plan charged · 3 builders")
+  act(() => admin.srv.publish(channel, paid, [{ ...roster, phase: "checkout", quote, checkoutUrl: admin.srv.checkoutUrl }]))
+  await admin.shows("Bo Chen")
+  assert.isEmpty(planControls())
+  act(() => admin.srv.publish(channel, account, [renewing]))
+  await vi.waitFor(() => assert.strictEqual(paidAccess("Bo Chen"), "Active"))
+  assert.isEmpty(planControls())
+  act(() => admin.srv.publish(channel, declined, [invoice]))
+  await vi.waitFor(() => assert.strictEqual(paidAccess("Devon Brooks"), "No paid seat"))
+  assert.isEmpty(planControls())
+  await admin.close()
+}, journeyTimeout)
 
 function publishCheckedReview(srv: Awaited<ReturnType<typeof startLoopbackServer>>, org: string, project: string, title: string) {
   const threadId = `thr_${project.slice(4)}`
@@ -2430,7 +2638,7 @@ it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey
   await page.close()
 }, journeyTimeout)
 
-it(`Journey 13 — Staff and Team: lowest-margin-first sorting, read-only support view, suspend, deal key issue, orphan cleanup, team activity export and passkey closure (spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/containers/index.md, "Story: Clean up after me"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Close the organization")`, async () => {
+it(`Journey 13 — Staff and Team: lowest-margin-first sorting, read-only support view, restricted key and cleanup actions, team activity export and passkey closure (spec/billing/index.md, "Story: Watch each organization's margin"; spec/identity/index.md, "Story: Answer a support question"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/containers/index.md, "Story: Clean up after me"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Close the organization")`, async () => {
   const teamOrg = ids.make("OrgId")
   const page = await mountLoopback("/staff/organizations", { staff: true, checkoutOrg: teamOrg, anotherWorkspace: true })
   await page.shows("Trial Heavy")
@@ -2442,19 +2650,25 @@ it(`Journey 13 — Staff and Team: lowest-margin-first sorting, read-only suppor
   const readOnlyButtons = [...document.querySelectorAll<HTMLButtonElement>("button")].filter((b) => b.textContent?.trim() === "Open read-only")
   act(() => readOnlyButtons[0]?.click())
   await page.shows("Support view · read-only for Trial Heavy")
+  await page.shows("No recent activity")
+  assert.notInclude(page.text(), "Slop support opened Trial Heavy read-only")
+  assert.notInclude(page.text(), "Harbor Booking")
+  await clickButton("Close support view")
+  await page.shows("Tidewater Studio")
+  await clickButton("Open read-only", [...document.querySelectorAll("tbody tr")][1] ?? assert.fail("Missing Tidewater Studio"))
+  await page.shows("Support view · read-only for Tidewater Studio")
+  await page.shows("Deployed v12 of Harbor Booking")
+  assert.notInclude(page.text(), "Slop support opened Tidewater Studio read-only")
+  await page.shows("$90.00")
   await clickButton("Close support view")
 
   await clickButton("Keys")
-  await page.shows("VC-LAUNCH-2026")
-  await clickButton("New deal key")
-  await page.shows("Issue deal key")
-  await clickButton("Issue key")
-  await vi.waitFor(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "keys_issuePercent")))
+  await page.shows("Deal keys unavailable")
+  assert.notInclude(page.text(), "New deal key")
 
   await clickButton("Cleanup")
-  await page.shows("boat-7f3a91")
-  await clickButton("Delete")
-  await vi.waitFor(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "containers_destroy")))
+  await page.shows("Provider inventory unavailable")
+  assert.isFalse([...document.querySelectorAll("button")].some((button) => ["Scan providers", "Delete"].includes(button.textContent ?? "")))
 
   act(() => navigate("/tidewater/team"))
   await page.shows("Mara Okafor")
@@ -2483,10 +2697,15 @@ it(`Journey 13 — Staff and Team: lowest-margin-first sorting, read-only suppor
   await vi.waitFor(() => assert.isTrue(members().includes("mara@tidewater.example") && !members().includes("devon@tidewater.example")))
   await clickButton("Activity")
   await page.shows("Deployed v12 of Harbor Booking")
+  await page.shows("Slop support opened Tidewater Studio read-only")
+  assert.notInclude(page.text(), "Slop support opened Trial Heavy read-only")
   await clickButton("Export activity")
   await vi.waitFor(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "identity_exportRecord")))
   const exportLink = await vi.waitFor(() => document.querySelector<HTMLAnchorElement>("a[download]") ?? assert.fail("Expected a downloadable activity record"))
   assert.deepStrictEqual(JSON.parse(decodeURIComponent(exportLink.href.split(",")[1] ?? "")), [{
+    event_id: `identity_openSupportView:${teamOrg}`, event_kind: "identity_openSupportView", actor: "Slop support", project_id: "",
+    summary: "Slop support opened Tidewater Studio read-only", occurred_at: new Date(1_750_100_000_000).toISOString(),
+  }, {
     event_id: "a1", event_kind: "approvals_approve", actor: "mara", project_id: page.srv.domainProject,
     summary: "Deployed v12 of Harbor Booking", occurred_at: new Date(1_750_000_000_000).toISOString(),
   }])

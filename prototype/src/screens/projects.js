@@ -62,6 +62,7 @@
       const waits = VC.waiting(s, null);
       const blocked = VC.unfunded(s) || VC.stalled(s);
       return `<div class="page">
+        ${s.billing.term && !s.billing.planDeclined && !s.org.suspended && VC.builders(s).some((m) => m.email === s.me.email && !VC.covered(s, m)) ? `<div class="well row wrap" role="status">An Owner or Billing member must approve your seat and Stripe must confirm payment before you can generate.</div>` : ""}
         ${VC.unfunded(s) ? `<div class="well row wrap" role="status">${ui.dot("wait", "builds blocked")}<span class="grow">${esc(VC.unfundedLine())}</span>${VC.may("topUp") ? ui.btn("Add a card", null, { kind: "primary", go: "usage" }) : ""}</div>` : ""}
         ${blocked && !VC.unfunded(s) && VC.may("build") ? `<div class="well row wrap" role="status">${ui.dot("wait", "builds paused")}<span class="grow">${esc(VC.pauseWord(s, { spentCents: 0 }))}. New projects start when builds resume</span></div>` : ""}
         ${VC.may("build") ? `<fieldset class="projects-start"${blocked ? " disabled" : ""}>

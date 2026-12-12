@@ -1641,10 +1641,15 @@ it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"): a
         const editCalls = try recordsOf(storyEdit)
 
         const newDraft = { title: "Cancel a class", purpose: "As a member I want to cancel a class so that my place is freed", steps: [{ text: "Press Cancel" }] }
-        const newStory = try chatted(env, as, at, { cause: "StoryEdit", draft: newDraft }, [changeReply("Added a cancel button and the story for cancelling a class.", {
-          ...keptChange(afterEdit, (html) => html.replace("</main>", `<button data-el="cancel">Cancel</button></main>`)),
-          stories: [...keptChange(afterEdit, (html) => html).stories, { title: newDraft.title, purpose: newDraft.purpose, behind: false, steps: [{ text: "Press Cancel", elements: ["cancel"] }] }],
-        })])
+        const withCancel = keptChange(afterEdit, (html) => html.replace("</main>", `<button data-el="cancel">Cancel</button></main>`))
+        const cancelStory = { ...newDraft, behind: false, steps: [{ text: "Press Cancel", elements: ["cancel"] }] }
+        const newStory = try chatted(env, as, at, { cause: "StoryEdit", draft: newDraft }, [
+          changeReply("Added two stories.", {
+            ...withCancel,
+            stories: [...withCancel.stories, { ...cancelStory, behind: true }, { ...cancelStory, title: "See the cancellation policy" }],
+          }),
+          changeReply("Added a cancel button and the story for cancelling a class.", { ...withCancel, stories: [...withCancel.stories, cancelStory] }),
+        ])
         const afterNew = try read<Download>("design_download", at)
         const added = afterNew.doc.stories.find((s) => s.title === newDraft.title)
         const afterNewCalls = [(try read<DocumentView>("design_readDocument", at)).versions, try calls]
@@ -1759,8 +1764,8 @@ it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"): a
         ])
         try same(afterNothing, [3, 8, ["Failed"]])
         try same([shownTurn(storyEdit), storyEdit.repairs, editCalls, afterEdit.doc.stories[0]?.title, editedVersions, afterEditCalls], [{ phase: "Applied", why: "NoReason", revision: 3, screens: [home], stories: [story?.id ?? 0] }, 1, ["Answered", "Answered"], "Book a yoga class", 4, 7])
-        try same([shownTurn(newStory), newStory.story, newStory.cause, afterNew.doc.stories.map((s) => s.title), added?.steps.map((p) => p.text), afterNewCalls], [
-          { phase: "Applied", why: "NoReason", revision: 4, screens: [home], stories: [added?.id ?? 0] }, 0, "StoryEdit", ["Book a yoga class", "Cancel a class"], ["Press Cancel"], [5, 6],
+        try same([shownTurn(newStory), newStory.story, newStory.cause, newStory.repairs, afterNew.doc.stories.map((s) => s.title), added?.steps.map((p) => p.text), afterNewCalls], [
+          { phase: "Applied", why: "NoReason", revision: 4, screens: [home], stories: [added?.id ?? 0] }, 0, "StoryEdit", 1, ["Book a yoga class", "Cancel a class"], ["Press Cancel"], [5, 6],
         ])
         try same([shownTurn(overtaken), afterOvertaken], [{ phase: "Failed", why: "Overtaken", revision: -1, screens: [], stories: [story?.id ?? 0, added?.id ?? 0] }, [5, 6]])
         try same([running.current.phase, waited, stopped.current.id, ended, afterStopCalls], [
