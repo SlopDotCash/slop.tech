@@ -182,22 +182,22 @@ effect function openWalletCheckout(cell: CellRef, viewer: Acting, value: unknown
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null
 
-const chatProjectedTools: ReadonlySet<string> = new Set([
-  "chat_startThread",
-  "chat_steer",
-  "chat_answer",
-  "chat_setMode",
-  "chat_mergeThread",
-  "chat_mergeReady",
-  "chat_discard",
-  "chat_stopAgent",
-  "chat_continueThread",
+const chatProjectedTools: ReadonlyMap<string, string> = new Map([
+  ["chat_startThread", "Started a thread"],
+  ["chat_steer", "Updated a thread"],
+  ["chat_answer", "Answered a question"],
+  ["chat_setMode", "Changed thread mode"],
+  ["chat_mergeThread", "Requested a merge"],
+  ["chat_mergeReady", "Requested a merge"],
+  ["chat_discard", "Discarded a thread"],
+  ["chat_stopAgent", "Stopped an agent"],
+  ["chat_continueThread", "Continued a thread"],
 ])
 
-const approvalProjectedTools: ReadonlySet<string> = new Set([
-  "approvals_answer",
-  "approvals_approve",
-  "approvals_refuse",
+const approvalProjectedTools: ReadonlyMap<string, string> = new Map([
+  ["approvals_answer", "Answered a request"],
+  ["approvals_approve", "Approved a request"],
+  ["approvals_refuse", "Declined a request"],
 ])
 
 function actorLabelOf(actingViewer: Acting): string {
@@ -304,7 +304,7 @@ const supportDenied = { status: 403, reply: refused({ kind: "NotPermitted", need
 const supportUnavailable = { status: 503, reply: refused({ kind: "NotAnInput", issues: "Support is unavailable" }) }
 schema SupportOrganization { id: string; name: string; builders: number }
 schema SupportProject { project_id: string; name: string }
-schema SupportActivity { event_id: string; summary: string; occurred_at: number }
+schema SupportActivity { event_id: string; event_kind: string; occurred_at: number }
 
 effect function openSupportView(cell: CellRef, viewer: Acting, input: unknown, idem: IdemKey) {
   if (cell.kind !== "org" || viewer.principal.kind !== "staff" || !ids.parse("OrgId", cell.org)) return supportDenied
@@ -331,6 +331,14 @@ effect function openSupportView(cell: CellRef, viewer: Acting, input: unknown, i
   const projects = lists ? try promise(() => lists.query({ kind: "projects", orgId: org, limit: 200, offset: 0 })) : []
   const recent = lists ? try promise(() => lists.query({ kind: "activity", orgId: org, limit: 6, offset: 0 })) : []
   const history = try orDie(Schema.decodeUnknownEffect(Schema.Array(SupportActivity))(recent))
+  const activity = try Effect.forEach(history.filter((entry) => entry.event_id !== eventId).slice(0, 5), (entry) => effect {
+    const kind = entry.event_kind
+    if (kind === tool) return { id: entry.event_id, summary, occurredAt: entry.occurred_at }
+    const id = try promise(() => digest("activity", entry.event_id))
+    const label = kind === "projects_create" ? "Created a project"
+      : chatProjectedTools.get(kind) ?? approvalProjectedTools.get(kind) ?? "Organization activity"
+    return { id, summary: label, occurredAt: entry.occurred_at }
+  })
   const value = {
     org, name, suspended: state.suspended, builders: tenant?.builders ?? (state.owners + state.admins + state.developers),
     ...(wallet?.made ? {
@@ -340,9 +348,7 @@ effect function openSupportView(cell: CellRef, viewer: Acting, input: unknown, i
     projects: (try orDie(Schema.decodeUnknownEffect(Schema.Array(SupportProject))(projects))).map((project) => ({
       id: project.project_id, name: project.name,
     })),
-    activity: history.filter((entry) => entry.event_id !== eventId).slice(0, 5).map((entry) => ({
-      id: entry.event_id, summary: entry.summary, occurredAt: entry.occurred_at,
-    })),
+    activity,
   }
   const fingerprint = try promise(() => digest("support", JSON.stringify([viewer.principal, value])))
   const recorded = try recordStaffSupportAccess(audit, {

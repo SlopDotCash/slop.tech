@@ -2102,7 +2102,7 @@ it.live(`Start a project from a prompt: cold-start brand-new user signs in, crea
   }
 })
 
-it.live(`Talk to one chat per project: creating a todo app streams chat_meta rows over /api/v1/watch and projects live threads, running, activity, and project counts into D1 lists through review and merge (spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting/index.md, "Story: Preview every change")`, () => effect {
+it.live(`Talk to one chat per project: creating a todo app streams chat_meta rows over /api/v1/watch and projects live threads, running, activity, and project counts into D1 lists through review and merge (spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting/index.md, "Story: Preview every change"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
   provide startTwins(["clock", "email", "llm", "boat", "artifacts"]) {
     const { endpoints } = try Twins
     const clock = twinClock(endpoints.clock)
@@ -2137,7 +2137,7 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
       builds,
       clock,
       endpoints,
-      secrets: { AUTH_SECRET: authSecret, VC_ORIGIN: base, CF_EMAIL_TOKEN: emailTwinToken, EMAIL_FROM: "auth@slop.test" },
+      secrets: { AUTH_SECRET: authSecret, STAFF_SECRET: staffSecret, VC_ORIGIN: base, CF_EMAIL_TOKEN: emailTwinToken, EMAIL_FROM: "auth@slop.test" },
       cells: {
         read,
         command: (ref, command) => effect {
@@ -2152,6 +2152,7 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
       credentials: bundle.credentials,
       auth: bundle.auth,
       lists,
+      staffAudit: bundle.staffAudit,
       membershipCeiling: bundle.membershipCeiling,
     })
 
@@ -2193,10 +2194,11 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
         ],
       }) } }),
     }))
+    const privateDetail = "Orchid payroll draft"
     const started = try promise(() => httpCall(handler, `${base}/api/v1/tools/chat_startThread`, {
       method: "POST",
       headers: { "content-type": "application/json", cookie, origin: base, "idempotency-key": "e2e-start-todo" },
-      body: JSON.stringify({ org: createdOrg, project: projectId, thread: threadId, mode: "build", prompt: "a simple todo app" }),
+      body: JSON.stringify({ org: createdOrg, project: projectId, thread: threadId, mode: "build", prompt: `a simple todo app for ${privateDetail}` }),
     }))
 
     const threadSub = encodeURIComponent(`thread:${createdOrg}/${projectId}/${threadId}/chat/${threadId}`)
@@ -2211,6 +2213,13 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
     const runningWhileWorking = try promise(() => httpCall(handler, `${base}/api/v1/lists/running?org=${createdOrg}`, { headers: { cookie } }))
     const projectsWhileWorking = try promise(() => httpCall(handler, `${base}/api/v1/lists/projects?org=${createdOrg}`, { headers: { cookie } }))
     const activityList = try promise(() => httpCall(handler, `${base}/api/v1/lists/activity?org=${createdOrg}&project=${projectId}`, { headers: { cookie } }))
+    const now = try clock.now
+    const staff = try promise(() => mintStaffToken({ person: ids.make("PersonId"), exp: now + 60_000 }, staffSecret))
+    const support = try promise(() => httpCall(handler, `${base}/api/v1/tools/identity_openSupportView`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${staff}`, "idempotency-key": "todo-support" },
+      body: JSON.stringify({ org: createdOrg }),
+    }))
 
     try cells.deliverAll()
     try cells.advance(60_000)
@@ -2242,7 +2251,7 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
       assert.strictEqual(startFrame?.state?.stage, "Working")
       const startMeta = startFrame?.rows?.[0]
       assert.strictEqual(startMeta?.kind, "chat_meta")
-      assert.strictEqual(startMeta?.title, "Simple todo app")
+      assert.strictEqual(startMeta?.title, `Simple todo app for ${privateDetail}`)
       assert.isAtLeast(((startMeta?.turns as ReadonlyArray<unknown> | undefined) ?? []).length, 2)
 
       assert.strictEqual(threadsWhileWorking.status, 200)
@@ -2255,7 +2264,20 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
       assert.strictEqual(runningItems.length, 1)
       const projectItems = (projectsWhileWorking.body as { readonly items?: ReadonlyArray<Record<string, unknown>> }).items ?? []
       assert.strictEqual((projectItems[0]?.data as { readonly running?: number } | undefined)?.running, 1)
-      assert.isAtLeast(((activityList.body as { readonly items?: ReadonlyArray<unknown> }).items ?? []).length, 2)
+      const ownerActivity = Schema.decodeUnknownSync(Schema.Struct({ items: Schema.Array(Schema.Struct({
+        event_kind: Schema.String, summary: Schema.String,
+      })) }))(activityList.body)
+      assert.isAtLeast(ownerActivity.items.length, 2)
+      const startedThread = ownerActivity.items.find((entry) => entry.event_kind === "chat_startThread")
+      assert.include(startedThread?.summary ?? "", privateDetail)
+      assert.strictEqual(support.status, 200)
+      assert.notInclude(JSON.stringify(support.body), privateDetail)
+      assert.notInclude(JSON.stringify(support.body), threadId)
+      const history = Schema.decodeUnknownSync(Schema.Struct({ value: Schema.Struct({
+        activity: Schema.Array(Schema.Struct({ id: Schema.NonEmptyString, summary: Schema.NonEmptyString })),
+      }) }))(support.body)
+      assert.lengthOf(history.value.activity, ownerActivity.items.length)
+      assert.include(history.value.activity.map((entry) => entry.summary), "Started a thread")
 
       const builtFrame = (watchedBuilt.frame as { readonly frame?: { readonly state?: { readonly stage?: string; readonly checksPassed?: boolean }; readonly rows?: ReadonlyArray<Record<string, unknown>> } })?.frame
       assert.strictEqual(builtFrame?.state?.stage, "Review")
