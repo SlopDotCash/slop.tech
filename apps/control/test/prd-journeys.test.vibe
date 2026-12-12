@@ -7,7 +7,7 @@ import { Twins, r2TwinKeys, r2TwinSecrets } from "@vc/twins"
 import { BoatProvider, makeBoatProviderLayer } from "@vc/containers"
 import type { Goal } from "@vc/swarm"
 import { billingClock, signStripePayload, stripeApiVersion, type Account } from "@vc/billing"
-import type { BuildView } from "@vc/builds"
+import type { AppCode, BuildView } from "@vc/builds"
 import type { Conversation, Turn } from "@vc/chat"
 import type { DocumentView, Download } from "@vc/design"
 import { CallRecords, callsBucket, makeCallRecords } from "@vc/models"
@@ -628,12 +628,12 @@ it.live(`Give a goal and let it run (${j7Cite})`, () =>
   },
 )
 
-const buildsCite = `spec/builds/index.md, "Story: Create the app"`
+const buildsCite = `spec/builds/index.md, "Story: Create the app"; spec/builds/index.md, "Story: Download the app's code"`
 const stopCite = `spec/builds/index.md, "Story: Stop a build"`
 
 interface CallSeen { readonly phase: string; readonly origin: string; readonly whose: string; readonly trace: string }
 
-it.live(`Create the app and watch it build (${buildsCite}): Create app waits for the app's name; on Free it is refused before any model is asked; on a paid plan it holds 25 calls, and a plan with one step it may not take is refused whole, ends failed and gives the calls back; its one recorded planning call names a step per story, titled after the story, with each story's rules and formal models, each helper reads only its own task's brief and works under the build's trace for the person who pressed the button, a step whose checks fail is shown being tidied up and then done, the rules come out proved by the app's proofs script and tested by its test script, the helpers' work is merged into main in git, and the build reaches Preview ready using its 25 calls, with an email for each end, and the preview answers with what the helpers wrote, and after Update app with the change; a build whose preview never goes live cannot be stopped once its work is checked and ends failed half an hour after, with its calls given back; a build whose work can never be merged into main is repaired twice, then ends failed with its calls given back and is listed for staff; a build whose first step is merged and whose second never passes its checks ends failed with its calls given back and the preview as it was; a build stopped while the checks on its merged work wait for a machine cancels those checks, uses no calls and leaves the preview as it was; a design change marks the app out of date until it is undone, Update app builds only the changed story for 5 calls and the other story keeps its rules, and taking a story out is out of date too and is built by a step named after no story; a build stopped before its calls are held, stopped while it builds, whose account is suspended while it plans, which then sets nothing running, or whose project is deleted uses none and lets its machines go (${stopCite})`, () =>
+it.live(`Create the app and watch it build (${buildsCite}): Create app waits for the app's name; on Free it is refused before any model is asked; on a paid plan it holds 25 calls, and a plan with one step it may not take is refused whole, ends failed and gives the calls back; its one recorded planning call names a step per story, titled after the story, with each story's rules and formal models, each helper reads only its own task's brief and works under the build's trace for the person who pressed the button, a step whose checks fail is shown being tidied up and then done, the rules come out proved by the app's proofs script and tested by its test script, the helpers' work is merged into main in git, and the build reaches Preview ready using its 25 calls, with an email for each end, and the preview answers with what the helpers wrote, and after Update app with the change, and Download app code, refused before the first build, gives the code on main as the checks built it, without what the build wrote; a build whose preview never goes live cannot be stopped once its work is checked and ends failed half an hour after, with its calls given back; a build whose work can never be merged into main is repaired twice, then ends failed with its calls given back and is listed for staff; a build whose first step is merged and whose second never passes its checks ends failed with its calls given back and the preview as it was; a build stopped while the checks on its merged work wait for a machine cancels those checks, uses no calls and leaves the preview as it was; a design change marks the app out of date until it is undone, Update app builds only the changed story for 5 calls and the other story keeps its rules, and taking a story out is out of date too and is built by a step named after no story; a build stopped before its calls are held, stopped while it builds, whose account is suspended while it plans, which then sets nothing running, or whose project is deleted uses none and lets its machines go (${stopCite})`, () =>
   effect {
     provide fullTwinLayer() {
       const twins = try Twins
@@ -718,6 +718,16 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
             outOfDate: view.outOfDate,
           }
         }
+        const codeOf = effect {
+          const code = try read<AppCode>("builds_download", at)
+          const files = code.files.map((file) => [file.path, new TextDecoder().decode(Uint8Array.from(atob(file.base64), (c) => c.charCodeAt(0)))] as const)
+          return {
+            app: code.app,
+            named: files.filter(([path]) => path === "package.json").map(([, text]) => text.includes(`"name":"tables"`)),
+            written: files.filter(([path]) => path.endsWith(".txt")),
+            built: files.filter(([path]) => path.startsWith("dist/") || path.startsWith("node_modules/")).length,
+          }
+        }
         const helper = (path: string, content: string, said: string) => [
           { kind: "tool_use", name: "write_file", input: { path, content } },
           { kind: "text", text: said },
@@ -741,6 +751,7 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
         const [book = 0, cancel = 0] = design.doc.stories.map((story) => story.id)
         const cancelButton = design.doc.stories[1]?.steps[0]?.links[0] ?? 0
         const beforeBuild = try shown
+        const noCodeYet = (try env.apiTool("builds_download", as, at)).status
 
         const unnamed = (try env.apiTool("builds_create", as, at)).status
         try expectStatus(try env.apiTool("hosting_claimName", as, { ...at, name: "tables" }), 200, "the app is named")
@@ -814,6 +825,7 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
           return opened.map((answer) => `${answer.status} ${answer.text}`)
         }
         const createdPreview = try previewed
+        const createdCode = try codeOf
         const createdCalls = try calls
         const createdTrace = try traced("build-3")
         const createdMoves = try moves(3)
@@ -835,6 +847,7 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
         const updated = try builtUntil(4)
         const updatedCalls = try calls
         const updatedPreview = try previewed
+        const updatedCode = try codeOf
         const updatedTrace = try traced("build-4")
 
         try read<unknown>("design_deleteStory", { ...at, story: cancel })
@@ -1012,6 +1025,11 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
         try same([updated.builds.rules.map((r) => [r.story, r.state]), trimmed.builds.rules.map((r) => [r.story, r.state])], [[[cancel, "Tested"], [book, "Proved"]], [[book, "Proved"]]])
         try same([updatedCalls, updatedTrace], [paidCalls - 30, ["BuildPlan the person Answered", "Run the person Answered", "Run the person Answered"]])
         try same([createdPreview, updatedPreview], [["200 book a table\n", "200 cancel\n"], ["200 book a table\n", "200 cancel this booking\n"]])
+        try same([noCodeYet, createdCode, updatedCode], [
+          409,
+          { app: "tables", named: [true], written: [["book.txt", "book a table\n"], ["cancel.txt", "cancel\n"]], built: 0 },
+          { app: "tables", named: [true], written: [["book.txt", "book a table\n"], ["cancel.txt", "cancel this booking\n"]], built: 0 },
+        ])
         try same([storyTakenOut, viewOf(trimmed), trimmedCalls, trimmedBrief], [true, { stage: "PreviewReady", why: "NoReason", kind: "Update", asked: [], repaired: false, steps: [["", "Done"]], rules: [], outOfDate: false }, paidCalls - 35, "Cancelling a booking was taken out of the design: take it out of the app."])
         try same([staffFailures.status, staffFailures.json.items.map((row) => [row.project, row.trace, row.why, row.who, row.log.some((step) => step.state !== "Done")]), failuresForOwner], [200, [[project, "build-7", "Broken", owner, true], [project, "build-6", "Broken", owner, false], [project, "build-2", "Unplanned", owner, false]], 403])
         try same([awaiting.builds.current.stage, awaiting.builds.current.merged, stopWhileFinishing, viewOf(expired).stage, viewOf(expired).why, expiredCalls, expiredMails.filter((subject) => subject === "Your app could not be built").length, expiredMain], ["Checking", true, 409, "Failed", "Broken", paidCalls - 35, 2, "cancel\n"])

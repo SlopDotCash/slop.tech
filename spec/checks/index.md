@@ -24,7 +24,8 @@ checked version, which becomes the app's preview
 ([Hosting](../hosting/index.md#every-version-that-passed-its-checks-becomes-the-preview)), is
 a merge whose run on main passed. A run on main deploys its preview by
 building the app from main as it checked it out, every time and never from
-the cache, and keeps what it built for hosting to put up. Every run's
+the cache, and keeps what it built for hosting to put up, and the app's
+code as it checked it out, for [Download app code](../builds/index.md#story-download-the-apps-code). Every run's
 preview deploy, a hand-in's too, makes sure the build left an app to serve:
 with a `package.json`, the folder its `build` script writes, `dist` unless
 `slop.dist` names another. So an app that builds nothing fails on its task,

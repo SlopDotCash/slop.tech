@@ -129,16 +129,28 @@ export const builtCheck = [
   "fi",
 ].join("\n");
 
-const intoSite = ["cd app || exit 1", builtCheck].join("\n");
+export type Folder = "site" | "code";
+
+const into: Readonly<Record<Folder, string>> = {
+  site: ["cd app || exit 1", builtCheck].join("\n"),
+  code: "cd code || exit 1",
+};
+
+export const folderSaid: Readonly<Record<Folder, string>> = { site: "the built app", code: "the app's code" };
+
+export const codeScript = "rm -rf code && mkdir code && git -C app archive --format=tar HEAD | tar -x -C code";
 
 const siteFiles = "find . -path ./.git -prune -o -path ./node_modules -prune -o -type f -print | LC_ALL=C sort";
 
-export const listScript = [
-  intoSite,
-  `${siteFiles} | while IFS= read -r file; do`,
-  "  printf '%s\\t%s\\n' \"$(wc -c < \"$file\" | tr -d ' ')\" \"${file#./}\"",
-  "done",
-].join("\n");
+/** @throws {never} */
+export function listScript(folder: Folder): string {
+  return [
+    into[folder],
+    `${siteFiles} | while IFS= read -r file; do`,
+    "  printf '%s\\t%s\\n' \"$(wc -c < \"$file\" | tr -d ' ')\" \"${file#./}\"",
+    "done",
+  ].join("\n");
+}
 
 export interface SiteFile {
   readonly path: string;
@@ -159,18 +171,18 @@ function safePath(path: string): boolean {
 }
 
 /** @throws {never} */
-export function listed(listing: string): Listed {
+export function listed(listing: string, folder: Folder): Listed {
   const files: Array<SiteFile> = [];
   for (const line of listing.split("\n")) {
     if (line === "") continue;
     const tab = line.indexOf("\t");
     const size = Number(line.slice(0, tab));
     const path = line.slice(tab + 1);
-    if (tab <= 0 || !Number.isInteger(size) || size < 0 || !safePath(path)) return { kind: "refused", why: `the built app lists a file it cannot serve: ${line.slice(0, 200)}` };
+    if (tab <= 0 || !Number.isInteger(size) || size < 0 || !safePath(path)) return { kind: "refused", why: `${folderSaid[folder]} lists a file it cannot keep: ${line.slice(0, 200)}` };
     files.push({ path, size });
   }
   const total = files.reduce((sum, file) => sum + file.size, 0);
-  return total > bundleLimit ? { kind: "refused", why: `the built app is ${Math.ceil(total / 1024 / 1024)} MiB, more than 25 MiB` } : { kind: "files", files };
+  return total > bundleLimit ? { kind: "refused", why: `${folderSaid[folder]} is ${Math.ceil(total / 1024 / 1024)} MiB, more than 25 MiB` } : { kind: "files", files };
 }
 
 /** @throws {never} */
@@ -192,9 +204,9 @@ export function batchesOf(files: ReadonlyArray<SiteFile>): ReadonlyArray<Batch> 
 }
 
 /** @throws {never} */
-export function packScript(batch: Batch): string {
+export function packScript(folder: Folder, batch: Batch): string {
   return [
-    intoSite,
+    into[folder],
     `${siteFiles} | sed -n '${String(batch.from)},${String(batch.to)}p' | while IFS= read -r file; do`,
     "  printf '%s\\t' \"${file#./}\"",
     "  base64 < \"$file\" | tr -d '\\n'",

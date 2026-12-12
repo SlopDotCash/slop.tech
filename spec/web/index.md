@@ -2003,7 +2003,8 @@ pure val eval_witness_sometimesTheGateOpen = ("knowAdvanced", true)
 ### With Advanced mode off, no advanced detail is shown, from a menu or from an address typed by hand
 
 Each story's rules show inside the story on Stories, and each build's
-technical detail on App, and only while the switch is on; while it is unread
+technical detail and Download app code on App, and only while the switch is
+on; while it is unread
 they wait. No page, address or menu item of their own holds them, so neither
 a menu nor an address typed by hand reaches them.
 

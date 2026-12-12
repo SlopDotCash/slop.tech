@@ -1,6 +1,6 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"; spec/checks/index.md, "Story: Wire and tool bindings for checks"
 import { assert, it } from "@effect/vitest"
-import { bundleStoreOf, getBundle, headOf, ids, runBundle, taskBranch } from "@vc/kit"
+import { bundleStoreOf, codeBundle, getBundle, headOf, ids, runBundle, taskBranch } from "@vc/kit"
 import type { CellRef, IdemKey, InstanceKey, OrgId, ProjectId, Reply } from "@vc/kit"
 import { cache } from "@vc/cache"
 import { inCells, makeRepo, pushBranch, sendHttp } from "@vc/harness"
@@ -187,7 +187,7 @@ it.live(`${storyCheck} — a hand-in of an app with no package.json skips every 
   },
 )
 
-it.live(`${storyStale} — an app with a package.json runs the scripts it declares in one machine that installs once, reaches only package sources and its repository, and never hands a stage the repository token; its unchanged stages are reused by the next hand-in and bill nothing, the cache records each stage it ran under the hash of its inputs as Run, and main reruns an untrusted proof and keeps its own trusted result beside it, builds the app it keeps for its preview and records its stages as TrustedRun (${storyCheck})`, () =>
+it.live(`${storyStale} — an app with a package.json runs the scripts it declares in one machine that installs once, reaches only package sources and its repository, and never hands a stage the repository token; its unchanged stages are reused by the next hand-in and bill nothing, the cache records each stage it ran under the hash of its inputs as Run, and main reruns an untrusted proof and keeps its own trusted result beside it, builds the app it keeps for its preview, keeps the code it built it from, and records its stages as TrustedRun (${storyCheck})`, () =>
   effect {
     provide twinsLayer {
       const { endpoints } = try Twins
@@ -253,6 +253,8 @@ it.live(`${storyStale} — an app with a package.json runs the scripts it declar
       try same([rerun, proved, (try cachedEntry(cells, org, provedOnMain)).writer], [{ hit: true, trusted: false }, { hit: true, trusted: true }, "TrustedRun"])
       const built = try Effect.tryPromise(() => getBundle(store.store, runBundle({ org, project }, "build-1/main-0")))
       try same(built?.files.map((file) => [file.path, atob(file.base64)]), [["index.html", "<h1>Kayaks to go</h1>"]])
+      const code = try Effect.tryPromise(() => getBundle(store.store, codeBundle({ org, project })))
+      try same(code?.files.map((file) => [file.path, atob(file.base64)]), [["index.html", "<h1>Kayaks to go</h1>"], ["package.json", packageJson]])
       const restoreEntry = try Effect.promise(() => stageEntry({ org, project }, mainSha ?? "", "Restore", stageCommand("Restore", app) ?? "", false))
       try same((try cachedEntry(cells, org, restoreEntry)).writer, "TrustedRun")
       try cells.close()

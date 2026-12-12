@@ -1,5 +1,5 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"; spec/checks/index.md, "Story: Wire and tool bindings for checks"
-import { BoatRefused, BundleRefused, CellStore, PACKAGE_SOURCES, RepoRefused, accept, bindTools, boatOf, bundleStoreOf, bundleStoreSecrets, defineArea, dropOneOff, emit, headOf, host, makeOneOff, openRepo, putBundle, readRepoFile, readied, repoStoreOf, repoStoreSecrets, runBundle, runIn, taskBranch } from "@vc/kit"
+import { BoatRefused, BundleRefused, CellStore, PACKAGE_SOURCES, RepoRefused, accept, bindTools, boatOf, bundleStoreOf, bundleStoreSecrets, codeBundle, defineArea, dropOneOff, emit, headOf, host, makeOneOff, openRepo, putBundle, readRepoFile, readied, repoStoreOf, repoStoreSecrets, runBundle, runIn, taskBranch } from "@vc/kit"
 import type { AppBundle, AreaModule, BoatRan, CellRef, Endpoints, GenMachine, InstanceKey, OrgId, ProjectId, RepoAt } from "@vc/kit"
 import {
   acceptIdentityStopChecks,
@@ -27,6 +27,8 @@ import {
   appOf,
   batchesOf,
   buildsTheApp,
+  codeScript,
+  folderSaid,
   keepStage,
   listScript,
   listed,
@@ -40,6 +42,7 @@ import {
   stageSeconds,
   unpacked,
   type CacheProbe,
+  type Folder,
   type KeptStage,
   type Pin,
   type SiteFile,
@@ -217,7 +220,7 @@ function runnerFailed(cause: unknown): ChecksRunnerError {
 }
 
 const quickSeconds = 60
-const runSeconds = quickSeconds + stageCount * (stageSeconds + quickSeconds) + quickSeconds * (mostBatches + 1)
+const runSeconds = quickSeconds + stageCount * (stageSeconds + quickSeconds) + quickSeconds * (2 * (mostBatches + 1) + 1)
 
 export function makeChecksRunner(secrets: Readonly<Record<string, string>>, endpoints: Endpoints): ChecksRunner.Shape {
   const store = repoStoreOf(secrets, endpoints)
@@ -237,22 +240,29 @@ export function makeChecksRunner(secrets: Readonly<Record<string, string>>, endp
     if (ran.exitCode !== undefined || ran.timedOut) return false
     return (try stateOf(sandbox)) !== "ready"
   }
-  const sited = (sandbox: string): ({ readonly kind: "files"; readonly files: ReadonlyArray<SiteFile> } | { readonly kind: "refused"; readonly why: string })!ChecksRunnerError => effect {
-    const listing = try ranIn(sandbox, listScript)
-    if (try vanished(sandbox, listing)) throw new ChecksRunnerError({ retryable: true, message: "the check machine went away while the built app was listed" })
+  const sited = (sandbox: string, folder: Folder): ({ readonly kind: "files"; readonly files: ReadonlyArray<SiteFile> } | { readonly kind: "refused"; readonly why: string })!ChecksRunnerError => effect {
+    const listing = try ranIn(sandbox, listScript(folder))
+    if (try vanished(sandbox, listing)) throw new ChecksRunnerError({ retryable: true, message: `the check machine went away while ${folderSaid[folder]} was listed` })
     if (listing.exitCode !== 0 || listing.truncated) return { kind: "refused" as const, why: listing.truncated ? "it has too many files" : listing.output.slice(0, 2000) }
-    return listed(listing.stdout)
+    return listed(listing.stdout, folder)
   }
-  const collected = (sandbox: string, site: ReadonlyArray<SiteFile>): ({ readonly kind: "built"; readonly bundle: AppBundle } | { readonly kind: "refused"; readonly why: string })!ChecksRunnerError => effect {
+  const collected = (sandbox: string, folder: Folder, site: ReadonlyArray<SiteFile>): ({ readonly kind: "built"; readonly bundle: AppBundle } | { readonly kind: "refused"; readonly why: string })!ChecksRunnerError => effect {
     const files: Array<AppBundle["files"][number]> = []
     for (const batch of batchesOf(site)) {
-      const packed = try ranIn(sandbox, packScript(batch))
-      if (try vanished(sandbox, packed)) throw new ChecksRunnerError({ retryable: true, message: "the check machine went away while the built app was collected" })
+      const packed = try ranIn(sandbox, packScript(folder, batch))
+      if (try vanished(sandbox, packed)) throw new ChecksRunnerError({ retryable: true, message: `the check machine went away while ${folderSaid[folder]} was collected` })
       const part = packed.exitCode === 0 && !packed.truncated ? unpacked(packed.stdout, site.slice(batch.from - 1, batch.to)) : undefined
       if (part === undefined) return { kind: "refused" as const, why: packed.truncated ? "one of its files is too large" : packed.output.slice(0, 2000) || "its files changed while they were collected" }
       files.push(...part)
     }
     return { kind: "built" as const, bundle: { files } }
+  }
+  const kept = (sandbox: string): ({ readonly kind: "built"; readonly bundle: AppBundle } | { readonly kind: "refused"; readonly why: string })!ChecksRunnerError => effect {
+    const made = try ranIn(sandbox, codeScript)
+    if (try vanished(sandbox, made)) throw new ChecksRunnerError({ retryable: true, message: "the check machine went away while the app's code was taken out of git" })
+    if (made.exitCode !== 0) return { kind: "refused" as const, why: made.output.slice(0, 2000) }
+    const code = try sited(sandbox, "code")
+    return code.kind === "refused" ? code : try collected(sandbox, "code", code.files)
   }
   return {
     pin: (runKey, trigger, repo) =>
@@ -305,13 +315,16 @@ export function makeChecksRunner(secrets: Readonly<Record<string, string>>, endp
           output: ran.output,
         }
         if (!execution.passed || stage !== "Preview") return execution
-        const site = try sited(sandbox)
+        const site = try sited(sandbox, "site")
         if (site.kind === "refused") return { ...execution, passed: false, output: `${ran.output}\nThe built app could not be collected: ${site.why}` }
         if (shipTo === undefined) return execution
         if (bundles.kind === "unwired") throw unwired("keeping the built app", bundles.missing)
-        const built = try collected(sandbox, site.files)
+        const built = try collected(sandbox, "site", site.files)
         if (built.kind === "refused") return { ...execution, passed: false, output: `${ran.output}\nThe built app could not be collected: ${built.why}` }
+        const code = try kept(sandbox)
+        if (code.kind === "refused") return { ...execution, passed: false, output: `${ran.output}\nThe app's code could not be kept: ${code.why}` }
         try Effect.tryPromise({ try: () => putBundle(bundles.store, runBundle(shipTo.repo, shipTo.runKey), built.bundle), catch: runnerFailed })
+        try Effect.tryPromise({ try: () => putBundle(bundles.store, codeBundle(shipTo.repo), code.bundle), catch: runnerFailed })
         return execution
       },
     keep: (entry, trusted, body) =>

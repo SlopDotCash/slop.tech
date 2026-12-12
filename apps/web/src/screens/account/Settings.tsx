@@ -12,6 +12,7 @@ import { attempt, type Outcome } from "../../run.ts"
 import type { AppRuntime } from "../../runtime.vibe"
 import { addPasskey, removePasskey, type SignInRefused, signOutDevice, signOutOthers, type Viewer } from "../../session.vibe"
 import { AdvancedFailed, LoadFailed } from "../../shell/Notices.tsx"
+import { type Copy, jsonCopy } from "../../shell/copies.ts"
 import { SavedCopy } from "../../shell/SavedCopy.tsx"
 import { chooseTheme, readTheme, type Theme, themes } from "../../shell/theme.ts"
 import { FormDialog } from "../projects/ProjectDialogs.tsx"
@@ -137,19 +138,19 @@ function StaffReads({ runtime, viewer }: { readonly runtime: AppRuntime; readonl
 function DownloadCopy({ runtime, viewer }: { readonly runtime: AppRuntime; readonly viewer: Viewer }) {
   const { toast } = useToast()
   const [busy, setBusy] = useState(false)
-  const [copy, setCopy] = useState<{ readonly value: unknown } | undefined>(undefined)
+  const [copy, setCopy] = useState<Copy | undefined>(undefined)
   const download = async () => {
     setBusy(true)
     const outcome = await attempt(runtime, copyOf(viewer.id, viewer.email))
     setBusy(false)
     if (outcome.kind === "failed") return toast({ title: outcome.error?.kind === "Forbidden" ? "Sign in again to download a copy." : "The copy did not download. Try again.", variant: "danger" })
-    setCopy({ value: outcome.value.copy })
+    setCopy(jsonCopy(outcome.value.copy, "slop.tech copy"))
     if (outcome.value.missed.length > 0) toast({ title: `The copy is missing ${outcome.value.missed.join(", ")}, which did not load. Download again to try them.`, variant: "danger" })
   }
   return (
     <>
       <Button size="sm" variant="outline" loading={busy} disabled={busy} onClick={() => void download()}><Icon name="download" />Download</Button>
-      {copy === undefined ? null : <SavedCopy copy={copy} name="slop.tech copy" />}
+      {copy === undefined ? null : <SavedCopy copy={copy} />}
     </>
   )
 }

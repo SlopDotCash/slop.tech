@@ -1,14 +1,14 @@
-// spec/web/index.md, "Story: Create the app, follow its build and publish it"; spec/builds/index.md, "Story: Create the app"; spec/builds/index.md, "Story: Stop a build"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/names.md, "Story: Name my app"; spec/web/index.md, "Story: Give the app a domain"
+// spec/web/index.md, "Story: Create the app, follow its build and publish it"; spec/builds/index.md, "Story: Create the app"; spec/builds/index.md, "Story: Stop a build"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/names.md, "Story: Name my app"; spec/web/index.md, "Story: Give the app a domain"; spec/builds/index.md, "Story: Download the app's code"
 import { Alert, Badge, Button, CodeBlock, Dialog, DialogClose, DialogContent, DialogTitle, Disclosure, EmptyState, Input, Label, Skeleton } from "@repo/ui"
 import type { Effect } from "effect"
 import { type ReactNode, useState } from "react"
 import type { Account } from "../../../gen/billing.effect.vibe"
 import { costOf, type Work } from "../../../gen/billing__prices.ts"
-import { type Activity, type Build, type Builds, canStop, type Rule, running, type Stage, type StepState, type Why } from "../../../gen/builds.ts"
+import { type Activity, type Build, type Builds, canStop, codeOffered, type Rule, running, type Stage, type StepState, type Why } from "../../../gen/builds.ts"
 import type { Story } from "../../../gen/design.effect.vibe"
 import { behind, canPublish, canRepublish } from "../../../gen/hosting.ts"
 import { answersAt, bringsBackATakedown, buildDetailOn, callsLeft, changesSince, type Doing, domainSaid, dotOn, estimate, type Gate, heldFor, type Line, linesOf, minutesLeft, nameToUse, previewOffered, type Primary, publishedOffered, rulesSaid, seePlansFor, type StageSeen, stageSeen, storyRules, toldOf } from "../../../gen/web.effect.vibe"
-import { type AppView, createApp, primaryNow, dismissBuild, goBack, NameRefused, publishApp, type Refusal, renameApp, republish, stopBuild, stopPublishing, updateApp } from "../../building.vibe"
+import { type AppView, codeOf, createApp, primaryNow, dismissBuild, goBack, NameRefused, publishApp, type Refusal, renameApp, republish, stopBuild, stopPublishing, updateApp } from "../../building.vibe"
 import { historyOf, type Shown } from "../../design.vibe"
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
@@ -19,6 +19,8 @@ import { attempt } from "../../run.ts"
 import type { AppRuntime, AppServices } from "../../runtime.vibe"
 import { Refused } from "../../transport.vibe"
 import { LoadFailed } from "../../shell/Notices.tsx"
+import { type Copy, zipCopy } from "../../shell/copies.ts"
+import { SavedCopy } from "../../shell/SavedCopy.tsx"
 import type { Place } from "./acting.tsx"
 import { domainWords, historySaid, leftSaid, usesSaid } from "./words.ts"
 
@@ -330,7 +332,25 @@ const stepWords: Readonly<Record<StepState, string>> = { Waiting: "waiting", Wor
 
 const activityWords: Readonly<Record<Activity, string>> = { Idle: "", Starting: "starting", Reading: "reading the code", Writing: "writing code", Commanding: "running a command", Testing: "testing" }
 
-function Technical({ builds, stories }: { readonly builds: Builds; readonly stories: ReadonlyArray<Story> }) {
+function DownloadCode({ place }: { readonly place: Place }) {
+  const [busy, setBusy] = useState(false)
+  const [copy, setCopy] = useState<Copy | undefined>(undefined)
+  const download = async () => {
+    setBusy(true)
+    const outcome = await attempt(place.runtime, codeOf(place.org, place.project))
+    setBusy(false)
+    if (outcome.kind === "failed") return place.toast({ title: "The app's code did not download. Try again.", variant: "danger" })
+    setCopy(zipCopy(outcome.value.app, outcome.value.files))
+  }
+  return (
+    <div className="flex">
+      <Button size="sm" variant="outline" loading={busy} disabled={busy} onClick={() => void download()}><Icon name="download" />Download app code</Button>
+      {copy === undefined ? null : <SavedCopy copy={copy} />}
+    </div>
+  )
+}
+
+function Technical({ place, builds, stories, canEdit }: { readonly place: Place; readonly builds: Builds; readonly stories: ReadonlyArray<Story>; readonly canEdit: boolean }) {
   const build = builds.current
   const asked = build.asked.map((id) => stories.find((story) => story.id === id)?.title ?? "a story since deleted")
   const steps = Object.entries(build.steps).map(([task, step]) => [`Step ${Number(task) + 1}`, `${step.title === "" ? "the app as a whole" : step.title}: ${[stepWords[step.state], activityWords[step.activity]].filter((word) => word !== "").join(", ")}`] as const)
@@ -351,6 +371,7 @@ function Technical({ builds, stories }: { readonly builds: Builds; readonly stor
               <Facts facts={facts} />
             </section>
           ))}
+          {canEdit && codeOffered(builds) ? <DownloadCode place={place} /> : null}
         </div>
       </Disclosure>
     </section>
@@ -375,7 +396,7 @@ export function AppPane({ place, view, failed, shown, account, canEdit, opensPre
   const { builds } = view.build
   const build = builds.current
   const primary = primaryNow(view)
-  const technical = buildDetailOn(gate, "AppPage") ? <Technical builds={builds} stories={shown.view.doc.stories} /> : null
+  const technical = buildDetailOn(gate, "AppPage") ? <Technical place={place} builds={builds} stories={shown.view.doc.stories} canEdit={canEdit} /> : null
   const retry = () => onOpen(build.kind === "Create" ? "create" : "update")
   const top = running(build) ? <Progress builds={builds} canEdit={canEdit} onStop={() => onOpen("stop")} />
     : toldOf(builds) === "BuildFailed" ? <Failure place={place} build={build} built={builds.built >= 0} canEdit={canEdit} onRetry={retry} />

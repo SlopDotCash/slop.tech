@@ -73,6 +73,20 @@ function open(twin: ControlTwin, at: string, redirect?: (url: string) => void) {
 }
 
 const text = () => document.body.textContent ?? ""
+
+async function unzipped(zip: Blob): Promise<ReadonlyArray<readonly [string, string]>> {
+  const bytes = new Uint8Array(await zip.arrayBuffer())
+  const view = new DataView(bytes.buffer)
+  const files: Array<readonly [string, string]> = []
+  for (let at = 0; view.getUint32(at, true) === 0x04034b50;) {
+    const size = view.getUint32(at + 18, true)
+    const nameLength = view.getUint16(at + 26, true)
+    const name = new TextDecoder().decode(bytes.slice(at + 30, at + 30 + nameLength))
+    files.push([name, new TextDecoder().decode(bytes.slice(at + 30 + nameLength, at + 30 + nameLength + size))])
+    at += 30 + nameLength + size
+  }
+  return files
+}
 const shows = (words: string) => vi.waitFor(() => assert.include(text(), words), wait)
 const hides = (words: string) => vi.waitFor(() => assert.notInclude(text(), words), wait)
 const lands = (path: RegExp | string) => vi.waitFor(() => (typeof path === "string" ? assert.strictEqual(window.location.pathname, path) : assert.match(window.location.pathname, path)), wait)
@@ -1057,7 +1071,7 @@ async function advanced(on: boolean) {
   await vi.waitFor(() => assert.strictEqual(flip.getAttribute("aria-checked"), String(on)), wait)
 }
 
-it(`Create the app, follow its build, publish it and go back (spec/web/index.md, "Story: Create the app, follow its build and publish it"; spec/builds/index.md, "Story: Create the app"; spec/builds/index.md, "Story: Stop a build"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/names.md, "Story: Name my app"; spec/web/index.md, "With Advanced mode on, each story shows the rules its app's build wrote for it, each with its state and, on request, its formal model, and before any are written says so")`, async () => {
+it(`Create the app, follow its build, publish it and go back (spec/web/index.md, "Story: Create the app, follow its build and publish it"; spec/builds/index.md, "Story: Create the app"; spec/builds/index.md, "Story: Stop a build"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/names.md, "Story: Name my app"; spec/web/index.md, "With Advanced mode on, each story shows the rules its app's build wrote for it, each with its state and, on request, its formal model, and before any are written says so"; spec/builds/index.md, "Story: Download the app's code")`, async () => {
   const left: Array<string> = []
   const { twin, close, at } = await startShop("ines@example.com", ({ turn, design }) => changed(turn.text, design, { screens: design.screens.map((s) => (s.name === "Home" ? { ...s, html: s.html.replace(/Fresh plants every week|Hello, plant lover/, turn.text) } : s)) }), (url) => left.push(url))
   const project = at.split("/")[2] ?? ""
@@ -1132,6 +1146,21 @@ it(`Create the app, follow its build, publish it and go back (spec/web/index.md,
   await shows("Step 1Join: done")
   assert.notInclude(document.querySelector('section[aria-label="Technical detail"]')?.textContent ?? "", "PreviewReady")
   await shows("Version 1 of the design")
+  const zips: Array<Blob> = []
+  const named: Array<string> = []
+  const objects = vi.spyOn(URL, "createObjectURL").mockImplementation((blob) => {
+    if (blob instanceof Blob) zips.push(blob)
+    return "blob:code"
+  })
+  const saves = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+    named.push(this.download)
+  })
+  await click("button", "Download app code")
+  await vi.waitFor(() => assert.lengthOf(zips, 1), wait)
+  objects.mockRestore()
+  saves.mockRestore()
+  const code = await unzipped(zips[0] ?? new Blob())
+  assert.deepStrictEqual([named, code.map(([path]) => path), (JSON.parse(code[0]?.[1] ?? "{}") as { readonly name?: string }).name, code.some(([path, html]) => path === "my-shop/screens/home.html" && html.includes("Plant shop"))], [["my-shop.zip"], ["my-shop/package.json", "my-shop/screens/home.html", "my-shop/screens/sign-up.html"], "my-shop", true])
   await click("header a", "Share")
   await vi.waitFor(() => assert.deepStrictEqual([...document.querySelectorAll('[role="dialog"] h3')].map((h) => h.textContent), ["App preview", "Design"]), wait)
 
@@ -1266,6 +1295,7 @@ it(`Create the app, follow its build, publish it and go back (spec/web/index.md,
     act(() => navigate(tab))
     await shows(tab === app ? "plant-shop.slop.tech" : "Join the shop")
     assert.isNull(document.querySelector("[data-advanced]"))
+    assert.notInclude(text(), "Download app code")
   }
   await back()
 }, 60_000)

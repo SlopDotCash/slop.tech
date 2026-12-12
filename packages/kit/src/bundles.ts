@@ -60,6 +60,11 @@ export function runBundle(app: AppAt, runKey: string): string {
 }
 
 /** @throws {never} */
+export function codeBundle(app: AppAt): string {
+  return `${folderOf(app)}code.json`
+}
+
+/** @throws {never} */
 export function versionBundle(app: AppAt, version: number): string {
   return `${folderOf(app)}versions/${version}.json`
 }

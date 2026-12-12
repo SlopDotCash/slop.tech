@@ -13,6 +13,7 @@ import { Link } from "../../Link.tsx"
 import { mine, type ProjectCard } from "../../lists.vibe"
 import { attempt } from "../../run.ts"
 import { downloadOf, granteesOf, sharedWithMe } from "../../sharing.vibe"
+import { type Copy, jsonCopy } from "../../shell/copies.ts"
 import { SavedCopy } from "../../shell/SavedCopy.tsx"
 import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
@@ -117,11 +118,11 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
   ], [members, grantees])
   const place: Place = useMemo(() => ({ runtime, toast: (input) => toast({ ...input, local: true }), nameOf: namerOf(viewer.id, people), org, project }), [runtime, toast, viewer.id, people, org, project])
   const { nameOf } = place
-  const [copy, setCopy] = useState<{ readonly value: unknown } | undefined>(undefined)
+  const [copy, setCopy] = useState<Copy | undefined>(undefined)
   const download = async () => {
     const outcome = await attempt(runtime, downloadOf(org, project))
     if (outcome.kind === "failed") toast({ id: "design", title: "The copy did not download. Try again.", variant: "danger" })
-    else setCopy({ value: outcome.value })
+    else setCopy(jsonCopy(outcome.value, card.name))
   }
   const unloaded = chat.kind === "failed" ? <LoadFailed why={chat.error} retry={chat.retry} subject="The conversation" />
     : account.kind === "failed" ? <LoadFailed why={account.error} retry={account.retry} subject="Your calls left" />
@@ -290,7 +291,7 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
       {open === "delete" ? <DeleteProject runtime={runtime} card={card} onClose={() => setOpen("none")} /> : null}
       {sharing && shares ? <ShareDialog runtime={runtime} viewer={viewer} card={card} owner={owner} first={pane === "app" || pane === "domain" ? "AppPreview" : "Design"} onClose={() => navigate(to.tab(project, pane), { replace: true })} /> : null}
       {view === undefined ? null : <AppDialogs place={place} view={view} shown={shown} account={account.kind === "value" ? account.value.account : undefined} name={card.name} open={appDialog} onClose={() => setAppDialog("none")} />}
-      {copy === undefined ? null : <SavedCopy copy={copy} name={card.name} />}
+      {copy === undefined ? null : <SavedCopy copy={copy} />}
     </Shell>
   )
 }

@@ -1,4 +1,4 @@
-// spec/web/index.md, "Story: Create the app, follow its build and publish it"; spec/builds/index.md, "Story: Create the app"; spec/hosting/index.md, "Story: Open the preview"; spec/hosting/names.md, "Story: Name my app"
+// spec/web/index.md, "Story: Create the app, follow its build and publish it"; spec/builds/index.md, "Story: Create the app"; spec/hosting/index.md, "Story: Open the preview"; spec/hosting/names.md, "Story: Name my app"; spec/builds/index.md, "Story: Download the app's code"
 import { type BuildRow, endedLog, isAppName } from "@vc/kit"
 import * as Builds from "../../gen/builds.ts"
 import * as Hosting from "../../gen/hosting.ts"
@@ -221,9 +221,19 @@ export function makeAppTwin(kept: AppKept, { now, next, save, tell }: TwinClock,
     return { named: true, ...said, addresses: addressOf(name) }
   }
 
+  const codeOf = (at: Where) => {
+    const app = buildsOf(at).app
+    const files = [
+      { path: "package.json", text: JSON.stringify({ name: app, private: true, scripts: { build: "mkdir -p dist && cp screens/*.html dist/" } }, null, 2) },
+      ...shownIn(at).design.screens.map((screen) => ({ path: `screens/${screen.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}.html`, text: screen.html })),
+    ]
+    return { app, files: files.map(({ path, text: written }) => ({ path, base64: btoa(String.fromCharCode(...new TextEncoder().encode(written))) })) }
+  }
+
   const answered = (tool: string, input: Record<string, unknown>, who: Person, at: Where, role: Role): unknown => {
     const name = text(input.name)
     if (tool === "builds_readBuild") return { builds: buildsOf(at), outOfDate: Builds.outOfDate(buildsOf(at), wholeOf(shownIn(at))) }
+    if (tool === "builds_download") return Builds.codeOffered(buildsOf(at)) ? codeOf(at) : undefined
     if (tool === "builds_create") return started(at, "create", who)
     if (tool === "builds_update") return started(at, "update", who)
     if (tool === "builds_stop") return built(at, { type: "stop" }, "Person") ? buildsOf(at) : undefined
