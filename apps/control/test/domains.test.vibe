@@ -1,0 +1,266 @@
+// spec/billing/index.md, "A domain order reserves the entire price from paid balance and settles or releases once"
+import { assert, it } from "@effect/vitest"
+import { openDatabase, sendHttp } from "@vc/harness"
+import { initial } from "@vc/identity"
+import { ids } from "@vc/kit"
+import { Twins, startTwins } from "@vc/twins"
+import { d1ListsStore } from "../src/lists.vibe"
+import { sandboxRegistrar } from "../src/registration.vibe"
+import { memoryD1 } from "./d1.ts"
+import { pilotFixture } from "./registrar.fixture.ts"
+
+effect function compareRegistration(actual: unknown, expected: unknown) {
+  try Effect.try(() => assert.deepStrictEqual(actual, expected))
+}
+
+it.live(`spec/billing/index.md, "A domain order reserves the entire price from paid balance and settles or releases once" — limit the live pilot to one approved purchase across projects`, () =>
+  effect {
+    provide startTwins(["cloudflare", "clock"]) {
+      const { endpoints } = try Twins
+      const namespace = `pilot-${ids.make("RunId")}`
+      const { db, close } = memoryD1()
+      const store = openDatabase(":memory:")
+      const org = ids.make("OrgId")
+      const project = ids.make("ProjectId")
+      const second = ids.make("ProjectId")
+      const endpoint = endpoints.cloudflare
+      const pilot = try Effect.try(() => pilotFixture({ db, org, endpoint, namespace, store }))
+      const { connect, config, registrar, registrant } = pilot
+      try ensuring(effect {
+        try Effect.try(() => {
+          store.run("CREATE TABLE machine (area TEXT PRIMARY KEY, state TEXT NOT NULL)")
+          store.run("INSERT INTO machine (area, state) VALUES ('identity', ?)", JSON.stringify(initial))
+        })
+        const lists = d1ListsStore(db)
+        for (const id of [project, second]) {
+          try Effect.promise(() => lists.project({
+            kind: "projects", op: "upsert", orgId: org, projectId: id, name: id, slug: id, status: "Active", seq: 1, updatedAt: Date.now(),
+          }))
+        }
+        for (const mismatch of [
+          { token: undefined }, { contact: "{}" }, { testOrg: ids.make("OrgId") }, { origin: "https://staging.slop.tech" },
+          { sandboxToken: "cf_twin_token" }, { stripeKey: "sk_test_twin" }, { stripeWebhook: undefined }, { stripeApi: endpoints.cloudflare },
+        ]) try compareRegistration(try Effect.try(() => connect(mismatch)?.sandbox), undefined)
+        const staging = try Effect.try(() => connect({ token: undefined, testOrg: undefined, contact: undefined, sandboxToken: "cf_twin_token",
+          stripeKey: "sk_test_twin", origin: "https://staging.slop.tech" }))
+        try compareRegistration(staging?.sandbox, true)
+        const rotated = try Effect.try(() => connect({ token: "cf_twin_rotated" }))
+        const changed = try Effect.try(() => connect({ contact: JSON.stringify({ ...registrant, email: "changed@example.com" }) }))
+        if (!registrar || !rotated || !changed || registrar.sandbox) return try Effect.die("Missing live pilot")
+        const request = (hostname: string, id = project) => ({ org, project: id, hostname, orderId: ids.make("IdemKey") })
+        const approve = (hostname: string, id = project) => effect {
+          const target = request(hostname, id)
+          const offer = try registrar.quote(target)
+          if (offer === "unavailable" || "reason" in offer) return try Effect.die("Missing pilot quote")
+          try compareRegistration(try registrar.quote(target), offer)
+          return { ...target, ...offer, sandbox: false, acceptedTerms: true as const, approvedAt: Date.now() }
+        }
+        const mode = (registrar: string) => Effect.promise(() => sendHttp("POST", `${endpoint}/__control/script`, { namespace, body: { registrar } }))
+        for (const [hostname, reason] of [
+          ["sub.example.com", "extension_not_supported"], ["name.invalid", "extension_not_supported"],
+          ["name.co.uk", "requires_contact_details"], ["name.us", "requires_contact_details"], ["name.ai", "requires_longer_term"],
+        ] as const) try compareRegistration(try registrar.quote(request(hostname)), { reason })
+        for (const [variant, reason] of [
+          ["expensive", "exceeds_limit"], ["dashboard", "extension_not_supported_via_api"], ["frozen", "extension_disallows_registration"],
+          ["premium", "domain_premium"], ["premiumTier", "domain_premium"], ["public", "privacy_unavailable"],
+        ] as const) {
+          try mode(variant)
+          try compareRegistration(try registrar.quote(request("name.app")), { reason })
+        }
+        try mode("success")
+        try compareRegistration(try registrar.quote({ ...request("another.com"), org: ids.make("OrgId") }), "unavailable")
+        for (const other of [rotated, changed]) {
+          const order = try approve("updated.net")
+          try compareRegistration(try other.register(order), { status: "released" })
+          try compareRegistration(try registrar.register(order), { status: "released" })
+        }
+        const tampered = try approve("tampered.net")
+        try compareRegistration(try registrar.register({ ...tampered, expiresAt: tampered.expiresAt + 1 }), { status: "released" })
+        const prior = try approve("requirements.dev")
+        try mode("contact")
+        try compareRegistration(try registrar.register(prior), { status: "released" })
+        try mode("success")
+        for (const variant of ["declined", "failed"]) {
+          const attempt = try approve(`${variant}.com`)
+          try mode(variant)
+          try compareRegistration(try registrar.register(attempt), { status: "released" })
+          try mode("success")
+          try compareRegistration(try registrar.register(attempt), { status: "released" })
+        }
+        const first = try approve("pilot.app")
+        const other = try approve("pilot.com.co", second)
+        try compareRegistration(try registrar.register({ ...first, sandbox: true }), { status: "review" })
+        try mode("lost")
+        const raced = try Effect.all([registrar.register(first), registrar.register(other)], { concurrency: 2 })
+        try compareRegistration(raced.map((result) => result.status).sort(), ["checking", "released"])
+        const winner = raced[0].status === "checking" ? first : other
+        try compareRegistration(try registrar.quote(request("pending.com")), "unavailable")
+        try compareRegistration(try changed.register(winner), { status: "review", resume: true })
+        const retry = try Effect.try(() => connect())
+        if (!retry) return try Effect.die("Missing pilot after restart")
+        const receipt = try retry.register(winner)
+        try compareRegistration(receipt.status, "registered")
+        try compareRegistration(try retry.register(winner), receipt)
+        try compareRegistration(try retry.quote(request("next.net")), "unavailable")
+        const history = try Effect.promise(() => sendHttp("GET", `${endpoint}/__control/calls`, { namespace }))
+        const calls = try Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ method: Schema.String, path: Schema.String })))(history.json)
+        try compareRegistration(calls.filter((entry) => entry.path.includes("/registrar-sandbox/registrations")).map((entry) => [entry.method, entry.path.split("/registrar-sandbox/")[1]]), [
+          ["POST", "registrations"], ["POST", "registrations"], ["POST", "registrations"],
+          ["GET", `registrations/${winner.hostname}/registration-status`], ["GET", `registrations/${winner.hostname}`],
+        ])
+        const stored = try Effect.promise(() => db.prepare("SELECT digest AS value FROM registrar_live_quotes UNION ALL SELECT fingerprint FROM registrar_live_orders").bind().all())
+        try compareRegistration([registrant.email, registrant.phone, registrant.postal_info.name, registrant.postal_info.address.street, config.token]
+          .some((secret) => JSON.stringify(stored).includes(secret)), false)
+      }, Effect.sync(() => {
+        pilot.close()
+        store.close()
+        close()
+      }))
+    }
+  },
+)
+
+it.live(`spec/billing/index.md, "A domain order reserves the entire price from paid balance and settles or releases once" — resolve a lost sandbox confirmation without registering twice`, () =>
+  effect {
+    provide startTwins(["cloudflare", "clock"]) {
+      const { endpoints } = try Twins
+      const namespace = `registrar-${ids.make("RunId")}`
+      const { db, close } = memoryD1()
+      const store = openDatabase(":memory:")
+      try ensuring(effect {
+        const lists = d1ListsStore(db)
+        const org = ids.make("OrgId")
+        const project = ids.make("ProjectId")
+        const connect = () => sandboxRegistrar(db, "00000000000000000000000000000001", "cf_twin_token", { endpoint: endpoints.cloudflare, namespace, owner: { org, store } })
+        const registrar = connect()
+        const identity = (state: typeof initial) => Effect.try(() => store.run("INSERT OR REPLACE INTO machine (area, state) VALUES ('identity', ?)", JSON.stringify(state)))
+        try Effect.try(() => store.run("CREATE TABLE machine (area TEXT PRIMARY KEY, state TEXT NOT NULL)"))
+        try identity(initial)
+        const target = { org, project, hostname: "example.com", orderId: ids.make("IdemKey") }
+        const mode = (registrar: string) => Effect.promise(() => sendHttp("POST", `${endpoints.cloudflare}/__control/script`, { namespace, body: { registrar } }))
+        const interrupt = (route: string) => Effect.promise(() => sendHttp("POST", `${endpoints.cloudflare}/__control/fail`, { namespace, body: { route, status: 503 } }))
+        const advance = (ms: number) => Effect.promise(() => sendHttp("POST", endpoints.clock.replace(/\/clock$/, "/__control/clock"), { namespace, body: { advance: ms } }))
+        const seed = (status: string, seq: number) => Effect.promise(() => lists.project({
+          kind: "projects", op: "upsert", orgId: org, projectId: project, name: "Sandbox", slug: "sandbox", status, seq, updatedAt: Date.now(),
+        }))
+        const held = (hostname: string) => effect {
+          const order = { ...target, hostname, orderId: ids.make("IdemKey") }
+          const offer = try registrar.quote(order)
+          if (offer === "unavailable" || "reason" in offer) return try Effect.die("Missing sandbox quote")
+          const clock = try Effect.promise(() => sendHttp("GET", `${endpoints.clock}/now`, { namespace }))
+          const { now } = try Schema.decodeUnknownEffect(Schema.Struct({ now: Schema.Int }))(clock.json)
+          return { ...order, ...offer, sandbox: true, acceptedTerms: true as const, approvedAt: now }
+        }
+        try seed("Provisioning", 1)
+        try compareRegistration(try registrar.quote(target), "unavailable")
+        try seed("Active", 2)
+        try compareRegistration(try registrar.quote({ ...target, org: ids.make("OrgId") }), "unavailable")
+        try compareRegistration(try registrar.quote({ ...target, project: ids.make("ProjectId") }), "unavailable")
+        try mode("premium")
+        try compareRegistration(try registrar.quote(target), { reason: "domain_premium" })
+        for (const variant of ["foreign", "fraction"]) {
+          try mode(variant)
+          try compareRegistration(try registrar.quote(target), "unavailable")
+        }
+        try mode("success")
+        const expiring = try held("expired.net")
+        try advance(601_000)
+        try compareRegistration(try registrar.register({ ...expiring, approvedAt: expiring.expiresAt }), { status: "released" })
+        const changed = try held("changed.com")
+        try mode("changed")
+        try compareRegistration(try registrar.register(changed), { status: "released" })
+        try mode("success")
+        const removed = try held("removed.net")
+        try seed("Deleted", 3)
+        try compareRegistration(try registrar.register(removed), { status: "released" })
+        try seed("Active", 4)
+        const closed = try held("closed.net")
+        const delayed = try held("delayed.net")
+        try identity({ ...initial, phase: "Deleted" })
+        try compareRegistration(try registrar.register(closed), { status: "released" })
+        try identity({ ...initial, suspended: true })
+        try compareRegistration(try registrar.quote(target), "unavailable")
+        try identity(initial)
+        try advance(86_400_000)
+        try compareRegistration(try registrar.register(delayed), { status: "released" })
+        const purchase = try held("example.com")
+        try compareRegistration([purchase.registrationCents, purchase.renewalCents], [1046, 1046])
+        try advance(601_000)
+        try mode("lost")
+        try compareRegistration(try registrar.register(purchase), { status: "checking" })
+        try advance(601_000)
+        try identity({ ...initial, phase: "Deleted" })
+        const retry = connect()
+        const recovered = try retry.register(purchase)
+        try compareRegistration(recovered.status, "registered")
+        try compareRegistration(try retry.register(purchase), recovered)
+        try compareRegistration(try retry.register({ ...purchase, hostname: "changed.net" }), { status: "review" })
+        try identity(initial)
+        try compareRegistration(try retry.quote(purchase), { reason: "domain_unavailable" })
+        const requests = try Effect.promise(() => sendHttp("GET", `${endpoints.cloudflare}/__control/calls`, { namespace }))
+        const history = try Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ path: Schema.String, method: Schema.String })))(requests.json)
+        try compareRegistration(history.filter((entry) => entry.path.includes("/registrar-sandbox/registrations")).map((entry) => [entry.method, entry.path.split("/registrar-sandbox/")[1]]), [
+          ["POST", "registrations"], ["GET", "registrations/example.com/registration-status"], ["GET", "registrations/example.com"],
+        ])
+        try mode("pending")
+        const first = try held("conflict.com")
+        const other = { org: ids.make("OrgId"), project: ids.make("ProjectId") }
+        try Effect.promise(() => lists.project({
+          kind: "projects", op: "upsert", orgId: other.org, projectId: other.project, name: "Another", slug: "another", status: "Active", seq: 1, updatedAt: Date.now(),
+        }))
+        const second = { ...first, ...other, orderId: ids.make("IdemKey") }
+        const contender = sandboxRegistrar(db, "00000000000000000000000000000001", "cf_twin_token", { endpoint: endpoints.cloudflare, namespace, owner: { org: other.org, store } })
+        const claims = try Effect.all([registrar.register(first), contender.register(second)], { concurrency: 2 })
+        try compareRegistration(claims.map((result) => result.status).sort(), ["checking", "released"])
+        try mode("success")
+        const final = try Effect.all([registrar.register(first), contender.register(second)], { concurrency: 2 })
+        try compareRegistration(final.map((result) => result.status).sort(), ["registered", "released"])
+        for (const variant of ["action", "stale", "mismatch", "renew", "failed", "declined"]) {
+          const attempt = try held(`${variant}.net`)
+          try mode(variant)
+          const status = variant === "failed" || variant === "declined" ? "released" : "review"
+          try compareRegistration(try registrar.register(attempt), { status })
+          try mode("success")
+          try compareRegistration(try retry.register(attempt), { status })
+        }
+        const delayedReceipt = try held("delayed-receipt.net")
+        try interrupt("registrations/delayed-receipt.net")
+        try compareRegistration(try registrar.register(delayedReceipt), { status: "checking" })
+        const contradiction = try held("contradiction.net")
+        try interrupt("registrations/contradiction.net")
+        try compareRegistration(try registrar.register(contradiction), { status: "checking" })
+        try mode("failed")
+        try compareRegistration(try retry.register(contradiction), { status: "review" })
+        try mode("lost")
+        const uncertain = try held("uncertain.net")
+        try compareRegistration(try registrar.register(uncertain), { status: "checking" })
+        try mode("pending")
+        const stalled = try held("stalled.net")
+        try compareRegistration(try registrar.register(stalled), { status: "checking" })
+        try advance(86_400_000)
+        try Effect.promise(() => sendHttp("DELETE", `${endpoints.cloudflare}/__control/calls`, { namespace }))
+        const waiting = { status: "review", resume: true }
+        try compareRegistration(try retry.register(stalled), waiting)
+        try interrupt("registrations/uncertain.net/registration-status")
+        try compareRegistration(try retry.register(uncertain), waiting)
+        try mode("success")
+        try interrupt("registrations/delayed-receipt.net/registration-status")
+        try compareRegistration(try retry.register(delayedReceipt), waiting)
+        try advance(3_600_000)
+        const resumed = connect()
+        for (const order of [stalled, uncertain, delayedReceipt]) {
+          const receipt = try resumed.register(order)
+          try compareRegistration(receipt.status, "registered")
+          try compareRegistration(try resumed.register(order), receipt)
+        }
+        try compareRegistration(try resumed.register(contradiction), { status: "review" })
+        const after = try Effect.promise(() => sendHttp("GET", `${endpoints.cloudflare}/__control/calls`, { namespace }))
+        const resumedCalls = try Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ method: Schema.String })))(after.json)
+        try compareRegistration([...new Set(resumedCalls.map((entry) => entry.method))], ["GET"])
+      }, Effect.sync(() => {
+        store.close()
+        close()
+      }))
+    }
+  },
+)

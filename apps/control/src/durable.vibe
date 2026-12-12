@@ -3,6 +3,7 @@ import * as Cloudflare from "@alchemy.run/cloudflare"
 import type { RawWebSocket } from "@alchemy.run/cloudflare"
 import type { FunctionContext } from "alchemy/Runtime/Function"
 import { RuntimeContext } from "alchemy/RuntimeContext"
+import { billingWithRegistrar } from "@vc/billing"
 import { checksForRevision } from "@vc/checks"
 import { leasedContainers } from "@vc/containers"
 import { hostingWithPublication } from "@vc/hosting"
@@ -17,6 +18,7 @@ import { Credentials, ReviewLinks, StaffAudit, viewerFromJson, viewerJson } from
 import { GitEdge, d1PermitStore, defaultPushBodyLimit, type GitEdgeConfig } from "./git.vibe"
 import { ListsService, d1ListsStore, projectThreadState, type ListsStore } from "./lists.vibe"
 import { boatPlans, policiesFor } from "./policies.vibe"
+import { serverRegistrar } from "./registration.vibe"
 import { SmokeTarget, tenantPublication } from "./revision.publish.vibe"
 import { makeLeasedRevisionWork } from "./revision-work.vibe"
 import { dispatchQueue, dispatchScheduled, type QueueMessageLike } from "./scheduled.vibe"
@@ -184,7 +186,9 @@ effect function readWatch(header: string | undefined) {
   return { area: raw.area, key: raw.key, viewer: viewerFromJson(raw.viewer) } satisfies Watching
 }
 
-export function lower(def: CellDef<CellKind>, wired: Wiring, reach: Reach, lists?: ListsStore) {
+type BindOrganization = (org: string, store: SqlDriver) => CellDef<"org">!!
+
+export function lower(def: CellDef<CellKind>, wired: Wiring, reach: Reach, lists?: ListsStore, bindOrganization?: BindOrganization) {
   return effect {
     const state = try Cloudflare.DurableObjectState
     return effect {
@@ -243,8 +247,9 @@ export function lower(def: CellDef<CellKind>, wired: Wiring, reach: Reach, lists
         return ref
       }
       effect function served(ref: CellRef, over: SqlDriver) {
+        const bound = ref.kind === "org" && bindOrganization ? try bindOrganization(ref.org, over) : def
         provide CellStore = over, Courier = courier, Clock = time.clock, ProviderInputs = wired.inputs {
-          return try serveCell(def, ref as never, wired.policy)
+          return try serveCell(bound, ref as never, wired.policy)
         }
       }
       effect function runtimeFor(name: string) {
@@ -358,8 +363,28 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
       })
     }
     const defs = try Effect.orDie(Effect.try(() => cellsOf(active)))
+    const registrationConfig = {
+      accountId: secrets.CF_ACCOUNT_ID?.trim(),
+      origin: secrets.VC_ORIGIN,
+      stripeApi: endpoints.stripe,
+      stripeKey: secrets.STRIPE_SECRET_KEY,
+      stripeWebhook: secrets.STRIPE_WEBHOOK_SECRET,
+      sandboxToken: secrets.REGISTRAR_SANDBOX_TOKEN?.trim(),
+      token: Option.getOrUndefined(try Effect.orDie(Config.option(Config.String("REGISTRAR_TOKEN")))),
+      contact: Option.getOrUndefined(try Effect.orDie(Config.option(Config.String("REGISTRAR_CONTACT")))),
+      testOrg: Option.getOrUndefined(try Effect.orDie(Config.option(Config.String("REGISTRAR_TEST_ORG")))),
+    }
+    const database = env?.DB
+    const bindOrganization: BindOrganization | undefined = isD1Like(database)
+      ? (org, store) => Effect.orDie(Effect.try(() => {
+        const registrar = serverRegistrar(database, { org, store }, registrationConfig)
+        if (!registrar) return defs.org
+        const registration = billingWithRegistrar(registrar)
+        return cellsOf(active.map((area) => area.name === "billing" ? registration : area)).org
+      }))
+      : undefined
     return Layer.mergeAll(
-      OrgCell.make(lower(defs.org, wired, reach, lists)),
+      OrgCell.make(lower(defs.org, wired, reach, lists, bindOrganization)),
       ProjectCell.make(lower(defs.project, wired, reach, lists)),
       ThreadCell.make(lower(defs.thread, wired, reach, lists)),
       ContainerCell.make(lower(defs.container, wired, reach, lists)),

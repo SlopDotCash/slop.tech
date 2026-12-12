@@ -3,8 +3,9 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 import type { AddressInfo } from "node:net"
 import { assert, it } from "@effect/vitest"
+import { BuyDomainInput, initial as initialWallet, QuoteDomainInput } from "@vc/billing"
 import { ids } from "@vc/kit"
-import { Layer, ManagedRuntime } from "effect"
+import { Layer, ManagedRuntime, Schema } from "effect"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, vi } from "vitest"
@@ -111,6 +112,8 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   const signInReturns: Array<unknown> = []
   const checkoutUrl = "https://checkout.stripe.com/g/pay/cs_test_wallet"
   let checkoutAsk = ids.make("AskId")
+  let domainOrder = ids.make("IdemKey")
+  const domainProject = ids.make("ProjectId")
   let checkoutIdem: string | ReadonlyArray<string> | undefined
   let approvedCheckout = false
   let expireCheckout = false
@@ -127,6 +130,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   let projects = [
     { id: "harbor", name: "Harbor Booking", running: 2, waiting: 1 },
     { id: "fieldnotes", name: "Fieldnotes", running: 0, waiting: 0 },
+    ...(options.checkoutOrg ? [{ id: domainProject, name: "Domain project", running: 0, waiting: 0 }] : []),
   ]
   const deletedProjects = [{ id: "old-site", name: "Old Landing", daysLeft: 18 }]
   const waitingRows = [
@@ -482,13 +486,13 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
       }
 
       if (path === "/api/v1/lists/projects") {
-        if (!signedIn) return writeJson(req, res, 403, { error: "forbidden" })
+        if (!signedIn || role === "Billing") return writeJson(req, res, 403, { error: "forbidden" })
         const orgParam = url.searchParams.get("org")
         if (!orgParam) return writeJson(req, res, 400, { error: "org query parameter is required" })
         return writeJson(req, res, 200, { kind: "projects", org: orgParam, items: projects, limit: 50, offset: 0 })
       }
       if (path === "/api/v1/lists/waiting") {
-        if (!signedIn) return writeJson(req, res, 403, { error: "forbidden" })
+        if (!signedIn || role === "Billing") return writeJson(req, res, 403, { error: "forbidden" })
         const orgParam = url.searchParams.get("org")
         if (!orgParam) return writeJson(req, res, 400, { error: "org query parameter is required" })
         return writeJson(req, res, 200, { kind: "waiting", org: orgParam, items: waitingRows, limit: 50, offset: 0 })
@@ -578,16 +582,24 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: { ok: true } })
         }
 
-        if ((tool === "billing_topUp" || tool === "billing_refund") && options.checkoutOrg !== undefined) {
-          if (body.org !== options.checkoutOrg || typeof body.amount !== "number" || !Number.isInteger(body.amount) || idem === undefined) {
-            return writeJson(req, res, 400, { kind: "refused", why: { kind: "NotAnInput", issues: "expected organization and amount in cents" } })
+        if (tool === "billing_quoteDomain" && options.checkoutOrg !== undefined && body.org === options.checkoutOrg && Schema.is(QuoteDomainInput)(body)) {
+          domainOrder = ids.make("IdemKey")
+          return writeJson(req, res, 200, { kind: "done", seq: 0, value: { orderId: domainOrder } })
+        }
+        if ((tool === "billing_topUp" || tool === "billing_refund" || tool === "billing_reserveDomain") && options.checkoutOrg !== undefined) {
+          const valid = tool === "billing_reserveDomain"
+            ? Schema.is(BuyDomainInput)(body) && body.orderId === domainOrder && body.project === domainProject
+            : typeof body.amount === "number" && Number.isInteger(body.amount)
+          if (body.org !== options.checkoutOrg || !valid || idem === undefined) {
+            return writeJson(req, res, 400, { kind: "refused", why: { kind: "NotAnInput", issues: "invalid wallet request" } })
           }
           if (approvedCheckout && ask === checkoutAsk && idem === checkoutIdem) {
             if (expireCheckout) {
               expireCheckout = false
               return writeJson(req, res, 409, { kind: "refused", why: { kind: "NotAnInput", issues: "Wallet Checkout approval expired" } })
             }
-            const value = tool === "billing_refund" ? { kind: "refundRequested", amount: body.amount } : { checkoutUrl }
+            const value = tool === "billing_reserveDomain" ? { orderId: domainOrder }
+              : tool === "billing_refund" ? { kind: "refundRequested", amount: body.amount } : { checkoutUrl }
             return writeJson(req, res, 200, { kind: "done", seq: 0, value })
           }
           if (checkoutIdem !== idem) {
@@ -725,6 +737,8 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     decisions,
     signInReturns,
     checkoutUrl,
+    domainOrder: () => domainOrder,
+    domainProject,
     checkoutAsk: () => checkoutAsk,
     expireCheckout: () => { expireCheckout = true },
     interruptReleaseRead: () => { releaseRead = "drop-next" },
@@ -1213,7 +1227,7 @@ it(`Journey 7 — Out and about: notification channels, approval policy, HTTP 40
   }
 }, journeyTimeout)
 
-it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, SSE cap-exceeded banner, passkey-approved Checkout and refunds (spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "A top-up is at least $10"; spec/billing/index.md, "A refund pays back only the paid balance, never trial credit or included usage"; spec/identity/index.md, "A person without a passkey adds one when a step asks for it, and the step goes on")`, async () => {
+it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, SSE cap-exceeded banner, passkey-approved Checkout, refunds and domain registration (spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "A top-up is at least $10"; spec/billing/index.md, "A refund pays back only the paid balance, never trial credit or included usage"; spec/billing/index.md, "A domain order reserves the entire price from paid balance and settles or releases once"; spec/identity/index.md, "A person without a passkey adds one when a step asks for it, and the step goes on")`, async () => {
   const pub = await mountLoopback("/pricing", { signedIn: false })
   await pub.shows("Builder")
   await pub.shows("+20%")
@@ -1328,10 +1342,182 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
       { kind: "walletRefunds", refundableCents: 0, latest: { amount: 5434, status: "succeeded" } },
     ]))
     await checkout.shows("Stripe refunded $54.34")
+
+    const project = checkout.srv.domainProject
+    const path = `/tidewater/${project}/ship/web`
+    const funded = { ...initialWallet, made: true, cap: 20000, projectCap: 10000, balance: 3500 }
+    const registrar = { kind: "domainRegistrar", sandbox: true }
+    const update = (state: typeof funded, ...rows: ReadonlyArray<unknown>) => act(() => checkout.srv.publish(`org:${org}/billing/`, state, rows))
+    const pilot = { kind: "domainRegistrar", sandbox: false }
+    update(funded, registrar, pilot)
+    act(() => navigate(path))
+    await checkout.lands(path)
+    assert.isNull(document.querySelector("#domain-search"))
+    update(funded, registrar)
+    await checkout.shows("Register a domain")
+    const search = await vi.waitFor(() => document.querySelector<HTMLInputElement>("#domain-search") ?? assert.fail("no sandbox registration search"))
+    setInput(search, "https://app.example.net/")
+    assert.isTrue(search.form?.querySelector("button")?.disabled)
+    for (const [hostname, reason, outcome] of [
+      ["app.example.net", "domain_unavailable", "unavailable for registration"],
+      ["slop-test.new", "extension_not_supported_via_api", "only in its dashboard"],
+      ["slop-test.co.uk", "requires_contact_details", "requires additional details"],
+    ] as const) {
+      setInput(search, hostname)
+      await clickButton("Check price")
+      await checkout.shows("Waiting for the registrar")
+      update(funded, registrar, {
+        kind: "domainOrder", org, project, hostname, orderId: checkout.srv.domainOrder(), sandbox: true, status: "unavailable", reason,
+      })
+      await checkout.shows(outcome)
+      assert.isNull(document.querySelector("#registration-terms"))
+    }
+    setInput(search, " Slop-Test.COM.CO ")
+    await clickButton("Check price")
+    await checkout.shows("Waiting for the registrar")
+    const query = { org, project, hostname: "slop-test.com.co" }
+    assert.deepStrictEqual(checkout.srv.toolCalls.filter(({ tool }) => tool === "billing_quoteDomain").at(-1)?.input, query)
+    const order = { ...query, orderId: checkout.srv.domainOrder(), sandbox: true }
+    const offer = { ...order, registrationCents: 1143, renewalCents: 1399, expiresAt: Date.now() + 600000 }
+    const quoted = { kind: "domainOrder", ...offer, status: "quoted" }
+    update(funded, registrar, { ...quoted, project: ids.make("ProjectId") }, { ...quoted, sandbox: false }, { kind: "domainOrder", ...order, status: "requested" })
+    await checkout.shows("Checking availability")
+    assert.isNull(document.querySelector("#registration-terms"))
+    update(funded, registrar, { ...quoted, expiresAt: Date.now() - 1000 })
+    await checkout.shows("This quote expired")
+    update({ ...funded, balance: 100 }, registrar, quoted)
+    await checkout.shows("Add paid funds")
+    update({ ...funded, projectCap: 100 }, registrar, quoted)
+    await checkout.shows("spending caps")
+    assert.isNull(document.querySelector("#registration-terms"))
+    update(funded, registrar, quoted)
+    const terms = () => document.querySelector<HTMLButtonElement>("#registration-terms") ?? assert.fail("no terms")
+    await vi.waitFor(terms)
+    assert.include(checkout.text(), "$11.43")
+    assert.include(checkout.text(), "$13.99")
+    const reservations = () => checkout.srv.toolCalls.filter(({ tool }) => tool === "billing_reserveDomain")
+    assert.isTrue([...document.querySelectorAll("button")].find((button) => button.textContent === "Continue to approval")?.disabled)
+    act(() => terms().click())
+    update(funded, registrar, { ...quoted, renewalCents: 1499 })
+    await checkout.shows("$14.99")
+    assert.isTrue([...document.querySelectorAll("button")].find((button) => button.textContent === "Continue to approval")?.disabled)
+    assert.isEmpty(reservations())
+    act(() => terms().click())
+    await clickButton("Continue to approval")
+    await checkout.shows("Approve with passkey")
+    const reserve = reservations()[0] ?? assert.fail("no reserve request")
+    assert.deepStrictEqual(reserve.input, { ...offer, renewalCents: 1499, acceptedTerms: true })
+    assert.strictEqual(reserve.idem, order.orderId)
+    assert.isUndefined(reserve.ask)
+    await clickButton("Approve with passkey")
+    await checkout.shows("Order submitted")
+    assert.deepStrictEqual(reservations(), [reserve, { ...reserve, ask: checkout.srv.checkoutAsk() }])
+    assert.notInclude(checkout.text(), "Sandbox registration confirmed")
+    const held = { ...funded, domainHold: offer.registrationCents, balance: funded.balance - offer.registrationCents }
+    const reserved = { ...quoted, renewalCents: 1499, approvedAt: Date.now(), status: "reserved" }
+    update(held, registrar, reserved)
+    await checkout.shows("Wallet hold placed")
+    update(held, registrar, { ...reserved, status: "checking" })
+    await checkout.shows("Awaiting registrar confirmation")
+    act(() => navigate("/tidewater/billing"))
+    await checkout.shows("$11.43 reserved for a domain order")
+    assert.notInclude(checkout.text(), "Request refund")
+    update(held, { ...reserved, status: "review" })
+    act(() => navigate(path))
+    await checkout.shows("Support review needed")
+    assert.isNull(document.querySelector("#domain-search"))
+    const settled = { ...held, domainHold: 0, spent: offer.registrationCents, projectSpent: offer.registrationCents }
+    const registered = { ...reserved, status: "registered" }
+    update(settled, registrar, registered)
+    await checkout.shows("Waiting for a complete registration receipt")
+    assert.notInclude(checkout.text(), "Sandbox registration confirmed")
+    update(settled, registrar, { ...registered, expiresOn: "2031-04-01" }, {
+      ...reserved, orderId: ids.make("IdemKey"), hostname: "retired.net", status: "released",
+    })
+    await checkout.shows("Sandbox registration confirmed")
+    assert.include(checkout.text(), "2031-04-01")
+    assert.include(checkout.text(), "The wallet hold was released")
+    assert.notInclude(checkout.text(), "Funds remain reserved")
+    const next = document.querySelector<HTMLInputElement>("#domain-search") ?? assert.fail("no next domain search")
+    setInput(next, order.hostname)
+    assert.isTrue(next.form?.querySelector("button")?.disabled)
+    setInput(next, "retired.net")
+    assert.isFalse(next.form?.querySelector("button")?.disabled)
+    assert.strictEqual(reservations().length, 2)
+
+    act(() => checkout.srv.publish(`org:${org}/identity/mara`, { name: "Tidewater Studio", role: "Admin" }))
+    update(funded, pilot)
+    await vi.waitFor(() => assert.isNull(document.querySelector("#domain-search")))
+    act(() => checkout.srv.publish(`org:${org}/identity/mara`, { name: "Tidewater Studio", role: "Billing" }))
+    await checkout.shows("Live purchase")
+    const liveSearch = document.querySelector<HTMLInputElement>("#domain-search") ?? assert.fail("no pilot search")
+    setInput(liveSearch, "SlopStack.App")
+    await clickButton("Check price")
+    await checkout.shows("Waiting for the registrar")
+    const liveOrder = {
+      ...order, hostname: "slopstack.app", sandbox: false, orderId: checkout.srv.domainOrder(),
+      registrationCents: 2500, renewalCents: 2999, expiresAt: Date.now() + 600000,
+    }
+    assert.notStrictEqual(liveOrder.orderId, order.orderId)
+    const liveQuote = { kind: "domainOrder", ...liveOrder, status: "quoted" }
+    update(funded, pilot, { ...liveQuote, sandbox: true }, { ...liveQuote, registrationCents: 2501 })
+    await checkout.shows("exceeds the $25.00 first-year limit")
+    assert.isNull(document.querySelector("#registration-terms"))
+    update(funded, pilot, liveQuote)
+    await vi.waitFor(terms)
+    assert.include(checkout.text(), "$29.99")
+    assert.include(checkout.text(), "Eliza Labs Inc")
+    assert.include(checkout.text(), "real $25.00 wallet hold")
+    assert.include(checkout.text(), "No automatic renewal")
+    assert.isTrue([...document.querySelectorAll("button")].find((button) => button.textContent === "Continue to approval")?.disabled)
+    act(() => terms().click())
+    await clickButton("Continue to approval")
+    await checkout.shows("Approve $25.00 purchase with passkey")
+    const liveReserve = reservations()[2] ?? assert.fail("no pilot challenge")
+    assert.deepStrictEqual(liveReserve.input, { ...liveOrder, acceptedTerms: true })
+    assert.strictEqual(liveReserve.idem, liveOrder.orderId)
+    assert.isUndefined(liveReserve.ask)
+    await clickButton("Approve $25.00 purchase with passkey")
+    await checkout.shows("Order submitted")
+    assert.deepStrictEqual(reservations().slice(2), [liveReserve, { ...liveReserve, ask: checkout.srv.checkoutAsk() }])
+    assert.notInclude(checkout.text(), "Domain registered")
+    const pending = { ...liveQuote, approvedAt: Date.now(), status: "checking" }
+    update({ ...funded, balance: 1000, domainHold: 2500 }, pilot, pending)
+    await checkout.shows("Awaiting registrar confirmation")
+    assert.isNull(document.querySelector("#domain-search"))
+    const paid = { ...funded, balance: 1000, spent: 2500, projectSpent: 2500 }
+    const confirmed = { ...pending, status: "registered", expiresOn: "2031-05-01" }
+    update(paid, pilot, confirmed)
+    await checkout.shows("Domain registered. Set up DNS separately.")
+    assert.isNull(document.querySelector("#domain-search"))
+    update(paid, pilot, { ...confirmed, project: ids.make("ProjectId") })
+    await vi.waitFor(() => assert.notInclude(checkout.text(), "Domain registered. Set up DNS separately."))
+    assert.include(checkout.text(), "used its one live registration")
+    assert.isNull(document.querySelector("#domain-search"))
   } finally {
     redirect.mockRestore()
   }
   await checkout.close()
+
+  const payer = await mountLoopback("/tidewater", { role: "Billing", checkoutOrg: org })
+  await payer.shows("$42.00")
+  await clickButton("Top up")
+  await vi.waitFor(() => assert.isNotNull(document.querySelector("#topup-amount")))
+  await clickButton("Cancel")
+  assert.isNull(document.querySelector('[aria-label="New project"]'))
+  const payerProject = payer.srv.domainProject
+  act(() => {
+    payer.srv.publish(`org:${org}/billing/`, { ...initialWallet, made: true, balance: 4200 }, [{ kind: "domainRegistrar", sandbox: true }])
+    navigate(`/tidewater/${payerProject}/ship/web`)
+  })
+  await payer.shows("Register a domain")
+  assert.include(payer.text(), payerProject)
+  assert.isNull(document.querySelector('[aria-label="Production"]'))
+  act(() => navigate("/tidewater/billing"))
+  await payer.lands("/tidewater/billing")
+  await clickButton("Top up")
+  await vi.waitFor(() => assert.isNotNull(document.querySelector("#topup-amount")))
+  await payer.close()
 
   const dev = await mountLoopback("/tidewater/billing", { role: "Developer" })
   await dev.shows("Billing is only visible to Owners, Admins, and Billing members.")

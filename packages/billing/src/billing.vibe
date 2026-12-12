@@ -81,6 +81,8 @@ import {
   toolReadInvoices,
   toolReadStaffMargin,
   toolReadWallet,
+  toolQuoteDomain,
+  toolReserveDomain,
   toolRefund,
   toolReplaceCard,
   toolRestoreProjectBilling,
@@ -109,6 +111,7 @@ import {
 import { decodeUtf8, signStripePayload, verifyStripeSignature } from "./crypto.ts"
 import { StripeBilling, StripePaymentIntentId, stripeBillingLayer, stripeLivemode, walletCheckoutPurpose } from "./providers.vibe"
 import { RefundAmount, StripeRefundNotice, walletRefund, walletRefundRows } from "./refunds.vibe"
+import { BuyDomainInput, QuoteDomainInput, registrationJob, registrationRows, type Registrar } from "./registration.vibe"
 import { ownerSender, roleOfActing, staffSender } from "./sender.auth.ts"
 import { DeviceReading, MachineReading, decodeWallet, deviceCharge, machineCharge } from "./wallet.vibe"
 
@@ -173,14 +176,21 @@ function billingClock(state: Wallet, _last: Instant, _now: Instant, ticks: Timer
   return { events }
 }
 
-export const billingHost = host(billingMachine, {
+const walletHost = (registrar?: Registrar) => host(billingMachine, {
   cell: "org",
   self: succeed(staffSender()),
   reads: billingReads,
   clock: billingClock,
-  lens: { ...wholeState<Wallet, Wallet>(decodeWallet, initial), rows: walletRefundRows },
-  jobs: [walletRefund],
+  lens: { ...wholeState<Wallet, Wallet>(decodeWallet, initial), rows: (key: InstanceKey) => effect {
+    const refunds = try walletRefundRows(key)
+    const orders = try registrationRows(key)
+    const available = registrar && key === "" && refunds[0]?.organizationActive && !refunds[0]?.organizationSuspended
+      ? [{ kind: "domainRegistrar" as const, sandbox: registrar.sandbox }] : []
+    return [...refunds, ...available, ...orders]
+  } },
+  jobs: [registrationJob(registrar), walletRefund],
 })
+export const billingHost = walletHost()
 
 schema OrgKeyInput {
   readonly org: string
@@ -244,6 +254,8 @@ const billingTools = bindTools(
     chooseAutoTopUp: toolChooseAutoTopUp.instance,
     replaceCard: toolReplaceCard.instance,
     refund: toolRefund.instance,
+    quoteDomain: toolQuoteDomain.instance,
+    reserveDomain: toolReserveDomain.instance,
     changeCap: toolChangeCap.instance,
     changeProjectCap: toolChangeProjectCap.instance,
     quoteFee: toolQuoteFee.instance,
@@ -259,6 +271,8 @@ const billingTools = bindTools(
     chooseAutoTopUp: AutoTopUpInput,
     replaceCard: ReplaceCardInput,
     refund: RefundInput,
+    quoteDomain: QuoteDomainInput,
+    reserveDomain: BuyDomainInput,
     changeCap: CapInput,
     changeProjectCap: CapInput,
     quoteFee: AmountInput,
@@ -315,6 +329,22 @@ const billingTools = bindTools(
       run: (acting, i, send) => effect {
         try send(defaultKey, { type: "refund" as const }, roleOfActing(acting), { kind: "requestedRefund", amount: i.amount })
         return { kind: "refundRequested" as const, amount: i.amount }
+      },
+    },
+    quoteDomain: {
+      at: (i) => orgCell(i.org),
+      run: (acting, i, send) => effect {
+        const orderId = ids.make("IdemKey")
+        try send(defaultKey, { type: "quoteDomain" as const }, roleOfActing(acting), { ...i, orderId })
+        return { orderId }
+      },
+    },
+    reserveDomain: {
+      at: (i) => orgCell(i.org),
+      run: (acting, i, send) => effect {
+        if (acting.principal.kind !== "person" || !acting.principal.passkey) throw { kind: "NotPermitted" as const, needs: "Passkey" }
+        try send(defaultKey, { type: "reserveDomain" as const, amount: i.registrationCents }, roleOfActing(acting), i)
+        return { orderId: i.orderId }
       },
     },
     changeCap: {
@@ -733,17 +763,19 @@ const stripeWebhook = {
   },
 }
 
-export const billing = defineArea({
+export const billingWithRegistrar = (registrar?: Registrar) => defineArea({
   name: "billing",
-  hosts: [billingHost],
+  hosts: [registrar ? walletHost(registrar) : billingHost],
   tools: billingTools,
   emits: billingEmits,
   accepts: billingAccepts,
   listens: billingListens,
   webhooks: [stripeWebhook],
-  secrets: ["STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET"],
+  secrets: ["STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "REGISTRAR_SANDBOX_TOKEN"],
   providers: (secrets, endpoints) => stripeBillingLayer(secrets, endpoints),
 })
+
+export const billing = billingWithRegistrar()
 
 export {
   Schemas,

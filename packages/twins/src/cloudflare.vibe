@@ -507,6 +507,7 @@ effect function cloudflareWorld(controls: Controls) {
   const completions = new Map<string, Completion>()
   const stored = new Map<string, Stored>()
   const hostnames = new Map<string, Hostname>()
+  const registrations = new Map<string, number>()
   const zones = new Map<string, Zone>()
   const dnsRecords = new Map<string, DnsRecord>()
   const hyperdrives = new Map<string, HyperdriveConfig>()
@@ -519,7 +520,7 @@ effect function cloudflareWorld(controls: Controls) {
   const logMetrics: Array<LogMetric> = []
   const apiCalls: Array<ApiCall> = []
   const calls = new Map<string, Array<number>>()
-  const settings = { hostnameActivationMs: 60_000, hostnameCertificateActivationMs: 60_000, omitPendingHostnameStatus: false, maxHyperdriveConfigs: 100, requireAssetsBinding: false, strictMigrations: false }
+  const settings = { registrar: "success", hostnameActivationMs: 60_000, hostnameCertificateActivationMs: 60_000, omitPendingHostnameStatus: false, maxHyperdriveConfigs: 100, requireAssetsBinding: false, strictMigrations: false }
   const refused = try refusals()
   const tokens = try apiTokens()
   try addFinalizer(() => sync(() => {
@@ -580,10 +581,87 @@ effect function cloudflareWorld(controls: Controls) {
     script.ready = undefined
   }
 
-  return { controls, root, namespaces, scripts, sessions, completions, stored, hostnames, zones, dnsRecords, hyperdrives, kvNamespaces, d1Databases, d1Dumps, invocations, doMetrics, r2Metrics, logMetrics, apiCalls, settings, refused, tokens, ok, fail, limited, key, scriptView, versionView, deploymentView, stop }
+  return { controls, root, namespaces, scripts, sessions, completions, stored, hostnames, registrations, zones, dnsRecords, hyperdrives, kvNamespaces, d1Databases, d1Dumps, invocations, doMetrics, r2Metrics, logMetrics, apiCalls, settings, refused, tokens, ok, fail, limited, key, scriptView, versionView, deploymentView, stop }
 }
 
 type CfWorld = Effect.Success<ReturnType<typeof cloudflareWorld>>
+
+const SandboxRegistration = Schema.Struct({
+  domain_name: Schema.NonEmptyString, years: Schema.Literal(1), auto_renew: Schema.Literal(false),
+  contacts: Schema.Struct({ registrant: Schema.Struct({
+    email: Schema.String.check(Schema.isPattern(/^[a-z0-9-]+@example\.com$/)), phone: Schema.NonEmptyString,
+    postal_info: Schema.Struct({ name: Schema.NonEmptyString, address: Schema.Struct({
+      street: Schema.NonEmptyString, city: Schema.NonEmptyString, state: Schema.NonEmptyString, postal_code: Schema.NonEmptyString, country_code: Schema.Literal("US"),
+    }) }),
+  }) }),
+})
+
+effect function cfRegistrar(w: CfWorld, request: HttpServerRequest.HttpServerRequest, account: string, path: ReadonlyArray<string>) {
+  const mode = w.settings.registrar
+  if (path[0] === "extensions" && path[1] && request.method === "GET") {
+    const name = path[1]
+    const tld = name.split(".").at(-1)
+    const minimum = tld === "ai" ? 2 : 1
+    const needsDetails = tld === "uk" || tld === "us" || tld === "ca" || mode === "contact"
+    return try w.ok({
+      metadata: { name, tld },
+      registration_schema: {
+        type: "object", required: needsDetails ? ["domain_name", "contact_extensions"] : ["domain_name"],
+        properties: {
+          years: { type: "integer", minimum, maximum: 10, default: minimum },
+          auto_renew: { type: "boolean", default: false },
+          privacy_mode: { type: "string", enum: tld === "us" || mode === "public" ? ["off"] : ["off", "redaction"] },
+          contacts: { type: "object", required: ["registrant"] },
+        },
+      },
+    })
+  }
+  if (path[0] === "domain-check" && request.method === "POST") {
+    const { domains } = try bodyJson(request)
+    if (!Array.isArray(domains) || domains.length !== 1 || typeof domains[0] !== "string") return try w.fail(400, 1000, "One domain required")
+    const name = domains[0]
+    const extension = name.slice(name.indexOf(".") + 1)
+    const reason = w.registrations.has(`${account}/${name}`) ? "domain_unavailable"
+      : extension === "invalid" || extension === "example.com" ? "extension_not_supported"
+      : mode === "dashboard" ? "extension_not_supported_via_api"
+      : mode === "frozen" ? "extension_disallows_registration"
+      : mode === "premium" ? "domain_premium" : undefined
+    if (reason) return try w.ok({ domains: [{ name, registrable: false, reason }] })
+    return try w.ok({ domains: [{
+      name, registrable: true, tier: mode === "premiumTier" ? "premium" : "standard",
+      pricing: { currency: mode === "foreign" ? "EUR" : "USD", registration_cost: mode === "changed" ? "10.47" : mode === "fraction" ? "10.465" : mode === "expensive" ? "25.01" : "10.46", renewal_cost: "10.46" },
+    }] })
+  }
+  if (path[0] !== "registrations") return try w.fail(404, 7003, "Unknown registrar path")
+  const creating = request.method === "POST" && path.length === 1
+  let domain = path[1]
+  if (creating) {
+    const parsed = Schema.decodeUnknownOption(SandboxRegistration)(try bodyJson(request))
+    if (Option.isNone(parsed)) return try w.fail(400, 1000, "Invalid sandbox registration")
+    if (mode === "declined") return try w.fail(422, 10000, "Registration refused")
+    domain = parsed.value.domain_name
+    const id = `${account}/${domain}`
+    if (w.registrations.has(id)) return try w.fail(409, 1000, "Domain already registered")
+    w.registrations.set(id, try w.controls.now)
+    if (mode === "lost") return try w.fail(503, 1000, "Outcome unavailable")
+  } else if (request.method !== "GET") return try w.fail(405, 1000, "Method not allowed")
+  const at = w.registrations.get(`${account}/${domain}`)
+  if (at === undefined) return try w.fail(404, 1000, "Registration missing")
+  const created_at = iso(mode === "stale" ? at - 86_400_000 : at)
+  const domain_name = mode === "mismatch" ? "other.example" : domain
+  if (creating || path[2] === "registration-status") {
+    const state = mode === "pending" ? "pending" : mode === "failed" ? "failed" : mode === "action" ? "action_required" : "succeeded"
+    const completed = state === "failed" || state === "succeeded"
+    return try w.ok({
+      state, completed, context: { domain_name }, created_at, updated_at: iso(try w.controls.now),
+      error: state === "failed" ? { code: "registry_refused", message: "Registry refused" } : null,
+    }, creating ? completed ? 201 : 202 : 200)
+  }
+  return try w.ok({
+    domain_name, status: "active", auto_renew: mode === "renew", privacy_mode: "redaction", locked: true,
+    created_at, expires_at: iso(at + 365 * 86_400_000),
+  })
+}
 
 effect function cfUpload(w: CfWorld, request: HttpServerRequest.HttpServerRequest, account: string, namespace: string, name: string) {
   const type = header(request, "content-type") ?? ""
@@ -1251,6 +1329,7 @@ effect function cfControl(w: CfWorld, request: HttpServerRequest.HttpServerReque
   if (name === "script" && request.method === "POST") {
     const input = try bodyJson(request)
     if (typeof input.hostnameActivationMs === "number") w.settings.hostnameActivationMs = input.hostnameActivationMs
+    if (typeof input.registrar === "string") w.settings.registrar = input.registrar
     if (typeof input.hostnameCertificateActivationMs === "number") w.settings.hostnameCertificateActivationMs = input.hostnameCertificateActivationMs
     if (typeof input.omitPendingHostnameStatus === "boolean") w.settings.omitPendingHostnameStatus = input.omitPendingHostnameStatus
     if (typeof input.maxHyperdriveConfigs === "number") w.settings.maxHyperdriveConfigs = input.maxHyperdriveConfigs
@@ -1332,6 +1411,7 @@ effect function cfDispatchApi(w: CfWorld, request: HttpServerRequest.HttpServerR
   const refusal = try w.refused.take(parts.join("/"))
   if (refusal !== undefined) return try w.fail(refusal.status, refusal.status === 429 ? 971 : 10013, refusal.status === 429 ? "Please wait and consider throttling your request speed" : "Refused by /cloudflare/__twin/fail", refusal.status === 429 ? { "retry-after": "60" } : {})
   if (scope === "graphql") return try graphql(request, w.invocations, w.doMetrics, w.r2Metrics, w.logMetrics, (account) => w.tokens.allows(grant.accounts, account))
+  if (scope === "accounts" && section === "registrar-sandbox") return try cfRegistrar(w, request, id, rest)
   if (scope === "zones" && section === "") return try cfZones(w, request, grant, id === "" ? undefined : id)
   if (scope === "zones" && section === "custom_hostnames") return try cfCustomHostnames(w, request, id, rest[0])
   if (scope === "zones" && section === "dns_records") return try cfDnsRecords(w, request, id, rest[0])

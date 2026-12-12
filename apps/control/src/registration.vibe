@@ -1,0 +1,321 @@
+// spec/billing/index.md, "A domain order reserves the entire price from paid balance and settles or releases once"
+import { BuyDomainInput, QuoteDomainInput, QuoteUnavailableReason, liveRegistrationLimitCents, stripeLivemode, type DomainRequest, type HeldRegistration, type Registrar } from "@vc/billing"
+import { ids, type SqlDriver } from "@vc/kit"
+import { hmacSign } from "./auth.platform.ts"
+import type { D1DatabaseLike } from "./db.vibe"
+import { fetchWithoutRedirect } from "./fetch.platform.ts"
+
+const Money = Schema.String.check(Schema.isPattern(/^(0|[1-9]\d{0,5})\.\d{2}$/))
+schema TwinClock { readonly now: number; readonly namespace: string }
+const Rejection = Schema.Struct({
+  success: Schema.Literal(false), result: Schema.Null,
+  errors: Schema.NonEmptyArray(Schema.Struct({ code: Schema.Int, message: Schema.NonEmptyString })),
+})
+const declined = Symbol("declined")
+const Price = Schema.Struct({ currency: Schema.Literal("USD"), registration_cost: Money, renewal_cost: Money })
+const PriceReply = Schema.Struct({
+  success: Schema.Literal(true),
+  result: Schema.Struct({ domains: Schema.Array(Schema.Struct({
+    name: Schema.String, registrable: Schema.Boolean, tier: Schema.optional(Schema.String),
+    reason: Schema.optional(QuoteUnavailableReason), pricing: Schema.optional(Schema.Unknown),
+  })) }),
+})
+const Extension = Schema.Struct({
+  success: Schema.Literal(true),
+  result: Schema.Struct({
+    metadata: Schema.Struct({ name: Schema.String, tld: Schema.String }),
+    registration_schema: Schema.Struct({
+      type: Schema.Literal("object"), required: Schema.Array(Schema.String),
+      properties: Schema.Struct({
+        years: Schema.Struct({ type: Schema.Literal("integer"), minimum: Schema.Int, maximum: Schema.Int }),
+        auto_renew: Schema.Struct({ type: Schema.Literal("boolean") }),
+        privacy_mode: Schema.Struct({ enum: Schema.Array(Schema.String) }),
+        contacts: Schema.Struct({ type: Schema.Literal("object"), required: Schema.Array(Schema.String) }),
+      }),
+    }),
+  }),
+})
+const Timestamp = Schema.String.check(Schema.isPattern(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/), Schema.makeFilter((value) => Number.isFinite(Date.parse(value))))
+const Workflow = Schema.Struct({
+  success: Schema.Literal(true),
+  result: Schema.Struct({
+    state: Schema.Literals(["pending", "in_progress", "blocked", "action_required", "failed", "succeeded"]),
+    completed: Schema.Boolean, context: Schema.Struct({ domain_name: Schema.String }),
+    created_at: Timestamp, updated_at: Timestamp,
+    error: Schema.optional(Schema.NullOr(Schema.Struct({ code: Schema.NonEmptyString, message: Schema.NonEmptyString }))),
+  }),
+})
+const Confirmation = Schema.Struct({
+  success: Schema.Literal(true),
+  result: Schema.Struct({
+    domain_name: Schema.String, status: Schema.Literal("active"), auto_renew: Schema.Literal(false),
+    created_at: Timestamp, expires_at: Timestamp,
+  }),
+})
+const Claim = Schema.Struct({
+  fingerprint: Schema.String, state: Schema.Literals(["reserved", "submitted", "confirming", "released", "registered", "review"]),
+  submitted_at: Schema.NullOr(Schema.Int), workflow_at: Schema.NullOr(Schema.Int), expires_on: Schema.NullOr(Timestamp),
+})
+const Field = Schema.NonEmptyString.check(Schema.makeFilter((value) => value.trim().length > 0 && !/[\u0000-\u001f]/.test(value)))
+const Contact = Schema.Struct({
+  email: Schema.String.check(Schema.isPattern(/^[^\s@]+@[^\s@]+\.[^\s@]+$/)),
+  phone: Schema.String.check(Schema.isPattern(/^\+[1-9]\d{0,2}\.\d{5,14}$/)),
+  postal_info: Schema.Struct({
+    name: Field, organization: Field,
+    address: Schema.Struct({
+      street: Field, city: Field, state: Field, postal_code: Field,
+      country_code: Schema.String.check(Schema.isPattern(/^[A-Z]{2}$/)),
+    }),
+  }),
+})
+const sandboxContact = {
+  email: "slop-sandbox@example.com", phone: "+1.4155550100",
+  postal_info: {
+    name: "Slop Sandbox", organization: "Example Sandbox",
+    address: { street: "123 Example Street", city: "San Francisco", state: "CA", postal_code: "94105", country_code: "US" },
+  },
+}
+const eligible = "SELECT 1 FROM lists_projects WHERE org_id = ? AND project_id = ? AND status = 'Active'"
+const offerMs = 10 * 60_000
+const day = 86_400_000
+const checking = { status: "checking" } as const
+const review = { status: "review" } as const
+const waiting = { status: "review", resume: true } as const
+const released = { status: "released" } as const
+
+interface Owner {
+  readonly org: string
+  readonly store: SqlDriver
+}
+type RegistrarContext = { readonly owner: Owner } | { readonly endpoint: string; readonly namespace: string; readonly owner?: Owner }
+type RegistrationMode =
+  | { readonly sandbox: true; readonly context: RegistrarContext }
+  | { readonly sandbox: false; readonly context: { readonly owner: Owner }; readonly contact: typeof Contact.Type }
+
+interface RegistrarConfig {
+  readonly accountId: string | undefined
+  readonly origin: string | undefined
+  readonly stripeApi: string
+  readonly stripeKey: string | undefined
+  readonly stripeWebhook: string | undefined
+  readonly sandboxToken: string | undefined
+  readonly token: string | undefined
+  readonly contact: string | undefined
+  readonly testOrg: string | undefined
+}
+
+export function serverRegistrar(db: D1DatabaseLike, owner: Owner, config: RegistrarConfig): Registrar | undefined {
+  const { accountId, origin, stripeApi, stripeKey, stripeWebhook, sandboxToken, token, contact, testOrg } = config
+  if (!accountId || !/^[a-f0-9]{32}$/.test(accountId) || stripeApi !== "https://api.stripe.com" ||
+      !stripeWebhook || !/^whsec_\S+$/.test(stripeWebhook)) return undefined
+  if (origin === "https://staging.slop.tech" && stripeLivemode(stripeKey) === false && sandboxToken?.trim() && !token && !contact && !testOrg) {
+    return sandboxRegistrar(db, accountId, sandboxToken.trim(), { owner })
+  }
+  if (origin !== "https://slop.tech" || stripeLivemode(stripeKey) !== true || sandboxToken || !token || !/^\S+$/.test(token) ||
+      !ids.parse("OrgId", testOrg) || testOrg !== owner.org) return undefined
+  const parsed = Schema.decodeUnknownOption(Schema.fromJsonString(Contact))(contact)
+  if (Option.isNone(parsed)) return undefined
+  return cloudflareRegistrar(db, accountId, token, { sandbox: false, context: { owner }, contact: parsed.value })
+}
+
+export function sandboxRegistrar(db: D1DatabaseLike, accountId: string, token: string, context: RegistrarContext): Registrar {
+  return cloudflareRegistrar(db, accountId, token, { sandbox: true, context })
+}
+
+function cloudflareRegistrar(db: D1DatabaseLike, accountId: string, token: string, mode: RegistrationMode): Registrar {
+  const twin = mode.sandbox && "endpoint" in mode.context ? mode.context : undefined
+  const owner = mode.context.owner
+  const terms = {
+    years: 1, auto_renew: false, privacy_mode: "redaction",
+    contacts: { registrant: mode.sandbox ? sandboxContact : mode.contact },
+  }
+  const active = (org: string) => {
+    if (!owner) return twin !== undefined
+    if (owner.org !== org) return false
+    const [identity] = owner.store.rows(`SELECT COUNT(*) FROM machine WHERE area = 'identity'
+      HAVING COUNT(*) > 0 AND COUNT(*) = SUM(CASE WHEN json_extract(state, '$.phase') = 'Active'
+        AND json_extract(state, '$.suspended') = 0 THEN 1 ELSE 0 END)`)
+    return identity !== undefined
+  }
+  const configured = /^[a-f0-9]{32}$/.test(accountId) && token.trim().length > 0 &&
+    (!twin || /^http:\/\/(?:127\.0\.0\.1|localhost):\d+\/cloudflare$/.test(twin.endpoint))
+  const base = `${twin?.endpoint ?? "https://api.cloudflare.com"}/client/v4/accounts/${accountId}/${mode.sandbox ? "registrar-sandbox" : "registrar"}`
+  const now = async () => {
+    if (!twin) return Date.now()
+    const response = await fetchWithoutRedirect(new URL("/clock/now", twin.endpoint), { headers: { "x-vibestack-namespace": twin.namespace } })
+    const answer = Schema.decodeUnknownSync(TwinClock)(await response.json())
+    if (!response.ok || answer.namespace !== twin.namespace) throw new Error("Registrar clock unavailable")
+    return answer.now
+  }
+  const request = async (path: string, body?: unknown) => {
+    const response = await fetchWithoutRedirect(`${base}/${path}`, {
+      method: body === undefined ? "GET" : "POST",
+      headers: {
+        authorization: `Bearer ${token}`, "content-type": "application/json",
+        ...(twin ? { "x-vibestack-namespace": twin.namespace } : {}),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    })
+    if (path === "registrations" && (response.status === 400 || response.status === 422)) {
+      if (Schema.is(Rejection)(await response.json())) return declined
+      throw new Error("Invalid registrar rejection")
+    }
+    if (!response.ok) {
+      await response.body?.cancel()
+      throw new Error("Registrar request unavailable")
+    }
+    return response.json()
+  }
+  const price = async (target: DomainRequest) => {
+    if (!configured || !Schema.is(QuoteDomainInput)(target) || !ids.parse("IdemKey", target.orderId) || !ids.parse("OrgId", target.org) || !active(target.org) ||
+        !await db.prepare(eligible).bind(target.org, target.project).first()) return "unavailable" as const
+    const response = await request("domain-check", { domains: [target.hostname] })
+    const parsed = Schema.decodeUnknownOption(PriceReply)(response)
+    if (Option.isNone(parsed)) return "unavailable" as const
+    const [found, extra] = parsed.value.result.domains
+    if (!found || extra || found.name !== target.hostname) return "unavailable" as const
+    if (!found.registrable) return { reason: found.reason ?? "domain_unavailable" } as const
+    if (found.tier === "premium") return { reason: "domain_premium" } as const
+    if (found.reason || found.tier !== "standard" || !Schema.is(Price)(found.pricing)) return "unavailable" as const
+    const extension = target.hostname.slice(target.hostname.indexOf(".") + 1)
+    const entry = Schema.decodeUnknownOption(Extension)(await request(`extensions/${extension}`))
+    if (Option.isNone(entry)) return "unavailable" as const
+    const { metadata, registration_schema: requirements } = entry.value.result
+    if (metadata.name !== extension || metadata.tld !== extension.split(".").at(-1)) return "unavailable" as const
+    const { years, contacts, privacy_mode } = requirements.properties
+    if (years.minimum > terms.years || years.maximum < terms.years) return { reason: "requires_longer_term" } as const
+    if (requirements.required.some((name) => name !== "domain_name" && !Object.hasOwn(terms, name)) ||
+        contacts.required.some((name) => name !== "registrant")) return { reason: "requires_contact_details" } as const
+    if (!privacy_mode.enum.includes(terms.privacy_mode)) return { reason: "privacy_unavailable" } as const
+    const registrationCents = Number(found.pricing.registration_cost.replace(".", ""))
+    const renewalCents = Number(found.pricing.renewal_cost.replace(".", ""))
+    if (!mode.sandbox && registrationCents > liveRegistrationLimitCents) return { reason: "exceeds_limit" } as const
+    return registrationCents && renewalCents ? { registrationCents, renewalCents, expiresAt: await now() + offerMs } : "unavailable" as const
+  }
+
+  const orders = mode.sandbox ? "registrar_sandbox_orders" : "registrar_live_orders"
+  const liveSlot = "submitted_at IS NOT NULL AND state <> 'released'"
+  const attempted = `SELECT 1 FROM registrar_live_orders WHERE org_id = ? AND ${liveSlot}`
+  let schemaReady = false
+  const ensureSchema = async () => {
+    if (schemaReady) return
+    await db.prepare(`CREATE TABLE IF NOT EXISTS ${orders} (
+      org_id TEXT NOT NULL, order_id TEXT NOT NULL, hostname TEXT NOT NULL, fingerprint TEXT NOT NULL,
+      state TEXT NOT NULL, submitted_at INTEGER, workflow_at INTEGER, expires_on TEXT, PRIMARY KEY(org_id, order_id)
+    )`).bind().run()
+    await db.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS ${mode.sandbox ? "registrar_sandbox_owner" : "registrar_live_owner"} ON ${orders}(hostname) WHERE state <> 'released'`).bind().run()
+    if (!mode.sandbox) {
+      await db.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS registrar_live_pilot ON registrar_live_orders(org_id) WHERE ${liveSlot}`).bind().run()
+      await db.prepare(`CREATE TABLE IF NOT EXISTS registrar_live_quotes (
+        org_id TEXT NOT NULL, order_id TEXT NOT NULL, digest TEXT NOT NULL, expires_at INTEGER NOT NULL, PRIMARY KEY(org_id, order_id)
+      )`).bind().run()
+    }
+    schemaReady = true
+  }
+  const digest = (target: DomainRequest, offer: Pick<HeldRegistration, "registrationCents" | "renewalCents" | "expiresAt">) =>
+    hmacSign(token, JSON.stringify(["registrar-live-usd-v1", accountId, target.org, target.orderId, target.project, target.hostname,
+      offer.registrationCents, offer.renewalCents, offer.expiresAt, terms]))
+  const quote = async (target: DomainRequest) => {
+    if (mode.sandbox) return price(target)
+    if (mode.context.owner.org !== target.org) return "unavailable" as const
+    await ensureSchema()
+    if (await db.prepare(attempted).bind(target.org).first()) return "unavailable" as const
+    const offer = await price(target)
+    if (offer === "unavailable" || "reason" in offer) return offer
+    const saved = await db.prepare(`INSERT INTO registrar_live_quotes(org_id, order_id, digest, expires_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(org_id, order_id) DO UPDATE SET order_id = excluded.order_id RETURNING digest, expires_at`)
+      .bind(target.org, target.orderId, await digest(target, offer), offer.expiresAt).first()
+    if (!saved || typeof saved.expires_at !== "number" || saved.expires_at <= await now()) return "unavailable" as const
+    const original = { ...offer, expiresAt: saved.expires_at }
+    return saved.digest === await digest(target, original) ? original : "unavailable" as const
+  }
+  const register = async (order: HeldRegistration) => {
+    if (!configured || !Schema.is(BuyDomainInput)(order) || order.sandbox !== mode.sandbox || !ids.parse("OrgId", order.org) ||
+        (owner && owner.org !== order.org) || !Number.isSafeInteger(order.approvedAt)) return review
+    const { org, orderId, project, hostname, registrationCents, renewalCents, expiresAt, approvedAt } = order
+    const fingerprint = JSON.stringify([accountId, project, hostname, registrationCents, renewalCents, expiresAt, approvedAt,
+      mode.sandbox ? terms : "registrar-live-usd-v1"])
+    const key = [org, orderId]
+    await ensureSchema()
+    const authorized = mode.sandbox || (registrationCents <= liveRegistrationLimitCents && !!await db.prepare(
+      "SELECT 1 FROM registrar_live_quotes WHERE org_id = ? AND order_id = ? AND digest = ?",
+    ).bind(...key, await digest(order, order)).first())
+    const read = async () => Schema.decodeUnknownSync(Claim)(await db.prepare(
+      `SELECT * FROM ${orders} WHERE org_id = ? AND order_id = ?`,
+    ).bind(...key).first())
+    const inserted = await db.prepare(`INSERT INTO ${orders}(org_id, order_id, hostname, fingerprint, state)
+      VALUES (?, ?, ?, ?, CASE WHEN EXISTS (SELECT 1 FROM ${orders} WHERE hostname = ? AND state <> 'released')
+        THEN 'released' ELSE 'reserved' END)
+      ON CONFLICT(org_id, order_id) DO NOTHING RETURNING *`).bind(...key, hostname, fingerprint, hostname).first()
+    let claim = inserted ? Schema.decodeUnknownSync(Claim)(inserted) : await read()
+    if (claim.fingerprint !== fingerprint) return review
+    const update = "WHERE org_id = ? AND order_id = ? AND fingerprint = ?"
+    const finish = async (status: "registered" | "review" | "released", expiresOn?: string) => {
+      await db.prepare(`UPDATE ${orders} SET state = ?, expires_on = ? ${update}
+        AND state IN ('submitted', 'confirming') AND (state = ? OR ? = 'review')`)
+        .bind(status, expiresOn ?? null, ...key, fingerprint, status === "registered" ? "confirming" : "submitted", status).run()
+      return terminal(await read())
+    }
+    function terminal(row: typeof Claim.Type) {
+      if (row.state === "registered" && row.expires_on) return { status: "registered" as const, expiresOn: row.expires_on }
+      if (row.state === "submitted" || row.state === "confirming") return checking
+      return row.state === "released" ? released : review
+    }
+    let posting = false
+    if (claim.state === "reserved") {
+      const start = await now()
+      const current = authorized && approvedAt < expiresAt && expiresAt - approvedAt <= offerMs && approvedAt <= start && start - approvedAt < day
+        ? await price(order) : "unavailable"
+      const submitted = await now()
+      const matched = current !== "unavailable" && !("reason" in current) && current.registrationCents === registrationCents &&
+        current.renewalCents === renewalCents && submitted - approvedAt < day && active(org)
+      const submittedRow = matched ? await db.prepare(`UPDATE ${orders} SET state = 'submitted', submitted_at = ?
+        ${update} AND state = 'reserved' AND EXISTS (${eligible})${mode.sandbox ? "" : " AND NOT EXISTS (" + attempted + ")"} RETURNING *`)
+        .bind(submitted, ...key, fingerprint, org, project, ...(mode.sandbox ? [] : [org])).first() : null
+      posting = submittedRow !== null
+      const changed = submittedRow ?? await db.prepare(`UPDATE ${orders} SET state = 'released'
+        ${update} AND state = 'reserved' RETURNING *`).bind(...key, fingerprint).first()
+      claim = changed ? Schema.decodeUnknownSync(Claim)(changed) : await read()
+    }
+    if ((claim.state !== "submitted" && claim.state !== "confirming") || claim.submitted_at === null) return terminal(claim)
+    if (!authorized) return waiting
+    if (posting && !active(org)) return finish("released")
+    const path = `registrations/${hostname}`
+    const pending = async () => await now() - (claim.submitted_at ?? 0) >= day ? waiting : checking
+    const answer = await (posting ? request("registrations", { ...terms, domain_name: hostname }) : request(`${path}/registration-status`)).catch(() => undefined)
+    if (!answer) return pending()
+    if (answer === declined) return finish("released")
+    const workflow = Schema.decodeUnknownOption(Workflow)(answer)
+    if (Option.isNone(workflow)) return finish("review")
+    const receipt = workflow.value.result
+    const created = Date.parse(receipt.created_at)
+    const updated = Date.parse(receipt.updated_at)
+    if ((claim.state === "confirming" && (!receipt.completed || receipt.state !== "succeeded")) ||
+        receipt.context.domain_name !== hostname || created < Math.floor(claim.submitted_at / 1000) * 1000 ||
+        created > claim.submitted_at + 120_000 || updated < created || (claim.workflow_at !== null && claim.workflow_at !== created)) return finish("review")
+    const succeeded = receipt.completed && receipt.state === "succeeded" && !receipt.error
+    if (claim.state === "submitted" && (claim.workflow_at === null || succeeded)) {
+      const saved = await db.prepare(`UPDATE ${orders} SET workflow_at = ?, state = ? ${update}
+        AND state = 'submitted' AND (workflow_at IS NULL OR workflow_at = ?) RETURNING order_id`)
+        .bind(created, succeeded ? "confirming" : "submitted", ...key, fingerprint, created).first()
+      if (!saved) return terminal(await read())
+    }
+    if (!receipt.completed) return receipt.state === "pending" || receipt.state === "in_progress" || receipt.state === "blocked" ? pending() : finish("review")
+    if (receipt.state === "failed" && receipt.error) return finish("released")
+    if (!succeeded) return finish("review")
+    const confirmed = await request(path).catch(() => undefined)
+    if (!confirmed) return pending()
+    const result = Schema.decodeUnknownOption(Confirmation)(confirmed)
+    if (Option.isNone(result)) return finish("review")
+    const record = result.value.result
+    const at = Date.parse(record.created_at)
+    const term = Date.parse(record.expires_at) - at
+    if (record.domain_name !== hostname || at < created - 999 || at > updated + 999 || term < 364 * day || term > 367 * day) return finish("review")
+    return finish("registered", record.expires_at)
+  }
+  return {
+    sandbox: mode.sandbox,
+    quote: (target) => Effect.tryPromise({ try: () => quote(target), catch: () => ({ retryable: true }) }),
+    register: (order) => Effect.tryPromise({ try: () => register(order), catch: () => ({ retryable: true }) }),
+  }
+}

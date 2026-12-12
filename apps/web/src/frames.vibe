@@ -1,4 +1,6 @@
 // spec/chat/index.md, "Story: See what is running"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/chat/index.md, "Story: Decide what waits on me"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Preview every change"; spec/containers/index.md, "Story: Start working in seconds"; spec/projects/index.md, "Story: Start a project from a prompt"
+// spec/billing/index.md, "A domain order reserves the entire price from paid balance and settles or releases once"
+import { DomainOrderSchema, Schemas as BillingSchemas } from "@vc/billing"
 import { type CellRef, type Frame, type InstanceKey, type OrgId, type PersonId, type ProjectId, Transport } from "@vc/kit"
 
 export schema OrgFrame {
@@ -28,11 +30,27 @@ schema WalletRefund {
   readonly latest?: { readonly amount: number; readonly status: "pending" | "succeeded" | "review" }
 }
 
+const DomainRegistration = Schema.Struct({
+  mode: Schema.Literals(["sandbox", "live", "disabled"]),
+  wallet: BillingSchemas.Wallet,
+  orders: Schema.Array(DomainOrderSchema),
+})
+
+export function quoteExpiredAt(expiresAt: number) {
+  return Stream.fromEffect(effect {
+    const remaining = expiresAt - (try Clock.currentTimeMillis)
+    if (remaining > 0) try Effect.sleep(Duration.millis(remaining))
+    return true
+  })
+}
+
 export schema MeterFrame {
   readonly spentCents: number
   readonly capCents: number
   readonly balanceCents?: number
+  readonly domainHoldCents?: number
   readonly refunds?: WalletRefund
+  readonly registration?: DomainRegistration
   readonly month: string
   readonly trialDaysLeft?: number
   readonly stop?: Stop
@@ -368,6 +386,13 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
   if (watch.area === "billing" && watch.schema === (MeterFrame as unknown)) {
     if (typeof raw.spentCents === "number" && typeof raw.capCents === "number" && typeof raw.month === "string") return raw
     if (typeof raw.spent === "number" && typeof raw.cap === "number") {
+      const capabilities = rows?.filter((row) => isRecord(row) && row.kind === "domainRegistrar")
+      const registrar = capabilities?.length === 1 ? capabilities[0] : undefined
+      const mode = isRecord(registrar) && typeof registrar.sandbox === "boolean" ? (registrar.sandbox ? "sandbox" : "live") : "disabled"
+      const orders = rows?.filter((row) => isRecord(row) && row.kind === "domainOrder" && Schema.is(DomainOrderSchema)(row)) ?? []
+      const registration = mode !== "disabled" || orders.length > 0 || raw.domainHold
+        ? Option.getOrUndefined(Schema.decodeUnknownOption(DomainRegistration)({ mode, wallet: raw, orders }))
+        : undefined
       const emptyHours = typeof raw.emptyHours === "number" ? raw.emptyHours : 0
       const productionUp = raw.productionUp !== false
       const stop = !productionUp || emptyHours > 0
@@ -378,7 +403,9 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
         spentCents: raw.spent,
         capCents: raw.cap,
         ...(typeof raw.balance === "number" ? { balanceCents: raw.balance } : {}),
+        ...(typeof raw.domainHold === "number" && raw.domainHold > 0 ? { domainHoldCents: raw.domainHold } : {}),
         refunds: rows?.find((row) => isRecord(row) && row.kind === "walletRefunds"),
+        ...(registration === undefined ? {} : { registration }),
         month: typeof raw.month === "string" ? raw.month : currentMonthName(),
         ...(trialDaysLeft !== undefined ? { trialDaysLeft } : {}),
         ...(stop !== undefined ? { stop } : {}),

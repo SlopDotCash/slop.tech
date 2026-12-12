@@ -89,9 +89,9 @@ const nonToolSnakeTokens = new Set([
   "offline_access",
 ])
 
-it(`Web tool names and watch targets match Control's real 189-tool and 16-area host registry (spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"; spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it")`, () => {
+it(`Web tool names and watch targets match Control's real 191-tool and 16-area host registry (spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"; spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it")`, () => {
   const { tools, hostPairs } = loadControlRegistry()
-  assert.strictEqual(tools.size, 189)
+  assert.strictEqual(tools.size, 191)
   assert.isAtLeast(hostPairs.size, 16)
 
   const webSrc = path.join(repoRoot, "apps/web/src")

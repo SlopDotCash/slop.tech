@@ -106,6 +106,17 @@ export default Alchemy.Stack(
       productionDomains: ["slop.tech", "cache.slop.tech", productionControlDomain, productionCacheDomain, ...(productionDispatchDomain ? [productionDispatchDomain] : [])],
     });
     const controlConfig = runtimeConfig("SLOP_CONTROL_CONFIG", !ctx.dev);
+    delete controlConfig.REGISTRAR_SANDBOX_TOKEN;
+    delete controlConfig.REGISTRAR_TOKEN;
+    delete controlConfig.REGISTRAR_CONTACT;
+    delete controlConfig.REGISTRAR_TEST_ORG;
+    const registrar = stageTarget.kind === "staging" && process.env.SLOP_REGISTRAR_SANDBOX_TOKEN?.trim();
+    if (registrar) {
+      const accountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
+      if (!accountId) throw new Error("The Registrar sandbox requires CLOUDFLARE_ACCOUNT_ID.");
+      controlConfig.CF_ACCOUNT_ID = Redacted.make(accountId);
+      controlConfig.REGISTRAR_SANDBOX_TOKEN = Redacted.make(registrar);
+    }
     if (stageTarget.kind === "staging" || stageTarget.kind === "production") {
       const deployKey = process.env.STRIPE_SECRET_KEY?.trim();
       const deployWebhookSecret = process.env.STRIPE_WEBHOOK_SECRET?.trim();
@@ -128,6 +139,20 @@ export default Alchemy.Stack(
           controlConfig.VC_ENDPOINTS = Redacted.make(JSON.stringify({ ...endpoints.value, stripe: "https://api.stripe.com" }));
         }
       }
+    }
+    const pilot = process.env.SLOP_REGISTRAR_TEST_ORG?.trim();
+    if (stageTarget.kind === "production" && pilot) {
+      const token = process.env.SLOP_REGISTRAR_TOKEN?.trim();
+      const contact = process.env.SLOP_REGISTRAR_CONTACT?.trim();
+      const accountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
+      if (!/^org_[0-9A-HJKMNP-TV-Z]{26}$/.test(pilot) || !token || !contact || !accountId ||
+          !controlConfig.STRIPE_SECRET_KEY || !controlConfig.STRIPE_WEBHOOK_SECRET || controlDomain !== "slop.tech") {
+        throw new Error("The live domain pilot requires its test organization, Registrar credentials, contact, Cloudflare account and live Stripe setup on slop.tech.");
+      }
+      controlConfig.CF_ACCOUNT_ID = Redacted.make(accountId);
+      controlConfig.REGISTRAR_TEST_ORG = Redacted.make(pilot);
+      controlConfig.REGISTRAR_CONTACT = Redacted.make(contact);
+      controlConfig.REGISTRAR_TOKEN = Redacted.make(token);
     }
     const emailSender = process.env.EMAIL_FROM?.trim();
     const emailToken = process.env.CF_EMAIL_TOKEN?.trim();

@@ -4,9 +4,10 @@ import { decodeState, type Event } from "../gen/billing.effect.vibe"
 import { defaultHourlyMillicents, deviceCarry, devicePeriod, machineCarry, milliPerCent, nativeMinuteCents, secondsPerCent } from "../gen/billing__prices.effect.vibe"
 
 export function decodeWallet(raw: unknown) {
-  return decodeState(typeof raw === "object" && raw !== null && !("machinePaid" in raw) && !("machineProviderMilli" in raw)
-    ? { ...raw, machinePaid: 0, machineProviderMilli: 0 }
-    : raw)
+  if (typeof raw !== "object" || raw === null) return decodeState(raw)
+  const wallet = !("machinePaid" in raw) && !("machineProviderMilli" in raw)
+    ? { ...raw, machinePaid: 0, machineProviderMilli: 0 } : raw
+  return decodeState("domainHold" in wallet ? wallet : { ...wallet, domainHold: 0 })
 }
 
 export const MachineReading = Schema.Struct({

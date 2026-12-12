@@ -25,6 +25,7 @@ export {
   billLine,
   billing,
   billingHost,
+  billingWithRegistrar,
   billingMachine,
   carriedOver,
   cashRevenueOf,
@@ -58,3 +59,6 @@ export {
   type Role,
   type Wallet,
 } from "./billing.vibe";
+export { canQuoteDomain, canReserveDomain } from "../gen/billing.ts";
+export { stripeLivemode } from "./providers.vibe";
+export { BuyDomainInput, DomainOrderSchema, QuoteDomainInput, QuoteUnavailableReason, liveRegistrationLimitCents, type DomainRequest, type HeldRegistration, type Registrar } from "./registration.vibe";

@@ -529,6 +529,9 @@ export function BillingScreen({ where }: { readonly where: Where }) {
             <span>Alerts at 50%, 80%, 100%</span>
             <span>{usd(spentCents)} of {dollars(capCents)}</span>
           </div>
+          {meter?.domainHoldCents ? <p className="text-xs text-muted-foreground">
+            A pending domain order reserves another {usd(meter.domainHoldCents)} of the spending cap.
+          </p> : null}
         </Card>
 
         <Card className="gap-4">
@@ -541,7 +544,11 @@ export function BillingScreen({ where }: { readonly where: Where }) {
               <WalletPayment where={where} disabled={busy} />
             ) : null}
           </div>
-          {canTopUp && walletCents !== undefined && walletCents > 0 ? (
+          {meter?.domainHoldCents ? (
+            <p role="status" className="text-sm text-muted-foreground">
+              {usd(meter.domainHoldCents)} reserved for a domain order. Refunds resume when the order settles or the hold is released.
+            </p>
+          ) : canTopUp && walletCents !== undefined && walletCents > 0 ? (
             <div className="flex items-center justify-between gap-3 border-t border-border pt-3">
               {walletCents === meter?.refunds?.refundableCents ? (
                 <WalletPayment where={where} disabled={busy} refundCents={walletCents} />

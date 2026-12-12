@@ -25,6 +25,7 @@ import { useState } from "react"
 import { normalizePreviewUrl } from "../../frames.vibe"
 import { agoText, usd } from "../../money.ts"
 import type { Where } from "../../shell/where.ts"
+import { DomainRegistration } from "./DomainRegistration.tsx"
 import { type ShipAct, stateVariant, type WebFrame } from "./frames.ts"
 import { ProductionRelease } from "./ProductionRelease.tsx"
 import type { ReleaseProject } from "./release.vibe"
@@ -204,6 +205,7 @@ export function WebTarget({ where, project, web, act, canApprove, canBuild }: {
   return (
     <div className="flex flex-col gap-8">
       <ProductionRelease key={`${project.org}/${project.project}`} where={where} project={project} canApprove={canApprove} canBuild={canBuild} />
+      <DomainRegistration key={`registrar/${project.org}/${project.project}/${where.viewer.id}`} where={where} project={project} />
       {web?.production?.state === "stopped" ? <Alert variant="destructive">Production stopped · data, domains and secrets kept 30 days</Alert> : null}
       {web ? <>
         <ReleaseHistory web={web} act={act} canApprove={canApprove} />

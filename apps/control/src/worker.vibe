@@ -537,9 +537,9 @@ effect function watcher(edge: Edge, evidence: Evidence, { cell, area, key }: Cel
   return who.value
 }
 
-effect function stillWatching(edge: Edge, subscription: CellSubscription) {
+effect function currentViewer(edge: Edge, subscription: CellSubscription) {
   const evidence = try signedIn(edge)
-  return evidence !== undefined && (try watcher(edge, evidence, subscription)) !== undefined
+  return evidence === undefined ? undefined : try watcher(edge, evidence, subscription)
 }
 
 effect function watch(edge: Edge) {
@@ -582,7 +582,12 @@ effect function watch(edge: Edge) {
     allowed += 1
     streams.push(cells.watch(cell, area, key, who).pipe(
       Stream.mapEffect((frame) => effect {
-        if (!(try Effect.provideContext(stillWatching(edge, subscription), context))) throw { kind: "Forbidden" as const }
+        const current = try Effect.provideContext(currentViewer(edge, subscription), context)
+        if (current === undefined) throw { kind: "Forbidden" as const }
+        if (area === "billing" && current.role !== "Owner" && current.role !== "Billing" && frame.rows) {
+          const rows = frame.rows.filter((row) => !isRecord(row) || (row.kind !== "domainOrder" && row.kind !== "domainRegistrar"))
+          return try sse("frame", { sub, frame: { ...frame, rows } })
+        }
         return try sse("frame", { sub, frame })
       }),
       Stream.catch(() => refusedWatch(sub)),

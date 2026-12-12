@@ -635,7 +635,7 @@ wallet is empty or after a declined plan charge
 ([Billing](../billing/index.md#a-projects-builds-and-previews-are-paused-exactly-when-its-own-spend-has-reached-its-own-cap-or-everyones-are)),
 and resumes it when the cap is raised, the wallet is funded, the plan is
 paid or a new month clears its spend
-([Billing](../billing/index.md#only-raising-a-cap-topping-up-paying-the-plan-making-the-organization-or-a-new-month-resumes-builds)).
+([Billing](../billing/index.md#a-cap-change-a-payment-a-released-hold-organization-creation-or-a-new-month-can-resume-builds)).
 While it is paused no thread starts, no agent, sub-agent or command starts, no
 checks report, nobody steers or answers a thread, no goal is planned or
 added to, though Plan still plans, and a thread is merged only by hand. What already runs may go on: an agent already at work may still
@@ -1051,7 +1051,7 @@ pure val acceptIdentityMemberLeftChat: W::Wire = {
 }
 pure val acceptBillingPauseChat: W::Wire = {
   name: "billingPauseChat", side: W::Accept, from: "billing",
-  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "declinePlan", "topUp", "creditCheckout", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
   to: "chat", does: "setPaused", as: "VibeCloud", onRefused: W::Drop, machine: reflected
 }
 pure val acceptProjectsHaltChat: W::Wire = {

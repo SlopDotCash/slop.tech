@@ -1,5 +1,5 @@
 // spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/billing/index.md, "Story: Never be surprised by a bill"
-import { Alert, Button, EmptyState, Toaster, ToastProvider } from "@repo/ui"
+import { Alert, Button, EmptyState, Spinner, Toaster, ToastProvider } from "@repo/ui"
 import type { OrgId } from "@vc/kit"
 import { type ReactNode, useId, useState } from "react"
 import { Icon } from "../Icon.tsx"
@@ -40,14 +40,15 @@ export function Shell({ runtime, viewer, route, org, href, children }: ShellProp
   const railId = useId()
   const [open, setOpen] = useState<Open>(undefined)
   const orgLive = useFrame(runtime, orgOf(org, viewer.id), "missing")
-  const member = orgLive.kind === "value"
-  const projectsLive = useFrame(runtime, member ? projectsOf(org) : undefined)
-  const projects = mergeSeededProjects(org, valueOf(projectsLive)?.projects)
-  const meter = valueOf(useFrame(runtime, member ? meterOf(org) : undefined, "missing"))
-  const waitingLive = useFrame(runtime, waitingOf(org, viewer.id))
+  const orgFrame = valueOf(orgLive)
+  const canBuild = may(orgFrame?.role, "build")
+  const projectsLive = useFrame(runtime, canBuild ? projectsOf(org) : undefined)
+  const projects = canBuild ? mergeSeededProjects(org, valueOf(projectsLive)?.projects) : undefined
+  const meter = valueOf(useFrame(runtime, orgFrame ? meterOf(org) : undefined, "missing"))
+  const waitingLive = useFrame(runtime, canBuild ? waitingOf(org, viewer.id) : undefined)
   const where: Where = {
     runtime, viewer, route, org,
-    orgFrame: valueOf(orgLive),
+    orgFrame,
     projects,
     project: projects?.find((p) => p.id === route.params.project),
   }
@@ -89,12 +90,14 @@ export function Shell({ runtime, viewer, route, org, href, children }: ShellProp
               </EmptyState>
             ) : broken ? (
               <Alert variant="destructive">This page could not load. Reload to try again.</Alert>
-            ) : typeof children === "function" ? children(where) : children}
+            ) : !orgFrame ? <Spinner aria-label="Loading organization" /> : typeof children === "function" ? children(where) : children}
           </main>
           <TabBar where={where} />
         </div>
-        <RunningDrawer where={where} open={showing === "running"} onOpenChange={toggle("running")} />
-        <BellDrawer where={where} waiting={waitingLive} open={showing === "bell"} onOpenChange={toggle("bell")} />
+        {canBuild ? <>
+          <RunningDrawer where={where} open={showing === "running"} onOpenChange={toggle("running")} />
+          <BellDrawer where={where} waiting={waitingLive} open={showing === "bell"} onOpenChange={toggle("bell")} />
+        </> : null}
         <Toaster position="bottom-center" />
       </div>
     </ToastProvider>
