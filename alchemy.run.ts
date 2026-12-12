@@ -145,6 +145,17 @@ export default Alchemy.Stack(
     const vaultKey = process.env.LLM_VAULT_SECRET?.trim();
     const artifactsToken = process.env.SLOP_ARTIFACTS_API_TOKEN?.trim();
     const wfpToken = process.env.SLOP_WFP_RUNTIME_TOKEN?.trim();
+    const hostnameToken = process.env.SLOP_CUSTOM_HOSTNAMES_TOKEN?.trim();
+    const hostnameZone = process.env.SLOP_CUSTOM_HOSTNAMES_ZONE_ID?.trim();
+    delete controlConfig.CUSTOM_HOSTNAMES_TOKEN;
+    delete controlConfig.CUSTOM_HOSTNAMES_ZONE_ID;
+    if (stageTarget.kind === "production" && (hostnameToken || hostnameZone)) {
+      if (!hostnameToken || !hostnameZone || !/^[a-f0-9]{32}$/.test(hostnameZone) || hostnameToken === wfpToken) {
+        throw new Error("Custom domains require the production zone ID and a separate custom hostname token.");
+      }
+      controlConfig.CUSTOM_HOSTNAMES_TOKEN = Redacted.make(hostnameToken);
+      controlConfig.CUSTOM_HOSTNAMES_ZONE_ID = Redacted.make(hostnameZone);
+    }
     const previewDomain = process.env.SLOP_PREVIEW_DOMAIN?.trim().toLowerCase()
       || (stageTarget.kind === "production" ? "preview.slop.tech" : stageTarget.kind === "staging" ? "preview-staging.slop.tech" : undefined);
     const smokeOrg = process.env.SLOP_STAGING_TENANT_SMOKE_ORG?.trim();

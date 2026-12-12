@@ -63,14 +63,14 @@
       "service": "cloudflare",
       "kind": "http",
       "provider": "vibestack-custom",
-      "baseUrlEnv": "CLOUDFLARE_API_BASE_URL",
+      "baseUrlEnv": "CLOUDFLARE_DNS_BASE_URL",
       "docsUrl": "https://developers.cloudflare.com/api/",
       "files": [
         "packages/twins/src/cloudflare.vibe"
       ],
       "status": "unverified",
-      "contractHash": "d9d20f1a5f8cb997110b90f0d3c58a615da8a477c1df8c4f7f8518bfc2ea4d41",
-      "notes": "Cloudflare Workers for Platforms, Assets upload, custom hostnames, GraphQL metering, and workerd preview runtime emulator (mounted at /cloudflare)."
+      "contractHash": "5902330ac0691c499a3c243fb598939dffae219a5a330a1515ac1ed862e3122d",
+      "notes": "Cloudflare Workers for Platforms, Assets upload, custom hostnames, DNS-over-HTTPS TXT queries over the same DNS records, GraphQL metering, and workerd preview runtime emulator (mounted at /cloudflare)."
     },
     {
       "service": "devices",

@@ -1,7 +1,7 @@
 import { handleDispatch } from "./dispatch.vibe"
 import type { DispatchEnv, ExecutionContextLike, WebRequest, WebResponse } from "./platform.ts"
 
-export { DEFAULT_DOMAINS, canonicalScriptName, parseDispatchHost, type DispatchDomains, type ParsedHost } from "./hostname.ts"
+export { DEFAULT_DOMAINS, canonicalScriptName, isCustomerHostname, parseDispatchHost, stagingAppPath, type DispatchDomains, type ParsedHost } from "./hostname.ts"
 export {
   LOG_RETENTION_MS,
   analyticsEngineSink,
@@ -25,16 +25,23 @@ export {
   d1ReleaseRouteStore,
   d1RouteStore,
   decodeRouteRecord,
+  ensureDomainAliases,
+  issuePrivatePreview,
   kvRouteStore,
+  lookupTenant,
   memoryRouteStore,
   previewRouteKey,
   productionRouteKey,
+  registerPrivatePreview,
+  storeProductionPolicy,
+  verifiedArtifact,
   type D1DatabaseLike,
   type D1StatementLike,
   type DispatchRouteDatabase,
   type KvNamespaceLike,
   type MemoryRouteStore,
   type PreviewRouteStore,
+  type PreviewHost,
   type ReleaseIntent,
   type ReleaseRoute,
   type ReleaseRouteStore,

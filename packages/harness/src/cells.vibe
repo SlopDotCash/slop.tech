@@ -39,6 +39,7 @@ interface Live {
 }
 
 export interface CellsOptions {
+  readonly afterPump?: (ref: CellRef, db: Database, now: number) => void!!
   readonly schedule?: "eager" | "manual"
   readonly dir?: string
   readonly policy?: Policies
@@ -164,7 +165,9 @@ export effect function inCells(areas: ReadonlyArray<AreaModule<string>>, options
       |> Effect.provideService(%, Clock, clock)
       |> Effect.provideService(%, ProviderInputs, { secrets, endpoints })
     const runtime = try serving
-    const opened: Live = { ref, db, runtime, pumps: new Set() }
+    const project = options.afterPump
+    const pump = project ? Effect.andThen(runtime.pump, () => project(ref, db, clockRef.lastMs)) : runtime.pump
+    const opened: Live = { ref, db, runtime: { ...runtime, pump }, pumps: new Set() }
     live.set(cellName(ref), opened)
     return opened
   }

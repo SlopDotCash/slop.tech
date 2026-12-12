@@ -30,7 +30,7 @@ export interface OutboxRow {
   readonly attempts: number
 }
 
-interface JobTarget { readonly module: string; readonly key: InstanceKey; readonly job: string; readonly input?: unknown; readonly lease?: { readonly id: string; readonly since: number } }
+interface JobTarget { readonly module: string; readonly key: InstanceKey; readonly job: string; readonly input?: unknown; readonly requestedBy?: "Person"; readonly lease?: { readonly id: string; readonly since: number } }
 
 interface Cell {
   readonly def: AnyDef
@@ -232,6 +232,7 @@ effect function step(r: Run, host: AnyHost, key: InstanceKey, event: { readonly 
     const id = try nextId(r.cell)
     const target: JobTarget = {
       module: area, key, job: job.name, input: job.input,
+      ...(by === "Person" ? { requestedBy: by } : {}),
       ...(lease === undefined ? {} : { lease: { id: lease, since: r.now } }),
     }
     try run("insert into outbox (id, kind, target, body, due, attempts) values (?, 'job', ?, ?, ?, 0)", id, toJson(target), toJson(after), r.now)
@@ -274,13 +275,18 @@ effect function acceptWire(r: Run, wire: string, msg: unknown, key: InstanceKey,
     try refused(rule.wire.onRefused, id, { wire, key, why: "not a message of this wire" })
     return "refused"
   }
-  const { event, detail } = rule.event(decoded.value)
+  const plan = rule.event(decoded.value, cause, key, r.cell.ref)
+  const arrivals: ReadonlyArray<{ readonly key?: InstanceKey; readonly event: unknown; readonly detail: unknown }> = Effect.isEffect(plan) ? try inArea(host.module, plan) : [plan]
   const by = try rule.sender(delivered("platform", cause))
-  const outcome = (step(r, host, key, event as { readonly type: string }, by, cause, detail, true) |> Effect.map(%, () => undefined)) catch (error) => error
-  if (outcome === undefined) return "applied"
-  if (outcome.kind === "NoLease") return "noLease"
-  try refused(rule.wire.onRefused, id, { wire, key, why: outcome })
-  return "refused"
+  for (const each of arrivals) {
+    const recipient = each.key ?? key
+    const outcome = (step(r, host, recipient, each.event as { readonly type: string }, by, cause, each.detail, true) |> Effect.map(%, () => undefined)) catch (error) => error
+    if (outcome === undefined) continue
+    if (outcome.kind === "NoLease") return "noLease"
+    try refused(rule.wire.onRefused, id, { wire, key: recipient, why: outcome })
+    return "refused"
+  }
+  return "applied"
 }
 
 effect function ask(r: Run) {
@@ -753,23 +759,35 @@ effect function onJobDone(r: Run, c: Extract<Command, { kind: "jobDone" }>) {
   if (host !== undefined) {
     const complete = host.jobs.find((j) => j.name === target.job)?.complete
     let detail: unknown = undefined
+    let events = c.events
+    let next: { readonly afterMs: number; readonly input: unknown } | undefined
+    let applyAs: "Person" | undefined
     if (complete !== undefined && c.result !== undefined) {
-      const completed = try inArea(target.module, complete(target.key, target.input, c.result))
+      const completed = try inArea(target.module, complete(target.key, target.input, c.result, r.now as Instant))
       if (completed?.kind === "stale") {
         try forget(row.id)
         return ack
       }
-      detail = completed?.kind === "accepted" ? completed.detail : undefined
+      if (completed?.kind === "accepted") {
+        detail = completed.detail
+        events = completed.events ?? events
+        next = completed.next
+        applyAs = completed.applyAs
+      }
       r.touched.push({ area: target.module, key: target.key })
     }
-    const by = try host.self
+    const by = applyAs === "Person" && target.requestedBy === applyAs ? target.requestedBy : (try host.self)
     const cause = position(r.cell, "~job", row.id, 0)
-    for (const [i, raw] of c.events.entries()) {
+    for (const [i, raw] of events.entries()) {
       const event = (host.decodeEvent(raw) |> Effect.map(%, (value) => value as { readonly type: string })) catch () => undefined
       const why = event === undefined
         ? "not an event"
         : (step(r, host, target.key, event, by, cause, detail, false) |> Effect.map(%, () => undefined)) catch (error) => error
       if (why !== undefined) try note("refused", `${row.id}:${i}`, { job: target.job, event: typeOf(raw), why })
+    }
+    if (next && Number.isSafeInteger(next.afterMs) && next.afterMs > 0) {
+      try run("update outbox set target = ?, due = ?, attempts = 0 where id = ?", toJson({ ...target, input: next.input }), r.now + next.afterMs, row.id)
+      return ack
     }
   }
   try forget(row.id)

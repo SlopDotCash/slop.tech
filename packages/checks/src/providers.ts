@@ -1,6 +1,5 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"
 import { threadNumberOf } from "@vc/kit";
-import type { InstanceKey } from "@vc/kit";
 import type { Stage, Trigger } from "../gen/checks.ts";
 
 export interface ChecksProviderConfig {
@@ -76,11 +75,6 @@ export function commandForStage(stage: Stage, overrides?: Partial<Readonly<Recor
 export function cacheObjectKey(runKey: string, stage: Stage): string {
   const safeKey = runKey.replace(/[^A-Za-z0-9._-]/g, "_") || "default";
   return `checks/${safeKey}/${stage.toLowerCase()}.json`;
-}
-
-/** @throws {never} */
-export function checksRunKey(thread: string, runId: string | number): InstanceKey {
-  return `${thread}:${runId}` as InstanceKey;
 }
 
 /** @throws {never} */

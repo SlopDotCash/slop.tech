@@ -430,6 +430,10 @@ pure val weight_promote = 4
 The approved main revision is queued with its exact commit and artifact.
 Production changes after the runtime confirms that artifact is active.
 While it is queued, the version production already runs stays in place.
+If a newer main revision passes checks during publication, Hosting holds its
+result until the approved version finishes. A result still matching the
+newest main revision then becomes a candidate with no approval of its own.
+Finishing the first publication cannot promote or spend approval for the next one.
 
 ```quint
 pure def canQueuePromotion(a: App, branch: int, by: Role): bool =
@@ -1152,22 +1156,29 @@ pure val eval_witness_sometimesSecretsDiffer = (
 
 ## Story: Use my own domain
 
-> As an owner, I want to type my domain, add one DNS record and never think
-> about its certificate, so that my app is at my own address without my
-> running anything.
+> As an owner, I want to link a domain I control or buy a domain through
+> Slop, so that people can find my app at a stable address.
 
-On screen the domain sits under Address on the Ship page. Typing a name
-offers Add for its monthly fee; accepting the fee adds the domain, and the
-fee starts that day. A name that is not a domain name (www.example.com is
-one) or that another app already uses is refused with the reason, and
-nothing is added or charged. Until its record is seen the domain reads
-Waiting for DNS above a card with the one CNAME record to add: its name, and
-the value with a copy button. VibeCloud keeps checking for the record on its
-own until it is seen; Check now looks at once and, while the record is not
-there, shows "Not seen yet · checked <time>". Once the record is seen the
-domain reads Live and the card goes away.
+A published app has a Slop address. Under Address in Ship, an Owner or Admin
+can also link a domain. Show the monthly hosting price before accepting a
+specific name. Reject a changed quote. Give the owner both DNS records to
+copy. The TXT record proves control for this project and this request. The
+CNAME directs traffic to the platform. Refresh shows the latest check.
+Check pending records automatically and periodically recheck active names.
+Only display Live when ownership, the certificate, the route and production
+are all active. Never serve another project's release on a name.
 
-### An Owner or an Admin adds a domain by name, after accepting its monthly fee, and it serves once its one DNS record is seen
+For a new domain Slop is the registrant and pays Cloudflare. Show the exact
+name, term, initial price, renewal price and expiry of the offer before
+requesting approval. Show the registration separately from monthly hosting.
+An authorized wallet holder confirms the purchase and the registration
+terms. Reserve the full amount from paid funds before submitting the order.
+Capture it once after confirmation, release it on a definitive refusal and
+keep it reserved while a result is unknown. A retry must reconcile the
+original order before any further submission. A renewal requires its own
+funded approval. Removing the hosting link leaves the registration intact.
+
+### An Owner or an Admin adds a domain after accepting its monthly fee and serves it after ownership and certificate verification
 
 Not while the project's builds are paused.
 
@@ -1181,6 +1192,26 @@ pure def canSeeRecord(a: App): bool = a.domain == AwaitingRecord
 pure def seeRecord(a: App): App = { ...a, domain: Serving }
 
 pure def alwaysDomainHasItsName(a: App): bool = (a.domain != NoDomain) iff (a.hostname != "")
+```
+
+### A verified domain costs ten provider cents once per active calendar month
+
+The project keeps the accepted monthly price with the hostname. The first
+successful check in each UTC calendar month records a charge for that name
+and project. Rechecks, removal and relinking in the same month never add a
+second charge. A pending certificate or stopped production adds nothing.
+The wallet applies its production markup. Accepting or removing a resource
+does not accept or discard any other quote in the organization.
+
+```quint
+pure val domainMonthlyProviderCents = 10
+pure def canBillDomain(a: App): bool =
+  a.domain == Serving and a.fees.contains(DomainFee) and a.production > 0 and not(a.stopped)
+pure def billDomain(a: App): App =
+  { ...a, resourceCostCents: a.resourceCostCents + domainMonthlyProviderCents }
+pure def stepOnlyAServingDomainCostsMoney(before: App, via: str, after: App): bool =
+  via == "billDomain" implies (canBillDomain(before) and
+    after.resourceCostCents == before.resourceCostCents + domainMonthlyProviderCents)
 ```
 
 ### An Owner or an Admin removes a custom domain, which stops serving at once and ends its monthly fee
@@ -1333,18 +1364,8 @@ import tool as T from "../kinds/tool"
 
 pure val emitHostingChargeBilling: W::Wire = {
   name: "hostingChargeBilling", side: W::Emit, from: "hosting",
-  after: Set("recordTraffic"), to: "billing",
+  after: Set("recordTraffic", "billDomain"), to: "billing",
   does: "charge", as: "Staff", onRefused: W::Absorb, machine: reflected
-}
-pure val emitHostingAcceptFeeBilling: W::Wire = {
-  name: "hostingAcceptFeeBilling", side: W::Emit, from: "hosting",
-  after: Set("acceptDomainFee", "acceptBuilderFee"), to: "billing",
-  does: "acceptFee", as: "Staff", onRefused: W::Alert, machine: reflected
-}
-pure val emitHostingDropFeeBilling: W::Wire = {
-  name: "hostingDropFeeBilling", side: W::Emit, from: "hosting",
-  after: Set("removeDomain"), to: "billing",
-  does: "dropFee", as: "Staff", onRefused: W::Drop, machine: reflected
 }
 pure val emitHostingPromoteProjects: W::Wire = {
   name: "hostingPromoteProjects", side: W::Emit, from: "hosting",

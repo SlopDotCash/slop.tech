@@ -125,6 +125,8 @@ export schema CheckStageRow {
 }
 
 export schema ChecksCellFrame {
+  readonly runKey?: string
+  readonly thread?: string
   readonly trigger: "NotArrived" | "Push" | "Merge"
   readonly position: number
   readonly result: "Running" | "Passed" | "Failed" | "Cancelled"
@@ -209,16 +211,14 @@ export const nameOf = <A>(watch: Watch<A>) => ("list" in watch ? watch.list.kind
 
 export const addressOf = <A>(watch: Watch<A>) => JSON.stringify("list" in watch ? watch.list : [watch.cell, watch.area, watch.key])
 
-const previewHost = /^(?:https:\/\/)?([a-z0-9-]{1,20})--([a-z0-9-]{1,20})--t([1-9][0-9]{0,15})\.(preview(?:-staging)?\.slop\.tech)\/?$/i
-const previewSlug = /^[a-z0-9]+(?:-[a-z0-9]+)*$/i
+const previewGrant = /^https:\/\/(tenant(?:-stage)?\.slop\.tech)\/_slop\/preview\/[a-f0-9]{64}\/([a-f0-9]{40})\/$/
 
-export const normalizePreviewUrl = (raw: string | undefined, thread?: number): string | undefined => {
-  const match = previewHost.exec(raw?.trim() ?? "")
-  if (!match) return undefined
-  const [, org, project, number, domain] = match
-  if (!org || !project || !previewSlug.test(org) || !previewSlug.test(project)) return undefined
-  if (!Number.isSafeInteger(Number(number)) || (thread !== undefined && Number(number) !== thread)) return undefined
-  return `https://${org}--${project}--t${number}.${domain}`.toLowerCase()
+export const normalizePreviewUrl = (raw: string | undefined, sha?: string, site?: string): string | undefined => {
+  const match = raw && previewGrant.exec(raw)
+  if (!match || (sha !== undefined && match[2] !== sha)) return undefined
+  if (site === "slop.tech" && match[1] !== "tenant.slop.tech") return undefined
+  if (site === "staging.slop.tech" && match[1] !== "tenant-stage.slop.tech") return undefined
+  return raw
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null
@@ -360,6 +360,8 @@ const normalizeBuildState = (value: unknown): Record<string, unknown> | undefine
     ...(typeof value.containerId === "string" ? { containerId: value.containerId } : {}),
     ...(typeof value.sandboxId === "string" ? { sandboxId: value.sandboxId } : {}),
     ...(typeof value.branch === "string" ? { branch: value.branch } : {}),
+    ...(typeof value.runKey === "string" ? { runKey: value.runKey } : {}),
+    ...(typeof value.mergeError === "string" && value.mergeError ? { mergeError: value.mergeError } : {}),
     ...(typeof value.sha === "string" ? { sha: value.sha } : {}),
     ...(diffFiles !== undefined ? { diffFiles } : {}),
     ...(typeof value.diff === "string" && value.diff !== "" ? { diff: value.diff } : {}),
@@ -439,8 +441,12 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
       : []
     const trigger = raw.trigger === "Push" || raw.trigger === "Merge" ? raw.trigger : "NotArrived"
     const result = raw.result === "Passed" || raw.result === "Failed" || raw.result === "Cancelled" ? raw.result : "Running"
+    const complete = raw.position === ORDERED_CHECK_STAGES.length && detailStages.length === ORDERED_CHECK_STAGES.length
+      && ORDERED_CHECK_STAGES.every(([name], i) => detailStages[i]?.name === name && detailStages[i]?.state === "ok")
     const previewUrl = normalizePreviewUrl(typeof detailRec?.previewUrl === "string" ? detailRec.previewUrl : undefined)
     return {
+      ...(typeof detailRec?.runKey === "string" && (result !== "Passed" || complete) ? { runKey: detailRec.runKey } : {}),
+      ...(typeof detailRec?.thread === "string" ? { thread: detailRec.thread } : {}),
       trigger,
       position: num(raw.position),
       result,
@@ -460,7 +466,7 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
     const rawPreviews = Array.isArray(detailRec?.previews) ? detailRec.previews.filter(isRecord) : []
     const previews = rawPreviews.flatMap((entry) => {
       if (typeof entry.thread !== "number" || !Number.isSafeInteger(entry.thread) || entry.thread < 1) return []
-      const previewUrl = entry.state === "Live" && typeof entry.previewUrl === "string" ? normalizePreviewUrl(entry.previewUrl, entry.thread) : undefined
+      const previewUrl = entry.state === "Live" && typeof entry.previewUrl === "string" && typeof entry.sha === "string" ? normalizePreviewUrl(entry.previewUrl, entry.sha) : undefined
       const state = entry.state === "Lapsed" || entry.state === "Building" ? entry.state : previewUrl ? "Live" : "Failed"
       return [{
         thread: entry.thread,
@@ -553,6 +559,7 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
         restarted: raw.restarted === true,
         paused: raw.paused === true,
         starterLeft: raw.starterLeft === true,
+        merging: raw.merging === true,
         merged: raw.merged === true,
         messages,
         ...(draftAttachments !== undefined ? { draftAttachments } : {}),

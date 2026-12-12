@@ -373,6 +373,7 @@ function configOf(script: Script, port: number, newest: string): string {
     if (emitted.has(rawName)) continue
     const name = capnp(rawName)
     if (b.type === "plain_text" || b.type === "secret_text") bindings.push(`(name = ${name}, text = ${capnp(String(b.text ?? ""))})`)
+    else if (b.type === "assets") bindings.push(`(name = ${name}, service = "assets")`)
     else if (b.type === "json") bindings.push(`(name = ${name}, json = ${capnp(JSON.stringify(b.json ?? null))})`)
     else if (b.type === "durable_object_namespace" && classes.includes(String(b.class_name))) bindings.push(`(name = ${name}, durableObjectNamespace = (className = ${capnp(String(b.class_name))}))`)
   }
@@ -381,10 +382,13 @@ function configOf(script: Script, port: number, newest: string): string {
     return module === undefined ? "" : `(name = ${capnp(name)}, ${kindOf(module)} = embed ${capnp(`modules/${name}`)})`
   }).filter((line) => line !== "")
   const date = script.compatibilityDate > newest ? newest : script.compatibilityDate
+  const assets = script.bindings.some((b) => b.type === "assets")
+    ? `, (name = "assets", worker = (modules = [(name = "assets.mjs", esModule = embed "assets.mjs")], compatibilityDate = ${capnp(date)}))`
+    : ""
   return [
     `using Workerd = import "/workerd/workerd.capnp";`,
     `const config :Workerd.Config = (`,
-    `  services = [ (name = "main", worker = .main), (name = "durable", disk = (path = ${capnp(script.durableDir)}, writable = true)) ],`,
+    `  services = [ (name = "main", worker = .main), (name = "durable", disk = (path = ${capnp(script.durableDir)}, writable = true))${assets} ],`,
     `  sockets = [ (name = "http", address = ${capnp(`127.0.0.1:${port}`)}, http = (), service = "main") ],`,
     `);`,
     `const main :Workerd.Worker = (`,
@@ -746,9 +750,12 @@ effect function cfCustomHostnames(w: CfWorld, request: HttpServerRequest.HttpSer
     const params = query(request)
     const wanted = params.get("hostname.exact") ?? params.get("hostname")
     const found = [...w.hostnames.values()].filter((h) => h.zone === zone && (wanted === null || h.hostname === wanted))
+    const page = Number(params.get("page") ?? 1)
+    const perPage = Number(params.get("per_page") ?? 50)
+    if (!Number.isSafeInteger(page) || !Number.isSafeInteger(perPage) || page < 1 || perPage < 1) return try w.fail(400, 1000, "Invalid pagination")
     const views = []
-    for (const h of found) views.push(try hostnameViewOf(w, h))
-    return try w.ok(views, 200, { result_info: { page: 1, per_page: 50, count: views.length, total_count: views.length } })
+    for (const h of found.slice((page - 1) * perPage, page * perPage)) views.push(try hostnameViewOf(w, h))
+    return try w.ok(views, 200, { result_info: { page, per_page: perPage, count: views.length, total_count: found.length } })
   }
   const entry = id === undefined ? undefined : w.hostnames.get(id)
   if (entry === undefined || entry.zone !== zone) return try w.fail(404, 1436, "The custom hostname was not found.")
@@ -772,6 +779,19 @@ function dnsRecordView(record: DnsRecord) {
     ttl: record.ttl, proxied: record.proxied, proxiable: ["A", "AAAA", "CNAME"].includes(record.type),
     comment: record.comment, created_on: iso(record.createdOn), modified_on: iso(record.modifiedOn),
   }
+}
+
+effect function cfDnsQuery(w: CfWorld, request: HttpServerRequest.HttpServerRequest) {
+  const parameters = query(request)
+  const name = parameters.get("name")?.toLowerCase().replace(/\.$/, "")
+  if (request.method !== "GET" || !name || parameters.get("type") !== "TXT" ||
+      header(request, "accept") !== "application/dns-json" || header(request, "authorization") !== undefined) {
+    return try reply({ error: "Expected an anonymous DNS JSON TXT lookup" }, 400)
+  }
+  const records = [...w.dnsRecords.values()].filter((record) => record.name.toLowerCase().replace(/\.$/, "") === name)
+  const answers = records.filter((record) => record.type === "TXT").map((record) =>
+    ({ name, type: 16, TTL: record.ttl, data: JSON.stringify(record.content) }))
+  return try reply({ Status: records.length ? 0 : 3, TC: false, Question: [{ name, type: 16 }], Answer: answers })
 }
 
 effect function cfDnsRecords(w: CfWorld, request: HttpServerRequest.HttpServerRequest, zone: string, id: string | undefined) {
@@ -1166,10 +1186,36 @@ effect function cfScripts(w: CfWorld, request: HttpServerRequest.HttpServerReque
   return try w.ok({ ...(namespace !== "" ? { dispatch_namespace: namespace } : {}), script: w.scriptView(script), created_on: iso(script.createdOn), modified_on: iso(script.modifiedOn) })
 }
 
+function assetsModule(w: CfWorld, script: Script) {
+  const files = []
+  for (const [path, asset] of Object.entries(script.assets)) {
+    const stored = w.stored.get(`${script.account}/${asset.hash}`)
+    if (stored) files.push([path, [base64(stored.bytes), stored.type || "application/octet-stream"]])
+  }
+  const missing = script.assetConfig.not_found_handling
+  const fallback = missing === "single-page-application" ? "/index.html" : missing === "404-page" ? "/404.html" : null
+  return `const files = new Map(${JSON.stringify(files)});
+    export default { fetch(request) {
+      const path = new URL(request.url).pathname;
+      const choices = path.endsWith("/") ? [path + "index.html"] : [path, path + ".html", path + "/index.html"];
+      const name = choices.find(key => files.has(key)) ?? ${JSON.stringify(fallback)};
+      const file = files.get(name);
+      if (!file) return new Response("Not Found", { status: 404 });
+      return new Response(request.method === "HEAD" ? null : Uint8Array.from(atob(file[0]), ch => ch.charCodeAt(0)), {
+        status: name === "/404.html" && !path.startsWith("/404") ? 404 : 200,
+        headers: { "content-type": file[1] }
+      });
+    } };`
+}
+
 effect function cfBoot(w: CfWorld, script: Script) {
   const dir = `${w.root}/${randomToken(8)}`
   const port = try promise(() => freePort())
-  const files = (runner: Workerd) => ({ "config.capnp": configOf(script, port, runner.newestDate), ...Object.fromEntries(script.modules.map((m) => [`modules/${m.name}`, m.bytes])) })
+  const files = (runner: Workerd) => ({
+    "config.capnp": configOf(script, port, runner.newestDate),
+    ...(script.bindings.some((b) => b.type === "assets") ? { "assets.mjs": assetsModule(w, script) } : {}),
+    ...Object.fromEntries(script.modules.map((m) => [`modules/${m.name}`, m.bytes])),
+  })
   const prepared = (Effect.try(() => { const runner: Workerd = workerd(); writeTree(script.durableDir, { ".keep": "" }); writeTree(dir, files(runner)); return runner }) catch (error) => `workerd could not be prepared for ${script.name}: ${String(error.cause)}`)
   if (typeof prepared === "string") return unstarted(prepared)
   const runtime = serve(prepared.binary, dir, port)
@@ -1206,7 +1252,7 @@ effect function cfServed(w: CfWorld, request: HttpServerRequest.HttpServerReques
   const record = effect (status: number) => {
     w.invocations.push({ account: script.account, namespace: script.namespace, script: script.name, at: try w.controls.now, status, wallMs: (try Clock.currentTimeMillis) - begun })
   }
-  if (asset !== undefined || script.main === "") {
+  if ((asset !== undefined && script.assetConfig.run_worker_first !== true) || script.main === "") {
     const content = asset === undefined ? undefined : w.stored.get(`${script.account}/${script.assets[asset].hash}`)
     if (content === undefined) return HttpServerResponse.text("Not Found", { status: 404 })
     return HttpServerResponse.uint8Array(content.bytes, { status: asset === "/404.html" && !path.startsWith("/404") ? 404 : 200, contentType: content.type || "application/octet-stream" })
@@ -1361,6 +1407,7 @@ effect function cloudflareRunning(controls: Controls) {
     answer: (request: HttpServerRequest.HttpServerRequest, path: string) => effect {
       const parts = segments(path)
       if (parts[0] === "__twin" || parts[0] === "__control") return try cfControl(w, request, parts.slice(1))
+      if (parts[0] === "dns-query" && parts.length === 1) return try cfDnsQuery(w, request)
       if (parts[0] === "client" && parts[1] === "v4") {
         const response = try cfDispatchApi(w, request, parts)
         w.apiCalls.push({ method: request.method.toUpperCase(), path: path.split("?")[0], status: response.status })

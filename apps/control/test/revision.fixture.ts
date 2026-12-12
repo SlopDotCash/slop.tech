@@ -3,14 +3,16 @@ import { Schema } from "effect";
 
 const BoatCommand = Schema.Struct({
   command: Schema.String,
+  timeoutSeconds: Schema.Int.check(Schema.isGreaterThan(0)),
   env: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
 });
-const BoatCreate = Schema.Struct({ noEnv: Schema.Literal(true) });
+const BoatCreate = Schema.Struct({ noEnv: Schema.Literal(true), ttlSeconds: Schema.Int.check(Schema.isGreaterThan(0)) });
 
 export function stubBoatRevision(sha: string, repository?: { readonly accountId: string; readonly name: string }) {
   const commands: Array<typeof BoatCommand.Type> = [];
   const tokens: unknown[] = [];
-  const observations = { commands, sha, disposed: 0, created: 0, tokens };
+  const observations = { commands, sha, disposed: 0, created: 0, tokens, failNextCommand: false };
+  let remainingSeconds = 0;
   const upstreamFetch = globalThis.fetch;
   const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const request = new Request(input, init);
@@ -52,6 +54,11 @@ export function stubBoatRevision(sha: string, repository?: { readonly accountId:
     if (path.endsWith("/commands")) {
       const command = Schema.decodeUnknownSync(BoatCommand)(await request.json());
       commands.push(command);
+      remainingSeconds -= command.timeoutSeconds;
+      if (observations.failNextCommand || remainingSeconds <= 0) {
+        observations.failNextCommand = false;
+        return Response.json({ success: false, exitCode: 1, timedOut: remainingSeconds <= 0 });
+      }
       if (command.command.includes("check --frozen --json --timings")) {
         const results = ["model", "always", "sometimes", "replay", "types", "proof", "tests", "explore"]
           .map((stage) => ({ stage, ok: true }));
@@ -67,6 +74,7 @@ export function stubBoatRevision(sha: string, repository?: { readonly accountId:
     }
     const create = Schema.decodeUnknownSync(BoatCreate)(await request.json());
     assert.strictEqual(create.noEnv, true);
+    remainingSeconds = create.ttlSeconds;
     observations.created += 1;
     return Response.json({ sandbox: { id: "bx_fixture", state: "ready" } });
   });

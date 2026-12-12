@@ -1,6 +1,6 @@
-// spec/hosting/index.md, "Story: Ship to production safely"; spec/approvals/index.md, "Story: Step up for anything risky"
+// spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/approvals/index.md, "Story: Step up for anything risky"
 import { type AskId, ids, type IdemKey, type InstanceKey, type OrgId, type ProjectId, Transport } from "@vc/kit"
-import { callTool, subscribeInvalidation } from "../../transport.vibe"
+import { callTool, notifyInvalidation, subscribeInvalidation } from "../../transport.vibe"
 
 const Revision = Schema.Struct({
   revisionId: Schema.String.check(Schema.isMinLength(1)),
@@ -23,19 +23,47 @@ schema Release {
   production?: Production
 }
 schema ReadHosting { release?: Release }
+const Nonempty = Schema.String.check(Schema.isMinLength(1))
+schema RecordValue { type: "CNAME" | "TXT"; name: Nonempty; value: Nonempty }
+schema CustomDomain {
+  hostname: Nonempty
+  status: "pending" | "active" | "failed" | "removing"
+  records: ReadonlyArray<RecordValue>
+  checkedAt?: number
+  error?: Nonempty
+}
+const DomainQuote = Schema.Struct({
+  resource: Schema.Literal("DomainFee"),
+  quotedMonthlyCents: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+})
+const DomainInfo = Schema.Struct({
+  app: Schema.Struct({
+    domain: Schema.Literals(["NoDomain", "AwaitingRecord", "Serving"]),
+    hostname: Schema.String,
+    paused: Schema.Boolean,
+    stopped: Schema.Boolean,
+  }),
+  customDomainsAvailable: Schema.Boolean,
+  customDomain: Schema.optional(CustomDomain),
+  quotes: Schema.Struct({ domain: Schema.optional(DomainQuote) }),
+})
+export type DomainInfo = typeof DomainInfo.Type
+export type HostingRelease = typeof Release.Type
 
 export type ReleaseCandidate = typeof Candidate.Type
 export type ReleaseAction = "requestApproval" | "approve" | "promote"
 export interface ReleaseProject { readonly org: OrgId; readonly project: ProjectId }
 
-const releaseChanges = new Set(["tool:hosting_requestApproval", "tool:hosting_approve", "tool:hosting_promote"])
+const hostingChanges = new Set(["tool:hosting_requestApproval", "tool:hosting_approve", "tool:hosting_promote", "tool:hosting_addDomain", "tool:hosting_removeDomain"])
+const hostingTopic = (project: ReleaseProject) => `hosting:${project.org}/${project.project}`
+export const refreshHosting = (project: ReleaseProject) => notifyInvalidation(hostingTopic(project))
 type Refresh = "idle" | "publishing" | "retry"
 
-export function watchRelease(project: ReleaseProject) {
+export function watchHosting(project: ReleaseProject) {
   return Stream.unwrap(effect {
     const changes = try Queue.sliding<void>(1)
     const unsubscribe = subscribeInvalidation((topic) => {
-      if (releaseChanges.has(topic)) Queue.offerUnsafe(changes, undefined)
+      if (hostingChanges.has(topic) || topic === hostingTopic(project)) Queue.offerUnsafe(changes, undefined)
     })
     try Effect.addFinalizer(() => Effect.sync(unsubscribe))
     const frames = (try Transport).watch({ kind: "project", ...project }, "hosting", "" as InstanceKey)
@@ -46,12 +74,12 @@ export function watchRelease(project: ReleaseProject) {
       else try Effect.raceFirst(Queue.take(changes), Effect.sleep(refresh === "publishing" ? "1 second" : "3 seconds"))
       const reply = callTool("hosting_readHosting", project) catch () => undefined
       if (reply === undefined) return [undefined, "retry"] as const
-      const result = Schema.decodeUnknownOption(ReadHosting)(reply.kind === "done" ? reply.value : undefined)
-      if (Option.isNone(result)) return [undefined, refresh] as const
-      const release = result.value.release
+      if (reply.kind !== "done") return [undefined, "idle"] as const
+      const release = Option.getOrUndefined(Schema.decodeUnknownOption(ReadHosting)(reply.value))?.release
+      const domain = Option.getOrUndefined(Schema.decodeUnknownOption(DomainInfo)(reply.value))
       const approval = release?.approval
       const publishing = approval?.status === "publishing" && !sameRelease(release?.production, approval)
-      return [release, publishing ? "publishing" : "idle"] as const
+      return [{ release, domain }, publishing ? "publishing" : "idle"] as const
     })
   })
 }

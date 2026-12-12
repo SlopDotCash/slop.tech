@@ -128,8 +128,7 @@ function toolFor(run: Run, key: string, event: Event, by: unknown): { readonly t
     case "answer": return { tool: "chat_answer", input: base };
     case "continueThread": return { tool: "chat_continueThread", input: base };
     case "setAutoMerge": return { tool: "chat_setAutoMerge", input: { ...base, allowed: event.allowed } };
-    case "mergeThread": return { tool: "chat_mergeThread", input: base };
-    case "mergeReady": return { tool: "chat_mergeReady", input: base };
+    case "requestMerge": return { tool: event.readyOnly ? "chat_mergeReady" : "chat_mergeThread", input: base };
     case "rebase": return { tool: "chat_rebase", input: base };
     case "stopGoal": return { tool: "chat_stopGoal", input: base };
     case "addToGoal": return { tool: "chat_addToGoal", input: base };
@@ -148,6 +147,9 @@ function toolFor(run: Run, key: string, event: Event, by: unknown): { readonly t
     case "halt":
     case "handIn":
     case "loseStarter":
+    case "mergeThread":
+    case "mergeReady":
+    case "mergeFailed":
     case "recordChecks":
     case "reopen":
     case "runCommand":

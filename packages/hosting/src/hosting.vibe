@@ -1,5 +1,5 @@
 // spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Take it back"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Watch logs, requests, errors and cost"; spec/hosting/index.md, "Story: Wire and tool bindings for hosting"
-import { CellStore, RevisionChecksSchema, SourceRevisionSchema, accept, bindTools, defineArea, emit, host, shown, threadNumberOf, wholeState } from "@vc/kit"
+import { CellStore, RevisionChecksSchema, SourceRevisionSchema, accept, bindTools, defineArea, emit, host, ids, shown, threadNumberOf, wholeState } from "@vc/kit"
 import type { Acting, AreaModule, CellRef, Endpoints, GenMachine, InstanceKey, Instant, TimerTicks, Job, Lens, OrgId, ProjectId, RevisionChecks, SourceRevision, WireInstance } from "@vc/kit"
 import {
   acceptApprovalsApproveHosting,
@@ -14,9 +14,10 @@ import {
   acceptChecksPassMainHosting,
   acceptChecksReceiveMainPush,
   acceptProjectsMirrorHosting,
-  emitHostingAcceptFeeBilling,
+  canBillDomain,
+  canSeeRecord,
+  domainMonthlyProviderCents,
   emitHostingChargeBilling,
-  emitHostingDropFeeBilling,
   emitHostingPromoteProjects,
   emitHostingRequestApprovals,
   isLive,
@@ -25,6 +26,7 @@ import {
   observabilityFor,
   parseEvent,
   previewDays,
+  seeRecord,
   toolAcceptBuilderFee,
   toolAcceptDomainFee,
   toolAddDomain,
@@ -77,9 +79,9 @@ import {
   type RailwayConfig,
 } from "./railway.ts"
 import {
-  activationFor, approveCandidate, beginActivation, checkedCandidate, currentMainRevision, decodeCandidate,
+  activationFor, approveCandidate, beginActivation, checkedCandidate, currentMainRevision, decodeCandidate, deferMainChecks,
   finishActivation, readRelease, recordMainRevision, requestCandidate, requireCandidate,
-  type PublicationCandidate, type PublicationWork,
+  DomainClaim, type DomainService, type PublicationCandidate, type PublicationWork,
 } from "./release.vibe"
 
 export error HostingProviderError { retryable: boolean; message: string }
@@ -137,6 +139,7 @@ export service HostingProvider {
 }
 
 type HostingDetail = {
+  readonly domainUsage?: { readonly hostname: string; readonly period: string; readonly quotedMonthlyCents: number }
   readonly org?: string
   readonly project?: string
   readonly thread?: number
@@ -215,7 +218,7 @@ effect function readAllStoredPreviews(key: InstanceKey): ReadonlyArray<PreviewRe
 }
 
 const baseHostingLens = wholeState<App, App>(decodeState, initial)
-const hostingLens: Lens<App, App, HostingDetail> = {
+const hostingLens = (work?: PublicationWork): Lens<App, App, HostingDetail> => ({
   load: (key: InstanceKey) => baseHostingLens.load(key),
   write: (key: InstanceKey, accepted: App, detail: HostingDetail) => effect {
     try baseHostingLens.write(key, accepted, undefined)
@@ -225,15 +228,11 @@ const hostingLens: Lens<App, App, HostingDetail> = {
     if (detail?.thread !== undefined) {
       const existing = try readStoredPreview(key, detail.thread)
       const currentState = accepted.previews[detail.thread]?.state
-      const state: PreviewRecord["state"] = currentState === "Live"
-        ? "Live"
-        : currentState === "Lapsed"
-          ? "Lapsed"
-          : "Building"
+      const state: PreviewRecord["state"] = currentState === "Lapsed" ? "Lapsed" : "Building"
       const scriptName = detail.checked?.outcome.kind === "passed"
         ? detail.checked.outcome.artifact.scriptName
-        : (existing?.scriptName ?? previewScriptName(key || "app", detail.thread))
-      const previewUrl = existing?.previewUrl ?? ""
+        : previewScriptName(key || "app", detail.thread)
+      const previewUrl = ""
       const nextThreadId = detail.threadId ?? existing?.threadId
       const nextSha = detail.sha ?? detail.checked?.source.sha ?? existing?.sha
       try writeStoredPreview(key, {
@@ -261,12 +260,17 @@ const hostingLens: Lens<App, App, HostingDetail> = {
     const byThread = new Map<number, PreviewRecord>()
     for (const item of stored) {
       const appPreview = app.previews[item.thread]
-      const reconciledState: PreviewRecord["state"] = appPreview?.state === "Lapsed"
-        ? "Lapsed"
-        : appPreview?.state === "Live" && item.state === "Building"
-          ? "Live"
-          : item.state
-      byThread.set(item.thread, { ...item, state: reconciledState })
+      const reconciledState: PreviewRecord["state"] = appPreview?.state === "Lapsed" ? "Lapsed" : item.state
+      let previewUrl = ""
+      if (reconciledState === "Live" && appPreview?.state === "Live" && !app.paused && !app.stopped) {
+        if (!work?.issuePreview) previewUrl = item.previewUrl
+        else if (item.sha && item.threadId && item.previewUrl) {
+          previewUrl = work.issuePreview({
+            registration: item.previewUrl, thread: item.thread, threadId: item.threadId, sha: item.sha, scriptName: item.scriptName,
+          }) catch () => ""
+        }
+      }
+      byThread.set(item.thread, { ...item, previewUrl, state: reconciledState })
     }
     for (const thread of app.threads) {
       if (byThread.has(thread)) continue
@@ -276,7 +280,7 @@ const hostingLens: Lens<App, App, HostingDetail> = {
         thread,
         scriptName: previewScriptName(key || "app", thread),
         previewUrl: "",
-        state: appPreview.state === "Lapsed" ? "Lapsed" : "Live",
+        state: appPreview.state === "Lapsed" ? "Lapsed" : "Building",
         updatedAt: 0,
       })
     }
@@ -290,7 +294,7 @@ const hostingLens: Lens<App, App, HostingDetail> = {
     }
     return [row]
   },
-}
+})
 
 effect function readHostingState(key: InstanceKey): App!! {
   const store = try Effect.serviceOption(CellStore)
@@ -732,7 +736,7 @@ function makeDeployPreviewJob(work?: PublicationWork): Job<HostingEvent, App, Ho
           ) catch () => undefined
           if (uploaded === undefined) state = "Failed"
         }
-        let previewUrl = previewUrlForCell(cell, key as string, jobInput.thread, domain)
+        let previewUrl = ""
         if (state === "Live" && work?.registerPreview !== undefined && cell.kind === "project") {
           const registered = work.registerPreview({
             org: cell.org as string,
@@ -740,12 +744,18 @@ function makeDeployPreviewJob(work?: PublicationWork): Job<HostingEvent, App, Ho
             orgSlug: orgSlugOf(cell, key as string),
             projectSlug: projectSlugOf(cell, key as string),
             thread: jobInput.thread,
+            version: jobInput.version,
             ...(jobInput.threadId !== undefined ? { threadId: jobInput.threadId } : {}),
             scriptName: jobInput.scriptName,
             ...(jobInput.sha !== undefined ? { sha: jobInput.sha } : {}),
             previewDomain: domain,
           }) catch () => undefined
-          if (registered !== undefined && registered !== "") previewUrl = registered
+          if (registered) previewUrl = registered
+          else state = "Failed"
+        } else if (state === "Live" && work === undefined && !jobInput.uploadedAlready) {
+          previewUrl = previewUrlForCell(cell, key as string, jobInput.thread, domain)
+        } else {
+          state = "Failed"
         }
         const record: PreviewRecord = {
           thread: jobInput.thread,
@@ -758,9 +768,13 @@ function makeDeployPreviewJob(work?: PublicationWork): Job<HostingEvent, App, Ho
         }
         return { events: [] as ReadonlyArray<HostingEvent>, result: record }
       },
-    complete: (key, _input, result) => effect {
+    complete: (key, input, result) => effect {
       const record = Schema.decodeUnknownOption(StoredPreviewRow)(result)
       if (Option.isSome(record)) {
+        const prepared = Schema.decodeUnknownOption(DeployPreviewJobInput)(input)
+        const current = try readStoredPreview(key, record.value.thread)
+        if (Option.isNone(prepared) || !current || current.state !== "Building" || current.sha !== record.value.sha ||
+            current.threadId !== record.value.threadId || (prepared.value.uploadedAlready && current.scriptName !== record.value.scriptName)) return { kind: "stale" as const }
         try writeStoredPreview(key, record.value)
       }
     },
@@ -951,10 +965,7 @@ function publishManagedRevision(work?: PublicationWork): Job<HostingEvent, App> 
         if (failure.retryable && !lastAttempt) throw failure
         return undefined
       }
-      return {
-        events: [{ type: url === undefined ? "failPromote" as const : "promote" as const, branch: 0 }],
-        result: { url },
-      }
+      return { events: [], result: { url } }
     },
     complete: (key, input, raw) => effect {
       const candidate = decodeCandidate(input) catch () => undefined
@@ -962,15 +973,124 @@ function publishManagedRevision(work?: PublicationWork): Job<HostingEvent, App> 
       if (candidate === undefined || Option.isNone(result) || (try activationFor(key, candidate)) !== "publishing") {
         return { kind: "stale" as const }
       }
-      try finishActivation(key, candidate, result.value.url)
-      return { kind: "accepted" as const, detail: { publishedRevision: true } }
+      const app = try readHostingState(key)
+      const authorized = app.checked[0] === candidate.version && app.requests.some((entry) =>
+        entry.branch === 0 && entry.version === candidate.version && entry.given)
+      const checked = try finishActivation(key, candidate, result.value.url)
+      const events: HostingEvent[] = []
+      if (authorized && !app.stopped) events.push({ type: result.value.url === undefined ? "failPromote" : "promote", branch: 0 })
+      if (checked) events.push({ type: "passMainChecks" })
+      return { kind: "accepted" as const, detail: { publishedRevision: true, checked }, events }
+    },
+  }
+}
+
+schema DomainSync {
+  claim: DomainClaim
+  remove: boolean
+}
+
+schema DomainReceipt {
+  claim: DomainClaim
+  quotedMonthlyCents: number
+  status: "active" | "pending" | "removing" | "failed"
+  checkedAt?: number
+}
+
+const storedDomain = Schema.fromJsonString(DomainReceipt)
+const domainOutcome = Schema.Literals(["pending", "active", "failed", "removed"])
+const domainQuote = quoteMonthlyFee("DomainFee", domainMonthlyProviderCents)
+
+effect function domainFor(key: InstanceKey) {
+  const store = try CellStore
+  const [row] = store.rows<{ readonly body: string }>("select body from row where area = 'hosting' and kind = 'domain' and id = ?", key)
+  return Option.getOrUndefined(Schema.decodeUnknownOption(storedDomain)(row?.body))
+}
+
+effect function saveDomain(key: InstanceKey, receipt: DomainReceipt) {
+  const store = try CellStore
+  store.run(
+    "insert into row (area, kind, id, body) values ('hosting', 'domain', ?, ?) on conflict (area, kind, id) do update set body = excluded.body",
+    key, JSON.stringify(receipt),
+  )
+}
+
+function domainView(receipt: DomainReceipt) {
+  const { claim, status, checkedAt } = receipt
+  return {
+    hostname: claim.hostname, status, checkedAt, quotedMonthlyCents: receipt.quotedMonthlyCents,
+    records: [
+      { type: "TXT" as const, name: `_slop.${claim.hostname}`, value: `slop=${claim.claimId}` },
+      { type: "CNAME" as const, name: claim.hostname, value: "customers.slop.tech" },
+    ],
+    ...(status === "failed" ? { error: "Cloudflare could not verify this hostname. Check the DNS records and try again." } : {}),
+  }
+}
+
+function manageDomain(service?: DomainService): Job<HostingEvent, App> {
+  return {
+    name: "hosting_manage_domain",
+    when: (_after, event) => event.type === "addDomain" || event.type === "removeDomain",
+    prepare: ({ cell, key, accepted, event }) => effect {
+      if (!service || cell.kind !== "project" || key !== "") throw { kind: "NotAnInput" as const, issues: "Domain service unavailable" }
+      const previous = try domainFor(key)
+      const remove = event.type === "removeDomain"
+      if (remove ? !previous : !!previous) throw { kind: "NotAnInput" as const, issues: "Refresh the domain before continuing" }
+      const claim: DomainClaim = previous?.claim ?? {
+        org: cell.org, project: cell.project, hostname: accepted.hostname, claimId: ids.make("DomainClaim"),
+      }
+      try saveDomain(key, { claim, status: remove ? "removing" : "pending", quotedMonthlyCents: previous?.quotedMonthlyCents ?? domainQuote.quotedMonthlyCents })
+      return { kind: "run" as const, input: { claim, remove } satisfies DomainSync }
+    },
+    perform: (_key, _accepted, _idem, { input }) => effect {
+      const decoded = Schema.decodeUnknownOption(DomainSync)(input)
+      if (!service || Option.isNone(decoded)) throw { retryable: true }
+      const { claim, remove } = decoded.value
+      const status = service.sync(claim, remove) catch () => "failed" as const
+      return { events: [], result: status }
+    },
+    complete: (key, input, raw, now) => effect {
+      const job = Schema.decodeUnknownOption(DomainSync)(input)
+      const outcome = Schema.decodeUnknownOption(domainOutcome)(raw)
+      const current = try domainFor(key)
+      if (!current || Option.isNone(job) || Option.isNone(outcome) || current.claim.claimId !== job.value.claim.claimId ||
+          (current.status === "removing") !== job.value.remove) return { kind: "stale" as const }
+      const { claim, remove } = job.value
+      if (outcome.value === "removed" && remove) {
+        const store = try CellStore
+        store.run("delete from row where area = 'hosting' and kind = 'domain' and id = ?", key)
+        return
+      }
+      const status = remove ? "removing" as const : outcome.value === "removed" ? "failed" as const : outcome.value
+      const events: Array<HostingEvent> = []
+      let detail: HostingDetail
+      if (status === "active") {
+        const app = try baseHostingLens.load(key)
+        if (app.hostname !== claim.hostname) return { kind: "stale" as const }
+        const activating = canSeeRecord(app)
+        if (activating) events.push({ type: "seeRecord" })
+        if (canBillDomain(activating ? seeRecord(app) : app) && current.quotedMonthlyCents === domainQuote.quotedMonthlyCents) {
+          const store = try CellStore
+          const period = new Date(now).toISOString().slice(0, 7)
+          const id = JSON.stringify([claim.hostname, period])
+          const [measured] = store.rows("select id from row where area = 'hosting' and kind = 'domainUsage' and id = ?", id)
+          if (!measured) {
+            detail = { domainUsage: { hostname: claim.hostname, period, quotedMonthlyCents: current.quotedMonthlyCents } }
+            store.run("insert into row (area, kind, id, body) values ('hosting', 'domainUsage', ?, ?)", id, JSON.stringify(detail.domainUsage))
+            events.push({ type: "billDomain" })
+          }
+        }
+      }
+      try saveDomain(key, { ...current, status, checkedAt: now })
+      const afterMs = status === "active" ? 4 * 60 * 60_000 : status === "failed" ? 15 * 60_000 : 60_000
+      return { kind: "accepted" as const, detail, events, next: { afterMs, input: job.value } }
     },
   }
 }
 
 const hostingHost = host<App, HostingEvent, Role, App, HostingDetail, HostingProvider>(hostingMachine, {
   cell: "project",
-  lens: hostingLens,
+  lens: hostingLens(),
   self: hostingSelf,
   reads: () => "Build",
   clock: hostingClock,
@@ -984,7 +1104,8 @@ schema BranchInput { org: string; project: string; key?: string; branch: number;
 schema RollBackInput { org: string; project: string; key?: string; version: number }
 schema RestoreToCopyInput { org: string; project: string; key?: string; point: number }
 schema BuilderFeeInput { org: string; project: string; key?: string; fee: "PostgresFee" | "ServiceFee" }
-schema DomainInput { org: string; project: string; key?: string; hostname: string }
+schema DomainInput { org: string; project: string; key?: string; hostname: string; quotedMonthlyCents?: number }
+schema RemoveDomainInput { org: string; project: string; key?: string; hostname?: string }
 
 const PasskeyApproveInput = Schema.Struct({
   org: shown(Schema.String),
@@ -1024,7 +1145,7 @@ function projectAt(input: { readonly org: string; readonly project: string; read
   }
 }
 
-const hostingTools = bindTools(
+const hostingTools = (domains: DomainService | "standalone" | undefined) => bindTools(
   {
     readHosting: toolReadHosting,
     readObservability: toolReadObservability,
@@ -1065,7 +1186,7 @@ const hostingTools = bindTools(
     setProductionSecret: PasskeySecretSetInput,
     removeSecret: PasskeySecretRemoveInput,
     addDomain: DomainInput,
-    removeDomain: ProjectRefInput,
+    removeDomain: RemoveDomainInput,
   },
   {
     readHosting: {
@@ -1075,15 +1196,18 @@ const hostingTools = bindTools(
           const key = (input.key ?? "") as InstanceKey
           const app = try readHostingState(key)
           const release = try withReleaseStore(readRelease(key, app), Effect.succeed(undefined))
+          const receipt = try withReleaseStore(domainFor(key), Effect.succeed(undefined))
           return {
             app,
+            customDomainsAvailable: !!domains && domains !== "standalone" && key === "" && release?.production?.status === "live",
+            ...(receipt ? { customDomain: domainView(receipt) } : {}),
             ...(release === undefined ? {} : { release }),
             previewDays,
             logRetentionDays,
             quotes: {
               postgres: quoteMonthlyFee("PostgresFee", 500),
               service: quoteMonthlyFee("ServiceFee", 500),
-              domain: quoteMonthlyFee("DomainFee", 200),
+              domain: domainQuote,
             },
           }
         },
@@ -1164,8 +1288,10 @@ const hostingTools = bindTools(
     },
     acceptDomainFee: {
       at: projectAt,
-      run: (acting, input, send) =>
-        send((input.key ?? "") as InstanceKey, { type: "acceptDomainFee" }, roleOf(acting)),
+      run: (acting, input, send) => effect {
+        if (domains !== "standalone") throw { kind: "NotAnInput" as const, issues: "Confirm the hostname and monthly price together" }
+        return try send((input.key ?? "") as InstanceKey, { type: "acceptDomainFee" }, roleOf(acting))
+      },
     },
     acceptBuilderFee: {
       at: projectAt,
@@ -1216,13 +1342,32 @@ const hostingTools = bindTools(
     },
     addDomain: {
       at: projectAt,
-      run: (acting, input, send) =>
-        send((input.key ?? "") as InstanceKey, { type: "addDomain", hostname: input.hostname }, roleOf(acting)),
+      run: (acting, input, send) => effect {
+        const key = (input.key ?? "") as InstanceKey
+        const hostname = input.hostname.trim().toLowerCase()
+        if (domains !== "standalone") {
+          if (!domains || key !== "" || !domains.valid(hostname) || input.quotedMonthlyCents !== domainQuote.quotedMonthlyCents) {
+            throw { kind: "NotAnInput" as const, issues: "Check the hostname and current monthly quote" }
+          }
+          const app = try readHostingState(key)
+          const release = try withReleaseStore(readRelease(key, app), Effect.succeed(undefined))
+          if (release?.production?.status !== "live" || app.domain !== "NoDomain" || (try withReleaseStore(domainFor(key), Effect.succeed(undefined)))) {
+            throw { kind: "NotAnInput" as const, issues: "Publish production and finish any domain removal before linking a domain" }
+          }
+          try send(key, { type: "acceptDomainFee" }, roleOf(acting))
+        }
+        return try send(key, { type: "addDomain", hostname }, roleOf(acting))
+      },
     },
     removeDomain: {
       at: projectAt,
-      run: (acting, input, send) =>
-        send((input.key ?? "") as InstanceKey, { type: "removeDomain" }, roleOf(acting)),
+      run: (acting, input, send) => effect {
+        const key = (input.key ?? "") as InstanceKey
+        if (domains !== "standalone" && (!domains || key !== "" || input.hostname !== (try readHostingState(key)).hostname)) {
+          throw { kind: "NotAnInput" as const, issues: "Confirm the current hostname before removal" }
+        }
+        return try send(key, { type: "removeDomain" }, roleOf(acting))
+      },
     },
   },
 )
@@ -1230,30 +1375,12 @@ const hostingTools = bindTools(
 const hostingEmits = [
   emit<App, HostingDetail, { readonly cost: number; readonly costCents: number; readonly meter: "Production"; readonly inProject: true; readonly requests: number; readonly errors: number }>(
     emitHostingChargeBilling,
-    (after, before) => {
+    (after, before, detail) => {
       const prev = before as App
       const delta = after.resourceCostCents - prev.resourceCostCents
       return delta > 0
-        ? { cost: delta, costCents: delta, meter: "Production" as const, inProject: true as const, requests: after.requestsLogged, errors: after.errorsLogged }
-        : undefined
-    },
-    (_msg, from) => ({ cell: { kind: "org", org: orgOf(from) }, key: "" as InstanceKey }),
-  ),
-  emit<App, HostingDetail, { readonly fees: ReadonlyArray<FixedFee> }>(
-    emitHostingAcceptFeeBilling,
-    (after, before) => {
-      const prev = before as App
-      const added = after.fees.filter((f) => !prev.fees.includes(f))
-      return added.length > 0 ? { fees: added } : undefined
-    },
-    (_msg, from) => ({ cell: { kind: "org", org: orgOf(from) }, key: "" as InstanceKey }),
-  ),
-  emit<App, HostingDetail, { readonly fee: "DomainFee" }>(
-    emitHostingDropFeeBilling,
-    (after, before) => {
-      const prev = before as App
-      return prev.fees.includes("DomainFee") && !after.fees.includes("DomainFee")
-        ? { fee: "DomainFee" as const }
+        ? { cost: delta, costCents: delta, meter: "Production" as const, inProject: true as const, requests: after.requestsLogged, errors: after.errorsLogged,
+            ...(detail?.domainUsage ? { domainUsage: detail.domainUsage } : {}) }
         : undefined
     },
     (_msg, from) => ({ cell: { kind: "org", org: orgOf(from) }, key: "" as InstanceKey }),
@@ -1414,7 +1541,7 @@ const hostingListeners = [
 const hostingArea = {
   name: "hosting",
   hosts: [hostingHost],
-  tools: hostingTools,
+  tools: hostingTools("standalone"),
   emits: hostingEmits,
   accepts: hostingAccepts,
   listens: hostingListeners,
@@ -1440,8 +1567,9 @@ export const hosting: AreaModule<"hosting"> = defineArea(hostingArea)
 
 const CheckedMainWire = Schema.Struct({ checked: Schema.optional(RevisionChecksSchema) })
 
-export function hostingWithPublication(work?: PublicationWork): AreaModule<"hosting"> {
-  const legacyJobs = hostingHost.jobs.map((job) => {
+export function hostingWithPublication(work?: PublicationWork, domains?: DomainService): AreaModule<"hosting"> {
+  const legacyJobs = hostingHost.jobs.filter((job) => job !== ensureReadyThreadPushedJob).map((job) => {
+    if (job.name === "hosting_manage_domain") return manageDomain(domains)
     if (job.name === "hosting_deploy_preview") return makeDeployPreviewJob(work)
     if (job.name !== "hosting_deploy_production") return job
     return {
@@ -1454,7 +1582,8 @@ export function hostingWithPublication(work?: PublicationWork): AreaModule<"host
   })
   return defineArea({
   ...hostingArea,
-  hosts: [{ ...hostingHost, jobs: [...legacyJobs, recordCheckedRevision, requireManagedApproval, publishManagedRevision(work)] }],
+  tools: hostingTools(domains),
+  hosts: [{ ...hostingHost, lens: hostingLens(work), jobs: [...legacyJobs, recordCheckedRevision, requireManagedApproval, publishManagedRevision(work)] }],
   accepts: [
     ...hostingAccepts.filter((rule) => rule.wire.name !== acceptChecksPassMainHosting.name),
     accept<HostingEvent, Role, HostingDetail, typeof ThreadPushWire.Type>(
@@ -1476,13 +1605,23 @@ export function hostingWithPublication(work?: PublicationWork): AreaModule<"host
     accept<HostingEvent, Role, HostingDetail, SourceRevision>(
       acceptChecksReceiveMainPush,
       SourceRevisionSchema,
-      (source) => ({ event: { type: "receiveMainPush" }, detail: { source } }),
+      (source, cause, _key, target) => effect {
+        if (target.kind !== "project" || cause.area !== "checks" || cause.cell.kind !== "project" ||
+            target.org !== source.org || target.project !== source.project || source.ref !== "refs/heads/main" ||
+            cause.cell.org !== target.org || cause.cell.project !== target.project) return []
+        return [{ event: { type: "receiveMainPush" as const }, detail: { source } }]
+      },
       () => hostingSelf,
     ),
     accept<HostingEvent, Role, HostingDetail, typeof CheckedMainWire.Type>(
       acceptChecksPassMainHosting,
       CheckedMainWire,
-      (result) => ({ event: { type: "passMainChecks" }, detail: { checked: result.checked } }),
+      (result, cause, key, target) => effect {
+        if (target.kind !== "project" || cause.area !== "checks" || cause.cell.kind !== "project" ||
+            cause.cell.org !== target.org || cause.cell.project !== target.project ||
+            (try deferMainChecks(key, result.checked))) return []
+        return [{ event: { type: "passMainChecks" as const }, detail: { checked: result.checked } }]
+      },
       () => hostingSelf,
     ),
   ],

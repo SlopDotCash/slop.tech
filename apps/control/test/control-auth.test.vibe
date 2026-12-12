@@ -40,6 +40,7 @@ import { Cells } from "../src/cells.vibe"
 import { handleBrowserAuth } from "../src/browser-auth-cookies.vibe"
 import { ListsService } from "../src/lists.vibe"
 import { memoryD1 } from "./d1.ts"
+import { projectAfterPump } from "../src/lists.vibe"
 import {
   capped,
   container,
@@ -1291,6 +1292,7 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
     const mem = memoryD1()
     const lists = d1ListsStore(mem.db)
     const cells = try inCells(areas, {
+      afterPump: (ref, db, now) => projectAfterPump(lists, db, ref, now),
       policy: policiesFor("20"),
       dir: scratchDir(),
       secrets: {
@@ -1357,9 +1359,7 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
       body: JSON.stringify({ reply: { kind: "text", text: JSON.stringify({
         summary: "Created the task list.",
         files: [
-          { path: "index.html", content: "<!doctype html><main><ul><li>Buy bread</li></ul></main>" },
-          { path: "src/App.tsx", content: "export function App() { return <main><ul><li>Buy bread</li></ul></main> }" },
-          { path: "src/styles.css", content: "ul { display: grid }" },
+          { path: "src/App.tsx", content: 'import type { AppProps } from "./Screen.tsx"\nexport default function App({state,send}: AppProps) { return <main><button onClick={() => void send({type:"add",label:"Buy bread"})}>Buy bread</button><ul>{state.items.map(item => <li key={item.id}>{item.label}</li>)}</ul></main> }' },
         ],
       }) } }),
     }))
@@ -1426,12 +1426,16 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
       assert.strictEqual((projectItems[0]?.data as { readonly running?: number } | undefined)?.running, 1)
       assert.isAtLeast(((activityList.body as { readonly items?: ReadonlyArray<unknown> }).items ?? []).length, 2)
 
-      const builtFrame = (watchedBuilt.frame as { readonly frame?: { readonly state?: { readonly stage?: string }; readonly rows?: ReadonlyArray<Record<string, unknown>> } })?.frame
+      const builtFrame = (watchedBuilt.frame as { readonly frame?: { readonly state?: { readonly stage?: string; readonly checksPassed?: boolean }; readonly rows?: ReadonlyArray<Record<string, unknown>> } })?.frame
       assert.strictEqual(builtFrame?.state?.stage, "Review")
-      const builtMeta = builtFrame?.rows?.[0] as { readonly buildState?: { readonly phase?: string; readonly previewUrl?: string; readonly diffFiles?: ReadonlyArray<unknown> } } | undefined
-      assert.strictEqual(builtMeta?.buildState?.phase, "ready")
-      assert.isTrue((builtMeta?.buildState?.previewUrl ?? "").endsWith(".preview-staging.slop.tech"))
-      assert.isAtLeast((builtMeta?.buildState?.diffFiles ?? []).length, 3)
+      const builtMeta = builtFrame?.rows?.[0] as { readonly buildState?: { readonly phase?: string; readonly previewUrl?: string; readonly diffFiles?: ReadonlyArray<{ readonly path: string; readonly patch: string }>; readonly runKey?: string; readonly sha?: string } } | undefined
+      assert.strictEqual(builtFrame?.state?.checksPassed, true)
+      assert.strictEqual(builtMeta?.buildState?.phase, "previewing")
+      assert.strictEqual(builtMeta?.buildState?.runKey, `refs/heads/thread/${threadId}:${builtMeta?.buildState?.sha}`)
+      assert.isUndefined(builtMeta?.buildState?.previewUrl)
+      const changes = builtMeta?.buildState?.diffFiles ?? []
+      assert.deepEqual(changes.map(({ path }) => path), ["src/App.tsx"])
+      assert.include(changes[0]?.patch ?? "", "Buy bread")
 
       assert.strictEqual(merged.status, 200)
       const mergedThreads = (threadsAfterMerge.body as { readonly items?: ReadonlyArray<Record<string, unknown>> }).items ?? []

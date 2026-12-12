@@ -1,7 +1,7 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/checks/index.md, "Story: Check every change"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/handoff/index.md, "Story: Start on my computer, continue in the browser"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/containers/index.md, "Story: Pay only for seconds that work"; spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/keys/index.md, "Story: Redeem a key"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Close the organization"; spec/approvals/index.md, "Story: Step up for anything risky"
 // @vitest-environment happy-dom
 import { assert, it } from "@effect/vitest"
-import { type IdemKey, type InstanceKey, type OrgId, Transport } from "@vc/kit"
+import { type IdemKey, type InstanceKey, type OrgId, ids, threadNumberOf, Transport } from "@vc/kit"
 import { Layer, ManagedRuntime, Option, Stream } from "effect"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
@@ -44,6 +44,15 @@ const sseResponse = (chunks: ReadonlyArray<string>, keepOpen = false, subscribe?
   )
 
 type Role = "Owner" | "Admin" | "Developer" | "Billing"
+
+const chatOrg = ids.make("OrgId")
+const chatProject = ids.make("ProjectId")
+const chatThread = ids.make("ThreadId")
+const chatSha = "b".repeat(40)
+const chatRun = `refs/heads/thread/${chatThread}:${chatSha}`
+const chatHosting = `project:${chatOrg}/${chatProject}/hosting/`
+const chatChecks = `project:${chatOrg}/${chatProject}/checks/${chatRun}`
+const chatPreview = `https://tenant.slop.tech/_slop/preview/${"f".repeat(64)}/${chatSha}/`
 
 interface FakeServerOptions {
   readonly membership?: unknown
@@ -99,13 +108,15 @@ function makeFakeServer(options: FakeServerOptions = {}) {
         { id: "a2", what: "Invited sam@tidewater.example", by: "Mara Okafor", channel: "Browser", kind: "members", minutesAgo: 90 },
       ],
     },
-    "project:tidewater/harbor/hosting/": { pushed: 1, production: 0, paused: false, stopped: false },
-    "thread:tidewater/harbor/t1/chat/": {
+    [`org:${chatOrg}/identity/mara`]: { name: "Tidewater Studio", role },
+    [chatHosting]: { pushed: 1, production: 0, paused: false, stopped: false },
+    [chatChecks]: { trigger: "Push", position: 10, result: "Passed" },
+    [`thread:${chatOrg}/${chatProject}/${chatThread}/chat/${chatThread}`]: {
       autoMerge: false,
       goal: { id: "g1", title: "Ship berth deposits", done: 2, total: 3, running: true },
       threads: [
         {
-          id: "t1",
+          id: chatThread,
           title: "Deposit refund flow",
           state: "review",
           harness: "Claude Code",
@@ -115,12 +126,7 @@ function makeFakeServer(options: FakeServerOptions = {}) {
           checksPassed: true,
           diffFilename: "src/deposits.ts",
           diff: "@@ -1,2 +1,3 @@\n export const minDays = 2\n-export const refundPct = 50\n+export const refundPct = 80\n+export const graceHours = 24",
-          checkLog: "pnpm check: all green",
-          stages: [
-            { name: "Generate", state: "ok", secs: 2 },
-            { name: "Types", state: "ok", secs: 4 },
-            { name: "Tests", state: "ok", secs: 6 },
-          ],
+          buildState: { phase: "checking", currentStep: "Checking the commit", runKey: chatRun, sha: chatSha, steps: [] },
           messages: [
             { id: "m1", from: "user", text: "Add 24-hour refund grace period", mode: "build" },
             { id: "m2", from: "agent", text: "Updated deposit policy and tests." },
@@ -244,9 +250,12 @@ function makeFakeServer(options: FakeServerOptions = {}) {
         return sseResponse([], false)
       }
       if (Object.hasOwn(scenes, sub)) {
-        const rows = sub === "project:tidewater/harbor/hosting/" ? [{
+        const rows = sub === chatHosting ? [{
           kind: "hosting_detail",
-          previews: [{ thread: 1, threadId: "t1", previewUrl: "tidewater--harbor--t1.preview.slop.tech", state: "Live" }],
+          previews: [{ thread: threadNumberOf(chatThread), threadId: chatThread, sha: chatSha, previewUrl: chatPreview, state: "Live" }],
+        }] : sub === chatChecks ? [{
+          kind: "checks_detail", thread: chatThread, sha: chatSha, runKey: chatRun, checkLog: "pnpm check: all green",
+          stages: ["Restore", "Generate", "Model", "Simulate", "Replay", "Types", "Proofs", "Tests", "Exploration", "Preview"].map((name) => ({ name, status: "ok" })),
         }] : undefined
         const frame = { seq: count, state: scenes[sub], rows }
         return sseResponse([`event: frame\ndata: ${JSON.stringify({ sub, frame })}\n\n`], true, (send) => {
@@ -488,7 +497,12 @@ it(`Projects screen renders grid, waiting-on-you list, prompt creation, deleted 
 })
 
 it(`Chat screen renders grouped threads, swarm goal, handoff banner, conflict rebase, DiffView, checks, preview, and Plan vs Build composer (spec/chat/index.md, "Story: Talk to one chat per project"; spec/checks/index.md, "Story: Check every change"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/handoff/index.md, "Story: Start on my computer, continue in the browser")`, async () => {
-  const page = mountApp("/tidewater/harbor/chat/t1")
+  const route = `/${chatOrg}/${chatProject}/chat/${chatThread}`
+  const options = {
+    authResponse: (path: string) => path === "/auth/organization/list" ? jsonResponse([{ slug: chatOrg, name: "Tidewater Studio" }]) : undefined,
+    projects: [{ id: chatProject, name: "Harbor Booking", running: 2, waiting: 1 }],
+  }
+  const page = mountApp(route, options)
   await page.shows("Deposit refund flow")
   await page.shows("Ship berth deposits")
   await page.shows("MacBook Air went to sleep")
@@ -512,7 +526,8 @@ it(`Chat screen renders grouped threads, swarm goal, handoff banner, conflict re
   await page.shows("pnpm check: all green")
 
   clickByText("Preview")
-  await page.shows("tidewater--harbor--t1.preview.slop.tech")
+  await page.shows("tenant.slop.tech")
+  assert.strictEqual(document.querySelector('iframe[title="Live preview"]')?.getAttribute("src"), chatPreview)
 
   clickByText("Plan")
   const composer = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message coordinator"]') ?? assert.fail("no composer")
@@ -521,11 +536,11 @@ it(`Chat screen renders grouped threads, swarm goal, handoff banner, conflict re
   await vi.waitFor(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "chat_steer")))
   await page.close()
 
-  const billing = mountApp("/tidewater/harbor/chat/t1?panel=preview", { role: "Billing" })
+  const billing = mountApp(route + "?panel=preview", { ...options, role: "Billing" })
   await billing.shows("Deposit refund flow")
-  assert.isFalse(billing.server.watchCounts.has("project:tidewater/harbor/hosting/"))
+  assert.isFalse(billing.server.watchCounts.has(chatHosting))
   assert.isNull(document.querySelector('iframe[title="Live preview"]'))
-  assert.isNull(document.querySelector('a[href*=".preview.slop.tech"]'))
+  assert.isNull(document.querySelector('a[href*="/_slop/preview/"]'))
   await billing.close()
 })
 

@@ -1,30 +1,38 @@
 // spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/hosting/index.md, "Story: Use my own domain"
 import { assert, it } from "@effect/vitest"
+import { ids, threadNumberOf } from "@vc/kit"
 import dispatchWorker, {
   LOG_RETENTION_MS,
   PREVIEW_TTL_MS,
   canonicalScriptName,
   customDomainKey,
   escapeHtml,
+  issuePrivatePreview,
   memoryMeteringSink,
   memoryRouteStore,
   parseDispatchHost,
   previewRouteKey,
   productionRouteKey,
+  registerPrivatePreview,
+  storeProductionPolicy,
   type DispatchEnv,
   type RouteRecord,
 } from "../src/index.ts"
 
 module node {
+  import { DatabaseSync } from "node:sqlite"
   import { chromium } from "playwright"
   import {
     analyticsEngineSink,
+    d1ReleaseRouteStore,
     d1RouteStore,
+    ensureDomainAliases,
     httpMeteringSink,
     kvRouteStore,
     type AnalyticsEngineDataPoint,
     type D1DatabaseLike,
     type DispatchNamespaceBinding,
+    type DispatchRouteDatabase,
     type ExecutionContextLike,
     type MeteringSink,
     type RouteStore,
@@ -150,10 +158,10 @@ module node {
     const kvStore = kvRouteStore({ get: async (key) => map.get(key) ?? null })
     const db: D1DatabaseLike = {
       prepare: () => ({
-        bind: (key) => ({
+        bind: (key, routeKey) => ({
           first: async <T,>() => {
-            const val = map.get(String(key))
-            return val === undefined ? null : ({ payload: val } as unknown as T)
+            const val = map.get(String(routeKey ?? key))
+            return val === undefined ? null : ({ payload: val, allowed: 1 } as unknown as T)
           },
         }),
       }),
@@ -165,16 +173,60 @@ module node {
     const browser = await chromium.launch()
     try {
       const page = await browser.newPage()
+      let external = 0
       await page.route("**/*", async (route) => {
         const request = route.request()
+        if (new URL(request.url()).origin !== new URL(origin).origin) {
+          external++
+          return route.abort()
+        }
         const response = await serve(makeReq(request.url(), request.headers(), request.method()))
         await route.fulfill({ status: response.status, headers: Object.fromEntries(response.headers), body: await response.text() })
       })
       await page.goto(origin)
       await page.getByRole("button").click()
-      return { active: await page.getByRole("button").isDisabled(), isolated: await page.evaluate("self.origin") === "null" }
+      const active = await page.getByRole("button").isDisabled()
+      const blocked = active && await page.evaluate(`new Promise(resolve => {
+        addEventListener("securitypolicyviolation", event => resolve(event.effectiveDirective), { once: true })
+        document.querySelector("form").submit()
+      })`)
+      return { active, isolated: await page.evaluate("self.origin") === "null", blocked, external, navigated: page.url() !== new URL(origin).href }
     } finally {
       await browser.close()
+    }
+  }
+
+  export async function aliasRoutes() {
+    const sqlite = new DatabaseSync(":memory:")
+    const db: DispatchRouteDatabase = {
+      prepare: (query) => ({
+        bind: (...params) => {
+          const stmt = sqlite.prepare(query)
+          const values = params.map((value) => {
+            if (value === null || typeof value === "string" || typeof value === "number") return value
+            throw new Error("Invalid D1 parameter")
+          })
+          return {
+            first: async <T,>() => (stmt.get(...values) as T | undefined) ?? null,
+            run: async () => stmt.run(...values),
+          }
+        },
+      }),
+    }
+    try {
+      await ensureDomainAliases(db)
+      const releases = await d1ReleaseRouteStore(db)
+      return {
+        db,
+        releases,
+        alias: async (host: string, org: string, project: string, status: string, until: number, providerId: string | null = host) =>
+          db.prepare("INSERT OR REPLACE INTO dispatch_domain_alias (hostname, org_id, project_id, claim_id, custom_hostname_id, status, valid_until) VALUES (?, ?, ?, ?, ?, ?, ?)")
+            .bind(host, org, project, `claim-${host}`, providerId, status, until).run(),
+        close: () => sqlite.close(),
+      }
+    } catch (error) {
+      sqlite.close()
+      throw error
     }
   }
 
@@ -222,6 +274,7 @@ module node {
   }
 }
 import {
+  aliasRoutes,
   makeAeCapture,
   makeBrokenSink,
   makeEchoDispatcher,
@@ -513,7 +566,7 @@ it.live(`Ship to production safely: stopped production, suspended orgs, deleted 
   )
 })
 
-it.live(`Ship to production safely: the published D1 revision serves its interactive assets only at the owning tenant address (spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Keep secrets in their environment")`, () => effect {
+it.live(`Ship to production safely: the published D1 revision serves its interactive assets only at the owning tenant address, verified aliases and authorized preview (spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Preview every change")`, () => effect {
   const org = "01JMA9X45HH3S3BS4Z6CE00DZE"
   const project = "01JMA9X45HH3S3BS4Z6CE00DZF"
   const orgSlug = `org-${org.toLowerCase()}`
@@ -526,6 +579,8 @@ it.live(`Ship to production safely: the published D1 revision serves its interac
     orgId: `org_${org}`, projectId: `prj_${project}`, env: "production", status: "active",
     revisionSha: sha, scriptName: `tenant-${sha.slice(0, 12)}-${"b".repeat(36)}`,
   }
+  const nextSha = "d".repeat(40)
+  const nextScript = `tenant-${nextSha.slice(0, 12)}-${"c".repeat(36)}`
   const calls: Array<Request> = []
   const env: DispatchEnv = {
     STATIC_PRODUCTION_DOMAIN: "slop.tech",
@@ -541,6 +596,7 @@ it.live(`Ship to production safely: the published D1 revision serves its interac
       get: (script) => ({
         fetch: async (req) => {
           calls.push(req)
+          if (script === nextScript) return makeTextRes("Published", 200, { "x-slop-revision": nextSha })
           const headers = {
             "set-cookie": "danger=1; Domain=slop.tech",
             "x-slop-revision": req.url.endsWith("/mismatch") ? "a".repeat(40) : sha,
@@ -548,8 +604,8 @@ it.live(`Ship to production safely: the published D1 revision serves its interac
           if (script !== record.scriptName) return makeTextRes(script)
           if (req.url.endsWith("/redirect")) return makeTextRes("", 302, { ...headers, location: "https://slop.tech/" })
           if (req.url.endsWith("/app.js")) return makeTextRes('import { activate } from "./button.js"; activate()', 200, { ...headers, "content-type": "text/javascript" })
-          if (req.url.endsWith("/button.js")) return makeTextRes('export function activate(){const b=document.querySelector("button");b.onclick=()=>b.disabled=true}', 200, { ...headers, "content-type": "text/javascript" })
-          return makeTextRes('<button>Go</button><script type="module" src="/app.js"></script>', 200, { ...headers, "content-type": "text/html" })
+          if (req.url.endsWith("/button.js")) return makeTextRes('export function activate(){const b=document.querySelector("button");b.form.onsubmit=e=>{e.preventDefault();b.disabled=true}}', 200, { ...headers, "content-type": "text/javascript" })
+          return makeTextRes('<form method="post" action="https://external.invalid/upload"><button>Go</button></form><script type="module" src="./app.js"></script>', 200, { ...headers, "content-type": "text/html" })
         },
       }),
     },
@@ -559,7 +615,8 @@ it.live(`Ship to production safely: the published D1 revision serves its interac
   try same([page.status, readHeader(page, "x-slop-revision"), readHeader(page, "set-cookie")], [200, sha, null])
   try same(["cookie", "authorization", "x-api-key", "referer"].map((name) => readHeader(calls[0], name)), [null, null, null, null])
   const rendered = try promise(() => openTenant(origin, serve))
-  try same(rendered, { active: true, isolated: true })
+  const isolated = { active: true, isolated: true, blocked: "form-action", external: 0, navigated: false }
+  try same(rendered, isolated)
   const exact = try promise(() => serve(makeReq("https://tenant-stage.slop.tech/")))
   try same(try promise(() => exact.text()), "exact")
   const head = try promise(() => serve(makeReq(origin, {}, "HEAD")))
@@ -584,6 +641,128 @@ it.live(`Ship to production safely: the published D1 revision serves its interac
   try same(noDb.status, 404)
   const noExact = try promise(() => dispatchWorker.fetch(makeReq(origin), { ...env, DISPATCH_INGRESS_HOST: undefined }))
   try same([noExact.status, readHeader(noExact, "x-slop-revision")], [200, sha])
+  const store = try promise(() => aliasRoutes())
+  try ensuring(effect {
+    const now = 1_700_000_000_000
+    const domain = "shop.customer.example"
+    const address = `https://${domain}`
+    const serveDomain = (req: Request) => dispatchWorker.fetch(req, { ...env, ROUTES_DB: store.db, CLOCK_NOW: () => now })
+    const load = () => serveDomain(makeReq(address))
+    const intent = { route: { kind: "production" as const, orgSlug, projectSlug }, id: "release-1", sha, generation: 1 }
+    try promise(() => storeProductionPolicy(store.db, record.orgId, 1, null, false))
+    try promise(() => store.alias(domain, record.orgId, record.projectId, "active", now + 1))
+    try same((try promise(load)).status, 404)
+    try promise(() => store.releases.reserve(intent))
+    try promise(() => store.releases.activate(intent, record))
+    try same(try promise(() => openTenant(address, serveDomain)), isolated)
+    const stage = `https://tenant-stage.slop.tech/_slop/app/${orgSlug}--${projectSlug}/`
+    const staged = (req: Request) => dispatchWorker.fetch(req, { ...env, STATIC_PRODUCTION_DOMAIN: undefined, ROUTES_DB: store.db, CLOCK_NOW: () => now })
+    try same(try promise(() => openTenant(stage, staged)), isolated)
+    const stagedAsset = try promise(() => staged(makeReq(stage + "app.js?foo=1", { cookie: "private=1", authorization: "Bearer secret" })))
+    try same([stagedAsset.status, readHeader(stagedAsset, "x-slop-revision"), readHeader(stagedAsset, "set-cookie"),
+      calls.at(-1)?.url, readHeader(calls.at(-1), "cookie"), readHeader(calls.at(-1), "authorization")],
+      [200, sha, null, "https://tenant-stage.slop.tech/app.js", null, null])
+    try same((try promise(() => staged(makeReq(stage, {}, "POST")))).status, 405)
+    try same((try promise(() => staged(makeReq(stage + "mismatch")))).status, 502)
+    try same((try promise(() => serveDomain(makeReq(stage)))).status, 404)
+    for (const bad of [stage.replace("https:", "http:"), stage.replace("tenant-stage", "tenant"),
+      stage.replace(projectSlug, "prj-invalid"), stage.replace(orgSlug, projectSlug), stage + "%2fapp.js"]) {
+      try same((try promise(() => staged(makeReq(bad)))).status, 404)
+    }
+    const sibling = `prj-${org.toLowerCase()}`
+    const siblingIntent = { ...intent, sha: nextSha, route: { ...intent.route, projectSlug: sibling } }
+    const siblingUrl = stage.replace(projectSlug, sibling)
+    try same((try promise(() => staged(makeReq(siblingUrl)))).status, 404)
+    try promise(() => store.releases.reserve(siblingIntent))
+    try promise(() => store.releases.activate(siblingIntent, { ...record, projectId: `prj_${org}`, revisionSha: nextSha, scriptName: nextScript }))
+    const siblingAsset = try promise(() => staged(makeReq(siblingUrl + "app.js")))
+    try same([siblingAsset.status, readHeader(siblingAsset, "x-slop-revision")], [200, nextSha])
+    const custom = try promise(() => serveDomain(makeReq(address, { cookie: "private=1", authorization: "Bearer secret" })))
+    try same([custom.status, readHeader(custom, "x-slop-revision"), readHeader(custom, "set-cookie"), readHeader(calls.at(-1), "cookie"), readHeader(calls.at(-1), "authorization")],
+      [200, sha, null, null, null])
+    const policy = (seq: number, stopAt: number | null) => promise(() => storeProductionPolicy(store.db, record.orgId, seq, stopAt, stopAt !== null))
+    const readBoth = () => effect {
+      const canonical = try promise(() => serveDomain(makeReq(origin)))
+      return [canonical.status, (try promise(load)).status]
+    }
+    try same(try policy(3, now + 1), true)
+    try same(try readBoth(), [200, 200])
+    try same(try policy(4, now), true)
+    try same(try policy(2, null), false)
+    try same(try policy(4, null), false)
+    try same(try readBoth(), [503, 503])
+    try same((try promise(() => staged(makeReq(stage)))).status, 503)
+    try same(try policy(5, null), true)
+    try same(try policy(4, now), false)
+    try same(try readBoth(), [200, 200])
+    try promise(() => store.db.prepare("DELETE FROM dispatch_org_policy WHERE org_id = ?").bind(record.orgId).run())
+    try same(try readBoth(), [503, 503])
+    try same(try policy(6, null), true)
+    try same((try promise(() => serveDomain(makeReq(address, {}, "POST")))).status, 405)
+    try same((try promise(() => serveDomain(makeReq(address + "/mismatch")))).status, 502)
+    try same((try promise(() => serveDomain(makeReq(`https://sub.${domain}`, { host: domain })))).status, 404)
+    for (const reserved of ["slop.tech", "staging.slop.tech", "slop.cash", "app.slop.cash", "dispatch.account.workers.dev"]) {
+      try promise(() => store.alias(reserved, record.orgId, record.projectId, "active", now + 1))
+      try same((try promise(() => serveDomain(makeReq(`https://${reserved}`)))).status, 404)
+    }
+    const next = { ...intent, id: "release-2", sha: nextSha, generation: 2 }
+    try promise(() => store.releases.reserve(next))
+    try same(readHeader(try promise(load), "x-slop-revision"), sha)
+    try promise(() => store.releases.activate(next, { ...record, revisionSha: nextSha, scriptName: nextScript }))
+    try same(readHeader(try promise(load), "x-slop-revision"), nextSha)
+    const served = calls.length
+    try promise(() => store.alias(domain, record.orgId, record.projectId, "pending", now + 1))
+    try same((try promise(load)).status, 404)
+    try promise(() => store.alias(domain, record.orgId, record.projectId, "active", now + 1, null))
+    try same((try promise(load)).status, 404)
+    try promise(() => store.alias(domain, record.orgId, record.projectId, "active", now))
+    try same((try promise(load)).status, 404)
+    try promise(() => store.alias(domain, record.orgId, record.projectId, "active", now + 1))
+    try promise(() => store.db.prepare("UPDATE dispatch_routes SET payload = ? WHERE route_key = ?").bind(JSON.stringify({ ...record, orgId: `org_${project}` }), key).run())
+    try same((try promise(load)).status, 404)
+    try promise(() => store.db.prepare("UPDATE dispatch_routes SET payload = ? WHERE route_key = ?").bind(JSON.stringify(record), key).run())
+    try promise(() => store.db.prepare("DELETE FROM dispatch_domain_alias WHERE hostname = ?").bind(domain).run())
+    try same((try promise(load)).status, 404)
+    try same(calls.length, served)
+    const ingress = "tenant-stage.slop.tech" as const
+    const threadId = ids.make("ThreadId")
+    const preview = {
+      org: record.orgId, project: record.projectId, threadId, thread: threadNumberOf(threadId),
+      version: 1, sha, scriptName: record.scriptName,
+    }
+    const registration = try promise(() => registerPrivatePreview(store.db, ingress, preview, now))
+    const target = { ...preview, registration }
+    const url = try promise(() => issuePrivatePreview(store.db, ingress, target, now))
+    try same(try promise(() => openTenant(url, serveDomain)), isolated)
+    const body = try promise(() => serveDomain(makeReq(url + "?private=1", { cookie: "private=1", authorization: "Bearer secret" })))
+    try same([body.status, readHeader(body, "x-slop-revision"), readHeader(body, "set-cookie"), calls.at(-1)?.url,
+      readHeader(calls.at(-1), "cookie"), readHeader(calls.at(-1), "authorization")], [200, sha, null, `https://${ingress}/`, null, null])
+    try same((try promise(() => serveDomain(makeReq(url, {}, "POST")))).status, 405)
+    const before = calls.length
+    const signature = url.split(registration)[1]?.slice(0, 32) ?? ""
+    for (const badUrl of [url.replace(signature, "a".repeat(32)), url.replace(sha, nextSha), url.replace(ingress, host), url.replace(ingress, "tenant.slop.tech")]) {
+      try same((try promise(() => serveDomain(makeReq(badUrl)))).status, 404)
+    }
+    const later = now + 3_600_001
+    const after = (ticket: string) => dispatchWorker.fetch(makeReq(ticket), { ...env, ROUTES_DB: store.db, CLOCK_NOW: () => later })
+    try same((try promise(() => after(url))).status, 404)
+    try same((try promise(() => dispatchWorker.fetch(makeReq(url), { ...env, ROUTES_DB: undefined }))).status, 404)
+    try same(calls.length, before)
+    const renewed = try promise(() => issuePrivatePreview(store.db, ingress, target, later))
+    try same((try promise(() => after(renewed))).status, 200)
+    const replacement = { ...preview, version: 2, scriptName: nextScript, sha: nextSha }
+    const replacementId = try promise(() => registerPrivatePreview(store.db, ingress, replacement, later))
+    try same((try promise(() => after(renewed))).status, 404)
+    const stale = try Effect.result(Effect.tryPromise(() => registerPrivatePreview(store.db, ingress, preview, later)))
+    const wrongThread = try Effect.result(Effect.tryPromise(() => issuePrivatePreview(store.db, ingress, {
+      ...replacement, registration: replacementId, threadId: ids.make("ThreadId"),
+    }, later)))
+    try same([stale._tag, wrongThread._tag], ["Failure", "Failure"])
+    const updated = try promise(() => issuePrivatePreview(store.db, ingress, { ...replacement, registration: replacementId }, later))
+    try same(readHeader(try promise(() => after(updated)), "x-slop-revision"), nextSha)
+    const expired = try Effect.result(Effect.tryPromise(() => issuePrivatePreview(store.db, ingress, { ...replacement, registration: replacementId }, later + PREVIEW_TTL_MS)))
+    try same(expired._tag, "Failure")
+  }, Effect.sync(() => store.close()))
 })
 
 it.live(`Keep secrets in their environment: dispatch strips slop.tech auth headers and cookies and passes through WebSocket upgrades (spec/hosting/index.md, "Story: Keep secrets in their environment")`, () => effect {

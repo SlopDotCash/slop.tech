@@ -51,14 +51,19 @@ const buildSecrets = {
 }
 const repoHeaders = { authorization: `Bearer ${buildSecrets.ARTIFACTS_TOKEN}` }
 
-function appReply(title: string, source = "export function App() { return <main /> }") {
+function appReply(title: string) {
   return {
     kind: "text",
     text: JSON.stringify({
       summary: `Implemented ${title}.`,
       files: [
-        { path: "index.html", content: `<!doctype html><html><body><main>${title}</main></body></html>` },
-        { path: "src/App.tsx", content: source },
+        { path: "src/App.tsx", content: `import type { AppProps } from "./Screen.tsx"
+import { TodoItem } from "./components/TodoItem.tsx"
+import "./styles.css"
+export default function App({state,send}: AppProps) {
+  return <main><h1>${title}</h1><button type="button" onClick={() => void send({ type: "adjust", amount: 1 })}>{state.count}</button><TodoItem /></main>
+}` },
+        { path: "src/components/TodoItem.tsx", content: "export function TodoItem() { return <ul><li>Buy bread</li></ul> }" },
         { path: "src/styles.css", content: "main { display: grid }" },
       ],
     }),
@@ -391,10 +396,10 @@ interface ChatMetaRow {
   readonly buildState: ThreadBuildState
 }
 
-it.live(`Talk to one chat per project: building a todo app streams immediate ack and buildState via threadLens rows, produces real diff and preview URL, applies follow-up steer, and merges cleanly (${storyChat}; ${storyRunning})`, () => effect {
+it.live(`Talk to one chat per project: building a todo app streams immediate ack and buildState via threadLens rows, shows a real diff while checks are pending, applies follow-up steer, and merges cleanly (${storyChat}; ${storyRunning})`, () => effect {
   provide startTwins(["clock", "llm", "artifacts", "boat", "harness"]) {
     const { endpoints } = try Twins
-    const cells = try inCells([chat], { secrets: buildSecrets })
+    const cells = try inCells([chat], { secrets: buildSecrets, schedule: "manual" })
     const org = ids.make("OrgId")
     const project = ids.make("ProjectId")
     const thread = ids.make("ThreadId")
@@ -407,10 +412,16 @@ it.live(`Talk to one chat per project: building a todo app streams immediate ack
 
     const threadRt = try cells.at(threadCell)
     try scriptReplies(endpoints.llm,
-      appReply("Todo", "export function TodoItem() { return <li>Buy bread</li> }"),
+      appReply("Todo"),
       { kind: "text", text: JSON.stringify({
         summary: "Each task now shows its due date.",
-        files: [{ path: "src/App.tsx", content: "export function TodoItem({dueDate}: {dueDate: string}) { return <li>Buy bread by {dueDate}</li> }" }],
+        files: [{ path: "src/App.tsx", content: `import type { AppProps } from "./Screen.tsx"
+import { TodoItem } from "./components/TodoItem.tsx"
+import "./styles.css"
+export default function App({ state }: AppProps) {
+  const dueDate = "Friday"
+  return <main><h1>Todo</h1><TodoItem /><p>Due {dueDate}</p><output>{state.count}</output></main>
+}` }],
       }) },
     )
     const started = try done<ThreadSnapshot>(try threadRt.command({
@@ -422,6 +433,8 @@ it.live(`Talk to one chat per project: building a todo app streams immediate ack
         prompt: "a simple todo app",
         mode: "build",
         clientId: "msg-initial-1",
+        section: "tasks",
+        storyId: 7,
       },
       idem: ids.make("IdemKey"),
     }), "startThread todo app")
@@ -441,6 +454,11 @@ it.live(`Talk to one chat per project: building a todo app streams immediate ack
     try check((initialRow?.turns.length ?? 0) >= 2, "first SSE frame carries immediate user turn and ack")
     try same(initialRow?.buildState.steps.length, 5)
 
+    const waitForSubmission = transport.watch(threadCell, "chat", key)
+      |> Stream.filter(%, (frame) => (frame.state as ThreadSnapshot["state"]).stage !== "Working")
+      |> Stream.runHead(%)
+    try cells.settle()
+    try waitForSubmission
     try cells.deliverAll()
 
     const built = try done<ThreadSnapshot>(try transport.tool("chat_readThread", base, ids.make("IdemKey")), "readThread after build")
@@ -451,18 +469,21 @@ it.live(`Talk to one chat per project: building a todo app streams immediate ack
     try same(built.previewReady, false)
     try same(built.state.stage, "Review")
     try same(built.group, "Ready for review")
-    try same(built.buildState.phase, "ready")
-    try check(built.buildState.steps.every((step) => step.status === "done"), "all 5 build steps completed")
+    try same(built.buildState.phase, "checking")
+    try same(built.buildState.runKey, `refs/heads/thread/${thread}:${branchHead}`)
+    try same(built.buildState.steps.map((step) => step.status), ["done", "done", "done", "running", "pending"])
     try check((built.buildState.diffFiles?.length ?? 0) >= 3, "real todo app files generated")
+    try same(built.buildState.diffFiles?.map((file) => file.path).sort(), ["src/App.tsx", "src/components/TodoItem.tsx", "src/styles.css"])
     try check((built.buildState.diff ?? "").includes("TodoItem"), "unified diff contains todo app implementation")
-    try check((built.buildState.previewUrl ?? "").startsWith("https://") && (built.buildState.previewUrl ?? "").endsWith(".preview-staging.slop.tech"), "preview URL uses configured preview domain")
-    try check(built.messages.some((m) => m.role === "assistant" && m.kind === "summary" && m.previewUrl !== undefined), "assistant summary turn carries preview URL")
+    try same(built.buildState.previewUrl, undefined)
+    try check(built.messages.some((m) => m.role === "assistant" && m.kind === "summary") && built.messages.every((m) => m.previewUrl === undefined), "pending checks cannot offer a preview")
 
     const steered = try done<ThreadSnapshot>(try transport.tool("chat_steer", {
       ...base,
       note: "add due dates to every task",
     }, ids.make("IdemKey")), "steer todo app")
     try same(steered.state.steers, 1)
+    try waitForSubmission
     try cells.deliverAll()
 
     const afterSteer = try done<ThreadSnapshot>(try transport.tool("chat_readThread", base, ids.make("IdemKey")), "readThread after steer")
@@ -473,16 +494,37 @@ it.live(`Talk to one chat per project: building a todo app streams immediate ack
     try check(updatedHead !== undefined && updatedHead !== branchHead, "the follow-up reached the same branch")
     try same(afterSteer.buildState.sha, updatedHead)
 
-    const requested = try done<ThreadSnapshot>(try transport.tool("chat_mergeThread", base, ids.make("IdemKey")), "mergeThread")
+    const issue = (tool: string) => threadRt.command({ kind: "tool", tool, acting, input: base, idem: ids.make("IdemKey") })
+    const requested = try done<ThreadSnapshot>(try issue("chat_mergeThread"), "mergeThread")
+    try same([requested.state.stage, requested.state.merging, requested.state.merged], ["Review", true, false])
+    try same((try issue("chat_mergeThread")).kind, "refused")
+    try same((try issue("chat_discard")).kind, "refused")
+    try same((try issue("chat_steer")).kind, "refused")
+    try same(try head(repo, "main"), undefined)
     try check(!requested.messages.some((m) => m.text.includes("Merged to main")), "the request alone never announces a merge")
+    try cells.settle()
+    try cells.settle()
+    const wires = (name: string) => cells.inFlight().flatMap(({ key, body }) => body.kind === "wire" && body.wire === name ? [{ key, msg: body.msg }] : [])
+    const runKey = `refs/heads/main:${updatedHead}`
+    try same(wires("chatHandInChecks"), [{ key: runKey, msg: {
+      org, project, thread: "main", ref: "refs/heads/main", sha: updatedHead, runKey,
+      id: `repo:${org}/${project}:refs/heads/main:${updatedHead}`, merged: true, trigger: "Merge",
+    } }])
+    try same(wires("chatMergePrd"), [{ key: "tasks", msg: { section: "tasks", id: 7 } }])
+    try same(wires("chatMergeReview"), [{ key: "review", msg: { merged: 0, reviewKey: "review" } }])
     try cells.deliverAll()
     const merged = try done<ThreadSnapshot>(try transport.tool("chat_readThread", base, ids.make("IdemKey")), "read after merge")
     try same(try head(repo, "main"), updatedHead)
     const source = try Effect.tryPromise(() => sendHttp("GET", `${repo}/file?ref=main&path=src/App.tsx`, { headers: repoHeaders }))
     try check(source.ok && source.text.includes("dueDate"), "merged Git source contains the steered change")
     const index = try Effect.tryPromise(() => sendHttp("GET", `${repo}/file?ref=main&path=index.html`, { headers: repoHeaders }))
-    try check(index.ok, "an unchanged entry point survives the follow-up push")
+    try check(index.ok && index.text.includes("./src/main.tsx"), "the relative entry point survives the follow-up push")
+    for (const name of ["package.json", "pnpm-lock.yaml", "spec/index.md", "spec/lock.json", "src/Screen.tsx", "src/workspace.vibe", "test/app.test.vibe", "test/drivers/index.ts", "src/components/TodoItem.tsx"]) {
+      const found = try Effect.tryPromise(() => sendHttp("GET", `${repo}/file?ref=main&path=${name}`, { headers: repoHeaders }))
+      try check(found.ok && found.text.length > 0, `the merged app contains ${name}`)
+    }
     try same(merged.state.stage, "Done")
+    try same([merged.state.merging, merged.state.merged], [false, true])
     try same(merged.group, "Done")
     try same(merged.buildState.phase, "done")
     try check(merged.messages.some((m) => m.text.includes("Merged to main")), "merge appends merged summary turn")
@@ -490,6 +532,7 @@ it.live(`Talk to one chat per project: building a todo app streams immediate ack
     const llmLog = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
     const recorded = (llmLog.json as { readonly messages?: ReadonlyArray<unknown> }).messages ?? []
     try check(recorded.length >= 2, "LLM twin received both initial build and follow-up steer requests")
+    try check(JSON.stringify(recorded.at(-1)).includes("Buy bread"), "the coordinator sees the existing source on follow-up")
   }
 })
 
@@ -529,7 +572,7 @@ it.live(`Decide what waits on me: Plan mode asks for confirmation before buildin
 
     const builtFromPlan = try done<ThreadSnapshot>(try transport.tool("chat_readThread", planBase, ids.make("IdemKey")), "readThread built from plan")
     try same(builtFromPlan.state.stage, "Review")
-    try same(builtFromPlan.buildState.phase, "ready")
+    try same(builtFromPlan.buildState.phase, "checking")
     try check((builtFromPlan.buildState.diffFiles?.length ?? 0) > 0, "answering in Build mode generates app files")
 
     const errThread = ids.make("ThreadId")
@@ -562,9 +605,10 @@ it.live(`Decide what waits on me: Plan mode asks for confirmation before buildin
       { ...appReply("Partial forecast"), stopReason: "max_tokens" },
       { kind: "text", text: "I made a dashboard without returning files." },
       { kind: "text", text: JSON.stringify({ files: [{ path: "index.html", content: "<main>Incomplete</main>" }, { path: "../outside", content: "invalid" }] }) },
+      { kind: "text", text: JSON.stringify({ files: [{ path: "src/App.tsx", content: "export default function App() { return <main/> }" }, { path: "package.json", content: "{}" }] }) },
     ]
     try scriptReplies(endpoints.llm, ...malformed, appReply("Weather"), appReply("Planner"), appReply("Today's forecast"))
-    for (const failure of ["delayed error", "empty message", "truncation", "invalid JSON", "invalid file"]) {
+    for (const failure of ["delayed error", "empty message", "truncation", "invalid JSON", "invalid file", "infrastructure write"]) {
       try done<ThreadSnapshot>(try transport.tool("chat_answer", { ...errBase, answer: "Retry build" }, ids.make("IdemKey")), `retry during ${failure}`)
       const refused = try done<ThreadSnapshot>(try transport.tool("chat_readThread", errBase, ids.make("IdemKey")), `read during ${failure}`)
       try same([refused.state.stage, refused.buildState.phase, refused.messages.at(-1)?.kind, refused.buildState.sha, refused.buildState.previewUrl], ["Waiting", "failed", "error", undefined, undefined])
@@ -578,8 +622,8 @@ it.live(`Decide what waits on me: Plan mode asks for confirmation before buildin
     try same(recovered.state.stage, "Review")
     try same(recovered.messages.at(-1)?.text, "Implemented Weather.")
     try same(recovered.buildState.sha, try head(repo, `thread/${errThread}`))
-    try same(recovered.buildState.phase, "ready")
-    try check((recovered.buildState.previewUrl ?? "").startsWith("https://"), "retry recovers with live preview URL")
+    try same(recovered.buildState.phase, "checking")
+    try same(recovered.buildState.previewUrl, undefined)
 
     const unavailable = try Effect.tryPromise(() => sendHttp("POST", `${twinOrigin}/__control/fault`, {
       body: { method: "POST", path: "/boat/sandboxes", status: 402, count: 1 },
@@ -616,7 +660,64 @@ it.live(`Decide what waits on me: Plan mode asks for confirmation before buildin
     try cells.deliverAll()
     const unmerged = try done<ThreadSnapshot>(try transport.tool("chat_readThread", planBase, ids.make("IdemKey")), "read after rejected merge")
     try same(unmerged.buildState.phase, "failed")
+    try same([unmerged.state.stage, unmerged.state.merging, unmerged.state.merged], ["Review", false, false])
     try same(try head(repo, "main"), undefined)
     try check(unmerged.messages.at(-1)?.kind === "error" && !unmerged.messages.some((m) => m.action === "merge" && m.kind === "summary"), "an unconfirmed merge only reports failure")
+    const restored = try Effect.tryPromise(() => sendHttp("POST", `${endpoints.artifacts}/__twin/limits`, { body: { maxPushBytes: 64 * 1024 * 1024 } }))
+    try same(restored.status, 200)
+    const command = { ok: true, type: "command.finished", commandId: "cmd_twin", success: true, exitCode: 0, stdout: unmerged.buildState.sha }
+    for (const invalid of [{ timedOut: true }, { signal: "SIGKILL" }, { commandId: "" }, { stdoutTruncated: true }, { ok: false }]) {
+      const fault = try Effect.tryPromise(() => sendHttp("POST", `${twinOrigin}/__control/fault`, {
+        body: { method: "POST", path: `/boat/sandboxes/${unmerged.buildState.sandboxId}/commands`, status: 200, count: 1, body: { ...command, ...invalid } },
+      }))
+      try same(fault.status, 200)
+      try done<ThreadSnapshot>(try transport.tool("chat_mergeThread", planBase, ids.make("IdemKey")), "merge during interrupted command")
+      try cells.deliverAll()
+      const interrupted = try done<ThreadSnapshot>(try transport.tool("chat_readThread", planBase, ids.make("IdemKey")), "read after interrupted merge")
+      try same([interrupted.state.stage, interrupted.state.merging, interrupted.state.merged], ["Review", false, false])
+      try same(try head(repo, "main"), undefined)
+    }
+    try done<ThreadSnapshot>(try transport.tool("chat_mergeThread", planBase, ids.make("IdemKey")), "retry the same rejected merge")
+    try cells.deliverAll()
+    const recoveredMerge = try done<ThreadSnapshot>(try transport.tool("chat_readThread", planBase, ids.make("IdemKey")), "read after retrying the merge")
+    try same([recoveredMerge.state.stage, recoveredMerge.state.merging, recoveredMerge.state.merged], ["Done", false, true])
+    try same(try head(repo, "main"), unmerged.buildState.sha)
+    try same(recoveredMerge.messages.filter((m) => m.action === "merge" && m.kind === "summary").length, 1)
+
+    const competing = { org, project, thread: ids.make("ThreadId") }
+    const toRebase = { org, project, thread: ids.make("ThreadId") }
+    const overlap = { org, project, thread: ids.make("ThreadId") }
+    const revert = { org, project, thread: ids.make("ThreadId") }
+    effect function submit(tool: string, address: typeof competing) {
+      const params = tool === "chat_startThread" ? { ...address, prompt: "Update the habit tracker" } : address
+      try done<ThreadSnapshot>(try transport.tool(tool, params, ids.make("IdemKey")), tool)
+      try cells.deliverAll()
+      return try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")), "read after " + tool)
+    }
+    try scriptReplies(endpoints.llm, appReply("Current schedule"), appReply("Upcoming habits"), appReply("Daily progress"), appReply("Habit tracker"))
+    try submit("chat_startThread", competing)
+    const original = try submit("chat_startThread", toRebase)
+    const conflicting = try submit("chat_startThread", overlap)
+    const changedMain = try submit("chat_mergeThread", competing)
+    try same(changedMain.state.merged, true)
+    for (const address of [toRebase, overlap]) {
+      const conflict = try submit("chat_mergeThread", address)
+      try same([conflict.state.stage, conflict.state.merged, conflict.state.cantMerge], ["Review", false, true])
+    }
+    const waiting = try submit("chat_rebase", overlap)
+    try same([waiting.state.stage, waiting.state.need, waiting.messages.at(-1)?.kind], ["Waiting", "Question", "question"])
+    try same(try head(repo, `thread/${overlap.thread}`), conflicting.buildState.sha)
+    try same(try head(repo, "main"), changedMain.buildState.sha)
+
+    try submit("chat_startThread", revert)
+    const reverted = try submit("chat_mergeThread", revert)
+    try same(reverted.state.merged, true)
+    const rebased = try submit("chat_rebase", toRebase)
+    const rebasedSha = try head(repo, `thread/${toRebase.thread}`)
+    try check(rebasedSha !== undefined && rebasedSha !== original.buildState.sha, "the rebase pushed a new commit to the thread branch")
+    try same(try head(repo, "main"), reverted.buildState.sha)
+    try same([rebased.state.stage, rebased.state.cantMerge, rebased.state.checksPassed], ["Review", false, false])
+    try same(rebased.buildState.sha, rebasedSha)
+    try same(rebased.buildState.runKey, `refs/heads/thread/${toRebase.thread}:${rebasedSha}`)
   }
 })

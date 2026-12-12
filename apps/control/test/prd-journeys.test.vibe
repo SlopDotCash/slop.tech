@@ -1,13 +1,13 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Close the organization"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/keys/index.md, "Story: Redeem a key"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Take it back"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/checks/index.md, "Story: Check every change"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/review/index.md, "Story: Comment and approve as a client"; spec/handoff/index.md, "Story: Start on my computer, continue in the browser"; spec/agents/index.md, "Story: Keep working when a limit hits"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "Story: Answer from anywhere"; spec/builds/index.md, "Story: Build for every screen"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own"; spec/cache/index.md, "Story: Never install twice"
 import { assert, it } from "@effect/vitest"
-import { billing, signStripePayload, type Wallet } from "@vc/billing"
+import { billing, graceHours, signStripePayload, trialLength, type Wallet } from "@vc/billing"
 import { checksRunKey, leasedChecks } from "@vc/checks"
 import { d1RouteStore } from "@vc/dispatch"
 import { leasedContainers } from "@vc/containers"
-import { ensureDispatchNamespace, hostingWithPublication, previewScriptNameForCell } from "@vc/hosting"
+import { checkCustomHostname, ensureDispatchNamespace, hostingWithPublication, previewScriptNameForCell } from "@vc/hosting"
 import { identity } from "@vc/identity"
 import { artifactsRepoName, cellName, ids } from "@vc/kit"
-import type { CellRef, InstanceKey, Instant, OrgId, PersonId, Signal } from "@vc/kit"
+import type { CellRef, CourierShape, InstanceKey, Instant, OrgId, PersonId, Signal } from "@vc/kit"
 import { fullTwinLayer, inCells, inStack, openDatabase, scratchDir, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { areas } from "../src/areas.vibe"
@@ -18,7 +18,8 @@ import { serveLocal } from "../src/local.vibe"
 import { policiesFor } from "../src/policies.vibe"
 import { makeLeasedRevisionWork } from "../src/revision-work.vibe"
 import { buildRevision } from "../src/revision.build.vibe"
-import { tenantPublication } from "../src/revision.publish.vibe"
+import { customerDomains, tenantPublication } from "../src/revision.publish.vibe"
+import { productionAreas } from "../src/revision.policy.vibe"
 import { sendTo, sseEvents } from "./http.ts"
 import { releaseOwner } from "./revision.auth.vibe"
 import { stubBoatRevision } from "./revision.fixture.ts"
@@ -26,7 +27,19 @@ import { stubCredentials } from "./stub.vibe"
 
 module node {
   import { createHash, createHmac } from "node:crypto"
+  import dispatchWorker, { type D1DatabaseLike } from "@vc/dispatch"
   import type { StackExecutionContext, WorkerFetchHandler } from "@vc/harness"
+
+  /** @throws {never} */
+  export function publishedRoute(routes: D1DatabaseLike, stage: string, ingress: string, prefix: string, namespace: string) {
+    return (address: string) => dispatchWorker.fetch(new Request(address), {
+      ROUTES_DB: routes, DISPATCH_INGRESS_HOST: ingress,
+      ...(stage === "production" ? { STATIC_PRODUCTION_DOMAIN: "slop.tech" } : {}),
+      DISPATCHER: { get: (script) => ({
+        fetch: (request) => fetch(`${prefix}/${script}${new URL(request.url).pathname}`, { headers: { "x-vibestack-namespace": namespace } }),
+      }) },
+    })
+  }
 
   /** @throws {never} */
   export function signEmailWebhook(secret: string, timestampSec: number, body: string): string {
@@ -132,7 +145,7 @@ module node {
     }
   }
 }
-import { makeCacheWorker, makeControlProxy, makeDispatchWorker, signEmailWebhook } from node
+import { makeCacheWorker, makeControlProxy, makeDispatchWorker, publishedRoute, signEmailWebhook } from node
 
 const dayMs = 24 * 60 * 60 * 1000
 const minuteMs = 60 * 1000
@@ -403,15 +416,24 @@ it.live(`spec/checks/index.md, "Story: Check every change" — build the confirm
             { sha: built.revision.sha, html: new TextDecoder().decode(built.assets[0]?.content) },
             { sha: revision.sha, html: "<h1>Built source</h1>" },
           )
-          try same(observations.commands[0]?.env?.SLOP_SHA, revision.sha)
-          try same(observations.commands[0]?.env?.SLOP_REPO_AUTH, checkout.token)
-          try check(observations.commands[0]?.command.includes("rev-parse HEAD") === true, "checkout confirms actual HEAD")
-          try check(observations.commands[1]?.command.includes("pnpm build") === true, "the local project build produces dist")
-          try same(observations.commands[1]?.env, undefined)
+          const [setup, fetchCommit, build] = observations.commands
+          try same(setup?.env, undefined)
+          try same(fetchCommit?.env?.SLOP_SHA, revision.sha)
+          try same(fetchCommit?.env?.SLOP_REPO_AUTH, checkout.token)
+          try check(fetchCommit?.command.includes("rev-parse HEAD") === true, "checkout confirms actual HEAD")
+          try check(build?.command.includes("pnpm build") === true, "the local project build produces dist")
+          try same(build?.env, undefined)
           observations.sha = "b".repeat(40)
           const wrongRevision = try Effect.result(buildRevision(config, revision, checkout))
           try check(Result.isFailure(wrongRevision), "a different Git revision must not be uploaded")
           try same(observations.disposed, 2)
+          observations.sha = revision.sha
+          observations.failNextCommand = true
+          const before = observations.commands.length
+          const unavailable = try Effect.result(buildRevision(config, revision, checkout))
+          try check(Result.isFailure(unavailable) && unavailable.failure.stage === "sandbox", "failed setup must stop before checkout")
+          try same(observations.commands.slice(before).map((command) => command.env), [undefined])
+          try same(observations.disposed, 3)
         },
         Effect.sync(() => restore()),
       )
@@ -479,7 +501,7 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/containers/inde
   },
 )
 
-for (const stage of ["staging", "production"]) it.live(`spec/checks/index.md, "Story: Check every change"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/hosting/index.md, "A verified update to main is checked, and main's checked version is its newest update whose run passed" — prepare the pushed revision only under the organization's build lease in ${stage}`, () =>
+for (const stage of ["staging", "production", "smoke"]) it.live(`spec/checks/index.md, "Story: Check every change"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "A verified update to main is checked, and main's checked version is its newest update whose run passed" — prepare the pushed revision only under the organization's build lease in ${stage}`, () =>
   effect {
     provide leasedRevisionTwins {
       const { endpoints } = try Twins
@@ -507,14 +529,29 @@ for (const stage of ["staging", "production"]) it.live(`spec/checks/index.md, "S
         const dir = scratchDir()
         const orgSlug = `org-${org.slice(4).toLowerCase()}`
         const projectSlug = `prj-${project.slice(4).toLowerCase()}`
-        const hostname = stage === "staging" ? "tenant-stage.slop.tech" : `${orgSlug}--${projectSlug}.slop.tech`
+        const ingress = stage === "production" ? "tenant.slop.tech" : "tenant-stage.slop.tech"
+        const hostname = stage === "production" ? `${orgSlug}--${projectSlug}.slop.tech` : ingress
+        const url = stage === "staging" ? `https://${ingress}/_slop/app/${orgSlug}--${projectSlug}/` : `https://${hostname}`
         const routesDb = openDatabase(`${dir}/routes.db`)
+        let unavailable = false
         const routes = d1FromBridge({
-          query: (op) => Promise.resolve(routesDb.rows<Record<string, unknown>>(op.sql, ...op.binds)),
+          query: (op) => unavailable ? Promise.reject(new Error("Routes temporarily unavailable"))
+            : Promise.resolve(routesDb.rows<Record<string, unknown>>(op.sql, ...op.binds)),
           batch: (ops) => Promise.resolve(ops.map((op) => routesDb.rows<Record<string, unknown>>(op.sql, ...op.binds))),
         })
-        const hosting = hostingWithPublication(tenantPublication(git, routes, stage === "production" ? "production" : { org, project, sha, hostname }))
-        const cells = try inCells([leasedChecks, leasedContainers(work), billing, identity, hosting], { dir, namespace, policy: policiesFor("20"), webhooks: false })
+        const zone = { ...dispatch, zoneId: "00000000000000000000000000000002" }
+        const domains = customerDomains(routes, zone)
+        const target = stage === "production" ? "production" as const
+          : { stage: "staging" as const, ...(stage === "smoke" ? { smoke: { org, project, sha, hostname } } : {}) }
+        const hosting = hostingWithPublication(tenantPublication(routes, target), stage === "production" ? domains : undefined)
+        const group = [leasedChecks, leasedContainers(work), billing, identity, hosting]
+        let deliver: CourierShape["deliver"] = () => Effect.fail({ kind: "Unreachable" as const })
+        const active = productionAreas(group, routes, { deliver: (signal) => deliver(signal) })
+        const cells = try inCells(active, { dir, namespace, policy: policiesFor("20"), webhooks: false })
+        deliver = (signal) => effect {
+          const target = try cells.at(signal.to)
+          return try target.command({ kind: "signal", signal })
+        }
         try ensuring(effect {
           const projectRef = { kind: "project" as const, org, project }
           const projectCell = try cells.at(projectRef)
@@ -547,7 +584,8 @@ for (const stage of ["staging", "production"]) it.live(`spec/checks/index.md, "S
             { created: 1, disposed: 1, current: { source: { id, sha }, version: 1 } },
           )
           try same(observations.tokens.map((token) => Schema.decodeUnknownSync(Schema.Struct({ repo: Schema.String, scope: Schema.String }))(token)), [{ repo: name, scope: "read" }])
-          try same(observations.commands.map((command) => command.env?.SLOP_SHA), [sha, undefined, undefined, undefined, undefined, undefined])
+          try same(observations.commands.map((command) => command.env?.SLOP_SHA), [undefined, sha, undefined, undefined, undefined, undefined, undefined])
+          try same(observations.commands.filter((command) => command.env !== undefined).length, 1)
           const scripts = try Effect.promise(() => sendHttp("GET", `${endpoints.cloudflare}/__control/scripts`, { namespace }))
           const uploaded = try Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ name: Schema.String })))(scripts.json)
           const tenant = uploaded.find((script) => script.name.startsWith(`tenant-${sha.slice(0, 12)}-`))
@@ -556,8 +594,18 @@ for (const stage of ["staging", "production"]) it.live(`spec/checks/index.md, "S
           try same([served.status, served.text], [200, "<h1>Built source</h1>"])
           const person = ids.make("PersonId")
           const session = cells.transport(releaseOwner(org, person))
+          const failedSha = "c".repeat(40)
+          observations.sha = failedSha
+          observations.failNextCommand = true
+          const failedId = "failed-followup"
+          try projectCell.command({ ...push, id: failedId, body: { ...push.body, id: failedId, sha: failedSha } })
+          try cells.settle()
+          for (let attempt = 0; attempt < 3 && observations.disposed < 2; attempt += 1) try cells.advance(5 * 60_000)
+          const failedKey = checksRunKey("refs/heads/main", failedSha)
+          const failed = try (projectCell.watch("checks", failedKey, releaseOwner(org, person)) |> Stream.take(%, 1) |> Stream.runCollect(%))
+          try same(Schema.decodeUnknownSync(Schema.Struct({ result: Schema.String }))(failed[0]?.state), { result: "Failed" })
           const release = { org, project, branch: 0, revisionId: id, sha }
-          const refused = try Effect.result(session.tool("hosting_requestApproval", { ...release, sha: "b".repeat(40) }, ids.make("IdemKey")))
+          const refused = try Effect.result(session.tool("hosting_requestApproval", { ...release, sha: failedSha }, ids.make("IdemKey")))
           try check(Result.isFailure(refused), "approval must match the exact checked commit")
           try session.tool("hosting_requestApproval", release, ids.make("IdemKey"))
           const stepUpKey = ids.make("IdemKey")
@@ -571,16 +619,149 @@ for (const stage of ["staging", "production"]) it.live(`spec/checks/index.md, "S
           const published = try session.tool("hosting_readHosting", { org, project }, ids.make("IdemKey"))
           if (published.kind !== "done") return try Effect.die("Expected published Hosting frame")
           const body = Schema.decodeUnknownSync(Schema.Struct({
+            customDomainsAvailable: Schema.Boolean,
+            quotes: Schema.Struct({ domain: Schema.Struct({ quotedMonthlyCents: Schema.Int }) }),
             release: Schema.Struct({ production: Schema.Struct({
               revisionId: Schema.String, sha: Schema.String, version: Schema.Number,
               url: Schema.String, status: Schema.String,
             }) }),
           }))(published.value)
-          try same(body.release.production, { revisionId: id, sha, version: 1, url: `https://${hostname}`, status: "live" })
+          try same(body.release.production, { revisionId: id, sha, version: 1, url, status: "live" })
+          try same(body.customDomainsAvailable, stage === "production")
           const publicRoute = try Effect.promise(() => d1RouteStore(routes).lookupProduction(orgSlug, projectSlug))
-          if (stage === "production") {
+          const request = publishedRoute(routes, stage, ingress, `${endpoints.cloudflare}/__control/serve/${accountId}/${dispatch.dispatchNamespace}`, namespace)
+          const serve = (address: string) => Effect.tryPromise(() => request(address))
+          const live = try serve(body.release.production.url)
+          try same([live.status, try Effect.promise(() => live.text())], [200, served.text])
+          if (stage === "smoke") try same(publicRoute, undefined)
+          else {
             try same([publicRoute?.orgId, publicRoute?.projectId, publicRoute?.scriptName, publicRoute?.revisionSha], [org, project, tenant.name, sha])
-          } else try same(publicRoute, undefined)
+            try same(live.headers.get("x-slop-revision"), sha)
+          }
+          if (stage === "production") {
+            const domain = "store.customer.example"
+            const script = try Effect.tryPromise(() => sendHttp("POST", `${endpoints.cloudflare}/__control/script`, {
+              namespace, body: { hostnameCertificateActivationMs: 120_000 },
+            }))
+            try same(script.status, 200)
+            const quotedMonthlyCents = body.quotes.domain.quotedMonthlyCents
+            try same(quotedMonthlyCents, 12)
+            const attach = { org, project, hostname: domain, quotedMonthlyCents }
+            const bill = () => effect {
+              const result = try session.tool("billing_readWallet", { org }, ids.make("IdemKey"))
+              if (result.kind !== "done") return try Effect.die("Expected a wallet receipt")
+              return try Schema.decodeUnknownEffect(Schema.Struct({
+                spent: Schema.Int, fee: Schema.String, feeCost: Schema.Int,
+              }))(result.value)
+            }
+            try session.tool("billing_quoteFee", { org, cost: 200 }, ids.make("IdemKey"))
+            const beforeLink = try bill()
+            try same([beforeLink.fee, beforeLink.feeCost], ["Quoted", 200])
+            const currentDomain = () => effect {
+              const result = try session.tool("hosting_readHosting", { org, project }, ids.make("IdemKey"))
+              if (result.kind !== "done") return try Effect.die("Expected a Hosting receipt")
+              const state = try Schema.decodeUnknownEffect(Schema.Struct({
+                customDomain: Schema.optional(Schema.Struct({
+                  status: Schema.String,
+                  records: Schema.Array(Schema.Struct({ type: Schema.String, name: Schema.String, value: Schema.String })),
+                })),
+              }))(result.value)
+              return state.customDomain
+            }
+            const dns = (name: string, content: string) => Effect.tryPromise(() =>
+              sendHttp("POST", `${endpoints.cloudflare}/client/v4/zones/${zone.zoneId}/dns_records`, {
+                namespace, headers: { authorization: `Bearer ${zone.token}` }, body: { name, type: "TXT", content },
+              }))
+            const lookup = () => Effect.tryPromise(() => checkCustomHostname(zone, domain))
+            const read = () => Effect.tryPromise(() => routes.prepare("SELECT * FROM dispatch_domain_alias WHERE hostname = ?").bind(domain).first())
+            const invalid = try Effect.result(session.tool("hosting_addDomain", { ...attach, quotedMonthlyCents: quotedMonthlyCents + 1 }, ids.make("IdemKey")))
+            try check(Result.isFailure(invalid), "a stale quote must not link a domain")
+            try session.tool("hosting_addDomain", attach, ids.make("IdemKey"))
+            try cells.settle()
+            const awaiting = try currentDomain()
+            const txt = awaiting?.records.find((entry) => entry.type === "TXT")
+            if (!txt || !txt.value.startsWith("slop=")) return try Effect.die("Expected a domain ownership challenge")
+            const claim = { org, project, hostname: domain, claimId: txt.value.slice(5) }
+            try same([awaiting?.status, txt.name, awaiting?.records.find((entry) => entry.type === "CNAME")],
+              ["pending", `_slop.${domain}`, { type: "CNAME", name: domain, value: "customers.slop.tech" }])
+            try same((try dns(txt.name, txt.value + "-other")).status, 200)
+            try cells.advance(60_000)
+            try same([try read(), try lookup()], [null, undefined])
+            try same((try dns(txt.name, txt.value)).status, 200)
+            try cells.advance(60_000)
+            const issued = try lookup()
+            if (!issued) return try Effect.die("Expected Cloudflare to issue a hostname after TXT verification")
+            try same([issued.active, (try currentDomain())?.status], [false, "pending"])
+            try same((try serve(`https://${domain}`)).status, 404)
+            try cells.advance(60_000)
+            const cert = try lookup()
+            try same([cert?.status, cert?.sslStatus, (try read())?.status], ["active", "pending_validation", "pending"])
+            try same(try bill(), beforeLink)
+            try cells.advance(60_000)
+            const grant = try read()
+            try same([grant?.org_id, grant?.project_id, grant?.claim_id, grant?.custom_hostname_id, grant?.status, (try currentDomain())?.status],
+              [org, project, claim.claimId, issued.id, "active", "active"])
+            try check(typeof grant?.valid_until === "number" && grant.valid_until > Date.now() && grant.valid_until <= Date.now() + 8 * 60 * 60_000, "verification must expire within eight hours")
+            const aliased = try serve(`https://${domain}`)
+            try same([aliased.status, aliased.headers.get("x-slop-revision"), try Effect.promise(() => aliased.text())], [200, sha, served.text])
+            try same(try domains.sync({ ...claim, project: ids.make("ProjectId") }, false), "failed")
+            const firstMonth = new Date(try cells.clock.now).getUTCMonth()
+            try same(try bill(), { ...beforeLink, spent: beforeLink.spent + quotedMonthlyCents })
+            try cells.advance(4 * 60 * 60_000)
+            const months = new Date(try cells.clock.now).getUTCMonth() === firstMonth ? 1 : 2
+            const linkedBill = { ...beforeLink, spent: beforeLink.spent + quotedMonthlyCents * months }
+            try same(try bill(), linkedBill)
+            try session.tool("hosting_removeDomain", { org, project, hostname: domain }, ids.make("IdemKey"))
+            try cells.settle()
+            try same(try bill(), linkedBill)
+            try same([try read(), try lookup(), try currentDomain()], [null, undefined, undefined])
+            try same((try serve(`https://${domain}`)).status, 404)
+            try same(try domains.sync(claim, false), "failed")
+            try same([try read(), try lookup()], [null, undefined])
+          }
+          const thread = ids.make("ThreadId")
+          const previewId = "verified-preview"
+          const nextSha = "b".repeat(40)
+          observations.sha = nextSha
+          try projectCell.command({
+            kind: "outside", type: "repo.pushed", id: previewId,
+            body: { id: previewId, org, project, thread, ref: `refs/heads/thread/${thread}`, sha: nextSha, via: "edge" },
+          })
+          try cells.settle()
+          for (let attempt = 0; attempt < 3 && observations.disposed < 3; attempt += 1) try cells.advance(5 * 60_000)
+          const watched = try (projectCell.watch("hosting", "" as InstanceKey, releaseOwner(org, person)) |> Stream.take(%, 1) |> Stream.runCollect(%))
+          const details = try Schema.decodeUnknownEffect(Schema.Struct({
+            previews: Schema.Array(Schema.Struct({ threadId: Schema.String, previewUrl: Schema.String, sha: Schema.String, state: Schema.String })),
+          }))(watched[0]?.rows?.[0])
+          const preview = details.previews.find((row) => row.threadId === thread)
+          try same([preview?.state, preview?.sha, preview?.previewUrl.startsWith(`https://${ingress}/_slop/preview/`)], ["Live", nextSha, true])
+          if (!preview) return try Effect.die("No preview for the checked thread")
+          const response = try serve(preview.previewUrl)
+          try same([response.status, response.headers.get("x-slop-revision"), try Effect.promise(() => response.text())], [200, nextSha, served.text])
+          try same((try serve(preview.previewUrl.replace(nextSha, sha))).status, 404)
+          if (stage !== "smoke") {
+            const hostingStatus = () => effect {
+              const res = try session.tool("hosting_readHosting", { org, project }, ids.make("IdemKey"))
+              if (res.kind !== "done") return try Effect.die("Expected a production release")
+              const data = try Schema.decodeUnknownEffect(Schema.Struct({
+                release: Schema.Struct({ production: Schema.Struct({ status: Schema.String }) }),
+              }))(res.value)
+              return [data.release.production.status, (try serve(body.release.production.url)).status]
+            }
+            try cells.advance((trialLength * 24 + graceHours) * 3_600_000)
+            try same(try hostingStatus(), ["stopped", 503])
+            unavailable = true
+            try wallet.command({
+              kind: "outside", type: "stripe.checkout.session.completed", id: "restart", receipt: "restart",
+              body: { amount: 1000, paymentIntent: "pi_restart" },
+            })
+            try cells.settle()
+            for (let elapsed = 0; elapsed < 20 * minuteMs; elapsed += 2 * minuteMs) try cells.advance(2 * minuteMs)
+            try cells.crash({ kind: "org", org })
+            unavailable = false
+            try cells.advance(2 * minuteMs)
+            try same(try hostingStatus(), ["live", 200])
+          }
         }, effect {
           routesDb.close()
           try cells.close()

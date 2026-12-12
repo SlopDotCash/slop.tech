@@ -23,11 +23,15 @@ import {
 } from "@repo/ui"
 import { useState } from "react"
 import { normalizePreviewUrl } from "../../frames.vibe"
+import { useLive } from "../../live.ts"
 import { agoText, usd } from "../../money.ts"
+import { replyFailureMessage } from "../../projects.ts"
+import { attempt } from "../../run.ts"
 import type { Where } from "../../shell/where.ts"
+import { callTool } from "../../transport.vibe"
 import { type ShipAct, stateVariant, type WebFrame } from "./frames.ts"
 import { ProductionRelease } from "./ProductionRelease.tsx"
-import type { ReleaseProject } from "./release.vibe"
+import { type DomainInfo, refreshHosting, type ReleaseProject, watchHosting } from "./release.vibe"
 
 const serviceNames = { postgres: "Railway Postgres", redis: "Railway Redis", service: "Long-running service" } as const
 
@@ -39,12 +43,12 @@ function ReleaseHistory({ web, act, canApprove }: { readonly web: WebFrame; read
         <div className="px-4 pt-4 pb-2 text-sm font-medium text-muted-foreground">Previews</div>
         {web.previews.length === 0 ? <p className="px-4 pb-4 text-sm text-muted-foreground">A merged thread's preview appears here.</p> : null}
         {web.previews.map((p) => {
-          const previewHref = p.state === "ok" ? normalizePreviewUrl(p.url) : undefined
+          const previewHref = p.state === "ok" ? normalizePreviewUrl(p.url, undefined, window.location.hostname) : undefined
           return (
             <div key={p.version} className="flex flex-wrap items-center gap-3 border-t border-border px-4 py-2.5 text-sm">
               <Badge variant={stateVariant[p.state]} dot>{p.version}</Badge>
               <span className="min-w-0 flex-1 truncate">{p.title}</span>
-              {previewHref ? <a href={previewHref} target="_blank" rel="noopener noreferrer" className="truncate font-mono text-xs">{p.url}</a> : null}
+              {previewHref ? <a href={previewHref} target="_blank" rel="noopener noreferrer" className="truncate font-mono text-xs">{new URL(previewHref).host}</a> : null}
             </div>
           )
         })}
@@ -66,47 +70,117 @@ function ReleaseHistory({ web, act, canApprove }: { readonly web: WebFrame; read
   )
 }
 
-function Domains({ web, act, canApprove }: { readonly web: WebFrame; readonly act: ShipAct; readonly canApprove: boolean }) {
+function Domains({ where, project, info, canApprove, loading }: {
+  readonly where: Where
+  readonly project: ReleaseProject
+  readonly info?: DomainInfo
+  readonly canApprove: boolean
+  readonly loading: boolean
+}) {
   const [draft, setDraft] = useState("")
+  const [error, setError] = useState<string>()
+  const [busy, setBusy] = useState(false)
+  const [refreshing, setRefreshing] = useState<DomainInfo>()
+  const [removing, setRemoving] = useState<string>()
+  const pending = busy || (info !== undefined && refreshing === info)
+  const app = info?.app
+  const current = app?.domain !== "NoDomain" ? app?.hostname
+    : info?.customDomain?.status === "removing" ? info.customDomain.hostname : undefined
+  const provider = info?.customDomain?.hostname === current ? info?.customDomain : undefined
+  const connected = app?.domain === "Serving" && provider?.status === "active"
+  const live = connected && !app.stopped
+  const quote = info?.quotes.domain
+  const canAdd = info?.customDomainsAvailable && !app?.paused && !app?.stopped && app?.domain === "NoDomain" && !app.hostname && !info.customDomain && quote
+  const canRemove = canApprove && provider?.status !== "removing" && (info?.customDomainsAvailable || (app?.stopped && provider))
+  const hostname = draft.trim().toLowerCase()
+  const valid = hostname.length <= 253 && /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/.test(hostname)
+  const refresh = () => {
+    setRefreshing(info)
+    refreshHosting(project)
+  }
+  const change = async (command: { add: string; quotedMonthlyCents: number } | { remove: string }) => {
+    setBusy(true)
+    setError(undefined)
+    const outcome = await attempt(where.runtime, "add" in command
+      ? callTool("hosting_addDomain", { ...project, hostname: command.add, quotedMonthlyCents: command.quotedMonthlyCents })
+      : callTool("hosting_removeDomain", { ...project, hostname: command.remove }))
+    const failure = replyFailureMessage(outcome, "Could not confirm the domain change. Refresh to check its status.")
+    setError(failure)
+    if (failure === undefined) {
+      setDraft("")
+      setRefreshing(info)
+    } else refresh()
+    setRemoving(undefined)
+    setBusy(false)
+  }
+
   return (
     <section aria-label="Domains" className="flex flex-col gap-3">
-      <CardTitle>Address</CardTitle>
-      {web.domains.map((d) => (
-        <Card key={d.name} className="gap-2 p-4">
+      <div className="flex items-center justify-between gap-2">
+        <CardTitle>Address</CardTitle>
+        <Button size="sm" variant="outline" disabled={loading || pending} onClick={refresh}>{pending ? "Updating" : "Refresh"}</Button>
+      </div>
+      {error ? <Alert variant="destructive">{error}</Alert> : null}
+      {current ? (
+        <Card className="gap-3 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="font-mono text-sm">{d.name}</span>
-            <div className="flex items-center gap-2">
-              <Badge variant={d.state === "ok" ? "success" : "warning"} dot>{d.state === "ok" ? "Live" : "Waiting for DNS"}</Badge>
-              {d.state === "wait" ? <Button size="sm" variant="outline" disabled={act.busy} onClick={() => void act.run("hosting_readHosting", { name: d.name }, `Checked ${d.name}`)}>Check now</Button> : null}
-              {canApprove ? <Button size="sm" variant="ghost" aria-label={`Remove ${d.name}`} disabled={act.busy} onClick={() => void act.run("hosting_removeDomain", { name: d.name }, `Removed ${d.name}`)}>Remove</Button> : null}
-            </div>
+            <span className="break-all font-mono text-sm">{current}</span>
+            <Badge variant={live ? "success" : provider?.status === "failed" ? "danger" : "warning"} dot>
+              {live ? "Live" : connected ? "Production stopped" : provider?.status === "removing" ? "Removing" : provider?.status === "failed" ? "Verification failed"
+                : provider?.status === "pending" ? "Waiting for DNS and certificate" : "Connection unconfirmed"}
+            </Badge>
           </div>
-          {d.state === "wait" ? (
-            <dl aria-label="DNS record to add" className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 rounded-md bg-muted p-3 font-mono text-xs">
-              <dt className="text-muted-foreground">Type</dt><dd>CNAME</dd>
-              <dt className="text-muted-foreground">Name</dt><dd className="truncate">{d.name}</dd>
-              <dt className="text-muted-foreground">Value</dt>
-              <dd className="flex items-center gap-2"><span className="truncate">{d.target}</span><CopyButton value={d.target} label="Copy value" /></dd>
-            </dl>
+          {provider?.error ? <Alert variant="destructive">{provider.error}</Alert> : null}
+          {connected ? <p className="text-sm text-muted-foreground">Keep the verification and routing records in DNS to maintain this connection.</p> : null}
+          {!connected && provider && provider.status !== "removing" ? <>
+            {provider.records.length > 0 ? <p className="text-sm">Add these records at your DNS provider, then refresh to see the latest verification.</p> : null}
+            {provider.records.map((record) => (
+              <dl key={JSON.stringify(record)} aria-label="DNS record to add" className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 rounded-md bg-muted p-3 font-mono text-xs">
+                <dt className="text-muted-foreground">Type</dt><dd>{record.type}</dd>
+                <dt className="text-muted-foreground">Name</dt><dd className="break-all">{record.name}</dd>
+                <dt className="text-muted-foreground">Value</dt>
+                <dd className="flex items-center gap-2"><span className="break-all">{record.value}</span><CopyButton value={record.value} label={`Copy ${record.type} value for ${record.name}`} /></dd>
+              </dl>
+            ))}
+            {provider.checkedAt !== undefined ? <p className="text-sm text-muted-foreground">Last checked {new Date(provider.checkedAt).toLocaleString()}</p> : null}
+          </> : null}
+          {canRemove ? (
+            <div>
+              <Button size="sm" variant="outline" disabled={pending} onClick={() => setRemoving(current)}>Remove domain</Button>
+              <Dialog open={removing === current} onOpenChange={(open) => { if (!open) setRemoving(undefined) }}>
+                <DialogContent>
+                  <DialogTitle>Remove {current}?</DialogTitle>
+                  <p>The app will stop serving here. The monthly hosting fee ends next month. Your domain registration stays with your registrar.</p>
+                  <CardFooter>
+                    <DialogClose asChild><Button variant="ghost">Cancel</Button></DialogClose>
+                    <Button variant="destructive" disabled={pending} onClick={() => void change({ remove: current })}>Confirm removal</Button>
+                  </CardFooter>
+                </DialogContent>
+              </Dialog>
+            </div>
           ) : null}
         </Card>
-      ))}
-      {canApprove ? (
+      ) : canApprove && canAdd ? (
         <form
-          className="flex flex-wrap items-end gap-2"
+          className="flex flex-col gap-2"
           onSubmit={(e) => {
             e.preventDefault()
-            const name = draft.trim().toLowerCase()
-            if (name) void act.run("hosting_addDomain", { name }, `Added ${name}`).then((ok) => { if (ok) setDraft("") })
+            if (valid && !pending) void change({ add: hostname, quotedMonthlyCents: canAdd.quotedMonthlyCents })
           }}
         >
-          <div className="flex min-w-48 flex-1 flex-col gap-1.5">
-            <Label htmlFor="ship-domain">Custom domain</Label>
-            <Input id="ship-domain" placeholder="www.example.com" className="font-mono" value={draft} onChange={(e) => setDraft(e.target.value)} />
+          <Label htmlFor="ship-domain">Link a domain you own</Label>
+          <div className="flex flex-wrap items-center gap-2">
+            <Input id="ship-domain" placeholder="www.example.com" className="min-w-48 flex-1 font-mono" value={draft} disabled={pending}
+              onChange={(e) => { setDraft(e.target.value); setError(undefined) }} />
+            <Button type="submit" variant="outline" disabled={pending || !valid}>Add for {usd(canAdd.quotedMonthlyCents)}/month</Button>
           </div>
-          <Button type="submit" variant="outline" disabled={act.busy || !draft.trim()}>Add domain</Button>
+          <p className="text-sm text-muted-foreground">{hostname && !valid ? "Enter a hostname like www.example.com, without a protocol or path." : "The hosting fee starts today. Domain registration and renewal are separate."}</p>
         </form>
-      ) : null}
+      ) : (
+        <p className="text-sm text-muted-foreground">{loading ? "Loading domain" : !info ? "Could not load domain status."
+          : info.app.paused ? "Resume builds to link a domain." : !canApprove ? "An owner or admin can link an existing domain."
+            : "Domain linking is currently unavailable."}</p>
+      )}
     </section>
   )
 }
@@ -201,10 +275,14 @@ export function WebTarget({ where, project, web, act, canApprove, canBuild }: {
   readonly canApprove: boolean
   readonly canBuild: boolean
 }) {
+  const scope = `${project.org}/${project.project}`
+  const live = useLive(where.runtime, `hosting/${scope}`, () => watchHosting(project))
+  const hosting = live.kind === "value" ? live.value : undefined
   return (
     <div className="flex flex-col gap-8">
-      <ProductionRelease key={`${project.org}/${project.project}`} where={where} project={project} canApprove={canApprove} canBuild={canBuild} />
+      <ProductionRelease key={scope} where={where} project={project} canApprove={canApprove} canBuild={canBuild} release={hosting?.release} loading={live.kind === "waiting"} />
       {web?.production?.state === "stopped" ? <Alert variant="destructive">Production stopped · data, domains and secrets kept 30 days</Alert> : null}
+      <Domains key={`domain/${scope}`} where={where} project={project} canApprove={canApprove} info={hosting?.domain} loading={live.kind === "waiting"} />
       {web ? <>
         {canBuild ? <ReleaseHistory web={web} act={act} canApprove={canApprove} /> : null}
         <div className="grid grid-cols-1 gap-8 lg:grid-cols-2">
@@ -212,7 +290,6 @@ export function WebTarget({ where, project, web, act, canApprove, canBuild }: {
             <Health web={web} />
           </div>
           <div className="flex flex-col gap-8">
-            <Domains web={web} act={act} canApprove={canApprove} />
             <Data web={web} act={act} canApprove={canApprove} canBuild={canBuild} />
           </div>
         </div>

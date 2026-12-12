@@ -66,7 +66,7 @@ type Mode = Plan | Build
 type Thread = {
   stage: Stage, need: Need, agents: int, subagents: int, commands: int, steers: int, failures: int,
   stopped: bool, restarted: bool, checksPassed: bool, checksFailed: bool, mode: Mode, autoMerge: bool,
-  merged: bool, unattended: bool, paused: bool, room: bool, cantMerge: bool, mirrored: bool,
+  merging: bool, merged: bool, unattended: bool, paused: bool, room: bool, cantMerge: bool, mirrored: bool,
   starterLeft: bool, setAside: bool, goals: int,
   draftAttachments: int, draftBytes: int, attachments: int
 }
@@ -74,7 +74,7 @@ type Thread = {
 pure val initial: Thread = {
   stage: Unstarted, need: NoNeed, agents: 0, subagents: 0, commands: 0, steers: 0, failures: 0,
   stopped: false, restarted: false, checksPassed: false, checksFailed: false, mode: Build, autoMerge: false,
-  merged: false, unattended: false, paused: false, room: true, cantMerge: false, mirrored: false,
+  merging: false, merged: false, unattended: false, paused: false, room: true, cantMerge: false, mirrored: false,
   starterLeft: false, setAside: false, goals: 0,
   draftAttachments: 0, draftBytes: 0, attachments: 0
 }
@@ -214,7 +214,7 @@ has a free place.
 
 ```quint
 pure def canSteer(t: Thread, by: Actor): bool =
-  by == Person and (t.stage == Working or (t.stage == Review and t.room)) and mayStartWork(t) and
+  by == Person and not(t.merging) and (t.stage == Working or (t.stage == Review and t.room)) and mayStartWork(t) and
     hasAStarter(t)
 pure def steer(t: Thread, by: Actor): Thread =
   { ...t, stage: Working, steers: t.steers + 1, checksPassed: false, checksFailed: false, agents: 1,
@@ -225,7 +225,11 @@ pure def steer(t: Thread, by: Actor): Thread =
 ### A thread is handed in for review only when nothing it started is still running
 
 Only its agent hands it in, so a working thread whose agent was stopped is
-not handed in. The agent leaves with it.
+not handed in. The agent leaves with it. The push identifies the organization, project,
+thread branch and full Git commit. Checks must report on that same revision.
+A push starts checks. A preview becomes available only after those checks
+pass and Hosting confirms the preview for that revision. Results for an
+earlier revision cannot unlock the current preview.
 
 ```quint
 pure def canHandIn(t: Thread, by: Actor): bool =
@@ -242,7 +246,7 @@ counts it as dropped: it frees its place and releases the tasks that
 depended on it.
 
 ```quint
-pure def canDiscard(t: Thread, by: Actor): bool = by == Person and t.stage != Unstarted and t.stage != Done
+pure def canDiscard(t: Thread, by: Actor): bool = by == Person and not(t.merging) and t.stage != Unstarted and t.stage != Done
 pure def discard(t: Thread, by: Actor): Thread =
   { ...t, stage: Done, need: NoNeed, agents: 0, subagents: 0, commands: 0, checksFailed: false,
     setAside: false, draftAttachments: 0, draftBytes: 0 }
@@ -554,7 +558,7 @@ builder has continued it.
 
 ```quint
 pure def canRecordChecks(t: Thread, by: Actor): bool =
-  t.stage == Review and not(t.checksFailed) and by == Checks and mayStartWork(t) and hasAStarter(t)
+  t.stage == Review and not(t.merging) and not(t.checksFailed) and by == Checks and mayStartWork(t) and hasAStarter(t)
 pure def recordChecks(t: Thread, passed: bool, by: Actor): Thread =
   if (passed) { ...t, checksPassed: true }
   else if (t.room)
@@ -594,7 +598,7 @@ person may still merge it, after confirming "Merge with a failing check" ›
 
 ```quint
 pure def canReopen(t: Thread, by: Actor): bool =
-  by == Checks and t.stage == Review and t.checksFailed and not(t.setAside) and t.room and mayStartWork(t) and
+  by == Checks and t.stage == Review and not(t.merging) and t.checksFailed and not(t.setAside) and t.room and mayStartWork(t) and
     hasAStarter(t)
 pure def reopen(t: Thread, by: Actor): Thread =
   { ...t, stage: Working, checksFailed: false, agents: 1, stopped: false, restarted: false }
@@ -691,10 +695,10 @@ merged until its agent has rebased it
 pure def canMergeThread(t: Thread, by: Actor): bool =
   by == Person and t.stage == Review and not(t.cantMerge)
 pure def mergeThread(t: Thread, by: Actor): Thread =
-  { ...t, stage: Done, merged: true, unattended: false, checksFailed: false, setAside: false,
+  { ...t, stage: Done, merging: false, merged: true, unattended: false, checksFailed: false, setAside: false,
     draftAttachments: 0, draftBytes: 0 }
 pure def canAutoMergeThread(t: Thread, by: Actor): bool =
-  by == ProjectChat and t.stage == Review and not(t.cantMerge) and t.autoMerge and t.checksPassed and mayStartWork(t) and not(t.mirrored)
+  by == ProjectChat and t.stage == Review and not(t.merging) and not(t.cantMerge) and t.autoMerge and t.checksPassed and mayStartWork(t) and not(t.mirrored)
 pure def autoMergeThread(t: Thread, by: Actor): Thread =
   { ...t, stage: Done, merged: true, unattended: true, checksFailed: false, setAside: false,
     draftAttachments: 0, draftBytes: 0 }
@@ -761,7 +765,7 @@ any other; only the rebase clears the mark.
 
 ```quint
 pure def canConflictWithMain(t: Thread, by: Actor): bool = canMergeThread(t, by)
-pure def conflictWithMain(t: Thread, by: Actor): Thread = { ...t, cantMerge: true }
+pure def conflictWithMain(t: Thread, by: Actor): Thread = { ...t, merging: false, cantMerge: true }
 pure def canAutoConflictWithMain(t: Thread, by: Actor): bool = canAutoMergeThread(t, by)
 pure def autoConflictWithMain(t: Thread, by: Actor): Thread = { ...t, cantMerge: true }
 
@@ -834,7 +838,7 @@ type Queued = { thread: Thread, mergesCleanly: bool }
 type Batch = { threads: List[Thread], stopped: bool }
 
 pure def canMergeReady(t: Thread, by: Actor): bool =
-  by == Person and t.stage == Review and t.checksPassed and not(t.cantMerge) and mayStartWork(t) and
+  by == Person and t.stage == Review and t.checksPassed and not(t.cantMerge) and not(t.merging) and mayStartWork(t) and
     not(t.mirrored)
 pure def mergeReady(t: Thread, by: Actor): Thread = mergeThread(t, Person)
 
@@ -874,6 +878,33 @@ pure val restValues = Set(
 
 pure val eval_witness_canMergeReady =
   (("chatStartThread", ProjectChat), ("handIn", Agent), ("recordChecks", true, Checks), ("mergeReady", Person))
+```
+
+### A requested merge stays in review until Git confirms the revision on main
+
+The person's request reserves this thread's revision. A request for a ready
+thread also needs passing checks and the conditions for Merge all ready.
+Until Git answers, another request, steering, closing and changes to the
+checks result wait. Only a confirmed merge ends the thread, updates review
+and the linked story, and starts checks for the actual commit on main.
+A conflict marks the thread for rebase. Other failures release the request
+and let the person retry the same revision.
+
+```quint
+pure def canRequestMerge(t: Thread, readyOnly: bool, by: Actor): bool =
+  by == Person and not(t.merging) and (if (readyOnly) canMergeReady(t, Person) else canMergeThread(t, Person))
+pure def requestMerge(t: Thread, readyOnly: bool, by: Actor): Thread = { ...t, merging: true }
+
+pure def canMergeFailed(t: Thread, by: Actor): bool = by == Person and t.merging
+pure def mergeFailed(t: Thread, by: Actor): Thread = { ...t, merging: false }
+
+pure def alwaysPendingMergeIsInReview(t: Thread): bool =
+  t.merging implies (t.stage == Review and not(t.merged) and not(t.cantMerge))
+
+pure val eval_witness_canRequestMerge =
+  (("startThread", Person), ("handIn", Agent), ("requestMerge", false, Person))
+pure val eval_witness_canMergeFailed =
+  (("startThread", Person), ("handIn", Agent), ("requestMerge", false, Person), ("mergeFailed", Person))
 ```
 
 ## Story: Attach files to a prompt or message
@@ -1150,11 +1181,11 @@ pure val toolSetAutoMerge: T::Tool = {
   as: Set("Person"), needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
 }
 pure val toolMergeThread: T::Tool = {
-  name: "mergeThread", fullName: "chat_mergeThread", does: T::Sends("mergeThread"),
+  name: "mergeThread", fullName: "chat_mergeThread", does: T::Sends("requestMerge"),
   as: Set("Person"), needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
 }
 pure val toolMergeReady: T::Tool = {
-  name: "mergeReady", fullName: "chat_mergeReady", does: T::Sends("mergeReady"),
+  name: "mergeReady", fullName: "chat_mergeReady", does: T::Sends("requestMerge"),
   as: Set("Person"), needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
 }
 pure val toolRebaseThread: T::Tool = {

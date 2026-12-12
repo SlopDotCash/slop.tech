@@ -1,3 +1,7 @@
+import { ids, threadNumberOf } from "@vc/kit"
+import { Schema } from "effect"
+import { PREVIEW_TTL_MS } from "./security.ts"
+
 export type RouteEnv = "preview" | "production"
 
 export type RouteStatus = "active" | "stopped" | "suspended" | "deleted" | "awaiting_dns"
@@ -178,6 +182,144 @@ export function d1RouteStore(db: D1DatabaseLike): RouteStore {
   }
 }
 
+export async function ensureDomainAliases(db: DispatchRouteDatabase): Promise<void> {
+  await db.prepare(`CREATE TABLE IF NOT EXISTS dispatch_domain_alias (
+    hostname TEXT PRIMARY KEY, org_id TEXT NOT NULL, project_id TEXT NOT NULL,
+    claim_id TEXT NOT NULL, custom_hostname_id TEXT UNIQUE, status TEXT NOT NULL, valid_until INTEGER NOT NULL
+  )`).bind().run()
+}
+
+export async function storeProductionPolicy(db: DispatchRouteDatabase, org: string, seq: number, stopAt: number | null, paused: boolean) {
+  if (!ids.parse("OrgId", org) || !Number.isSafeInteger(seq) || seq <= 0 ||
+      (stopAt !== null && (!Number.isSafeInteger(stopAt) || stopAt < 0))) throw new Error("Invalid production policy")
+  await db.prepare(`CREATE TABLE IF NOT EXISTS dispatch_org_policy (
+    org_id TEXT PRIMARY KEY, seq INTEGER NOT NULL, stop_at INTEGER, paused INTEGER NOT NULL
+  )`).bind().run()
+  const current = await db.prepare(`INSERT INTO dispatch_org_policy (org_id, seq, stop_at, paused) VALUES (?, ?, ?, ?)
+    ON CONFLICT(org_id) DO UPDATE SET seq = excluded.seq, stop_at = excluded.stop_at, paused = excluded.paused
+    WHERE excluded.seq > dispatch_org_policy.seq OR (excluded.seq = dispatch_org_policy.seq
+      AND excluded.stop_at IS dispatch_org_policy.stop_at AND excluded.paused = dispatch_org_policy.paused)
+    RETURNING seq`).bind(org, seq, stopAt, paused ? 1 : 0).first()
+  return current !== null
+}
+
+const productionAllowed = "(p.seq > 0 AND (p.stop_at IS NULL OR (typeof(p.stop_at) = 'integer' AND p.stop_at > ?)))"
+
+export async function lookupTenant(db: D1DatabaseLike, key: { readonly domain: string } | { readonly route: string }, now: number) {
+  const alias = "domain" in key
+  const match = await db.prepare(
+    `SELECT ${alias ? "a.org_id, a.project_id," : ""} r.payload, ${productionAllowed} AS allowed
+     FROM dispatch_routes r
+     LEFT JOIN dispatch_org_policy p ON p.org_id = json_extract(r.payload, '$.orgId')
+     ${alias ? `JOIN dispatch_domain_alias a ON r.route_key = 'prod:' || replace(lower(a.org_id), '_', '-') || '--' || replace(lower(a.project_id), '_', '-')
+     WHERE a.hostname = ? AND a.status = 'active'
+       AND length(trim(a.claim_id)) > 0 AND length(trim(a.custom_hostname_id)) > 0
+       AND typeof(a.valid_until) = 'integer' AND a.valid_until > ?` : "WHERE r.route_key = ?"}`,
+  ).bind(now, ...(alias ? [key.domain, now] : [key.route])).first<{ readonly org_id?: unknown; readonly project_id?: unknown; readonly payload: unknown; readonly allowed: unknown }>()
+  if (!match) return undefined
+  const route = decodeRouteRecord(match.payload)
+  if (!route || (alias && (route.orgId !== match.org_id || route.projectId !== match.project_id))) return undefined
+  return match.allowed === 1 || route.status !== "active" ? route : { ...route, status: "stopped" as const }
+}
+
+const grantWindow = 30 * 60_000
+const Preview = Schema.fromJsonString(Schema.Struct({
+  host: Schema.Literals(["tenant-stage.slop.tech", "tenant.slop.tech"]),
+  org: Schema.String, project: Schema.String, thread: Schema.Int, threadId: Schema.String,
+  version: Schema.Int.check(Schema.isGreaterThan(0)),
+  sha: Schema.String, scriptName: Schema.String, deployedAt: Schema.Int,
+  secret: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+}))
+type StoredPreview = typeof Preview.Type
+export type PreviewHost = StoredPreview["host"]
+type PreviewBuild = Pick<StoredPreview, "thread" | "scriptName"> & Partial<Pick<StoredPreview, "sha" | "threadId">>
+
+/** @throws {never} */
+export function verifiedArtifact(sha: string | undefined, scriptName: string): boolean {
+  return !!sha && /^[a-f0-9]{40}$/.test(sha) && /^tenant-[a-f0-9]{12}-[a-f0-9]{36}$/.test(scriptName) &&
+    scriptName.startsWith(`tenant-${sha.slice(0, 12)}-`)
+}
+
+function hex(bytes: Uint8Array): string {
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")
+}
+
+function verifiedPreview(payload: unknown) {
+  const row = Schema.decodeUnknownSync(Preview)(payload)
+  if (!ids.parse("OrgId", row.org) || !ids.parse("ProjectId", row.project) || !ids.parse("ThreadId", row.threadId) ||
+      row.thread !== threadNumberOf(row.threadId) || !verifiedArtifact(row.sha, row.scriptName)) throw new Error("Invalid preview receipt")
+  return row
+}
+
+export async function registerPrivatePreview(
+  db: DispatchRouteDatabase, host: PreviewHost, target: PreviewBuild & Pick<StoredPreview, "org" | "project" | "version">, now: number,
+): Promise<string> {
+  const payload = JSON.stringify({ ...target, host, deployedAt: now, secret: hex(crypto.getRandomValues(new Uint8Array(32))) })
+  const preview = verifiedPreview(payload)
+  const key = previewRouteKey(preview.org, preview.project, preview.threadId)
+  await db.prepare(`CREATE TABLE IF NOT EXISTS dispatch_private_preview (
+    route_key TEXT PRIMARY KEY, generation INTEGER NOT NULL, handle TEXT NOT NULL UNIQUE, payload TEXT NOT NULL
+  )`).bind().run()
+  await db.prepare(`INSERT INTO dispatch_private_preview (route_key, generation, handle, payload) VALUES (?, ?, ?, ?)
+    ON CONFLICT(route_key) DO UPDATE SET generation = excluded.generation, handle = excluded.handle, payload = excluded.payload
+    WHERE excluded.generation > dispatch_private_preview.generation`)
+    .bind(key, preview.version, hex(crypto.getRandomValues(new Uint8Array(16))), payload).run()
+  const row = await db.prepare("SELECT handle, payload FROM dispatch_private_preview WHERE route_key = ? AND generation = ?")
+    .bind(key, preview.version).first<{ readonly handle: string; readonly payload: string }>()
+  if (!row) throw new Error("Superseded preview")
+  const current = verifiedPreview(row.payload)
+  if (current.sha !== preview.sha || current.scriptName !== preview.scriptName || current.host !== host ||
+      current.org !== preview.org || current.project !== preview.project || current.threadId !== preview.threadId) throw new Error("Conflicting preview receipt")
+  return row.handle
+}
+
+async function previewAt(db: D1DatabaseLike, host: PreviewHost, handle: string, now: number) {
+  if (!/^[a-f0-9]{32}$/.test(handle)) return undefined
+  const row = await db.prepare("SELECT payload FROM dispatch_private_preview WHERE handle = ?")
+    .bind(handle).first<{ readonly payload: unknown }>()
+  if (!row) return undefined
+  const preview = verifiedPreview(row.payload)
+  return preview.host === host && preview.deployedAt <= now && now < preview.deployedAt + PREVIEW_TTL_MS ? preview : undefined
+}
+
+async function previewGrant(preview: StoredPreview, handle: string, now: number) {
+  const { secret, ...target } = preview
+  const encoder = new TextEncoder()
+  const key = await crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"])
+  const message = encoder.encode(JSON.stringify([handle, target, Math.floor(now / grantWindow)]))
+  const signature = await crypto.subtle.sign("HMAC", key, message)
+  return handle + hex(new Uint8Array(signature, 0, 16))
+}
+
+function sameGrant(expected: string, presented: string) {
+  let difference = expected.length ^ presented.length
+  for (let i = 0; i < expected.length; i++) difference |= expected.charCodeAt(i) ^ presented.charCodeAt(i)
+  return difference === 0
+}
+
+export async function issuePrivatePreview(
+  db: D1DatabaseLike, host: PreviewHost, target: PreviewBuild & { readonly registration: string }, now: number,
+): Promise<string> {
+  const preview = await previewAt(db, host, target.registration, now)
+  if (!preview || preview.thread !== target.thread || preview.threadId !== target.threadId ||
+      preview.sha !== target.sha || preview.scriptName !== target.scriptName) throw new Error("No current preview")
+  return `https://${host}/_slop/preview/${await previewGrant(preview, target.registration, now)}/${preview.sha}/`
+}
+
+export async function lookupPrivatePreview(
+  db: D1DatabaseLike, host: PreviewHost, token: string, sha: string, now: number,
+): Promise<RouteRecord | undefined> {
+  const handle = token.slice(0, 32)
+  const preview = await previewAt(db, host, handle, now)
+  if (!preview || preview.sha !== sha) return undefined
+  const current = await previewGrant(preview, handle, now)
+  if (!sameGrant(current, token) && !sameGrant(await previewGrant(preview, handle, now - grantWindow), token)) return undefined
+  return {
+    env: "preview", status: "active", orgId: preview.org, projectId: preview.project,
+    scriptName: preview.scriptName, threadId: preview.threadId, revisionSha: preview.sha, deployedAt: preview.deployedAt,
+  }
+}
+
 function publicRouteKey(route: ReleaseRoute): string {
   return route.kind === "custom" ? customDomainKey(route.hostname) : productionRouteKey(route.orgSlug, route.projectSlug)
 }
@@ -208,15 +350,17 @@ export async function d1ReleaseRouteStore(db: DispatchRouteDatabase): Promise<Re
       const release = [key, intent.id, intent.sha, intent.generation, key]
       await db.prepare(`UPDATE dispatch_release_intent SET payload = ? WHERE route_key = ? AND release_id = ? AND sha = ? AND generation = ? AND ${latest} AND payload IS NULL`)
         .bind(JSON.stringify(record), ...release).run()
+      const managed = intent.route.kind === "production" && record.revisionSha !== undefined
       const active = await db.prepare(
         `INSERT INTO dispatch_routes (route_key, payload)
          SELECT route_key, payload FROM dispatch_release_intent
          WHERE route_key = ? AND release_id = ? AND sha = ? AND generation = ? AND ${latest} AND payload IS NOT NULL
+         ${managed ? `AND EXISTS (SELECT 1 FROM dispatch_org_policy p WHERE p.org_id = json_extract(payload, '$.orgId') AND ${productionAllowed})` : ""}
          ON CONFLICT(route_key) DO UPDATE SET payload = excluded.payload
          WHERE json_extract(dispatch_routes.payload, '$.orgId') = json_extract(excluded.payload, '$.orgId')
            AND json_extract(dispatch_routes.payload, '$.projectId') = json_extract(excluded.payload, '$.projectId')
          RETURNING payload`,
-      ).bind(...release).first<{ readonly payload: string }>()
+      ).bind(...release, ...(managed ? [Date.now()] : [])).first<{ readonly payload: string }>()
       return decodeRouteRecord(active?.payload)
     },
   }

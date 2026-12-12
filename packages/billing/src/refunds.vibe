@@ -2,8 +2,18 @@
 import { CellStore, ids, type SqlDriver, type InstanceKey, type Job, type JobPlan } from "@vc/kit"
 import { decodeState, type Event, type Wallet } from "../gen/billing.effect.vibe"
 import { StripeBilling, StripePaymentIntentId, StripeRefundId } from "./providers.vibe"
+import { price } from "../gen/billing__prices.effect.vibe"
 
 const RefundableCents = Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(99_999_999))
+export schema DomainUsage {
+  hostname: string
+  period: string
+  quotedMonthlyCents: number
+}
+const DomainReading = Schema.Struct({
+  ...DomainUsage.fields,
+  source: Schema.Struct({ kind: Schema.Literal("project"), org: Schema.String, project: Schema.String }),
+})
 const refundStatusSchema = Schema.Literals(["succeeded", "pending", "review"])
 const Leg = Schema.Struct({ paymentIntent: StripePaymentIntentId, amount: RefundableCents })
 const RequestId = Schema.String.check(Schema.makeFilter((value) => ids.parse("IdemKey", value) !== undefined))
@@ -99,6 +109,21 @@ export const walletRefund: Job<Event, Wallet, StripeBilling> = {
       return event.type === "creditCheckout" ? skip : try scheduleRefund(db, key, amount, 0, [{ paymentIntent, amount }], now)
     }
     const prior = try orDie(decodeState(before))
+    if (event.type === "charge" && detail !== undefined) {
+      const parsed = Schema.decodeUnknownOption(DomainReading)(detail)
+      if (Option.isNone(parsed) || key !== "" || context.cell.kind !== "org" || context.cell.org !== parsed.value.source.org ||
+          event.meter !== "Production" || !event.inProject || price(event.cost, event.meter) !== parsed.value.quotedMonthlyCents) {
+        throw { kind: "Rejected" as const, event: event.type }
+      }
+      const { source, hostname, period, quotedMonthlyCents } = parsed.value
+      const id = JSON.stringify([source.project, hostname, period])
+      const store = try CellStore
+      const [settled] = store.rows("select id from row where area = 'billing' and kind = 'domainCharge' and id = ?", id)
+      if (settled) throw { kind: "Rejected" as const, event: event.type }
+      const chargedCents = accepted.spent - prior.spent
+      store.run("insert into row (area, kind, id, body) values ('billing', 'domainCharge', ?, ?)", id,
+        JSON.stringify({ project: source.project, hostname, period, quotedMonthlyCents, chargedCents, absorbedCents: quotedMonthlyCents - chargedCents, at: now }))
+    }
     const spent = prior.balance - accepted.balance
     if (spent <= 0) return skip
 
