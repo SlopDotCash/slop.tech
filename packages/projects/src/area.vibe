@@ -350,12 +350,12 @@ const projectTools = bindTools(
           if (input.target === "HasHistory" && !prior) throw {
             kind: "NotAnInput", issues: input.repo + " already has history. Choose an empty or new repository.",
           } satisfies ToolError
-          if (!input.repo || !current || !gen.canStartMirror(current, prior ? "EmptyRepository" : input.target, actor)) {
+          if (!input.repo || !current || !gen.canStartMirror(current, prior && input.target === "HasHistory" ? "EmptyRepository" : input.target, actor)) {
             throw { kind: "Rejected", event: "startMirror" } satisfies ToolError
           }
-          if (prior) return { ...prior, resumed: true }
+          if (prior && (prior.snapshot === input.snapshot || input.target === "HasHistory")) return { ...prior, resumed: true }
           const claim = { repo: input.repo, snapshot: input.snapshot, ticket: ids.make("IdemKey") }
-          store.run("insert into row (area, kind, id, body) values ('projects', 'mirror_setup', ?, ?)", key, JSON.stringify(claim))
+          store.run("insert into row (area, kind, id, body) values ('projects', 'mirror_setup', ?, ?) on conflict (area, kind, id) do update set body = excluded.body", key, JSON.stringify(claim))
           return { ...claim, resumed: false }
         }
         if (prior?.ticket !== input.ticket) throw { kind: "Rejected", event: "startMirror" } satisfies ToolError

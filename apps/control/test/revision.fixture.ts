@@ -131,6 +131,7 @@ export function gitWorkspace(root: string, archivePath: string, repositoryComman
     currentMain: () => git("rev-parse", "main"),
     mirrorMain: () => git("-C", mirror, "rev-parse", "refs/heads/main"),
     mirrorExists: () => !!git("-C", mirror, "branch", "--list", "main"),
+    advanceDraft: () => git("branch", "-f", "draft", head),
     changeMirror: () => git("-C", mirror, "tag", "unrelated", head),
     repairMirror: () => git("-C", mirror, "tag", "-d", "unrelated"),
     mergeThread(branch: string) {
@@ -219,6 +220,7 @@ export function stubBoatRevision(sha: string, repository?: { readonly accountId:
     tokens: unknown[];
     failNextCommand: boolean;
     typeError?: string;
+    moveDraft?: boolean;
     dropMirrorConfirmation: boolean;
     mirrorAttempts: number;
   } = { commands, sha, disposed: 0, created: 0, tokens, failNextCommand: false, dropMirrorConfirmation: false, mirrorAttempts: 0 };
@@ -295,7 +297,13 @@ export function stubBoatRevision(sha: string, repository?: { readonly accountId:
         assert.equal(command.env.SLOP_REPO_AUTH, task.kind === "reconcile" ? "scoped-write-token" : "scoped-read-token");
         if (command.env.SLOP_MIRROR_AUTH) assert.equal(atob(command.env.SLOP_MIRROR_AUTH), "x-access-token:github_repo");
         try {
-          if (task.kind === "sync") observations.mirrorAttempts += 1;
+          if (task.kind === "sync") {
+            observations.mirrorAttempts += 1;
+            if (observations.moveDraft) {
+              observations.moveDraft = false;
+              repository.workspace.advanceDraft();
+            }
+          }
           const stdout = await repository.workspace.run(command.env);
           if (task.kind === "sync" && observations.dropMirrorConfirmation) {
             observations.dropMirrorConfirmation = false;

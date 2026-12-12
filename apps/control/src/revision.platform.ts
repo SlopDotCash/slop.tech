@@ -1,5 +1,4 @@
 // spec/checks/index.md, "Story: Check every change"
-import type { BuiltRevision, RevisionAsset } from "@vc/hosting";
 import type { R2ObjectBody } from "@cloudflare/workers-types";
 import { Buffer } from "node:buffer";
 import { Option, Schema } from "effect";
@@ -21,9 +20,11 @@ const Index = Schema.fromJsonString(Schema.Struct({
   })).check(Schema.isMaxLength(assetLimits.files)),
 }));
 
+type ManifestAsset = { readonly path: string; readonly content: Uint8Array };
+
 export class InvalidManifest extends Error {}
 
-export async function readManifest(body: NonNullable<Response["body"]> | R2ObjectBody["body"], sha: string): Promise<RevisionAsset[]> {
+export async function readManifest(body: NonNullable<Response["body"]> | R2ObjectBody["body"], sha: string): Promise<ManifestAsset[]> {
   const reader = body.getReader();
   let chunk: Uint8Array = new Uint8Array();
   async function read(size: number) {
@@ -52,7 +53,7 @@ export async function readManifest(body: NonNullable<Response["body"]> | R2Objec
     if (paths.size !== files.length || !paths.has("/index.html") || files.reduce((total, file) => total + file.size, 0) > assetLimits.siteBytes) {
       throw new InvalidManifest("Invalid site size or paths");
     }
-    const assets: RevisionAsset[] = [];
+    const assets: ManifestAsset[] = [];
     for (const file of files) assets.push({ path: file.path, content: await read(file.size) });
     if (chunk.length > 0 || !(await reader.read()).done) throw new InvalidManifest("Unexpected trailing data");
     return assets;
@@ -61,13 +62,13 @@ export async function readManifest(body: NonNullable<Response["body"]> | R2Objec
   }
 }
 
-export async function downloadManifest(config: { readonly apiUrl: string; readonly apiKey: string }, sandbox: string, manifestPath: string, sha: string): Promise<RevisionAsset[]> {
+export async function downloadManifest(config: { readonly apiUrl: string; readonly apiKey: string }, sandbox: string, manifestPath: string, sha: string): Promise<ManifestAsset[]> {
   return readManifest(await artifactBody(config, sandbox, manifestPath), sha)
 }
 
-export function encodeManifest({ revision, assets }: BuiltRevision): Uint8Array<ArrayBuffer> {
+export function encodeManifest(sha: string, assets: readonly ManifestAsset[]): Uint8Array<ArrayBuffer> {
   const files = assets.map(({ path, content }) => ({ path, size: content.byteLength }))
-  const index = new TextEncoder().encode(JSON.stringify({ sha: revision.sha, files }))
+  const index = new TextEncoder().encode(JSON.stringify({ sha, files }))
   const result = new Uint8Array(4 + index.byteLength + files.reduce((sum, file) => sum + file.size, 0))
   new DataView(result.buffer).setUint32(0, index.byteLength)
   result.set(index, 4)

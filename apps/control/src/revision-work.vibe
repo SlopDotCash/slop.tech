@@ -94,7 +94,7 @@ export function makeLeasedRevisionWork(
         const artifact = try uploadRevision(dispatch, bundle.success)
         if (revision.ref === "refs/heads/main" && isBucket(storage)) {
           const saved = try Effect.tryPromise({
-            try: () => storage.put(packageKey(revision, artifact.scriptName), encodeManifest(bundle.success)),
+            try: () => storage.put(packageKey(revision, artifact.scriptName), encodeManifest(revision.sha, bundle.success.assets)),
             catch: () => ({ retryable: true }),
           })
           if (!saved) throw { retryable: true }

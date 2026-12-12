@@ -464,8 +464,9 @@ it.live(`Talk to one chat per project: building a todo app streams immediate ack
     const repo = try createRepo(endpoints.artifacts, org, project)
     const acting = memberOf(org)
     const person = builderPerson(acting)
-    const admitted = chatWithAdmission((_cell, _operation, requester) =>
-      Effect.succeed(requester && requester === person ? "ready" as const : "membership" as const))
+    let mirrored = false
+    const admitted = chatWithAdmission((_cell, _operation, requester, localMerge) =>
+      Effect.succeed(!requester || requester !== person ? "membership" as const : mirrored && localMerge ? "mirrored" as const : "ready" as const))
     const cells = try inCells([admitted], { secrets: buildSecrets, schedule: "manual" })
     const transport = cells.transport(acting)
     const base = { org, project, thread }
@@ -687,6 +688,13 @@ export default function App({ state }: AppProps) {
     const { messages } = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Unknown) }))(followUp.json)
     const recoveredPrompt = JSON.stringify(messages.at(-1))
     try check(recoveredPrompt.includes("Buy bread") && !recoveredPrompt.includes("const dueDate"), "follow-up edits receive the restored files")
+
+    try done<ThreadSnapshot>(try transport.tool("chat_mergeThread", recovery, ids.make("IdemKey")), "queue a local merge")
+    mirrored = true
+    try cells.settle()
+    const deferred = try done<ThreadSnapshot>(try transport.tool("chat_readThread", recovery, ids.make("IdemKey")), "read the deferred merge")
+    try same([deferred.state.stage, deferred.state.merging, deferred.state.merged], ["Review", false, false])
+    try same(try head(repo, "main"), updatedHead)
   }
 })
 

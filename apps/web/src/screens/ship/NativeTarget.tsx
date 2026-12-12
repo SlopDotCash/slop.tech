@@ -3,14 +3,18 @@ import { Alert, Badge, Button, Card, CardTitle, CopyButton, FileUpload, Input, L
 import { deviceCents, devicePeriod, minuteSeconds } from "@vc/billing"
 import { ids, type AskId, type IdemKey } from "@vc/kit"
 import { useState } from "react"
+import { Link } from "../../Link.tsx"
 import { useLive } from "../../live.ts"
 import { usd } from "../../money.ts"
+import { href } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import { hasPasskey, registerPasskey, verifyStepUp } from "../../session.vibe"
+import { useFrame, valueOf } from "../../shell/watches.ts"
 import type { Where } from "../../shell/where.ts"
 import { callTool } from "../../transport.vibe"
+import { chatOf } from "../chat/chatFrames.ts"
 import { watchDevice, type PackageFile, type Target, type Track } from "./device.vibe"
-import { deviceTargets, type NativeId, secureUrl, SESSION_IDLE_LIMIT, type ShipAct, type TargetId } from "./frames.ts"
+import { deviceTargets, type NativeId, releaseSelection, secureUrl, SESSION_IDLE_LIMIT, type ShipAct, type TargetId } from "./frames.ts"
 import { releaseAsk, type ReleaseProject } from "./release.vibe"
 
 const channels: Record<Track, string> = {
@@ -182,8 +186,8 @@ function StoreHistory({ info }: { info: Target }) {
   )
 }
 
-function NativeTarget({ info, name, id, act, where, project }: {
-  info: Target; name: string; id: NativeId; act: ShipAct; where: Where; project: ReleaseProject
+function NativeTarget({ info, name, id, act, where, project, matchesPackage }: {
+  info: Target; name: string; id: NativeId; act: ShipAct; where: Where; project: ReleaseProject; matchesPackage: boolean
 }) {
   const [appId, setAppId] = useState("")
   const [version, setVersion] = useState("1.0.0")
@@ -249,7 +253,8 @@ function NativeTarget({ info, name, id, act, where, project }: {
       ) : null}
       <StoreHistory info={info} />
       {metadata.lastRejectionReason ? <Alert variant="destructive">{metadata.lastRejectionReason}</Alert> : null}
-      <Distribution info={info} id={id} where={where} project={project} />
+      {matchesPackage ? <Distribution info={info} id={id} where={where} project={project} />
+        : <Alert variant="info">The last package is from a different commit. Build this revision to preview or submit it.</Alert>}
       {installer ? <a href={installer.href} className="text-sm underline">Download build {state.download}</a> : null}
       {feed ? <div className="flex items-center gap-2 rounded-md bg-muted px-3 py-2">
         <span className="text-xs text-muted-foreground">Auto-update feed</span>
@@ -269,11 +274,21 @@ export function DeviceSessions({ where, project, target: key, act, name }: {
   readonly act: ShipAct
 }) {
   const live = useLive(where.runtime, `device/${project.org}/${project.project}/${key}`, () => watchDevice(project, key))
-  if (live.kind === "waiting") return <p role="status">Checking device availability…</p>
-  if (live.kind !== "value" || !live.value) return <Alert variant="destructive">Could not verify this device session. Refresh to try again.</Alert>
-  const { state, metadata, deviceAvailable } = live.value
+  const { selected, revision, invalid } = releaseSelection(where)
   const { device, target, action } = deviceTargets[key]
   const browser = device === "browser"
+  const watch = !browser && selected && !invalid ? chatOf(project.org, project.project, selected) : undefined
+  const frame = useFrame(where.runtime, watch, "missing")
+  if (live.kind === "waiting") return <p role="status">Checking device availability…</p>
+  if (live.kind !== "value" || !live.value) return <Alert variant="destructive">Could not verify this device session. Refresh to try again.</Alert>
+  const { state, metadata, deviceAvailable, native } = live.value
+  const thread = valueOf(frame)?.threads.find((row) => row.id === selected)
+  const merged = thread?.merged ? thread.buildState?.sha : undefined
+  const intended = revision ?? merged
+  const resolving = watch && frame.kind === "waiting"
+  const stale = invalid || (selected && (!merged || merged !== intended)) || (intended !== undefined && native?.revision !== intended)
+  const matchesPackage = !intended || !native?.previewFile || (native.previewFile.revision === intended && (!native.storeFile || native.storeFile.revision === intended))
+  const canPreview = browser || (!resolving && !stale && matchesPackage)
   const rate = `${usd(deviceCents(browser, devicePeriod(browser)))} per ${browser ? "hour" : "minute"}`
   const session = metadata.activeDeviceSessionId
   const stream = secureUrl(metadata.streamUrl)
@@ -283,15 +298,16 @@ export function DeviceSessions({ where, project, target: key, act, name }: {
   const ready = state.device === "NoDevice" || state.device === "Ended" || state.device === "Unavailable"
   return (
     <>
-    {key !== "web" && key !== "pwa" ? live.value.native
-      ? <NativeTarget key={`${project.org}/${project.project}/${key}`} where={where} project={project} info={live.value.native} name={name} id={key} act={act} />
-      : <Alert variant="destructive">Could not verify this build. Refresh to try again.</Alert> : null}
+    {key !== "web" && key !== "pwa" ? !native ? <Alert variant="destructive">Could not verify this build. Refresh to try again.</Alert>
+      : resolving ? <p role="status">Checking the selected thread…</p>
+      : stale ? <Alert variant="warn">This selection doesn’t match the checked main revision. <Link to={href("/:org/:project/ship/:target?", { ...project, target: key })}>Review current {name} build</Link></Alert>
+      : <NativeTarget key={`${project.org}/${project.project}/${key}/${intended ?? ""}`} where={where} project={project} info={native} name={name} id={key} act={act} matchesPackage={matchesPackage} /> : null}
     <section aria-label="Try it" className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <CardTitle>Device test</CardTitle>
         {state.device === "Live" && session ? (
           <Button size="sm" variant="destructive" disabled={act.busy} onClick={() => void act.run("builds_endRun", { key, session }, "Stop requested")}>Stop</Button>
-        ) : ready && !state.paused && deviceAvailable ? (
+        ) : ready && !state.paused && deviceAvailable && canPreview ? (
           <Button size="sm" variant="outline" disabled={act.busy} onClick={() => void act.run("builds_openDevice", { key, target, device }, "Session requested")}>{action}</Button>
         ) : null}
       </div>

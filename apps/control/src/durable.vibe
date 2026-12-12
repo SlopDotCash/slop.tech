@@ -346,9 +346,9 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
       },
     }
     const admit = projectAdmission(workCells)
-    const coordinator = chatWithAdmission((cell, operation, person) =>
+    const coordinator = chatWithAdmission((cell, operation, person, localMerge) =>
       enabled && publicationTarget && (operation === "infrastructure" || (endpoints.llm && secrets.LLM_API_KEY?.trim()))
-        ? admit(cell, operation, person)
+        ? admit(cell, operation, person, localMerge)
         : Effect.succeed("unavailable" as const), attachmentReader(env?.STORAGE))
     const native = nativeBuilds(env?.STORAGE, wired.inputs)
     const admitGeneration = generationAdmission(workCells)

@@ -139,9 +139,14 @@ export function SourceHistoryPanel({ where, project, canBuild, thread }: SourceP
       <Card className="min-w-0 gap-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <CardTitle>{thread ? `Commit ${thread.sha.slice(0, 12)}` : "History"}</CardTitle>
-          <Button size="sm" variant="outline" disabled={busy} onClick={() => void open(thread?.branch ?? history?.branch)}>
-            {busy ? "Working…" : thread ? "Undo this change" : history ? "Refresh history" : "View history"}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            {thread && canBuild ? <Button size="sm" variant="ghost" aria-expanded={!!selected} onClick={() => setSelected(selected ? undefined : thread.sha)}>
+              {selected ? "Hide export" : "Export this revision"}
+            </Button> : null}
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => void open(thread?.branch ?? history?.branch)}>
+              {busy ? "Working…" : thread ? "Undo this change" : history ? "Refresh history" : "View history"}
+            </Button>
+          </div>
         </div>
         {error ? <Alert variant="warn">{error}</Alert> : null}
         {comparison ? (
@@ -184,7 +189,7 @@ export function SourceHistoryPanel({ where, project, canBuild, thread }: SourceP
           </>
         ) : null}
       </Card>
-      {!thread && canBuild ? <ExportPanel key={selected ?? "default"} where={where} project={project} selected={selected} /> : null}
+      {canBuild && (!thread || selected) ? <ExportPanel key={selected ?? "default"} where={where} project={project} selected={selected} /> : null}
     </>
   )
 }

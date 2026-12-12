@@ -479,14 +479,15 @@ function buildConversationPrompt(input: CoordinateJobInput): string {
   return lines.join("\n\n")
 }
 
-export type ProjectReadiness = "ready" | "provisioning" | "paused" | "inactive" | "unavailable" | "subscription" | "membership"
+export type ProjectReadiness = "ready" | "provisioning" | "paused" | "inactive" | "unavailable" | "subscription" | "membership" | "mirrored"
 type ThreadCell = Extract<CellRef, { kind: "thread" }>
-export type ProjectAdmission = (cell: ThreadCell, operation: "generation" | "infrastructure", person?: string) => ProjectReadiness!!
+export type ProjectAdmission = (cell: ThreadCell, operation: "generation" | "infrastructure", person?: string, localMerge?: "merge") => ProjectReadiness!!
 export type AttachmentReader = (cell: ThreadCell, file: PromptAttachment & { readonly sha256: string }) => (string | undefined)!!
 
 const blockedWork = {
   provisioning: "Project setup is taking longer than expected. Your message is saved. Retry after setup finishes.",
   paused: "Builds are paused. Check the organization wallet and spending limits before retrying.",
+  mirrored: "This project now mirrors to GitHub. Merge the pull request there.",
   membership: "This request needs a current Owner, Admin or Developer. Sign in with a builder account or ask an Owner for access, then retry.",
   subscription: "Generation requires an active trial or subscription. Adding wallet funds won’t extend your trial.",
   inactive: "This project is not active. Restore the project before retrying.",
@@ -935,7 +936,7 @@ const mergeJob = (admit?: ProjectAdmission): ChatJob => ({
       const failed: WorkspaceMergeResult = { merged: false, conflict: false, detail: "Could not confirm a merge to main. Check the project repository." }
       if (!Schema.is(SourceRevisionSchema.fields.sha)(job.sha)) return { events: [{ type: "mergeFailed" as const }], result: failed }
       const admission = effect {
-        const ready = admit ? try admit(cell, "infrastructure", job.person) : "ready" as const
+        const ready = admit ? try admit(cell, "infrastructure", job.person, "merge") : "ready" as const
         const thread = Chat.parseState(try currentState)
         if (!thread?.merging) return "superseded" as const
         return Chat.mayStartWork(thread) ? ready : "paused" as const

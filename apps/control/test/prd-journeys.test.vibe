@@ -2263,17 +2263,28 @@ it.live(`Mirror a verified GitHub merge back to main and refuse divergence (${j1
         const connect = () => env.apiTool("projects_startMirror", session, { org, project, repo }, operation)
         try expectStatus(try env.apiTool("projects_startMirror", session, { org, project, repo, selected: "bad" }), 409, "invalid mirror input")
         try same(try Effect.try(workspace.mirrorExists), false)
+        observations.moveDraft = true
+        try expectStatus(try connect(), 409, "source branch moved before first sync")
+        try same(try Effect.try(workspace.mirrorExists), false)
         observations.dropMirrorConfirmation = true
         try expectStatus(try connect(), 409, "lost push confirmation")
         try same(try Effect.try(workspace.mirrorMain), workspace.head)
         try expectStatus(try env.apiTool("projects_startMirror", session, { org, project, repo: "tidewater/another" }), 409, "reserved destination")
-        try same(observations.mirrorAttempts, 1)
+        try same(observations.mirrorAttempts, 2)
         try Effect.try(workspace.changeMirror)
         try expectStatus(try connect(), 409, "unrelated tag refuses adoption")
         try Effect.try(workspace.repairMirror)
         try expectStatus(try connect(), 200, "verify a previously completed push")
         try expectStatus(try connect(), 200, "repeat the confirmed operation")
-        try same(observations.mirrorAttempts, 3)
+        try same(observations.mirrorAttempts, 4)
+        const thread = ids.make("ThreadId")
+        const admit = projectAdmission({
+          read: (ref, area, key, viewer) => effect {
+            return try firstFrame((try env.stack.cells.at(ref)).watch(area, key, viewer))
+          },
+        })
+        try same(try admit({ kind: "thread", org, project, thread }, "infrastructure", owner, "merge"), "mirrored")
+        try expectStatus(try env.apiTool("chat_mergeThread", session, { org, project, thread }), 409, "merge on GitHub")
         const merge = (ref: string) => effect {
           const { change, merged } = try Effect.try(() => workspace.mergeThread(ref))
           const deliver = (installation = 1, secret = "whsec_github_e2e") => effect {

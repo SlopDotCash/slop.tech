@@ -230,7 +230,21 @@ it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 ste
           assert.strictEqual(msgUnreach, "The GitHub App can't reach tidewater/x. Add it on GitHub.")
         })
 
-        try pCells.transport(dev).tool("projects_startMirror", { org, project: p2, target: "NewRepository", repo: "tidewater/recipes" }, ids.make("IdemKey"))
+        const destination = { org, project: p2, repo: "tidewater/recipes" }
+        const reserve = (target: string, snapshot: string) => effect {
+          const reply = try pCells.transport(dev).tool("projects_startMirror", { ...destination, target, snapshot }, ids.make("IdemKey"))
+          return try Schema.decodeUnknownEffect(Schema.Struct({ ticket: Schema.NonEmptyString }))(reply.kind === "done" ? reply.value : undefined)
+        }
+        const initial = try reserve("NewRepository", "1".repeat(64))
+        const refreshed = try reserve("EmptyRepository", "2".repeat(64))
+        const resume = try reserve("HasHistory", "3".repeat(64))
+        const connect = (ticket: string) => pCells.transport(dev).tool("projects_startMirror", { ...destination, target: "EmptyRepository", ticket }, ids.make("IdemKey"))
+        const stale = connect(initial.ticket) |> Effect.map(%, () => "ok") catch (err) => err.kind
+        try Effect.try(() => {
+          assert.strictEqual(stale, "Rejected")
+          assert.strictEqual(resume.ticket, refreshed.ticket)
+        })
+        try connect(refreshed.ticket)
         const mirrored = try readProject(pCells, ref2, p2)
         try Effect.try(() => assert.strictEqual(mirrored.mirrored, true))
 

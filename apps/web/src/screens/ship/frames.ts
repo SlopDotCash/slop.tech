@@ -1,7 +1,17 @@
 // spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"; spec/builds/index.md, "Story: Build for every screen"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own"
-import type { InstanceKey, OrgId, ProjectId } from "@vc/kit"
+import { ids, type InstanceKey, type OrgId, type ProjectId } from "@vc/kit"
 import { Schema } from "effect"
 import type { Watch } from "../../frames.vibe"
+import { studioThread, type Where } from "../../shell/where.ts"
+
+export function releaseSelection(where: Where) {
+  const query = where.route.query
+  const selection = studioThread(where)
+  const selected = ids.parse("ThreadId", selection)
+  const revision = query.get("revision") ?? undefined
+  const invalid = (selection !== undefined && !selected) || query.getAll("thread").length > 1 || query.getAll("revision").length > 1
+  return { selected, revision, invalid }
+}
 
 export const targets = [
   ["web", "Web"],
