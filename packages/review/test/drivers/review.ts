@@ -91,6 +91,7 @@ function toolFor(
       case "sendToAgent": return { tool: "review_sendToAgent", input: base, acting };
       case "markNoChangeNeeded": return { tool: "review_markNoChangeNeeded", input: base, acting };
       case "addEmail":
+      case "stopEmail":
       case "approve":
       case "changeVerdict":
       case "comment":
@@ -110,6 +111,7 @@ function toolFor(
       case "openLink": return { tool: "review_openLink", input: { ...base, who: event.who, member: event.member }, acting };
       case "joinReview": return { tool: "review_joinReview", input: { ...base, who: event.who, withName: event.withName, withEmail: event.withEmail }, acting };
       case "addEmail": return { tool: "review_addEmail", input: { ...base, who: event.who }, acting };
+      case "stopEmail": return { tool: "review_stopEmail", input: { ...base, who: event.who }, acting };
       case "comment": return { tool: "review_comment", input: { ...base, who: event.who }, acting };
       case "reply": return { tool: "review_reply", input: { ...base, who: event.who }, acting };
       case "approve": return { tool: "review_approve", input: { ...base, who: event.who, onVersion: event.onVersion }, acting };

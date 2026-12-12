@@ -21,7 +21,7 @@ import { NotFound, PublicLayout } from "./screens/public/PublicLayout.tsx"
 import { InviteBanner, type Mode, SignIn } from "./screens/public/SignIn.tsx"
 import { Gallery } from "./screens/public/Showcase.tsx"
 import { Start } from "./screens/public/Start.tsx"
-import { ReviewScreen } from "./screens/review/ReviewScreen.tsx"
+import { ReviewScreen, StopReviewEmails } from "./screens/review/ReviewScreen.tsx"
 import { type Viewer, viewer as viewerStream } from "./session.vibe"
 import { Settle } from "./Settle.tsx"
 import type { AppRuntime } from "./shell/watches.ts"
@@ -198,7 +198,10 @@ const Guest = lazy(() => import("./screens/guest/Guest.tsx"))
 
 export function App({ runtime }: { readonly runtime: AppRuntime }) {
   const [attempt, retry] = useReducer((previous: number) => previous + 1, 0)
-  const { route } = useHere()
+  const { route, hash } = useHere()
+  if (route?.place === "reviewStop") {
+    return <Bare><title>{route.title + " · slop.tech"}</title><StopReviewEmails runtime={runtime} hash={hash} /></Bare>
+  }
   if (route?.place === "example") {
     const { project } = route.params
     return (

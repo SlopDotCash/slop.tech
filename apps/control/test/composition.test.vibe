@@ -357,7 +357,10 @@ it.live(`Work runs only while the organization may pay for it: all 16 real domai
       assert.ok(edgeApp !== undefined)
       assert.deepStrictEqual(areas.map((a) => a.name).sort(), [...expectedAreas].sort())
       assert.strictEqual(duplicateTools.length, 0, `duplicate tools: ${duplicateTools.join(", ")}`)
-      assert.strictEqual(fullNames.length, 195, `expected 195 tools across 16 areas, got ${fullNames.length} (${toolNames.length})`)
+      assert.strictEqual(fullNames.length, 196, `expected 196 tools across 16 areas, got ${fullNames.length} (${toolNames.length})`)
+      const stopEmail = areas.flatMap((area) => area.tools).find((tool) => tool.instance.fullName === "review_stopEmail")?.instance
+      assert.deepStrictEqual([stopEmail?.surfaces, stopEmail?.as, stopEmail?.needs, stopEmail?.stepUp],
+        [["Web"], ["Reviewer"], "Comment", "NoStepUp"])
       for (const name of ["billing_quotePlan", "billing_approvePlan", "billing_stopRenewal"]) {
         const plan = areas.flatMap((area) => area.tools).find((tool) => tool.instance.fullName === name)?.instance
         assert.deepStrictEqual([plan?.surfaces, plan?.as.slice().sort(), plan?.needs, plan?.stepUp],

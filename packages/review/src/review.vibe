@@ -1,13 +1,13 @@
 // spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client"
 import {
-  CellStore, ReviewComment, accept, bindTools, builderPerson, defineArea, emit, host, ids, randomKey, wholeState, type BuildOwner,
+  CellStore, ReviewComment, accept, bindTools, builderPerson, defineArea, emit, fingerprint, host, ids, randomKey, wholeState, type BuildOwner,
 } from "@vc/kit"
 import type {
   Acting, CellRef, GenMachine, InstanceKey, Job, OrgId, ProjectId, SendIn, ThreadId,
 } from "@vc/kit"
 import * as Review from "../gen/review.effect.vibe"
 import type { Actor, Event, Outcome, Review as ReviewState } from "../gen/review.effect.vibe"
-import { ReviewProviders, makeReviewProviders } from "./providers.vibe"
+import { BuilderTarget, ReviewProviders, makeReviewProviders, type NoticeTarget, type ReviewDirectory } from "./providers.vibe"
 
 const defaultExpiryMs = 7 * 24 * 60 * 60 * 1000
 const discussionBytes = 256 * 1024
@@ -117,6 +117,7 @@ effect function readReviewState(key: InstanceKey): ReviewState!! {
 
 const Contacts = Schema.Struct({
   builderEmail: Schema.optional(Schema.String), reviewers: Schema.Record(Schema.String, Schema.String),
+  stops: Schema.optional(Schema.Record(Schema.String, Schema.String)),
 })
 const ContactsJson = Schema.fromJsonString(Contacts)
 
@@ -128,16 +129,11 @@ effect function readContacts(key: InstanceKey): (typeof Contacts.Type)!! {
   return row ? try Effect.orDie(Schema.decodeUnknownEffect(ContactsJson)(row.body)) : { reviewers: {} }
 }
 
-effect function persistReviewContact(key: InstanceKey, update: { readonly builderEmail?: string; readonly reviewer?: readonly [number, string] }) {
-  const held = try readContacts(key)
-  const next = {
-    builderEmail: update.builderEmail?.trim() || held.builderEmail,
-    reviewers: update.reviewer ? { ...held.reviewers, [update.reviewer[0]]: update.reviewer[1].trim() } : held.reviewers,
-  }
+effect function saveContacts(key: InstanceKey, contacts: typeof Contacts.Type) {
   const store = Option.getOrUndefined(try Effect.serviceOption(CellStore))
   store?.run(
     "insert into row (area, kind, id, body) values ('review', 'contacts', ?, ?) on conflict (area, kind, id) do update set body = excluded.body",
-    key, JSON.stringify(next),
+    key, JSON.stringify(contacts),
   )
 }
 
@@ -192,6 +188,7 @@ schema ReviewerInput {
   project: string
   review?: string
   who: number
+  stopToken?: string
   link?: string
   email?: string
   name?: string
@@ -201,7 +198,7 @@ schema ReviewerInput {
   x?: number
   y?: number
   verdict?: string
-  builders?: ReadonlyArray<string>
+  builders?: ReadonlyArray<BuilderTarget | string>
 }
 
 schema VerdictInput {
@@ -212,7 +209,7 @@ schema VerdictInput {
   onVersion: number
   link?: string
   verdict?: string
-  builders?: ReadonlyArray<string>
+  builders?: ReadonlyArray<BuilderTarget | string>
 }
 
 function reviewKey(input: { readonly review?: string }): InstanceKey {
@@ -238,6 +235,26 @@ interface ReviewDetail {
 }
 
 const Addresses = Schema.Array(Schema.String)
+const Builders = Schema.Array(Schema.Union([BuilderTarget, Schema.String]))
+const Delivery = Schema.Union([
+  Schema.Struct({
+    subscriptions: Schema.Array(Schema.Struct({ who: Schema.Int, hash: Schema.String })),
+    resolved: Schema.Int,
+    registered: Schema.optional(Schema.Boolean),
+    failed: Schema.optional(Schema.Boolean),
+  }),
+  Schema.Struct({ builders: Builders, failed: Schema.optional(Schema.Boolean) }),
+])
+
+function noticeFor(input: unknown, accepted: ReviewState): typeof Delivery.Type | undefined {
+  const tagged = Option.getOrUndefined(Schema.decodeUnknownOption(Delivery)(input))
+  if (tagged) return tagged
+  const couldBeVersion = accepted.version > 1 && accepted.subscribers.length > 0 &&
+    accepted.approvedBy.length === 0 && accepted.changesBy.length === 0
+  if (couldBeVersion) return undefined
+  const legacy = Option.getOrUndefined(Schema.decodeUnknownOption(Addresses)(input))
+  return legacy && { builders: legacy }
+}
 
 const reviewJobs: ReadonlyArray<Job<Event, ReviewState, ReviewProviders>> = [{
   name: "notify",
@@ -250,26 +267,62 @@ const reviewJobs: ReadonlyArray<Job<Event, ReviewState, ReviewProviders>> = [{
     || event.type === "changeVerdict",
   prepare: ({ key, event, accepted, detail }) => effect {
     const contacts = try readContacts(key)
-    const builders = Schema.decodeUnknownOption(Addresses)(detail)
-    const recipients = event.type === "publish"
-      ? accepted.subscribers.map((id) => contacts.reviewers[String(id)])
-      : Option.isSome(builders) ? builders.value : [contacts.builderEmail]
-    const valid = recipients.filter((address): address is string => !!address && address.includes("@"))
-    return valid.length === 0 ? { kind: "skip" as const } : { kind: "run" as const, input: [...new Set(valid)] }
-  },
-  perform: (_key, accepted, _idem, context) => effect {
-    const providers = try ReviewProviders
-    const recipients = Option.getOrUndefined(Schema.decodeUnknownOption(Addresses)(context.input)) ?? []
-    for (const recipient of recipients) {
-      try providers.sendNotice(
-        [recipient],
-        `Prototype v${accepted.version} update`,
-        `Prototype v${accepted.version} has ${accepted.openComments} open comments, ${accepted.resolvedComments} resolved comments and ${accepted.approvedBy.length} approvals.`,
-        `<p>Prototype v${accepted.version} has ${accepted.openComments} open comments, ${accepted.resolvedComments} resolved comments and ${accepted.approvedBy.length} approvals.</p>`,
-      )
+    if (event.type === "publish") {
+      const stops = { ...contacts.stops }
+      const subscriptions = accepted.subscribers.flatMap((who) => {
+        if (!contacts.reviewers[who]) return []
+        const token = stops[who] ??= randomKey()
+        return [{ who, hash: fingerprint([token]) }]
+      })
+      if (subscriptions.length === 0) return { kind: "skip" as const }
+      if (subscriptions.some(({ who }) => !contacts.stops?.[who])) try saveContacts(key, { ...contacts, stops })
+      return { kind: "run" as const, input: { subscriptions, resolved: event.merged } }
     }
+    const builders = Schema.decodeUnknownOption(Builders)(detail)
+    const recipients = Option.isSome(builders) ? builders.value : [contacts.builderEmail ?? ""]
+    const valid = recipients.filter((target) => typeof target !== "string" || target.includes("@"))
+    return valid.length === 0 ? { kind: "skip" as const } : { kind: "run" as const, input: { builders: [...new Set(valid)] } }
+  },
+  readForDelivery: readContacts,
+  perform: (_key, accepted, idem, context) => effect {
+    const providers = try ReviewProviders
+    const notice = noticeFor(context.input, accepted)
+    if (!notice || context.cell.kind !== "project") throw { retryable: false }
+    const subject = `Prototype v${accepted.version} update`
+    const deliver = (recipient: NoticeTarget, message: string, next?: typeof Delivery.Type) => effect {
+      const sent = providers.sendNotice(recipient, subject, message, `<p>${message}</p>`) catch effect (failure) => {
+        if (failure.retryable && !context.lastAttempt) throw failure
+        return undefined
+      }
+      const failed = notice.failed || !sent || sent.status === "suppressed" || sent.status === "bounced"
+      if (next) return { events: [], result: { ...next, failed } }
+      if (failed) throw { retryable: false }
+      return []
+    }
+    if ("subscriptions" in notice) {
+      const seq = Number(idem.slice(idem.lastIndexOf(":") + 1))
+      if (!Number.isSafeInteger(seq) || seq < 1) throw { retryable: false }
+      if (!notice.registered) try providers.registerStops(context.cell, seq, notice.subscriptions)
+      const contacts = try Effect.orDie(Schema.decodeUnknownEffect(Contacts)(try context.currentState))
+      for (const [index, { who, hash }] of notice.subscriptions.entries()) {
+        const token = contacts.stops?.[who]
+        const address = contacts.reviewers[who]
+        if (!token || fingerprint([token]) !== hash || !address) continue
+        const message = `Prototype v${accepted.version} is ready. This version resolved ${notice.resolved} comments.`
+        const subscriptions = notice.subscriptions.slice(index + 1).filter((item) => contacts.reviewers[item.who] !== address)
+        return try deliver({ kind: "reviewer", address, stopToken: token }, message, subscriptions.length ? { ...notice, registered: true, subscriptions } : undefined)
+      }
+    } else {
+      const [target, ...builders] = notice.builders
+      const message = `Prototype v${accepted.version} has ${accepted.openComments} open comments, ${accepted.resolvedComments} resolved comments and ${accepted.approvedBy.length} approvals.`
+      if (target) return try deliver({ kind: "builder", cell: context.cell, target }, message, builders.length ? { builders } : undefined)
+    }
+    if (notice.failed) throw { retryable: false }
     return []
   },
+  complete: (_key, _input, result) => Effect.succeed({
+    kind: "accepted" as const, detail: undefined, next: { afterMs: 1, input: result },
+  }),
 }]
 
 const reviewHost = host(reviewMachine, {
@@ -310,7 +363,7 @@ effect function changeLink(input: ReviewAddress, action: LinkAction, send: SendI
     : action === "clearExpiry" ? undefined : board.expiresAt
   if (binding || expiresAt !== board.expiresAt) try saveBoard(key, { ...current, binding, expiresAt })
   if (action === "share" && input.builderEmail !== undefined) {
-    try persistReviewContact(key, { builderEmail: input.builderEmail })
+    try saveContacts(key, { ...try readContacts(key), builderEmail: input.builderEmail.trim() })
   }
   return { ...reviewSnapshotOf(state), binding, expiresAt }
 }
@@ -324,7 +377,12 @@ effect function clientAction(input: ReviewerInput, event: Event, send: SendIn) {
   const before = try readReviewState(key)
   const binding = board.binding
   const by = board.names[String(who)]
-  if (link || binding) {
+  const byEmail = event.type === "stopEmail" && input.stopToken !== undefined
+  if (byEmail) {
+    const contact = try readContacts(key)
+    if (!input.stopToken || contact.stops?.[who] !== input.stopToken) throw rejectedReview
+    if (!before.subscribers.includes(who)) return { stopped: true }
+  } else if (link || binding) {
     if (!binding || binding.link !== link || !Review.linkOpens(before) || binding.version !== before.version) throw rejectedReview
     if (event.type === "joinReview" && (!name || before.reviewers.length >= Review.rememberedVisitors)) throw rejectedReview
     if (event.type !== "openLink" && event.type !== "joinReview" && !by) throw rejectedReview
@@ -333,8 +391,17 @@ effect function clientAction(input: ReviewerInput, event: Event, send: SendIn) {
     if (event.type === "changeVerdict" && (input.verdict === "approved") !== before.changesBy.includes(who)) throw rejectedReview
   }
   const step = try send(key, event, "Reviewer" as Actor, input.builders)
-  if ((event.type === "joinReview" || event.type === "addEmail") && email !== undefined) {
-    try persistReviewContact(key, { reviewer: [who, email] })
+  if (event.type === "stopEmail") {
+    const held = try readContacts(key)
+    const reviewers = { ...held.reviewers }
+    delete reviewers[who]
+    try saveContacts(key, { ...held, reviewers })
+    if (byEmail) return { stopped: true }
+  } else if ((event.type === "joinReview" || event.type === "addEmail") && email !== undefined) {
+    const held = try readContacts(key)
+    try saveContacts(key, {
+      ...held, reviewers: { ...held.reviewers, [who]: email.trim() }, stops: { ...held.stops, [who]: randomKey() },
+    })
   }
   const state = step.after as ReviewState
   if (!binding) return reviewSnapshotOf(state, who)
@@ -357,7 +424,7 @@ effect function clientAction(input: ReviewerInput, event: Event, send: SendIn) {
   const reviewer = names[String(who)]
   const seen = before.seen[who]
   return {
-    version: state.version, ...(reviewer ? { me: { name: reviewer, verdict } } : {}),
+    version: state.version, ...(reviewer ? { me: { name: reviewer, verdict, subscribed: state.subscribers.includes(who) } } : {}),
     ...(event.type === "comment" ? { posted: Review.commentsMade(state) } : {}),
     ...(event.type === "openLink" && seen !== undefined && seen < state.version
       ? { since: seen } : {}),
@@ -393,6 +460,7 @@ const reviewTools = bindTools(
     openLink: Review.toolOpenReviewLink.instance,
     joinReview: Review.toolJoinReview.instance,
     addEmail: Review.toolAddReviewEmail.instance,
+    stopEmail: Review.toolStopReviewEmail.instance,
     comment: Review.toolCommentReview.instance,
     reply: Review.toolReplyReview.instance,
     approve: Review.toolApproveReview.instance,
@@ -410,6 +478,7 @@ const reviewTools = bindTools(
     openLink: OpenLinkInput,
     joinReview: JoinReviewInput,
     addEmail: ReviewerInput,
+    stopEmail: ReviewerInput,
     comment: ReviewerInput,
     reply: ReviewerInput,
     approve: VerdictInput,
@@ -441,6 +510,10 @@ const reviewTools = bindTools(
     addEmail: {
       at: reviewAt,
       run: (_acting, input, send) => clientAction(input, { type: "addEmail", who: input.who }, send),
+    },
+    stopEmail: {
+      at: reviewAt,
+      run: (_acting, input, send) => clientAction(input, { type: "stopEmail", who: input.who }, send),
     },
     comment: {
       at: reviewAt,
@@ -521,7 +594,7 @@ const reviewAccepts = [
   ),
 ]
 
-export const review = defineArea({
+export const reviewWithDirectory = (directory?: ReviewDirectory, origin?: string) => defineArea({
   name: "review",
   hosts: [reviewHost],
   tools: reviewTools,
@@ -529,6 +602,8 @@ export const review = defineArea({
   accepts: reviewAccepts,
   listens: [],
   webhooks: [],
-  secrets: ["CF_ACCOUNT_ID", "CF_EMAIL_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "EMAIL_API_TOKEN", "EMAIL_FROM"],
-  providers: makeReviewProviders,
+  secrets: ["CF_ACCOUNT_ID", "CF_EMAIL_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "EMAIL_API_TOKEN", "EMAIL_FROM", "VC_ORIGIN"],
+  providers: (secrets, endpoints) => makeReviewProviders(origin ? { ...secrets, VC_ORIGIN: origin } : secrets, endpoints, directory),
 })
+
+export const review = reviewWithDirectory()

@@ -17,7 +17,7 @@ import {
   repositoryCommand,
   validateAttachmentBatch,
 } from "../src/index.ts"
-import type { PromptAttachmentInput, ThreadBuildState, ThreadSnapshot, ThreadTurn } from "../src/index.ts"
+import type { ChatMetaRow, PromptAttachmentInput, ThreadBuildState, ThreadSnapshot } from "../src/index.ts"
 import { memberOf } from "./session.auth.vibe"
 
 module git {
@@ -102,10 +102,14 @@ effect function createRepo(artifacts: string, org: OrgId, project: ProjectId, de
   return `${repos}/${name}`
 }
 
-effect function head(repo: string, branch: string) {
+effect function tip(repo: string, branch: string) {
   const log = try Effect.tryPromise(() => sendHttp("GET", `${repo}/log?ref=${encodeURIComponent(branch)}&limit=1`, { headers: repoHeaders }))
-  const history = try Schema.decodeUnknownEffect(Schema.Struct({ result: Schema.Array(Schema.Struct({ sha: Schema.NonEmptyString })) }))(log.json)
-  return history.result[0]?.sha
+  const history = try Schema.decodeUnknownEffect(Schema.Struct({ result: Schema.Array(Schema.Struct({ sha: Schema.NonEmptyString, parents: Schema.Array(Schema.NonEmptyString) })) }))(log.json)
+  return history.result[0]
+}
+
+effect function head(repo: string, branch: string) {
+  return (try tip(repo, branch))?.sha
 }
 
 function wireSignal(from: CellRef, to: CellRef, key: InstanceKey, wire: string, msg: unknown, seq: number): Signal {
@@ -116,6 +120,14 @@ function wireSignal(from: CellRef, to: CellRef, key: InstanceKey, wire: string, 
     key,
     body: { kind: "wire", wire, msg },
     cause: { cell: from, area: "test", key, seq },
+  }
+}
+
+function checksPassed(cell: Extract<CellRef, { kind: "thread" }>, runKey: InstanceKey, seq: number): Signal {
+  const from: CellRef = { kind: "project", org: cell.org, project: cell.project }
+  return {
+    ...wireSignal(from, cell, cell.thread as unknown as InstanceKey, "checksResultChat", { runKey, threadId: cell.thread, passed: true }, seq),
+    cause: { cell: from, area: "checks", key: runKey, seq },
   }
 }
 
@@ -335,7 +347,20 @@ it.live(`Attach files to a prompt or message: images, HTML, PDFs, Markdown, and 
 
   provide startTwins(["clock", "llm", "artifacts", "boat", "harness"]) {
     const { endpoints } = try Twins
-    const cells = try inCells([chat], { secrets: buildSecrets })
+    let upgrade = false
+    const cells = try inCells([chat], {
+      secrets: buildSecrets,
+      bindHosts: (ref, db, hosts) => {
+        if (upgrade && ref.kind === "thread") {
+          const rows = JSON.stringify([{ id: "legacy", name: "unclaimed.txt", mimeType: "text/plain", kind: "Text", bytes: 3, content: "old" }])
+          db.run("insert into row (area,kind,id,body) values ('chat','draft_attachments',?,?)", ref.thread, rows)
+          db.run("update machine set state = json_set(state, '$.draftAttachments', 1, '$.draftBytes', 3) where area = 'chat'")
+          db.run(`update commands set result = json_set(result, '$.reply.value.draftAttachments', json(?),
+            '$.reply.value.state.draftAttachments', 1, '$.reply.value.state.draftBytes', 3) where key like '%:chat_clearAttachments:%'`, rows)
+        }
+        return hosts
+      },
+    })
     const org = ids.make("OrgId")
     const project = ids.make("ProjectId")
     const thread = ids.make("ThreadId")
@@ -381,9 +406,22 @@ it.live(`Attach files to a prompt or message: images, HTML, PDFs, Markdown, and 
     try same(afterRefusal.state.draftAttachments, 1)
     try same(afterRefusal.draftAttachments.length, 1)
 
-    const cleared = try done<ThreadSnapshot>(try transport.tool("chat_clearAttachments", base, ids.make("IdemKey")), "clear draft attachments")
+    const second = cells.transport(memberOf(org, "Developer", ids.make("PersonId")))
+    const otherClear = second.tool("chat_clearAttachments", base, ids.make("IdemKey")) catch (failure) => failure
+    try same(otherClear.kind, "Rejected")
+    const noFiles = transport.tool("chat_startThread", { ...base, prompt: "Send without seeing the draft" }, ids.make("IdemKey")) catch (failure) => failure
+    try same(noFiles.kind, "Rejected")
+    const clearId = ids.make("IdemKey")
+    const cleared = try done<ThreadSnapshot>(try transport.tool("chat_clearAttachments", base, clearId), "clear draft attachments")
     try same(cleared.state.draftAttachments, 0)
     try same(cleared.draftAttachments.length, 0)
+    const ref = { kind: "thread" as const, ...base }
+    upgrade = true
+    try cells.crash(ref)
+    upgrade = false
+    try same(try done<ThreadSnapshot>(try transport.tool("chat_clearAttachments", base, clearId), "retry after upgrade"), cleared)
+    const upgraded = try done<ThreadSnapshot>(try second.tool("chat_readThread", base, ids.make("IdemKey")), "quarantined unowned draft")
+    try same([upgraded.draftAttachments, upgraded.state.draftAttachments, upgraded.state.draftBytes], [[], 0, 0])
 
     const allFiveAttachments: ReadonlyArray<PromptAttachmentInput> = [
       {
@@ -438,6 +476,27 @@ it.live(`Attach files to a prompt or message: images, HTML, PDFs, Markdown, and 
 
     const mockup = allFiveAttachments[0]!
     const staged = try done<ThreadSnapshot>(try transport.tool("chat_attachFile", { ...base, ...mockup }, ids.make("IdemKey")), "stage before sending")
+    const mine = try Deferred.make<void>()
+    const theirs = try Deferred.make<void>()
+    const watch = (session: typeof transport, ready: Deferred.Deferred<void>) =>
+      session.watch(ref, "chat", thread as unknown as InstanceKey)
+        |> Stream.tap(%, () => Deferred.succeed(ready, undefined))
+        |> Stream.take(%, 2)
+        |> Stream.map(%, (frame) => {
+          const state = frame.state as ThreadSnapshot["state"]
+          return [state.draftAttachments, state.draftBytes, (frame.rows?.[0] as ChatMetaRow).draftAttachments]
+        })
+        |> Stream.runCollect(%)
+    const myFrames = fork.detached watch(transport, mine)
+    const otherFrames = fork.detached watch(second, theirs)
+    try Deferred.await(mine)
+    try Deferred.await(theirs)
+    const privateFile = { id: mockup.id, name: "private.txt", mimeType: "text/plain", bytes: 7, content: "Also me" }
+    const separate = try done<ThreadSnapshot>(try second.tool("chat_attachFile", { ...base, ...privateFile }, ids.make("IdemKey")), "another builder stages the same file id")
+    try same(try Fiber.join(myFrames), [[1, 128, staged.draftAttachments], [1, 128, staged.draftAttachments]])
+    try same(try Fiber.join(otherFrames), [[0, 0, []], [1, 7, separate.draftAttachments]])
+    try cells.crash(ref)
+    try same(try done<ThreadSnapshot>(try second.tool("chat_readThread", base, ids.make("IdemKey")), "recover the second builder's files"), separate)
     const stale = (transport.tool("chat_startThread", {
       ...base, prompt: "Build without files", attachments: [],
     }, ids.make("IdemKey")) |> Effect.map(%, (reply) => reply.kind)) catch (err) => err.kind
@@ -464,6 +523,8 @@ it.live(`Attach files to a prompt or message: images, HTML, PDFs, Markdown, and 
     try same(started.attachments.map((a) => a.kind), ["Image", "Html", "Pdf", "Markdown", "Text"])
     try same(started.turns.length, 1)
     try same(started.turns[0]?.attachments.length, 5)
+    const teammate = try done<ThreadSnapshot>(try second.tool("chat_readThread", base, ids.make("IdemKey")), "read shared turn without sending another draft")
+    try same([teammate.attachments, teammate.draftAttachments], [started.attachments, separate.draftAttachments])
 
     const steered = try done<ThreadSnapshot>(try transport.tool("chat_steer", {
       ...base,
@@ -486,15 +547,13 @@ it.live(`Attach files to a prompt or message: images, HTML, PDFs, Markdown, and 
     const combinedPrompts = recorded.map((m) => m.prompt ?? "").join("\n---\n")
     try check(combinedPrompts.includes("mockup.png") && combinedPrompts.includes("landing.html") && combinedPrompts.includes("pricing.pdf") && combinedPrompts.includes("requirements.md") && combinedPrompts.includes("notes.txt") && combinedPrompts.includes("badge.svg"), "LLM prompt context includes every attached file")
     try check(combinedPrompts.includes("Yoga Studio") && combinedPrompts.includes("Class passes") && combinedPrompts.includes("Keep navigation minimal."), "LLM prompt context includes inline HTML, Markdown, and text content")
+    try check(!combinedPrompts.includes("private.txt") && !combinedPrompts.includes("Also me"), "another builder's draft stays out of generation")
+    try transport.tool("chat_discard", base, ids.make("IdemKey"))
+    try cells.crash(ref)
+    const closed = try done<ThreadSnapshot>(try second.tool("chat_readThread", base, ids.make("IdemKey")), "discard clears all unsent files")
+    try same([closed.draftAttachments, closed.state.draftBytes, closed.attachments], [[], 0, persisted.attachments])
   }
 })
-
-interface ChatMetaRow {
-  readonly kind: "chat_meta"
-  readonly title: string
-  readonly turns: ReadonlyArray<ThreadTurn>
-  readonly buildState: ThreadBuildState
-}
 
 it.live(`Talk to one chat per project: building a todo app streams immediate ack and buildState via threadLens rows, shows a real diff while checks are pending, applies follow-up steer, and merges cleanly (${storyChat}; ${storyRunning})`, () => effect {
   provide startTwins(["clock", "llm", "artifacts", "boat", "harness"]) {
@@ -612,11 +671,35 @@ export default function App({ state }: AppProps) {
     try same(replayed.state.failures, 1)
     try same(replayed.buildState.sha, repaired.buildState.sha)
 
-    const steered = try done<ThreadSnapshot>(try transport.tool("chat_steer", {
-      ...base,
-      note: "add due dates to every task",
-    }, ids.make("IdemKey")), "steer todo app")
+    const reviewed = repaired.buildState.sha
+    if (!reviewed || !branchHead) throw new UnexpectedReply({ label: "missing review revisions" })
+    const mark = (expectedSha: string, idem = ids.make("IdemKey")) => threadRt.command({
+      kind: "tool", tool: "chat_steer", acting, idem,
+      input: {
+        ...base, expectedSha, note: "add due dates to every task",
+        attachments: [{ name: "notes.txt", mimeType: "text/plain", bytes: 3, content: "abc" }],
+      },
+    })
+    const rejected = { kind: "refused", why: { kind: "Rejected", event: "steer" } }
+    try same(try mark(reviewed), rejected)
+    try threadRt.command({ kind: "signal", signal: checksPassed(threadCell, repaired.buildState.runKey as InstanceKey, 22) })
+    const checked = try done<ThreadSnapshot>(try transport.tool("chat_readThread", base, ids.make("IdemKey")), "read checked revision")
+    try same(checked.checks.passed, true)
+    try same(try mark(branchHead), rejected)
+    try same(try threadRt.command({
+      kind: "tool", tool: "chat_steer", acting, idem: ids.make("IdemKey"), input: { ...base, expectedSha: reviewed },
+    }), rejected)
+    const malformed = try mark("not a revision")
+    try same(malformed.kind === "refused" && malformed.why.kind, "NotAnInput")
+    try same(try done<ThreadSnapshot>(try transport.tool("chat_readThread", base, ids.make("IdemKey")), "read after stale feedback"), checked)
+
+    const request = ids.make("IdemKey")
+    const steered = try done<ThreadSnapshot>(try mark(reviewed, request), "steer todo app")
     try same(steered.state.steers, 1)
+    try same(steered.messages.at(-2)?.attachments.length, 1)
+    try same(try done<ThreadSnapshot>(try mark(reviewed, request), "retry feedback"), steered)
+    try same(try mark(reviewed), rejected)
+    try cells.settle()
     try waitForSubmission(base)
     try cells.deliverAll()
 
@@ -627,6 +710,7 @@ export default function App({ state }: AppProps) {
     const updatedHead = try head(repo, `thread/${thread}`)
     try check(updatedHead !== undefined && updatedHead !== branchHead, "the follow-up reached the same branch")
     try same(afterSteer.buildState.sha, updatedHead)
+    try same((try tip(repo, `thread/${thread}`))?.parents, [reviewed])
     const removed = wireSignal(from, threadCell, key, "projectsHaltChat", { why: "Deleted" }, 22)
     try threadRt.command({ kind: "signal", signal: { ...removed, cause: { cell: from, area: "projects", key: project as unknown as InstanceKey, seq: 22 } } })
     const stopped = try done<ThreadSnapshot>(try transport.tool("chat_readThread", base, ids.make("IdemKey")), "review retained branch after removal")
@@ -637,10 +721,7 @@ export default function App({ state }: AppProps) {
     const retained = try done<ThreadSnapshot>(try transport.tool("chat_readThread", base, ids.make("IdemKey")), "read after a late failure across project removal")
     try same(retained.state, afterSteer.state)
     try same(retained.buildState, stopped.buildState)
-    const late = fail(24, afterSteer.buildState.runKey as InstanceKey)
-    try threadRt.command({ kind: "signal", signal: { ...late, body: {
-      kind: "wire", wire: "checksResultChat", msg: { runKey: afterSteer.buildState.runKey, threadId: thread, passed: true },
-    } } })
+    try threadRt.command({ kind: "signal", signal: checksPassed(threadCell, afterSteer.buildState.runKey as InstanceKey, 24) })
     const afterPass = try done<ThreadSnapshot>(try transport.tool("chat_readThread", base, ids.make("IdemKey")), "read after a late pass across project removal")
     try same(afterPass.state, afterSteer.state)
     try same(afterPass.buildState, stopped.buildState)
@@ -681,6 +762,7 @@ export default function App({ state }: AppProps) {
     try same(merged.buildState.listing?.title, "Planner <Today>")
     try same(merged.buildState.requirements, "## Tasks\n### See a due date\nEach task shows its deadline.")
     try same(merged.state.stage, "Done")
+    try same(try mark(reviewed), rejected)
     try same([merged.state.merging, merged.state.merged], [false, true])
     try same(merged.group, "Done")
     try same(merged.buildState.phase, "done")
@@ -1118,19 +1200,29 @@ it.live(`Talk to one chat per project: competing edits pause on conflict and onl
 
     const branch = `thread/${toRebase.thread}`
     const requirements = "Include the new holiday calendar."
-    provide makeChatProviders(buildSecrets, endpoints) {
-      const moved = try (try ChatProviders).executeWorkspace({
-        ...toRebase, branch, baseSha: updated.buildState.sha, operationId: ids.make("IdemKey"), canPublish: Effect.succeed(true),
-        context: { format: "slop.tech/1", requirements, listing: changes.listing },
-        files: [{ path: "src/components/Holidays.tsx", content: "export function Holidays() { return <span>Holidays</span> }" }],
-        commitMessage: "Add holiday calendar outside Chat",
-      })
-      if (!moved.pushed) throw new UnexpectedReply({ label: "move the thread branch" })
+    effect function moveBranch(baseSha: string | undefined, title: string) {
+      provide makeChatProviders(buildSecrets, endpoints) {
+        const moved = try (try ChatProviders).executeWorkspace({
+          ...toRebase, branch, baseSha, operationId: ids.make("IdemKey"), canPublish: Effect.succeed(true),
+          context: { format: "slop.tech/1", requirements, listing: changes.listing },
+          files: [{ path: "src/components/Holidays.tsx", content: `export function Holidays() { return <span>${title}</span> }` }],
+          commitMessage: "Add holiday calendar outside Chat",
+        })
+        if (!moved.pushed) throw new UnexpectedReply({ label: "move the thread branch" })
+        return moved.sha
+      }
     }
+    try moveBranch(updated.buildState.sha, "Holidays")
     const external = try head(repo, branch)
     try check(Boolean(external) && external !== updated.buildState.sha, "the thread advanced outside Chat")
     const from: CellRef = { kind: "project", org, project }
-    const target: CellRef = { kind: "thread", ...toRebase }
+    const target = { kind: "thread" as const, ...toRebase }
+    effect function needsInstruction() {
+      const frames = try (transport.watch(target, "chat", toRebase.thread as unknown as InstanceKey) |> Stream.take(%, 1) |> Stream.runCollect(%))
+      const meta = frames[0]?.rows?.[0] as ChatMetaRow | undefined
+      if (meta?.kind !== "chat_meta") throw new UnexpectedReply({ label: "missing chat for the calendar" })
+      return meta.requiresFreshInstruction === true
+    }
     const key = updated.buildState.runKey as InstanceKey
     const late = wireSignal(from, target, toRebase.thread as unknown as InstanceKey, "checksResultChat", {
       runKey: key, threadId: toRebase.thread, passed: false, failedStage: "Types", repairable: true,
@@ -1146,5 +1238,58 @@ it.live(`Talk to one chat per project: competing edits pause on conflict and onl
     try check(resumed.buildState.sha !== external, "a new instruction publishes from the updated branch")
     const prompt = JSON.stringify((try prompts()).at(-1))
     try check(prompt.includes("src/components/Holidays.tsx") && prompt.includes(requirements), "the next prompt reads the latest files and requirements")
+
+    const reviewed = resumed.buildState.sha
+    if (!reviewed) throw new UnexpectedReply({ label: "missing reviewed calendar" })
+    try (try cells.at(target)).command({ kind: "signal", signal: checksPassed(target, resumed.buildState.runKey as InstanceKey, 31) })
+    const beforeMark = try prompts()
+    const newHead = try moveBranch(reviewed, "Bank holidays")
+    try check(newHead !== reviewed, "the reviewed calendar changed outside Chat")
+    const note = "Move the selected button up."
+    const markedFile = { name: "old-button.txt", mimeType: "text/plain", bytes: 12, content: "old-feedback" }
+    try done<ThreadSnapshot>(try transport.tool("chat_steer", {
+      ...toRebase, expectedSha: reviewed, note, attachments: [markedFile],
+    }, ids.make("IdemKey")), "queue feedback on the checked calendar")
+    const refused = try submit("chat_readThread", toRebase)
+    try same([refused.state.stage, refused.buildState.phase, try head(repo, branch)], ["Waiting", "failed", newHead])
+    try same(try needsInstruction(), true)
+    try same(try prompts(), beforeMark)
+    try check(refused.turns.some((turn) => turn.text === note && turn.attachments[0]?.name === markedFile.name), "the original feedback remains visible in the conversation")
+    const retry = transport.tool("chat_answer", { ...toRebase, answer: "Retry" }, ids.make("IdemKey")) catch (error) => error
+    try same(retry.kind, "NotAnInput")
+    try same(try submit("chat_readThread", toRebase), refused)
+    try same(try prompts(), beforeMark)
+    try same(try head(repo, branch), newHead)
+    const instruction = "List the new holidays."
+    try scriptReplies(endpoints.llm, appReply("List of holidays"))
+    try done<ThreadSnapshot>(try transport.tool("chat_answer", { ...toRebase, answer: instruction }, ids.make("IdemKey")), "continue with a fresh instruction")
+    const fresh = try submit("chat_readThread", toRebase)
+    try same(try needsInstruction(), false)
+    try same([fresh.state.stage, fresh.buildState.sha], ["Review", try head(repo, branch)])
+    try check(fresh.buildState.sha !== newHead, "fresh feedback updates the independently changed branch")
+    const following = try prompts()
+    try same(following.length, beforeMark.length + 1)
+    const freshPrompt = JSON.stringify(following.at(-1))
+    try check(freshPrompt.includes(instruction) && freshPrompt.includes("Bank holidays") && freshPrompt.includes(requirements), "the coordinator sees the newest files and direction")
+    try check(!freshPrompt.includes(note) && !freshPrompt.includes(markedFile.name) && !freshPrompt.includes(markedFile.content), "neither the retired annotation nor its file can steer the new revision")
+    const beforePush = `${endpoints.artifacts}/__twin/before-push?account=${buildSecrets.CF_ACCOUNT_ID}&repo=${artifactsRepoName({ org, project })}`
+    effect function race(snapshot: ThreadSnapshot, seq: number, change: "delete" | "rewind") {
+      const sha = snapshot.buildState.sha
+      if (!sha) throw new UnexpectedReply({ label: "missing checked revision" })
+      try (try cells.at(target)).command({ kind: "signal", signal: checksPassed(target, snapshot.buildState.runKey as InstanceKey, seq) })
+      try scriptReplies(endpoints.llm, appReply("Proposed " + change))
+      const armed = try Effect.tryPromise(() => sendHttp("POST", beforePush, { body: { ref: "refs/heads/" + branch, sha, change } }))
+      try same(armed.status, 200)
+      try done<ThreadSnapshot>(try transport.tool("chat_steer", { ...toRebase, expectedSha: sha, note }, ids.make("IdemKey")), "mark before competing " + change)
+      const stopped = try submit("chat_readThread", toRebase)
+      try same(try head(repo, branch), change === "rewind" ? newHead : undefined)
+      try same([stopped.state.stage, stopped.buildState.phase, try needsInstruction()], ["Waiting", "failed", true])
+    }
+    try race(fresh, 32, "rewind")
+    try scriptReplies(endpoints.llm, appReply("Fresh calendar"))
+    try done<ThreadSnapshot>(try transport.tool("chat_answer", { ...toRebase, answer: instruction }, ids.make("IdemKey")), "restart on the rewound branch")
+    const restarted = try submit("chat_readThread", toRebase)
+    try same((try tip(repo, branch))?.parents, [newHead])
+    try race(restarted, 33, "delete")
   }
 }, 180_000)

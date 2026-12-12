@@ -144,7 +144,8 @@ adding it is not a visit. Only a reviewer who gave a name has given an email.
 The server identifies each browser through a host-only, HTTP-only cookie.
 An opening or submission cannot select a reviewer number, a member role or
 another project. The page receives the prototype, comment pins and replies,
-and that browser's own name and verdict. Contact addresses stay private.
+and that browser's own name, verdict and email preference. Contact addresses
+stay private.
 Each shared project accepts up to 512 named reviewers and 256 KiB of
 UTF-8 encoded discussion data. At capacity it refuses additions without
 losing earlier feedback. Retrying a request reuses its receipt and
@@ -166,6 +167,27 @@ pure def addEmail(r: Review, who: int, by: Actor): Review =
   { ...r, subscribers: r.subscribers.union(Set(who)) }
 
 pure def alwaysSubscribersAreReviewers(r: Review): bool = r.subscribers.subseteq(r.reviewers)
+```
+
+### A reviewer can stop version emails even after the client link closes
+
+A named reviewer can stop their own emails on the review page. Each version
+email also has a private link that asks for confirmation. Opening that link
+changes nothing and reveals no project or reviewer details. Confirming works
+without an account, even after sharing stops or expires. It removes only that
+subscription and its address. The reviewer's name, comments and verdict stay.
+While the client link opens, the reviewer may subscribe again. An old email
+cannot stop a later subscription.
+
+```quint
+pure def canStopEmail(r: Review, who: int, by: Actor): bool =
+  by == Reviewer and r.subscribers.contains(who)
+pure def stopEmail(r: Review, who: int, by: Actor): Review =
+  { ...r, subscribers: r.subscribers.exclude(Set(who)) }
+
+pure val eval_witness_canStopEmail = (
+  ("share", Builder), ("joinReview", 1, true, true, Reviewer),
+  ("stopSharing", Builder), ("stopEmail", 1, Reviewer))
 ```
 
 ### The first version is number one, and nothing is counted below zero
@@ -346,7 +368,9 @@ pure def stepCommentsAreKept(before: Review, after: Review): bool =
 
 ### A reviewer who gave an email is told of every new version and how many comments it resolved, and nobody else is told
 
-One notice goes to all of them; when nobody gave an email there is none.
+One notice goes to current subscribers. When nobody subscribes there is
+none. Before sending a queued notice or retrying delivery, check that its
+original subscription is still active.
 
 ```quint
 pure def newVersionNotices(before: Review, after: Review): List[Notice] =
@@ -359,8 +383,13 @@ pure def newVersionNotices(before: Review, after: Review): List[Notice] =
 
 The notice says what happened and on which version. It goes to every member
 who may build in the project, on their paired channels and within their quiet
-hours: one that falls in them arrives when they end. A step leaves no notice
-but this one and the one for a new version.
+hours. A notice that falls in quiet hours arrives when they end. For email,
+keep a private reference to each eligible membership and its verified address
+when feedback arrives. Before each send or retry, confirm that the same
+membership still belongs to that person, still has permission to build and
+still has that verified address. Skip an unconfirmed recipient without
+adding new recipients. A step leaves no notice but this one and the one for
+a new version.
 
 ```quint
 pure def feedbackNotices(before: Review, after: Review): List[Notice] =
@@ -510,6 +539,10 @@ pure val toolJoinReview: T::Tool = {
 }
 pure val toolAddReviewEmail: T::Tool = {
   name: "addEmail", fullName: "review_addEmail", does: T::Sends("addEmail"),
+  as: Set("Reviewer"), needs: "Comment", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+}
+pure val toolStopReviewEmail: T::Tool = {
+  name: "stopEmail", fullName: "review_stopEmail", does: T::Sends("stopEmail"),
   as: Set("Reviewer"), needs: "Comment", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
 }
 pure val toolCommentReview: T::Tool = {

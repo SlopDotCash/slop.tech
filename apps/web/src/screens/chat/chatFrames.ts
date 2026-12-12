@@ -1,4 +1,5 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Preview every change"; spec/containers/index.md, "Story: Start working in seconds"; spec/projects/index.md, "Story: Start a project from a prompt"
+import type { PreviewPosition } from "../PreviewPicker.tsx"
 import { checksRunKey, ids, ListingSchema, SourceRevisionSchema, threadNumberOf, type InstanceKey, type OrgId, type ProjectId, type ThreadId } from "@vc/kit"
 import { Schema } from "effect"
 import { type PromptAttachment, toAttachmentInput } from "../../attachments.ts"
@@ -121,6 +122,7 @@ export const ThreadSchema = Schema.Struct({
   failures: Schema.optional(Schema.Number),
   steers: Schema.optional(Schema.Number),
   stopped: Schema.optional(Schema.Boolean),
+  requiresFreshInstruction: Schema.optional(Schema.Boolean),
   restarted: Schema.optional(Schema.Boolean),
   paused: Schema.optional(Schema.Boolean),
   starterLeft: Schema.optional(Schema.Boolean),
@@ -305,6 +307,17 @@ export const buildSendInput = (
   if (tool === "chat_startThread") return text ? { ...base, mode, prompt: text, message: text } : { ...base, mode }
   return text ? { ...base, mode, note: text, message: text } : { ...base, mode }
 }
+
+export const viewports = [
+  { label: "Desktop", width: "w-full" },
+  { label: "Tablet", width: "w-3xl max-w-none" },
+  { label: "Mobile", width: "w-[375px] max-w-full" },
+] as const
+
+export type PreviewPoint = PreviewPosition & { readonly viewport: (typeof viewports)[number]["label"] }
+
+export const previewLocation = ({ x, y, width, height, viewport }: PreviewPoint) =>
+  `${viewport} preview (${width} × ${height}) · ${x}% from the left, ${y}% from the top`
 
 export type ResolvedPreview =
   | { readonly state: "Live"; readonly url: string; readonly displayUrl: string }

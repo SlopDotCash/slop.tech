@@ -165,6 +165,14 @@
     title: "Phone",
     render: (s) => {
       const p = VC.project();
+      const composer = () => {
+        if (!VC.may("build") || VC.current() === "review" || !VC.chatDraft) return "";
+        const { id, draft, fields, spot } = VC.chatDraft(s);
+        const name = esc(s.threads.find((t) => t.id === id)?.title || p.name);
+        return `${spot}${ui.composerAttachments(fields.attachments, fields.attachmentError)}
+          <form class="composer" data-submit="send"><label class="sr" for="phone-input">Message ${name}</label><input id="phone-input" data-model="${fields.model}" value="${esc(draft.text)}" placeholder="Message ${name}" autocomplete="off">
+            <button type="submit" class="btn primary icon sm" aria-label="Send">${ui.icon("send", 12)}</button></form>`;
+      };
       const telegram = s.prefs.telegram && s.prefs.channels.some((x) => x.id === "telegram" && x.on);
       const where = (i) => esc((s.projects.find((x) => x.id === i.project) || s.org).name);
       const options = (i) => {
@@ -182,8 +190,7 @@
           <div class="row between tiny quiet"><span class="num">9:41</span><span>slop.tech</span></div>
           ${feed.join("") || `<p class="small quiet">Nothing waits on you</p>`}
           <div class="well small row push">${ui.dot(p.running ? "run" : "off", p.running ? "working" : "idle")}<span class="clip grow">${esc(p.name)} · ${p.running ? `${p.running} working` : "idle"}</span></div>
-          <form class="composer" data-submit="send"><label class="sr" for="phone-input">Message ${esc(p.name)}</label><input id="phone-input" data-model="ui.draft" value="${esc(s.ui.draft)}" placeholder="Message ${esc(p.name)}" autocomplete="off">
-            <button type="submit" class="btn primary icon sm" aria-label="Send">${ui.icon("send", 12)}</button></form>
+          ${composer()}
         </div></div></div>`;
     },
   });

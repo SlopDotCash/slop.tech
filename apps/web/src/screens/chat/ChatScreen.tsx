@@ -21,7 +21,7 @@ import {
 } from "@repo/ui"
 import { type IdemKey, ids, type OrgId, type ProjectId, type ThreadId } from "@vc/kit"
 import { Schema } from "effect"
-import { type ChangeEvent, type ClipboardEvent, type DragEvent, type ReactNode, useRef, useState } from "react"
+import { type ChangeEvent, type ClipboardEvent, type DragEvent, type ReactNode, createContext, use, useRef, useState } from "react"
 import { DocumentText } from "../../DocumentText.tsx"
 import { AttachmentChips } from "../../AttachmentChips.tsx"
 import {
@@ -66,6 +66,8 @@ import {
   remainingWork,
   type ResolvedChecks,
   type ResolvedPreview,
+  type PreviewPoint,
+  previewLocation,
   resolveChecks,
   resolveDiffFiles,
   resolvePreview,
@@ -336,7 +338,7 @@ function ChatMessagesCard({
                     <Button type="button" size="sm" variant="outline" onClick={() => onOpenPanel("checks")}>
                       View checks
                     </Button>
-                    {canBuild && (active.state === "waiting" || active.state === "review") && !active.paused && !active.starterLeft ? (
+                    {canBuild && !active.requiresFreshInstruction && (active.state === "waiting" || active.state === "review") && !active.paused && !active.starterLeft ? (
                       <Button type="button" size="sm" disabled={busy} onClick={onRetry}>
                         Retry
                       </Button>
@@ -411,6 +413,7 @@ interface ChatComposerProps {
   readonly mode: "plan" | "build"
   readonly threadState: Thread["state"]
   readonly draft: string
+  readonly markInvalid: boolean
   readonly attachments: ReadonlyArray<PromptAttachment>
   readonly attachError: string | undefined
   readonly busy: boolean
@@ -429,6 +432,7 @@ function ChatComposer({
   mode,
   threadState,
   draft,
+  markInvalid,
   attachments,
   attachError,
   busy,
@@ -579,7 +583,7 @@ function ChatComposer({
           </div>
           <Button
             type="submit"
-            disabled={busy || (draft.trim().length === 0 && attachments.length === 0)}
+            disabled={busy || markInvalid || (draft.trim().length === 0 && attachments.length === 0)}
             loading={busy}
           >
             {isDone ? "Start new thread" : sendLabel}
@@ -799,7 +803,11 @@ function WaitingBanner({
   readonly onApprove: () => void
   readonly onApprovePlan: () => void
 }) {
-  if (active.state !== "waiting" || (active.need === "Question" && (active.error || active.buildState?.phase === "failed"))) return null
+  if (active.state !== "waiting") return null
+  if (active.requiresFreshInstruction) {
+    return active.error ? null : <Alert variant="warn">The preview changed. Send a new instruction for the latest version.</Alert>
+  }
+  if (active.need === "Question" && (active.error || active.buildState?.phase === "failed")) return null
   const ready = mode === "plan" && planReady(active)
   return (
     <Alert variant={active.need === "Retry" ? "destructive" : mode === "plan" ? "info" : "warn"}>
@@ -832,6 +840,7 @@ function WaitingBanner({
 }
 
 interface ChatDraft {
+  readonly mark?: { readonly point: PreviewPoint; readonly sha: string; readonly url: string }
   readonly text: string
   readonly attachments?: ReadonlyArray<PromptAttachment>
   readonly stagedIds?: ReadonlyArray<string>
@@ -846,12 +855,29 @@ interface ChatDraft {
   }
 }
 
+type Drafts = Readonly<Record<string, ChatDraft>>
+const DraftContext = createContext<readonly [Drafts, React.Dispatch<React.SetStateAction<Drafts>>] | undefined>(undefined)
+
+export function ProjectDrafts({ children }: { readonly children: ReactNode }) {
+  const [drafts, setDrafts] = useState<Drafts>({})
+  return <DraftContext value={[drafts, setDrafts]}>{children}</DraftContext>
+}
+
 function useChatDraft(where: Where, project: ProjectId, active: Thread, canBuild: boolean, kept: Kept) {
   const scope = `${where.viewer.id}/${where.org}/${project}/${active.id}`
-  const [drafts, setDrafts] = useState<Readonly<Record<string, ChatDraft>>>({})
-  const draft = drafts[scope] ?? { text: kept.prompt ?? "", attachments: kept.attachments }
+  const context = use(DraftContext)
+  if (!context) throw new Error("A project must own chat drafts")
+  const [drafts, setDrafts] = context
+  const currentDraft = (stored: ChatDraft | undefined): ChatDraft => {
+    const pending = stored?.retry
+    if (pending && active.messages?.some((message) => message.from === "user" && message.clientId === pending.clientId)) {
+      return { text: "", dismissed: true }
+    }
+    return stored ?? { text: kept.prompt ?? "", attachments: kept.attachments }
+  }
+  const draft = currentDraft(drafts[scope])
   const update = (change: Partial<ChatDraft>) => setDrafts((all) => ({
-    ...all, [scope]: { ...(all[scope] ?? draft), ...change },
+    ...all, [scope]: { ...currentDraft(all[scope]), ...change },
   }))
   const attachments = draft.attachments ?? active.draftAttachments ?? []
   const stagedIds = new Set(attachments.filter((file) =>
@@ -897,7 +923,7 @@ function useChatDraft(where: Where, project: ProjectId, active: Thread, canBuild
   }
   const reset = () => {
     if (kept.threadError) clearSubmittedDraft({ prompt: kept.prompt ?? "", attachments: kept.attachments ?? [] })
-    update({ text: "", attachments: [], stagedIds: [], busy: false, attachError: undefined, retry: undefined, dismissed: true })
+    update({ text: "", mark: undefined, attachments: [], stagedIds: [], busy: false, attachError: undefined, retry: undefined, dismissed: true })
   }
   return {
     ...draft, scope, busy, attachments, addFiles, remove, update, reset,
@@ -913,6 +939,7 @@ function createChatActions(args: {
   readonly mode: "plan" | "build"
   readonly canBuild: boolean
   readonly sendAction: ReturnType<typeof sendActionFor>
+  readonly markInvalid: boolean
   readonly draftFiles: ReturnType<typeof useChatDraft>
   readonly setModeByThread: React.Dispatch<React.SetStateAction<Readonly<Record<string, "plan" | "build">>>>
   readonly setLocalMessages: React.Dispatch<React.SetStateAction<Readonly<Record<string, ReadonlyArray<ChatMessage>>>>>
@@ -968,8 +995,10 @@ function createChatActions(args: {
   }
 
   const sendMessage = async () => {
-    const text = draftFiles.text.trim()
-    if ((!text && !draftFiles.attachments.length) || !canBuild || draftFiles.busy) return
+    const note = draftFiles.text.trim()
+    if ((!note && !draftFiles.attachments.length) || !canBuild || draftFiles.busy || args.markInvalid) return
+    const mark = draftFiles.mark
+    const text = mark ? [previewLocation(mark.point), note].filter(Boolean).join("\n") : note
     setBusy(true)
     const from = window.location.href
     const loaded = await attempt(where.runtime, resolveFiles(draftFiles.attachments, "chat"))
@@ -986,11 +1015,13 @@ function createChatActions(args: {
     const { tool, thread, clientId } = command
     const attachments = loaded.value
     const input = buildSendInput(tool, where.org, projectId, thread, command.mode, text, attachments, clientId)
-    const outcome = await attempt(where.runtime, callTool(tool, input, clientId))
+    const outcome = await attempt(where.runtime, callTool(tool, mark ? { ...input, expectedSha: mark.sha } : input, clientId))
     if (outcome.kind !== "ok" || outcome.value.kind !== "done") {
+      const refused = confirmedRefusal(outcome) || (mark && outcome.kind === "ok" && outcome.value.kind === "refused")
+      if (mark && !refused) followChanges(from)
       draftFiles.update({
         busy: false,
-        retry: confirmedRefusal(outcome) ? undefined : command,
+        retry: refused ? undefined : command,
         attachError: replyFailureMessage(outcome, "Could not send message") ?? "Message delivery is unconfirmed. Try again.",
       })
       return
@@ -1121,13 +1152,89 @@ function ThreadRecovery({ where, project, active }: { where: Where; project: Pro
   return <SourceHistoryPanel key={project + "/" + branch + "/" + sha} where={where} project={project} canBuild thread={{ branch, sha }} />
 }
 
+function CheckedBuild({ workspace, busy, reviewingPlan, context, recovery, inspector, runAction }: {
+  readonly workspace: ReturnType<typeof useThreadWorkspace>
+  readonly busy: boolean
+  readonly reviewingPlan: boolean
+  readonly context: ReactNode
+  readonly recovery: ReactNode
+  readonly inspector: ReactNode
+  readonly runAction: ReturnType<typeof createChatActions>["runAction"]
+}) {
+  const { active, canBuild, projectLive, source, mainChecks, checks, checkFrame, preview, release, canMerge, working, go, buildSteps } = workspace
+  const revision = active.buildState?.sha ?? source?.sha
+  const problem = projectLive?.importError ?? active.error ?? active.buildState?.mergeError
+  const outstanding = remainingWork(active.buildState?.requirements)
+  const status = problem ? "Build needs attention"
+    : checks.result === "Failed" ? "Checks failed"
+    : checks.result === "Cancelled" ? "Checks cancelled"
+    : checkFrame.kind === "failed" && checkFrame.trouble !== "missing" ? "Check results unavailable"
+    : active.merging ? "Merging changes"
+    : active.conflict ? "Resolve the conflict in Chat"
+    : active.paused ? "Build paused"
+    : active.stopped ? "Build stopped"
+    : outstanding && (release || canMerge) ? "Checks passed with work remaining"
+    : release ? "Ready for release review"
+    : source && checks.result === "Passed" ? "Import verified"
+    : canMerge ? "Build complete"
+    : reviewingPlan ? "Review your plan"
+    : checks.activeStage ? `Checking ${checks.activeStage}`
+    : active.state === "working" ? active.buildState?.currentStep ?? "Building"
+    : active.merged ? "Checking merged revision"
+    : source ? "Checking imported revision"
+    : projectLive?.phase === "Provisioning" ? "Setting up project"
+    : active.state === "waiting" ? "Waiting for your reply"
+    : preview.state === "Failed" ? "Preview unavailable"
+    : preview.state === "Lapsed" ? "Preview expired"
+    : active.state === "review" ? checks.result === "Passed" ? "Preparing preview" : "Waiting for checks"
+    : "No build yet"
+  return (
+    <section className="mx-auto grid w-full max-w-6xl items-start gap-8 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] lg:gap-14">
+      <div className="flex min-w-0 flex-col gap-5">
+        <div role="status" aria-live="polite" className="space-y-2">
+          <h2 className="text-3xl font-bold tracking-tight">{status}</h2>
+          {projectLive?.importRepo ? <p className="text-sm break-all text-muted-foreground">{projectLive.importRepo}</p> : null}
+          {revision ? <p className="font-mono text-sm text-muted-foreground">{revision.slice(0, 12)}</p> : null}
+        </div>
+        {context}
+        {source && !release && checks.result === "Passed" ? <p>Publishing requires a checked build on main. This import uses {source.ref.replace("refs/heads/", "")}.</p> : null}
+        {problem ? <Alert variant="destructive">{problem}</Alert> : null}
+        {outstanding ? <Alert variant="warn"><Link to={go("prd")}>Remaining work in Plan</Link><DocumentText body={outstanding} /></Alert> : null}
+        {working || (active.state === "review" && !mainChecks) ? (
+          <ol className="divide-y divide-border">
+            {buildSteps.map((step) => (
+              <li key={step.id} className="flex items-center justify-between gap-4 py-3">
+                <span>{step.label}</span>
+                <span className={cn("text-sm text-muted-foreground", step.status === "running" && "text-primary", step.status === "failed" && "text-destructive", step.status === "done" && "text-ok")}>{step.status}</span>
+              </li>
+            ))}
+          </ol>
+        ) : null}
+        {checks.failedStage ? <p>{checks.stages.find((step) => step.state === "fail")?.log || `Review the ${checks.failedStage} results before publishing.`}</p> : null}
+        <div className="flex flex-wrap gap-2">
+          {canMerge && canBuild ? projectLive?.mirrored ? <GitHubReview repo={projectLive.githubRepo} />
+            : <Button disabled={busy} onClick={() => void runAction("chat_mergeThread", { thread: active.id }, "Merge requested")}>Merge for release</Button> : null}
+          {release ? <Button asChild><Link to={release}>Review release</Link></Button> : null}
+          {reviewingPlan ? <Button asChild><Link to={go("prd")}>Review plan</Link></Button> : null}
+          {canMerge ? <Button asChild variant="outline"><Link to={go("design")}>Review design</Link></Button> : null}
+          {working && canBuild && (active.agents ?? 0) > 0 ? <Button variant="outline" disabled={busy} onClick={() => void runAction("chat_stopAgent", { thread: active.id }, "Stopped active agent")}>Stop</Button> : null}
+          <Button asChild variant="ghost"><Link to={go("chat")} kept={problem || checks.failedStage ? { prompt: `Explain why ${checks.failedStage ?? "the build"} failed in plain English, which requirement is affected, and how to fix it. Check the result after fixing it.` } : undefined}>{problem || checks.failedStage ? "Discuss in Chat" : "Open chat"}</Link></Button>
+        </div>
+        {recovery}
+      </div>
+      {inspector}
+    </section>
+  )
+}
+
 export function ChatScreen({ where }: { readonly where: Where }) {
   const { toast } = useToast()
+  const workspace = useThreadWorkspace(where)
   const {
-    here, projectId, canBuild, design, build, active, threads, live, projectLive, source, mainChecks,
-    checks, checkFrame, preview, hostingLive, handoffLive, diffFiles, buildSteps, containerBadge, activeTitle,
+    here, projectId, canBuild, design, build, active, threads, live, projectLive,
+    checks, preview, hostingLive, handoffLive, diffFiles, buildSteps, containerBadge, activeTitle,
     working, showProgress, canMerge, showLoadingSkeleton, watchTrouble, go, release, showInspector, activeTab, setActiveTab, focus, stale,
-  } = useThreadWorkspace(where)
+  } = workspace
   const [modeByThread, setModeByThread] = useState<Readonly<Record<string, "plan" | "build">>>({})
   const [localMessages, setLocalMessages] = useState<Readonly<Record<string, ReadonlyArray<ChatMessage>>>>({})
   const [autoMergeOverride, setAutoMergeOverride] = useState<{ readonly value: boolean; readonly syncedFrom: boolean | undefined } | undefined>(undefined)
@@ -1148,10 +1255,16 @@ export function ChatScreen({ where }: { readonly where: Where }) {
   const showConflict = active.conflict === true
   const goalActive = live?.goal?.running === true && !goalStopped
   const sendAction = sendActionFor(active, mode, goalActive)
+  const sha = active.buildState?.sha
+  const target = canBuild && canMerge && preview.state === "Live" && thread && sha && sendAction.tool === "chat_steer"
+    ? { sha, url: preview.url } : undefined
+  const { mark } = draftFiles
+  const changedPreview = !!mark && (mark.sha !== target?.sha || mark.url !== target.url)
+  const markInvalid = changedPreview && !draftFiles.retry
   const startNewThread = () => navigate(to.chat(where.org, projectId, ids.make("ThreadId")))
   const { runAction, handleModeChange, sendMessage, retryBuild, approvePlanAndBuild } = createChatActions({
     where, projectId, active, mode, canBuild, sendAction,
-    draftFiles, setModeByThread, setLocalMessages, toast,
+    draftFiles, markInvalid, setModeByThread, setLocalMessages, toast,
   })
 
   const inspector = (
@@ -1163,6 +1276,12 @@ export function ChatScreen({ where }: { readonly where: Where }) {
         diffFiles={diffFiles}
         checks={checks}
         preview={preview}
+        point={changedPreview ? undefined : mark?.point}
+        onPoint={target && !busy && !draftFiles.retry
+          ? (point) => {
+              draftFiles.update({ mark: { ...target, point } })
+              if (build) navigate(go("design"))
+            } : undefined}
         previewVersion={`${active.steers ?? 0}-${hostingLive?.pushed ?? 0}-${checks.result}-${active.buildState?.sha ?? ""}`}
         isWorking={working}
       />
@@ -1187,68 +1306,9 @@ export function ChatScreen({ where }: { readonly where: Where }) {
     )
   }
   if (build) {
-    const revision = active.buildState?.sha ?? source?.sha
-    const problem = projectLive?.importError ?? active.error ?? active.buildState?.mergeError
-    const outstanding = remainingWork(active.buildState?.requirements)
-    const status = problem ? "Build needs attention"
-      : checks.result === "Failed" ? "Checks failed"
-      : checks.result === "Cancelled" ? "Checks cancelled"
-      : checkFrame.kind === "failed" && checkFrame.trouble !== "missing" ? "Check results unavailable"
-      : active.merging ? "Merging changes"
-      : active.conflict ? "Resolve the conflict in Chat"
-      : active.paused ? "Build paused"
-      : active.stopped ? "Build stopped"
-      : outstanding && (release || canMerge) ? "Checks passed with work remaining"
-      : release ? "Ready for release review"
-      : source && checks.result === "Passed" ? "Import verified"
-      : canMerge ? "Build complete"
-      : reviewingPlan ? "Review your plan"
-      : checks.activeStage ? `Checking ${checks.activeStage}`
-      : active.state === "working" ? active.buildState?.currentStep ?? "Building"
-      : active.merged ? "Checking merged revision"
-      : source ? "Checking imported revision"
-      : projectLive?.phase === "Provisioning" ? "Setting up project"
-      : active.state === "waiting" ? "Waiting for your reply"
-      : preview.state === "Failed" ? "Preview unavailable"
-      : preview.state === "Lapsed" ? "Preview expired"
-      : active.state === "review" ? checks.result === "Passed" ? "Preparing preview" : "Waiting for checks"
-      : "No build yet"
     return (
-      <section className="mx-auto grid w-full max-w-6xl items-start gap-8 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] lg:gap-14">
-        <div className="flex min-w-0 flex-col gap-5">
-          <div role="status" aria-live="polite" className="space-y-2">
-            <h2 className="text-3xl font-bold tracking-tight">{status}</h2>
-            {projectLive?.importRepo ? <p className="text-sm break-all text-muted-foreground">{projectLive.importRepo}</p> : null}
-            {revision ? <p className="font-mono text-sm text-muted-foreground">{revision.slice(0, 12)}</p> : null}
-          </div>
-          {context}
-          {source && !release && checks.result === "Passed" ? <p>Publishing requires a checked build on main. This import uses {source.ref.replace("refs/heads/", "")}.</p> : null}
-          {problem ? <Alert variant="destructive">{problem}</Alert> : null}
-          {outstanding ? <Alert variant="warn"><Link to={go("prd")}>Remaining work in Plan</Link><DocumentText body={outstanding} /></Alert> : null}
-          {working || (active.state === "review" && !mainChecks) ? (
-            <ol className="divide-y divide-border">
-              {buildSteps.map((step) => (
-                <li key={step.id} className="flex items-center justify-between gap-4 py-3">
-                  <span>{step.label}</span>
-                  <span className={cn("text-sm text-muted-foreground", step.status === "running" && "text-primary", step.status === "failed" && "text-destructive", step.status === "done" && "text-ok")}>{step.status}</span>
-                </li>
-              ))}
-            </ol>
-          ) : null}
-          {checks.failedStage ? <p>{checks.stages.find((step) => step.state === "fail")?.log || `Review the ${checks.failedStage} results before publishing.`}</p> : null}
-          <div className="flex flex-wrap gap-2">
-            {canMerge && canBuild ? projectLive?.mirrored ? <GitHubReview repo={projectLive.githubRepo} />
-              : <Button disabled={busy} onClick={() => void runAction("chat_mergeThread", { thread: active.id }, "Merge requested")}>Merge for release</Button> : null}
-            {release ? <Button asChild><Link to={release}>Review release</Link></Button> : null}
-            {reviewingPlan ? <Button asChild><Link to={go("prd")}>Review plan</Link></Button> : null}
-            {canMerge ? <Button asChild variant="outline"><Link to={go("design")}>Review design</Link></Button> : null}
-            {working && canBuild && (active.agents ?? 0) > 0 ? <Button variant="outline" disabled={busy} onClick={() => void runAction("chat_stopAgent", { thread: active.id }, "Stopped active agent")}>Stop</Button> : null}
-            <Button asChild variant="ghost"><Link to={go("chat")} kept={problem || checks.failedStage ? { prompt: `Explain why ${checks.failedStage ?? "the build"} failed in plain English, which requirement is affected, and how to fix it. Check the result after fixing it.` } : undefined}>{problem || checks.failedStage ? "Discuss in Chat" : "Open chat"}</Link></Button>
-          </div>
-          {recovery}
-        </div>
-        {inspector}
-      </section>
+      <CheckedBuild workspace={workspace} busy={busy} reviewingPlan={reviewingPlan}
+        context={context} recovery={recovery} inspector={inspector} runAction={runAction} />
     )
   }
   return (
@@ -1352,10 +1412,22 @@ export function ChatScreen({ where }: { readonly where: Where }) {
           onApprovePlan={() => void approvePlanAndBuild()}
         />
 
-        {canBuild ? (
+        {canBuild && (!draftFiles.retry || live?.threads.some((entry) => entry.id === active.id)) ? (
           <>
             <GenerationStatus where={where} compact key={draftFiles.attachError ?? active.id} />
+            {mark ? (
+              <div className="flex flex-wrap items-center gap-2 rounded-md border border-border p-2 text-sm">
+                <span role="status" className="min-w-0 flex-1">
+                  {previewLocation(mark.point)}
+                  {markInvalid ? " · The preview changed. Remove the mark or choose a new spot." : null}
+                  {changedPreview && draftFiles.retry ? " · Delivery is unconfirmed. Retry sends the same request for the earlier preview." : null}
+                </span>
+                <Button type="button" size="sm" variant="ghost" disabled={busy}
+                  onClick={() => draftFiles.update({ mark: undefined, retry: undefined })}>Remove mark</Button>
+              </div>
+            ) : null}
             <ChatComposer
+              markInvalid={markInvalid}
               mode={mode}
               threadState={active.state}
               draft={draftFiles.text}
@@ -1363,7 +1435,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
               attachError={draftFiles.attachError}
               busy={busy}
               disabledAttach={active.state === "done"}
-              sendLabel={sendAction.label}
+              sendLabel={mark && draftFiles.retry ? "Retry send" : sendAction.label}
               onModeChange={(next) => void handleModeChange(next)}
               onDraftChange={draftFiles.setDraft}
               onAddFiles={(files) => void draftFiles.addFiles(files)}

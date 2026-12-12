@@ -55,7 +55,7 @@ interface ToolRecord {
 }
 
 interface ReviewState {
-  me?: { name: string; verdict?: "approved" | "changes" }
+  me?: { name: string; subscribed: boolean; verdict?: "approved" | "changes" }
   project: string
   versions: Array<{ readonly n: number; readonly minutesAgo: number; readonly url: string }>
   comments: Array<{
@@ -231,6 +231,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   ]
 
   const replyResponses: Array<Promise<boolean>> = []
+  const stopEmailResponses: Array<{ status: number; stopped: boolean }> = []
   const reviewState: ReviewState = {
     project: "Harbor Booking",
     versions: [
@@ -447,6 +448,14 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
       const url = new URL(req.url ?? "/", "http://127.0.0.1")
       const path = url.pathname
 
+      if (path === "/api/v1/review/stop-email" && req.method === "POST") {
+        const body = await readJsonBody(req)
+        decisions.push({ path, body })
+        const result = stopEmailResponses.shift()
+        if (!result) return writeJson(req, res, 409, {})
+        if (result.status === 200 && result.stopped && reviewState.me) reviewState.me.subscribed = false
+        return writeJson(req, res, result.status, { stopped: result.stopped })
+      }
       if (path === "/auth/get-session") {
         if (!signedIn) return writeJson(req, res, 401, { error: "unauthorized" })
         const user = options.firstOrg === undefined
@@ -1033,9 +1042,11 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           if (body.link === "b".repeat(64)) return writeJson(req, res, 409, { kind: "refused", why: { kind: "Rejected", event: tool } })
           return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: reviewState })
         }
-        if (tool === "review_joinReview" && typeof body.name === "string") reviewState.me = { name: body.name }
+        if (tool === "review_joinReview" && typeof body.name === "string") reviewState.me = { name: body.name, subscribed: !!body.email }
+        if (tool === "review_addEmail" && reviewState.me) reviewState.me.subscribed = !!body.email
+        if (tool === "review_stopEmail" && reviewState.me) reviewState.me.subscribed = false
         if (tool === "review_approve" && reviewState.me) reviewState.me.verdict = "approved"
-        if (tool === "review_joinReview" || tool === "review_approve") {
+        if (tool === "review_joinReview" || tool === "review_approve" || tool === "review_addEmail" || tool === "review_stopEmail") {
           return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: reviewState })
         }
         if (tool === "review_comment") {
@@ -1158,6 +1169,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     devices,
     reviewState,
     replyResponses,
+    stopEmailResponses,
     publish,
     setSignedIn: (next: boolean) => { signedIn = next },
     stop,
@@ -1845,6 +1857,18 @@ it(`Journey 4 — Client review: share link, client opens bare /r/:link, posts p
 
   const commentBox = await vi.waitFor(() => document.querySelector<HTMLTextAreaElement>("#review-comment") ?? assert.fail("no comment box"))
   setInput(commentBox, "Show tide times beside arrivals")
+  await clickButton("Stop emailing me")
+  await client.shows("Version emails stopped")
+  assert.deepEqual(client.srv.reviewState.me, { name: "Ines Ortega", subscribed: false })
+  assert.deepEqual(client.srv.toolCalls.find((c) => c.tool === "review_stopEmail")?.input, { link: sharedLink })
+  await clickButton("Email me new versions")
+  const email = "ines+review@portofastoria.example"
+  setInput(document.querySelector<HTMLInputElement>("#review-email") ?? assert.fail("no new email field"), email)
+  await clickButton("Save email")
+  await client.shows("Version emails enabled")
+  assert.deepEqual(client.srv.toolCalls.find((c) => c.tool === "review_addEmail")?.input, { link: sharedLink, email })
+  assert.notInclude(client.text(), email)
+  assert.strictEqual(commentBox.value, "Show tide times beside arrivals")
   await clickButton("Post")
   await vi.waitFor(() => assert.isTrue(client.srv.toolCalls.some((c) => c.tool === "review_comment")))
   await client.shows("Comment 2 posted")
@@ -1922,6 +1946,45 @@ it(`Journey 4 — Client review: share link, client opens bare /r/:link, posts p
   await clickButton("Looks good")
   await vi.waitFor(() => assert.isTrue(builder.srv.toolCalls.some((c) => c.tool === "review_approve")))
   await builder.shows("You approved v3")
+  await clickButton("Email me new versions")
+  setInput(document.querySelector<HTMLInputElement>("#review-email") ?? assert.fail("no email field after approval"), email)
+  await clickButton("Save email")
+  await builder.shows("Version emails enabled")
+  await builder.shows("You approved v3")
+  builder.srv.setSignedIn(false)
+  act(() => navigate(`/r/${"b".repeat(64)}`))
+  await builder.shows("This link has ended")
+  const opened = builder.srv.toolCalls.length
+  const token = "d".repeat(64)
+  const stop = "/r/stop/email"
+  act(() => navigate(`${stop}#${token}`))
+  await builder.lands(stop)
+  await builder.shows("Stop version emails?")
+  assert.notInclude(document.body.innerHTML, token)
+  assert.notInclude(builder.text(), "Harbor Booking")
+  assert.notInclude(builder.text(), "Ines Ortega")
+  assert.isNull(document.querySelector("iframe"))
+  assert.deepEqual(builder.srv.decisions, [])
+  assert.isTrue(builder.srv.reviewState.me?.subscribed)
+  builder.srv.stopEmailResponses.push({ status: 503, stopped: true }, { status: 200, stopped: false }, { status: 200, stopped: true })
+  for (const count of [1, 2]) {
+    await clickButton("Stop emailing me")
+    await vi.waitFor(() => assert.lengthOf(builder.srv.decisions, count))
+    await builder.shows("Could not confirm the change")
+    assert.isTrue(builder.srv.reviewState.me?.subscribed)
+    assert.notInclude(builder.text(), "Version emails stopped")
+  }
+  await clickButton("Stop emailing me")
+  await builder.shows("Version emails stopped")
+  assert.deepEqual(builder.srv.reviewState.me, { name: "Ines Ortega", subscribed: false, verdict: "approved" })
+  assert.deepEqual(builder.srv.decisions, Array(3).fill({ path: "/api/v1/review/stop-email", body: { token } }))
+  act(() => navigate(`${stop}#${"e".repeat(64)}`))
+  await builder.shows("Stop version emails?")
+  assert.notInclude(builder.text(), "Version emails stopped")
+  act(() => navigate(`${stop}#review/other`))
+  await builder.shows("This email link is incomplete")
+  assert.isNull(document.querySelector("button"))
+  assert.lengthOf(builder.srv.toolCalls, opened)
   await builder.close()
 }, journeyTimeout)
 

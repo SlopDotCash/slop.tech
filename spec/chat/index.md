@@ -212,6 +212,19 @@ or while the person who started the thread has left and no builder has
 continued it, and a thread ready for review is steered only when its project
 has a free place.
 
+When a builder marks a spot in a checked preview, the draft stays private
+to that builder and thread. The mark names the viewport and a position
+relative to its top left. The builder can remove it without losing any
+text or attachments. Sending with a mark steers only the reviewed thread
+at the checked revision. If Studio already knows the revision or review
+state has changed, it refuses the request before recording the message or
+its files. If Git changes independently after submission, the accepted
+turn stays in history. The agent sets that request and its files aside
+before generation and waits for a fresh instruction from the builder.
+If the branch changes during generation, the edit can only be published
+as a direct child of the checked commit while that commit is still the
+branch head. A deleted or rewound branch stays as the builder left it.
+
 ```quint
 pure def canSteer(t: Thread, by: Actor): bool =
   by == Person and not(t.merging) and (t.stage == Working or (t.stage == Review and t.room)) and mayStartWork(t) and
@@ -1076,6 +1089,13 @@ When the person starts a thread, steers it, answers it or adds to a goal, the
 staged draft attachments are recorded on the thread's turn so the coordinator
 and agent receive them, and the composer draft is cleared. Attachments recorded
 on earlier turns are never lost.
+
+An unsent attachment belongs only to the builder who staged it on that
+thread. Opening, sending or clearing another builder's draft cannot reveal
+or change the first draft. Each builder sees their own draft counts and
+bytes. A send includes the builder's staged files explicitly. A stale
+composer that omits or changes one must refresh before sending. Files
+on accepted messages are shared with the thread.
 
 ```quint
 pure def stepAttachmentsRecordedOnTurn(before: Thread, via: str, after: Thread): bool =

@@ -44,14 +44,26 @@ function wireSignal(from: CellRef, to: CellRef, key: InstanceKey, wire: string, 
 it.live(`Share a prototype and comment/approve as a client: share link, anonymous views, comments, sendToAgent, publish wire emailing subscribers via endpoints.email, verdict, and clock expiry (${storyShare}; ${storyComment}; ${storyWires})`, () => effect {
   provide startTwins(["clock", "email"]) {
     const { endpoints } = try Twins
-    const cells = try inCells([review], { schedule: "manual", secrets: { CF_EMAIL_TOKEN: "cf_twin_token", CF_ACCOUNT_ID: "acct_vibecloud", EMAIL_FROM: "reviews@slop.tech" } })
+    let legacySubscribers: ReadonlyArray<string> | undefined
+    const cells = try inCells([review], {
+      schedule: "manual",
+      secrets: { VC_ORIGIN: "https://staging.slop.tech", CF_EMAIL_TOKEN: "cf_twin_token", CF_ACCOUNT_ID: "acct_vibecloud", EMAIL_FROM: "reviews@slop.tech" },
+      bindHosts: (ref, db, hosts) => {
+        if (ref.kind === "project" && legacySubscribers) {
+          db.run(`UPDATE outbox SET target = json_set(target, '$.input', json(coalesce(json_extract(target, '$.input.builders'), ?)))
+            WHERE kind = 'job' AND json_extract(target, '$.job') = 'notify'`, JSON.stringify(legacySubscribers))
+        }
+        return hosts
+      },
+    })
     const org = ids.make("OrgId")
     const project = ids.make("ProjectId")
     const base = { org, project, review: "review" }
     const key = "review" as InstanceKey
     const acting = memberOf(org)
     const builder = cells.transport(acting)
-    const client = cells.transport(reviewerOf(org))
+    const reviewer = reviewerOf(org)
+    const client = cells.transport(reviewer)
     const projectCell: CellRef = { kind: "project", org, project }
     const threadCell: CellRef = { kind: "thread", org, project, thread: ids.make("ThreadId") }
 
@@ -86,9 +98,14 @@ it.live(`Share a prototype and comment/approve as a client: share link, anonymou
     try check(approved.approved, "review approved")
     try cells.deliverAll()
 
-    const emailLog = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.email}/__twin/messages`))
-    const messages = (emailLog.json as { readonly messages?: ReadonlyArray<{ readonly to?: ReadonlyArray<string> }> }).messages ?? []
-    try same(messages.map((m) => m.to).sort(), [["builder@acme.dev"], ["builder@acme.dev"], ["ines@client.dev"]])
+    effect function recipients() {
+      const log = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.email}/__twin/messages`))
+      const { messages } = try Schema.decodeUnknownEffect(Schema.Struct({
+        messages: Schema.Array(Schema.Struct({ to: Schema.Array(Schema.String) })),
+      }))(log.json)
+      return messages.map((message) => message.to)
+    }
+    try same((try recipients()).sort(), [["builder@acme.dev"], ["builder@acme.dev"], ["ines@client.dev"]])
 
     const expirySet = try done<ReviewSnapshot>(try builder.tool("review_setExpiry", base, ids.make("IdemKey")), "setExpiry")
     try same(expirySet.state.expiry, "ExpiresLater")
@@ -109,6 +126,64 @@ it.live(`Share a prototype and comment/approve as a client: share link, anonymou
     try cells.setClock(renewedAt + 7 * day + 1000)
     const closed = try done<ReviewSnapshot>(try builder.tool("review_readReview", { ...base, who: 1 }, ids.make("IdemKey")), "read renewed link at expiry")
     try same(closed.state.expiry, "Expired")
+
+    try builder.tool("review_clearExpiry", base, ids.make("IdemKey"))
+    try client.tool("review_joinReview", { ...base, who: 2, withName: true, withEmail: true, email: "other@client.dev" }, ids.make("IdemKey"))
+    effect function failNext(status: number) {
+      const fault = try promise(() => sendHttp("POST", `${endpoints.email.replace(/\/email$/, "")}/__control/fault`, {
+        body: { method: "POST", path: "/email/client/v4/**", status, remaining: 1 },
+      }))
+      try same(fault.status, 200)
+    }
+    effect function publish(seq: number) {
+      const queued = try cells.at(projectCell)
+      try queued.command({ kind: "signal", signal: wireSignal(threadCell, projectCell, key, "chatMergeReview", { merged: 0 }, seq) })
+      try cells.deliverAll()
+    }
+    try failNext(503)
+    try publish(3)
+    const stop = try done<ReviewSnapshot>(try client.tool("review_stopEmail", { ...base, who: 1 }, ids.make("IdemKey")), "stop during outage")
+    try same([stop.state.subscribers, stop.state.resolvedComments], [[2], 1])
+    try client.tool("review_addEmail", { ...base, who: 1, email: "ines@client.dev" }, ids.make("IdemKey"))
+    try cells.crash(projectCell)
+    try cells.advance(60_000)
+    const deliveries = try recipients()
+    try same([...deliveries].sort(), [["builder@acme.dev"], ["builder@acme.dev"], ["ines@client.dev"], ["other@client.dev"]])
+
+    try client.tool("review_joinReview", { ...base, who: 3, withName: true, withEmail: true, email: "third@client.dev" }, ids.make("IdemKey"))
+    try publish(4)
+    try failNext(503)
+    try cells.advance(1)
+    const partial = (try recipients()).slice(deliveries.length)
+    try same(partial.length, 1)
+    try cells.crash(projectCell)
+    try cells.advance(60_000)
+    try cells.advance(1)
+    const retried = (try recipients()).slice(deliveries.length)
+    try same([...retried].sort(), [["ines@client.dev"], ["other@client.dev"], ["third@client.dev"]])
+    try same(retried[0], partial[0])
+
+    try publish(5)
+    try failNext(400)
+    try cells.advance(1)
+    try cells.crash(projectCell)
+    try cells.advance(1)
+    try same((try recipients()).slice(deliveries.length + retried.length), [retried[0], retried[2]])
+
+    const beforeUpgrade = try recipients()
+    const old = try cells.at(projectCell)
+    const builders = ["builder@acme.dev", "admin@acme.dev"]
+    try done(try old.command({
+      kind: "tool", tool: "review_approve", acting: reviewer, idem: ids.make("IdemKey"),
+      input: { ...base, who: 3, onVersion: 5, builders },
+    }), "approve before upgrading")
+    try old.command({ kind: "signal", signal: wireSignal(threadCell, projectCell, key, "chatMergeReview", { merged: 0 }, 6) })
+    legacySubscribers = retried.flat()
+    try cells.crash(projectCell)
+    legacySubscribers = undefined
+    try cells.deliverAll()
+    try cells.advance(1)
+    try same((try recipients()).slice(beforeUpgrade.length), builders.map((email) => [email]))
 
     const publication = { org, project, review: "checked" }
     const selected = { threadId: ids.make("ThreadId"), sha: "a".repeat(40), registration: "b".repeat(32) }
