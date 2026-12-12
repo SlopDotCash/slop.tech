@@ -1999,6 +1999,19 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
       body: JSON.stringify({ org: createdOrg, project: projectId, origin: "Prompted", name: "Simple Todo", prompt: "a simple todo app" }),
     }))
     try cells.deliverAll()
+    const listProjects = () => promise(() => httpCall(handler, `${base}/api/v1/lists/projects?org=${createdOrg}`, { headers: { cookie } }))
+    const projectStatus = effect {
+      const { items } = try Schema.decodeUnknownEffect(Schema.Struct({
+        items: Schema.Array(Schema.Struct({ project_id: Schema.String, status: Schema.String })),
+      }))((try listProjects()).body)
+      return items.find((item) => item.project_id === projectId)?.status
+    }
+    let provisioned = try projectStatus
+    for (let attempt = 0; attempt < 3 && provisioned === "Provisioning"; attempt += 1) {
+      try cells.advance(60_000)
+      provisioned = try projectStatus
+    }
+    try Effect.try(() => assert.strictEqual(provisioned, "Active"))
     try promise(() => twinJson(`${endpoints.llm}/__twin/script`, {
       method: "POST",
       body: JSON.stringify({ reply: { kind: "text", text: JSON.stringify({
@@ -2024,7 +2037,7 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
 
     const threadsWhileWorking = try promise(() => httpCall(handler, `${base}/api/v1/lists/threads?org=${createdOrg}&project=${projectId}`, { headers: { cookie } }))
     const runningWhileWorking = try promise(() => httpCall(handler, `${base}/api/v1/lists/running?org=${createdOrg}`, { headers: { cookie } }))
-    const projectsWhileWorking = try promise(() => httpCall(handler, `${base}/api/v1/lists/projects?org=${createdOrg}`, { headers: { cookie } }))
+    const projectsWhileWorking = try listProjects()
     const activityList = try promise(() => httpCall(handler, `${base}/api/v1/lists/activity?org=${createdOrg}&project=${projectId}`, { headers: { cookie } }))
 
     try cells.deliverAll()
@@ -2045,7 +2058,7 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
     try cells.deliverAll()
     const threadsAfterMerge = try promise(() => httpCall(handler, `${base}/api/v1/lists/threads?org=${createdOrg}&project=${projectId}`, { headers: { cookie } }))
     const runningAfterMerge = try promise(() => httpCall(handler, `${base}/api/v1/lists/running?org=${createdOrg}`, { headers: { cookie } }))
-    const projectsAfterMerge = try promise(() => httpCall(handler, `${base}/api/v1/lists/projects?org=${createdOrg}`, { headers: { cookie } }))
+    const projectsAfterMerge = try listProjects()
 
     try cells.close()
     try Effect.try(() => mem.close())
