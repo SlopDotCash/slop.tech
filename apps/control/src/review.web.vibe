@@ -152,7 +152,8 @@ effect function forVisitor(
         WHERE m.organizationId = ? AND m.role IN ('owner','admin','developer') AND u.emailVerified = 1 ORDER BY u.email`)
         .bind(org).all<{ readonly email: string }>()
       return directory.results.map((entry) => entry.email)
-    }) catch () => [])
+    }) catch () => null)
+  if (builders === null) return respond(503)
   const input = {
     org, project, link, who, builders, member, name, withName: !!name, email, withEmail: !!email,
     version, onVersion: version, x, y, text, comment, verdict,

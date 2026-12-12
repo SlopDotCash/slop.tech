@@ -839,6 +839,11 @@ effect function shareCheckedPreview(
   try same((try serve(current.url.replace("/review/", "/preview/"))).status, 404)
   try same((try serve(current.url.replace(sha, "a".repeat(40)))).status, 404)
   const post = { link, version: current.n, text: "Show the next tide", x: 23, y: 65 }
+  try same((try submit("comment", post, { cookie })).status, 503)
+  const directory = try makeAuth({
+    database: routes as never, origin: site, secret: "client-preview-directory-0123456789abcdef", clock: cells.clock,
+  })
+  try Effect.tryPromise(() => ensureAuthSchema(directory, routes))
   try same((try submit("comment", post, { cookie })).status, 409)
   try same((try submit("joinReview", { link, name: "Ines", who: 1 }, { cookie })).status, 400)
   try same((try submit("joinReview", { link, name: "Ines" }, { cookie, origin: "https://other.slop.tech" })).status, 403)
