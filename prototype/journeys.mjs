@@ -537,7 +537,7 @@ const JOURNEYS = [
     at("issue a deal key"); await tap('a[href="#admin/keys"], [data-go="admin/keys"]'); await see("Deal keys unavailable"); await tap('summary:has-text("Preview planned key management")'); await see("Design preview"); await tap('[data-act="admin-new-key"]'); await fill("#admin-label", "Harbor meetup"); await tap('.dialog button[type="submit"]'); await toast("Issued");
     at("check cleanup availability"); await tap('[data-go="admin/cleanup"]'); await see("Provider inventory unavailable", "Preview planned cleanup");
   }],
-  ["Explore projects without signing in", "home", async ({ page, at }) => {
+  ["Explore projects without signing in", null, async ({ page, at }) => {
     const mime = { jpg: "image/jpeg", svg: "image/svg+xml", webp: "image/webp", woff2: "font/woff2", mp4: "video/mp4", pack: "application/octet-stream", html: "text/html" };
     const allowed = (path) => path === "/prototype/index.html" || path === "/favicon.ico" ||
       /^\/apps\/web\/public\/(?:icon\.svg|(?:showcase|fonts|guest\/(?:cash|feed|operator))\/[a-zA-Z]+\.(?:jpg|webp|mp4|woff2|pack))$/.test(path);
@@ -651,7 +651,9 @@ const JOURNEYS = [
         if (id === "cash") {
           at("follow the contributor FAQ to the Projects section");
           const faq = app.contentFrame().getByRole("link", { name: "project", exact: true });
+          const before = page.url();
           await faq.click();
+          await page.waitForURL(/#design\/app\/\d+\/projects$/, { timeout: 4000 });
           await app.contentFrame().getByRole("heading", { name: "Projects", exact: true }).waitFor({ timeout: 10000 });
           const home = await (await app.elementHandle()).contentFrame();
           await home.waitForFunction(() => {
@@ -660,6 +662,7 @@ const JOURNEYS = [
           }, undefined, { timeout: 4000 });
           at("go back to the contributor FAQ");
           await page.goBack();
+          await page.waitForURL(before, { timeout: 4000 });
           await faq.waitFor({ timeout: 10000 });
           await action.waitFor({ timeout: 10000 });
         }
@@ -706,8 +709,10 @@ for (const [i, [name, start, walk]] of JOURNEYS.entries()) {
     page.on("popup", (p) => {
       if (!new URL(p.url()).hash.startsWith("#preview/")) return p.close().catch(() => {});
     });
-    await page.clock.install({ time: new Date("2026-12-02T09:00:00") });
-    await page.goto(`${page0}#${start}`);
+    if (start) {
+      await page.clock.install({ time: new Date("2026-12-02T09:00:00") });
+      await page.goto(`${page0}#${start}`);
+    }
     const w = walker(page);
     try {
       await walk(w);

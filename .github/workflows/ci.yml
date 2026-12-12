@@ -64,21 +64,10 @@ jobs:
           restore-keys: |
             workspace-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'turbo.json', 'vibestack.json') }}-
       - run: command -v sqlite3 || (sudo apt-get update -qq && sudo apt-get install -y sqlite3)
-      - name: Verify the workspace and walk the Studio prototype
-        shell: bash
-        run: |
-          git ls-files --error-unmatch prototype/index.html prototype/artifact.html
-          pnpm exec node prototype/journeys.mjs &
-          journeys=$!
-          trap 'kill "$journeys" 2>/dev/null || true' EXIT
-          verified=0
-          pnpm verify --frozen || verified=$?
-          walked=0
-          wait "$journeys" || walked=$?
-          trap - EXIT
-          (( verified == 0 && walked == 0 ))
+      - run: pnpm verify --frozen
       - name: Rebuild Studio and check the committed pages
         run: |
+          git ls-files --error-unmatch prototype/index.html prototype/artifact.html
           pnpm exec node prototype/build.mjs
           git diff --exit-code --stat -- prototype/index.html prototype/artifact.html
       - run: pnpm test:deploy
@@ -105,6 +94,28 @@ jobs:
             ~/.cache/ms-playwright
             ~/.quint
           key: ${{ steps.tools.outputs.cache-primary-key }}
+
+  studio:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: studio-browser-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+      - run: pnpm exec playwright install chromium --only-shell
+      - name: Walk the committed Studio prototype
+        run: pnpm exec node prototype/journeys.mjs
 
   design-first:
     defaults:
