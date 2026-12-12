@@ -109,6 +109,10 @@ function makeWatchers() {
   return { tell, watch }
 }
 
+type ProjectAddress = Parameters<typeof projectSub>[0]
+const designSub = (project: ProjectAddress) => projectSub(project, "design", "design")
+const chatSub = (project: ProjectAddress) => projectSub(project, "chat", "chat")
+
 export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
   const now = options.now ?? (() => Date.now())
   const kept = restore(options.storage)
@@ -144,16 +148,12 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     share.tellShared()
   }
 
-  const designSub = (p: TwinProject) => projectSub(p, "design", "design")
-
   const designOf = (p: TwinProject) => (kept.designs[p.project] ??= freshDesign(now()))
 
   const told = (p: TwinProject, done: Done | undefined) => {
     if (done !== undefined && done.seq > 0) tell(designSub(p), frameEvent(done.seq))
     return done
   }
-
-  const chatSub = (p: { readonly org: string; readonly project: string }) => projectSub(p, "chat", "chat")
 
   const projectAt = (at: { readonly project: string }) => kept.projects.find((p) => p.project === at.project)
 
