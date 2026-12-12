@@ -246,7 +246,7 @@ function verifyBrowserSignIn({ origin, cookie, email }: { origin: string; cookie
       page.goto(appearance),
     ]);
     const reload = page.getByRole("button", { name: "Reload workspace" });
-    await reload.waitFor({ timeout: 10000 });
+    await reload.waitFor({ state: "visible", timeout: 10000 });
     await page.unroute(workspaceAsset);
     const [recovered] = await Promise.all([
       page.waitForResponse(missing.url(), { timeout: 10000 }),
@@ -255,19 +255,20 @@ function verifyBrowserSignIn({ origin, cookie, email }: { origin: string; cookie
     expect(recovered.ok()).toBe(true);
     const theme = page.getByRole("combobox", { name: "Theme" });
     const background = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
-    expect(await theme.inputValue({ timeout: 10000 })).toBe("dark");
+    expect(await theme.inputValue({ timeout: 10000 })).toBe("system");
     expect(page.url()).toBe(appearance);
-    const dark = await background();
-    await theme.selectOption("light");
     const light = await background();
-    expect(light).not.toBe(dark);
+    await theme.selectOption("dark");
+    const dark = await background();
+    expect(dark).not.toBe(light);
+    await page.reload();
+    expect(await theme.inputValue({ timeout: 10000 })).toBe("dark");
+    expect(await background()).toBe(dark);
+    await theme.selectOption("light");
     await page.reload();
     expect(await theme.inputValue({ timeout: 10000 })).toBe("light");
     expect(await background()).toBe(light);
-    await theme.selectOption("dark");
-    expect(await background()).toBe(dark);
     await theme.selectOption("system");
-    expect(await background()).toBe(light);
     await page.reload();
     expect(await theme.inputValue({ timeout: 10000 })).toBe("system");
     expect(await background()).toBe(light);
