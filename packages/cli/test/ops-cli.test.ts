@@ -164,7 +164,122 @@ function makeTempSqliteCell(dir: string, filename: string, cellName: string, opt
   return filePath;
 }
 
-describe("Ops CLI commands: cells, seed, and staff", () => {
+describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
+  it('stripe-webhook: verify, extend and recheck only the selected billing endpoint (spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit")', async () => {
+    const key = "rk_live_fixture";
+    const production = { id: "acct_1SRAVOJjh0QG9ZAX", object: "account" };
+    const endpoint = {
+      object: "webhook_endpoint", id: "we_Slop", application: null, livemode: true, status: "enabled",
+      url: "https://slop.tech/hooks/stripe", enabled_events: ["checkout.session.completed", "customer.created"],
+    };
+    const expected = [
+      "checkout.session.completed", "customer.created", "checkout.session.expired",
+      "refund.created", "refund.updated", "refund.failed",
+      "invoice.paid", "invoice.payment_failed", "invoice.payment_action_required", "invoice.voided",
+      "customer.subscription.pending_update_expired", "customer.subscription.deleted",
+      "charge.refunded", "charge.dispute.created", "charge.dispute.updated", "charge.dispute.closed",
+    ];
+    let identity = production;
+    let current = endpoint;
+    let persist = true;
+    let error = "";
+    let duplicates: unknown[] = [];
+    let listing: unknown;
+    const unrelated = "https://other.example/hooks/stripe";
+    const server = await startServer((call, _req, res) => {
+      if (error === "redirect") return void res.writeHead(302, { location: "/unexpected" }).end();
+      if (error === "unauthorized") return sendJson(res, 403, { message: key });
+      if (call.path === "/v1/account") return sendJson(res, 200, identity);
+      if (error === "unbounded") {
+        return sendJson(res, 200, { object: "list", has_more: true, data: [{ ...current, url: unrelated, id: "we_" + String(server.calls.length) }] });
+      }
+      if (call.path === "/v1/webhook_endpoints?limit=100") {
+        return sendJson(res, 200, { object: "list", has_more: true, data: [{ ...current, id: "we_Other", url: unrelated }] });
+      }
+      if (call.path === "/v1/webhook_endpoints?limit=100&starting_after=we_Other") {
+        return sendJson(res, 200, { object: "list", has_more: false, data: [listing ?? current, ...duplicates] });
+      }
+      if (call.path === "/v1/webhook_endpoints/we_Slop") {
+        if (call.method === "GET") return sendJson(res, 200, current);
+        const update = { ...current, enabled_events: new URLSearchParams(call.body).getAll("enabled_events[]") };
+        if (persist) current = update;
+        return sendJson(res, 200, update);
+      }
+      return sendJson(res, 403, { message: key });
+    });
+    const local = globalThis.fetch;
+    const route: typeof fetch = (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (url.origin !== "https://api.stripe.com" || init?.redirect !== "error") throw new Error(key);
+      return local(server.url + url.pathname + url.search, init);
+    };
+    const invoke = (...args: string[]) => execCli(["stripe-webhook", "--json", ...args]);
+    const apply = () => invoke("--stage", "production", "--ensure");
+    const updates = () => server.calls.filter((call) => call.method === "POST");
+    vi.stubGlobal("fetch", route);
+    vi.stubEnv("STRIPE_SECRET_KEY", key);
+    try {
+      expect((await invoke("--ensure")).code).toBe(2);
+      expect((await invoke("--stage=staging", "--stage", "production", "--ensure")).code).not.toBe(0);
+      expect((await invoke("--stage", "staging", "--ensure")).code).toBe(1);
+      expect(server.calls).toHaveLength(0);
+      for (error of ["unauthorized", "redirect", "unbounded"]) {
+        const denied = await apply();
+        expect(denied.code).toBe(1);
+        expect(denied.out + denied.err).not.toContain(key);
+      }
+      expect(server.calls.some((call) => call.path === "/unexpected")).toBe(false);
+      expect(server.calls).toHaveLength(13);
+      error = "";
+      identity = { ...production, id: "acct_wrong" };
+      expect((await apply()).code).toBe(1);
+      identity = production;
+      for (const override of [
+        { url: endpoint.url + "/" }, { url: "https://staging.slop.tech/hooks/stripe" },
+        { status: "disabled" }, { livemode: false }, { application: "ca_connect" }, { connect: true },
+        { enabled_events: key }, { enabled_events: ["*"] },
+      ]) {
+        listing = { ...endpoint, ...override };
+        const denied = await apply();
+        expect(denied.code).toBe(1);
+        expect(denied.out + denied.err).not.toContain(key);
+      }
+      duplicates = [{ ...endpoint, id: "we_Second" }];
+      listing = undefined;
+      expect((await apply()).code).toBe(1);
+      duplicates = [];
+      listing = { ...endpoint, enabled_events: ["invoice.paid"] };
+      expect((await apply()).code).toBe(1);
+      listing = undefined;
+      const dry = await invoke("--stage", "production");
+      expect(dry.code).toBe(1);
+      expect(dry.json).toMatchObject({ ok: false, data: { missing: expected.slice(2), added: [] } });
+      expect(updates()).toHaveLength(0);
+      persist = false;
+      expect((await apply()).code).toBe(1);
+      persist = true;
+      const ensured = await apply();
+      expect(ensured.code).toBe(0);
+      expect(ensured.json).toMatchObject({ ok: true, data: { account: production.id, endpoint: endpoint.id, missing: [], added: expected.slice(2) } });
+      expect(ensured.out + ensured.err).not.toContain(key);
+      expect(current.enabled_events).toEqual(expected);
+      expect((await apply()).json).toMatchObject({ ok: true, data: { added: [], missing: [] } });
+      expect(updates()).toHaveLength(2);
+      for (const write of updates()) {
+        expect(write.path).toBe("/v1/webhook_endpoints/we_Slop");
+        expect(write.headers.authorization).toBe(`Bearer ${key}`);
+        expect([...new URLSearchParams(write.body)]).toEqual(expected.map((name) => ["enabled_events[]", name]));
+      }
+      vi.stubEnv("STRIPE_SECRET_KEY", "sk_test_fixture");
+      current = { ...current, url: "https://staging.slop.tech/hooks/stripe", livemode: false };
+      identity = { ...identity, id: "acct_1UkBEUR7FXudS6o1" };
+      expect((await invoke("--stage", "staging")).json).toMatchObject({ ok: true, data: { account: identity.id, live: false } });
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('cells: health, list, inspect, replay over HTTP and local SQLite (spec/identity/index.md, "Story: Work as a team")', async () => {
     const server = await startServer((call, _req, res) => {
       if (call.path === "/api/v1/health") {

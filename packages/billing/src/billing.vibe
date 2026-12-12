@@ -103,7 +103,7 @@ import {
   type Meter,
 } from "../gen/billing__prices.effect.vibe"
 import { decodeUtf8, signStripePayload, verifyStripeSignature } from "./crypto.ts"
-import { PlanInvoiceNotice, StripeBilling, StripePaymentIntentId, stripeBillingLayer, stripeLivemode, walletCheckoutPurpose } from "./providers.vibe"
+import { paidPlanNotice, stripePlanMode, StripeBilling, StripePaymentIntentId, stripeBillingLayer, stripeLivemode, walletCheckoutPurpose } from "./providers.vibe"
 import { DomainUsage, RefundAmount, StripeRefundNotice, walletRefund, walletRefundRows } from "./refunds.vibe"
 import { ApprovePlanInput, PaidInvoice, PlanAdjustment, PlanRelease, QuotePlanInput, Roster, StopRenewalInput, UnpaidRenewal } from "./plan.ts"
 import { adjustmentEvents, builderPlan, invoiceEvents, planReceipt, planRows } from "./builder-plans.vibe"
@@ -739,10 +739,12 @@ const StripeNotice = Schema.fromJsonString(Schema.Struct({
 const PaidCheckout = Schema.Struct({
   id: Schema.String.check(Schema.isPattern(/^cs_(test|live)_[a-zA-Z0-9_]+$/)),
   object: Schema.Literal("checkout.session"),
+  livemode: Schema.Boolean,
   mode: Schema.Literal("payment"),
   status: Schema.Literal("complete"),
   payment_status: Schema.Literal("paid"),
   currency: Schema.Literal("usd"),
+  amount_subtotal: TopUpAmount,
   amount_total: TopUpAmount,
   payment_intent: StripePaymentIntentId,
   metadata: Schema.Struct({ orgId: Schema.String, purpose: Schema.Literal(walletCheckoutPurpose), amount: Schema.String }),
@@ -754,6 +756,8 @@ schema StripeResourceMetadata {
 }
 
 schema StripeResource {
+  readonly object: "payment_intent"
+  readonly livemode: boolean
   readonly amount?: number
   readonly metadata?: StripeResourceMetadata
 }
@@ -773,13 +777,28 @@ const stripeWebhook = {
     if (!valid) throw { kind: "Unsigned" as const }
     const notice = Schema.decodeUnknownEffect(StripeNotice)(text) catch () => undefined
     if (notice === undefined || notice.livemode !== livemode) throw { kind: "Unsigned" as const }
-    const reversal = notice.type === "charge.refunded" || notice.type === "charge.dispute.created" ||
+    if (notice.account != null || notice.context != null || Option.isNone(inputs) ||
+        stripePlanMode(inputs.value.secrets, inputs.value.endpoints) !== livemode) return []
+    const refundNotice = notice.type === "refund.created" || notice.type === "refund.updated" || notice.type === "refund.failed"
+    if (refundNotice) {
+      const refund = Schema.decodeUnknownEffect(StripeRefundNotice)(notice.data.object) catch () => undefined
+      if (refund) {
+        const org = ids.parse("OrgId", refund.metadata.orgId)
+        if (org === undefined || notice.id === undefined || notice.created === undefined) return []
+        return [{
+          cell: { kind: "org", org } as CellRef,
+          type: "stripe.wallet_refund_receipt",
+          body: { ...refund, observedAt: notice.created },
+          receipt: `stripe:wallet-refund:${notice.id}`,
+        }]
+      }
+    }
+    const reversal = refundNotice || notice.type === "charge.refunded" || notice.type === "charge.dispute.created" ||
       notice.type === "charge.dispute.updated" || notice.type === "charge.dispute.closed"
     if (reversal || notice.type === "invoice.paid" || notice.type === "invoice.payment_failed" || notice.type === "invoice.payment_action_required" ||
         notice.type === "checkout.session.expired" || notice.type === "invoice.voided" ||
         notice.type === "customer.subscription.pending_update_expired" || notice.type === "customer.subscription.deleted") {
-      if (livemode || Option.isNone(inputs) || inputs.value.secrets.VC_ORIGIN !== "https://staging.slop.tech" ||
-          notice.account != null || notice.context != null || !notice.id || !notice.created) return []
+      if (!notice.id || !notice.created) return []
       const layer = stripeBillingLayer(inputs.value.secrets, inputs.value.endpoints)
       if (reversal) {
         const change = (effect {
@@ -822,7 +841,7 @@ const stripeWebhook = {
           ...planReceipt({ kind: "release", release: released }),
         }]
       }
-      const paid = Schema.decodeUnknownEffect(PlanInvoiceNotice)(notice.data.object) catch () => undefined
+      const paid = Schema.decodeUnknownEffect(paidPlanNotice(livemode))(notice.data.object) catch () => undefined
       if (!paid) return []
       const details = "parent" in paid ? paid.parent.subscription_details : { subscription: paid.subscription, metadata: paid.subscription_details.metadata }
       const org = ids.parse("OrgId", details.metadata.orgId)
@@ -843,7 +862,8 @@ const stripeWebhook = {
     }
     if (notice.type === "checkout.session.completed") {
       const paid = Schema.decodeUnknownEffect(PaidCheckout)(notice.data.object) catch () => undefined
-      if (paid === undefined || !paid.id.startsWith(livemode ? "cs_live_" : "cs_test_") || String(paid.amount_total) !== paid.metadata.amount) return []
+      if (paid === undefined || paid.livemode !== livemode || !paid.id.startsWith(livemode ? "cs_live_" : "cs_test_") ||
+          paid.amount_subtotal !== paid.amount_total || String(paid.amount_total) !== paid.metadata.amount) return []
       const org = ids.parse("OrgId", paid.metadata.orgId)
       if (org === undefined) return []
       return [{
@@ -853,23 +873,13 @@ const stripeWebhook = {
         receipt: `stripe:wallet-top-up:${paid.id}`,
       }]
     }
-    if (notice.type === "refund.created" || notice.type === "refund.updated" || notice.type === "refund.failed") {
-      const refund = Schema.decodeUnknownEffect(StripeRefundNotice)(notice.data.object) catch () => undefined
-      const org = refund === undefined ? undefined : ids.parse("OrgId", refund.metadata.orgId)
-      if (refund === undefined || org === undefined || notice.id === undefined || notice.created === undefined) return []
-      return [{
-        cell: { kind: "org", org } as CellRef,
-        type: "stripe.wallet_refund_receipt",
-        body: { ...refund, observedAt: notice.created },
-        receipt: `stripe:wallet-refund:${notice.id}`,
-      }]
-    }
     if (notice.type !== "payment_intent.payment_failed") return []
     const obj = Schema.decodeUnknownEffect(StripeResource)(notice.data.object) catch () => undefined
-    const rawOrg = obj?.metadata?.orgId ?? obj?.metadata?.org
+    if (!obj || obj.livemode !== livemode) return []
+    const rawOrg = obj.metadata?.orgId ?? obj.metadata?.org
     const org = rawOrg !== undefined ? ids.parse("OrgId", rawOrg) : undefined
     if (org === undefined) return []
-    const amount = obj?.amount
+    const amount = obj.amount
     return [{
       cell: { kind: "org", org } as CellRef,
       type: `stripe.${notice.type}`,

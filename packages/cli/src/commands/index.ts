@@ -7,6 +7,7 @@ import { guestsCommand } from "./guests.ts";
 import { seedCommand } from "./seed.ts";
 import { staffCommand } from "./staff.ts";
 import { statusCommand } from "./status.ts";
+import { stripeWebhookCommand } from "./stripe-webhook.ts";
 import { twinCommand } from "./twin.ts";
 
 const deployCommand = defineLazyCommand({
@@ -79,5 +80,5 @@ const deviceCommand = defineLazyCommand({
 });
 
 export const commands: readonly RegisteredCommand[] = [
-  deployCommand, nativeCommand, snapshotsCommand, statusCommand, deviceCommand, twinCommand, seedCommand, cellsCommand, staffCommand, citationsCommand, guestsCommand,
+  deployCommand, nativeCommand, snapshotsCommand, statusCommand, deviceCommand, twinCommand, seedCommand, cellsCommand, staffCommand, citationsCommand, guestsCommand, stripeWebhookCommand,
 ];

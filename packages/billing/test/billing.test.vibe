@@ -24,6 +24,29 @@ import {
 } from "../src/index.ts"
 import { driver } from "./drivers/billing.ts"
 
+module node {
+  export function liveStripeTwin(base: string, apiKey: string, testObject?: string): typeof globalThis.fetch {
+    if (!/^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+\/stripe$/.test(base)) throw new Error("Expected the local Stripe twin")
+    return async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input)
+      const headers = new Headers(init?.headers)
+      if (url.origin !== "https://api.stripe.com" || !url.pathname.startsWith("/v1/") ||
+          headers.get("authorization") !== `Bearer ${apiKey}`) throw new Error("Unexpected Stripe request")
+      headers.set("authorization", "Bearer sk_test_twin")
+      const path = (url.pathname + url.search).replaceAll("cs_live_", "cs_test_")
+      const response = await fetch(base + path, { ...init, headers, redirect: "manual" })
+      const original: unknown = await response.json()
+      const body = JSON.stringify(original, function(this: { readonly object?: string }, key: string, value: unknown) {
+        if (key === "livemode") return testObject === undefined || this.object !== testObject
+        if (typeof value !== "string") return value
+        return value.replace(`${base}/__twin/checkout/`, "https://checkout.stripe.com/c/pay/").replace("cs_test_", "cs_live_")
+      })
+      return new Response(body, { status: testObject === "redirect" ? 307 : response.status, headers: { "content-type": "application/json" } })
+    }
+  }
+}
+import { liveStripeTwin } from node
+
 it.live(`Know what everything costs, never be surprised by a bill, try before paying, watch org margin: Stripe twin Checkout/PaymentIntent/Refund + HMAC webhook verification, trial $5/30d, auto top-up decline turns off auto top-up, caps and 50/80/100% alerts, millicent daily carry-over, 72h prod-stop grace, staff margin sorting, and Passkey step-up on topUp/refund (spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "Story: Watch each organization's margin")`, () => effect {
   provide startTwins(["clock", "stripe"]) {
     const twins = try Twins
@@ -82,14 +105,16 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       livemode: false,
       data: { object: {
         id: "cs_test_wallet_checkout_1", object: "checkout.session", mode: "payment", status: "complete",
-        payment_status: "paid", currency: "usd", amount_total: 2000, payment_intent: "pi_wallet_checkout_1",
+        livemode: false, payment_status: "paid", currency: "usd", amount_subtotal: 2000, amount_total: 2000, payment_intent: "pi_wallet_checkout_1",
         metadata: { orgId: org, purpose: "slop-wallet-top-up", amount: "2000" },
       } },
     }
     const rawCheckout = JSON.stringify(paidWalletTopUp)
     const nowSec = Math.floor((try env.clock.now) / 1000)
     const testWebhookSecret = "whsec_live_billing_test"
-    const stripeInputs = { secrets: { STRIPE_SECRET_KEY: "sk_test_twin", STRIPE_WEBHOOK_SECRET: testWebhookSecret }, endpoints: twins.endpoints }
+    const stripeInputs = { secrets: {
+      VC_ORIGIN: "https://staging.slop.tech", STRIPE_SECRET_KEY: "sk_test_twin", STRIPE_WEBHOOK_SECRET: testWebhookSecret,
+    }, endpoints: twins.endpoints }
     const sig = try promise(() => signStripePayload(testWebhookSecret, nowSec, rawCheckout))
     const staleSig = try promise(() => signStripePayload(testWebhookSecret, nowSec - 301, rawCheckout))
     const webhookOk = try (
@@ -126,6 +151,8 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
     )
     const uncreditedPayments = try Effect.forEach([
       { ...paidWalletTopUp, livemode: true },
+      { ...paidWalletTopUp, data: { object: { ...paidWalletTopUp.data.object, livemode: true } } },
+      { ...paidWalletTopUp, data: { object: { ...paidWalletTopUp.data.object, id: "cs_live_other" } } },
       { ...paidWalletTopUp, data: { object: { ...paidWalletTopUp.data.object, payment_status: "unpaid" } } },
       { ...paidWalletTopUp, data: { object: { ...paidWalletTopUp.data.object, amount_total: 2500 } } },
       { ...paidWalletTopUp, type: "payment_intent.succeeded" },
@@ -376,17 +403,17 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       if (!attempt) return try die(new Error("Missing checkout attempt"))
       return { orgId: org, builders, attempt, prorationDate: Math.floor((quote.expiresAt - 300_000) / 1000) }
     }
-    const staging = { VC_ORIGIN: "https://staging.slop.tech", STRIPE_SECRET_KEY: "sk_test_twin" }
-    const planInputs = { secrets: { ...staging, STRIPE_WEBHOOK_SECRET: testWebhookSecret }, endpoints: twins.endpoints }
+    const staging = stripeInputs.secrets
+    const planInputs = { secrets: staging, endpoints: twins.endpoints }
     const headers = { authorization: `Bearer ${staging.STRIPE_SECRET_KEY}`, "content-type": "application/x-www-form-urlencoded" }
-    effect function deliver(type: string, object: unknown, id: string) {
+    effect function deliver(type: string, object: unknown, id: string, accepted: 0 | 1 = 1) {
       const created = Math.floor((try env.clock.now) / 1000)
       const raw = JSON.stringify({ id, type, created, livemode: false, data: { object } })
       const signature = try promise(() => signStripePayload(testWebhookSecret, created, raw))
       const delivery = try (env.receiveWebhook("stripe", makeHeaders({ "stripe-signature": signature }), raw)
         |> Effect.provideService(%, ProviderInputs, planInputs)
         |> Effect.provideService(%, Clock, env.clock))
-      try Effect.try(() => assert.deepStrictEqual([delivery.status, delivery.accepted], [200, 1]))
+      try Effect.try(() => assert.deepStrictEqual([delivery.status, delivery.accepted], [200, accepted]))
     }
     const abandoned = try approve(4, 3, 7500, 1500)
     const open = try (effect {
@@ -415,8 +442,6 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       const cust = try stripe.createCustomer({ email: "owner@slop.tech", orgId: org })
       const sess = try stripe.createCheckoutSession({
         amount: 2000,
-        successUrl: "https://app.vibecloud.test/ok",
-        cancelUrl: "https://app.vibecloud.test/cancel",
         orgId: org,
       })
       const invalid = try Effect.result(stripe.createPlanCheckoutSession({ ...plan, builders: 0 }))
@@ -439,6 +464,9 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
         assert.deepStrictEqual([reopenedSession, absentSession], [subscription, undefined])
         assert.strictEqual(conflict._tag, "Failure")
         assert.notStrictEqual(subscription.id, sess.id)
+        assert.strictEqual(form?.["allowed_payment_method_types[0]"], "card")
+        assert.isFalse("payment_method_types[0]" in (form ?? {}))
+        assert.strictEqual(form?.["subscription_data[billing_mode][type]"], "classic")
         assert.strictEqual(form?.["line_items[0][price_data][recurring][interval]"], "month")
         assert.strictEqual(form?.["line_items[0][price_data][unit_amount]"], String(planPrice))
         assert.strictEqual(form?.["line_items[0][quantity]"], "3")
@@ -480,12 +508,13 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
           } },
         } },
       }
-      effect function verifiedInvoice(payload: unknown, secrets: Readonly<Record<string, string>> = planInputs.secrets) {
+      effect function verifiedInvoice(payload: unknown, secrets: Readonly<Record<string, string>> = planInputs.secrets,
+        endpoints = planInputs.endpoints, signingSecret = testWebhookSecret) {
         const raw = JSON.stringify(payload)
         const now = Math.floor((try env.clock.now) / 1000)
-        const signature = try promise(() => signStripePayload(testWebhookSecret, now, raw))
+        const signature = try promise(() => signStripePayload(signingSecret, now, raw))
         return try (billing.webhooks[0].verify(makeHeaders({ "stripe-signature": signature }), toUtf8Bytes(raw))
-          |> Effect.provideService(%, ProviderInputs, { ...planInputs, secrets })
+          |> Effect.provideService(%, ProviderInputs, { endpoints, secrets })
           |> Effect.provideService(%, Clock, env.clock))
       }
       const rawInvoice = JSON.stringify(notice)
@@ -508,6 +537,89 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
         assert.deepStrictEqual(duplicate, verified)
         assert.deepStrictEqual([unrelated, mismatched, live], [[], [], []])
       })
+      const production = { VC_ORIGIN: "https://slop.tech", STRIPE_SECRET_KEY: "rk_live_slop_twin", STRIPE_WEBHOOK_SECRET: "whsec_slop_production_twin" }
+      const api = { ...twins.endpoints, stripe: "https://api.stripe.com" }
+      const liveFetch = try Effect.try(() => liveStripeTwin(base, production.STRIPE_SECRET_KEY))
+      provide FetchHttpClient.Fetch = liveFetch {
+        for (const [secrets, endpoints] of [
+          [{ ...production, STRIPE_SECRET_KEY: staging.STRIPE_SECRET_KEY }, api],
+          [{ ...production, VC_ORIGIN: staging.VC_ORIGIN }, api],
+          [{ ...production, STRIPE_WEBHOOK_SECRET: "" }, api],
+          [production, twins.endpoints],
+        ] as const) {
+          const blocked = try (effect {
+            const provider = try StripeBilling
+            const topUp = try Effect.result(provider.createCheckoutSession({ orgId: org, amount: 2000 }))
+            try Effect.try(() => assert.isTrue(topUp._tag === "Failure" && topUp.failure.status === 503 && !topUp.failure.retryable))
+            return try Effect.result(provider.createPlanCheckoutSession(plan))
+          } |> Effect.provide(%, stripeBillingLayer(secrets, endpoints)))
+          try Effect.try(() => assert.isTrue(blocked._tag === "Failure" && blocked.failure.status === 503 && !blocked.failure.retryable))
+        }
+        const order = { ...plan, orgId: ids.make("OrgId"), attempt: ids.make("IdemKey") }
+        const invoice = try (effect {
+          const provider = try StripeBilling
+          const topUp = try provider.createCheckoutSession({ orgId: order.orgId, amount: 2000 })
+          const mixedWallet = try Effect.try(() => liveStripeTwin(base, production.STRIPE_SECRET_KEY, "checkout.session"))
+          const rejected = try Effect.result(Effect.provideService(provider.createCheckoutSession({ orgId: order.orgId, amount: 2000 }), FetchHttpClient.Fetch, mixedWallet))
+          try Effect.try(() => {
+            assert.match(topUp.id, /^cs_live_/)
+            assert.strictEqual(topUp.url, `https://checkout.stripe.com/c/pay/${topUp.id}`)
+            assert.strictEqual(rejected._tag === "Failure" && rejected.failure.status, 502)
+          })
+          const checkout = try provider.createPlanCheckoutSession(order)
+          try Effect.try(() => {
+            assert.match(checkout.id, /^cs_live_/)
+            assert.strictEqual(checkout.url, `https://checkout.stripe.com/c/pay/${checkout.id}`)
+          })
+          const local = `${base}/__twin/checkout/${checkout.id.replace(/^cs_live_/, "cs_test_")}`
+          const completed = try promise(() => sendHttp("POST", local, {
+            headers: { "content-type": "application/x-www-form-urlencoded" }, raw: "card=4242424242424242",
+          }))
+          try Effect.try(() => assert.strictEqual(completed.status, 303))
+          const observed = try provider.inspectPlan(order.orgId, {
+            kind: "checkout", checkout: checkout.id, builders: order.builders, attempt: order.attempt,
+          })
+          if (observed.kind !== "paid") return try die(new Error("Checkout did not settle"))
+          try Effect.try(() => assert.deepStrictEqual([observed.invoice.checkout, observed.invoice.builders, observed.invoice.amount],
+            [checkout.id, 3, 7500]))
+          return observed.invoice
+        } |> Effect.provide(%, stripeBillingLayer(production, api)))
+        const object: unknown = try promise(async () => (await liveFetch(`${api.stripe}/v1/invoices/${invoice.invoice}`, {
+          headers: { authorization: `Bearer ${production.STRIPE_SECRET_KEY}` },
+        })).json())
+        const event = { ...notice, id: "evt_live_plan", livemode: true, data: { object } }
+        const verify = (payload: unknown, key = production.STRIPE_WEBHOOK_SECRET) => verifiedInvoice(payload, production, api, key)
+        const wrongSignature = try Effect.result(verify(event, testWebhookSecret))
+        const wrongMode = try Effect.result(verify({ ...event, livemode: false }))
+        const active = try verify(event)
+        try Effect.try(() => {
+          assert.strictEqual(wrongSignature._tag === "Failure" && wrongSignature.failure.kind, "Unsigned")
+          assert.strictEqual(wrongMode._tag === "Failure" && wrongMode.failure.kind, "Unsigned")
+          assert.deepStrictEqual(active, [{
+            cell: { kind: "org", org: order.orgId }, type: "stripe.plan_invoice", body: invoice,
+            receipt: `stripe:plan:${invoice.subscription}:${invoice.invoice}`,
+          }])
+        })
+        for (const kind of ["checkout.session", "subscription", "price", "invoice", "line_item", "invoice_payment", "payment_intent", "charge", "redirect"]) {
+          const mixed = try Effect.try(() => liveStripeTwin(base, production.STRIPE_SECRET_KEY, kind))
+          const rejected = try Effect.result(Effect.provideService(verify(event), FetchHttpClient.Fetch, mixed))
+          try Effect.try(() => assert.strictEqual(rejected._tag === "Failure" && rejected.failure.kind, "ProviderUnavailable", kind))
+        }
+        provide stripeBillingLayer(production, api) {
+          const provider = try StripeBilling
+          const { subscription: sub, item, price, periodEnd } = invoice
+          const term = { orgId: order.orgId, subscription: sub, item, price, periodEnd }
+          try provider.reducePlanSeats({ ...term, previousBuilders: 3, builders: 2, attempt: ids.make("IdemKey") })
+          const change = { ...term, previousBuilders: 2, builders: 3, prorationDate: (invoice.periodStart + periodEnd) / 2 }
+          const amount = try provider.previewPlanChange(change)
+          try Effect.try(() => assert.strictEqual(amount, 1250))
+          const paidUpgrade = try provider.applyPlanChange({ ...change, amount, attempt: ids.make("IdemKey") })
+          const payment = try provider.retrievePlanInvoice(paidUpgrade.invoice)
+          try Effect.try(() => assert.deepStrictEqual(
+            [payment.paid, payment.previousBuilders, payment.builders, payment.amount, payment.periodEnd], [true, 2, 3, 1250, periodEnd],
+          ))
+        }
+      }
       const seats = {
         orgId: org, subscription: first.subscription, item: first.item, price: first.price, periodEnd: first.periodEnd,
         previousBuilders: first.builders, builders: first.builders + 1, prorationDate: (first.periodStart + first.periodEnd) / 2,
@@ -550,10 +662,12 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
         const response = try promise(() => sendHttp("POST", `${base}/__control/dispute`, { body }))
         const result = try Schema.decodeUnknownEffect(Schema.Struct({ dispute: Schema.Record(Schema.String, Schema.Unknown) }))(response.json)
         try deliver(type, result.dispute, id)
-        return try Schema.decodeUnknownEffect(Schema.Struct({ id: Schema.NonEmptyString }))(result.dispute)
+        const { id: reference } = try Schema.decodeUnknownEffect(Schema.Struct({ id: Schema.NonEmptyString }))(result.dispute)
+        return { id: reference, object: result.dispute }
       }
-      const challenged = try dispute({ payment_intent: addition.paymentIntent }, "charge.dispute.created", "evt_challenge")
+      const challenged = try dispute({ payment_intent: addition.paymentIntent, amount: "3750" }, "charge.dispute.created", "evt_challenge")
       try env.crash(orgCell)
+      const adjustment = try stripe.verifyPlanAdjustment("charge.dispute.created", challenged.object)
       try dispute({ dispute: challenged.id, status: "under_review" }, "charge.dispute.updated", "evt_challenge_again")
       const heldPlan = try planFrame()
       const disputedWallet = try wallet(orgCell, owner)
@@ -562,6 +676,8 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
         items: Schema.Struct({ data: Schema.Tuple([Schema.Struct({ quantity: Schema.Literal(3) })]) }),
       }))(afterHold.json)
       try Effect.try(() => {
+        assert.deepStrictEqual(adjustment?.kind === "dispute" && [adjustment.reportedAmount, adjustment.affectedAmount, adjustment.invoice],
+          [3750, 1250, addition.invoice])
         assert.deepStrictEqual([heldPlan.adjustment, heldPlan.seats.map((seat) => seat.covered)], ["dispute", [true, true, true, false]])
         assert.deepStrictEqual([heldPlan.renewing, heldPlan.seats[3]?.exclusion], [3, "disputed"])
         assert.deepStrictEqual(disputedWallet, { ...upgraded, included: 1500, heldIncluded: 250 })
@@ -703,7 +819,31 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
         try stripe.createRefund({ paymentIntent, amount, idempotencyKey: `refund:${paymentIntent}:${id}` })
         try deliverRefund(paymentIntent, id)
       }
-      try subscriptionRefund(100, "evt_partial")
+      effect function settleRefund(body: Record<string, string>) {
+        const response = try promise(() => sendHttp("POST", `${base}/__control/refund`, { body }))
+        return try Schema.decodeUnknownEffect(Schema.Struct({
+          refund: Schema.Record(Schema.String, Schema.Unknown), charge: Schema.Record(Schema.String, Schema.Unknown),
+        }))(response.json)
+      }
+      const reserved = try settleRefund({ payment_intent: recovered.paymentIntent, status: "pending" })
+      const refundId = try Schema.decodeUnknownEffect(Schema.NonEmptyString)(reserved.refund.id)
+      try deliver("charge.refunded", reserved.charge, "evt_pending_charge", 0)
+      const stillPaid = try stripe.retrievePlanInvoice(recovered.invoice)
+      const failed = try settleRefund({ refund: refundId, status: "failed" })
+      try deliver("refund.failed", failed.refund, "evt_refund_failed", 0)
+      try deliver("charge.refunded", reserved.charge, "evt_stale_pending_charge", 0)
+      const intact = try planFrame()
+      const intactWallet = try wallet(orgCell, owner)
+      try Effect.try(() => {
+        assert.strictEqual(stillPaid.paymentIntent, recovered.paymentIntent)
+        assert.deepStrictEqual(intact, stoppedPlan)
+        assert.deepStrictEqual(intactWallet, beforeStop)
+      })
+      const partial = try settleRefund({ payment_intent: recovered.paymentIntent, status: "pending", amount: "100" })
+      const partialId = try Schema.decodeUnknownEffect(Schema.NonEmptyString)(partial.refund.id)
+      const settledRefund = try settleRefund({ refund: partialId, status: "succeeded" })
+      try deliver("refund.updated", settledRefund.refund, "evt_partial")
+      try deliverRefund(recovered.paymentIntent, "evt_partial_replay")
       const flagged = try planFrame()
       const partialWallet = try wallet(orgCell, owner)
       try Effect.try(() => {
@@ -998,7 +1138,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       assert.strictEqual(webhookBad.status, 401)
       assert.strictEqual(webhookFailClosed.status, 401)
       assert.strictEqual(webhookStale.status, 401)
-      assert.deepStrictEqual(uncreditedPayments, [[401, 0], [200, 0], [200, 0], [200, 0], [200, 0], [200, 0], [200, 0]])
+      assert.deepStrictEqual(uncreditedPayments, [[401, 0], [200, 0], [200, 0], [200, 0], [200, 0], [200, 0], [200, 0], [200, 0], [200, 0]])
       assert.strictEqual(autoOn.kind === "refused" ? autoOn.why.kind : autoOn.kind, "NotAnInput")
       assert.strictEqual(feeQuoted.kind, "done")
       assert.strictEqual(feeAccepted.kind, "done")

@@ -32,6 +32,7 @@ process.env.VC_ENDPOINTS = JSON.stringify(endpoints);
 const localCells = path.resolve(import.meta.dirname, "..", ".alchemy", "local");
 const webDist = path.resolve(import.meta.dirname, "../../web/dist");
 const revision = "a".repeat(40);
+const controlPort = 14100;
 
 const baseStage = resolveStage({ mode: "test", cwd: path.resolve(import.meta.dirname, "..") }).stage;
 const stage = `${baseStage}-worker-${process.pid}`;
@@ -46,9 +47,10 @@ const ControlStack = Alchemy.Stack(
   Effect.gen(function* () {
     const storage = yield* Cloudflare.R2.Bucket("ControlStorage", {});
     const worker = yield* control(hashAssetDirectory(webDist), {
-      port: 14100,
+      port: controlPort,
       env: {
         STORAGE: storage,
+        VC_ORIGIN: `http://localhost:${String(controlPort)}`,
         DEPLOY_SHA: revision,
         AUTH_SECRET: Redacted.make("vibecloud-control-workerd-test-secret-0123456789"),
         VC_ENDPOINTS: Redacted.make(JSON.stringify(endpoints)),
