@@ -766,7 +766,8 @@ it('Undo, redo and version history (spec/design/index.md, "Story: Undo, redo and
   await shows("No stories yet")
 
   const project = /^\/p\/([^/]+)\//.exec(at)?.[1] ?? assert.fail("no project in the address")
-  await click("button", `${twin.projects().find((p) => p.project === project)?.name ?? ""}, project menu`)
+  const card = twin.projects().find((p) => p.project === project) ?? assert.fail("no project for the design")
+  await click("button", `${card.name}, project menu`)
   await click('[role="menuitem"]', "Version history")
   await lands(`/p/${project}/history`)
   await vi.waitFor(() => assert.deepStrictEqual(versions(), ['You deleted the story "Join"', "Made the shop", "Started the design"]), wait)
@@ -798,6 +799,19 @@ it('Undo, redo and version history (spec/design/index.md, "Story: Undo, redo and
   await shows('Added the story "Join"')
   await shows("Design not updated yet")
   assert.deepStrictEqual(twin.tools(), ["projects_create", "design_deleteStory", "design_undo", "design_redo", "design_restore", "design_undo", "design_undo", "design_redo", "design_saveStory"])
+
+  const otherTab = (tool: "design_restore" | "design_undo") => twin.fetch(`/api/v1/tools/${tool}`, {
+    method: "POST",
+    headers: { "idempotency-key": ids.make("IdemKey") },
+    body: JSON.stringify({ org: card.org, project, ...(tool === "design_restore" ? { version: 0 } : {}) }),
+  })
+  await otherTab("design_restore")
+  await shows("No stories yet")
+  await otherTab("design_undo")
+  await find("article", "Join")
+  await click('[role="status"] button', "Undo")
+  await vi.waitFor(() => assert.isNotNull(document.querySelector('[role="region"] [role="alert"]')), wait)
+  await find("article", "Join")
 }, 30_000)
 
 it('First design from the home prompt (spec/web/index.md, "Story: Send from the workspace"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Design by chatting")', async () => {

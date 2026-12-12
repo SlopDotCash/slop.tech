@@ -119,7 +119,7 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
     if (side !== "Canvas") void send({ type: "switchSide", side: "Canvas" })
   }
 
-  const expected = shown?.view.version
+  const expected = shown?.view
   const keys = useCallback((node: HTMLDivElement | null) => {
     if (node === null || !canEdit || expected === undefined) return
     const pressed = (event: KeyboardEvent) => {
