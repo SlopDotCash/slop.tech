@@ -111,7 +111,7 @@ function Owned({ place, dom, switchable, renewable, movable }: { readonly place:
           <Switch id={id} checked={dom.renews} onCheckedChange={(on) => void acted(place, setRenewal(place.org, place.project, dom.host, on), on ? "It renews every year" : "It will not renew")} />
           <span className="flex flex-col">
             <Label htmlFor={id}>{`Renew every year · ${yearly(dom.price)}`}</Label>
-            {dom.expires > 0 ? <span className="text-xs text-muted-foreground">{dom.renews ? `Expires ${dayOf(dom.expires)}. We charge your card five days before expiry and retry failed payments three days and one day before expiry. We send reminders 30 and 7 days before expiry.` : `It stops working on ${dayOf(dom.expires)} unless you switch this back on.`}</span> : null}
+            {dom.expires > 0 ? <span className="text-xs text-muted-foreground">{dom.renews ? `Expires ${dayOf(dom.expires)}. We charge your card five days before expiry and retry failed payments three days and one day before expiry. A reminder comes 30 days and 7 days before.` : `It stops working on ${dayOf(dom.expires)} unless you switch this back on.`}</span> : null}
           </span>
         </span>
       ) : dom.expires > 0 ? <p className="text-sm text-muted-foreground">{dom.renews ? `Expires ${dayOf(dom.expires)}. Renewal starts five days earlier.` : `Ends on ${dayOf(dom.expires)}`}</p> : null}
@@ -198,7 +198,7 @@ function FindOne({ place, account, person }: { readonly place: Place; readonly a
           ))}
         </ul>
       )}
-      {buys ? <p className="text-xs text-muted-foreground">Pay on Stripe for one year. We register the domain in your name and set it up for you. We send reminders before charging your card at cost five days before expiry. You can switch off renewal or transfer the domain to another company.</p> : <p className="text-xs text-muted-foreground">Buying a domain comes with the paid plans.</p>}
+      {buys ? <p className="text-xs text-muted-foreground">Pay on Stripe for the first year. Unless you switch off renewal, it renews each year at cost, with a reminder first. It is registered in your name. We charge your card five days before expiry. You can transfer the domain to another company.</p> : <p className="text-xs text-muted-foreground">Buying a domain comes with the paid plans.</p>}
     </Section>
   )
 }
