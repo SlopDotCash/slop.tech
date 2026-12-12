@@ -214,11 +214,11 @@ problem with the build machine, network, time limit, report, artifact or
 locked project files only returns a diagnosis.
 
 ```quint
-pure def canRepairSource(s: Stage, started: bool, sourceFailure: bool): bool =
+pure def mayRepairSource(s: Stage, started: bool, sourceFailure: bool): bool =
   started and sourceFailure and (s == Types or s == Tests or s == Exploration or s == Preview)
 
 pure def lawRepairRequiresSourceFailure(s: Stage, started: bool, sourceFailure: bool): bool =
-  canRepairSource(s, started, sourceFailure) implies
+  mayRepairSource(s, started, sourceFailure) implies
     (started and sourceFailure and s != Restore and s != Generate and s != Model and
       s != Simulate and s != Replay and s != Proofs)
 ```
