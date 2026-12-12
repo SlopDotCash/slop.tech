@@ -137,7 +137,7 @@ function PartShare({ runtime, card, owner, part, label, share, grantees, teams, 
   )
 }
 
-export function ShareDialog({ runtime, viewer, card, owner, onClose }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly card: ProjectCard; readonly owner: string; readonly onClose: () => void }) {
+export function ShareDialog({ runtime, viewer, card, owner, first, onClose }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly card: ProjectCard; readonly owner: string; readonly first: Part; readonly onClose: () => void }) {
   const sharing = useLive(runtime, `sharing/${card.project}`, () => sharingOf(card.org, card.project))
   const grantees = useLive(runtime, `grantees/${card.project}`, () => granteesOf(card.org, card.project))
   const app = useLive(runtime, `app/${card.org}/${card.project}`, () => appViewOf(card.org, card.project))
@@ -151,7 +151,7 @@ export function ShareDialog({ runtime, viewer, card, owner, onClose }: { readonl
         {grantees.kind === "failed" ? <LoadFailed why={grantees.error} retry={grantees.retry} subject="Who is invited" /> : null}
         {sharing.kind !== "value" ? <Skeleton className="h-40 rounded-md" /> : (
           <div className="flex flex-col gap-6">
-            {parts.map(([part, label]) => (
+            {parts.toSorted(([a], [b]) => Number(b === first) - Number(a === first)).map(([part, label]) => (
               <PartShare
                 key={part}
                 runtime={runtime}

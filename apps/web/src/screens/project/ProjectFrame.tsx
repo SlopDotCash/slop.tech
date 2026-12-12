@@ -1,7 +1,7 @@
 // spec/web/index.md, "Story: Find and manage my projects"; spec/web/index.md, "Story: Create the app, follow its build and publish it"; spec/web/index.md, "Story: Share a project and open what is shared"; spec/web/index.md, "Shared with me lists the live projects others shared with the person, and someone invited to edit acts as a viewer until they have a paid plan"; spec/web/index.md, "The owner and anyone who can edit download a copy of the design and its stories; someone who can view does not"; spec/web/index.md, "Story: Work on the design on its canvas"; spec/web/index.md, "On a phone the project shows the chat or the tab's canvas, one at a time"; spec/web/index.md, "Story: Write the stories and link them to the design"; spec/web/index.md, "Story: Send from the workspace"; spec/projects/index.md, "Story: Keep my work mine"; spec/design/index.md, "Story: Undo, redo and restore"
 import { Alert, Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, Skeleton, useToast } from "@repo/ui"
 import { ids, type ProjectId } from "@vc/kit"
-import { useCallback, useState } from "react"
+import { useCallback, useMemo, useState } from "react"
 import { actionsOn, downloads, planLine, sharedAccess, shareOffers, type Side } from "../../../gen/web.effect.vibe"
 import { useMachine } from "../../../gen/web.react.ts"
 import { accountOf, membersOf } from "../../account.vibe"
@@ -32,7 +32,7 @@ import { HistoryPane } from "./History.tsx"
 import { Presence } from "./Presence.tsx"
 import { ShareDialog } from "./ShareDialog.tsx"
 import { StoriesPane } from "./Stories.tsx"
-import { versionSaid } from "./words.ts"
+import { namerOf, versionSaid } from "./words.ts"
 
 const paneIcons: Readonly<Record<Pane, IconName>> = { design: "design", stories: "story", app: "app", history: "history", domain: "link" }
 
@@ -92,7 +92,6 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
   const duplicate = useDuplicate(runtime)
   const [open, setOpen] = useState<Open>("none")
   const { org, project } = card
-  const place: Place = { runtime, toast: (input) => toast({ ...input, local: true }), org, project }
   const design = useLive(runtime, `design/${org}/${project}`, () => designOf(org, project))
   const shown = design.kind === "value" ? design.value : undefined
   const actions = actionsOn(card.access, card.phase)
@@ -105,10 +104,12 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
   const account = useLive(runtime, `account/${viewer.id}`, () => accountOf(viewer.id))
   const members = useLive(runtime, `members/${org}`, () => membersOf(org))
   const grantees = useLive(runtime, `grantees/${project}`, () => granteesOf(org, project))
-  const people = [
+  const people = useMemo(() => [
     ...(members.kind === "value" ? members.value : []),
     ...(grantees.kind === "value" ? grantees.value.map((g) => ({ key: g.grantee, name: g.name || g.address })) : []),
-  ]
+  ], [members, grantees])
+  const place: Place = useMemo(() => ({ runtime, toast: (input) => toast({ ...input, local: true }), nameOf: namerOf(viewer.id, people), org, project }), [runtime, toast, viewer.id, people, org, project])
+  const { nameOf } = place
   const [copy, setCopy] = useState<{ readonly value: unknown } | undefined>(undefined)
   const download = async () => {
     const outcome = await attempt(runtime, downloadOf(org, project))
@@ -133,11 +134,11 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
       const target = event.target
       if (target instanceof HTMLElement && (target.isContentEditable || target.closest("input, textarea, select") !== null)) return
       event.preventDefault()
-      void undoOrRedo({ runtime, toast, org, project }, event.shiftKey ? "redo" : "undo")
+      void undoOrRedo(place, event.shiftKey ? "redo" : "undo")
     }
     window.addEventListener("keydown", pressed)
     return () => window.removeEventListener("keydown", pressed)
-  }, [canEdit, runtime, toast, org, project])
+  }, [canEdit, place])
 
   const title = (
     <>
@@ -183,8 +184,8 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
     <div className="flex items-center">
       <button
         type="button"
-        aria-label={undoTo === undefined ? "Undo" : `Undo: ${versionSaid(undoTo, viewer.id)}`}
-        title={undoTo === undefined ? "Nothing to undo" : `Undo: ${versionSaid(undoTo, viewer.id)}`}
+        aria-label={undoTo === undefined ? "Undo" : `Undo: ${versionSaid(undoTo, nameOf)}`}
+        title={undoTo === undefined ? "Nothing to undo" : `Undo: ${versionSaid(undoTo, nameOf)}`}
         disabled={undoTo === undefined || waiting}
         onClick={() => void undoOrRedo(place, "undo")}
         className="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
@@ -193,8 +194,8 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
       </button>
       <button
         type="button"
-        aria-label={redoTo === undefined ? "Redo" : `Redo: ${versionSaid(redoTo, viewer.id)}`}
-        title={redoTo === undefined ? "Nothing to redo" : `Redo: ${versionSaid(redoTo, viewer.id)}`}
+        aria-label={redoTo === undefined ? "Redo" : `Redo: ${versionSaid(redoTo, nameOf)}`}
+        title={redoTo === undefined ? "Nothing to redo" : `Redo: ${versionSaid(redoTo, nameOf)}`}
         disabled={redoTo === undefined || waiting}
         onClick={() => void undoOrRedo(place, "redo")}
         className="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
@@ -214,7 +215,7 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
   )
 
   const canvas = pane === "history" ? (
-    <HistoryPane place={place} viewer={viewer.id} canEdit={canEdit} />
+    <HistoryPane place={place} canEdit={canEdit} />
   ) : pane === "domain" ? (
     <DomainPane
       place={place}
@@ -243,7 +244,7 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
   ) : pane === "stories" ? (
     <StoriesPane place={place} shown={shown} talk={talk} account={account.kind === "value" ? account.value.account : undefined} canEdit={canEdit} builds={view?.build.builds} />
   ) : (
-    <DesignCanvas place={{ runtime, org, project }} shown={shown} talk={talk} canEdit={canEdit} />
+    <DesignCanvas place={{ runtime, org, project, nameOf }} shown={shown} talk={talk} canEdit={canEdit} />
   )
 
   return (
@@ -279,8 +280,8 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
       </div>
       {open === "rename" ? <RenameProject runtime={runtime} card={card} onClose={() => setOpen("none")} /> : null}
       {open === "delete" ? <DeleteProject runtime={runtime} card={card} onClose={() => setOpen("none")} /> : null}
-      {sharing && shares ? <ShareDialog runtime={runtime} viewer={viewer} card={card} owner={owner} onClose={() => navigate(to.tab(project, pane), { replace: true })} /> : null}
-      {view === undefined ? null : <AppDialogs place={place} view={view} shown={shown} account={account.kind === "value" ? account.value.account : undefined} viewer={viewer.id} name={card.name} open={appDialog} onClose={() => setAppDialog("none")} />}
+      {sharing && shares ? <ShareDialog runtime={runtime} viewer={viewer} card={card} owner={owner} first={pane === "app" || pane === "domain" ? "AppPreview" : "Design"} onClose={() => navigate(to.tab(project, pane), { replace: true })} /> : null}
+      {view === undefined ? null : <AppDialogs place={place} view={view} shown={shown} account={account.kind === "value" ? account.value.account : undefined} name={card.name} open={appDialog} onClose={() => setAppDialog("none")} />}
       {copy === undefined ? null : <SavedCopy copy={copy} name={card.name} />}
     </Shell>
   )

@@ -108,6 +108,17 @@ function makeWatchers() {
   return { tell, watch }
 }
 
+const designSub = (p: TwinProject) => projectSub(p, "design", "design")
+
+const chatSub = (p: { readonly org: string; readonly project: string }) => projectSub(p, "chat", "chat")
+
+function update(kept: { projects: Array<TwinProject> }, project: string, from: TwinPhase, change: (p: TwinProject) => TwinProject) {
+  const at = kept.projects.findIndex((p) => p.project === project && p.phase === from)
+  if (at < 0) return false
+  kept.projects[at] = change(kept.projects[at])
+  return true
+}
+
 export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
   const now = options.now ?? (() => Date.now())
   const kept = restore(options.storage)
@@ -143,8 +154,6 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     share.tellShared()
   }
 
-  const designSub = (p: TwinProject) => projectSub(p, "design", "design")
-
   const designOf = (p: TwinProject) => (kept.designs[p.project] ??= freshDesign(now()))
 
   const cardMoved = (at: { readonly project: string }) => {
@@ -159,8 +168,6 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     }
     return done
   }
-
-  const chatSub = (p: { readonly org: string; readonly project: string }) => projectSub(p, "chat", "chat")
 
   const projectAt = (at: { readonly project: string }) => kept.projects.find((p) => p.project === at.project)
 
@@ -202,13 +209,6 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     changed()
   }
 
-  const update = (project: string, from: TwinPhase, change: (p: TwinProject) => TwinProject) => {
-    const at = kept.projects.findIndex((p) => p.project === project && p.phase === from)
-    if (at < 0) return false
-    kept.projects[at] = change(kept.projects[at])
-    return true
-  }
-
   const projectTool = (tool: string, input: Record<string, unknown>, who: Person): boolean => {
     const project = text(input.project)
     if (tool === "projects_create") {
@@ -219,9 +219,9 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
       if (prompt) chat.prompted(made, who, prompt)
       return true
     }
-    if (tool === "projects_rename") return text(input.newName) !== "" && update(project, "Active", (p) => ({ ...p, name: text(input.newName), changedAt: now() }))
-    if (tool === "projects_remove") return update(project, "Active", (p) => ({ ...p, phase: "Deleted", changedAt: now() }))
-    if (tool === "projects_restore") return update(project, "Deleted", (p) => ({ ...p, phase: "Active", changedAt: now() }))
+    if (tool === "projects_rename") return text(input.newName) !== "" && update(kept, project, "Active", (p) => ({ ...p, name: text(input.newName), changedAt: now() }))
+    if (tool === "projects_remove") return update(kept, project, "Active", (p) => ({ ...p, phase: "Deleted", changedAt: now() }))
+    if (tool === "projects_restore") return update(kept, project, "Deleted", (p) => ({ ...p, phase: "Active", changedAt: now() }))
     return false
   }
 

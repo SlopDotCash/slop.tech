@@ -32,7 +32,9 @@ Why: [PRD, Product map](../product/prd.md#product-map),
 > glance and keep it in order.
 
 Projects is the first page after sign-in. New project asks only what to
-make, and the name comes from it; a card's menu renames, duplicates or deletes
+make, and the name comes from it: who or what the project is for, so "A page
+for my book club" is named Book Club, or else the prompt's first words; a
+card's menu renames, duplicates or deletes
 its project, and a copy is a new private project of the person who made it;
 Delete asks once; Deleted lists what was deleted, each with Restore; Shared
 with me lists the projects others shared with the person, each with its
@@ -1053,7 +1055,8 @@ free. An invite is mailed to the address typed; its link carries that
 address and opens Sign in with the invitation, which asks a signed-out person
 to sign in with it, offers a signed-in one Join while the invite waits for
 them, and, signed in with another address, names the address it is for and
-offers Sign out. The account
+offers Sign out. Shared with me shows each invitation not yet answered, with
+Join, above what is shared, so what a team shares is found there. The account
 menu's "Show the projects of" lists Just me and each team, only when the
 person has a team; choosing a team opens Projects for it, which lists the
 projects shared with the team ([Sharing](../review/)), or says nothing is
@@ -1631,15 +1634,40 @@ pure def lawPublishedOnlyWhileItAnswers(bs: Bu::Builds, outOfDate: bool, a: H::A
   cardSaid(bs, outOfDate, a) == SaysPublished implies H::publishedAnswers(a)
 ```
 
-### Update app lists the versions of the design made since the one the app was built from
+### Update app lists the versions of the design made since the one the app was built from, leaving out those undone
+
+A version is listed when it is the one the design shows now or one it was
+made from, newer than the version the app was built from. A version that was
+undone, and so is no longer on the way to what the design shows, is not
+listed, even when it is newer.
 
 ```quint
-pure def changesSince(versions: List[int], built: int): List[int] = versions.select(v => v > built)
+type Made = { version: int, parent: int }
 
-pure def lawAChangeListedIsLater(versions: List[int], built: int): bool = changesSince(versions, built).every(v => v > built)
+pure def parentIn(made: List[Made], version: int): int = made.foldl(-1, (found, m) => if (m.version == version) m.parent else found)
 
-pure val versionsValues = Set(List(), List(5, 4, 3), List(2))
-pure val builtValues = Set(-1, 3)
+type Walk = { at: int, line: List[int] }
+
+pure def walkFrom(cursor: int): Walk = { at: cursor, line: List() }
+
+pure def walkOn(made: List[Made], walk: Walk): Walk = if (walk.at < 0) walk else { at: parentIn(made, walk.at), line: walk.line.append(walk.at) }
+
+pure def lineOf(made: List[Made], cursor: int): List[int] = made.foldl(walkFrom(cursor), (walk, m) => walkOn(made, walk)).line
+
+pure def changesSince(made: List[Made], cursor: int, built: int): List[int] = lineOf(made, cursor).select(v => v > built)
+
+pure def lawAChangeListedIsLater(made: List[Made], cursor: int, built: int): bool = changesSince(made, cursor, built).every(v => v > built)
+
+pure def lawAnUndoneChangeIsNotListed(made: List[Made], cursor: int, built: int): bool =
+  changesSince(made, cursor, built).every(v => lineOf(made, cursor).includes(v))
+
+pure val madeValues = Set(
+  List(),
+  List({ version: 3, parent: 2 }, { version: 2, parent: 1 }, { version: 1, parent: 0 }),
+  List({ version: 4, parent: 2 }, { version: 3, parent: 2 }, { version: 2, parent: 1 }, { version: 1, parent: 0 })
+)
+pure val cursorValues = Set(-1, 2, 4)
+pure val builtValues = Set(-1, 1, 3)
 ```
 
 ### Create app and a change of name take a name Names finds free, and a name refused comes with its reason and a free name to use instead

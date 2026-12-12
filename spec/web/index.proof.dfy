@@ -1,4 +1,4 @@
-// spec/web/index.md, "My projects lists the live projects and Deleted the deleted ones, each most recently changed first"; spec/web/index.md, "A part belongs to each story step linked to it or to a part it is inside"; spec/web/index.md, "The composer's chips are the open comments in the order they were made, and a chip whose part was deleted says so"; spec/web/index.md, "A delete says which steps and stories went with it"; spec/web/index.md, "A plan's button asks a signed-out person to sign in, takes a person with no subscription to Stripe's Checkout and one with a subscription to Stripe's portal"; spec/web/index.md, "Plan and billing offers the card and receipts to a Stripe customer, Cancel plan only while a paid plan runs and is not already ending, and Keep my plan while it ends or moves"; spec/web/index.md, "The account menu offers Just me and each team the person is in, and only when they have a team"; spec/web/index.md, "An invitation joins the team only while it waits for the person signed in, and otherwise says the team was deleted or the invitation is not for them"; spec/web/index.md, "A deleted team leaves People and the account menu, and its invitation says it was deleted"; spec/web/index.md, "A search offers only names no one holds, each at its price for a year, and buying one needs a paid plan"
+// spec/web/index.md, "My projects lists the live projects and Deleted the deleted ones, each most recently changed first"; spec/web/index.md, "A part belongs to each story step linked to it or to a part it is inside"; spec/web/index.md, "The composer's chips are the open comments in the order they were made, and a chip whose part was deleted says so"; spec/web/index.md, "A delete says which steps and stories went with it"; spec/web/index.md, "A plan's button asks a signed-out person to sign in, takes a person with no subscription to Stripe's Checkout and one with a subscription to Stripe's portal"; spec/web/index.md, "Plan and billing offers the card and receipts to a Stripe customer, Cancel plan only while a paid plan runs and is not already ending, and Keep my plan while it ends or moves"; spec/web/index.md, "The account menu offers Just me and each team the person is in, and only when they have a team"; spec/web/index.md, "An invitation joins the team only while it waits for the person signed in, and otherwise says the team was deleted or the invitation is not for them"; spec/web/index.md, "A deleted team leaves People and the account menu, and its invitation says it was deleted"; spec/web/index.md, "A search offers only names no one holds, each at its price for a year, and buying one needs a paid plan"; spec/web/index.md, "Update app lists the versions of the design made since the one the app was built from, leaving out those undone"
 lemma lawShelvedNewestFirst_ensures(cards: seq<Card>, shelf: Shelf)
   ensures (lawShelvedNewestFirst(cards, shelf) == true)
 {
@@ -664,5 +664,13 @@ lemma lawEverySendThatAskedIsListed_ensures(conversation: chat_Conversation)
   ProofLib.FilterNone((t: chat_Turn) => (|t.calls| == 0), sends);
   if conversation.current.id > 0 {
     ProofLib.FilterAppend((t: chat_Turn) => (|t.calls| > 0), conversation.done, conversation.current);
+  }
+}
+
+lemma lawAnUndoneChangeIsNotListed_ensures(made: seq<Made>, cursor: int, built: int)
+  ensures (lawAnUndoneChangeIsNotListed(made, cursor, built) == true)
+{
+  forall v | v in changesSince(made, cursor, built) ensures v in lineOf(made, cursor) {
+    ProofLib.FilterMember((v: int) => (v > built), lineOf(made, cursor), v);
   }
 }

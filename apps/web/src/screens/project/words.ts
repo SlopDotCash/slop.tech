@@ -46,19 +46,20 @@ export function removedSaid(name: string, steps: ReadonlyArray<string>, stories:
   return lost.length === 0 ? removed : `${removed}. Nothing leads to ${listed(lost.map((s) => `the ${s} screen`))} now`
 }
 
-export function historySaid(entry: HistoryEntry, viewer: string): string {
+export type Namer = (who: string) => string
+
+export function historySaid(entry: HistoryEntry, nameOf: Namer): string {
   switch (entry.why) {
     case "Started":
       return "Started the design"
     case "Copied":
       return "Copied from another project"
     case "Sent":
-      return entry.note === "" ? "Changed the design" : capital(entry.note)
     case "Deleted":
     case "Edited":
     case "Restored":
     case "StoryEdited":
-      return versionSaid(entry, viewer)
+      return versionSaid(entry, nameOf)
   }
 }
 
@@ -74,20 +75,20 @@ export const authorSaid = (comment: Pick<Comment, "author" | "visitor">, viewer:
 
 export const whenSaid = (at: number | undefined): string => (at === undefined ? "" : new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }))
 
-export function versionSaid(version: Version, viewer: string): string {
-  const mine = version.who === viewer
-  if (version.note === "") return mine ? "You changed the design" : "Another editor changed the design"
-  return `${mine ? "You" : "Another editor"} ${version.note}`
+export function versionSaid(version: Version, nameOf: Namer): string {
+  return `${nameOf(version.who)} ${version.note === "" ? "changed the design" : version.note}`
 }
 
-export function undoneSaid(kind: "undo" | "redo", version: Version | undefined): string {
+export function undoneSaid(kind: "undo" | "redo", version: Version | undefined, nameOf: Namer): string {
   const note = version?.note ?? ""
+  const name = version === undefined ? "You" : nameOf(version.who)
+  const whose = name === "You" ? "" : ` ${name}'s change`
   if (note.startsWith("deleted ")) {
     const part = note.slice("deleted ".length)
-    return kind === "undo" ? `Brought back ${part}` : `Removed ${part} again`
+    return kind === "undo" ? `Brought back ${part}${name === "You" ? "" : `, which ${name} deleted`}` : `Removed ${part} again`
   }
-  if (note === "") return kind === "undo" ? "Took back the last change" : "Made the change again"
-  return kind === "undo" ? `Took back: ${note}` : `Made again: ${note}`
+  if (note === "") return kind === "undo" ? `Took back${whose === "" ? " the last change" : whose}` : `Made${whose === "" ? " the change" : whose} again`
+  return kind === "undo" ? `Took back${whose}: ${note}` : `Made${whose} again: ${note}`
 }
 
 
@@ -149,3 +150,5 @@ export function endedSaid(turn: Pick<Turn, "phase" | "why">): string | undefined
 }
 
 export const senderSaid = (who: string, viewer: string, people: ReadonlyArray<Person>): string => (who === viewer ? "You" : nameIn(people, who) ?? "Another editor")
+
+export const namerOf = (viewer: string, people: ReadonlyArray<Person>): Namer => (who) => senderSaid(who, viewer, people)

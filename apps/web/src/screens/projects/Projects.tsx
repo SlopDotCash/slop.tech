@@ -1,4 +1,5 @@
 // spec/web/index.md, "Story: Find and manage my projects"; spec/web/index.md, "Story: Create the app, follow its build and publish it"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Shared with me lists the live projects others shared with the person, and someone invited to edit acts as a viewer until they have a paid plan"
+import { Invitations } from "../account/People.tsx"
 import {
   Alert,
   Button,
@@ -267,7 +268,7 @@ function MyProjects({ runtime, viewer, shelf }: { readonly runtime: AppRuntime; 
           </Link>
         ))}
       </nav>
-      {shelf === "SharedWithMe" ? <SharedShelf runtime={runtime} viewer={viewer} label="Shared with me" empty={sharedEmpty} onOpen={setOpen} /> : live.kind === "failed" ? (
+      {shelf === "SharedWithMe" ? <><Invitations runtime={runtime} viewer={viewer} /><SharedShelf runtime={runtime} viewer={viewer} label="Shared with me" empty={sharedEmpty} onOpen={setOpen} /></> : live.kind === "failed" ? (
         <LoadFailed why={live.error} retry={live.retry} />
       ) : cards === undefined ? (
         <ul aria-label="Loading projects" className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">

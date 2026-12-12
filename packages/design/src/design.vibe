@@ -49,6 +49,7 @@ export interface VersionView {
 }
 
 export interface HistoryEntry extends Version {
+  readonly parent: number
   readonly at?: number
   readonly shown: boolean
 }
@@ -505,7 +506,7 @@ effect function history() {
   }
   const entries: Array<HistoryEntry> = state.revisions.map((revision, version) => {
     const at = version === 0 ? undefined : times[version - 1]
-    return { version, why: revision.why, who: kept.get(version)?.who ?? "", note: kept.get(version)?.note ?? "", ...(at === undefined ? {} : { at }), shown: version === state.cursor }
+    return { version, parent: revision.parent, why: revision.why, who: kept.get(version)?.who ?? "", note: kept.get(version)?.note ?? "", ...(at === undefined ? {} : { at }), shown: version === state.cursor }
   })
   return entries.reverse()
 }

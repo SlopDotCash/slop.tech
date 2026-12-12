@@ -487,7 +487,7 @@ function Naming({ title, start, submit, note, disabled = false, runtime, run, on
   )
 }
 
-export function AppDialogs({ place, view, shown, account, viewer, name, open, onClose }: { readonly place: Place; readonly view: AppView; readonly shown: Shown | undefined; readonly account: Account | undefined; readonly viewer: string; readonly name: string; readonly open: AppDialog; readonly onClose: () => void }) {
+export function AppDialogs({ place, view, shown, account, name, open, onClose }: { readonly place: Place; readonly view: AppView; readonly shown: Shown | undefined; readonly account: Account | undefined; readonly name: string; readonly open: AppDialog; readonly onClose: () => void }) {
   const toApp = () => {
     onClose()
     navigate(to.tab(place.project, "app"))
@@ -532,18 +532,18 @@ export function AppDialogs({ place, view, shown, account, viewer, name, open, on
       />
     )
   }
-  if (open === "update") return <UpdateApp place={place} view={view} account={account} viewer={viewer} onClose={onClose} onDone={toApp} />
+  if (open === "update") return <UpdateApp place={place} view={view} account={account} onClose={onClose} onDone={toApp} />
   if (open === "stop") return <StopBuild place={place} onClose={onClose} />
   return null
 }
 
-function UpdateApp({ place, view, account, viewer, onClose, onDone }: { readonly place: Place; readonly view: AppView; readonly account: Account | undefined; readonly viewer: string; readonly onClose: () => void; readonly onDone: () => void }) {
+function UpdateApp({ place, view, account, onClose, onDone }: { readonly place: Place; readonly view: AppView; readonly account: Account | undefined; readonly onClose: () => void; readonly onDone: () => void }) {
   const { runtime, org, project } = place
   const history = useLive(runtime, `history/${org}/${project}`, () => historyOf(org, project))
   const [busy, setBusy] = useState(false)
   const built = view.build.builds.built
   const entries = history.kind === "value" ? history.value : []
-  const since = changesSince(entries.map((entry) => entry.version), built)
+  const since = changesSince(entries.map(({ version, parent }) => ({ version, parent })), entries.find((entry) => entry.shown)?.version ?? -1, built)
   const listed = entries.filter((entry) => since.includes(entry.version))
   const held = account !== undefined && heldFor(account, "UpdateTheApp")
   const go = async () => {
@@ -562,7 +562,7 @@ function UpdateApp({ place, view, account, viewer, onClose, onDone }: { readonly
             <div className="flex flex-col gap-1">
               <p>Since the app was built:</p>
               <ul className="list-disc pl-5 text-sm">
-                {listed.slice(0, 5).map((entry) => <li key={entry.version}>{historySaid(entry, viewer)}</li>)}
+                {listed.slice(0, 5).map((entry) => <li key={entry.version}>{historySaid(entry, place.nameOf)}</li>)}
                 {listed.length > 5 ? <li className="text-muted-foreground">{`and ${listed.length - 5} more`}</li> : null}
               </ul>
             </div>

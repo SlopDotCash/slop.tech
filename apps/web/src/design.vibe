@@ -57,7 +57,7 @@ export schema ScreenView {
   readonly elements: ReadonlyArray<ShownElement>
 }
 
-const HistoryShape = Schema.Array(Schema.Struct({ ...VersionShape.fields, at: Schema.optionalKey(Schema.Number), shown: Schema.Boolean }))
+const HistoryShape = Schema.Array(Schema.Struct({ ...VersionShape.fields, parent: Schema.Number, at: Schema.optionalKey(Schema.Number), shown: Schema.Boolean }))
 export type HistoryEntry = (typeof HistoryShape.Type)[number]
 
 const VersionViewShape = Schema.Struct({ version: Schema.Number, doc: Schemas.Doc, screen: Schema.optionalKey(ScreenView) })

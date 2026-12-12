@@ -2498,10 +2498,10 @@
     },
     "spec/web/index.md": {
       "@document": [
-        "e23a7760c67e"
+        "6be5bbd4e0d5"
       ],
       "## Story: Find and manage my projects": [
-        "ed874fb97d7f"
+        "f36ef820e864"
       ],
       "Story: Find and manage my projects / A card shows its project's name, when it last changed and where it is in its life": [
         "1cabe5db4462",
@@ -2676,7 +2676,7 @@
         "8e8c07b8f625"
       ],
       "## Story: Work with my teams": [
-        "1d891e843a5c"
+        "5b06de6332eb"
       ],
       "Story: Work with my teams / A team offers its owner Rename, Add and Delete, offers Leave to anyone in it but the last owner of others, and offers Join to someone invited": [
         "e3b0c44298fc",
@@ -2737,7 +2737,7 @@
         "b91182abf932"
       ],
       "## Story: Create the app, follow its build and publish it": [
-        "1ce21ea3651d"
+        "b3aefc5a6d26"
       ],
       "Story: Create the app, follow its build and publish it / The project's one button is Building while a build runs, then Create app before the app was first built, Update app while the design differs from what was built, Publish while hosting would publish the preview, Open app while the published app answers, and otherwise none": [
         "a84810781acf",
@@ -2769,9 +2769,9 @@
         "796f0d45e90f",
         "488574b75cce"
       ],
-      "Story: Create the app, follow its build and publish it / Update app lists the versions of the design made since the one the app was built from": [
-        "e3b0c44298fc",
-        "81b1a7b8dbdf"
+      "Story: Create the app, follow its build and publish it / Update app lists the versions of the design made since the one the app was built from, leaving out those undone": [
+        "3a7659325d38",
+        "8654d1d91e35"
       ],
       "Story: Create the app, follow its build and publish it / Create app and a change of name take a name Names finds free, and a name refused comes with its reason and a free name to use instead": [
         "e3b0c44298fc",

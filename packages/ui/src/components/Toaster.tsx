@@ -36,7 +36,7 @@ const positionClasses: Record<ToasterPosition, string> = {
 /** Supplies `useToast()` state to its subtree without timers or effects. */
 export function ToastProvider({ initialToasts = [], scope = "", limit = 3, children }: ToastProviderProps) {
   const counterRef = useRef(0);
-  const [kept, setToasts] = useState<readonly ToastItem[]>(initialToasts);
+  const [kept, setKept] = useState<readonly ToastItem[]>(initialToasts);
   const current = (item: ToastItem) => item.scope === undefined || item.scope === scope;
   const toasts = kept.filter(current);
 
@@ -44,16 +44,16 @@ export function ToastProvider({ initialToasts = [], scope = "", limit = 3, child
     counterRef.current += 1;
     const id = input.id ?? `toast-${counterRef.current}`;
     const entry: ToastItem = local ? { ...input, id, scope } : { ...input, id };
-    setToasts((prev) => [...prev.filter((item) => item.id !== id && current(item)), entry].slice(-limit));
+    setKept((prev) => [...prev.filter((item) => item.id !== id && current(item)), entry].slice(-limit));
     return id;
   };
 
   const dismiss = (id: string) => {
-    setToasts((prev) => prev.filter((item) => item.id !== id));
+    setKept((prev) => prev.filter((item) => item.id !== id));
   };
 
   const clear = () => {
-    setToasts([]);
+    setKept([]);
   };
 
   return <ToastContext value={{ toasts, toast, dismiss, clear }}>{children}</ToastContext>;

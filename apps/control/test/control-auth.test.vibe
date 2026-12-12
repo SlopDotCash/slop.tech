@@ -705,14 +705,14 @@ it.live(`Start a project from a prompt & Watch each person's margin: D1 Lists re
         { person: owner, revenueCents: 2000, costCents: 0, marginCents: 2000 },
       ])
       assert.strictEqual(badKind.status, 404)
-      const alpha = { org, project, name: "Alpha v2", changedAt: now, state: "Active", access: "Owner" }
-      const beta = { org, project: shared, name: "Beta", changedAt: now - 500, state: "Active", access: "Owner" }
+      const alpha = { org, project, name: "Alpha v2", changedAt: now, state: "Active", access: "Owner", appSeq: 0 }
+      const beta = { org, project: shared, name: "Beta", changedAt: now - 500, state: "Active", access: "Owner", appSeq: 0 }
       const items = (response: { readonly body: unknown }) => (response.body as { readonly items: unknown }).items
       assert.deepStrictEqual(
         [ownerMine.status, items(ownerMine), developerMine.status, items(developerMine), items(ownerShared), items(ownerPurged), otherMineWatch.status, mineSse.status, mineInvalidation?.[0], mineInvalidation?.[1]?.kind, items(ownerMineAfter)],
         [200, [alpha, beta], 200, [], [beta], [], 403, 200, "list_invalidated", "mine", [alpha]],
       )
-      assert.deepStrictEqual(items(takerMine), [{ org: spaceOf(outsider), project, name: "Taken", changedAt: now + 50, state: "Active", access: "Owner" }])
+      assert.deepStrictEqual(items(takerMine), [{ org: spaceOf(outsider), project, name: "Taken", changedAt: now + 50, state: "Active", access: "Owner", appSeq: 0 }])
       assert.deepStrictEqual(openings.map((each) => [each.id, each.seen, each.why]).toSorted(), [[opening, "Account", "Checking a margin"], [recordOpening, "Record", "Explaining a margin"]].toSorted())
       assert.deepStrictEqual([callsOnAnAccountOpening.status, recordOpened.status, callsOnARecordOpening.status], [403, 200, 200])
       assert.deepStrictEqual((callsOnARecordOpening.body as { readonly items: ReadonlyArray<{ readonly call: string }> }).items.map((row) => row.call).toSorted(), ["call_lastmonth", "call_margin", "call_on_free", "call_on_p20"])

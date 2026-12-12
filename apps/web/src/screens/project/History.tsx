@@ -13,11 +13,10 @@ import { capital, historySaid, whenSaid } from "./words.ts"
 
 interface HistoryProps {
   readonly place: Place
-  readonly viewer: string
   readonly canEdit: boolean
 }
 
-export function HistoryPane({ place, viewer, canEdit }: HistoryProps) {
+export function HistoryPane({ place, canEdit }: HistoryProps) {
   const { runtime, org, project } = place
   const history = useLive(runtime, `history/${org}/${project}`, () => historyOf(org, project))
   const [picked, setPicked] = useState<number | undefined>(undefined)
@@ -37,7 +36,6 @@ export function HistoryPane({ place, viewer, canEdit }: HistoryProps) {
             key={chosen.version}
             place={place}
             entry={chosen}
-            viewer={viewer}
             canEdit={canEdit}
             onRestored={() => setPicked(undefined)}
           />
@@ -53,7 +51,7 @@ export function HistoryPane({ place, viewer, canEdit }: HistoryProps) {
               >
                 <Icon name={entry.why === "Restored" ? "restore" : entry.why === "StoryEdited" ? "story" : entry.why === "Sent" ? "chat" : "history"} className="text-muted-foreground" />
                 <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate">{historySaid(entry, viewer)}</span>
+                  <span className="truncate">{historySaid(entry, place.nameOf)}</span>
                   <span className="text-xs text-muted-foreground">{whenSaid(entry.at)}</span>
                 </span>
                 {entry.shown ? <><span aria-hidden className="size-2 shrink-0 rounded-full bg-ok" /><span className="sr-only">, showing now</span></> : null}
@@ -69,12 +67,11 @@ export function HistoryPane({ place, viewer, canEdit }: HistoryProps) {
 interface LookProps {
   readonly place: Place
   readonly entry: HistoryEntry
-  readonly viewer: string
   readonly canEdit: boolean
   readonly onRestored: () => void
 }
 
-function Look({ place, entry, viewer, canEdit, onRestored }: LookProps) {
+function Look({ place, entry, canEdit, onRestored }: LookProps) {
   const { runtime, org, project } = place
   const [screen, setScreen] = useState<number | undefined>(undefined)
   const [busy, setBusy] = useState(false)
@@ -90,7 +87,7 @@ function Look({ place, entry, viewer, canEdit, onRestored }: LookProps) {
     <section aria-label="The version picked" className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
       <div className="flex flex-wrap items-center gap-3">
         <p className="flex min-w-0 flex-1 flex-col">
-          <strong className="font-medium">{historySaid(entry, viewer)}</strong>
+          <strong className="font-medium">{historySaid(entry, place.nameOf)}</strong>
           <span className="text-xs text-muted-foreground">{whenSaid(entry.at)}</span>
         </p>
         {entry.shown ? (

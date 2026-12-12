@@ -131,7 +131,7 @@ function Visit({ runtime, viewer, org, project, link }: { readonly runtime: AppR
       <main id="view" className="flex min-h-0 flex-1 flex-col md:flex-row">
         <div className="flex min-h-[60dvh] flex-1 flex-col md:min-h-0">
           {shown === undefined ? <Skeleton className="m-4 flex-1 rounded-xl" /> : (
-            <DesignCanvas place={{ runtime, org, project }} shown={shown} talk={undefined} canEdit={false} storiesAt="#stories" ask={visitor === "" ? <GiveName runtime={runtime} /> : undefined} />
+            <DesignCanvas place={{ runtime, org, project, nameOf: () => "Someone" }} shown={shown} talk={undefined} canEdit={false} storiesAt="#stories" ask={visitor === "" ? <GiveName runtime={runtime} /> : undefined} />
           )}
         </div>
         <div className="flex flex-col gap-6 overflow-y-auto border-t border-border p-4 md:w-80 md:border-t-0 md:border-l">

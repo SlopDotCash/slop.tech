@@ -159,7 +159,7 @@ flowchart LR
 | Settings | Theme, Advanced mode, signed-in devices, download, delete account | `#settings` |
 | Help | Short answers in plain words, and a way to reach a person | `#help` |
 | Stripe's pages | The hosted payment page for a first plan or a domain, and the billing page for the card, receipts and a move between paid plans. The prototype draws stand-ins. | `#checkout?for=plan&plan=<id>`, `#checkout?for=domain&name=<name>`, `#portal`, `#portal?plan=<id>` |
-| Staff console | For staff only, outside the customer product: find, a person, a project, a record, cost, failed builds, reports, reserved names, activity | `#staff`, `#staff/person?id=<id>`, `#staff/project?id=<id>`, `#staff/record?id=<trace>`, `#staff/cost`, `#staff/builds`, `#staff/reports`, `#staff/names`, `#staff/log` |
+| Staff console | For staff only, outside the customer product: find, a person, a project, a record, cost, failed builds, reports, reserved names. What staff opened is listed in that person's Settings; a console page of staff activity is not built yet | `#staff`, `#staff/person?id=<id>`, `#staff/project?id=<id>`, `#staff/record?id=<trace>`, `#staff/cost`, `#staff/builds`, `#staff/reports`, `#staff/names` |
 
 In the prototype `#project/…` is the project last opened from Projects; a
 seeded one is open on first load. `node prototype/check.mjs` opens every
@@ -745,8 +745,9 @@ is outside the customer product and no customer menu leads to it.
 2. Staff open the records and logs of one send or one build by its trace id.
    Each opening is recorded with who, when and why, and the person can see it
    in Settings.
-3. Staff see revenue against model and hosting cost, per plan and per person,
-   lowest margin first.
+3. Staff see revenue against model cost, per plan and per person, lowest
+   margin first. Hosting cost is not recorded per person yet, and Cost says
+   so.
 4. Staff see every build that ended in "Something went wrong", with its trace.
 5. Staff take down a shared link, a preview or a published app that was
    reported and breaks the rules, and the owner is told why: by email, and

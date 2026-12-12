@@ -119,6 +119,7 @@ const stepsOf = (value: unknown): ReadonlyArray<StepInput> =>
 function historyOf(d: TwinDesign) {
   return d.state.revisions.map((revision, version) => ({
     version,
+    parent: revision.parent,
     why: revision.why,
     who: d.versions[version]?.who ?? "",
     note: d.versions[version]?.note ?? "",

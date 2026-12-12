@@ -8,13 +8,14 @@ import { type DesignViews, type Shown, takeBack } from "../../design.vibe"
 import { attempt } from "../../run.ts"
 import type { AppRuntime } from "../../runtime.vibe"
 import type { Refused } from "../../transport.vibe"
-import { undoneSaid } from "./words.ts"
+import { type Namer, undoneSaid } from "./words.ts"
 
 export type Toast = ReturnType<typeof useToast>["toast"]
 
 export interface Place {
   readonly runtime: AppRuntime
   readonly toast: Toast
+  readonly nameOf: Namer
   readonly org: OrgId
   readonly project: ProjectId
 }
@@ -45,5 +46,5 @@ function toastOf(place: Place, title: string, undoable: boolean): ToastInput {
 export async function undoOrRedo(place: Place, kind: "undo" | "redo") {
   const outcome = await attempt(place.runtime, takeBack(place.org, place.project, kind))
   if (outcome.kind === "failed") place.toast({ id: "design", title: outcome.error?.reason ?? "Nothing changed. Try again.", variant: "danger" })
-  else if (outcome.value !== undefined) place.toast({ id: "design", title: undoneSaid(kind, outcome.value.version) })
+  else if (outcome.value !== undefined) place.toast({ id: "design", title: undoneSaid(kind, outcome.value.version, place.nameOf) })
 }

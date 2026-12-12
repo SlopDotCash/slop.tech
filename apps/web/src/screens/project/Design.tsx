@@ -63,7 +63,7 @@ export function DesignCanvas({ place: where, shown, talk = quiet, canEdit, stori
   const mode = state?.mode ?? "Use"
   const linking = linkingStep(state)
   const lit = litNow(doc, state)
-  const { runtime, org, project } = where
+  const { runtime, org, project, nameOf } = where
 
   const marks = (screen?.elements ?? []).flatMap((e) => {
     const numbers = marksOn([...shown.view.comments], talk, e.id)
@@ -74,7 +74,7 @@ export function DesignCanvas({ place: where, shown, talk = quiet, canEdit, stori
   const attach = useCallback((node: HTMLIFrameElement | null) => {
     frameRef.current = node
     if (node === null) return
-    const placed: Place = { runtime, org, project, toast }
+    const placed: Place = { runtime, org, project, nameOf, toast: (input) => toast({ ...input, local: true }) }
     const tell = () => node.contentWindow?.postMessage(toFrame.view(channel, view), "*")
     const heard = (event: MessageEvent) => {
       if (event.source !== node.contentWindow) return
@@ -100,7 +100,7 @@ export function DesignCanvas({ place: where, shown, talk = quiet, canEdit, stori
         }
         case "edited": {
           if (message.words === "") {
-            place.toast({ id: "design", title: "Type the new words, or press Esc to keep the old ones." })
+            placed.toast({ id: "design", title: "Type the new words, or press Esc to keep the old ones." })
             return
           }
           if (message.words === elementIn(shown.screens, message.element)?.words) {
@@ -126,7 +126,7 @@ export function DesignCanvas({ place: where, shown, talk = quiet, canEdit, stori
     tell()
     window.addEventListener("message", heard)
     return () => window.removeEventListener("message", heard)
-  }, [channel, view, doc, shown.screens, canEdit, runtime, org, project, toast, send, linking])
+  }, [channel, view, doc, shown.screens, canEdit, runtime, org, project, nameOf, toast, send, linking])
 
   if (screen === undefined) {
     return (
