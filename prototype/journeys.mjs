@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { chromium } from "playwright";
+import links from "../apps/web/links.json" with { type: "json" };
 
 const page0 = pathToFileURL(join(import.meta.dirname, "index.html")).href;
 const WIDTHS = [[1360, 850], [400, 800]];
@@ -452,16 +453,58 @@ const JOURNEYS = [
       const showcase = page.locator('slop-studio[view="showcase"]');
       await showcase.getByRole("button", { name: "Build" }).click();
       await showcase.locator('video[src$="/build.mp4"]').waitFor({ timeout: 4000 });
-      for (const name of ["The Feed", "slop.cash", "Sloperator"]) {
+      for (const [id, name, query, screen, role, control] of [
+        ["feed", "The Feed", "prediction market", "Markets", "button", /^Predictions/],
+        ["cash", "slop.cash", "points", "How it works", "link", "Use the contributor skill"],
+        ["operator", "Sloperator", "repository", "Maintainer", "button", "Follow a repository"],
+      ]) {
         at("open " + name);
         await showcase.getByRole("link", { name: "Explore " + name }).click();
-        await page.locator("iframe").first().waitFor({ timeout: 10000 });
+        const app = page.getByTitle(name + " guest app", { exact: true });
+        await app.waitFor({ timeout: 10000 });
         const tabs = page.getByRole("navigation", { name: "Workspace" });
-        for (const stage of ["Chat", "Plan", "Design", "Build", "Publish"]) {
+        const open = async (stage) => {
+          at(name + " · " + stage);
           await tabs.getByRole("link", { name: stage, exact: true }).click();
           await tabs.locator('[aria-current="page"]').filter({ hasText: stage }).waitFor({ timeout: 4000 });
-        }
-        await page.getByRole("link", { name: "All projects", exact: true }).first().click();
+        };
+        const link = (label) => page.getByRole("link", { name: label, exact: true });
+
+        await open("Chat");
+        await page.getByRole("textbox", { name: "Search project stories" }).fill(query);
+        await page.getByRole("button", { name: "Search stories" }).click();
+        const story = page.getByRole("link", { name: /^Read story ·/ });
+        const [, , path, line] = (await story.getAttribute("href", { timeout: 4000 })).split("/");
+        const title = await page.getByRole("heading", { level: 3 }).first().innerText();
+        await story.click();
+
+        at(name + " · read the matching story");
+        await page.getByRole("article").getByRole("heading", { name: title }).waitFor({ timeout: 4000 });
+        await open("Plan");
+        const source = await link("Source").getAttribute("href");
+
+        await open("Design");
+        await page.getByRole("combobox", { name: "Start screen" }).selectOption({ label: screen });
+        const action = app.contentFrame().getByRole(role, { name: control }).first();
+        await action.waitFor({ timeout: 10000 });
+
+        await open("Build");
+        const [download] = await Promise.all([
+          page.waitForEvent("download", { timeout: 4000 }),
+          link("Save verification record").click(),
+        ]);
+        const record = JSON.parse(await readFile(await download.path(), "utf8"));
+        if (download.suggestedFilename() !== id + "-verification.json" || record.name !== name) throw new Error("Wrong project's verification record");
+        if (record.pack.pack !== "accepted" || record.pack.sha !== record.sha || !record.verification.checks.length) throw new Error("Missing build evidence");
+        const repo = "https://github.com/" + record.repo;
+        if (source !== repo + "/blob/" + record.sha + "/" + decodeURIComponent(path) + "#L" + line) throw new Error("Plan and build disagree on the story source");
+
+        await open("Publish");
+        if (await link("Repository").getAttribute("href") !== repo + "/tree/" + record.sha) throw new Error("Published source differs from the build");
+        if (await link(new URL(links[id]).hostname).getAttribute("href") !== links[id]) throw new Error("Wrong public project");
+        await link("View app").click();
+        await action.waitFor({ timeout: 4000 });
+        await link("All projects").first().click();
         await showcase.locator("#made").waitFor({ timeout: 4000 });
       }
       if (leaks.length) throw new Error("Unexpected example request " + leaks[0]);

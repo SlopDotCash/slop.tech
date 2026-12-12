@@ -19,6 +19,20 @@ the client. The isolated tenant host serves the checked files only while
 the publication is current, the link is open and the project and organization
 allow previews. Stopping sharing ends access to both feedback and files.
 Turning sharing on again creates a new link.
+
+When a builder opens a saved Design review, its thread and revision select
+one checked preview. Every supplied selector must match. An unqualified
+review opens the active share or, when sharing is off, the newest preview.
+An old, ambiguous or malformed selection cannot open or share a different
+version. Offer a link to the current review or, if no preview exists, to
+the editor. A shared version stays pinned until the builder stops sharing.
+Confirm a sharing change only after the server returns its receipt.
+Before offering Copy or Reply, verify the current board against the public
+route, including its project, link, thread, revision and expiry. Checking
+does not count as a visit. If publication is incomplete, keep Stop available
+and let the builder check again. A late result for a previous link cannot
+authorize the new link.
+
 Selecting a different checked revision for sharing publishes a fresh
 version even before it reaches the main branch. It starts with no verdicts.
 Sharing the same revision again keeps the existing version and verdicts.

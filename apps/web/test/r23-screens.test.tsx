@@ -1,7 +1,7 @@
 // spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/prd/index.md, "Story: Follow a link both ways"; spec/prd/index.md, "Story: See whether each rule holds"; spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/builds/index.md, "Story: Build for every screen"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own"; spec/handoff/index.md, "Story: Connect the agent I already use"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Delete my account"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/identity/index.md, "Story: Answer a support question"; spec/approvals/index.md, "Story: Answer from anywhere"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/containers/index.md, "Story: Clean up after me"
 // @vitest-environment happy-dom
 import { assert, it } from "@effect/vitest"
-import { ids, threadNumberOf } from "@vc/kit"
+import { ids, threadNumberOf, type ThreadId } from "@vc/kit"
 import { Layer, ManagedRuntime, Schema } from "effect"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
@@ -33,12 +33,12 @@ afterEach(async () => {
 const jsonResponse = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
 
-const sseResponse = (chunks: ReadonlyArray<string>, keepOpen = true) =>
+const sseResponse = (subscribe?: (send: (chunk: string) => void) => void, keepOpen = true) =>
   new Response(
     new ReadableStream({
       start(controller) {
         const encoder = new TextEncoder()
-        for (const chunk of chunks) controller.enqueue(encoder.encode(chunk))
+        subscribe?.((chunk) => controller.enqueue(encoder.encode(chunk)))
         if (!keepOpen) controller.close()
       },
     }),
@@ -52,14 +52,30 @@ const endedLink = "b".repeat(64)
 const invalidPreviewLink = "d".repeat(64)
 const designOrg = ids.make("OrgId")
 const designProject = ids.make("ProjectId")
+const designThread = ids.make("ThreadId")
+const designSha = "b".repeat(40)
 const alternateThread = ids.make("ThreadId")
 const alternateSha = "f".repeat(40)
-const alternateUrl = `https://tenant.slop.tech/_slop/preview/${"e".repeat(64)}/${alternateSha}/`
+const livePreview = (threadId: ThreadId, sha: string, grant: string) => ({
+  thread: threadNumberOf(threadId), threadId, sha, state: "Live",
+  previewUrl: `https://tenant.slop.tech/_slop/preview/${grant.repeat(64)}/${sha}/`,
+})
+const currentPreview = livePreview(designThread, designSha, "a")
+const alternatePreview = livePreview(alternateThread, alternateSha, "e")
+type Previews = ReadonlyArray<ReturnType<typeof livePreview>>
+const publishedReview = { link: sharedLink, threadId: designThread, sha: designSha, version: 2 }
+
+interface Publication {
+  current: typeof publishedReview | "missing" | "unavailable"
+  delay?: Promise<void>
+}
 
 interface ServerOptions {
   readonly refuseBuild?: boolean
   readonly approval?: boolean
   readonly unsharedRevision?: boolean
+  readonly previews?: Previews
+  readonly publication?: Publication
   readonly role?: Role
   readonly staff?: boolean
   readonly directoryReady?: Promise<void>
@@ -67,6 +83,12 @@ interface ServerOptions {
 }
 
 function makeServer(options: ServerOptions = {}) {
+  let publishPreviews = (_previews: Previews): void => assert.fail("No preview subscription")
+  let publishShare = (_link: string): void => assert.fail("No review subscription")
+  const share = {
+    ...publishedReview, on: !options.unsharedRevision, opens: 3,
+    ...(options.unsharedRevision ? { link: "", sha: "a".repeat(40) } : {}),
+  }
   const role = options.role ?? "Owner"
   let reviewer: { name: string; verdict?: "approved" } | undefined
   const staff = {
@@ -84,9 +106,10 @@ function makeServer(options: ServerOptions = {}) {
     visits: new Set<string>(),
   }
   let signedIn = options.signedIn ?? true
-  const org = options.unsharedRevision || options.approval ? designOrg : "tidewater"
+  const design = options.unsharedRevision || options.publication
+  const org = design || options.approval ? designOrg : "tidewater"
   const approvals = approvalServer(org, "ProductionDeploy", 1500)
-  const project = options.unsharedRevision ? designProject : "harbor"
+  const project = design ? designProject : "harbor"
   const userId = "mara"
   const createdAt = new Date().toISOString()
   const agents = {
@@ -140,8 +163,7 @@ function makeServer(options: ServerOptions = {}) {
     [`project:${org}/${project}/hosting/`]: { pushed: 1, production: 0, paused: false, stopped: false },
     [`project:${org}/${project}/review/review`]: {
       version: 2, approvals: 0, changes: 0,
-      share: { on: !options.unsharedRevision, link: options.unsharedRevision ? "" : sharedLink, threadId: "t1",
-        sha: (options.unsharedRevision ? "a" : "b").repeat(40), version: 2, opens: 3 },
+      share,
       comments: [
         { n: 1, v: 2, x: 40, y: 30, by: "Nadia (Client)", text: "Make the deposit total bolder", state: "open", replies: [] },
       ],
@@ -324,6 +346,17 @@ function makeServer(options: ServerOptions = {}) {
         } })
       }
 
+      if (tool === "review_readReview") {
+        if (body.org !== org || body.project !== project || body.link !== share.link) return jsonResponse({}, 409)
+        const current = options.publication?.current ?? publishedReview
+        if (current === "unavailable") return jsonResponse({ kind: "refused", why: { kind: "Rejected", event: "reviewUnavailable" } }, 503)
+        return jsonResponse({ kind: "done", seq: 0, value: current === "missing" ? { linkOpens: false } : { linkOpens: true, ...current } })
+      }
+      if (tool === "review_stopSharing" && body.link === share.link) {
+        publishShare("")
+        return jsonResponse({ kind: "done", seq: 0, value: { linkOpens: false } })
+      }
+      if (tool === "review_share") return jsonResponse({ kind: "done", seq: 1, value: { linkOpens: true, link: sharedLink } })
       if (tool === "review_joinReview" && typeof body.name === "string") reviewer = { name: body.name }
       if (tool === "review_approve" && reviewer) reviewer.verdict = "approved"
       if (tool === "review_openLink" || tool === "review_joinReview" || tool === "review_approve") {
@@ -360,20 +393,28 @@ function makeServer(options: ServerOptions = {}) {
 
     if (path === "/api/v1/watch") {
       const sub = url.searchParams.get("sub") ?? ""
-      if (sub === `list:${org}:waiting` || (sub === `list:${org}:projects` && role !== "Billing")) return sseResponse([])
+      if (sub === `list:${org}:waiting` || (sub === `list:${org}:projects` && role !== "Billing")) return sseResponse()
       if (Object.hasOwn(scenes, sub)) {
-        const rows = sub === `project:${org}/${project}/hosting/` ? [{
-          kind: "hosting_detail", previews: [
-            { thread: 1, threadId: "t1", sha: "b".repeat(40), state: "Live",
-              previewUrl: `https://tenant.slop.tech/_slop/preview/${"a".repeat(64)}/${"b".repeat(40)}/` },
-            ...(options.unsharedRevision ? [{ thread: threadNumberOf(alternateThread), threadId: alternateThread,
-              sha: alternateSha, state: "Live", previewUrl: alternateUrl }] : []),
-          ],
-        }] : undefined
-        const frame = { seq: 1, state: scenes[sub], rows }
-        return sseResponse([`event: frame\ndata: ${JSON.stringify({ sub, frame })}\n\n`])
+        return sseResponse((send) => {
+          let seq = 0
+          const publish = (previews?: Previews) => {
+            const rows = previews && [{ kind: "hosting_detail", previews }]
+            const frame = { seq: ++seq, state: scenes[sub], rows }
+            send(`event: frame\ndata: ${JSON.stringify({ sub, frame })}\n\n`)
+          }
+          if (sub === `project:${org}/${project}/review/review`) {
+            publishShare = (link) => {
+              share.link = link
+              share.on = !!link
+              publish()
+            }
+          }
+          if (sub !== `project:${org}/${project}/hosting/`) return publish()
+          publishPreviews = publish
+          publish(options.previews ?? (options.unsharedRevision ? [currentPreview, alternatePreview] : [currentPreview]))
+        })
       }
-      return sseResponse([`event: forbidden\ndata: ${JSON.stringify({ sub })}\n\n`], false)
+      return sseResponse((send) => send(`event: forbidden\ndata: ${JSON.stringify({ sub })}\n\n`), false)
     }
 
     return jsonResponse({ error: "not found" }, 404)
@@ -382,10 +423,15 @@ function makeServer(options: ServerOptions = {}) {
   const fetcher: typeof globalThis.fetch = async (input, init) => {
     if (typeof input === "string" && input.includes("/api/v1/lists/orgs?")) await options.directoryReady
     const response = handleFetch(input, init)
+    if (typeof input === "string" && input.endsWith("/api/v1/tools/review_readReview")) await options.publication?.delay
     if (typeof input === "string" && input.endsWith("/api/v1/staff/access")) await staff.accessDelays.shift()
     return response
   }
-  return { fetcher, toolCalls, passkeys, sessions, staff, agents }
+  return {
+    fetcher, toolCalls, passkeys, sessions, staff, agents,
+    publishPreviews: (previews: Previews) => publishPreviews(previews),
+    publishShare: (link: string) => publishShare(link),
+  }
 }
 
 const mountApp = (to: string, options: ServerOptions = {}) => {
@@ -466,7 +512,8 @@ it(`PRD screen edits sections, shows bidirectional links, drift badges, rule sta
 })
 
 it(`Design screen and bare Client Review surface handle versions, share links, comments, verdicts, and ended links (spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client")`, async () => {
-  const design = mountApp("/tidewater/harbor/design")
+  const publication: Publication = { current: publishedReview }
+  const design = mountApp(`/tidewater/${designProject}/design`, { publication })
   await design.shows(`${globalThis.location.origin}/r/${sharedLink}`)
   await design.shows("opened 3 times")
   await design.shows("Make the deposit total bolder")
@@ -486,13 +533,17 @@ it(`Design screen and bare Client Review surface handle versions, share links, c
   const enable = await vi.waitFor(() => document.querySelector<HTMLButtonElement>("#design-share") ?? assert.fail("no share switch"))
   act(() => enable.click())
   await vi.waitFor(() => assert.deepEqual(changed.server.toolCalls.find((c) => c.tool === "review_share")?.input, {
-    org: designOrg, project: designProject, threadId: "t1", sha: "b".repeat(40),
+    org: designOrg, project: designProject, threadId: designThread, sha: designSha,
   }))
   await changed.close()
 
-  const previews = mountApp(`/${designOrg}/${designProject}/design?view=review&thread=t1&revision=${"b".repeat(40)}&section=deposits&story=s4`, { unsharedRevision: true })
+  const reviewPath = `/${designOrg}/${designProject}/design?view=review`
+  const pinned = `thread=${designThread}&revision=${designSha}`
+  const designUrl = currentPreview.previewUrl
+  const alternateUrl = alternatePreview.previewUrl
+  const previews = mountApp(`${reviewPath}&${pinned}&section=deposits&story=s4`, { unsharedRevision: true })
   const version = await vi.waitFor(() => document.querySelector<HTMLSelectElement>("#design-version") ?? assert.fail("no preview selector"))
-  assert.strictEqual(version.value, "t1")
+  assert.strictEqual(version.value, designThread)
   setSelect(version, alternateThread)
   await vi.waitFor(() => assert.strictEqual(document.querySelector("iframe")?.getAttribute("src"), alternateUrl))
   const edit = [...document.querySelectorAll("a")].find((link) => link.textContent === "Edit with Chat") ?? assert.fail("no edit link")
@@ -502,6 +553,105 @@ it(`Design screen and bare Client Review surface handle versions, share links, c
   }))
   assert.strictEqual(window.location.pathname, `/${designOrg}/${designProject}/design`)
   await previews.close()
+
+  const recover = async (path: string, url?: string) => {
+    const link = await vi.waitFor(() => document.querySelector<HTMLAnchorElement>(`a[href="${path}"]`) ?? assert.fail(`No recovery link to ${path}`))
+    assert.isNull(document.querySelector("iframe"))
+    assert.isNull(document.querySelector("#design-share"))
+    act(() => link.click())
+    assert.strictEqual(window.location.pathname + window.location.search, path)
+    if (url) await vi.waitFor(() => assert.strictEqual(document.querySelector("iframe")?.getAttribute("src"), url))
+  }
+  const stale = mountApp(`${reviewPath}&thread=${designThread}&revision=${"a".repeat(40)}`, { unsharedRevision: true })
+  await recover(reviewPath, designUrl)
+  for (const selection of [
+    `thread=${ids.make("ThreadId")}`,
+    `thread=${designThread}&revision=${alternateSha}`,
+    `${pinned}&thread=${alternateThread}`,
+    `${pinned}&revision=${alternateSha}`,
+    "thread=", "revision=", "view=edit",
+  ]) {
+    act(() => navigate(`${reviewPath}&${selection}`))
+    await recover(reviewPath, designUrl)
+  }
+  act(() => navigate(`/${designOrg}/${designProject}/design?view=unknown&${pinned}`))
+  await recover(reviewPath, designUrl)
+  act(() => navigate(`${reviewPath}&revision=${alternateSha}`))
+  await vi.waitFor(() => assert.strictEqual(document.querySelector("iframe")?.getAttribute("src"), alternateUrl))
+  const sameRevision = livePreview(designThread, alternateSha, "c")
+  act(() => stale.server.publishPreviews([sameRevision, alternatePreview]))
+  await recover(reviewPath, sameRevision.previewUrl)
+  act(() => navigate(`${reviewPath}&thread=${alternateThread}&revision=${alternateSha}`))
+  await vi.waitFor(() => assert.strictEqual(document.querySelector<HTMLSelectElement>("#design-version")?.value, alternateThread))
+  act(() => stale.server.publishPreviews([currentPreview, livePreview(alternateThread, designSha, "d")]))
+  await recover(reviewPath, designUrl)
+  assert.isFalse(stale.server.toolCalls.some((c) => c.tool === "review_share"))
+  const recoveredShare = document.querySelector<HTMLButtonElement>("#design-share") ?? assert.fail("no share switch")
+  act(() => recoveredShare.click())
+  await vi.waitFor(() => assert.deepStrictEqual(stale.server.toolCalls.filter((c) => c.tool === "review_share"), [
+    { tool: "review_share", input: { org: designOrg, project: designProject, threadId: designThread, sha: designSha } },
+  ]))
+  await stale.close()
+
+  const unavailable = () => {
+    assert.isNull(document.querySelector('button[aria-label="Copy share link"], a[href^="/r/"]'))
+    assert.notInclude(document.body.textContent ?? "", `${location.origin}/r/`)
+    const stop = document.querySelector<HTMLButtonElement>("#design-share") ?? assert.fail("no share switch")
+    assert.strictEqual(stop.getAttribute("aria-checked"), "true")
+    assert.isFalse(stop.disabled)
+    return stop
+  }
+  publication.current = "missing"
+  const missing = mountApp(reviewPath, { publication })
+  await missing.shows("Check again")
+  unavailable()
+  await missing.close()
+
+  publication.current = "unavailable"
+  const reloaded = mountApp(reviewPath, { publication })
+  await reloaded.shows("Check again")
+  unavailable()
+  const previousRead = Promise.withResolvers<void>()
+  publication.current = publishedReview
+  publication.delay = previousRead.promise
+  clickByText("Check again")
+  const reads = () => reloaded.server.toolCalls.filter((call) => call.tool === "review_readReview")
+  await vi.waitFor(() => assert.lengthOf(reads(), 2))
+  unavailable()
+
+  const rotated = "e".repeat(64)
+  delete publication.delay
+  publication.current = { ...publishedReview, link: rotated, sha: alternateSha }
+  act(() => reloaded.server.publishShare(rotated))
+  await vi.waitFor(() => assert.deepEqual(reads().at(-1)?.input, { org: designOrg, project: designProject, link: rotated }))
+  await reloaded.shows("Check again")
+  await act(async () => {
+    previousRead.resolve()
+    await previousRead.promise
+  })
+  unavailable()
+
+  publication.current = { ...publishedReview, link: rotated }
+  clickByText("Check again")
+  await reloaded.shows(`${location.origin}/r/${rotated}`)
+  assert.isFalse(document.querySelector<HTMLButtonElement>('button[aria-label="Copy share link"]')?.disabled)
+  assert.isNotNull(document.querySelector(`a[href="/r/${rotated}"]`))
+  publication.current = "missing"
+  act(() => reloaded.server.publishPreviews([livePreview(designThread, designSha, "f")]))
+  await reloaded.shows("Check again")
+  act(() => unavailable().click())
+  await vi.waitFor(() => assert.strictEqual(document.querySelector("#design-share")?.getAttribute("aria-checked"), "false"))
+  await reloaded.close()
+
+  publication.current = publishedReview
+  const conflict = mountApp(`${reviewPath}&thread=${alternateThread}&revision=${alternateSha}`, { previews: [alternatePreview, currentPreview], publication })
+  await recover(reviewPath, designUrl)
+  assert.strictEqual(document.querySelector<HTMLSelectElement>("#design-version")?.value, designThread)
+  await conflict.close()
+
+  const empty = mountApp(`${reviewPath}&${pinned}&section=deposits&story=s4`, { unsharedRevision: true, previews: [] })
+  await recover(`/${designOrg}/${designProject}/design?view=edit`)
+  await empty.close()
 
   const review = mountApp(`/r/${sharedLink}`, { signedIn: false })
   await review.shows("What changed since your last visit: v2 · fixed comment 1")

@@ -10,11 +10,11 @@ import { href } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import { hasPasskey, registerPasskey, verifyStepUp } from "../../session.vibe"
 import { useFrame, valueOf } from "../../shell/watches.ts"
-import type { Where } from "../../shell/where.ts"
+import { studioSelection, type Where } from "../../shell/where.ts"
 import { callTool } from "../../transport.vibe"
 import { chatOf } from "../chat/chatFrames.ts"
 import { watchDevice, type PackageFile, type Target, type Track } from "./device.vibe"
-import { deviceTargets, type NativeId, releaseSelection, secureUrl, SESSION_IDLE_LIMIT, type ShipAct, type TargetId } from "./frames.ts"
+import { deviceTargets, type NativeId, secureUrl, SESSION_IDLE_LIMIT, type ShipAct, type TargetId } from "./frames.ts"
 import { releaseAsk, type ReleaseProject } from "./release.vibe"
 
 const channels: Record<Track, string> = {
@@ -274,7 +274,7 @@ export function DeviceSessions({ where, project, target: key, act, name }: {
   readonly act: ShipAct
 }) {
   const live = useLive(where.runtime, `device/${project.org}/${project.project}/${key}`, () => watchDevice(project, key))
-  const { selected, revision, invalid } = releaseSelection(where)
+  const { selected, revision, invalid } = studioSelection(where)
   const { device, target, action } = deviceTargets[key]
   const browser = device === "browser"
   const watch = !browser && selected && !invalid ? chatOf(project.org, project.project, selected) : undefined

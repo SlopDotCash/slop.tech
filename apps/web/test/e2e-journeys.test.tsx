@@ -79,6 +79,7 @@ afterEach(async () => {
 })
 
 const sharedLink = "a".repeat(64)
+const reviewedProject = ids.make("ProjectId")
 
 const readJsonBody = (req: IncomingMessage): Promise<Record<string, unknown>> =>
   new Promise((resolve) => {
@@ -125,6 +126,8 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   let signedIn = options.signedIn ?? true
   let organization = options.firstOrg === undefined ? { id: options.checkoutOrg, slug: "tidewater", name: "Tidewater Studio" } : undefined
   const organizationId = organization?.id ?? "tidewater"
+  const harbor = options.sharedComments ? reviewedProject : "harbor"
+  const harborCell = `project:${organizationId}/${harbor}`
   const approval = approvalServer(organizationId, "CapRaise", 2000)
   let preferences = policy
   const directory = [
@@ -194,7 +197,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
       ...Array.from({ length: 50 }, (_, i) => ({ id: ids.make("ProjectId"), name: `Recent project ${i + 1}`, running: 0, waiting: 0 })),
       { id: options.agentProject, name: "Kayak Rentals", running: 0, waiting: 1 },
     ] : []),
-    { id: "harbor", name: "Harbor Booking", running: 2, waiting: 1 },
+    { id: harbor, name: "Harbor Booking", running: 2, waiting: 1 },
     { id: "fieldnotes", name: "Fieldnotes", running: 0, waiting: 0 },
     ...(options.checkoutOrg ? [{ id: domainProject, name: "Domain project", running: 0, waiting: 0 }] : []),
   ]
@@ -266,7 +269,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
       ],
     },
     [`org:${organizationId}/identity/`]: active,
-    "project:tidewater/harbor/hosting/": { pushed: 1, production: 0, paused: false, stopped: false },
+    [`${harborCell}/hosting/`]: { pushed: 1, production: 0, paused: false, stopped: false },
     "thread:tidewater/harbor/t1/chat/": {
       autoMerge: false,
       goal: { id: "g1", title: "Ship berth deposits", done: 1, total: 2, running: true },
@@ -316,7 +319,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         },
       ],
     },
-    "project:tidewater/harbor/review/review": { version: 2 },
+    [`${harborCell}/review/review`]: { version: 2 },
     "project:tidewater/harbor/hosting/ship": {
       web: {
         production: { version: "v12", url: "harbor.slop.example", state: "live" },
@@ -398,18 +401,17 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     ["ios", { activeDeviceSessionId: "sim-1", lastRecordingUrl: "https://r2.slop.example/rec-1.mp4" }],
     ["macos", { activeDeviceSessionId: "mac-1" }],
   ])
-  rowsBySub.set("project:tidewater/harbor/hosting/", [{
-    kind: "hosting_detail",
-    previews: [{ thread: 1, threadId: "t1", previewUrl: "https://tidewater--harbor--t1.preview.slop.tech", state: "Live" }],
-  }])
+  const published = { link: sharedLink, threadId: "t1", sha: "2".repeat(40), version: 2 }
   const board = {
     kind: "reviewBoard", version: 2, approvals: 0, changes: 0, comments: reviewState.comments,
-    share: { on: !!options.sharedComments, link: sharedLink, threadId: "t1", sha: "2".repeat(40), version: 2, opens: 3 },
+    share: { ...published, on: !!options.sharedComments, opens: 3 },
   }
-  rowsBySub.set("project:tidewater/harbor/review/review", [board])
-  if (options.sharedComments) rowsBySub.set("project:tidewater/harbor/hosting/", [{
+  rowsBySub.set(`${harborCell}/review/review`, [board])
+  rowsBySub.set(`${harborCell}/hosting/`, [{
     kind: "hosting_detail",
-    previews: [{ thread: 1, threadId: "t1", sha: "2".repeat(40), previewUrl: `https://tenant.slop.tech/_slop/preview/${"a".repeat(64)}/${"2".repeat(40)}/`, state: "Live" }],
+    previews: [options.sharedComments
+      ? { thread: 1, threadId: published.threadId, sha: published.sha, previewUrl: `https://tenant.slop.tech/_slop/preview/${"a".repeat(64)}/${published.sha}/`, state: "Live" }
+      : { thread: 1, threadId: "t1", previewUrl: "https://tidewater--harbor--t1.preview.slop.tech", state: "Live" }],
   }])
   if (options.checkoutOrg !== undefined) {
     rowsBySub.set(`org:${options.checkoutOrg}/billing/`, [{ kind: "walletRefunds", organizationActive: true, refundableCents: 4200 }])
@@ -1009,6 +1011,10 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           publish(`${cell}/projects/${domainProject}`, value)
           return writeJson(req, res, 200, { kind: "done", seq: ++seq, value })
         }
+        if (tool === "review_readReview") {
+          const opens = board.share.on && body.org === organizationId && body.project === harbor && body.link === published.link
+          return writeJson(req, res, 200, { kind: "done", seq, value: opens ? { linkOpens: true, ...published } : { linkOpens: false } })
+        }
         if (tool === "review_openLink") {
           if (body.link === "b".repeat(64)) return writeJson(req, res, 409, { kind: "refused", why: { kind: "Rejected", event: tool } })
           return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: reviewState })
@@ -1030,7 +1036,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
             state: "open",
             replies: [],
           })
-          publish("project:tidewater/harbor/review/review", { version: 2 }, [board])
+          publish(`${harborCell}/review/review`, { version: 2 }, [board])
           return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: reviewState })
         }
         if (tool === "review_reply") {
@@ -1043,7 +1049,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           const n = reviewState.comments.reduce((total, pin) => total + pin.replies.length, 1)
           const reply = { n, by: reviewState.me.name, text: body.text }
           reviewState.comments[index] = { ...comment, replies: [...comment.replies, reply] }
-          publish("project:tidewater/harbor/review/review", { version: 2 }, [board])
+          publish(`${harborCell}/review/review`, { version: 2 }, [board])
           return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: reviewState })
         }
         if (tool === "review_sendToAgent") {
@@ -1875,7 +1881,9 @@ it(`Journey 4 — Client review: share link, client opens bare /r/:link, posts p
   assert.deepEqual(comments[1]?.replies.map((r) => [r.n, r.text]), [[1, tide], [2, tide]])
   await client.close()
 
-  const builder = await mountLoopback("/tidewater/harbor/design", { sharedComments: comments })
+  const org = ids.make("OrgId")
+  const project = `/${org}/${reviewedProject}`
+  const builder = await mountLoopback(`${project}/design`, { checkoutOrg: org, sharedComments: comments })
   await builder.shows(`${globalThis.location.origin}/r/${sharedLink}`)
   const pin = document.querySelector<HTMLButtonElement>('button[aria-label="Comment 1"]') ?? assert.fail("no pin 1")
   act(() => pin.click())
@@ -1884,7 +1892,7 @@ it(`Journey 4 — Client review: share link, client opens bare /r/:link, posts p
   await clickButton("Send to agent")
   await vi.waitFor(() => assert.isTrue(builder.srv.toolCalls.some((c) => c.tool === "review_sendToAgent")))
   assert.strictEqual(builder.srv.toolCalls.find((c) => c.tool === "review_sendToAgent")?.input.comment, 2)
-  await builder.lands("/tidewater/harbor/chat/t-rev")
+  await builder.lands(`${project}/chat/t-rev`)
 
   builder.srv.reviewState.versions.unshift({ n: 3, minutesAgo: 0, url: `https://tenant.slop.tech/_slop/review/${"c".repeat(64)}/${"3".repeat(40)}/` })
   builder.srv.reviewState.since = { versions: [3], fixed: [1] }
