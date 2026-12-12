@@ -7,7 +7,7 @@ import { prd } from "@vc/prd"
 import { identity } from "@vc/identity"
 import { projects } from "@vc/projects"
 import { artifactsRepoName, cellName, ids, type AskId, type CellRef, type Command, type OrgId, type PersonId } from "@vc/kit"
-import { inCells, openDatabase, scratchDir, sendHttp } from "@vc/harness"
+import { inCells, scratchDir, sendHttp, type CellsOptions } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { pkce } from "../deploy/spikes/journey.ts"
 import { Authenticator } from "../deploy/spikes/webauthn.ts"
@@ -246,6 +246,10 @@ async function enrollPasskey(handler: Parameters<typeof httpCall>[0], cookie: st
 }
 
 schema SessionIdentity { user: { id: string }; session: { id: string; expiresAt: string } }
+
+function projectLists(lists: ReturnType<typeof d1ListsStore>): NonNullable<CellsOptions["bindHosts"]> {
+  return (ref, db, hosts) => ref.kind === "project" ? projectListHosts(hosts, lists, db) : hosts
+}
 
 function readCells(cells: Effect.Success<ReturnType<typeof inCells>>): Cells.Shape["read"] {
   return (ref, area, key, viewer) => effect {
@@ -1355,13 +1359,11 @@ it.live(`Keep my work mine: create a listed project through Control, then its gi
     const accountId = "00000000000000000000000000000001"
     const namespace = "vibecloud"
     const artifactsToken = "cf_twin_token"
-    const dir = scratchDir()
     const projectRef = { kind: "project" as const, org, project }
-    const database = openDatabase(`${dir}/${cellName(projectRef).replace(/[^A-Za-z0-9]/g, "_")}.db`)
     const lists = d1ListsStore(mem.db)
-    const projectAreas = [identity, { ...projects, hosts: projectListHosts(projects.hosts, lists, database) }]
+    const projectAreas = [identity, projects]
     const cells = try inCells(projectAreas, {
-      policy: policiesFor("20"), dir, webhooks: false,
+      policy: policiesFor("20"), bindHosts: projectLists(lists), webhooks: false,
       secrets: { CF_ACCOUNT_ID: accountId, ARTIFACTS_TOKEN: artifactsToken, ARTIFACTS_NAMESPACE: namespace },
     })
     const admin = ids.make("PersonId")
@@ -1618,7 +1620,7 @@ it.live(`Keep my work mine: create a listed project through Control, then its gi
     try trash(0)
     const lateRestore = try editProject("restore", {}, `session:${owner}`, "past-retention")
     try Effect.try(() => assert.strictEqual(lateRestore.status, 409))
-    try Effect.try(() => database.close())
+    try cells.close()
     try Effect.try(() => mem.close())
     try Effect.try(() => {
       assert.strictEqual(projectList.status, 200)
@@ -2181,7 +2183,7 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
     const chat = chatWithAdmission(admit, undefined, builds)
     const modules = areas.map((area) => area.name === "chat" ? chat : area)
     const cells = try inCells(modules, {
-      bindHosts: (ref, db, hosts) => ref.kind === "project" ? projectListHosts(hosts, lists, db) : hosts,
+      bindHosts: projectLists(lists),
       afterPump: (ref, db, now) => projectAfterPump(lists, db, ref, now),
       policy: policiesFor("20"),
       dir: scratchDir(),
