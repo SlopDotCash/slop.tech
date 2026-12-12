@@ -471,6 +471,17 @@ person who may give it, and the first answer settles it for all
 ([Messaging and approvals](../approvals/index.md#the-first-answer-settles-a-request-for-everyone-it-was-sent-to-and-nothing-settles-it-again)).
 Below, the person is whoever answers.
 
+When someone sends a brief or a design review to the agent, the sender
+starts that thread. Studio keeps that identity with the accepted turn.
+Delivery retries, reloading a workspace and a teammate changing the mode
+leave the recipient unchanged. Only a successful continuation after the
+starter leaves assigns a new starter. Waiting on you uses this identity
+without adding it to the shared conversation.
+A waiting thread belongs to its workspace and project. Two projects may
+have the same thread identifier. Closing one leaves the other in its
+recipient’s inbox. Replaying an older turn cannot bring back a closed
+question or mark a waiting thread as running.
+
 On screen auto-merge is called "Merge when checks pass", and it is set only in
 the project's settings. While the project is paused
 ([below](#while-the-project-is-paused-nothing-new-starts-under-its-threads)),

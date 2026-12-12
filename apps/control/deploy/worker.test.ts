@@ -325,6 +325,46 @@ async function verifyThreadPairing({ page, origin, address, clientId, accessToke
   };
 }
 
+async function verifyWorkspaceApprovals(page: Page, origin: string, org: OrgId) {
+  const post = (name: string, data: object) => page.request.post(`${origin}/api/v1/tools/approvals_${name}`, { headers: { origin }, data: { org, ...data } });
+  for (const name of ["sendPairingCode", "pairChannel", "unpairChannel", "answer"]) {
+    expect((await post(name, { channel: "Email" })).status()).toBe(404);
+  }
+  for (const vendor of ["telegram", "email"]) {
+    expect((await page.request.post(`${origin}/hooks/${vendor}`, { data: {} })).status()).toBe(404);
+  }
+  const key = ids.make("AskId");
+  const request = { key, change: "ProductionDeploy", cents: 0 };
+  expect((await post("requestApproval", request)).status()).toBe(200);
+  expect(await (await post("readPending", { key })).json()).toMatchObject({
+    kind: "done", value: { key, org, requiresPasskey: true, state: { status: "Pending", change: request.change } },
+  });
+  expect((await post("approve", request)).status()).toBe(409);
+  const challenge = await post("presentPasskey", { ...request, approve: true });
+  expect(challenge.status()).toBe(403);
+  expect(await challenge.json()).toMatchObject({ kind: "refused", why: { kind: "NeedsBrowser" } });
+  expect((await post("refuse", request)).status()).toBe(200);
+  const pending = Array.from({ length: 9 }, () => ids.make("AskId"));
+  for (const next of pending) {
+    expect((await post("requestApproval", { ...request, key: next })).status()).toBe(200);
+  }
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 320, height: 480 });
+  await page.goto(`${origin}/account/notifications`);
+  await page.locator("#prefs-org").selectOption(org, { timeout: 10000 });
+  await page.getByRole("button", { name: "Open inbox" }).click({ timeout: 10000 });
+  const inbox = page.getByRole("dialog", { name: "Waiting on you" });
+  const links = inbox.getByRole("link");
+  await links.nth(pending.length - 1).waitFor({ timeout: 10000 });
+  const last = links.last();
+  const destination = await last.getAttribute("href");
+  expect(pending.map((ask) => `/approve/${ask}?org=${org}`)).toContain(destination);
+  await last.click({ timeout: 5000 });
+  await page.getByRole("button", { name: "Decline" }).click({ timeout: 10000 });
+  expect(page.url()).toBe(`${origin}${destination}`);
+  if (viewport) await page.setViewportSize(viewport);
+}
+
 async function verifyHostedAgents(page: Page, origin: string, org: OrgId, person: string) {
   const endpoint = `${origin}/api/v1/tools`;
   const catalog = await page.request.get(endpoint);
@@ -542,6 +582,7 @@ function verifyBrowserSignIn({ origin, cookie, email, otherCookie, walletOrg, pr
         expect(await tool("billing_readWallet", { org: foreignOrg })).toMatchObject({
           status: 200, body: { result: { isError: true, structuredContent: { kind: "refused", why: { kind: "NotPermitted" } } } },
         });
+        await verifyWorkspaceApprovals(page, origin, walletOrg);
         await verifyHostedAgents(page, origin, walletOrg, identity.sub);
         const address = { org: projectsOrg, project: ids.make("ProjectId") };
         const readProject = () => tool("projects_readProject", address);

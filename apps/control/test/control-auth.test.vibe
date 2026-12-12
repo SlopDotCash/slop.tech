@@ -270,7 +270,7 @@ function readCells(cells: Effect.Success<ReturnType<typeof inCells>>): Cells.Sha
   }
 }
 
-it.live(`Work as a team: resume interrupted setup, recover the roster, require a paid seat on rejoining and close only after the plan ends (spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Close the organization"; spec/billing/index.md, "Story: Try before paying"; spec/identity/index.md, "Story: Remove someone completely"; spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"; spec/identity/index.md, "Only an Owner closes or restores the organization"; spec/identity/index.md, "While suspended, members only read and pay"; spec/identity/index.md, "Every membership change, rename and staff action is recorded once, and only an Owner or an Admin reads the record"; spec/identity/index.md, "Staff open an organization only in a read-only support view, and every opening is recorded"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/approvals/index.md, "Story: Step up for anything risky")`, () => effect {
+it.live(`Work as a team: resume interrupted setup, recover the roster, require a paid seat on rejoining and close only after the plan ends (spec/identity/index.md, "Story: Work as a team"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/identity/index.md, "Story: Close the organization"; spec/billing/index.md, "Story: Try before paying"; spec/identity/index.md, "Story: Remove someone completely"; spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"; spec/identity/index.md, "Only an Owner closes or restores the organization"; spec/identity/index.md, "While suspended, members only read and pay"; spec/identity/index.md, "Every membership change, rename and staff action is recorded once, and only an Owner or an Admin reads the record"; spec/identity/index.md, "Staff open an organization only in a read-only support view, and every opening is recorded"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/approvals/index.md, "Story: Step up for anything risky")`, () => effect {
   provide startTwins(["clock", "email", "llm", "stripe", "boat", "artifacts", "cloudflare", "r2"]) {
     const { endpoints } = try Twins
     const clock = twinClock(endpoints.clock)
@@ -311,7 +311,10 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
       { ...billing, hosts: organizationListHosts(billing.hosts, lists) },
       projects, prd, chatWithAdmission(admission, undefined, builds),
     ]
-    const cells = try inCells(modules, { policy: policiesFor("20"), dir: scratchDir(), secrets })
+    const cells = try inCells(modules, {
+      policy: policiesFor("20"), dir: scratchDir(), secrets,
+      afterPump: (ref, db, now) => projectAfterPump(lists, db, ref, now),
+    })
     read = readCells(cells)
     let unavailable = true
     let membershipInterrupted = false
@@ -957,28 +960,68 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
             const input = { project: paidProject, section, id: 1, thread: ids.make("ThreadId") }
             assert.strictEqual((await asMember("prd_writeStory", input, auth)).status, 200)
             assert.strictEqual((await asMember("prd_editPrd", { ...input, body: brief(section) }, auth)).status, 200)
-            const result = await asMember("prd_sendToAgent", input, auth)
+            const key = ids.make("IdemKey")
+            const send = () => asMember("prd_sendToAgent", { ...input, requestedBy: founder.userId }, auth, key)
+            const result = await send()
             assert.strictEqual(result.status, expected, section)
             if (expected === 409) assert.deepStrictEqual(result.body, { kind: "refused", why: { kind: "NoLease" } })
             else {
               const reply = Schema.decodeUnknownSync(Schema.Struct({ value: Schema.Struct({ thread: Schema.String }) }))(result.body)
               assert.strictEqual(reply.value.thread, input.thread)
             }
+            return { thread: input.thread, send, receipt: result.body }
           }
-          await generate("covered", joinedCookie, 200)
+          const questions = async (cookie: string, person?: string) => {
+            const scope = `org=${organizationId}&project=${paidProject}${person ? `&person=${person}` : ""}`
+            const response = await httpCall(recovered, `${base}/api/v1/lists/waiting?${scope}`, { headers: { cookie } })
+            assert.strictEqual(response.status, 200)
+            return Schema.decodeUnknownSync(Schema.Struct({
+              items: Schema.Array(Schema.Struct({ ask_id: Schema.String, ask_kind: Schema.Literal("Question") })),
+            }))(response.body).items.map((item) => item.ask_id)
+          }
+          const covered = await generate("covered", joinedCookie, 200)
+          const fromPrd = { project: paidProject, thread: covered.thread }
+          const threads = await httpCall(recovered, `${base}/api/v1/lists/threads?org=${organizationId}&project=${paidProject}`, { headers: { cookie: joinedCookie } })
+          const listed = Schema.decodeUnknownSync(Schema.Struct({
+            items: Schema.Array(Schema.Struct({ thread_id: Schema.String, stage: Schema.String, need: Schema.String })),
+          }))(threads.body)
+          assert.deepStrictEqual(listed.items, [{ thread_id: covered.thread, stage: "Waiting", need: "Question" }])
+          const checkInbox = async () => {
+            assert.deepStrictEqual(await questions(joinedCookie, joined.userId), [covered.thread])
+            assert.deepStrictEqual(await questions(cookie, founder.userId), [])
+          }
+          await checkInbox()
+          const chat = { kind: "thread" as const, org: organizationId, ...fromPrd }
+          await Effect.runPromise(cells.crash(chat))
+          await Effect.runPromise(cells.crash({ kind: "project", org: organizationId, project: paidProject }))
+          const replay = await covered.send()
+          assert.strictEqual(replay.status, 200)
+          assert.deepStrictEqual(replay.body, covered.receipt)
+          await Effect.runPromise(Effect.flatMap(cells.at(chat), (runtime) => runtime.pump))
+          await checkInbox()
+          assert.strictEqual((await asMember("chat_continueThread", fromPrd)).status, 409)
+          assert.strictEqual((await asMember("chat_setMode", { ...fromPrd, mode: "Plan" })).status, 200)
+          await checkInbox()
           const emptyThread = { project: paidProject, thread: ids.make("ThreadId") }
-          assert.strictEqual((await asMember("chat_startThread", emptyThread, joinedCookie)).status, 200)
-          const changed = await asMember("chat_setMode", { ...emptyThread, mode: "Plan" })
+          const startKey = ids.make("IdemKey")
+          const planKey = ids.make("IdemKey")
+          const start = () => asMember("chat_startThread", emptyThread, joinedCookie, startKey)
+          const switchMode = () => asMember("chat_setMode", { ...emptyThread, mode: "Plan" }, cookie, planKey)
+          assert.strictEqual((await start()).status, 200)
+          const changed = await switchMode()
           assert.strictEqual(changed.status, 200)
           const pendingQuestion = Schema.Struct({ stage: Schema.Literal("Waiting"), need: Schema.Literal("Question"), mode: Schema.Literal("Plan") })
           Schema.decodeUnknownSync(Schema.Struct({ value: Schema.Struct({ state: pendingQuestion }) }))(changed.body)
-          const assigned = async (cookie: string) => {
-            const response = await httpCall(recovered, `${base}/api/v1/lists/waiting?org=${organizationId}&project=${paidProject}`, { headers: { cookie } })
-            assert.strictEqual(response.status, 200)
-            const { items } = Schema.decodeUnknownSync(Schema.Struct({ items: Schema.Array(Schema.Struct({ ask_id: Schema.String })) }))(response.body)
-            return items.some((item) => item.ask_id === emptyThread.thread)
-          }
-          assert.deepStrictEqual([await assigned(joinedCookie), await assigned(cookie)], [true, false])
+          assert.strictEqual((await start()).status, 200)
+          assert.sameMembers(await questions(joinedCookie), [covered.thread, emptyThread.thread])
+          assert.deepStrictEqual(await questions(cookie), [])
+          const running = await httpCall(recovered, `${base}/api/v1/lists/running?org=${organizationId}&project=${paidProject}`, { headers: { cookie } })
+          assert.strictEqual(running.status, 200)
+          assert.deepStrictEqual(Schema.decodeUnknownSync(Schema.Struct({ items: Schema.Array(Schema.Unknown) }))(running.body).items, [])
+          assert.strictEqual((await asMember("chat_discard", emptyThread)).status, 200)
+          await checkInbox()
+          assert.strictEqual((await switchMode()).status, 200)
+          await checkInbox()
           const added = "newcomer@vibecloud.test"
           const newcomer = await signIn(added)
           assert.strictEqual((await post("accept-invitation", await invite(added), newcomer)).status, 200)
@@ -1855,7 +1898,7 @@ it.live(`Keep my work mine: create a listed project through Control, then its gi
   }
 })
 
-it.live(`Start a project from a prompt & Know what everything costs: D1 Lists read models project all seven tables idempotently, enforce tenancy and roles on GET /api/v1/lists/:kind, and stream list invalidations on /api/v1/watch (spec/projects/index.md, "Story: Start a project from a prompt"; spec/billing/index.md, "Story: Know what everything costs"; spec/identity/index.md, "Story: Answer a support question"; spec/approvals/index.md, "Only the person asked gives or declines an approval, and gives a risky one only in a session, after the passkey"; spec/approvals/index.md, "An approval expires after 24 hours, and a question waits as long as it takes")`, () => effect {
+it.live(`Start a project from a prompt & Know what everything costs: D1 Lists read models project all seven tables idempotently, enforce tenancy and roles on GET /api/v1/lists/:kind, and stream list invalidations on /api/v1/watch (spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Decide what waits on me"; spec/billing/index.md, "Story: Know what everything costs"; spec/identity/index.md, "Story: Answer a support question"; spec/approvals/index.md, "Only the person asked gives or declines an approval, and gives a risky one only in a session, after the passkey"; spec/approvals/index.md, "An approval expires after 24 hours, and a question waits as long as it takes")`, () => effect {
   provide startTwins(["clock"]) {
     const { endpoints } = try Twins
     const clock = twinClock(endpoints.clock)
@@ -1996,6 +2039,21 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
       assert.deepStrictEqual(await waiting(admin), [second, first])
       assert.deepStrictEqual(await waiting(admin, page), [second])
       assert.deepStrictEqual(await waiting(admin, `${page}&offset=1`), [first])
+      await mem.db.prepare("UPDATE lists_waiting SET ask_id = ? WHERE org_id = ? AND project_id = ? AND json_extract(data_json, '$.thread') = ?")
+        .bind(second, org, project, second).run()
+      assert.deepStrictEqual(await waiting(admin), [second, first])
+      const sibling = { ...question, projectId: ids.make("ProjectId"), threadId: second, starter: developer, updatedAt: now + 4 }
+      const siblingQuery = `org=${org}&project=${sibling.projectId}`
+      await projectThreadState(lists, sibling)
+      await projectThreadState(lists, { ...question, threadId: second, seq: 4, updatedAt: now + 5 })
+      assert.deepStrictEqual(await waiting(admin), [second, first])
+      assert.deepStrictEqual(await waiting(admin, siblingQuery), [])
+      assert.deepStrictEqual(await waiting(developer, siblingQuery), [second])
+      assert.deepStrictEqual(await waiting(developer, `person=${developer}`), [second])
+      await projectThreadState(lists, { ...sibling, stage: "Merged", need: "NoNeed", seq: 5, updatedAt: now + 6 })
+      await projectThreadState(lists, sibling)
+      assert.deepStrictEqual(await waiting(developer), [])
+      assert.deepStrictEqual(await waiting(admin), [second, first])
     })
     try team.tool("identity_changeRole", { org, key: admin, role: "Billing" }, ids.make("IdemKey"))
     try promise(async () => {

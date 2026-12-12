@@ -650,8 +650,12 @@ Stories: [Start on my computer, continue in the browser](../handoff/index.md#sto
 
 Spec: [approvals](../approvals/). Prototype: `#prefs`.
 
-- Channels: the installed web app with push, a Telegram bot, and email
-  replies. A channel is paired once from a signed-in session.
+- Hosted Studio shows personal requests in Waiting on you. Account
+  settings open that inbox for the selected workspace. The local model
+  also covers push, a Telegram bot and email replies. Hosted pairing,
+  outbound notices and external replies stay unavailable until the
+  recipient proves control of the destination and the service can
+  associate it with that member across restarts.
 - From any channel the user can read status and answer a question. Status
   lists what is running and what waits on the person, filtered as Waiting on
   you is, with dollars only for those who may see usage; it is answered only
@@ -671,7 +675,9 @@ Spec: [approvals](../approvals/). Prototype: `#prefs`.
   quoted spending remains incomplete. Billing caps apply independently.
 - A request goes to every person who may settle it, and the first answer
   settles it for all of them; the others see who settled it. A question from
-  an agent goes to the person who started its thread. The bell and Waiting on
+  an agent goes to the person who started its thread, including the
+  builder who sent a brief or a design review. Retrying the send or
+  changing the mode preserves that recipient. The bell and Waiting on
   you show a person only what they may answer. In a deployed workspace,
   visible lists refresh after local changes, when the page resumes and once
   a minute while active. Open conversations and approvals stream updates.

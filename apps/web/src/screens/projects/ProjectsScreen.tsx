@@ -24,6 +24,7 @@ import { AttachmentChips } from "../../AttachmentChips.tsx"
 import { clearSubmittedDraft, loadHomeDraft, type PromptAttachment, saveHomeDraft } from "../../attachments.ts"
 import type { ProjectRow, Watch } from "../../frames.vibe"
 import { Link } from "../../Link.tsx"
+import { waitingKey } from "../../lists.vibe"
 import { navigate } from "../../location.ts"
 import { agoText } from "../../money.ts"
 import { createProjectAndThread, type CreateSource } from "../../projects.ts"
@@ -305,7 +306,7 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
             {orgWaits.map((item) => {
               const destination = to.waiting(where.org, item)
               return (
-                <div key={item.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+                <div key={waitingKey(item)} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
                   <div className="flex min-w-0 flex-col gap-0.5">
                     {destination ? (
                       <Link to={destination} className="truncate font-medium text-foreground">

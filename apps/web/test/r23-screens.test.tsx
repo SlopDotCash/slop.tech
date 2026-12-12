@@ -871,9 +871,12 @@ it(`Account and Approve screens handle passkey freshness, notifications, approva
     await vi.waitFor(() => assert.deepStrictEqual(account.server.sessions.map((session) => session.id), ["s0"]))
 
     clickByText("Notifications")
-    await account.shows("Paired channels")
-    await account.shows("Email")
-    await account.shows("Quiet hours are off.")
+    await account.shows("Open inbox")
+    assert.notInclude(account.text(), "Paired channels")
+    assert.notInclude(account.text(), "Quiet hours")
+    clickByText("Open inbox")
+    await account.shows("Nothing waits on you")
+    await clickAction("Close")
 
     clickByText("Approvals")
     await account.shows("Production deploys")

@@ -506,7 +506,7 @@
         "575b19963d47"
       ],
       "## Story: Answer from anywhere": [
-        "a0bf0caa02a9"
+        "6344cca30b73"
       ],
       "Story: Answer from anywhere / A request is a question or an approval, and waits until it is settled": [
         "65943c5d44e3",
@@ -1389,7 +1389,7 @@
         "39d527e405bc"
       ],
       "## Story: Decide what waits on me": [
-        "cfafa7e6bc45"
+        "709e2f3fd05a"
       ],
       "Story: Decide what waits on me / A thread stops only for a question, an approval or a try again, and only the person's answer sends it back to work": [
         "44cb8852b4e5",

@@ -33,7 +33,9 @@ import { navigate } from "../../location.ts"
 import { attempt } from "../../run.ts"
 import { accountAccess, changeAccess, leaveOrganization, type OrgLink, registerPasskey, signOut } from "../../session.vibe"
 import type { Self } from "../../shell/Account.tsx"
-import { useFrame } from "../../shell/watches.ts"
+import { BellDrawer } from "../../shell/Drawers.tsx"
+import { may } from "../../shell/may.ts"
+import { orgOf, useFrame, valueOf, waitingOf } from "../../shell/watches.ts"
 import { deviceTheme, observeTheme, setDeviceTheme } from "../../shell/browser.ts"
 import { to, useSignOut } from "../../shell/where.ts"
 import { callTool } from "../../transport.vibe"
@@ -44,8 +46,6 @@ const Cents = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 const Policy = Schema.Struct({
   limit: Cents,
   needing: Schema.Array(Schema.Literals(["ProductionDeploy", "StoreSubmission", "DesktopRelease", "Deletion", "DatabaseRestore", "EditSecrets", "CapRaise", "Routine"])),
-  paired: Schema.Array(Schema.Literals(["Push", "Telegram", "Email"])),
-  quiet: Schema.Boolean,
 })
 const savedPolicy = Schema.is(Schema.Struct({ kind: Schema.Literal("done"), seq: Schema.Int.check(Schema.isGreaterThan(0)), after: Policy }))
 type PrefsFrame = typeof Policy.Type
@@ -155,12 +155,23 @@ function SignInSection({ self }: { readonly self: Self }) {
   )
 }
 
-function NotificationsSection({ prefs }: { readonly prefs: PrefsFrame }) {
+function NotificationsSection({ self, org }: { readonly self: Self; readonly org: OrgId }) {
+  const [open, setOpen] = useState(false)
+  const membership = useFrame(self.runtime, orgOf(org, self.viewer.id), "missing")
+  const orgFrame = valueOf(membership)
+  const canReview = orgFrame?.phase === "Active" && !orgFrame.suspended && (may(orgFrame.role, "build") || may(orgFrame.role, "caps"))
+  const waiting = useFrame(self.runtime, open && canReview ? waitingOf(org, self.viewer.id) : undefined)
   return (
-    <Card className="gap-2 p-4">
-      <CardTitle>Paired channels</CardTitle>
-      <span className="text-sm">{prefs.paired.join(", ") || "No channels paired."}</span>
-      <span className="text-sm text-muted-foreground">Quiet hours are {prefs.quiet ? "on" : "off"}.</span>
+    <Card className="gap-3 p-4">
+      <CardTitle>Questions and approvals</CardTitle>
+      <p className="text-sm">Review requests in your Studio inbox. You can’t reply to approval requests by email, Telegram or push notification.</p>
+      {membership.kind === "waiting" ? <Spinner aria-label="Checking inbox access" />
+        : membership.kind === "failed" ? <Alert variant="destructive">Couldn’t check inbox access. Reload to try again.</Alert>
+        : !canReview ? <Alert variant="info">The inbox is unavailable for this organization.</Alert>
+        : <>
+          <Button className="self-start" onClick={() => setOpen(true)}>Open inbox</Button>
+          <BellDrawer where={{ ...self, org, orgFrame, projects: undefined, project: undefined }} waiting={waiting} open={open} onOpenChange={setOpen} />
+        </>}
     </Card>
   )
 }
@@ -282,7 +293,7 @@ export function AccountScreen({ self }: { readonly self: Self }) {
   const section = sections.some(([id]) => id === raw) ? raw ?? "sign-in" : "sign-in"
   const org = self.viewer.orgs.find((o) => o.id === selection) ?? self.viewer.orgs[0]
   const preferences = section === "notifications" || section === "approvals"
-  const live = useFrame(self.runtime, org && preferences ? prefsOf(org.id, self.viewer.id) : undefined, "missing")
+  const live = useFrame(self.runtime, org && section === "approvals" ? prefsOf(org.id, self.viewer.id) : undefined, "missing")
 
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-6">
@@ -308,9 +319,9 @@ export function AccountScreen({ self }: { readonly self: Self }) {
               </div>
             ) : org ? <CardTitle>{org.name}</CardTitle> : null}
             {!org ? <Alert variant="info">Join an organization to view these settings.</Alert>
+              : section === "notifications" ? <NotificationsSection key={`${org.id}/${self.viewer.id}`} self={self} org={org.id} />
               : live.kind === "waiting" ? <Spinner aria-label="Loading settings" />
               : live.kind === "failed" ? <Alert variant="destructive">Couldn’t load these settings.</Alert>
-              : section === "notifications" ? <NotificationsSection prefs={live.value} />
               : <ApprovalsSection key={`${org.id}/${self.viewer.id}`} self={self} org={org.id} prefs={live.value} />}
           </TabsContent>
         ) : null}

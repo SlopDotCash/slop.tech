@@ -1,6 +1,6 @@
 // spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/identity/index.md, "Story: Work as a team"
 import { type Frame, ids, type OrgId } from "@vc/kit"
-import { type ListRef, Lists, type ProjectRow } from "./frames.vibe"
+import { type ListRef, Lists, type ProjectRow, type WaitRow } from "./frames.vibe"
 import { defaultFetch, observePageResume, openBodyReader, pageAvailable } from "./shell/browser.ts"
 import { notifyInvalidation, subscribeInvalidation } from "./transport.vibe"
 
@@ -67,6 +67,15 @@ const flattenItem = (raw: unknown): Record<string, unknown> => {
   return isRecord(raw.data) ? { ...raw, ...raw.data } : raw
 }
 
+type WaitingAddress = Pick<WaitRow, "project" | "id">
+
+const waitingAddress = (row: Record<string, unknown>): WaitingAddress => {
+  const project = str(row.project_id ?? row.project)
+  return { id: str(row.ask_id ?? row.id), ...(project ? { project } : {}) }
+}
+
+export const waitingKey = ({ project, id }: WaitingAddress) => JSON.stringify([project, id])
+
 const mapListItems = (kind: ListRef["kind"], items: ReadonlyArray<unknown>): Record<string, unknown> => {
   if (kind === "deleted") return { deleted: items }
   if (kind === "activity") return { activity: items }
@@ -102,11 +111,9 @@ const mapListItems = (kind: ListRef["kind"], items: ReadonlyArray<unknown>): Rec
     return {
       waiting: items.map((entry) => {
         const row = flattenItem(entry)
-        const project = typeof row.project === "string" ? row.project : typeof row.project_id === "string" ? row.project_id : undefined
         return {
-          id: str(row.id ?? row.ask_id),
+          ...waitingAddress(row),
           title: str(row.title ?? row.ask_kind ?? "Approval requested"),
-          ...(project ? { project } : {}),
           minutesAgo: elapsedMinutes(row.minutesAgo, row.created_at),
         }
       }),
@@ -249,7 +256,10 @@ function rowKey(kind: ListRef["kind"], row: Record<string, unknown>) {
   switch (kind) {
     case "projects": return row.project_id ?? row.id
     case "deleted": return row.id
-    case "waiting": return row.ask_id ?? row.id
+    case "waiting": {
+      const address = waitingAddress(flattenItem(row))
+      return address.id && waitingKey(address)
+    }
     case "activity": return row.event_id
     case "running": return row.container_id ?? row.thread
     case "threads": return row.thread_id ?? row.id

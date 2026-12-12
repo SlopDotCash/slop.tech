@@ -161,7 +161,7 @@ export function PersonShell({ runtime, viewer, route, children }: { readonly run
           <h1 className="min-w-0 flex-1 truncate text-base font-semibold tracking-tight">{route.title}</h1>
           <YourAccount where={{ runtime, viewer, route }} />
         </header>
-        <main key={route.place + (route.params.section ?? "")} id="view" className="flex-1 px-4 pt-5 pb-12 md:pt-8 md:pb-16">{children}</main>
+        <main key={route.place === "account" ? viewer.id : route.place + (route.params.section ?? "")} id="view" className="flex-1 px-4 pt-5 pb-12 md:pt-8 md:pb-16">{children}</main>
         <Toaster position="bottom-center" />
       </div>
     </ToastProvider>
