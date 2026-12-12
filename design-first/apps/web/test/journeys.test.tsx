@@ -798,6 +798,21 @@ it('Undo, redo and version history (spec/design/index.md, "Story: Undo, redo and
   await shows('Added the story "Join"')
   await shows("Design not updated yet")
   assert.deepStrictEqual(twin.tools(), ["projects_create", "design_deleteStory", "design_undo", "design_redo", "design_restore", "design_undo", "design_undo", "design_redo", "design_saveStory"])
+
+  const org = twin.projects().find((p) => p.project === project)?.org
+  for (const [tool, input] of [["restore", { version: 1 }], ["undo", {}]] as const) {
+    await twin.fetch(`/api/v1/tools/design_${tool}`, {
+      method: "POST",
+      headers: { "idempotency-key": ids.make("IdemKey") },
+      body: JSON.stringify({ org, project, ...input }),
+    })
+  }
+  await find("button", 'Redo: You restored "made the shop"')
+  await click("button", "Undo")
+  await shows("The design changed. Open version history to pick what to restore.")
+  await find("button", 'Undo: You added the story "Join"')
+  await click("button", 'Redo: You restored "made the shop"')
+  await shows('Made again: restored "made the shop"')
 }, 30_000)
 
 it('First design from the home prompt (spec/web/index.md, "Story: Send from the workspace"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Design by chatting")', async () => {
@@ -1190,6 +1205,11 @@ it(`Create the app, follow its build, publish it and go back (spec/web/index.md,
     await shows(tab === app ? "plant-shop.slop.tech" : "Join the shop")
     assert.isNull(document.querySelector("[data-advanced]"))
   }
+  assert.isTrue(twin.endSubscription("ines@example.com"))
+  await topBar("See plans")
+  act(() => navigate(app))
+  await click("main a", "See plans")
+  await lands("/pricing")
   await back()
 }, 60_000)
 

@@ -115,7 +115,7 @@ export function DesignCanvas({ place: where, shown, talk = quiet, canEdit, stori
           return
         case "undo":
         case "redo":
-          if (canEdit) void undoOrRedo(placed, message.kind, shown.view.version)
+          if (canEdit) void undoOrRedo(placed, message.kind, shown.view)
           return
         default: {
           const _exhaustive: never = message
@@ -126,7 +126,7 @@ export function DesignCanvas({ place: where, shown, talk = quiet, canEdit, stori
     tell()
     window.addEventListener("message", heard)
     return () => window.removeEventListener("message", heard)
-  }, [channel, view, doc, shown.screens, shown.view.version, canEdit, runtime, org, project, toast, send, linking])
+  }, [channel, view, doc, shown.screens, shown.view, canEdit, runtime, org, project, toast, send, linking])
 
   if (screen === undefined) {
     return (
