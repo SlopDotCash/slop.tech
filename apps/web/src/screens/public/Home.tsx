@@ -19,8 +19,9 @@ import { attempt } from "../../run.ts"
 import type { Viewer } from "../../session.vibe"
 import { type AppRuntime, projectsOf, useFrame, valueOf } from "../../shell/watches.ts"
 import { to } from "../../shell/where.ts"
-import { agentDeeplinks, agentPrompt } from "./agentLinks.ts"
+import { agentLaunchers } from "./agentLinks.ts"
 import { AgentMark } from "./AgentMark.tsx"
+import { browserOrigin } from "./code.ts"
 import { Orbit, Showcase } from "./Showcase.tsx"
 import { useProjectDraft } from "./useProjectDraft.tsx"
 
@@ -37,8 +38,7 @@ const copyPrompt = (text: string) => {
 }
 
 function AgentBar({ draft }: { readonly draft: string }) {
-  const prompt = agentPrompt(draft)
-  const links = agentDeeplinks(draft)
+  const { prompt, links } = agentLaunchers(draft, browserOrigin())
   return (
     <section aria-labelledby="open-in-agent-heading" className="mx-auto flex w-full max-w-3xl flex-col items-center gap-3">
       <h2 id="open-in-agent-heading" className="text-sm font-medium text-muted-foreground">

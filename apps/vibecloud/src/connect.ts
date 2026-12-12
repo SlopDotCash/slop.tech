@@ -1,5 +1,7 @@
+import { hash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { asRecord } from "./client.ts";
 import { normalizeUrl } from "./config.ts";
 
 export const SUPPORTED_AGENTS = ["claude", "codex", "antigravity", "grok", "muse"] as const;
@@ -14,10 +16,10 @@ export interface PlannedWrite {
   readonly path: string;
   readonly kind: "mcp" | "skill" | "agents";
   readonly changed: boolean;
-  readonly content: string;
 }
 
 export interface ConnectResult {
+  readonly status: "planned" | "configured";
   readonly agents: readonly AgentName[];
   readonly controlUrl: string;
   readonly mcpUrl: string;
@@ -30,21 +32,36 @@ export function isAgentName(value: string): value is AgentName {
   return (SUPPORTED_AGENTS as readonly string[]).includes(value);
 }
 
-function mergeMcpJson(existing: string | undefined, mcpUrl: string): string {
-  let root: Record<string, unknown> = {};
-  if (existing !== undefined && existing.trim() !== "") {
-    const parsed = JSON.parse(existing) as unknown;
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-      throw new Error("Existing MCP config is not a JSON object.");
-    }
-    root = { ...(parsed as Record<string, unknown>) };
+function mergeMcpJson(existing: string | undefined, mcpUrl: string, managedUrl: string | undefined): string {
+  let root: Record<string, unknown> | undefined;
+  try {
+    root = existing?.trim() ? asRecord(JSON.parse(existing)) : {};
+  } catch {
+    throw new Error("Existing MCP config is not valid JSON.");
   }
-  const existingServers = typeof root.mcpServers === "object" && root.mcpServers !== null && !Array.isArray(root.mcpServers)
-    ? { ...(root.mcpServers as Record<string, unknown>) }
-    : {};
-  existingServers.slop = { type: "http", url: mcpUrl };
-  root.mcpServers = existingServers;
+  if (!root) throw new Error("Existing MCP config is not a JSON object.");
+  const servers = root.mcpServers === undefined ? {} : asRecord(root.mcpServers);
+  if (!servers) throw new Error("Expected an object for mcpServers. Check your existing MCP config.");
+  if (Object.hasOwn(servers, "slop")) {
+    const previous = asRecord(servers.slop);
+    if (existing && previous?.url === mcpUrl && previous.type === "http" && !("command" in previous)) return existing;
+    if (!previous || !managedUrl || previous.url !== managedUrl || previous.type !== "http" || Object.keys(previous).length !== 2) {
+      throw new Error("Review the existing mcpServers.slop settings before configuring Slop.");
+    }
+  }
+  root.mcpServers = { ...servers, slop: { type: "http", url: mcpUrl } };
   return `${JSON.stringify(root, null, 2)}\n`;
+}
+
+function hasCodexConflict(text: string): boolean {
+  let inServers = false;
+  for (const line of text.split("\n")) {
+    const key = line.trimStart().replace(/(["'])(mcp_servers|slop)\1/g, "$2");
+    if (key.startsWith("[")) inServers = /^\[\s*mcp_servers\s*\]/.test(key);
+    if (inServers && /^slop\s*[.=]/.test(key)) return true;
+    if (/^(?:\[\[?\s*)?mcp_servers\s*(?:=|\.\s*slop\s*[.=\]])/.test(key)) return true;
+  }
+  return false;
 }
 
 function upsertMarkedBlock(existing: string | undefined, startMarker: string, endMarker: string, blockBody: string): string {
@@ -52,11 +69,24 @@ function upsertMarkedBlock(existing: string | undefined, startMarker: string, en
   if (existing === undefined || existing === "") return `${fullBlock}\n`;
   const startIdx = existing.indexOf(startMarker);
   const endIdx = existing.indexOf(endMarker);
-  if (startIdx >= 0 && endIdx > startIdx) {
-    const before = existing.slice(0, startIdx);
-    const after = existing.slice(endIdx + endMarker.length);
-    return `${before}${fullBlock}${after}`;
+  const marked = startIdx !== -1 || endIdx !== -1;
+  if (marked && (startIdx < 0 || endIdx <= startIdx || startIdx !== existing.lastIndexOf(startMarker) || endIdx !== existing.lastIndexOf(endMarker))) {
+    throw new Error("Malformed Slop configuration markers. Check the existing block before configuring Slop.");
   }
+  const before = marked ? existing.slice(0, startIdx) : existing;
+  const after = marked ? existing.slice(endIdx + endMarker.length) : "";
+  if (startMarker === CODEX_START) {
+    const conflict = new Error("Review the existing [mcp_servers.slop] entry in .codex/config.toml before configuring Slop.");
+    if (hasCodexConflict(before + after)) throw conflict;
+    if (marked) {
+      const previous = existing.slice(startIdx + startMarker.length, endIdx);
+      if (previous.startsWith(`\n${blockBody}\n`)) return existing;
+      const oldUrl = /^url = "([^"]+)"$/m.exec(previous)?.[1];
+      const following = after.split("\n").map((line) => line.trim()).find((line) => line && !line.startsWith("#"));
+      if (!oldUrl || previous !== `\n${renderCodexBlock(oldUrl)}\n` || (following && !following.startsWith("["))) throw conflict;
+    }
+  }
+  if (marked) return before + fullBlock + after;
   const sep = existing.endsWith("\n") ? "\n" : "\n\n";
   return `${existing}${sep}${fullBlock}\n`;
 }
@@ -68,39 +98,37 @@ function renderCodexBlock(mcpUrl: string): string {
   ].join("\n");
 }
 
-function renderSkillMarkdown(controlUrl: string, mcpUrl: string): string {
+function renderAgentInstructions(controlUrl: string, mcpUrl: string): string {
+  return [
+    "## slop.tech",
+    "",
+    `Slop MCP endpoint: ${mcpUrl}`,
+    "- Reload the agent and authorize Slop in the browser when prompted. Check the tools the server offers before using them.",
+    `- Open ${controlUrl} for approvals, payments, keys, membership changes, settings, device sessions and store releases.`,
+  ].join("\n");
+}
+
+function renderSkill(controlUrl: string): string {
   return [
     "---",
     "name: slop",
-    "description: Build, preview, run heavy checks, and hand off work on slop.tech through MCP and the slop CLI.",
+    "description: Work on Slop projects using the agent’s authorized MCP tools.",
     "---",
     "",
-    "# slop.tech",
-    "",
-    `- Control URL: \`${controlUrl}\``,
-    `- Remote MCP endpoint: \`${mcpUrl}\``,
-    "",
-    "## Allowed agent actions (via slop.tech MCP)",
-    "- Create a project, edit the PRD, start and stop threads, read checks, open a preview, ask for production, and read usage.",
-    "- Approvals, payments, keys, member changes, settings, store builds, store submissions, and device sessions always open the browser for the human builder.",
-    "",
-    "## Heavy commands and handoff",
-    "- Run heavy installs, checks, builds, tests, and dev servers in the project's cloud container via `slop run <command...>`.",
-    "- Hand off current branch, uncommitted changes, and a note to the cloud via `slop handoff --note \"...\"`.",
+    renderAgentInstructions(controlUrl, `${controlUrl}/mcp`),
     "",
   ].join("\n");
 }
 
-function renderAgentsBlock(controlUrl: string, mcpUrl: string): string {
-  return [
-    "## slop.tech",
-    "",
-    `Connected to slop.tech (\`${controlUrl}\`, MCP: \`${mcpUrl}\`).`,
-    "- Use the slop.tech MCP server to create projects, edit PRDs, manage threads, read checks, open previews, request production, and read usage.",
-    "- Run heavy commands (`pnpm install`, `pnpm check`, builds, tests, dev servers) in the project container with `slop run <command...>`.",
-    "- Hand off active branch and uncommitted changes to the cloud with `slop handoff --note \"...\"`.",
-    "- Never attempt approvals, payments, keys, member changes, settings, or store releases from the agent: direct the user to the browser link.",
-  ].join("\n");
+const legacySkillAtSlopTech = "f14db28e38a0b19fd9a97725b8d0c010e81557d246986f64b46182d8ba3078a4";
+
+function managedSkillUrl(skill: string | undefined): string | undefined {
+  if (skill === undefined) return undefined;
+  const origin = /^Slop MCP endpoint: (.+)\/mcp$/m.exec(skill)?.[1];
+  if (origin && skill === renderSkill(origin)) return `${origin}/mcp`;
+  const legacy = /^- Control URL: `([^`]+)`$/m.exec(skill)?.[1];
+  if (legacy && hash("sha256", skill.replaceAll(legacy, "https://slop.tech")) === legacySkillAtSlopTech) return `${legacy}/mcp`;
+  throw new Error("Review the custom .agents/skills/slop/SKILL.md file before configuring Slop.");
 }
 
 function mcpConfigTarget(dir: string, agent: AgentName): { readonly filePath: string; readonly format: "json" | "toml" } {
@@ -127,25 +155,27 @@ export function connectAgents(options: {
   const mcpUrl = `${controlUrl}/mcp`;
   const dir = path.resolve(options.dir);
   const dryRun = options.dryRun === true;
-  const writes: PlannedWrite[] = [];
+  const writes: (PlannedWrite & { readonly content: string })[] = [];
+  const skillPath = path.join(dir, ".agents", "skills", "slop", "SKILL.md");
+  const prevSkill = readExisting(skillPath);
+  const managedUrl = managedSkillUrl(prevSkill);
 
   for (const agent of uniqueAgents) {
     const target = mcpConfigTarget(dir, agent);
     const prev = readExisting(target.filePath);
     const next = target.format === "toml"
       ? upsertMarkedBlock(prev, CODEX_START, CODEX_END, renderCodexBlock(mcpUrl))
-      : mergeMcpJson(prev, mcpUrl);
+      : mergeMcpJson(prev, mcpUrl, managedUrl);
     writes.push({ path: target.filePath, kind: "mcp", changed: prev !== next, content: next });
   }
 
-  const skillPath = path.join(dir, ".agents", "skills", "slop", "SKILL.md");
-  const prevSkill = readExisting(skillPath);
-  const nextSkill = renderSkillMarkdown(controlUrl, mcpUrl);
+  const instructions = renderAgentInstructions(controlUrl, mcpUrl);
+  const nextSkill = renderSkill(controlUrl);
   writes.push({ path: skillPath, kind: "skill", changed: prevSkill !== nextSkill, content: nextSkill });
 
   const agentsMdPath = path.join(dir, "AGENTS.md");
   const prevAgents = readExisting(agentsMdPath);
-  const nextAgents = upsertMarkedBlock(prevAgents, AGENTS_START, AGENTS_END, renderAgentsBlock(controlUrl, mcpUrl));
+  const nextAgents = upsertMarkedBlock(prevAgents, AGENTS_START, AGENTS_END, instructions);
   writes.push({ path: agentsMdPath, kind: "agents", changed: prevAgents !== nextAgents, content: nextAgents });
 
   if (!dryRun) {
@@ -156,5 +186,6 @@ export function connectAgents(options: {
     }
   }
 
-  return { agents: uniqueAgents, controlUrl, mcpUrl, dir, dryRun, files: writes };
+  const files = writes.map(({ path, kind, changed }) => ({ path, kind, changed }));
+  return { status: dryRun ? "planned" : "configured", agents: uniqueAgents, controlUrl, mcpUrl, dir, dryRun, files };
 }

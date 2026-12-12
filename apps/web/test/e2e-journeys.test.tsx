@@ -1,4 +1,4 @@
-// spec/handoff/index.md, "Story: Connect the agent I already use"; spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it"; spec/handoff/index.md, "Story: Start on my computer, continue in the browser"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/prd/index.md, "Story: Follow a link both ways"; spec/prd/index.md, "Story: See whether each rule holds"; spec/checks/index.md, "Story: Check every change"; spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client"; spec/agents/index.md, "Story: Bring my own subscriptions"; spec/agents/index.md, "Story: See my limits"; spec/agents/index.md, "Story: Keep working when a limit hits"; spec/builds/index.md, "Story: Build for every screen"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own"; spec/approvals/index.md, "Story: Answer from anywhere"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/keys/index.md, "Story: Redeem a key"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Close the organization"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/identity/index.md, "Story: Answer a support question"; spec/containers/index.md, "Story: Clean up after me"
+// spec/handoff/index.md, "Story: Connect the agent I already use"; spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it"; spec/handoff/index.md, "Story: Start on my computer, continue in the browser"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/prd/index.md, "Story: Follow a link both ways"; spec/prd/index.md, "Story: See whether each rule holds"; spec/checks/index.md, "Story: Check every change"; spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client"; spec/builds/index.md, "Story: Build for every screen"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own"; spec/approvals/index.md, "Story: Answer from anywhere"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/keys/index.md, "Story: Redeem a key"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Close the organization"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/identity/index.md, "Story: Answer a support question"; spec/containers/index.md, "Story: Clean up after me"
 // @vitest-environment happy-dom
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 import type { AddressInfo } from "node:net"
@@ -150,6 +150,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   const pending = new Set(["HBRK4472", "KQ7M2298"])
   const claimed = new Set<string>()
   const decisions: Array<{ readonly path: string; readonly body: Record<string, unknown> }> = []
+  const connections = [{ id: "grant-1", name: "Slop CLI", clientId: "terminal-1", scopes: ["openid", "mcp"], createdAt: new Date().toISOString() }]
   const signInReturns: Array<unknown> = []
   const resume = "R".repeat(32)
   let pendingConsent: string | undefined
@@ -381,15 +382,6 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
       ],
       sweeps: [{ id: "sw1", what: "Slept idle container harbor-0", savedCents: 420, minutesAgo: 120 }],
     },
-    "person:mara/agents/": {
-      accounts: [
-        { id: "a1", vendor: "claude", label: "Claude Max", way: "local", device: "MacBook Air", windows: [{ name: "5-hour", used: 0.65, resetsMin: 120 }] },
-        { id: "a2", vendor: "codex", label: "ChatGPT Pro", way: "box", windows: [{ name: "5-hour", used: 0.2, resetsMin: 200 }] },
-      ],
-      askBeforeSameVendor: true,
-      computers: [{ id: "c1", name: "MacBook Air", online: true, lastSeenMin: 0 }],
-      projects: [{ id: "harbor", name: "Harbor Booking", account: "a1" }],
-    },
     ...approval.frames,
     [`org:${organizationId}/approvals/mara`]: preferences,
   }
@@ -446,6 +438,18 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
       }
       if (path.startsWith("/auth/organization/") && req.headers["x-slop-person"] !== "mara") {
         return writeJson(req, res, 403, { code: "ACCOUNT_CHANGED" })
+      }
+      if (path.startsWith("/auth/agent-connections")) {
+        if (!signedIn || req.headers["x-slop-person"] !== "mara") return writeJson(req, res, 403, { code: "ACCOUNT_CHANGED" })
+        if (path === "/auth/agent-connections" && req.method === "GET") return writeJson(req, res, 200, { connections })
+        if (path === "/auth/agent-connections/disconnect" && req.method === "POST") {
+          const body = await readJsonBody(req)
+          decisions.push({ path, body })
+          const index = connections.findIndex((agent) => agent.id === body.id)
+          if (index < 0) return writeJson(req, res, 404, {})
+          connections.splice(index, 1)
+          return writeJson(req, res, 200, { success: true })
+        }
       }
       if (path === "/auth/organization/list") {
         if (!signedIn) return writeJson(req, res, 401, [])
@@ -1069,6 +1073,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     baseUrl,
     toolCalls,
     decisions,
+    connections,
     invalidateCallback: () => { invalidCallback = true },
     signInReturns,
     joinedOrg,
@@ -1450,7 +1455,8 @@ it(`Journey 1 — First app from my agent: connect Claude, confirm device code o
   const project = ids.make("ProjectId")
   const page = await mountLoopback("/connect", { signedIn: false, checkoutOrg: org, agentProject: project })
   await page.shows("Use your agent")
-  await page.shows("/plugin install slop")
+  await page.shows(`${window.location.origin}/mcp`)
+  await page.shows(`slop login --url ${window.location.origin}`)
 
   clickLink("Enter the code")
   await page.lands("/signin?device=1&back=%2Fconnect")
@@ -1839,33 +1845,34 @@ it(`Journey 4 — Client review: share link, client opens bare /r/:link, posts p
   await builder.close()
 }, journeyTimeout)
 
-it(`Journey 5 — A limit hits: live SSE window fills to 100%, Vendor Terms matrix enforced, same-vendor ask toggle, and Billing role gating (spec/agents/index.md, "Story: Bring my own subscriptions"; spec/agents/index.md, "Story: See my limits"; spec/agents/index.md, "Story: Keep working when a limit hits")`, async () => {
+it(`Journey 5 — Manage authorized agents across tabs and see setup steps for each vendor (spec/handoff/index.md, "Story: Connect the agent I already use")`, async () => {
   const page = await mountLoopback("/tidewater/agents")
-  await page.shows("Claude Max")
-  await page.shows("5-hour 65%")
+  await page.shows("terminal-1")
+  await clickButton("Disconnect")
+  await clickButton("Cancel")
+  assert.deepStrictEqual(page.srv.decisions, [])
+  await clickButton("Disconnect")
+  await clickButton("Confirm disconnect")
+  await page.shows("No authorized agents")
+  assert.deepStrictEqual(page.srv.decisions, [{ path: "/auth/agent-connections/disconnect", body: { id: "grant-1" } }])
+  page.srv.connections.push({ id: "grant-2", name: "Slop CLI", clientId: "terminal-2", scopes: ["mcp", "offline_access"], createdAt: new Date().toISOString() })
+  act(() => { window.dispatchEvent(new Event("pageshow")) })
+  await page.shows("terminal-2")
+  assert.notInclude(page.text(), "terminal-1")
+  assert.include(page.text(), "offline_access")
+  page.srv.connections.push({ id: "grant-3", name: "Slop CLI", clientId: "terminal-1", scopes: ["mcp"], createdAt: new Date().toISOString() })
+  act(() => { window.dispatchEvent(new Event("focus")) })
+  await page.shows("terminal-1")
+  assert.notInclude(page.text(), "Authorization removed")
+  assert.include(page.text(), "This agent still has access")
 
-  act(() => {
-    page.srv.publish("person:mara/agents/", {
-      accounts: [
-        { id: "a1", vendor: "claude", label: "Claude Max", way: "local", device: "MacBook Air", windows: [{ name: "5-hour", used: 1, resetsMin: 45 }] },
-        { id: "a2", vendor: "codex", label: "ChatGPT Pro", way: "box", windows: [{ name: "5-hour", used: 0.2, resetsMin: 200 }] },
-      ],
-      askBeforeSameVendor: true,
-      computers: [{ id: "c1", name: "MacBook Air", online: true, lastSeenMin: 0 }],
-      projects: [{ id: "harbor", name: "Harbor Booking", account: "a2" }],
-    })
-  })
-  await page.shows("5-hour 100%")
-
-  await clickButton("Add an account")
-  const vendorSelect = await vi.waitFor(() => document.querySelector<HTMLSelectElement>("#agent-vendor") ?? assert.fail("no vendor select"))
-  setSelect(vendorSelect, "grok")
-  const waySelect = document.querySelector<HTMLSelectElement>("#agent-way") ?? assert.fail("no way select")
-  assert.deepStrictEqual([...waySelect.options].map((o) => o.value), ["key"])
-  setSelect(vendorSelect, "codex")
-  assert.deepStrictEqual([...waySelect.options].map((o) => o.value), ["local", "box", "key"])
-  setSelect(vendorSelect, "claude")
-  assert.deepStrictEqual([...waySelect.options].map((o) => o.value), ["local", "box", "key"])
+  await clickButton("Connect agent")
+  const dialog = await vi.waitFor(() => document.querySelector('[role="dialog"]') ?? assert.fail("missing agent setup"))
+  for (const [name, vendor] of [["Grok Build", "grok"], ["Codex", "codex"], ["Claude", "claude"], ["Antigravity", "antigravity"], ["Muse", "muse"]] as const) {
+    const option = dialog.querySelector<HTMLButtonElement>(`[role="radio"][aria-label="${name}"]`) ?? assert.fail("Missing vendor")
+    act(() => option.click())
+    assert.strictEqual(dialog.querySelector("a")?.getAttribute("href"), `/connect?agent=${vendor}`)
+  }
   await page.close()
 
   const billingRole = await mountLoopback("/tidewater/agents", { role: "Billing" })

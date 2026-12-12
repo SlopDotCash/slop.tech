@@ -33,6 +33,7 @@
     "@vc/review": "workspace:*",
     "@vc/builds": "workspace:*",
     "better-auth": "catalog:",
+    "@better-auth/core": "catalog:",
     "@better-auth/mcp": "catalog:",
     "@better-auth/oauth-provider": "catalog:",
     "@better-auth/passkey": "catalog:"

@@ -105,15 +105,9 @@ const VC_SEED = {
   ],
   /* Connecting an agent from its terminal: the device code, what to type per vendor, and what to say first. */
   connect: {
-    code: "HBRK-4471", boxCode: "KQ7M-2290", link: "slop.tech/device",
+    code: "HBRK-4471", boxCode: "KQ7M-2290", link: "slop.tech/signin",
     says: ["Build a booking page for my yoga studio with class passes", "Run the checks and give me the preview link", "What has this project cost this month?"],
-    installs: {
-      claude: { cmd: "/plugin install slop", sign: ">", or: "Claude Desktop: Settings → Connectors → add slop.tech" },
-      codex: { cmd: "npx slop connect codex", sign: "$", or: "ChatGPT: add the slop.tech app" },
-      antigravity: { cmd: "npx slop connect antigravity", sign: "$" },
-      grok: { cmd: "npx slop connect grok", sign: "$" },
-      muse: { cmd: "npx slop connect muse", sign: "$" },
-    },
+    login: "slop login --url https://slop.tech",
     heavy: [["pnpm install", "ok", 3], ["pnpm check", "run", 131], ["pnpm build", "off", 0]],
   },
   github: {

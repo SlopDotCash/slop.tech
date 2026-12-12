@@ -2,7 +2,7 @@
 import { type AskId, ids, type OrgId, type PersonId, type ProjectId } from "@vc/kit"
 import { clearHomeDraft, scopeHomeDraft } from "./attachments.ts"
 import { href } from "./routes.ts"
-import { type AccessChange, type AccountAccess, decodeCurrent, decodeDevices, decodePasskeys } from "./screens/account/access.vibe"
+import { type AccessChange, accessChecks, type AccountAccess, type AgentConnection, decodeConnections, decodeCurrent, decodeDevices, decodePasskeys } from "./screens/account/access.vibe"
 import { browserOrigin, type DeviceReturn } from "./screens/public/code.ts"
 import { type ConsentRequest, type ConsentReturn, type ConsentReview, consentRedirect, readConsent } from "./screens/public/consentReturn.ts"
 import { type CodeAsk, type DeviceDecision, type DeviceRequest, reviewDevice } from "./screens/public/device.vibe"
@@ -60,6 +60,8 @@ export service Session {
   readonly verifyStepUp?: (stepUp: StepUp) => void!SignInRefused
   readonly hasPasskey?: (person: PersonId) => boolean!SignInRefused
   readonly registerPasskey?: (person?: PersonId) => void!SignInRefused
+  readonly agentConnections?: (person: PersonId) => ReadonlyArray<AgentConnection>!SignInRefused
+  readonly disconnectAgent?: (person: PersonId, id: AgentConnection["id"]) => void!SignInRefused
   readonly accountAccess?: (person: PersonId) => AccountAccess!SignInRefused
   readonly changeAccess?: (person: PersonId, change: AccessChange) => void!SignInRefused
   readonly createOrganization?: (draft: OrganizationDraft) => OrgLink!SignInRefused
@@ -96,6 +98,23 @@ export effect function registerPasskey(person?: PersonId) {
   const session = try Session
   if (session.registerPasskey === undefined) throw new SignInRefused({ reason: "Passkey registration is unavailable." })
   try session.registerPasskey(person)
+}
+
+export function agentConnections(person: PersonId) {
+  return Stream.switchMap(accessChecks, (available) => {
+    if (!available) return Stream.make(null)
+    return Stream.fromEffect(effect {
+      const session = try Session
+      if (!session.agentConnections) throw new SignInRefused({ reason: "Agent access is unavailable." })
+      return try session.agentConnections(person)
+    })
+  })
+}
+
+export effect function disconnectAgent(person: PersonId, id: AgentConnection["id"]) {
+  const session = try Session
+  if (!session.disconnectAgent) throw new SignInRefused({ reason: "Could not disconnect this agent." })
+  try session.disconnectAgent(person, id)
 }
 
 export effect function accountAccess(person: PersonId) {
@@ -665,6 +684,15 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
         const passkeys = Schema.decodeUnknownEffect(Schema.Array(PasskeyId))(body) catch () => undefined
         if (passkeys === undefined) throw new SignInRefused({ reason: "Could not check your passkeys." })
         return passkeys.length > 0
+      },
+      effect agentConnections(person: PersonId) {
+        const listed = decodeConnections(try accountRequest(person, "agent-connections"))
+        if (Option.isNone(listed)) throw new SignInRefused({ reason: "Could not verify your authorized agents." })
+        return listed.value.connections
+      },
+      effect disconnectAgent(person: PersonId, id: AgentConnection["id"]) {
+        const result = try accountRequest(person, "agent-connections/disconnect", { id })
+        if (!isRecord(result) || result.success !== true) throw new SignInRefused({ reason: "Could not confirm the disconnect." })
       },
       effect accountAccess(person: PersonId) {
         const current = decodeCurrent(try accountRequest(person, "get-session"))

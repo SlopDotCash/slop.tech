@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { requireMcpAuth } from "@better-auth/mcp";
 import { runPromise } from "effect/Effect";
+import { agentAuthorized } from "../../src/agent-connections.auth.vibe";
 import { agentScope, ensureAuthSchema, isSlug, makeAuth, mcpResource, memberRoles, type Auth } from "../../src/auth.vibe";
 import { systemClock, twinClock } from "../../src/clock.vibe";
 import { may, seated, type Permission, type Role } from "../../gen/identity.ts";
@@ -144,11 +145,18 @@ const credentialOf = (request: Request) => {
 
 const signIn = () => new Response("sign in with a slop.tech token\n", { status: 401, headers: { "www-authenticate": 'Basic realm="slop.tech"' } });
 
+const approvedAgent = (auth: Auth, origin: string, handler: (subject: string, scope: unknown) => Promise<Response>) =>
+  requireMcpAuth(auth, async (_verified, claims) => {
+    const { sub, client_id, azp, slop_grant, scope } = claims;
+    if (!sub || !await agentAuthorized(auth.options.database, sub, client_id ?? azp, slop_grant)) return signIn();
+    return handler(sub, scope);
+  }, { resource: mcpResource(origin), requiredScopes: [agentScope] });
+
 const asAgent = (auth: Auth, origin: string, request: Request, handler: (subject: string) => Promise<Response>) => {
   const token = credentialOf(request);
   if (!token) return Promise.resolve(signIn());
   const bearer = new Request(request.url, { method: "GET", headers: { authorization: `Bearer ${token}` } });
-  return requireMcpAuth(auth, (_verified, claims) => (typeof claims.sub === "string" && claims.sub !== "" ? handler(claims.sub) : Promise.resolve(signIn())), { resource: mcpResource(origin), requiredScopes: [agentScope] })(bearer);
+  return approvedAgent(auth, origin, handler)(bearer);
 };
 
 const identityRoles: ReadonlyMap<string, Role> = new Map(Object.entries(memberRoles));
@@ -207,7 +215,7 @@ export default {
     const auth = await authFor(env, url.origin);
     if (url.pathname.startsWith("/auth/") || url.pathname.startsWith("/.well-known/")) return auth.handler(request);
     if (url.pathname === "/mcp") {
-      return requireMcpAuth(auth, (_request, claims) => answerMcp(request, claims.sub, claims.scope), { resource: mcpResource(url.origin) })(request);
+      return approvedAgent(auth, url.origin, (subject, scope) => answerMcp(request, subject, scope))(request);
     }
     if (url.pathname === "/spike/mail" || url.pathname === "/spike/pushes") {
       if (!(await isOperator(env, request))) return Response.json({ error: "operator only" }, { status: 401 });

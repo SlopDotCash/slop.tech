@@ -3,9 +3,10 @@
 import { assert, it } from "@effect/vitest"
 import { reservedSlugs } from "@vc/kit"
 import { ManagedRuntime } from "effect"
+import { DetachedWindowAPI } from "happy-dom"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
-import { afterEach, vi } from "vitest"
+import { afterEach, onTestFinished, vi } from "vitest"
 import { App } from "../src/App.tsx"
 import { navigate } from "../src/location.ts"
 import { href, orgPlaces, type Pattern, routes } from "../src/routes.ts"
@@ -56,6 +57,10 @@ const typeCode = (code: string) => {
 const journey = 60_000
 
 it(`Connect the agent I already use: home shows slop.tech branding, Open in your agent deeplinks below the chat with inline prices, examples and no header Pricing/agent link, or Open app button, and device codes keep a way back only to this site (spec/handoff/index.md, "Story: Connect the agent I already use"; spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it"; spec/projects/index.md, "Story: Start a project from a prompt")`, async () => {
+  const browser = "happyDOM" in window && window.happyDOM instanceof DetachedWindowAPI ? window.happyDOM : assert.fail("No test browser")
+  const before = window.location.href
+  onTestFinished(() => browser.setURL(before))
+  browser.setURL("https://slop.tech")
   const home = open("/")
   await home.shows("Open in your agent")
   await vi.waitFor(() => assert.strictEqual(document.title, "slop.tech"))
@@ -82,37 +87,58 @@ it(`Connect the agent I already use: home shows slop.tech branding, Open in your
     [["Sign in", "/signin?mode=in"]],
   )
 
-  const agentSection = document.querySelector('section[aria-labelledby="open-in-agent-heading"]') ?? assert.fail("no agent deeplink section")
+  const agentSection = () => document.querySelector('section[aria-labelledby="open-in-agent-heading"]') ?? assert.fail("no agent deeplink section")
   const promptForm = document.querySelector("main form") ?? assert.fail("no prompt form")
-  assert.isTrue(Boolean(promptForm.compareDocumentPosition(agentSection) & Node.DOCUMENT_POSITION_FOLLOWING))
+  assert.isTrue(Boolean(promptForm.compareDocumentPosition(agentSection()) & Node.DOCUMENT_POSITION_FOLLOWING))
 
-  const expectedPrompt = "Connect to https://slop.tech and help me build an app."
-  const encoded = encodeURIComponent(expectedPrompt)
-  const expectedLinks = [
-    ["Claude Desktop", `claude://claude.ai/new?q=${encoded}`],
-    ["Antigravity Desktop", `antigravity://open?prompt=${encoded}`],
-    ["Grok Build", `cursor://anysphere.cursor-deeplink/prompt?text=${encodeURIComponent(encoded)}`],
-    ["ChatGPT Desktop", `codex://threads/new?prompt=${encoded}&mode=chat`],
-  ] as const
-  const agentAnchors = [...agentSection.querySelectorAll<HTMLAnchorElement>("a")]
-  assert.deepStrictEqual(
-    agentAnchors.map((a) => [a.textContent?.trim(), a.getAttribute("href")]),
-    expectedLinks.map(([label, hrefValue]) => [label, hrefValue]),
-  )
-
-  const promptArea = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="What do you want to build?"]') ?? assert.fail("no prompt textarea")
-  act(() => {
-    Reflect.set(HTMLTextAreaElement.prototype, "value", "Yoga studio booking", promptArea)
-    promptArea.dispatchEvent(new Event("input", { bubbles: true }))
-  })
-  const draftEncoded = encodeURIComponent("Connect to https://slop.tech and build: Yoga studio booking")
-  await vi.waitFor(() =>
-    assert.strictEqual(
-      agentSection.querySelector<HTMLAnchorElement>('a[href^="claude://"]')?.getAttribute("href"),
-      `claude://claude.ai/new?q=${draftEncoded}`,
-    ),
-  )
+  const verifyLinks = (prompt: string) => {
+    const encoded = encodeURIComponent(prompt)
+    const anchors = [...agentSection().querySelectorAll<HTMLAnchorElement>("a")]
+    assert.deepStrictEqual(anchors.map((a) => [a.textContent?.trim(), a.getAttribute("href")]), [
+      ["Claude Desktop", `claude://claude.ai/new?q=${encoded}`],
+      ["Antigravity Desktop", `antigravity://open?prompt=${encoded}`],
+      ["Grok Build", `cursor://anysphere.cursor-deeplink/prompt?text=${encodeURIComponent(encoded)}`],
+      ["ChatGPT Desktop", `codex://threads/new?prompt=${encoded}&mode=chat`],
+    ])
+    return anchors[0] ?? assert.fail("No launcher")
+  }
+  const typeDraft = (text: string) => {
+    const input = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="What do you want to build?"]') ?? assert.fail("no prompt textarea")
+    act(() => {
+      Reflect.set(HTMLTextAreaElement.prototype, "value", text, input)
+      input.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+  }
+  verifyLinks("Connect to https://slop.tech and help me build an app.")
+  typeDraft("Yoga studio booking")
+  verifyLinks("Connect to https://slop.tech and build: Yoga studio booking")
   await home.close()
+
+  for (const [address, target] of [
+    ["https://staging.slop.tech", "https://staging.slop.tech"],
+    ["https://staging.slop.tech.example.com", "https://slop.tech"],
+  ] as const) {
+    browser.setURL(address)
+    const page = open("/")
+    await page.shows("Open in your agent")
+    typeDraft("My workspace")
+    const prompt = `Connect to ${target} and build: My workspace`
+    const launcher = verifyLinks(prompt)
+    launcher.addEventListener("click", (click) => click.preventDefault(), { once: true })
+    act(() => launcher.click())
+    await vi.waitFor(async () => assert.strictEqual(await navigator.clipboard.readText(), prompt))
+    await page.close()
+    const setup = open("/connect?agent=codex")
+    if (address === target) {
+      await setup.shows(`${target}/mcp`)
+      await setup.shows(`slop connect codex --url ${target}`)
+    } else {
+      await vi.waitFor(() => assert.isNotNull(document.querySelector(`a[href="${target}/connect?agent=codex"]`)))
+      assert.notInclude(setup.text(), address)
+    }
+    await setup.close()
+  }
+  browser.setURL(before)
 
   const unknown = open("/signin?code=HBRK-4471&agent=codex")
   await unknown.shows("That code is wrong or expired. Run the command again.")

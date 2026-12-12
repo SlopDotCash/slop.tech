@@ -209,7 +209,7 @@ function stageBrief(
   });
 }
 
-function verifyBrowserSignIn({ origin, cookie, email }: { origin: string; cookie: string; email: string }) {
+function verifyBrowserSignIn({ origin, cookie, email, otherCookie }: { origin: string; cookie: string; email: string; otherCookie: string }) {
   return Effect.promise(async () => {
     const initialize = async (token: string, extra: Record<string, string> = {}) => {
       const response = await fetch(`${origin}/mcp`, {
@@ -280,16 +280,36 @@ function verifyBrowserSignIn({ origin, cookie, email }: { origin: string; cookie
     await expect.poll(background).toBe(dark);
     await page.emulateMedia({ colorScheme: "light" });
     await expect.poll(background).toBe(light);
-    for (const [decision, scope] of [["deny", "openid mcp"], ["approve", "openid profile email offline_access mcp"], ["approve", "openid"]] as const) {
-      const code = await requestDeviceCode(origin, { computerName: "Founder laptop", scope });
+    const registration = await fetch(`${origin}/auth/oauth2/register`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        client_name: "Planning agent", redirect_uris: ["http://127.0.0.1:33418/callback"], token_endpoint_auth_method: "none",
+        grant_types: ["urn:ietf:params:oauth:grant-type:device_code", "refresh_token"], response_types: [],
+      }),
+    });
+    expect(registration.ok).toBe(true);
+    const planner = Schema.decodeUnknownSync(Schema.Struct({ client_id: Schema.NonEmptyString }))(await registration.json()).client_id;
+    for (const [decision, scope, clientId] of [
+      ["deny", "openid mcp"], ["approve", "openid profile email offline_access mcp"], ["approve", "openid"], ["approve", "openid offline_access mcp", planner],
+    ] as const) {
+      const code = await requestDeviceCode(origin, { computerName: "Founder laptop", scope, clientId });
       expect(code.expiresIn).toBe(900);
       expect(new URL(code.verificationUri).pathname).toBe("/signin");
-      const review = await fetch(`${origin}/auth/device?user_code=${encodeURIComponent(code.userCode)}`, { headers: { cookie } });
+      const lookup = `${origin}/auth/device?user_code=${encodeURIComponent(code.userCode)}`;
+      const registrationUrl = `${origin}/auth/oauth2/public-client?client_id=${encodeURIComponent(code.clientId)}`;
+      if (!code.verificationUriComplete) throw new Error("The CLI is missing its verification URL");
+      const [review, app] = scope === "openid"
+        ? await Promise.all([fetch(lookup, { headers: { cookie } }), fetch(registrationUrl, { headers: { cookie } })])
+        : await Promise.all([
+            page.waitForResponse(lookup, { timeout: 10000 }),
+            page.waitForResponse(registrationUrl, { timeout: 10000 }),
+            page.goto(code.verificationUriComplete),
+          ]);
       expect(await review.json()).toMatchObject({
         status: "pending", user_code: code.userCode, client_id: code.clientId, scope, resource: `${origin}/mcp`,
       });
-      const app = await fetch(`${origin}/auth/oauth2/public-client?client_id=${encodeURIComponent(code.clientId)}`, { headers: { cookie } });
-      expect(await app.json()).toMatchObject({ client_id: code.clientId, client_name: "Slop CLI on Founder laptop" });
+      const name = clientId === planner ? "Planning agent" : "Slop CLI on Founder laptop";
+      expect(await app.json()).toMatchObject({ client_id: code.clientId, client_name: name });
       const target = `${origin}/auth/device/${decision}`;
       if (scope === "openid") {
         const answer = await fetch(target, {
@@ -297,8 +317,6 @@ function verifyBrowserSignIn({ origin, cookie, email }: { origin: string; cookie
         });
         expect(await answer.json()).toEqual({ success: true });
       } else {
-        if (!code.verificationUriComplete) throw new Error("The CLI is missing its verification URL");
-        await page.goto(code.verificationUriComplete);
         const choice = page.getByRole("button", { name: decision === "approve" ? "Approve" : "Deny", exact: true });
         const [answer] = await Promise.all([
           page.waitForResponse((response) => response.url() === target && response.request().method() === "POST", { timeout: 15000 }),
@@ -311,21 +329,87 @@ function verifyBrowserSignIn({ origin, cookie, email }: { origin: string; cookie
         await expect(redeem()).rejects.toThrow(/denied/);
         continue;
       }
-      const { accessToken } = await redeem();
+      const { accessToken, refreshToken } = await redeem();
       await expect(redeem()).rejects.toThrow();
       const user = await fetch(`${origin}/auth/oauth2/userinfo`, { headers: as(accessToken) });
       expect(user.status).toBe(200);
-      expect(await user.json()).toMatchObject(scope.includes("email") ? { sub: expect.any(String), email } : { sub: expect.any(String) });
+      const identity = Schema.decodeUnknownSync(Schema.Struct({ sub: Schema.NonEmptyString, email: Schema.optional(Schema.String) }))(await user.json());
+      if (scope.includes("email")) expect(identity.email).toBe(email);
+      const endpoint = `${origin}/auth/agent-connections`;
+      const headers = { "x-slop-person": identity.sub };
+      const connections = async () => {
+        const listed = await page.request.get(endpoint, { headers });
+        expect(listed.status()).toBe(200);
+        return Schema.decodeUnknownSync(Schema.Struct({
+          connections: Schema.Array(Schema.Struct({
+            id: Schema.NonEmptyString, clientId: Schema.NonEmptyString, name: Schema.NonEmptyString,
+            scopes: Schema.Array(Schema.String), createdAt: Schema.DateFromString,
+          })),
+        }))(await listed.json(), { onExcessProperty: "error" }).connections;
+      };
       if (scope === "openid") {
         expect([await initialize(accessToken), await initialize(accessToken, { cookie })]).toEqual([401, 401]);
       } else {
         expect(await initialize(accessToken)).toBe(200);
       }
+      const listed = await connections();
+      expect(listed).toHaveLength(1);
+      const [grant] = listed;
+      if (!grant) throw new Error("Missing approved device");
+      expect(grant).toMatchObject({ clientId: code.clientId, name, scopes: expect.arrayContaining(scope.split(" ")) });
+      const disconnect = () => page.evaluate(async ({ endpoint, headers, id }) => {
+        const response = await fetch(`${endpoint}/disconnect`, {
+          method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify({ id }),
+        });
+        return { status: response.status, result: response.ok ? await response.json() : undefined };
+      }, { endpoint, headers, id: grant.id });
+      const bearerOnly = await fetch(`${endpoint}/disconnect`, {
+        method: "POST", headers: { ...as(accessToken), ...headers, origin }, body: JSON.stringify({ id: grant.id }),
+      });
+      expect([401, 403]).toContain(bearerOnly.status);
+      expect(await initialize(accessToken)).toBe(scope === "openid" ? 401 : 200);
+      if (clientId === planner) {
+        const other = await fetch(`${origin}/auth/get-session`, { headers: { cookie: otherCookie } });
+        const otherPerson = Schema.decodeUnknownSync(Schema.Struct({ user: Schema.Struct({ id: Schema.NonEmptyString }) }))(await other.json()).user.id;
+        const stranger = { cookie: otherCookie, "x-slop-person": otherPerson };
+        expect(otherPerson).not.toBe(identity.sub);
+        expect(await (await fetch(endpoint, { headers: stranger })).json()).toEqual({ connections: [] });
+        const forbidden = await fetch(`${endpoint}/disconnect`, {
+          method: "POST", headers: { ...stranger, origin, "content-type": "application/json" }, body: JSON.stringify({ id: grant.id }),
+        });
+        expect(forbidden.status).toBe(404);
+        expect(await initialize(accessToken)).toBe(200);
+        await page.goto(`${origin}/account/sign-in`);
+        await page.getByRole("button", { name: "Authorized agents", exact: true }).click({ timeout: 10000 });
+        await page.getByRole("button", { name: `Disconnect ${name} (${grant.clientId})` }).click({ timeout: 10000 });
+        const [removed] = await Promise.all([
+          page.waitForResponse(`${endpoint}/disconnect`, { timeout: 10000 }),
+          page.getByRole("button", { name: "Confirm disconnect" }).click({ timeout: 10000 }),
+        ]);
+        expect(removed.status()).toBe(200);
+        await page.getByRole("status").filter({ hasText: "Authorization removed" }).waitFor({ timeout: 10000 });
+      } else {
+        expect(await disconnect()).toEqual({ status: 200, result: { success: true } });
+      }
+      expect(await connections()).toEqual([]);
+      expect((await disconnect()).status).toBe(404);
+      expect(await initialize(accessToken)).toBe(401);
+      expect((await fetch(`${origin}/auth/oauth2/userinfo`, { headers: as(accessToken) })).status).toBe(401);
+      if (clientId === planner) {
+        if (!refreshToken) throw new Error("The offline agent did not receive a refresh token");
+        const refresh = await fetch(code.tokenEndpoint, {
+          method: "POST", body: new URLSearchParams({
+            grant_type: "refresh_token", refresh_token: refreshToken, client_id: clientId, resource: `${origin}/mcp`,
+          }),
+        });
+        expect(refresh.status).toBe(400);
+        expect(await refresh.json()).toMatchObject({ error: "invalid_grant" });
+      }
     }
   });
 }
 
-test("Work as a team and fund the wallet: a founder signs in, keeps one credit after Stripe retries, and opens the project's Git repository (spec/identity/index.md, \"Story: Work as a team\"; spec/identity/index.md, \"Story: Sign in and stay signed in\"; spec/approvals/index.md, \"Story: Answer from anywhere\"; spec/billing/index.md, \"A top-up is at least $10\"; spec/projects/index.md, \"Story: Keep my work mine\"; spec/chat/index.md, \"Story: Attach files to a prompt or message\")", Effect.gen(function* () {
+test("Work as a team and fund the wallet: a founder signs in, disconnects an authorized agent, keeps one credit after Stripe retries, and opens the project's Git repository (spec/identity/index.md, \"Story: Work as a team\"; spec/identity/index.md, \"Story: Sign in and stay signed in\"; spec/handoff/index.md, \"Story: Connect the agent I already use\"; spec/approvals/index.md, \"Story: Answer from anywhere\"; spec/billing/index.md, \"A top-up is at least $10\"; spec/projects/index.md, \"Story: Keep my work mine\"; spec/chat/index.md, \"Story: Attach files to a prompt or message\")", Effect.gen(function* () {
   const { control: url } = yield* urls;
   const origin = new URL(url).origin;
   const post = (route: string, body: unknown, headers: Record<string, string> = {}) => Effect.promise(() => fetch(`${url}${route}`, {
@@ -345,7 +429,9 @@ test("Work as a team and fund the wallet: a founder signs in, keeps one credit a
   const email = "checkout-owner@slop.test";
   const cookie = yield* signIn(email);
 
-  yield* verifyBrowserSignIn({ origin, cookie, email });
+  const teammate = "checkout-builder@slop.test";
+  const builderCookie = yield* signIn(teammate);
+  yield* verifyBrowserSignIn({ origin, cookie, email, otherCookie: builderCookie });
 
   const create = yield* post("/auth/organization/create", { name: "Checkout founder", slug: "workerd-checkout-founder" }, { cookie });
   expect(create.status).toBe(200);
@@ -423,8 +509,6 @@ test("Work as a team and fund the wallet: a founder signs in, keeps one credit a
     expect(refs.headers.get("content-type")).toContain("application/x-git-upload-pack-advertisement");
     expect(yield* Effect.promise(() => refs.text())).toContain("# service=git-upload-pack");
   }).pipe(Effect.retry({ schedule: Schedule.spaced("100 millis"), times: 30 }));
-  const teammate = "checkout-builder@slop.test";
-  const builderCookie = yield* signIn(teammate);
   const cloneStatus = async () => {
     const refs = await fetch(`${url}/git/${org}/${todoProject}.git/info/refs?service=git-upload-pack`, { headers: { cookie: builderCookie } });
     await refs.body?.cancel();

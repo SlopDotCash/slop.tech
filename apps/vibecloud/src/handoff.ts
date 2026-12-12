@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { Effect } from "effect";
-import { callControlTool, type FetchLike } from "./client.ts";
+import { asRecord, asString, callControlTool, type FetchLike } from "./client.ts";
 import { loadSession } from "./config.ts";
 import { runGit } from "./git.ts";
 
@@ -75,14 +75,6 @@ export interface DaemonSummary {
   readonly events: readonly HeartbeatEvent[];
 }
 
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
-}
-
-function asString(value: unknown): string | undefined {
-  return typeof value === "string" && value !== "" ? value : undefined;
-}
-
 function buildUntrackedPatch(repoRoot: string, relPath: string): string {
   const fullPath = path.join(repoRoot, relPath);
   if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) return "";
@@ -135,7 +127,7 @@ export async function handoffWork(options: HandoffOptions): Promise<HandoffResul
   const work = await captureLocalWork(options.dir);
   const target = options.target ?? "cloud";
   const note = options.note?.trim() ?? "";
-  const org = options.org?.trim() || session.user?.org || "default";
+  const org = options.org?.trim() || session.defaultOrg || "default";
   const project = options.project?.trim() || path.basename(work.repoRoot);
   const thread = options.threadId?.trim() || "thread_current";
   const wireTarget = target === "local" ? "Local" : "Cloud";
@@ -160,9 +152,14 @@ export async function handoffWork(options: HandoffOptions): Promise<HandoffResul
     { fetchImpl: options.fetchImpl },
   );
   if (!outcome.ok) throw new Error(`Handoff failed: ${outcome.error}`);
-  const val = asRecord(outcome.value) ?? {};
+  const val = asRecord(outcome.value);
+  const threadId = asString(val?.threadId) ?? asString(val?.thread);
+  if (val?.ok !== true || val.error !== undefined || !threadId || threadId !== thread || (val.org !== undefined && val.org !== org)
+    || (val.project !== undefined && val.project !== project) || (val.target !== undefined && val.target !== wireTarget)) {
+    throw new Error("Control did not confirm the requested handoff. Keep your local changes.");
+  }
   return {
-    threadId: asString(val.threadId) ?? asString(val.thread) ?? thread,
+    threadId,
     target,
     branch: work.branch,
     commitSha: work.commitSha,
@@ -198,12 +195,15 @@ export async function runHandoffDaemon(options: DaemonOptions): Promise<DaemonSu
       ? (beat === 1 || snapshotKey !== lastSnapshotKey)
       : await options.isActiveImpl(beat);
     lastSnapshotKey = snapshotKey;
-    if (explicitActive) lastActivityAt = currentNow;
+    if (explicitActive) {
+      lastActivityAt = currentNow;
+      quietNotified = false;
+    }
 
     const quietMs = Math.max(0, currentNow - lastActivityAt);
     const quiet = quietMs >= quietThresholdMs;
     const timestamp = new Date(currentNow).toISOString();
-    const org = options.org?.trim() || session.user?.org || "default";
+    const org = options.org?.trim() || session.defaultOrg || "default";
     const project = options.project?.trim() || path.basename(work.repoRoot);
     const thread = options.threadId?.trim() || "thread_current";
 
@@ -227,11 +227,10 @@ export async function runHandoffDaemon(options: DaemonOptions): Promise<DaemonSu
       { fetchImpl: options.fetchImpl },
     );
     if (!beatOutcome.ok) throw new Error(`Heartbeat failed: ${beatOutcome.error}`);
+    if (asRecord(beatOutcome.value)?.ok !== true) throw new Error("Control did not acknowledge the heartbeat.");
 
     if (quiet && !quietNotified) {
-      quietNotified = true;
-      quietAtBeat = beat;
-      await callControlTool<Record<string, unknown>>(
+      const offer = await callControlTool<Record<string, unknown>>(
         session.controlUrl,
         session.accessToken,
         "handoff_handOff",
@@ -248,6 +247,10 @@ export async function runHandoffDaemon(options: DaemonOptions): Promise<DaemonSu
         },
         { fetchImpl: options.fetchImpl },
       );
+      if (!offer.ok) throw new Error(`Cloud handoff offer failed: ${offer.error}`);
+      if (asRecord(offer.value)?.offeredCloud !== true) throw new Error("Control did not confirm the cloud handoff offer.");
+      quietNotified = true;
+      quietAtBeat ??= beat;
     }
 
     const event: HeartbeatEvent = { beat, timestamp, quiet, quietMs, branch: work.branch, uncommittedCount: work.uncommittedFiles.length };
@@ -257,5 +260,5 @@ export async function runHandoffDaemon(options: DaemonOptions): Promise<DaemonSu
     if (beat < maxBeats && !options.signal?.aborted) await sleep(intervalMs);
   }
 
-  return { beatsSent: events.length, wentQuiet: quietNotified, quietAtBeat, events };
+  return { beatsSent: events.length, wentQuiet: quietAtBeat !== null, quietAtBeat, events };
 }

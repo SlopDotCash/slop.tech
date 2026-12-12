@@ -1,0 +1,136 @@
+// spec/handoff/index.md, "Story: Connect the agent I already use"
+import { defineRequestState } from "@better-auth/core/context"
+import { DEVICE_CODE_GRANT_TYPE, type OAuthProviderExtension } from "@better-auth/oauth-provider"
+import type { BetterAuthPlugin } from "better-auth"
+import { APIError, createAuthEndpoint, createAuthMiddleware, getSessionFromCtx } from "better-auth/api"
+import { generateRandomString } from "better-auth/crypto"
+import { type AuthD1Database, isAuthD1 } from "./db.vibe"
+
+export async function ensureAgentConnections(db: AuthD1Database) {
+  await db.prepare(`CREATE TABLE IF NOT EXISTS control_agent_connection (
+    id TEXT PRIMARY KEY,
+    userId TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,
+    clientId TEXT NOT NULL REFERENCES oauthClient(clientId) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    scopes TEXT NOT NULL,
+    createdAt TEXT NOT NULL,
+    UNIQUE(userId, clientId)
+  )`).run()
+  await db.prepare(`CREATE TRIGGER IF NOT EXISTS control_disconnect_agent AFTER DELETE ON control_agent_connection BEGIN
+    DELETE FROM oauthConsent WHERE userId = OLD.userId AND clientId = OLD.clientId;
+    DELETE FROM oauthAccessToken WHERE userId = OLD.userId AND clientId = OLD.clientId;
+    DELETE FROM oauthRefreshToken WHERE userId = OLD.userId AND clientId = OLD.clientId;
+  END`).run()
+}
+
+const directory = Schema.decodeUnknownSync(Schema.declare(isAuthD1))
+
+const decodeConnection = Schema.decodeUnknownSync(Schema.Struct({
+  id: Schema.NonEmptyString,
+  clientId: Schema.NonEmptyString,
+  name: Schema.NonEmptyString,
+  scopes: Schema.fromJsonString(Schema.Array(Schema.NonEmptyString)),
+  createdAt: Schema.NonEmptyString,
+}))
+
+const issuingGrant = defineRequestState<string>(() => "")
+const refreshGrant = (token: unknown) => typeof token === "string" ? token.split(".", 1)[0] : undefined
+const activeToken = Schema.decodeUnknownOption(Schema.Struct({
+  active: Schema.Literal(true),
+  sub: Schema.NonEmptyString,
+  client_id: Schema.NonEmptyString,
+  slop_grant: Schema.optional(Schema.NonEmptyString),
+}))
+
+export async function generateAgentRefreshToken() {
+  const grant = await issuingGrant.get()
+  if (!grant) throw new APIError("BAD_REQUEST", { error: "invalid_grant" })
+  return `${grant}.${generateRandomString(48, "a-z", "A-Z", "0-9")}`
+}
+
+export async function agentAuthorized(database: unknown, userId: string, clientId: unknown, id: unknown) {
+  if (typeof id !== "string" || !id || typeof clientId !== "string" || !clientId) return false
+  const row = await directory(database).prepare("SELECT id FROM control_agent_connection WHERE id = ? AND userId = ? AND clientId = ?")
+    .bind(id, userId, clientId).first()
+  return row !== null
+}
+
+export const agentClaims = {
+  claims: {
+    async accessToken({ ctx, user, client, scopes, grantType }) {
+      if (!user || !grantType) return {}
+      const db = directory(ctx.context.options.database)
+      const clientId = client.clientId
+      if (grantType === "refresh_token") {
+        const id = refreshGrant(ctx.body?.refresh_token)
+        if (!id || !await agentAuthorized(db, user.id, clientId, id)) throw new APIError("BAD_REQUEST", { error: "invalid_grant" })
+        await issuingGrant.set(id)
+        return { slop_grant: id }
+      }
+      if (grantType !== "authorization_code" && grantType !== DEVICE_CODE_GRANT_TYPE) return {}
+      const id = await db.prepare(`INSERT INTO control_agent_connection (id, userId, clientId, name, scopes, createdAt)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(userId, clientId) DO UPDATE SET name = excluded.name, scopes = (
+          SELECT json_group_array(value) FROM (
+            SELECT value FROM json_each(control_agent_connection.scopes)
+            UNION SELECT value FROM json_each(excluded.scopes)
+          )
+        ) RETURNING id`).bind(generateRandomString(32), user.id, clientId, client.name?.trim() || clientId,
+          JSON.stringify(scopes), new Date().toISOString()).first<string>("id")
+      if (!id) throw new APIError("INTERNAL_SERVER_ERROR")
+      await issuingGrant.set(id)
+      return { slop_grant: id }
+    },
+    async userInfo({ ctx, user, jwt }) {
+      if (!await agentAuthorized(ctx.context.options.database, user.id, jwt.client_id ?? jwt.azp, jwt.slop_grant)) {
+        throw new APIError("UNAUTHORIZED", { error: "invalid_token" })
+      }
+      return {}
+    },
+  },
+} satisfies OAuthProviderExtension
+
+async function browserOwner(ctx: Parameters<typeof getSessionFromCtx>[0]) {
+  ctx.setHeader("cache-control", "no-store")
+  const session = await getSessionFromCtx(ctx, { disableCookieCache: true })
+  if (!session) throw new APIError("UNAUTHORIZED")
+  if (ctx.headers?.has("authorization") || session.user.id !== ctx.headers?.get("x-slop-person")) {
+    throw new APIError("FORBIDDEN")
+  }
+  return session.user.id
+}
+
+export const agentConnections = {
+  id: "slop-agent-connections",
+  hooks: {
+    after: [{
+      matcher: (ctx) => ctx.path === "/oauth2/introspect",
+      handler: createAuthMiddleware(async (ctx) => {
+        const token = activeToken(ctx.context.returned)
+        if (Option.isNone(token)) return
+        const { sub, client_id, slop_grant } = token.value
+        const id = slop_grant ?? refreshGrant(ctx.body?.token)
+        if (!await agentAuthorized(ctx.context.options.database, sub, client_id, id)) return ctx.json({ active: false })
+      }),
+    }],
+  },
+  endpoints: {
+    listAgentConnections: createAuthEndpoint("/agent-connections", { method: "GET" }, async (ctx) => {
+      const userId = await browserOwner(ctx)
+      const rows = await directory(ctx.context.options.database).prepare(`SELECT id, clientId, name, scopes, createdAt
+        FROM control_agent_connection WHERE userId = ? ORDER BY createdAt DESC, id`).bind(userId).all()
+      return ctx.json({ connections: rows.results.map((row) => decodeConnection(row)) })
+    }),
+    disconnectAgent: createAuthEndpoint("/agent-connections/disconnect", {
+      method: "POST",
+      body: Schema.toStandardSchemaV1(Schema.Struct({ id: Schema.NonEmptyString })),
+    }, async (ctx) => {
+      const userId = await browserOwner(ctx)
+      const removed = await directory(ctx.context.options.database).prepare(
+        "DELETE FROM control_agent_connection WHERE id = ? AND userId = ? RETURNING id",
+      ).bind(ctx.body.id, userId).first()
+      if (!removed) throw new APIError("NOT_FOUND")
+      return ctx.json({ success: true })
+    }),
+  },
+} satisfies BetterAuthPlugin

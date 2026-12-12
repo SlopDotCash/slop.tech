@@ -52,13 +52,12 @@
     render: (s) => {
       const id = vendorOf(s);
       if (s.ui.connectFor !== id) Object.assign(s.ui, { connectFor: id, connectStage: 1, connectMade: null });
-      const inst = s.connect.installs[id];
       const stage = s.ui.connectStage;
       const primary = stage === 3 ? ui.btn(`Open ${named(s)}`, "connect-open", { kind: "primary", icon: "arrow", data: { to: "chat" } }) : "";
       return `<div class="page connect">
         <h1>Use your agent</h1>
         ${ui.connectAgent(s, "connect", { ways: false, printed: true, done: stage >= 2 ? `Signed in as ${s.me.email}.${VC.may("build") ? ` Also runs threads on ${COMPUTER}` : ""}` : "" })}
-        ${inst.or ? `<span class="small quiet">${esc(inst.or)}</span>` : ""}
+        <span class="small quiet">Run <code>slop connect ${esc(id)} --url https://slop.tech</code> in your project folder to write the settings. Open the agent to authorize it.</span>
         ${terminal(s)}
         ${primary ? `<div class="row">${primary}</div>` : ""}
       </div>`;

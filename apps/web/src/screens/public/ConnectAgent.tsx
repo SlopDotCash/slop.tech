@@ -4,24 +4,26 @@ import { useState } from "react"
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
 import type { Kept } from "../../location.ts"
+import { productionAgentOrigin, trustedAgentOrigin } from "./agentLinks.ts"
 import { type Vendor, vendors } from "./catalog.ts"
 import { browserOrigin } from "./code.ts"
 import { VendorMark } from "./VendorMark.tsx"
 
 export function VendorPicker({ vendor, onPick }: { readonly vendor: Vendor; readonly onPick: (vendor: Vendor) => void }) {
   return (
-    <div role="radiogroup" aria-label="Agent" className="grid grid-cols-5 gap-2">
+    <div role="radiogroup" aria-label="Agent" className="@container flex flex-wrap gap-2">
       {(Object.keys(vendors) as Vendor[]).map((id) => (
         <button
           key={id}
           type="button"
           role="radio"
+          aria-label={vendors[id].name}
           aria-checked={vendor === id}
           onClick={() => onPick(id)}
-          className="flex min-w-0 flex-col items-center gap-1.5 rounded-lg border border-border bg-card px-1 py-3 transition-colors hover:border-input aria-checked:border-info aria-checked:ring-1 aria-checked:ring-info"
+          className="flex min-w-0 grow basis-1/4 flex-col items-center gap-1.5 rounded-lg border border-border bg-card px-1 py-3 transition-colors hover:border-input aria-checked:border-info aria-checked:ring-1 aria-checked:ring-info @lg:basis-0"
         >
           <VendorMark vendor={id} large />
-          <span className="max-w-full truncate text-xs sm:text-sm">{vendors[id].name}</span>
+          <span className="max-w-full text-xs @lg:text-sm">{vendors[id].name}</span>
         </button>
       ))}
     </div>
@@ -33,7 +35,7 @@ export function Command({ text }: { readonly text: string }) {
   const done = copied === text
   return (
     <div className="flex min-w-0 items-center gap-2 rounded-md bg-card py-1.5 pr-2 pl-3 font-mono text-sm">
-      <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap">{text}</code>
+      <code className="min-w-0 flex-1 text-xs wrap-anywhere sm:text-sm">{text}</code>
       <Button
         variant="ghost"
         size="icon"
@@ -48,27 +50,28 @@ export function Command({ text }: { readonly text: string }) {
 }
 
 export function OnYourComputer({ vendor, back, kept }: { readonly vendor: Vendor; readonly back: string; readonly kept?: Kept }) {
-  const origin = browserOrigin()
-  const target = origin === "https://slop.tech" || origin === "https://staging.slop.tech" ? ` --url ${origin}` : ""
+  const origin = trustedAgentOrigin(browserOrigin())
+  if (!origin) {
+    return <Button asChild><a href={`${productionAgentOrigin}/connect?agent=${vendor}`}>Open connection steps on slop.tech</a></Button>
+  }
+  const target = origin.includes("[") ? `'${origin}'` : origin
   const resume = back === "/connect" && vendor === "claude" ? back : `${back}?agent=${vendor}`
   return (
     <div className="flex flex-col gap-3 rounded-lg bg-muted p-4">
-      <span>Sign in from your terminal</span>
-      <Command text={`slop login${target}`} />
+      <span>Add Slop as an HTTP MCP server in {vendors[vendor].harness}</span>
+      <Command text={`${origin}/mcp`} />
+      <p className="text-sm text-muted-foreground">Sign in through the agent and approve access in your browser. Review your authorizations in Your account.</p>
+      <span>If you already have the Slop CLI, sign in from your terminal</span>
+      <Command text={`slop login --url ${target}`} />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-sm text-muted-foreground">Confirm the code from your terminal.</span>
         <Button asChild variant="outline" size="sm">
           <Link to={`/signin?device=1&back=${encodeURIComponent(resume)}`} kept={kept}>Enter the code</Link>
         </Button>
       </div>
-      <span>Then connect {vendors[vendor].harness} in your project folder</span>
-      <Command text={`slop connect ${vendor}${target}`} />
-      {vendor === "claude" ? (
-        <>
-          <span className="text-sm text-muted-foreground">Or install the plugin inside Claude Code</span>
-          <Command text={vendors.claude.plugin} />
-        </>
-      ) : null}
+      <span>Then configure {vendors[vendor].harness} in your project folder</span>
+      <Command text={`slop connect ${vendor} --url ${target}`} />
+      <p className="text-sm text-muted-foreground">This writes local settings. Open your agent to authorize its own access.</p>
     </div>
   )
 }

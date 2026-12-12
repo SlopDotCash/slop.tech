@@ -160,16 +160,17 @@ export async function verifyOAuthBearerWithMcp(
   resource: string,
   requiredScope: string,
   token: string,
+  authorized: (person: string, clientId: unknown, grantId: unknown) => Promise<boolean>,
 ): Promise<Evidence | undefined> {
   const probe = new Request(`${origin}/mcp`, { method: "GET", headers: { authorization: `Bearer ${token}` } });
   let resolved: Evidence | undefined = undefined;
   const check = requireMcpAuth(
     auth,
-    (_verified, claims) => {
+    async (_verified, claims) => {
       const { sub, scope, client_id, azp } = claims;
-      if (typeof sub !== "string" || sub === "" || typeof scope !== "string") return Promise.resolve(new Response("unauthorized", { status: 401 }));
+      if (typeof sub !== "string" || sub === "" || typeof scope !== "string" || !await authorized(sub, client_id ?? azp, claims.slop_grant)) return new Response("unauthorized", { status: 401 });
       resolved = { kind: "oauth", person: sub as PersonId, client: agentClientOf(client_id ?? azp), scopes: new Set(scope.split(" ")) };
-      return Promise.resolve(new Response("ok", { status: 200 }));
+      return new Response("ok", { status: 200 });
     },
     { resource, requiredScopes: [requiredScope] },
   );

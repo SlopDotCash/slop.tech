@@ -303,7 +303,6 @@ export function Start({ runtime, viewer, agent, step, org, kept }: StartProps) {
     ...(attachments.length > 0 ? { attachments } : {}),
   }
   const vendor = picked ?? (isVendor(agent) ? agent : named(promptText) ?? "claude")
-  const or = vendors[vendor].or
   const homeOrg = step === "organization" ? undefined : org ? viewer.orgs.find((item) => item.id === org) : viewer.orgs[0]
   const canStartInBrowser = homeOrg !== undefined && (Boolean(promptText?.trim()) || attachments.length > 0)
 
@@ -393,7 +392,6 @@ export function Start({ runtime, viewer, agent, step, org, kept }: StartProps) {
           </Button>
         </div>
       ) : null}
-      {or ? <span className="text-sm text-muted-foreground">{or}</span> : null}
     </div>
   )
 }

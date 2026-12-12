@@ -1,12 +1,13 @@
 // spec/handoff/index.md, "Story: Connect the agent I already use"; spec/handoff/index.md, "Story: Start on my computer, continue in the browser"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/containers/index.md, "Story: Start working in seconds"
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { ids } from "@vc/kit";
 import { afterEach, describe, expect, it } from "vitest";
-import { DEFAULT_CONTROL_URL, runGit, runInContainer, runVibecloudCli, saveSession, sessionFilePath } from "../src/index.ts";
+import { DEFAULT_CONTROL_URL, loadSession, runGit, runInContainer, runVibecloudCli, saveSession, sessionFilePath } from "../src/index.ts";
 
 const tempDirs: string[] = [];
 
@@ -27,6 +28,11 @@ interface CliCapture {
   readonly code: number;
   readonly stdout: string;
   readonly stderr: string;
+}
+
+function execBinary(argv: readonly string[], cwd: string, configDir: string) {
+  const entry = path.resolve(import.meta.dirname, "../src/main.ts");
+  return promisify(execFile)(process.execPath, [entry, ...argv], { cwd, env: { ...process.env, SLOP_CONFIG_DIR: configDir } });
 }
 
 async function execCli(
@@ -159,22 +165,26 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
   it(`connect configures all 5 agents idempotently, preserves user files, and respects --dry-run (spec/handoff/index.md, "Story: Connect the agent I already use")`, async () => {
     const dir = makeTempDir("connect");
     fs.writeFileSync(path.join(dir, "AGENTS.md"), "# My Team Notes\n\nKeep this untouched.\n", "utf8");
-    fs.writeFileSync(path.join(dir, ".mcp.json"), JSON.stringify({ mcpServers: { existing: { type: "http", url: "https://other.test/mcp" } } }, null, 2), "utf8");
+    const existing = { type: "http", url: "https://other.test/mcp", headers: { Authorization: "private-other-credential" } };
+    fs.writeFileSync(path.join(dir, ".mcp.json"), JSON.stringify({ mcpServers: { existing } }, null, 2), "utf8");
     fs.mkdirSync(path.join(dir, ".codex"), { recursive: true });
     fs.writeFileSync(path.join(dir, ".codex", "config.toml"), "model = \"gpt-5.4\"\n", "utf8");
 
-    const dry = await execCli(["connect", "--all", "--dir", dir, "--url", "https://control.slop.test", "--dry-run", "--json"], { cwd: dir });
-    expect(dry.code).toBe(0);
+    const dry = await execBinary(["connect", "--all", "--dir", dir, "--url", "https://control.slop.test", "--dry-run", "--json"], dir, dir);
     const dryJson = JSON.parse(dry.stdout) as { readonly dryRun: boolean; readonly files: readonly { readonly changed: boolean }[] };
     expect(dryJson.dryRun).toBe(true);
+    expect(dryJson).toMatchObject({ status: "planned", mcpUrl: "https://control.slop.test/mcp" });
+    expect(dry.stdout).not.toContain(existing.headers.Authorization);
     expect(dryJson.files.every((f) => f.changed)).toBe(true);
     expect(fs.existsSync(path.join(dir, ".agents", "skills", "slop", "SKILL.md"))).toBe(false);
 
     const first = await execCli(["connect", "--all", "--dir", dir, "--url", "https://control.slop.test", "--json"], { cwd: dir });
     expect(first.code).toBe(0);
+    expect(JSON.parse(first.stdout)).toMatchObject({ status: "configured", dryRun: false });
+    expect(first.stdout).not.toContain(existing.headers.Authorization);
 
     const claudeMcp = JSON.parse(fs.readFileSync(path.join(dir, ".mcp.json"), "utf8")) as { mcpServers: Record<string, { url: string }> };
-    expect(claudeMcp.mcpServers.existing?.url).toBe("https://other.test/mcp");
+    expect(claudeMcp.mcpServers.existing).toEqual(existing);
     expect(claudeMcp.mcpServers.slop?.url).toBe("https://control.slop.test/mcp");
 
     const codexToml = fs.readFileSync(path.join(dir, ".codex", "config.toml"), "utf8");
@@ -202,8 +212,48 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
     expect(secondJson.files.every((f) => !f.changed)).toBe(true);
     expect(fs.readFileSync(path.join(dir, "AGENTS.md"), "utf8")).toBe(agentsMd);
 
-    const updated = await execCli(["connect", "codex", "--dir", dir, "--url", "https://next.slop.test"], { cwd: dir });
+    const skillPath = path.join(dir, ".agents", "skills", "slop", "SKILL.md");
+    const codexPath = path.join(dir, ".codex", "config.toml");
+    const claudePath = path.join(dir, ".mcp.json");
+    const originalJson = fs.readFileSync(claudePath, "utf8");
+    const retarget = () => execCli(["connect", "--all", "--url", "https://next.slop.test", "--json"], { cwd: dir });
+    const expectConflict = async (file: string, contents: string) => {
+      const saved = fs.readFileSync(file, "utf8");
+      fs.writeFileSync(file, contents);
+      const result = await retarget();
+      expect(result).toMatchObject({ code: 1, stdout: "" });
+      expect(result.stderr).not.toContain(existing.headers.Authorization);
+      expect(fs.readFileSync(file, "utf8")).toBe(contents);
+      expect(fs.readFileSync(path.join(dir, "AGENTS.md"), "utf8")).toBe(agentsMd);
+      if (file !== claudePath) expect(fs.readFileSync(claudePath, "utf8")).toBe(originalJson);
+      fs.writeFileSync(file, saved);
+    };
+    await expectConflict(skillPath, skill + "\nAdditional team instructions.\n");
+    for (const declaration of [
+      '[mcp_servers."slop"]\nurl = "https://existing.test/mcp"',
+      "mcp_servers.'slop'.url = 'https://existing.test/mcp'",
+      '[mcp_servers]\nslop = { url = "https://existing.test/mcp" }',
+      'mcp_servers = { slop = { url = "https://existing.test/mcp" } }',
+      codexToml.replace("# <<<", `bearer_token_env_var = "PRIVATE_TOKEN"\n# <<<`),
+      codexToml + 'http_headers = { "Authorization" = "private-other-credential" }',
+    ]) await expectConflict(codexPath, declaration);
+    await expectConflict(claudePath, JSON.stringify({ mcpServers: { slop: { command: "custom-slop" } } }));
+    await expectConflict(claudePath, JSON.stringify({ mcpServers: { slop: existing } }));
+    const custom = JSON.stringify({ mcpServers: { slop: { ...claudeMcp.mcpServers.slop, headers: existing.headers } } });
+    await expectConflict(claudePath, custom);
+    fs.writeFileSync(claudePath, custom);
+    const same = await execCli(["connect", "claude", "--url", "https://control.slop.test", "--json"], { cwd: dir });
+    expect(same.code).toBe(0);
+    expect(same.stdout).not.toContain(existing.headers.Authorization);
+    expect(fs.readFileSync(claudePath, "utf8")).toBe(custom);
+    fs.writeFileSync(claudePath, originalJson);
+
+    const updated = await retarget();
     expect(updated.code).toBe(0);
+    const retargeted = { mcpServers: { existing, slop: { type: "http", url: "https://next.slop.test/mcp" } } };
+    expect(JSON.parse(fs.readFileSync(claudePath, "utf8"))).toEqual(retargeted);
+    expect(fs.readFileSync(codexPath, "utf8")).toBe(codexToml.replace("control.slop.test", "next.slop.test"));
+    expect(fs.readFileSync(skillPath, "utf8")).toContain("https://next.slop.test/mcp");
     const updatedAgents = fs.readFileSync(path.join(dir, "AGENTS.md"), "utf8");
     expect(updatedAgents.match(/<!-- >>> slop\.tech >>> -->/g)?.length).toBe(1);
     expect(updatedAgents).toContain("https://next.slop.test/mcp");
@@ -216,6 +266,16 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
 
     const bad = await execCli(["connect", "unknown-agent", "--dir", dir], { cwd: dir });
     expect(bad.code).toBe(1);
+
+    const conflict = '[mcp_servers.slop]\nurl = "https://existing.test/mcp"\n';
+    fs.writeFileSync(path.join(dir, ".codex", "config.toml"), conflict);
+    expect((await execCli(["connect", "--all"], { cwd: dir })).code).toBe(1);
+    expect(fs.readFileSync(path.join(dir, ".codex", "config.toml"), "utf8")).toBe(conflict);
+    expect(JSON.parse(fs.readFileSync(claudePath, "utf8"))).toEqual(retargeted);
+    const malformed = JSON.stringify({ mcpServers: [existing] });
+    fs.writeFileSync(path.join(dir, ".mcp.json"), malformed);
+    expect((await execCli(["connect", "claude"], { cwd: dir })).code).toBe(1);
+    expect(fs.readFileSync(path.join(dir, ".mcp.json"), "utf8")).toBe(malformed);
   });
 
   it(`login, whoami, pair, unpair, and logout run OAuth device code flow with 0o600 session storage (spec/identity/index.md, "Story: Sign in and stay signed in")`, async () => {
@@ -302,10 +362,17 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
 
       const who = await execCli(["whoami", "--json"], { cwd, configDir });
       expect(who.code).toBe(0);
-      const whoJson = JSON.parse(who.stdout) as { user: { email: string; org: string }; computer?: { name: string } };
-      expect(whoJson.user.email).toBe("ada@slop.test");
-      expect(whoJson.user.org).toBe("acme");
-      expect(whoJson.computer).toBeUndefined();
+      expect(JSON.parse(who.stdout)).toEqual({
+        controlUrl: server.url,
+        clientId: "registered-device",
+        defaultOrg: "acme",
+        user: { id: "usr_1", email: "ada@slop.test", name: "Ada" },
+      });
+      const session = loadSession(configDir);
+      if (!session) throw new Error("Missing session after login.");
+      const { defaultOrg, ...legacy } = session;
+      fs.writeFileSync(file, JSON.stringify({ ...legacy, user: { ...legacy.user, org: defaultOrg, role: "Owner" } }));
+      expect(JSON.parse((await execCli(["whoami", "--json"], { cwd, configDir })).stdout)).toEqual(JSON.parse(who.stdout));
       revoked = true;
       expect((await execCli(["whoami"], { cwd, configDir })).code).toBe(1);
       revoked = false;
@@ -323,7 +390,7 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
       expect(fs.statSync(file).mode & 0o777).toBe(0o600);
 
       const pairedInfo = await execCli(["whoami", "--json"], { cwd, configDir });
-      expect(JSON.parse(pairedInfo.stdout)).toMatchObject({ computer: { name: "ada-studio", id: "registered-device" } });
+      expect(JSON.parse(pairedInfo.stdout)).toMatchObject({ savedComputer: { name: "ada-studio", id: "registered-device" } });
       const savedPair = fs.readFileSync(file);
       refusePairing = true;
       expect((await execCli(["unpair"], { cwd, configDir })).code).toBe(1);
@@ -335,7 +402,7 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
 
       const unpaired = await execCli(["unpair", "--json"], { cwd, configDir });
       expect(unpaired.code).toBe(0);
-      expect(userinfo).toBe(4);
+      expect(userinfo).toBe(5);
       expect(seenTools).toContain("identity_pairComputer");
       expect(seenTools).toContain("handoff_confirmCode");
       expect(seenTools).toContain("identity_forgetComputer");
@@ -411,7 +478,7 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
         controlUrl: server.url,
         accessToken: sessionToken,
         tokenType: "Bearer",
-        user: { org },
+        defaultOrg: org,
       }, configDir);
 
       const vcCred = await execCli(["git-credential", "get"], {
@@ -431,11 +498,7 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
       expect(ghCred.code).toBe(0);
       expect(ghCred.stdout).toBe("");
 
-      const pushRes = await execCli(["push", "--org", org, "--project", project, "--name", "Recipe Box", "--dir", repoDir, "--json"], {
-        cwd: repoDir,
-        configDir,
-      });
-      expect(pushRes.code).toBe(0);
+      const pushRes = await execBinary(["push", "--org", org, "--project", project, "--name", "Recipe Box", "--dir", repoDir, "--json"], repoDir, configDir);
       const pushJson = JSON.parse(pushRes.stdout) as { previewUrl: string; commitSha: string };
       expect(pushJson.previewUrl).toBe("https://acme--recipe-box.preview.slop.test");
       expect(pushJson.commitSha).toBe(headSha);
@@ -599,6 +662,10 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
     fs.writeFileSync(path.join(repoDir, "checkout.ts"), "export const checkout = true;\n", "utf8");
 
     let capturedHandoff: Record<string, unknown> | undefined;
+    let receipt: Record<string, unknown> = { ok: true, threadId: "th_42", url: "https://slop.test/acme/recipes/t/th_42" };
+    let heartbeat: Record<string, unknown> = { ok: true };
+    let offered = true;
+    let refuseOffer = false;
     const heartbeats: Record<string, unknown>[] = [];
     const quietNotices: Record<string, unknown>[] = [];
 
@@ -607,20 +674,19 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
       const input = JSON.parse(body.toString("utf8")) as Record<string, unknown>;
       if (tool === "handoff_handOff" && input.patch !== undefined) {
         capturedHandoff = input;
-        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
-          kind: "done",
-          value: { threadId: input.thread ?? "th_42", url: "https://slop.test/acme/recipes/t/th_42" },
-        }));
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ kind: "done", value: receipt }));
         return;
       }
       if (tool === "handoff_readHandoff") {
         heartbeats.push(input);
-        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ kind: "done", value: { ok: true } }));
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ kind: "done", value: heartbeat }));
         return;
       }
       if (tool === "handoff_handOff") {
         quietNotices.push(input);
-        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ kind: "done", value: { offeredCloud: true } }));
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(
+          refuseOffer ? { kind: "refused", why: { kind: "NotPermitted" } } : { kind: "done", value: { offeredCloud: offered } },
+        ));
         return;
       }
       res.writeHead(404).end();
@@ -639,6 +705,8 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
         configDir,
       });
       expect(ho.code).toBe(0);
+      expect(JSON.parse(ho.stdout)).toMatchObject({ threadId: "th_42", target: "cloud" });
+      expect(capturedHandoff?.thread).toBe("th_42");
       expect(capturedHandoff?.branch).toBe("feat/checkout");
       expect(capturedHandoff?.commitSha).toBe(headSha);
       expect(capturedHandoff?.note).toBe("Finishing checkout tests");
@@ -648,24 +716,41 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
       expect(patch).toContain("+export const checkout = true;");
       expect(JSON.stringify(capturedHandoff)).not.toContain("vc_ho_secret_token");
 
+      const cliOptions = { cwd: repoDir, configDir };
+      expect((await execCli(["handoff", "--target", "locla"], cliOptions)).code).toBe(1);
+      for (receipt of [
+        {}, { threadId: "th_42" }, { ok: false, threadId: "th_42" }, { ok: true, threadId: "th_42", error: "Refused" },
+        { ok: true, threadId: "th_other" }, { ok: true, threadId: "th_42", project: "elsewhere" },
+      ]) {
+        const failed = await execCli(["handoff", "--thread", "th_42", "--json"], cliOptions);
+        expect(failed).toMatchObject({ code: 1, stdout: "" });
+      }
+
       let virtualClock = 1_700_000_000_000;
-      const daemon = await execCli(["daemon", "--thread", "th_42", "--interval", "60000", "--quiet", "120000", "--max-beats", "4", "--dir", repoDir, "--json"], {
-        cwd: repoDir,
-        configDir,
+      const runDaemon = (beats: number) => execCli(["daemon", "--thread", "th_42", "--interval", "60000", "--quiet", "120000", "--max-beats", String(beats), "--dir", repoDir, "--json"], {
+        ...cliOptions,
         nowImpl: () => virtualClock,
-        sleepImpl: (ms) => {
+        sleepImpl: (ms: number) => {
           virtualClock += ms;
           return Promise.resolve();
         },
-        isActiveImpl: (beat) => beat === 1,
+        isActiveImpl: (beat: number) => beat === 1 || beat === 5,
       });
+      const daemon = await runDaemon(7);
       expect(daemon.code).toBe(0);
       const summary = JSON.parse(daemon.stdout) as { beatsSent: number; wentQuiet: boolean; quietAtBeat: number };
-      expect(summary.beatsSent).toBe(4);
+      expect(summary.beatsSent).toBe(7);
       expect(summary.wentQuiet).toBe(true);
       expect(summary.quietAtBeat).toBe(3);
-      expect(heartbeats.map((h) => h.quiet)).toEqual([false, false, true, true]);
-      expect(quietNotices.length).toBe(1);
+      expect(heartbeats.map((h) => h.quiet)).toEqual([false, false, true, true, false, false, true]);
+      expect(quietNotices.map((notice) => notice.timestamp)).toEqual([heartbeats[2]?.timestamp, heartbeats[6]?.timestamp]);
+      offered = false;
+      expect(await runDaemon(3)).toMatchObject({ code: 1, stdout: "" });
+      refuseOffer = true;
+      expect(await runDaemon(3)).toMatchObject({ code: 1, stdout: "" });
+      heartbeat = { thread: "th_42", state: {} };
+      expect(await runDaemon(3)).toMatchObject({ code: 1, stdout: "" });
+      expect(quietNotices).toHaveLength(4);
     } finally {
       await server.close();
     }

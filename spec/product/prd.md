@@ -503,6 +503,17 @@ Stories: [Build for every screen](../builds/index.md#story-build-for-every-scree
 
 Spec: [agents](../agents/). Prototype: `#agents`, `#start`, `#settings`.
 
+Studio shows Slop generation through Surplus as included in the plan, with
+no charge per model call. Its Agents page lists the signed-in person's
+approved OAuth clients across workspaces. A client name comes from its
+registration. Show the client ID, approval date and scopes so the person
+can distinguish installations. An authorization says nothing about a
+computer's availability, a vendor subscription or remaining usage.
+
+Personal vendor accounts, usage windows, cloud boxes and failover below are
+modeled in the prototype. Studio offers those controls only when the
+harness supplies the corresponding data and can carry out the change.
+
 An agent runs in one of these ways. Which are offered depends on what each
 vendor permits, recorded in [Vendor terms](#vendor-terms).
 
@@ -552,34 +563,42 @@ Stories: [Bring my own subscriptions](../agents/index.md#story-bring-my-own-subs
 
 Spec: [handoff](../handoff/). Prototype: `#connect`, `#start`, `#signin`.
 
-One package serves every agent: a remote MCP server with OAuth, an agent
-skill, an `AGENTS.md` block and the `vibecloud` CLI that writes each agent's
-configuration.
+Add `https://slop.tech/mcp` as the remote HTTP MCP server in a compatible
+agent. Use `https://staging.slop.tech/mcp` for staging. Alternatively the
+workspace CLI writes an agent skill, an `AGENTS.md` block and local MCP
+settings in the project directory.
 
-| Agent | Install |
+| Agent | Workspace CLI |
 |---|---|
-| Claude Code, Claude Desktop | Add the VibeCloud plugin, or the connector in settings |
-| Codex CLI, ChatGPT | `vibecloud connect codex`, or add the app in ChatGPT |
-| Antigravity | `vibecloud connect antigravity` |
-| Grok Build | `vibecloud connect grok` |
-| Muse | `vibecloud connect muse` |
+| Claude Code | `slop connect claude` |
+| Codex CLI | `slop connect codex` |
+| Antigravity | `slop connect antigravity` |
+| Grok Build | `slop connect grok` |
+| Muse | `slop connect muse` |
 
-On a computer without the CLI, each command runs with nothing installed
-first by prefixing it with `npx` (`npx vibecloud connect codex`), which
-fetches the CLI and runs it.
+Run `slop login` to authorize the workspace CLI. A dry run
+shows planned files. Writing the files configures a connection. The person
+still needs to authorize the client in their browser. A configured default
+organization is a preference. Control checks membership for each action.
+
+Disconnecting a client in Studio removes that person's consent and rejects
+the client's old access and refresh tokens, even after another approval.
+Other clients and other people retain their own grants. Local configuration,
+vendor logins and Slop's included generation stay in place.
 
 - `vibecloud push`, run in a repository folder, pushes that repository as a
   new project named after the folder, then prints the project's address and
   its preview. The checks run on it as on any push.
 - Sign-in from a terminal is a device code: a short code, a link, and a
-  confirm page that names the agent and the computer. Pairing a computer uses
-  the same code. A device code expires after 15 minutes.
+  confirmation page showing the registered client. A device code expires
+  after 15 minutes. Signing in authorizes the CLI. Pairing a computer to
+  drive a thread, remote commands and patch transfer remain prototype
+  capabilities until Control can confirm each operation.
 - From the agent the user can create a project, edit the PRD, start and stop
   threads, read checks, open a preview, ask for production and read usage;
   approvals, payments, keys, member changes and settings open the browser.
-- Heavy commands the agent runs (`pnpm install`, `pnpm check`, builds, tests,
-  dev servers) run in the project's container, as `vibestack-remote` does
-  today, so a laptop is never the limit.
+- The prototype runs heavy commands in the project's container. Hosted
+  agents cannot request installs, checks, builds or dev servers directly.
 
 Stories: [Connect the agent I already use](../handoff/index.md#story-connect-the-agent-i-already-use).
 
