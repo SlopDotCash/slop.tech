@@ -623,6 +623,12 @@ pure val eval_witness_sometimesOnMySecondAccount = (
 
 ### Agents declares its cross-area wires and external tools
 
+The local harness exercises these vendor sessions and usage windows.
+Hosted Slop exposes only real authorizations and computer pairing. It
+does not offer the model's vendor sessions or dispatch their events.
+The signed-in builder's Surplus coverage comes from the workspace trial
+or paid seat and is independent of any connected personal agent.
+
 ```quint
 import wire as W from "../kinds/wire"
 import tool as T from "../kinds/tool"

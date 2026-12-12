@@ -641,6 +641,10 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         return writeJson(req, res, 400, {})
       }
 
+      if (path === "/api/v1/generation") {
+        if (!signedIn || req.headers["x-slop-person"] !== "mara") return writeJson(req, res, 403, {})
+        return writeJson(req, res, 200, { org: url.searchParams.get("org"), person: "mara", kind: "trial" })
+      }
       if (path === "/api/v1/staff/access" || path === "/api/v1/lists/orgs") {
         if (!signedIn || req.headers["x-slop-person"] !== "mara") return writeJson(req, res, 403, {})
         if (path === "/api/v1/staff/access") return writeJson(req, res, 200, { staff })

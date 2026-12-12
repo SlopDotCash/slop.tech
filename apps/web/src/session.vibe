@@ -1,4 +1,5 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "A person without a passkey adds one when a step asks for it, and the step goes on"; spec/identity/index.md, "An organization is named by its maker, and only an Owner renames it"; spec/handoff/index.md, "Story: Connect the agent I already use"; spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it"; spec/approvals/index.md, "Story: Step up for anything risky"
+// spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"
 import { type AskId, ids, type OrgId, type PersonId } from "@vc/kit"
 import { clearHomeDraft, scopeHomeDraft } from "./attachments.ts"
 import { href, type ProjectReturn } from "./routes.ts"
@@ -60,6 +61,7 @@ export service Session {
   readonly verifyStepUp?: (stepUp: StepUp) => void!SignInRefused
   readonly hasPasskey?: (person: PersonId) => boolean!SignInRefused
   readonly registerPasskey?: (person?: PersonId) => void!SignInRefused
+  readonly generation?: (person: PersonId, org: OrgId) => GenerationAccess!SignInRefused
   readonly agentConnections?: (person: PersonId) => ReadonlyArray<AgentConnection>!SignInRefused
   readonly disconnectAgent?: (person: PersonId, id: AgentConnection["id"]) => void!SignInRefused
   readonly accountAccess?: (person: PersonId) => AccountAccess!SignInRefused
@@ -98,6 +100,27 @@ export effect function registerPasskey(person?: PersonId) {
   const session = try Session
   if (session.registerPasskey === undefined) throw new SignInRefused({ reason: "Passkey registration is unavailable." })
   try session.registerPasskey(person)
+}
+
+const workspace = { person: Schema.String, org: Schema.String }
+const Coverage = Schema.Union([
+  Schema.Struct({ ...workspace, kind: Schema.Literal("included"), through: Schema.Int.check(Schema.isGreaterThan(0)) }),
+  Schema.Struct({ ...workspace, kind: Schema.Literals(["trial", "approvalRequired", "subscriptionRequired", "paused"]) }),
+])
+type GenerationAccess = typeof Coverage.Type
+const isCoverage = Schema.is(Coverage)
+const generationUnavailable = new SignInRefused({ reason: "Could not verify generation access." })
+
+export function generationAccess(person: PersonId, org: OrgId) {
+  return Stream.switchMap(accessChecks, (available) => {
+    const checking = Stream.make(null)
+    if (!available) return checking
+    return Stream.concat(checking, Stream.mapEffect(Stream.tick("1 minute"), () => effect {
+      const session = try Session
+      if (!session.generation) throw generationUnavailable
+      return try session.generation(person, org)
+    }))
+  })
 }
 
 export function agentConnections(person: PersonId) {
@@ -685,6 +708,14 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
         const passkeys = Schema.decodeUnknownEffect(Schema.Array(PasskeyId))(body) catch () => undefined
         if (passkeys === undefined) throw new SignInRefused({ reason: "Could not check your passkeys." })
         return passkeys.length > 0
+      },
+      effect generation(person: PersonId, org: OrgId) {
+        const result = try jsonReq(`/api/v1/generation?org=${encodeURIComponent(org)}`, {
+          headers: { "x-slop-person": person }, cache: "no-store", redirect: "error",
+        })
+        const body = result.body
+        if (!result.ok || !isCoverage(body) || body.person !== person || body.org !== org) throw generationUnavailable
+        return body
       },
       effect agentConnections(person: PersonId) {
         const listed = decodeConnections(try accountRequest(person, "agent-connections"))

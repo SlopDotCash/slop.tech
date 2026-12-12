@@ -101,13 +101,21 @@ export function productionAuthBundle(deps: AuthWorkerDeps): AuthWorkerBundle {
   return { auth, credentials, reviewLinks, staffAudit, ...(membershipCeiling === undefined ? {} : { membershipCeiling }) }
 }
 
+// spec/agents/index.md, "Story: Bring my own subscriptions"; spec/handoff/index.md, "Story: Connect the agent I already use"
 export function managedAreas(areas: ReadonlyArray<AreaModule<string>>) {
   const organizationTools = new Set(["readOrg", "closeOrganization", "restore", "suspend", "reinstate", "openSupportView", "exportRecord"])
   const computerTools = new Set(["readHandoff", "requestCode", "confirmCode", "forgetComputer", "releaseComputer", "handOff"])
-  return areas.map((area) => {
+  return areas.filter((area) => area.name !== "agents").map((area) => {
     if (area.name === "hosting") return leasedHosting
-    if (area.name === "identity") return { ...area, tools: area.tools.filter(({ instance }) => organizationTools.has(instance.name)) }
-    if (area.name === "handoff") return { ...area, tools: area.tools.filter(({ instance }) => computerTools.has(instance.name)) }
+    if (area.name === "identity" || area.name === "handoff") {
+      const allowed = area.name === "identity" ? organizationTools : computerTools
+      return {
+        ...area,
+        tools: area.tools.filter(({ instance }) => allowed.has(instance.name)),
+        emits: area.emits.filter(({ wire }) => wire.to !== "agents"),
+      }
+    }
+    if (area.name === "approvals") return { ...area, accepts: area.accepts.filter(({ wire }) => wire.from !== "agents") }
     return area
   })
 }

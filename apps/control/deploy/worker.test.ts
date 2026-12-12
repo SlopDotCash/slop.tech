@@ -7,6 +7,7 @@ import * as Cloudflare from "@alchemy.run/cloudflare";
 import { providers } from "@alchemy.run/cloudflare/Providers";
 import * as Test from "@alchemy.run/test/Vitest";
 import * as Alchemy from "alchemy";
+import { findAvailablePort } from "alchemy/Util/Node";
 import * as Effect from "effect/Effect";
 import * as Cause from "effect/Cause";
 import * as Exit from "effect/Exit";
@@ -33,13 +34,13 @@ process.env.VC_ENDPOINTS = JSON.stringify(endpoints);
 const localCells = path.resolve(import.meta.dirname, "..", ".alchemy", "local");
 const webDist = path.resolve(import.meta.dirname, "../../web/dist");
 const revision = "a".repeat(40);
-const controlPort = 14100;
+const controlPort = await Effect.runPromise(findAvailablePort("localhost"));
 
 const baseStage = resolveStage({ mode: "test", cwd: path.resolve(import.meta.dirname, "..") }).stage;
 const stage = `${baseStage}-worker-${process.pid}`;
 
 const stub = Effect.flatMap(Effect.promise(() => prebuild("stub.ts")), (main) =>
-  Cloudflare.Worker("ControlStub", { main, dev: { port: 14101 } }, controlWorker(stubAreas, stubCredentials)),
+  Cloudflare.Worker("ControlStub", { main }, controlWorker(stubAreas, stubCredentials)),
 );
 
 const ControlStack = Alchemy.Stack(
@@ -78,6 +79,7 @@ afterAll(Scope.close(twinScope, Exit.void));
 const urls = Effect.gen(function* () {
   const outputs = yield* stack;
   if (!outputs?.url || !outputs.stub) throw new Error("Missing local workerd URL");
+  expect(new URL(outputs.url).origin).toBe(`http://localhost:${String(controlPort)}`);
   return { control: outputs.url, stub: outputs.stub };
 });
 
@@ -323,6 +325,26 @@ async function verifyThreadPairing({ page, origin, address, clientId, accessToke
   };
 }
 
+async function verifyHostedAgents(page: Page, origin: string, org: OrgId, person: string) {
+  const endpoint = `${origin}/api/v1/tools`;
+  const catalog = await page.request.get(endpoint);
+  const tools = Schema.decodeUnknownSync(Schema.Struct({ tools: Schema.Array(Schema.Struct({ name: Schema.String })) }))(await catalog.json()).tools;
+  expect(tools.some(({ name }) => name === "handoff_confirmCode")).toBe(true);
+  expect(tools.filter(({ name }) => name.startsWith("agents_"))).toEqual([]);
+  for (const [name, data] of [
+    ["agents_readAgents", { org, person }],
+    ["agents_signIn", { org, person, vendor: "VendorA", home: "OnDevice" }],
+  ] as const) {
+    expect((await page.request.post(`${endpoint}/${name}`, { headers: { origin }, data })).status()).toBe(404);
+  }
+  const [access] = await Promise.all([
+    page.waitForResponse(`${origin}/api/v1/generation?org=${org}`, { timeout: 10000 }),
+    page.goto(`${origin}/${org}/agents`),
+  ]);
+  expect(await access.json()).toEqual({ org, person, kind: "trial" });
+  await page.getByRole("button", { name: "Connect agent" }).waitFor({ timeout: 10000 });
+}
+
 function verifyBrowserSignIn({ origin, cookie, email, otherCookie, walletOrg, projectsOrg, foreignOrg }: {
   origin: string; cookie: string; email: string; otherCookie: string;
   walletOrg: OrgId; projectsOrg: OrgId; foreignOrg: OrgId;
@@ -518,6 +540,7 @@ function verifyBrowserSignIn({ origin, cookie, email, otherCookie, walletOrg, pr
         expect(await tool("billing_readWallet", { org: foreignOrg })).toMatchObject({
           status: 200, body: { result: { isError: true, structuredContent: { kind: "refused", why: { kind: "NotPermitted" } } } },
         });
+        await verifyHostedAgents(page, origin, walletOrg, identity.sub);
         const address = { org: projectsOrg, project: ids.make("ProjectId") };
         const readProject = () => tool("projects_readProject", address);
         expect(await readProject()).toMatchObject(done({ ...address, phase: "Absent" }));
@@ -525,7 +548,11 @@ function verifyBrowserSignIn({ origin, cookie, email, otherCookie, walletOrg, pr
         expect(await tool("projects_create", { ...address, origin: "Named", name: title })).toMatchObject(done({ phase: "Provisioning" }));
         await expect.poll(readProject, { interval: 100, timeout: 3000 }).toMatchObject(done({ ...address, name: title, phase: "Active" }));
         const projectUrl = `${origin}/${address.org}/${address.project}`;
-        await page.goto(projectUrl);
+        const [coverage] = await Promise.all([
+          page.waitForResponse(`${origin}/api/v1/generation?org=${address.org}`, { timeout: 10000 }),
+          page.goto(projectUrl),
+        ]);
+        expect(await coverage.json()).toEqual({ org: address.org, person: identity.sub, kind: "subscriptionRequired" });
         await page.waitForURL(`${projectUrl}/chat`, { timeout: 10000 });
         await page.getByRole("button", { name: `${title}, switch project`, exact: true }).waitFor({ timeout: 10000 });
         const otherDevice = await authorizeComputer(origin, cookie, "192.0.2.1");
@@ -565,7 +592,7 @@ function verifyBrowserSignIn({ origin, cookie, email, otherCookie, walletOrg, pr
   });
 }
 
-test("Work as a team and fund the wallet: a founder signs in, disconnects an authorized agent, keeps one credit after Stripe retries, and opens the project's Git repository (spec/identity/index.md, \"Story: Work as a team\"; spec/identity/index.md, \"Story: Sign in and stay signed in\"; spec/handoff/index.md, \"Story: Connect the agent I already use\"; spec/approvals/index.md, \"Story: Answer from anywhere\"; spec/billing/index.md, \"A top-up is at least $10\"; spec/projects/index.md, \"Story: Start a project from a prompt\"; spec/projects/index.md, \"Story: Keep my work mine\"; spec/chat/index.md, \"Story: Attach files to a prompt or message\")", Effect.gen(function* () {
+test("Work as a team and fund the wallet: a founder signs in, disconnects an authorized agent, keeps one credit after Stripe retries, and opens the project's Git repository (spec/identity/index.md, \"Story: Work as a team\"; spec/identity/index.md, \"Story: Sign in and stay signed in\"; spec/agents/index.md, \"Story: Bring my own subscriptions\"; spec/billing/index.md, \"Each paid builder includes generation and shared infrastructure credit\"; spec/handoff/index.md, \"Story: Connect the agent I already use\"; spec/approvals/index.md, \"Story: Answer from anywhere\"; spec/billing/index.md, \"A top-up is at least $10\"; spec/projects/index.md, \"Story: Start a project from a prompt\"; spec/projects/index.md, \"Story: Keep my work mine\"; spec/chat/index.md, \"Story: Attach files to a prompt or message\")", Effect.gen(function* () {
   const { control: url } = yield* urls;
   const origin = new URL(url).origin;
   const post = (route: string, body: unknown, headers: Record<string, string> = {}) => Effect.promise(() => fetch(`${url}${route}`, {

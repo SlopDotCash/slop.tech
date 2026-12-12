@@ -24,7 +24,7 @@ export const targets = [
 export const trial = { cents: trialGrant, days: trialLength } as const
 
 export const builder = { cents: planPrice, includedCents: includedPerBuilder } as const
-export const builderApproval = "Adding a builder mid-month prorates both the price and the infrastructure credit. The new builder can generate apps once an Owner or Billing member approves the charge and Stripe confirms payment."
+export const builderApproval = "The active trial includes generation for signed-in builders. On a paid plan, adding a builder mid-month prorates both the price and the infrastructure credit. The new builder can generate apps once an Owner or Billing member approves the charge and Stripe confirms payment."
 
 export type Group = "Think" | "Build" | "Run" | "Service or Postgres"
 

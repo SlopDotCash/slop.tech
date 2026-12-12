@@ -72,7 +72,7 @@ interface Publication {
 
 interface ServerOptions {
   readonly refuseBuild?: boolean
-  readonly approval?: boolean
+  readonly canonicalOrg?: boolean
   readonly unsharedRevision?: boolean
   readonly previews?: Previews
   readonly publication?: Publication
@@ -107,12 +107,17 @@ function makeServer(options: ServerOptions = {}) {
   }
   let signedIn = options.signedIn ?? true
   const design = options.unsharedRevision || options.publication
-  const org = design || options.approval ? designOrg : "tidewater"
+  const org = design || options.canonicalOrg ? designOrg : "tidewater"
   const approvals = approvalServer(org, "ProductionDeploy", 1500)
   const project = design ? designProject : "harbor"
   const userId = "mara"
   const createdAt = new Date().toISOString()
+  const generation: { status: number; reply: { kind: string; person: string; org: string; through?: number } } = {
+    status: 200,
+    reply: { kind: "trial", person: userId, org },
+  }
   const agents = {
+    generation,
     unchanged: true,
     connections: [
       { id: "grant-a", clientId: "studio-a", name: "Studio CLI", scopes: ["openid", "mcp"], createdAt },
@@ -242,6 +247,11 @@ function makeServer(options: ServerOptions = {}) {
     if (path === "/auth/organization/list") {
       if (!signedIn) return jsonResponse([], 401)
       return jsonResponse(options.staff === true ? [] : [{ id: org, slug: "tidewater", name: "Tidewater Studio" }])
+    }
+    if (path === "/api/v1/generation") {
+      if (!signedIn || init?.credentials !== "include" || new Headers(init.headers).get("x-slop-person") !== userId) return jsonResponse({}, 403)
+      if (url.searchParams.get("org") !== org || init.cache !== "no-store") return jsonResponse({}, 400)
+      return jsonResponse(generation.reply, generation.status)
     }
     if (path === "/api/v1/staff/access" || path === "/api/v1/lists/orgs") {
       if (!signedIn || init?.credentials !== "include" || new Headers(init.headers).get("x-slop-person") !== userId) return jsonResponse({}, 403)
@@ -736,9 +746,40 @@ it(`Ship screen covers all 7 targets (Web, PWA, iOS, Android, macOS, Windows, Li
   await web.close()
 })
 
-it(`Agents screen verifies a disconnect, keeps other grants and offers setup without collecting credentials (spec/handoff/index.md, "Story: Connect the agent I already use")`, async () => {
-  const page = mountApp("/tidewater/agents")
+it(`Agents screen verifies a disconnect, keeps other grants and offers setup without collecting credentials (spec/handoff/index.md, "Story: Connect the agent I already use"; spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit")`, async () => {
+  const page = mountApp("/tidewater/agents", { role: "Developer", canonicalOrg: true })
   await page.shows("studio-a")
+  const access = page.server.agents.generation
+  await page.shows("Surplus generation is included in your trial.")
+  const refresh = () => act(() => { window.dispatchEvent(new Event("pageshow")) })
+  access.reply.kind = "approvalRequired"
+  refresh()
+  await page.shows("Ask an Owner or Billing member to approve your builder seat.")
+  assert.isNull(document.querySelector('a[href$="/billing"]'))
+  access.reply.kind = "included"
+  access.reply.through = Date.now() + 60_000
+  const org = access.reply.org
+  access.reply.org = ids.make("OrgId")
+  clickByText("Check again")
+  await page.shows("Could not verify generation access.")
+  access.reply.org = org
+  clickByText("Check again")
+  await page.shows("Your paid seat includes Surplus generation.")
+  access.reply.through = Date.now() - 1
+  refresh()
+  await page.shows("Could not verify generation access.")
+  access.reply.through = Date.now() + 60_000
+  clickByText("Check again")
+  await page.shows("Your paid seat includes Surplus generation.")
+  access.status = 503
+  refresh()
+  await page.shows("Could not verify generation access.")
+  assert.notInclude(page.text(), "Your paid seat includes")
+  access.status = 200
+  access.reply.kind = "subscriptionRequired"
+  delete access.reply.through
+  clickByText("Check again")
+  await page.shows("A Builder subscription is required")
   const row = (clientId: string) => document.querySelector<HTMLButtonElement>(`button[aria-label="Disconnect Studio CLI (${clientId})"]`) ?? assert.fail("Missing client")
   assert.include(row("studio-a").closest("li")?.textContent ?? "", "openid, mcp")
   assert.include(row("studio-b").closest("li")?.textContent ?? "", "No workspace access")
@@ -846,7 +887,7 @@ it(`Account and Approve screens handle passkey freshness, notifications, approva
     await vi.waitFor(() => assert.isEmpty(account.server.sessions))
     await account.close()
 
-    const approval = (key: string) => mountApp(`/approve/${key}?org=${designOrg}`, { approval: true })
+    const approval = (key: string) => mountApp(`/approve/${key}?org=${designOrg}`, { canonicalOrg: true })
     const approve = approval(pending)
     await approve.shows("Production deployment")
     await approve.shows("Tidewater Studio")
@@ -870,7 +911,7 @@ it(`Account and Approve screens handle passkey freshness, notifications, approva
     for (const [page, message] of [
       [() => approval(expired), "This ask has expired"],
       [() => approval(mismatched), "Nothing to approve"],
-      [() => mountApp(`/approve/${pending}?org=${designOrg}&org=${designOrg}`, { approval: true }), "Nothing to approve"],
+      [() => mountApp(`/approve/${pending}?org=${designOrg}&org=${designOrg}`, { canonicalOrg: true }), "Nothing to approve"],
     ] as const) {
       const unavailable = page()
       await unavailable.shows(message)

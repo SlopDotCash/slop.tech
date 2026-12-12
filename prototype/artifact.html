@@ -1000,7 +1000,7 @@ const VC = (() => {
   /* The person's role in the open organization, and the organization places each role may open. */
   const role = () => (state.team.find((m) => m.email === state.me.email && !m.pending) || { role: null }).role;
   const MAY = { agents: ["Owner", "Admin", "Developer"], usage: ["Owner", "Admin", "Billing"], team: ["Owner", "Admin", "Developer"], topUp: ["Owner", "Billing"], caps: ["Owner", "Billing"], build: ["Owner", "Admin", "Developer"], preview: ["Owner", "Admin", "Developer"], deleteProject: ["Owner", "Admin"] };
-  const may = (place) => (place === "admin" ? !!state.me.staff : !(state.org.suspended && ["build", "caps", "deleteProject"].includes(place)) && (!MAY[place] || MAY[place].includes(role())) && (place !== "build" || canGenerate(state)));
+  const may = (place) => (place === "admin" ? !!state.me.staff : !(state.org.suspended && ["build", "caps", "deleteProject"].includes(place)) && (!MAY[place] || MAY[place].includes(role())) && (place !== "build" || state.me.signedIn));
 
   const SPINE = Studio.spine;
   const ORG_NAV = [
@@ -1365,7 +1365,14 @@ const VC = (() => {
   const HALTED = new Set(["ship-rollback", "ship-deploy", "ship-ask", "ship-domain-fee", "ship-domain-add", "ship-domain-remove", "ship-service", "ship-postgres", "ship-db-copy", "ship-db-swap", "ship-build", "ship-rebuild", "ship-resubmit", "ship-submit", "ship-release",
     "ask-raise-cap", "raise-cap", "save-cap", "redeem-key", "remove-key", "settings-name-save", "settings-auto-merge", "settings-parallel", "settings-secret-save", "settings-secret-remove", "settings-sync", "settings-sync-yes", "settings-sleep", "settings-wake", "settings-machine-delete",
     "set-role", "invite", "rename-org", "new-project", "agents-add", "connected-add", "agents-move", "agents-remove", "projects-start", "delete-org", "create-project", "delete-project", "restore-project", "approve", "refuse"]);
-  const on = (name, fn) => { actions[name] = HALTED.has(name) ? (...a) => (state.org.suspended ? toast("Read only while suspended") : fn(...a)) : fn; };
+  const GENERATES = new Set(["send", "answer", "approve-plan", "build-plan", "goal-choose", "goal-stop-ask", "thread-retry", "thread-adopt", "thread-unblock", "handoff", "prd-start", "design-first", "design-send"]);
+  const on = (name, fn) => {
+    actions[name] = (...args) => {
+      if (HALTED.has(name) && state.org.suspended) return toast("Read only while suspended");
+      if (GENERATES.has(name) && !canGenerate(state)) return toast(generationMessage(state));
+      return fn(...args);
+    };
+  };
   const act = (name, data = {}) => actions[name] && actions[name]({ dataset: data }, null, data);
   const setText = (key, html) => state.ui.offline || (ticking && state.here !== ticking.home) || document.querySelectorAll(`[data-tick="${key}"]`).forEach((el) => { el.innerHTML = html; });
 
@@ -1721,10 +1728,31 @@ const VC = (() => {
 
   const builders = (s) => s.team.filter((m) => !m.pending && MAY.build.includes(m.role));
   const covered = (s, m) => !!m.seat && !s.billing.planDeclined && !!s.billing.term?.receipts.some((r) => r.seats.includes(m.seat));
-  const canGenerate = (s) => {
+  const generation = (s) => {
     const me = builders(s).find((m) => m.email === s.me.email);
-    if (!me || !s.me.signedIn || s.org.suspended) return false;
-    return s.billing.term ? covered(s, me) : s.billing.trial?.daysLeft > 0;
+    if (!me || !s.me.signedIn || s.org.suspended || s.org.deleted) return "paused";
+    const { term, trial, planDeclined } = s.billing;
+    if (planDeclined || (!term && !(trial?.daysLeft > 0 && wallet(s).trialLeft > 0))) return "subscriptionRequired";
+    if (term && !covered(s, me)) return "approvalRequired";
+    if (VC.stalled(s)) return "paused";
+    return term ? "included" : "trial";
+  };
+  const eligible = (kind) => kind === "trial" || kind === "included";
+  const canGenerate = (s) => eligible(generation(s));
+  const generationCopy = {
+    trial: "Surplus generation is included in your trial.",
+    included: "Your paid seat includes Surplus generation.",
+    approvalRequired: "Ask an Owner or Billing member to approve your builder seat.",
+    subscriptionRequired: "A Builder subscription is required to generate apps.",
+    paused: "Generation is paused for this workspace.",
+  };
+  const generationMessage = (s) => generationCopy[generation(s)];
+  ui.generation = (s) => {
+    if (!s.me.signedIn || !may("agents")) return "";
+    if (s.ui.offline) return '<p class="small quiet" role="status">Reconnect to check generation access.</p>';
+    const kind = generation(s);
+    const manage = !eligible(kind) && may("topUp") && !s.org.suspended;
+    return `<div class="small quiet row wrap" role="status"><span>${generationCopy[kind]}</span>${manage ? ui.btn("Open billing", null, { kind: "ghost", size: "sm", go: "usage" }) : ""}</div>`;
   };
   const subscription = (b) => {
     if (b.planDeclined) return { plan: 0, included: b.planDeclined.used };
@@ -1793,7 +1821,7 @@ const VC = (() => {
 
   return {
     get state() { return state; },
-    applyKey, bill, builders, covered, canGenerate, unfunded, unfundedLine, needs, risky, ask, lineOf, codeLapsed, verdict, questionOf, attachments,
+    applyKey, bill, builders, covered, generation, canGenerate, generationMessage, unfunded, unfundedLine, needs, risky, ask, lineOf, codeLapsed, verdict, questionOf, attachments,
     ui, esc, put, on, act, go, toast, render, project, account, personal, vendorOf, boot, current, setText, SPINE, PLACE, ORG, records, focus, switchOrg, wallet, charge, boxId, checkBox, stopsIn,
     route, tabStatus, role, may, MAY, who: () => state.me.email.replace(/\W/g, "_"), waiting, settles, settled, hourly: (s) => Math.round(s.containers.filter((b) => b.state === "busy" || b.state === "ready").reduce((n, b) => n + b.rate, 0)), waysFor, setTheme, SETTINGS, ORG_NAV,
     can: (name) => !!actions[name],
@@ -3218,12 +3246,14 @@ const VC_DERIVE = (o) => {
       return `<div class="page narrow">
         <section class="stack" aria-label="Slop generation">
           <strong>Slop generation</strong>
-          <p class="quiet">Your plan includes generation through Surplus. There’s no charge per model call.</p>
+          ${ui.generation(s)}
+          <p class="quiet small">There’s no charge per model call.</p>
           <strong>Authorized agents</strong>
           ${s.ui.disconnectedAgent ? '<p class="quiet">No authorized agents</p>' : `<div class="card stack"><span>Slop CLI on MacBook</span><span class="quiet small">Example client slop-cli-demo · Approved Dec 8, 2026 · openid, profile, email, mcp</span><div>${ui.btn("Disconnect", "disconnect-agent")}</div></div>`}
           <p class="quiet small">Access applies across your workspaces. Disconnecting leaves your local files and vendor login in place.</p>
         </section>
         <h2>Vendor accounts preview</h2>
+        <p class="quiet small">These controls illustrate vendor connections and account switching. They don’t change how Slop generates apps.</p>
         <div class="agents-head">${lastSwitch(s)}${s.org.suspended ? ui.readOnly() : ui.btn("Add an account", "agents-add", { kind: "primary", icon: "plus" })}</div>
         ${!list.length ? `<p class="card quiet">No accounts yet</p>` : ""}
         ${list.length ? `<ol class="card agents-list" aria-label="Order when a limit hits">${list.map((a, i) => `${i ? hop(s, a) : ""}${row(s, a, i, i === list.length - 1)}`).join("")}
@@ -4494,7 +4524,7 @@ const VC_DERIVE = (o) => {
         <section class="chat-main" aria-label="${t ? esc(t.title) : "Project chat"}">
           <div class="chat-head${t || chat(s).goal ? "" : " bare"}">${t ? threadHead(s, t) : goalHead(s)}</div>
           <div class="chat-msgs" data-stick-bottom="${esc(`${VC.project().id}/${at}`)}">${msgs.map((m, i) => message(s, m, t, i)).join("")}${t ? extras(s, t) : ""}</div>
-          <div class="chat-foot">${pinned}${composer}</div>
+          <div class="chat-foot">${pinned}${ui.generation(s)}${composer}</div>
         </section>
         ${tab ? panel(s, t, tab) : ""}
       </div>`;
@@ -4790,6 +4820,7 @@ const VC_DERIVE = (o) => {
     const s = VC.state;
     const c = chat(s);
     const m = el.dataset.at != null && c.messages.root[Number(el.dataset.at)];
+    if (m?.choose && !VC.canGenerate(s)) return VC.toast(VC.generationMessage(s));
     const stopped = c.threads.filter((t) => open(t) && planned(c, t));
     stopped.forEach((t) => stopThread(s, c, VC.project(), t));
     c.goal = null;
@@ -5166,6 +5197,7 @@ const VC_DERIVE = (o) => {
     const typed = s.ui.newProject.name.trim();
     if (!repo && !prompt && !typed && !attachments.length) { VC.toast("Say what to build first"); return; }
     const promptForWork = prompt || attachments.map((a) => a.name).join(", ");
+    if (promptForWork && !VC.canGenerate(s)) return VC.toast(VC.generationMessage(s));
     const agent = s.ui.newProject.start === "agent";
     const stay = !!s.ui.newProject.stay;
     if ((prompt || attachments.length) && !agent && !mine(s).length && (VC.current() === "projects" || s.ui.dialog === "new-project")) {
@@ -5346,7 +5378,7 @@ const VC_DERIVE = (o) => {
       s.ui.newProject = { name: named(s), prompt: said(s), start: "agent", from: "prompt", repo: null, stay: true, device: COMPUTER };
       VC.act("create-project");
       s.ui.connectMade = (s.projects.find((p) => !before.has(p.id)) || {}).id || null;
-      s.ui.connectRefused = !VC.may("build") ? `Your role (${VC.role()}) cannot create projects` : VC.unfunded(s) ? VC.unfundedLine() : VC.stalled(s) ? `${VC.pauseWord(s, { spentCents: 0 })}. Nothing new starts` : "Nothing was made";
+      s.ui.connectRefused = !VC.may("build") ? `Your role (${VC.role()}) cannot create projects` : !VC.canGenerate(s) ? VC.generationMessage(s) : "Nothing was made";
       s.ui.connectStage = s.ui.connectMade ? 3 : 4;
     }
   });
@@ -5910,6 +5942,7 @@ slop-studio[view="showcase"] { position: relative; }
     const atts = s.ui.promptAttachments || [];
     if (!s.ui.prompt.trim() && !atts.length) { VC.state.ui.focus = "home-prompt"; return; }
     if (!s.me.signedIn) { VC.go("signin?mode=join"); return; }
+    if (!VC.canGenerate(s)) return VC.toast(VC.generationMessage(s));
     Object.assign(s.ui, { newProject: { name: "", prompt: s.ui.prompt, attachments: [...atts], attachmentError: "", start: "browser", from: "prompt", repo: null }, prompt: "", promptAttachments: [], promptAttachmentError: "", buildMode: "build" });
     VC.act("create-project");
   });
@@ -6998,7 +7031,7 @@ slop-studio[view="showcase"] { position: relative; }
       const waits = VC.waiting(s, null);
       const blocked = VC.unfunded(s) || VC.stalled(s);
       return `<div class="page">
-        ${s.billing.term && !s.billing.planDeclined && !s.org.suspended && VC.builders(s).some((m) => m.email === s.me.email && !VC.covered(s, m)) ? `<div class="well row wrap" role="status">An Owner or Billing member must approve your seat and Stripe must confirm payment before you can generate.</div>` : ""}
+        ${!VC.canGenerate(s) && !blocked ? ui.generation(s) : ""}
         ${VC.unfunded(s) ? `<div class="well row wrap" role="status">${ui.dot("wait", "builds blocked")}<span class="grow">${esc(VC.unfundedLine())}</span>${VC.may("topUp") ? ui.btn("Add a card", null, { kind: "primary", go: "usage" }) : ""}</div>` : ""}
         ${blocked && !VC.unfunded(s) && VC.may("build") ? `<div class="well row wrap" role="status">${ui.dot("wait", "builds paused")}<span class="grow">${esc(VC.pauseWord(s, { spentCents: 0 }))}. New projects start when builds resume</span></div>` : ""}
         ${VC.may("build") ? `<fieldset class="projects-start"${blocked ? " disabled" : ""}>
@@ -9106,6 +9139,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     const people = s.team.filter((m) => !m.pending).length;
     return `<div class="row"><h2 class="grow clip">${esc(s.org.name)}</h2>${owns(s) ? ui.btn("Rename", "open-rename-org", { kind: "ghost", size: "sm", icon: "pencil" }) : ""}</div>
       <div class="row between"><span>${ui.plural(people, "member")}</span>${manages(s) ? ui.btn("Invite", "open-invite", { kind: "primary", icon: "plus" }) : s.org.suspended ? ui.readOnly() : ""}</div>
+      ${ui.generation(s)}
       <section class="card team-members" aria-label="Members">${sorted(s).map((m) => memberRow(s, m)).join("")}</section>
       ${owns(s) ? `<div style="margin-top:1.5rem">${ui.btn("Close organization", "open-delete-org", { kind: "ghost danger", icon: "trash" })}</div>` : ""}`;
   };
@@ -9225,7 +9259,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     render: (s) => `<form class="stack loose" data-submit="invite" novalidate>
         <label class="field"><span>Email</span><input class="input" id="team-invite-email" type="email" data-model="ui.invite.email" value="${esc(s.ui.invite.email)}" autocomplete="off"></label>
         <div class="ways team-roles" role="radiogroup" aria-label="Role">${memberRoles(s).map(([r, what]) => `<button type="button" role="radio" class="way" aria-checked="${s.ui.invite.role === r}" data-act="set" data-path="ui.invite.role" data-value="${r}"><span class="way-radio" aria-hidden="true"></span><span class="stack tight"><strong>${r}</strong><span class="small quiet">${esc(what)}</span></span></button>`).join("")}</div>
-        <div class="row end"><span class="num small quiet grow">${!BUILDERS.includes(s.ui.invite.role) ? "Free" : s.billing.trial ? `Free during the trial, then ${seatPrice(s)} a month.` : `${seatPrice(s)} a month after joining. Generation starts after an Owner or Billing member approves the price and Stripe confirms payment.`}</span>${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}<button type="submit" class="btn primary">${ui.icon("send")}<span>Send invite</span></button></div>
+        <div class="row end"><span class="num small quiet grow">${!BUILDERS.includes(s.ui.invite.role) ? "Free" : VC.generation(s) === "trial" ? `Free during the trial, then ${seatPrice(s)} a month.` : `${seatPrice(s)} a month after joining. Generation starts after an Owner or Billing member approves the price and Stripe confirms payment.`}</span>${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}<button type="submit" class="btn primary">${ui.icon("send")}<span>Send invite</span></button></div>
       </form>`,
   });
   VC.on("invite", () => {
@@ -10147,7 +10181,11 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
   const waitingOn = () => document.querySelector("#app [data-connect-wait]");
   const macbook = (s) => s.bridges.find((b) => b.name === "MacBook Pro");
   const VIEWS = ["Owner", "Developer", "Billing"];
-  const nextView = (s) => VIEWS.slice(VIEWS.indexOf(VC.role()) + 1).concat(VIEWS).find((r) => s.team.some((m) => m.role === r));
+  const nextView = (s) => {
+    const members = VIEWS.flatMap((role) => s.team.filter((m) => m.role === role && !m.pending));
+    const next = members.findIndex((m) => m.email === s.me.email) + 1;
+    return members[next % members.length];
+  };
 
   const ITEMS = [
     ["phone", () => "Phone view", () => true],
@@ -10165,11 +10203,12 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     ["github-app", () => "Finish the GitHub install", (s) => !!s.github.pending && !s.github.installed],
     ["decline-card", () => "Decline the next card charge", (s) => !!s.billing.card && !s.billing.declineNext],
     ["decline-plan", () => "Decline the plan charge", (s) => !!s.billing.term && !s.billing.checkout && !s.billing.planDeclined],
+    ["end-trial", () => "Let the trial expire", (s) => !!s.billing.trial && s.me.signedIn],
     ["store-approve", () => "Store approves", (s, at) => at === "ship" && s.builds.some((b) => b.review)],
     ["store-reject", () => "Store rejects the build", (s, at) => at === "ship" && s.builds.some((b) => b.review)],
     ["link-expire", () => "Let the client link expire", (s, at) => at === "design" && s.design.share.on && !!s.design.share.endsDay && !s.design.share.expired],
     ["fail-deploy", () => "Fail the next deploy", (s, at) => at === "ship" && !s.ship.failNext],
-    ["view-as", (s) => `View as ${nextView(s)}`, (s) => s.me.signedIn && nextView(s) && nextView(s) !== VC.role()],
+    ["view-as", (s) => `View as ${nextView(s).name} · ${nextView(s).role}`, (s) => s.me.signedIn && nextView(s) && nextView(s).email !== s.me.email],
     ["invite", () => "Open an invite link", (s) => s.me.signedIn],
     ["expire", () => "Let an approval expire", (s) => s.inbox.some((i) => !i.done && i.approve)],
     ["offline", (s) => (s.ui.offline ? "Restore live updates" : "Drop live updates"), (s) => s.me.signedIn],
@@ -10244,9 +10283,16 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     VC.toast(`The ${s.billing.month} plan charge was declined. Builds paused`);
   });
   VC.on("demo-decline-card", () => { VC.state.billing.declineNext = true; VC.toast("The next card charge will be declined"); });
+  VC.on("demo-end-trial", () => {
+    const s = VC.state;
+    if (!s.billing.trial) return;
+    Object.assign(s.billing, { trialCredit: VC.wallet(s).credit, trialDaysLeft: 0, trial: null });
+    s.org.plan = "No plan yet";
+    VC.reckon(s);
+  });
   VC.on("demo-view-as", () => {
     const s = VC.state;
-    const m = s.team.find((x) => x.role === nextView(s));
+    const m = nextView(s);
     Object.assign(s.me, { name: m.name, email: m.email });
     VC.toast(`Viewing as ${m.name}, ${m.role}`);
   });

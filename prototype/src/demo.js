@@ -23,7 +23,11 @@
   const waitingOn = () => document.querySelector("#app [data-connect-wait]");
   const macbook = (s) => s.bridges.find((b) => b.name === "MacBook Pro");
   const VIEWS = ["Owner", "Developer", "Billing"];
-  const nextView = (s) => VIEWS.slice(VIEWS.indexOf(VC.role()) + 1).concat(VIEWS).find((r) => s.team.some((m) => m.role === r));
+  const nextView = (s) => {
+    const members = VIEWS.flatMap((role) => s.team.filter((m) => m.role === role && !m.pending));
+    const next = members.findIndex((m) => m.email === s.me.email) + 1;
+    return members[next % members.length];
+  };
 
   const ITEMS = [
     ["phone", () => "Phone view", () => true],
@@ -41,11 +45,12 @@
     ["github-app", () => "Finish the GitHub install", (s) => !!s.github.pending && !s.github.installed],
     ["decline-card", () => "Decline the next card charge", (s) => !!s.billing.card && !s.billing.declineNext],
     ["decline-plan", () => "Decline the plan charge", (s) => !!s.billing.term && !s.billing.checkout && !s.billing.planDeclined],
+    ["end-trial", () => "Let the trial expire", (s) => !!s.billing.trial && s.me.signedIn],
     ["store-approve", () => "Store approves", (s, at) => at === "ship" && s.builds.some((b) => b.review)],
     ["store-reject", () => "Store rejects the build", (s, at) => at === "ship" && s.builds.some((b) => b.review)],
     ["link-expire", () => "Let the client link expire", (s, at) => at === "design" && s.design.share.on && !!s.design.share.endsDay && !s.design.share.expired],
     ["fail-deploy", () => "Fail the next deploy", (s, at) => at === "ship" && !s.ship.failNext],
-    ["view-as", (s) => `View as ${nextView(s)}`, (s) => s.me.signedIn && nextView(s) && nextView(s) !== VC.role()],
+    ["view-as", (s) => `View as ${nextView(s).name} · ${nextView(s).role}`, (s) => s.me.signedIn && nextView(s) && nextView(s).email !== s.me.email],
     ["invite", () => "Open an invite link", (s) => s.me.signedIn],
     ["expire", () => "Let an approval expire", (s) => s.inbox.some((i) => !i.done && i.approve)],
     ["offline", (s) => (s.ui.offline ? "Restore live updates" : "Drop live updates"), (s) => s.me.signedIn],
@@ -120,9 +125,16 @@
     VC.toast(`The ${s.billing.month} plan charge was declined. Builds paused`);
   });
   VC.on("demo-decline-card", () => { VC.state.billing.declineNext = true; VC.toast("The next card charge will be declined"); });
+  VC.on("demo-end-trial", () => {
+    const s = VC.state;
+    if (!s.billing.trial) return;
+    Object.assign(s.billing, { trialCredit: VC.wallet(s).credit, trialDaysLeft: 0, trial: null });
+    s.org.plan = "No plan yet";
+    VC.reckon(s);
+  });
   VC.on("demo-view-as", () => {
     const s = VC.state;
-    const m = s.team.find((x) => x.role === nextView(s));
+    const m = nextView(s);
     Object.assign(s.me, { name: m.name, email: m.email });
     VC.toast(`Viewing as ${m.name}, ${m.role}`);
   });

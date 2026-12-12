@@ -1044,7 +1044,7 @@
         <section class="chat-main" aria-label="${t ? esc(t.title) : "Project chat"}">
           <div class="chat-head${t || chat(s).goal ? "" : " bare"}">${t ? threadHead(s, t) : goalHead(s)}</div>
           <div class="chat-msgs" data-stick-bottom="${esc(`${VC.project().id}/${at}`)}">${msgs.map((m, i) => message(s, m, t, i)).join("")}${t ? extras(s, t) : ""}</div>
-          <div class="chat-foot">${pinned}${composer}</div>
+          <div class="chat-foot">${pinned}${ui.generation(s)}${composer}</div>
         </section>
         ${tab ? panel(s, t, tab) : ""}
       </div>`;
@@ -1340,6 +1340,7 @@
     const s = VC.state;
     const c = chat(s);
     const m = el.dataset.at != null && c.messages.root[Number(el.dataset.at)];
+    if (m?.choose && !VC.canGenerate(s)) return VC.toast(VC.generationMessage(s));
     const stopped = c.threads.filter((t) => open(t) && planned(c, t));
     stopped.forEach((t) => stopThread(s, c, VC.project(), t));
     c.goal = null;
@@ -1716,6 +1717,7 @@
     const typed = s.ui.newProject.name.trim();
     if (!repo && !prompt && !typed && !attachments.length) { VC.toast("Say what to build first"); return; }
     const promptForWork = prompt || attachments.map((a) => a.name).join(", ");
+    if (promptForWork && !VC.canGenerate(s)) return VC.toast(VC.generationMessage(s));
     const agent = s.ui.newProject.start === "agent";
     const stay = !!s.ui.newProject.stay;
     if ((prompt || attachments.length) && !agent && !mine(s).length && (VC.current() === "projects" || s.ui.dialog === "new-project")) {

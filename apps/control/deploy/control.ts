@@ -97,7 +97,7 @@ export const control = (assets?: HashedAssetDirectory, options?: ControlDeployOp
         ...(options?.domain !== undefined ? { domain: options.domain } : {}),
         ...(options?.routes ? { routes: options.routes } : {}),
         crons: [...(options?.crons ?? controlCrons)],
-        ...(options?.port !== undefined ? { dev: { port: options.port } } : {}),
+        ...(options?.port !== undefined ? { dev: { port: options.port, strictPort: true } } : {}),
         ...(hasEnv ? { env: env as never } : {}),
         ...(assets
           ? {

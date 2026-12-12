@@ -411,7 +411,7 @@ const VC = (() => {
   /* The person's role in the open organization, and the organization places each role may open. */
   const role = () => (state.team.find((m) => m.email === state.me.email && !m.pending) || { role: null }).role;
   const MAY = { agents: ["Owner", "Admin", "Developer"], usage: ["Owner", "Admin", "Billing"], team: ["Owner", "Admin", "Developer"], topUp: ["Owner", "Billing"], caps: ["Owner", "Billing"], build: ["Owner", "Admin", "Developer"], preview: ["Owner", "Admin", "Developer"], deleteProject: ["Owner", "Admin"] };
-  const may = (place) => (place === "admin" ? !!state.me.staff : !(state.org.suspended && ["build", "caps", "deleteProject"].includes(place)) && (!MAY[place] || MAY[place].includes(role())) && (place !== "build" || canGenerate(state)));
+  const may = (place) => (place === "admin" ? !!state.me.staff : !(state.org.suspended && ["build", "caps", "deleteProject"].includes(place)) && (!MAY[place] || MAY[place].includes(role())) && (place !== "build" || state.me.signedIn));
 
   const SPINE = Studio.spine;
   const ORG_NAV = [
@@ -776,7 +776,14 @@ const VC = (() => {
   const HALTED = new Set(["ship-rollback", "ship-deploy", "ship-ask", "ship-domain-fee", "ship-domain-add", "ship-domain-remove", "ship-service", "ship-postgres", "ship-db-copy", "ship-db-swap", "ship-build", "ship-rebuild", "ship-resubmit", "ship-submit", "ship-release",
     "ask-raise-cap", "raise-cap", "save-cap", "redeem-key", "remove-key", "settings-name-save", "settings-auto-merge", "settings-parallel", "settings-secret-save", "settings-secret-remove", "settings-sync", "settings-sync-yes", "settings-sleep", "settings-wake", "settings-machine-delete",
     "set-role", "invite", "rename-org", "new-project", "agents-add", "connected-add", "agents-move", "agents-remove", "projects-start", "delete-org", "create-project", "delete-project", "restore-project", "approve", "refuse"]);
-  const on = (name, fn) => { actions[name] = HALTED.has(name) ? (...a) => (state.org.suspended ? toast("Read only while suspended") : fn(...a)) : fn; };
+  const GENERATES = new Set(["send", "answer", "approve-plan", "build-plan", "goal-choose", "goal-stop-ask", "thread-retry", "thread-adopt", "thread-unblock", "handoff", "prd-start", "design-first", "design-send"]);
+  const on = (name, fn) => {
+    actions[name] = (...args) => {
+      if (HALTED.has(name) && state.org.suspended) return toast("Read only while suspended");
+      if (GENERATES.has(name) && !canGenerate(state)) return toast(generationMessage(state));
+      return fn(...args);
+    };
+  };
   const act = (name, data = {}) => actions[name] && actions[name]({ dataset: data }, null, data);
   const setText = (key, html) => state.ui.offline || (ticking && state.here !== ticking.home) || document.querySelectorAll(`[data-tick="${key}"]`).forEach((el) => { el.innerHTML = html; });
 
@@ -1132,10 +1139,31 @@ const VC = (() => {
 
   const builders = (s) => s.team.filter((m) => !m.pending && MAY.build.includes(m.role));
   const covered = (s, m) => !!m.seat && !s.billing.planDeclined && !!s.billing.term?.receipts.some((r) => r.seats.includes(m.seat));
-  const canGenerate = (s) => {
+  const generation = (s) => {
     const me = builders(s).find((m) => m.email === s.me.email);
-    if (!me || !s.me.signedIn || s.org.suspended) return false;
-    return s.billing.term ? covered(s, me) : s.billing.trial?.daysLeft > 0;
+    if (!me || !s.me.signedIn || s.org.suspended || s.org.deleted) return "paused";
+    const { term, trial, planDeclined } = s.billing;
+    if (planDeclined || (!term && !(trial?.daysLeft > 0 && wallet(s).trialLeft > 0))) return "subscriptionRequired";
+    if (term && !covered(s, me)) return "approvalRequired";
+    if (VC.stalled(s)) return "paused";
+    return term ? "included" : "trial";
+  };
+  const eligible = (kind) => kind === "trial" || kind === "included";
+  const canGenerate = (s) => eligible(generation(s));
+  const generationCopy = {
+    trial: "Surplus generation is included in your trial.",
+    included: "Your paid seat includes Surplus generation.",
+    approvalRequired: "Ask an Owner or Billing member to approve your builder seat.",
+    subscriptionRequired: "A Builder subscription is required to generate apps.",
+    paused: "Generation is paused for this workspace.",
+  };
+  const generationMessage = (s) => generationCopy[generation(s)];
+  ui.generation = (s) => {
+    if (!s.me.signedIn || !may("agents")) return "";
+    if (s.ui.offline) return '<p class="small quiet" role="status">Reconnect to check generation access.</p>';
+    const kind = generation(s);
+    const manage = !eligible(kind) && may("topUp") && !s.org.suspended;
+    return `<div class="small quiet row wrap" role="status"><span>${generationCopy[kind]}</span>${manage ? ui.btn("Open billing", null, { kind: "ghost", size: "sm", go: "usage" }) : ""}</div>`;
   };
   const subscription = (b) => {
     if (b.planDeclined) return { plan: 0, included: b.planDeclined.used };
@@ -1204,7 +1232,7 @@ const VC = (() => {
 
   return {
     get state() { return state; },
-    applyKey, bill, builders, covered, canGenerate, unfunded, unfundedLine, needs, risky, ask, lineOf, codeLapsed, verdict, questionOf, attachments,
+    applyKey, bill, builders, covered, generation, canGenerate, generationMessage, unfunded, unfundedLine, needs, risky, ask, lineOf, codeLapsed, verdict, questionOf, attachments,
     ui, esc, put, on, act, go, toast, render, project, account, personal, vendorOf, boot, current, setText, SPINE, PLACE, ORG, records, focus, switchOrg, wallet, charge, boxId, checkBox, stopsIn,
     route, tabStatus, role, may, MAY, who: () => state.me.email.replace(/\W/g, "_"), waiting, settles, settled, hourly: (s) => Math.round(s.containers.filter((b) => b.state === "busy" || b.state === "ready").reduce((n, b) => n + b.rate, 0)), waysFor, setTheme, SETTINGS, ORG_NAV,
     can: (name) => !!actions[name],
