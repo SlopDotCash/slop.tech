@@ -1,8 +1,9 @@
 // spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client"
 import { Alert, Badge, Button, Card, EmptyState, Input, Label, Select, SelectOption, Textarea } from "@repo/ui"
+import { ReviewComment } from "@vc/kit"
 import { Effect, Option, Schema, Stream } from "effect"
 import { useState } from "react"
-import { CommentSchema, isPrototypeVersion, VersionSchema } from "../design/frames.ts"
+import { isPrototypeVersion, VersionSchema } from "../design/frames.ts"
 import { CommentThreads, PrototypeViewer } from "../design/Prototype.tsx"
 import { useLive } from "../../live.ts"
 import { attempt } from "../../run.ts"
@@ -14,7 +15,7 @@ const Verdict = Schema.Literals(["approved", "changes"])
 const ReviewOpenSchema = Schema.Struct({
   project: Schema.String,
   versions: Schema.Array(VersionSchema),
-  comments: Schema.Array(CommentSchema),
+  comments: Schema.Array(ReviewComment),
   posted: Schema.optional(Schema.Int),
   since: Schema.optional(Schema.Struct({ versions: Schema.Array(Schema.Number), fixed: Schema.Array(Schema.Number) })),
   me: Schema.optional(Schema.Struct({ name: Schema.String, verdict: Schema.optional(Verdict) })),

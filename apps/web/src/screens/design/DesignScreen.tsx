@@ -10,7 +10,7 @@ import {
   Switch,
   useToast,
 } from "@repo/ui"
-import type { InstanceKey, OrgId, ProjectId } from "@vc/kit"
+import { ReviewComment, type InstanceKey, type OrgId, type ProjectId } from "@vc/kit"
 import { Schema } from "effect"
 import { useState } from "react"
 import { normalizePreviewUrl, type Watch } from "../../frames.vibe"
@@ -23,7 +23,7 @@ import { studioFocus, studioThread, to, type Where } from "../../shell/where.ts"
 import { callTool } from "../../transport.vibe"
 import { hostingOf } from "../chat/chatFrames.ts"
 import { ChatScreen } from "../chat/ChatScreen.tsx"
-import { CommentSchema, threadOf } from "./frames.ts"
+import { threadOf } from "./frames.ts"
 import { CommentThreads, PrototypeViewer } from "./Prototype.tsx"
 
 const DesignFrameSchema = Schema.Struct({
@@ -40,7 +40,7 @@ const DesignFrameSchema = Schema.Struct({
     expired: Schema.optional(Schema.Boolean),
     opens: Schema.Number,
   }),
-  comments: Schema.Array(CommentSchema),
+  comments: Schema.Array(ReviewComment),
 })
 
 type DesignFrame = Schema.Schema.Type<typeof DesignFrameSchema>

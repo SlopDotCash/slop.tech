@@ -1,6 +1,6 @@
 // spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client"
 import {
-  CellStore, accept, bindTools, builderPerson, defineArea, emit, host, ids, randomKey, wholeState, type BuildOwner,
+  CellStore, ReviewComment, accept, bindTools, builderPerson, defineArea, emit, host, ids, randomKey, wholeState, type BuildOwner,
 } from "@vc/kit"
 import type {
   Acting, CellRef, GenMachine, InstanceKey, Job, OrgId, ProjectId, SendIn, ThreadId,
@@ -42,10 +42,8 @@ const reviewMachine: GenMachine<ReviewState, Event, Actor, ReviewState> = {
   decodeState: Review.decodeState,
 }
 
-const ReplyRow = Schema.Struct({ n: Schema.Int, by: Schema.String, text: Schema.String })
 const Pin = Schema.Struct({
-  n: Schema.Int, v: Schema.Int, x: Schema.Number, y: Schema.Number, by: Schema.String, text: Schema.String,
-  state: Schema.Literals(["open", "sent", "resolved"]), replies: Schema.Array(ReplyRow), thread: Schema.optional(Schema.String),
+  ...ReviewComment.fields, thread: Schema.optional(Schema.String),
   mergedSha: Schema.optional(Schema.String), resolvedIn: Schema.optional(Schema.Int),
 })
 const Binding = Schema.Struct({

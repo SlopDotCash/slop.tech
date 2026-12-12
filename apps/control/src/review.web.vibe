@@ -1,6 +1,6 @@
 // spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client"
 import { lookupReviewPublication, storeReviewPublication, type PreviewHost } from "@vc/dispatch"
-import { ids, type CellRef, type Evidence, type IdemKey, type InstanceKey } from "@vc/kit"
+import { ids, ReviewComment, type CellRef, type Evidence, type IdemKey, type InstanceKey } from "@vc/kit"
 import { parseProject } from "@vc/projects"
 import { cookieValue } from "./auth.platform.ts"
 import { Cells } from "./cells.vibe"
@@ -13,13 +13,12 @@ import { ProjectMeta } from "./lists.vibe"
 const visitorCookie = "__Host-slop-review"
 const token = /^[a-f0-9]{64}$/
 const Verdict = Schema.Literals(["approved", "changes"])
-const coordinate = Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 100 }))
 const GuestRequest = Schema.Struct({
   link: Schema.String.check(Schema.isPattern(token)),
   name: Schema.optional(Schema.String.check(Schema.isMaxLength(100))),
   email: Schema.optional(Schema.String.check(Schema.isMaxLength(254), Schema.isPattern(/^[^\s@]+@[^\s@]+\.[^\s@]+$/))),
   text: Schema.optional(Schema.String.check(Schema.isMaxLength(4000))),
-  x: Schema.optional(coordinate), y: Schema.optional(coordinate),
+  x: Schema.optional(ReviewComment.fields.x), y: Schema.optional(ReviewComment.fields.y),
   comment: Schema.optional(Schema.Int), version: Schema.optional(Schema.Int), verdict: Schema.optional(Verdict),
 })
 const GuestResult = Schema.Struct({
@@ -30,8 +29,7 @@ const GuestBoard = Schema.Struct({
   version: Schema.Int,
   share: Schema.Struct({ link: Schema.String, sha: Schema.String, version: Schema.Int, expired: Schema.Boolean }),
   comments: Schema.Array(Schema.Struct({
-    n: Schema.Int, v: Schema.Int, x: coordinate, y: coordinate, by: Schema.String, text: Schema.String,
-    state: Schema.Literals(["open", "sent", "resolved"]), replies: Schema.Array(Schema.Struct({ by: Schema.String, text: Schema.String })),
+    ...ReviewComment.fields,
     resolvedIn: Schema.optional(Schema.Int),
   })),
 })
