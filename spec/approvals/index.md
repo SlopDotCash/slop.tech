@@ -546,7 +546,8 @@ pure def alwaysEachKindIsSettledItsOwnWay(a: Ask): bool =
 
 The day runs from the moment the approval is raised and does not stop when
 it is given: a given approval that is not used within the day expires too.
-An approval that expires unanswered adds one entry to the record.
+An approval that expires unanswered adds one entry to the record. A pending
+workspace cap increase can expire sooner if its builder loses access.
 
 ```quint
 pure val expiry = 24
@@ -561,13 +562,39 @@ pure def elapse(a: Ask, hours: int): Ask =
   else if (a.status == Pending) { ...a, waited: total, status: Expired, recorded: a.recorded + 1 }
   else { ...a, waited: total, status: Expired }
 
+pure def withdrawnCap(a: Ask): bool = a.status == Expired and a.waited < expiry
 pure def alwaysALiveApprovalIsUnderADayOld(a: Ask): bool =
-  0 <= a.waited and a.waited <= expiry and (a.status == Expired implies a.waited >= expiry) and
+  0 <= a.waited and a.waited <= expiry and
+  (withdrawnCap(a) implies (a.kind == Approval and a.change == CapRaise and a.answeredOn == NoChannel and not(a.spent))) and
   ((a.status == Pending or a.status == Approved) implies a.waited < expiry)
 
 pure def sometimesGivenButExpiredUnused(a: Ask): bool = a.status == Expired and a.answeredOn == Session
 pure val eval_witness_sometimesGivenButExpiredUnused = (("raiseApproval", Agent, Deletion, 0),
   ("presentPasskey", Person, Session), ("approve", Person, Session), ("elapse", 24, Person))
+```
+
+### Slop withdraws a pending workspace cap increase when its builder loses access
+
+Slop binds a workspace cap request to the authenticated builder, including
+when their agent asks. The binding stays private and lasts only for that
+continuous period of Build access. Losing Build withdraws a pending request
+even if the builder rejoins. A change between builder roles keeps it valid.
+The inbox checks this before pagination. Slop checks again before prompting
+for a passkey or accepting a decision. If membership cannot be verified,
+the request cannot proceed. A temporary lookup failure does not withdraw it.
+Only Slop can withdraw a pending request. It expires unanswered, once.
+Neither asking nor approving changes a cap or spends funds.
+
+```quint
+pure def canWithdrawCap(a: Ask, by: Actor): bool =
+  by == VibeCloud and a.kind == Approval and a.change == CapRaise and a.status == Pending
+pure def withdrawCap(a: Ask, by: Actor): Ask = { ...a, status: Expired, recorded: a.recorded + 1 }
+pure def stepOnlySlopWithdrawsPendingCaps(before: Ask, via: str, after: Ask): bool =
+  (withdrawnCap(after) and not(withdrawnCap(before))) implies
+    (via == "withdrawCap" and canWithdrawCap(before, VibeCloud) and after.waited == before.waited)
+pure def sometimesACapRequestIsWithdrawn(a: Ask): bool = withdrawnCap(a) and a.recorded == 1
+pure val eval_witness_sometimesACapRequestIsWithdrawn =
+  (("requestApproval", Person, CapRaise, 100), ("withdrawCap", VibeCloud))
 ```
 
 ### The first answer settles a request for everyone it was sent to, and nothing settles it again

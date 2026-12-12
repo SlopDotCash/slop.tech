@@ -104,6 +104,9 @@ export function Home({ runtime, person, kept }: { readonly runtime: AppRuntime; 
       prompt: text,
       attachments,
     })
+    if (outcome.ok && outcome.threadStarted && loadHomeDraft().person === home.person) {
+      clearSubmittedDraft({ prompt: text, attachments })
+    }
     if (!fieldRef.current) return
     setStarting(false)
     if (!outcome.ok) {
@@ -111,7 +114,6 @@ export function Home({ runtime, person, kept }: { readonly runtime: AppRuntime; 
       return
     }
     if (outcome.threadStarted) {
-      clearSubmittedDraft({ prompt: text, attachments })
       navigate(to.chat(home.org, outcome.id), { kept: { sentTurn: { text, tier, attachments } } })
       return
     }

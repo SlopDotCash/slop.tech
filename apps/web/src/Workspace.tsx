@@ -10,7 +10,7 @@ import type { Where } from "./shell/where.ts"
 import { AccountScreen } from "./screens/account/AccountScreen.tsx"
 import { AgentsScreen } from "./screens/agents/AgentsScreen.tsx"
 import { BillingScreen } from "./screens/billing/BillingScreen.tsx"
-import { ChatScreen } from "./screens/chat/ChatScreen.tsx"
+import { ChatScreen, ProjectDrafts } from "./screens/chat/ChatScreen.tsx"
 import { DesignScreen } from "./screens/design/DesignScreen.tsx"
 import { PrdScreen } from "./screens/prd/PrdScreen.tsx"
 import { ProjectsScreen } from "./screens/projects/ProjectsScreen.tsx"
@@ -65,19 +65,21 @@ export default function Workspace({ runtime, viewer, route, here }: { readonly r
   }
   const waits = awaited(route, here.hash)
   return (
-    <Shell key={org} runtime={runtime} viewer={viewer} route={route} org={org} href={here.href}>
-      {(where) => (
-        <>
-          {where.orgFrame?.role !== "Billing" && waits !== undefined && waits.fact !== "home" ? (
-            <Settle
-              runtime={runtime}
-              id={`${waits.fact}/${waits.org}/${waits.project}`}
-              facts={() => (waits.fact === "running" ? runningFacts : sectionFacts)(waits.org as OrgId, waits.project as ProjectId)}
-            />
-          ) : null}
-          <ScreenOf where={where} />
-        </>
-      )}
-    </Shell>
+    <ProjectDrafts key={`${viewer.id}/${org}/${route.params.project ?? ""}`}>
+      <Shell key={org} runtime={runtime} viewer={viewer} route={route} org={org} href={here.href}>
+        {(where) => (
+          <>
+            {where.orgFrame?.role !== "Billing" && waits !== undefined && waits.fact !== "home" ? (
+              <Settle
+                runtime={runtime}
+                id={`${waits.fact}/${waits.org}/${waits.project}`}
+                facts={() => (waits.fact === "running" ? runningFacts : sectionFacts)(waits.org as OrgId, waits.project as ProjectId)}
+              />
+            ) : null}
+            <ScreenOf where={where} />
+          </>
+        )}
+      </Shell>
+    </ProjectDrafts>
   )
 }

@@ -90,7 +90,7 @@ function makeServer(options: ServerOptions = {}) {
     ...(options.unsharedRevision ? { link: "", sha: "a".repeat(40) } : {}),
   }
   const role = options.role ?? "Owner"
-  let reviewer: { name: string; verdict?: "approved" } | undefined
+  let reviewer: { name: string; subscribed: boolean; verdict?: "approved" } | undefined
   const staff = {
     granted: options.staff === true,
     accessDelays: new Array<Promise<void>>(),
@@ -367,7 +367,7 @@ function makeServer(options: ServerOptions = {}) {
         return jsonResponse({ kind: "done", seq: 0, value: { linkOpens: false } })
       }
       if (tool === "review_share") return jsonResponse({ kind: "done", seq: 1, value: { linkOpens: true, link: sharedLink } })
-      if (tool === "review_joinReview" && typeof body.name === "string") reviewer = { name: body.name }
+      if (tool === "review_joinReview" && typeof body.name === "string") reviewer = { name: body.name, subscribed: !!body.email }
       if (tool === "review_approve" && reviewer) reviewer.verdict = "approved"
       if (tool === "review_openLink" || tool === "review_joinReview" || tool === "review_approve") {
         if (body.link === endedLink) return jsonResponse({ kind: "refused", why: { kind: "Rejected", event: tool } }, 409)

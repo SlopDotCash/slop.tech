@@ -1,9 +1,9 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { ids, verifiedFrom } from "@vc/kit"
-import type { Acting, OrgId } from "@vc/kit"
+import type { Acting, OrgId, PersonId } from "@vc/kit"
 
-const person = ids.make("PersonId")
+const defaultPerson = ids.make("PersonId")
 
-export function memberOf(org: OrgId, role: Acting["role"] = "Developer"): Acting {
+export function memberOf(org: OrgId, role: Acting["role"] = "Developer", person: PersonId = defaultPerson): Acting {
   return { principal: verifiedFrom({ kind: "session", person, via: "web" }), org, role }
 }

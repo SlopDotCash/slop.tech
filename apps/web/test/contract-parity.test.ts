@@ -62,6 +62,7 @@ it(`Web tool names and watch targets match the deployed Web surface and area hos
   const hostPairs = new Set(webAreas.flatMap((area) => area.hosts.map((host) => `${host.cell}:${host.module}`)))
   assert.strictEqual(tools.size, 196)
   assert.isTrue(webTools.has("projects_chooseRunner"))
+  assert.isTrue(webTools.has("review_stopEmail"))
   assert.isAtLeast(hostPairs.size, 16)
 
   const webSrc = path.join(repoRoot, "apps/web/src")

@@ -10,7 +10,6 @@ import { checkCustomHostname, ensureDispatchNamespace, verifyDispatchWorker, hos
 import { identity } from "@vc/identity"
 import { hmacSha256Hex, projects, parseProject } from "@vc/projects"
 import { prd } from "@vc/prd"
-import { review } from "@vc/review"
 import { swarmWithAdmission } from "@vc/swarm"
 import { CellStore, Clock, Courier, ProviderInputs, cellsOf, serveCell, BuildOwnerSchema, ExportReceipt, SourceComparison, SourceHistory, advertisedCommit, artifactsRepoName, cellName, ids, pushId, SourceRevisionSchema } from "@vc/kit"
 import type { CellRuntime, Endpoints, CellRef, CourierShape, InstanceKey, Instant, OrgId, PersonId, ProjectId, Signal } from "@vc/kit"
@@ -18,7 +17,7 @@ import { fullTwinLayer, inCells, inStack, openDatabase, scratchDir, sendHttp } f
 import { makeP8Key, playServiceAccount, Twins, startTwins } from "@vc/twins"
 import { initial as initialIdentity } from "../gen/identity.effect.vibe"
 import { areas as defaultAreas } from "../src/areas.vibe"
-import { d1ReviewLinks } from "../src/credentials.auth.vibe"
+import { d1ReviewLinks, hostedReview } from "../src/credentials.auth.vibe"
 import { activeBuilds } from "../src/active-builds.vibe"
 import { ensureAuthSchema, makeAuth } from "../src/auth.vibe"
 import { membershipCeiling, organizationBootstrap } from "../src/organization.auth.vibe"
@@ -514,7 +513,7 @@ effect function openFullStack(tag: string, registry?: ReturnType<typeof memoryD1
 }
 
 const revisionTwinLayer = startTwins(["boat"])
-const leasedRevisionTwins = startTwins(["clock", "cloudflare", "devices", "artifacts", "r2", "runners"])
+const leasedRevisionTwins = startTwins(["clock", "cloudflare", "devices", "artifacts", "r2", "runners", "email"])
 
 it.live(`spec/checks/index.md, "Story: Check every change" — build the confirmed Git commit and reject a different artifact revision`, () =>
   effect {
@@ -1002,7 +1001,7 @@ effect function deliverCheckedWindows(cells: Effect.Success<ReturnType<typeof in
 }
 
 effect function shareCheckedPreview(
-  cells: Effect.Success<ReturnType<typeof inCells>>, areas: ReturnType<typeof productionAreas>, routes: ReturnType<typeof d1FromBridge>,
+  cells: Effect.Success<ReturnType<typeof inCells>>, areas: ReturnType<typeof productionAreas>, control: ReturnType<typeof d1FromBridge>, routes: ReturnType<typeof d1FromBridge>,
   cell: Extract<CellRef, { kind: "project" }>, person: PersonId, threadId: string, sha: string,
   request: ReturnType<typeof publishedRoute>, setUnavailable: (offline: boolean) => void,
 ) {
@@ -1014,7 +1013,7 @@ effect function shareCheckedPreview(
   try same(founder.kind, "ack")
   try cells.settle()
   const handler = try serveLocal(areas, {
-    at: cells.at, settle: cells.settle(), clock: cells.clock, credentials: stubCredentials, reviewLinks: d1ReviewLinks(routes),
+    at: cells.at, settle: cells.settle(), clock: cells.clock, credentials: stubCredentials, reviewLinks: d1ReviewLinks(control, routes),
   })
   const site = "https://staging.slop.tech"
   const builder = { authorization: `Bearer session:${person}` }
@@ -1072,7 +1071,7 @@ effect function shareCheckedPreview(
   const feedback = Schema.fromJsonString(Schema.Struct({ value: Schema.Struct({
     project: Schema.String, versions: Schema.Array(Schema.Struct({ n: Schema.Int, url: Schema.String })),
     comments: Schema.Array(Schema.Struct({ by: Schema.String, text: Schema.String, x: Schema.Number, y: Schema.Number, replies: Schema.Array(Schema.Unknown) })),
-    me: Schema.optional(Schema.Struct({ name: Schema.String, verdict: Schema.optional(Schema.String) })),
+    me: Schema.optional(Schema.Struct({ name: Schema.String, subscribed: Schema.Boolean, verdict: Schema.optional(Schema.String) })),
   }) }))
   const { value } = try Schema.decodeUnknownEffect(feedback)(opened.text)
   const current = value.versions[0]
@@ -1086,9 +1085,9 @@ effect function shareCheckedPreview(
   const post = { link, version: current.n, text: "Show the next tide", x: 23, y: 65 }
   try same((try submit("comment", post, { cookie })).status, 503)
   const directory = try makeAuth({
-    database: routes as never, origin: site, secret: "client-preview-directory-0123456789abcdef", clock: cells.clock,
+    database: control as never, origin: site, secret: "client-preview-directory-0123456789abcdef", clock: cells.clock,
   })
-  try Effect.tryPromise(() => ensureAuthSchema(directory, routes))
+  try Effect.tryPromise(() => ensureAuthSchema(directory, control))
   try same((try submit("comment", post, { cookie })).status, 409)
   try same((try submit("joinReview", { link, name: "Ines", who: 1 }, { cookie })).status, 400)
   try same((try submit("joinReview", { link, name: "Ines" }, { cookie, origin: "https://other.slop.tech" })).status, 403)
@@ -1115,8 +1114,22 @@ effect function shareCheckedPreview(
   try same((try submit("changeVerdict", { ...approve, verdict: "changes" }, { cookie: second })).status, 409)
   const revisit = try submit("openLink", { link }, { cookie })
   const again = (try Schema.decodeUnknownEffect(feedback)(revisit.text)).value
-  try same(again.me, { name: "Ines", verdict: "approved" })
+  try same(again.me, { name: "Ines", verdict: "approved", subscribed: true })
   try same(again.comments, [{ by: "Ines", text: post.text, x: 23, y: 65, replies: [{ n: 1, by: "Ines", text: "On the right" }] }])
+  const preference = (tool: "addEmail" | "stopEmail", currentLink: string, headers: Record<string, string>) => effect {
+    const response = try submit(tool, { link: currentLink, ...(tool === "addEmail" ? { email: "new@client.example" } : {}) }, headers)
+    try expectStatus(response, 200, tool)
+    return (try Schema.decodeUnknownEffect(feedback)(response.text)).value
+  }
+  try same((try submit("stopEmail", { link, who: 1 }, { cookie })).status, 400)
+  try same((try submit("stopEmail", { link })).status, 403)
+  try same((try submit("stopEmail", { link }, { cookie: second })).status, 409)
+  const stopHeaders = { cookie, "idempotency-key": ids.make("IdemKey") }
+  const stopped = try preference("stopEmail", link, stopHeaders)
+  try same([stopped.me, stopped.comments], [{ ...again.me, subscribed: false }, again.comments])
+  try same((try preference("addEmail", link, { cookie })).me, again.me)
+  try same((try preference("stopEmail", link, stopHeaders)).me, again.me)
+  try same((try submit("addEmail", { link, email: "second@client.example" }, { cookie: second })).status, 200)
   try same((try submit("openLink", { link }, builder)).status, 200)
   const watched = try firstFrame((try cells.at(cell)).watch("review", "review" as InstanceKey, releaseOwner(org, person)))
   const board = try Schema.decodeUnknownEffect(Schema.Struct({
@@ -1145,6 +1158,74 @@ effect function shareCheckedPreview(
     try same((try submit("approve", { ...approve, link: updated, version: build.n }, { cookie })).status, 200)
     try same((try submit("stopSharing", { org, project, link: updated }, builder)).status, 200)
     try same((try serve(build.url)).status, 404)
+    try cells.advance(1)
+    const { endpoints } = try Twins
+    const inbox = effect {
+      const mailbox = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.email}/__twin/messages`))
+      return (try Schema.decodeUnknownEffect(Schema.Struct({
+        messages: Schema.Array(Schema.Struct({ to: Schema.Array(Schema.String), links: Schema.Array(Schema.String) })),
+      }))(mailbox.json)).messages
+    }
+    const messages = try inbox
+    try same(messages.map((m) => m.to).sort(), [["new@client.example"], ["second@client.example"]])
+    const stop = messages.find((m) => m.to.includes("new@client.example"))?.links[0]
+    const token = /^https:\/\/staging\.slop\.tech\/r\/stop\/email#([a-f0-9]{64})$/.exec(stop ?? "")?.[1]
+    if (!token) return try Effect.die("The version email needs a private opt-out")
+    const confirm = (body: object, origin = site) => promise(() => sendTo(handler, `${site}/api/v1/review/stop-email`, {
+      method: "POST", headers: { origin, "content-type": "application/json" }, body: JSON.stringify(body),
+    }))
+    try same((try confirm({ token, who: 1 })).status, 400)
+    try same((try confirm({ token }, "https://other.slop.tech")).status, 403)
+    try same((try confirm({ token: "0".repeat(64) })).status, 404)
+    setUnavailable(true)
+    try same((try confirm({ token })).status, 503)
+    setUnavailable(false)
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const result = try confirm({ token })
+      try same([result.status, result.headers["cache-control"], try Effect.try(() => JSON.parse(result.text) as unknown)], [200, "private, no-store", { stopped: true }])
+    }
+    const reopened = try share(replacement)
+    const resume = (identity: string) => effect {
+      const visit = try submit("openLink", { link: reopened }, { cookie: identity })
+      return (try Schema.decodeUnknownEffect(feedback)(visit.text)).value
+    }
+    const original = try resume(cookie)
+    try same([original.me, original.comments, (try resume(second)).me?.subscribed], [{ ...again.me, subscribed: false }, again.comments, true])
+    try same((try preference("addEmail", reopened, { cookie })).me, again.me)
+    try same((try confirm({ token })).status, 409)
+    try same((try resume(cookie)).me, again.me)
+    const roster = ["departed", "moved", "unverified", "demoted", "remaining", "new"].map((name) => ({
+      name, id: ids.make("PersonId"), email: `${name}@team.example`,
+    }))
+    try Effect.tryPromise(() => control.batch([
+      control.prepare("INSERT INTO organization (id, name, slug, createdAt) VALUES (?, 'Release', 'release', CURRENT_TIMESTAMP)").bind(org),
+      ...roster.flatMap(({ name, id, email }) => [
+        control.prepare(`INSERT INTO user (id, name, email, emailVerified, createdAt, updatedAt)
+          VALUES (?, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`).bind(id, name, email),
+        control.prepare("INSERT INTO member (id, organizationId, userId, role, createdAt) VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)")
+          .bind(name, org, id, name === "new" ? "reviewer" : "developer"),
+      ]),
+    ]))
+    const fault = try promise(() => sendHttp("POST", `${endpoints.email.replace(/\/email$/, "")}/__control/fault`, {
+      body: { method: "POST", path: "/email/client/v4/**", status: 503, remaining: 1 },
+    }))
+    try same(fault.status, 200)
+    const feedbackReply = try submit("reply", { link: reopened, comment: 1, text: "Make it larger" }, { cookie })
+    try expectStatus(feedbackReply, 200, "queue builder feedback before a membership change")
+    try check(!feedbackReply.text.includes("@team.example"), "Do not expose the builder directory")
+    try same(try inbox, messages)
+    try Effect.tryPromise(() => control.batch([
+      control.prepare("DELETE FROM member WHERE id = 'departed'"),
+      control.prepare("UPDATE user SET email = 'changed@team.example' WHERE name = 'moved'"),
+      control.prepare("UPDATE user SET email = 'moved@team.example' WHERE name = 'new'"),
+      control.prepare("UPDATE user SET emailVerified = 0 WHERE name = 'unverified'"),
+      control.prepare("UPDATE member SET role = 'reviewer' WHERE id = 'demoted'"),
+      control.prepare("UPDATE member SET role = 'developer' WHERE id = 'new'"),
+    ]))
+    try cells.advance(1_000)
+    for (const _member of roster) try cells.advance(1)
+    try same((try inbox).slice(messages.length).map((message) => message.to), [["remaining@team.example"]])
+    try same((try submit("stopSharing", { org, project, link: reopened }, builder)).status, 200)
   }
 }
 
@@ -1182,12 +1263,15 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
         const hostname = stage === "production" ? `${orgSlug}--${projectSlug}.slop.tech` : ingress
         const url = stage === "staging" ? `https://${ingress}/_slop/app/${orgSlug}--${projectSlug}/` : `https://${hostname}`
         const routesDb = openDatabase(`${dir}/routes.db`)
+        const controlDb = openDatabase(`${dir}/control.db`)
         let unavailable = false
-        const routes = d1FromBridge({
+        const database = (database: typeof routesDb) => d1FromBridge({
           query: (op) => unavailable ? Promise.reject(new Error("Routes temporarily unavailable"))
-            : Promise.resolve(routesDb.rows<Record<string, unknown>>(op.sql, ...op.binds)),
-          batch: (ops) => Promise.resolve(ops.map((op) => routesDb.rows<Record<string, unknown>>(op.sql, ...op.binds))),
+            : Promise.resolve(database.rows<Record<string, unknown>>(op.sql, ...op.binds)),
+          batch: (ops) => Promise.resolve(ops.map((op) => database.rows<Record<string, unknown>>(op.sql, ...op.binds))),
         })
+        const routes = database(routesDb)
+        const control = database(controlDb)
         const zone = { ...dispatch, zoneId: "00000000000000000000000000000002" }
         const domains = customerDomains(routes, zone)
         const target = stage === "production" ? "production" as const
@@ -1195,7 +1279,8 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
         const hosting = hostingWithPublication(tenantPublication(routes, target), stage === "production" ? domains : undefined)
         let read: Cells.Shape["read"] = () => Effect.succeed(undefined)
         const builds = nativeBuilds(bucket, { endpoints, secrets: { ...secrets, VC_ORIGIN: "https://slop.tech" } }, { read: (...args) => read(...args) })
-        const group = [leasedChecks, leasedContainers(work), billing, identity, hosting, builds, projects, review]
+        const reviews = hostedReview(control, stage === "production" ? "https://slop.tech" : "https://staging.slop.tech")
+        const group = [leasedChecks, leasedContainers(work), billing, identity, hosting, builds, projects, reviews]
         let deliver: CourierShape["deliver"] = () => Effect.fail({ kind: "Unreachable" as const })
         const active = productionAreas(group, routes, { deliver: (signal) => deliver(signal) })
         const lists = d1ListsStore(routes)
@@ -1203,7 +1288,8 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
         const cells = try inCells(active, {
           dir, namespace, policy: policiesFor("20"), webhooks: false,
           bindHosts: (ref, db, hosts) => ref.kind === "project" ? projectListHosts(hosts, lists, db) : hosts,
-          secrets: { ...secrets, WFP_RUNTIME_TOKEN: dispatch.token, CLOUDFLARE_DISPATCH_NAMESPACE: dispatch.dispatchNamespace, TWIN_NAMESPACE: namespace },
+          secrets: { ...secrets,
+            CF_EMAIL_TOKEN: "cf_twin_token", WFP_RUNTIME_TOKEN: dispatch.token, CLOUDFLARE_DISPATCH_NAMESPACE: dispatch.dispatchNamespace, TWIN_NAMESPACE: namespace },
         })
         read = (ref, area, key, viewer) => effect {
           return try firstFrame((try cells.at(ref)).watch(area, key, viewer))
@@ -1481,7 +1567,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
           const response = try serve(preview.previewUrl)
           try same([response.status, response.headers.get("x-slop-revision"), try Effect.promise(() => response.text())], [200, nextSha, served.text])
           try same((try serve(preview.previewUrl.replace(nextSha, sha))).status, 404)
-          const reshare = stage === "staging" ? try shareCheckedPreview(cells, active, routes, projectRef, person, thread, nextSha, request,
+          const reshare = stage === "staging" ? try shareCheckedPreview(cells, active, control, routes, projectRef, person, thread, nextSha, request,
             (offline) => { unavailable = offline }) : undefined
           if (stage === "staging") {
             const broken = ids.make("ThreadId")
@@ -1698,6 +1784,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
           }
         }, effect {
           routesDb.close()
+          controlDb.close()
           try cells.close()
         })
       }, Effect.sync(() => restore()))
@@ -1800,7 +1887,7 @@ it.live(`Journey 1: First app from my agent — MCP connect, project create, PRD
   },
 )
 
-it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/billing/index.md, "Story: Try before paying"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step" — resume the latest prompt after setup and recheck trial access before generating`, () => effect {
+it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/billing/index.md, "Story: Try before paying"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step" — resume the latest prompt after setup and recheck trial access before generating`, () => effect {
   provide startTwins(["clock", "cloudflare", "llm", "boat", "artifacts", "r2", "harness"]) {
     const { endpoints } = try Twins
     const org = ids.make("OrgId")
@@ -1833,14 +1920,17 @@ it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/ch
       })
       try same(created.kind, "done")
       const address = () => ({ kind: "thread" as const, org, project, thread: ids.make("ThreadId") })
-      const send = (ref: ReturnType<typeof address>, tool: string, fields: Record<string, unknown> = {}) => effect {
+      const issue = (ref: ReturnType<typeof address>, tool: string, fields: Record<string, unknown>, viewer: typeof acting = acting) => effect {
         const cell = try cells.at(ref)
         const command = try stageAttachments(bucket, ref, {
-          kind: "tool", tool, acting, idem: ids.make("IdemKey"), input: { org, project, thread: ref.thread, ...fields },
+          kind: "tool", tool, acting: viewer, idem: ids.make("IdemKey"), input: { org, project, thread: ref.thread, ...fields },
         })
-        const reply = try cell.command(command)
+        return try cell.command(command)
+      }
+      const send = (ref: ReturnType<typeof address>, tool: string, fields: Record<string, unknown> = {}) => effect {
+        const reply = try issue(ref, tool, fields)
         try same(reply.kind, "done")
-        try cell.pump
+        try (try cells.at(ref)).pump
       }
       const status = (ref: ReturnType<typeof address>) => effect {
         const frame = try read(ref, "chat", ref.thread as unknown as InstanceKey, acting)
@@ -1867,9 +1957,10 @@ it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/ch
       const file = { id: "list", name: "kayaks.txt", mimeType: "text/plain", bytes: requirements.length, content: requirements }
       try send(kept, "chat_attachFile", file)
       const staged = try read(kept, "chat", kept.thread as unknown as InstanceKey, acting)
-      const metadata = try Schema.decodeUnknownEffect(Schema.Struct({
+      const DraftFiles = Schema.Struct({
         draftAttachments: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String, bytes: Schema.Int, mimeType: Schema.String, sha256: Schema.String })),
-      }))(staged?.rows?.[0])
+      })
+      const metadata = try Schema.decodeUnknownEffect(DraftFiles)(staged?.rows?.[0])
       try check(!JSON.stringify(staged).includes(requirements), "stored contents stay out of the chat stream")
       const copied = try stageAttachments(bucket, discarded, {
         kind: "tool", tool: "chat_startThread", acting, idem: ids.make("IdemKey"),
@@ -1960,16 +2051,47 @@ it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/ch
       })
       try same((try confirm("Developer", 1)).kind, "ack")
       const revoked = address()
+      const developer = { ...releaseOwner(org, colleague), role: "Developer" as const }
+      const DraftSize = Schema.Struct({ draftAttachments: Schema.Int, draftBytes: Schema.Int })
+      const DraftSnapshot = Schema.Struct({ ...DraftFiles.fields, state: DraftSize })
+      const visibleDraft = (viewer: typeof acting) => effect {
+        const frame = try read(revoked, "chat", revoked.thread as unknown as InstanceKey, viewer)
+        const row = try Schema.decodeUnknownEffect(DraftFiles)(frame?.rows?.[0])
+        const size = { draftAttachments: row.draftAttachments.length, draftBytes: row.draftAttachments.reduce((total, item) => total + item.bytes, 0) }
+        try same(try Schema.decodeUnknownEffect(DraftSize)(frame?.state), size)
+        const reply = try issue(revoked, "chat_readThread", {}, viewer)
+        const snapshot = try Schema.decodeUnknownEffect(DraftSnapshot)(reply.kind === "done" ? reply.value : undefined)
+        try same(snapshot, { ...row, state: size })
+        return row.draftAttachments
+      }
+      try send(revoked, "chat_attachFile", file)
+      try same(try visibleDraft(developer), [])
+      const personal = try visibleDraft(acting)
+      try same(personal, metadata.draftAttachments)
+      const forged = personal.map((item) => ({ ...item, stored: true }))
+      try same((try issue(revoked, "chat_startThread", { prompt, attachments: forged }, developer)).kind, "refused")
+      const clear = { expectedIds: [file.id], keepIds: [] }
+      try same((try issue(revoked, "chat_clearAttachments", clear, developer)).kind, "refused")
+      const alternate = { ...file, name: "personal.txt", bytes: 5, content: "notes" }
+      try same((try issue(revoked, "chat_attachFile", alternate, developer)).kind, "done")
+      try cells.crash(revoked)
+      try same(try visibleDraft(acting), personal)
+      try same((try visibleDraft(developer)).map((item) => [item.id, item.name, item.sha256]), [[file.id, alternate.name, sha256Of(alternate.content)]])
+      try same((try issue(revoked, "chat_clearAttachments", clear, developer)).kind, "done")
+      try same(try visibleDraft(developer), [])
       const pending = try cells.at(revoked)
       const submitted = try pending.command({
-        kind: "tool", tool: "chat_startThread", acting: { ...releaseOwner(org, colleague), role: "Developer" }, idem: ids.make("IdemKey"),
-        input: { org, project, thread: revoked.thread, prompt: "Generate after removal", mode: "Plan", person },
+        kind: "tool", tool: "chat_startThread", acting: developer, idem: ids.make("IdemKey"),
+        input: { org, project, thread: revoked.thread, prompt: "Generate after removal", mode: "Plan", person, attachments: [] },
       })
       try same(submitted.kind, "done")
+      try same(try visibleDraft(acting), personal)
+      try same(try visibleDraft(developer), [])
       try same((try confirm("Removed", 2)).kind, "ack")
       try cells.crash(revoked)
       try (try cells.at(revoked)).pump
       try same((try status(revoked)).phase, "failed")
+      try same(try visibleDraft(acting), personal)
       try same(try calls(), included)
       try same(try projectAdmission(workCells)(revoked, "infrastructure", colleague), "membership")
       try same(try projectAdmission(workCells)(revoked, "infrastructure"), "membership")

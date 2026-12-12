@@ -17,7 +17,7 @@ import { Pricing } from "./screens/public/Pricing.tsx"
 import { NotFound, PublicLayout } from "./screens/public/PublicLayout.tsx"
 import { InviteBanner, type Mode, SignIn } from "./screens/public/SignIn.tsx"
 import { Start } from "./screens/public/Start.tsx"
-import { ReviewScreen } from "./screens/review/ReviewScreen.tsx"
+import { ReviewScreen, StopReviewEmails } from "./screens/review/ReviewScreen.tsx"
 import type { SignInRefused, Viewer } from "./session.vibe"
 import { Settle } from "./Settle.tsx"
 import type { AppRuntime } from "./shell/watches.ts"
@@ -160,6 +160,7 @@ export default function SessionPage({ runtime, here, viewer, retry }: {
   readonly retry: () => void
 }) {
   const place = here.route?.place
+  if (place === "reviewStop") return <Bare><StopReviewEmails runtime={runtime} hash={here.hash} /></Bare>
   if (viewer.kind !== "value" && place !== "pricing" && place !== "review") {
     return (
       <Bare>

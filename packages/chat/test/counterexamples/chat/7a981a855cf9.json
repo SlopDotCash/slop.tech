@@ -1,0 +1,45 @@
+{
+  "origin": "model path \"halt -> startThread -> setMode -> setMode -> attachFile -> setRoom -> handIn -> setMode -> setMode -> recordChecks -> mergeReady\"",
+  "seed": 1,
+  "trace": [
+    [
+      "thr-1",
+      {
+        "type": "startThread",
+        "by": "Person"
+      }
+    ],
+    [
+      "thr-1",
+      {
+        "type": "attachFile",
+        "supported": true,
+        "kind": "Image",
+        "bytes": 10485760,
+        "by": "Person"
+      }
+    ],
+    [
+      "thr-1",
+      {
+        "type": "handIn",
+        "by": "Agent"
+      }
+    ],
+    [
+      "thr-1",
+      {
+        "type": "recordChecks",
+        "passed": true,
+        "by": "Checks"
+      }
+    ],
+    [
+      "thr-1",
+      {
+        "type": "mergeReady",
+        "by": "Person"
+      }
+    ]
+  ]
+}

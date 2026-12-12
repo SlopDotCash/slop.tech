@@ -41,15 +41,15 @@ export function App({ runtime }: { readonly runtime: AppRuntime }) {
 }
 
 function Site({ runtime, retry }: { readonly runtime: AppRuntime; readonly retry: () => void }) {
-  const session = useLive(runtime, "identity", () => identity)
   const here = useHere()
   const { route, kept } = here
-  const person = session.kind === "value" ? session.value : undefined
   const landing = route?.place === "home" || route?.place === "connect"
-  const needsWorkspace = !!person && !landing && route?.place !== "review"
-  const account = useLive(runtime, needsWorkspace ? `viewer/${person}` : "unopened", () => needsWorkspace ? viewer : Stream.never)
+  const needsWorkspace = !landing && route?.place !== "review" && route?.place !== "reviewStop"
+  const session = useLive(runtime, landing ? "identity" : "unopened", () => landing ? identity : Stream.never)
+  const account = useLive(runtime, needsWorkspace ? "viewer" : "unopened", () => needsWorkspace ? viewer : Stream.never)
   const title = route?.title ? `${route.title} · slop.tech` : "slop.tech"
   if (landing) {
+    const person = session.kind === "value" ? session.value : undefined
     return (
       <PublicLayout place={route.place} signinMode={null} viewer={person ? { id: person } : undefined}>
         <title>{title}</title>
@@ -57,12 +57,11 @@ function Site({ runtime, retry }: { readonly runtime: AppRuntime; readonly retry
       </PublicLayout>
     )
   }
-  const access = session.kind !== "value" ? session : needsWorkspace ? account : { kind: "value" as const, value: undefined }
   return (
     <>
       <title>{title}</title>
       <Suspense fallback={<Spinner />}>
-        <SessionPage runtime={runtime} here={here} viewer={access} retry={retry} />
+        <SessionPage runtime={runtime} here={here} viewer={account} retry={retry} />
       </Suspense>
     </>
   )

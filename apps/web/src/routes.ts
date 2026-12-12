@@ -2,7 +2,7 @@ import { ids, isReservedSlug, type ProjectId, ReleasePin, type ReservedSlug, typ
 import { Schema } from "effect"
 
 export type Place =
-  | "home" | "example" | "build" | "pricing" | "connect" | "start" | "signin" | "closed" | "review" | "approve"
+  | "home" | "example" | "build" | "pricing" | "connect" | "start" | "signin" | "closed" | "review" | "reviewStop" | "approve"
   | "projects" | "chat" | "prd" | "design" | "ship" | "settings" | "agents" | "billing" | "team" | "account" | "staff"
 
 export type Shell = "public" | "bare" | "org" | "project" | "person"
@@ -31,6 +31,7 @@ export const routes = {
   "/signin": { place: "signin", shell: "public", who: "anyone", title: "Sign in", watches: [] },
   "/signin/consent": { place: "signin", shell: "public", who: "anyone", title: "Connect an agent", watches: [] },
   "/r/:link": { place: "review", shell: "bare", who: "reviewer", title: "Review", watches: ["project › review"] },
+  "/r/stop/email": { place: "reviewStop", shell: "bare", who: "anyone", title: "Version emails", watches: [] },
   "/approve/:ask": { place: "approve", shell: "bare", who: "person", title: "Approve", watches: ["org › approvals"] },
   "/:org": { place: "projects", shell: "org", who: "person", title: "Projects", watches: ["org › billing", "D1 projects of the org"] },
   "/:org/:project/chat/:thread?": { place: "chat", shell: "project", who: "person", title: "Chat", watches: ["project › projects, pool", "thread › chat, checks, handoff"] },
@@ -247,7 +248,7 @@ export function awaited(route: Route | undefined, hash: string): Awaited | undef
 
 export function canonical(url: Address, facts: AliasFacts = {}): string | undefined {
   const route = match(url.pathname, url.search)
-  if (route?.place === "example") return undefined
+  if (route?.place === "example" || route?.place === "reviewStop") return undefined
   const segments = segmentsOf(url.pathname)
   const bareProject = route === undefined && segments.length === 2 && !isReservedSlug(segments[0]) && !reservedProjectNames.has(segments[1]) && !segments.some(dotSegment)
   const at: Where = bareProject

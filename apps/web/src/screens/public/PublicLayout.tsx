@@ -18,7 +18,7 @@ export function PublicLayout({ place, signinMode, viewer, children }: PublicLayo
   const member = viewer && "orgs" in viewer ? viewer : undefined
   const home = member ? to.home(member) : "/signin?mode=in"
   const onboarding = member?.orgs.length === 0
-  const hideNavAction = viewer !== undefined && place === "start"
+  const hideNavAction = viewer !== undefined && (place === "start" || place === "signin")
   return (
     <div className="flex min-h-dvh flex-col bg-background pt-safe-top">
       <header className="mx-auto flex w-full max-w-307 items-center gap-4 px-4 py-5 sm:px-6">

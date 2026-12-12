@@ -299,6 +299,25 @@ export effect function connectGitHub(org: OrgId, project: ProjectId, repo: strin
   Effect.try(() => browserRedirect(destination.href)) catch effect () => { throw issue }
 }
 
+// spec/review/index.md, "A reviewer can stop version emails even after the client link closes"
+export effect function stopReviewEmails(token: string) {
+  const { baseUrl, fetch: fetcher = defaultFetch } = try HttpApi
+  const issue = "Could not stop version emails."
+  const response = try Effect.tryPromise({
+    try: () => fetcher((baseUrl ?? "").replace(/\/+$/, "") + "/api/v1/review/stop-email", {
+      method: "POST",
+      credentials: "omit",
+      redirect: "error",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ token }),
+    }),
+    catch: () => issue,
+  })
+  if (response.status !== 200) throw issue
+  const payload = try Effect.tryPromise({ try: (): Promise<unknown> => response.json(), catch: () => issue })
+  if (!isRecord(payload) || payload.stopped !== true) throw issue
+}
+
 export const httpTransport = makeHttpTransport()
 
 export effect function callTool(fullName: string, input: unknown, idem?: IdemKey, approval?: ToolApproval) {

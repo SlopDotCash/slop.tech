@@ -425,7 +425,7 @@ effect function makeArtifactsWorld(controls: Controls) {
   const emittedEvents: Array<WebhookEvent> = []
   const counters = { writes: 0, reads: 0, tokenOps: 0 }
   const limits = { maxPushBytes: 64 * 1024 * 1024, maxFileBytes: 32 * 1024 * 1024, maxRepoBytes: 1024 * 1024 * 1024 }
-  const hooks: { held: Barrier | undefined; activeHolds: Array<Barrier>; pendingAnswering: Barrier | undefined; lastAnswering: Barrier | undefined; throttledFor: number | undefined; webhookOverride: string | undefined } = {
+  const hooks: { beforePush?: { repo: string; ref: string; sha: string; change: "delete" | "rewind" }; held: Barrier | undefined; activeHolds: Array<Barrier>; pendingAnswering: Barrier | undefined; lastAnswering: Barrier | undefined; throttledFor: number | undefined; webhookOverride: string | undefined } = {
     held: undefined, activeHolds: [], pendingAnswering: undefined, lastAnswering: undefined, throttledFor: undefined, webhookOverride: undefined,
   }
   const refused = try refusals()
@@ -673,6 +673,13 @@ effect function serveGit(world: ArtifactsWorld, request: HttpServerRequest.HttpS
   const challenge = { "www-authenticate": 'Basic realm="Cloudflare Artifacts"' }
   if (!valid) return HttpServerResponse.text("Authentication required", { status: 401, headers: challenge })
   if (writes && (token.scope !== "write" || repo.readOnly)) return HttpServerResponse.text("This token cannot push to this repository", { status: 403 })
+  const change = world.hooks.beforePush
+  if (writes && request.method === "GET" && change?.repo === repo.id) {
+    delete world.hooks.beforePush
+    const args = change.change === "delete" ? ["-d", change.ref] : [change.ref, change.sha + "^"]
+    const moved = try runGit(["--git-dir", gitDirOf(world, repo.id), "update-ref", ...args, change.sha])
+    if (moved.code !== 0) return HttpServerResponse.text("Cannot move the expected branch", { status: 409 })
+  }
   const cleanPath = path.split("?")[0]
   if (receiving) {
     const declared = Number(header(request, "content-length") ?? "0")
@@ -781,13 +788,22 @@ effect function artifactsControl(world: ArtifactsWorld, request: HttpServerReque
       return try reply({ answered: true })
     }
   }
-  if (action === "refs" && request.method === "GET") {
+  if ((action === "refs" && request.method === "GET") || (action === "before-push" && request.method === "POST")) {
     const params = query(request)
     const account = params.get("account") ?? ""
     const ns = params.get("namespace") ?? "default"
     const name = params.get("repo") ?? ""
     const repo = world.repos.get(`${account}/${ns}/${name}`)
     if (repo === undefined) return try artFail(404, 10200, "Repository not found")
+    if (action === "before-push") {
+      const { ref, sha, change } = try bodyJson(request)
+      if (typeof ref !== "string" || !/^refs\/heads\/thread\/[A-Za-z0-9_-]+$/.test(ref) ||
+          typeof sha !== "string" || !/^[a-f0-9]{40}$/.test(sha) || (change !== "delete" && change !== "rewind")) {
+        return try artFail(400, 10103, "Expected a thread ref, its SHA and a competing change")
+      }
+      world.hooks.beforePush = { repo: repo.id, ref, sha, change }
+      return try reply({ armed: true })
+    }
     return try reply({ refs: readRefs(gitDirOf(world, repo.id)) })
   }
   if (action === "calls") {

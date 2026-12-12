@@ -1,13 +1,13 @@
 // spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/projects/index.md, "Story: Start a project from a prompt"
 import { type ChangeEvent, type ClipboardEvent, type DragEvent, useRef, useState } from "react"
-import { draftOwner, type HomeDraft, readBrowserFiles, releaseDraftFiles, saveHomeDraft } from "../../attachments.ts"
+import { draftOwner, type HomeDraft, loadHomeDraft, readBrowserFiles, releaseDraftFiles, saveHomeDraft, validateAttachmentBatch } from "../../attachments.ts"
 import { storageWarning, storeFiles } from "../../drafts.vibe"
 import { attempt } from "../../run.ts"
 import type { AppRuntime } from "../../shell/watches.ts"
 
 export function useProjectDraft(runtime: AppRuntime, initial: HomeDraft, submitting: boolean) {
-  const [edited, setEdited] = useState<HomeDraft>()
-  const draft = edited ?? initial
+  const [draft, setDraft] = useState(initial)
+  if (draft.person !== initial.person) setDraft(initial)
   const [error, setError] = useState<string>()
   const [dragging, setDragging] = useState(false)
   const [reading, setReading] = useState(false)
@@ -15,7 +15,7 @@ export function useProjectDraft(runtime: AppRuntime, initial: HomeDraft, submitt
   const fieldRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const update = (next: HomeDraft) => {
-    setEdited(next)
+    setDraft(next)
     setError(saveHomeDraft(next) ? undefined : "This browser could not save your draft. Keep this tab open.")
   }
   const updateTier = (tier: NonNullable<HomeDraft["tier"]>) => update({ ...draft, person: initial.person, tier })
@@ -34,11 +34,20 @@ export function useProjectDraft(runtime: AppRuntime, initial: HomeDraft, submitt
     }
     const saved = await attempt(runtime, storeFiles(result.attachments))
     setReading(false)
-    if (!fieldRef.current) {
+    const person = draftOwner()
+    if (!fieldRef.current || (draft.person && draft.person !== person)) {
       releaseDraftFiles(result.attachments)
       return
     }
-    update({ ...draft, person: draftOwner(), prompt: fieldRef.current.value, attachments: [...draft.attachments, ...result.attachments] })
+    const restored = loadHomeDraft()
+    const existing = !draft.person && person && restored.person === person ? restored.attachments : draft.attachments
+    const batch = validateAttachmentBatch(result.attachments, existing)
+    if (!batch.ok) {
+      releaseDraftFiles(result.attachments)
+      setError(batch.message)
+      return
+    }
+    update({ ...draft, person, prompt: fieldRef.current.value, attachments: [...existing, ...result.attachments] })
     if (saved.kind === "failed") setError(storageWarning)
   }
   const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {

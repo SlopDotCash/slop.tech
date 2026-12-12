@@ -386,15 +386,19 @@ effect function viewerState({ fetchUser, fetchViewer, withOrganizations }: AuthR
   const people = Stream.tap(Stream.filter(SubscriptionRef.changes(ref), (current) => current !== null),
     (current) => Effect.sync(() => scopeHomeDraft(current?.id)))
   const identity = Stream.unwrap(effect {
-    try SubscriptionRef.updateSomeEffect(ref, (current) => current === null ? Effect.map(fetchUser, Option.some) : succeed(Option.none()))
+    try Effect.uninterruptible(SubscriptionRef.updateSomeEffect(ref, (current) => current === null ? Effect.map(fetchUser, Option.some) : succeed(Option.none())))
     return Stream.map(people, (current) => current?.id)
   })
   const viewerStream = Stream.unwrap(effect {
-    try SubscriptionRef.updateSomeEffect(ref, (current) => {
+    const loaded = try Effect.result(SubscriptionRef.updateSomeEffect(ref, (current) => {
       if (current === null) return Effect.map(fetchViewer, Option.some)
       if (current && !current.orgs) return Effect.map(withOrganizations(current), Option.some)
       return succeed(Option.none())
-    })
+    }))
+    if (Result.isFailure(loaded)) {
+      try SubscriptionRef.updateSome(ref, (current) => current && !current.orgs ? Option.some(null) : Option.none())
+      throw loaded.failure
+    }
     return Stream.filter(people, (current): current is Viewer | undefined => !current || !!current.orgs)
   })
 

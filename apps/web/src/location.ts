@@ -66,7 +66,12 @@ function read(): Here {
   const to = canonical(window.location)
   if (to !== undefined) window.history.replaceState(window.history.state, "", to)
   const { pathname, search, hash } = window.location
-  return { href: `${pathname}${search}${hash}`, hash, route: match(pathname, search), kept: keptOf(window.history.state) }
+  const route = match(pathname, search)
+  if (route?.place === "reviewStop") {
+    window.history.replaceState(null, "", route.pattern)
+    return { href: route.pattern, hash, route, kept: {} }
+  }
+  return { href: `${pathname}${search}${hash}`, hash, route, kept: keptOf(window.history.state) }
 }
 
 function publish(next: Here) {

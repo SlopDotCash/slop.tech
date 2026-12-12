@@ -85,6 +85,7 @@ export function defineArea<Name extends string, R>(area: AreaDraft<Name, R>): Ar
       name: job.name,
       when: job.when,
       prepare: job.prepare,
+      readForDelivery: job.readForDelivery,
       complete: job.complete,
       perform: (key: InstanceKey, accepted: unknown, idem: IdemKey, context: JobContext) =>
         ProviderInputs.use(({ secrets, endpoints, boatMeter, admitUsage, usage }) => {

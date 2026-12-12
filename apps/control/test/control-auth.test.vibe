@@ -46,6 +46,7 @@ import { activeBuilds } from "../src/active-builds.vibe"
 import { builderRoster, membershipCeiling, organizationBootstrap } from "../src/organization.auth.vibe"
 import { projectAdmission, usageSink } from "../src/policies.vibe"
 import { usageCron } from "../src/scheduled.vibe"
+import { managedAreas } from "../src/production.vibe"
 import { productionAreas, threadPolicyHosts } from "../src/revision.policy.vibe"
 import { handleBrowserAuth } from "../src/browser-auth-cookies.vibe"
 import { ListsService, organizationListHosts, projectAfterPump, projectListHosts, projectThreadState } from "../src/lists.vibe"
@@ -332,7 +333,7 @@ it.live(`Meter Boat usage through a restart and lost settlement acknowledgement 
   }
 })
 
-it.live(`Work as a team: resume interrupted setup, recover the roster, require a paid seat on rejoining and close only after the plan ends (spec/projects/index.md, "An Owner or Admin deletes an active project, which stops everything it runs at once and keeps its repository, its data and its mirror setting"; spec/identity/index.md, "Story: Work as a team"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/identity/index.md, "Story: Close the organization"; spec/billing/index.md, "Story: Try before paying"; spec/identity/index.md, "Story: Remove someone completely"; spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"; spec/identity/index.md, "Only an Owner closes or restores the organization"; spec/identity/index.md, "While suspended, members only read and pay"; spec/identity/index.md, "Every membership change, rename and staff action is recorded once, and only an Owner or an Admin reads the record"; spec/identity/index.md, "Staff open an organization only in a read-only support view, and every opening is recorded"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/approvals/index.md, "Story: Step up for anything risky")`, () => effect {
+it.live(`Work as a team: resume interrupted setup, recover the roster, require a paid seat on rejoining and close only after the plan ends (spec/projects/index.md, "An Owner or Admin deletes an active project, which stops everything it runs at once and keeps its repository, its data and its mirror setting"; spec/identity/index.md, "Story: Work as a team"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/identity/index.md, "Story: Close the organization"; spec/billing/index.md, "Story: Try before paying"; spec/identity/index.md, "Story: Remove someone completely"; spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"; spec/identity/index.md, "Only an Owner closes or restores the organization"; spec/identity/index.md, "While suspended, members only read and pay"; spec/identity/index.md, "Every membership change, rename and staff action is recorded once, and only an Owner or an Admin reads the record"; spec/identity/index.md, "Staff open an organization only in a read-only support view, and every opening is recorded"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "Slop withdraws a pending workspace cap increase when its builder loses access")`, () => effect {
   provide startTwins(["clock", "email", "llm", "stripe", "boat", "artifacts", "cloudflare", "r2"]) {
     const { endpoints } = try Twins
     const clock = twinClock(endpoints.clock)
@@ -373,6 +374,7 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
     const modules = [
       { ...identity, hosts: organizationListHosts(identity.hosts, lists) },
       { ...billing, hosts: organizationListHosts(billing.hosts, lists) },
+      ...managedAreas([{ ...approvals, hosts: organizationListHosts(approvals.hosts, lists) }]),
       prd, ...productionAreas([projects, chatWithAdmission(admission, undefined, builds)], mem.db, courier, lists),
     ]
     const cells = try inCells(modules, {
@@ -758,6 +760,30 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
       assert.deepInclude(Schema.decodeUnknownSync(Schema.Struct({ state: Schema.Struct({ watched: Schema.String }) }))(actual).state, { watched: "Developer" })
       assert.strictEqual((await recover()).status, 200)
       assert.deepStrictEqual(await identityFrame(), actual)
+      const cap = (cents: number) => ({ key: ids.make("AskId"), change: "CapRaise", cents })
+      const retainedCap = cap(100)
+      const ordinary = cap(200)
+      const risky = cap(750)
+      const decide = (action: string, request: object) => tool(`approvals_${action}`, founderAccess, request)
+      const waitingCaps = async () => {
+        const response = await httpCall(recovered, `${base}/api/v1/lists/waiting?org=${organizationId}&limit=1`, { headers: founderAccess })
+        assert.strictEqual(response.status, 200)
+        assert.notInclude(response.text, firstTenure)
+        return Schema.decodeUnknownSync(Schema.Struct({ items: Schema.Array(Schema.Struct({ ask_id: Schema.String })) }))(response.body)
+          .items.map((item) => item.ask_id)
+      }
+      assert.strictEqual((await decide("requestApproval", retainedCap)).status, 200)
+      await Effect.runPromise(cells.advance(1))
+      assert.strictEqual((await tool("approvals_requestApproval", developerAccess, { ...ordinary, owner: job.owner })).status, 400)
+      for (const request of [ordinary, risky]) {
+        const asked = await tool("approvals_requestApproval", developerAccess, request)
+        assert.strictEqual(asked.status, 200, asked.text)
+        assert.notInclude(asked.text, firstTenure)
+      }
+      assert.include([ordinary.key, risky.key], (await waitingCaps())[0])
+      const challengeKey = ids.make("IdemKey")
+      const challenge = () => tool("approvals_presentPasskey", { ...founderAccess, "idempotency-key": challengeKey }, { ...risky, approve: true })
+      Schema.decodeUnknownSync(Schema.Struct({ why: Schema.Struct({ kind: Schema.Literal("NeedsBrowser") }) }))((await challenge()).body)
       const colleague = "colleague@vibecloud.test"
       assert.strictEqual((await role("owner")).status, 200)
       const ownerInvite = await invite(colleague, "owner", joinedCookie)
@@ -765,6 +791,19 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
       const ownerReview = () => getTeam(`get-invitation?id=${ownerInvite.invitationId}`, colleagueCookie)
       assert.strictEqual((await ownerReview()).status, 200)
       assert.strictEqual((await role("admin")).status, 200)
+      await mem.db.prepare("UPDATE user SET emailVerified = 0 WHERE id = ?").bind(joined.userId).run()
+      assert.strictEqual((await decide("refuse", ordinary)).status, 409)
+      assert.deepStrictEqual(await waitingCaps(), [retainedCap.key])
+      await mem.db.prepare("UPDATE user SET emailVerified = 1 WHERE id = ?").bind(joined.userId).run()
+      const inspectCap = async (key: AskId) => {
+        const response = await decide("readPending", { key })
+        assert.strictEqual(response.status, 200, response.text)
+        assert.notInclude(response.text, firstTenure)
+        return Schema.decodeUnknownSync(Schema.Struct({ value: Schema.Struct({ state: Schema.Struct({
+          status: Schema.String, recorded: Schema.Int, spent: Schema.Boolean,
+        }) }) }))(response.body).value.state
+      }
+      assert.deepStrictEqual(await inspectCap(ordinary.key), { status: "Pending", recorded: 0, spent: false })
       await suspension("admin")
       assert.strictEqual((await tool("billing_quoteFee", { cookie: joinedCookie }, { cost: 200 })).status, 200)
       assert.strictEqual((await ownerReview()).status, 409)
@@ -781,6 +820,10 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
       assert.strictEqual((await post("invite-member", { organizationId, email: "owner@vibecloud.test", role: "owner" }, joinedCookie)).status, 403)
       assert.notStrictEqual((await post("leave", { organizationId })).status, 200)
       assert.strictEqual((await role("billing")).status, 200)
+      assert.deepStrictEqual(await waitingCaps(), [retainedCap.key])
+      assert.strictEqual((await challenge()).status, 409)
+      const withdrawn = { status: "Expired", recorded: 1, spent: false }
+      assert.deepStrictEqual(await inspectCap(risky.key), withdrawn)
       assert.strictEqual((await generation(developerAccess)).status, 403)
       await suspension("billing")
       assert.strictEqual((await tool("billing_changeCap", { cookie: joinedCookie }, { cap: 8_000 })).status, 200)
@@ -799,6 +842,13 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
       const renewedTenure = Schema.decodeUnknownSync(Schema.NonEmptyString)((await member())?.tenure)
       assert.isString(renewedTenure)
       assert.notStrictEqual(renewedTenure, firstTenure)
+      assert.deepStrictEqual(await waitingCaps(), [retainedCap.key])
+      assert.strictEqual((await decide("approve", ordinary)).status, 409)
+      assert.strictEqual((await decide("refuse", ordinary)).status, 409)
+      assert.deepStrictEqual(await inspectCap(ordinary.key), withdrawn)
+      assert.deepStrictEqual(await inspectCap(risky.key), withdrawn)
+      assert.strictEqual((await decide("approve", retainedCap)).status, 200)
+      assert.deepStrictEqual(await waitingCaps(), [])
       const rejoined = await Effect.runPromise(builds.reserve({ ...job, owner: { ...job.owner, tenure: renewedTenure } }))
       const fresh = await createBox(rejoined)
       await Effect.runPromise(builds.attach(rejoined, fresh))
@@ -1110,9 +1160,12 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
           const newcomerId = Schema.decodeUnknownSync(SessionIdentity)((await httpCall(recovered, `${base}/auth/get-session`, { headers: { cookie: newcomer } })).body).user.id
           await expectAccess({ cookie: newcomer, "x-slop-person": newcomerId }, { kind: "approvalRequired" })
           await generate("unpaid", newcomer, 409)
+          const departing = cap(100)
+          assert.strictEqual((await tool("approvals_requestApproval", developerAccess, departing)).status, 200)
           membershipInterrupted = true
           assert.strictEqual((await post("leave", { organizationId }, joinedCookie)).status, 500)
           assert.isUndefined(await member())
+          assert.deepStrictEqual(await inspectCap(departing.key), withdrawn)
           membershipInterrupted = true
           assert.strictEqual((await post("accept-invitation", await invite(), joinedCookie)).status, 500)
           const freshTenure = (await member())?.tenure
